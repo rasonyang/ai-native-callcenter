@@ -781,11 +781,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// nothing else. The flow, the farewell watch and the
 					// dead-air accounting never hear it. It is a turn of the
 					// callee's all the same, for the rule of #743.
-					recorder.say(store.SpeakerCustomer, event.Text)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
-					recorder.say(store.SpeakerCustomer, event.Text)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					runtime.OnCallerSpoke(event.Text)
 					fw.onCallerSpoke()
 					guard.onCallerWords(event.Text)

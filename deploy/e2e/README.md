@@ -19,6 +19,7 @@ make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_A
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-greeting-cut # AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself: the opening said again, the reply's move refused
+make e2e-transcriptlag # a caller's transcription completed 500 ms after the tool call it caused: the line keeps its speaking time and is marked (#587)
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 

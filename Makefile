@@ -120,6 +120,10 @@ e2e-assistant: ## Run the call-assistant case (a Chinese campaign whose scripted
 e2e-greeting-cut: ## Run the greeting-cut case (AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself) in the end-to-end environment
 	deploy/e2e/e2e.sh greeting-cut
 
+.PHONY: e2e-transcriptlag
+e2e-transcriptlag: ## Run the late-transcript case (a caller line transcribed after the bot's reaction is marked and keeps its speaking time, #587) in the end-to-end environment
+	deploy/e2e/e2e.sh transcriptlag
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down
