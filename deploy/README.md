@@ -73,8 +73,8 @@ allowing the stack's ports ([Ports and firewall](#ports-and-firewall)).
   the terminal with the input hidden. With `sudo`, keep an exported key with
   `sudo --preserve-env=<KEY_NAME>` (`sudo -E` is ignored by sudo-rs, the
   default sudo on Ubuntu 26.04); gateway needs both of its variables kept,
-  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`. `none` runs without a bot: calls to the bot
-  numbers go to their queues.
+  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`. `none` runs
+  without a bot: calls to the bot numbers go to their queues.
 - Secrets: `POSTGRES_PASSWORD`, `ESL_PASSWORD`, `LUA_PASSWORD` and
   `AICC_SEED_PASSWORD` are generated (32 random characters each) and written
   to `<dir>/.env`, mode 0600 — root-owned on Linux, so only `sudo` reads it;

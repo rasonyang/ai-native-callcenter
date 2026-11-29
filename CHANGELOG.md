@@ -71,6 +71,14 @@ carries the one-line installer's files.
 
 ### Fixed
 
+- **The installer's sudo advice for the gateway provider names both
+  variables** (#736; thanks @qwist1233-cpu). `--provider gateway` needs
+  `REALTIME_API_KEY` and `AICC_PROVIDER_ENDPOINT`, and sudo drops both. The
+  errors advised keeping only the key, so the next run failed on the URL with
+  no hint about sudo. Both errors, `--help` and the docs now give
+  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`, and leave out
+  a variable the install's `.env` already holds.
+
 - **The installer's sudo advice works with sudo-rs** (#725; thanks
   @susheelg1197). Ubuntu 26.04 ships sudo-rs, which ignores `sudo -E`, so the
   documented one-line install failed with `no key for <provider>` and the
