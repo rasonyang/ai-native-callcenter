@@ -259,6 +259,14 @@ type Config struct {
 	ProviderTokenPeriod      time.Duration
 	ProviderTokenLimitFrom   string
 	providerQuotaErrs        []error // malformed or conflicting settings, refused by validate
+	// ProviderDialTimeout is AICC_PROVIDER_DIAL_TIMEOUT: how long a call
+	// waits for the voice provider's session to open, the dial and upgrade
+	// and then the provider's confirmation, each (#240). Every bot call opens
+	// one while the caller waits for the greeting, so a longer budget is
+	// longer silence when the provider is slow; it is for a route that needs
+	// it, not a tuning knob. Between 1s and 15s; default 3s.
+	ProviderDialTimeout    time.Duration
+	providerDialTimeoutErr error // a malformed value, refused by validate
 
 	// IsTranscriptionEnabled turns live transcription of the human phase off
 	// entirely. Off by default: it is a new external dependency, a new
@@ -484,6 +492,14 @@ const (
 	MaxAgentMaxCallDuration     = 86400 * time.Second
 )
 
+// The budget for opening a voice provider session
+// (AICC_PROVIDER_DIAL_TIMEOUT): its default and bounds.
+const (
+	DefaultProviderDialTimeout = 3 * time.Second
+	MinProviderDialTimeout     = 1 * time.Second
+	MaxProviderDialTimeout     = 15 * time.Second
+)
+
 // The text model (AICC_TEXT_LLM_*): its defaults and bounds.
 const (
 	DefaultTextLLMTimeout      = 20 * time.Second
@@ -510,6 +526,10 @@ func Load() (Config, error) {
 	agentMaxCall, isAgentMaxCallSet, agentMaxCallErr := envDurationIfSet("AICC_AGENT_MAX_CALL_DURATION")
 	if !isAgentMaxCallSet {
 		agentMaxCall = DefaultAgentMaxCallDuration
+	}
+	providerDial, isProviderDialSet, providerDialErr := envDurationIfSet("AICC_PROVIDER_DIAL_TIMEOUT")
+	if !isProviderDialSet {
+		providerDial = DefaultProviderDialTimeout
 	}
 	ringTimeout, isRingSet, ringErr := envDurationIfSet("AICC_OUTBOUND_RING_TIMEOUT")
 	if !isRingSet {
@@ -601,6 +621,8 @@ func Load() (Config, error) {
 		ProviderTokenPeriod:           tokenPeriod,
 		ProviderTokenLimitFrom:        tokenFrom,
 		providerQuotaErrs:             append(sessionErrs, tokenErrs...),
+		ProviderDialTimeout:           providerDial,
+		providerDialTimeoutErr:        providerDialErr,
 		IsBotEchoSuppressionEnabled:   envBool("AICC_BOT_ECHO_SUPPRESS", false),
 		OutboundEndpoint:              env("AICC_OUTBOUND_ENDPOINT", ""),
 		OutboundRingTimeout:           ringTimeout,
@@ -858,6 +880,13 @@ func (c Config) validate() error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, c.providerQuotaErrs...)
+	if c.providerDialTimeoutErr != nil {
+		errs = append(errs, c.providerDialTimeoutErr)
+	} else if c.ProviderDialTimeout < MinProviderDialTimeout || c.ProviderDialTimeout > MaxProviderDialTimeout {
+		errs = append(errs, fmt.Errorf(
+			"AICC_PROVIDER_DIAL_TIMEOUT must be between %ds and %ds, got %s",
+			int(MinProviderDialTimeout.Seconds()), int(MaxProviderDialTimeout.Seconds()), c.ProviderDialTimeout))
+	}
 	if c.botNoInputErr != nil {
 		errs = append(errs, c.botNoInputErr)
 	} else if c.BotNoInputTimeout < MinBotNoInputTimeout || c.BotNoInputTimeout > MaxBotNoInputTimeout {

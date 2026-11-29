@@ -412,7 +412,7 @@ func New(profile Profile, log *slog.Logger, opts ...Option) (*Realtime, error) {
 		log:     log.With("provider", profile.Name, "model", profile.Model),
 		events:  make(chan Event, eventBuffer),
 		ready:   make(chan struct{}),
-		quota:   NewQuota(profile.Name, requestIDHeader, options.Meter),
+		quota:   NewQuota(profile.Name, requestIDHeader, options.Meter, profile.DialBudget()),
 
 		firstAudioDeadline:      firstAudioTimeout,
 		deltaStallDeadline:      deltaStallTimeout,
@@ -445,7 +445,7 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+r.apiKey)
 
-	conn, err := wsconn.Dial(ctx, r.profile.endpointURL(), headers, r.log)
+	conn, err := wsconn.Dial(ctx, r.profile.endpointURL(), headers, r.profile.DialBudget(), r.log)
 	if err != nil {
 		return r.quota.Refused(ctx, r.log, nil, err)
 	}
@@ -482,9 +482,13 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	case <-ctx.Done():
 		r.conn.Close()
 		return ctx.Err()
-	case <-time.After(wsconn.DialTimeout):
+	case <-time.After(r.profile.DialBudget()):
+		// What the provider said is read before the socket is closed: the
+		// read loop reports the close itself as a failure, and a session that
+		// simply did not open in time must read as a TIMEOUT.
+		err := r.startErr.get()
 		r.conn.Close()
-		if err := r.startErr.get(); err != nil {
+		if err != nil {
 			return r.quota.Refused(ctx, r.log, conn.Header(), fmt.Errorf("session rejected: %w", err))
 		}
 		return r.quota.Refused(ctx, r.log, conn.Header(),

@@ -30,8 +30,25 @@ carries the one-line installer's files.
 - A flow can set the new `global.isOfferInOpening` (#715); a flow that does
   not is judged as before, and no seeded flow sets it. The lead guard's line
   gains `isOpeningHeard` on every flow.
+- One setting added: `AICC_PROVIDER_DIAL_TIMEOUT` (default `3s`, 1s to 15s,
+  #240), below. Unset, nothing changes; a malformed or out-of-range value
+  refuses startup. `aicc doctor`'s `provider_session` can now be a `WARN`,
+  `PROVIDER_SESSION_SLOW`.
 
 ### Added
+
+- **The budget for opening the provider's session is a setting** (#240).
+  `AICC_PROVIDER_DIAL_TIMEOUT` replaces the fixed 3 s both clients gave the
+  dial and upgrade and then the provider's confirmation, for a deployment
+  whose route to the provider is slow. A session that does not open in time
+  is logged with its budget and the setting, and is a `TIMEOUT` even when
+  the provider had said nothing before the socket was closed (it could read as a
+  `NETWORK` failure of the closed socket before). `aicc doctor`'s
+  `provider_session` says how long the session took against what it was
+  given (the budget once per step, so twice the setting), warns
+  (`PROVIDER_SESSION_SLOW`) when it took more than half of that, and names the
+  setting when it failed on time. A longer budget is longer silence before
+  the greeting when the provider is slow: up to twice the setting.
 
 - **`global.isOfferInOpening`: no lead before the opening is heard** (#715).
   A flow whose opening line carries the offer says so, and a tool call that

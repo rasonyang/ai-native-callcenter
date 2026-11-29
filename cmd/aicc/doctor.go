@@ -115,7 +115,12 @@ const (
 	DoctorCodeRecordingSpoolNotClearable DoctorCode = "RECORDING_SPOOL_NOT_CLEARABLE"
 	DoctorCodeRecordingSpoolNotShared    DoctorCode = "RECORDING_SPOOL_NOT_SHARED"
 	DoctorCodeProviderKeyMissing         DoctorCode = "PROVIDER_KEY_MISSING"
-	DoctorCodeProviderSessionFailed      DoctorCode = "PROVIDER_SESSION_FAILED"
+	// DoctorCodeProviderSessionFailed is a FAIL: no session opened.
+	// DoctorCodeProviderSessionSlow is a WARN: one opened, but only after most
+	// of its budget, so the next call may not (#240). One check, two codes;
+	// the table below lists the first.
+	DoctorCodeProviderSessionFailed DoctorCode = "PROVIDER_SESSION_FAILED"
+	DoctorCodeProviderSessionSlow   DoctorCode = "PROVIDER_SESSION_SLOW"
 	// DoctorCodeOutboundEndpointUnset and DoctorCodeOutboundGatewayMissing are
 	// WARNs: a deployment nobody runs campaigns on works without them.
 	DoctorCodeOutboundEndpointUnset  DoctorCode = "OUTBOUND_ENDPOINT_UNSET"
@@ -1077,9 +1082,16 @@ func checkProvider(ctx context.Context, d doctorDeps, opts doctorOptions) []doct
 		return append(out, skip(DoctorCheckProviderSession, "--skip-provider"))
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, providerProbeTimeout)
+	// A session opens in two steps, each on the budget: the dial and upgrade,
+	// then the provider's confirmation.
+	budget := profile.DialBudget()
+	ctx, cancel := context.WithTimeout(ctx, max(providerProbeTimeout, 2*budget+5*time.Second))
 	defer cancel()
-	handshake, err := probeProvider(ctx, d, profile, discard)
+	handshake, took, err := probeProvider(ctx, d, profile, discard)
+	// What the session was given in all: the budget once per step.
+	given := 2 * budget
+	budgetNote := " in " + took.Round(time.Millisecond).String() + " of the " + given.String() +
+		" it was given (" + budget.String() + " per step, " + provider.DialTimeoutSetting + ")"
 	if err != nil {
 		fix := "check " + profile.APIKeyEnv + " and AICC_PROVIDER_ENDPOINT/AICC_PROVIDER_MODEL, and that this host can reach " + profile.Endpoint
 		msg := "provider " + profile.Name + " (" + profile.Model + ") did not open a session: " + oneLine(err.Error())
@@ -1087,7 +1099,15 @@ func checkProvider(ctx context.Context, d doctorDeps, opts doctorOptions) []doct
 		if errors.As(err, &failure) {
 			msg += " (status " + failure.Status + ", " + string(failure.Reason) + requestIDNote(failure.RequestID) + ")"
 		}
-		if errors.Is(err, provider.ErrQuotaExceeded) {
+		switch {
+		case errors.As(err, &failure) && failure.Status == provider.StartStatusTimeout:
+			msg += "; it was given " + budget.String() + " per step, " + given.String() + " in all (" +
+				provider.DialTimeoutSetting + ")"
+			fix = "check that this host can reach " + profile.Endpoint + " quickly; if the route is slow, raise " +
+				provider.DialTimeoutSetting + " (at most " + config.MaxProviderDialTimeout.String() + "; it applies " +
+				"to each step, so every bot call can wait up to twice the setting for the provider before the " +
+				"greeting) and recreate the app container"
+		case errors.Is(err, provider.ErrQuotaExceeded):
 			fix = "the provider's quota is spent (session starts or tokens): it clears within the vendor's period; " +
 				"if it recurs, lower the campaigns' maxConcurrent, set AICC_PROVIDER_SESSION_LIMIT / _PERIOD and " +
 				"AICC_PROVIDER_TOKEN_LIMIT / _PERIOD to the account's limits, or raise the quota with the vendor " +
@@ -1095,8 +1115,19 @@ func checkProvider(ctx context.Context, d doctorDeps, opts doctorOptions) []doct
 		}
 		return append(out, fail(DoctorCheckProviderSession, msg, fix))
 	}
-	return append(out, pass(DoctorCheckProviderSession,
-		"provider "+profile.Name+" ("+profile.Model+") opened a session"+handshakeNote(handshake)))
+	msg := "provider " + profile.Name + " (" + profile.Model + ") opened a session" + budgetNote + handshakeNote(handshake)
+	if took > budget {
+		// More than half of the two steps together. It passed this time, but
+		// with little to spare: the next call's session may not open (#240).
+		r := warn(DoctorCheckProviderSession, msg,
+			"the session took more than half of the "+given.String()+" it was given, so calls may fail when the "+
+				"route is slower; check the route to "+profile.Endpoint+", or raise "+provider.DialTimeoutSetting+
+				" (it applies to each step, so every bot call can wait up to twice the setting for the provider "+
+				"before the greeting)")
+		r.Code = DoctorCodeProviderSessionSlow
+		return append(out, r)
+	}
+	return append(out, pass(DoctorCheckProviderSession, msg))
 }
 
 // requestIDNote is a request id as a clause of a doctor message, nothing
@@ -1127,11 +1158,12 @@ func handshakeNote(h provider.Handshake) string {
 // as the provider says it is ready. That is the one proof a key, a model name
 // and an endpoint work together: a WebSocket handshake alone is not, because
 // some providers accept it and reject the first frame. It returns what the
-// provider answered the upgrade with, when the client can say.
-func probeProvider(ctx context.Context, d doctorDeps, profile provider.Profile, log *slog.Logger) (provider.Handshake, error) {
+// provider answered the upgrade with, when the client can say, and how long
+// the session took to open or to fail.
+func probeProvider(ctx context.Context, d doctorDeps, profile provider.Profile, log *slog.Logger) (provider.Handshake, time.Duration, error) {
 	session, err := d.sessions(profile, log)
 	if err != nil {
-		return provider.Handshake{}, err
+		return provider.Handshake{}, 0, err
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -1144,6 +1176,7 @@ func probeProvider(ctx context.Context, d doctorDeps, profile provider.Profile, 
 		}
 	}()
 	in, out := profile.FormatsFor(media.LawMu)
+	began := d.now()
 	err = session.Start(ctx, provider.SessionConfig{
 		Instructions: "You are a connectivity check. Say nothing.",
 		Language:     "en",
@@ -1151,11 +1184,12 @@ func probeProvider(ctx context.Context, d doctorDeps, profile provider.Profile, 
 		InputFormat:  in,
 		OutputFormat: out,
 	})
+	took := d.now().Sub(began)
 	var handshake provider.Handshake
 	if reporter, ok := session.(provider.HandshakeReporter); ok {
 		handshake = reporter.Handshake()
 	}
-	return handshake, err
+	return handshake, took, err
 }
 
 func printDoctor(w io.Writer, results []doctorResult, asJSON bool) error {

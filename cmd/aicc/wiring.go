@@ -507,6 +507,8 @@ func voiceProfile(cfg config.Config) (provider.Profile, error) {
 		TokenLimit:        cfg.ProviderTokenLimit,
 		TokenPeriod:       cfg.ProviderTokenPeriod,
 		IsTokenLimitSet:   cfg.ProviderTokenLimitFrom != "",
+
+		DialTimeout: cfg.ProviderDialTimeout,
 	})
 }
 

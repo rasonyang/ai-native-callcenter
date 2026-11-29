@@ -470,7 +470,7 @@ func TestTheRefusalLogLinesNameTheLimit(t *testing.T) {
 	var buf strings.Builder
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	meter := &fakeMeter{}
-	q := NewQuota(NameQwen, "X-Request-Id", meter)
+	q := NewQuota(NameQwen, "X-Request-Id", meter, 0)
 
 	err := q.Refused(context.Background(), log, nil,
 		fmt.Errorf("session rejected: %w", &websocket.CloseError{Code: 1007, Text: qwenRequestsText}))
