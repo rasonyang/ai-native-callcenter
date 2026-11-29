@@ -53,9 +53,10 @@ replaces a non-empty key; to change the provider or fix a key, edit `.env` in
 the install directory (`/opt/aicc/.env` on Linux, `~/.aicc/.env` on macOS) and
 rerun the installer, or `docker compose up -d` there. On Linux both need root:
 the install directory and its `.env` belong to root, so edit with `sudo`, run
-compose as `sudo docker compose`, and rerun the installer with `sudo --preserve-env=<KEY_NAME>`
-when the new key is exported. Turning the bot back on after `--provider none` also
-means removing the `AICC_BOT_ENABLED=false` line (or setting it to `true`).
+compose as `sudo docker compose`, and rerun the installer with
+`sudo --preserve-env=<KEY_NAME>` when the new key is exported. Turning the bot
+back on after `--provider none` also means removing the
+`AICC_BOT_ENABLED=false` line (or setting it to `true`).
 `aicc doctor`'s `provider_key` and `provider_session` checks say whether the
 key reached the app.
 
