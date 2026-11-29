@@ -86,7 +86,9 @@ Usage: install.sh [options]
 The provider key comes from the environment (OPENAI_API_KEY, XAI_API_KEY
 for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, REALTIME_API_KEY for gateway, which
 also needs AICC_PROVIDER_ENDPOINT) or a prompt. With sudo, keep it with
-`sudo --preserve-env=<KEY_NAME>` (sudo-rs ignores `sudo -E`).
+`sudo --preserve-env=<KEY_NAME>`; gateway needs both names,
+`sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT` (sudo-rs ignores
+`sudo -E`).
 
 Installs into /opt/aicc on Linux (as root) and ~/.aicc on macOS (not as root).
 EOF
@@ -932,6 +934,19 @@ provider_key_var() {
     esac
 }
 
+# preserve_env_names: the variables a sudo rerun has to keep for this
+# provider, comma-separated: its key, and for gateway also the endpoint, each
+# left out once .env holds it. sudo drops every exported variable it is not
+# told to keep, so the advice names all of them at once.
+preserve_env_names() {
+    _pen=''
+    [ -n "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" ] || _pen=$PROVIDER_KEY_VAR
+    if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
+        _pen="${_pen:+$_pen,}AICC_PROVIDER_ENDPOINT"
+    fi
+    printf '%s' "$_pen"
+}
+
 # resolve_provider: the provider this install runs, and its key. An install
 # keeps the provider its .env names; only a first install chooses.
 resolve_provider() {
@@ -974,7 +989,7 @@ resolve_provider() {
             PROVIDER_KEY=$REPLY
         fi
         [ -n "$PROVIDER_KEY" ] ||
-            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$PROVIDER_KEY_VAR) or run at a terminal"
+            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal"
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
     fi
     if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
@@ -985,6 +1000,7 @@ resolve_provider() {
         fi
         case $PROVIDER_ENDPOINT in
         ws://* | wss://*) value_ok "$PROVIDER_ENDPOINT" || die "AICC_PROVIDER_ENDPOINT cannot be carried in .env unquoted" ;;
+        '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
         *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
         esac
     fi

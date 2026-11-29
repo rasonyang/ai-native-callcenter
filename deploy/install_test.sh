@@ -487,6 +487,40 @@ env_merge "$env"
 eq 'gateway: endpoint' "$(env_get "$env" AICC_PROVIDER_ENDPOINT)" wss://gw.example.com/v1/realtime
 eq 'gateway: key' "$(env_get "$env" REALTIME_API_KEY)" sk-test
 
+# resolve_provider without a terminal: the error for a missing gateway value
+# names every variable a sudo rerun has to keep, and only the ones .env does
+# not hold yet. Other providers keep their one-name advice (#736).
+resolve_case() { # name env-file provider-flag exports want-status want-text
+    _rc_out=$(sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; can_prompt() { return 1; }; ENV_FILE='$2'; PROVIDER_FLAG='$3'; $4 resolve_provider" 2>&1) && _rc_status=0 || _rc_status=$?
+    eq "$1: status" "$_rc_status" "$5"
+    case $_rc_out in
+    *"$6"*) _rc_has=yes ;;
+    *) _rc_has=no ;;
+    esac
+    eq "$1: says '$6'" "$_rc_has" yes
+}
+env="$TMP/gw-resolve.env"
+: >"$env"
+unset REALTIME_API_KEY AICC_PROVIDER_ENDPOINT ALIYUN_API_KEY
+resolve_case 'gateway, neither variable' "$env" gateway '' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, only the key' "$env" gateway 'REALTIME_API_KEY=sk-test' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, only the endpoint' "$env" gateway 'AICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, both' "$env" gateway 'REALTIME_API_KEY=sk-test AICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime' 0 ''
+resolve_case 'gateway, a URL that is not ws' "$env" gateway 'REALTIME_API_KEY=sk-test AICC_PROVIDER_ENDPOINT=https://gw.example.com' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://...'
+resolve_case 'qwen without its key names one variable' "$env" qwen '' 1 \
+    'no key for qwen: export ALIYUN_API_KEY (with sudo, use sudo --preserve-env=ALIYUN_API_KEY) or run at a terminal'
+# A rerun: .env already holds one of the two, the advice names the other.
+printf 'AICC_PROVIDER=gateway\nREALTIME_API_KEY=sk-kept\n' >"$env"
+resolve_case 'gateway rerun, .env has the key' "$env" '' '' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=AICC_PROVIDER_ENDPOINT) or run at a terminal'
+printf 'AICC_PROVIDER=gateway\nAICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime\n' >"$env"
+resolve_case 'gateway rerun, .env has the endpoint' "$env" '' '' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY) or run at a terminal'
+
 # env_set on a value with a slash, an @ and an =.
 env_set "$env" X 'a/b@c=d'
 eq 'env_set keeps the value verbatim' "$(env_get "$env" X)" 'a/b@c=d'
