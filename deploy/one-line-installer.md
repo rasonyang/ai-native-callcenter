@@ -34,14 +34,19 @@ environment variable, not an `AICC_*` setting:
 | `doubao` | `DOUBAO_API_KEY` |
 
 Export the key and pass `--provider` when there is no terminal to prompt at; on
-Linux keep the exported key through sudo with `sudo --preserve-env=<KEY_NAME>`.
-It works with both sudo and sudo-rs, the default sudo on Ubuntu 26.04, which
-ignores `sudo -E`:
+Linux keep the exported key through sudo with `sudo --preserve-env=<KEY_NAME>`;
+gateway exports two variables, so both go in the list. It works with both sudo
+and sudo-rs, the default sudo on Ubuntu 26.04, which ignores `sudo -E`:
 
 ```sh
 # Linux
 export ALIYUN_API_KEY='<your-key>'
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sudo --preserve-env=ALIYUN_API_KEY sh -s -- --provider qwen
+
+# Linux, gateway: the key and the Realtime URL
+export REALTIME_API_KEY='<your-key>'
+export AICC_PROVIDER_ENDPOINT='wss://gateway.example.net/v1/realtime'
+curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT sh -s -- --provider gateway
 
 # macOS
 export ALIYUN_API_KEY='<your-key>'
