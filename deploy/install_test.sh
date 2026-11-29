@@ -487,6 +487,40 @@ env_merge "$env"
 eq 'gateway: endpoint' "$(env_get "$env" AICC_PROVIDER_ENDPOINT)" wss://gw.example.com/v1/realtime
 eq 'gateway: key' "$(env_get "$env" REALTIME_API_KEY)" sk-test
 
+# resolve_provider without a terminal: the error for a missing gateway value
+# names every variable a sudo rerun has to keep, and only the ones .env does
+# not hold yet. Other providers keep their one-name advice (#736).
+resolve_case() { # name env-file provider-flag exports want-status want-text
+    _rc_out=$(sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; can_prompt() { return 1; }; ENV_FILE='$2'; PROVIDER_FLAG='$3'; $4 resolve_provider" 2>&1) && _rc_status=0 || _rc_status=$?
+    eq "$1: status" "$_rc_status" "$5"
+    case $_rc_out in
+    *"$6"*) _rc_has=yes ;;
+    *) _rc_has=no ;;
+    esac
+    eq "$1: says '$6'" "$_rc_has" yes
+}
+env="$TMP/gw-resolve.env"
+: >"$env"
+unset REALTIME_API_KEY AICC_PROVIDER_ENDPOINT ALIYUN_API_KEY
+resolve_case 'gateway, neither variable' "$env" gateway '' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, only the key' "$env" gateway 'REALTIME_API_KEY=sk-test' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, only the endpoint' "$env" gateway 'AICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT) or run at a terminal'
+resolve_case 'gateway, both' "$env" gateway 'REALTIME_API_KEY=sk-test AICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime' 0 ''
+resolve_case 'gateway, a URL that is not ws' "$env" gateway 'REALTIME_API_KEY=sk-test AICC_PROVIDER_ENDPOINT=https://gw.example.com' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://...'
+resolve_case 'qwen without its key names one variable' "$env" qwen '' 1 \
+    'no key for qwen: export ALIYUN_API_KEY (with sudo, use sudo --preserve-env=ALIYUN_API_KEY) or run at a terminal'
+# A rerun: .env already holds one of the two, the advice names the other.
+printf 'AICC_PROVIDER=gateway\nREALTIME_API_KEY=sk-kept\n' >"$env"
+resolve_case 'gateway rerun, .env has the key' "$env" '' '' 1 \
+    'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=AICC_PROVIDER_ENDPOINT) or run at a terminal'
+printf 'AICC_PROVIDER=gateway\nAICC_PROVIDER_ENDPOINT=wss://gw.example.com/v1/realtime\n' >"$env"
+resolve_case 'gateway rerun, .env has the endpoint' "$env" '' '' 1 \
+    'no key for gateway: export REALTIME_API_KEY (with sudo, use sudo --preserve-env=REALTIME_API_KEY) or run at a terminal'
+
 # env_set on a value with a slash, an @ and an =.
 env_set "$env" X 'a/b@c=d'
 eq 'env_set keeps the value verbatim' "$(env_get "$env" X)" 'a/b@c=d'
@@ -585,6 +619,38 @@ for _os in linux macos; do
         done
     done
 done
+
+# The switch on a loopback address, behind an edge SBC on the same host
+# (#727): 127.0.0.2 is where the switch listens, not an address to open or to
+# put in Allow Sites, so the message names the host's own address and the
+# setting a browser phone needs instead.
+OS=linux
+FIRST_INSTALL=0
+ENV_FILE="$TMP/output-demo.env"
+EXTERNAL_IP=127.0.0.2
+INFERRED=192.0.2.9
+final_output >"$TMP/output-loopback.txt"
+ok 'final_output: loopback switch names the host address for the web' grep -q 'http://192.0.2.9:8080' "$TMP/output-loopback.txt"
+notok 'final_output: loopback switch prints no loopback URL' grep -q 'http://127.0.0.2' "$TMP/output-loopback.txt"
+notok 'final_output: loopback switch does not put loopback in Allow Sites' grep -q 'add 127.0.0.2' "$TMP/output-loopback.txt"
+ok 'final_output: loopback switch asks for SIP_WSS_URL' grep -q 'set SIP_WSS_URL=wss://' "$TMP/output-loopback.txt"
+env="$TMP/output-loopback-wss.env"
+cat >"$env" <<'EOF'
+AICC_SEED=demo
+AICC_SEED_PASSWORD=secret
+HTTP_PORT=8080
+SIP_WSS_URL=wss://cc.example.com:7443/
+EOF
+ENV_FILE="$env"
+final_output >"$TMP/output-loopback-wss.txt"
+ok 'final_output: loopback switch reports a SIP_WSS_URL that is set' grep -q 'SIP_WSS_URL is wss://cc.example.com:7443/' "$TMP/output-loopback-wss.txt"
+notok 'final_output: loopback switch with SIP_WSS_URL set asks for nothing' grep -q 'set SIP_WSS_URL' "$TMP/output-loopback-wss.txt"
+INFERRED=''
+final_output >"$TMP/output-loopback-noinfer.txt"
+ok 'final_output: loopback switch without an inferred address says so' grep -q "http://<this host's address>:8080" "$TMP/output-loopback-noinfer.txt"
+EXTERNAL_IP=192.0.2.1
+final_output >"$TMP/output-lan-again.txt"
+ok 'final_output: a LAN address is still the URL and the Allow Sites entry' grep -q 'add 192.0.2.1 in' "$TMP/output-lan-again.txt"
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]

@@ -86,7 +86,9 @@ Usage: install.sh [options]
 The provider key comes from the environment (OPENAI_API_KEY, XAI_API_KEY
 for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, REALTIME_API_KEY for gateway, which
 also needs AICC_PROVIDER_ENDPOINT) or a prompt. With sudo, keep it with
-`sudo -E`.
+`sudo --preserve-env=<KEY_NAME>`; gateway needs both names,
+`sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT` (sudo-rs ignores
+`sudo -E`).
 
 Installs into /opt/aicc on Linux (as root) and ~/.aicc on macOS (not as root).
 EOF
@@ -932,6 +934,19 @@ provider_key_var() {
     esac
 }
 
+# preserve_env_names: the variables a sudo rerun has to keep for this
+# provider, comma-separated: its key, and for gateway also the endpoint, each
+# left out once .env holds it. sudo drops every exported variable it is not
+# told to keep, so the advice names all of them at once.
+preserve_env_names() {
+    _pen=''
+    [ -n "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" ] || _pen=$PROVIDER_KEY_VAR
+    if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
+        _pen="${_pen:+$_pen,}AICC_PROVIDER_ENDPOINT"
+    fi
+    printf '%s' "$_pen"
+}
+
 # resolve_provider: the provider this install runs, and its key. An install
 # keeps the provider its .env names; only a first install chooses.
 resolve_provider() {
@@ -974,7 +989,7 @@ resolve_provider() {
             PROVIDER_KEY=$REPLY
         fi
         [ -n "$PROVIDER_KEY" ] ||
-            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo -E) or run at a terminal"
+            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal"
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
     fi
     if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
@@ -985,6 +1000,7 @@ resolve_provider() {
         fi
         case $PROVIDER_ENDPOINT in
         ws://* | wss://*) value_ok "$PROVIDER_ENDPOINT" || die "AICC_PROVIDER_ENDPOINT cannot be carried in .env unquoted" ;;
+        '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
         *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
         esac
     fi
@@ -1153,7 +1169,21 @@ final_output() {
     say ""
     say "The call center is running."
     say ""
-    say "  Web:        http://$EXTERNAL_IP:$(env_get "$ENV_FILE" HTTP_PORT | grep . || echo 8080)"
+    _fo_port=$(env_get "$ENV_FILE" HTTP_PORT | grep . || echo 8080)
+    # With the switch on a loopback address (an edge SBC on this host forwards
+    # to it, deploy/single-host-sbc.md) EXTERNAL_IP is where the switch
+    # listens, not an address a browser or a phone can open. The web interface
+    # still listens on the host's own address.
+    _fo_loopback=0
+    case $EXTERNAL_IP in 127.*) _fo_loopback=1 ;; esac
+    if [ "$_fo_loopback" = 1 ]; then
+        _fo_host=${INFERRED:-}
+        [ -n "$_fo_host" ] || _fo_host="<this host's address>"
+        say "  Web:        http://$_fo_host:$_fo_port"
+        say "              (the switch is on $EXTERNAL_IP, behind the edge SBC on this host)"
+    else
+        say "  Web:        http://$EXTERNAL_IP:$_fo_port"
+    fi
     if [ "$_fo_seed" = demo ]; then
         if [ "$FIRST_INSTALL" = 1 ]; then
             say "  Sign in:    admin / $(env_get "$ENV_FILE" AICC_SEED_PASSWORD)"
@@ -1167,7 +1197,19 @@ final_output() {
         say "              cd $DIR && $_fo_dc exec aicc aicc useradd -username admin -password '<password>' -role ADMIN"
     fi
     say "  Phone:      install the browser phone, $EXTENSION_URL"
-    say "              and add $EXTERNAL_IP in the extension's Allow Sites"
+    if [ "$_fo_loopback" = 1 ]; then
+        say "              and add the name agents open the web interface at in the"
+        say "              extension's Allow Sites. A browser phone reaches the switch"
+        say "              through the SBC's WSS listener only:"
+        if [ -n "$(env_get "$ENV_FILE" SIP_WSS_URL)" ]; then
+            say "              SIP_WSS_URL is $(env_get "$ENV_FILE" SIP_WSS_URL)"
+        else
+            say "              set SIP_WSS_URL=wss://<name>:<port>/ in $ENV_FILE and rerun"
+            say "              this installer (deploy/single-host-sbc.md)."
+        fi
+    else
+        say "              and add $EXTERNAL_IP in the extension's Allow Sites"
+    fi
     # `aicc doctor` already printed a WARN; this says what it means for the
     # first thing an operator tries to do. A stack has no trunk of its own, so
     # campaigns would dial nothing until a gateway is configured.

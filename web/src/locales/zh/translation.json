@@ -146,6 +146,7 @@
       "DIRECTION_REQUIRED": "号码要能呼入、能呼出，至少占一样。",
       "DUPLICATE_DAY": "星期重复。",
       "EMPTY": "必填。",
+      "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
       "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
       "INVALID": "取值无效。",
@@ -454,6 +455,18 @@
   "cdr": {
     "hint": "所有已结束的通话，最新在前。",
     "filterNumber": "号码…",
+    "filterNumberHint": "主叫或被叫号码；粘贴完整的通话 ID 可打开该通话",
+    "filterFrom": "主叫号码…",
+    "filterTo": "被叫号码…",
+    "startDate": "开始日期",
+    "startDateIn": "开始日期（{{zone}}）",
+    "firstDay": "起始日",
+    "lastDay": "截止日",
+    "billedFilter": "计费（秒）",
+    "billedMin": "计费时长不少于（秒）",
+    "billedMax": "计费时长不超过（秒）",
+    "min": "最少",
+    "max": "最多",
     "allStatuses": "全部状态",
     "statuses": {
       "ANSWERED": "已接听",
@@ -468,8 +481,17 @@
     "journey": "通话轨迹",
     "status": "状态",
     "duration": "时长",
+    "billed": "计费时长",
     "noCalls": "没有符合条件的通话。",
     "pageOf": "第 {{page}} / {{pages}} 页 · 共 {{total}} 通",
+    "totals_other": "共 {{calls}} 通 · 计费时长 {{billed}}（{{seconds}} 秒）",
+    "export": {
+      "start": "导出",
+      "running": "正在导出…",
+      "hint": "把筛选出的全部通话导出为 CSV 文件，不只是本页。",
+      "needsRange": "选择开始日期范围后才能导出。",
+      "failed": "导出失败：{{reason}}"
+    },
     "legs": {
       "TRUNK": "中继",
       "DIALING": "呼出",
@@ -508,7 +530,10 @@
       "HUMAN_AGENT": "坐席"
     },
     "noRecord": "没有通话记录",
-    "noRecordHint": "账本中没有这通电话的记录。从未到达交换机的呼叫（例如被跳过的号码）不会留下记录。"
+    "noRecordHint": "账本中没有这通电话的记录。从未到达交换机的呼叫（例如被跳过的号码）不会留下记录。",
+    "callIdCopyFailed": "通话 ID 未复制：请打开该通话后复制",
+    "callNotFound": "没有 ID 为 {{callId}} 的通话。下方列表并未按它筛选。",
+    "callLookupFailed": "无法查找通话 {{callId}}：{{reason}}"
   },
   "callbacks": {
     "hint": "机器人在电话里承诺的回访。回拨前先认领。",
@@ -782,6 +807,7 @@
     "maxDurationSec": "通话时长上限（秒）",
     "maxDurationAtCap": "部署上限",
     "isCallerFirst": "先听后说（外呼）",
+    "isOfferInOpening": "听完开场白才记录意向",
     "off": "关闭",
     "on": "开启",
     "alwaysAllowed": "始终可用",
@@ -1057,6 +1083,7 @@
       "REJECTED": "被拒接",
       "UNKNOWN": "未知",
       "TRANSIENT": "网络错误",
+      "LINE_REJECTED": "线路拒绝",
       "ORIGINATE_FAILED": "无法发起呼叫",
       "INVALID_NUMBER": "号码无效",
       "DNC_SKIPPED": "已跳过（免打扰）"
@@ -1066,6 +1093,7 @@
     },
     "startedAt": "开始时间",
     "hangupCause": "挂断原因",
+    "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "通话时长",
     "call": "通话",
     "openCall": "查看通话",
@@ -1143,7 +1171,7 @@
       "backoffBase": "网络错误：首次等待（秒）",
       "backoffFactor": "网络错误：增长倍数",
       "backoffCap": "网络错误：最长等待（秒）",
-      "backoffHint": "网络错误和发起失败每失败一次，等待时间按倍数增长，直到最长等待。",
+      "backoffHint": "网络错误、线路拒绝和发起失败每失败一次，等待时间按倍数增长，直到最长等待。",
       "lockedHint": "活动运行或暂停期间不能修改。只有最大并发呼叫数、拨打时段和重试策略可以修改。",
       "finishedHint": "已结束的活动不能修改。",
       "saved": "已保存。"
@@ -1151,7 +1179,7 @@
     "import": {
       "open": "导入联系人",
       "title": "导入联系人",
-      "hint": "选择 CSV 或 Excel 文件。文件在本浏览器中解析，每次请求最多发送 {{max}} 行。名单中已有的号码会标记为重复，不会重复添加。",
+      "hint": "选择 CSV 或 Excel 文件。文件在本浏览器中解析，每次请求最多发送 {{max}} 行。名单中已有的号码会标记为重复，不会重复添加。第一行是表头：只需一列名为「手机号」（或 number）的号码列即可，其余列除流程读取的字段外都会被忽略。在 Excel 中编辑过的文件可另存为 .xlsx 直接导入。",
       "file": "CSV 或 Excel 文件",
       "choose": "选择文件",
       "noFile": "尚未选择文件。",
@@ -1212,7 +1240,10 @@
         "SLOT_UNKNOWN": "流程不读取名为 {{detail}} 的字段。",
         "SLOT_TOO_LONG": "{{detail}} 的值超过 256 个字符。",
         "ROW_SHAPE": "列数不符（实际/应有 {{detail}}），未发送。"
-      }
+      },
+      "template": "下载模板",
+      "templateNumber": "手机号",
+      "templateFile": "{{name}}-导入模板.csv"
     }
   },
   "routeError": {

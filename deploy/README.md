@@ -71,8 +71,10 @@ allowing the stack's ports ([Ports and firewall](#ports-and-firewall)).
   `XAI_API_KEY` for grok, `ALIYUN_API_KEY` for qwen, `DOUBAO_API_KEY`,
   `REALTIME_API_KEY` plus `AICC_PROVIDER_ENDPOINT` for gateway) or asked for at
   the terminal with the input hidden. With `sudo`, keep an exported key with
-  `sudo -E`. `none` runs without a bot: calls to the bot numbers go to their
-  queues.
+  `sudo --preserve-env=<KEY_NAME>` (`sudo -E` is ignored by sudo-rs, the
+  default sudo on Ubuntu 26.04); gateway needs both of its variables kept,
+  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`. `none` runs
+  without a bot: calls to the bot numbers go to their queues.
 - Secrets: `POSTGRES_PASSWORD`, `ESL_PASSWORD`, `LUA_PASSWORD` and
   `AICC_SEED_PASSWORD` are generated (32 random characters each) and written
   to `<dir>/.env`, mode 0600 — root-owned on Linux, so only `sudo` reads it;
@@ -329,7 +331,7 @@ The fallback: the same stack from a git checkout, without the installer.
 **1. Get the stack and copy the example config.**
 
 ```sh
-git clone --depth 1 --branch v0.9.1 https://github.com/rasonyang/ai-native-callcenter
+git clone --depth 1 --branch v0.9.2 https://github.com/rasonyang/ai-native-callcenter
 cd ai-native-callcenter/deploy
 cp .env.example .env
 ```
@@ -367,8 +369,8 @@ first start builds the application from this checkout (a few minutes; later
 starts take seconds). To skip the build, uncomment these two lines in `.env`:
 
 ```ini
-AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.1
-AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.1
+AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.2
+AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.2
 ```
 
 - The application image contains the executable with the SPA embedded;
@@ -630,7 +632,7 @@ docker compose logs aicc | grep 'ai conversation started'
 | `postgres` | PostgreSQL 18. Holds `aicc` and mod_callcenter's `aicc_fs` |
 | `aicc` | The application: REST API, event stream, embedded SPA, and the SIP endpoint for AI calls |
 | `lua-role` | Runs once, creates the confined role the switch reads the database with, and exits |
-| `freeswitch` | FreeSWITCH v1.11.3, this repository's own image |
+| `freeswitch` | FreeSWITCH v1.11.4, this repository's own image |
 
 Volumes: `postgres-data`, `recordings` (written by the switch, read by the
 application), `fs-db`, `fs-log`, `app-logs`.
@@ -704,6 +706,15 @@ repository's [`.env.example`](../.env.example). Two rules:
 
 The wiring keys in `docker-compose.yml` are set under `environment:`, which
 overrides `env_file:`, so `.env` cannot break them.
+
+**Time zone.** `AICC_TIME_ZONE` is the deployment's time zone, an IANA name
+such as `Asia/Shanghai`; unset, it is `UTC`. The call records export
+(`GET /cdrs/export`) writes each call's start date and time in it, and the
+call records listing (`GET /cdrs`) returns it as `timeZone`, so a day picked on
+the screen or by an integration selects the same calls as the file exported
+for that day, whatever zone the browser is in. One export covers at most two
+calendar months of that zone. Numbers of `AICC_DEFAULT_COUNTRY_CODE` are
+written in national form in the file. An unknown zone name refuses startup.
 
 **Transcription.** Live transcription of the human phase is off by default.
 To turn it on, set in `deploy/.env`:
@@ -944,3 +955,5 @@ hand instead of pulling it.
   trunk.
 - [production-checklist.md](production-checklist.md): passwords, demo data, TLS
   and firewalling before the stack faces anyone.
+- [single-host-sbc.md](single-host-sbc.md): the stack and FreeSBC on one cloud
+  host, with the switch on loopback.

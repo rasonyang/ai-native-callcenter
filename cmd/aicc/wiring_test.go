@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/aicall"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
@@ -304,7 +306,7 @@ func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
 		t.Errorf("the factory counted %d starts on the meter, want none: the orchestrator counts them", got)
 	}
 	cfg := botConfig(botUAS(config.Config{}, nil), nil, nil, nil, nil, nil, nil, provider.Profile{},
-		nil, nil, nil, nil, nil, false, 0, 0, 0, "", false, "", phonenum.FormE164, meter)
+		nil, nil, nil, nil, nil, false, 0, 0, 0, "", false, "", phonenum.FormE164, meter, nil)
 	if cfg.SessionStarts != aicall.SessionStarts(meter) {
 		t.Errorf("the orchestrator counts starts on %v, want the process's meter", cfg.SessionStarts)
 	}
@@ -441,6 +443,102 @@ func TestTheWrapUpDraftIsInertUnlessEverythingItNeedsIsConfigured(t *testing.T) 
 		got := wrapUpDrafter(cfg, nil, nil, c.getenv, log)
 		if (got != nil) != c.want {
 			t.Errorf("%s: drafter present = %v, want %v", c.name, got != nil, c.want)
+		}
+	}
+}
+
+// The lead judge judges only when every part of it is there: the feature on,
+// the text model configured with a key, and the caller's words transcribed by
+// the conversation session. Live transcription of the human phase is not one
+// of them. Anything less still builds a service, which only settles deadlines.
+func TestTheLeadJudgeJudgesOnlyWhenEverythingItNeedsIsConfigured(t *testing.T) {
+	on := config.Config{
+		TextLLMEndpoint: "https://llm.example/v1", TextLLMModel: "m",
+		TextLLMTimeout: time.Second, TextLLMContextChars: 8000,
+		IsLeadJudgeEnabled: true, LeadJudgeIntents: []string{"HIGH"},
+	}
+	withKey := func(k string) string {
+		if k == "TEXT_LLM_API_KEY" {
+			return "secret"
+		}
+		return ""
+	}
+	noKey := func(string) string { return "" }
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	cases := []struct {
+		name   string
+		mutate func(c *config.Config)
+		getenv func(string) string
+		want   bool
+	}{
+		{"everything configured", func(*config.Config) {}, withKey, true},
+		{"live transcription off is not needed", func(c *config.Config) { c.IsTranscriptionEnabled = false }, withKey, true},
+		{"a caller transcription model named", func(c *config.Config) { c.ProviderTranscribeModel = "gummy" }, withKey, true},
+		{"no endpoint", func(c *config.Config) { c.TextLLMEndpoint = "" }, withKey, false},
+		{"no model", func(c *config.Config) { c.TextLLMModel = "" }, withKey, false},
+		{"no key", func(*config.Config) {}, noKey, false},
+		{"switched off", func(c *config.Config) { c.IsLeadJudgeEnabled = false }, withKey, false},
+		{"caller transcription off", func(c *config.Config) { c.ProviderTranscribeModel = "OFF" }, withKey, false},
+		{"no lead listed", func(c *config.Config) { c.LeadJudgeIntents = nil }, withKey, false},
+	}
+	for _, c := range cases {
+		cfg := on
+		c.mutate(&cfg)
+		got := leadJudge(cfg, nil, c.getenv, log)
+		if got == nil {
+			t.Fatalf("%s: no service; one that settles deadlines is always built", c.name)
+		}
+		if got.IsJudging() != c.want {
+			t.Errorf("%s: judging = %v, want %v", c.name, got.IsJudging(), c.want)
+		}
+		if !c.want && got.JudgedIntents() != nil {
+			t.Errorf("%s: the store would owe judgements for %v", c.name, got.JudgedIntents())
+		}
+	}
+}
+
+// The store owes a judgement for exactly the leads AICC_LEAD_JUDGE_INTENTS
+// lists, and the startup line names them. Every value config accepts is a lead
+// a judge can read.
+func TestTheLeadJudgeJudgesTheListedIntents(t *testing.T) {
+	withKey := func(k string) string {
+		if k == "TEXT_LLM_API_KEY" {
+			return "secret"
+		}
+		return ""
+	}
+	for _, list := range [][]string{{"HIGH"}, {"MEDIUM"}, {"HIGH", "MEDIUM"}, {"MEDIUM", "HIGH"}} {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, nil))
+		cfg := config.Config{
+			TextLLMEndpoint: "https://llm.example/v1", TextLLMModel: "m",
+			TextLLMTimeout: time.Second, TextLLMContextChars: 8000,
+			IsLeadJudgeEnabled: true, LeadJudgeIntents: list,
+		}
+		got := leadJudge(cfg, nil, withKey, log).JudgedIntents()
+		want := leadJudgeIntents(list)
+		if !slices.Equal(got, want) {
+			t.Errorf("%v: judged %v, want %v", list, got, want)
+		}
+		for _, lead := range campaign.AllLeadIntents() {
+			if got.IsJudged(lead) != slices.Contains(list, string(lead)) {
+				t.Errorf("%v: IsJudged(%s) = %v", list, lead, got.IsJudged(lead))
+			}
+		}
+		if line := buf.String(); !strings.Contains(line, "campaign leads are judged") ||
+			!strings.Contains(line, "intents="+strings.Join(list, ",")) {
+			t.Errorf("%v: the startup line does not name the intents:\n%s", list, line)
+		}
+	}
+	for _, v := range config.LeadJudgeableIntents() {
+		if !campaign.IsLeadJudgeable(campaign.LeadIntent(v)) {
+			t.Errorf("config accepts %q, which no judge reads", v)
+		}
+	}
+	for _, lead := range campaign.AllLeadIntents() {
+		if campaign.IsLeadJudgeable(lead) && !slices.Contains(config.LeadJudgeableIntents(), string(lead)) {
+			t.Errorf("config refuses %s, which a judge reads", lead)
 		}
 	}
 }

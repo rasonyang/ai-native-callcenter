@@ -222,6 +222,7 @@ final.
 | `state` | `DIALING \| FINISHED` |
 | `outcome` | §7; NULL while `DIALING` |
 | `hangup_cause`, `talk_sec` | from the CDR, or from the job result (§5.5) |
+| `sip_status` | the far end's final SIP status, from the CDR's `tech.sipStatus`; NULL when the switch reported none (a job result never has one, and attempts finished before migration 00052 have none). Tells a line's refusal from a callee's 603 under `CALL_REJECTED` (§7.2) |
 | `is_touched` | true when the outcome counts against `maxAttempts` (§7.2), i.e. the customer was reached; read by the frequency check |
 | `is_test_number` | true when the number was on the list of test numbers (§3.4a) at the moment the row was written. History: delisting the number later does not change it. Lets the outcome summary leave test calls out (§14) |
 | `lead_intent`, `lead_notes` | what this call recorded |
@@ -399,7 +400,10 @@ not sent. It is the deployment's, never a campaign's: the cap belongs to the car
   `campaign_attempts` row for N, from any campaign, that is in flight (`DIALING`) or whose
   outcome spends a budget (`campaign.ClassOf` is not `ClassNone`, so not `DNC_SKIPPED` and not
   `INVALID_NUMBER`), `ORIGINATE_FAILED` and `TRANSIENT` included (the dialer cannot tell whether
-  the carrier saw the INVITE, and counting is the safe side); a voided attempt is a deleted row and
+  the carrier passed the INVITE on to the phone, and counting is the safe side), except
+  `LINE_REJECTED` (§7.2): the line answered the INVITE itself, so the call certainly never reached
+  a phone (owner's decision, #702). The rule is `campaign.CountsTowardsDailyCap`. A voided attempt
+  is a deleted row and
   never counts. And every ad-hoc call: a `cdrs` row with `call_type = 'OUTBOUND'`, no `campaign_id`
   and `to_number_e164 = N`. A campaign call's CDR carries its campaign, so it is not counted twice.
   A number on the list of test numbers is not counted at all (the query leaves it out).
@@ -716,8 +720,8 @@ admit iff  ringing < maxRinging
   known seconds after the dial and non-answers only at the timeout, so a burst larger than the window
   fed in arrival order leaves the window holding nothing but non-answers and the dialer plans its way
   into overflow (found in the capacity simulation, `internal/dialer/sim_test.go`). `TRANSIENT`,
-  `ORIGINATE_FAILED`, `INVALID_NUMBER` and `DNC_SKIPPED` never rang and `UNKNOWN` left no trace, so none
-  is a sample.
+  `LINE_REJECTED`, `ORIGINATE_FAILED`, `INVALID_NUMBER` and `DNC_SKIPPED` never reached a phone and
+  `UNKNOWN` left no trace, so none is a sample.
 - After a restart the window is rebuilt from the campaign's last 600 finished attempts, then kept by
   each finish; no admission reads the database.
 
@@ -772,9 +776,11 @@ deployment after a quota raise). Each limit is now a count and a period (`AICC_P
 and now ≥ lastQuotaRefusal + backoff
 and starts_W + n ≤ SessionLimit × W / SessionPeriod            -- when SessionLimit > 0
 and tokens_T + n × tokens_T / max(1, botSessionsInUse) ≤ TokenLimit   -- when TokenLimit > 0
-where n = pendingAnswered + startsWaiting + Σ_campaigns (p̂_c × ringing_c) + 1
+where n = max(pendingAnswered + startsWaiting, unstarted) + Σ_campaigns (p̂_c × ringing_c) + 1
       W = max(SessionPeriod, 10 s), T = TokenPeriod
       backoff = the longer period of the limits in force; 60 s when neither is
+                (since #652 per limit, below)
+      unstarted = the answered campaign legs whose start is not counted yet (#640, below)
 ```
 
 - The meter counts starts over `W` and tokens over `T`, and the drop times that wake the dialer
@@ -807,6 +813,82 @@ where n = pendingAnswered + startsWaiting + Σ_campaigns (p̂_c × ringing_c) + 
   the 2 % bound of the per-minute case. The rate admission reaches there is about a third of the
   quota: `n` counts each ringing leg at `p̂_c` against the 10 s window although a leg nobody answers
   rings for its whole timeout.
+
+**As built (#640): the window between the answer and the counted start is a term of its own.**
+Between the answer — when the outbound service's `onAnswer` wakes the dialer — and its bot slot's
+reservation, an answered leg stood in none of the counts either rule read: not ringing, not
+`Reserved`, not `Waiting`, not `InUse`, not `startsWaiting`, not `starts_W`; and from the slot
+being taken (`InUse`) until its start reached the start gate or the meter, in none the provider
+rule read. The dialer now keeps that leg as **unstarted** (`Dialer.unstarted`, one per flight):
+taken as the answer is handled, released when the orchestrator's `startSession` reports the
+counted start (`aicall.OrchestratorConfig.OnProviderSessionCounted` → `Dialer.SessionCounted`) or
+when the leg ends, whichever comes first (`drop`, so every ending releases it — a callee who hangs
+up inside the window, a parked leg whose hold expires, a refused or failed session). After a
+restart (§8.2) the count starts from zero and every live attempt is adopted as ringing, so none is
+in it then. A leg that still rings has its bridge to the bot re-armed by the outbound service, and
+its answer, reported to the new dialer, takes the term as any other does. An answer reported
+before the attempts were adopted finds no flight: that leg stays a ringing one, counted at `p̂_c`
+until it ends, and a counted start for it is ignored.
+
+Both rules use it:
+
+- The bot rule's `botInUse` is `InUse + max(Reserved + Waiting, unstarted)`. A campaign leg that
+  is reserved or waiting for a slot is also an answered, uncounted dialer flight, so the counts
+  overlap and the larger holds; the max keeps counted the answered legs that are no flight's (an
+  AI call placed through the API holding a reserved slot). The term adds the window the slot
+  counts cannot see, before the reservation. From the reservation being consumed until the start
+  is counted, the start gate's wait included (at most `ratemeter.StartWaitBound`), a leg counts in
+  both `InUse` and `unstarted`. That double count is deliberate: it holds at most one extra slot
+  per leg inside the window, the safe direction.
+- The provider rule's answered term is `max(Reserved + Waiting + startsWaiting, unstarted)`: each
+  answered leg whose start is not counted, once. A campaign leg that is reserved, waiting for a
+  slot or waiting in the start gate is also one of the dialer's unstarted flights, so the counts
+  overlap and are not added; adding `startsWaiting` to the max instead would count every leg in
+  the gate twice and leave the rate unused exactly when starts queue. `unstarted` adds the legs
+  none of the others sees (before the reservation; slot taken, start not yet in the gate), and the
+  max keeps the legs that are no flight's counted: an AI call placed through the API, a leg whose
+  answer the dialer never heard.
+
+The simulation's answer event now models the window (`startWindow`, fixed and jittered): the dialer
+hears `Answered` first and the slot, the counted start and `SessionCounted` follow by the span; a
+share of callees hang up inside it and release the term by ending. At 0 / 50 / 200 / 1000 ms the
+connect-rate gate keeps refusals within the windowless bound over three seeds each, the rate is
+still used, and the term returns to the legs actually uncounted at the run's end (`checkTerm`).
+That list answers half its calls, and over those runs its refusals stayed within the bound without
+the term too, so the sweep alone does not show the term at work. The case that does is a list whose
+every callee answers, where each ringing leg is one session to come and the rules are exact: with
+the term, at every window, the bot never reaches into the inbound reserve, nothing overflows and no
+start is refused; without it, at every window, the bot went into its reserve and starts were
+refused. The simulation's rings are whole seconds, so a fixed 50 ms and a fixed 200 ms window
+order events alike. Unit tests on the in-memory store walk the term through every ending and message order, the
+bot rule from the answer to the counted start, a start waiting in the gate, and a restart.
+
+**As built (#652): a refusal holds for the limit it named.** A quota refusal is classified inside
+`internal/provider` as `REQUESTS` (session starts), `TOKENS` or `UNKNOWN`, from the vendor's code
+and text, and only where a vendor document or a production log says which limit the words speak
+for (the list and its sources are in `internal/provider/quota.go`); everything else, a bare 429
+included, is `UNKNOWN`. `aicc_provider_dial_failures_total` carries it as `limit` (empty for a
+failure that is not a quota refusal), and the start-failure and mid-call log lines carry it too.
+The meter keeps the latest refusal of each limit, and the backoff of the rule above is per limit:
+
+```
+and now ≥ lastQuotaRefusal_L + backoff_L      -- for each limit L
+where backoff_REQUESTS = SessionPeriod   (backoff when SessionLimit is 0)
+      backoff_TOKENS   = TokenPeriod     (backoff when TokenLimit is 0)
+      backoff_UNKNOWN  = backoff: the longer period of the limits in force; 60 s when neither is
+```
+
+- Refusals of several limits hold until the last of their ends, so a `REQUESTS` refusal during a
+  `TOKENS` hold does not shorten it and a `TOKENS` refusal during a `REQUESTS` hold extends it.
+  Per-minute limits, and no limits, hold 60 s for every kind, as before.
+- The hold reason is `PROVIDER_QUOTA_BACKOFF_REQUESTS` or `PROVIDER_QUOTA_BACKOFF_TOKENS` by the
+  limit whose end the hold is, and `PROVIDER_QUOTA_BACKOFF` for `UNKNOWN`, the value from before.
+  The dialer's hold log line adds `limit`, `backoff` (the period) and `until`. The campaign's
+  activity is still `AT_CAPACITY`, and the API contract and the CDR are unchanged.
+- In the simulation, refusals of the three kinds are injected at random into a campaign whose
+  only other limit is its concurrency, over 40 seeds: no call is placed inside any refusal's
+  period, and each time the rule reads the meter it holds with the reason of the limit whose
+  period ends last until that end, and for no refusal from then on.
 
 ### 6.4 Take a slot on answer; wait briefly if there is none
 
@@ -948,9 +1030,10 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
 | `OVERFLOW` | answered; no bot slot after `overflowHold` (§6.4) | no — contact `DONE` | — | `maxAttempts` |
 | `NO_ANSWER` | `NO_ANSWER`, `NO_USER_RESPONSE`, our ring timeout; `RECOVERY_ON_TIMER_EXPIRE` when the far end sent a SIP 408 after the leg rang; `ORIGINATOR_CANCEL` when the far end sent a SIP 487 of its own after the leg rang (below) | yes | 2 h | `maxAttempts` |
 | `BUSY` | `USER_BUSY` | yes | 30 min | `maxAttempts` |
-| `REJECTED` | `CALL_REJECTED` | yes | 24 h | `maxAttempts` |
+| `REJECTED` | `CALL_REJECTED` with a SIP 603 or no status: the callee declined (below) | yes | 24 h | `maxAttempts` |
 | `UNKNOWN` | reconciliation could not tell (§8.2) | yes | 24 h | `maxAttempts` |
 | `TRANSIENT` | `NORMAL_TEMPORARY_FAILURE`, `NETWORK_OUT_OF_ORDER`, `RECOVERY_ON_TIMER_EXPIRE` (a 408 with no ring progress, or no 408 at all: our own recovery's reap), `SWITCH_CONGESTION`, `NORMAL_CIRCUIT_CONGESTION` | yes | 5, 15, 45 min … (×3 each time, capped at 4 h) | `maxSystemRetries` |
+| `LINE_REJECTED` | `CALL_REJECTED` with any other SIP status (402, 401, 407, 403, 608): the line refused the call before it reached a phone (below) | yes | as `TRANSIENT` | `maxSystemRetries` |
 | `ORIGINATE_FAILED` | failure before any channel (§5.5), e.g. `GATEWAY_DOWN` | yes | as `TRANSIENT` | `maxSystemRetries` |
 | `INVALID_NUMBER` | `UNALLOCATED_NUMBER`, `INVALID_NUMBER_FORMAT`, `NUMBER_CHANGED` | no — contact `INVALID_NUMBER` | — | — |
 | `DNC_SKIPPED` | on DNC at admission or inside `DialAI` | no — contact `DNC` | — | — |
@@ -980,6 +1063,32 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
   `internal/telephony` from mod_sofia's `sip_hangup_disposition` on `CHANNEL_HANGUP_COMPLETE`; it
   can still be empty on the earlier `CHANNEL_HANGUP`). It is evidence for a person, not an input
   of the rule, so a CDR written before it was kept classifies the same.
+- **A line that refuses a call is `LINE_REJECTED`, not a callee who declined** (#702). mod_sofia
+  folds six final responses into the one cause `CALL_REJECTED` (`sofia_glue_sip_cause_to_freeswitch`
+  in FreeSWITCH v1.11.3: 401, 402, 403, 407, 603, 608), and only the 603 Decline is the callee's.
+  A carrier whose account is out of credit answers every INVITE with a 402 before any 180 or 183;
+  a 401 or 407 is the line's authentication failing, a 403 the carrier refusing the call (a caller
+  id it does not accept, a suspended account, screening), a 608 an intermediary refusing it by
+  policy. The rule reads the CDR's `tech.sipStatus`: `CALL_REJECTED` on a call nobody answered
+  with a status other than 603 is `LINE_REJECTED`, whether or not the leg rang; a 603, or no status
+  at all, is `REJECTED`. A placement failure carries no status, so a `CALL_REJECTED` from a job
+  result stays `REJECTED` under the customer-side rule. `LINE_REJECTED` is paid for as `TRANSIENT`:
+  it spends `maxSystemRetries` on `transientBackoff`, never `maxAttempts`; `is_touched` is false,
+  so it does not hold the number from other campaigns (§5.2); unlike `TRANSIENT` it is no dial of
+  the number for the daily dial cap (§5.2), because it certainly never reached a phone; it is a
+  system outcome for the trunk
+  breaker (§7.4), so a line that refuses every call pauses the campaign; and it is in the default
+  `retryOutcomes`. Migration 00052 gave every campaign whose policy retried `TRANSIENT` the value
+  too, so a running campaign does not end a contact `EXHAUSTED` on its first refusal; rows recorded
+  `REJECTED` before it are not rewritten. A 603 is `REJECTED` whether or not the leg rang: some
+  carriers may answer their own blocks with a 603, but calling a decline a line fault redials,
+  soon, someone who has just said no; `aicc_campaign_line_rejected_total{sip_status}` counts the
+  refusals so real traffic can decide later. A 403 for one number (a per-number block) arrives
+  scattered and does not trip the breaker, which needs a run; it spends only the bounded system
+  retries. The attempt keeps the status (`campaign_attempts.sip_status`, `CampaignAttempt.sipStatus`,
+  NULL when the switch reported none), so the console shows `CALL_REJECTED · 402` and a 603 row
+  its 603. 607 Unwanted is not under this cause: the switch reports it as `UNWANTED`, an unmapped
+  cause, `TRANSIENT` with the warning.
 - Which outcomes retry, their intervals and both budgets are the campaign's `retry_policy`; the
   table holds the defaults. The answered outcomes are not configurable.
 - **An answered number is never dialled again (owner's decision).** A customer who has picked up
@@ -1019,11 +1128,17 @@ outside the window, and move to Tuesday 09:00.
 
 ### 7.4 Breakers
 
-- **Trunk breaker:** `N` consecutive attempts in a campaign (default 20) ending `TRANSIENT` or
-  `ORIGINATE_FAILED` → `PAUSED / TRUNK_FAILURE`. Without it, a trunk outage spends the whole list's
-  system retries in minutes. A far end that ends unanswered calls itself after ringing, with a 408
-  or a 487 of its own (§7.2), is not an outage: those calls are `NO_ANSWER` and break the run like
-  any unanswered call. An unmapped cause still counts toward it as `TRANSIENT`.
+- **Trunk breaker:** `N` consecutive attempts in a campaign (default 20) ending `TRANSIENT`,
+  `LINE_REJECTED` or `ORIGINATE_FAILED` → `PAUSED / TRUNK_FAILURE`. Without it, a trunk outage
+  spends the whole list's system retries in minutes. A line that refuses every call (a carrier's
+  402 for an account out of credit, §7.2) is such an outage, and `N` refusals in a row pause the
+  campaign; `N` callees who decline with a 603 are `REJECTED` and never do. A far end that ends
+  unanswered calls itself after ringing, with a 408 or a 487 of its own (§7.2), is not an outage:
+  those calls are `NO_ANSWER` and break the run like any unanswered call. An unmapped cause still
+  counts toward it as `TRANSIENT`. A revision that turns an attempt into a system outcome from a
+  customer one (the job's `-ERR CALL_REJECTED` recorded `REJECTED`, then the channel's own record
+  with its 402 revising it to `LINE_REJECTED`) is judged by the breaker as well, though it is not
+  counted or sampled a second time.
 - **Provider breaker:** `M` consecutive answered calls (default 5) ending `BOT_FAILED` →
   `PAUSED / PROVIDER_FAILURE`. Answered contacts are not redialled, so a provider outage that does
   not stop the campaign burns one lead per answered call.
@@ -1247,7 +1362,9 @@ The model judges; code records.
   the final value:
   - `DO_NOT_CALL`: the number goes into `dnc_numbers` with `source = CONVERSATION`;
   - `HIGH`: a `callbacks` row (F9) with `phone_number`, `call_id`,
-    `queue_id = follow_up_queue_id`, and the notes as `message`.
+    `queue_id = follow_up_queue_id`, and the notes as `message`. On a call whose lead a text
+    model judges (§11.1) the callback waits for the verdict and is filed only if the lead is
+    still `HIGH`.
 
   A model changing its mind mid-call therefore leaves no duplicate or stale callback, and nothing
   needs undoing. A DNC that takes effect at the end of the call rather than during it changes
@@ -1280,6 +1397,83 @@ The model judges; code records.
   configurable later. Intent is a contract enum, not built on dispositions, which are read-only
   today.
 - `record_lead` is not offered outside campaign calls.
+
+### 11.1 A text model reads the finished call and decides the lead (#661)
+
+The lead above is the realtime model's hearing of one moment of audio. After a campaign call
+**the bot handled alone** ends with a lead the deployment judges (`HIGH` by default, `MEDIUM`
+too where `AICC_LEAD_JUDGE_INTENTS` lists it, #723), one text-model job
+(`internal/leadjudge`, the `AICC_TEXT_LLM_*` model, not the voice provider) reads the transcript
+and gives a verdict, and the verdict decides the lead. Nobody reviews it. The rules come from
+the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fixed the rest.
+
+- **Verdicts** (`CampaignLeadVerdict`, `campaign_attempts.lead_verdict`): `CONFIRMED` keeps the
+  declared intent; `UNDECIDED` lowers `HIGH` to `MEDIUM` and leaves `MEDIUM`; `REFUSED`,
+  `MACHINE` and `NO_EVIDENCE` leave the call with no lead (`NONE`); `NOT_JUDGED` (no usable
+  verdict in time) keeps it. `PENDING` is the row while the verdict is awaited.
+  `campaign.LeadAfterVerdict` is the one table.
+- **Storage: the attempt row is the queue.** `declared_lead_intent` (the flow's intent, copied
+  when the judgement becomes owed and never changed after), `lead_verdict`, `lead_verdict_reason`
+  and `lead_judge_deadline_at` (migration 00051, a partial index on `PENDING`). `lead_intent`
+  stays the effective lead, so every consumer of it (contacts, the summary, exports) needed no
+  change.
+- **Owed inside the CDR's transaction.** `attemptFinisher.fromCDR` marks the attempt `PENDING`
+  with a deadline 30 s from the database's clock when the store judges the call's lead
+  (`Store.LeadJudgeIntents`, set from wiring: `campaign.LeadJudgeIntents.IsJudged`), and the CDR
+  is answered, more than a placement failure, has a bot, and reached no queue and no agent
+  (`isJudgedCall`). The call's webhook deliveries are queued in the same transaction, held
+  35 s, with a payload that already says `leadVerdict: NOT_JUDGED` and the declared lead: if
+  nothing ever acts, the delivery goes out by itself at the bound and is correct as it stands.
+  A fuller CDR while the judgement is owed keeps the hold. Every other call (no lead, `LOW`,
+  `NONE`, `DO_NOT_CALL`, a lead the deployment does not judge, unanswered, handed to an agent,
+  not a campaign's) is untouched and delivered at once, with no text-model request.
+- **The callback waits.** While the attempt is `PENDING`, `leadSideEffects` files no callback
+  for `HIGH`; the verdict files it when the lead it leaves is still `HIGH`, `NOT_JUDGED` at the
+  deadline included. `DO_NOT_CALL` is never judged and goes on the list as before. Retry and
+  redial are not recomputed: the call was answered (a redial after `MACHINE` is #664's).
+- **The job.** Woken by the attempt hook (`campaign.Finished.IsLeadJudgementOwed`), and by a scan
+  of `PENDING` rows at start and every 5 s for crash safety. It waits 3 s for the transcript's
+  last lines, which land after the CDR, then reads the `CUSTOMER` and `BOT` rows of kind `TEXT`
+  only: no tool row, not even by name (the first offline run read tool arguments as the callee's
+  words). A call with no callee row, or whose callee rows are only pickup greetings and acknowledgement sounds (`saysOnlySounds`; answer words such as 好 or yes are not sounds), is `NO_EVIDENCE` in code, without a request: the model read a bare sound after the bot's question as `UNDECIDED` in the live evaluation. Otherwise one
+  request with JSON output `{"verdict","reason"}`, bounded by the deadline (less a 1 s margin
+  for the write) and `AICC_TEXT_LLM_TIMEOUT`, shortened by `AICC_TEXT_LLM_CONTEXT_CHARS` as the
+  wrap-up draft is; one retry only if time remains. A malformed, empty or unknown answer, or a
+  timeout, is `NOT_JUDGED`. The prompt is the platform's, zh or en by the call's language, and
+  gets the declared intent and the notes the flow rendered (a phase's `lead` or `record_lead`
+  carries nothing else); the reason is one sentence in that language.
+- **Applying a verdict** is one transaction, conditional on `PENDING` and a deadline not yet
+  passed (no row: too late, discarded, so the record says what the receiver was sent): verdict,
+  reason, effective lead; the contact's lead only while its `last_attempt_id` is still this
+  attempt; the deferred callback; the payload rebuilt from the rows and the held delivery
+  replaced through `ReplacePendingWebhookDelivery`, which releases it. **The sweep** turns a
+  `PENDING` row past its deadline into `NOT_JUDGED` (callback filed if `HIGH`) and leaves the held
+  delivery alone: it already carries that payload and releases itself at the bound. With no text
+  model the service still sweeps, so a judgement an earlier run left owed is never stuck.
+- **When it is on.** `AICC_LEAD_JUDGE_ENABLED` (default true) and the text model configured with
+  a key. It does not need live transcription of the human phase, but it does need the caller's
+  words in the bot phase's transcript, so `AICC_PROVIDER_TRANSCRIBE_MODEL=off` turns it off:
+  every lead would be `NO_EVIDENCE`. `aicc_campaign_lead_verdicts_total{verdict}` counts what is
+  written. The startup line `campaign leads are judged` names the model and the intents.
+- **Which leads** (#723). `AICC_LEAD_JUDGE_INTENTS` lists the declared leads that are judged:
+  `HIGH`, `MEDIUM` or both, in capitals; an unknown value, a repeat or an empty item refuses
+  startup. The default is `HIGH` (owner decision, 2026-11-25): a verdict can only take a `MEDIUM`
+  lead away, and a deployment that uses `MEDIUM` as a wide net keeps it whole; `HIGH,MEDIUM` is
+  #661's behaviour. `config.ParseLeadJudgeIntents` reads it, the judge hands it to the store
+  (`leadjudge.Service.JudgedIntents`, none while the judge cannot judge), and the store owes a
+  judgement only for those. A call whose lead is not listed is finished exactly as with the
+  judge off: no `declared_lead_intent`, no verdict, no deadline, delivered at once.
+- **A restart that narrows the list.** Judgements a run with a wider list left `PENDING` for a
+  lead the new list leaves out (the upgrade from v0.9.2 to the default: `MEDIUM` attempts still
+  awaiting a verdict) are settled by the job that picks them up at start, at once and with no
+  request: `NOT_JUDGED`, the declared lead standing, the held delivery rebuilt and released,
+  as a model that gave no answer leaves it. The row keeps its `declaredLeadIntent` and verdict,
+  which say what was owed; one past its deadline is the sweep's, as before. A restart with the
+  judge off still settles them only at their deadline.
+- **Known gaps.** The transcript rows carry no acknowledgement or cut flag, so the judge cannot
+  be shown them. A plain affirmative to a one-breath pitch cannot be told from a lead by text
+  alone; it is `UNDECIDED`, kept visible rather than dropped. `GET /cdrs` shows `PENDING` while
+  the verdict is awaited; a delivery never does.
 
 ---
 
@@ -1476,9 +1670,12 @@ configuration today, so only the env names `AICC_OVERFLOW_HOLD` and the like app
 `internal/obs/callmetrics.go`):
 
 - `aicc_campaign_attempts_total{outcome}`
+- `aicc_campaign_line_rejected_total{sip_status}`: the line's refusals (`LINE_REJECTED`, §7.2) by
+  their final SIP status, counted as each is classified (#702)
 - `aicc_dialer_in_flight{kind=ringing|talking}`
 - `aicc_dialer_admission_blocked_total{reason}` (reasons include the provider rule's
-  `PROVIDER_SESSION_RATE`, `PROVIDER_TOKEN_RATE`, `PROVIDER_QUOTA_BACKOFF`, #604)
+  `PROVIDER_SESSION_RATE`, `PROVIDER_TOKEN_RATE`, `PROVIDER_QUOTA_BACKOFF`, #604, and
+  `PROVIDER_QUOTA_BACKOFF_REQUESTS`, `PROVIDER_QUOTA_BACKOFF_TOKENS`, #652)
 - `aicc_bot_slots{state=in_use|reserved}`
 - `aicc_did_outbound_in_use{did}`
 - `aicc_campaign_answer_rate_ucb{campaign}`, `aicc_campaign_overflow_total`, `aicc_bot_overflow_hold_ms`
@@ -1577,7 +1774,7 @@ Added by this design:
 - **Outcomes:** the cause → outcome table, one test per row and one for an unmapped cause.
 - **No redial after answer:** every answered outcome — a hang-up within a second, `BOT_FAILED`,
   `OVERFLOW`, no lead recorded — leaves the contact `DONE` with no further attempt.
-- **Budgets:** `TRANSIENT` / `ORIGINATE_FAILED` do not consume `maxAttempts`; reaching
+- **Budgets:** `TRANSIENT` / `LINE_REJECTED` / `ORIGINATE_FAILED` do not consume `maxAttempts`; reaching
   `maxSystemRetries` makes the contact `EXHAUSTED`; a retry falling outside the window moves to the
   next window's start, including across midnight and on a daylight-saving changeover day.
 - **Breakers:** the trunk breaker trips on the `N`th failure and not the `N − 1`th; the provider

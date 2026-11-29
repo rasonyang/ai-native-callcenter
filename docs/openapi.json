@@ -3674,7 +3674,7 @@
           "cdrs"
         ],
         "summary": "Page the ledger",
-        "description": "Finished calls, newest first, with filters. Unparseable filter values are ignored rather than rejected.",
+        "description": "Finished calls, newest first (ties by `callId`, newest first), with filters. Unparseable filter values are ignored rather than rejected. `total` and `billSecTotal` are over every call the filters select, not over the page.",
         "parameters": [
           {
             "name": "status",
@@ -3703,12 +3703,21 @@
             "in": "query",
             "schema": {
               "type": "string"
+            },
+            "description": "Substring of the caller's number: a call matches when its `fromNumber` contains it."
+          },
+          {
+            "name": "toNumber",
+            "in": "query",
+            "description": "Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled.",
+            "schema": {
+              "type": "string"
             }
           },
           {
             "name": "from",
             "in": "query",
-            "description": "RFC 3339 window start.",
+            "description": "RFC 3339 window start, inclusive: calls that started at or after it. A client that filters by calendar day takes the day's midnight in the deployment's time zone (`CDRList.timeZone`), as the export does.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -3717,7 +3726,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "RFC 3339 window end.",
+            "description": "RFC 3339 window end, exclusive: calls that started before it.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -3749,6 +3758,24 @@
             }
           },
           {
+            "name": "billSecMin",
+            "in": "query",
+            "description": "Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "billSecMax",
+            "in": "query",
+            "description": "Only calls whose `billSec` is at most this many seconds (inclusive).",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -3776,6 +3803,190 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CDRList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "cookieSession": [
+              "history:read:all"
+            ]
+          },
+          {
+            "apiKeyBearer": [
+              "history:read:all"
+            ]
+          }
+        ]
+      }
+    },
+    "/cdrs/export": {
+      "get": {
+        "operationId": "exportCDRs",
+        "tags": [
+          "cdrs"
+        ],
+        "summary": "Export the ledger as a CSV file",
+        "description": "Every finished call the filters select, as one CSV file: the calls listCDRs pages through for the same filters, in the same order (newest first, ties by `callId`), with no page bound. The window is required and covers at most two calendar months in the deployment's time zone; anything wider is refused before a byte of the file is sent, never cut short.\n\nThe file is UTF-8 with a byte order mark, so a spreadsheet opens Chinese text as UTF-8, and CRLF line ends. One header row, then one row per call, in these columns: callId, start date, start time, callType, fromNumber, toNumber, status, hangupCause, ringSec, talkSec, billSec, totalSec, campaignId, leadIntent. The start date (YYYY-MM-DD) and start time (HH:MM:SS) are `startedAt` in the deployment's time zone (`CDRList.timeZone`), which their two header names state. Durations are whole seconds as recorded. An absent field is an empty cell.\n\nNumbers are written as an operator reads them: a canonical E.164 number of the deployment's default country code is written in national form, without the country code (a Chinese landline with its trunk 0), and every other number as recorded. A number cell starts with a tab, which a spreadsheet keeps as text, so a leading 0 and a long number survive; a cell that would start like a formula (=, +, -, @, a tab or a carriage return) and is not a number gets a leading apostrophe instead. A field holding a comma, a quote or a line break is quoted.\n\nThe file is streamed as it is read. A failure after the first byte aborts the transfer, so a client sees an incomplete download rather than a shorter file. Needs history:read:all, as listCDRs does.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/CDRStatus"
+            }
+          },
+          {
+            "name": "did",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "query",
+            "description": "Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fromNumber",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Substring of the caller's number: a call matches when its `fromNumber` contains it."
+          },
+          {
+            "name": "toNumber",
+            "in": "query",
+            "description": "Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "RFC 3339 window start, inclusive. Required. A calendar day starts at its midnight in the deployment's time zone (`CDRList.timeZone`).",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "RFC 3339 window end, exclusive. Required, and at most two calendar months after `from` in the deployment's time zone: `from` 2026-12-01T00:00:00+08:00 in Asia/Shanghai allows `to` up to 2027-02-01T00:00:00+08:00.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          {
+            "name": "queueId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "campaignId",
+            "in": "query",
+            "description": "Only calls placed for this campaign.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "agentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "billSecMin",
+            "in": "query",
+            "description": "Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "billSecMax",
+            "in": "query",
+            "description": "Only calls whose `billSec` is at most this many seconds (inclusive).",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language of the header row. When absent, the first of en or zh that `Accept-Language` prefers; en otherwise. Only the header row is translated: enum values are written as the API sends them.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "zh"
+              ]
+            }
+          },
+          {
+            "name": "Accept-Language",
+            "in": "header",
+            "description": "Read only when `language` is absent: the tag with the highest quality whose primary subtag is en or zh decides the header row's language.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, named `calls-YYYYMMDD-YYYYMMDD.csv` in `Content-Disposition`: the window's first day and the last day it reaches, in the deployment's time zone, so a window of whole days names the days it holds.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment, with the file name.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Answered before any of the file is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -7353,7 +7564,7 @@
           "webhooks"
         ],
         "summary": "A finished call, delivered to a subscription",
-        "description": "Not an operation of this server: this is the request the platform sends to the `url` of every enabled webhook subscription whose filter matches a finished call, and the operation the receiving endpoint implements. Create subscriptions with `createWebhookSubscription`.\n\nThe request is a POST with a JSON body (`WebhookCdrDelivery`). `X-AICC-Webhook-Id` carries the `deliveryId` as a header too. When the subscription has a token, `Authorization: Bearer <token>` carries it: the subscription's own credential, never one of this deployment's API keys. A subscription with no token sends no Authorization header.\n\nThe receiver's answer decides what happens next.\n\n**Acknowledgement.** Any 2xx status acknowledges the delivery; the response body is read (up to 4 KiB) and discarded. Anything else is a failed attempt: every non-2xx status (4xx included, because a malformed-payload rejection cannot be told from a gateway hiccup by status code), a timeout, a refused or reset connection, and a redirect. Redirects are never followed, so the subscription URL must be the endpoint itself.\n\n**Timeout.** One attempt is bounded at 10 seconds.\n\n**Retry.** A delivery is attempted at most 7 times. After the first failed attempt the next is made 10 seconds later, then 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the following failures, roughly 8.6 hours in all from the first attempt. After the seventh failure the delivery is FAILED and is not retried again. Every retry sends the same `deliveryId` and `revision` with `attempt` incremented. A delivery in flight when the server restarts is retried after about an hour.\n\n**Concurrency.** At most 4 deliveries are in flight to one subscription at a time, and deliveries are not ordered, so a later revision can arrive before an earlier one.\n\n**Revisions: the last `revision` wins per `callId`.** The first delivery of a call to a subscription is revision 1. If the call's record is later written again (a fuller CDR replacing the first), the receiver is told again. Only a delivery that has never been attempted is replaced in place, so its first attempt already carries the corrected record. Once any attempt has been made (in flight, waiting to retry, delivered or failed), a correction is a new delivery with a new `deliveryId` and the next `revision`; the earlier delivery is not recalled and keeps its own retries. One `deliveryId` always carries one body. A receiver keeps, per `callId`, the delivery with the highest `revision`, and ignores one with a lower `revision` than it already holds whatever order they arrive in. `X-AICC-Webhook-Id` is the deduplication key for a retry of the same delivery, so a receiver that skips a `deliveryId` it has already stored never discards a correction.",
+        "description": "Not an operation of this server: this is the request the platform sends to the `url` of every enabled webhook subscription whose filter matches a finished call, and the operation the receiving endpoint implements. Create subscriptions with `createWebhookSubscription`.\n\nThe request is a POST with a JSON body (`WebhookCdrDelivery`). `X-AICC-Webhook-Id` carries the `deliveryId` as a header too. When the subscription has a token, `Authorization: Bearer <token>` carries it: the subscription's own credential, never one of this deployment's API keys. A subscription with no token sends no Authorization header.\n\nThe receiver's answer decides what happens next.\n\n**Acknowledgement.** Any 2xx status acknowledges the delivery; the response body is read (up to 4 KiB) and discarded. Anything else is a failed attempt: every non-2xx status (4xx included, because a malformed-payload rejection cannot be told from a gateway hiccup by status code), a timeout, a refused or reset connection, and a redirect. Redirects are never followed, so the subscription URL must be the endpoint itself.\n\n**Timeout.** One attempt is bounded at 10 seconds.\n\n**Retry.** A delivery is attempted at most 7 times. After the first failed attempt the next is made 10 seconds later, then 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the following failures, roughly 8.6 hours in all from the first attempt. After the seventh failure the delivery is FAILED and is not retried again. Every retry sends the same `deliveryId` and `revision` with `attempt` incremented. A delivery in flight when the server restarts is retried after about an hour.\n\n**Concurrency.** At most 4 deliveries are in flight to one subscription at a time, and deliveries are not ordered, so a later revision can arrive before an earlier one.\n\n**Revisions: the last `revision` wins per `callId`.** The first delivery of a call to a subscription is revision 1. If the call's record is later written again (a fuller CDR replacing the first), the receiver is told again. Only a delivery that has never been attempted is replaced in place, so its first attempt already carries the corrected record. Once any attempt has been made (in flight, waiting to retry, delivered or failed), a correction is a new delivery with a new `deliveryId` and the next `revision`; the earlier delivery is not recalled and keeps its own retries. One `deliveryId` always carries one body. A receiver keeps, per `callId`, the delivery with the highest `revision`, and ignores one with a lower `revision` than it already holds whatever order they arrive in. `X-AICC-Webhook-Id` is the deduplication key for a retry of the same delivery, so a receiver that skips a `deliveryId` it has already stored never discards a correction.\n\n**A campaign lead waits for its verdict.** On a deployment with a text model configured, a campaign call the bot handled alone that recorded a HIGH or MEDIUM lead is judged after it ends (CampaignLeadVerdict), and its delivery waits for the verdict so the receiver is told the final lead once. The delivery is queued when the call's record is written and held for at most 35 seconds, already carrying `leadVerdict` NOT_JUDGED and the declared lead in `leadIntent` and `declaredLeadIntent`. A verdict that lands within 30 seconds replaces that payload in place and releases it at once, with the lead the verdict left; with no verdict the held payload goes out by itself when the hold ends, and a verdict later than that is discarded, so the record and what the receiver was sent agree. Every other call (no lead, LOW, NONE or DO_NOT_CALL, never answered, handed to an agent, or not a campaign's) is delivered at once, as is every call on a deployment with no text model.",
         "security": [
           {
             "subscriptionToken": []
@@ -9602,6 +9813,22 @@
             "type": "string",
             "format": "uuid",
             "description": "The campaign this call was placed for. Absent for every other call. Set when the call's record is written (and again when a fuller record replaces it), from the campaign attempt that carries the call's id."
+          },
+          "leadIntent": {
+            "$ref": "#/components/schemas/CampaignLeadIntent",
+            "description": "The lead this campaign call recorded, read from its campaign attempt (CampaignAttempt.leadIntent): after the verdict when the lead was judged. Absent on a call that is no campaign's and on one that recorded no lead."
+          },
+          "declaredLeadIntent": {
+            "$ref": "#/components/schemas/CampaignLeadIntent",
+            "description": "The lead the flow recorded, before the verdict. Present only when leadVerdict is."
+          },
+          "leadVerdict": {
+            "$ref": "#/components/schemas/CampaignLeadVerdict",
+            "description": "The text model's verdict on the declared lead (CampaignAttempt.leadVerdict). Absent on a call whose lead was not judged. A webhook delivery never carries PENDING: one queued while the verdict is awaited carries NOT_JUDGED and the declared lead, and is replaced by the verdict when it lands in time (webhooks.cdrDelivery)."
+          },
+          "leadVerdictReason": {
+            "type": "string",
+            "description": "The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none."
           }
         },
         "required": [
@@ -9683,11 +9910,21 @@
           "total": {
             "type": "integer",
             "description": "Total rows matching the filter, for paging."
+          },
+          "billSecTotal": {
+            "type": "integer",
+            "description": "Sum of `billSec` over every call the filter selects, all `total` of them, not over this page. Seconds as recorded; 0 when none was billed."
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset). The same on every answer: the export (exportCDRs) writes each call's start date and time in it, and a client that filters by calendar day turns the day into `from` and `to` in this zone, never its own, so a filtered day and the file exported from it hold the same calls."
           }
         },
         "required": [
           "items",
-          "total"
+          "total",
+          "billSecTotal",
+          "timeZone"
         ]
       },
       "TranscriptKind": {
@@ -11717,11 +11954,12 @@
           "REJECTED",
           "UNKNOWN",
           "TRANSIENT",
+          "LINE_REJECTED",
           "ORIGINATE_FAILED",
           "INVALID_NUMBER",
           "DNC_SKIPPED"
         ],
-        "description": "How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's."
+        "description": "How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE."
       },
       "CampaignRetryOutcome": {
         "type": "string",
@@ -11731,6 +11969,7 @@
           "REJECTED",
           "UNKNOWN",
           "TRANSIENT",
+          "LINE_REJECTED",
           "ORIGINATE_FAILED"
         ],
         "description": "The outcomes a campaign may choose to dial again. An answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices."
@@ -11745,6 +11984,19 @@
           "DO_NOT_CALL"
         ],
         "description": "What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE."
+      },
+      "CampaignLeadVerdict": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "CONFIRMED",
+          "UNDECIDED",
+          "REFUSED",
+          "MACHINE",
+          "NO_EVIDENCE",
+          "NOT_JUDGED"
+        ],
+        "description": "What the platform's text model said, after a campaign call ended, about the lead the flow recorded. Only a call the bot handled alone that recorded a HIGH or MEDIUM lead is judged, and only on a deployment with a text model configured; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.\n\n- PENDING: the call has ended and the verdict is awaited, for at most 30 seconds.\n- CONFIRMED: a callee line states acceptance of the offer in plain words. The declared lead stands.\n- UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays.\n- REFUSED: the callee declined, put it off, or agreed and took it back. The lead becomes NONE.\n- MACHINE: a voicemail prompt, a call assistant, an IVR or a carrier announcement answered. The lead becomes NONE.\n- NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. The lead becomes NONE.\n- NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands."
       },
       "Weekday": {
         "type": "string",
@@ -11811,7 +12063,7 @@
       },
       "CampaignBackoff": {
         "type": "object",
-        "description": "Spacing of the retries of a failure that never reached the customer (TRANSIENT, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.",
+        "description": "Spacing of the retries of a failure that never reached the customer (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.",
         "properties": {
           "baseSec": {
             "type": "integer",
@@ -11864,7 +12116,7 @@
       },
       "CampaignIntervalSec": {
         "type": "object",
-        "description": "Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT and ORIGINATE_FAILED follow transientBackoff instead.",
+        "description": "Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.",
         "additionalProperties": {
           "type": "integer",
           "minimum": 60,
@@ -12505,6 +12757,12 @@
           "hangupCause": {
             "type": "string"
           },
+          "sipStatus": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 699,
+            "description": "The final SIP status the far end ended the call with, such as 402 or 603: the CDR's tech.sipStatus, kept on the attempt. Present only when the switch reported one; a ring this platform cancelled at its ring timeout and a placement failure have none."
+          },
           "talkSec": {
             "type": "integer",
             "minimum": 0,
@@ -12519,10 +12777,23 @@
             "description": "True when the number was on the list of test numbers at the moment the attempt was placed. History: taking the number off the list later does not change it."
           },
           "leadIntent": {
-            "$ref": "#/components/schemas/CampaignLeadIntent"
+            "$ref": "#/components/schemas/CampaignLeadIntent",
+            "description": "The lead the call recorded. On a call whose lead was judged (leadVerdict) it is the lead the verdict left; declaredLeadIntent keeps the one the flow recorded."
           },
           "leadNotes": {
             "type": "string"
+          },
+          "declaredLeadIntent": {
+            "$ref": "#/components/schemas/CampaignLeadIntent",
+            "description": "The lead the flow recorded, as it was before the verdict. Present only when leadVerdict is."
+          },
+          "leadVerdict": {
+            "$ref": "#/components/schemas/CampaignLeadVerdict",
+            "description": "The text model's verdict on the declared lead. Absent on an attempt whose lead was not judged."
+          },
+          "leadVerdictReason": {
+            "type": "string",
+            "description": "The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none."
           },
           "startedAt": {
             "type": "string",
@@ -12531,7 +12802,7 @@
           "finishedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "Absent while DIALING."
+            "description": "Absent while DIALING. startedAt is the application's clock when the attempt was written and finishedAt the switch's stamp of the call's end (the application's clock for a call that never made a channel), so the two can disagree by the hosts' clock difference, but finishedAt is never reported earlier than startedAt."
           }
         },
         "required": [
@@ -12576,8 +12847,8 @@
           },
           "attemptsByOutcome": {
             "type": "array",
-            "minItems": 11,
-            "maxItems": 11,
+            "minItems": 12,
+            "maxItems": 12,
             "items": {
               "$ref": "#/components/schemas/CampaignOutcomeCount"
             },
@@ -12585,8 +12856,8 @@
           },
           "contactsByLastOutcome": {
             "type": "array",
-            "minItems": 11,
-            "maxItems": 11,
+            "minItems": 12,
+            "maxItems": 12,
             "items": {
               "$ref": "#/components/schemas/CampaignOutcomeCount"
             },

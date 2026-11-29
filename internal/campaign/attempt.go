@@ -44,22 +44,38 @@ type Attempt struct {
 	State          AttemptState
 	Outcome        Outcome
 	HangupCause    string
-	TalkSec        int
-	IsTouched      bool
+	// SIPStatus is the final SIP status the far end ended the call with, as the
+	// CDR's tech.sipStatus said; 0 when the switch reported none. It is what
+	// tells a line's refusal (LINE_REJECTED) from a callee's 603 (REJECTED)
+	// under one hangup cause.
+	SIPStatus int
+	TalkSec   int
+	IsTouched bool
 	// IsTestNumber: the number was on the list of test numbers when the
 	// attempt was placed. History; a later delisting does not change it.
 	IsTestNumber bool
-	LeadIntent   LeadIntent
-	LeadNotes    string
-	StartedAt    time.Time
-	FinishedAt   *time.Time
+	// LeadIntent is the effective lead: the one the flow declared, or what a
+	// verdict left of it.
+	LeadIntent LeadIntent
+	LeadNotes  string
+	// DeclaredLeadIntent, LeadVerdict and LeadVerdictReason are set only on an
+	// attempt whose lead a text model was owed to judge (design 10 section
+	// 11.1): the flow's intent, kept apart, the verdict and its reason.
+	DeclaredLeadIntent LeadIntent
+	LeadVerdict        LeadVerdict
+	LeadVerdictReason  string
+	StartedAt          time.Time
+	FinishedAt         *time.Time
 }
 
 // Ending is how an attempt ended, as the finish routine takes it.
 type Ending struct {
 	Outcome     Outcome
 	HangupCause string
-	TalkSec     int
+	// SIPStatus is the far end's final SIP status, kept on the attempt; 0 for
+	// none (an ending with no CDR never has one).
+	SIPStatus int
+	TalkSec   int
 	// EndedAt is when the call ended; the retry is measured from it.
 	EndedAt time.Time
 }
@@ -75,10 +91,16 @@ type Finished struct {
 	// IsRevision: the attempt was already FINISHED and a fuller CDR replaced
 	// its outcome.
 	IsRevision bool
+	// PreviousOutcome is the outcome a revision replaced; empty unless
+	// IsRevision.
+	PreviousOutcome Outcome
 	// ContactStatus and NextAttemptAt are the contact as the routine left it.
 	ContactStatus ContactStatus
 	NextAttemptAt *time.Time
 	// SettleReason is the rule that decided ContactStatus, for the log; empty
 	// when the routine left the contact alone (a revision of an older attempt).
 	SettleReason SettleReason
+	// IsLeadJudgementOwed: this finish made the attempt's lead one a text model
+	// is to judge (its verdict is PENDING), so the judge is to be woken.
+	IsLeadJudgementOwed bool
 }

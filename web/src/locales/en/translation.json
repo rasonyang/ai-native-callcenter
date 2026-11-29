@@ -146,6 +146,7 @@
       "DIRECTION_REQUIRED": "A number must take calls, place them, or both.",
       "DUPLICATE_DAY": "A weekday is listed twice.",
       "EMPTY": "Required.",
+      "EXPORT_WINDOW_TOO_LONG": "An export covers at most {{maxMonths}} calendar months; narrow the date range.",
       "EXTENSION_RANGE_INVERTED": "The extension range ends before it starts; fix AICC_EXTENSION_RANGE.",
       "FLOW_REQUIRED": "A number callers can reach needs the flow it answers with.",
       "INVALID": "Not a valid value.",
@@ -456,6 +457,18 @@
   "cdr": {
     "hint": "Every finished call, newest first.",
     "filterNumber": "Number…",
+    "filterNumberHint": "Either end's number, or a whole call ID to open that call",
+    "filterFrom": "From number…",
+    "filterTo": "To number…",
+    "startDate": "Start date",
+    "startDateIn": "Start date ({{zone}})",
+    "firstDay": "First day",
+    "lastDay": "Last day",
+    "billedFilter": "Billed (s)",
+    "billedMin": "Billed at least, in seconds",
+    "billedMax": "Billed at most, in seconds",
+    "min": "min",
+    "max": "max",
     "allStatuses": "All statuses",
     "statuses": {
       "ANSWERED": "Answered",
@@ -470,8 +483,18 @@
     "journey": "Journey",
     "status": "Status",
     "duration": "Duration",
+    "billed": "Billed",
     "noCalls": "No calls match.",
     "pageOf": "Page {{page}} of {{pages}} · {{total}} calls",
+    "totals_one": "{{calls}} call · {{billed}} billed ({{seconds}} s)",
+    "totals_other": "{{calls}} calls · {{billed}} billed ({{seconds}} s)",
+    "export": {
+      "start": "Export",
+      "running": "Exporting…",
+      "hint": "Every call the filters select, as a CSV file: the whole set, not this page.",
+      "needsRange": "Choose a start date range to export.",
+      "failed": "Export failed: {{reason}}"
+    },
     "legs": {
       "TRUNK": "Trunk",
       "DIALING": "Dialing",
@@ -510,7 +533,10 @@
       "HUMAN_AGENT": "Agent"
     },
     "noRecord": "No call record",
-    "noRecordHint": "This call has no record in the ledger. Calls that never reached the switch, such as a skipped number, leave none."
+    "noRecordHint": "This call has no record in the ledger. Calls that never reached the switch, such as a skipped number, leave none.",
+    "callIdCopyFailed": "Call ID not copied: open the call to copy it",
+    "callNotFound": "No call has the ID {{callId}}. The list below is not filtered by it.",
+    "callLookupFailed": "Could not look up call {{callId}}: {{reason}}"
   },
   "callbacks": {
     "hint": "Promises the bot made on the phone. Claim one before you ring.",
@@ -788,6 +814,7 @@
     "off": "Off",
     "on": "On",
     "isCallerFirst": "Listen before opening (outbound)",
+    "isOfferInOpening": "Lead only after the opening is heard",
     "alwaysAllowed": "Always allowed",
     "builtinTool": "Built in — implemented by the platform, no HTTP call",
     "builtin": {
@@ -1061,6 +1088,7 @@
       "REJECTED": "Rejected",
       "UNKNOWN": "Unknown",
       "TRANSIENT": "Network error",
+      "LINE_REJECTED": "Line rejected",
       "ORIGINATE_FAILED": "Could not place",
       "INVALID_NUMBER": "Invalid number",
       "DNC_SKIPPED": "Skipped (do not call)"
@@ -1070,6 +1098,7 @@
     },
     "startedAt": "Started",
     "hangupCause": "Hangup cause",
+    "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "Talk time",
     "call": "Call",
     "openCall": "Open call",
@@ -1147,7 +1176,7 @@
       "backoffBase": "Network error: first wait (seconds)",
       "backoffFactor": "Network error: growth factor",
       "backoffCap": "Network error: longest wait (seconds)",
-      "backoffHint": "Network errors and failed placements wait base times factor for each failure so far, up to the longest wait.",
+      "backoffHint": "Network errors, line rejections and failed placements wait base times factor for each failure so far, up to the longest wait.",
       "lockedHint": "Locked while the campaign is running or paused. Only maximum concurrent calls, calling window and retry policy can change.",
       "finishedHint": "A finished campaign cannot be changed.",
       "saved": "Saved."
@@ -1155,7 +1184,7 @@
     "import": {
       "open": "Import contacts",
       "title": "Import contacts",
-      "hint": "Choose a CSV file or an Excel workbook. It is read in this browser and sent in requests of at most {{max}} rows. A number already on the campaign is reported as a duplicate, never added twice.",
+      "hint": "Choose a CSV file or an Excel workbook. It is read in this browser and sent in requests of at most {{max}} rows. A number already on the campaign is reported as a duplicate, never added twice. The first row is a header: a column headed 手机号 (or number) is enough, and other columns are ignored unless the campaign's flow reads them. A file edited in Excel can be saved as .xlsx and imported as it is.",
       "file": "CSV or Excel file",
       "choose": "Choose file",
       "noFile": "No file chosen.",
@@ -1221,7 +1250,10 @@
         "SLOT_UNKNOWN": "The flow does not read a field called {{detail}}.",
         "SLOT_TOO_LONG": "The value of {{detail}} is longer than 256 characters.",
         "ROW_SHAPE": "Wrong number of columns (found/expected {{detail}}); not sent."
-      }
+      },
+      "template": "Download template",
+      "templateNumber": "number",
+      "templateFile": "{{name}}-template.csv"
     }
   },
   "routeError": {

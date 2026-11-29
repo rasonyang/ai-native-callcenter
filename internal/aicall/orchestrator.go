@@ -174,6 +174,11 @@ type OrchestratorConfig struct {
 	// because the model session is opened after that and can fail. Nil means
 	// nobody is watching.
 	AnnounceBotSession func(callID, flowID uuid.UUID)
+	// OnProviderSessionCounted tells campaign admission that a call's
+	// provider session start was just counted on the rate meter, so the leg
+	// leaves the dialer's unstarted term for the counts the rules already
+	// read (#640). Nil means nobody is watching.
+	OnProviderSessionCounted func(callID uuid.UUID)
 	// Backend runs flows' declarative HTTP tools: the deployment's base URL,
 	// its outbound host policy and its connection pool, shared by every call.
 	// Nil leaves those tools without a backend, so each call of one fails.
@@ -490,6 +495,9 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		log.Info("the call ended while its session start waited for the provider's session window")
 		return nil
 	}
+	if counted := o.cfg.OnProviderSessionCounted; counted != nil {
+		counted(ledgerCallID)
+	}
 	model, err := o.cfg.Sessions(profile, log)
 	if err != nil {
 		return fmt.Errorf("no %s provider: %w", profile.Name, err)
@@ -504,6 +512,10 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 
 	sessionCfg := o.sessionConfig(sessionConfigFor(spec, runtime, language), actions.isArmed, log)
 	sessionCfg.OnCutAcknowledged = actions.onCutAcknowledged
+	// Only to label and add up cuts (#626): where a cut fell, and the
+	// campaign its call's tally belongs to.
+	sessionCfg.IsClosingLine = actions.isClosingLine
+	sessionCfg.CampaignID = actions.campaignID
 	// Listen before opening only on a call this platform placed to a customer:
 	// on an inbound or internal call the caller expects to be greeted, and a
 	// flow that serves both keeps its field (#594).
@@ -787,7 +799,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				if out, ok := claims.takeCueOutcome(); ok {
 					o.reportClaimCueOutcome(out, event.Turn, event.IsInterrupted, log)
 				}
-				actions.onTurnDone(event.Turn, event.IsInterrupted, event.HasAudio)
+				actions.onTurnEnd(event)
 				wall.onTurnDone(event.Turn, event.IsInterrupted, runtime)
 				// After the claim watch and the wall: both note a tool-call turn
 				// as one whose reply is a tool's, which a quiet close undoes.
@@ -1077,15 +1089,17 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		// timing and the words of the caller utterance it answers (#612,
 		// lead_guard.go), before anything runs. Refused, it is a conversation;
 		// under guard A the opening is said again once the refusal is answered,
-		// as on a cut the wait settled.
+		// as on a cut the wait settled, and under the offer rule (#715) on its
+		// budget of two.
 		var isRefused bool
-		output, replay, isRefused = o.refusesInterest(event, &guard.interest, session, runtime, actions, log)
+		var replays int
+		output, replay, replays, isRefused = o.refusesInterest(event, &guard.interest, session, runtime, actions, log)
 		if !isRefused {
 			output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
 			break
 		}
 		if replay != nil {
-			defer o.sayOpeningAgain(replay, session, runtime, actions, log)
+			defer o.sayOpeningAgainWithin(replay, replays, session, runtime, actions, log)
 		}
 	default:
 		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
@@ -2060,8 +2074,16 @@ func (o *Orchestrator) refusesOnCut(event Event, session *Session, runtime *flow
 // the call is still in its entry phase, no ending is armed or under way, and the
 // opening has not been said again this call.
 func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtime, actions *callActions) bool {
+	return o.canSayOpeningAgainWithin(session, runtime, actions, 1)
+}
+
+// canSayOpeningAgainWithin is canSayOpeningAgain on a budget of replays per
+// call (Session.SayOpeningAgainWithin): the opening has been said again fewer
+// times than that.
+func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.Runtime, actions *callActions,
+	budget int) bool {
 	return runtime.Engine().NodeID() == runtime.Engine().Spec().InitialNode &&
-		!actions.IsEndingUnderway() && !session.isOpeningSaidAgain()
+		!actions.IsEndingUnderway() && session.openingReplayCount() < budget
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,
@@ -2071,6 +2093,13 @@ func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtim
 // way, and only once per call.
 func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
+	o.sayOpeningAgainWithin(cut, 1, session, runtime, actions, log)
+}
+
+// sayOpeningAgainWithin is sayOpeningAgain on a budget of replays per call:
+// one, or maxOfferReplays for the lead guard's offer rule (#715).
+func (o *Orchestrator) sayOpeningAgainWithin(cut *openCut, budget int, session *Session, runtime *flow.Runtime,
+	actions *callActions, log *slog.Logger) {
 
 	if runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode || actions.IsEndingUnderway() {
 		log.Info("the opening was cut, but the call has moved on; not said again",
@@ -2078,5 +2107,5 @@ func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *
 		session.clearOpeningOwed()
 		return
 	}
-	session.SayOpeningAgain(cut)
+	session.SayOpeningAgainWithin(cut, budget)
 }

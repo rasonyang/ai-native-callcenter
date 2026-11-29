@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // AICC_TIME_ZONE resolves in an image with no zoneinfo
 	"unicode"
 	"unicode/utf8"
 
@@ -93,8 +95,9 @@ type Config struct {
 	// OverflowHold is how long an answered outbound call waits for a bot slot
 	// before it is hung up as OVERFLOW (AICC_OVERFLOW_HOLD). 0 waits not at all.
 	OverflowHold time.Duration
-	// TrunkBreakerCount is how many consecutive TRANSIENT or ORIGINATE_FAILED
-	// attempts pause a campaign as TRUNK_FAILURE (AICC_TRUNK_BREAKER_COUNT).
+	// TrunkBreakerCount is how many consecutive TRANSIENT, LINE_REJECTED or
+	// ORIGINATE_FAILED attempts pause a campaign as TRUNK_FAILURE
+	// (AICC_TRUNK_BREAKER_COUNT).
 	TrunkBreakerCount int
 	// ProviderBreakerCount is how many consecutive answered calls ending
 	// BOT_FAILED pause a campaign as PROVIDER_FAILURE
@@ -211,6 +214,14 @@ type Config struct {
 	// DefaultCountryCode is the built-in 1, which aicc doctor checks against
 	// the do-not-call list (dnc_country_code).
 	IsDefaultCountryCodeSet bool
+	// TimeZone (AICC_TIME_ZONE) is the deployment's own time zone, one IANA
+	// name for every reader: the call-record export dates each call in it, and
+	// the listing names it so that a client turns a calendar day into the same
+	// window. UTC when unset. Never "Local", which would be the host's zone
+	// and differ between a container and a laptop. Nil only in a Config built
+	// by hand (tests), which reads as UTC (Location).
+	TimeZone    *time.Location
+	timeZoneErr error // an unknown name, refused by validate
 	// OutboundDialForm (AICC_OUTBOUND_DIAL_FORM) is how the campaign dialer
 	// writes a number to the trunk: E164 (default), E164_NO_PLUS or NATIONAL.
 	// The bot's take_message writes a callback number in it too.
@@ -313,6 +324,20 @@ type Config struct {
 	// IsWrapUpDraftEnabled turns the AI draft of after-call work on or off
 	// when the text model is configured and live transcription is enabled.
 	IsWrapUpDraftEnabled bool
+	// IsLeadJudgeEnabled turns the judging of campaign leads on or off when
+	// the text model is configured (design 10 section 11.1): after a campaign
+	// call the bot handled alone ends with a lead LeadJudgeIntents lists, the
+	// model reads its transcript and its verdict decides the lead, and the
+	// call's webhook delivery waits for it. It needs the caller's words in the
+	// bot phase's transcript, so it is off too when
+	// AICC_PROVIDER_TRANSCRIBE_MODEL is "off"; it does not need live
+	// transcription of the human phase.
+	IsLeadJudgeEnabled bool
+	// LeadJudgeIntents (AICC_LEAD_JUDGE_INTENTS) are the declared leads the
+	// judge reads: HIGH, MEDIUM or both, in the order written. A call whose
+	// lead is not listed is finished as with the judge off. HIGH unless set.
+	LeadJudgeIntents    []string
+	leadJudgeIntentsErr error
 
 	// Recordings. Backend FS keeps files where the switch wrote them;
 	// S3 uploads them to any S3-compatible store and clears the local spool.
@@ -493,6 +518,8 @@ func Load() (Config, error) {
 	dialForm, dialFormErr := phonenum.ParseDialForm(env("AICC_OUTBOUND_DIAL_FORM", ""))
 	outboundHeaders, outboundHeadersErr := ParseOutboundSIPHeaders(env(outboundHeadersVar, ""))
 	outboundHours, outboundHoursErr := ParseOutboundHours(env("AICC_OUTBOUND_HOURS", DefaultOutboundHours))
+	timeZone, timeZoneErr := ParseTimeZone(env("AICC_TIME_ZONE", DefaultTimeZone))
+	leadJudgeIntents, leadJudgeIntentsErr := ParseLeadJudgeIntents(env("AICC_LEAD_JUDGE_INTENTS", DefaultLeadJudgeIntents))
 	sessionLimit, sessionPeriod, sessionFrom, sessionErrs := envProviderLimit("SESSION")
 	tokenLimit, tokenPeriod, tokenFrom, tokenErrs := envProviderLimit("TOKEN")
 	c := Config{
@@ -553,6 +580,9 @@ func Load() (Config, error) {
 		TextLLMTimeout:                envDuration("AICC_TEXT_LLM_TIMEOUT", DefaultTextLLMTimeout),
 		TextLLMContextChars:           envInt("AICC_TEXT_LLM_CONTEXT_CHARS", DefaultTextLLMContextChars),
 		IsWrapUpDraftEnabled:          envBool("AICC_WRAPUP_DRAFT_ENABLED", true),
+		IsLeadJudgeEnabled:            envBool("AICC_LEAD_JUDGE_ENABLED", true),
+		LeadJudgeIntents:              leadJudgeIntents,
+		leadJudgeIntentsErr:           leadJudgeIntentsErr,
 		IsPostCallTranscribeEnabled:   envBool("AICC_POSTCALL_TRANSCRIBE_ENABLED", false),
 		PostCallTranscribeEndpoint:    env("AICC_POSTCALL_TRANSCRIBE_ENDPOINT", ""),
 		PostCallTranscribeModel:       env("AICC_POSTCALL_TRANSCRIBE_MODEL", "qwen-audio-3.1-asr-flash"),
@@ -582,6 +612,8 @@ func Load() (Config, error) {
 		OutboundCallerID:              env("AICC_OUTBOUND_CLID", ""),
 		DefaultCountryCode:            env("AICC_DEFAULT_COUNTRY_CODE", "1"),
 		IsDefaultCountryCodeSet:       env("AICC_DEFAULT_COUNTRY_CODE", "") != "",
+		TimeZone:                      timeZone,
+		timeZoneErr:                   timeZoneErr,
 		OutboundDialForm:              dialForm,
 		outboundDialFormErr:           dialFormErr,
 		RecordingBackend:              env("AICC_RECORDING_BACKEND", "FS"),
@@ -807,6 +839,15 @@ func (c Config) validate() error {
 	}
 	if err := ValidateDefaultCountryCode(c.DefaultCountryCode); err != nil {
 		errs = append(errs, err)
+	}
+	if c.timeZoneErr != nil {
+		errs = append(errs, c.timeZoneErr)
+	}
+	// Refused whether or not the judge is on: a list that does not parse must
+	// not fall back to the default, or a deployment that meant to judge MEDIUM
+	// too would judge HIGH alone with nothing to say so.
+	if c.leadJudgeIntentsErr != nil {
+		errs = append(errs, c.leadJudgeIntentsErr)
 	}
 	if c.outboundDialFormErr != nil {
 		errs = append(errs, c.outboundDialFormErr)
@@ -1116,6 +1157,72 @@ func (c Config) TranscribeProviderName() string {
 		return c.TranscribeProvider
 	}
 	return c.Provider
+}
+
+// DefaultLeadJudgeIntents is AICC_LEAD_JUDGE_INTENTS when it is unset: the
+// judge reads HIGH leads alone. HIGH,MEDIUM is what v0.9.2 judged.
+const DefaultLeadJudgeIntents = "HIGH"
+
+// LeadJudgeableIntents are the values AICC_LEAD_JUDGE_INTENTS accepts: the
+// declared leads a text model can read at all. They mirror campaign.LeadHigh
+// and campaign.LeadMedium (campaign.IsLeadJudgeable); config does not import
+// campaign.
+func LeadJudgeableIntents() []string { return []string{"HIGH", "MEDIUM"} }
+
+// ParseLeadJudgeIntents reads AICC_LEAD_JUDGE_INTENTS: a comma-separated list
+// of HIGH and MEDIUM, each at most once, written in capitals as the API writes
+// a lead intent. Whitespace around an item is ignored and the order written is
+// kept. A list with no item, an empty item (a leading, trailing or doubled
+// comma), an unknown value and a repeated one are each an error: the judge is
+// turned off with AICC_LEAD_JUDGE_ENABLED=false, not with an empty list.
+func ParseLeadJudgeIntents(raw string) ([]string, error) {
+	const name = "AICC_LEAD_JUDGE_INTENTS"
+	accepted := LeadJudgeableIntents()
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("%s must list HIGH, MEDIUM or both, got %q; "+
+			"AICC_LEAD_JUDGE_ENABLED=false turns the judge off", name, raw)
+	}
+	var out []string
+	for item := range strings.SplitSeq(raw, ",") {
+		item = strings.TrimSpace(item)
+		switch {
+		case item == "":
+			return nil, fmt.Errorf("%s has an empty item in %q (a leading, trailing or doubled comma)", name, raw)
+		case !slices.Contains(accepted, item):
+			return nil, fmt.Errorf("%s must list HIGH, MEDIUM or both, got %q in %q", name, item, raw)
+		case slices.Contains(out, item):
+			return nil, fmt.Errorf("%s names %s twice in %q", name, item, raw)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// DefaultTimeZone is AICC_TIME_ZONE when it is unset.
+const DefaultTimeZone = "UTC"
+
+// ParseTimeZone resolves AICC_TIME_ZONE, an IANA time zone name such as
+// Asia/Shanghai. "Local" is refused: it names whatever zone the host happens
+// to be in, which is not a setting. The zone database is compiled in
+// (time/tzdata), so a name resolves in a container that ships none.
+func ParseTimeZone(name string) (*time.Location, error) {
+	if name == "Local" {
+		return nil, errors.New(`AICC_TIME_ZONE must be an IANA time zone name such as Asia/Shanghai or UTC, got "Local"`)
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("AICC_TIME_ZONE must be an IANA time zone name such as Asia/Shanghai or UTC, got %q", name)
+	}
+	return loc, nil
+}
+
+// Location is the deployment's time zone (TimeZone), UTC when none was
+// loaded.
+func (c Config) Location() *time.Location {
+	if c.TimeZone == nil {
+		return time.UTC
+	}
+	return c.TimeZone
 }
 
 // ValidateDefaultCountryCode accepts empty (unset) or 1 to 3 ASCII digits with

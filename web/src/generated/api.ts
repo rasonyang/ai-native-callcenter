@@ -994,9 +994,35 @@ export interface paths {
         };
         /**
          * Page the ledger
-         * @description Finished calls, newest first, with filters. Unparseable filter values are ignored rather than rejected.
+         * @description Finished calls, newest first (ties by `callId`, newest first), with filters. Unparseable filter values are ignored rather than rejected. `total` and `billSecTotal` are over every call the filters select, not over the page.
          */
         get: operations["listCDRs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cdrs/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export the ledger as a CSV file
+         * @description Every finished call the filters select, as one CSV file: the calls listCDRs pages through for the same filters, in the same order (newest first, ties by `callId`), with no page bound. The window is required and covers at most two calendar months in the deployment's time zone; anything wider is refused before a byte of the file is sent, never cut short.
+         *
+         *     The file is UTF-8 with a byte order mark, so a spreadsheet opens Chinese text as UTF-8, and CRLF line ends. One header row, then one row per call, in these columns: callId, start date, start time, callType, fromNumber, toNumber, status, hangupCause, ringSec, talkSec, billSec, totalSec, campaignId, leadIntent. The start date (YYYY-MM-DD) and start time (HH:MM:SS) are `startedAt` in the deployment's time zone (`CDRList.timeZone`), which their two header names state. Durations are whole seconds as recorded. An absent field is an empty cell.
+         *
+         *     Numbers are written as an operator reads them: a canonical E.164 number of the deployment's default country code is written in national form, without the country code (a Chinese landline with its trunk 0), and every other number as recorded. A number cell starts with a tab, which a spreadsheet keeps as text, so a leading 0 and a long number survive; a cell that would start like a formula (=, +, -, @, a tab or a carriage return) and is not a number gets a leading apostrophe instead. A field holding a comma, a quote or a line break is quoted.
+         *
+         *     The file is streamed as it is read. A failure after the first byte aborts the transfer, so a client sees an incomplete download rather than a shorter file. Needs history:read:all, as listCDRs does.
+         */
+        get: operations["exportCDRs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1934,6 +1960,8 @@ export interface webhooks {
          *     **Concurrency.** At most 4 deliveries are in flight to one subscription at a time, and deliveries are not ordered, so a later revision can arrive before an earlier one.
          *
          *     **Revisions: the last `revision` wins per `callId`.** The first delivery of a call to a subscription is revision 1. If the call's record is later written again (a fuller CDR replacing the first), the receiver is told again. Only a delivery that has never been attempted is replaced in place, so its first attempt already carries the corrected record. Once any attempt has been made (in flight, waiting to retry, delivered or failed), a correction is a new delivery with a new `deliveryId` and the next `revision`; the earlier delivery is not recalled and keeps its own retries. One `deliveryId` always carries one body. A receiver keeps, per `callId`, the delivery with the highest `revision`, and ignores one with a lower `revision` than it already holds whatever order they arrive in. `X-AICC-Webhook-Id` is the deduplication key for a retry of the same delivery, so a receiver that skips a `deliveryId` it has already stored never discards a correction.
+         *
+         *     **A campaign lead waits for its verdict.** On a deployment with a text model configured, a campaign call the bot handled alone that recorded a HIGH or MEDIUM lead is judged after it ends (CampaignLeadVerdict), and its delivery waits for the verdict so the receiver is told the final lead once. The delivery is queued when the call's record is written and held for at most 35 seconds, already carrying `leadVerdict` NOT_JUDGED and the declared lead in `leadIntent` and `declaredLeadIntent`. A verdict that lands within 30 seconds replaces that payload in place and releases it at once, with the lead the verdict left; with no verdict the held payload goes out by itself when the hold ends, and a verdict later than that is discarded, so the record and what the receiver was sent agree. Every other call (no lead, LOW, NONE or DO_NOT_CALL, never answered, handed to an agent, or not a campaign's) is delivered at once, as is every call on a deployment with no text model.
          */
         post: operations["cdrDelivery"];
         delete?: never;
@@ -2784,6 +2812,14 @@ export interface components {
              * @description The campaign this call was placed for. Absent for every other call. Set when the call's record is written (and again when a fuller record replaces it), from the campaign attempt that carries the call's id.
              */
             campaignId?: string;
+            /** @description The lead this campaign call recorded, read from its campaign attempt (CampaignAttempt.leadIntent): after the verdict when the lead was judged. Absent on a call that is no campaign's and on one that recorded no lead. */
+            leadIntent?: components["schemas"]["CampaignLeadIntent"];
+            /** @description The lead the flow recorded, before the verdict. Present only when leadVerdict is. */
+            declaredLeadIntent?: components["schemas"]["CampaignLeadIntent"];
+            /** @description The text model's verdict on the declared lead (CampaignAttempt.leadVerdict). Absent on a call whose lead was not judged. A webhook delivery never carries PENDING: one queued while the verdict is awaited carries NOT_JUDGED and the declared lead, and is replaced by the verdict when it lands in time (webhooks.cdrDelivery). */
+            leadVerdict?: components["schemas"]["CampaignLeadVerdict"];
+            /** @description The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none. */
+            leadVerdictReason?: string;
         };
         /** @description One agent's after-call work for one call. The platform opens it when the call ends — a default disposition, an empty note — and the agent confirms it; isConfirmed is what separates a record somebody looked at from one nobody has. The label is captured at filing time so the record survives later edits to the vocabulary. */
         WrapUp: {
@@ -2810,6 +2846,10 @@ export interface components {
             items: components["schemas"]["CDR"][];
             /** @description Total rows matching the filter, for paging. */
             total: number;
+            /** @description Sum of `billSec` over every call the filter selects, all `total` of them, not over this page. Seconds as recorded; 0 when none was billed. */
+            billSecTotal: number;
+            /** @description The deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset). The same on every answer: the export (exportCDRs) writes each call's start date and time in it, and a client that filters by calendar day turns the day into `from` and `to` in this zone, never its own, so a filtered day and the file exported from it hold the same calls. */
+            timeZone: string;
         };
         /** @enum {string} */
         TranscriptKind: "TEXT" | "TOOL_CALL" | "TOOL_RESULT";
@@ -3570,20 +3610,33 @@ export interface components {
          */
         CampaignContactStatus: "ACTIVE" | "DONE" | "EXHAUSTED" | "INVALID_NUMBER" | "DNC";
         /**
-         * @description How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's.
+         * @description How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE.
          * @enum {string}
          */
-        CampaignOutcome: "ANSWERED" | "BOT_FAILED" | "OVERFLOW" | "NO_ANSWER" | "BUSY" | "REJECTED" | "UNKNOWN" | "TRANSIENT" | "ORIGINATE_FAILED" | "INVALID_NUMBER" | "DNC_SKIPPED";
+        CampaignOutcome: "ANSWERED" | "BOT_FAILED" | "OVERFLOW" | "NO_ANSWER" | "BUSY" | "REJECTED" | "UNKNOWN" | "TRANSIENT" | "LINE_REJECTED" | "ORIGINATE_FAILED" | "INVALID_NUMBER" | "DNC_SKIPPED";
         /**
          * @description The outcomes a campaign may choose to dial again. An answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
          * @enum {string}
          */
-        CampaignRetryOutcome: "NO_ANSWER" | "BUSY" | "REJECTED" | "UNKNOWN" | "TRANSIENT" | "ORIGINATE_FAILED";
+        CampaignRetryOutcome: "NO_ANSWER" | "BUSY" | "REJECTED" | "UNKNOWN" | "TRANSIENT" | "LINE_REJECTED" | "ORIGINATE_FAILED";
         /**
          * @description What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
          * @enum {string}
          */
         CampaignLeadIntent: "HIGH" | "MEDIUM" | "LOW" | "NONE" | "DO_NOT_CALL";
+        /**
+         * @description What the platform's text model said, after a campaign call ended, about the lead the flow recorded. Only a call the bot handled alone that recorded a HIGH or MEDIUM lead is judged, and only on a deployment with a text model configured; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.
+         *
+         *     - PENDING: the call has ended and the verdict is awaited, for at most 30 seconds.
+         *     - CONFIRMED: a callee line states acceptance of the offer in plain words. The declared lead stands.
+         *     - UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays.
+         *     - REFUSED: the callee declined, put it off, or agreed and took it back. The lead becomes NONE.
+         *     - MACHINE: a voicemail prompt, a call assistant, an IVR or a carrier announcement answered. The lead becomes NONE.
+         *     - NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. The lead becomes NONE.
+         *     - NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands.
+         * @enum {string}
+         */
+        CampaignLeadVerdict: "PENDING" | "CONFIRMED" | "UNDECIDED" | "REFUSED" | "MACHINE" | "NO_EVIDENCE" | "NOT_JUDGED";
         /** @enum {string} */
         Weekday: "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN";
         /** @description A wall-clock range [start, end) in the contact's local time. A range whose end is before its start crosses midnight and belongs to the day it starts on (22:00-02:00 on MON runs until 02:00 on TUE). "24:00" is accepted as an end. */
@@ -3598,7 +3651,7 @@ export interface components {
             days: components["schemas"]["Weekday"][];
             ranges: components["schemas"]["CampaignTimeRange"][];
         };
-        /** @description Spacing of the retries of a failure that never reached the customer (TRANSIENT, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec. */
+        /** @description Spacing of the retries of a failure that never reached the customer (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec. */
         CampaignBackoff: {
             /** @default 300 */
             baseSec: number;
@@ -3616,7 +3669,7 @@ export interface components {
             /** @default 14400 */
             capSec?: number;
         };
-        /** @description Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT and ORIGINATE_FAILED follow transientBackoff instead. */
+        /** @description Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead. */
         CampaignIntervalSec: {
             [key: string]: number;
         };
@@ -3879,19 +3932,28 @@ export interface components {
             state: components["schemas"]["CampaignAttemptState"];
             outcome?: components["schemas"]["CampaignOutcome"];
             hangupCause?: string;
+            /** @description The final SIP status the far end ended the call with, such as 402 or 603: the CDR's tech.sipStatus, kept on the attempt. Present only when the switch reported one; a ring this platform cancelled at its ring timeout and a placement failure have none. */
+            sipStatus?: number;
             /** @description Seconds the customer spent in conversation with the bot. A campaign call never reaches an agent, so this is the CDR's botSec plus talkSec, not talkSec alone. */
             talkSec?: number;
             /** @description True when the outcome reached the customer, so it counts against maxAttempts and holds the number from other campaigns for the deployment's frequency window. */
             isTouched: boolean;
             /** @description True when the number was on the list of test numbers at the moment the attempt was placed. History: taking the number off the list later does not change it. */
             isTestNumber: boolean;
+            /** @description The lead the call recorded. On a call whose lead was judged (leadVerdict) it is the lead the verdict left; declaredLeadIntent keeps the one the flow recorded. */
             leadIntent?: components["schemas"]["CampaignLeadIntent"];
             leadNotes?: string;
+            /** @description The lead the flow recorded, as it was before the verdict. Present only when leadVerdict is. */
+            declaredLeadIntent?: components["schemas"]["CampaignLeadIntent"];
+            /** @description The text model's verdict on the declared lead. Absent on an attempt whose lead was not judged. */
+            leadVerdict?: components["schemas"]["CampaignLeadVerdict"];
+            /** @description The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none. */
+            leadVerdictReason?: string;
             /** Format: date-time */
             startedAt: string;
             /**
              * Format: date-time
-             * @description Absent while DIALING.
+             * @description Absent while DIALING. startedAt is the application's clock when the attempt was written and finishedAt the switch's stamp of the call's end (the application's clock for a call that never made a channel), so the two can disagree by the hosts' clock difference, but finishedAt is never reported earlier than startedAt.
              */
             finishedAt?: string;
         };
@@ -5758,15 +5820,22 @@ export interface operations {
                 did?: string;
                 /** @description Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went. */
                 number?: string;
+                /** @description Substring of the caller's number: a call matches when its `fromNumber` contains it. */
                 fromNumber?: string;
-                /** @description RFC 3339 window start. */
+                /** @description Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled. */
+                toNumber?: string;
+                /** @description RFC 3339 window start, inclusive: calls that started at or after it. A client that filters by calendar day takes the day's midnight in the deployment's time zone (`CDRList.timeZone`), as the export does. */
                 from?: string;
-                /** @description RFC 3339 window end. */
+                /** @description RFC 3339 window end, exclusive: calls that started before it. */
                 to?: string;
                 queueId?: string;
                 /** @description Only calls placed for this campaign. */
                 campaignId?: string;
                 agentId?: string;
+                /** @description Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all. */
+                billSecMin?: number;
+                /** @description Only calls whose `billSec` is at most this many seconds (inclusive). */
+                billSecMax?: number;
                 limit?: number;
                 offset?: number;
             };
@@ -5783,6 +5852,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CDRList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    exportCDRs: {
+        parameters: {
+            query: {
+                status?: components["schemas"]["CDRStatus"];
+                did?: string;
+                /** @description Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went. */
+                number?: string;
+                /** @description Substring of the caller's number: a call matches when its `fromNumber` contains it. */
+                fromNumber?: string;
+                /** @description Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled. */
+                toNumber?: string;
+                /** @description RFC 3339 window start, inclusive. Required. A calendar day starts at its midnight in the deployment's time zone (`CDRList.timeZone`). */
+                from: string;
+                /** @description RFC 3339 window end, exclusive. Required, and at most two calendar months after `from` in the deployment's time zone: `from` 2026-12-01T00:00:00+08:00 in Asia/Shanghai allows `to` up to 2027-02-01T00:00:00+08:00. */
+                to: string;
+                queueId?: string;
+                /** @description Only calls placed for this campaign. */
+                campaignId?: string;
+                agentId?: string;
+                /** @description Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all. */
+                billSecMin?: number;
+                /** @description Only calls whose `billSec` is at most this many seconds (inclusive). */
+                billSecMax?: number;
+                /** @description The language of the header row. When absent, the first of en or zh that `Accept-Language` prefers; en otherwise. Only the header row is translated: enum values are written as the API sends them. */
+                language?: "en" | "zh";
+            };
+            header?: {
+                /** @description Read only when `language` is absent: the tag with the highest quality whose primary subtag is en or zh decides the header row's language. */
+                "Accept-Language"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file, named `calls-YYYYMMDD-YYYYMMDD.csv` in `Content-Disposition`: the window's first day and the last day it reaches, in the deployment's time zone, so a window of whole days names the days it holds. */
+            200: {
+                headers: {
+                    /** @description attachment, with the file name. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Answered before any of the file is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];

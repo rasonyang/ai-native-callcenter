@@ -147,7 +147,8 @@ be replaced by one a real trunk rings.
 | case | callee (`scenario.json`) | asserted |
 | --- | --- | --- |
 | C03 | 180, then 486 | `BUSY`, cause `USER_BUSY` |
-| C05 | 180, then 603 | `REJECTED`, cause `CALL_REJECTED` |
+| C05 | 180, then 603 | `REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 603 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 603 |
+| C12 | 402 at 50 ms, before any 180 (number `…17`) | `LINE_REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 0 and `systemFailures` 1, the contact `ACTIVE` with `nextAttemptAt` its end plus the 60 s backoff; CDR `tech.sipStatus` 402 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 402; the callee sent no 180 or 183 |
 | C06 | 180, then 404 | `INVALID_NUMBER`, cause `UNALLOCATED_NUMBER`; contact `INVALID_NUMBER`; no further INVITE |
 | C07 | 180, never answered | `NO_ANSWER`; CANCEL 3.75 to 6 s after the INVITE (the 5 s ring timeout, read on the simulator's monotonic clock); CDR `tech.endedBy` `PLATFORM` and no `tech.sipStatus`; no provider session |
 | C11 | 180, then 487 at 2 s by itself, before the ring timeout (number `…16`) | `NO_ANSWER`, cause `ORIGINATOR_CANCEL`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 487 and `tech.endedBy` `PEER`; the caller sent no CANCEL |
@@ -179,6 +180,16 @@ outcome table reads as `NO_ANSWER` because the leg rang first. C07 is its
 control: there our own CANCEL ends the leg, the cause is `NO_ANSWER`, and the
 CDR's `tech.endedBy` says `PLATFORM` where C11's says `PEER`. A probe whose
 cause is `ORIGINATOR_CANCEL` is held to the same rule (`expectedOutcome`).
+
+C12 (#702) is C05's mirror: the same hangup cause, `CALL_REJECTED`, but from
+the line refusing the call (a carrier's 402 for an account out of credit)
+before any ring, where C05's is a callee's 603 after a 180. The switch folds
+401, 402, 403, 407, 603 and 608 into that one cause, so the outcome table reads
+the final status: 603, or none, is `REJECTED` on `maxAttempts`; any other is
+`LINE_REJECTED`, a system outcome on `maxSystemRetries` and the transient
+backoff, whether or not the leg rang. With the e2e policy it is dialled twice
+and ends `EXHAUSTED` with `attempts` 0 and `systemFailures` 2. A probe whose
+cause is `CALL_REJECTED` is held to the same rule (`expectedOutcome`).
 
 C07's bound is read from the INVITE to the CANCEL on the simulator's
 monotonic clock (`afterInviteMs` on the dialog's `end`, `cancelAfterInviteMs`
@@ -303,7 +314,11 @@ wall clock's reading in each check's text), so a step shows up as the gap
 between the two. Where the wall clock does not step, the two agree.
 
 An attempt's `finishedAt`, a contact's `nextAttemptAt` and the CDR times are
-stamped from the switch's event timestamps instead. The switch follows the
+stamped from the switch's event timestamps instead, with one exception: the
+store never keeps a `finishedAt` earlier than the attempt's `startedAt` (the
+dialer's stamp), so an attempt that ends sooner than the switch's clock is
+behind reads its `startedAt` there, while its `nextAttemptAt` is still the
+switch's end plus the interval (#704). The switch follows the
 kernel's monotonic clock and does not step, so against the VM's wall clock it
 sits at an offset that moves as the wall clock does: on one environment it ran
 0.25 s ahead right after `make e2e-up` and 6.5 s ahead five runs later. A check
@@ -413,6 +428,7 @@ They read the application's metrics (`GET /metrics` on the ops listener,
 | every answered number gets exactly one answered INVITE, and none after it | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
 | bot slots and DID outbound lines back to zero | `aicc_bot_slots{state="IN_USE"\|"RESERVED"}` and `aicc_did_outbound_in_use{did=<each campaign's DID>}` exist and are 0 |
 | every attempt finished exactly once | each attempt appears once in the API, `FINISHED` with an outcome and an end; `aicc_campaign_attempts_total`, which counts a finish when it first commits and never a revision, moved by exactly the attempts, per outcome |
+| no attempt finished before it started | every `FINISHED` attempt of every case, in the API: `finishedAt` (the switch's stamp) at or after `startedAt` (the dialer's), with at least one finished attempt; a failure names the region, case, attempt and call id (#704: C12's refusal ends sooner than the switch's clock may be behind) |
 | every attempt that created a channel has exactly one CDR carrying `campaignId` | the CDRs listed by the campaign's DID (not by campaign, so a row without its campaign id is still found): one per attempt that was placed, each with the campaign's id, also when read by call id; no CDR for a skipped attempt, none the campaign does not own |
 
 The counters move on hand-offs the API does not wait for (the dialer counts a
