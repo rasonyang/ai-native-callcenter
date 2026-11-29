@@ -33,6 +33,12 @@ lifetime and failure behaviour are identical, and it shares no protocol event,
 ever. Decoding is where clients are supposed to differ, and factoring that
 together is the abstraction layer this rule exists to prevent.
 
+A new client passes `Profile.DialBudget()` to `wsconn.Dial` and waits the same
+budget for the provider to confirm the session, as both clients do: that is
+what `AICC_PROVIDER_DIAL_TIMEOUT` sets (#240). A budget of `0` is not refused;
+`wsconn.Dial` silently falls back to its default, so a client that leaves it
+out ignores the setting without a sign.
+
 Two of those shared pieces are worth their own sentence, because they are the
 shape sharing is allowed to take. `pacer` carries frames and names no protocol:
 a client hands it a function that turns a frame into bytes and a function that

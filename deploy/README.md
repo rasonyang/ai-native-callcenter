@@ -174,7 +174,7 @@ just-recreated `aicc_bot` gateway up to 45 seconds to answer again.
 | `recording_storage` | `RECORDING_UPLOAD_FAILED` |
 | `recording_spool` | `RECORDING_SPOOL_NOT_CLEARABLE`, `RECORDING_SPOOL_NOT_SHARED` |
 | `provider_key` | `PROVIDER_KEY_MISSING` |
-| `provider_session` | `PROVIDER_SESSION_FAILED` |
+| `provider_session` | `PROVIDER_SESSION_FAILED`, `PROVIDER_SESSION_SLOW` (a `WARN`, not a failure) |
 | `switch_rtp_range` | `SWITCH_RTP_RANGE_INVALID`, `SWITCH_RTP_RANGE_NARROW` (a `WARN`, not a failure) |
 | `bot_rtp_range` | `BOT_RTP_RANGE_OVERLAPS_SWITCH` |
 | `bot_rtp_ephemeral` | `BOT_RTP_RANGE_EPHEMERAL` (a `WARN`, not a failure) |
@@ -875,6 +875,17 @@ hand instead of pulling it.
   `AICC_BOT_GREETING_MEDIA_WAIT` (`0` waits for the first inbound RTP however
   long, `3s` waits for it or 3 s) so the greeting is asked for only after media
   has started; unset keeps the greeting immediate.
+- **Every AI call fails with `i/o timeout` or `context deadline exceeded`
+  while `aicc doctor` passes now and then.** The session with the provider
+  opens in two steps (the dial and upgrade, then the provider confirming it),
+  each with 3 s, and a slow route to the provider (a proxy, a distant region)
+  can use all of it. `aicc doctor`'s `provider_session` says how long the
+  session took against the 6 s it was given and warns
+  (`PROVIDER_SESSION_SLOW`) past half of that; the log line
+  `provider session did not open within its budget` names it. Fix the route,
+  or set `AICC_PROVIDER_DIAL_TIMEOUT` (1s to 15s, each step): every bot call
+  can wait up to twice that long, in silence, for the provider before the
+  greeting.
 - **A silent caller is prompted too soon or too late.** The dead-air timeout
   (the wait after the bot's last word before the flow gets `NO_INPUT`) is 8 s by
   default; set `AICC_BOT_NO_INPUT_TIMEOUT` (2s to 60s) to change it. The log

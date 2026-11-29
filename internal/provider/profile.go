@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
 )
 
 // sessionStyle is which dialect of the session payload a provider speaks.
@@ -251,6 +252,27 @@ type Profile struct {
 	SessionPeriod time.Duration
 	TokenLimit    int
 	TokenPeriod   time.Duration
+
+	// DialTimeout is the deployment's budget for opening a session
+	// (DialTimeoutSetting): the dial and upgrade, and then the wait for the
+	// provider to confirm the session. Zero is wsconn.DialTimeout. It is not
+	// the vendor's: a slow route to the provider is the deployment's network
+	// (#240).
+	DialTimeout time.Duration
+}
+
+// DialTimeoutSetting is the setting a deployment sets Profile.DialTimeout
+// with. A failure to open a session in time names it, so an operator does not
+// have to read the code to find the budget.
+const DialTimeoutSetting = "AICC_PROVIDER_DIAL_TIMEOUT"
+
+// DialBudget is how long this profile's sessions get to open, each step of
+// it: Profile.DialTimeout, or wsconn.DialTimeout when that is not set.
+func (p Profile) DialBudget() time.Duration {
+	if p.DialTimeout > 0 {
+		return p.DialTimeout
+	}
+	return wsconn.DialTimeout
 }
 
 // QuotaPeriod is the period a quota limit is counted over when none is
@@ -579,6 +601,9 @@ type Override struct {
 	SessionLimit, TokenLimit           int
 	SessionPeriod, TokenPeriod         time.Duration
 	IsSessionLimitSet, IsTokenLimitSet bool
+	// DialTimeout replaces the default budget for opening a session; zero
+	// keeps it.
+	DialTimeout time.Duration
 }
 
 // ProfileFor returns the profile of the provider this deployment runs, with
@@ -622,6 +647,9 @@ func ProfileFor(name string, override Override) (Profile, error) {
 	}
 	if override.IsTokenLimitSet {
 		profile.TokenLimit, profile.TokenPeriod = override.TokenLimit, override.TokenPeriod
+	}
+	if override.DialTimeout > 0 {
+		profile.DialTimeout = override.DialTimeout
 	}
 	if profile.SessionPeriod <= 0 {
 		profile.SessionPeriod = QuotaPeriod

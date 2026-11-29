@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -32,7 +33,7 @@ const (
 	// StartStatusErrorEvent is a provider error event during setup.
 	StartStatusErrorEvent = "ERROR_EVENT"
 	// StartStatusTimeout is a setup the provider never confirmed within the
-	// budget (wsconn.DialTimeout), or a dial that timed out.
+	// budget (Profile.DialBudget), or a dial that timed out.
 	StartStatusTimeout = "TIMEOUT"
 	// StartStatusNetwork is a failure with no answer from the provider to
 	// classify: the dial failed without an HTTP response (name resolution, a
@@ -410,11 +411,15 @@ type Quota struct {
 	// request id: X-Request-Id on the Realtime vendors, X-Tt-Logid on doubao.
 	requestIDHeader string
 	meter           QuotaMeter
+	// dialBudget is how long the session had to open, named with its setting
+	// when it did not open in time.
+	dialBudget time.Duration
 }
 
-// NewQuota builds a session's quota account. meter may be nil.
-func NewQuota(provider, requestIDHeader string, meter QuotaMeter) Quota {
-	return Quota{provider: provider, requestIDHeader: requestIDHeader, meter: meter}
+// NewQuota builds a session's quota account. meter may be nil; dialBudget is
+// the session's Profile.DialBudget.
+func NewQuota(provider, requestIDHeader string, meter QuotaMeter, dialBudget time.Duration) Quota {
+	return Quota{provider: provider, requestIDHeader: requestIDHeader, meter: meter, dialBudget: dialBudget}
 }
 
 // Upgraded reads what the provider answered an accepted upgrade with and
@@ -464,12 +469,19 @@ func (q Quota) Refused(ctx context.Context, log *slog.Logger, upgrade http.Heade
 	attrs := []any{"status", status, "reason", string(reason), "limit", string(limit),
 		"requestId", failure.RequestID, "detail", detail, "error", err}
 	attrs = append(attrs, Handshake{RateLimits: RateLimits(header)}.LogAttrs()...)
-	if reason == StartReasonQuotaExceeded {
+	switch {
+	case reason == StartReasonQuotaExceeded:
 		if q.meter != nil {
 			q.meter.QuotaRefused(limit)
 		}
 		log.Warn("provider refused the session: its quota is spent; campaign admission holds for the refused limit's period", attrs...)
-	} else {
+	case status == StartStatusTimeout:
+		// The budget is a setting, and the one thing an operator can change
+		// about a slow route to the provider (#240).
+		attrs = append(attrs, "budget", q.dialBudget.String(), "setting", DialTimeoutSetting)
+		log.Warn("provider session did not open within its budget; a slow route to the provider needs a longer "+
+			DialTimeoutSetting, attrs...)
+	default:
 		log.Warn("provider session could not be started", attrs...)
 	}
 	return failure

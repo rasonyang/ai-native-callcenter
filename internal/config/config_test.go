@@ -286,6 +286,53 @@ func TestMaxCallDurations(t *testing.T) {
 	}
 }
 
+// AICC_PROVIDER_DIAL_TIMEOUT (#240): unset is today's 3s, the bounds are
+// inclusive, and a value outside them or not a duration stops the application
+// at startup, naming the setting.
+func TestProviderDialTimeout(t *testing.T) {
+	const key = "AICC_PROVIDER_DIAL_TIMEOUT"
+	tests := []struct {
+		name    string
+		value   *string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "unset is 3s", want: 3 * time.Second},
+		{name: "empty is unset", value: ptrTo(""), want: 3 * time.Second},
+		{name: "a value", value: ptrTo("6s"), want: 6 * time.Second},
+		{name: "the lower bound", value: ptrTo("1s"), want: time.Second},
+		{name: "the upper bound", value: ptrTo("15s"), want: 15 * time.Second},
+		{name: "below the bound is refused", value: ptrTo("999ms"), wantErr: true},
+		{name: "above the bound is refused", value: ptrTo("15001ms"), wantErr: true},
+		{name: "zero is refused, there is no off", value: ptrTo("0"), wantErr: true},
+		{name: "negative is refused", value: ptrTo("-3s"), wantErr: true},
+		{name: "a malformed value is refused, not read as the default", value: ptrTo("6"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.value == nil {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			} else {
+				t.Setenv(key, *tt.value)
+			}
+			c, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), key) {
+					t.Fatalf("Load() error = %v, want one naming the setting", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if c.ProviderDialTimeout != tt.want {
+				t.Errorf("got %s, want %s", c.ProviderDialTimeout, tt.want)
+			}
+		})
+	}
+}
+
 func ptrTo[T any](v T) *T { return &v }
 
 func TestParsePeers(t *testing.T) {
@@ -532,6 +579,9 @@ func TestValidate(t *testing.T) {
 			}
 			if tt.cfg.AgentMaxCallDuration == 0 {
 				tt.cfg.AgentMaxCallDuration = DefaultAgentMaxCallDuration
+			}
+			if tt.cfg.ProviderDialTimeout == 0 {
+				tt.cfg.ProviderDialTimeout = DefaultProviderDialTimeout
 			}
 			if tt.cfg.BotMaxCalls == 0 {
 				tt.cfg.BotMaxCalls = 220
