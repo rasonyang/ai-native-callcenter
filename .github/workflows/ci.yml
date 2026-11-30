@@ -80,10 +80,30 @@ jobs:
       # queries. A migration that changed a view without a regenerate left it
       # stale on main, and the next person to run sqlc inherited the
       # diff (#111).
-      - name: sqlc generated code matches the schema
+      #
+      # The pinned sqlc is built from source with cgo, so its binary is kept
+      # between runs under the version the Makefile pins: a new SQLC_VERSION
+      # is a new key and a fresh build. sqlc-check still refuses any binary
+      # whose version is not the pinned one (#755).
+      - name: Pinned sqlc version
+        id: sqlc
         run: |
-          make sqlc-install
-          make sqlc-check
+          echo "version=$(sed -n 's/^SQLC_VERSION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: sqlc binary cache
+        id: sqlc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/sqlc
+          key: sqlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.sqlc.outputs.version }}
+
+      - name: Install sqlc
+        if: steps.sqlc-cache.outputs.cache-hit != 'true'
+        run: make sqlc-install
+
+      - name: sqlc generated code matches the schema
+        run: make sqlc-check
 
       - name: Vet
         run: go vet ./...
@@ -103,6 +123,26 @@ jobs:
       # then could not drop it (#214).
       - name: Lua role
         run: psql "$AICC_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE ROLE aicc_lua NOLOGIN'
+
+      # This server holds nothing that outlives the job, and every database
+      # test creates, migrates and drops a database of its own, all of which
+      # wait on the disk. Durability is what is switched off, never behaviour:
+      # the SQL the tests exercise runs as it does on a deployment. All three
+      # settings take effect on a reload (#755).
+      - name: PostgreSQL without durability
+        run: |
+          psql "$AICC_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          SQL
+          sleep 1
+          for setting in fsync synchronous_commit full_page_writes; do
+            value=$(psql "$AICC_TEST_DATABASE_URL" -At -c "SHOW $setting")
+            echo "$setting=$value"
+            test "$value" = off
+          done
 
       - name: Test
         run: go test -race ./...
