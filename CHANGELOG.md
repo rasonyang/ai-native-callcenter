@@ -30,6 +30,11 @@ carries the one-line installer's files.
 - A flow can set the new `global.isOfferInOpening` (#715); a flow that does
   not is judged as before, and no seeded flow sets it. The lead guard's line
   gains `isOpeningHeard` on every flow.
+- The seeded `campaign_lead_followup` flow closes a call at the first silence
+  (#740), below. A deployment that seeded it earlier keeps its stored copy
+  until it adds the rule to the flow's `global.transitions`, saves and
+  publishes again. No engine change, no setting, no API contract change and
+  no migration.
 - One setting added: `AICC_PROVIDER_DIAL_TIMEOUT` (default `3s`, 1s to 15s,
   #240), below. Unset, nothing changes; a malformed or out-of-range value
   refuses startup. `aicc doctor`'s `provider_session` can now be a `WARN`,
@@ -74,6 +79,21 @@ carries the one-line installer's files.
   say how to write such an opening (thanks @Yshuro).
 
 ### Changed
+
+- **The demo campaign flow ends a silent call at the first silence** (#740).
+  `campaign_lead_followup` now carries a `NO_INPUT` rule in
+  `global.transitions`, `noInput.count GTE 1 → finish`. A callee who answers
+  and never says a word hears the opening line, one dead-air wait
+  (`AICC_BOT_NO_INPUT_TIMEOUT`) and the closing line; before, the bot asked
+  twice whether they were there and closed the call at the third silence. It
+  applies in the middle of the conversation too: a callee who goes quiet after
+  a question is closed the same way, and a lead recorded before the silence
+  stands. A rule in `global.transitions` has always applied in every phase,
+  so any flow can do the same. `docs/flow-authoring.md` has a new section on
+  silence (5.4): when a silence is counted, what starts the count over, what
+  the caller hears, how a phase's own rule and a flow-wide rule combine, and
+  what a flow that calls customers should carry. The wall clock is now
+  section 5.5 and the standing prompt 5.6.
 
 - **The lead judge reads the declared leads a deployment lists** (#723).
   `AICC_LEAD_JUDGE_INTENTS` is a comma-separated list of `HIGH` and `MEDIUM`;

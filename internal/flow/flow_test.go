@@ -3,6 +3,7 @@
 package flow
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -529,6 +530,76 @@ func TestNoInputDefaultDoesNothingWithoutAClosingTarget(t *testing.T) {
 	e := testEngine(t, "en") // plain testFlow: no closingTarget
 	toReport(t, e)
 	silences(t, e, defaultNoInputLimit+2)
+}
+
+// withGlobalNoInputRule adds a flow-wide NO_INPUT rule ahead of the fixture's
+// global transfer rule.
+func withGlobalNoInputRule(t *testing.T, spec, rule string) string {
+	t.Helper()
+	const globalRules = `"transitions": [
+			{"on": "TOOL_RESULT", "tool": "transfer_to_agent",`
+	if !strings.Contains(spec, globalRules) {
+		t.Fatal("the fixture no longer has the global transitions this test extends")
+	}
+	return strings.Replace(spec, globalRules, `"transitions": [
+			`+rule+`,
+			{"on": "TOOL_RESULT", "tool": "transfer_to_agent",`, 1)
+}
+
+// A NO_INPUT rule in global.transitions is the flow's silence limit in every
+// phase (docs/flow-authoring.md 5.4, #740). fire() tries the phase's own rules
+// before the flow-wide ones, and the first whose condition holds wins: a phase
+// rule that holds at a silence takes it, one that does not hold yet leaves it
+// to the global rule, so a phase gets more silence than the limit only by a
+// rule that holds earlier and stays. Priority orders each set, never one
+// against the other.
+func TestAFlowWideNoInputRuleAndAPhaseRule(t *testing.T) {
+	t.Parallel()
+	const global = `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 1},
+				 "target": "handoff"}`
+	for _, tc := range []struct {
+		name       string
+		globalRule string // empty is global
+		phaseRule  string // welcome's own NO_INPUT rule; empty keeps the fixture's
+		inReport   bool   // the silence falls in "report", which has no rule
+		silences   int    // silences that stay before the one that moves
+		want       string
+	}{
+		{name: "a phase with no rule of its own", inReport: true, want: "handoff"},
+		{name: "a phase rule that has not tripped does not hold the limit back",
+			want: "handoff"}, // the fixture's GTE 2 rule
+		{name: "a phase rule that holds at the same silence wins",
+			phaseRule: `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 1},
+				 "target": "farewell"}`,
+			want: "farewell"},
+		{name: "a phase rule wins whatever the global rule's priority",
+			globalRule: `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 1},
+				 "target": "handoff", "priority": -1}`,
+			phaseRule: `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 1},
+				 "target": "farewell", "priority": 5}`,
+			want: "farewell"},
+		{name: "a phase that stays gets more silence than the limit",
+			phaseRule: `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "LT", "value": 3},
+				 "target": "welcome"}`,
+			silences: 2, want: "handoff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rule := cmp.Or(tc.globalRule, global)
+			spec := withGlobalNoInputRule(t, testFlowWithClosing, rule)
+			if tc.phaseRule != "" {
+				spec = withWelcomeNoInputRule(t, spec, tc.phaseRule)
+			}
+			e := testEngineFor(t, spec, "en")
+			if tc.inReport {
+				toReport(t, e)
+			}
+			silences(t, e, tc.silences)
+			if moved := e.OnNoInput(); moved != tc.want {
+				t.Fatalf("silence %d moved to %q, want %q", tc.silences+1, moved, tc.want)
+			}
+		})
+	}
 }
 
 // noInput.count is consecutive, not cumulative: any sign of the caller making

@@ -58,12 +58,12 @@ A revision stored before this check existed may still carry such a key. It keeps
 | `maxTurns` | Bound on tool dispatches for the whole call, against a model that loops. |
 | `closingTarget` | The flow's own goodbye: a **terminal** phase the engine moves to by itself (5.3). |
 | `maxTurnsWithoutTool` | Bound on tool-less replies in one phase (5.3). Requires `closingTarget`. |
-| `maxDurationSec` | The call's wall clock (5.4). Absent means 300, or the deployment's `AICC_BOT_MAX_CALL_DURATION` when that is shorter; otherwise 60 to 3600, and no more than `AICC_BOT_MAX_CALL_DURATION`. There is no off: publishing `0` or a value above that setting is refused. |
+| `maxDurationSec` | The call's wall clock (5.5). Absent means 300, or the deployment's `AICC_BOT_MAX_CALL_DURATION` when that is shorter; otherwise 60 to 3600, and no more than `AICC_BOT_MAX_CALL_DURATION`. There is no off: publishing `0` or a value above that setting is refused. |
 | `isCallerFirst` | Optional, boolean. On a call the platform places to a customer, the bot listens before it speaks: the opening line is played once the callee's own greeting ("hello?") has ended, or a fixed wait has passed, so the bot never talks over it (5.2). Ignored on inbound and internal calls, so a flow that also serves an inbound number stays valid. The wait is a platform constant, not a setting. |
 | `isOfferInOpening` | Optional, boolean. Says the entry phase's `announce`, the call's opening line, carries what the caller must hear before an interest can be recorded: the offer itself, not only a greeting. A tool call that would record `HIGH` or `MEDIUM` is then refused until the caller has heard the opening, or its replay, to its final clause (2.7.1). Requires an `announce` on the entry phase; a flow without one is refused at load. Leave it off when the opening only greets or asks for a minute and the offer comes later in the model's own words. |
 | `toolWaitLine` | The words of the wait line said while a slow HTTP tool runs (2.4.2). Optional, bilingual, said as written, `{slots.x}` allowed; must be a statement. A language left empty keeps that language's default. |
 | `alwaysAllowedTools` | Tools allowed in every phase, so a request for a person is never blocked by the phase. |
-| `transitions` | Rules that apply in every non-terminal phase, after the phase's own. |
+| `transitions` | Rules that apply in every non-terminal phase, after the phase's own. A `NO_INPUT` rule here is the flow's silence limit (5.4). |
 | `apiBaseEnv` | Parsed but has no effect. The backend address is `AICC_BOT_BACKEND_BASE` (`docs/dev-stack.md`), or a tool's own `http.baseUrl` (2.4.1). |
 
 ### 2.3 A phase
@@ -186,7 +186,7 @@ The mock backend's `POST /api/kb/secure-search` is a slow, authenticated backend
 
 A transition has `on`, `tool`, `condition`, `target` and `priority`.
 
-- `on` is `TOOL_RESULT` (a tool ran, whatever its outcome) or `NO_INPUT` (the caller said nothing; a caller turn the engine dropped is not a silence when it was transcribed with words: the model is asked to answer it and no rule fires). Empty matches any event. Nothing else is an event: there is no event for what the caller said, and none for a keypress (see 6).
+- `on` is `TOOL_RESULT` (a tool ran, whatever its outcome) or `NO_INPUT` (the caller said nothing, 5.4; a caller turn the engine dropped is not a silence when it was transcribed with words: the model is asked to answer it and no rule fires). Empty matches any event. Nothing else is an event: there is no event for what the caller said, and none for a keypress (see 6).
 - `tool` narrows a `TOOL_RESULT` rule to one tool. A `NO_INPUT` rule that names a tool is refused at load, because a silence carries no tool.
 - `target` must be an existing phase.
 - Rules are tried in ascending `priority`, equal priorities in declared order, the phase's own rules before the flow-wide ones. The first whose event and condition both hold wins. If none holds, the call stays in the phase and the model tries again, which reads to the caller as being asked again, not as an error.
@@ -209,7 +209,7 @@ Slots are the call's structured state. They live in this application, not in the
 | `<tool>.calls` | How many times that tool has run. |
 | `lastTool`, `turns` | The last tool that ran; the count of tool dispatches. |
 | `<node>.visits` | How many times a phase has been entered. |
-| `noInput.count` | Consecutive silences. Reset by words, a keypress or a tool result. |
+| `noInput.count` | Consecutive silences (5.4). Reset by the caller's words, a keypress or a tool result; not by `record_lead`, a refused tool call or a phase change. |
 | `turnsWithoutTool` | Tool-less replies in the current phase (5.3). |
 
 A tool result that changes what the current phase's instruction renders from slots re-pins the instruction without a phase change, so an instruction never quotes a superseded value.
@@ -280,7 +280,7 @@ A built-in's refusal is a conversation, not an error. When a queue is closed the
 }
 ```
 
-- **When it is recorded.** Every time the call enters the phase, on a campaign call: a tool's transition, a `NO_INPUT` rule, the guards that move the call to `closingTarget` or `fallbackTarget` (5.3), the time limit (5.4), and the initial phase when the call starts. A phase entered twice records twice. Returning to a phase after a transfer the switch never ran (2.7, `transfer_to_agent`) is not entering it and records nothing.
+- **When it is recorded.** Every time the call enters the phase, on a campaign call: a tool's transition, a `NO_INPUT` rule, the guards that move the call to `closingTarget` or `fallbackTarget` (5.3), the time limit (5.5), and the initial phase when the call starts. A phase entered twice records twice. Returning to a phase after a transfer the switch never ran (2.7, `transfer_to_agent`) is not entering it and records nothing.
 - **Last write wins.** A declared lead is one more write to the same lead `record_lead` writes, in the order things happened: entering a phase that declares a lead replaces what the model recorded before. The reverse does not hold: while the call is in a phase that declares a lead, the model's `record_lead` is refused (`ok` is `0`, nothing is written, an Info line `lead refused: the phase declares its own` is logged), so a stray call cannot overwrite the outcome the phase stands for. `record_lead` stays in the tool list, and a phase without a declared lead accepts it as ever. The phase judged is the one the call is in when the tool is dispatched, not the one the response was made in: a `record_lead` ahead of the move in the same response is written and then replaced on entry, one after a move into a declared phase is refused, and one after a move out of it is accepted. Inside one response the tools are taken in order, as for phase moves.
 - **Same effect as the tool.** It is stored on the attempt exactly as a `record_lead` call would store it; the side effects still run once, from the final value, when the call ends (`DO_NOT_CALL` to the do-not-call list, `HIGH` one callback).
 - **`notes`** is rendered from the slots when the phase is entered, in the call's language, then trimmed and cut to 1000 characters. It may be left out, and a rendering that comes out empty records empty notes.
@@ -348,7 +348,7 @@ Do not spend flow text on these.
 - **Hint steering.** When a transition fires, the tool result the model receives carries the new phase's instruction as `hint`, which replaces anything the tool would have said. The model reads it as something it just learned.
 - **Queue names.** `transfer_to_agent`'s `queue` argument is an enum of real queues, so the model cannot invent one. A phase instruction may still tell it which queue fits (`novanet_support` names `support-en` and `support-zh`).
 - **A slow tool.** The wait line (2.4.2) is said when an HTTP tool runs past a second.
-- **Dead air and loops.** Section 5.
+- **Dead air and loops.** Section 5; silence is 5.4.
 
 ## 4. Patterns for a business that is not simple
 
@@ -522,7 +522,7 @@ An HTTP tool is bounded by its `timeoutMs` (5 seconds by default, 10 at most) an
 
 2. **Call back.** When the work cannot finish during the call, tell the caller they will be called back and use `take_message`, which records an open callback an agent works later. Say so in the phase instruction, and offer the same when a tool fails twice.
 
-The wait line (2.4.2) covers a tool that runs past a second; it is a bridge over a few seconds, not a reason to write a slow tool. Do not rely on the caller waiting through silence. `NO_INPUT` fires after the dead-air timeout (`AICC_BOT_NO_INPUT_TIMEOUT`, 8 seconds by default), and `maxDurationSec` (5.4) still runs.
+The wait line (2.4.2) covers a tool that runs past a second; it is a bridge over a few seconds, not a reason to write a slow tool. Do not rely on the caller waiting through silence. `NO_INPUT` fires after the dead-air timeout (5.4: `AICC_BOT_NO_INPUT_TIMEOUT`, 8 seconds by default), and `maxDurationSec` (5.5) still runs.
 
 ### 4.4 Risky operations
 
@@ -666,7 +666,7 @@ On the Realtime engines (openai, grok, qwen, gateway), a line in a phase the cal
 - When nothing needs to follow the line, make the phase terminal and append the goodbye to its `announce`. A terminal phase's line entered through a tool travels in the tool's result, not in a turn of its own, and was said verbatim on all six follow-up live calls of #351.
 A deployment whose provider cannot be cued by text (doubao) refuses to **publish** a flow whose terminal phases have no `announce` (422 `TERMINAL_ANNOUNCE_REQUIRED`, naming the phases). Loading is unaffected. Writing an `announce` on every terminal phase makes a flow portable.
 
-### 5.3 Closing phases and the two guards
+### 5.3 Closing phases and their guards
 
 Rule for a closing phase (`docs/design/02-ai-voice.md` §6): after "anything else?", a decline ("no", "that's all") means call `hangup` (`reason` `CALLER_DECLINED_MORE_HELP`) without asking a second time; a follow-up or a new request is handled normally; a request to repeat is honoured. Write it into the phase instruction, as `plan_change`'s `submitted` does. Say what is *not* a decline as well: an acknowledgement or filler ("okay", "um", "嗯", "好的") or an utterance the model did not catch. On a live qwen call a caller's "嗯" before a follow-up question, cut off as a turn of its own by the server VAD, was taken as a decline and the call was hung up; one sentence in the instruction ("only a clear decline ends the call; a filler or something you did not catch is not one, ask what else they need") fixed it.
 
@@ -681,19 +681,77 @@ A model-spoken goodbye followed by `hangup` is unreliable ("say the closing line
 
 The engine cannot see a caller's decline, only tool results and silence, so three guards back the rule up. All go to `global.closingTarget`, a terminal phase with its own `announce`:
 
-- **Silence.** In a phase where no authored rule can fire on `NO_INPUT`, three consecutive silences move the call to `closingTarget`. A rule you wrote that can fire on `NO_INPUT` in that phase, however it is conditioned, switches this default off for the phase. A caller turn the engine dropped that was transcribed with words is not a silence and is not counted (issue [#448](https://github.com/rasonyang/ai-native-callcenter/issues/448)).
+- **Silence.** In a phase where no authored rule can fire on `NO_INPUT`, three consecutive silences move the call to `closingTarget`. A rule you wrote that can fire on `NO_INPUT` in that phase, the phase's own or one in `global.transitions`, however it is conditioned, switches this default off for the phase. A caller turn the engine dropped that was transcribed with words is not a silence and is not counted (issue [#448](https://github.com/rasonyang/ai-native-callcenter/issues/448)). Section 5.4 covers silence in full, the flow-wide limit included.
 - **Tool-less replies.** `maxTurnsWithoutTool` bounds replies in one phase that follow the caller speaking and make no tool call. When the count exceeds it, the call moves to `closingTarget` after the caller has heard the reply. It resets on a tool call and on any phase change. Set it above the longest tool-less stretch any phase is meant to hold; the seeded flows use 10.
-- **A goodbye with no hangup.** If the model said goodbye in words and made no tool call, its goodbye is the goodbye (issue [#453](https://github.com/rasonyang/ai-native-callcenter/issues/453), after [#147](https://github.com/rasonyang/ai-native-callcenter/issues/147)). That includes a goodbye said in reply to a tool result, whether the tool succeeded or was refused (issue [#630](https://github.com/rasonyang/ai-native-callcenter/issues/630)): only an ending (a `hangup` or another ending tool call in the same reply, or an ending already under way) makes a goodbye one the call is not left on. A goodbye the caller heard to its end, followed by 2 s of caller silence, ends the call; a second such goodbye in a row (no tool call and no other bot turn between them) ends it as soon as it has played, whatever the caller said in between. The caller speaking inside the 2 s, or talking over a goodbye, cancels the rule and the conversation goes on. The call moves to `closingTarget` for the final node and the record, but the target's `announce` is not said and the model is not asked for another goodbye: the caller has just heard one. A flow with no `closingTarget`, a terminal phase without an `announce`, a campaign call and doubao (whose terminal `announce` is otherwise required) are hung up the same way. The 8 s dead-air timer remains as the fallback for what the 2 s did not catch and ends the call the same way. It does not apply to an armed ending or a handover in progress, nor when the caller spoke after the goodbye and the engine dropped their turn with words in it (the model answers them instead, issue [#448](https://github.com/rasonyang/ai-native-callcenter/issues/448)). A goodbye is recognised from the model's words (`FAREWELL` in `internal/aicall/claims.go`): "再见", "祝您…愉快", "我就先不打扰您了", "那就先这样", "I'll let you go", "that's all from me" and the like; a phrase that carries on ("不打扰您的话，我再确认一下", "before I let you go, …", or a goodbye followed by "…，不过先确认一下" / "…, but first …") is not one, and neither is a turn that ends in a question ("感谢您的配合。请问还有其他问题吗？"): the caller is expected to answer, so the call is not hung up on.
+- **A goodbye with no hangup.** If the model said goodbye in words and made no tool call, its goodbye is the goodbye (issue [#453](https://github.com/rasonyang/ai-native-callcenter/issues/453), after [#147](https://github.com/rasonyang/ai-native-callcenter/issues/147)). That includes a goodbye said in reply to a tool result, whether the tool succeeded or was refused (issue [#630](https://github.com/rasonyang/ai-native-callcenter/issues/630)): only an ending (a `hangup` or another ending tool call in the same reply, or an ending already under way) makes a goodbye one the call is not left on. A goodbye the caller heard to its end, followed by 2 s of caller silence, ends the call; a second such goodbye in a row (no tool call and no other bot turn between them) ends it as soon as it has played, whatever the caller said in between. The caller speaking inside the 2 s, or talking over a goodbye, cancels the rule and the conversation goes on. The call moves to `closingTarget` for the final node and the record, but the target's `announce` is not said and the model is not asked for another goodbye: the caller has just heard one. A flow with no `closingTarget`, a terminal phase without an `announce`, a campaign call and doubao (whose terminal `announce` is otherwise required) are hung up the same way. The 8 s dead-air timer remains as the fallback for what the 2 s did not catch and ends the call the same way, unless a `NO_INPUT` rule of the flow fires at that silence: the flow's rules are judged first, so the call moves to the rule's target and its `announce` is said after the model's goodbye (5.4). It does not apply to an armed ending or a handover in progress, nor when the caller spoke after the goodbye and the engine dropped their turn with words in it (the model answers them instead, issue [#448](https://github.com/rasonyang/ai-native-callcenter/issues/448)). A goodbye is recognised from the model's words (`FAREWELL` in `internal/aicall/claims.go`): "再见", "祝您…愉快", "我就先不打扰您了", "那就先这样", "I'll let you go", "that's all from me" and the like; a phrase that carries on ("不打扰您的话，我再确认一下", "before I let you go, …", or a goodbye followed by "…，不过先确认一下" / "…, but first …") is not one, and neither is a turn that ends in a question ("感谢您的配合。请问还有其他问题吗？"): the caller is expected to answer, so the call is not hung up on.
 
 These are backstops for a model that ignores the closing instruction, not the mechanism that normally ends a call. `maxTurns` with `fallbackTarget` is the equivalent backstop for a model that calls tools in a loop.
 
-### 5.4 The wall clock
+### 5.4 Silence
+
+**When a silence is counted.** `NO_INPUT` is the event for a caller who says nothing. The wait for it starts when the caller has heard the bot's last word, at the end of that turn's playback, not when the model finished producing it. Speech from the caller, a keypress or a new bot turn ends the wait; if none comes within `AICC_BOT_NO_INPUT_TIMEOUT` (8 seconds by default, 2 to 60 seconds, no off), the flow gets a `NO_INPUT`. The timeout is one setting for the whole deployment: a flow cannot set its own, so the inbound and the campaign flows of one deployment share it. Each silence logs `dead air` with the timeout in effect (`afterMs`). Not counted: the wait before the opening line on a flow with `isCallerFirst` (5.2), where no timer runs and nothing is transcribed, so the first silence is timed from the end of the opening line; a caller turn the engine dropped that was transcribed with words (the model is asked to answer it, 2.5); a silence while the caller is being put through to a person; and a silence once the time limit (5.5) has been reached, which lets the limit's own ending go at once instead.
+
+**The count.** `noInput.count` is the run of consecutive silences. It starts over at the caller's words (a final transcript with words in it: noise or a blank transcript is nothing), at a keypress, and at a tool result: any tool the phase allows that ran, whatever its outcome. It does not start over at `record_lead`, which is bookkeeping (2.7), at a tool call the phase or a guard refused, at a one-word acknowledgement the platform declined while the bot was speaking (on openai), or at a phase change: a silence that moves the call into another phase carries its count there.
+
+**What the caller hears.** Below the limit the model is cued to check gently that the caller is still there and to repeat the current question briefly. Three cases differ: after a goodbye the model said without calling `hangup` the call is ended with no further line (5.3); after a lookup, transfer or message the model promised and did not make, the cue is about that promise; after an answer whose `hangup` the answer guard refused, the first cue asks only whether anything else is needed (5.3). On doubao, which takes no text cue, nothing is said: the silence is watched again and the next one is counted. At the limit the call moves to the rule's target. A terminal target with an `announce` says it as written, and the call ends once the caller has heard it, so that line is part of the call's length. A terminal target without one gets a short goodbye from the model (doubao refuses to publish such a phase, 5.2). A target that is not terminal is an ordinary phase: its `announce` if it has one, otherwise the cue, and the count goes on there. The flow's rules are judged before the goodbye rule of 5.3, so a silence at the limit moves the call even after a goodbye the model said without `hangup`, and a terminal target then says a second goodbye: its `announce`, or the model's own when it has none.
+
+**The default.** In a phase where no authored rule can fire on `NO_INPUT` (neither the phase's own nor one in `global.transitions`; a rule with no `on` counts, one that names a `tool` does not), the engine closes the call at the third consecutive silence, moving it to `closingTarget`; the first two are cued. A flow with no `closingTarget` is cued at every silence until `maxDurationSec` ends the call (5.5).
+
+**The flow-wide limit.** A `NO_INPUT` rule in `global.transitions` is tried in every phase that is not terminal, so it sets in one place how many silences end the call, and it switches the default off in every phase:
+
+```json
+"global": {
+  "closingTarget": "finish",
+  "transitions": [
+    {"on": "TOOL_RESULT", "tool": "hangup", "target": "finish"},
+    {"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 2}, "target": "finish"}
+  ]
+}
+```
+
+A phase can still have a rule of its own. The engine tries the phase's rules first and the flow-wide ones after them, each set in its own `priority` order (2.5), and the first rule whose condition holds at this silence decides:
+
+- A phase rule that holds at a silence takes it: a phase rule at `GTE 2` into a phase that asks once more wins over the flow-wide `GTE 2` at the second silence.
+- A phase rule that does not hold yet does not hold the flow-wide one back: a phase rule at `GTE 3` under the flow-wide `GTE 2` still ends the call at the second silence. The lower count decides.
+- To give one phase more silences than the limit, write a rule that holds first and stays in the phase (a rule whose `target` is its own phase is an explicit stay, 2.5). Below, the first three silences in `collect_address` are cued, and the fourth falls through to the flow-wide rule:
+
+  ```json
+  "collect_address": {
+    "transitions": [
+      {"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "LT", "value": 4}, "target": "collect_address"}
+    ]
+  }
+  ```
+
+- `priority` orders the rules of one set only: a flow-wide rule never comes before a phase's own, whatever its `priority`.
+- A terminal phase has no rules, and the flow-wide ones do not apply in it.
+
+A `NO_INPUT` rule cannot name a `tool` (2.5).
+
+**A flow that calls customers.** A callee who answers and never says a word (a phone answered in a pocket, a voicemail box recording after its tone, someone who listens and waits) hears the opening line, a prompt after each silence below the limit and the closing line after the last, with a full timeout of silence before each, and all of it is call time. On a flow the platform uses to call customers:
+
+- Keep the count low, in `global.transitions`. The seeded `campaign_lead_followup` closes at the first silence: `{"on": "NO_INPUT", "condition": {"slot": "noInput.count", "op": "GTE", "value": 1}, "target": "finish"}`.
+- Keep the target's `announce` short, a thank-you and a goodbye. It is said in full before the call ends; do not repeat the offer or how to order in it.
+- The engine cannot tell a callee who never spoke from one who went quiet in the middle of the conversation: the same count applies to both, so a limit of 1 also ends a call where the callee is silent after a question. A lead the model recorded before the silence stands; a call that ends before any stance was recorded has no lead, which is not `NONE`.
+- On a flow with `isCallerFirst`, the wait for the callee's greeting is not a silence, so the first silence is timed from the end of the opening line.
+
+**Testing it.** The simulator (8) has a `noInput` step and runs the engine's count and rules exactly; it does not run the timer, the cue or any audio. A callee who never speaks, against the seeded campaign flow:
+
+```json
+{"name": "a callee who never speaks", "lang": "en", "isCampaign": true, "caller": "18688886666",
+ "steps": [{"noInput": true, "expect": {"phase": "finish"}}],
+ "expect": {"path": ["talk", "finish"], "ending": "none", "lead": {"isUnrecorded": true}}}
+```
+
+Below a limit, assert the phase and the count (`{"noInput": true, "expect": {"phase": "collect_address", "slots": {"noInput.count": 1}}}`), and use `repeat` for several silences in a row. Cover a silence in each phase that has a rule of its own, and one after the caller has spoken or a tool has run, where the count starts over.
+
+### 5.5 The wall clock
 
 `maxDurationSec` counts from the moment the bot answers. At 80% a wrap-up line is added to the standing instructions; at 100% the call goes to the number's queue with `reason=SESSION_LIMIT` if that queue is open, otherwise to `closingTarget`. Absent means 300 seconds, not unlimited. Long-running flows (4.3) should keep this in mind. With no open queue and no `closingTarget`, the call gets a plain goodbye and a hangup.
 
 Every call is bounded by the deployment's `AICC_BOT_MAX_CALL_DURATION` (default 300 seconds, at most 3600), the maximum for the part of a call a bot serves. A flow may ask for less, never for more, and cannot turn the limit off: publishing a flow whose `maxDurationSec` is `0` or above that setting is refused with `VALIDATION_FAILED`, and the problem names the setting and its value. A flow that leaves the field out runs at 300 seconds, or at the setting when it is shorter. A revision published before this rule with `0` or a larger value keeps answering and runs at the setting. Behind it, the switch ends the bot's leg 60 seconds after the setting if the platform has not ended the call by then.
 
-### 5.5 Keep the standing prompt short
+### 5.6 Keep the standing prompt short
 
 `persona` and `rules` are part of the standing instructions, which are re-pinned on every phase change, and `{slots.x}` is not rendered in them. Put in them only what holds for the whole call: who the bot is, the spoken style, the languages, and the handful of rules that apply everywhere (spoken output only, never invent numbers, confirm before a transaction). Everything else belongs in a phase instruction, a tool description, or the backend.
 
@@ -855,7 +913,7 @@ A ticket's first `plan_status` is `PROCESSING` with an `eta`; every later one is
   }]}
   ```
 
-  What to cover: the main path, each failure (a tool answering `found: 0` or `ok: 0`, a refused transfer, an unknown queue), silence (`noInput` three times), the turn limits (`repeat` a tool past `maxTurns`; `exchange` past `maxTurnsWithoutTool`), and a tool called in a phase that does not allow it (`isRefused`). The run prints each scenario's phase path and ending, then the phases and phase-local transitions no scenario reached. The reference flow's scenarios (`docs/examples/scenarios/knowledge_support.json`) cover a covered and an uncovered question, a fact found and not found, a plan outside the enum, a question about the caller's own account and a backend that is down, each in en and zh. Seed scenarios live in `internal/seed/scenarios/<flow>.json` (outside the embedded `flows/` directory), and `go test` requires a scenario file per seed flow that reaches every phase.
+  What to cover: the main path, each failure (a tool answering `found: 0` or `ok: 0`, a refused transfer, an unknown queue), silence (`noInput` up to the flow's limit, three by default: 5.4), the turn limits (`repeat` a tool past `maxTurns`; `exchange` past `maxTurnsWithoutTool`), and a tool called in a phase that does not allow it (`isRefused`). The run prints each scenario's phase path and ending, then the phases and phase-local transitions no scenario reached. The reference flow's scenarios (`docs/examples/scenarios/knowledge_support.json`) cover a covered and an uncovered question, a fact found and not found, a plan outside the enum, a question about the caller's own account and a backend that is down, each in en and zh. Seed scenarios live in `internal/seed/scenarios/<flow>.json` (outside the embedded `flows/` directory), and `go test` requires a scenario file per seed flow that reaches every phase.
 
   The simulator checks the flow's logic: transitions, allowlists, slot rendering, built-in results, the guards. It is deterministic, so it cannot tell you what a model would say or whether it would call the tool you scripted; it does not exercise audio, barge-in, playback timing or provider quirks either. Passing it does not verify a call-path change.
 
@@ -895,6 +953,7 @@ A ticket's first `plan_status` is `PROCESSING` with an `eta`; every later one is
 - Does every phase whose instruction, or a global rule, orders a hangup with reason `FLOW_INSTRUCTED` declare `"isFlowHangupAllowed": true`, and no other phase (2.3, 5.3)?
 - On a campaign flow: does every phase a classification moves into, and the call then closes in, declare its `lead` (2.7.1), rather than depend on the model calling `record_lead` in the same response?
 - Is `maxTurnsWithoutTool` above the longest legitimate tool-less stretch?
+- Does the flow say how many silences end the call, with a `NO_INPUT` rule in `global.transitions`, or is the default of three right for every phase (5.4)? On a flow that calls customers: a low count and a short `announce` on its target.
 - Does the flow avoid collecting secrets or digits through the model (6)?
 - Are both languages written, with the same meaning?
 - Did a save list an unknown field? Fix its spelling, or move it where it belongs, rather than delete it: a misspelt `announce` or `isTerminal` is a line or an ending the published flow has been running without (2).
