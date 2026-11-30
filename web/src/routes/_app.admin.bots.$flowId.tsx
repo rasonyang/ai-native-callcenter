@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Play } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Maximize, Minimize, Minus, Play, Plus, RotateCcw } from 'lucide-react'
 
 import { PageHeader } from '@/components/page-header'
 import { Field, Input, RecordDialog } from '@/components/record-dialog'
@@ -596,7 +596,11 @@ const ROW_GAP = 168
 const PAD = 20
 const LABEL_H = 18
 const GLOBAL_DROP = 28
-const MIN_SCALE = 0.6
+const MIN_AUTO_SCALE = 0.6
+const MIN_SCALE = 0.25
+const MAX_SCALE = 3
+const ZOOM_STEP = 0.15
+const WHEEL_ZOOM_SPEED = 0.002
 const LABEL =
   'absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground'
 
@@ -752,35 +756,160 @@ function PhaseGraph({
   // finished below the fold. Scrolling stays for a flow too wide to shrink
   // legibly.
   const box = useRef<HTMLDivElement | null>(null)
-  const [scale, setScale] = useState(1)
-  useEffect(() => {
+  const dialog = useRef<HTMLDialogElement | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [fitScale, setFitScale] = useState(1)
+  const [zoom, setZoom] = useState<number | null>(null)
+  const scale = zoom ?? fitScale
+  const viewAnchor = useRef<{ x: number; y: number; pointer?: { x: number; y: number } } | null>(null)
+  const fullEntry = useRef<{ center: { x: number; y: number }; left: number; top: number; scale: number } | null>(null)
+  const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null)
+  const dragged = useRef(false)
+
+  const fitToViewport = useCallback((el: HTMLDivElement) => {
+    const width = el.clientWidth - 2
+    const height = el.clientHeight - 2
+    return Math.max(MIN_AUTO_SCALE, Math.min(1, width / board.width, height / board.height))
+  }, [board.width, board.height])
+
+  useLayoutEffect(() => {
+    // Expanding the canvas reveals more of the diagram at the same scale.
     const el = box.current
-    if (!el) return
+    if (expanded || !el) return
     const fit = () => {
-      const s = Math.min(
-        1,
-        (el.clientWidth - 2) / board.width,
-        (el.clientHeight - 2) / board.height,
-      )
-      setScale(Math.max(MIN_SCALE, s))
+      if (el.clientWidth > 0 && el.clientHeight > 0) setFitScale(fitToViewport(el))
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [board.width, board.height])
+  }, [expanded, fitToViewport])
 
-  return (
-    <div ref={box} className="h-[620px] overflow-auto rounded-md border bg-background">
-      <div style={{ width: board.width * scale, height: board.height * scale }}>
-        <div
-          className="relative origin-top-left"
-          style={{
-            width: board.width,
-            height: board.height,
-            transform: `scale(${scale})`,
-          }}
-        >
+  useLayoutEffect(() => {
+    const el = box.current
+    const anchor = viewAnchor.current
+    if (!el || !anchor) return
+    if (!expanded && zoom === null && scale !== fitToViewport(el)) return
+    viewAnchor.current = null
+    el.scrollTo(
+      anchor.x * scale - (anchor.pointer?.x ?? el.clientWidth / 2),
+      anchor.y * scale - (anchor.pointer?.y ?? el.clientHeight / 2),
+    )
+    if (expanded && !fullEntry.current) {
+      fullEntry.current = { center: anchor, left: el.scrollLeft, top: el.scrollTop, scale }
+    }
+  }, [expanded, fitToViewport, scale, zoom])
+
+  const changeZoom = useCallback((requestedScale: number, point?: { x: number; y: number }) => {
+    const el = box.current
+    const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, requestedScale))
+    if (!el || nextScale === scale) return
+    const offsetX = point?.x ?? el.clientWidth / 2
+    const offsetY = point?.y ?? el.clientHeight / 2
+    viewAnchor.current = {
+      x: (el.scrollLeft + offsetX) / scale,
+      y: (el.scrollTop + offsetY) / scale,
+      pointer: point,
+    }
+    setZoom(nextScale)
+  }, [scale])
+
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const wheel = (event: WheelEvent) => {
+      const mode = event.deltaMode
+      if (event.ctrlKey || event.metaKey || event.deltaY === 0 || !event.cancelable) return
+      event.preventDefault()
+      const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? el.clientHeight : 1
+      const bounds = el.getBoundingClientRect()
+      changeZoom(scale * Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
+        x: event.clientX - bounds.left - el.clientLeft,
+        y: event.clientY - bounds.top - el.clientTop,
+      })
+    }
+    // Listen at the viewport so we can cancel its native wheel scrolling.
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [changeZoom, expanded])
+
+  // Capture before closing: the dialog viewport has no size after it hides.
+  const rememberCenter = () => {
+    const el = box.current
+    if (!el) return
+    const entry = fullEntry.current
+    // Clamping in the larger viewport can shift the centre even without a pan.
+    if (entry && entry.left === el.scrollLeft && entry.top === el.scrollTop && entry.scale === scale) {
+      viewAnchor.current = entry.center
+      return
+    }
+    viewAnchor.current = {
+      x: (el.scrollLeft + el.clientWidth / 2) / scale,
+      y: (el.scrollTop + el.clientHeight / 2) / scale,
+    }
+  }
+
+  const openPreview = () => {
+    const modal = dialog.current
+    if (!modal) return
+    rememberCenter()
+    modal.showModal()
+    setExpanded(true)
+  }
+
+  const resetView = () => {
+    viewAnchor.current = null
+    const el = box.current
+    setZoom(expanded && el ? fitToViewport(el) : null)
+    if (el) {
+      el.scrollLeft = 0
+      el.scrollTop = 0
+    }
+  }
+
+  const viewport = (
+    <div
+      ref={box}
+      role="region"
+      aria-label={t('bots.graph.label')}
+      tabIndex={0}
+      className={cn(
+        'min-h-0 min-w-0 flex-1 cursor-grab select-none overflow-auto active:cursor-grabbing focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+        expanded && 'overscroll-contain',
+      )}
+      onPointerDown={(event) => {
+        if (event.pointerType !== 'mouse' || event.button !== 0) return
+        dragged.current = false
+        const el = event.currentTarget
+        pan.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop }
+      }}
+      onPointerMove={(event) => {
+        const start = pan.current
+        if (!start || event.pointerId !== start.pointerId) return
+        const dx = event.clientX - start.x
+        const dy = event.clientY - start.y
+        const el = event.currentTarget
+        if (!dragged.current) {
+          if (Math.hypot(dx, dy) < 4) return
+          el.setPointerCapture(event.pointerId)
+          dragged.current = true
+        }
+        el.scrollLeft = start.left - dx
+        el.scrollTop = start.top - dy
+      }}
+      onPointerUp={() => { pan.current = null }}
+      onPointerCancel={() => { pan.current = null }}
+      onLostPointerCapture={() => { pan.current = null }}
+      onPointerLeave={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) pan.current = null
+      }}
+      onClickCapture={(event) => {
+        if (dragged.current && event.detail > 0) event.stopPropagation()
+        dragged.current = false
+      }}
+    >
+      <div style={{ zoom: scale }}>
+        <div className="relative" style={{ width: board.width, height: board.height }}>
           <svg className="absolute inset-0" width={board.width} height={board.height}>
             <defs>
               <marker
@@ -938,6 +1067,76 @@ function PhaseGraph({
           })}
         </div>
       </div>
+    </div>
+  )
+
+  const controlBar = 'flex shrink-0 flex-wrap items-center justify-end gap-1 border-b px-2 py-1'
+  const controls = (
+    <>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomOut')} title={t('bots.graph.zoomOut')} disabled={scale <= MIN_SCALE} onClick={() => changeZoom(scale - ZOOM_STEP)}>
+        <Minus />
+      </Button>
+      <span className="min-w-11 text-center text-xs tabular text-muted-foreground" aria-live="polite">
+        {new Intl.NumberFormat(lang, { style: 'percent' }).format(scale)}
+      </span>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomIn')} title={t('bots.graph.zoomIn')} disabled={scale >= MAX_SCALE} onClick={() => changeZoom(scale + ZOOM_STEP)}>
+        <Plus />
+      </Button>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.reset')} title={t('bots.graph.reset')} onClick={resetView}>
+        <RotateCcw />
+      </Button>
+    </>
+  )
+
+  return (
+    <div className="min-w-0">
+      <div className="flex h-[620px] min-w-0 flex-col overflow-hidden rounded-md border bg-background">
+        <div className={controlBar}>
+          {controls}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="ml-1"
+            aria-label={t('bots.graph.fullScreen')}
+            title={t('bots.graph.fullScreen')}
+            aria-haspopup="dialog"
+            onClick={openPreview}
+          >
+            <Maximize />
+          </Button>
+        </div>
+        {!expanded && viewport}
+      </div>
+      <dialog
+        ref={dialog}
+        aria-label={t('bots.graph.label')}
+        onCancel={rememberCenter}
+        onClose={() => {
+          fullEntry.current = null
+          setExpanded(false)
+        }}
+        className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden overscroll-contain bg-background text-foreground backdrop:overflow-hidden backdrop:overscroll-contain"
+      >
+        <div className="flex h-full flex-col">
+          <div className={controlBar}>
+            {expanded && controls}
+            <form method="dialog" onSubmit={rememberCenter} className="ml-1">
+              <Button
+                type="submit"
+                autoFocus
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('bots.graph.exitFullScreen')}
+                title={t('bots.graph.exitFullScreen')}
+              >
+                <Minimize />
+              </Button>
+            </form>
+          </div>
+          {expanded && viewport}
+        </div>
+      </dialog>
     </div>
   )
 }
