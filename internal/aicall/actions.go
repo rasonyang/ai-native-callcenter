@@ -149,6 +149,16 @@ type callActions struct {
 	// isLineRefused says the one refusal of a hangup made while the line is
 	// owed has been spent (refuseHangupWhileLineOwed).
 	isLineRefused bool
+	// isSilentEnding says the armed ending belongs to a terminal phase with no
+	// line of its own (markSilent, #739): nothing more is said on the call, no
+	// closing line is owed or waited for, and the ending runs once the audio
+	// already queued has played (endOnceHeard), the cap its backstop.
+	// isSilentWatched says that watch has been started. Reset by armAs.
+	isSilentEnding  bool
+	isSilentWatched bool
+	// armings counts the endings armed on this call, so the watch a silent
+	// ending started runs that ending and no later one.
+	armings int
 	// armedGeneration lets a cap timer recognise the action it belongs to, and
 	// retires the timer when the cap is moved.
 	armedGeneration int
@@ -472,6 +482,8 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 	}
 	a.armed = action
 	a.isArmedTransfer = isTransfer
+	a.armings++
+	a.isSilentEnding, a.isSilentWatched = false, false
 	a.armedInTurn = a.session.currentTurn()
 	a.isLineSpoken = false
 	a.isInterrupted = false
@@ -525,6 +537,7 @@ func (a *callActions) runAtCap(generation int) {
 	armed := a.armed
 	isStillArmed := armed != nil && a.armedGeneration == generation
 	isLineSpoken := a.isLineSpoken
+	isSilent := a.isSilentEnding
 	interruptions := a.interruptions
 	if isStillArmed {
 		a.armed = nil
@@ -534,6 +547,9 @@ func (a *callActions) runAtCap(generation int) {
 		return
 	}
 	switch {
+	case isSilent:
+		a.log.Warn("running an armed action at the cap; the audio queued before the call's " +
+			"silent ending had not finished playing")
 	case interruptions >= 2:
 		a.log.Info("the cap frozen at the second interruption ran out; running the armed action",
 			"interruptions", interruptions)
@@ -611,7 +627,9 @@ func (a *callActions) refuseBareHangup() bool {
 	finished, isSpeaking := a.session.audioProgress()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.armed == nil || !a.isInterrupted || a.isHangupRefused ||
+	// A silent ending (markSilent) has no answer to wait for: nothing more is
+	// said on the call.
+	if a.armed == nil || !a.isInterrupted || a.isHangupRefused || a.isSilentEnding ||
 		isSpeaking || finished > a.audioTurnsAtInterrupt {
 		return false
 	}
@@ -735,7 +753,8 @@ func (a *callActions) sayGoodbyeOnHangup() {
 	_, isSpeaking := a.session.audioProgress()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.armed == nil || a.isArmedTransfer || !a.isLineSaidByRule || a.goodbyeTurn != 0 || !isSpeaking {
+	if a.armed == nil || a.isArmedTransfer || a.isSilentEnding || !a.isLineSaidByRule ||
+		a.goodbyeTurn != 0 || !isSpeaking {
 		return
 	}
 	turn := a.session.currentTurn()
@@ -771,6 +790,95 @@ func (a *callActions) isEndingDecided() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.isEndingLocked
+}
+
+// markSilent makes the armed ending a silent one (#739): the call has entered a
+// terminal phase with no line of its own, so no closing line is owed or waited
+// for, and the ending runs once the audio already queued has played
+// (endOnceHeard). It reports whether an ending was armed to mark; with none
+// (the time limit locked one that has already run) there is nothing to run.
+func (a *callActions) markSilent() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.armed == nil {
+		return false
+	}
+	a.isSilentEnding = true
+	a.isLineOwed, a.closingLine = false, ""
+	return true
+}
+
+// unmarkSilent takes markSilent back: the conversation goes on after all,
+// because the transfer the silent ending ran never happened
+// (resumeAfterFailedHandover). An ending armed later waits for its closing
+// line as any other does.
+func (a *callActions) unmarkSilent() {
+	a.mu.Lock()
+	a.isSilentEnding, a.isSilentWatched = false, false
+	a.mu.Unlock()
+}
+
+// isSilent reports whether the armed ending is a silent one (markSilent).
+func (a *callActions) isSilent() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.armed != nil && a.isSilentEnding
+}
+
+// endOnceHeard starts the watch that runs a silent ending (markSilent) once
+// the audio already queued for the caller has played: the turn the ending was
+// decided in, still being generated or not, and any earlier tail
+// (Session.whenPlayedOut). Nothing is muted for it, and nothing after the
+// move is heard (Session.sealAfter), so no line is waited for. The cap is
+// moved out, never earlier, to cover what is queued now plus lineDrainMargin,
+// so a long last turn is not cut off; it stays the backstop. Once per arming;
+// it does nothing when no silent ending is armed.
+func (a *callActions) endOnceHeard() {
+	a.mu.Lock()
+	if a.armed == nil || !a.isSilentEnding || a.isSilentWatched {
+		a.mu.Unlock()
+		return
+	}
+	a.isSilentWatched = true
+	arming := a.armings
+	playout := a.session.queuedPlayout() + lineDrainMargin
+	if due := time.Now().Add(playout); due.After(a.capDue) {
+		a.startCapLocked(playout)
+	}
+	a.mu.Unlock()
+	a.session.whenPlayedOut(func() { a.runSilentEnding(arming) })
+}
+
+// runSilentEnding runs the silent ending endOnceHeard watched for, unless it
+// has run already, by the cap or another path, or another ending was armed
+// since.
+func (a *callActions) runSilentEnding(arming int) {
+	a.mu.Lock()
+	if a.armed == nil || a.armings != arming || !a.isSilentEnding {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the call's closing phase says nothing; running the armed action now that " +
+		"the audio already queued has played")
+	armed()
+}
+
+// runSilentEndingNow runs a silent ending at once, for a moment that says
+// nothing is playing (dead air). Any other armed ending is left to its line.
+func (a *callActions) runSilentEndingNow() {
+	a.mu.Lock()
+	if a.armed == nil || !a.isSilentEnding {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("dead air while the call ends in a phase that says nothing; running the armed action now")
+	armed()
 }
 
 // runArmedNow runs the armed action without waiting for a line, for an ending
@@ -850,10 +958,15 @@ func (a *callActions) disarm() {
 // playback ends when the goodbye's queued audio has drained, which is the
 // goodbye's own playback end (the goodbye's PLAYBACK_DONE is superseded when
 // that turn begins).
+//
+// A silent ending (markSilent) is not run here, nor by a barge-in or an
+// acknowledgement: it has no line to hear, and its own watch runs it once the
+// queue has drained (endOnceHeard), which every playback end implies.
 func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 	a.mu.Lock()
 	isAfterGoodbye := a.goodbyeTurn != 0 && turn > a.goodbyeTurn
-	if a.armed == nil || turn <= a.armedInTurn || (a.isInterrupted && !hasAudio && !isAfterGoodbye) ||
+	if a.armed == nil || a.isSilentEnding || turn <= a.armedInTurn ||
+		(a.isInterrupted && !hasAudio && !isAfterGoodbye) ||
 		(a.isLineOwed && !a.isLineSpoken && !hasAudio) || turn <= a.notLineThrough {
 		a.mu.Unlock()
 		return
@@ -902,7 +1015,9 @@ func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 // there for it.
 func (a *callActions) onTurnDone(turn int, isInterrupted, hasAudio bool) {
 	a.mu.Lock()
-	if a.armed == nil || turn <= a.armedInTurn || isInterrupted ||
+	// A silent ending (markSilent) waits for no line, and its cap was moved
+	// once, for what was queued when its watch began (endOnceHeard).
+	if a.armed == nil || a.isSilentEnding || turn <= a.armedInTurn || isInterrupted ||
 		(a.isLineOwed && !hasAudio) {
 		a.mu.Unlock()
 		return
@@ -1121,7 +1236,9 @@ func (a *callActions) onBargeIn(cut Event) {
 		a.log.Info("the caller spoke over the goodbye; the answer to them is played",
 			"unplayedMs", unplayed.Milliseconds())
 	}
-	if a.armed == nil {
+	if a.armed == nil || a.isSilentEnding {
+		// A silent ending (markSilent) has no line to cut: the flush has
+		// emptied the queue, and its watch runs it (endOnceHeard).
 		a.mu.Unlock()
 		return
 	}
@@ -1189,7 +1306,7 @@ func (a *callActions) onBargeIn(cut Event) {
 // it runs on its own, as it does from the cap's timer.
 func (a *callActions) onCutAcknowledged(cut Event) {
 	a.mu.Lock()
-	if a.armed == nil || cut.Turn == 0 || cut.Turn <= a.armedInTurn {
+	if a.armed == nil || a.isSilentEnding || cut.Turn == 0 || cut.Turn <= a.armedInTurn {
 		a.mu.Unlock()
 		return
 	}

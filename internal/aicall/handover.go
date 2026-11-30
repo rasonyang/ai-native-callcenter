@@ -231,6 +231,10 @@ func (o *Orchestrator) resumeAfterFailedHandover(failed failedHandover, session 
 	actions.isHandingOver = false
 	actions.isEndingLocked = false
 	actions.mu.Unlock()
+	// A transfer into a closing phase with no line of its own sealed the call
+	// (#739); the conversation goes on, and the model is about to be asked.
+	actions.unmarkSilent()
+	session.unseal()
 	session.hush(false)
 	log.Info("transfer never ran; the conversation goes on",
 		"queue", failed.queue.Name, "node", runtime.Engine().NodeID())

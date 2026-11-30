@@ -39,6 +39,17 @@ carries the one-line installer's files.
   #240), below. Unset, nothing changes; a malformed or out-of-range value
   refuses startup. `aicc doctor`'s `provider_session` can now be a `WARN`,
   `PROVIDER_SESSION_SLOW`.
+- **Behaviour change: a terminal phase without an `announce` says nothing**
+  (#739). A terminal phase says its `announce` and nothing else. A move into
+  one without an `announce` no longer asks the model for a turn: the caller
+  hears what the bot was already saying, and the call then ends, with no
+  goodbye or hand-over line of the model's own. The same holds when such a
+  phase is the flow's `closingTarget` and the platform moves the call there
+  (three silences, `maxTurnsWithoutTool`, `maxDurationSec`): no goodbye is
+  asked for. **A flow that relied on the model's own goodbye or hand-over line
+  in a terminal phase without an `announce` must give that phase an
+  `announce`.** A terminal phase with an `announce` is unchanged, and no
+  seeded flow has one without. No setting, API contract or migration change.
 
 ### Added
 
@@ -140,6 +151,27 @@ carries the one-line installer's files.
   questions alone, or fillers such as "um" or 嗯, never make `MACHINE`, and
   when the signs are not clear the verdict stays `UNDECIDED`. No new verdict,
   setting or migration.
+
+- **A silent closing phase no longer reads its instructions aloud** (#739).
+  On qwen outbound calls whose flow had reported a machine and moved into its
+  silent closing phase, the bot sometimes said that phase's instruction to the
+  voicemail or call assistant, starting with the platform's own label
+  「当前环节：」, and the recording kept it: the move asked the model for a turn
+  and played whatever it said. Now no turn is asked for (the tool's result
+  goes into the conversation without one), nothing the model says after the
+  move is played or written to the transcript, and the call ends as soon as
+  what was already queued has played, not after a turn of the model's or at
+  the grace cap. As a backstop, a bot turn whose words begin with that label
+  and its colon (「当前环节：」, "Current phase:"), in any phase, is held on
+  qwen and dropped before the caller hears any of it, logged at WARN with its
+  words and left out of the transcript; on the other engines it is played and
+  counted. Words that only start with the label ("当前环节需要…") are an
+  ordinary turn. The
+  new metric `aicc_bot_phase_preamble_total` counts these turns by verdict
+  (`DROPPED`, `MISSED`). The flow simulator's tier 2 no longer asks the bot
+  model for a reply after a move into any terminal phase. The silent ending is
+  verified on live qwen calls; the label backstop and a muted later turn did
+  not occur on them and rest on unit tests.
 
 - **The installer's sudo advice for the gateway provider names both
   variables** (#736; thanks @qwist1233-cpu). `--provider gateway` needs

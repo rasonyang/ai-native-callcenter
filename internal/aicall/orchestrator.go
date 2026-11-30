@@ -625,10 +625,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// isLimitWaiting is a limit that came due while the bot held the floor,
 	// waiting for it to be free; limitDue is then its backstop.
 	isLimitWaiting := false
-	enforceLimit := func(how limitEnforcement) {
+	// afterTurn is the last turn the moment the limit is acted on follows: a
+	// closing phase that says nothing seals the call after it (afterMove).
+	enforceLimit := func(how limitEnforcement, afterTurn int) {
 		isLimitWaiting = false
 		limitDue = nil
-		o.enforceSessionLimit(ctx, session, runtime, actions, recorder, how, log)
+		o.enforceSessionLimit(ctx, session, runtime, actions, recorder, how, afterTurn, log)
 	}
 
 	// batch is the tool calls of the response being answered, from the first
@@ -671,7 +673,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			switch {
 			case isLimitWaiting:
 				log.Warn("the bot kept the floor past the time limit; ending the call anyway")
-				enforceLimit(limitForced)
+				enforceLimit(limitForced, session.currentTurn())
 			case session.isHoldingTheFloor():
 				// Asking for a turn over one in progress is refused or cuts
 				// it off; the limit waits for the floor, but not forever.
@@ -679,7 +681,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				isLimitWaiting = true
 				limitDue = o.after(cmp.Or(budget.floorWait, actionGraceCap))
 			default:
-				enforceLimit(limitFloorFree)
+				enforceLimit(limitFloorFree, session.currentTurn())
 			}
 			continue
 
@@ -766,7 +768,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					continue
 				}
 				if isLimitWaiting {
-					enforceLimit(limitCallerSilent)
+					enforceLimit(limitCallerSilent, event.Turn)
 					continue
 				}
 				// A caller turn the engine dropped, with words in it, is
@@ -776,7 +778,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					callerWords = event.Text
 				}
 				o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims,
-					&guard, callerWords, log)
+					&guard, callerWords, event.Turn, log)
 				claims.consumeFarewell()
 
 			case EventTypeTurnDone:
@@ -836,7 +838,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 							log.Info("time limit still waiting: the bot holds the floor again")
 							continue
 						}
-						enforceLimit(limitFloorFree)
+						enforceLimit(limitFloorFree, event.Turn)
 						continue
 					}
 					// The turn that held the floor armed an ending of its
@@ -1012,6 +1014,10 @@ const hangupCauseMediaOrProvider = "MEDIA_OR_PROVIDER_FAILURE"
 // instead (#262); the closing-line accounting holds that turn's words against
 // the line and asks for it once more (callActions.onTurnDone).
 //
+// A move into a terminal phase with no line of its own asks for no turn at all
+// (#739): a terminal phase says its announce and nothing else.
+// answerInSilence answers it, and every call after it, without one.
+//
 // Doubao keeps its own SpeakText, because that is exact by construction and a
 // direction to a model is not. A phase that is not terminal keeps it on every
 // client: the direction would stay in the history and nobody has measured what
@@ -1117,6 +1123,16 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		session.MuteTurn(event.Turn, event.ToolName)
 	}
 
+	// Into a closing phase with no line of its own, nothing more is said
+	// (#739): no turn is asked for, and the ending runs once what is already
+	// queued has played. Every answer from then on goes the same way, the rest
+	// of this response's and any later one's; a terminal phase is never left,
+	// so no later move of the response can take it back.
+	if (moved != "" && runtime.Engine().IsSilentTerminal()) || session.isSealedNow() {
+		o.answerInSilence(event, output, moved, isGuardRefusal, batch, session, runtime, actions, recorder, log)
+		return
+	}
+
 	if !o.isLineTheToolAnswer(moved, runtime) {
 		// Decided before the result is written. A refusal moves nothing, so
 		// the batch it reads is the same here as below.
@@ -1197,6 +1213,79 @@ func (o *Orchestrator) answerNow(event Event, output string, batch *toolBatch,
 	batch.isTurnAsked = true
 	if err := session.AnswerTool(event.ToolCallID, output); err != nil {
 		log.Warn("could not answer a tool call", "tool", event.ToolName, "error", err)
+	}
+}
+
+// answerInSilence answers a tool call on a call that is ending in a terminal
+// phase with no line of its own, or is moving into one with this call (moved):
+// a terminal phase says its announce and nothing else (#739).
+//
+// The move first, in this order. The session is sealed after the turn that
+// made the call (Session.sealAfter): that turn and any earlier tail play to
+// their end, and no later turn is heard, whoever asks for it; a later turn
+// that began while the tool ran is fenced, and only if it has already queued
+// audio is the queue flushed, ahead of it too (sealAfter). The phase is
+// entered (enterPhase: the standing instructions re-pinned, a FLOW_END hangup
+// armed unless the tool armed its own ending, hangup or transfer_to_agent), and
+// the armed ending is made a silent one (callActions.markSilent): no closing
+// line is owed, and the ending runs once what is queued has played, from the
+// end of this response (closeToolBatch, which starts that watch once the
+// response's last call is in and the last move is known).
+//
+// Then the answers, this one and any held for the batch, in the order the
+// calls came: all of them without asking for a turn, so the conversation has
+// every result and nothing is owed for any of them (askedForATurn is never
+// claimed, so no floor is held for one). A model that cannot answer without a
+// turn (doubao, which cannot publish such a flow but may run a stored
+// revision) is answered the ordinary way, and the turn that brings is muted
+// by the seal. A held refusal of a hangup goes with the text for a refusal
+// read with the caller's next words, as a quiet one does in closeToolBatch.
+func (o *Orchestrator) answerInSilence(event Event, output, moved string, isGuardRefusal bool,
+	batch *toolBatch, session *Session, runtime *flow.Runtime, actions *callActions,
+	recorder *callRecorder, log *slog.Logger) {
+
+	if moved != "" {
+		session.sealAfter(event.Turn)
+		batch.isSilent = true
+		batch.lineOwedIn = ""
+		o.enterPhase(moved, session, runtime, actions, log)
+		actions.markSilent()
+		log.Info("the call moved into a closing phase with no line of its own; nothing more is said, "+
+			"and the call ends once what is already queued has played",
+			"tool", event.ToolName, "node", moved, "turn", event.Turn,
+			"isQuietAnswer", session.CanAnswerQuietly())
+	}
+	held := batch.held
+	batch.held = nil
+	for _, answer := range held {
+		heldOutput := answer.output
+		if answer.isGuardRefusal {
+			heldOutput = runtime.RefuseWhileAnswering(answer.tool, false)
+			recorder.toolResult(answer.tool, heldOutput, "")
+		}
+		o.answerWithoutATurn(answer.id, answer.tool, heldOutput, session, log)
+	}
+	if isGuardRefusal {
+		output = runtime.RefuseWhileAnswering(event.ToolName, false)
+	}
+	recorder.toolResult(event.ToolName, output, moved)
+	o.answerWithoutATurn(event.ToolCallID, event.ToolName, output, session, log)
+}
+
+// answerWithoutATurn sends a tool call's answer asking for no turn
+// (Session.AnswerToolQuietly), or, on a model that cannot, the ordinary way,
+// whose turn the session's seal mutes (answerInSilence).
+func (o *Orchestrator) answerWithoutATurn(id, tool, output string, session *Session, log *slog.Logger) {
+	if session.CanAnswerQuietly() {
+		if err := session.AnswerToolQuietly(id, output); err != nil {
+			log.Warn("could not answer a tool call quietly", "tool", tool, "error", err)
+		}
+		return
+	}
+	log.Info("this provider takes a tool result only with a turn; the turn it brings is not played",
+		"tool", tool)
+	if err := session.AnswerTool(id, output); err != nil {
+		log.Warn("could not answer a tool call", "tool", tool, "error", err)
 	}
 }
 
@@ -1385,13 +1474,33 @@ func (o *Orchestrator) isLineTheToolAnswer(moved string, runtime *flow.Runtime) 
 // goodbye simply stays open, with the bot politely re-engaging the silence
 // forever.
 //
-// It reports whether the new phase's own line was asked for, because a caller
-// that was about to ask for a turn of its own must not: the line is that turn.
-func (o *Orchestrator) afterMove(moved string, session *Session,
-	runtime *flow.Runtime, actions *callActions, log *slog.Logger) (isLineAsked bool) {
+// A terminal phase with no line of its own says nothing at all (#739): the
+// session is sealed after afterTurn, the last turn before the event the move
+// was decided on (the silence's, the crossing reply's playback, the moment
+// the time limit was acted on), so a turn that began after it is muted even
+// if drive saw it begin first (Session.sealAfter), and the ending runs once
+// what is already queued has played (callActions.endOnceHeard). This is the
+// path of the engine's own moves, which none of them follows with a cue.
+//
+// It reports whether the turn the move called for is settled: the new phase's
+// own line was asked for, or the phase says nothing. A caller that was about
+// to ask for a turn of its own (a goodbye cue) must not: the line is that
+// turn, and a phase that says nothing has none.
+func (o *Orchestrator) afterMove(moved string, afterTurn int, session *Session,
+	runtime *flow.Runtime, actions *callActions, log *slog.Logger) (isTurnSettled bool) {
 
 	if moved == "" {
 		return false
+	}
+	if runtime.Engine().IsSilentTerminal() {
+		session.sealAfter(afterTurn)
+		o.enterPhase(moved, session, runtime, actions, log)
+		actions.markSilent()
+		log.Info("the flow moved the call into a closing phase with no line of its own; "+
+			"nothing is asked of the model, and the call ends once what is already queued has played",
+			"node", moved)
+		actions.endOnceHeard()
+		return true
 	}
 	o.enterPhase(moved, session, runtime, actions, log)
 	// Last, and that ordering is load-bearing on a terminal phase. Arming
@@ -1437,6 +1546,11 @@ type toolBatch struct {
 	// isTurnAsked says an answer of this batch has gone out with a request for
 	// a turn (answerNow): the batch is answered the ordinary way.
 	isTurnAsked bool
+	// isSilent says the batch's last move went into a terminal phase with no
+	// line of its own (answerInSilence, #739): every answer went without a
+	// turn, and the batch's close starts the watch that ends the call once
+	// what is queued has played.
+	isSilent bool
 }
 
 // heldAnswer is a tool call's answer kept back until its response ends.
@@ -1488,6 +1602,15 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string
 		return false, 0
 	}
 	runtime.EndToolBatch()
+	if batch.isSilent {
+		// The response that moved the call into a closing phase with no line of
+		// its own has ended, and every call of it went without a turn
+		// (answerInSilence): no line, no held answer, and the call ends once
+		// what is queued has played (#739).
+		*batch = toolBatch{}
+		actions.endOnceHeard()
+		return true, 0
+	}
 	lineOwedIn := batch.lineOwedIn
 	for _, answer := range batch.held {
 		if answer.isGuardRefusal {
@@ -1539,7 +1662,7 @@ func (o *Orchestrator) enterPhase(moved string, session *Session,
 		log.Warn("could not update instructions", "error", err)
 	}
 	if runtime.Engine().IsTerminal() {
-		o.armTheEnding(moved, session, actions, log)
+		o.armTheEnding(moved, runtime.Engine().IsSilentTerminal(), session, actions, log)
 		// A closing line owed to the caller keeps an audio-less turn, or one
 		// that says something else, from ending the call
 		// (callActions.expectClosingLine). Doubao says its line itself and is
@@ -1551,8 +1674,9 @@ func (o *Orchestrator) enterPhase(moved string, session *Session,
 }
 
 // armTheEnding schedules the end of a call the flow has concluded, for once the
-// caller has heard what the terminal phase had to say.
-func (o *Orchestrator) armTheEnding(moved string, session *Session,
+// caller has heard what the terminal phase had to say. isSilent says the phase
+// has nothing to say (#739); its caller makes the ending a silent one.
+func (o *Orchestrator) armTheEnding(moved string, isSilent bool, session *Session,
 	actions *callActions, log *slog.Logger) {
 
 	// Unless the tool that moved us here already armed the call's ending.
@@ -1562,11 +1686,16 @@ func (o *Orchestrator) armTheEnding(moved string, session *Session,
 	// the ledger a hangup over a transfer, so it is not attempted at all.
 	if actions.isArmed() {
 		log.Info("flow reached a terminal phase; the armed action ends the call",
-			"node", moved)
+			"node", moved, "isSilent", isSilent)
 		return
 	}
-	log.Info("flow reached a terminal phase; the call ends after the closing line",
-		"node", moved)
+	if isSilent {
+		log.Info("flow reached a terminal phase with no line of its own; the call ends once what is queued has played",
+			"node", moved)
+	} else {
+		log.Info("flow reached a terminal phase; the call ends after the closing line",
+			"node", moved)
+	}
 	// The flow concluding the call is containment, exactly like the
 	// hangup tool concluding it — the ledger must not tell them apart.
 	if actions.recorder != nil {
@@ -1598,9 +1727,15 @@ func (o *Orchestrator) armTheEnding(moved string, session *Session,
 //     the closing target's announce is not said.
 //  4. A standing unbacked claim's cue.
 //  5. The silent-caller cue: the goodbye cue when this silence moved the flow
-//     into a terminal phase, the anything-else cue (anythingElseCue) when it
-//     follows the answer of a refused hangup that ended in a statement and was
-//     answered quietly (#555), the generic one otherwise.
+//     into a terminal phase whose line could not be asked for, the
+//     anything-else cue (anythingElseCue) when it follows the answer of a
+//     refused hangup that ended in a statement and was answered quietly
+//     (#555), the generic one otherwise. A move into a terminal phase with no
+//     line of its own sends none (afterMove, #739).
+//
+// Before all of it, a call already ending in a terminal phase with no line of
+// its own (Session.sealAfter, #739) is asked nothing: its silent ending, if it
+// is still waiting, runs now.
 //
 // guard is the call's answer guard (nil when there is none to consult). What
 // it owes is owed to this dead air whatever takes it: the caller's words (1),
@@ -1624,8 +1759,18 @@ func (o *Orchestrator) armTheEnding(moved string, session *Session,
 // claim cue in place of the generic one, which would ask for the promise again.
 func (o *Orchestrator) handleDeadAir(session *Session, runtime *flow.Runtime,
 	actions *callActions, isFarewellUnhung bool, claims *claimWatch, guard *answerGuard,
-	callerWords string, log *slog.Logger) {
+	callerWords string, silenceAfter int, log *slog.Logger) {
 
+	if session.isSealedNow() {
+		// The call is ending in a closing phase with no line of its own
+		// (#739): nothing is asked of the model, whatever the caller did. The
+		// silence says nothing is playing, so a silent ending still waiting
+		// runs now.
+		log.Info("dead air while the call ends in a phase that says nothing; nothing is asked",
+			"node", runtime.Engine().NodeID(), "isCallerUnanswered", callerWords != "")
+		actions.runSilentEndingNow()
+		return
+	}
 	// Asked before the flow is told: the phase is still the one the silence
 	// fell in.
 	isAnythingElse := guard.takeAnythingElse(runtime.Engine().NodeID(), actions)
@@ -1640,7 +1785,7 @@ func (o *Orchestrator) handleDeadAir(session *Session, runtime *flow.Runtime,
 	// sent only when no line was: asking for both is two turns at once — one
 	// provider refuses the second, another says both — and the cue would
 	// contradict a closing line the flow has just chosen.
-	if o.afterMove(moved, session, runtime, actions, log) {
+	if o.afterMove(moved, silenceAfter, session, runtime, actions, log) {
 		return
 	}
 
@@ -1737,9 +1882,11 @@ func (o *Orchestrator) answerDroppedTurn(callerWords string, session *Session,
 }
 
 // goodbyeCue asks the model for the goodbye of a call the flow has closed on
-// its own, when the closing phase has no line of its own to say instead. A
-// caller who went silent is told goodbye as someone who may have gone; one
-// who is still talking, as someone who is there.
+// its own when no line can say it: the closing phase's line could not be asked
+// for, or the time limit closed a flow that has no closing phase. A closing
+// phase with no line of its own gets no cue: it says nothing (#739). A caller
+// who went silent is told goodbye as someone who may have gone; one who is
+// still talking, as someone who is there.
 func goodbyeCue(lang string, isCallerSilent bool) string {
 	switch {
 	case isCallerSilent && lang == flow.LangZH:
@@ -1796,9 +1943,10 @@ func (w *turnsWithoutToolWatch) onTurnDone(turn int, isInterrupted bool, runtime
 //
 // The move itself is any other terminal arrival's: afterMove re-pins the
 // instructions and arms the ending before the closing line is asked for. A
-// closing phase with no line gets the goodbye cue instead, as handleDeadAir's
-// terminal move does — without it the model has nothing to answer and the call
-// ends on the grace cap in silence.
+// closing phase with no line of its own says nothing (#739): no goodbye cue,
+// and the call ends once what is queued has played, which by this playback is
+// nothing. The goodbye cue is left for a closing line that could not be asked
+// for.
 func (o *Orchestrator) handlePlaybackDone(turn int, hasAudio bool, wall *turnsWithoutToolWatch,
 	session *Session, runtime *flow.Runtime, actions *callActions, log *slog.Logger) {
 
@@ -1812,7 +1960,7 @@ func (o *Orchestrator) handlePlaybackDone(turn int, hasAudio bool, wall *turnsWi
 	wall.crossedInTurn = 0
 
 	moved := runtime.CloseAtTurnsWithoutToolWall()
-	if moved == "" || o.afterMove(moved, session, runtime, actions, log) {
+	if moved == "" || o.afterMove(moved, turn, session, runtime, actions, log) {
 		return
 	}
 	if err := session.SendCue(goodbyeCue(runtime.Engine().Lang(), false)); err != nil {

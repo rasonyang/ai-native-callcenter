@@ -222,7 +222,9 @@ func TestSeveralToolsThenHangupAskForOneResponseAndOweTheLine(t *testing.T) {
 }
 
 // Doubao says its line itself, and a flow that ends a call without a line owes
-// nothing: neither is held back.
+// nothing: neither is held back. Without a line nothing is waited for at all
+// (#739): the call ends once the response that moved it has ended and what it
+// queued has played, with no turn after it and well inside the cap.
 func TestNoLineOwedOnDoubaoOrWithoutALine(t *testing.T) {
 	h, _ := startOwedLinePath(t, provider.DoubaoProfile(), "en", 0)
 	h.callTool(t, flow.ToolHangup, goodbyeHangup)
@@ -248,11 +250,13 @@ func TestNoLineOwedOnDoubaoOrWithoutALine(t *testing.T) {
 	if !h2.actions.isArmed() {
 		t.Fatal("the ending was not armed")
 	}
-	// An audio-less turn ends it, as before.
-	h2.endResponse()
-	h2.bareHangup(t, 2)
+	// The response that carried the hangup ends: nothing was queued, so the
+	// call ends now, not on a later turn and not on the cap.
 	h2.endResponse()
 	h2.awaitCallEnded(t, 2*time.Second)
+	if got := h2.model.recordedUserText(); len(got) != 0 {
+		t.Errorf("cues = %v, want none after a move into a phase that says nothing", got)
+	}
 }
 
 // Unit rules: a transfer and a limit-locked ending owe no line, and a spoken

@@ -165,6 +165,13 @@ func TestContainedToolTalkIsFoundAsWholeWords(t *testing.T) {
 // parallel tests do not count into each other.
 func toolTalkCounts(t *testing.T, providerName string) map[string]int64 {
 	t.Helper()
+	return verdictCounts(t, "aicc_bot_tool_talk_total", providerName)
+}
+
+// verdictCounts is what a counter labelled by verdict and provider holds for
+// one provider label, by verdict.
+func verdictCounts(t *testing.T, metricName, providerName string) map[string]int64 {
+	t.Helper()
 	setTurnReaders.Do(func() {
 		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(turnReader)))
 	})
@@ -175,7 +182,7 @@ func toolTalkCounts(t *testing.T, providerName string) map[string]int64 {
 	out := map[string]int64{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "aicc_bot_tool_talk_total" {
+			if m.Name != metricName {
 				continue
 			}
 			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {

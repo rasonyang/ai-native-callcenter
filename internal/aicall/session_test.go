@@ -370,7 +370,9 @@ func startBridgeModel(t *testing.T, profile provider.Profile, cfg Config,
 		Instructions: "answer the phone",
 		Turn:         provider.DefaultTurnDetection(),
 	}
-	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 
 	session, err := New(leg, voice, withoutToolTalkHold(profile), cfg)
 	if err != nil {

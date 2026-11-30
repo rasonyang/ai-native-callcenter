@@ -481,3 +481,34 @@ func TestTier2RefusesAFlowHangupWhereThePhaseOrdersNone(t *testing.T) {
 		t.Errorf("the refusal is not in the log:\n%s", log)
 	}
 }
+
+// #739: a terminal phase says its announce and nothing else, so a move into
+// one without an announce ends the run there, as it ends the call: the bot
+// model is not asked for another round, and nothing is said after the move.
+func TestTier2ATerminalPhaseWithoutAnAnnounceGetsNoFollowUpRound(t *testing.T) {
+	spec := earlyCollections(t)
+	promised := spec.Nodes["promised"]
+	promised.Announce = flow.Text{}
+	spec.Nodes["promised"] = promised
+
+	bot := queue(
+		tool("bill_lookup", `{}`), text("You have a bill of 45.60 overdue."),
+		tool("promise_record", `{"pay_date":"Friday"}`),
+		text("Thank you, goodbye."),
+	)
+	caller := queue(text("Yes, it is me."), text("I will pay on Friday."), text(callerHangup))
+	reports := RunModel(context.Background(), spec, MockBackends(),
+		ModelConfig{Bot: bot, Caller: caller, BotModel: "b", CallerModel: "c", Runs: 1},
+		[]Scenario{scenarioOf(t, promiseScenario)})
+	if !reports[0].Succeeded() {
+		t.Fatalf("scenario failed: %+v", reports[0])
+	}
+	if got := len(bot.requests); got != 3 {
+		t.Errorf("the bot model was asked %d times, want 3: nothing after the move into the closing phase", got)
+	}
+	log := reports[0].Runs[0].Log
+	if last := log[len(log)-1]; last != "PHASE remind -> promised" {
+		t.Errorf("the run's last line = %q, want the move into the closing phase:\n%s",
+			last, strings.Join(log, "\n"))
+	}
+}

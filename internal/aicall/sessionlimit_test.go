@@ -58,7 +58,9 @@ type limitSetup struct {
 	queue string
 	// hasClosingTarget sets global.closingTarget to the farewell phase.
 	hasClosingTarget bool
-	profile          provider.Profile
+	// isClosingLineless takes the farewell phase's line away (#739).
+	isClosingLineless bool
+	profile           provider.Profile
 }
 
 func newLimitHarness(t *testing.T, setup limitSetup) *limitHarness {
@@ -78,7 +80,11 @@ func newLimitHarness(t *testing.T, setup limitSetup) *limitHarness {
 	if setup.hasClosingTarget {
 		closing = `, "closingTarget": "farewell"`
 	}
-	spec, err := flow.Load([]byte(strings.Replace(limitFlow, "CLOSING", closing, 1)))
+	flowJSON := strings.Replace(limitFlow, "CLOSING", closing, 1)
+	if setup.isClosingLineless {
+		flowJSON = strings.Replace(flowJSON, `"announce": "Thank you for calling, goodbye.",`, "", 1)
+	}
+	spec, err := flow.Load([]byte(flowJSON))
 	if err != nil {
 		t.Fatalf("load flow: %v", err)
 	}
@@ -104,7 +110,7 @@ func newLimitHarness(t *testing.T, setup limitSetup) *limitHarness {
 
 func (h *limitHarness) enforce(how limitEnforcement) {
 	h.o.enforceSessionLimit(context.Background(), h.session, h.runtime, h.actions,
-		h.recorder, how, h.log)
+		h.recorder, how, h.session.currentTurn(), h.log)
 }
 
 func (h *limitHarness) instructions() []string {
