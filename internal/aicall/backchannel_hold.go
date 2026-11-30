@@ -434,17 +434,22 @@ func (s *Session) onInputTranscript(event provider.Event) {
 	} else {
 		openingCut = s.noteCutVerdict(event)
 	}
-	s.noteCallerFinal(event.ItemID, event.Text, isBackchannel)
+	// A call assistant playing the customer recognised on this final (#743)
+	// rides on its event either way: an acknowledgement is a turn of the
+	// callee's like any other.
+	hit := s.noteCallerFinal(event.ItemID, event.Text, isBackchannel)
 	if isBackchannel {
 		// Recorded as the caller's words, flagged; nothing else hears it: not
 		// the turn timer (#448's cue), not the flow, not the dead-air watch.
-		s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, IsBackchannel: true})
+		s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, IsBackchannel: true,
+			assistantShape: hit})
 		return
 	}
 	s.mu.Lock()
 	s.timer.onCallerWords(event.Text)
 	s.mu.Unlock()
-	s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, openingCut: openingCut})
+	s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, openingCut: openingCut,
+		assistantShape: hit})
 }
 
 // holdPartial accumulates a partial transcript on its held utterance; words

@@ -5,6 +5,8 @@ package aicall
 import (
 	"sync"
 	"time"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/calleeshape"
 )
 
 // This file is the session's half of the lead guard (#612, lead_guard.go): for
@@ -78,10 +80,19 @@ type callerTurns struct {
 	// final clause, came with no utterance under way: the speech start that
 	// follows within openingCutWindow began over the unheard opening.
 	openingCutAt time.Time
-	// machineCategory is the kind of machine whose wording marked the call
-	// as answered by one (obs.Machine*, machine_wording.go), empty while it is
-	// not marked. Set once and never cleared.
+	// machineCategory is the kind of machine that marked the call as answered
+	// by one (obs.Machine*): its wording (machine_wording.go), or the
+	// assistant-shape rule (assistant_shape.go), whichever came first; empty
+	// while it is not marked. Set once and never cleared.
 	machineCategory string
+	// shapeLines are the call's words in order, for the assistant-shape rule
+	// (#743, assistant_shape.go): a callee line per final caller transcript
+	// with words, a bot line per final bot transcript of a turn not muted,
+	// at most maxShapeLines, kept only on a call the rule judges. Only ever
+	// appended. assistantHit is the rule's hit, nil until it fired; set once
+	// and never cleared, and nothing more is kept once it is set.
+	shapeLines   []calleeshape.Line
+	assistantHit *assistantHit
 	// isOpeningHeard says the caller has heard the call's opening line, or its
 	// replay, to its final clause at least once (#715): one of them played to
 	// the caller in full, with audio and not muted (noteOpeningHeard), or was
@@ -268,15 +279,18 @@ func (s *Session) noteCallerDeclined(itemID string) {
 // session declined it as an acknowledgement. A final that matches no utterance
 // still waiting for one is an utterance of its own, already over; a second
 // final for an utterance that has one changes nothing. Every final is first
-// judged for a machine's wording (#409), so the call is marked before a wait
-// for this final ends.
-func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) {
+// judged for a machine's wording (#409), and then, with the call so far, for a
+// call assistant playing the customer (#743, assistant_shape.go), so the call
+// is marked before a wait for this final ends. It returns that rule's hit when
+// this final made it, for the final's event to carry, nil otherwise.
+func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) *assistantHit {
 	s.noteMachineWording(text)
+	hit := s.noteAssistantShape(text)
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	t := s.ct.byID(itemID)
 	if t != nil && t.isFinal {
-		return
+		return hit
 	}
 	if t == nil {
 		t = s.ct.oldest(func(t *callerTurn) bool { return !t.isFinal })
@@ -290,6 +304,7 @@ func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) {
 	t.isFinal, t.text, t.finalAt = true, text, time.Now()
 	t.isDeclined = t.isDeclined || isDeclined
 	close(t.done)
+	return hit
 }
 
 // answeredCallerTurnLocked is the utterance a response starting now answers

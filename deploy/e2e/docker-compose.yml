@@ -122,9 +122,9 @@ services:
 
   # Answers as a voice provider; the application reaches it by endpoint. It
   # plays provider-scenario.json: a call whose instructions carry a script's
-  # marker gets that script (C01 records a HIGH lead and ends the call), every
-  # other call the default one, which speaks and leaves the ending to the
-  # callee.
+  # marker gets that script (C01 records a HIGH lead and ends the call; the
+  # assistant case's two play a callee asking questions), every other call the
+  # default one, which speaks and leaves the ending to the callee.
   mockprovider:
     image: aicc-e2e-tools:${E2E_PROJECT}
     restart: "no"

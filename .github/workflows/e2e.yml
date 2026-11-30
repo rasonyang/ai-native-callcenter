@@ -11,7 +11,8 @@
 # each in an application start of its own; then the cases that recreate the
 # application with their own setting and restore the defaults: the caller who
 # speaks first of issue #594, the carrier's 408 of issue #576, the test-number
-# frequency window of issue #578 and the day's dial cap of issue #577.
+# frequency window of issue #578 and the day's dial cap of issue #577; and the
+# call assistant that plays the customer of issue #743.
 #
 # Path-filtered to what can break an outbound call. The application is built
 # from the checkout; the switch image is the published one the base compose
@@ -27,6 +28,7 @@ on:
       - 'internal/voice/**'
       - 'internal/telephony/**'
       - 'internal/aicall/**'
+      - 'internal/calleeshape/**'
       - 'internal/flow/**'
       - 'internal/provider/**'
       - 'internal/store/campaign*'
@@ -50,6 +52,7 @@ on:
       - 'internal/voice/**'
       - 'internal/telephony/**'
       - 'internal/aicall/**'
+      - 'internal/calleeshape/**'
       - 'internal/flow/**'
       - 'internal/provider/**'
       - 'internal/store/campaign*'
@@ -140,6 +143,14 @@ jobs:
       - name: Caller-first tests
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         run: make e2e-callerfirst
+
+      # A Chinese campaign of two calls (#743): a scripted callee that repeats
+      # a question word for word, which the platform must end early without a
+      # lead, and a control that rewords it and runs to its own 80 s BYE.
+      # About a minute and a half.
+      - name: Call-assistant test
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: make e2e-assistant
 
       # The carrier's own refusal (#576): the callee rings 25 s, then answers
       # 408; the attempt ends NO_ANSWER with the 180-to-408 ringSec and

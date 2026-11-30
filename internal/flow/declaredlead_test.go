@@ -326,6 +326,11 @@ func TestEveryWayIntoAPhaseRecordsItsLead(t *testing.T) {
 				t.Fatal("the farewell did not close the call")
 			}
 		}, []LeadRequest{silent}},
+		{"a call assistant playing the customer to closingTarget", func(t *testing.T, r *Runtime) {
+			if r.CloseAtAssistantAnswered() != "close_silent" {
+				t.Fatal("the call assistant's close did not close the call")
+			}
+		}, []LeadRequest{silent}},
 		{"a move in a tool batch", func(t *testing.T, r *Runtime) {
 			r.BeginToolBatch()
 			dispatchOK(t, r, "agree_words", `{"value": "ok"}`)

@@ -93,6 +93,10 @@ e2e-carrier-timeout: ## Run the carrier's 408 case (a ringing callee that answer
 e2e-callerfirst: ## Run the caller-first case (AI outbound calls that listen to the callee's greeting before they open) in the end-to-end environment
 	deploy/e2e/e2e.sh callerfirst
 
+.PHONY: e2e-assistant
+e2e-assistant: ## Run the call-assistant case (a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it) in the end-to-end environment
+	deploy/e2e/e2e.sh assistant
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

@@ -73,7 +73,7 @@ func TestAMarkedCallIsMachineAnsweredAndItsRedialIsTheCampaignsChoice(t *testing
 		t.Errorf("without the redial: contact = %+v, want DONE, 1 attempt, no next attempt, last outcome MACHINE_ANSWERED", ct)
 	}
 
-	on, onContacts := e.campaign(t, "redial", "82", 3, redialMachines)
+	on, onContacts := e.campaign(t, "redial", "82", 4, redialMachines)
 	for i, tt := range []struct {
 		kind string
 		lead campaign.LeadIntent
@@ -81,6 +81,7 @@ func TestAMarkedCallIsMachineAnsweredAndItsRedialIsTheCampaignsChoice(t *testing
 		{"CALL_ASSISTANT", ""},
 		{"CARRIER_ANNOUNCEMENT", campaign.LeadLow},
 		{"VOICEMAIL", campaign.LeadNone},
+		{"CUSTOMER_PLAYING_ASSISTANT", ""},
 	} {
 		a := e.machineCall(t, onContacts[i], tt.lead, tt.kind, start, end)
 		if got, _ := e.attempts.Get(ctx, a.CallID); got.Outcome != campaign.OutcomeMachineAnswered || got.LeadIntent != tt.lead {
@@ -91,6 +92,59 @@ func TestAMarkedCallIsMachineAnsweredAndItsRedialIsTheCampaignsChoice(t *testing
 		if ct.Status != campaign.ContactActive || ct.Attempts != 1 || ct.LastOutcome != campaign.OutcomeMachineAnswered ||
 			ct.NextAttemptAt == nil || !ct.NextAttemptAt.Equal(want) || ct.LeadIntent != tt.lead {
 			t.Errorf("%s with lead %q: contact = %+v, want ACTIVE with 1 attempt, due at %v, lead kept", tt.kind, tt.lead, ct, want)
+		}
+	}
+}
+
+// A call the in-call rule recognised as a call assistant playing the customer
+// (#743) is marked CUSTOMER_PLAYING_ASSISTANT, and the rule withdrew the
+// MEDIUM lead the call had stored before its record was written: the attempt's
+// lead set to NONE with no notes, as callActions.withdrawInterest writes it.
+// The attempt is MACHINE_ANSWERED, not kept ANSWERED by an interest it no
+// longer holds; no callback is filed, and its contact is DONE, or redialled
+// when the campaign asks for it.
+func TestARecognisedAssistantWhoseLeadWasWithdrawnIsMachineAnswered(t *testing.T) {
+	ctx := context.Background()
+	e := openAttempts(t)
+	start := ny(t, "2026-06-01 10:00")
+	end := start.Add(70 * time.Second)
+	for _, tt := range []struct {
+		name, prefix string
+		edit         func(*campaign.Campaign)
+		wantStatus   campaign.ContactStatus
+	}{
+		{"no redial", "89", nil, campaign.ContactDone},
+		{"redial", "90", redialMachines, campaign.ContactActive},
+	} {
+		c, contacts := e.campaign(t, tt.name, tt.prefix, 1, tt.edit)
+		a := e.begin(t, contacts[0], start)
+		for _, lead := range []struct {
+			intent campaign.LeadIntent
+			notes  string
+		}{{campaign.LeadMedium, "synthetic notes"}, {campaign.LeadNone, ""}} {
+			if ok, err := e.attempts.SetLead(ctx, a.CallID, lead.intent, lead.notes); err != nil || !ok {
+				t.Fatalf("%s: set lead %s: %v %v", tt.name, lead.intent, ok, err)
+			}
+		}
+		if err := e.ledger.InsertCDR(ctx, markedCDR(a.CallID, "CUSTOMER_PLAYING_ASSISTANT", start, end)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.attempts.Get(ctx, a.CallID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Outcome != campaign.OutcomeMachineAnswered || got.LeadIntent != campaign.LeadNone || got.State != campaign.AttemptFinished {
+			t.Errorf("%s: attempt = %+v, want a finished MACHINE_ANSWERED with lead NONE", tt.name, got)
+		}
+		ct := e.contact(t, c, contacts[0].ID)
+		if ct.Status != tt.wantStatus || ct.LastOutcome != campaign.OutcomeMachineAnswered || ct.LeadIntent != campaign.LeadNone || ct.Attempts != 1 {
+			t.Errorf("%s: contact = %+v, want %s, last outcome MACHINE_ANSWERED, lead NONE, 1 attempt", tt.name, ct, tt.wantStatus)
+		}
+		if (ct.NextAttemptAt != nil) != (tt.wantStatus == campaign.ContactActive) {
+			t.Errorf("%s: next attempt %v, want one only with the redial", tt.name, ct.NextAttemptAt)
+		}
+		if n := e.callbacksOf(t, a.CallID); n != 0 {
+			t.Errorf("%s: %d callbacks, want none", tt.name, n)
 		}
 	}
 }

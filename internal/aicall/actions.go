@@ -156,6 +156,10 @@ type callActions struct {
 	// isSilentWatched says that watch has been started. Reset by armAs.
 	isSilentEnding  bool
 	isSilentWatched bool
+	// isLineWatched says the watch that runs the ending once the closing line
+	// of a call sealed after it has played has been started (runLineEnding).
+	// Reset by armAs.
+	isLineWatched bool
 	// armings counts the endings armed on this call, so the watch a silent
 	// ending started runs that ending and no later one.
 	armings int
@@ -183,6 +187,16 @@ type callActions struct {
 	failedHandovers chan failedHandover
 	// handoverAfter replaces time.After for the handover's waits. Tests only.
 	handoverAfter func(time.Duration) <-chan time.Time
+
+	// leadMu orders the call's lead writes (RecordLead) against a withdrawal
+	// (withdrawInterest) and guards storedLead. It is not mu: a lead write
+	// waits on the attempt store, and mu is the ending's, which the session's
+	// callbacks take.
+	leadMu sync.Mutex
+	// storedLead is the intent of the last lead this call stored on its
+	// attempt (RecordLead), empty for none: what a withdrawal reads
+	// (withdrawInterest, #743).
+	storedLead string
 }
 
 // TransferToAgent checks the queue can take the caller, then arms the
@@ -381,11 +395,27 @@ func maskNumber(number string) string {
 // Nothing else happens now: the DNC row and the callback are written once, from
 // the final value, when the attempt finishes (design 10 section 11), so a model
 // that changes its mind leaves nothing to undo and the call is not ended.
+//
+// On a call the assistant-shape rule recognised (#743) a HIGH or MEDIUM lead is
+// not stored, whoever writes it: the lead guard refuses the tool calls that
+// would, and this catches the moves no tool makes (a NO_INPUT rule, a closing
+// target that declares one). The call keeps no interest; its earlier one was
+// withdrawn at the hit (withdrawInterest).
 func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) (flow.Result, error) {
 	if !a.isCampaign() || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
 		// The runtime offers the tool on a campaign call only, so this is a
 		// wiring gap; the model is told the lead was not saved.
 		a.log.Error("lead not recorded: no place to record it", "intent", request.Intent)
+		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
+	}
+	// Judged under leadMu, so a write and a withdrawal never cross: one
+	// judged before the hit is withdrawn after it, and one after it is not
+	// stored.
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	if a.isAssistantShape() && flow.IsInterestIntent(request.Intent) {
+		a.log.Info("lead not recorded: a call assistant played the customer on this call",
+			"intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
 	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID,
@@ -398,9 +428,58 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 		a.log.Warn("lead not saved: the attempt is gone or the call already has its final record", "intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
+	a.storedLead = request.Intent
 	a.log.Info("lead recorded", "intent", request.Intent,
 		"notesRunes", len([]rune(request.Notes)))
 	return flow.Succeeded(nil, ""), nil
+}
+
+// isAssistantShape reports whether the assistant-shape rule has recognised
+// this call (Session.assistantShapeHit, #743).
+func (a *callActions) isAssistantShape() bool {
+	if a.session == nil {
+		return false
+	}
+	_, ok := a.session.assistantShapeHit()
+	return ok
+}
+
+// leadWithdrawTimeout bounds the write that withdraws a lead
+// (withdrawInterest), which does not end with the call.
+const leadWithdrawTimeout = 5 * time.Second
+
+// withdrawInterest takes back a HIGH or MEDIUM lead this call stored, on a call
+// the assistant-shape rule recognised (#743, owner decision: such a call keeps
+// no HIGH or MEDIUM lead): the attempt's lead is set to NONE, with no notes,
+// through the same write as any other, so the finished attempt, its contact
+// and its CDR read NONE and nothing a HIGH lead files (a callback) or a judge
+// reads follows. Any other lead (LOW, NONE, DO_NOT_CALL) stays, and so does a
+// call with none; a lead already withdrawn is not written again. The write
+// outlives the call's context, which the callee's hangup cancels (the hit can
+// come as the call ends), bounded by leadWithdrawTimeout. It logs what it
+// withdrew, never the notes.
+func (a *callActions) withdrawInterest(ctx context.Context) {
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	withdrawn := a.storedLead
+	if !flow.IsInterestIntent(withdrawn) || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leadWithdrawTimeout)
+	defer cancel()
+	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID, campaign.LeadNone, "")
+	switch {
+	case err != nil:
+		a.log.Error("could not withdraw the lead a call assistant gave", "intent", withdrawn, "error", err)
+		return
+	case !ok:
+		a.log.Warn("lead not withdrawn: the attempt is gone or the call already has its final record",
+			"intent", withdrawn)
+		return
+	}
+	a.storedLead = flow.LeadNone
+	a.log.Info("lead withdrawn: a call assistant played the customer on this call",
+		"withdrawnIntent", withdrawn, "intent", flow.LeadNone)
 }
 
 // leadHint steers the model after a lead could not be saved: it carries on and
@@ -483,7 +562,7 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 	a.armed = action
 	a.isArmedTransfer = isTransfer
 	a.armings++
-	a.isSilentEnding, a.isSilentWatched = false, false
+	a.isSilentEnding, a.isSilentWatched, a.isLineWatched = false, false, false
 	a.armedInTurn = a.session.currentTurn()
 	a.isLineSpoken = false
 	a.isInterrupted = false
@@ -1051,15 +1130,45 @@ func (a *callActions) onTurnDone(turn int, isInterrupted, hasAudio bool) {
 			}
 		}
 	}
+	isLineWatch := false
 	if ask == "" {
 		a.isLineSpoken = true
 		playout := a.session.queuedPlayout() + lineDrainMargin
 		if due := time.Now().Add(playout); due.After(a.capDue) {
 			a.startCapLocked(playout)
 		}
+		// A call sealed after its closing line (#743) ends when the line has
+		// played, whatever a muted turn after it is doing.
+		if !a.isLineWatched && a.session.isLineTurn(turn) {
+			a.isLineWatched, isLineWatch = true, true
+		}
 	}
+	arming := a.armings
 	a.mu.Unlock()
 	a.askForLineAgain(ask)
+	if isLineWatch {
+		a.session.whenPlayedOut(func() { a.runLineEnding(arming) })
+	}
+}
+
+// runLineEnding runs the ending of a call sealed after its closing line
+// (Session.sealAfterClosingLine) once the line has finished generating and
+// played, unless it has run already, by the cap or another path, a caller cut
+// the line since (isLineSpoken is clear again), or another ending was armed.
+// Without it the ending waited for the PLAYBACK_DONE of the last turn, and a
+// muted turn the provider made after the line, still being generated when the
+// line had played, held it back.
+func (a *callActions) runLineEnding(arming int) {
+	a.mu.Lock()
+	if a.armed == nil || a.armings != arming || !a.isLineSpoken {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the closing line has played and nothing else is said after it; running the armed action now")
+	armed()
 }
 
 // missLineLocked is the owed closing line missed by turn (#262): that turn's
@@ -1240,6 +1349,20 @@ func (a *callActions) onBargeIn(cut Event) {
 		// A silent ending (markSilent) has no line to cut: the flush has
 		// emptied the queue, and its watch runs it (endOnceHeard).
 		a.mu.Unlock()
+		return
+	}
+	if a.session.isLineStarted() {
+		// The call ends through its closing line and nothing is said after it
+		// (#743): the callee cut it, whatever the engine that noticed first, and
+		// nothing is asked for to answer them. The line is not said again, and
+		// the cut is not counted as an interruption: the ending runs now.
+		armed := a.armed
+		a.armed = nil
+		a.mu.Unlock()
+		a.log.Info("the caller cut in on the closing line of a call that says nothing after it; "+
+			"running the armed action now", "unplayedMs", unplayed.Milliseconds(),
+			"turn", cut.Turn, "isByProvider", cut.IsByProvider)
+		armed()
 		return
 	}
 	if !a.isLineSpoken {

@@ -94,8 +94,9 @@ type callRecorder struct {
 	// unbackedClaims is each kind of claim the bot made with no tool call
 	// behind it (claimWatch).
 	unbackedClaims map[string]bool
-	// machineKind is the kind of machine whose wording marked the call as
-	// answered by one (#409, obs.Machine*), empty when none did.
+	// machineKind is the kind of machine that marked the call as answered by
+	// one (obs.Machine*): by its wording (#409) or by the assistant-shape rule
+	// (#743), empty when nothing did.
 	machineKind string
 }
 
@@ -284,9 +285,10 @@ func (r *callRecorder) markSessionLimit() {
 	r.mu.Unlock()
 }
 
-// markMachineAnswered records that a machine's wording marked the call as
-// answered by one (#409). Like the session's mark it is set once: the first
-// kind is kept. It reaches the row as userData.botMachineKind (#664).
+// markMachineAnswered records that the call was marked as answered by a
+// machine, by its wording (#409) or by the assistant-shape rule (#743). Like
+// the session's mark it is set once: the first kind is kept. It reaches the
+// row as userData.botMachineKind (#664).
 func (r *callRecorder) markMachineAnswered(kind string) {
 	r.mu.Lock()
 	if r.machineKind == "" {
@@ -402,9 +404,9 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// transfer that never ran, then a hangup): that one says why the caller
 	// was going to a person, which the row cannot say otherwise.
 	//
-	// A call a machine's wording marked (#409) carries the machine's kind as
-	// botMachineKind (#664), however it ended. A call with none of these keeps
-	// the business data it was placed with, the same map.
+	// A call marked as answered by a machine (#409, #743) carries the
+	// machine's kind as botMachineKind (#664), however it ended. A call with
+	// none of these keeps the business data it was placed with, the same map.
 	userData := call.userData
 	botReason := transferReason
 	if botReason == "" && endReason == "HANGUP" {

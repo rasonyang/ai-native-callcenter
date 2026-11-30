@@ -145,6 +145,13 @@ type Event struct {
 	// Only the orchestrator in this package reads it.
 	openingCut *openCut
 
+	// assistantShape, on a final CUSTOMER_SAID, is the hit of the rule that
+	// recognised a call assistant playing the customer (#743,
+	// assistant_shape.go), when this final made it: the call is to be ended
+	// (assistant_ending.go). Nil on every other event. Only the orchestrator in
+	// this package reads it.
+	assistantShape *assistantHit
+
 	// soFar is, on a TOOL_CALL, what the response that made the call had said
 	// and queued when the call arrived, and how many calls it had made before
 	// it; on a TURN_DONE, the turn's words (soFar.text). Read at emit, like
@@ -397,6 +404,18 @@ type Session struct {
 	// through], zero for none: unseal keeps them muted. A call lifts a seal at
 	// most once (one failed handover per call).
 	liftedAfter, liftedThrough int
+	// isLineSealed says the call is ending through a closing line that is the
+	// last thing the caller hears (sealAfterClosingLine, #743): the line is
+	// asked for, and every other turn numbered lineFrom or above is muted as
+	// it starts and its words stay out of the transcript (isMutedTurn). lineTurn
+	// is the turn that says the line, zero until it has started (a turn that
+	// says a spoken line, provider.Event.IsSpokenLine, and the line asked
+	// again), and isLineEnded says it has finished generating. Nothing but the
+	// line itself asks the model for a turn (isSealedNow). unseal lifts it.
+	isLineSealed bool
+	lineFrom     int
+	lineTurn     int
+	isLineEnded  bool
 	// The opening said again (SayOpeningAgain, docs/design/11-backchannels.md):
 	// openingReplays counts the times it was asked for again, once per call
 	// on every path but the offer rule's, which may ask a second time (#715,
@@ -939,7 +958,10 @@ func (s *Session) Reinstruct(text string) error {
 // A line is the application stepping in: an open turn measurement the engine
 // has not answered closes as unanswered (reason LINE) before the line is sent.
 func (s *Session) Speak(text string, isClosing bool) error {
-	if s.isSealedNow() {
+	s.mu.Lock()
+	isRefused := s.isSealed || (s.isLineSealed && !isClosing)
+	s.mu.Unlock()
+	if isRefused {
 		return errEndingInSilence
 	}
 	s.stepIn(turnUnansweredLine)
@@ -1340,6 +1362,13 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// A provider that cancels a response and starts another can report the
 		// cancellation after the new turn has begun.
 		isCurrent := s.endInterruptedTurn()
+		if s.endMutedLineTurn(isCurrent) {
+			// A turn the closing line's seal muted, cancelled by the provider:
+			// it queued nothing, and the flush below would take the line's
+			// tail with it. The line is the last thing heard.
+			s.emit(Event{Type: EventTypeTurnDone, Turn: s.currentTurn(), IsInterrupted: true})
+			break
+		}
 		//
 		// Cancelling is not trimming. A provider that stops on its own knows
 		// it stopped, and still has no idea how much of what it produced ever
@@ -1438,6 +1467,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
 		if !said.IsFinal || !s.deferBotFinal(said) {
 			s.emitDueBotFinals()
+			s.noteBotLine(said)
 			s.emit(said)
 		}
 
@@ -1702,7 +1732,14 @@ func (s *Session) unseal() {
 	if s.isSealed {
 		s.liftedAfter, s.liftedThrough = s.sealedAfter, s.turnSeq
 	}
-	s.isSealed = false
+	if s.isLineSealed {
+		// The line's own turn stays heard: what is muted is after it.
+		s.liftedAfter, s.liftedThrough = s.lineFrom-1, s.turnSeq
+		if s.lineTurn != 0 {
+			s.liftedAfter = s.lineTurn
+		}
+	}
+	s.isSealed, s.isLineSealed = false, false
 	s.mu.Unlock()
 }
 
@@ -1710,7 +1747,55 @@ func (s *Session) unseal() {
 func (s *Session) isSealedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.isSealed
+	return s.isSealed || s.isLineSealed
+}
+
+// sealAfterClosingLine makes the closing line the call asks for next the last
+// thing the caller hears (#743): the ending of a call whose callee is a call
+// assistant, through a closing target that has an announce. Every turn that
+// starts after turn, the one the ending was decided in, other than the turn
+// that says the line, is muted as sealAfter mutes one, and nothing but the
+// line (Speak with isClosing) asks the model for a turn: no caller turn, cue or
+// aside. The line is told from the rest by the provider's word that a turn
+// says a spoken line (beginTurn), never by its place in the order, so a turn
+// the provider makes by itself ahead of it is muted and the line is not.
+//
+// A turn that has already begun after turn is muted as sealAfter mutes it. It
+// is not the line: the line has not been asked for yet.
+func (s *Session) sealAfterClosingLine(turn int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isLineSealed, s.lineFrom, s.lineTurn, s.isLineEnded = true, turn+1, 0, false
+	if s.turnSeq <= turn || s.mutedTurn == s.turnSeq {
+		return
+	}
+	if s.framesQueued > 0 {
+		s.muteCurrentTurnLocked(sealedTurnMute)
+		return
+	}
+	s.sealCurrentTurnLocked()
+}
+
+// isLineTurn reports whether turn is the one that says the closing line of a
+// call sealed after it (sealAfterClosingLine).
+func (s *Session) isLineTurn(turn int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isLineSealed && turn != 0 && turn == s.lineTurn
+}
+
+// isLineStarted reports whether the closing line of a call sealed after it
+// has started: its turn is known.
+func (s *Session) isLineStarted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isLineSealed && s.lineTurn != 0
+}
+
+// isOnAMutedLineTurnLocked reports whether the turn in progress is one the
+// closing line's seal muted. The caller holds mu.
+func (s *Session) isOnAMutedLineTurnLocked() bool {
+	return s.isLineSealed && s.turnSeq >= s.lineFrom && s.turnSeq != s.lineTurn
 }
 
 // isPlayedOut reports whether the audio queued for the caller has played: the
@@ -1720,6 +1805,11 @@ func (s *Session) isSealedNow() bool {
 func (s *Session) isPlayedOut() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isLineSealed {
+		// The closing line is the last thing heard: a muted turn after it
+		// queues nothing, and its generation does not hold the ending.
+		return s.isLineEnded && s.leg.Pending() == 0
+	}
 	return (!s.isResponding || s.turnSeq > s.sealedAfter) && s.leg.Pending() == 0
 }
 
@@ -1799,6 +1889,7 @@ func (s *Session) isMutedTurn(turn int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return turn != 0 && (turn == s.mutedTurn || (s.isSealed && turn > s.sealedAfter) ||
+		(s.isLineSealed && turn >= s.lineFrom && turn != s.lineTurn) ||
 		(turn > s.liftedAfter && turn <= s.liftedThrough))
 }
 
@@ -1946,6 +2037,21 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 		s.isCutOff = true
 		s.log.Info("a turn began after the call's ending was decided in a phase that says nothing; it is not played",
 			"turn", s.turnSeq)
+	}
+	if s.isLineSealed {
+		if isSpokenLine {
+			// The closing line, or the line asked for again.
+			s.lineTurn, s.isLineEnded = s.turnSeq, false
+		} else if s.turnSeq >= s.lineFrom {
+			// The call ends through its closing line and says nothing else
+			// (sealAfterClosingLine, #743): a turn the provider makes by
+			// itself, or one it owes the caller, is fenced off as a sealed
+			// call's is, and what is queued ahead of it plays on.
+			s.mutedTurn = s.turnSeq
+			s.isCutOff = true
+			s.log.Info("a turn began after the call's closing line was asked for; it is not played",
+				"turn", s.turnSeq, "lineTurn", s.lineTurn)
+		}
 	}
 	// Any pending drain or dead-air watch belongs to the previous turn.
 	s.drainGeneration++
@@ -2146,6 +2252,9 @@ func (s *Session) finishTurn(isAbandoned bool) playbackMarker {
 	s.openTurns = max(s.openTurns-1, 0)
 	s.drainGeneration++
 	s.logMuted()
+	if s.isLineSealed && s.turnSeq == s.lineTurn {
+		s.isLineEnded = true
+	}
 	hasAudio := s.framesQueued > 0
 	if hasAudio {
 		s.audioTurns++
@@ -2491,4 +2600,22 @@ func (s *Session) emit(event Event) {
 	case s.events <- event:
 	case <-s.done:
 	}
+}
+
+// endMutedLineTurn ends the turn in progress when it is one the closing line's
+// seal muted (sealAfterClosingLine) and the provider reported it cancelled,
+// without flushing the leg's queue, which holds the line. It reports whether it
+// was one.
+func (s *Session) endMutedLineTurn(isCurrent bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isOnAMutedLineTurnLocked() {
+		return false
+	}
+	if isCurrent {
+		s.isResponding = false
+	}
+	s.framer.reset()
+	s.discardToolTalkLocked()
+	return true
 }
