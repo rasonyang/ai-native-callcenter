@@ -181,7 +181,7 @@ func TestALeadIsOwedAJudgementOnlyWhenItShouldBe(t *testing.T) {
 			t.Errorf("attempt = %s declared %s lead %s, want PENDING HIGH HIGH", got.LeadVerdict, got.DeclaredLeadIntent, got.LeadIntent)
 		}
 		j, err := e.judges.LeadJudgement(context.Background(), a.CallID)
-		if err != nil || j.Verdict != campaign.VerdictPending || j.LeadNotes != "send the offer" || j.Language != "" {
+		if err != nil || j.Verdict != campaign.VerdictPending || j.LeadNotes != "send the offer" || j.Language != "" || j.BotSec != 55 {
 			t.Errorf("judgement = %+v, %v", j, err)
 		}
 		if f := e.lastFinished(t, a.CallID); !f.IsLeadJudgementOwed {

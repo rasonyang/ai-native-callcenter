@@ -23,8 +23,8 @@ const (
 	VerdictUndecided LeadVerdict = "UNDECIDED"
 	// VerdictRefused: the callee declined, deferred, or took an acceptance back.
 	VerdictRefused LeadVerdict = "REFUSED"
-	// VerdictMachine: a voicemail prompt, call assistant, IVR or carrier
-	// announcement answered.
+	// VerdictMachine: a voicemail prompt, call assistant (also one that plays
+	// the customer), IVR or carrier announcement answered.
 	VerdictMachine LeadVerdict = "MACHINE"
 	// VerdictNoEvidence: no callee words bear on the offer.
 	VerdictNoEvidence LeadVerdict = "NO_EVIDENCE"

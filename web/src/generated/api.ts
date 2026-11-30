@@ -3631,7 +3631,7 @@ export interface components {
          *     - CONFIRMED: a callee line states acceptance of the offer in plain words. The declared lead stands.
          *     - UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays.
          *     - REFUSED: the callee declined, put it off, or agreed and took it back. The lead becomes NONE.
-         *     - MACHINE: a voicemail prompt, a call assistant, an IVR or a carrier announcement answered. The lead becomes NONE.
+         *     - MACHINE: a voicemail prompt, a call assistant (also one that plays the customer and never says what it is), an IVR or a carrier announcement answered. The lead becomes NONE.
          *     - NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. The lead becomes NONE.
          *     - NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands.
          * @enum {string}

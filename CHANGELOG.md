@@ -117,6 +117,30 @@ carries the one-line installer's files.
   call"). A person's 「感谢您的来电」, 「什么来电原因」 or 「我帮你转达」 is still
   not marked.
 
+- **The lead judge recognises a call assistant that plays the customer**
+  (#741). A phone's call assistant that answers for its owner, never says what
+  it is and asks one question about the offer after another read as a careful
+  customer who had not decided: the judge returned `UNDECIDED`, so its
+  `MEDIUM` lead was kept and a `HIGH` one became `MEDIUM`. Two shapes are now
+  `MACHINE` without a text-model request, each with a reason that says what
+  decided it and gives its counts. First repetition: the callee says the same
+  long sentence again word for word, in turns the bot spoke between ("long" is
+  10 characters on a Chinese call and 10 words on any other). Then shape: at
+  least 6 callee turns, at least 4 of them questions, a median turn of at
+  least 10 characters (words off a Chinese call), and at most one short reply
+  after the greeting. Both sets of lines are provisional; off a Chinese call
+  they are not calibrated. Every other call is sent to the model with facts
+  counted over the whole call beside the transcript: the time with the bot, the callee's turns
+  and their median length, how many end in a question, how many are short
+  replies, the longest sentence said again, and whether a long sentence was
+  said again nearly word for word. The `MACHINE` rule describes such an
+  assistant: long turns with no short spoken reply set it apart from a person
+  who asks many questions, and the other signs are weighed with that one; the
+  rest of the prompt is unchanged. Many
+  questions alone, or fillers such as "um" or 嗯, never make `MACHINE`, and
+  when the signs are not clear the verdict stays `UNDECIDED`. No new verdict,
+  setting or migration.
+
 - **The installer's sudo advice for the gateway provider names both
   variables** (#736; thanks @qwist1233-cpu). `--provider gateway` needs
   `REALTIME_API_KEY` and `AICC_PROVIDER_ENDPOINT`, and sudo drops both. The

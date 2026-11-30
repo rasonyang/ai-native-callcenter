@@ -56,9 +56,13 @@ func TestEvalLive(t *testing.T) {
 
 	var report strings.Builder
 	fmt.Fprintf(&report, "\nmodel %s @ %s, %d cases\n", cfg.Model, cfg.Endpoint, len(cases))
-	fmt.Fprintf(&report, "%-28s %-4s %-12s %-12s %-10s %s  %s\n", "case", "lang", "expected", "got", "status", "n", "reason")
+	fmt.Fprintf(&report, "%-30s %-4s %-12s %-12s %-10s %-11s %s  %s\n", "case", "lang", "expected", "got", "status", "by", "n", "reason")
 	agree, unjudged := 0, 0
 	byExpect := map[campaign.LeadVerdict][2]int{}
+	// Cases not expected MACHINE that were judged MACHINE: people the judge
+	// would lose, the costlier error (#741's acceptance).
+	var toMachine []string
+	notMachine := 0
 	for i, r := range results {
 		c := cases[i]
 		report.WriteString(formatEvalRow(c, r))
@@ -71,6 +75,12 @@ func TestEvalLive(t *testing.T) {
 		if r.got == campaign.VerdictNotJudged {
 			unjudged++
 		}
+		if c.Expect != campaign.VerdictMachine {
+			notMachine++
+			if r.got == campaign.VerdictMachine {
+				toMachine = append(toMachine, c.ID)
+			}
+		}
 		byExpect[c.Expect] = s
 	}
 	fmt.Fprintf(&report, "\nagreement: %d/%d\n", agree, len(cases))
@@ -78,6 +88,11 @@ func TestEvalLive(t *testing.T) {
 		s := byExpect[v]
 		fmt.Fprintf(&report, "  %-12s %d/%d agree\n", v, s[0], s[1])
 	}
+	fmt.Fprintf(&report, "\nexpected other than MACHINE, judged MACHINE: %d/%d", len(toMachine), notMachine)
+	if len(toMachine) > 0 {
+		fmt.Fprintf(&report, " (%s)", strings.Join(toMachine, ", "))
+	}
+	report.WriteString("\n")
 	t.Log(report.String())
 	if unjudged > 0 {
 		t.Errorf("%d cases got no usable verdict (see the table)", unjudged)

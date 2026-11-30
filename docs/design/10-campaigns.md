@@ -1442,6 +1442,64 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   timeout, is `NOT_JUDGED`. The prompt is the platform's, zh or en by the call's language, and
   gets the declared intent and the notes the flow rendered (a phase's `lead` or `record_lead`
   carries nothing else); the reason is one sentence in that language.
+- **A call assistant that plays the customer** (#741). A phone's assistant that answers for its
+  owner, never says what it is, and asks one question about the offer after another reads as a
+  careful customer who has not decided, so the model kept it `UNDECIDED`. Two code decisions come
+  first, repetition and then shape, and the model judges every other call with facts beside the
+  transcript (`internal/leadjudge/repetition.go`), all on the callee's `TEXT` rows, keypad rows
+  aside:
+  - **A verbatim repeat is decided in code.** Each callee row is a turn, split into sentences at
+    。！？!?；; and line breaks (not at a full stop, which is also a decimal point) and normalised:
+    full-width forms folded, lower case, only letters, digits and Han characters kept. When one
+    normalised sentence of at least `minRepeatedRunes` is said in two or more turns with a bot
+    line between them, the call is `MACHINE` without a request, after the no-callee and
+    sounds-only shortcuts; a repeat inside one turn, or in two rows the bot did not speak between,
+    does not count. The reason, written in code in the call's language, names repetition and how
+    many times the sentence was said, and does not quote it. Length is counted in runes on a
+    Chinese call and in words on any other: ten letters are two or three English words, and "how
+    much is it?" or "sorry, what was that?" are things a person says twice. The threshold (10) is
+    provisional: it was set from one deployment's labelled sample of Chinese calls, on which no
+    call outside the assistant set repeated a sentence that long while shorter repeats were
+    ordinary, and it may move as more calls are labelled.
+  - **An assistant's shape is decided in code**, after repetition. The call is `MACHINE` without a
+    request when the callee took at least 6 turns, at least 4 of them end in a question (as the
+    facts below count one), the median turn is at least 10 (runes or words, as above), and at most
+    one turn of five or fewer comes after the first two callee turns, the greeting exchange in
+    which an assistant says hello too (the facts' short-turn count includes those two; this count
+    does not). A person who asks many questions answers in short turns somewhere; an assistant
+    playing the customer does not. The model read these calls unevenly from one run to the next,
+    so a rule decides them. The reason gives the counts (turns, questions, the median, the short
+    replies after the greeting) and quotes nothing, and the log line names the four values and
+    their lines (`minShapeTurns`, `minShapeQuestions`, `minShapeMedian`, `maxShapeShortReplies`).
+    The lines are provisional: they were set from one deployment's labelled sample of Chinese
+    calls, on which the rule fired on no call labelled as not a machine. On any other call the
+    same numbers are applied in words and are not calibrated.
+  - **Facts beside the transcript.** The user message carries a short block before the
+    transcript, counted over the whole call and kept whole when old lines are dropped for
+    `AICC_TEXT_LLM_CONTEXT_CHARS`: the CDR's `botSec` (left out when the CDR has none), the
+    callee's turns, their median length (runes or words, as above), those that end in a question (a question mark; on a Chinese call also a final
+    吗/呢/么 or 多少/怎么/什么/几 in the last sentence), those of five runes or words or fewer (short
+    spoken replies), the length of the longest sentence said again below the threshold (greetings and
+    sounds aside), and, only when true, that two long sentences in separate turns were nearly the
+    same (an edit distance within a fifth of the longer one's runes, not identical: identical is
+    the code's). They are data; the rules are in the system prompt.
+  - **The `MACHINE` rule names it.** Besides an assistant that announces itself, `MACHINE` covers
+    one that plays the customer, judged from how the callee speaks over the whole call and from
+    the facts, which bear on what answered and never on what the callee wants; its "I will look at
+    the details myself first" is no person's deferral or indecision. What sets it apart from a
+    person who asks many questions is long turns with no short spoken reply (a long median turn,
+    few or no short turns); the other signs are weighed with that one (a run of questions with no
+    decision, each turn opening with an acknowledgement and ending in a new question, an "I will
+    look at the details myself first" line turn after turn, a sentence said again nearly word for
+    word, a long call). Many questions alone, or spoken fillers (呃, 嗯, 哦, um, uh), never make
+    `MACHINE`; a person who asks a lot, hesitates or repeats a short phrase is a person, and
+    unclear signs are `UNDECIDED`: a person lost as `MACHINE` costs more than an assistant kept as
+    `MEDIUM`. The reason says what decided it (the long turns, the question run, the repetition).
+    All of it sits inside the `MACHINE` line; the rest of the prompt is #661's, word for word. A
+    separate "decide who answered first" step ahead of the verdicts, with the rule lines reworded
+    around it, made the model take a bare "yes" to a one-breath pitch as `CONFIRMED` in the live
+    evaluation, which keeps a `HIGH` lead the judge exists to question. No new verdict:
+    `MACHINE` already leaves no lead, so these calls go without dropping every `UNDECIDED`.
 - **Applying a verdict** is one transaction, conditional on `PENDING` and a deadline not yet
   passed (no row: too late, discarded, so the record says what the receiver was sent): verdict,
   reason, effective lead; the contact's lead only while its `last_attempt_id` is still this

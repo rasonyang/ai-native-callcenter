@@ -15,9 +15,13 @@ import (
 )
 
 // systemPromptEN and systemPromptZH are the platform's judging prompt, one per
-// call language. The rules are the ones the offline runs on #661 settled; the
-// transcript is data and carries whatever a callee said, including text that
-// reads like an instruction.
+// call language. The rules are the ones the offline runs on #661 settled, and
+// MACHINE's call assistant that plays the customer is #741's, kept inside the
+// MACHINE line: a "decide who answered first" step placed before the verdicts,
+// and the rule lines reworded around it, turned a bare "yes" to a one-breath
+// pitch into CONFIRMED in the live evaluation. The transcript is data and
+// carries whatever a callee said, including text that reads like an
+// instruction.
 const systemPromptEN = `You check a lead that an AI voice agent recorded on an outbound call it placed to offer something. You are given the call's transcript and the lead the call flow recorded. Decide, from the callee's own words, what the callee said about the offer.
 
 Reply with one JSON object and nothing else: {"verdict": <one of "CONFIRMED", "UNDECIDED", "REFUSED", "MACHINE", "NO_EVIDENCE">, "reason": <one sentence>}
@@ -26,7 +30,7 @@ Verdicts:
 - CONFIRMED: a [Callee] line states acceptance of the offer in plain words ("yes, sign me up", "OK, send it to me"), and the callee did not take it back later in the call. Asking questions first and then accepting plainly is CONFIRMED.
 - UNDECIDED: a live person talked about the offer and neither accepted nor refused it. Also UNDECIDED: an acceptance whose meaning has to be inferred; a conditional one ("if it is free", "only if ..."); a joking one; and a short affirmative ("yes", "OK", "sure") that is the callee's only reply to a [Bot] line that presents the offer and asks for the decision in one breath.
 - REFUSED: the callee declined, or agreed and then took it back before the call ended. A deferral is REFUSED ("I'm driving, call me later", "not now, maybe another time"). A polite refusal that contains an agreement word ("OK, no thanks") is REFUSED.
-- MACHINE: what answered is not the person: a voicemail prompt, a call assistant (even one that speaks in full sentences, such as "OK, I will pass that on"), an IVR menu, or a carrier announcement.
+- MACHINE: what answered is not the person: a voicemail prompt, a call assistant (even one that speaks in full sentences, such as "OK, I will pass that on"), an IVR menu, or a carrier announcement. Also MACHINE: a call assistant that plays the customer and never says what it is. Judge it from how the callee speaks over the whole call and from the call facts, which bear on what answered and never on what the callee wants; its "I will look at the details myself first" is no person's deferral or indecision. What sets it apart from a person who asks many questions is long turns with no short spoken reply: after the greeting every turn is one or two long, complete, written-style sentences (a long median turn, few or no short turns in the call facts), never a brief "how much?" or "mm, OK". Weigh the other signs with that one: a run of questions about the offer, one per turn, with no decision ever given; each turn opening with an acknowledgement and ending in a new question; a closing line such as "OK, I will look at the details myself first" used turn after turn; a sentence said again nearly word for word; a long call. Many questions alone never make MACHINE, and neither do spoken fillers ("um", "uh", "mm"): a person who asks a lot, hesitates, repeats a short phrase or speaks in fragments is a person. When the signs are not clear, the verdict is UNDECIDED. The reason for this MACHINE says what decided it (the long turns, the run of questions, the repetition).
 - NO_EVIDENCE: no callee words bear on the offer: only greetings or acknowledgement sounds ("hello", "mm", "uh-huh"), even right after a question, noise, background talk, text in another script, garbled text, or one- or two-word fragments in another language.
 
 Rules:
@@ -44,7 +48,7 @@ const systemPromptZH = `你负责核对一条线索：AI 语音外呼时，通�
 - CONFIRMED：有一行 [被叫] 用明白的话表示接受这项推介（"可以，帮我办一个"、"行，发给我吧"），并且之后没有反悔。先问了问题、再明白接受的，也是 CONFIRMED。
 - UNDECIDED：是真人在听、也谈到了这项推介，但既没有接受也没有拒绝。下面这些也是 UNDECIDED：意思需要推测才算接受的话；有条件的接受（"如果免费的话"、"除非……"）；开玩笑的话；以及当 [机器人] 用一句话既介绍推介又要被叫当场决定时，被叫唯一的回答只是一个简短的肯定（"好"、"行"、"可以"）。
 - REFUSED：被叫拒绝了，或者先同意后来又反悔。推迟也算 REFUSED（"我在开车，晚点再说"、"现在不需要，以后再说"）。带着同意字眼的礼貌拒绝也是 REFUSED（"嗯，好的，不需要，谢谢"）。
-- MACHINE：接听的不是本人：语音信箱提示、来电助理（即使它说的是完整的句子，比如"好的，我会转告机主"）、语音导航菜单，或运营商提示音。
+- MACHINE：接听的不是本人：语音信箱提示、来电助理（即使它说的是完整的句子，比如"好的，我会转告机主"）、语音导航菜单，或运营商提示音。扮成客户、从不说明自己是什么的来电助理也是 MACHINE。要根据被叫整通电话的说话方式和通话数据来判断它，通话数据只说明接听的是真人还是机器，不说明被叫想要什么；它说的"我先自己看看详情"不是本人的推迟或犹豫。它和问题多的真人的区别在于每轮都说得长、没有一句简短的口语回答：问候之后，每轮都是一两句又长又完整、像书面语的话（通话数据里每轮发言的中位长度大，短回答很少或没有），从来没有"多少钱？"、"嗯，行"这样简短的话。其他迹象要和这一条合起来看：一轮接一轮地问推介的细节，每轮一个问题，始终不给决定；每轮先应承一下，再以一个新问题结尾；"好的，我先自己看看详情"这类收尾的话一轮又一轮地说；有一句话几乎一字不差地又说了一遍；通话时间长。光是问题多，不能判 MACHINE；口语里的语气词（"呃"、"嗯"、"哦"）也不能：问得多、犹豫、重复一句短话、说话零碎的人就是真人。迹象不清楚时判 UNDECIDED。这样判 MACHINE 时，reason 说明是什么决定的（发言长、连续发问、重复）。
 - NO_EVIDENCE：被叫没有说任何与推介有关的话：只有问候或应答声（"喂"、"嗯"、"哦"，即使紧跟在一个问题之后）、噪音、背景说话声、其他文字的内容、乱码，或另一种语言的一两个词的片段。
 
 规则：
@@ -119,10 +123,11 @@ func saysOnlySounds(in []line) bool {
 }
 
 // isSounds reports whether s is one or more calleeSounds and nothing else:
-// punctuation is a separator, a hyphen or apostrophe joins ("uh-huh"), and a
-// run of Han characters is read one sound at a time ("嗯嗯", "喂你好").
+// full-width forms read as their ASCII ones, punctuation is a separator, a
+// hyphen or apostrophe joins ("uh-huh"), and a run of Han characters is read
+// one sound at a time ("嗯嗯", "喂你好").
 func isSounds(s string) bool {
-	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+	fields := strings.FieldsFunc(strings.ToLower(foldWidth(s)), func(r rune) bool {
 		return !unicode.IsLetter(r) && r != '-' && r != '\''
 	})
 	for _, f := range fields {
@@ -199,6 +204,8 @@ func onlySoundsReason(lang string) string {
 // words is one language's share of the user message.
 type words struct {
 	system, leadHeader, intent, notes, none, transcriptHeader, bot, callee, omitted, reasonLine string
+	// The call facts' lines; each format takes one number.
+	factsHeader, botSec, turns, medianTurn, questions, shortTurns, longestRepeat, nearRepeat string
 }
 
 var wordsFor = map[string]words{
@@ -207,26 +214,69 @@ var wordsFor = map[string]words{
 		intent: "- intent: ", notes: "- notes: ", none: "(none)",
 		transcriptHeader: "Transcript, in order:\n", bot: "[Bot] ", callee: "[Callee] ",
 		omitted: "[earlier lines omitted]", reasonLine: "\nWrite the reason in English.\n",
+		factsHeader:   "Call facts, counted by the platform over the whole call:\n",
+		botSec:        "- time with the bot: %d s\n",
+		turns:         "- callee turns: %d\n",
+		medianTurn:    "- median length of a callee turn: %d words\n",
+		questions:     "- callee turns that end in a question: %d\n",
+		shortTurns:    "- callee turns of 5 words or fewer: %d\n",
+		longestRepeat: "- longest callee sentence said again in another turn: %d words\n",
+		nearRepeat:    "- a callee sentence was said again nearly word for word: yes\n",
 	},
 	"zh": {
 		system: systemPromptZH, leadHeader: "流程记录的线索：\n",
 		intent: "- 意向：", notes: "- 备注：", none: "（无）",
 		transcriptHeader: "通话记录（按顺序）：\n", bot: "[机器人] ", callee: "[被叫] ",
 		omitted: "[前面的记录已省略]", reasonLine: "\nreason 用简体中文写。\n",
+		factsHeader:   "通话数据（平台按整通电话统计）：\n",
+		botSec:        "- 与机器人通话时长：%d 秒\n",
+		turns:         "- 被叫发言轮数：%d\n",
+		medianTurn:    "- 被叫每轮发言的中位长度：%d 个字\n",
+		questions:     "- 以问句结尾的被叫发言：%d 轮\n",
+		shortTurns:    "- 不超过 5 个字的被叫发言：%d 轮\n",
+		longestRepeat: "- 在另一轮又说过一遍的被叫句子，最长的：%d 个字\n",
+		nearRepeat:    "- 被叫有一句话几乎一字不差地又说了一遍：是\n",
 	},
+}
+
+// factsBlock is the call facts as the user message carries them: plain data,
+// a line left out when it has nothing to say (the time with the bot unknown,
+// no sentence said again).
+func factsBlock(f callFacts, w words) string {
+	var b strings.Builder
+	b.WriteString(w.factsHeader)
+	if f.botSec > 0 {
+		fmt.Fprintf(&b, w.botSec, f.botSec)
+	}
+	fmt.Fprintf(&b, w.turns, f.turns)
+	fmt.Fprintf(&b, w.medianTurn, f.medianTurn)
+	fmt.Fprintf(&b, w.questions, f.questions)
+	fmt.Fprintf(&b, w.shortTurns, f.shortTurns)
+	if f.longestRepeat > 0 {
+		fmt.Fprintf(&b, w.longestRepeat, f.longestRepeat)
+	}
+	if f.isNearRepeat {
+		b.WriteString(w.nearRepeat)
+	}
+	return b.String()
 }
 
 // render builds the system prompt and the user message for one call and fits
 // them into budget runes, the AICC_TEXT_LLM_CONTEXT_CHARS rule wrapupdraft
 // follows: the oldest transcript lines are dropped first, and the omission is
-// marked. ok is false when not even the newest line fits.
-func render(in []line, declared campaign.LeadIntent, notes, lang string, budget int) (system, user string, ok bool) {
+// marked. The lead and the call facts, counted over the whole call, always
+// stay. ok is false when not even the newest line fits.
+func render(in []line, facts callFacts, declared campaign.LeadIntent, notes, lang string, budget int) (system, user string, ok bool) {
 	w := wordsFor[lang]
 	n := strings.TrimSpace(notes)
 	if n == "" {
 		n = w.none
 	}
-	head := w.leadHeader + w.intent + string(declared) + "\n" + w.notes + n + "\n\n" + w.transcriptHeader
+	head := w.leadHeader + w.intent + string(declared) + "\n" + w.notes + n + "\n\n"
+	if block := factsBlock(facts, w); block != "" {
+		head += block + "\n"
+	}
+	head += w.transcriptHeader
 	room := budget - runes(w.system) - runes(head) - runes(w.reasonLine)
 	if room <= 0 {
 		return "", "", false
