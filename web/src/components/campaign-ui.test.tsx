@@ -16,7 +16,7 @@ import { Route as CampaignListRoute } from '@/routes/_app.admin.campaigns.index'
 import { Route as DncRoute } from '@/routes/_app.admin.dnc'
 import { applyToCache } from '@/lib/use-event-stream'
 import {
-  blankForm, createBodyOf, formFrom, type Campaign, type CampaignForm, type CampaignSettings,
+  blankForm, createBodyOf, formFrom, patchOf, type Campaign, type CampaignForm, type CampaignSettings,
 } from '@/lib/campaigns'
 import { renderWithProviders } from '@/test/harness'
 
@@ -67,8 +67,10 @@ const SETTINGS: CampaignSettings = {
     retryPolicy: {
       maxAttempts: 3,
       maxSystemRetries: 5,
+      // The server's default: every retryable outcome but MACHINE_ANSWERED,
+      // which has an interval of its own all the same.
       retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED'],
-      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400 },
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
       transientBackoff: { baseSec: 300, factor: 3, capSec: 14400 },
     },
   },
@@ -118,6 +120,60 @@ describe('the campaign form', () => {
     await user.click(line)
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(sent?.retryOutcomes).toEqual(['TRANSIENT', 'LINE_REJECTED'])
+  })
+
+  it('offers a machine-answered redial unticked when editing from the default, with its wait and what it costs', async () => {
+    let sent: CampaignForm | undefined
+    const { user } = renderWithProviders(
+      <FormHarness settings={SETTINGS} onSubmit={(form) => { sent = form }} />,
+    )
+    await user.click(screen.getByLabelText("Use the deployment's default retry policy"))
+    const machine = screen.getByRole('checkbox', { name: 'Machine answered' })
+    expect(machine).not.toBeChecked()
+    // The last choice, as in the contract, right above the hint on its cost.
+    const labels = screen.getAllByRole('checkbox').map((box) => box.closest('label')?.textContent ?? '')
+    expect(labels.indexOf('Machine answered')).toBe(labels.indexOf('Could not place') + 1)
+    expect(screen.getByLabelText('Wait after Machine answered (minutes)')).toHaveValue(120)
+    expect(screen.getByText(
+      'Machine answered: the call was answered and billed, and a redial is billed again. '
+        + 'A person marked as a machine by mistake is called a second time.',
+    )).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Name'), 'Q4')
+    await user.selectOptions(screen.getByLabelText('Number to dial from'), 'did-1')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const policy = createBodyOf(sent as CampaignForm).retryPolicy
+    expect(policy?.retryOutcomes).not.toContain('MACHINE_ANSWERED')
+    expect(policy?.intervalSec?.MACHINE_ANSWERED).toBe(7200)
+  })
+
+  it('shows a redial enabled through the API as ticked, and keeps it on save', async () => {
+    let sent: CampaignForm | undefined
+    const policy = {
+      ...campaignFixture().retryPolicy,
+      retryOutcomes: ['NO_ANSWER' as const, 'MACHINE_ANSWERED' as const],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 3600 },
+    }
+    const campaign = campaignFixture({ status: 'RUNNING', retryPolicy: policy })
+    const { user } = renderWithProviders(<FormHarness campaign={campaign} onSubmit={(f) => { sent = f }} />)
+    expect(screen.getByRole('checkbox', { name: 'Machine answered' })).toBeChecked()
+    expect(screen.getByLabelText('Wait after Machine answered (minutes)')).toHaveValue(60)
+    await user.clear(screen.getByLabelText('Maximum attempts'))
+    await user.type(screen.getByLabelText('Maximum attempts'), '4')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const patch = patchOf(campaign, sent as CampaignForm)
+    expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'MACHINE_ANSWERED'])
+    expect(patch.retryPolicy?.intervalSec?.MACHINE_ANSWERED).toBe(3600)
+  })
+
+  it('names the machine-answered choice and its hint in Chinese', async () => {
+    await i18n.changeLanguage('zh')
+    renderWithProviders(<FormHarness campaign={campaignFixture()} />)
+    expect(screen.getByRole('checkbox', { name: '机器接听' })).not.toBeChecked()
+    expect(screen.getByLabelText('机器接听后等待（分钟）')).toHaveValue(null)
+    expect(screen.getByText(
+      '机器接听：该呼叫已接通并计费，重拨会再次计费；被误判为机器的真人会被再呼叫一次。',
+    )).toBeInTheDocument()
   })
 
   it('locks what the API locks while running, and says why', () => {

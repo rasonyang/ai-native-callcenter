@@ -94,6 +94,9 @@ type callRecorder struct {
 	// unbackedClaims is each kind of claim the bot made with no tool call
 	// behind it (claimWatch).
 	unbackedClaims map[string]bool
+	// machineKind is the kind of machine whose wording marked the call as
+	// answered by one (#409, obs.Machine*), empty when none did.
+	machineKind string
 }
 
 func newCallRecorder(callID uuid.UUID, startedAt time.Time, actor *transcript.Actor) *callRecorder {
@@ -281,6 +284,17 @@ func (r *callRecorder) markSessionLimit() {
 	r.mu.Unlock()
 }
 
+// markMachineAnswered records that a machine's wording marked the call as
+// answered by one (#409). Like the session's mark it is set once: the first
+// kind is kept. It reaches the row as userData.botMachineKind (#664).
+func (r *callRecorder) markMachineAnswered(kind string) {
+	r.mu.Lock()
+	if r.machineKind == "" {
+		r.machineKind = kind
+	}
+	r.mu.Unlock()
+}
+
 // markStarted records that the session started. Until then finish writes
 // nothing.
 func (r *callRecorder) markStarted() {
@@ -338,6 +352,7 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	transferReason := r.transferReason
 	hangupReason := r.hangupReason
 	isSessionLimited := r.isSessionLimited
+	machineKind := r.machineKind
 	r.mu.Unlock()
 	unbackedClaims := r.unbackedClaimList()
 
@@ -386,12 +401,16 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// the same botReason, unless a transfer's reason is already there (a
 	// transfer that never ran, then a hangup): that one says why the caller
 	// was going to a person, which the row cannot say otherwise.
+	//
+	// A call a machine's wording marked (#409) carries the machine's kind as
+	// botMachineKind (#664), however it ended. A call with none of these keeps
+	// the business data it was placed with, the same map.
 	userData := call.userData
 	botReason := transferReason
 	if botReason == "" && endReason == "HANGUP" {
 		botReason = hangupReason
 	}
-	if transferSummary != "" || botReason != "" {
+	if transferSummary != "" || botReason != "" || machineKind != "" {
 		userData = maps.Clone(call.userData)
 		if userData == nil {
 			userData = map[string]any{}
@@ -401,6 +420,9 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 		}
 		if botReason != "" {
 			userData["botReason"] = botReason
+		}
+		if machineKind != "" {
+			userData["botMachineKind"] = machineKind
 		}
 	}
 

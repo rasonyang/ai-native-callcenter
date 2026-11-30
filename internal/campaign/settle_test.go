@@ -4,6 +4,7 @@ package campaign
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -294,6 +295,7 @@ func TestSettlementInvariantsOverRandomHistories(t *testing.T) {
 	outcomes := []Outcome{
 		OutcomeAnswered, OutcomeBotFailed, OutcomeOverflow, OutcomeNoAnswer, OutcomeBusy, OutcomeRejected,
 		OutcomeUnknown, OutcomeTransient, OutcomeLineRejected, OutcomeOriginateFailed, OutcomeInvalidNumber, OutcomeDNCSkipped,
+		OutcomeMachineAnswered,
 	}
 	rng := rand.New(rand.NewPCG(20261012, 7))
 	s := settleWindow(t)
@@ -304,6 +306,10 @@ func TestSettlementInvariantsOverRandomHistories(t *testing.T) {
 		if rng.IntN(4) == 0 {
 			policy.RetryOutcomes = policy.RetryOutcomes[:1+rng.IntN(len(policy.RetryOutcomes))]
 		}
+		if rng.IntN(3) == 0 {
+			policy.RetryOutcomes = append(policy.RetryOutcomes, OutcomeMachineAnswered)
+		}
+		isMachineRedialled := slices.Contains(policy.RetryOutcomes, OutcomeMachineAnswered)
 		now := at(t, "America/New_York", "2026-06-01 09:00").Add(time.Duration(rng.IntN(7*24*60)) * time.Minute)
 		var c Counters
 		status := ContactActive
@@ -339,8 +345,12 @@ func TestSettlementInvariantsOverRandomHistories(t *testing.T) {
 				}
 				now = *got.NextAttemptAt
 			}
-			if IsAnsweredOutcome(o) && status != ContactDone && status != ContactDoNotCall {
+			if IsAnsweredOutcome(o) && !(o == OutcomeMachineAnswered && isMachineRedialled) &&
+				status != ContactDone && status != ContactDoNotCall {
 				t.Fatalf("history %d: answered outcome %s left the contact %s", h, o, status)
+			}
+			if o == OutcomeMachineAnswered && status == ContactActive && (lead == LeadHigh || lead == LeadDoNotCall) {
+				t.Fatalf("history %d: a machine-answered call with lead %s left the contact ACTIVE", h, lead)
 			}
 			if c.Attempts > policy.MaxAttempts && status == ContactActive {
 				t.Fatalf("history %d: attempts %d over max %d and still ACTIVE", h, c.Attempts, policy.MaxAttempts)

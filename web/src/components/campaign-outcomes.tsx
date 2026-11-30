@@ -2,15 +2,17 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTable, TBody, THead, Td, Th, Tr } from '@/components/table'
-import { useCampaignOutcomeSummary, type Campaign } from '@/lib/campaigns'
+import { inOutcomeDisplayOrder, useCampaignOutcomeSummary, type Campaign } from '@/lib/campaigns'
 import { describeError } from '@/lib/errors'
 
 /**
  * What a campaign's calls came to (getCampaignOutcomeSummary): attempts and
  * contacts by outcome, contacts by lead, the two kinds of opt-out and the
  * callbacks its HIGH leads filed, by where they stand. Every number is a count
- * the server made from the stored records, in the contract's order with the
- * zeros; the screen adds up only a column's total.
+ * the server made from the stored records, with the zeros; the screen adds up
+ * only a column's total. The rows come in the contract's order, but for the
+ * outcomes, which are drawn in the console's (OUTCOME_DISPLAY_ORDER): a
+ * machine's answer right after a customer's, though the contract has it last.
  */
 export function CampaignOutcomes({ campaign }: { campaign: Campaign }) {
   const { t } = useTranslation()
@@ -62,7 +64,7 @@ export function CampaignOutcomes({ campaign }: { campaign: Campaign }) {
             <Th align="right">{t('campaign.summary.contactsLastOutcome')}</Th>
           </THead>
           <TBody>
-            {data.attemptsByOutcome.map((row) => (
+            {inOutcomeDisplayOrder(data.attemptsByOutcome).map((row) => (
               <Tr key={row.outcome}>
                 <Td className="text-xs">{t(`campaign.outcomes.${row.outcome}`)}</Td>
                 <Td align="right" className="tabular text-xs">{row.count}</Td>

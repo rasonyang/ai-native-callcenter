@@ -74,7 +74,7 @@ func TestAnswerRateBoundColdStart(t *testing.T) {
 
 func TestDoesRingTable(t *testing.T) {
 	rang := map[Outcome]bool{
-		OutcomeAnswered: true, OutcomeBotFailed: true, OutcomeOverflow: true,
+		OutcomeAnswered: true, OutcomeMachineAnswered: true, OutcomeBotFailed: true, OutcomeOverflow: true,
 		OutcomeNoAnswer: true, OutcomeBusy: true, OutcomeRejected: true,
 		OutcomeUnknown: false, OutcomeTransient: false, OutcomeLineRejected: false, OutcomeOriginateFailed: false,
 		OutcomeInvalidNumber: false, OutcomeDNCSkipped: false,

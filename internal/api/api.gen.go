@@ -390,6 +390,7 @@ const (
 	CampaignOutcomeDNCSKIPPED      CampaignOutcome = "DNC_SKIPPED"
 	CampaignOutcomeINVALIDNUMBER   CampaignOutcome = "INVALID_NUMBER"
 	CampaignOutcomeLINEREJECTED    CampaignOutcome = "LINE_REJECTED"
+	CampaignOutcomeMACHINEANSWERED CampaignOutcome = "MACHINE_ANSWERED"
 	CampaignOutcomeNOANSWER        CampaignOutcome = "NO_ANSWER"
 	CampaignOutcomeORIGINATEFAILED CampaignOutcome = "ORIGINATE_FAILED"
 	CampaignOutcomeOVERFLOW        CampaignOutcome = "OVERFLOW"
@@ -412,6 +413,8 @@ func (e CampaignOutcome) Valid() bool {
 	case CampaignOutcomeINVALIDNUMBER:
 		return true
 	case CampaignOutcomeLINEREJECTED:
+		return true
+	case CampaignOutcomeMACHINEANSWERED:
 		return true
 	case CampaignOutcomeNOANSWER:
 		return true
@@ -458,6 +461,7 @@ func (e CampaignPauseReason) Valid() bool {
 const (
 	CampaignRetryOutcomeBUSY            CampaignRetryOutcome = "BUSY"
 	CampaignRetryOutcomeLINEREJECTED    CampaignRetryOutcome = "LINE_REJECTED"
+	CampaignRetryOutcomeMACHINEANSWERED CampaignRetryOutcome = "MACHINE_ANSWERED"
 	CampaignRetryOutcomeNOANSWER        CampaignRetryOutcome = "NO_ANSWER"
 	CampaignRetryOutcomeORIGINATEFAILED CampaignRetryOutcome = "ORIGINATE_FAILED"
 	CampaignRetryOutcomeREJECTED        CampaignRetryOutcome = "REJECTED"
@@ -471,6 +475,8 @@ func (e CampaignRetryOutcome) Valid() bool {
 	case CampaignRetryOutcomeBUSY:
 		return true
 	case CampaignRetryOutcomeLINEREJECTED:
+		return true
+	case CampaignRetryOutcomeMACHINEANSWERED:
 		return true
 	case CampaignRetryOutcomeNOANSWER:
 		return true
@@ -1630,8 +1636,10 @@ type CDR struct {
 	TotalSec int `json:"totalSec"`
 
 	// UnbackedClaims Each kind of claim the bot made with no tool call behind it, once. Absent when it made none. Recording one does not change whether the call counts as contained: a call can be contained and still carry one, and a containment figure that should not count a caller who was told something that never happened leaves such calls out.
-	UnbackedClaims *[]UnbackedClaim        `json:"unbackedClaims,omitempty"`
-	UserData       *map[string]interface{} `json:"userData,omitempty"`
+	UnbackedClaims *[]UnbackedClaim `json:"unbackedClaims,omitempty"`
+
+	// UserData The call's business data (UserData), and the keys the platform adds beside it when a bot served the call, such as botReason and botSummary. botMachineKind is VOICEMAIL, CALL_ASSISTANT or CARRIER_ANNOUNCEMENT when, on a call the platform placed to a customer, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's and the bot marked the call as answered by a machine; the kind is that of the first wording matched, kept for reports. It is absent when the call was not marked. A campaign attempt whose call carries it is MACHINE_ANSWERED, unless the bot side failed or the attempt recorded a HIGH or MEDIUM lead (CampaignOutcome). The keys are open and may grow.
+	UserData *map[string]interface{} `json:"userData,omitempty"`
 
 	// WrapUp The after-call work filed for this call: the requesting agent's own on GET /cdrs/mine, the primary agent's (else the latest) elsewhere. Absent when nobody filed one.
 	WrapUp *WrapUp `json:"wrapUp,omitempty"`
@@ -1840,7 +1848,7 @@ type CampaignAttempt struct {
 	// Number Canonical E.164 number dialled.
 	Number string `json:"number"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE.
+	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's (the CDR's userData.botMachineKind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A marked call the bot side failed on stays BOT_FAILED.
 	Outcome *CampaignOutcome `json:"outcome,omitempty"`
 
 	// SIPStatus The final SIP status the far end ended the call with, such as 402 or 603: the CDR's tech.sipStatus, kept on the attempt. Present only when the switch reported one; a ring this platform cancelled at its ring timeout and a placement failure have none.
@@ -1908,7 +1916,7 @@ type CampaignContact struct {
 	// LastCallID The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. A HIGH lead's callback is found with listCallbacks?callId=.
 	LastCallID *openapi_types.UUID `json:"lastCallId"`
 
-	// LastOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE.
+	// LastOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's (the CDR's userData.botMachineKind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A marked call the bot side failed on stays BOT_FAILED.
 	LastOutcome *CampaignOutcome `json:"lastOutcome,omitempty"`
 
 	// LeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
@@ -2016,7 +2024,7 @@ type CampaignIntRange struct {
 	Min int `json:"min"`
 }
 
-// CampaignIntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
+// CampaignIntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 type CampaignIntervalSec map[string]int
 
 // CampaignLeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
@@ -2058,14 +2066,14 @@ type CampaignOptOutCounts struct {
 	SaidInConversation int `json:"saidInConversation"`
 }
 
-// CampaignOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE.
+// CampaignOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's (the CDR's userData.botMachineKind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A marked call the bot side failed on stays BOT_FAILED.
 type CampaignOutcome string
 
 // CampaignOutcomeCount How many attempts or contacts of a campaign have one outcome.
 type CampaignOutcomeCount struct {
 	Count int `json:"count"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE.
+	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's (the CDR's userData.botMachineKind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A marked call the bot side failed on stays BOT_FAILED.
 	Outcome CampaignOutcome `json:"outcome"`
 }
 
@@ -2100,7 +2108,7 @@ type CampaignPatch struct {
 	MaxConcurrent   *int                `json:"maxConcurrent,omitempty"`
 	Name            *string             `json:"name,omitempty"`
 
-	// RetryPolicy A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome.
+	// RetryPolicy A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome but MACHINE_ANSWERED: a call the platform marked as answered by a machine is dialled again only when retryOutcomes names it, because that call was billed and a redial is billed again (CampaignRetryOutcome).
 	RetryPolicy *CampaignRetryPolicyWrite `json:"retryPolicy,omitempty"`
 
 	// RingTimeoutSec At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value.
@@ -2113,12 +2121,12 @@ type CampaignPatch struct {
 // CampaignPauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
 type CampaignPauseReason string
 
-// CampaignRetryOutcome The outcomes a campaign may choose to dial again. An answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
+// CampaignRetryOutcome The outcomes a campaign may choose to dial again. MACHINE_ANSWERED is the one answered outcome among them: a call the platform marked as answered by a machine, dialled again on maxAttempts like NO_ANSWER only when the campaign lists it, which the default policy does not. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. Every other answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
 type CampaignRetryOutcome string
 
 // CampaignRetryPolicy What happens to a contact after an attempt ends without settling it. Two budgets are counted separately: maxAttempts is how many times the customer's phone may be rung; maxSystemRetries is how many times our own or the network's failures are retried, and those never use up maxAttempts.
 type CampaignRetryPolicy struct {
-	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
+	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 	IntervalSec      CampaignIntervalSec    `json:"intervalSec"`
 	MaxAttempts      int                    `json:"maxAttempts"`
 	MaxSystemRetries int                    `json:"maxSystemRetries"`
@@ -2128,9 +2136,9 @@ type CampaignRetryPolicy struct {
 	TransientBackoff CampaignBackoff `json:"transientBackoff"`
 }
 
-// CampaignRetryPolicyWrite A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome.
+// CampaignRetryPolicyWrite A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome but MACHINE_ANSWERED: a call the platform marked as answered by a machine is dialled again only when retryOutcomes names it, because that call was billed and a redial is billed again (CampaignRetryOutcome).
 type CampaignRetryPolicyWrite struct {
-	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
+	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 	IntervalSec      *CampaignIntervalSec    `json:"intervalSec,omitempty"`
 	MaxAttempts      *int                    `json:"maxAttempts,omitempty"`
 	MaxSystemRetries *int                    `json:"maxSystemRetries,omitempty"`

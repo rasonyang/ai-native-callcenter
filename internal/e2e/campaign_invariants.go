@@ -218,11 +218,22 @@ func wantRinging(v *RunView) int {
 // answered INVITE across the run, and none after it. An answered number is
 // never dialled again (design 10 section 7.2), so its answered INVITE is its
 // last; a number that was busy first (C04) has its earlier, refused INVITE
-// before the answer, which the rule allows.
+// before the answer, which the rule allows. The one exception is a call the
+// bot marked as answered by a machine, which a campaign may redial (issue
+// #664): a case written attempt by attempt whose callee answers more than
+// once (C13) gets as many answered INVITEs as its case says, and none after
+// the last of them. Which outcome each answer came to is the case's own
+// assessment.
 func CheckNoInviteAfterAnswer(_ context.Context, v *RunView, c *Checks) {
 	byNumber := map[string][]calleesim.DialogRecord{}
 	for _, d := range v.Dialogs {
 		byNumber[d.Number] = append(byNumber[d.Number], d)
+	}
+	answersOf := map[string]int{}
+	for _, rv := range v.Regions {
+		for _, cv := range rv.Contacts {
+			answersOf[rv.Region.DialKey(cv.Case, v.Form)] = cv.Case.AnsweredSteps()
+		}
 	}
 	wantNumbers := 0
 	for _, cs := range v.Cases {
@@ -251,20 +262,19 @@ func CheckNoInviteAfterAnswer(_ context.Context, v *RunView, c *Checks) {
 		// The record lists a number's dialogs in the order their INVITEs
 		// arrived, so "after the answer" is a position and reads no clock.
 		answered, after := 0, 0
-		first := -1
+		last := -1
 		for i, d := range list {
 			if d.Final != nil && d.Final.Status == 200 {
 				answered++
-				if first < 0 {
-					first = i
-				}
+				last = i
 			}
 		}
-		if first >= 0 {
-			after = len(list) - 1 - first
+		if last >= 0 {
+			after = len(list) - 1 - last
 		}
-		c.That(answered == 1, "%s: exactly one INVITE was answered (%d of its %d)", n, answered, len(list))
-		c.That(after == 0, "%s: no INVITE reached it after the answer (%d did)", n, after)
+		want := max(answersOf[n], 1)
+		c.That(answered == want, "%s: exactly %d INVITE(s) answered, as its case says (%d of its %d)", n, want, answered, len(list))
+		c.That(after == 0, "%s: no INVITE reached it after its last answer (%d did)", n, after)
 	}
 }
 

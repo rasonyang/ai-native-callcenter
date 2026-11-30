@@ -11,10 +11,12 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
 )
 
-// The answered cases of issue #246 (C01, C02, C04): written attempt by
-// attempt (Case.Steps), and held to design 10 section 7.2's rule that an
-// answered number is never dialled again, and to section 11's rule that a
-// HIGH lead files exactly one callback.
+// The answered cases of issue #246 (C01, C02, C04) and the machine-answered
+// ones of issue #664 (C13, C14): written attempt by attempt (Case.Steps), and
+// held to design 10 section 7.2's rule that an answered number is never
+// dialled again, but for a call the bot marked as answered by a machine on a
+// campaign that redials it, and to section 11's rule that a HIGH lead files
+// exactly one callback.
 
 // FirstAudioRow is one answered call's time from the callee's 200 OK to the
 // first frame above silence it received. Reported, never asserted.
@@ -57,7 +59,11 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 	col.That(len(cv.Attempts) == n, "the contact has %d attempt(s) (%d)", n, len(cv.Attempts))
 	col.That(len(dialogs) == n, "the simulator saw %d INVITE(s) for %s (%d)", n, key, len(dialogs))
 
-	answeredAt := -1
+	// answeredAt is the answer that ends the contact: the first answered
+	// attempt the policy does not dial again after, or the last attempt when
+	// the budget ends the redials of a machine (C13). firstAnswered is the
+	// first answered attempt.
+	answeredAt, firstAnswered := -1, -1
 	for i, a := range cv.Attempts {
 		if i >= n {
 			break
@@ -72,8 +78,13 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 		}
 		ar := assessStep(rv, cs, i, a, key, dlg, cdrs[a.CallID.String()], next)
 		res.Attempts = append(res.Attempts, ar)
-		if cs.Steps[i].IsAnswered() && answeredAt < 0 {
-			answeredAt = i
+		if st := cs.Steps[i]; st.IsAnswered() {
+			if firstAnswered < 0 {
+				firstAnswered = i
+			}
+			if answeredAt < 0 && (!st.isRetried() || i == n-1) {
+				answeredAt = i
+			}
 		}
 	}
 
@@ -81,7 +92,7 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 	if af := cv.AfterFirst; af != nil && n > 0 {
 		col.That(af.Attempts == 1 && af.SystemFailures == 0,
 			"after the first attempt: attempts = 1 and system_failures = 0 (%d, %d)", af.Attempts, af.SystemFailures)
-		if cs.Steps[0].IsAnswered() {
+		if !cs.Steps[0].isRetried() {
 			col.That(af.Status == api.CampaignContactStatus("DONE"), "after the first attempt: the contact is DONE, never to be dialled again (%s)", af.Status)
 			col.That(af.NextAttemptAt == nil, "after the first attempt: no next attempt is scheduled")
 		} else {
@@ -98,7 +109,9 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 
 	// At the end. Every attempt here reached the customer (a busy line or an
 	// answer), so each counts against maxAttempts and none against the system
-	// budget; an answer leaves the contact DONE whatever the budget says.
+	// budget; an answer leaves the contact DONE whatever the budget says. A
+	// machine's answer on the last allowed attempt does too, because its calls
+	// recorded a lead (C13); without one it would be EXHAUSTED.
 	last := cs.Steps[n-1]
 	if ct := cv.Contact; ct != nil {
 		col.That(ct.Attempts == n && ct.SystemFailures == 0,
@@ -109,7 +122,8 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 		col.That(deref(ct.LeadIntent) == cs.Lead, "at the end: the contact's lead intent is %q (%q)", cs.Lead, deref(ct.LeadIntent))
 	}
 
-	// The retry of a case that was refused before it was answered.
+	// The retry of a case that was refused before it was answered, or that a
+	// machine answered.
 	if n >= 2 && len(cv.Attempts) >= 2 && cv.AfterFirst != nil && cv.AfterFirst.NextAttemptAt != nil {
 		late := cv.Attempts[1].StartedAt.Sub(*cv.AfterFirst.NextAttemptAt)
 		ms := float64(late.Milliseconds())
@@ -128,9 +142,10 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 		}
 	}
 
-	// Never dialled again after the answer: the answered INVITE is the last
-	// one the number received, and a contact answered on its first attempt
-	// was watched for at least the retry interval afterwards.
+	// Never dialled again after the answer that ends the contact: that
+	// answered INVITE is the last one the number received, and a contact
+	// answered for good on its first attempt was watched for at least the
+	// retry interval afterwards.
 	if answeredAt >= 0 && answeredAt < len(dialogs) {
 		after := len(dialogs) - answeredAt - 1
 		col.That(after == 0, "no INVITE reached %s after the answered one (%d did)", key, after)
@@ -154,16 +169,22 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 	}
 	res.Callbacks = mine
 	col.That(len(mine) == cs.Callbacks, "the contact's calls filed exactly %d callback(s) (%d)", cs.Callbacks, len(mine))
-	if answeredAt >= 0 && answeredAt < len(cv.Attempts) {
-		a := cv.Attempts[answeredAt]
-		col.That(deref(a.LeadIntent) == cs.Lead, "the answered attempt recorded lead intent %q (%q)", cs.Lead, deref(a.LeadIntent))
+	for i, a := range cv.Attempts {
+		if i >= n || !cs.Steps[i].IsAnswered() {
+			continue
+		}
+		pre := fmt.Sprintf("attempt %d: ", i+1)
+		col.That(deref(a.LeadIntent) == cs.Lead, pre+"the answered attempt recorded lead intent %q (%q)", cs.Lead, deref(a.LeadIntent))
 		if cs.Lead != "" {
 			notes := ""
 			if a.LeadNotes != nil {
 				notes = *a.LeadNotes
 			}
-			col.That(notes == cs.LeadNotes, "the answered attempt recorded the lead notes %q (%q)", cs.LeadNotes, notes)
+			col.That(notes == cs.LeadNotes, pre+"the answered attempt recorded the lead notes %q (%q)", cs.LeadNotes, notes)
 		}
+	}
+	if firstAnswered >= 0 && firstAnswered < len(cv.Attempts) {
+		a := cv.Attempts[firstAnswered]
 		if len(mine) == 1 {
 			cb := mine[0]
 			col.That(*cb.CallID == a.CallID, "the callback is the answered call's (%s)", cb.CallID)
@@ -221,6 +242,12 @@ func assessStep(rv RegionView, cs Case, i int, a api.CampaignAttempt, key string
 		if st.IsAnswered() {
 			col.That(cdr.AnsweredAt != nil, "%sthe CDR records the answer", pre)
 			col.That(bot, "%sthe CDR shows the call reached the bot (a BOT leg)", pre)
+			kind, present := machineKindOf(cdr)
+			if st.MachineKind != "" {
+				col.That(kind == st.MachineKind, pre+"the CDR carries the bot's machine mark, userData.%s %s (%q)", userDataMachineKind, st.MachineKind, kind)
+			} else {
+				col.That(!present, pre+"the CDR carries no machine mark (userData.%s %q)", userDataMachineKind, kind)
+			}
 		} else {
 			col.That(cdr.AnsweredAt == nil && cdr.BotSec == 0 && !bot,
 				pre+"the CDR records no answer and no bot (answered %v, botSec %d, BOT leg %v)", cdr.AnsweredAt != nil, cdr.BotSec, bot)
@@ -279,6 +306,20 @@ func assessStepDialog(col *Checks, pre string, rv RegionView, st Step, a api.Cam
 	}
 	col.That(peak > silenceRMS, pre+"the bot was heard: the downlink is above silence (peak rms %.0f, silence %d)", peak, silenceRMS)
 	ar.FirstAudioAfterAnswerMs = d.Downlink.FirstAudioAfterAnswerMs
+}
+
+// machineKindOf reads userData.botMachineKind off a CDR; present says the key
+// exists.
+func machineKindOf(cdr api.CDR) (kind string, present bool) {
+	if cdr.UserData == nil {
+		return "", false
+	}
+	v, ok := (*cdr.UserData)[userDataMachineKind]
+	if !ok {
+		return "", false
+	}
+	kind, _ = v.(string)
+	return kind, true
 }
 
 // hasBotLeg reports whether a CDR's journey reached the bot.

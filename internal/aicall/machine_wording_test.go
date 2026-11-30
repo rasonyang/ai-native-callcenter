@@ -4,10 +4,15 @@ package aicall
 
 import (
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // #409: the classifier of a machine's wording. Every fixture is synthetic.
@@ -191,5 +196,90 @@ func TestOnlyACallPlacedToACustomerIsMarkedAsAnsweredByAMachine(t *testing.T) {
 	inbound.noteMachineWording("请在提示音后录制留言。")
 	if _, isMarked := inbound.machineAnswered(); isMarked {
 		t.Error("an inbound call was marked")
+	}
+}
+
+// machineRowCall is a call on declaredGuardFlow whose callee says a
+// voicemail's prompt, then a call assistant's line; isPlaced makes it a call
+// the platform placed to a customer, else one a caller dialled in.
+func machineRowCall(t *testing.T, isPlaced bool) *quietHarness {
+	t.Helper()
+	cfg := quietConfig()
+	cfg.IsPlacedToCustomer = isPlaced
+	h := newGuardHarnessWith(t, provider.OpenAIProfile(), declaredGuardFlow, "en", true, cfg)
+	h.callerSays("Please leave a message after the tone.")
+	h.callerSays("Hi, the person you're calling is using a screening service.")
+	return h
+}
+
+// machineRowModelHangsUp ends the call with the model's hangup, its closing
+// line heard. The hangup's answer comes after the callee's finals on the one
+// model pump, so they have been judged by the time it is answered.
+func machineRowModelHangsUp(t *testing.T, h *quietHarness) {
+	t.Helper()
+	h.started()
+	h.toolCall("fc_h", flow.ToolHangup, `{"reason":"`+flow.HangupFlowInstructed+`"}`)
+	h.ended()
+	h.awaitResults(t, 1)
+	if !h.actions.isArmed() {
+		t.Fatalf("the hangup was not armed; node %q", h.node())
+	}
+	h.started()
+	h.audio()
+	h.said(guardClosingLines["en"])
+	h.ended()
+}
+
+// awaitMachineMark waits until the session has marked the call.
+func awaitMachineMark(t *testing.T, s *Session) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, isMarked := s.machineAnswered(); isMarked {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the call was never marked as answered by a machine")
+}
+
+// The mark reaches the row the bot writes through drive (#664), the first
+// kind marked, whichever way the call ends: a model's hangup keeps its reason
+// beside it, and the callee hanging up right after the words that marked it
+// loses nothing. An inbound caller who says the same words is never marked,
+// and the row has no kind.
+func TestTheMachineMarkReachesTheBotsRowHoweverTheCallEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		isPlaced bool
+		end      func(t *testing.T, h *quietHarness)
+		want     map[string]any
+		status   string
+	}{
+		{"the model hangs up", true, machineRowModelHangsUp,
+			map[string]any{"botReason": flow.HangupFlowInstructed, "botMachineKind": obs.MachineVoicemail},
+			store.CDRStatusAnswered},
+		{"the callee hangs up", true, func(t *testing.T, h *quietHarness) {
+			awaitMachineMark(t, h.session)
+			h.leg.Stop()
+		}, map[string]any{"botMachineKind": obs.MachineVoicemail}, store.CDRStatusAnswered},
+		{"the provider fails", true, func(_ *testing.T, h *quietHarness) {
+			h.model.events <- provider.Event{Type: provider.EventTypeError, IsFatal: true,
+				Text: "the provider went away"}
+		}, map[string]any{"botMachineKind": obs.MachineVoicemail}, store.CDRStatusFailed},
+		{"an inbound caller's call the model hangs up", false, machineRowModelHangsUp,
+			map[string]any{"botReason": flow.HangupFlowInstructed}, store.CDRStatusAnswered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := machineRowCall(t, tc.isPlaced)
+			tc.end(t, h)
+			cdr := h.awaitEnd(t)
+			if !maps.Equal(cdr.UserData, tc.want) {
+				t.Errorf("userData = %v, want %v", cdr.UserData, tc.want)
+			}
+			if cdr.Status != tc.status {
+				t.Errorf("status = %s, want %s", cdr.Status, tc.status)
+			}
+		})
 	}
 }

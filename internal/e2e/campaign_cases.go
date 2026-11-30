@@ -18,7 +18,9 @@ import (
 // config.MinOutboundRingTimeout, intervals campaign.minIntervalSec), so a
 // retry is observable within a minute. Both budgets are 2, so the second
 // attempt of a retried outcome spends its budget and the contact ends
-// EXHAUSTED, whichever budget the outcome draws on.
+// EXHAUSTED, whichever budget the outcome draws on. It retries every outcome
+// a campaign may retry, MACHINE_ANSWERED included, which the default policy
+// leaves out (issue #664).
 const (
 	RingTimeoutSec   = 5
 	RetryIntervalSec = 60
@@ -174,10 +176,28 @@ type Step struct {
 	// Outcome is the attempt's expected outcome, and Cause its expected
 	// hangup cause, asserted when set (an answered call's is recorded only).
 	Outcome, Cause string
+	// MachineKind is what an answered attempt's CDR must carry as
+	// userData.botMachineKind, the bot's mark that a machine answered the call
+	// (issue #664); empty: the CDR must carry no such key.
+	MachineKind string
 }
 
 // IsAnswered reports whether the callee answers this attempt.
 func (s Step) IsAnswered() bool { return s.SIPStatus == 200 }
+
+// outcomeMachineAnswered is the outcome of an answered call the bot marked as
+// answered by a machine; userDataMachineKind is the CDR key that carries the
+// mark (issue #664).
+const (
+	outcomeMachineAnswered = "MACHINE_ANSWERED"
+	userDataMachineKind    = "botMachineKind"
+)
+
+// isRetried reports whether the e2e policy dials the number again after an
+// attempt that ends as this step does, while the budget lasts: an unanswered
+// step of a stepped case, or a call a machine answered, the one answered
+// outcome the policy lists. Any other answer ends the contact.
+func (s Step) isRetried() bool { return !s.IsAnswered() || s.Outcome == outcomeMachineAnswered }
 
 // EndedBy is who ends an answered attempt's dialog, as the simulator records
 // it: the callee when it hangs up by itself, otherwise the caller.
@@ -299,9 +319,45 @@ var AnsweredCases = []Case{
 		}},
 }
 
+// The machine lines the mock provider's scripts make the callee say, taken
+// from the synthetic fixtures of the bot's built-in list
+// (internal/aicall/machine_wording_test.go), and the kind each one is marked
+// with.
+const (
+	machineLineVoicemail     = "Please leave a message after the tone."
+	machineLineCallAssistant = "Hi, the person you're calling is using a screening service."
+	machineKindVoicemail     = "VOICEMAIL"
+	machineKindCallAssistant = "CALL_ASSISTANT"
+)
+
+// MachineCases are C13 and C14 (issue #664): calls the bot marks as answered
+// by a machine, because the callee's words are on its built-in list. C13 is a
+// voicemail, and the policy lists MACHINE_ANSWERED, so its number is dialled
+// again at the interval; the NONE lead its calls record (as a flow's own
+// machine tool would) does not stop the redial, and on the last allowed
+// attempt it ends the contact DONE. C14 is a customer who agrees before the
+// call assistant's words: the HIGH lead recorded before the mark keeps the
+// call ANSWERED, and the number is never dialled again although the policy
+// redials machines. The machine line comes after the opening, as on a real
+// call, where a callee's first words over it may not be transcribed.
+var MachineCases = []Case{
+	{ID: "C13", Kind: KindScenario, Suffix: "18",
+		Callee: "180, then 200 after 2 s, a tone on the uplink; the callee says a voicemail prompt, the bot records a NONE lead and ends the call; the same on attempt 2",
+		Steps: []Step{
+			{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: outcomeMachineAnswered, MachineKind: machineKindVoicemail},
+			{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: outcomeMachineAnswered, MachineKind: machineKindVoicemail},
+		},
+		Script: "C13_MACHINE_VOICEMAIL", Lead: "NONE", LeadNotes: "e2e C13: machine: voicemail"},
+	{ID: "C14", Kind: KindScenario, Suffix: "19",
+		Callee: "180, then 200 after 2 s, a tone on the uplink; the customer agrees and the bot records a HIGH lead, then the callee says a call assistant's line and the bot ends the call",
+		Steps:  []Step{{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: "ANSWERED", MachineKind: machineKindCallAssistant}},
+		Script: "C14_LEAD_BEFORE_MACHINE", Lead: "HIGH", LeadNotes: "e2e C14: the customer asked to be called back", Callbacks: 1},
+}
+
 // AllCases is what a campaign run holds unless told otherwise: issue #245's
-// unanswered cases and probes, then issue #246's answered cases.
-var AllCases = append(append([]Case{}, DefaultCases...), AnsweredCases...)
+// unanswered cases and probes, then issue #246's answered cases and issue
+// #664's machine-answered ones.
+var AllCases = append(append(append([]Case{}, DefaultCases...), AnsweredCases...), MachineCases...)
 
 // Budget is what an outcome spends, as the contact's counters show it.
 type Budget string

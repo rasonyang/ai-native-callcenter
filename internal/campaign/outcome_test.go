@@ -432,8 +432,8 @@ func TestAPlacementFailure(t *testing.T) {
 
 func TestWhichBudgetEachOutcomePays(t *testing.T) {
 	want := map[Outcome]Class{
-		OutcomeAnswered: ClassReached, OutcomeBotFailed: ClassReached, OutcomeOverflow: ClassReached,
-		OutcomeNoAnswer: ClassReached, OutcomeBusy: ClassReached, OutcomeRejected: ClassReached,
+		OutcomeAnswered: ClassReached, OutcomeMachineAnswered: ClassReached, OutcomeBotFailed: ClassReached,
+		OutcomeOverflow: ClassReached, OutcomeNoAnswer: ClassReached, OutcomeBusy: ClassReached, OutcomeRejected: ClassReached,
 		OutcomeUnknown:   ClassReached,
 		OutcomeTransient: ClassSystem, OutcomeLineRejected: ClassSystem, OutcomeOriginateFailed: ClassSystem,
 		OutcomeInvalidNumber: ClassNone, OutcomeDNCSkipped: ClassNone,

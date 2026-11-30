@@ -9,7 +9,7 @@ import zh from '@/locales/zh/translation.json'
 
 import { ApiError } from './api'
 import {
-  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, RETRY_OUTCOMES, attemptCauseText, campaignApi, hasCallRecord, isPlacedCall,
+  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
   useCampaignMutations, actionsFor, applyCampaignUpdated, blankForm,
   campaignFieldError, campaignKey, campaignPayloadOf, createBodyOf, describeState, formFrom,
   defaultTimeZone, isFieldEditable, patchOf, retryFields, rangesOutsideHours, formProblems,
@@ -430,7 +430,7 @@ describe('which attempts link to a call record', () => {
     expect(hasCallRecord('INVALID_NUMBER')).toBe(false)
   })
   it('keeps it for every outcome that placed a call, and for a failed placement', () => {
-    for (const o of ['ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW', 'ORIGINATE_FAILED'] as const) {
+    for (const o of ['ANSWERED', 'MACHINE_ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW', 'ORIGINATE_FAILED'] as const) {
       expect(hasCallRecord(o)).toBe(true)
     }
   })
@@ -454,9 +454,105 @@ describe('a line refusal', () => {
   })
 })
 
+describe('a call a machine answered', () => {
+  it('is the contract’s last outcome, a filter value, and named in both languages', () => {
+    // Appended: the twelve outcomes before it keep their positions.
+    expect(CAMPAIGN_OUTCOMES).toEqual([
+      'ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT',
+      'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED', 'MACHINE_ANSWERED',
+    ])
+    expect(en.campaign.outcomes.MACHINE_ANSWERED).toBe('Machine answered')
+    expect(zh.campaign.outcomes.MACHINE_ANSWERED).toBe('机器接听')
+    expect(i18n.getFixedT('en')('campaign.form.machineAnsweredHint', { outcome: 'Machine answered' }))
+      .toMatch(/^Machine answered: the call was answered and billed, and a redial is billed again\./)
+    expect(i18n.getFixedT('zh')('campaign.form.machineAnsweredHint', { outcome: '机器接听' }))
+      .toMatch(/^机器接听：该呼叫已接通并计费，重拨会再次计费/)
+  })
+
+  it('is drawn right after ANSWERED, with the other answered outcomes, whatever order the rows come in', () => {
+    expect(OUTCOME_DISPLAY_ORDER).toEqual([
+      'ANSWERED', 'MACHINE_ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN',
+      'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED',
+    ])
+    const sent = CAMPAIGN_OUTCOMES.map((outcome, count) => ({ outcome, count }))
+    const drawn = inOutcomeDisplayOrder(sent)
+    expect(drawn.map((r) => r.outcome)).toEqual(OUTCOME_DISPLAY_ORDER)
+    // Each row keeps its own count, and the rows it was given are not moved.
+    expect(drawn[1]).toEqual({ outcome: 'MACHINE_ANSWERED', count: 12 })
+    expect(sent.at(-1)?.outcome).toBe('MACHINE_ANSWERED')
+    expect(inOutcomeDisplayOrder(sent.toReversed()).map((r) => r.outcome)).toEqual(OUTCOME_DISPLAY_ORDER)
+  })
+
+  it('is the last retry choice and the last wait, as in the contract', () => {
+    expect(RETRY_OUTCOMES).toEqual([
+      'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'MACHINE_ANSWERED',
+    ])
+    expect(INTERVAL_OUTCOMES).toEqual(['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'MACHINE_ANSWERED'])
+  })
+
+  const listing = (over: Partial<Campaign['retryPolicy']> = {}) => campaignFixture({
+    status: 'RUNNING',
+    retryPolicy: {
+      ...campaignFixture().retryPolicy,
+      retryOutcomes: ['NO_ANSWER', 'MACHINE_ANSWERED', 'BUSY'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 3600 },
+      ...over,
+    },
+  })
+
+  it('is not redialled by a new campaign that keeps the default policy, or edits it from the default', () => {
+    expect(blankForm('UTC').retryOutcomes).not.toContain('MACHINE_ANSWERED')
+    expect(createBodyOf(blankForm('UTC'))).not.toHaveProperty('retryPolicy')
+    // The deployment's default, as the server sends it: every retryable
+    // outcome but this one, which still has its own interval.
+    const defaults: Campaign['retryPolicy'] = {
+      ...campaignFixture().retryPolicy,
+      retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+    }
+    const form = { ...blankForm('UTC'), name: 'Q4', didId: 'did-1', isDefaultRetry: false, ...retryFields(defaults) }
+    expect(form.intervalMin.MACHINE_ANSWERED).toBe('120')
+    const sent = createBodyOf(form).retryPolicy
+    expect(sent?.retryOutcomes).not.toContain('MACHINE_ANSWERED')
+    expect(sent?.intervalSec?.MACHINE_ANSWERED).toBe(7200)
+  })
+
+  it('keeps a redial enabled through the API when the form saves the policy', () => {
+    const campaign = listing()
+    // Untouched, nothing is sent.
+    expect(patchOf(campaign, formFrom(campaign))).toEqual({})
+    // Another retry field changed: the whole policy goes, and the redial with it.
+    const patch = patchOf(campaign, { ...formFrom(campaign), maxAttempts: '4' })
+    expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY', 'MACHINE_ANSWERED'])
+    expect(patch.retryPolicy?.intervalSec?.MACHINE_ANSWERED).toBe(3600)
+    expect(patch.retryPolicy?.maxAttempts).toBe(4)
+  })
+
+  it('never adds a redial the campaign did not ask for, and drops one only when it is unticked', () => {
+    const without = campaignFixture({ status: 'RUNNING' })
+    const patch = patchOf(without, { ...formFrom(without), maxAttempts: '4' })
+    expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY'])
+
+    const campaign = listing()
+    const form = formFrom(campaign)
+    const unticked = patchOf(campaign, { ...form, retryOutcomes: form.retryOutcomes.filter((o) => o !== 'MACHINE_ANSWERED') })
+    expect(unticked.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY'])
+  })
+
+  it('leaves the interval to the server for a policy stored before the outcome existed', () => {
+    const campaign = campaignFixture({ status: 'PAUSED', pauseReason: 'MANUAL' })
+    const form = formFrom(campaign)
+    expect(form.intervalMin.MACHINE_ANSWERED).toBe('')
+    expect(patchOf(campaign, form)).toEqual({})
+    const ticked = patchOf(campaign, { ...form, retryOutcomes: [...form.retryOutcomes, 'MACHINE_ANSWERED'] })
+    expect(ticked.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY', 'MACHINE_ANSWERED'])
+    expect(ticked.retryPolicy?.intervalSec).not.toHaveProperty('MACHINE_ANSWERED')
+  })
+})
+
 describe('which leads link to their last call', () => {
   it('links only an outcome that says the call rang', () => {
-    for (const o of ['ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW'] as const) {
+    for (const o of ['ANSWERED', 'MACHINE_ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW'] as const) {
       expect(isPlacedCall(o)).toBe(true)
     }
     for (const o of ['DNC_SKIPPED', 'INVALID_NUMBER', 'ORIGINATE_FAILED', 'UNKNOWN', undefined] as const) {

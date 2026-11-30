@@ -1076,6 +1076,7 @@
     "allOutcomes": "全部结果",
     "outcomes": {
       "ANSWERED": "已接通",
+      "MACHINE_ANSWERED": "机器接听",
       "BOT_FAILED": "机器人失败",
       "OVERFLOW": "容量不足被挂断",
       "NO_ANSWER": "无人接听",
@@ -1166,6 +1167,7 @@
       "maxSystemRetriesHint": "每个联系人未能触达客户的呼叫次数上限。",
       "retryOutcomes": "以下结果后重试",
       "retryOutcomesHint": "出现这些结果时会安排下一次呼叫。",
+      "machineAnsweredHint": "{{outcome}}：该呼叫已接通并计费，重拨会再次计费；被误判为机器的真人会被再呼叫一次。",
       "intervalMin": "{{outcome}}后等待（分钟）",
       "intervalHint": "客户已被触达的结果之后，再次拨打前等待多久。",
       "backoffBase": "网络错误：首次等待（秒）",

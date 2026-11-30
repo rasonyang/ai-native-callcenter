@@ -31,7 +31,8 @@ func TrunkBreakerTrips(recent []Outcome, n int) bool {
 // Only answered calls are evidence about the provider. A call nobody answered
 // says nothing and is skipped; so is OVERFLOW, which is a shortage of bot
 // slots, not a failing provider. An ANSWERED call ends the run: a bot did its
-// job.
+// job. So does a MACHINE_ANSWERED one: the bot heard a machine's words and
+// judged them, which takes a working provider.
 func ProviderBreakerTrips(recent []Outcome, m int) bool {
 	if m < 1 {
 		return false
@@ -44,7 +45,7 @@ func ProviderBreakerTrips(recent []Outcome, m int) bool {
 			if failed == m {
 				return true
 			}
-		case OutcomeAnswered:
+		case OutcomeAnswered, OutcomeMachineAnswered:
 			return false
 		}
 	}

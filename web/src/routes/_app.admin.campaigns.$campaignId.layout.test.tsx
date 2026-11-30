@@ -4,6 +4,7 @@ import { describe } from 'vitest'
 import {
   CAMPAIGN_OUTCOMES, LEAD_INTENTS,
   type Campaign, type CampaignAttempt, type CampaignContact, type CampaignOutcomeSummary,
+  type CampaignSettings,
 } from '@/lib/campaigns'
 import i18n from '@/lib/i18n'
 import { renderApp, waitForRows } from '@/test/app'
@@ -12,7 +13,8 @@ import { expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
 
 /**
  * One campaign: header, counters, and the contacts, leads, attempts and
- * outcomes tabs (the settings tab is a form, covered with the other forms). The name is
+ * outcomes tabs, and the widest part of the settings tab's form, its retry
+ * policy. The name is
  * bounded by the contract; the DID number, the time zone, a contact's number,
  * the lead notes and an attempt's hangup cause are not.
  */
@@ -111,25 +113,54 @@ function attempts(overrides: Partial<CampaignAttempt> = {}): CampaignAttempt[] {
   ]
 }
 
-/** Every outcome, intent and callback status with the count count(i) gives the i-th. */
+/**
+ * Every outcome, intent and callback status with the count count(i) gives the
+ * i-th: the attempts by outcome first, then the contacts by last outcome, the
+ * leads, the two opt-outs and the callbacks.
+ */
 function outcomeSummary(count: (i: number) => number): CampaignOutcomeSummary {
+  const contactsAt = CAMPAIGN_OUTCOMES.length
+  const leadsAt = contactsAt + CAMPAIGN_OUTCOMES.length
+  const optOutsAt = leadsAt + LEAD_INTENTS.length
   return {
     campaignId: CAMPAIGN_ID,
     attemptsByOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i) })),
-    contactsByLastOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i + 12) })),
-    contactsByLeadIntent: LEAD_INTENTS.map((leadIntent, i) => ({ leadIntent, count: count(i + 24) })),
-    optOuts: { saidInConversation: count(29), alreadyListed: count(30) },
+    contactsByLastOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i + contactsAt) })),
+    contactsByLeadIntent: LEAD_INTENTS.map((leadIntent, i) => ({ leadIntent, count: count(i + leadsAt) })),
+    optOuts: { saidInConversation: count(optOutsAt), alreadyListed: count(optOutsAt + 1) },
     callbacksByStatus: (['OPEN', 'CLAIMED', 'DONE', 'DISMISSED'] as const).map((status, i) => ({
-      status, count: count(i + 31),
+      status, count: count(i + optOutsAt + 2),
     })),
   }
 }
 
+/** The deployment's rules, as the server's defaults have them. */
+const SETTINGS: CampaignSettings = {
+  outboundHours: { start: '08:00', end: '21:00' },
+  defaults: {
+    maxConcurrent: 5,
+    ringTimeoutSec: 30,
+    retryPolicy: {
+      maxAttempts: 3,
+      maxSystemRetries: 5,
+      retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+      transientBackoff: { baseSec: 300, factor: 3, capSec: 14400 },
+    },
+  },
+  limits: { maxConcurrent: { min: 1, max: 100000 }, ringTimeoutSec: { min: 5, max: 59 } },
+}
+
 /** A campaign a few days in: 12,000 contacts, about 20,000 attempts. */
 const ordinarySummary = outcomeSummary((i) => [
-  2900, 610, 240, 9800, 3100, 820, 140, 600, 310, 120, 80,
-  2850, 600, 240, 2300, 700, 210, 40, 30, 15, 120, 80,
-  95, 180, 260, 410, 60, 60, 80, 40, 25, 20, 10,
+  // Attempts, in CAMPAIGN_OUTCOMES' order (MACHINE_ANSWERED last).
+  2900, 610, 240, 9800, 3100, 820, 140, 600, 90, 310, 120, 80, 380,
+  // Contacts by last outcome, in the same order.
+  2850, 600, 240, 2300, 700, 210, 40, 30, 25, 15, 120, 80, 210,
+  // Leads, opt-outs, callbacks.
+  95, 180, 260, 410, 60,
+  60, 80,
+  40, 25, 20, 10,
 ][i])
 
 function render(
@@ -160,6 +191,7 @@ function render(
       }
       if (path.startsWith(`/campaigns/${CAMPAIGN_ID}/attempts`)) return { items: attemptRows, total: 120 }
       if (path.split('?')[0] === `/campaigns/${CAMPAIGN_ID}/outcome-summary`) return summaryReply
+      if (path === '/campaigns/settings') return SETTINGS
       return undefined
     },
   })
@@ -458,12 +490,37 @@ describe('campaign detail, outcomes tab', () => {
   })
 
   // The largest count the contract's integer carries, in every row: the
-  // column totals are twelve of them, an eleven-digit number.
+  // column totals are thirteen of them, an eleven-digit number.
   layoutTest('campaigns/$campaignId outcomes (largest counts)', async (ctx) => {
     const { user } = render({ summary: outcomeSummary(() => 2147483647) })
     await drawn()
     await openTab(user, 'campaign.tabs.outcomes')
-    await screen.findAllByText('25769803764')
+    await screen.findAllByText(String(2147483647 * CAMPAIGN_OUTCOMES.length))
+    await expectLayout(ctx)
+  })
+})
+
+describe('campaign detail, settings tab', () => {
+  // Every retry choice ticked that a campaign may tick, the machine-answered
+  // redial among them, every wait filled in (the fifth on a row of its own),
+  // and the hint on what that redial costs under the choices.
+  layoutTest('campaigns/$campaignId settings (retry policy with a machine-answered redial)', async (ctx) => {
+    const { user } = render({
+      campaign: campaign({
+        retryPolicy: {
+          maxAttempts: 3,
+          maxSystemRetries: 5,
+          retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'MACHINE_ANSWERED'],
+          intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+          transientBackoff: { baseSec: 300, factor: 3, capSec: 14400 },
+        },
+      }),
+    })
+    await drawn()
+    await openTab(user, 'campaign.tabs.settings')
+    await screen.findByText(
+      i18n.t('campaign.form.machineAnsweredHint', { outcome: i18n.t('campaign.outcomes.MACHINE_ANSWERED') }),
+    )
     await expectLayout(ctx)
   })
 })
