@@ -69,7 +69,8 @@ const terminalCueFlow = `{
 	}
 }`
 
-// wallCueFlow closes after one tool-less reply too many.
+// wallCueFlow closes after one tool-less reply too many, into a closing phase
+// with a line of its own.
 const wallCueFlow = `{
 	"id": "claim-cue-wall",
 	"specVersion": "v2",
@@ -77,7 +78,8 @@ const wallCueFlow = `{
 	"global": {"persona": "You answer the phone.", "closingTarget": "bye", "maxTurnsWithoutTool": 1},
 	"nodes": {
 		"talk": {"instruction": "Help the caller.", "tools": []},
-		"bye": {"instruction": "Say goodbye.", "tools": [], "isTerminal": true}
+		"bye": {"instruction": "Say goodbye.", "tools": [], "isTerminal": true,
+			"announce": {"en": "Thank you for calling, goodbye.", "zh": "感谢来电，再见。"}}
 	}
 }`
 
@@ -312,14 +314,14 @@ func TestTheTurnsWithoutToolWallWinsOverTheReAsk(t *testing.T) {
 	h.turn("您好。", "", "")
 	h.callerSays("查一下")
 	h.turn(zhLookupClaim, "", "")
-	texts := h.awaitUserTexts(t, 1)
+	waitFor(t, "the wall's closing line", func() bool { return len(h.model.spokenLines()) > 0 })
 	settle()
 
-	if len(h.claimCueTexts()) != 0 {
-		t.Errorf("a claim cue went out as the wall closed the call: %q", texts)
+	if got := h.model.recordedUserText(); len(got) != 0 {
+		t.Errorf("a cue went out as the wall closed the call: %q", got)
 	}
-	if texts[0] != goodbyeCue("zh", false) {
-		t.Errorf("first text = %q, want the wall's goodbye", texts[0])
+	if got := h.model.spokenLines(); len(got) != 1 || got[0] != "感谢来电，再见。" {
+		t.Errorf("lines = %q, want the closing phase's own, once", got)
 	}
 }
 

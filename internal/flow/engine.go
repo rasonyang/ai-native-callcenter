@@ -283,10 +283,24 @@ func (e *Engine) ToolWaitLine() string {
 }
 
 // Announce is the line this phase speaks on being entered, with collected
-// values substituted in. Empty means the phase has nothing of its own to say
-// and the model does the talking.
+// values substituted in, trimmed of surrounding white space. Empty means the
+// phase has nothing of its own to say: in a phase the call goes on from, the
+// model does the talking; in a terminal one nobody does (IsSilentTerminal). It
+// is the one test of whether a phase has a line: a line that renders to white
+// space alone ("{slots.a} {slots.b}" with neither slot set) is none, wherever
+// the question is asked (the opening, the closing line in a tool result, the
+// mute of #441, a closing line owed, doubao's SpeakText, the flow simulator).
 func (e *Engine) Announce() string {
-	return e.render(e.current.Announce.For(e.lang))
+	return strings.TrimSpace(e.render(e.current.Announce.For(e.lang)))
+}
+
+// IsSilentTerminal reports whether the call is in a terminal phase with no line
+// of its own, as rendered for the call's language (Announce): a terminal phase
+// says its announce and nothing else, so here the call ends with no other
+// word, on every engine (#739). No model turn is asked for after the move, and
+// the ending runs once the audio already queued has played.
+func (e *Engine) IsSilentTerminal() bool {
+	return e.current.IsTerminal && e.Announce() == ""
 }
 
 // declaredLead is the lead the current phase declares (Node.Lead), as it is

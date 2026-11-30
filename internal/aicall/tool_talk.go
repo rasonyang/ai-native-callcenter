@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
@@ -50,6 +51,20 @@ import (
 // opening line (turn 1 or its replay) that made no tool call is said again, once
 // per call. Nothing is flushed: none of the turn was queued, and an earlier
 // turn's tail plays on.
+//
+// The same gate takes one more kind of turn for internal text (#739): a turn
+// whose words begin with the phase preamble, the label the runtime puts ahead
+// of a phase's instruction in a tool result (flow.PhasePreambles: 当前环节：,
+// "Current phase:"), is the model reading its instructions out. Its words are
+// judged by their start (preambleWords): the label and the colon after it, the
+// colon full- or half-width, white space and other punctuation ignored. While
+// they could still begin with a preamble the audio is held as for tool talk;
+// once they do, the rest of the turn's audio is dropped as it comes (the turn
+// will never be played, so nothing is held for it and the cap does not apply),
+// and at its end the turn is dropped with tool talk's semantics, its final
+// emitted muted. Words that only contain the preamble later on are not judged
+// for it. Every other engine only counts a turn that played one
+// (aicc_bot_phase_preamble_total, MISSED).
 
 // toolTalkHoldCap bounds how long a turn's audio is held for its words: from
 // the first chunk held, and as much audio as plays in that time. Longer than a
@@ -91,7 +106,11 @@ var (
 type toolTalkSettled struct {
 	// verdict is the metric's label (obs.ToolTalk*), empty for none.
 	verdict string
-	turn    int
+	// preamble is the phase preamble's (obs.PhasePreamble*, #739), empty for
+	// none: the turn's words did not begin with it, or it neither played nor
+	// had any audio kept from the caller.
+	preamble string
+	turn     int
 	// words are the turn's words, for the log, when there is a verdict.
 	words string
 	// isDropped says the gate dropped audio it held at the response's end.
@@ -188,6 +207,83 @@ func (w *toolTalkWords) isToolTalk() bool {
 	return !w.isDiverged && len(w.norm) > 0 && w.reach[len(w.norm)]
 }
 
+// preambleWords judges whether one turn's words begin with the phase preamble
+// (#739), as they arrive. Its buffer is made once, in newPreambleWords, so it
+// allocates nothing per delta, and it stops reading a turn as soon as it is
+// decided.
+type preambleWords struct {
+	// preambles are flow.PhasePreambles, normalized (appendPreambleNorm): the
+	// label and its colon.
+	preambles [][]byte
+	// head is the start of the turn's words, normalized, read until decided.
+	head []byte
+	// isMatched says the words begin with a preamble, isDiverged that they
+	// cannot any more; both are for good.
+	isMatched  bool
+	isDiverged bool
+}
+
+// newPreambleWords is the judge of the runtime's preambles.
+func newPreambleWords() preambleWords {
+	p := preambleWords{head: make([]byte, 0, maxTurnTextBytes)}
+	for _, preamble := range flow.PhasePreambles() {
+		if norm := appendPreambleNorm(nil, preamble); len(norm) > 0 {
+			p.preambles = append(p.preambles, norm)
+		}
+	}
+	return p
+}
+
+// reset starts a turn.
+func (p *preambleWords) reset() {
+	p.head = p.head[:0]
+	p.isMatched, p.isDiverged = false, false
+}
+
+// add judges the next piece of the turn's words: they match once a preamble,
+// colon included, is a prefix of them, and diverge once they are a prefix of
+// none. So 当前环节需要核实 or "Current phase of your order" diverges at the
+// letter where the colon should be, and words that are still the label alone
+// ("当前环节", then the end of the turn) never match. White space and other
+// punctuation decide nothing.
+func (p *preambleWords) add(text string) {
+	if p.isMatched || p.isDiverged {
+		return
+	}
+	p.head = appendPreambleNorm(p.head, text)
+	isPossible := false
+	for _, preamble := range p.preambles {
+		if bytes.HasPrefix(p.head, preamble) {
+			p.isMatched = true
+			return
+		}
+		if bytes.HasPrefix(preamble, p.head) {
+			isPossible = true
+		}
+	}
+	p.isDiverged = !isPossible
+}
+
+// appendPreambleNorm appends text as the preamble judge reads it: letters and
+// digits lower-cased, the colon (half-width, or full-width ： folded to it),
+// and nothing else, so the line break after a preamble and the spaces inside
+// "Current phase" do not matter, and the colon right after the label does.
+// The full-width ASCII forms are folded as appendToolTalkNorm folds them.
+func appendPreambleNorm(dst []byte, text string) []byte {
+	for _, r := range text {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		switch {
+		case r == ':':
+			dst = append(dst, ':')
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			dst = utf8.AppendRune(dst, unicode.ToLower(r))
+		}
+	}
+	return dst
+}
+
 // appendToolTalkNorm appends text's letters and digits, lower-cased, with the
 // full-width ASCII forms folded as foldWidth folds them.
 func appendToolTalkNorm(dst []byte, text string) []byte {
@@ -210,6 +306,11 @@ type toolTalkGate struct {
 	isHolding bool
 	capBytes  int
 	words     toolTalkWords
+	// preamble judges whether the turn's words begin with the phase preamble
+	// (#739); isPreambleDropping says they do, on an engine that holds, before
+	// any of the turn played: its audio is dropped as it comes.
+	preamble           preambleWords
+	isPreambleDropping bool
 	// names are the call's tool names, lower-cased, for containment; folded
 	// is containsToolTalk's buffer.
 	names  [][]byte
@@ -263,8 +364,9 @@ func newToolTalkGate(isHolding bool, output media.AudioFormat) toolTalkGate {
 			norm:  make([]byte, 0, maxTurnTextBytes),
 			reach: make([]bool, 1, maxTurnTextBytes+1),
 		},
-		folded: make([]byte, 0, maxTurnTextBytes),
-		held:   make([][]byte, 0, 64),
+		preamble: newPreambleWords(),
+		folded:   make([]byte, 0, maxTurnTextBytes),
+		held:     make([][]byte, 0, 64),
 	}
 	g.words.reach[0] = true
 	for _, phrase := range toolTalkPhrases {
@@ -372,14 +474,28 @@ func (s *Session) toolTalkClock() time.Time {
 	return time.Now()
 }
 
+// isWordsOpen reports whether the turn's words could still be only tool talk
+// or still begin with the phase preamble: its audio is held for them.
+func (g *toolTalkGate) isWordsOpen() bool {
+	return !g.words.isDiverged || !g.preamble.isDiverged
+}
+
 // holdToolTalkLocked decides one chunk of the turn's audio that passed the
 // hush check and the cut-off fence, and reports whether it is held. On an
 // engine that only detects, nothing is. The cap is judged here, as the next
-// chunk arrives: past it the held audio is released and this chunk plays. The
-// caller holds mu.
+// chunk arrives: past it the held audio is released and this chunk plays. A
+// turn whose words began with the phase preamble keeps nothing: the chunk is
+// dropped, and the turn with it at its end. The caller holds mu.
 func (s *Session) holdToolTalkLocked(audio []byte) bool {
 	g := &s.talk
-	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged || g.words.isDiverged {
+	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged {
+		return false
+	}
+	if g.isPreambleDropping {
+		g.hasHeld = true
+		return true
+	}
+	if !g.isWordsOpen() {
 		return false
 	}
 	now := s.toolTalkClock()
@@ -398,18 +514,24 @@ func (s *Session) holdToolTalkLocked(audio []byte) bool {
 
 // noteToolTalkWordsLocked judges the next piece of the turn's words
 // (noteBotWords) and ends the hold when they diverge or the cap has passed.
-// The caller holds mu.
+// Words that begin with the phase preamble end it the other way: what is held
+// is dropped, and so is the rest of the turn's audio (holdToolTalkLocked). The
+// caller holds mu.
 func (s *Session) noteToolTalkWordsLocked(text string) {
 	g := &s.talk
 	if g.isSettled || g.isUnjudged {
 		return
 	}
 	g.words.add(text)
-	if !g.isHolding || g.isReleased {
+	g.preamble.add(text)
+	if !g.isHolding || g.isReleased || g.isPreambleDropping {
 		return
 	}
 	switch {
-	case g.words.isDiverged:
+	case g.preamble.isMatched:
+		g.isPreambleDropping = true
+		s.discardToolTalkLocked()
+	case !g.isWordsOpen():
 		s.releaseToolTalkLocked(releasedDiverged)
 	case len(g.held) > 0 && s.toolTalkClock().Sub(g.heldSince) >= toolTalkHoldCap:
 		s.releaseToolTalkLocked(releasedAtCap)
@@ -478,8 +600,8 @@ func (s *Session) deferBotFinal(said Event) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := &s.talk
-	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged || g.words.isDiverged ||
-		said.Turn != g.turn {
+	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged ||
+		(!g.isWordsOpen() && !g.isPreambleDropping) || said.Turn != g.turn {
 		return false
 	}
 	g.finals = append(g.finals, said)
@@ -531,7 +653,9 @@ func (s *Session) beginToolTalkLocked() {
 	g.isLastEndAbandoned = false
 	g.turn = s.turnSeq
 	g.isSettled, g.isReleased, g.hasHeld, g.hasPlayed = false, false, false, false
+	g.isPreambleDropping = false
 	g.words.reset()
+	g.preamble.reset()
 	s.discardToolTalkLocked()
 }
 
@@ -563,6 +687,22 @@ func (s *Session) settleToolTalkLocked(isResponseEnd, isAbandoned bool) toolTalk
 	}
 	isTalk := g.words.isToolTalk()
 	switch {
+	case g.isPreambleDropping && g.hasHeld && isResponseEnd:
+		// Words that began with the phase preamble (#739), and audio kept from
+		// the caller: dropped as a turn of tool talk is.
+		s.discardToolTalkLocked()
+		s.mutedTurn = g.turn
+		r.preamble, r.isDropped = obs.PhasePreambleDropped, true
+		r.isOpening, r.toolCalls = s.isOpeningTurnLocked(g.turn), s.turnToolCalls
+	case g.isPreambleDropping:
+		// Cut or replaced first, or with no audio to keep: the caller heard
+		// none of it either, and its words stay out of the transcript. Counted
+		// only when the gate kept some of its audio from the caller.
+		s.discardToolTalkLocked()
+		s.mutedTurn = g.turn
+		if g.hasHeld {
+			r.preamble = obs.PhasePreambleDropped
+		}
 	case isTalk && !g.hasPlayed && len(g.held) > 0 && isResponseEnd:
 		s.discardToolTalkLocked()
 		s.mutedTurn = g.turn
@@ -582,16 +722,32 @@ func (s *Session) settleToolTalkLocked(isResponseEnd, isAbandoned bool) toolTalk
 		case !isTalk && g.hasPlayed && g.containsToolTalk(s.turnText):
 			r.verdict = obs.ToolTalkContained
 		}
+		if g.preamble.isMatched && g.hasPlayed {
+			// An engine that only detects, or a hold released at its cap
+			// before the words began with the preamble.
+			r.preamble = obs.PhasePreambleMissed
+		}
 	}
-	if r.verdict != "" {
+	if r.verdict != "" || r.preamble != "" {
 		r.words = string(s.turnText)
 	}
 	return r
 }
 
 // reportToolTalk counts and logs a verdict, at WARN: each is a turn the model
-// read its plumbing out in.
+// read its plumbing out in. A turn that began with the phase preamble is one
+// line of its own (#739), whatever tool talk concluded about the same turn.
 func (s *Session) reportToolTalk(r toolTalkSettled) {
+	switch r.preamble {
+	case obs.PhasePreambleDropped:
+		obs.RecordPhasePreamble(r.preamble, s.providerName)
+		s.log.Warn("dropped a bot turn that began with the phase preamble; the caller heard none of it",
+			"turn", r.turn, "words", r.words, "verdict", r.preamble)
+	case obs.PhasePreambleMissed:
+		obs.RecordPhasePreamble(r.preamble, s.providerName)
+		s.log.Warn("a bot turn that began with the phase preamble was played to the caller",
+			"turn", r.turn, "words", r.words, "verdict", r.preamble)
+	}
 	if r.verdict == "" {
 		return
 	}

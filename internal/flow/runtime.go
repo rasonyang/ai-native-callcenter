@@ -1080,15 +1080,31 @@ func (r *Runtime) wrapUpRule() string {
 		"Do not mention the time limit to the caller."
 }
 
+// The labels phasePreamble puts ahead of a phase's instruction: Chinese on a
+// zh call, English on any other. PhasePreambles hands them to the output path,
+// which takes a bot turn that begins with one for internal text (#739).
+const (
+	phasePreambleZH = "当前环节：\n"
+	phasePreambleEN = "Current phase:\n"
+)
+
 // phasePreamble labels an instruction so the model can tell a phase change
 // from ordinary guidance. It names no phase: a node id is an internal name
 // the model has no use for and could repeat to the caller.
 func (r *Runtime) phasePreamble() string {
 	if r.engine.Lang() == LangZH {
-		return "当前环节：\n"
+		return phasePreambleZH
 	}
-	return "Current phase:\n"
+	return phasePreambleEN
 }
+
+// PhasePreambles is every label phasePreamble can put ahead of an instruction,
+// one per language, as written. A model that reads one out is reading its
+// instructions to the caller: the session holds a bot turn whose words begin
+// with one and drops it unheard where the engine's transcript leads its audio,
+// and counts it elsewhere (#739). A new copy each call, so no caller can change
+// the runtime's.
+func PhasePreambles() []string { return []string{phasePreambleZH, phasePreambleEN} }
 
 // recoveryHint tells the model what to do when a backend has failed. Saying
 // nothing would leave it silent on the line.

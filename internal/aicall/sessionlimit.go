@@ -105,15 +105,26 @@ const (
 // it is putting the caller through. Otherwise the flow's own goodbye
 // (global.closingTarget), exactly as the turns-without-a-tool wall reaches it,
 // or a plain goodbye when the flow has none; a bot that kept the floor past
-// the backstop is not asked for one, and the hangup runs at once. Either way
-// the ending is then locked, so the model cannot replace it with one of its
-// own.
+// the backstop is not asked for one, and the hangup runs at once. A closing
+// target with no line of its own says nothing (#739): no goodbye is asked for,
+// and the call ends once what is queued has played, or at once over a bot
+// that kept the floor. Either way the ending is then locked, so the model
+// cannot replace it with one of its own.
+//
+// afterTurn is the last turn before the moment the limit is acted on, which a
+// closing phase that says nothing seals the call after (afterMove): the turn
+// of the NO_INPUT or the PLAYBACK_DONE the limit waited for, or, when its own
+// clock acts, the turn in progress. That last case is the floor being free
+// (nothing is being made or played, so there is no later turn to fence) or
+// forced: there the bot is still holding the floor with that turn, which is
+// not muted, and the hangup runs at once, so the close cuts it as it cuts any
+// forced ending.
 //
 // It never overrides an ending already armed or a phase that already ends the
 // call: those are bounded by the grace cap and say more than the limit does.
 func (o *Orchestrator) enforceSessionLimit(ctx context.Context, session *Session,
 	runtime *flow.Runtime, actions *callActions, recorder *callRecorder,
-	how limitEnforcement, log *slog.Logger) {
+	how limitEnforcement, afterTurn int, log *slog.Logger) {
 
 	if session.isClosed() || actions.isArmed() || actions.isEndingDecided() ||
 		runtime.Engine().IsTerminal() {
@@ -146,8 +157,15 @@ func (o *Orchestrator) enforceSessionLimit(ctx context.Context, session *Session
 
 	log.Warn("call reached its time limit; closing it")
 	if moved := runtime.CloseAtSessionLimit(); moved != "" {
-		if !o.afterMove(moved, session, runtime, actions, log) {
+		switch {
+		case !o.afterMove(moved, afterTurn, session, runtime, actions, log):
 			o.askForTheGoodbye(session, actions, lang, how, log)
+		case how == limitForced && actions.isSilent():
+			// A closing phase with no line of its own waits for what is
+			// queued to play (#739), and a bot that never gave up the floor
+			// is not waited for: the hangup runs now, as askForTheGoodbye
+			// runs it.
+			actions.runArmedNow()
 		}
 	} else {
 		if recorder != nil {

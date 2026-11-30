@@ -298,16 +298,18 @@ type Rule func(*Spec) error
 // A phase the conversation does not leave exists to say one thing: the
 // goodbye, the hand-over script. Every phase before it can leave the wording
 // to the model because the model is answering the caller — but a terminal
-// phase has nobody to answer. It is reached, it speaks, and the call ends, so
-// something has to prompt that turn. Where the engine takes a text cue, the
-// phase instruction is that prompt; where it does not, the phase's own line is
-// the only way those words exist at all, and without one the caller hears the
-// bot simply stop.
+// phase has nobody to answer. It is reached, it says its own line, and the call
+// ends; without a line it says nothing at all, on every engine, and no model
+// turn is asked for after the move (Engine.IsSilentTerminal, #739). That is a
+// choice a flow makes on purpose (a machine answered, hang up silently), and on
+// an engine that takes a tool result only with a turn (doubao) it cannot be
+// kept as cleanly: the result's turn is generated and muted rather than never
+// asked for. So there the rule stands, and a flow says its terminal lines.
 //
 // It is a publish-time rule and not a load-time one on purpose. The same flow
-// is perfectly good on an engine that can be cued, and a spec that loads on one
-// installation and not on another would make the dialect a property of the
-// host.
+// is perfectly good on an engine that answers a tool call quietly, and a spec
+// that loads on one installation and not on another would make the dialect a
+// property of the host.
 func RequireTerminalAnnounce(spec *Spec) error {
 	var nodes []string
 	for id, node := range spec.Nodes {

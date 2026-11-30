@@ -603,7 +603,7 @@ func TestATerminalPhaseSaysItsLineAndStillWaitsForTheCallerToHearIt(t *testing.T
 	if moved != "farewell" || !engine.IsTerminal() {
 		t.Fatalf("the test flow did not reach its terminal phase (moved=%q)", moved)
 	}
-	o.afterMove(moved, session, runtime, actions, log)
+	o.afterMove(moved, session.currentTurn(), session, runtime, actions, log)
 
 	if got := model.spokenLines(); len(got) != 1 || got[0] != "Thank you for calling, goodbye." {
 		t.Fatalf("spoken lines = %v, want the phase's own closing line once", got)
@@ -655,7 +655,7 @@ func TestATerminalPhaseThatFindsAnArmedTransferStillSaysItsLine(t *testing.T) {
 	if moved != "handoff" {
 		t.Fatalf("moved to %q, want handoff", moved)
 	}
-	o.afterMove(moved, session, runtime, actions, log)
+	o.afterMove(moved, session.currentTurn(), session, runtime, actions, log)
 
 	if got := model.spokenLines(); len(got) != 1 || got[0] != "I am putting you through now." {
 		t.Fatalf("spoken lines = %v, want the hand-over line once", got)
@@ -683,7 +683,7 @@ func TestAPhaseWithNoLineOfItsOwnAsksForNothingToBeSaid(t *testing.T) {
 	runtime := flow.NewRuntime(engine, actions, flow.NewBackend(""), nil, log)
 
 	o.afterMove(engine.OnToolResult(flow.ToolTransferToAgent, nil,
-		map[string]any{"ok": "1"}), session, runtime, actions, log)
+		map[string]any{"ok": "1"}), session.currentTurn(), session, runtime, actions, log)
 
 	if got := model.spokenLines(); len(got) != 0 {
 		t.Errorf("spoken lines = %v, want none: this phase has no words of its own", got)
@@ -729,7 +729,7 @@ func TestSilenceThatMovesIntoALineAsksForOneTurnOnly(t *testing.T) {
 	o, session, model, engine, runtime, actions, log := deadAirHarness(t, announcingFlow)
 	model.answerLinesWithATurn(session)
 
-	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", log)
+	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", session.currentTurn(), log)
 
 	if !engine.IsTerminal() {
 		t.Fatal("the test flow did not move on the silence")
@@ -759,7 +759,7 @@ func TestSilenceWithNoMoveStillPromptsTheModel(t *testing.T) {
 		"nodes": {"welcome": {"instruction": "Greet.", "tools": []}}
 	}`)
 
-	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", log)
+	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", session.currentTurn(), log)
 
 	if got := model.spokenLines(); len(got) != 0 {
 		t.Errorf("spoken lines = %v, want none", got)
@@ -770,9 +770,10 @@ func TestSilenceWithNoMoveStillPromptsTheModel(t *testing.T) {
 	}
 }
 
-// A move into a phase with no words of its own leaves them to the model, so
-// the cue still goes — here the goodbye one, because the phase is terminal.
-func TestSilenceThatMovesIntoAPhaseWithoutALineStillPromptsTheModel(t *testing.T) {
+// A move into a terminal phase with no words of its own says nothing (#739):
+// no goodbye cue and no line, and with nothing playing the call ends at once,
+// not on the cap.
+func TestSilenceThatMovesIntoAClosingPhaseWithoutALineEndsTheCallWithoutACue(t *testing.T) {
 	o, session, model, engine, runtime, actions, log := deadAirHarness(t, `{
 		"id": "silence-terminal-test",
 		"specVersion": "v2",
@@ -784,18 +785,22 @@ func TestSilenceThatMovesIntoAPhaseWithoutALineStillPromptsTheModel(t *testing.T
 			"farewell": {"instruction": "Say goodbye.", "tools": [], "isTerminal": true}
 		}
 	}`)
+	actions.graceCap = time.Minute
 
-	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", log)
+	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", session.currentTurn(), log)
 
 	if !engine.IsTerminal() {
 		t.Fatal("the test flow did not move on the silence")
 	}
+	waitFor(t, "the call to end", session.isClosed)
 	if got := model.spokenLines(); len(got) != 0 {
 		t.Errorf("spoken lines = %v, want none", got)
 	}
-	if got := model.recordedUserText(); len(got) != 1 ||
-		!strings.Contains(got[0], "goodbye") {
-		t.Errorf("cues sent = %v, want the goodbye cue once", got)
+	if got := model.recordedUserText(); len(got) != 0 {
+		t.Errorf("cues sent = %v, want none: the closing phase says nothing", got)
+	}
+	if actions.recorder.endReason != "HANGUP" {
+		t.Errorf("end reason = %q, want the containment mark of a flow that concluded", actions.recorder.endReason)
 	}
 }
 
@@ -825,7 +830,7 @@ func TestAGoodbyeWithoutHangupThenSilenceClosesTheCallWithoutAskingTheModel(t *t
 		t.Fatalf("claims = %+v, want the unbacked farewell", found)
 	}
 
-	o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims, nil, "", log)
+	o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims, nil, "", session.currentTurn(), log)
 
 	if !engine.IsTerminal() {
 		t.Fatal("the call did not move to the closing target")
@@ -853,7 +858,7 @@ func TestSilenceAfterAnOrdinaryTurnStillSendsTheCue(t *testing.T) {
 	claims.onBotSaid(1, "What is your account number?")
 	claims.onTurnDone(1, false, false)
 
-	o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims, nil, "", log)
+	o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims, nil, "", session.currentTurn(), log)
 
 	if engine.IsTerminal() || actions.isArmed() {
 		t.Fatal("an ordinary question ended the call")
@@ -898,7 +903,7 @@ func TestTheFarewellBackstopLeavesOnlyAnArmedEndingAlone(t *testing.T) {
 	t.Run("armed", func(t *testing.T) {
 		o, session, model, engine, runtime, actions, log := deadAirHarness(t, farewellBackstopFlow)
 		actions.arm(t.Context(), func() {})
-		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", log)
+		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", session.currentTurn(), log)
 		if engine.IsTerminal() {
 			t.Error("the backstop moved a call whose ending is already armed")
 		}
@@ -910,7 +915,7 @@ func TestTheFarewellBackstopLeavesOnlyAnArmedEndingAlone(t *testing.T) {
 		// Included since #453: the same rule as on any call.
 		o, session, model, engine, runtime, actions, log := deadAirHarness(t, farewellBackstopFlow)
 		actions.campaignID = "c-1"
-		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", log)
+		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", session.currentTurn(), log)
 		if !engine.IsTerminal() || !session.isClosed() {
 			t.Error("the backstop left a campaign call open")
 		}
@@ -928,7 +933,7 @@ func TestTheFarewellBackstopLeavesOnlyAnArmedEndingAlone(t *testing.T) {
 			"global": {"persona": "You answer the phone."},
 			"nodes": {"welcome": {"instruction": "Greet.", "tools": []}}
 		}`)
-		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", log)
+		o.handleDeadAir(session, runtime, actions, true, nil, nil, "", session.currentTurn(), log)
 		if engine.IsTerminal() {
 			t.Error("the backstop moved a flow with nowhere to go")
 		}
@@ -1049,11 +1054,12 @@ func TestTheTurnsWithoutToolWallClosesOnceTheCrossingReplyIsHeard(t *testing.T) 
 	}
 }
 
-// A closing phase with no line of its own gets the goodbye cue, as a dead-air
-// move into one does; without it the model has nothing to answer and the call
-// ends on the grace cap in silence.
-func TestTheTurnsWithoutToolWallAsksForAGoodbyeWhereTheClosingPhaseHasNoLine(t *testing.T) {
-	o, session, model, engine, runtime, actions, log, _ := wallHarness(t, false)
+// A closing phase with no line of its own says nothing (#739): the wall moves
+// the call there once the crossing reply has been heard, no goodbye cue is
+// sent, and the call ends at once, as the flow's own ending.
+func TestTheTurnsWithoutToolWallClosesWithoutAGoodbyeWhereTheClosingPhaseHasNoLine(t *testing.T) {
+	o, session, model, engine, runtime, actions, log, sw := wallHarness(t, false)
+	actions.graceCap = time.Minute
 	wall := turnsWithoutToolWatch{toolCallTurn: -1}
 
 	for n := 1; n <= 3; n++ {
@@ -1061,14 +1067,18 @@ func TestTheTurnsWithoutToolWallAsksForAGoodbyeWhereTheClosingPhaseHasNoLine(t *
 	}
 	o.handlePlaybackDone(3, true, &wall, session, runtime, actions, log)
 
-	if !engine.IsTerminal() || !actions.isArmed() {
-		t.Fatalf("terminal=%v armed=%v, want the call closing", engine.IsTerminal(), actions.isArmed())
+	if !engine.IsTerminal() {
+		t.Fatal("the crossing reply was heard and the call did not move to its closing phase")
 	}
+	waitFor(t, "the call to end", session.isClosed)
 	if got := model.spokenLines(); len(got) != 0 {
 		t.Errorf("spoken lines = %v, want none", got)
 	}
-	if got := model.recordedUserText(); len(got) != 1 || !strings.Contains(got[0], "goodbye") {
-		t.Errorf("cues sent = %v, want the goodbye cue once", got)
+	if got := model.recordedUserText(); len(got) != 0 {
+		t.Errorf("cues sent = %v, want no goodbye cue", got)
+	}
+	if got := sw.variable("aicc_bot_finished"); got != "FLOW_END" {
+		t.Errorf("aicc_bot_finished = %q, want FLOW_END", got)
 	}
 }
 
@@ -1282,9 +1292,13 @@ const driveFlow = `{
 // you shortly" and was then hung up on, having been transferred nowhere.
 // arming is last-one-wins by design, so the rule lives where the two meet:
 // a terminal phase that arrives on top of an armed action leaves it alone.
+//
+// The phase has no line of its own, so it says nothing (#739): the response
+// that called the tool says its handover words, they play to their end, and
+// the transfer runs then, with no turn asked for after it and not on the cap.
 func TestATerminalTransferPhaseDoesNotHangUpOnTheCallerInstead(t *testing.T) {
 	sw := &fakeSwitch{}
-	session, _, model := startBridge(t, provider.OpenAIProfile())
+	session, leg, model := startBridge(t, provider.OpenAIProfile())
 	awaitBridgeEvent(t, session, EventTypeReady)
 
 	o := testOrchestrator(t, sw)
@@ -1296,6 +1310,7 @@ func TestATerminalTransferPhaseDoesNotHangUpOnTheCallerInstead(t *testing.T) {
 	engine := flow.NewEngine(spec, "en", nil, log)
 	actions := &callActions{
 		orchestrator: o, session: session, log: log, callerChannel: "chan-9",
+		graceCap: time.Minute,
 	}
 	runtime := flow.NewRuntime(engine, actions, flow.NewBackend(""), nil, log)
 	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
@@ -1307,43 +1322,40 @@ func TestATerminalTransferPhaseDoesNotHangUpOnTheCallerInstead(t *testing.T) {
 		o.drive(t.Context(), session, runtime, actions, recorder, sessionBudget{}, log)
 	}()
 
+	// The response says it is putting the caller through and calls the tool;
+	// its words are still playing when it ends.
+	leg.holdFrames(5)
+	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, media.FrameSamples)}
 	model.events <- provider.Event{
 		Type: provider.EventTypeToolCall, ToolCallID: "fc_1",
 		ToolName: flow.ToolTransferToAgent,
 		ToolArgs: `{"queue":"support","reason":"BILLING","summary":"needs help"}`,
 	}
-
-	// Wait for the tool to have been answered: the phase move, and with it the
-	// terminal rule this test is about, happens on the way out of that.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		model.mu.Lock()
-		answered := len(model.toolResults)
-		model.mu.Unlock()
-		if answered > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// The closing line plays out.
-	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	model.events <- provider.Event{
-		Type:  provider.EventTypeAudioDelta,
-		Audio: make([]byte, media.FrameSamples),
-	}
 	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-
-	deadline = time.Now().Add(2 * time.Second)
-	for len(sw.recordedTransfers()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	waitFor(t, "the tool to be answered", func() bool { return len(model.recordedToolResults()) == 1 })
+	time.Sleep(100 * time.Millisecond)
+	if got := sw.recordedTransfers(); len(got) != 0 {
+		t.Fatalf("transferred while the handover words were still playing: %v", got)
 	}
+
+	leg.holdFrames(0)
+	waitFor(t, "the transfer", func() bool { return len(sw.recordedTransfers()) > 0 })
 	if got := sw.recordedTransfers(); len(got) != 1 || got[0] != "chan-9→7001" {
 		t.Fatalf("transfers = %v, want the caller put through to 7001", got)
 	}
 	// And the ledger says transferred, not hung up on.
 	if recorder.endReason != "TRANSFER" {
 		t.Errorf("endReason = %q, want TRANSFER", recorder.endReason)
+	}
+	if got := sw.variable("aicc_bot_finished"); got != "" {
+		t.Errorf("aicc_bot_finished = %q, want no hangup mark over the transfer", got)
+	}
+	if got := model.recordedUserText(); len(got) != 0 {
+		t.Errorf("cues = %v, want none", got)
+	}
+	if got := model.spokenLines(); len(got) != 0 {
+		t.Errorf("lines = %v, want none", got)
 	}
 
 	select {
@@ -1495,8 +1507,9 @@ func TestAFlowThatConcludesAlsoSaysSo(t *testing.T) {
 	actions.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
 	runtime := flow.NewRuntime(engine, actions, flow.NewBackend(""), nil, log)
 
-	o.afterMove(engine.OnNoInput(), session, runtime, actions, log)
-	actions.onPlaybackDone(session.currentTurn()+1, true)
+	// The closing phase says nothing, so the ending runs as soon as nothing is
+	// queued (#739), with no closing line to wait for.
+	o.afterMove(engine.OnNoInput(), session.currentTurn(), session, runtime, actions, log)
 	<-session.done
 
 	if got := sw.variable("aicc_bot_finished"); got != "FLOW_END" {

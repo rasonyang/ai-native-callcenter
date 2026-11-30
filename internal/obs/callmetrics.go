@@ -844,6 +844,45 @@ func RecordToolTalk(verdict, provider string) {
 		attribute.String("verdict", verdict), attribute.String("provider", provider)))
 }
 
+// The phase preamble (#739): a bot turn whose words begin with the label the
+// platform puts ahead of a phase's instruction ("当前环节：", "Current phase:")
+// is the model reading its instructions out. A counter of its own beside tool
+// talk's rather than a label on it: the two are judged differently (a prefix,
+// not whole tokens), tool talk's CONTAINED has no counterpart here, and a new
+// label would split the series tool talk's dashboards already read.
+var botPhasePreamble metric.Int64Counter
+
+func init() {
+	botPhasePreamble, _ = otel.Meter("aicc").Int64Counter("aicc_bot_phase_preamble_total",
+		metric.WithDescription("Bot turns whose words began with the phase preamble (\"当前环节：\", "+
+			"\"Current phase:\", the label and its colon), the label the platform puts ahead of a "+
+			"phase's instruction, once "+
+			"per turn, by verdict and provider: DROPPED (the session held the turn's audio and "+
+			"none of it reached the caller, on an engine whose transcript leads its audio) and "+
+			"MISSED (played: on any other engine, or when the hold reached its cap first). Read "+
+			"from the bot's own transcript; a turn whose words may hold another turn's late "+
+			"transcript is not judged."))
+}
+
+// What the tool-talk gate concluded about a turn that began with the phase
+// preamble (RecordPhasePreamble, #739).
+const (
+	// PhasePreambleDropped: none of the turn's audio was played.
+	PhasePreambleDropped = "DROPPED"
+	// PhasePreambleMissed: the turn was played.
+	PhasePreambleMissed = "MISSED"
+)
+
+// RecordPhasePreamble counts one bot turn whose words began with the phase
+// preamble (#739), by its verdict (PhasePreamble*).
+func RecordPhasePreamble(verdict, provider string) {
+	if botPhasePreamble == nil {
+		return
+	}
+	botPhasePreamble.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("verdict", verdict), attribute.String("provider", provider)))
+}
+
 // Outcome values of a claim cue (RecordClaimCue).
 const (
 	ClaimCueBacked    = "BACKED"

@@ -76,7 +76,7 @@ type Event struct {
 
 	// Turn numbers the model turn an event belongs to (TURN_DONE,
 	// PLAYBACK_DONE, TOOL_CALL and BOT_SAID; on a BARGE_IN, the turn that was
-	// cut). A consumer sequencing an action "after the line that is
+	// cut; on a NO_INPUT, the last turn before the silence, zero before any). A consumer sequencing an action "after the line that is
 	// about to be spoken" compares turn numbers: the turn a tool call arrived
 	// in is not the turn its closing line plays in.
 	Turn int
@@ -384,6 +384,19 @@ type Session struct {
 	// isNextTurnMuted asks beginTurn to mute the next turn it starts
 	// (muteNextTurn): the turn a goodbye's hangup result brings.
 	isNextTurnMuted bool
+	// isSealed says the call is ending in a terminal phase with no line of its
+	// own (sealAfter, #739): no turn numbered above sealedAfter is played.
+	// beginTurn mutes each one as it starts, as muteNextTurn mutes one, its
+	// words stay out of the transcript (isMutedTurn), and nothing asks the
+	// model for a turn (SendCue, Speak, SpeakAside, the caller's turn on an
+	// engine whose interruption this client controls). A transfer that never
+	// ran lifts it (unseal).
+	isSealed    bool
+	sealedAfter int
+	// liftedAfter and liftedThrough are the turns a lifted seal muted, (after,
+	// through], zero for none: unseal keeps them muted. A call lifts a seal at
+	// most once (one failed handover per call).
+	liftedAfter, liftedThrough int
 	// The opening said again (SayOpeningAgain, docs/design/11-backchannels.md):
 	// openingReplays counts the times it was asked for again, once per call
 	// on every path but the offer rule's, which may ask a second time (#715,
@@ -847,13 +860,24 @@ func (s *Session) AnswerToolQuietly(toolCallID, output string) error {
 // goroutine and would otherwise mark the caller's turn as answered. A
 // measurement the engine did answer is left to close as latency.
 func (s *Session) SendCue(text string) error {
+	if s.isSealedNow() {
+		return errEndingInSilence
+	}
 	s.stepIn(turnUnansweredCue)
 	return s.sendCue(text)
 }
 
+// errEndingInSilence refuses a request for a turn on a call that is ending in
+// a terminal phase with no line of its own (sealAfter, #739): nothing more is
+// said on it, so nothing is asked of the model.
+var errEndingInSilence = errors.New("aicall: the call is ending in a phase that says nothing; no turn is asked for")
+
 // sendCue is SendCue without the unanswered-turn rule, for a cue that is the
 // caller's own input (a keypress).
 func (s *Session) sendCue(text string) error {
+	if s.isSealedNow() {
+		return errEndingInSilence
+	}
 	if err := s.model.SendUserText(text); err != nil {
 		return err
 	}
@@ -915,6 +939,9 @@ func (s *Session) Reinstruct(text string) error {
 // A line is the application stepping in: an open turn measurement the engine
 // has not answered closes as unanswered (reason LINE) before the line is sent.
 func (s *Session) Speak(text string, isClosing bool) error {
+	if s.isSealedNow() {
+		return errEndingInSilence
+	}
 	s.stepIn(turnUnansweredLine)
 	return s.model.SpeakText(text, isClosing)
 }
@@ -935,6 +962,9 @@ func (s *Session) Speak(text string, isClosing bool) error {
 // aside follows a tool call, which has already answered the turn, so in
 // practice the rule leaves the measurement alone.
 func (s *Session) SpeakAside(text string) error {
+	if s.isSealedNow() {
+		return errEndingInSilence
+	}
 	s.stepIn(turnUnansweredLine)
 	s.mu.Lock()
 	s.isAsideOwed = true
@@ -1596,8 +1626,14 @@ func (s *Session) MuteTurn(turn int, tool string) {
 	if turn == 0 || s.turnSeq != turn {
 		return
 	}
+	s.muteCurrentTurnLocked(tool)
+}
+
+// muteCurrentTurnLocked is MuteTurn for the turn in progress, named tool in
+// the log. The caller holds mu.
+func (s *Session) muteCurrentTurnLocked(tool string) {
 	isGenerating := s.isResponding
-	s.mutedTurn = turn
+	s.mutedTurn = s.turnSeq
 	if isGenerating {
 		s.isCutOff = true
 	}
@@ -1609,6 +1645,111 @@ func (s *Session) MuteTurn(turn int, tool string) {
 	}
 }
 
+// sealedTurnMute is the name a turn muted by sealAfter is logged with.
+const sealedTurnMute = "the call's silent ending"
+
+// sealAfter makes every turn numbered above turn unheard, for good unless
+// unseal lifts it: the call is ending in a terminal phase with no line of its
+// own, which says nothing (#739). turn is the one the ending was decided in;
+// it, and any earlier tail, plays to its end. Every later turn is muted as it
+// starts (beginTurn). A later turn that has already begun (the provider
+// answered the caller while a tool ran, or before the event the ending was
+// decided on was handled) is muted now. If it has queued nothing yet it is only
+// fenced (sealCurrentTurnLocked): what is queued ahead of it plays on. If it
+// has queued audio it is muted as MuteTurn mutes one, and that flush takes
+// whatever was still queued ahead of it too, since nothing separates turns in
+// the leg's queue; that is the one case in which the ending cuts something
+// queued before it was decided. Nothing asks the model for a turn from here on
+// (errEndingInSilence), and whenPlayedOut tells the ending when what was
+// queued has played.
+func (s *Session) sealAfter(turn int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isSealed, s.sealedAfter = true, turn
+	if s.turnSeq <= turn || s.mutedTurn == s.turnSeq {
+		return
+	}
+	if s.framesQueued > 0 {
+		s.muteCurrentTurnLocked(sealedTurnMute)
+		return
+	}
+	s.sealCurrentTurnLocked()
+}
+
+// sealCurrentTurnLocked mutes the turn in progress, which has queued nothing
+// for the caller, without touching the leg's queue: its later audio is dropped
+// through the barge-in fence (isCutOff, while it is still being generated),
+// and what it had sent that never made a whole frame, or that the tool-talk
+// gate holds, is discarded. The caller holds mu.
+func (s *Session) sealCurrentTurnLocked() {
+	s.mutedTurn = s.turnSeq
+	if s.isResponding {
+		s.isCutOff = true
+	}
+	s.framer.reset()
+	s.discardToolTalkLocked()
+	s.isBotSpeaking = false
+	s.log.Info("muted a turn that began after the call's ending was decided in a phase that says nothing; "+
+		"it had queued nothing, and what was queued before it plays on", "turn", s.turnSeq)
+}
+
+// unseal lifts sealAfter: the conversation goes on after all, because the
+// transfer the silent ending ran never happened (resumeAfterFailedHandover).
+// The turns muted while it held stay muted (isMutedTurn), however late their
+// words arrive.
+func (s *Session) unseal() {
+	s.mu.Lock()
+	if s.isSealed {
+		s.liftedAfter, s.liftedThrough = s.sealedAfter, s.turnSeq
+	}
+	s.isSealed = false
+	s.mu.Unlock()
+}
+
+// isSealedNow reports whether sealAfter is in force.
+func (s *Session) isSealedNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isSealed
+}
+
+// isPlayedOut reports whether the audio queued for the caller has played: the
+// turn the call was sealed after has finished generating, or been cut or
+// replaced (every turn after it is muted and queues nothing), and the leg's
+// queue is empty.
+func (s *Session) isPlayedOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return (!s.isResponding || s.turnSeq > s.sealedAfter) && s.leg.Pending() == 0
+}
+
+// whenPlayedOut runs f, on a goroutine of its own, once isPlayedOut has held
+// for one more frame interval (the last frame is on the wire, not merely off
+// the queue, as awaitDrained waits). It never runs f once the session has
+// closed. The turn's end and its playback are told apart (02 §4): a turn
+// still being generated when this is asked for finishes, and is heard, first.
+func (s *Session) whenPlayedOut(f func()) {
+	go func() {
+		ticker := time.NewTicker(frameDurationMs * time.Millisecond)
+		defer ticker.Stop()
+		for drained := 0; drained < 2; {
+			select {
+			case <-s.done:
+				return
+			case <-ticker.C:
+			}
+			if s.isPlayedOut() {
+				drained++
+			} else {
+				drained = 0
+			}
+		}
+		if !s.isClosed() {
+			f()
+		}
+	}()
+}
+
 // logMuted reports a muted turn, with what was dropped of it. The caller holds
 // mu.
 func (s *Session) logMuted() {
@@ -1617,6 +1758,13 @@ func (s *Session) logMuted() {
 	}
 	if s.muteLog.tool == openingReplayMute {
 		s.log.Info("muted the model's reply to the cut of the opening; the opening is said again",
+			"turn", s.mutedTurn, "playedMs", s.muteLog.playedMs, "flushedMs", s.muteLog.flushedMs,
+			"droppedChunks", s.cutOffChunks)
+		s.muteLog = nil
+		return
+	}
+	if s.muteLog.tool == sealedTurnMute {
+		s.log.Info("muted a turn that began after the call's ending was decided in a phase that says nothing",
 			"turn", s.mutedTurn, "playedMs", s.muteLog.playedMs, "flushedMs", s.muteLog.flushedMs,
 			"droppedChunks", s.cutOffChunks)
 		s.muteLog = nil
@@ -1643,11 +1791,15 @@ func (s *Session) muteNextTurn(isMuted bool) {
 }
 
 // isMutedTurn reports whether a turn's audio was muted (MuteTurn), and so
-// whether its words are ones the caller did not hear.
+// whether its words are ones the caller did not hear. While the call is sealed
+// (sealAfter) that is every turn after the one it was sealed after, and once
+// the seal is lifted every turn that began while it held, however late its
+// words arrive.
 func (s *Session) isMutedTurn(turn int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return turn != 0 && turn == s.mutedTurn
+	return turn != 0 && (turn == s.mutedTurn || (s.isSealed && turn > s.sealedAfter) ||
+		(turn > s.liftedAfter && turn <= s.liftedThrough))
 }
 
 // tellTheModelWhatWasHeard reports the interruption and how much of the turn
@@ -1784,6 +1936,16 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 		s.mutedTurn = s.turnSeq
 		s.isCutOff = true
 		s.log.Info("muted the turn the goodbye's hangup brought; it is not played", "turn", s.turnSeq)
+	}
+	if s.isSealed && s.turnSeq > s.sealedAfter {
+		// The call is ending in a phase that says nothing (sealAfter, #739):
+		// fenced off the same way, whoever asked for the turn (the provider
+		// answering the caller by itself, or a tool result doubao takes only
+		// with a turn).
+		s.mutedTurn = s.turnSeq
+		s.isCutOff = true
+		s.log.Info("a turn began after the call's ending was decided in a phase that says nothing; it is not played",
+			"turn", s.turnSeq)
 	}
 	// Any pending drain or dead-air watch belongs to the previous turn.
 	s.drainGeneration++
@@ -2177,14 +2339,15 @@ func (s *Session) awaitCallerOrDeadAir(generation uint64) (playbackMarker, bool,
 	case <-timer.C:
 		// A stale timer recognises itself rather than being stopped, which
 		// removes the race between cancelling and firing entirely.
-		if !s.isCurrentIdle(generation) {
+		turn, isCurrent := s.idleTurn(generation)
+		if !isCurrent {
 			return playbackMarker{}, false, false
 		}
 		s.log.Info("dead air", "afterMs", timeout.Milliseconds())
 		// The application is about to prompt a caller whose last turn the
 		// engine never answered: that wait is not latency.
 		words, isUnanswered := s.stepIn(turnUnansweredNoInput)
-		s.emit(Event{Type: EventTypeNoInput, IsCallerUnanswered: isUnanswered, Text: words})
+		s.emit(Event{Type: EventTypeNoInput, Turn: turn, IsCallerUnanswered: isUnanswered, Text: words})
 		return playbackMarker{}, false, true
 	}
 	return playbackMarker{}, false, false
@@ -2209,6 +2372,15 @@ func (s *Session) isCurrentIdle(generation uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.idleGeneration == generation
+}
+
+// idleTurn is isCurrentIdle with the turn in progress read under the same
+// lock: while the watch is current no turn has begun since it was armed, so
+// that is the last turn before the silence (Event.Turn on a NO_INPUT).
+func (s *Session) idleTurn(generation uint64) (turn int, isCurrent bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnSeq, s.idleGeneration == generation
 }
 
 //

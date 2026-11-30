@@ -366,9 +366,22 @@ func (s *Session) actOnStop(u *utterance) {
 	s.mu.Lock()
 	s.timer.onSpeechStopped()
 	s.mu.Unlock()
-	s.noteCallerAnswerAsked(u.itemID)
-	if err := s.turns.AnswerCallerTurn(u.itemID); err != nil {
-		s.log.Warn("could not ask for the caller's turn", "itemId", u.itemID, "error", err)
+	s.answerCallerTurn(u.itemID)
+}
+
+// answerCallerTurn asks for the turn that answers the caller's utterance
+// (provider.CallerTurnController.AnswerCallerTurn), unless the call is ending
+// in a phase that says nothing (sealAfter, #739): no turn is asked for there,
+// and the call ends once what was queued has played.
+func (s *Session) answerCallerTurn(itemID string) {
+	if s.isSealedNow() {
+		s.log.Info("the caller spoke while the call ends in a phase that says nothing; no turn is asked for",
+			"itemId", itemID)
+		return
+	}
+	s.noteCallerAnswerAsked(itemID)
+	if err := s.turns.AnswerCallerTurn(itemID); err != nil {
+		s.log.Warn("could not ask for the caller's turn", "itemId", itemID, "error", err)
 	}
 }
 
@@ -398,10 +411,7 @@ func (s *Session) onSpeechStopped(itemID string) {
 		s.mu.Lock()
 		s.timer.onSpeechStopped()
 		s.mu.Unlock()
-		s.noteCallerAnswerAsked(itemID)
-		if err := s.turns.AnswerCallerTurn(itemID); err != nil {
-			s.log.Warn("could not ask for the caller's turn", "itemId", itemID, "error", err)
-		}
+		s.answerCallerTurn(itemID)
 		return
 	}
 	s.actOnStop(u)

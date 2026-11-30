@@ -334,8 +334,10 @@ func TestOnDoubaoTheTurnIsMutedAndTheLineIsSpoken(t *testing.T) {
 	}
 }
 
-// A terminal phase without an announce: the model's own words are the
-// goodbye, and nothing is muted.
+// A terminal phase without an announce says nothing after the move (#739), and
+// mutes nothing before it: the words the response that made the call says
+// after it are the last the caller hears, played whole and kept in the
+// transcript, and the call ends once they have played, with no turn after it.
 func TestATerminalPhaseWithoutAnAnnounceIsNotMuted(t *testing.T) {
 	noLine := strings.Replace(owedLineFlow, `"announce": {
 				"en": "Thank you {slots.name}, goodbye 👋",
@@ -347,12 +349,15 @@ func TestATerminalPhaseWithoutAnAnnounceIsNotMuted(t *testing.T) {
 	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
 		Text: "Goodbye, take care!", IsFinal: true}
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	h.settle()
+	h.awaitCallEnded(t, 2*time.Second)
 	if n := len(h.leg.sentFrames()); n != 10 {
 		t.Errorf("%d frames played, want the model's own 10", n)
 	}
 	if strings.Contains(h.logs.String(), "muted the turn") {
 		t.Error("a turn was muted")
+	}
+	if !strings.Contains(h.logs.String(), "the call's closing phase says nothing; running the armed action") {
+		t.Errorf("the call did not end on its silent ending:\n%s", h.logs.String())
 	}
 	if !strings.Contains(h.botLines(), "take care") {
 		t.Error("the model's goodbye is missing from the transcript")
