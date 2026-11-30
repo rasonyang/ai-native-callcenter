@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
+	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/transcript"
 )
@@ -491,6 +493,83 @@ func TestACallEndedByTheTimeLimitIsNotContained(t *testing.T) {
 	}
 	if cdr.IsContained {
 		t.Error("a call the time limit ended was marked contained")
+	}
+}
+
+// A call a machine's wording marked (#409) carries the machine's kind in the
+// row the bot writes, as userData.botMachineKind (#664): the first kind
+// marked, however the call ended, beside the business data it was placed with
+// and the bot's own keys. The call's own userData is not changed.
+func TestAMachineAnsweredCallCarriesTheMachinesKindInItsRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(r *callRecorder)
+		// botKeys is what the ending adds beside the kind.
+		botKeys map[string]any
+	}{
+		{"the callee hangs up", func(*callRecorder) {}, nil},
+		{"the model hangs up", func(r *callRecorder) {
+			r.markHangupReason(flow.HangupFlowInstructed)
+			r.markHangup()
+		}, map[string]any{"botReason": flow.HangupFlowInstructed}},
+		{"the time limit ends it", func(r *callRecorder) {
+			r.markSessionLimit()
+			r.markHangup()
+		}, nil},
+		{"the provider fails", func(r *callRecorder) { r.markFailed(hangupCauseMediaOrProvider) }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := newFakeLedger()
+			recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
+			facts := testFacts()
+			facts.callType, facts.isPlacedToCustomer = callTypeOutbound, true
+			facts.userData = map[string]any{"orderId": "A-1001"}
+
+			recorder.markMachineAnswered(obs.MachineVoicemail)
+			recorder.markMachineAnswered(obs.MachineCallAssistant)
+			tc.end(recorder)
+			recorder.finish(ledger, facts, discard())
+
+			if len(ledger.cdrs) != 1 {
+				t.Fatalf("wrote %d cdrs, want 1", len(ledger.cdrs))
+			}
+			want := map[string]any{"orderId": "A-1001", "botMachineKind": obs.MachineVoicemail}
+			maps.Copy(want, tc.botKeys)
+			if got := ledger.cdrs[0].UserData; !maps.Equal(got, want) {
+				t.Errorf("userData = %v, want %v", got, want)
+			}
+			if len(facts.userData) != 1 {
+				t.Errorf("the call's own userData was changed: %v", facts.userData)
+			}
+		})
+	}
+}
+
+// A call no machine's wording marked writes no botMachineKind: with nothing
+// of the bot's to add, its row carries the very map the call was placed with
+// (no copy), and a hangup adds only its reason.
+func TestAnUnmarkedCallsRowCarriesNoMachineKind(t *testing.T) {
+	facts := testFacts()
+	facts.userData = map[string]any{"orderId": "A-1001"}
+
+	ledger := newFakeLedger()
+	newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil).finish(ledger, facts, discard())
+	got := ledger.cdrs[0].UserData
+	if reflect.ValueOf(got).UnsafePointer() != reflect.ValueOf(facts.userData).UnsafePointer() {
+		t.Errorf("userData = %v, a copy; want the call's own map", got)
+	}
+	if !maps.Equal(got, map[string]any{"orderId": "A-1001"}) {
+		t.Errorf("userData = %v, want the business data alone", got)
+	}
+
+	hungUp := newFakeLedger()
+	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
+	recorder.markHangupReason(flow.HangupCallerGoodbye)
+	recorder.markHangup()
+	recorder.finish(hungUp, facts, discard())
+	want := map[string]any{"orderId": "A-1001", "botReason": flow.HangupCallerGoodbye}
+	if got := hungUp.cdrs[0].UserData; !maps.Equal(got, want) {
+		t.Errorf("userData = %v, want %v", got, want)
 	}
 }
 

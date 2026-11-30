@@ -21,8 +21,8 @@ func TestScenarioFileCoversEveryCampaignCase(t *testing.T) {
 		if err := CheckScenarioCoversCases(s, Regions, AllCases, form); err != nil {
 			t.Fatal(err)
 		}
-		if len(Regions) != 2 || len(DefaultCases) != 14 || len(AllCases) != 17 {
-			t.Fatalf("%d regions, %d unanswered and %d cases in all, want 2, 14 and 17", len(Regions), len(DefaultCases), len(AllCases))
+		if len(Regions) != 2 || len(DefaultCases) != 14 || len(AllCases) != 19 {
+			t.Fatalf("%d regions, %d unanswered and %d cases in all, want 2, 14 and 19", len(Regions), len(DefaultCases), len(AllCases))
 		}
 	})
 }

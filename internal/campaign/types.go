@@ -80,6 +80,9 @@ func (s ContactStatus) IsValid() bool {
 // the line refusing the call before it reached a phone (a CALL_REJECTED whose
 // final SIP status is not the callee's 603, such as a carrier's 402): a system
 // failure, paid for as TRANSIENT, where REJECTED is the callee declining.
+// MACHINE_ANSWERED is an answered call the platform marked as answered by a
+// machine (the CDR's userData.botMachineKind): reached, as ANSWERED is, and
+// the one answered outcome a campaign may choose to redial.
 type Outcome string
 
 const (
@@ -95,6 +98,9 @@ const (
 	OutcomeOriginateFailed Outcome = "ORIGINATE_FAILED"
 	OutcomeInvalidNumber   Outcome = "INVALID_NUMBER"
 	OutcomeDNCSkipped      Outcome = "DNC_SKIPPED"
+	// Last, after the twelve outcomes before it, so that their positions in
+	// the contract's enum and the outcome summary do not move.
+	OutcomeMachineAnswered Outcome = "MACHINE_ANSWERED"
 )
 
 // LeadIntent is what a call concluded about the customer (design 10

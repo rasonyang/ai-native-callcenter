@@ -283,6 +283,11 @@ func isJudgedCall(cdr CDR) bool {
 	return hasBot
 }
 
+// CDRUserDataMachineKind is the CDR's userData key that carries the bot's mark
+// that a machine answered the call, with its kind (VOICEMAIL, CALL_ASSISTANT,
+// CARRIER_ANNOUNCEMENT); absent when the call was not marked.
+const CDRUserDataMachineKind = "botMachineKind"
+
 // endingFromCDR reads how a campaign call went off the ledger row.
 func endingFromCDR(cdr CDR) campaign.Ending {
 	end := campaign.CallEnd{
@@ -298,6 +303,9 @@ func endingFromCDR(cdr CDR) campaign.Ending {
 		}
 	}
 	end.BotReason, _ = cdr.UserData["botReason"].(string)
+	// The bot's mark that a machine answered (#664). A record with none, a
+	// session a restart lost included, is classified as it always was.
+	end.MachineKind, _ = cdr.UserData[CDRUserDataMachineKind].(string)
 	if v, ok := cdr.Tech["isPlacementFailure"].(bool); ok {
 		end.IsPlacementFailure = v
 	}
@@ -353,9 +361,22 @@ func techInt(v any) int {
 // The contact's fate (status, next_attempt_at, last_outcome) follows only its
 // latest attempt: a revision of an older one moves the counters and nothing
 // else. A contact that is on the do-not-call list stays there.
+//
+// A call marked as answered by a machine whose attempt holds a HIGH or MEDIUM
+// lead is ANSWERED (#664): a customer who showed interest is never dialled
+// again. The lead guard refuses such a lead after the mark, so the attempt
+// recorded it before. The lead the flow declared counts as much as what a
+// verdict left of it, so a record revised after a verdict lowered the lead
+// does not reopen the contact. It is decided here, where the attempt's lead is
+// read, before anything is counted or stored; Classify reads CDR facts only.
 func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, e campaign.Ending) (*campaign.Finished, error) {
 	if !e.Outcome.IsValid() {
 		return nil, fmt.Errorf("campaign: %q is not an outcome", e.Outcome)
+	}
+	lead := campaign.LeadIntent(deref(att.LeadIntent))
+	if e.Outcome == campaign.OutcomeMachineAnswered &&
+		(isInterest(lead) || isInterest(campaign.LeadIntent(deref(att.DeclaredLeadIntent)))) {
+		e.Outcome = campaign.OutcomeAnswered
 	}
 	isRevision := att.State == string(campaign.AttemptFinished)
 	sipStatus := sipStatusOrNil(e.SIPStatus)
@@ -401,7 +422,6 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 		return nil, fmt.Errorf("finish attempt: %w", err)
 	}
 
-	lead := campaign.LeadIntent(deref(att.LeadIntent))
 	if err := leadSideEffects(ctx, q, att, cam, lead); err != nil {
 		return nil, err
 	}
@@ -463,6 +483,11 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	done.NextAttemptAt = settled.NextAttemptAt
 	done.SettleReason = settled.Reason
 	return done, nil
+}
+
+// isInterest reports whether a lead is a customer's interest, HIGH or MEDIUM.
+func isInterest(l campaign.LeadIntent) bool {
+	return l == campaign.LeadHigh || l == campaign.LeadMedium
 }
 
 // leadSideEffects applies what the call concluded: a DO_NOT_CALL goes on the

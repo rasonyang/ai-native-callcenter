@@ -91,6 +91,13 @@ type CallEnd struct {
 	// decided on: the cause and the status already tell the cases apart, on
 	// records written before the switch's word was kept too.
 	EndedBy string
+	// MachineKind is the CDR's userData.botMachineKind: the kind of machine
+	// (VOICEMAIL, CALL_ASSISTANT, CARRIER_ANNOUNCEMENT) whose wording the bot
+	// heard when it marked the call as answered by a machine; empty when the
+	// call was not marked, or its session was lost before the record was
+	// written. Any kind is the same mark: the kind is kept for reports and
+	// never decides the outcome.
+	MachineKind string
 }
 
 // SIPStatusRequestTimeout is the SIP status a carrier sends when it gives up
@@ -166,18 +173,24 @@ func CauseTable() map[string]Outcome {
 //
 //   - OVERFLOW is its own cause and means the customer answered.
 //   - An answered customer is never anything but an answered outcome, because
-//     an answered number is never dialled again (owner's decision, design 10
-//     section 7.2). The cause only chooses which: BOT_FAILED when the bot side
-//     failed (the ledger calls the call FAILED, or recovery, a late answer or
-//     a bridge to the bot that never ran ended the leg, the bot answered and
-//     its session never started (BOT_START_FAILED), or the call carries
-//     botReason BOT_LEG_FAILED: the bot refused the leg or failed before
-//     media, with the switch's cause left as it was), ANSWERED otherwise.
-//     A call lost to CHANNEL_VANISHED is ANSWERED when a bot had been talking
-//     and BOT_FAILED when none had.
-//   - A hang-up in the first second, a voicemail and a call that recorded no
-//     lead are ANSWERED: the customer's own ending is not the bot's failure,
-//     so it cannot trip the provider breaker.
+//     an answered number is never dialled again unless the campaign asks for a
+//     machine's redial (owner's decisions, design 10 section 7.2). The cause
+//     only chooses which: BOT_FAILED when the bot side failed (the ledger
+//     calls the call FAILED, or recovery, a late answer or a bridge to the bot
+//     that never ran ended the leg, the bot answered and its session never
+//     started (BOT_START_FAILED), or the call carries botReason
+//     BOT_LEG_FAILED: the bot refused the leg or failed before media, with the
+//     switch's cause left as it was), MACHINE_ANSWERED when the bot marked the
+//     call as answered by a machine (MachineKind), ANSWERED otherwise. A call
+//     lost to CHANNEL_VANISHED is ANSWERED (or MACHINE_ANSWERED) when a bot
+//     had been talking and BOT_FAILED when none had.
+//   - A hang-up in the first second, a voicemail the bot did not mark and a
+//     call that recorded no lead are ANSWERED: the customer's own ending is
+//     not the bot's failure, so it cannot trip the provider breaker. A CDR
+//     with no mark is ANSWERED, as one whose session a restart lost is. Which
+//     lead the attempt holds is not a CDR fact and is not read here: the
+//     finish routine keeps a marked call that recorded HIGH or MEDIUM interest
+//     ANSWERED.
 //   - A placement failure keeps a customer-side cause's outcome and is
 //     ORIGINATE_FAILED for anything else, which is never an unmapped cause:
 //     every cause but the customer's is the same failure before a channel.
@@ -210,14 +223,14 @@ func Classify(e CallEnd) Outcome {
 			return OutcomeBotFailed
 		case CauseVanished:
 			if e.HasBot {
-				return OutcomeAnswered
+				return e.answered()
 			}
 			return OutcomeBotFailed
 		}
 		if e.IsFailed {
 			return OutcomeBotFailed
 		}
-		return OutcomeAnswered
+		return e.answered()
 	}
 	// A carrier that ends an unanswered call itself sends 408, which the
 	// switch reports as RECOVERY_ON_TIMER_EXPIRE. After ringing it is the
@@ -266,6 +279,16 @@ func Classify(e CallEnd) Outcome {
 	return OutcomeTransient
 }
 
+// answered is the outcome of an answered call that is none of BOT_FAILED's
+// cases: MACHINE_ANSWERED when the bot marked it, whatever the kind, else
+// ANSWERED.
+func (e CallEnd) answered() Outcome {
+	if e.MachineKind != "" {
+		return OutcomeMachineAnswered
+	}
+	return OutcomeAnswered
+}
+
 // Class is how an outcome is paid for.
 type Class int
 
@@ -282,7 +305,7 @@ const (
 // ClassOf is the budget an outcome spends.
 func ClassOf(o Outcome) Class {
 	switch o {
-	case OutcomeAnswered, OutcomeBotFailed, OutcomeOverflow,
+	case OutcomeAnswered, OutcomeMachineAnswered, OutcomeBotFailed, OutcomeOverflow,
 		OutcomeNoAnswer, OutcomeBusy, OutcomeRejected, OutcomeUnknown:
 		return ClassReached
 	case OutcomeTransient, OutcomeLineRejected, OutcomeOriginateFailed:
@@ -308,20 +331,25 @@ func CountsTowardsDailyCap(o Outcome) bool {
 }
 
 // IsAnsweredOutcome reports whether the customer picked up. Such a number is
-// never dialled again.
+// never dialled again, but for a MACHINE_ANSWERED one on a campaign that asks
+// for its redial (Settle). For capacity and the breakers every one of them is
+// an answered call.
 func IsAnsweredOutcome(o Outcome) bool {
-	return o == OutcomeAnswered || o == OutcomeBotFailed || o == OutcomeOverflow
+	return o == OutcomeAnswered || o == OutcomeMachineAnswered || o == OutcomeBotFailed || o == OutcomeOverflow
 }
 
-// AllOutcomes is every outcome, in the order of the type's declaration. It is
-// the one list IsValid reads, so a test that walks it covers a new outcome.
+// AllOutcomes is every outcome, in the order of the type's declaration and of
+// the contract's enum, which the outcome summary lists them in. It is the one
+// list IsValid reads, so a test that walks it covers a new outcome. A new
+// outcome goes last, so the positions of those before it do not move:
+// MACHINE_ANSWERED is the thirteenth.
 func AllOutcomes() []Outcome {
 	return []Outcome{
 		OutcomeAnswered, OutcomeBotFailed, OutcomeOverflow, OutcomeNoAnswer, OutcomeBusy,
 		OutcomeRejected, OutcomeUnknown, OutcomeTransient, OutcomeLineRejected, OutcomeOriginateFailed,
-		OutcomeInvalidNumber, OutcomeDNCSkipped,
+		OutcomeInvalidNumber, OutcomeDNCSkipped, OutcomeMachineAnswered,
 	}
 }
 
-// IsValid reports whether o is one of the twelve outcomes.
+// IsValid reports whether o is one of the thirteen outcomes.
 func (o Outcome) IsValid() bool { return slices.Contains(AllOutcomes(), o) }

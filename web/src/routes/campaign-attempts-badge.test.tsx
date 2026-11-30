@@ -92,3 +92,39 @@ describe('the hangup cause of an attempt', () => {
     expect(within(bare).queryByText(/·/)).toBeNull()
   })
 })
+
+// A call a machine answered was answered and billed: it reads apart from a
+// customer's answer, and it links to its call record as an answered call does.
+describe('an attempt a machine answered', () => {
+  it('names the machine and links to the call', async () => {
+    installBackend({
+      handle: ({ path, method }) =>
+        method === 'GET' && path.startsWith(`/campaigns/${CAMPAIGN_ID}/attempts`)
+          ? {
+              items: [
+                attempt(1, { outcome: 'MACHINE_ANSWERED', hangupCause: 'NORMAL_CLEARING', talkSec: 14, finishedAt: '2026-10-20T09:12:20Z' }),
+                attempt(2, { outcome: 'ANSWERED', hangupCause: 'NORMAL_CLEARING', talkSec: 95, finishedAt: '2026-10-20T09:14:00Z' }),
+              ],
+              total: 2,
+            }
+          : undefined,
+    })
+    vi.stubGlobal('scrollTo', () => {})
+    const root = createRootRoute({ component: Outlet })
+    const tree = root.addChildren([
+      createRoute({
+        getParentRoute: () => root, path: '/attempts',
+        component: () => <AttemptsTab campaign={campaign} view={{ page: 0 }} onView={() => {}} />,
+      }),
+      createRoute({ getParentRoute: () => root, path: '/admin/cdr/$callId', component: () => null }),
+    ])
+    const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ['/attempts'] }) })
+    renderWithProviders(<RouterProvider router={router as unknown as Parameters<typeof RouterProvider>[0]['router']} />)
+    const machine = await row('+8613800000001')
+    expect(within(machine).getByText('Machine answered')).toBeTruthy()
+    expect(within(machine).getByRole('link', { name: i18n.t('campaign.openCall') }))
+      .toHaveAttribute('href', '/admin/cdr/0199f3a2-7c41-7d22-9b1e-000000002001')
+    const customer = await row('+8613800000002')
+    expect(within(customer).getByText(i18n.t('campaign.outcomes.ANSWERED'))).toBeTruthy()
+  })
+})

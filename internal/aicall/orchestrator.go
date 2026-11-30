@@ -646,6 +646,16 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// is counted then, whichever way drive returns.
 	guard := answerGuard{wordless: wordlessHangups{providerName: o.cfg.Profile.Name, log: log}}
 	defer guard.wordless.onCallEnded()
+	// A call a machine's wording marked (#409) says so in the row this
+	// recorder writes (#664), whichever way drive returns. The session marks
+	// the call on its model pump before it hands that final on, and ENDED
+	// comes only once that pump has returned, so the last final before the
+	// end has marked the call by then.
+	defer func() {
+		if kind, isMarked := session.machineAnswered(); isMarked {
+			recorder.markMachineAnswered(kind)
+		}
+	}()
 	events := session.Events()
 	for {
 		select {

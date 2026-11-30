@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -270,8 +271,9 @@ func CheckScenarioCoversCases(s *calleesim.Scenario, regions []Region, cases []C
 // the contact's script slot as ScriptMarker in both languages; a contact with
 // no script must get the default script, which speaks and neither calls a
 // tool nor ends the call (the callee hangs up, and the smoke hears speech);
-// a scripted contact must get its own script, which records the case's lead
-// and, when the callee never hangs up, ends the call itself.
+// a scripted contact must get its own script, which records the case's lead,
+// says the machine line its case expects the bot to mark (and no other), and,
+// when the callee never hangs up, ends the call itself.
 func CheckProviderScenarioCoversCases(sc *mockprovider.Scenario, flowSpec []byte, cases []Case) error {
 	var problems []string
 	var flow struct {
@@ -326,8 +328,16 @@ func CheckProviderScenarioCoversCases(sc *mockprovider.Scenario, flowSpec []byte
 	return nil
 }
 
-// scriptProblems checks that a scripted case's script records its lead and,
-// when no attempt's callee hangs up, ends the call.
+// machineLines is the line a script makes the callee say for each kind of
+// machine a case expects the bot to mark.
+var machineLines = []struct{ kind, line string }{
+	{machineKindVoicemail, machineLineVoicemail},
+	{machineKindCallAssistant, machineLineCallAssistant},
+}
+
+// scriptProblems checks that a scripted case's script records its lead, says
+// the machine line of the kind its case expects after the opening and no
+// other machine line, and, when no attempt's callee hangs up, ends the call.
 func scriptProblems(cs Case, s *mockprovider.Script) []string {
 	var problems []string
 	lead := -1
@@ -354,6 +364,32 @@ func scriptProblems(cs Case, s *mockprovider.Script) []string {
 		!slices.ContainsFunc(s.Steps[:lead], func(st mockprovider.Step) bool { return st.Op == mockprovider.OpHear }) {
 		problems = append(problems, fmt.Sprintf("%s: script %q records a %s lead without hearing the callee first (HEAR)", cs.ID, s.Name, cs.Lead))
 	}
+	// The bot marks a call by the callee's words (issue #664): a case that
+	// expects a mark hears its kind's line, after the opening the script
+	// speaks first, and a case that expects none hears no machine line.
+	kinds := map[string]bool{}
+	for _, st := range cs.Steps {
+		if st.MachineKind != "" {
+			kinds[st.MachineKind] = true
+		}
+	}
+	for _, ml := range machineLines {
+		kind, line := ml.kind, ml.line
+		heard := slices.IndexFunc(s.Steps, func(st mockprovider.Step) bool { return st.Op == mockprovider.OpHear && st.Text == line })
+		switch {
+		case kinds[kind] && heard < 0:
+			problems = append(problems, fmt.Sprintf("%s: script %q never says the %s line %q", cs.ID, s.Name, kind, line))
+		case kinds[kind] && (s.Steps[0].Op != mockprovider.OpSpeak || heard == 0):
+			problems = append(problems, fmt.Sprintf("%s: script %q must speak the opening before the %s line", cs.ID, s.Name, kind))
+		case !kinds[kind] && heard >= 0:
+			problems = append(problems, fmt.Sprintf("%s: script %q says the %s line, which its case does not expect", cs.ID, s.Name, kind))
+		}
+		delete(kinds, kind)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		problems = append(problems, fmt.Sprintf("%s: no script line is known for the machine kind %s", cs.ID, kind))
+	}
+
 	byCallee := false
 	for _, st := range cs.Steps {
 		if st.IsAnswered() && st.ByeAfterMs > 0 {
@@ -601,13 +637,17 @@ func (d *driver) provision(ctx context.Context, r Region, usedDIDs map[string]bo
 	ring := d.plan.RingTimeoutSec
 	attempts, system := d.plan.MaxAttempts, MaxSystemRetries
 	base, factor, capSec := RetryIntervalSec, 1, RetryIntervalSec
+	// Every outcome a campaign may retry, MACHINE_ANSWERED included (C13),
+	// each at the shortest interval; an interval left out would take its
+	// default, hours away.
 	intervals := api.CampaignIntervalSec{
 		"NO_ANSWER": RetryIntervalSec, "BUSY": RetryIntervalSec, "REJECTED": RetryIntervalSec, "UNKNOWN": RetryIntervalSec,
+		outcomeMachineAnswered: RetryIntervalSec,
 	}
 	outcomes := []api.CampaignRetryOutcome{
 		api.CampaignRetryOutcomeNOANSWER, api.CampaignRetryOutcomeBUSY, api.CampaignRetryOutcomeREJECTED,
 		api.CampaignRetryOutcomeUNKNOWN, api.CampaignRetryOutcomeTRANSIENT, api.CampaignRetryOutcomeLINEREJECTED,
-		api.CampaignRetryOutcomeORIGINATEFAILED,
+		api.CampaignRetryOutcomeORIGINATEFAILED, api.CampaignRetryOutcomeMACHINEANSWERED,
 	}
 	cc := r.CountryCode
 	if err := d.c.do(ctx, http.MethodPost, "/campaigns", api.CampaignWrite{

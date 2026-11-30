@@ -38,18 +38,29 @@ func TestProviderScenarioFileCoversEveryScriptedCase(t *testing.T) {
 			scripted++
 		}
 	}
-	if scripted != 1 {
-		t.Fatalf("%d scripted cases, want 1 (C01)", scripted)
+	if scripted != 3 {
+		t.Fatalf("%d scripted cases, want 3 (C01, C13, C14)", scripted)
 	}
 }
 
 func TestProviderScenarioRefusals(t *testing.T) {
 	flow := []byte(`{"initialNode":"a","nodes":{"a":{"instruction":{"en":"x E2E script: {slots.userData.e2eScript}.","zh":"y E2E script: {slots.userData.e2eScript}."}}}}`)
+	// C13 and C14 are the machine-answered cases (issue #664): each says its
+	// machine line after the opening.
+	machines := `
+		{"name":"voicemail","instructionsContain":"E2E script: C13_MACHINE_VOICEMAIL.","steps":[
+			{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Please leave a message after the tone."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"NONE","notes":"e2e C13: machine: voicemail"}},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+		{"name":"lead then assistant","instructionsContain":"E2E script: C14_LEAD_BEFORE_MACHINE.","steps":[
+			{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Yes, call me back."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C14: the customer asked to be called back"}},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"HEAR","text":"Hi, the person you're calling is using a screening service."},{"op":"END_SESSION"}]},`
 	good := `{"scripts":[
 		{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 			{"op":"HEAR","text":"Yes, call me back."},
 			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + machines + `
 		{"name":"default","steps":[{"op":"SPEAK","durationSec":1}]}]}`
 	for name, tc := range map[string]struct {
 		scenario, flow string
@@ -59,16 +70,24 @@ func TestProviderScenarioRefusals(t *testing.T) {
 		"no marker in flow": {good, `{"initialNode":"a","nodes":{"a":{"instruction":{"en":"x","zh":"y"}}}}`, "entry instruction"},
 		"no default": {`{"scripts":[{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]}]}`, string(flow), "default script"},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + strings.TrimSuffix(strings.TrimSpace(machines), ",") + `]}`, string(flow), "default script"},
 		"default calls a tool": {`{"scripts":[
 			{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 				{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-				{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+				{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + machines + `
 			{"name":"default","steps":[{"op":"SPEAK","durationSec":1},{"op":"CALL_TOOL","toolName":"hangup"}]}]}`, string(flow), "neither call a tool"},
 		"wrong notes": {strings.Replace(good, "asked to be called back", "said no", 1), string(flow), "does not record_lead"},
 		"never ends":  {strings.Replace(good, `{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}`, `{"op":"AWAIT_TOOL_RESULT"}`, 1), string(flow), "must end the call"},
 		// The platform refuses a HIGH lead the callee's words do not back (#612).
 		"hears nothing": {strings.Replace(good, `{"op":"HEAR","text":"Yes, call me back."},`, `{"op":"SPEAK","durationSec":1},`, 1), string(flow), "without hearing the callee"},
+		// The bot marks a machine by the callee's words (#664): a case that
+		// expects a mark must hear its kind's line, after the opening, and a
+		// case that expects none must hear no machine line.
+		"no machine line":                 {strings.Replace(good, `{"op":"HEAR","text":"Please leave a message after the tone."},`, ``, 1), string(flow), "never says the VOICEMAIL line"},
+		"machine line before the opening": {strings.Replace(good, `{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Please leave`, `{"op":"HEAR","text":"Please leave`, 1), string(flow), "must speak the opening before the VOICEMAIL line"},
+		"a machine line the case does not expect": {strings.Replace(good, `{"op":"HEAR","text":"Yes, call me back."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01`, `{"op":"HEAR","text":"Yes, call me back."},{"op":"HEAR","text":"Please leave a message after the tone."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01`, 1), string(flow), "C01: script \"lead\" says the VOICEMAIL line"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sc, err := mockprovider.ParseScenario([]byte(tc.scenario))

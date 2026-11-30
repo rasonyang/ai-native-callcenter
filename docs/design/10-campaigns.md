@@ -39,7 +39,8 @@ commit and will not resolve on today's tree · Issue:
   capacity, §6). Contacts, attempts, a global do-not-call list, retries and breakers, calling hours
   per contact time zone, leads and the SPA screens for them.
 - **Out (§1):** agent campaigns, any hand-off to a human inside a campaign call, predictive pacing,
-  answering-machine detection (deferred, §13.2), caller-id rotation, AI disclosure.
+  answering-machine detection (deferred in phase 1; the bot's side marks a machine now, §13.2),
+  caller-id rotation, AI disclosure.
 - **Settled here (they were #89's open questions):**
   - a do-not-call hit on a single `createCall` returns **422 `NUMBER_ON_DNC`** and writes **no
     CDR** (§12);
@@ -110,8 +111,9 @@ Left out on purpose, each a candidate for a later issue:
 - Agent campaigns, queue targets, `AGENT_OUTBOUND` from a campaign.
 - Predictive, progressive or preview pacing for agents.
 - Transfer to a queue or an agent from a campaign call.
-- Answering-machine detection and carrier-announcement detection (§13). Phase 1 accepts that a
-  voicemail answer ends the contact as `DONE`; a later phase adds bot-side detection (§13.2).
+- Answering-machine detection and carrier-announcement detection (§13). Phase 1 accepted that a
+  voicemail answer ends the contact as `DONE`. Bot-side detection now marks such a call by its
+  wording (§13.2): the attempt is `MACHINE_ANSWERED`, which a campaign may choose to redial (§7.2).
 - A provider session, or any bot resource, before the customer answers.
 - Per-country number validation: a number is checked for shape, not for whether that country
   issues it.
@@ -206,8 +208,8 @@ final.
 | `is_frequency_held` | true while `next_attempt_at` is where the cross-campaign frequency hold put it (§5.2); set only by that deferral and cleared by every other write of `next_attempt_at`. Read by the re-arm when the number is put on the list of test numbers (§3.4a) |
 | `is_daily_cap_held` | the same for the daily dial cap (§5.2): true while `next_attempt_at` is where the cap put it. At most one of the two marks is set (a CHECK); each is cleared by every write of `next_attempt_at` that is not its own deferral, and the re-arm lifts either |
 | `last_outcome` | from the latest attempt |
-| `lead_intent`, `lead_notes` | the recorded lead (§11); NULL means never recorded. A contact with one is never dialled again (§7.2) |
-| `last_attempt_id`, `last_call_id` | the latest finished attempt and its call; NULL before the first attempt finishes. Written with `last_outcome` when the latest attempt settles, so they follow every attempt; once a call records a lead there is no later attempt (§7.2), so the pair names that call (§14). Not foreign keys, like `call_id` everywhere; migration 00042 backfilled them from the latest `FINISHED` attempt by `started_at` |
+| `lead_intent`, `lead_notes` | the recorded lead (§11); NULL means never recorded. A contact with one is never dialled again (§7.2), except after a `MACHINE_ANSWERED` attempt with a `LOW` or `NONE` lead on a campaign that redials that outcome |
+| `last_attempt_id`, `last_call_id` | the latest finished attempt and its call; NULL before the first attempt finishes. Written with `last_outcome` when the latest attempt settles, so they follow every attempt; once a call records a lead there is no later attempt (§7.2), but for the redial of a `MACHINE_ANSWERED` one, so the pair names that call (§14). Not foreign keys, like `call_id` everywhere; migration 00042 backfilled them from the latest `FINISHED` attempt by `started_at` |
 
 ### 3.3 `campaign_attempts`
 
@@ -697,7 +699,7 @@ admit iff  ringing < maxRinging
 
 - `p̂_c` is a **conservative upper bound** on campaign `c`'s answer rate: the Wilson 95 % upper
   bound over its last 200 finished attempts that rang. "Answered" here means any outcome after an
-  answer: `ANSWERED`, `BOT_FAILED`, `OVERFLOW`.
+  answer: `ANSWERED`, `MACHINE_ANSWERED`, `BOT_FAILED`, `OVERFLOW`.
 - **Cold start, `p̂ = 1`:** below 50 such attempts, the rule is "every ringing leg holds a slot" —
   no over-dial. As samples accumulate it tightens to the real answer rate. A new campaign needs no
   tuning.
@@ -1028,6 +1030,7 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
 | `ANSWERED` | answered, any talk time | no — contact `DONE` | — | `maxAttempts` |
 | `BOT_FAILED` | answered; the bot side failed before the flow ended, the bridge to it never ran (`BOT_BRIDGE_UNCONFIRMED`, §5.7), the bot leg was refused or failed before media (`userData.botReason=BOT_LEG_FAILED`, whatever the cause, §5.7), or it answered and its session never started (`hangupCause=BOT_START_FAILED`, §5.7) | no — contact `DONE` | — | `maxAttempts` |
 | `OVERFLOW` | answered; no bot slot after `overflowHold` (§6.4) | no — contact `DONE` | — | `maxAttempts` |
+| `MACHINE_ANSWERED` | answered; the platform marked the call as answered by a machine (`userData.botMachineKind` in the CDR, below) | only if the campaign lists it in `retryOutcomes` (not by default); otherwise no — contact `DONE` | 2 h | `maxAttempts` |
 | `NO_ANSWER` | `NO_ANSWER`, `NO_USER_RESPONSE`, our ring timeout; `RECOVERY_ON_TIMER_EXPIRE` when the far end sent a SIP 408 after the leg rang; `ORIGINATOR_CANCEL` when the far end sent a SIP 487 of its own after the leg rang (below) | yes | 2 h | `maxAttempts` |
 | `BUSY` | `USER_BUSY` | yes | 30 min | `maxAttempts` |
 | `REJECTED` | `CALL_REJECTED` with a SIP 603 or no status: the callee declined (below) | yes | 24 h | `maxAttempts` |
@@ -1090,20 +1093,77 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
   its 603. 607 Unwanted is not under this cause: the switch reports it as `UNWANTED`, an unmapped
   cause, `TRANSIENT` with the warning.
 - Which outcomes retry, their intervals and both budgets are the campaign's `retry_policy`; the
-  table holds the defaults. The answered outcomes are not configurable.
+  table holds the defaults. The answered outcomes are not configurable, but for one:
+  `MACHINE_ANSWERED` is redialled when the campaign lists it in `retryOutcomes` (below).
 - **An answered number is never dialled again (owner's decision).** A customer who has picked up
   is not called back by the dialer whatever happened — the alternative is harassment complaints.
-  This covers every answered outcome: `ANSWERED` (including a hang-up within a second, a voicemail,
-  a call where `record_lead` was never called), `BOT_FAILED` and `OVERFLOW`. The price is that a
-  bot failure or an overflow loses the lead outright, which is why the overflow control (§6.5) and
-  the provider breaker (§7.4) are required. `talk_sec` and `lead_intent` (possibly NULL) are kept
-  for reporting.
+  This covers every answered outcome: `ANSWERED` (including a hang-up within a second, a voicemail
+  the platform did not mark, a call where `record_lead` was never called), `BOT_FAILED` and
+  `OVERFLOW`, and `MACHINE_ANSWERED` on a campaign that has not asked for its redial. The price is
+  that a bot failure or an overflow loses the lead outright, which is why the overflow control
+  (§6.5) and the provider breaker (§7.4) are required. `talk_sec` and `lead_intent` (possibly NULL)
+  are kept for reporting.
+- **A call a machine answered is `MACHINE_ANSWERED`, the one answered outcome a campaign may
+  redial** (#664). The rules:
+  - *The signal is the platform's mark and nothing else.* On a call the platform placed to a
+    customer, the bot marks the call when a final caller transcript carries a voicemail prompt's,
+    a call assistant's or a carrier announcement's wording (design 02 §6, §13.2), and the mark
+    travels in the CDR as `userData.botMachineKind` (`VOICEMAIL`, `CALL_ASSISTANT` or
+    `CARRIER_ANNOUNCEMENT`; absent when the call was not marked). A flow's own machine tool does
+    not set the outcome: the platform judges, the flow is advice. `Classify` reads CDR facts only:
+    an answered call that is none of `BOT_FAILED`'s cases and carries a mark is
+    `MACHINE_ANSWERED`; a CDR with no mark (a session lost to a restart) is `ANSWERED`, and an
+    attempt with no CDR is still `UNKNOWN` (§8.2).
+  - *One rule for every kind.* The kind is the first matching phrase's, and a transcriber can split
+    a prompt, so a voicemail is sometimes filed as a carrier announcement. It is kept for reports
+    and never decides the redial.
+  - *The outcome is always recorded; the redial is the campaign's choice, off by default.* A
+    machine-answered call was answered at the carrier and billed, and a redial is billed again. The
+    default `retryOutcomes` leave it out, and migration 00053 adds it to no stored policy, so an
+    upgrade places no call the release before it would not have placed. A campaign that does not
+    list it ends the contact `DONE`, as for `ANSWERED`.
+  - *When a campaign lists it,* it is retried as a call that reached a phone: it spends
+    `maxAttempts`, `is_touched` is true so it holds the number from other campaigns (§5.2), it is a
+    dial of the number for the daily dial cap (§5.2), and its retry waits
+    `intervalSec.MACHINE_ANSWERED`, 2 h by default: a row of its own in the default table, at the
+    value of `NO_ANSWER`'s default, never following a campaign's own `NO_ANSWER` interval. The
+    retry moves into the calling window as any other. On the last allowed attempt the contact is
+    `EXHAUSTED`, as for `NO_ANSWER`.
+  - *A lead recorded before the mark keeps the call `ANSWERED`.* An attempt that holds a `HIGH` or
+    `MEDIUM` lead is a customer who showed interest and is never redialled: the finish routine
+    (§5.4), where the attempt's lead is read, makes such an outcome `ANSWERED` before anything is
+    counted or stored. No timestamp is needed: on a marked call the lead guard refuses `HIGH` and
+    `MEDIUM` after the mark, so an attempt that holds one recorded it before. An attempt with a
+    `LOW` or `NONE` lead, or none, is `MACHINE_ANSWERED`; its lead row is left as it was written
+    and delivered as any other. Such a lead does not end the contact (the exception to the next
+    rule): with the redial on it is redialled, with the redial off it is `DONE`, and on the last
+    allowed attempt it is `DONE`. A `DO_NOT_CALL` lead still ends the contact as `DNC`. A later
+    lead verdict (§11.1) changes only the lead: an attempt settled `ANSWERED` stays so, and its
+    contact stays `DONE`, a fuller record of the call that revises the attempt afterwards
+    included, because the lead the flow declared counts as much as what the verdict left.
+  - *A marked call handed to an agent is `ANSWERED` and never redialled,* the session limit's
+    handover at `maxDurationSec` included: the platform stops listening at the handover, and an
+    agent may have spoken to a person. A campaign call is never handed over (§10), so no code
+    does this today.
+  - *For capacity and the breakers it is an answered call.* It is a sample of the answer rate, an
+    answered one (§6.3), and it ends a run of `BOT_FAILED` for the provider breaker as `ANSWERED`
+    does (§7.4): the bot heard the machine and judged it. In reports it is an answered call shown
+    apart, so operators can tell machines from customers who said no.
+  - *It is the enum's last value.* `MACHINE_ANSWERED` was appended to `CampaignOutcome` (and to
+    `CampaignRetryOutcome`), so the twelve outcomes before it keep their positions in the outcome
+    summary's breakdowns (§14), which list every value in the enum's order. The console draws its
+    row right after `ANSWERED`, by its own display order, not by position.
+  - *The false-mark rate is not known.* No labelled sample of marked calls exists, and with the
+    redial on a false mark is a second call to a person who already answered. That holds any
+    recommendation to turn the redial on, not the outcome.
 - **An attempt that recorded a lead settles its contact as answered, whatever its outcome**
   (#264). A recorded `lead_intent` of any value, `NONE` included, proves the customer talked to the
   bot even when the call's own outcome is lost (an `UNKNOWN` left by a restart, §8.2): the contact
   is `DONE`, or `DNC` for `DO_NOT_CALL`, and has no next attempt, with every outcome and however
   much of the budget is left. The rule is in `Settle`, so every finish path applies it. Counters
-  are unchanged: an `UNKNOWN` still spends one of `maxAttempts`.
+  are unchanged: an `UNKNOWN` still spends one of `maxAttempts`. The one exception is a `LOW` or
+  `NONE` lead on a `MACHINE_ANSWERED` attempt that the campaign redials (above): what spoke was a
+  machine, not the customer.
 - `UNKNOWN` counts against `maxAttempts` with a 24 h interval: the call may have rung or even been
   answered, so one call too few beats one too many. An `UNKNOWN` attempt that recorded a lead is
   not retried (above).
@@ -1141,7 +1201,8 @@ outside the window, and move to Tuesday 09:00.
   counted or sampled a second time.
 - **Provider breaker:** `M` consecutive answered calls (default 5) ending `BOT_FAILED` →
   `PAUSED / PROVIDER_FAILURE`. Answered contacts are not redialled, so a provider outage that does
-  not stop the campaign burns one lead per answered call.
+  not stop the campaign burns one lead per answered call. An `ANSWERED` or a `MACHINE_ANSWERED`
+  call ends the run: a bot did its job, and marking a machine takes a working provider.
 - **No outbound endpoint (decided 2026-10-21, #293 review).** A deployment with an empty
   `AICC_OUTBOUND_ENDPOINT` cannot place any call, so the first attempt the placer refuses
   (`ErrNoOutboundEndpoint`) is voided — no attempt row, no retry budget, the contact due again as
@@ -1601,10 +1662,13 @@ during the greeting into the switch.
   writes no such lead and files no callback. Marked calls are counted by kind
   (`aicc_bot_machine_answered_calls_total`), which is the false-mark count the next phase waits
   for. Design 02 §6 has the rule. Still deferred: ending a marked call (through
-  `global.closingTarget`, which would hang up on a person marked by mistake), the answered outcome
-  of its own and its redial (`MACHINE_ANSWERED`, contract first), and anything for a call whose
-  caller side has no transcript. Until then a marked call ends as `ANSWERED`, its contact `DONE`,
-  as before.
+  `global.closingTarget`, which would hang up on a person marked by mistake) and anything for a
+  call whose caller side has no transcript.
+  **The answered outcome of its own exists (#664), no longer deferred.** The mark travels in the
+  CDR as `userData.botMachineKind`, and the attempt of a marked campaign call is
+  `MACHINE_ANSWERED` (§7.2): always recorded, redialled only when the campaign lists it in
+  `retryOutcomes`, which it does not by default, so without that choice a marked call's contact is
+  `DONE` as before.
 - **Answer rate by caller id.** Caller-id reputation and attestation sit at the trunk, outside
   AICC.
 
@@ -1803,6 +1867,8 @@ Nothing the contract does not offer.
   gateways alike — so phase 1 over-dials by expected answers (§6).
 - An answered number is never redialled: `ANSWERED`, `BOT_FAILED`, `OVERFLOW` (§7.2). A voicemail
   answer therefore ends the contact in phase 1; bot-side machine detection comes later (§13.2).
+  It has come: a call the platform marked as a machine is `MACHINE_ANSWERED`, the one answered
+  outcome a campaign may choose to redial, off by default (owner, 2026-11-30, #664).
 - The intent enum is fixed and only `HIGH` files a callback in phase 1; configurable later (§11).
 - Outer calling hours that a campaign cannot override (§8.1).
 - Cross-campaign frequency: a number is reached by at most one campaign per 24 h (§5.2).
@@ -1831,7 +1897,10 @@ Added by this design:
 
 - **Outcomes:** the cause → outcome table, one test per row and one for an unmapped cause.
 - **No redial after answer:** every answered outcome — a hang-up within a second, `BOT_FAILED`,
-  `OVERFLOW`, no lead recorded — leaves the contact `DONE` with no further attempt.
+  `OVERFLOW`, no lead recorded, `MACHINE_ANSWERED` on a campaign that does not list it — leaves the
+  contact `DONE` with no further attempt. Listed, `MACHINE_ANSWERED` is redialled at its interval
+  on `maxAttempts` and is `EXHAUSTED` on the last allowed attempt; a `HIGH` or `MEDIUM` lead keeps
+  it `ANSWERED`; a CDR with no mark is `ANSWERED`.
 - **Budgets:** `TRANSIENT` / `LINE_REJECTED` / `ORIGINATE_FAILED` do not consume `maxAttempts`; reaching
   `maxSystemRetries` makes the contact `EXHAUSTED`; a retry falling outside the window moves to the
   next window's start, including across midnight and on a daylight-saving changeover day.

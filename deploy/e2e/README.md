@@ -124,7 +124,7 @@ e2e-up` is what gives a fresh database.
 ## Campaign tests
 
 `make e2e-campaign` runs the tests of `internal/e2e/campaign*.go` (issues
-#245 and #246). They are Go tests under the build tag `e2e`: `e2e.sh up`
+#245, #246 and #664). They are Go tests under the build tag `e2e`: `e2e.sh up`
 compiles them into a static test binary (`go test -c -tags e2e`) that goes into
 the harness image and runs with `docker compose run`, inside the internal
 network, like the smoke driver. They need an environment that is up; like the
@@ -159,6 +159,8 @@ be replaced by one a real trunk rings.
 | C01 | 180, then 200 after 2 s, a tone on the uplink; the bot records `record_lead` `HIGH` and ends the call | `ANSWERED`; lead `HIGH` on the attempt and the contact; exactly one callback, for that call and number, the notes as its message; contact `DONE`; the caller's BYE |
 | C02 | 200, then the customer's BYE at 1 s | `ANSWERED`; contact `DONE`, no lead, no callback; no further INVITE to the number for the rest of the run |
 | C04 | 486 on attempt 1, 200 on attempt 2 (BYE at 3 s) | `BUSY` (`USER_BUSY`), then `ANSWERED`; exactly two INVITEs, at least the 60 s interval apart (less the 1 s INVITE slack, on the simulator's monotonic clock); contact `DONE` with 2 attempts |
+| C13 | 180, then 200 after 2 s on both attempts (number `…18`); the callee says a voicemail prompt after the opening, the bot records `record_lead` `NONE` and ends the call | `MACHINE_ANSWERED` on both attempts, each CDR with `userData.botMachineKind` `VOICEMAIL` and lead `NONE`; after the first attempt the contact is `ACTIVE`, `nextAttemptAt` its end plus 60 s; exactly two INVITEs, at least the interval apart; contact `DONE` with 2 attempts (a lead on the last allowed attempt ends it `DONE`, not `EXHAUSTED`); no callback |
+| C14 | 180, then 200 after 2 s (number `…19`); the customer agrees and the bot records `record_lead` `HIGH`, then the callee says a call assistant's screening line and the bot ends the call | `ANSWERED`, the CDR with `userData.botMachineKind` `CALL_ASSISTANT`: the lead recorded before the mark keeps the call answered; lead `HIGH`, exactly one callback; contact `DONE`, never dialled again although the policy redials machines |
 
 P2 (180 at 100 ms, then 408 at 300 ms) is `NO_ANSWER`, not `TRANSIENT` (#576):
 a 408 from the far end after a 180 or 183 means the phone rang, so the attempt
@@ -205,8 +207,11 @@ a step of the VM's wall clock shows up.
 
 The policy is the validated minimum: ring timeout 5 s, every interval and the
 transient backoff 60 s, `maxAttempts` and `maxSystemRetries` 2, calling window
-00:00–24:00 every day. So a retried outcome is dialled exactly twice and ends
-`EXHAUSTED`, whichever budget it spends, and a terminal one is dialled once. A
+00:00–24:00 every day. It retries every outcome a campaign may retry,
+`MACHINE_ANSWERED` included, which the default policy leaves out. So a retried
+outcome is dialled exactly twice and ends `EXHAUSTED`, whichever budget it
+spends (C13 ends `DONE`, because its calls recorded a lead), and a terminal one
+is dialled once. A
 run lasts a little over a minute, most of it the wait for the retries.
 
 For every case and both countries the run asserts the attempt's outcome and
@@ -224,10 +229,23 @@ the run. Every equality is paired with a count. Latency is reported, never
 asserted.
 
 For an answered case the run also asserts, per attempt: one CDR, answered,
-typed `OUTBOUND`, with a `BOT` leg; the simulator's 200 acknowledged; who sent
-the BYE; and downlink audio above silence. The time from the 200 OK to the
+typed `OUTBOUND`, with a `BOT` leg, carrying `userData.botMachineKind` with the
+case's kind on C13 and C14 and no such key on any other; the simulator's 200
+acknowledged; who sent the BYE; and downlink audio above silence. The time from the 200 OK to the
 first downlink frame above silence is reported per answered call (`probes.md`,
 "First audio"), with no threshold.
+
+C13 and C14 are the bot's mark that a machine answered (#664). The mock
+provider scripts the callee's transcripts, so a recorded voicemail clip on the
+uplink could not mark a call: their scripts `HEAR` a line from the synthetic
+fixtures of the bot's built-in wording list ("Please leave a message after the
+tone.", "Hi, the person you're calling is using a screening service."), after
+the opening, as on a real call, where a callee's first words over the opening
+may not be transcribed. The driver refuses a scenario whose scripts say a
+machine line a case does not expect, or miss the one it does. The redial is
+asserted only with the policy listing it; a campaign that does not list it ends
+a marked contact `DONE`, which `internal/campaign`'s tests cover, since every
+case of a country runs in one campaign with one policy.
 
 C10 lists a number while its campaign runs, which C09 (listed before the
 campaign starts, so never selected) does not. The callee refuses attempt 1 with
@@ -409,7 +427,9 @@ imports C01's contact with the slot `e2eScript=C01_LEAD_HIGH` (a contact's
 slots become the call's `userData`). So C01 runs in the same campaign and flow
 as every other case, and only its calls render `E2E script: C01_LEAD_HIGH.`,
 which selects the script that speaks, calls `record_lead` (`HIGH`), waits for
-the result and ends the session. Every other call, the smoke's included,
+the result and ends the session. C13 and C14 get their scripts the same way
+(`C13_MACHINE_VOICEMAIL`, `C14_LEAD_BEFORE_MACHINE`), each with one
+`record_lead` per call, so every scripted answered call makes one tool call. Every other call, the smoke's included,
 renders `E2E script: .` and gets the default script: one spoken turn, no tool,
 no ending, so the callee hangs up. The driver refuses a run in which the
 scenario, the flow and the cases disagree.
@@ -425,7 +445,7 @@ They read the application's metrics (`GET /metrics` on the ops listener,
 | invariant | how it is observed |
 | --- | --- |
 | provider sessions started = answered dialogs; none on a 180 or 183 | the mock's session count and the application's `aicc_provider_sessions_started_total` both moved by the number of dialogs the simulator answered with 200 (itself held to the cases); no session is live; every answered call's CDR has a `BOT` leg and no CDR of a call that only rang has one |
-| every answered number gets exactly one answered INVITE, and none after it | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
+| every answered number gets exactly one answered INVITE, and none after it; a machine the policy redials (C13) gets the answered INVITEs its case says, and none after the last | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
 | bot slots and DID outbound lines back to zero | `aicc_bot_slots{state="IN_USE"\|"RESERVED"}` and `aicc_did_outbound_in_use{did=<each campaign's DID>}` exist and are 0 |
 | every attempt finished exactly once | each attempt appears once in the API, `FINISHED` with an outcome and an end; `aicc_campaign_attempts_total`, which counts a finish when it first commits and never a revision, moved by exactly the attempts, per outcome |
 | no attempt finished before it started | every `FINISHED` attempt of every case, in the API: `finishedAt` (the switch's stamp) at or after `startedAt` (the dialer's), with at least one finished attempt; a failure names the region, case, attempt and call id (#704: C12's refusal ends sooner than the switch's clock may be behind) |

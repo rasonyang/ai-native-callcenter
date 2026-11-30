@@ -9,6 +9,22 @@ carries the one-line installer's files.
 
 ### Upgrade notes
 
+- **A new campaign outcome, `MACHINE_ANSWERED`** (#664), below. Consumers of
+  the attempts and contacts API (`outcome`, `lastOutcome`) and of
+  `GET /campaigns/{campaignId}/outcome-summary` meet a value they have not
+  seen: the summary's `attemptsByOutcome` and `contactsByLastOutcome` now hold
+  13 items, not 12, and both lists' outcome filters accept the value. It is
+  appended as the 13th item, last in `CampaignOutcome` (and last in
+  `CampaignRetryOutcome`), so the positions of the twelve existing outcomes are
+  unchanged.
+  `aicc_campaign_attempts_total` gains the same `outcome` label value. A CDR,
+  and its webhook delivery, may carry a new `userData.botMachineKind` key; the
+  CDR webhook carries no campaign outcome. The redial is opt-in: the default
+  retry policy leaves the outcome out and migration 00053 adds it to no stored
+  policy, so an upgrade places no call the release before it would not have
+  placed, and a marked call's contact ends `DONE` as before. The migration
+  widens the two outcome CHECKs; rolling it back rewrites `MACHINE_ANSWERED` to
+  `ANSWERED` and removes it from every stored retry policy. No setting added.
 - **`MEDIUM` campaign leads are no longer judged unless you ask for it**
   (#723). The lead judge of v0.9.2 (#661) read every campaign call the bot
   handled alone that ended `HIGH` or `MEDIUM`; it now reads the leads
@@ -52,6 +68,28 @@ carries the one-line installer's files.
   seeded flow has one without. No setting, API contract or migration change.
 
 ### Added
+
+- **A call a machine answered is a campaign outcome of its own, and a campaign
+  may redial it** (#664). A campaign call the platform marked as answered by a
+  machine (a voicemail prompt, a call assistant or a carrier announcement, by
+  the built-in wording list) is `MACHINE_ANSWERED` where it was `ANSWERED`: it
+  is always recorded and shown apart in the outcome summary, and it counts as
+  an answered call for capacity, the breakers, `maxAttempts`, the frequency
+  limit and the daily dial cap. The CDR of every call the platform placed to a
+  customer that it marked, campaign or not, carries the mark's kind as
+  `userData.botMachineKind` (`VOICEMAIL`, `CALL_ASSISTANT` or
+  `CARRIER_ANNOUNCEMENT`); the kind is kept for reports and never decides the
+  outcome. A campaign that lists `MACHINE_ANSWERED` in
+  `retryPolicy.retryOutcomes` dials the number again after
+  `intervalSec.MACHINE_ANSWERED` (2 hours by default), on `maxAttempts`; a
+  `LOW` or `NONE` lead does not stop the redial, and `DO_NOT_CALL` does. An
+  attempt that recorded `HIGH` or `MEDIUM` before the mark stays `ANSWERED` and
+  is never dialled again. A flow's own machine tool does not set the outcome:
+  the platform's mark does. A machine-answered call was answered at the
+  carrier and billed, and a redial is billed again; how often a person is
+  marked as a machine by mistake has not been measured, so turning the redial
+  on can mean a second call to a person who already answered.
+  `docs/flow-authoring.md` section 4.6 says what it means for a flow.
 
 - **The budget for opening the provider's session is a setting** (#240).
   `AICC_PROVIDER_DIAL_TIMEOUT` replaces the fixed 3 s both clients gave the

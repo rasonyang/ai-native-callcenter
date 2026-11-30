@@ -49,16 +49,51 @@ export const CONTACT_STATUSES: CampaignContactStatus[] = [
   'ACTIVE', 'DONE', 'EXHAUSTED', 'INVALID_NUMBER', 'DNC',
 ]
 export const LEAD_INTENTS: CampaignLeadIntent[] = ['HIGH', 'MEDIUM', 'LOW', 'NONE', 'DO_NOT_CALL']
+/**
+ * Every outcome, in the contract's order, which is the order the outcome
+ * summary's lists come in. MACHINE_ANSWERED (an answered, billed call the
+ * platform marked as answered by a machine) is last: it was appended, so the
+ * twelve before it kept their positions.
+ */
 export const CAMPAIGN_OUTCOMES: CampaignOutcome[] = [
   'ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT',
-  'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED',
+  'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED', 'MACHINE_ANSWERED',
 ]
+/**
+ * The order the console draws outcome counts in: the answered ones first,
+ * with a machine's right after a customer's (an answered call shown apart),
+ * then the rest in the contract's order.
+ */
+const ANSWERED_FIRST: CampaignOutcome[] = ['ANSWERED', 'MACHINE_ANSWERED', 'BOT_FAILED', 'OVERFLOW']
+export const OUTCOME_DISPLAY_ORDER: CampaignOutcome[] = [
+  ...ANSWERED_FIRST, ...CAMPAIGN_OUTCOMES.filter((o) => !ANSWERED_FIRST.includes(o)),
+]
+/**
+ * Outcome rows in OUTCOME_DISPLAY_ORDER, whatever order they came in. A value
+ * the console does not know yet keeps its place after the known ones.
+ */
+export function inOutcomeDisplayOrder<T extends { outcome: CampaignOutcome }>(rows: readonly T[]): T[] {
+  const rank = (o: CampaignOutcome) => {
+    const i = OUTCOME_DISPLAY_ORDER.indexOf(o)
+    return i < 0 ? OUTCOME_DISPLAY_ORDER.length : i
+  }
+  return rows.toSorted((a, b) => rank(a.outcome) - rank(b.outcome))
+}
 export const WEEKDAYS: Weekday[] = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+/**
+ * The outcomes a campaign may choose to dial again, in the contract's order.
+ * MACHINE_ANSWERED, last, is the one answered outcome among them, and the
+ * deployment's default policy does not list it: a redial is billed again.
+ */
 export const RETRY_OUTCOMES: CampaignRetryOutcome[] = [
   'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED',
+  'MACHINE_ANSWERED',
 ]
-/** The outcomes whose retry waits on intervalSec; the others use the backoff. */
-export const INTERVAL_OUTCOMES = ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN'] as const
+/**
+ * The outcomes whose retry waits on intervalSec, in the contract's order
+ * (MACHINE_ANSWERED last); the others use the backoff.
+ */
+export const INTERVAL_OUTCOMES = ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'MACHINE_ANSWERED'] as const
 export type IntervalOutcome = (typeof INTERVAL_OUTCOMES)[number]
 
 /** The most contacts the import operation takes in one request. */
@@ -475,6 +510,9 @@ export function retryFields(policy: CampaignRetryPolicy): Pick<
       BUSY: minutesOf(interval.BUSY),
       REJECTED: minutesOf(interval.REJECTED),
       UNKNOWN: minutesOf(interval.UNKNOWN),
+      // A policy stored before the outcome existed has no interval for it:
+      // left blank, it is not sent, and the server waits its own default.
+      MACHINE_ANSWERED: minutesOf(interval.MACHINE_ANSWERED),
     },
     backoffBaseSec: String(policy.transientBackoff.baseSec),
     backoffFactor: String(policy.transientBackoff.factor),
@@ -487,7 +525,7 @@ const EMPTY_RETRY_FIELDS: ReturnType<typeof retryFields> = {
   maxAttempts: '',
   maxSystemRetries: '',
   retryOutcomes: [],
-  intervalMin: { NO_ANSWER: '', BUSY: '', REJECTED: '', UNKNOWN: '' },
+  intervalMin: { NO_ANSWER: '', BUSY: '', REJECTED: '', UNKNOWN: '', MACHINE_ANSWERED: '' },
   backoffBaseSec: '',
   backoffFactor: '',
   backoffCapSec: '',

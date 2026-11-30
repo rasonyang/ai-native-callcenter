@@ -3,6 +3,8 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -71,6 +73,7 @@ func TestEveryOutcomeIsOneTheContractNamesInItsOrder(t *testing.T) {
 		api.CampaignOutcomeNOANSWER, api.CampaignOutcomeBUSY, api.CampaignOutcomeREJECTED,
 		api.CampaignOutcomeUNKNOWN, api.CampaignOutcomeTRANSIENT, api.CampaignOutcomeLINEREJECTED,
 		api.CampaignOutcomeORIGINATEFAILED, api.CampaignOutcomeINVALIDNUMBER, api.CampaignOutcomeDNCSKIPPED,
+		api.CampaignOutcomeMACHINEANSWERED,
 	}
 	all := campaign.AllOutcomes()
 	if len(all) != len(contract) {
@@ -81,6 +84,44 @@ func TestEveryOutcomeIsOneTheContractNamesInItsOrder(t *testing.T) {
 			t.Errorf("outcome %d is %s here and %s in the contract", i, o, contract[i])
 		}
 	}
+	// The order is the contract's own, read from it, not only from the code
+	// generated from it. A new outcome is appended: the twelve of the release
+	// before MACHINE_ANSWERED keep their positions, so a consumer that reads
+	// the outcome summary by position reads the same rows as before (#664).
+	var spec struct {
+		Components struct {
+			Schemas struct {
+				CampaignOutcome struct {
+					Enum []string `json:"enum"`
+				} `json:"CampaignOutcome"`
+				CampaignRetryOutcome struct {
+					Enum []string `json:"enum"`
+				} `json:"CampaignRetryOutcome"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(readContract(t), &spec); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	declared := spec.Components.Schemas.CampaignOutcome.Enum
+	for i, o := range all {
+		if i >= len(declared) || declared[i] != string(o) {
+			t.Errorf("outcome %d is %s here and the contract declares %v", i, o, declared)
+			break
+		}
+	}
+	before := []string{
+		"ANSWERED", "BOT_FAILED", "OVERFLOW", "NO_ANSWER", "BUSY", "REJECTED", "UNKNOWN",
+		"TRANSIENT", "LINE_REJECTED", "ORIGINATE_FAILED", "INVALID_NUMBER", "DNC_SKIPPED",
+	}
+	if len(declared) != len(before)+1 || !slices.Equal(declared[:len(before)], before) ||
+		declared[len(before)] != string(campaign.OutcomeMachineAnswered) {
+		t.Errorf("CampaignOutcome is %v, want the twelve earlier outcomes in their places and MACHINE_ANSWERED last", declared)
+	}
+	if retry := spec.Components.Schemas.CampaignRetryOutcome.Enum; len(retry) == 0 ||
+		retry[len(retry)-1] != string(campaign.OutcomeMachineAnswered) {
+		t.Errorf("CampaignRetryOutcome is %v, want MACHINE_ANSWERED last", retry)
+	}
 	for _, o := range campaign.DefaultRetryPolicy().RetryOutcomes {
 		if !api.CampaignRetryOutcome(o).Valid() {
 			t.Errorf("the default policy retries %s, which CampaignRetryOutcome does not name", o)
@@ -88,6 +129,19 @@ func TestEveryOutcomeIsOneTheContractNamesInItsOrder(t *testing.T) {
 	}
 	if !api.CampaignRetryOutcomeLINEREJECTED.Valid() {
 		t.Error("CampaignRetryOutcome does not name LINE_REJECTED")
+	}
+	// A campaign may ask for a machine's redial, and name its interval; the
+	// default policy does not ask for it.
+	if !api.CampaignRetryOutcomeMACHINEANSWERED.Valid() {
+		t.Error("CampaignRetryOutcome does not name MACHINE_ANSWERED")
+	}
+	if slices.Contains(campaign.DefaultRetryPolicy().RetryOutcomes, campaign.OutcomeMachineAnswered) {
+		t.Error("the default policy redials a machine")
+	}
+	for o := range campaign.DefaultRetryPolicy().IntervalSec {
+		if !api.CampaignRetryOutcome(o).Valid() {
+			t.Errorf("the default policy has an interval for %s, which CampaignRetryOutcome does not name", o)
+		}
 	}
 }
 

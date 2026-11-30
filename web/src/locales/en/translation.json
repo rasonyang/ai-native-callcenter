@@ -1081,6 +1081,7 @@
     "allOutcomes": "All outcomes",
     "outcomes": {
       "ANSWERED": "Answered",
+      "MACHINE_ANSWERED": "Machine answered",
       "BOT_FAILED": "Bot failed",
       "OVERFLOW": "Dropped at capacity",
       "NO_ANSWER": "No answer",
@@ -1171,6 +1172,7 @@
       "maxSystemRetriesHint": "Attempts that never reached the customer, per contact.",
       "retryOutcomes": "Retry after",
       "retryOutcomesHint": "Outcomes that schedule another attempt.",
+      "machineAnsweredHint": "{{outcome}}: the call was answered and billed, and a redial is billed again. A person marked as a machine by mistake is called a second time.",
       "intervalMin": "Wait after {{outcome}} (minutes)",
       "intervalHint": "How long to wait before dialling again after an outcome that reached the customer.",
       "backoffBase": "Network error: first wait (seconds)",
