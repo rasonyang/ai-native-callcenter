@@ -59,15 +59,18 @@ func TestALongCallIsShortenedFromItsOldestLines(t *testing.T) {
 	}
 	lines = append(lines, callee("OK, sign me up."))
 	in := inputOf(lines)
+	facts := factsOf(calleeTurns(in, "en"), "en", 900)
 	budget := 8000
-	system, user, ok := render(in, campaign.LeadHigh, "notes", "en", budget)
+	system, user, ok := render(in, facts, campaign.LeadHigh, "notes", "en", budget)
 	if !ok {
 		t.Fatal("the call did not render")
 	}
 	if got := runes(system) + runes(user); got > budget {
 		t.Errorf("the prompt totals %d runes, over the budget of %d", got, budget)
 	}
-	for _, want := range []string{"[earlier lines omitted]", "[Callee] OK, sign me up.", "- intent: HIGH", "- notes: notes"} {
+	// The facts stay, and they count the whole call, not the lines kept.
+	for _, want := range []string{"[earlier lines omitted]", "[Callee] OK, sign me up.", "- intent: HIGH", "- notes: notes",
+		"- time with the bot: 900 s\n", "- callee turns: 401\n"} {
 		if !strings.Contains(user, want) {
 			t.Errorf("the shortened prompt lacks %q", want)
 		}
@@ -75,10 +78,13 @@ func TestALongCallIsShortenedFromItsOldestLines(t *testing.T) {
 	if strings.Contains(user, "Line 0 of the bot") {
 		t.Error("the oldest line was kept")
 	}
-	if _, _, ok := render(in, campaign.LeadHigh, "", "en", runes(systemPromptEN)); ok {
+	if strings.Index(user, "Call facts") > strings.Index(user, "Transcript, in order") {
+		t.Errorf("the facts do not come before the transcript:\n%s", user[:400])
+	}
+	if _, _, ok := render(in, facts, campaign.LeadHigh, "", "en", runes(systemPromptEN)); ok {
 		t.Error("a budget the instructions alone fill rendered a prompt")
 	}
-	if _, user, _ := render(in[:2], campaign.LeadMedium, " ", "zh", DefaultBudgetChars); !strings.Contains(user, "- 备注：（无）") {
+	if _, user, _ := render(in[:2], callFacts{}, campaign.LeadMedium, " ", "zh", DefaultBudgetChars); !strings.Contains(user, "- 备注：（无）") {
 		t.Errorf("empty notes are not marked as none:\n%s", user)
 	}
 }
@@ -100,7 +106,7 @@ func TestOnlyTextRowsOfTheCalleeAndTheBotAreRead(t *testing.T) {
 }
 
 func TestOnlyGreetingsAndAcknowledgementSoundsAreDecidedInCode(t *testing.T) {
-	sounds := []string{"喂", "嗯。", "嗯嗯", "喂，你好？", "哦……啊", "Mm.", "uh-huh", "Hello? Hi.", "Mm-hmm"}
+	sounds := []string{"喂", "嗯。", "嗯嗯", "喂，你好？", "哦……啊", "Mm.", "uh-huh", "Hello? Hi.", "Mm-hmm", "Ｈｅｌｌｏ？"}
 	for _, s := range sounds {
 		if !isSounds(s) {
 			t.Errorf("isSounds(%q) = false, want true", s)

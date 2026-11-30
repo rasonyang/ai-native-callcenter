@@ -340,10 +340,13 @@ func (s *Service) write(log *slog.Logger, j store.LeadJudgement, verdict campaig
 		"leadIntent", lead, "requests", requests)
 }
 
-// decide reads the transcript and asks the model, at most twice. A call with
-// no callee line, or only greetings and acknowledgement sounds from the
-// callee, is NO_EVIDENCE without a request; every failure is
-// NOT_JUDGED.
+// decide reads the transcript and asks the model, at most twice. Some calls
+// are decided in code, without a request: one with no callee line, or only
+// greetings and acknowledgement sounds from the callee, is NO_EVIDENCE; one
+// whose callee said the same long sentence again in a later turn is MACHINE,
+// and then one whose callee's turns have a call assistant's shape (a run of
+// long question turns with no short reply after the greeting) is MACHINE too.
+// Every failure is NOT_JUDGED.
 func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudgement) (campaign.LeadVerdict, string, int) {
 	lines, err := s.store.ListTranscript(ctx, j.CallID)
 	if err != nil {
@@ -358,7 +361,24 @@ func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudg
 	if saysOnlySounds(in) {
 		return campaign.VerdictNoEvidence, onlySoundsReason(lang), 0
 	}
-	system, user, ok := render(in, j.DeclaredLeadIntent, j.LeadNotes, lang, s.cfg.BudgetChars)
+	turns := calleeTurns(in, lang)
+	if times, length := repetition(turns); times >= 2 {
+		// A call assistant that plays the customer says the same long
+		// sentence again; a person on a phone does not.
+		log.Info("campaign lead decided in code: the callee said a long sentence again word for word",
+			"times", times, "sentenceLength", length, "minRepeatedLength", minRepeatedRunes)
+		return campaign.VerdictMachine, repetitionReason(lang, times), 0
+	}
+	if ok, t, q, m, short := hasAssistantShape(turns, lang); ok {
+		// A person who asks many questions answers in short turns somewhere.
+		log.Info("campaign lead decided in code: the callee's turns have a call assistant's shape",
+			"turns", t, "questions", q, "medianTurn", m, "shortRepliesAfterGreeting", short,
+			"minTurns", minShapeTurns, "minQuestions", minShapeQuestions, "minMedianTurn", minShapeMedian,
+			"maxShortReplies", maxShapeShortReplies)
+		return campaign.VerdictMachine, shapeReason(lang, t, q, m, short), 0
+	}
+	facts := factsOf(turns, lang, j.BotSec)
+	system, user, ok := render(in, facts, j.DeclaredLeadIntent, j.LeadNotes, lang, s.cfg.BudgetChars)
 	if !ok {
 		log.Error("campaign lead judgement failed", "stage", "build the prompt",
 			"error", "the transcript does not fit the prompt budget", "budgetChars", s.cfg.BudgetChars)

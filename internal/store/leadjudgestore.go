@@ -43,6 +43,9 @@ type LeadJudgement struct {
 	LeadNotes          string
 	// Language is the call's, from its CDR.
 	Language string
+	// BotSec is the CDR's time the callee spent with the bot; 0 when the CDR
+	// has none.
+	BotSec int
 	// DeadlineAt is when a verdict stops being accepted.
 	DeadlineAt time.Time
 }
@@ -67,7 +70,7 @@ func (j *LeadJudgeStore) LeadJudgement(ctx context.Context, callID uuid.UUID) (L
 	row, err := j.q.GetCDR(ctx, callID)
 	switch {
 	case err == nil:
-		out.Language = row.Language
+		out.Language, out.BotSec = row.Language, int(row.BotSec)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return LeadJudgement{}, err
 	}
