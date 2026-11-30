@@ -108,6 +108,15 @@ carries the one-line installer's files.
 
 ### Fixed
 
+- **More machines are told from people on a campaign call** (#742). The
+  built-in list of #409 now knows a call assistant's screening lines
+  (「我会帮你确认此人是否方便接听」, 「请说出您的姓名和来电原因」,
+  「我会通知对方，感谢您的来电」), a voicemail's prompts about the recording
+  (「录音超时」, 「重新录制」) and English carrier announcements of a call that
+  will not be connected ("your account balance is too low to complete this
+  call"). A person's 「感谢您的来电」, 「什么来电原因」 or 「我帮你转达」 is still
+  not marked.
+
 - **The installer's sudo advice for the gateway provider names both
   variables** (#736; thanks @qwist1233-cpu). `--provider gateway` needs
   `REALTIME_API_KEY` and `AICC_PROVIDER_ENDPOINT`, and sudo drops both. The

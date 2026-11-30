@@ -38,12 +38,19 @@ import (
 //
 // The list is conservative: a phrase a person plausibly says on their own
 // phone is not one, whatever a machine also says it in. So not bare 转告 or 留言
-// ("我会转告他" is what a relative says), not bare 机主 ("我是机主" answers a
-// question a telecom offer may ask), not bare 智能助手 or "virtual assistant"
-// ("你是智能助手吗" is a person asking about the bot), not bare 空号, 已停机 or
-// 不在服务区 (a callee talking about a number card says them), not bare
-// 正在通话中 ("我正在通话中"), not bare "mailbox" (an email box) and nothing
-// with "screening" but "screening service".
+// ("我会转告他" is what a relative says), not bare 转达 with 你 ("我帮你转达" is a
+// relative too; an assistant's 帮您转达 and 都会替你转达 are listed), not bare
+// 机主 ("我是机主" answers a question a telecom offer may ask), not bare 方便接听
+// ("他现在不方便接听" is a relative; the listed wording is the third-person 此人
+// before it), not bare 来电原因 ("什么来电原因" is a person asking; only the
+// request for a name with it is listed), not bare 感谢您的来电 (a
+// receptionist's greeting; the listed part is 通知对方 before it), not bare
+// 智能助手 or "virtual assistant" ("你是智能助手吗" is a person asking about the
+// bot), not bare 空号, 已停机 or 不在服务区 (a callee talking about a number
+// card says them), not bare 正在通话中 ("我正在通话中"), not bare 请按1 (menu
+// wording a person may quote; the listed parts are 录音超时 and 重新录制), not
+// bare "mailbox" (an email box) and nothing with "screening" but "screening
+// service".
 var machineWording = []struct {
 	category string
 	phrases  []string
@@ -60,12 +67,16 @@ var machineWording = []struct {
 		"screeningservice", "iamavirtualassistant", "imavirtualassistant", "thisisavirtualassistant",
 		"iamacallassistant", "imacallassistant", "ifthispersonisavailable",
 		"yournameandwhyyourecalling", "yournameandreasonforcalling",
+		// A screening assistant's lines.
+		"此人是否", "确认此人", "帮您转达", "都会替你转达", "会转到他", "姓名和来电原因", "通知对方",
 	}},
 	{obs.MachineVoicemail, []string{
 		"提示音后", "嘀声后", "滴声后", "哔声后", "嘟声后", "声后留言", "录制留言", "请留言", "语音信箱",
 		"留言信箱",
 		"leaveamessage", "leaveyourmessage", "recordyourmessage", "afterthetone", "afterthebeep",
 		"atthetone", "voicemail", "mailboxisfull",
+		// A prompt after the tone, about the recording itself.
+		"录音超时", "重新录制", "录音完成后",
 	}},
 	{obs.MachineCarrierAnnouncement, []string{
 		"您拨打的用户", "您拨打的号码", "您拨打的电话", "您所拨打的", "您呼叫的用户", "您呼叫的号码",
@@ -73,6 +84,8 @@ var machineWording = []struct {
 		// "dial" covers dialed and dialled.
 		"thenumberyouhavedial", "thenumberyoudial", "thepersonyouarecalling", "thepersonyourecalling",
 		"thesubscriberyou",
+		// A call the carrier will not connect.
+		"balanceistoolowtocomplete", "cannotbevalidated", "callwillnotbeconnected",
 	}},
 }
 
