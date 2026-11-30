@@ -816,6 +816,8 @@
     "maxTurns": "Max turns",
     "fallbackTarget": "Fallback phase",
     "closingTarget": "Closing target",
+    "connectionStart": "Connection start: {{connection}}",
+    "noInput": "No input",
     "maxTurnsWithoutTool": "Max tool-less replies per phase",
     "maxDurationSec": "Time limit (seconds)",
     "maxDurationAtCap": "Deployment maximum",

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Maximize, Minimize, Minus, Play, Plus, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 
@@ -13,6 +13,7 @@ import { useNameThisPage } from '@/lib/breadcrumb'
 import { describeError, fieldErrorText } from '@/lib/errors'
 import {
   DEFAULT_MAX_DURATION_SEC,
+  describeCondition,
   describeRule,
   flowRefusal,
   globalEntries,
@@ -63,6 +64,7 @@ function FlowDesigner() {
     setLang(i18n.language.startsWith('zh') ? 'zh' : 'en')
   }, [i18n.language])
   const [selected, setSelected] = useState<string | null>(null)
+  const [selectedTransition, setSelectedTransition] = useState<Edge | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [note, setNote] = useState('')
   const [tab, setTab] = useState('designer')
@@ -75,7 +77,7 @@ function FlowDesigner() {
   const [restoredFrom, setRestoredFrom] = useState<string | null>(null)
   // The last document that parsed, so an in-progress edit does not blank the
   // graph beside it — a half-typed brace is not a reason to lose the picture.
-  const [spec, setSpec] = useState<FlowSpec>({})
+  const [{ spec, source: parsedSource }, setParsed] = useState<{ spec: FlowSpec; source: string }>({ spec: {}, source: '' })
   const [parseError, setParseError] = useState<string | null>(null)
   const loaded = useRef<string | null>(null)
 
@@ -88,24 +90,33 @@ function FlowDesigner() {
     if (!data || loaded.current === flowId) return
     loaded.current = flowId
     setName(data.flow.name)
-    setText(JSON.stringify(data.draftSpec, null, 2))
-    setSpec(data.draftSpec as FlowSpec)
+    const source = JSON.stringify(data.draftSpec, null, 2)
+    setText(source)
+    setParsed({ spec: data.draftSpec as FlowSpec, source })
+    setSelectedTransition(null)
   }, [data, flowId])
 
   useEffect(() => {
     const timer = setTimeout(() => {
       if (text === '') return
       try {
-        setSpec(JSON.parse(text) as FlowSpec)
+        if (parsedSource !== text) {
+          setParsed({ spec: JSON.parse(text) as FlowSpec, source: text })
+          setSelectedTransition(null)
+        }
         setParseError(null)
       } catch (e) {
         setParseError(e instanceof Error ? e.message : 'invalid JSON')
       }
     }, 250)
     return () => clearTimeout(timer)
-  }, [text])
+  }, [parsedSource, text])
 
   const nodeRanges = useMemo(() => locateNodes(text, Object.keys(spec.nodes ?? {})), [text, spec])
+  const transitionRange = useMemo(
+    () => selectedTransition && parsedSource === text ? locateTransition(text, selectedTransition.path) : null,
+    [selectedTransition, parsedSource, text],
+  )
   const orphans = useMemo(() => unreachableNodes(spec), [spec])
   const dateFormat = useMemo(
     () =>
@@ -154,10 +165,12 @@ function FlowDesigner() {
       {
         onSuccess: ({ spec: restored }) => {
           setName(data.flow.name)
-          setText(JSON.stringify(restored, null, 2))
-          setSpec(restored)
+          const source = JSON.stringify(restored, null, 2)
+          setText(source)
+          setParsed({ spec: restored, source })
           setParseError(null)
           setSelected(null)
+          setSelectedTransition(null)
           setRestoredFrom(revision.revisionId)
           setNote(t('bots.restoreNote', { id: revisionLabel(revision.revisionId) }))
           setRestoring(null)
@@ -269,9 +282,13 @@ function FlowDesigner() {
           <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3">
             <SpecEditor
               value={text}
-              onChange={setText}
-              highlight={selected ? (nodeRanges[selected] ?? null) : null}
+              onChange={(next) => {
+                setSelectedTransition(null)
+                setText(next)
+              }}
+              highlight={selectedTransition ? transitionRange : selected ? (nodeRanges[selected] ?? null) : null}
               onCursor={(position) => {
+                setSelectedTransition(null)
                 for (const [id, [start, end]] of Object.entries(nodeRanges)) {
                   if (position >= start && position <= end) {
                     setSelected(id)
@@ -285,6 +302,8 @@ function FlowDesigner() {
               lang={lang}
               selected={selected}
               onSelect={setSelected}
+              selectedTransition={selectedTransition}
+              onSelectTransition={setSelectedTransition}
               orphans={orphans}
             />
           </div>
@@ -589,8 +608,6 @@ function paint(source: string, range: [number, number] | null): string {
 // --- The graph --------------------------------------------------------------
 
 const NODE_W = 208
-// Room for one line beneath the instruction: the wording a phase says as
-// written, where it has any. The gap to the next row still clears LABEL_H.
 const NODE_H = 110
 const COL_GAP = 240
 const ROW_GAP = 168
@@ -604,16 +621,61 @@ const MAX_SCALE = 3
 // feels the same at 30% and at 250%.
 const ZOOM_FACTOR = 1.2
 const WHEEL_ZOOM_SPEED = 0.002
+const LABEL_W = 176
+const INCOMING_EDGE_COLOR = 'var(--muted-foreground)'
 const LABEL =
-  'absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground'
+  'absolute w-max -translate-x-1/2 -translate-y-1/2 cursor-pointer truncate rounded-md border bg-card px-1.5 text-xs leading-5 focus-visible:z-50 focus-visible:outline-2 focus-visible:outline-ring'
+const CONNECTION_POINT =
+  'absolute z-[45] flex h-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center px-px before:h-1 before:w-2 before:max-w-full before:rounded-sm before:bg-primary before:opacity-0 hover:before:opacity-100 focus-visible:before:opacity-100 data-highlighted:before:opacity-100 focus-visible:outline-2 focus-visible:outline-ring'
 
 type Edge = {
   /** null: a global rule, which every phase can fire. */
   from: string | null
   to: string
   label: string
+  summary?: string
   index: number
   count: number
+  path: (string | number)[]
+}
+
+const conditionKey = (edge: Edge) => JSON.stringify(edge.path)
+
+/** Follow a rule's path in the parsed source, preserving the editor's original offsets. */
+function locateTransition(source: string, path: Edge['path']): [number, number] | null {
+  // Colons and commas are separators. Strings are whole tokens, including escaped quotes.
+  const tokens = /"(?:[^"\\]|\\.)*"|[[\]{}]|[^\s,:[\]{}"]+/g
+  const skipValue = (token: string) => {
+    if (token !== '{' && token !== '[') return
+    let depth = 1
+    while (depth > 0) {
+      const next = tokens.exec(source)![0]
+      if (next === '{' || next === '[') depth++
+      if (next === '}' || next === ']') depth--
+    }
+  }
+  const find = (level: number, token: RegExpExecArray, start: number): [number, number] | null => {
+    const value = token[0]
+    const isObject = value === '{'
+    const isArray = value === '['
+    if (level === path.length || (!isObject && !isArray)) {
+      skipValue(value)
+      return level === path.length ? [start, tokens.lastIndex] : null
+    }
+
+    let result: [number, number] | null = null
+    let index = 0
+    const close = isObject ? '}' : ']'
+    for (let next = tokens.exec(source); next && next[0] !== close; next = tokens.exec(source)) {
+      const key = isObject ? JSON.parse(next[0]) as string : index++
+      const child = isObject ? tokens.exec(source)! : next
+      if (key === path[level]) result = find(level + 1, child, next.index)
+      else skipValue(child[0])
+    }
+    return result
+  }
+  const root = tokens.exec(source)
+  return root ? find(0, root, root.index) : null
 }
 
 /**
@@ -640,8 +702,20 @@ function globalEdges(
         : entry.kind === 'fallback'
           ? fallback
           : closing
-    return { from: null, to: entry.to, label, index, count: perTarget[entry.to] }
+    const path = entry.kind === 'rule'
+      ? ['global', 'transitions', spec.global!.transitions!.indexOf(entry.rule)]
+      : ['global', entry.kind === 'fallback' ? 'fallbackTarget' : 'closingTarget']
+    return { from: null, to: entry.to, label, index, count: perTarget[entry.to], path }
   })
+}
+
+type PreviewConnection = {
+  edge: Edge
+  x: number
+  y: number
+  path: string
+  labelWidth?: number
+  start: { x: number; y: number; width: number } | null
 }
 
 /**
@@ -663,7 +737,7 @@ const globalLift = (index: number) => index * (LABEL_H + 4)
  * The last row is what only the global rules reach — where a call goes when it
  * leaves the path it was on — followed by anything nothing reaches at all.
  */
-function layout(spec: FlowSpec) {
+function layout(spec: FlowSpec, edges: Edge[]) {
   const nodes = spec.nodes ?? {}
   const rows: string[][] = []
   const placed = new Set<string>()
@@ -702,15 +776,37 @@ function layout(spec: FlowSpec) {
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
   const rowGap = ROW_GAP + stack
 
-  const at: Record<string, { x: number; y: number }> = {}
+  const at = new Map<string, { x: number; y: number }>()
   rows.forEach((row, rowIndex) =>
     row.forEach((id, columnIndex) => {
-      at[id] = { x: PAD + columnIndex * COL_GAP, y: PAD + stack + rowIndex * rowGap }
+      at.set(id, { x: PAD + columnIndex * COL_GAP, y: PAD + stack + rowIndex * rowGap })
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
+  const connections = edges.flatMap((edge): PreviewConnection[] => {
+    const to = at.get(edge.to)
+    if (!to) return []
+    const tx = to.x + NODE_W / 2
+    const ty = to.y - 4
+    if (edge.from === null) {
+      const x = tx + edge.index * 40
+      const y = ty - GLOBAL_DROP - globalLift(edge.index)
+      return [{ edge, x, y: y - LABEL_H / 2, path: `M ${x} ${y} L ${x} ${ty}`, start: null }]
+    }
+    const from = at.get(edge.from)
+    if (!from) return []
+    const offset = edge.index - (edge.count - 1) / 2
+    const sx = from.x + NODE_W / 2 + offset * 40
+    const sy = from.y + NODE_H
+    return [{
+      edge, x: (sx + tx) / 2, y: (sy + to.y) / 2 + offset * (LABEL_H + 4),
+      path: `M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`,
+      start: { x: sx, y: sy, width: 16 },
+    }]
+  })
   return {
     at,
+    connections,
     width: PAD * 2 + (widest - 1) * COL_GAP + NODE_W,
     height: PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
   }
@@ -721,16 +817,19 @@ function PhaseGraph({
   lang,
   selected,
   onSelect,
+  selectedTransition,
+  onSelectTransition,
   orphans,
 }: {
   spec: FlowSpec
   lang: SpecLang
   selected: string | null
-  onSelect: (id: string) => void
+  onSelect: (id: string | null) => void
+  selectedTransition: Edge | null
+  onSelectTransition: (edge: Edge | null) => void
   orphans: string[]
 }) {
   const { t, i18n } = useTranslation()
-  const board = useMemo(() => layout(spec), [spec])
   const nodes = spec.nodes ?? {}
   const orphaned = new Set(orphans)
 
@@ -741,18 +840,75 @@ function PhaseGraph({
   // node that would be a lie about where the call came from. Without them the
   // phases only the global rules reach look orphaned, which is the opposite of
   // what they are — they are the phases every path can end in.
-  const edges: Edge[] = [
-    ...Object.entries(nodes).flatMap(([from, node]) =>
+  const edges: Edge[] = useMemo(() => [
+    ...Object.entries(spec.nodes ?? {}).flatMap(([from, node]) =>
       (node.transitions ?? []).map((rule, index, all) => ({
         from,
         to: rule.target ?? '',
         label: describeRule(rule),
+        summary:
+          rule.condition?.op === 'EQ' && typeof rule.condition.value === 'string' && rule.condition.value
+            ? rule.condition.value
+            : describeCondition(rule.condition) || (rule.on === 'NO_INPUT' ? t('bots.noInput') : undefined),
         index,
         count: all.length,
+        path: ['nodes', from, 'transitions', index],
       })),
     ),
     ...globalEdges(spec, t('bots.anyPhase'), t('bots.fallbackTarget'), t('bots.closingTarget')),
-  ]
+  ], [spec, t])
+  const board = useMemo(() => layout(spec, edges), [spec, edges])
+
+  const selectedConditionKey = selectedTransition ? conditionKey(selectedTransition) : ''
+  const selectedCondition = board.connections.find(
+    ({ edge }) => edge.label && conditionKey(edge) === selectedConditionKey,
+  )?.edge
+  const selectCondition = (edge: Edge) => {
+    onSelect(null)
+    onSelectTransition(edge === selectedCondition ? null : edge)
+  }
+  const hasSelection = Boolean(selectedCondition || selected)
+  const isIncoming = (edge: Edge) =>
+    !selectedCondition && selected !== null && edge.to === selected && edge.from !== selected
+  const isHighlighted = (edge: Edge) => selectedCondition
+    ? edge === selectedCondition
+    : isIncoming(edge) || (selected !== null && edge.from === selected)
+  const normalArrows: ReactNode[] = []
+  const highlightedArrows: ReactNode[] = []
+  const halos: ReactNode[] = []
+  const hitArrows: ReactNode[] = []
+  board.connections.forEach(({ edge, path }, i) => {
+    const incoming = isIncoming(edge)
+    const highlighted = isHighlighted(edge)
+    const layer = highlighted ? highlightedArrows : normalArrows
+    hitArrows.push(
+      <path
+        key={i}
+        d={path}
+        className="cursor-pointer"
+        pointerEvents="stroke"
+        stroke="transparent"
+        strokeWidth={12}
+        vectorEffect="non-scaling-stroke"
+        onClick={() => selectCondition(edge)}
+      />,
+    )
+    if (highlighted) {
+      halos.push(<path key={`halo-${i}`} d={path} stroke="var(--background)" strokeWidth={6} strokeLinejoin="round" />)
+    }
+    layer.push(
+      <path
+        key={i}
+        d={path}
+        stroke={incoming ? INCOMING_EDGE_COLOR : undefined}
+        strokeWidth={incoming ? 1.6 : highlighted ? 2 : 1.2}
+        opacity={hasSelection && !highlighted ? 0.23 : undefined}
+        strokeLinejoin="round"
+        strokeDasharray={edge.from === null ? '3 3' : undefined}
+        markerEnd={incoming ? 'url(#phase-arrow-incoming)' : highlighted ? 'url(#phase-arrow-selected)' : 'url(#phase-arrow)'}
+      />,
+    )
+  })
 
   // The graph is laid out at one size and shrunk to fit its box, so a nine-
   // phase flow is seen whole instead of being cut at the right edge and
@@ -1015,7 +1171,7 @@ function PhaseGraph({
     >
       <div style={{ zoom: scale }}>
         <div className="relative" style={{ width: board.width, height: board.height }}>
-          <svg className="absolute inset-0" width={board.width} height={board.height}>
+          <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={board.width} height={board.height} fill="none" stroke="var(--muted-foreground)">
             <defs>
               <marker
                 id="phase-arrow"
@@ -1026,100 +1182,75 @@ function PhaseGraph({
                 markerHeight="7"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" />
+                <path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" stroke="none" />
               </marker>
             </defs>
-            {edges.map((edge, i) => {
-              const to = board.at[edge.to]
-              if (!to) return null
-              const tx = to.x + NODE_W / 2 + (edge.from === null ? edge.index * 40 : 0)
-              const ty = to.y - 4
-              if (edge.from === null) {
-                // From nowhere in particular: a short dashed drop into the
-                // phase, starting at its own label.
-                return (
-                  <path
-                    key={i}
-                    d={`M ${tx} ${ty - GLOBAL_DROP - globalLift(edge.index)} L ${tx} ${ty}`}
-                    stroke="var(--muted-foreground)"
-                    strokeWidth="1.2"
-                    strokeDasharray="3 3"
-                    fill="none"
-                    markerEnd="url(#phase-arrow)"
-                  />
-                )
-              }
-              const from = board.at[edge.from]
-              if (!from) return null
-              const sx = from.x + NODE_W / 2 + (edge.index - (edge.count - 1) / 2) * 40
-              const sy = from.y + NODE_H
-              return (
-                <path
-                  key={i}
-                  d={`M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`}
-                  stroke="var(--muted-foreground)"
-                  strokeWidth="1.2"
-                  fill="none"
-                  markerEnd="url(#phase-arrow)"
-                />
-              )
-            })}
+            {normalArrows}
+            {hitArrows}
           </svg>
+          {/* Paint all halos first so highlighted paths stay visible at crossings. */}
+          {highlightedArrows.length > 0 && (
+            <svg aria-hidden="true" className="pointer-events-none absolute inset-0 z-[5]" width={board.width} height={board.height} fill="none" stroke="var(--primary)">
+              <defs>
+                {[
+                  ['phase-arrow-selected', 'var(--primary)'],
+                  ['phase-arrow-incoming', INCOMING_EDGE_COLOR],
+                ].map(([id, color]) => (
+                  <marker key={id} id={id} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 0 L 8 4 L 0 8 z" fill={color} stroke="none" />
+                  </marker>
+                ))}
+              </defs>
+              {halos}
+              {highlightedArrows}
+            </svg>
+          )}
 
-          {edges.map((edge, i) => {
-            const to = board.at[edge.to]
-            if (!to || !edge.label) return null
-            if (edge.from === null) {
-              return (
-                <span
-                  key={`label-${i}`}
-                  className={cn(LABEL, 'border-dashed')}
-                  style={{
-                    left: to.x + NODE_W / 2 + edge.index * 40,
-                    // Labels into one phase are wider than the 40px their
-                    // arrows are apart, so each takes its own line above the
-                    // one before, as sibling node-edge labels do.
-                    top: to.y - 4 - GLOBAL_DROP - globalLift(edge.index) - LABEL_H / 2,
-                  }}
-                >
-                  {edge.label}
-                </span>
-              )
-            }
-            const from = board.at[edge.from]
-            if (!from) return null
-            const sx = from.x + NODE_W / 2 + (edge.index - (edge.count - 1) / 2) * 40
-            // Sibling labels leave the same node 40px apart and are wider than
-            // that, so at one height they sit on each other. Each takes its own
-            // line instead, in the order its arrow leaves the node.
-            const stagger = (edge.index - (edge.count - 1) / 2) * (LABEL_H + 4)
+          {board.connections.map(({ edge, x, y, labelWidth }, i) => {
+            if (!edge.label) return null
+            const isSelected = edge === selectedCondition
+            const isMuted = hasSelection && !isHighlighted(edge)
             return (
-              <span
+              <button
                 key={`label-${i}`}
-                className={LABEL}
-                style={{
-                  left: (sx + to.x + NODE_W / 2) / 2,
-                  top: (from.y + NODE_H + to.y) / 2 + stagger,
-                }}
+                type="button"
+                aria-label={edge.label}
+                aria-pressed={isSelected}
+                title={edge.label}
+                onClick={() => selectCondition(edge)}
+                className={cn(
+                  LABEL, 'group',
+                  isSelected ? 'z-50 border-primary font-medium text-foreground shadow-sm' : 'z-10 text-muted-foreground',
+                  isMuted && 'border-border/40 hover:border-border focus-visible:border-border',
+                  edge.from === null && 'border-dashed',
+                )}
+                style={{ left: x, top: y, maxWidth: labelWidth ?? LABEL_W }}
               >
-                {edge.label}
-              </span>
+                <span className={cn(isMuted && 'opacity-20 group-hover:opacity-100 group-focus-visible:opacity-100')}>
+                  {edge.summary ?? edge.label}
+                </span>
+              </button>
             )
           })}
 
           {Object.entries(nodes).map(([id, node]) => {
-            const position = board.at[id]
+            const position = board.at.get(id)
             if (!position) return null
+            const isSelected = selected === id && !selectedCondition
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => onSelect(id)}
+                aria-pressed={isSelected}
+                onClick={() => {
+                  onSelectTransition(null)
+                  onSelect(isSelected ? null : id)
+                }}
                 className={cn(
-                  'absolute overflow-hidden rounded-md border bg-card p-2.5 text-left',
+                  'absolute flex flex-col items-stretch overflow-hidden rounded-md border bg-card px-3 py-2.5 text-left',
                   node.isTerminal && 'border-foreground/40',
                   orphaned.has(id) && 'border-dashed',
-                  selected === id && 'border-primary',
+                  isSelected && 'z-40 border-primary ring-2 ring-primary/40',
                 )}
                 style={{
                   left: position.x,
@@ -1170,6 +1301,22 @@ function PhaseGraph({
               </button>
             )
           })}
+
+          {board.connections.map(({ edge, start }, i) => start && (
+            <button
+              key={`point-${i}`}
+              type="button"
+              tabIndex={-1}
+              aria-label={t('bots.connectionStart', {
+                connection: `${edge.from} → ${edge.to} · ${edge.label}`,
+              })}
+              aria-pressed={edge === selectedCondition}
+              data-highlighted={(isHighlighted(edge) && !isIncoming(edge)) || undefined}
+              onClick={() => selectCondition(edge)}
+              className={CONNECTION_POINT}
+              style={{ left: start.x, top: start.y, width: start.width }}
+            />
+          ))}
         </div>
       </div>
     </div>
