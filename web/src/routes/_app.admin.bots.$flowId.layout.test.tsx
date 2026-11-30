@@ -1,5 +1,6 @@
 import { screen, within } from '@testing-library/react'
-import { describe } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { page } from '@vitest/browser/context'
 
 import type { FlowDetail, FlowRevisionDetail, FlowSpec } from '@/lib/flows'
 import i18n from '@/lib/i18n'
@@ -174,10 +175,11 @@ function renderEditor(
     unbreakableNote?: boolean
     unbreakable?: boolean
     ordinary?: boolean
+    spec?: FlowSpec
     name?: 'max' | 'max-unbreakable'
   } = {},
 ) {
-  const spec = options.ordinary ? ordinarySpec() : hostileSpec(options.unbreakable ?? false)
+  const spec = options.spec ?? (options.ordinary ? ordinarySpec() : hostileSpec(options.unbreakable ?? false))
   const REVISIONS = revisions(options.unbreakableNote ?? false)
   const detail: FlowDetail = {
     flow: {
@@ -307,4 +309,128 @@ describe('bot editor, a flow name at the contract limit', () => {
     await screen.findByText(i18n.t('bots.runtime'))
     await expectLayout(ctx)
   })
+})
+
+function transitionSpec(): FlowSpec {
+  return {
+    id: 'billing_followup',
+    specVersion: 'v2',
+    initialNode: 'greet',
+    global: {
+      persona: { en: 'You are the billing assistant.', zh: '你是账单助手。' },
+      rules: { en: ['Be brief.'], zh: ['请简短回答。'] },
+      closingTarget: 'goodbye',
+    },
+    nodes: {
+      greet: { instruction: 'Greet the caller.', transitions: [{ on: 'NO_INPUT', target: 'verify' }] },
+      verify: {
+        instruction: 'Confirm the account holder.',
+        tools: ['lookup_account'],
+        transitions: [{
+          tool: 'lookup_account',
+          condition: { slot: 'result.active', op: 'EQ', value: true },
+          target: 'goodbye',
+        }],
+      },
+      goodbye: { instruction: 'Close the call.', isTerminal: true },
+    },
+    tools: {
+      lookup_account: {
+        kind: 'http',
+        description: { en: 'Looks up the caller account by customer id.', zh: '按客户编号查询账户。' },
+        parameters: {
+          properties: { customerId: { type: 'string', description: 'The customer id.' } },
+          required: ['customerId'],
+        },
+        http: {
+          method: 'GET',
+          path: '/customers/{args.customerId}',
+          result: { balance: '$.balance' },
+        },
+      },
+    },
+  }
+}
+
+function layer(element: Element) {
+  return Number.parseInt(getComputedStyle(element).zIndex, 10) || 0
+}
+
+it('brings only the clicked condition forward directly from the graph', async () => {
+  await page.viewport(1024, 768)
+  const { user } = renderEditor({ spec: transitionSpec() })
+  const graph = screen
+  expect(screen.queryByRole('combobox', { name: 'Transition conditions' })).toBeNull()
+  const verify = await graph.findByRole('button', { name: /^verify / })
+  const incoming = graph.getByRole('button', { name: 'no input' })
+  const outgoing = graph.getByRole('button', { name: /^lookup_account · active/ })
+  const unrelated = graph.getByRole('button', { name: 'Closing target' })
+  expect(outgoing).toHaveTextContent(/^active = true$/)
+  const idleLayer = layer(unrelated)
+
+  await user.click(verify)
+  expect(verify).toHaveAttribute('aria-pressed', 'true')
+  expect(layer(incoming)).toBe(idleLayer)
+  expect(layer(outgoing)).toBe(idleLayer)
+  expect(getComputedStyle(incoming.firstElementChild!).opacity).toBe('1')
+  expect(Number(getComputedStyle(unrelated.firstElementChild!).opacity)).toBeLessThan(0.4)
+  expect(getComputedStyle(outgoing.firstElementChild!).opacity).toBe('1')
+  const inboundPath = incoming.parentElement!.querySelector('path[marker-end="url(#phase-arrow-incoming)"]')!
+  const outboundPath = outgoing.parentElement!.querySelector('path[marker-end="url(#phase-arrow-selected)"]')!
+  expect(inboundPath).toBeTruthy()
+  expect(outboundPath).toBeTruthy()
+  expect(getComputedStyle(inboundPath).stroke).not.toBe(getComputedStyle(outboundPath).stroke)
+  await user.click(verify)
+  expect(verify).toHaveAttribute('aria-pressed', 'false')
+  expect(getComputedStyle(incoming.firstElementChild!).opacity).toBe('1')
+  await user.click(verify)
+
+  await user.click(incoming)
+  expect(incoming).toHaveAttribute('aria-pressed', 'true')
+  expect(layer(incoming)).toBeGreaterThan(idleLayer)
+  expect(layer(incoming)).toBeGreaterThan(layer(verify))
+  expect(layer(outgoing)).toBe(idleLayer)
+  expect(layer(unrelated)).toBe(idleLayer)
+
+  const paths = [...incoming.parentElement!.querySelectorAll<SVGPathElement>('path[marker-end]')]
+  expect(paths).toHaveLength(3)
+  expect(incoming.parentElement!.querySelector('path[marker-end="url(#phase-arrow-incoming)"]')).toBeNull()
+  const pathLayers = paths.map((path) => layer(path.ownerSVGElement!)).toSorted((a, b) => a - b)
+  expect(pathLayers[0]).toBe(pathLayers[1])
+  expect(pathLayers[2]).toBeGreaterThan(pathLayers[1])
+  expect(pathLayers[2]).toBeLessThan(idleLayer)
+
+  await user.click(outgoing)
+  expect(incoming).toHaveAttribute('aria-pressed', 'false')
+  expect(outgoing).toHaveAttribute('aria-pressed', 'true')
+  expect(layer(outgoing)).toBeGreaterThan(layer(incoming))
+  expect(screen.queryByRole('status', { name: 'Selected condition' })).toBeNull()
+
+  await user.click(outgoing)
+  expect(outgoing).toHaveAttribute('aria-pressed', 'false')
+  expect(verify).toHaveAttribute('aria-pressed', 'false')
+  expect(document.querySelector('path[marker-end="url(#phase-arrow-selected)"]')).toBeNull()
+  expect(document.querySelector('pre mark')).toBeNull()
+})
+
+it('highlights just the selected transition in the JSON editor', async () => {
+  await page.viewport(1024, 768)
+  const spec = transitionSpec()
+  const rules = spec.nodes!.verify.transitions!
+  rules.push({ ...rules[0]!, target: 'verify' })
+  const { user, container } = renderEditor({ spec })
+  const graph = screen
+  const marked = () => container.querySelector('pre mark')
+  const [first, second] = await graph.findAllByRole('button', { name: 'lookup_account · active = true' })
+  await user.click(first!)
+  expect(JSON.parse(marked()?.textContent ?? 'null')).toEqual(rules[0])
+  second!.focus()
+  await user.keyboard('{Enter}')
+  expect(JSON.parse(marked()?.textContent ?? 'null')).toEqual(rules[1])
+  await user.click(graph.getByRole('button', { name: 'Closing target' }))
+  expect(marked()).toHaveTextContent('"closingTarget": "goodbye"')
+  await user.click(graph.getByRole('button', { name: 'Closing target' }))
+  expect(marked()).toBeNull()
+  await user.click(graph.getByRole('button', { name: /^verify / }))
+  expect(marked()).toHaveTextContent(/^"verify":/)
 })
