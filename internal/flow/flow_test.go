@@ -1151,6 +1151,26 @@ func TestTheTimeLimitClosesToTheClosingTarget(t *testing.T) {
 	}
 }
 
+// A call assistant playing the customer (#743) closes the call to the closing
+// target, from any phase the call can still leave, once; a flow with no
+// closing target goes nowhere and the call runs on.
+func TestACallAssistantPlayingTheCustomerClosesToTheClosingTarget(t *testing.T) {
+	t.Parallel()
+	e := testEngineFor(t, testFlowWithClosing, "en")
+	if moved := e.CloseAtAssistantAnswered(); moved != "farewell" || !e.IsTerminal() {
+		t.Fatalf("moved to %q, want the closing target", moved)
+	}
+	if moved := e.CloseAtAssistantAnswered(); moved != "" {
+		t.Errorf("a terminal phase moved again, to %q", moved)
+	}
+
+	e = testEngineFor(t, testFlow, "en")
+	before := e.NodeID()
+	if moved := e.CloseAtAssistantAnswered(); moved != "" || e.NodeID() != before {
+		t.Errorf("a flow with no closing target moved to %q (node %q, was %q)", moved, e.NodeID(), before)
+	}
+}
+
 // global.temperature: absent is the provider's default; 0 and just under 2
 // load; anything outside [0, 2) is refused at load.
 func TestTheTemperatureIsValidatedAtLoad(t *testing.T) {

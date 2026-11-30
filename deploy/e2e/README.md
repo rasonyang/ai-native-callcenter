@@ -16,6 +16,7 @@ make e2e-frequency # the list of test numbers: two campaigns in a row on a liste
 make e2e-dailycap  # the daily dial cap: one number dialled to the cap of 3 and no further
 make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_ANSWER, ringSec, the retry interval (own campaign, 2 h interval)
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
+make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -382,7 +383,7 @@ contact keep the canonical `+` number; only the dial string follows the form.
   three, before anything is built or started.
 - `up` fixes the form for the environment and records it in
   `bin/e2e/<project>/dial-form` (removed by `down`). Every other command
-  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `carrier-timeout`, `callerfirst`, `config`) runs in the recorded form, so
+  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `carrier-timeout`, `callerfirst`, `assistant`, `config`) runs in the recorded form, so
   `e2e-capacity`'s application restarts keep it. An explicit
   `E2E_OUTBOUND_DIAL_FORM` that differs from the recorded one is refused ("the
   environment is up with X; run: make e2e-down"); `down` ignores it, since it
@@ -392,8 +393,8 @@ contact keep the canonical `+` number; only the dial string follows the form.
   edited by hand and is the `E164` file. `scenario.E164_NO_PLUS.json` and
   `scenario.NATIONAL.json` are generated from it by `ScenarioForForm`
   (`internal/e2e/scenario_forms.go`): the key of every campaign contact (the
-  campaign table, K1 and K2's campaigns, K3's campaign, the frequency and
-  carrier-timeout cases) becomes the string
+  campaign table, K1 and K2's campaigns, K3's campaign, the frequency,
+  carrier-timeout and assistant cases) becomes the string
   the dialer produces in that form. Every other key stays as it is: the
   smoke's `13800000001` and the direct calls (K1's slot holders, K3's calls)
   are placed through `POST /calls`, which dials its number exactly as sent, in
@@ -432,7 +433,8 @@ the result and ends the session. C13 and C14 get their scripts the same way
 `record_lead` per call, so every scripted answered call makes one tool call. Every other call, the smoke's included,
 renders `E2E script: .` and gets the default script: one spoken turn, no tool,
 no ending, so the callee hangs up. The driver refuses a run in which the
-scenario, the flow and the cases disagree.
+scenario, the flow and the cases disagree. The assistant case selects its two
+scripts the same way (see "A call assistant that plays the customer").
 
 ### Run-wide invariants
 
@@ -733,6 +735,67 @@ constants, and the greeting's release (1500 ms) is told from the timeout
 report is `callerfirst-<time>/report.json`: the timeline, every assertion, and
 per call the simulator's dialog, the audio runs and the mock's session.
 
+## A call assistant that plays the customer
+
+`make e2e-assistant` (issue #743, `internal/e2e/assistant*.go`) checks the
+in-call rule that recognises a phone's call assistant answering a campaign call
+as if it were the customer: on a Chinese call the platform placed, a callee
+sentence of 10 or more Han characters said again word for word in a later turn,
+with the bot speaking in between, marks the call as answered by a machine
+(`userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT` in its CDR), withdraws
+a `HIGH` or `MEDIUM` lead it stored, and ends the call through the flow's
+`global.closingTarget`. With no interest left on it, the campaign attempt is
+`MACHINE_ANSWERED` under #664's rules.
+
+One campaign of two contacts in the Chinese range (`+86 139 8888 6653` and
+`6654`, `scenario.json` and, generated from it, the other two dial forms), on
+a DID created with language `zh` that runs `flow.json` (its `closingTarget` is
+`farewell`), both called at once. The callee answers at 300 ms and hangs up by
+itself 80 s after the answer, with a silent uplink: that BYE is where each call
+ends if nothing ends it first. What the callee says comes from the mock
+provider, as its transcriber would report it (`HEAR` steps of
+`provider-scenario.json`: speech started, stopped, committed, then the final
+transcript), because the application judges the final caller transcripts, not
+the audio. Each contact's slot `e2eScript` selects its script, as for C01. The
+two scripts are the same step for step but for the words of the fourth callee
+turn; every line is synthetic.
+
+| turn | both scripts | then |
+| --- | --- | --- |
+| 1 | 「喂，你好。」 | the bot speaks 3 s |
+| 2 | 「这个套餐的合约期一共是多长时间呢？」 | `record_lead` `MEDIUM`, its result, the bot speaks |
+| 3 | 「好的。」 | the bot speaks |
+| 4 | A1-N1 (`A1_ASSISTANT_REPEATS`): turn 2's sentence again, word for word; A1-N2 (`A1_CONTROL_REWORDS`): 「合约期具体是几个月，能再说一遍吗？」 | the bot speaks |
+| 5 to 14 | short replies and new questions, until after the callee's BYE | |
+
+| call | asserted |
+| --- | --- |
+| A1-N1, the assistant | the platform sends the BYE, within 50 s of the answer (30 s before the callee's own); the attempt read `MEDIUM` while the call was up (the lead was stored, then withdrawn, not refused) and the attempt, the contact and the CDR end with neither `HIGH` nor `MEDIUM`; the attempt is `MACHINE_ANSWERED` and the CDR carries `userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT` |
+| A1-N2, the control | the callee's own BYE at 80 s (within 2 s); the attempt and the contact keep `MEDIUM`; the attempt is `ANSWERED` and the CDR carries no `userData.botMachineKind` |
+| both | the attempt `FINISHED`, one INVITE, one CDR with status `ANSWERED` and language `zh`; `aicc_bot_assistant_shape_calls_total` moved by exactly 1, `{rule="REPETITION",outcome="ENDED"}`; `aicc_bot_machine_answered_calls_total` by exactly 1, `{category="CUSTOMER_PLAYING_ASSISTANT"}` (no call was marked by wording); the mock opened 2 sessions, made 2 tool calls and got 2 results |
+
+The control is what keeps the case from passing on a platform that ends every
+call early or writes no lead: it is the same callee, rewording its question as
+a person does when an answer was unclear. Before it places a call the driver
+refuses a scenario that would make the case vacuous
+(`checkAssistantScripts`): the two scripts must differ in the fourth turn's
+words only; the assistant's must first hold a verbatim repeat there and the
+control's never; both must record `MEDIUM` after hearing the callee and before
+the fourth turn; the control must give two short replies in turns 3 to 5, so
+the shape rule (at most one) cannot fire on it either; neither may end the
+session or fall silent before the callee hangs up.
+
+Durations run from the 200 OK to the BYE on the simulator's monotonic clock,
+with the wall clock's reading beside them (see "Clocks"). The leads are read
+through the API every 500 ms while the calls are up, and the counters off the
+metrics listener. The application's log lines of the recognition, the lead's
+withdrawal and the ending are printed by `e2e.sh assistant` after the run,
+not asserted: the driver reads only the API. The run takes about 85 s; the
+campaign completes by itself (one attempt per contact). The report is
+`assistant-<time>/report.json`: the timeline, every assertion, the campaign,
+the attempts, the contacts, the CDRs, the dialogs, how the counters and the
+mock's counts moved, and, per call, its length and the leads read.
+
 ## Reading a run
 
 `bin/e2e/<project>/run/` (git-ignored) holds, after a run:
@@ -750,6 +813,7 @@ per call the simulator's dialog, the audio runs and the mock's session.
 | `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and both campaigns' attempts |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
+| `assistant-<time>/report.json` | the call-assistant case: the timeline, every assertion, the attempts, contacts, CDRs and dialogs, the counters' movement, and per call its length and the leads read during it |
 | `logs/<service>.log` | each container's output, written on a failed up, smoke, campaign or capacity run and by `e2e-down` |
 | `logs/freeswitch-file.log` | the switch's log file, each call's lines prefixed with its leg id |
 | `logs/sofia-status.txt` | the switch's gateways |

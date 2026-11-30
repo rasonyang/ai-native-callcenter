@@ -4,6 +4,7 @@ package aicall
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"slices"
@@ -134,6 +135,11 @@ type claimsHarness struct {
 	logs     *syncBuffer
 	queueID  uuid.UUID
 	done     chan struct{}
+	// budget is the time budget drive runs with, set by setup; zero is none.
+	budget sessionBudget
+	// cancelDrive cancels the context drive runs under, as the callee's
+	// hangup cancels the call's.
+	cancelDrive context.CancelFunc
 }
 
 // newClaimsHarness starts drive on a call whose caller channel is chan-9 and
@@ -207,9 +213,12 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 		setup(h)
 	}
 
+	ctx, cancel := context.WithCancel(t.Context())
+	h.cancelDrive = cancel
+	t.Cleanup(cancel)
 	go func() {
 		defer close(h.done)
-		o.drive(t.Context(), session, h.runtime, h.actions, h.recorder, sessionBudget{}, log)
+		o.drive(ctx, session, h.runtime, h.actions, h.recorder, h.budget, log)
 		// What handle does once drive returns: whatever was waiting for a
 		// closing line will never hear it.
 		h.actions.disarm()

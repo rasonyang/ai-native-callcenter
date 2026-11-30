@@ -335,6 +335,12 @@ var machineLines = []struct{ kind, line string }{
 	{machineKindCallAssistant, machineLineCallAssistant},
 }
 
+// shapeMarkedKinds are the kinds of machine the bot marks by how the callee
+// speaks rather than by a line it says (#743): no machine line is known for
+// them, the case's own check holds its script to the shape
+// (checkAssistantScripts), and its script still says no machine line.
+var shapeMarkedKinds = map[string]bool{machineKindCustomerPlayingAssistant: true}
+
 // scriptProblems checks that a scripted case's script records its lead, says
 // the machine line of the kind its case expects after the opening and no
 // other machine line, and, when no attempt's callee hangs up, ends the call.
@@ -366,7 +372,8 @@ func scriptProblems(cs Case, s *mockprovider.Script) []string {
 	}
 	// The bot marks a call by the callee's words (issue #664): a case that
 	// expects a mark hears its kind's line, after the opening the script
-	// speaks first, and a case that expects none hears no machine line.
+	// speaks first, and a case that expects none hears no machine line. A kind
+	// marked by how the callee speaks (shapeMarkedKinds, #743) has no line.
 	kinds := map[string]bool{}
 	for _, st := range cs.Steps {
 		if st.MachineKind != "" {
@@ -387,6 +394,9 @@ func scriptProblems(cs Case, s *mockprovider.Script) []string {
 		delete(kinds, kind)
 	}
 	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		if shapeMarkedKinds[kind] {
+			continue
+		}
 		problems = append(problems, fmt.Sprintf("%s: no script line is known for the machine kind %s", cs.ID, kind))
 	}
 

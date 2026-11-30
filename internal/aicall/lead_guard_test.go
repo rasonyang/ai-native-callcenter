@@ -5,6 +5,7 @@ package aicall
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -65,7 +66,12 @@ type guardLeads struct {
 	writes []flow.LeadRequest
 }
 
-func (l *guardLeads) SetLead(_ context.Context, _ uuid.UUID, intent campaign.LeadIntent, notes string) (bool, error) {
+func (l *guardLeads) SetLead(ctx context.Context, _ uuid.UUID, intent campaign.LeadIntent, notes string) (bool, error) {
+	// As the attempt store's database does: a write under a context that is
+	// done is not made.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.writes = append(l.writes, flow.LeadRequest{Intent: string(intent), Notes: notes})
@@ -115,6 +121,15 @@ type leadRigOptions struct {
 	// isInbound makes the call one a caller dialled in: not a campaign call,
 	// and not placed to a customer.
 	isInbound bool
+	// sessionLogs, when set, receives the session's own log; clock, when
+	// set, is drive's clock (Orchestrator.budgetAfter).
+	sessionLogs *syncBuffer
+	clock       *manualClock
+	// profileName, when set, is the provider the orchestrator labels its
+	// counts with, so a test's counts are its own.
+	profileName string
+	// budget is the time budget drive runs with; zero is none.
+	budget sessionBudget
 }
 
 func newLeadRig(t *testing.T, opts leadRigOptions) *leadRig {
@@ -144,8 +159,19 @@ func newLeadRig(t *testing.T, opts leadRigOptions) *leadRig {
 		}
 		return m
 	}
-	r.claimsHarness = newClaimsHarnessModel(t, opts.profile, opts.flow, opts.lang, "", quietConfig(), wrap,
+	cfg := quietConfig()
+	if opts.sessionLogs != nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(opts.sessionLogs, nil))
+	}
+	r.claimsHarness = newClaimsHarnessModel(t, opts.profile, opts.flow, opts.lang, "", cfg, wrap,
 		func(h *claimsHarness) {
+			if opts.clock != nil {
+				h.o.budgetAfter = opts.clock.after
+			}
+			if opts.profileName != "" {
+				h.o.cfg.Profile.Name = opts.profileName
+			}
+			h.budget = opts.budget
 			h.session.finalWait = r.finalWait.after
 			h.session.cutWait = r.cut.after
 			h.session.holdAfter = r.replay.after

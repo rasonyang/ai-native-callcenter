@@ -621,6 +621,9 @@ func (s *Session) emitDueBotFinals() {
 	s.talk.finals, s.talk.isFinalsDue = nil, false
 	s.mu.Unlock()
 	for _, said := range finals {
+		// A dropped turn is muted by now, and its words count for nothing
+		// (assistant_shape.go).
+		s.noteBotLine(said)
 		s.emit(said)
 	}
 }

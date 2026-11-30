@@ -8,8 +8,10 @@ import (
 	"testing"
 )
 
-// The machine kinds the bot writes as the CDR's userData.botMachineKind.
-var machineKinds = []string{"VOICEMAIL", "CALL_ASSISTANT", "CARRIER_ANNOUNCEMENT"}
+// The machine kinds the bot writes as the CDR's userData.botMachineKind: three
+// by the callee's wording (#409), one by how a call assistant that plays the
+// customer speaks (#743).
+var machineKinds = []string{"VOICEMAIL", "CALL_ASSISTANT", "CARRIER_ANNOUNCEMENT", "CUSTOMER_PLAYING_ASSISTANT"}
 
 // An answered call the bot marked is MACHINE_ANSWERED whatever the kind: the
 // kind is kept for reports and never decides (#664).

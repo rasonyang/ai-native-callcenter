@@ -89,7 +89,10 @@ import (
 // Over an ending already under way (armed, decided by the time limit, a
 // handover settling) or in a terminal phase there is no turn left to confirm
 // in, so words not caught and a machine's mark do not refuse there; a refusal
-// and A still do.
+// and A still do. One exception (#743, owner decision): a call the
+// assistant-shape rule recognised (assistant_shape.go) keeps no interest at
+// all, so its mark refuses over an ending under way too, the ending that rule
+// chose included. A call marked by wording alone is judged as before.
 //
 // The guard runs after the cut refusals (#403, #594, #610): a moving tool they
 // refuse is theirs, and logged there. Nothing runs before the verdict: the
@@ -101,9 +104,10 @@ import (
 // that follows asks for the one turn it always did.
 //
 // One line per judged call (the verdict, the guard, when the final came
-// against the call, the wait, and whether the call's opening had been heard to
-// its final clause by then, isOpeningHeard, #715), never the words; one count
-// per call (aicc_bot_lead_guard_total{reason, provider}).
+// against the call, the wait, whether the call's opening had been heard to its
+// final clause by then, isOpeningHeard, #715, and whether the assistant-shape
+// rule had recognised the call, isAssistantShape, #743), never the words; one
+// count per call (aicc_bot_lead_guard_total{reason, provider}).
 
 // leadFinalWait is how long a guarded tool waits for the final transcript of
 // the caller utterance it answered. Owner decision, 2026-11-19.
@@ -125,7 +129,8 @@ const (
 	interestBlankFinal
 	interestNoCallerTurn
 	// interestMachine: the call is marked as answered by a machine (#409);
-	// refused every time, except over an ending under way.
+	// refused every time, except over an ending under way on a call the
+	// assistant-shape rule did not recognise (#743).
 	interestMachine
 )
 
@@ -234,6 +239,12 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		verdict != interestOpeningUnheard && verdict != interestDeclined {
 		verdict = interestMachine
 	}
+	// A call assistant playing the customer (#743) refuses over an ending
+	// under way too: the call the rule recognised keeps no interest at all,
+	// and the ending it chose is the one under way. Read after the wait, as
+	// the mark is. A call marked by wording alone is judged as before.
+	_, isAssistantShape := session.assistantShapeHit()
+	isMachineRefused := !isEndingNear || isAssistantShape
 	if !isSameResponse {
 		switch {
 		case isOffer:
@@ -253,7 +264,7 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		case verdict == interestDeclined:
 			isRefused = true
 		case verdict == interestMachine:
-			isRefused = !isEndingNear
+			isRefused = isMachineRefused
 		case verdict.isUnconfirmed():
 			isSpent := g.hasUnconfirmed && g.unconfirmedSeq == seq && g.unconfirmedTurn != event.Turn
 			isRefused = !isSpent && !isEndingNear
@@ -265,9 +276,16 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		g.last.isRefused, g.last.isAgain, g.last.isSet = isRefused, isSaidAgain, true
 		g.last.isOffer, g.last.isClosing = isOffer, isClosing
 	} else if verdict == interestMachine {
-		isRefused = !isEndingNear
+		isRefused = isMachineRefused
 	}
-	reason := verdict.reason()
+	// The machine's refusal on a call the assistant-shape rule recognised is
+	// that rule's (#743): no wording was involved, and it refuses over an
+	// ending under way too.
+	verdictName := verdict.reason()
+	if verdict == interestMachine && isAssistantShape {
+		verdictName = obs.LeadGuardAssistantShape
+	}
+	reason := verdictName
 	if verdict.isUnconfirmed() && !isRefused {
 		reason = obs.LeadGuardUnconfirmed
 	}
@@ -289,10 +307,10 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 	}
 	log.Info("a tool that would record the customer's interest was judged",
 		"tool", event.ToolName, "turn", event.Turn, "callerTurn", seq, "guard", guardName,
-		"verdict", verdict.reason(), "isRefused", isRefused, "final", final,
+		"verdict", verdictName, "isRefused", isRefused, "final", final,
 		"waitedMs", waited.Milliseconds(), "isOpeningSaidAgain", isSaidAgain,
 		"isSameResponse", isSameResponse, "isEndingUnderway", isEndingNear,
-		"isOpeningHeard", isOpeningHeard)
+		"isOpeningHeard", isOpeningHeard, "isAssistantShape", isAssistantShape)
 	obs.RecordLeadGuard(reason, o.cfg.Profile.Name)
 	if !isRefused {
 		return "", nil, 0, false
@@ -332,11 +350,13 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 // now: the flow declares that its opening carries the offer
 // (Runtime.IsOfferInOpening), the call has an opening line, the caller has not
 // heard it, or its replay, to its final clause (isOpeningHeard, read by the
-// caller), and no ending is under way and the phase is not terminal.
+// caller), no ending is under way, the phase is not terminal, and the call has
+// not been recognised as a call assistant playing the customer (#743): there
+// the machine's refusal applies, and nothing is said again.
 func (o *Orchestrator) isOfferUnheard(isOpeningHeard bool, session *Session, runtime *flow.Runtime,
 	actions *callActions) bool {
 	return !isOpeningHeard && runtime.IsOfferInOpening() && session.hasOpeningLine() &&
-		!actions.IsEndingUnderway() && !runtime.Engine().IsTerminal()
+		!actions.IsEndingUnderway() && !runtime.Engine().IsTerminal() && !session.isAssistantRecognised()
 }
 
 // refusalMaxPhrases is how many phrases an utterance may be made of and still

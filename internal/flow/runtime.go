@@ -278,6 +278,13 @@ func (r *Runtime) CloseAtSessionLimit() string {
 	return r.engine.CloseAtSessionLimit()
 }
 
+// CloseAtAssistantAnswered moves the call to the flow's closing target because
+// a phone's call assistant playing the customer answered it (#743), returning
+// the new phase or an empty string (Engine.CloseAtAssistantAnswered).
+func (r *Runtime) CloseAtAssistantAnswered() string {
+	return r.engine.CloseAtAssistantAnswered()
+}
+
 // ReturnTo puts the call back in a phase a move that never happened on the
 // line took it out of (Engine.ReturnTo). The caller re-pins the standing
 // instructions afterwards.

@@ -183,8 +183,9 @@ func (s *Session) noteMachineWording(text string) {
 	obs.RecordMachineAnswered(category, s.providerName)
 }
 
-// machineAnswered is the kind of machine whose wording marked the call, and
-// whether it is marked (noteMachineWording).
+// machineAnswered is the kind of machine that marked the call, by its wording
+// (noteMachineWording) or by the assistant-shape rule (noteAssistantShape),
+// and whether it is marked.
 func (s *Session) machineAnswered() (category string, isMarked bool) {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()

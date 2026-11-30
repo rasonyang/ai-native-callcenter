@@ -1107,16 +1107,19 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
   redial** (#664). The rules:
   - *The signal is the platform's mark and nothing else.* On a call the platform placed to a
     customer, the bot marks the call when a final caller transcript carries a voicemail prompt's,
-    a call assistant's or a carrier announcement's wording (design 02 §6, §13.2), and the mark
-    travels in the CDR as `userData.botMachineKind` (`VOICEMAIL`, `CALL_ASSISTANT` or
-    `CARRIER_ANNOUNCEMENT`; absent when the call was not marked). A flow's own machine tool does
+    a call assistant's or a carrier announcement's wording (design 02 §6, §13.2), or when, on a
+    Chinese call, the in-call rule recognises a call assistant that plays the customer (#743,
+    §11.1), and the mark travels in the CDR as `userData.botMachineKind` (`VOICEMAIL`,
+    `CALL_ASSISTANT`, `CARRIER_ANNOUNCEMENT` or `CUSTOMER_PLAYING_ASSISTANT`, the kind of whatever
+    marked the call first; absent when the call was not marked). A flow's own machine tool does
     not set the outcome: the platform judges, the flow is advice. `Classify` reads CDR facts only:
     an answered call that is none of `BOT_FAILED`'s cases and carries a mark is
     `MACHINE_ANSWERED`; a CDR with no mark (a session lost to a restart) is `ANSWERED`, and an
     attempt with no CDR is still `UNKNOWN` (§8.2).
-  - *One rule for every kind.* The kind is the first matching phrase's, and a transcriber can split
-    a prompt, so a voicemail is sometimes filed as a carrier announcement. It is kept for reports
-    and never decides the redial.
+  - *One rule for every kind.* The kind is that of whatever marked the call first: a wording kind
+    is the first matching phrase's, and a transcriber can split a prompt, so a voicemail is
+    sometimes filed as a carrier announcement. It is kept for reports and never decides the
+    redial.
   - *The outcome is always recorded; the redial is the campaign's choice, off by default.* A
     machine-answered call was answered at the carrier and billed, and a redial is billed again. The
     default `retryOutcomes` leave it out, and migration 00053 adds it to no stored policy, so an
@@ -1133,7 +1136,11 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
     `MEDIUM` lead is a customer who showed interest and is never redialled: the finish routine
     (§5.4), where the attempt's lead is read, makes such an outcome `ANSWERED` before anything is
     counted or stored. No timestamp is needed: on a marked call the lead guard refuses `HIGH` and
-    `MEDIUM` after the mark, so an attempt that holds one recorded it before. An attempt with a
+    `MEDIUM` after the mark, so an attempt that holds one recorded it before. A call the in-call
+    rule recognised as a call assistant that plays the customer (#743) holds none: the rule sets
+    the lead the call stored to `NONE` at its hit, so the attempt is `MACHINE_ANSWERED` (unless that
+    write failed, when the lead and `ANSWERED` stand), and a campaign that lists the outcome
+    redials the number, where the same assistant will most likely answer again. An attempt with a
     `LOW` or `NONE` lead, or none, is `MACHINE_ANSWERED`; its lead row is left as it was written
     and delivered as any other. Such a lead does not end the contact (the exception to the next
     rule): with the redial on it is redialled, with the redial off it is `DONE`, and on the last
@@ -1507,7 +1514,8 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   owner, never says what it is, and asks one question about the offer after another reads as a
   careful customer who has not decided, so the model kept it `UNDECIDED`. Two code decisions come
   first, repetition and then shape, and the model judges every other call with facts beside the
-  transcript (`internal/leadjudge/repetition.go`), all on the callee's `TEXT` rows, keypad rows
+  transcript (`internal/leadjudge/repetition.go`, counted by `internal/calleeshape`, which the
+  in-call rule of #743 shares, last sub-item), all on the callee's `TEXT` rows, keypad rows
   aside:
   - **A verbatim repeat is decided in code.** Each callee row is a turn, split into sentences at
     。！？!?；; and line breaks (not at a full stop, which is also a decimal point) and normalised:
@@ -1561,6 +1569,21 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
     around it, made the model take a bare "yes" to a one-breath pitch as `CONFIRMED` in the live
     evaluation, which keeps a `HIGH` lead the judge exists to question. No new verdict:
     `MACHINE` already leaves no lead, so these calls go without dropping every `UNDECIDED`.
+  - **The shared counting, and its in-call counterpart** (#743). Sentences, stretches, repeats,
+    the median and the shape are counted by `internal/calleeshape`, which reads text, decides no
+    verdict and imports nothing of the platform; `internal/leadjudge/repetition.go` keeps the
+    judge's lines, reasons and facts, and the judge decides as above, with its own lines. The
+    same two rules also run during the call (design 02 §6): on a Chinese call the platform placed
+    to a customer, after every final callee transcript, on the call so far, repetition first, with
+    the shape's minimums lowered to 5 callee turns and 3 question turns (the median and the one
+    short reply after the greeting as here), chosen from an in-call replay recorded on the issue.
+    A hit marks the call as answered by a machine (`CUSTOMER_PLAYING_ASSISTANT`, the CDR's
+    `userData.botMachineKind` unless wording marked the call first), sets a `HIGH` or `MEDIUM`
+    lead the call stored to `NONE`, refuses every later one, and ends the call through
+    `global.closingTarget`; a flow without one is marked and runs on. A lead withdrawn in the call
+    finishes the attempt as `NONE`, so no judgement is owed, no callback is filed and the attempt
+    is `MACHINE_ANSWERED` (§7.2); a call the in-call rule did not recognise is judged here as
+    before.
 - **Applying a verdict** is one transaction, conditional on `PENDING` and a deadline not yet
   passed (no row: too late, discarded, so the record says what the receiver was sent): verdict,
   reason, effective lead; the contact's lead only while its `last_attempt_id` is still this
@@ -1661,9 +1684,14 @@ during the greeting into the switch.
   refuses every tool call that would record `HIGH` or `MEDIUM` interest on it, so a marked call
   writes no such lead and files no callback. Marked calls are counted by kind
   (`aicc_bot_machine_answered_calls_total`), which is the false-mark count the next phase waits
-  for. Design 02 §6 has the rule. Still deferred: ending a marked call (through
+  for. Design 02 §6 has the rule. Still deferred: ending a call marked by its wording (through
   `global.closingTarget`, which would hang up on a person marked by mistake) and anything for a
-  call whose caller side has no transcript.
+  call whose caller side has no transcript. One kind of machine is ended (#743): a call assistant
+  that plays the customer, says no such wording, and is recognised during the call by repeating a
+  long sentence word for word or by the shape of its turns (§11.1, design 02 §6). That rule's
+  lines were measured against person-labelled calls first, it marks the call
+  `CUSTOMER_PLAYING_ASSISTANT` (the CDR's kind, and the attempt `MACHINE_ANSWERED`, §7.2), ends
+  it through `global.closingTarget` and is counted apart (`aicc_bot_assistant_shape_calls_total`).
   **The answered outcome of its own exists (#664), no longer deferred.** The mark travels in the
   CDR as `userData.botMachineKind`, and the attempt of a marked campaign call is
   `MACHINE_ANSWERED` (§7.2): always recorded, redialled only when the campaign lists it in

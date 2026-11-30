@@ -245,7 +245,9 @@ func init() {
 			"its final clause), DECLINED (the final transcript was only refusal phrases), "+
 			"NO_FINAL (none within the wait), BLANK_FINAL, NO_CALLER_TURN (the caller had "+
 			"said nothing), MACHINE_WORDING (the call is marked as answered by a machine, "+
-			"#409; over an ending under way it runs and counts the same). Ran: WORDS (any "+
+			"#409; over an ending under way it runs and counts the same), ASSISTANT_SHAPE "+
+			"(the in-call rule recognised a call assistant playing the customer, #743; refused "+
+			"over an ending under way too). Ran: WORDS (any "+
 			"other words), UNCONFIRMED (words not known, let through: a later response on the "+
 			"same caller turn, or an ending under way). Read from the caller's transcript, so a "+
 			"signal rather than proof."))
@@ -254,10 +256,15 @@ func init() {
 			"answered by a machine, once per call, by category and provider: a final caller "+
 			"transcript carried wording from a built-in list of what a VOICEMAIL prompt, a "+
 			"CALL_ASSISTANT or a CARRIER_ANNOUNCEMENT says and a person answering their own "+
-			"phone does not. The category is the first match's. A marked call records no HIGH "+
-			"or MEDIUM lead (aicc_bot_lead_guard_total, MACHINE_WORDING). Read from the "+
-			"caller's transcript, so a signal rather than proof: a call with no caller "+
-			"transcript, or wording outside the list, is never marked."))
+			"phone does not, or the in-call rule recognised a CUSTOMER_PLAYING_ASSISTANT, a "+
+			"call assistant that plays the customer and says no such wording, by its "+
+			"repetition or the shape of its turns (aicc_bot_assistant_shape_calls_total). "+
+			"The category is that of whatever marked the call first. A marked call records "+
+			"no HIGH or MEDIUM lead (aicc_bot_lead_guard_total, MACHINE_WORDING or "+
+			"ASSISTANT_SHAPE). Read from "+
+			"the caller's transcript, so a signal rather than proof: a call with no caller "+
+			"transcript, or with wording outside the list that the in-call rule does not "+
+			"recognise, is never marked."))
 	botClaimCues, _ = meter.Int64Counter("aicc_bot_claim_cues_total",
 		metric.WithDescription("Cues the platform sent after a bot turn claimed a lookup, "+
 			"transfer or message no tool call backed, by claim, provider, trigger "+
@@ -775,19 +782,27 @@ const (
 	// LeadGuardMachineWording: the call is marked as answered by a machine
 	// (#409); refused, unless the call's ending is under way.
 	LeadGuardMachineWording = "MACHINE_WORDING"
+	// LeadGuardAssistantShape: the in-call rule recognised a call assistant
+	// playing the customer (#743); refused, over an ending under way too.
+	LeadGuardAssistantShape = "ASSISTANT_SHAPE"
 )
 
-// The kinds of machine whose wording marks a call as answered by one
-// (RecordMachineAnswered, #409).
+// The kinds of machine that mark a call as answered by one
+// (RecordMachineAnswered): the first three by their wording (#409), the last
+// by what it does rather than what it says (#743).
 const (
 	MachineVoicemail           = "VOICEMAIL"
 	MachineCallAssistant       = "CALL_ASSISTANT"
 	MachineCarrierAnnouncement = "CARRIER_ANNOUNCEMENT"
+	// MachineCustomerPlayingAssistant: a call assistant that plays the
+	// customer and says no machine wording, recognised by the in-call rule
+	// (RecordAssistantShapeCall) from its repetition or the shape of its turns.
+	MachineCustomerPlayingAssistant = "CUSTOMER_PLAYING_ASSISTANT"
 )
 
 // RecordMachineAnswered counts one call marked as answered by a machine
-// (#409), by the kind of machine (Machine*) whose wording marked it. A call
-// counts once, when it is first marked.
+// (#409), by the kind of machine (Machine*) that marked it. A call counts
+// once, when it is first marked.
 func RecordMachineAnswered(category, provider string) {
 	if botMachineAnswered == nil {
 		return
@@ -805,6 +820,69 @@ func RecordLeadGuard(reason, provider string) {
 	}
 	botLeadGuard.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("reason", reason), attribute.String("provider", provider)))
+}
+
+// A call assistant that plays the customer (#743): it answers as if it were
+// the customer and says none of the wording of #409, so it is recognised in
+// the call by its repetition or the shape of its turns, and the call is ended.
+// A counter of its own rather than a label on the machine mark's: the mark
+// counts a call once, by whatever marked it first, while this one says which
+// rule decided and whether the call was ended. Kept in one block, its
+// instrument registered by an init of its own, so the registry above stays as
+// it was.
+var botAssistantShape metric.Int64Counter
+
+func init() {
+	botAssistantShape, _ = otel.Meter("aicc").Int64Counter("aicc_bot_assistant_shape_calls_total",
+		metric.WithDescription("AI calls on which the in-call rule recognised a call assistant "+
+			"playing the customer, once per call, by the rule that decided and what became of "+
+			"the call, and provider. rule: REPETITION (the callee said the same sentence word "+
+			"for word in two turns with a bot turn between) or SHAPE (the callee's turns had "+
+			"an assistant's shape: long, many of them questions, almost no short replies); "+
+			"whichever fired first. outcome: ENDED (the call was ended through "+
+			"global.closingTarget), NO_CLOSING_TARGET (the flow has none; the call was marked "+
+			"and ran on) or ENDING_UNDERWAY (an ending was already armed or under way and was "+
+			"left to run, or the call ended while its ending waited for the bot to finish its "+
+			"turn). Only Chinese calls the platform placed to a customer are judged; a "+
+			"call marked by wording alone (aicc_bot_machine_answered_calls_total) is never "+
+			"ended. Read from the caller's transcript, so a signal rather than proof."))
+}
+
+// The rule that recognised a call assistant playing the customer
+// (RecordAssistantShapeCall, #743).
+const (
+	// AssistantShapeRuleRepetition: the callee repeated a sentence word for
+	// word in two turns the bot spoke between.
+	AssistantShapeRuleRepetition = "REPETITION"
+	// AssistantShapeRuleShape: the callee's turns had an assistant's shape.
+	AssistantShapeRuleShape = "SHAPE"
+)
+
+// What became of a call the rule recognised (RecordAssistantShapeCall, #743).
+const (
+	// AssistantShapeOutcomeEnded: the call was ended through the flow's
+	// global.closingTarget.
+	AssistantShapeOutcomeEnded = "ENDED"
+	// AssistantShapeOutcomeNoClosingTarget: the flow has no
+	// global.closingTarget; the call was marked and ran on.
+	AssistantShapeOutcomeNoClosingTarget = "NO_CLOSING_TARGET"
+	// AssistantShapeOutcomeEndingUnderway: an ending was already armed or
+	// under way, and it was left to run; or the call ended by itself while
+	// the rule's ending waited for the bot to finish its turn.
+	AssistantShapeOutcomeEndingUnderway = "ENDING_UNDERWAY"
+)
+
+// RecordAssistantShapeCall counts one call on which the in-call rule
+// recognised a call assistant playing the customer (#743), by the rule that
+// decided (AssistantShapeRule*) and what became of the call
+// (AssistantShapeOutcome*). A call counts once, when it is first recognised.
+func RecordAssistantShapeCall(rule, outcome, provider string) {
+	if botAssistantShape == nil {
+		return
+	}
+	botAssistantShape.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("rule", rule), attribute.String("outcome", outcome),
+		attribute.String("provider", provider)))
 }
 
 // Tool talk (#623): a bot turn whose words are a tool's name, "工具调用" or

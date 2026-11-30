@@ -285,7 +285,8 @@ func isJudgedCall(cdr CDR) bool {
 
 // CDRUserDataMachineKind is the CDR's userData key that carries the bot's mark
 // that a machine answered the call, with its kind (VOICEMAIL, CALL_ASSISTANT,
-// CARRIER_ANNOUNCEMENT); absent when the call was not marked.
+// CARRIER_ANNOUNCEMENT, CUSTOMER_PLAYING_ASSISTANT); absent when the call was
+// not marked.
 const CDRUserDataMachineKind = "botMachineKind"
 
 // endingFromCDR reads how a campaign call went off the ledger row.

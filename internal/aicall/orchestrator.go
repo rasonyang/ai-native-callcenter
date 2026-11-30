@@ -646,16 +646,23 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// is counted then, whichever way drive returns.
 	guard := answerGuard{wordless: wordlessHangups{providerName: o.cfg.Profile.Name, log: log}}
 	defer guard.wordless.onCallEnded()
-	// A call a machine's wording marked (#409) says so in the row this
-	// recorder writes (#664), whichever way drive returns. The session marks
-	// the call on its model pump before it hands that final on, and ENDED
-	// comes only once that pump has returned, so the last final before the
-	// end has marked the call by then.
+	// A call marked as answered by a machine, by its wording (#409) or by the
+	// assistant-shape rule (#743), says so in the row this recorder writes
+	// (#664), whichever way drive returns. The session marks the call on its
+	// model pump before it hands that final on, and ENDED comes only once that
+	// pump has returned, so the last final before the end has marked the call
+	// by then.
 	defer func() {
 		if kind, isMarked := session.machineAnswered(); isMarked {
 			recorder.markMachineAnswered(kind)
 		}
 	}()
+	// assistant is the ending of a call assistant playing the customer (#743,
+	// assistant_ending.go): the rule's hit, and its wait for the floor. As
+	// drive exits, the call's interest is withdrawn once more, and a hit
+	// still waiting, or one drive never saw, is counted.
+	var assistant assistantEnding
+	defer o.onCallEndedForAssistant(ctx, &assistant, session, actions, log)
 	events := session.Events()
 	for {
 		select {
@@ -697,6 +704,13 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 
 		case failed := <-handoversFailed:
 			o.resumeAfterFailedHandover(failed, session, runtime, actions, log)
+			// A call assistant's ending left to the transfer is decided now
+			// (#743): the conversation goes on, and nothing else ends it.
+			o.onHandoverFailedForAssistant(&assistant, session, runtime, actions, log)
+			continue
+
+		case <-assistant.due:
+			o.onAssistantFloorWaitDue(&assistant, session, runtime, actions, log)
 			continue
 
 		case <-fw.due:
@@ -713,13 +727,21 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// An acknowledgement said over the bot, held and
 					// declined: the caller's words in the transcript, and
 					// nothing else. The flow, the farewell watch and the
-					// dead-air accounting never hear it.
+					// dead-air accounting never hear it. It is a turn of the
+					// callee's all the same, for the rule of #743.
 					recorder.say(store.SpeakerCustomer, event.Text)
+					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
+						actions, log)
 				} else if event.IsFinal {
 					recorder.say(store.SpeakerCustomer, event.Text)
 					runtime.OnCallerSpoke(event.Text)
 					fw.onCallerSpoke()
 					guard.onCallerWords(event.Text)
+					// A recognised call has nothing to say the opening again
+					// for, whatever becomes of it (canSayOpeningAgainWithin
+					// and sayOpeningAgainWithin read the session's hit).
+					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
+						actions, log)
 					if event.openingCut != nil {
 						o.sayOpeningAgain(event.openingCut, session, runtime, actions, log)
 					}
@@ -779,6 +801,14 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 				if isLimitWaiting {
 					enforceLimit(limitCallerSilent, event.Turn)
+					continue
+				}
+				// A call assistant's ending waiting for the floor (#743):
+				// the silence says it is free. Over an ending that came
+				// meanwhile it changes nothing, and the silence is handled as
+				// any other.
+				if assistant.isWaiting &&
+					o.endForAssistant(&assistant, false, event.Turn, session, runtime, actions, log) {
 					continue
 				}
 				// A caller turn the engine dropped, with words in it, is
@@ -856,6 +886,20 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					log.Info("call reached its time limit while an ending was armed; the armed action ends it")
 					isLimitWaiting = false
 					limitDue = nil
+				}
+				// A call assistant's ending waiting for the floor (#743),
+				// after the time limit, which says why the call ends, and as
+				// it does: a stale PLAYBACK_DONE keeps it waiting, and an
+				// ending armed or decided meanwhile is the one, left to the
+				// handling below.
+				if assistant.isWaiting {
+					if !actions.isArmed() && session.isHoldingTheFloor() {
+						log.Info("a call assistant's ending is still waiting: the bot holds the floor again")
+						continue
+					}
+					if o.endForAssistant(&assistant, false, event.Turn, session, runtime, actions, log) {
+						continue
+					}
 				}
 				// The caller having heard the wait line runs nothing: it is
 				// neither a closing line nor a reply (see TURN_DONE).
@@ -2229,8 +2273,10 @@ func (o *Orchestrator) refusesOnCut(event Event, session *Session, runtime *flow
 }
 
 // canSayOpeningAgain reports whether sayOpeningAgain would say the opening now:
-// the call is still in its entry phase, no ending is armed or under way, and the
-// opening has not been said again this call.
+// the call is still in its entry phase, no ending is armed or under way, the
+// call has not been recognised as a call assistant playing the customer (#743:
+// there is no customer to say it to, whether or not its ending has begun), and
+// the opening has not been said again this call.
 func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtime, actions *callActions) bool {
 	return o.canSayOpeningAgainWithin(session, runtime, actions, 1)
 }
@@ -2241,14 +2287,16 @@ func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtim
 func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.Runtime, actions *callActions,
 	budget int) bool {
 	return runtime.Engine().NodeID() == runtime.Engine().Spec().InitialNode &&
-		!actions.IsEndingUnderway() && session.openingReplayCount() < budget
+		!actions.IsEndingUnderway() && !session.isAssistantRecognised() &&
+		session.openingReplayCount() < budget
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,
 // words no transcript made known, or an acknowledgement before its final
 // clause (docs/design/11-backchannels.md, #610, #598): only
-// while the call is still in its entry phase and no ending is armed or under
-// way, and only once per call.
+// while the call is still in its entry phase, no ending is armed or under way
+// and the call has not been recognised as a call assistant (#743), and only
+// once per call.
 func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
 	o.sayOpeningAgainWithin(cut, 1, session, runtime, actions, log)
@@ -2259,9 +2307,11 @@ func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *
 func (o *Orchestrator) sayOpeningAgainWithin(cut *openCut, budget int, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
 
-	if runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode || actions.IsEndingUnderway() {
+	if runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode || actions.IsEndingUnderway() ||
+		session.isAssistantRecognised() {
 		log.Info("the opening was cut, but the call has moved on; not said again",
-			"node", runtime.Engine().NodeID(), "verdict", session.verdictName(cut))
+			"node", runtime.Engine().NodeID(), "verdict", session.verdictName(cut),
+			"isAssistantShape", session.isAssistantRecognised())
 		session.clearOpeningOwed()
 		return
 	}

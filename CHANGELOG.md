@@ -66,6 +66,20 @@ carries the one-line installer's files.
   in a terminal phase without an `announce` must give that phase an
   `announce`.** A terminal phase with an `announce` is unchanged, and no
   seeded flow has one without. No setting, API contract or migration change.
+- **Behaviour change: a call assistant that plays the customer has its call
+  ended** (#743), below. On a Chinese call the platform placed to a
+  customer, a callee the platform recognises as such an assistant now has the
+  call ended through the flow's `global.closingTarget` once the bot has
+  finished its reply, and a `HIGH` or `MEDIUM` lead the call had recorded
+  becomes `NONE`. The callee hears the target's `announce`, or nothing when it
+  has none, so check that line. A flow without a `closingTarget` is marked
+  and runs on. Every seeded flow has one. Such a call's CDR, and its webhook
+  delivery, carries `userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT`, a
+  fourth kind the API contract now documents, and its campaign attempt is
+  `MACHINE_ANSWERED` (#664), where it was `ANSWERED`. **A campaign that lists
+  `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` redials these numbers
+  too, where the same assistant will most likely answer again.** No setting,
+  flow field or migration change.
 
 ### Added
 
@@ -78,13 +92,13 @@ carries the one-line installer's files.
   limit and the daily dial cap. The CDR of every call the platform placed to a
   customer that it marked, campaign or not, carries the mark's kind as
   `userData.botMachineKind` (`VOICEMAIL`, `CALL_ASSISTANT` or
-  `CARRIER_ANNOUNCEMENT`); the kind is kept for reports and never decides the
-  outcome. A campaign that lists `MACHINE_ANSWERED` in
-  `retryPolicy.retryOutcomes` dials the number again after
-  `intervalSec.MACHINE_ANSWERED` (2 hours by default), on `maxAttempts`; a
-  `LOW` or `NONE` lead does not stop the redial, and `DO_NOT_CALL` does. An
-  attempt that recorded `HIGH` or `MEDIUM` before the mark stays `ANSWERED` and
-  is never dialled again. A flow's own machine tool does not set the outcome:
+  `CARRIER_ANNOUNCEMENT`, and `CUSTOMER_PLAYING_ASSISTANT` from #743, below);
+  the kind is kept for reports and never decides the outcome. A campaign that
+  lists `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` dials the number
+  again after `intervalSec.MACHINE_ANSWERED` (2 hours by default), on
+  `maxAttempts`; a `LOW` or `NONE` lead does not stop the redial, and
+  `DO_NOT_CALL` does. An attempt that recorded `HIGH` or `MEDIUM` before the
+  mark stays `ANSWERED` and is never dialled again. A flow's own machine tool does not set the outcome:
   the platform's mark does. A machine-answered call was answered at the
   carrier and billed, and a redial is billed again; how often a person is
   marked as a machine by mistake has not been measured, so turning the redial
@@ -189,6 +203,56 @@ carries the one-line installer's files.
   questions alone, or fillers such as "um" or 嗯, never make `MACHINE`, and
   when the signs are not clear the verdict stays `UNDECIDED`. No new verdict,
   setting or migration.
+
+- **A call assistant that plays the customer is recognised during the call,
+  and the call is ended** (#743). Such an assistant says none of the wording
+  the platform listens for, each of its questions is a tool call the flow
+  accepts, and the model answers every one, so the call ran the flow's whole
+  question path and recorded a lead; the lead judge (#741) took that lead
+  away only after the call. Now, on a Chinese call the platform placed to a
+  customer, the call so far is judged after every final transcript of the
+  callee's words by the judge's two rules, in code the two now share. First
+  repetition: the same long sentence (10 characters or more) said again word
+  for word in turns the bot spoke between. Then shape: at least 5 callee
+  turns, at least 3 of them questions, a median turn of at least 10
+  characters, and at most one short reply after the greeting; the judge's
+  own lines (6 turns, 4 questions) are unchanged. A hit marks the call as
+  answered by a machine (`aicc_bot_machine_answered_calls_total` gains the
+  category `CUSTOMER_PLAYING_ASSISTANT`), turns a `HIGH` or `MEDIUM` lead the
+  call recorded into `NONE`, even when the callee has just hung up, refuses
+  every later one, even while the call is ending (`aicc_bot_lead_guard_total`
+  gains the reason `ASSISTANT_SHAPE`), says the opening again no more, and
+  ends the call through `global.closingTarget` after the bot's reply in
+  progress, however long it plays: the target's `announce` is said, or the
+  call ends in silence when it has none, and nothing the model does replaces
+  that ending. Only a bot that holds the floor with no progress for ten
+  seconds is cut. The announce is the last thing the callee hears: every other
+  turn after it is muted, nothing is asked of the model for what the callee
+  says, and the call ends when the line has played. An ending already under
+  way is left as it is (a transfer
+  the switch never runs leaves the call to be ended then), and a flow
+  without a `closingTarget` is marked and runs on. A call marked by its
+  wording alone is still not ended; calls in another language, inbound and
+  internal calls are never judged. Each recognised call logs the rule that
+  decided and counts in the new
+  `aicc_bot_assistant_shape_calls_total{rule,outcome,provider}` (`REPETITION`
+  or `SHAPE`; `ENDED`, `NO_CLOSING_TARGET` or `ENDING_UNDERWAY`), and the
+  lead guard's line gains `isAssistantShape`. A person who says a long
+  sentence again word for word after the bot has spoken would be taken for
+  an assistant, and the rule's lines are provisional. `docs/flow-authoring.md` section 4.6 says what a flow should
+  carry. The end-to-end suite has a case for it (`make e2e-assistant`): a
+  scripted callee that repeats a question word for word has its call ended
+  without its lead, as `MACHINE_ANSWERED` with the kind
+  `CUSTOMER_PLAYING_ASSISTANT`, and a control that rewords it runs on with its
+  lead, `ANSWERED` and unmarked. Such a call is a machine-answered call like
+  the other kinds: its CDR carries `userData.botMachineKind`
+  `CUSTOMER_PLAYING_ASSISTANT` (unless wording marked the call first), and its
+  campaign attempt is `MACHINE_ANSWERED` (#664). The lead recorded before the
+  call was recognised does not keep it `ANSWERED`, as an interest recorded
+  before a wording mark does, because the call no longer holds it. A campaign
+  that lists `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` redials these
+  numbers too, where the same assistant will most likely answer again. The API
+  contract documents the fourth kind; no new setting or migration.
 
 - **A silent closing phase no longer reads its instructions aloud** (#739).
   On qwen outbound calls whose flow had reported a machine and moved into its

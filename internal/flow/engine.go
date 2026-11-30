@@ -545,6 +545,22 @@ func (e *Engine) CloseAtSessionLimit() string {
 	return e.enter(target)
 }
 
+// CloseAtAssistantAnswered moves the call to the flow's closing target because
+// the application recognised a phone's call assistant playing the customer
+// (#743): what answered is no person, and the call ends. It returns the new
+// phase, or an empty string when there is nowhere to go: the flow has no
+// closing target, or the call is already in a terminal phase. The rule that
+// recognised it is the application's, which logs it.
+func (e *Engine) CloseAtAssistantAnswered() string {
+	target := e.spec.Global.ClosingTarget
+	if target == "" || e.current.IsTerminal {
+		return ""
+	}
+	e.log.Warn("a call assistant playing the customer answered; closing the call",
+		"node", e.current.id, "target", target)
+	return e.enter(target)
+}
+
 // CloseAtUnhungFarewell moves the call to the flow's closing target because the
 // bot said goodbye in words, made no tool call, and the caller has gone quiet
 // (#147). It returns the new phase, or an empty string when there is nowhere to

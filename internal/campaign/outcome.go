@@ -92,11 +92,12 @@ type CallEnd struct {
 	// records written before the switch's word was kept too.
 	EndedBy string
 	// MachineKind is the CDR's userData.botMachineKind: the kind of machine
-	// (VOICEMAIL, CALL_ASSISTANT, CARRIER_ANNOUNCEMENT) whose wording the bot
-	// heard when it marked the call as answered by a machine; empty when the
-	// call was not marked, or its session was lost before the record was
-	// written. Any kind is the same mark: the kind is kept for reports and
-	// never decides the outcome.
+	// that marked the call as answered by one, by its wording (VOICEMAIL,
+	// CALL_ASSISTANT, CARRIER_ANNOUNCEMENT) or, for a call assistant that
+	// plays the customer, by how it spoke (CUSTOMER_PLAYING_ASSISTANT, #743);
+	// empty when the call was not marked, or its session was lost before the
+	// record was written. Any kind is the same mark: the kind is kept for
+	// reports and never decides the outcome.
 	MachineKind string
 }
 
