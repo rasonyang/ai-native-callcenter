@@ -18,6 +18,23 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 )
 
+// inParallel runs each f as a parallel subtest of its own and returns once all
+// have finished (the group is a subtest that returns after its parallel
+// children), so the results the functions store are safe to read afterwards.
+// Each f must be an independent simulation: its own fake clock, store and
+// generator, and nothing global it reads or writes.
+func inParallel(t *testing.T, fs ...func(t *testing.T)) {
+	t.Helper()
+	t.Run("parallel", func(t *testing.T) {
+		for i, f := range fs {
+			t.Run(fmt.Sprintf("run %d", i+1), func(t *testing.T) {
+				t.Parallel()
+				f(t)
+			})
+		}
+	})
+}
+
 // perMinute is the quota of the RPM settings, and of the profiles' defaults:
 // each limit over 60 s.
 func perMinute(sessions, tokens int) providerQuota {
@@ -581,6 +598,7 @@ func TestTheHoldLogNamesTheRefusingLimitAndItsPeriod(t *testing.T) {
 //
 // The periods expected are written out here, not taken from the rule.
 func TestAdmissionResumesAfterTheRefusingLimitsPeriodOverManySeeds(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const seeds, minutes = 40, 10
 	q := providerQuota{sessionLimit: 3, sessionPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second}
 	period := map[ratemeter.Limit]time.Duration{
@@ -597,108 +615,143 @@ func TestAdmissionResumesAfterTheRefusingLimitsPeriodOverManySeeds(t *testing.T)
 	}
 	limits := []ratemeter.Limit{ratemeter.LimitRequests, ratemeter.LimitTokens, ratemeter.LimitUnknown}
 
-	refusals := map[ratemeter.Limit]int{}
-	held := map[string]int{}     // reads the rule held for a refusal, by reason
-	released := map[string]int{} // holds that ended and were read again, by the reason they had
-	overlaps := map[string]int{}
-	var placements, earlyPlacements, reads int
-	for seed := int64(1); seed <= seeds; seed++ {
-		tr := &simTrace{}
-		p := simProvider{refuseShare: 0.3, refuseLimits: limits, refuseRng: rand.New(rand.NewSource(seed))}
-		s := newSim(t, simSpec{capacity: 400, inboundReserve: 4, campaigns: 1, seed: seed, maxConcurrent: 8,
-			rates: []func(time.Duration) float64{constRate(0.5)}, provider: &p, isGated: true,
-			sessionLimit: q.sessionLimit, sessionPeriod: q.sessionPeriod, tokenLimit: q.tokenLimit, tokenPeriod: q.tokenPeriod,
-			trace: tr})
-		s.run(minutes * time.Minute)
-		s.checkTerm()
+	// The seeds are independent simulations (own clock, store, trace and
+	// generators), so each is a parallel subtest that tallies into its own maps
+	// and adds them to the totals when it is done; the group below returns once
+	// every seed has finished.
+	var mu sync.Mutex
+	refusalsAll := map[ratemeter.Limit]int{}
+	heldAll := map[string]int{}     // reads the rule held for a refusal, by reason
+	releasedAll := map[string]int{} // holds that ended and were read again, by the reason they had
+	overlapsAll := map[string]int{}
+	var placementsAll, earlyPlacementsAll, readsAll int
+	t.Run("seeds", func(t *testing.T) {
+		for seed := int64(1); seed <= seeds; seed++ {
+			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+				t.Parallel()
+				refusals := map[ratemeter.Limit]int{}
+				held := map[string]int{}
+				released := map[string]int{}
+				overlaps := map[string]int{}
+				var placements, earlyPlacements, reads int
+				tr := &simTrace{}
+				p := simProvider{refuseShare: 0.3, refuseLimits: limits, refuseRng: rand.New(rand.NewSource(seed))}
+				s := newSim(t, simSpec{capacity: 400, inboundReserve: 4, campaigns: 1, seed: seed, maxConcurrent: 8,
+					rates: []func(time.Duration) float64{constRate(0.5)}, provider: &p, isGated: true,
+					sessionLimit: q.sessionLimit, sessionPeriod: q.sessionPeriod, tokenLimit: q.tokenLimit, tokenPeriod: q.tokenPeriod,
+					trace: tr})
+				s.run(minutes * time.Minute)
+				s.checkTerm()
 
-		latest := map[ratemeter.Limit]time.Time{}
-		// hold is what the refusals so far give at now: the limit whose
-		// period ends last, and that end; zero when none holds.
-		hold := func(now time.Time) (ratemeter.Limit, time.Time) {
-			var limit ratemeter.Limit
-			var until time.Time
-			for _, l := range limits {
-				if at, ok := latest[l]; ok {
-					if end := at.Add(period[l]); now.Before(end) && end.After(until) {
-						limit, until = l, end
+				latest := map[ratemeter.Limit]time.Time{}
+				// hold is what the refusals so far give at now: the limit whose
+				// period ends last, and that end; zero when none holds.
+				hold := func(now time.Time) (ratemeter.Limit, time.Time) {
+					var limit ratemeter.Limit
+					var until time.Time
+					for _, l := range limits {
+						if at, ok := latest[l]; ok {
+							if end := at.Add(period[l]); now.Before(end) && end.After(until) {
+								limit, until = l, end
+							}
+						}
+					}
+					return limit, until
+				}
+				// A read's verdict is the hold line that follows it, before the next
+				// read, or the last one logged when none does (the dialer logs a
+				// change only).
+				reported, lastJudged := "", ""
+				type pendingRead struct {
+					at    time.Time
+					limit ratemeter.Limit
+					until time.Time
+				}
+				var pending *pendingRead
+				judge := func() {
+					if pending == nil {
+						return
+					}
+					reads++
+					if !pending.until.IsZero() {
+						if want := reasonOf[pending.limit]; reported != want {
+							t.Errorf("seed %d at +%v: the rule read %q, want %q until +%v",
+								seed, pending.at.Sub(s.start), reported, want, pending.until.Sub(s.start))
+						}
+						held[reported]++
+					} else {
+						if isBackoff(reported) {
+							t.Errorf("seed %d at +%v: the rule still held %q after every refusal's period",
+								seed, pending.at.Sub(s.start), reported)
+						}
+						if isBackoff(lastJudged) {
+							released[lastJudged]++
+						}
+					}
+					lastJudged = reported
+					pending = nil
+				}
+				for _, e := range tr.all() {
+					switch e.kind {
+					case traceRefusal:
+						refusals[e.limit]++
+						if l, until := hold(e.at); !until.IsZero() && l != e.limit && l != ratemeter.LimitUnknown && e.limit != ratemeter.LimitUnknown {
+							overlaps[string(e.limit)+" during "+string(l)]++
+						}
+						if e.at.After(latest[e.limit]) {
+							latest[e.limit] = e.at
+						}
+					case tracePlacement:
+						judge()
+						placements++
+						if l, until := hold(e.at); !until.IsZero() {
+							t.Errorf("seed %d: a call placed at +%v inside a %s refusal's period (until +%v)",
+								seed, e.at.Sub(s.start), l, until.Sub(s.start))
+						}
+						if at, ok := latest[ratemeter.LimitRequests]; ok && e.at.Sub(at) < 12*time.Second {
+							earlyPlacements++
+						}
+					case traceRead:
+						judge()
+						r := e.reading
+						for l, got := range map[ratemeter.Limit]time.Time{ratemeter.LimitRequests: r.LastQuotaRefusalRequests,
+							ratemeter.LimitTokens: r.LastQuotaRefusalTokens, ratemeter.LimitUnknown: r.LastQuotaRefusalUnknown} {
+							if !got.Equal(latest[l]) {
+								t.Fatalf("seed %d at +%v: the meter's latest %s refusal is %v, want %v",
+									seed, e.at.Sub(s.start), l, got, latest[l])
+							}
+						}
+						limit, until := hold(e.at)
+						pending = &pendingRead{at: e.at, limit: limit, until: until}
+					case traceHold:
+						reported = e.reason
+						judge()
 					}
 				}
-			}
-			return limit, until
-		}
-		// A read's verdict is the hold line that follows it, before the next
-		// read, or the last one logged when none does (the dialer logs a
-		// change only).
-		reported, lastJudged := "", ""
-		type pendingRead struct {
-			at    time.Time
-			limit ratemeter.Limit
-			until time.Time
-		}
-		var pending *pendingRead
-		judge := func() {
-			if pending == nil {
-				return
-			}
-			reads++
-			if !pending.until.IsZero() {
-				if want := reasonOf[pending.limit]; reported != want {
-					t.Errorf("seed %d at +%v: the rule read %q, want %q until +%v",
-						seed, pending.at.Sub(s.start), reported, want, pending.until.Sub(s.start))
-				}
-				held[reported]++
-			} else {
-				if isBackoff(reported) {
-					t.Errorf("seed %d at +%v: the rule still held %q after every refusal's period",
-						seed, pending.at.Sub(s.start), reported)
-				}
-				if isBackoff(lastJudged) {
-					released[lastJudged]++
-				}
-			}
-			lastJudged = reported
-			pending = nil
-		}
-		for _, e := range tr.all() {
-			switch e.kind {
-			case traceRefusal:
-				refusals[e.limit]++
-				if l, until := hold(e.at); !until.IsZero() && l != e.limit && l != ratemeter.LimitUnknown && e.limit != ratemeter.LimitUnknown {
-					overlaps[string(e.limit)+" during "+string(l)]++
-				}
-				if e.at.After(latest[e.limit]) {
-					latest[e.limit] = e.at
-				}
-			case tracePlacement:
 				judge()
-				placements++
-				if l, until := hold(e.at); !until.IsZero() {
-					t.Errorf("seed %d: a call placed at +%v inside a %s refusal's period (until +%v)",
-						seed, e.at.Sub(s.start), l, until.Sub(s.start))
+
+				mu.Lock()
+				defer mu.Unlock()
+				for k, v := range refusals {
+					refusalsAll[k] += v
 				}
-				if at, ok := latest[ratemeter.LimitRequests]; ok && e.at.Sub(at) < 12*time.Second {
-					earlyPlacements++
+				for k, v := range held {
+					heldAll[k] += v
 				}
-			case traceRead:
-				judge()
-				r := e.reading
-				for l, got := range map[ratemeter.Limit]time.Time{ratemeter.LimitRequests: r.LastQuotaRefusalRequests,
-					ratemeter.LimitTokens: r.LastQuotaRefusalTokens, ratemeter.LimitUnknown: r.LastQuotaRefusalUnknown} {
-					if !got.Equal(latest[l]) {
-						t.Fatalf("seed %d at +%v: the meter's latest %s refusal is %v, want %v",
-							seed, e.at.Sub(s.start), l, got, latest[l])
-					}
+				for k, v := range released {
+					releasedAll[k] += v
 				}
-				limit, until := hold(e.at)
-				pending = &pendingRead{at: e.at, limit: limit, until: until}
-			case traceHold:
-				reported = e.reason
-				judge()
-			}
+				for k, v := range overlaps {
+					overlapsAll[k] += v
+				}
+				placementsAll += placements
+				earlyPlacementsAll += earlyPlacements
+				readsAll += reads
+			})
 		}
-		judge()
-	}
+	})
+	refusals, held, released, overlaps := refusalsAll, heldAll, releasedAll, overlapsAll
+	placements, earlyPlacements, reads := placementsAll, earlyPlacementsAll, readsAll
 	t.Logf("%d seeds x %d min: refusals %v; %d placements, %d reads; held %v; released %v; overlaps %v; "+
 		"%d placements within 12 s of a REQUESTS refusal",
 		seeds, minutes, refusals, placements, reads, held, released, overlaps, earlyPlacements)
@@ -879,14 +932,19 @@ func runScenario(t *testing.T, sc providerScenario) providerRun {
 // to 20 connects a minute for 15 minutes, 9 seeds in 100 went over 2%; at the
 // documented rate for half an hour, none of 300 did (#604).
 func TestTheConnectRateGateKeepsRefusalsNearZero(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const rate, capacity, minutes = 60, 160, 30
 	prov := simProvider{connectLimit: rate}
 
 	// Without the gate the minute's 60 connects are spent within the first
 	// one, and every start after that is refused: a refused start counts as a
 	// connect, so the window never empties. Two minutes show it.
-	open := runAgainstProvider(t, false, prov, capacity, 0, 0, 0, 2*time.Minute)
-	gated := runAgainstProvider(t, true, prov, capacity, rate, 0, 0, minutes*time.Minute)
+	var open, gated providerRun
+	inParallel(t,
+		func(t *testing.T) { open = runAgainstProvider(t, false, prov, capacity, 0, 0, 0, 2*time.Minute) },
+		func(t *testing.T) {
+			gated = runAgainstProvider(t, true, prov, capacity, rate, 0, 0, minutes*time.Minute)
+		})
 	t.Logf("without the gate: %d starts, %d refused", open.starts, open.refusals)
 	t.Logf("with the gate:    %d starts, %d refused", gated.starts, gated.refusals)
 
@@ -910,12 +968,17 @@ func TestTheConnectRateGateKeepsRefusalsNearZero(t *testing.T) {
 // a session's share from the last minute, so the first minutes of a cold start
 // can overshoot, and the refusal backoff is what bounds them).
 func TestTheTokenRateGateStopsRefusalsOnceUsageIsKnown(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const minutes = 15
 	warmUp := 5 * time.Minute
 	prov := simProvider{tokenLimit: 100000, tokensPerTurn: 900, turnEvery: 15 * time.Second}
 
-	open := runAgainstProvider(t, false, prov, 60, 0, 0, warmUp, minutes*time.Minute)
-	gated := runAgainstProvider(t, true, prov, 60, 0, 100000, warmUp, minutes*time.Minute)
+	var open, gated providerRun
+	inParallel(t,
+		func(t *testing.T) { open = runAgainstProvider(t, false, prov, 60, 0, 0, warmUp, minutes*time.Minute) },
+		func(t *testing.T) {
+			gated = runAgainstProvider(t, true, prov, 60, 0, 100000, warmUp, minutes*time.Minute)
+		})
 	t.Logf("without the gate: %d starts, %d refused (%d of %d after the warm-up)",
 		open.starts, open.refusals, open.refusalsAfter, open.startsAfter)
 	t.Logf("with the gate:    %d starts, %d refused (%d of %d after the warm-up)",
@@ -949,15 +1012,22 @@ func TestTheTokenRateGateStopsRefusalsOnceUsageIsKnown(t *testing.T) {
 // of them, against the ten seconds, although a leg nobody answers rings for
 // thirty. The assertion only keeps it from falling further.
 func TestTheStartGateKeepsRefusalsNearZeroOverShortPeriods(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const capacity, minutes = 400, 10
 	q := providerQuota{sessionLimit: 3, sessionPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second}
 	prov := simProvider{connectLimit: 3, connectPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second,
 		tokensPerTurn: 150, turnEvery: 15 * time.Second}
 
-	open := runScenario(t, providerScenario{seed: 21, prov: prov, capacity: capacity, quota: q, isGated: true,
-		d: minutes * time.Minute})
-	gated := runScenario(t, providerScenario{seed: 21, prov: prov, capacity: capacity, quota: q, isGated: true,
-		isStartGated: true, d: minutes * time.Minute})
+	var open, gated providerRun
+	inParallel(t,
+		func(t *testing.T) {
+			open = runScenario(t, providerScenario{seed: 21, prov: prov, capacity: capacity, quota: q, isGated: true,
+				d: minutes * time.Minute})
+		},
+		func(t *testing.T) {
+			gated = runScenario(t, providerScenario{seed: 21, prov: prov, capacity: capacity, quota: q, isGated: true,
+				isStartGated: true, d: minutes * time.Minute})
+		})
 	t.Logf("admission only:      %d starts, %d refused", open.starts, open.refusals)
 	t.Logf("with the start gate: %d starts, %d refused; %d waited (longest %s), %d past the bound",
 		gated.starts, gated.refusals, gated.waited, gated.longestWait, gated.pastBound)
@@ -988,32 +1058,40 @@ func TestTheStartGateKeepsRefusalsNearZeroOverShortPeriods(t *testing.T) {
 // it guards the window from making things worse; the test below is the one
 // the term is needed for.
 func TestTheConnectRateGateHoldsAcrossTheSessionStartWindow(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const rate, capacity, minutes = 60, 160, 8
-	for _, window := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, time.Second} {
-		hang := 0.0
-		if window > 0 {
-			hang = 0.15
-		}
-		for _, jit := range []bool{false, true} {
-			if window == 0 && jit {
-				continue
+	// Every case is a simulation of its own and a parallel subtest; the group
+	// returns once all have finished.
+	t.Run("cases", func(t *testing.T) {
+		for _, window := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, time.Second} {
+			hang := 0.0
+			if window > 0 {
+				hang = 0.15
 			}
-			for _, seed := range []int64{21, 42, 77} {
-				run := runScenario(t, providerScenario{seed: seed, prov: simProvider{connectLimit: rate},
-					capacity: capacity, quota: perMinute(rate, 0), isGated: true,
-					startWindow: window, hangupInWindow: hang, isWindowJittered: jit, d: minutes * time.Minute})
-				t.Logf("window %4s jitter=%v seed %d: %d starts, %d refused", window, jit, seed, run.starts, run.refusals)
-				if run.refusals*50 > run.starts {
-					t.Errorf("window %s jitter=%v seed %d: %d of %d starts were refused, want at most 2%%",
-						window, jit, seed, run.refusals, run.starts)
+			for _, jit := range []bool{false, true} {
+				if window == 0 && jit {
+					continue
 				}
-				if run.starts < minutes*rate/2 {
-					t.Errorf("window %s jitter=%v seed %d: only %d starts in %d minutes: the connect rate of %d a minute is left unused",
-						window, jit, seed, run.starts, minutes, rate)
+				for _, seed := range []int64{21, 42, 77} {
+					t.Run(fmt.Sprintf("window %s jitter=%v seed %d", window, jit, seed), func(t *testing.T) {
+						t.Parallel()
+						run := runScenario(t, providerScenario{seed: seed, prov: simProvider{connectLimit: rate},
+							capacity: capacity, quota: perMinute(rate, 0), isGated: true,
+							startWindow: window, hangupInWindow: hang, isWindowJittered: jit, d: minutes * time.Minute})
+						t.Logf("window %4s jitter=%v seed %d: %d starts, %d refused", window, jit, seed, run.starts, run.refusals)
+						if run.refusals*50 > run.starts {
+							t.Errorf("window %s jitter=%v seed %d: %d of %d starts were refused, want at most 2%%",
+								window, jit, seed, run.refusals, run.starts)
+						}
+						if run.starts < minutes*rate/2 {
+							t.Errorf("window %s jitter=%v seed %d: only %d starts in %d minutes: the connect rate of %d a minute is left unused",
+								window, jit, seed, run.starts, minutes, rate)
+						}
+					})
 				}
 			}
 		}
-	}
+	})
 }
 
 // The window of #640 where the rules are exact: every callee answers, so the
@@ -1026,48 +1104,56 @@ func TestTheConnectRateGateHoldsAcrossTheSessionStartWindow(t *testing.T) {
 // same runs took the bot into its reserve and had starts refused at every
 // window.
 func TestWithEveryCalleeAnsweringTheWindowAdmitsNoCallTheRulesCannotHold(t *testing.T) {
+	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
 	const capacity, reserve, rate, minutes = 60, 6, 20, 10
-	for _, window := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, time.Second} {
-		hang := 0.0
-		if window > 0 {
-			hang = 0.15
-		}
-		for _, jit := range []bool{false, true} {
-			if window == 0 && jit {
-				continue
+	// Every window case is a pair of simulations of its own and a parallel
+	// subtest; the group returns once all have finished.
+	t.Run("cases", func(t *testing.T) {
+		for _, window := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, time.Second} {
+			hang := 0.0
+			if window > 0 {
+				hang = 0.15
 			}
-			name := fmt.Sprintf("window %s jitter=%v", window, jit)
-			bot := newSim(t, simSpec{capacity: capacity, inboundReserve: reserve, campaigns: 1, seed: 1, maxConcurrent: 1000,
-				rates:       []func(time.Duration) float64{constRate(1)},
-				startWindow: window, hangupInWindow: hang, isWindowJittered: jit})
-			bot.run(2 * minutes * time.Minute)
-			bot.checkTerm()
-			overflows := bot.store.count(bot.store.camps[0].ID, campaign.OutcomeOverflow)
-			t.Logf("%s, bot rule: %d calls, peak %d sessions, %d overflowed", name, bot.placements, bot.peakInUse, overflows)
-			if overflows != 0 || bot.peakInUse > capacity-reserve {
-				t.Errorf("%s: %d calls overflowed and the bot peaked at %d sessions, want none and at most %d",
-					name, overflows, bot.peakInUse, capacity-reserve)
-			}
-			if bot.placements < 500 {
-				t.Errorf("%s: only %d calls placed in %d minutes: the bot is left unused", name, bot.placements, 2*minutes)
-			}
+			for _, jit := range []bool{false, true} {
+				if window == 0 && jit {
+					continue
+				}
+				name := fmt.Sprintf("window %s jitter=%v", window, jit)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					bot := newSim(t, simSpec{capacity: capacity, inboundReserve: reserve, campaigns: 1, seed: 1, maxConcurrent: 1000,
+						rates:       []func(time.Duration) float64{constRate(1)},
+						startWindow: window, hangupInWindow: hang, isWindowJittered: jit})
+					bot.run(2 * minutes * time.Minute)
+					bot.checkTerm()
+					overflows := bot.store.count(bot.store.camps[0].ID, campaign.OutcomeOverflow)
+					t.Logf("%s, bot rule: %d calls, peak %d sessions, %d overflowed", name, bot.placements, bot.peakInUse, overflows)
+					if overflows != 0 || bot.peakInUse > capacity-reserve {
+						t.Errorf("%s: %d calls overflowed and the bot peaked at %d sessions, want none and at most %d",
+							name, overflows, bot.peakInUse, capacity-reserve)
+					}
+					if bot.placements < 500 {
+						t.Errorf("%s: only %d calls placed in %d minutes: the bot is left unused", name, bot.placements, 2*minutes)
+					}
 
-			p := simProvider{connectLimit: rate}
-			prov := newSim(t, simSpec{capacity: 400, inboundReserve: 4, campaigns: 1, seed: 1, maxConcurrent: 1000,
-				rates: []func(time.Duration) float64{constRate(1)}, provider: &p,
-				isGated: true, sessionLimit: rate, sessionPeriod: time.Minute,
-				startWindow: window, hangupInWindow: hang, isWindowJittered: jit})
-			prov.run(minutes * time.Minute)
-			prov.checkTerm()
-			starts := p.accepted + p.refuse
-			t.Logf("%s, provider rule: %d starts, %d refused", name, starts, p.refuse)
-			if p.refuse != 0 {
-				t.Errorf("%s: %d of %d starts were refused, want none", name, p.refuse, starts)
-			}
-			if starts*5 < minutes*rate*4 {
-				t.Errorf("%s: only %d starts in %d minutes: the connect rate of %d a minute is left unused",
-					name, starts, minutes, rate)
+					p := simProvider{connectLimit: rate}
+					prov := newSim(t, simSpec{capacity: 400, inboundReserve: 4, campaigns: 1, seed: 1, maxConcurrent: 1000,
+						rates: []func(time.Duration) float64{constRate(1)}, provider: &p,
+						isGated: true, sessionLimit: rate, sessionPeriod: time.Minute,
+						startWindow: window, hangupInWindow: hang, isWindowJittered: jit})
+					prov.run(minutes * time.Minute)
+					prov.checkTerm()
+					starts := p.accepted + p.refuse
+					t.Logf("%s, provider rule: %d starts, %d refused", name, starts, p.refuse)
+					if p.refuse != 0 {
+						t.Errorf("%s: %d of %d starts were refused, want none", name, p.refuse, starts)
+					}
+					if starts*5 < minutes*rate*4 {
+						t.Errorf("%s: only %d starts in %d minutes: the connect rate of %d a minute is left unused",
+							name, starts, minutes, rate)
+					}
+				})
 			}
 		}
-	}
+	})
 }
