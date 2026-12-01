@@ -35,9 +35,12 @@ stack-config: ## Validate the stack's compose files: the base, each overlay, and
 	  for r in "" "$$rel"; do \
 	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os}"; \
 	    docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} config -q; \
+	    docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} config --format json | python3 scripts/stack-volumes-check.py; \
 	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os} + deploy/compose.carrier.yml"; \
 	    PSTN_GATEWAY_HOST=203.0.113.9 PSTN_GATEWAY_PORT=5060 \
 	      docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} -f deploy/compose.carrier.yml config -q; \
+	    PSTN_GATEWAY_HOST=203.0.113.9 PSTN_GATEWAY_PORT=5060 \
+	      docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} -f deploy/compose.carrier.yml config --format json | python3 scripts/stack-volumes-check.py; \
 	  done; \
 	done; \
 	echo "compose config: the carrier overlay without PSTN_GATEWAY_HOST must be refused"; \

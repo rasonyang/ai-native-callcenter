@@ -132,6 +132,20 @@ macOS it runs without `sudo`.
 - **`--uninstall --purge`**: also deletes the data volumes and the install
   directory, after a confirmation.
 
+No anonymous Docker volume belongs to the stack: every container's volumes are
+named below, and `docker volume ls` after `--uninstall --purge` shows nothing
+the stack created. Releases up to v0.9.3 gave `lua-role` and the switch's
+`storage` directory a volume nobody named, and `--uninstall` left both behind
+when it removed the containers. On upgrade, rerun and `--uninstall` the
+installer removes the ones its own containers still hold, a switch `storage`
+volume only if it is empty (otherwise it keeps it and prints the command that
+moves the files into `fs-storage`). Docker does not record which stack made an
+anonymous volume, so ones an earlier `--uninstall` already orphaned cannot be
+told from other software's; they are empty, and the installer only counts them.
+List them with `docker volume ls --filter dangling=true --filter
+label=com.docker.volume.anonymous`, check each with `docker volume inspect`,
+and remove what you recognise with `docker volume rm <name>`.
+
 ### aicc doctor
 
 The installer ends by running `aicc doctor` inside the application container.
@@ -637,7 +651,10 @@ docker compose logs aicc | grep 'ai conversation started'
 | `freeswitch` | FreeSWITCH v1.11.4, this repository's own image |
 
 Volumes: `postgres-data`, `recordings` (written by the switch, read by the
-application), `fs-db`, `fs-log`, `app-logs`.
+application), `fs-db`, `fs-log`, `fs-storage` (the switch's voicemail
+directory; this product's dialplan does not use it, a deployment's own may),
+`app-logs`. `lua-role` mounts a tmpfs where its image would otherwise create an
+anonymous volume.
 
 Published ports (on `HTTP_BIND` or `SIP_BIND`):
 

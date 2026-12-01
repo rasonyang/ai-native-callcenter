@@ -1133,6 +1133,62 @@ backup_database() {
     chmod 600 "$_bd_file"
 }
 
+# Anonymous volumes. Up to v0.9.3 the stack gave two containers a volume nobody
+# named: lua-role (postgres:18 declares /var/lib/postgresql; the job uses only
+# the client) and the switch (its image declares storage). Docker labels such a
+# volume only as anonymous, with no compose project, and `down` leaves it behind
+# when it removes the container, so an --uninstall orphaned two per install and
+# a later --purge could not attribute them. They are found through the
+# containers, while those still exist: only a volume mounted by a container of
+# this project, with a 64-hex name, at one of the two paths above.
+#
+# anon_volumes_of_stack prints "<volume> <path> <image>" per such mount.
+anon_volumes_of_stack() {
+    dc ps -aq 2>/dev/null | while read -r _av_id; do
+        [ -n "$_av_id" ] || continue
+        _av_img=$(docker inspect --format '{{.Config.Image}}' "$_av_id" 2>/dev/null) || continue
+        docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}' "$_av_id" 2>/dev/null |
+            while read -r _av_name _av_path; do
+                case $_av_path in /var/lib/postgresql | /usr/local/freeswitch/storage) ;; *) continue ;; esac
+                case $_av_name in *[!0-9a-f]* | '') continue ;; esac
+                [ "${#_av_name}" = 64 ] || continue
+                printf '%s %s %s\n' "$_av_name" "$_av_path" "$_av_img"
+            done
+    done
+}
+
+# reap_anon_volumes: removes what anon_volumes_of_stack listed before the
+# containers were recreated or removed. A volume still mounted somewhere is
+# refused by docker and left. The switch's storage is data (voicemail): it is
+# removed only if empty, otherwise kept and named with the command that moves
+# it into the stack's own fs-storage volume.
+reap_anon_volumes() { # list
+    [ -n "$1" ] || return 0
+    printf '%s\n' "$1" | while read -r _ra_name _ra_path _ra_img; do
+        [ -n "$_ra_name" ] || continue
+        docker volume inspect "$_ra_name" >/dev/null 2>&1 || continue
+        if [ "$_ra_path" = /usr/local/freeswitch/storage ]; then
+            if ! docker run --rm --pull never --entrypoint sh -v "$_ra_name:/v:ro" "$_ra_img" -c 'test -z "$(ls -A /v)"' >/dev/null 2>&1; then
+                say "Kept the switch's old storage volume $_ra_name: it holds files (voicemail). To move them into the stack's volume:"
+                say "  docker run --rm --entrypoint sh -v $_ra_name:/from:ro -v aicc_fs-storage:/to $_ra_img -c 'cp -a /from/. /to/' && docker volume rm $_ra_name"
+                continue
+            fi
+        fi
+        docker volume rm "$_ra_name" >/dev/null 2>&1 || true
+    done
+}
+
+# orphan_anon_note: volumes an older install left behind when its containers
+# were removed cannot be attributed, so they are counted and named, not removed.
+orphan_anon_note() {
+    _oa_n=$(docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous 2>/dev/null | wc -l | tr -d ' ')
+    [ "${_oa_n:-0}" != 0 ] || return 0
+    say "This host has $_oa_n unattached anonymous volume(s). Docker does not record which stack made one, so they are left alone."
+    say "An earlier install (v0.9.3 and older left two per uninstall) may have made some, and they are empty: list them with"
+    say "  docker volume ls --filter dangling=true --filter label=com.docker.volume.anonymous"
+    say "and remove the ones you recognise with docker volume rm (deploy/README.md)."
+}
+
 compose_up() {
     say "Pulling images"
     # missing: the tags are exact and never move, so what is here is right.
@@ -1141,8 +1197,11 @@ compose_up() {
         die "docker compose pull failed"
     }
     recheck_deferred_images
+    _cu_anon=$(anon_volumes_of_stack)
     say "Starting the stack"
-    dc up -d --no-build --remove-orphans || {
+    # -V: a recreated container takes a new anonymous volume instead of the old
+    # one's, so the old ones are detached and reap_anon_volumes can remove them.
+    dc up -d --no-build --remove-orphans ${_cu_anon:+--renew-anon-volumes} || {
         logs_hint
         die "docker compose up failed"
     }
@@ -1155,6 +1214,7 @@ compose_up() {
         fi
         sleep 2
     done
+    reap_anon_volumes "$_cu_anon"
 }
 
 run_doctor() {
@@ -1178,8 +1238,11 @@ do_uninstall() {
         dc down -v --remove-orphans || die "docker compose down -v failed"
         rm -rf "$DIR"
         say "Removed the stack, its volumes and $DIR."
+        orphan_anon_note
     else
+        _du_anon=$(anon_volumes_of_stack)
         dc down --remove-orphans || die "docker compose down failed"
+        reap_anon_volumes "$_du_anon"
         say "Stopped and removed the containers. The data volumes, $ENV_FILE and $DIR/backups are kept."
         say "Start it again by rerunning the installer; remove everything with --uninstall --purge."
     fi

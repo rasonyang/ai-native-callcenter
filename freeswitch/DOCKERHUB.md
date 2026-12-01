@@ -173,7 +173,7 @@ At startup the entrypoint prints one `[entrypoint] injected: ...` line naming th
 | `/usr/local/freeswitch/db` | SQLite (core, sofia registrations, callcenter, voicemail) |
 | `/usr/local/freeswitch/log` | Logs and CDRs |
 | `/usr/local/freeswitch/recordings` | Local recordings |
-| `/usr/local/freeswitch/storage` | Voicemail |
+| `/usr/local/freeswitch/storage` | Voicemail. Mount a named volume here: an image VOLUME nobody mounts becomes an anonymous volume that `docker rm` leaves behind |
 | `/usr/local/freeswitch/certs` | Optional. Mount `wss.pem` and `dtls-srtp.pem`; self-signed certificates are generated when they are missing. |
 
 ## Modules (27)

@@ -44,6 +44,28 @@ carries the one-line installer's files.
   the bundle does not carry, as it did before this release. Move to the
   shipped overlay first (`deploy/carrier.md`: the files go in `carrier/`, the
   settings in `.env`) and drop the hand-written override.
+- **The switch's `storage` directory is a named volume, `fs-storage`.** It was
+  an anonymous volume. The stack's dialplan keeps no voicemail, so the old one
+  is empty on a stock install and the installer removes it on upgrade; if it
+  holds files it is kept and the installer prints the command that copies them
+  into `fs-storage`. A deployment that runs the compose files by hand lists
+  `fs-storage` in its backups with the other volumes. Anonymous volumes an
+  earlier `--uninstall` already left behind are not removed, because Docker
+  does not say which stack made them: `deploy/README.md` shows how to list and
+  remove them.
+
+### Fixed
+
+- The stack no longer creates anonymous Docker volumes (#763). `lua-role` ran
+  the PostgreSQL image only for its client and got a data volume it never used,
+  and the switch's `storage` directory had no mount, so every container held a
+  volume nobody named; `--uninstall` removed the containers and left them, and
+  `--uninstall --purge` ended with "Removed the stack, its volumes" while
+  anonymous ones remained (two after an `--uninstall`, one after a purge of a
+  running stack, on Docker Engine 29). `lua-role` (and the macOS overlay's `netns`) now
+  mount a tmpfs there, `storage` is `fs-storage`, `make stack-config` fails if
+  a service leaves a volume of its image unmounted, and the installer removes
+  its own old anonymous volumes on upgrade and uninstall.
 
 ## v0.9.3 - 2026-12-01
 
