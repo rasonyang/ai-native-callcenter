@@ -73,6 +73,19 @@ carries the one-line installer's files.
   counts when it is on a wildcard or on the address the stack binds that port
   on, and the failure names the address that holds the port.
 
+### Docs and CI
+
+- **Deployment guides corrected after a live host** (#762). The preflight
+  sentence in `deploy/README.md` says the 4 CPUs and 4 GiB minimum is the
+  macOS runtimes' and that the installer checks neither on Linux; the Linux
+  overlay's row names PostgreSQL on `127.0.0.1:15432`; `--uninstall --purge`
+  says the images and Docker stay and how to remove the images.
+  `deploy/single-host-sbc.md` says `--external-ip` recreates the application
+  too, notes that FreeSBC's SIP port and media range are free to choose and
+  how many pairs a call takes, adds a variant for a host where only 443 is
+  open (FreeSBC's `ws` listener behind the TLS proxy by path, FreeSBC v0.9.0
+  or later), and carries the 2026-12-01 verification.
+
 ## v0.9.3 - 2026-12-01
 
 ### Upgrade notes

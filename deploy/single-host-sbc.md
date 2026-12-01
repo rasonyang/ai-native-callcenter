@@ -22,13 +22,25 @@ this host, NIC address 10.77.0.2
   application            bot SIP 6060, bot RTP 26000-29999, web 8080
 ```
 
-Verified on 2026-11-26 with v0.9.2 and FreeSBC v0.8.6 on Ubuntu 26.04.1
-(x86_64, Docker Engine 29.7.2, Compose v5.5.0) with a carrier: an inbound call
-answered by the bot, an AI outbound call, a transfer to an agent on a browser
-phone (web-sip-phone 1.2.0, registered over FreeSBC's WSS listener), and a page
-reload during a call. The addresses below are examples: `203.0.113.7` is the
-public address, `10.77.0.2` the NIC's, `198.51.100.10:5060` the carrier and
-`cc.example.com` the name agents open.
+Verified on 2026-11-26 as written here (FreeSBC's own WSS listener), with
+v0.9.2 and FreeSBC v0.8.6 on Ubuntu 26.04.1 (x86_64, Docker Engine 29.7.2,
+Compose v5.5.0) with a carrier: an inbound call answered by the bot, an AI
+outbound call, a transfer to an agent on a browser phone (web-sip-phone 1.2.0)
+and a page reload during a call.
+
+Verified again on 2026-12-01 in the variant of step 4 (a TLS proxy on 443 in
+front of FreeSBC's `ws` listener) and with other ports, with v0.9.3 on Ubuntu
+26.10 (x86_64, Docker Engine 29.10.1, Compose v5.8.1), the public address on
+the NIC (no NAT), a carrier on an IP-to-IP UDP trunk and web-sip-phone 1.2.0.
+With FreeSBC v0.8.6: a browser phone's call to the bot, a page reload during a
+call, an inbound call from the carrier answered by the bot, an agent's call
+out through the carrier, an AI outbound call, and a transfer from the bot to
+the agent. With FreeSBC v0.9.0: the phone's registration, an inbound call
+answered by the bot and an agent's call out through the carrier.
+
+The addresses below are examples: `203.0.113.7` is the public address,
+`10.77.0.2` the NIC's, `198.51.100.10:5060` the carrier and `cc.example.com`
+the name agents open.
 
 ## What to open
 
@@ -46,6 +58,14 @@ None of the stack's own ports (5060, 5066, 5080, 7443 on 127.0.0.2, 8080,
 20000-29999) is opened. FreeSBC's ports are free to choose; its media range
 must not overlap 20000-29999.
 
+The table is one choice. FreeSBC's SIP port and its media range can be
+anything that suits the provider's rules, and the SIP port can lie inside the
+media range, so one small UDP range can carry both; where it does, the pair
+holding the SIP port is not used for media. Each call through FreeSBC takes one
+RTP/RTCP pair from the range, and a browser-phone call bridged to the carrier
+takes two. The checks table below, with `203.0.113.7:5060`, follows the SIP
+port chosen.
+
 The installer's port check compares addresses: FreeSBC listening on its own
 address (for example `127.0.0.3:5060`) does not stop a reinstall of the stack
 on `127.0.0.2`.
@@ -59,7 +79,8 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 ```
 
 It rewrites `FS_EXTERNAL_IP` and `FS_LOCAL_IP` in `.env` and recreates the
-switch. The closing message then names the host's own address for the web
+switch and the application, so the web interface and the API drop for a
+moment. The closing message then names the host's own address for the web
 interface, and says that a browser phone needs `SIP_WSS_URL` (step 4) until
 it is set.
 
@@ -136,9 +157,81 @@ AICC_SECURE_COOKIES=true
 and `docker compose up -d`. Agents open `https://cc.example.com` and add that
 name to the browser phone's Allow Sites.
 
-A browser phone has one way in here, FreeSBC's WSS listener. A proxy to the
+A browser phone has one way in here, through FreeSBC, by its `wss` listener or
+by the proxied `ws` listener below. A proxy to the
 switch's own `wss-binding` carries the signalling but not the call: the switch
 advertises 127.0.0.2 for media, which no browser can reach.
+
+### Variant: only 443 is open
+
+Where the firewall admits only 443/tcp, the browser phone can reach FreeSBC
+through the TLS proxy that already serves the web interface, split by path:
+`/sip` goes to FreeSBC's plain `ws` listener and everything else to the
+application. This needs FreeSBC v0.9.0 or later. From that version a `ws`
+connection from a proxy on the same host is counted by the client address the
+proxy reports (`X-Forwarded-For`); before it, every phone behind the proxy
+shared one source address, and a few failed registrations from one phone
+locked all of them out until FreeSBC was restarted.
+
+In `/etc/freesbc/freesbc.yaml`, replace `wss: 7443` with a `ws` port (the
+application holds 8080, so use another, for example 7080). The `tls` section
+is then not needed for the phones:
+
+```yaml
+edge:
+  listen:
+    udp: 5060
+    ws: 7080
+```
+
+FreeSBC binds `ws` on `public.bind` (here 10.77.0.2), not on loopback, so the
+proxy forwards to that address. Do not open 7080 in the firewall or the
+provider's security group: only the proxy on this host should reach it. The
+7443/tcp row in "What to open" is then not needed either. A Caddy site that
+serves both (`reverse_proxy` sets `X-Forwarded-For` itself and replaces a
+value the client sent):
+
+```
+cc.example.com {
+	handle /sip {
+		reverse_proxy 10.77.0.2:7080
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1    # the event stream must not be buffered
+		}
+	}
+}
+```
+
+In `.env` the URL names the path, and the application, FreeSBC and the browser
+phone all accept it:
+
+```ini
+SIP_WSS_URL=wss://cc.example.com/sip
+```
+
+(The installer's closing message hints `wss://<name>:<port>/`; a URL with a
+path is accepted as well.) To check the proxy, ask for the upgrade by hand; a
+`101 Switching Protocols` means it reached FreeSBC:
+
+```sh
+curl --http1.1 -i https://cc.example.com/sip \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  -H 'Sec-WebSocket-Protocol: sip'
+```
+
+Over HTTP/2 the same request is answered 400; that is not a fault, which is
+why the command forces HTTP/1.1.
+
+FreeSBC's side of this, and what it does not cover, is in its document
+[Behind a reverse proxy on the same host](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#behind-a-reverse-proxy-on-the-same-host).
+In short: the proxy must set `X-Forwarded-For` to the client's address and
+must never pass on a value the client sent; a proxy on another host is not
+covered, because all its clients still share one source for every per-source
+limit; and any process on the host can name a client address on the `ws`
+port, which is why the port stays closed to the outside.
 
 ## Checking it
 

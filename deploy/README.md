@@ -46,7 +46,9 @@ the release's files and `.env` are already written; no container is created or
 changed). `--check` runs only these checks.
 They cover: Docker Engine 24.0.0 or later and Compose 2.24.4 or later (not the
 snap package, not rootless), on macOS Docker Desktop or Colima 0.9.0 or later
-with the `grpc` port forwarder, at least 4 CPUs and 4 GiB for the runtime,
+with the `grpc` port forwarder and, for those two runtimes only, at least 4
+CPUs and 4 GiB in the VM (on Linux the installer checks neither the CPUs nor
+the memory of the host, so a host that is too small passes the preflight),
 both images published for this host's architecture (read from the registry
 with `docker manifest inspect`, which does not use the daemon's
 `registry-mirrors`: when the registry cannot be reached directly the installer
@@ -139,7 +141,11 @@ macOS it runs without `sudo`.
 - **`--uninstall`**: removes the containers and keeps the data volumes, `.env`
   and `backups/`; rerunning the installer starts the same data again.
 - **`--uninstall --purge`**: also deletes the data volumes and the install
-  directory, after a confirmation.
+  directory, after a confirmation. The images and Docker itself stay (Docker
+  too when `--install-docker` installed it). List the stack's images with
+  `docker image ls` (`rasonyang/ai-native-callcenter`,
+  `rasonyang/freeswitch-aicc`, `postgres`) and remove each with
+  `docker image rm <repository>:<tag>`.
 
 No anonymous Docker volume belongs to the stack: every container's volumes are
 named below, and `docker volume ls` after `--uninstall --purge` shows nothing
@@ -290,7 +296,7 @@ whose ping status is `DOWN` warns too.
 
 | Overlay | Switch media (RTP) | Bot media | How ports reach the stack |
 |---|---|---|---|
-| `compose.linux.yml` (installer, Linux) | `20000-25999/udp` (3,000 legs) | `26000-29999/udp`, bot SIP `6060` | Host networking: the switch and the application bind the host's addresses; nothing is published |
+| `compose.linux.yml` (installer, Linux) | `20000-25999/udp` (3,000 legs) | `26000-29999/udp`, bot SIP `6060` | Host networking: the switch and the application bind the host's addresses; the one published port is PostgreSQL on `127.0.0.1:15432` (`PG_HOST_PORT`), loopback only |
 | `compose.macos.yml` (installer, macOS) | `20000-20199/udp` (100 legs) | not published | The `netns` container publishes 8080/tcp, 5060/udp+tcp, 5066/tcp and the RTP range |
 | none (manual quick start) | `20000-20099/udp` (50 legs) | not published | Published by the switch and application containers |
 
