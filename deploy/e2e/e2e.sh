@@ -20,13 +20,6 @@
 # `up` fixes it for the environment: every later command uses the form `up`
 # recorded, and refuses a different explicit value (README.md, "Dial forms").
 #
-# E2E_APP_IMAGE (unset by default) names an application image already built
-# from this tree on the Docker daemon; `up` then tags it as the compose file's
-# aicc-e2e:<project> instead of running `compose build aicc`. It must be built
-# with the base compose file's build arguments (VERSION=local and the
-# Dockerfile's defaults for the rest). The e2e workflow builds it that way
-# with a layer cache; nothing else sets it.
-#
 # COMPOSE_PROJECT_NAME picks the project (default: derived from this checkout's
 # path, so two worktrees get two environments). E2E_NET_PREFIX picks the /24
 # (default: derived from the project name, 10.64-127.x.y).
@@ -192,19 +185,10 @@ cmd_up() {
   printf '%s\n' "$DIAL_FORM" > "$FORM_FILE"
   # A start that fails leaves its logs in the run directory.
   trap 'collect_logs' ERR
+  say "building the application from this tree"
   local t0=$SECONDS
-  if [ -n "${E2E_APP_IMAGE:-}" ]; then
-    # The image was built from this tree by the caller (the e2e workflow does
-    # it with BuildKit and the registry-less layer cache the image workflow
-    # writes); it takes the name the compose file expects.
-    say "tagging $E2E_APP_IMAGE as aicc-e2e:$PROJECT"
-    docker image inspect "$E2E_APP_IMAGE" >/dev/null || { say "E2E_APP_IMAGE=$E2E_APP_IMAGE is not an image of this daemon"; exit 1; }
-    docker tag "$E2E_APP_IMAGE" "aicc-e2e:$PROJECT"
-  else
-    say "building the application from this tree"
-    compose build aicc >&2
-    say "application build took $((SECONDS - t0)) s"
-  fi
+  compose build aicc >&2
+  say "application build took $((SECONDS - t0)) s"
   say "starting"
   compose up -d --wait --wait-timeout 300 postgres lua-role aicc freeswitch mockprovider calleesim >&2
   compose exec -T aicc /usr/local/bin/aicc useradd -username admin -password "$(env_value E2E_PASSWORD)" -role ADMIN >&2
