@@ -834,3 +834,9 @@ job fails.
 - The application image `aicc-e2e:<project>` and the harness image
   `aicc-e2e-tools:<project>` stay after `e2e-down` so the next build is warm.
   Remove them with `docker rmi` when done.
+- `E2E_APP_IMAGE=<image>` makes `make e2e-up` tag an image you built from this
+  tree as `aicc-e2e:<project>` instead of running `docker compose build aicc`.
+  The e2e workflow uses it to build the image with BuildKit and the layer
+  cache of the image workflow; the build arguments must be the base compose
+  file's (`VERSION=local`, the Dockerfile's defaults for the others). Unset, as
+  it is on a developer's machine, nothing changes.
