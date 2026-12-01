@@ -90,10 +90,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The refusal rules and the campaign cases are plain Go; fail on them
-      # before building images.
-      - name: Harness unit tests
-        run: go test -race ./internal/e2e/
+      # The harness's own unit tests are not run here: ci's `go test -race
+      # ./...` runs the same package with the same tags. The only files of
+      # internal/e2e with a build tag are the *_e2e_test.go ones, which belong
+      # to the campaign binary that `make e2e-up` compiles with -tags e2e and
+      # the cases run in the environment, and nothing in the package skips or
+      # reads an environment gate (#755).
 
       # A release-preparation PR, and main between its merge and the tag push,
       # pin a switch tag the release workflow has not published yet. Run
