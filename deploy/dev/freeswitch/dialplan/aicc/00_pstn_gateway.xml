@@ -1,6 +1,7 @@
 <!--
   SPDX-License-Identifier: Apache-2.0
-  DEV ONLY, this machine. The simulated PSTN trunk, as a plain <extension>
+  The trunk route (the release bundle ships this file as
+  freeswitch/examples/00_pstn_gateway.xml; deploy/carrier.md), as a plain <extension>
   inside the aicc context's include point — not a second <context> block,
   which FreeSWITCH would ignore.
 

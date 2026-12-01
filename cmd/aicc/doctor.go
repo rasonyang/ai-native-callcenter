@@ -665,7 +665,7 @@ func checkOutbound(d doctorDeps, sw switchReader) []doctorResult {
 			"check that the carrier answers the switch's OPTIONS pings at its address, "+
 				"and `sofia status gateway "+name+"` on the switch (deploy/carrier.md)"))
 	}
-	return append(out, pass(DoctorCheckOutboundGateway, "the switch reaches "+name+" ("+trunk.State+", ping UP)"))
+	return append(out, pass(DoctorCheckOutboundGateway, "the switch has the gateway "+name+" loaded ("+trunk.State+", ping status UP; a gateway with no ping reports UP too, so a call is the first proof of the trunk)"))
 }
 
 // knownGateways finishes the sentence "the switch has no gateway named X": it

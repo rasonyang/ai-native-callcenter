@@ -1,24 +1,134 @@
 # Connecting your own carrier
 
-This applies to the compose stack in [the deployment guide](README.md). Paths
-are relative to `deploy/`.
+This applies to a stack installed by [install.sh](one-line-installer.md), and to
+the compose stack in [the deployment guide](README.md). Paths are relative to
+the install directory (`/opt/aicc` on Linux, `~/.aicc` on macOS); in a checkout
+they are relative to `deploy/`. Everything below is in that directory: nothing
+is fetched from the repository. Run the commands from that directory; on Linux
+it and its `.env` belong to root, so run them with `sudo`.
 
-Two directories are mounted into the switch:
+The stack starts with a simulated public network: eighteen customer telephones
+any softphone can register as, and a dialplan that rings them when the
+platform dials their number (`freeswitch/dialplan/`, `freeswitch/directory/`).
+Connecting a carrier replaces that dialplan with a trunk route and gives the
+switch a gateway to the carrier.
 
-- `freeswitch/dialplan/`: rules of the `aicc` context.
-- `freeswitch/directory/`: SIP users the switch knows outside the database.
+## The procedure
 
-They currently hold a simulated public network, which is what lets a softphone
-act as a customer. For a real deployment, replace them with your own trunk
-files and mount your gateway into `conf/sip_profiles/external/` as a third
-mount. `deploy/dev/freeswitch/` is a worked example;
-[freeswitch/README.md](../freeswitch/README.md) §3 explains the layout.
+Two files from `freeswitch/examples/` (refreshed by every upgrade) are your
+starting point, and one overlay, `compose.carrier.yml`, wires them in. Your
+copies live in `carrier/`, which the installer never writes, so an upgrade
+leaves them alone.
+
+1. Copy the examples:
+
+   ```sh
+   mkdir -p carrier/dialplan
+   cp freeswitch/examples/pstn_gateway.xml carrier/pstn_gateway.xml
+   cp freeswitch/examples/00_pstn_gateway.xml carrier/dialplan/00_pstn_gateway.xml
+   ```
+
+   The gateway file is usable as it is: it reads the next hop from the
+   settings of step 2, registers nowhere and sets no ping. Edit it when your
+   carrier needs a registration, credentials or a `destination-prefix` (below).
+   Read the comment at the top of each file first.
+
+2. Set the trunk in `.env`:
+
+   ```ini
+   PSTN_GATEWAY_HOST=<next hop>
+   PSTN_GATEWAY_PORT=5060
+   PSTN_GATEWAY_PROXY=<carrier-host>:<port>
+   PSTN_GATEWAY_CALLER_ID=<a number you own>
+   AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
+   ```
+
+   - `PSTN_GATEWAY_HOST` and `PSTN_GATEWAY_PORT` (required) are where the
+     switch sends its datagrams: the carrier's address for a trunk with one
+     address, or the SBC's private socket when an SBC such as FreeSBC sits at
+     the edge.
+   - `PSTN_GATEWAY_PROXY` is what the Request-URI names. Leave it out for a
+     single-address trunk (it then follows `HOST:PORT`). Behind an SBC it is the
+     carrier's entry in the SBC's configuration, byte for byte, port included
+     ([single-host-sbc.md](single-host-sbc.md) step 3).
+   - `PSTN_GATEWAY_CALLER_ID` is optional: the number put on a call that carries
+     none of its own. Left out, each call's own caller id passes through.
+   - `AICC_OUTBOUND_ENDPOINT` is explained [below](#telling-the-application-to-dial-through-it).
+
+3. Add the overlay to `COMPOSE_FILE` in `.env`: append `:compose.carrier.yml` to
+   the line the installer wrote, for example on Linux
+
+   ```ini
+   COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml
+   ```
+
+   With the overlay enabled and `PSTN_GATEWAY_HOST` or `PSTN_GATEWAY_PORT` unset,
+   `docker compose` stops and says which one. With a file of step 1 missing it
+   stops naming the path; it never creates an empty one. A start that stops
+   this way can leave the application's container removed: put the file back
+   and run `docker compose up -d` again.
+
+4. Start it. The switch is recreated, the application too if `AICC_OUTBOUND_ENDPOINT` changed:
+
+   ```sh
+   docker compose up -d
+   ```
+
+5. Check it. The switch takes some tens of seconds to come back, and a doctor
+   run before that fails `switch_link`; `--wait` waits for it:
+
+   ```sh
+   docker compose exec aicc aicc doctor --wait 5m --host-addrs <ip>
+   ```
+
+   `<ip>` is the address the switch is on: the host's own address, or
+   `FS_EXTERNAL_IP` of `.env` where that was set (`127.0.0.0/8` in the
+   [single-host layout](single-host-sbc.md)). From a script, with no terminal,
+   it is `docker compose exec -T`.
+
+   `outbound_gateway` passing means the switch has the gateway loaded and its
+   status is not down. The example gateway sets no ping, so that status is UP
+   without anything having been sent to the carrier: the first proof of the
+   trunk is a call. Place one inbound call from the carrier and one outbound
+   call before you rely on it.
+
+To change a value later, edit `.env` or the files in `carrier/` and run
+`docker compose up -d` (a changed `.env` value recreates the switch); after
+editing a file in place run `docker compose up -d --force-recreate freeswitch`,
+because a mounted file that was replaced rather than rewritten is not seen by
+the running container.
+
+### What to know before you switch
+
+- **The trunk rule takes over the simulated customers.** The overlay mounts
+  `carrier/dialplan/` as the `aicc` context in place of
+  `freeswitch/dialplan/`, so `10_simulated_pstn.xml` is no longer loaded. The
+  example's rule matches every 7 to 16 digit destination, optionally with a
+  `+`, and sends it to the carrier: the demo's customer telephones are not
+  rung by number any more, and a mistyped number goes to the trunk. If you
+  want your own narrower rule, edit `carrier/dialplan/00_pstn_gateway.xml`.
+- **A demo-seeded stack already has the example numbers** (95001 and the
+  others, and the `800555019x` toll-free ones). To use one of them for a
+  number your carrier gives you, edit the
+  existing number (the Numbers page, or `PUT /dids/{didId}`): creating it again
+  answers 409.
+- **A rerun or an upgrade of the installer** (plain, `--external-ip`,
+  `--upgrade`) keeps `compose.carrier.yml` and any other entry of `COMPOSE_FILE`
+  it does not write itself, keeps every `PSTN_GATEWAY_*` and
+  `AICC_OUTBOUND_ENDPOINT` line of `.env`, and does not touch `carrier/`. An
+  upgrade replaces `compose.carrier.yml` and `freeswitch/examples/` with the new
+  release's, so changes belong in `carrier/` and `.env`, not in those. A new
+  release's examples are not applied to your copies: diff them
+  (`diff freeswitch/examples/pstn_gateway.xml carrier/pstn_gateway.xml`) when
+  the release notes name a change.
+- **Without the overlay** nothing changes: the switch has no trunk and the
+  simulated network stays.
 
 ## Telling the application to dial through it
 
 A gateway the switch holds is not yet a gateway the application can place an AI
 outbound call through: `AICC_OUTBOUND_ENDPOINT` is the dial string it renders
-each number into, and it is a line in `deploy/.env`:
+each number into, and it is the line of `.env` that step 2 sets:
 
 ```ini
 AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
@@ -50,7 +160,8 @@ AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
   set. Setting the endpoint and then resuming is the whole recovery.
 - Recreate the application after changing it, and the switch after changing the
   gateway file: `docker compose up -d aicc` and
-  `docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD> -x "sofia profile external rescan"`.
+  `docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD> -x "sofia profile external rescan"`
+  (`<ESL_PASSWORD>` is that line's value in `.env`).
 
 ## Test numbers and the carrier's own limits
 

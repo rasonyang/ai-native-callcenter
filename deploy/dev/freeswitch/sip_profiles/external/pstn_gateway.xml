@@ -1,7 +1,9 @@
 <!--
   SPDX-License-Identifier: Apache-2.0
 
-  The simulated PSTN trunk.
+  The trunk gateway (the release bundle ships this file as
+  freeswitch/examples/pstn_gateway.xml; deploy/carrier.md). On the development
+  machine the peer is a simulator.
 
   An IP trunk in both directions: we never register and the peer never
   challenges us, so the gateway exists only to name a destination address for
