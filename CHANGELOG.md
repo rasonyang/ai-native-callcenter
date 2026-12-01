@@ -84,10 +84,7 @@ carries the one-line installer's files.
   `prune` job keeps the newest two of each so they do not crowd the
   repository's cache limit. The `e2e` job no longer runs `go test -race
   ./internal/e2e/` a second time (the `go` job runs that package, with the
-  same tags) and builds its application image with BuildKit against the layer
-  cache `image.yml` writes from `main`, writing none; `make e2e-up` on a
-  developer's machine still builds with `docker compose build`
-  (`E2E_APP_IMAGE`, `deploy/e2e/README.md`). The `go` job runs `go test -race
+  same tags). The `go` job runs `go test -race
   -count=1 -json`, keeps the log as readable as before, puts the 40 slowest
   tests and every package's time and test counts in the job summary
   (`scripts/testsummary`) and uploads the JSON as `go-test-json` for 14 days.

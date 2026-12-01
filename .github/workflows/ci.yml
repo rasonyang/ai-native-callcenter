@@ -352,11 +352,6 @@ jobs:
       - run: scripts/prune-gha-cache.sh gobuild-ci-database- 2
       - run: scripts/prune-gha-cache.sh gobuild-ci-rest- 2
       - run: scripts/prune-gha-cache.sh gomod- 2
-      # The one build cache this workflow wrote before it was split, keyed
-      # gobuild-ci-Linux-X64-<sha>. No job restores it any more, so delete
-      # what is left; remove this line once a main run has done it (GitHub
-      # would drop the entries after seven days unused in any case).
-      - run: scripts/prune-gha-cache.sh gobuild-ci-Linux- 0
 
   web:
     name: web
