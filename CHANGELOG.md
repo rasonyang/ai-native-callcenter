@@ -34,9 +34,16 @@ carries the one-line installer's files.
 
 ### Upgrade notes
 
-- Nothing to do. A stack with a hand-written carrier override keeps working:
-  the entry in `COMPOSE_FILE` now survives `--upgrade`. To move to the shipped
-  overlay, follow `deploy/carrier.md` and drop the override.
+- A stack without a carrier has nothing to do.
+- **A stack with a hand-written carrier override: check where its files are
+  before the next rerun or upgrade of the installer.** The override's entry in
+  `COMPOSE_FILE` now survives a rerun, `--external-ip` and `--upgrade`. Its
+  files do not if they were put under `freeswitch/` in the install directory
+  (a gateway file in `freeswitch/external/`, a trunk rule in
+  `freeswitch/dialplan/`): the installer removes from that directory whatever
+  the bundle does not carry, as it did before this release. Move to the
+  shipped overlay first (`deploy/carrier.md`: the files go in `carrier/`, the
+  settings in `.env`) and drop the hand-written override.
 
 ## v0.9.3 - 2026-12-01
 
