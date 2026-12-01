@@ -99,6 +99,15 @@ carries the one-line installer's files.
   state; the check `smoke and campaign` no longer exists, and a failed job
   uploads `e2e-run-<job>`. `make e2e-up` and the `make e2e-*` targets work as
   before.
+- **The Go tests of CI run in parallel jobs** (#755). The `go` check is gone:
+  `go checks` (build, sqlc, vet, formatting, the allocation benchmarks, and a
+  check that the shards below cover every package exactly once) and
+  `go (dialer)`, `go (database)` and `go (rest)`, each with its own PostgreSQL
+  and its own build cache, upload `go-test-json-<shard>` in place of
+  `go-test-json`. `scripts/gotestshards` names the shards; a new package
+  lands in `rest` without a workflow edit. The dialer's in-memory capacity
+  and provider simulations run as parallel subtests, with the same seeds,
+  durations and thresholds.
 - **Deployment guides corrected after a live host** (#762). The preflight
   sentence in `deploy/README.md` says the 4 CPUs and 4 GiB minimum is the
   macOS runtimes' and that the installer checks neither on Linux; the Linux
