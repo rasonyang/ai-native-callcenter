@@ -48,6 +48,9 @@ trap cleanup EXIT
 "$root/scripts/release-bundle.sh" "$tag" "$work/assets"
 (cd "$work/assets" && sha256sum -c checksums.txt)
 
+sudo docker volume ls -q | sort >"$work/volumes.before"
+sudo docker volume ls -q --filter label=com.docker.volume.anonymous | sort >"$work/anon.before"
+
 # The bundle comes from the directory just built: the GitHub release that
 # would serve it does not exist yet. pipefail is not POSIX, so the installer's
 # status is carried through a file.
@@ -67,3 +70,25 @@ if grep -E '^FAIL ' "$log"; then
     die "a check reported FAIL"
 fi
 printf 'installer-smoke: %s installed and aicc doctor passed\n' "$tag"
+
+# No volume the stack did not name (#763): the running stack holds no anonymous
+# volume, and after --uninstall and --uninstall --purge the host's volumes are
+# what they were before the install. The comparison is against the list taken
+# first, so volumes of other software on a shared runner do not count.
+after=$work/volumes.after
+sudo docker volume ls -q --filter label=com.docker.volume.anonymous | sort >"$work/anon.up"
+comm -13 "$work/anon.before" "$work/anon.up" >"$after"
+if [ -s "$after" ]; then
+    cat "$after" >&2
+    die "the running stack created anonymous volumes (listed above)"
+fi
+sudo sh "$work/assets/install.sh" --uninstall --yes >&2
+sudo sh "$work/assets/install.sh" --uninstall --purge --yes >&2
+installed=0
+sudo docker volume ls -q | sort >"$work/volumes.end"
+comm -13 "$work/volumes.before" "$work/volumes.end" >"$after"
+if [ -s "$after" ]; then
+    cat "$after" >&2
+    die "the volumes above remain after --uninstall --purge"
+fi
+printf 'installer-smoke: no volume left behind after --uninstall --purge\n'

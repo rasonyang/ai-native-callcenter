@@ -21,6 +21,10 @@ services:
     # and lua-role, and is multi-arch.
     image: postgres:18
     entrypoint: ["sleep", "infinity"]
+    # postgres:18 declares VOLUME /var/lib/postgresql; this container only
+    # sleeps, so a tmpfs keeps Docker from giving it an anonymous volume.
+    tmpfs:
+      - /var/lib/postgresql
     init: true
     restart: unless-stopped
     depends_on:

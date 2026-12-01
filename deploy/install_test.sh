@@ -691,5 +691,108 @@ EXTERNAL_IP=192.0.2.1
 final_output >"$TMP/output-lan-again.txt"
 ok 'final_output: a LAN address is still the URL and the Allow Sites entry' grep -q 'add 192.0.2.1 in' "$TMP/output-lan-again.txt"
 
+# ----------------------------------------------- anonymous volumes ----
+
+A64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+B64=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+C64=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+# Three containers of the stack, as `docker inspect` reports them: the one-shot
+# job and the switch each with an anonymous volume, postgres with a named one
+# at the same path as the job's, and the switch's log volume anonymous at a
+# path the installer does not own.
+anon_stub() {
+    # shellcheck disable=SC2317
+    dc() { printf '%s\n' c-job c-fs c-pg; }
+    # shellcheck disable=SC2317
+    docker() {
+        case "$*" in
+        *Config.Image*)
+            case $4 in c-fs) echo example/fs:v1 ;; *) echo example/pg:18 ;; esac
+            ;;
+        inspect*)
+            case $4 in
+            c-job) printf '%s /var/lib/postgresql\n' "$A64" ;;
+            c-fs) printf '%s /usr/local/freeswitch/storage\nfs-db /usr/local/freeswitch/db\n%s /usr/local/freeswitch/log\n' "$B64" "$C64" ;;
+            c-pg) printf 'aicc_postgres-data /var/lib/postgresql\n' ;;
+            esac
+            ;;
+        esac
+    }
+}
+anon_got=$( (anon_stub; anon_volumes_of_stack) )
+eq 'anon volumes: the job and the switch storage are found' "$anon_got" "$A64 /var/lib/postgresql example/pg:18
+$B64 /usr/local/freeswitch/storage example/fs:v1"
+case $anon_got in *"$C64"* | *aicc_postgres-data* | *fs-db*) _f=yes ;; *) _f=no ;; esac
+eq 'anon volumes: named volumes and other paths are never listed' "$_f" no
+anon_none=$( (
+    # shellcheck disable=SC2317
+    dc() { :; }
+    anon_volumes_of_stack
+) )
+eq 'anon volumes: no containers, nothing listed' "$anon_none" ''
+
+# reap: an empty switch storage goes, one with files stays and the note names
+# the move; the job's volume goes either way.
+reap_case() { # storage-empty(yes|no)
+    (
+        # shellcheck disable=SC2317
+        docker() {
+            case $1 in
+            volume)
+                case $2 in
+                inspect) return 0 ;;
+                rm) echo "rm $3" >>"$TMP/rm.log" ;;
+                esac
+                ;;
+            run) [ "$STORAGE_EMPTY" = yes ] ;;
+            esac
+        }
+        STORAGE_EMPTY=$1
+        reap_anon_volumes "$A64 /var/lib/postgresql example/pg:18
+$B64 /usr/local/freeswitch/storage example/fs:v1"
+    ) 2>&1
+}
+: >"$TMP/rm.log"
+reap_case yes
+reap_empty=$(cat "$TMP/rm.log")
+eq 'reap: the job volume and an empty storage volume are removed' "$reap_empty" "rm $A64
+rm $B64"
+: >"$TMP/rm.log"
+reap_note=$(reap_case no)
+reap_full=$(cat "$TMP/rm.log")
+case $reap_full in *"rm $A64"*) _f=yes ;; *) _f=no ;; esac
+eq 'reap: the job volume is removed beside a kept storage' "$_f" yes
+case $reap_full in *"rm $B64"*) _f=yes ;; *) _f=no ;; esac
+eq 'reap: a storage volume with files is not removed' "$_f" no
+case $reap_note in *"-v $B64:/from:ro -v aicc_fs-storage:/to"*) _f=yes ;; *) _f=no ;; esac
+eq 'reap: a kept storage volume gets its move command' "$_f" yes
+reap_gone=$( (
+    # shellcheck disable=SC2317
+    docker() { [ "$1 $2" = 'volume inspect' ] && return 1; echo "unexpected docker $*"; }
+    reap_anon_volumes "$A64 /var/lib/postgresql example/pg:18"
+) 2>&1)
+eq 'reap: a volume that no longer exists is skipped' "$reap_gone" ''
+reap_nothing=$( (
+    # shellcheck disable=SC2317
+    docker() { echo called; }
+    reap_anon_volumes ''
+) 2>&1)
+eq 'reap: an empty list does nothing' "$reap_nothing" ''
+
+# The purge's note: unattached anonymous volumes are reported, never removed.
+orphan_out=$( (
+    # shellcheck disable=SC2317
+    docker() { printf 'v1\nv2\n'; }
+    orphan_anon_note
+) 2>&1)
+case $orphan_out in *'2 unattached anonymous volume'*'left alone'*) _f=yes ;; *) _f=no ;; esac
+eq 'orphan note: counts the unattached anonymous volumes' "$_f" yes
+orphan_none=$( (
+    # shellcheck disable=SC2317
+    docker() { :; }
+    orphan_anon_note
+) 2>&1)
+eq 'orphan note: silent when there are none' "$orphan_none" ''
+
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]
