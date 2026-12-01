@@ -46,6 +46,10 @@ None of the stack's own ports (5060, 5066, 5080, 7443 on 127.0.0.2, 8080,
 20000-29999) is opened. FreeSBC's ports are free to choose; its media range
 must not overlap 20000-29999.
 
+The installer's port check compares addresses: FreeSBC listening on its own
+address (for example `127.0.0.3:5060`) does not stop a reinstall of the stack
+on `127.0.0.2`.
+
 ## 1. Move the switch to loopback
 
 Install as usual, then rerun the installer with the address:

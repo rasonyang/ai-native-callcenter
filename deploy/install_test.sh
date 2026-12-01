@@ -323,8 +323,57 @@ tcp   LISTEN 0      4096            [::]:5066         [::]:*
 udp   UNCONN 0      0          127.0.0.53%lo:53    0.0.0.0:*
 udp   UNCONN 0      0            0.0.0.0:20000     0.0.0.0:*
 udp   UNCONN 0      0            0.0.0.0:40000     0.0.0.0:*'
-eq 'ports in use' "$(linux_port_conflicts "$ss_out" | tr '\n' ' ')" 'tcp/5066 tcp/8080 udp/20000 '
+eq 'ports in use' "$(linux_port_conflicts "$ss_out" | tr '\n' ' ')" 'tcp/5066@* tcp/8080@* udp/20000@* '
 eq 'ports free' "$(linux_port_conflicts 'tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*')" ''
+
+# A stack on 127.0.0.2: the switch's ports bind that address, the web port, the
+# bot and 5066/7443 too, metrics/ESL/PostgreSQL loopback.
+LINUX_TCP_PORTS='8080 5060@127.0.0.2 5066@127.0.0.2 5080@127.0.0.2 7443@127.0.0.2 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 15432@127.0.0.1'
+LINUX_UDP_PORTS='5060@127.0.0.2 5080@127.0.0.2 6060 20000-25999@127.0.0.2 26000-29999@127.0.0.2'
+conflicts() { linux_port_conflicts "$1" | tr '\n' ' '; }
+eq 'sbc on another address' "$(conflicts 'udp UNCONN 0 0 127.0.0.3:5060 0.0.0.0:*')" ''
+eq 'wildcard 0.0.0.0' "$(conflicts 'udp UNCONN 0 0 0.0.0.0:5060 0.0.0.0:*')" 'udp/5060@* '
+eq 'wildcard star' "$(conflicts 'udp UNCONN 0 0 *:5060 *:*')" 'udp/5060@* '
+eq 'wildcard v6' "$(conflicts 'udp UNCONN 0 0 [::]:5060 [::]:*')" 'udp/5060@* '
+eq 'same address' "$(conflicts 'udp UNCONN 0 0 127.0.0.2:5060 0.0.0.0:*')" 'udp/5060@127.0.0.2 '
+eq 'tcp 5060 other address' "$(conflicts 'tcp LISTEN 0 4096 127.0.0.3:5060 0.0.0.0:*')" ''
+eq 'v6 specific address' "$(conflicts 'udp UNCONN 0 0 [2001:db8::1]:5060 [::]:*')" ''
+eq 'v4-mapped same address' "$(conflicts 'udp UNCONN 0 0 [::ffff:127.0.0.2]:5060 [::]:*')" 'udp/5060@127.0.0.2 '
+eq 'interface suffix other' "$(conflicts 'udp UNCONN 0 0 192.0.2.5%eth0:5060 0.0.0.0:*')" ''
+eq 'interface suffix same' "$(conflicts 'udp UNCONN 0 0 127.0.0.2%lo:5060 0.0.0.0:*')" 'udp/5060@127.0.0.2 '
+eq 'v6 interface suffix' "$(conflicts 'udp UNCONN 0 0 [fe80::1]%eth0:5060 [::]:*')" ''
+eq 'resolver stub' "$(conflicts 'udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*')" ''
+eq 'media range other address' "$(conflicts 'udp UNCONN 0 0 127.0.0.3:20100 0.0.0.0:*')" ''
+eq 'media range wildcard' "$(conflicts 'udp UNCONN 0 0 0.0.0.0:20100 0.0.0.0:*')" 'udp/20100@* '
+eq 'media range same address' "$(conflicts 'udp UNCONN 0 0 127.0.0.2:20100 0.0.0.0:*')" 'udp/20100@127.0.0.2 '
+eq 'web port wildcard bind, loopback listener' "$(conflicts 'tcp LISTEN 0 5 127.0.0.1:8080 0.0.0.0:*')" 'tcp/8080@127.0.0.1 '
+eq 'bot rtp on another address' "$(conflicts 'udp UNCONN 0 0 192.0.2.5:26500 0.0.0.0:*')" ''
+eq 'metrics on loopback' "$(conflicts 'tcp LISTEN 0 5 127.0.0.1:9090 0.0.0.0:*')" 'tcp/9090@127.0.0.1 '
+eq 'metrics port on another loopback address' "$(conflicts 'tcp LISTEN 0 5 127.0.0.3:9090 0.0.0.0:*')" ''
+eq 'metrics port on a LAN address' "$(conflicts 'tcp LISTEN 0 5 192.0.2.5:9090 0.0.0.0:*')" ''
+eq 'wss on a public address' "$(conflicts 'tcp LISTEN 0 4096 203.0.113.7:7443 0.0.0.0:*')" ''
+eq 'wss wildcard' "$(conflicts 'tcp LISTEN 0 4096 *:7443 *:*')" 'tcp/7443@* '
+eq 'wss same address' "$(conflicts 'tcp LISTEN 0 4096 127.0.0.2:7443 0.0.0.0:*')" 'tcp/7443@127.0.0.2 '
+eq 'ws other address' "$(conflicts 'tcp LISTEN 0 4096 203.0.113.7:5066 0.0.0.0:*')" ''
+eq 'bot rtp wildcard' "$(conflicts 'udp UNCONN 0 0 0.0.0.0:26500 0.0.0.0:*')" 'udp/26500@* '
+eq 'bot sip any address' "$(conflicts 'udp UNCONN 0 0 192.0.2.5:6060 0.0.0.0:*')" 'udp/6060@192.0.2.5 '
+# linux_port_specs: the strings the preflight builds.
+linux_port_specs 8080 15432 20000 25999 '' 127.0.0.2
+eq 'specs tcp' "$LINUX_TCP_PORTS" '8080 5060@127.0.0.2 5066@127.0.0.2 5080@127.0.0.2 7443@127.0.0.2 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 15432@127.0.0.1'
+eq 'specs udp' "$LINUX_UDP_PORTS" '5060@127.0.0.2 5080@127.0.0.2 6060 20000-25999@127.0.0.2 26000-29999@127.0.0.2'
+eq 'specs: sbc beside the switch' "$(conflicts 'udp UNCONN 0 0 127.0.0.3:5060 0.0.0.0:*')" ''
+linux_port_specs 9000 15433 30000 30999 192.0.2.9 192.0.2.5
+eq 'specs HTTP_BIND, range, port' "$LINUX_TCP_PORTS $LINUX_UDP_PORTS" '9000@192.0.2.9 5060@192.0.2.5 5066@192.0.2.5 5080@192.0.2.5 7443@192.0.2.5 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 15433@127.0.0.1 5060@192.0.2.5 5080@192.0.2.5 6060 30000-30999@192.0.2.5 26000-29999@192.0.2.5'
+linux_port_specs 8080 15432 20000 25999 0.0.0.0 ''
+eq 'specs without an address' "$LINUX_TCP_PORTS" '8080 5060 5066 5080 7443 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 15432@127.0.0.1'
+LINUX_TCP_PORTS='8080 5060@127.0.0.2 5066@127.0.0.2 5080@127.0.0.2 7443@127.0.0.2 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 15432@127.0.0.1'
+LINUX_UDP_PORTS='5060@127.0.0.2 5080@127.0.0.2 6060 20000-25999@127.0.0.2 26000-29999@127.0.0.2'
+# The switch's address unknown: a port without @ADDRESS is port-only.
+eq 'port only' "$(LINUX_UDP_PORTS='5060' conflicts 'udp UNCONN 0 0 127.0.0.3:5060 0.0.0.0:*')" 'udp/5060@127.0.0.3 '
+# This stack's own listeners (a rerun skips the check while it runs).
+eq 'own listeners' "$(conflicts 'tcp LISTEN 0 5 0.0.0.0:8080 0.0.0.0:*
+tcp LISTEN 0 5 127.0.0.2:5060 0.0.0.0:*
+udp UNCONN 0 0 127.0.0.2:5060 0.0.0.0:*')" 'tcp/5060@127.0.0.2 tcp/8080@* udp/5060@127.0.0.2 '
 
 # ---------------------------------------------------------------- .env ----
 

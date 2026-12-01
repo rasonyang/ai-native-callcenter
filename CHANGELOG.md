@@ -66,6 +66,12 @@ carries the one-line installer's files.
   mount a tmpfs there, `storage` is `fs-storage`, `make stack-config` fails if
   a service leaves a volume of its image unmounted, and the installer removes
   its own old anonymous volumes on upgrade and uninstall.
+- **The installer's port check no longer stops on a listener that does not
+  collide** (#766). It compared ports alone, so an edge SBC listening on
+  `127.0.0.3:5060` stopped a fresh install of a switch on `127.0.0.2` with
+  `PREFLIGHT_PORT_IN_USE`. On Linux it now compares addresses: a listener
+  counts when it is on a wildcard or on the address the stack binds that port
+  on, and the failure names the address that holds the port.
 
 ## v0.9.3 - 2026-12-01
 
