@@ -38,7 +38,8 @@ func TestColdStartPlansEveryRingingLegAsAnAnswerAndOverflowsNothing(t *testing.T
 }
 
 func TestAtAKnownTwentyPercentAnswerRateTheBotIsFilledAndOverflowStaysLow(t *testing.T) {
-	run := func(noOverdial bool) (util, overflow float64, attempts int, peak int) {
+	t.Parallel() // an in-memory simulation on its own fake clock and store: it shares nothing
+	run := func(t *testing.T, noOverdial bool) (util, overflow float64, attempts int, peak int) {
 		s := newSim(t, simSpec{capacity: 60, inboundReserve: 6, campaigns: 1,
 			rates: []func(time.Duration) float64{constRate(0.2)}, seed: 7, maxConcurrent: 1000, noOverdial: noOverdial})
 		s.run(8 * time.Minute) // warm-up: history builds, the bot fills
@@ -47,8 +48,12 @@ func TestAtAKnownTwentyPercentAnswerRateTheBotIsFilledAndOverflowStaysLow(t *tes
 		c := s.store.camps[0]
 		return s.utilisation(s.start.Add(40 * time.Minute)), s.overflowRate(c.ID), s.placements, s.peakInUse
 	}
-	base, baseOv, baseN, _ := run(true)
-	util, ov, n, peak := run(false)
+	// The two runs are independent simulations (own clock, store and generator).
+	var base, baseOv, util, ov float64
+	var baseN, n, peak int
+	inParallel(t,
+		func(t *testing.T) { base, baseOv, baseN, _ = run(t, true) },
+		func(t *testing.T) { util, ov, n, peak = run(t, false) })
 	t.Logf("no over-dial: utilisation %.3f overflow %.4f attempts %d", base, baseOv, baseN)
 	t.Logf("expected-answer: utilisation %.3f overflow %.4f attempts %d peak %d", util, ov, n, peak)
 	if n < 3000 {
@@ -89,6 +94,7 @@ func TestInboundHoldingEverythingOutsideTheReserveStopsCampaigns(t *testing.T) {
 // samples have replaced the stale history and the overflow rate is under the
 // tighten rate again, the estimate is back.
 func TestOverflowAboveTheStopRateFallsBackAndRecovers(t *testing.T) {
+	t.Parallel() // an in-memory simulation on its own fake clock and store: it shares nothing
 	stale := func(uuid.UUID) []campaign.Outcome {
 		h := make([]campaign.Outcome, 200)
 		for i := range h {
@@ -133,6 +139,7 @@ func TestOverflowAboveTheStopRateFallsBackAndRecovers(t *testing.T) {
 }
 
 func TestTwoCampaignsWithDifferentRatesShareTheBotWithoutOverflow(t *testing.T) {
+	t.Parallel() // an in-memory simulation on its own fake clock and store: it shares nothing
 	s := newSim(t, simSpec{capacity: 60, inboundReserve: 6, campaigns: 2,
 		rates: []func(time.Duration) float64{constRate(0.1), constRate(0.5)}, seed: 5, maxConcurrent: 1000})
 	s.run(8 * time.Minute)
@@ -195,6 +202,7 @@ func TestASynchronousLineLimitErrorVoidsTheAttempt(t *testing.T) {
 // The answer rate moves while the campaign runs: the estimate follows it, in
 // both directions, without a burst of overflow.
 func TestAnAnswerRateThatShiftsMidRunIsFollowedWithoutOverflow(t *testing.T) {
+	t.Parallel() // an in-memory simulation on its own fake clock and store: it shares nothing
 	shift := func(since time.Duration) float64 {
 		switch {
 		case since < 15*time.Minute:
