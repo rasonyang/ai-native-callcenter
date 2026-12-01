@@ -198,3 +198,25 @@ func TestExpectedOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestRingSecMatches(t *testing.T) {
+	for _, tc := range []struct {
+		simMs   float64
+		ringSec int
+		want    bool
+	}{
+		{22999, 22, true}, {22999, 23, true}, // the switch may read it either side of 23 s
+		{23000, 22, true}, {23000, 23, true},
+		{23004, 22, true}, {23004, 23, true}, // seen on CI: 22 against 23004 and 23006 ms
+		{23006, 22, true},
+		{23499, 23, true}, {23499, 22, false}, // 22 needs the switch to read under 23 s: 0.5 s off
+		{23004, 21, false}, {23004, 25, false}, {23004, 24, false},
+		{22999, 21, false}, {22999, 24, false},
+		{23004, 0, false},
+	} {
+		got, rule := ringSecMatches(tc.ringSec, tc.simMs)
+		if got != tc.want {
+			t.Errorf("ringSecMatches(%d, %.0f ms) = %v, want %v (%s)", tc.ringSec, tc.simMs, got, tc.want, rule)
+		}
+	}
+}
