@@ -85,10 +85,35 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Caches as in ci.yml (see there for why setup-go's is off). This job
+      # compiles the harness binaries and the campaign test binary with
+      # CGO_ENABLED=0 -trimpath, objects the race build of the ci job never
+      # makes, so its build cache has a key of its own. Modules are ci's
+      # entry, restored and never saved from here.
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+
+      - name: Go cache directories
+        id: gocache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Go module cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-
 
       # The harness's own unit tests are not run here: ci's `go test -race
       # ./...` runs the same package with the same tags. The only files of
@@ -122,6 +147,16 @@ jobs:
       - name: Start the environment
         id: up
         run: make e2e-up
+
+      # The harness is compiled by now; save before the cases, so a failing
+      # case does not lose it. Main only (a pull request's entry is unreadable
+      # by any other run).
+      - name: Save the Go build cache
+        if: steps.up.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
       - name: Smoke
         run: make e2e-smoke
@@ -193,3 +228,20 @@ jobs:
       - name: Tear down
         if: always()
         run: make e2e-down
+
+  # Keeps the newest two Go build caches of this workflow (ci.yml's prune job
+  # says why).
+  prune:
+    name: prune Go caches
+    needs: smoke
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/prune-gha-cache.sh gobuild-e2e- 2

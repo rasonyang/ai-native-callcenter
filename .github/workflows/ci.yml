@@ -65,10 +65,46 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # setup-go's own cache is off: its key hashes go.sum alone, so the one
+      # entry written on the day it was first saved was restored by every run
+      # and never saved again, and the build cache it held went stale as the
+      # code moved (#755). The two caches below replace it. A pull request
+      # restores what main saved last and saves nothing (a pull request's
+      # cache is unreadable by any other, and its entries only crowd the
+      # repository's 10 GB limit); main saves at the end of a green run and
+      # the `prune` job keeps the newest two of each.
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+
+      - name: Go cache directories
+        id: gocache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      # Keyed on go.sum, as setup-go keyed it; a changed go.sum starts from
+      # the newest entry and downloads only the difference.
+      - name: Go module cache
+        id: gomod
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      # One key per commit, so the newest entry of main is always the fallback.
+      # The Go build cache is content-addressed: a restored object is used
+      # only when its inputs match, and the go command drops entries unused
+      # for five days, so an old entry never makes a result wrong or grows
+      # without bound.
+      - name: Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: gobuild-ci-${{ runner.os }}-${{ runner.arch }}-
 
       # The SPA is embedded with `go:embed all:dist`, and the placeholder in
       # web/dist keeps that compilable without a frontend build. Nothing here
@@ -156,6 +192,42 @@ jobs:
           if grep -E '^Benchmark' /tmp/bench.txt | grep -vE '[[:space:]]0 allocs/op'; then
             echo "a hot-path benchmark allocates; see 06 §7 L1"; exit 1
           fi
+
+      # Main only, after a green run: the build cache now holds every object
+      # of the race build, the vet and the benchmarks, and the module cache
+      # every module of this go.sum.
+      - name: Save the Go module cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+
+      - name: Save the Go build cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # Every save above adds an entry; GitHub evicts the least recently used one
+  # only once the repository passes 10 GB, and image.yml keeps about 1 GB of
+  # buildkit blobs there too. Keep the newest two of each Go cache instead.
+  prune:
+    name: prune Go caches
+    needs: go
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/prune-gha-cache.sh gobuild-ci- 2
+      - run: scripts/prune-gha-cache.sh gomod- 2
 
   web:
     name: web
