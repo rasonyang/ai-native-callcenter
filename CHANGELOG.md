@@ -5,7 +5,7 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
-## Unreleased
+## v0.9.3 - 2026-12-01
 
 ### Upgrade notes
 
@@ -80,6 +80,33 @@ carries the one-line installer's files.
   `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` redials these numbers
   too, where the same assistant will most likely answer again.** No setting,
   flow field or migration change.
+- Settings, release-wide: two added, `AICC_LEAD_JUDGE_INTENTS` (default
+  `HIGH`, #723) and `AICC_PROVIDER_DIAL_TIMEOUT` (default `3s`, #240), both
+  above. None removed. The one default that changes what a deployment sees is
+  `AICC_LEAD_JUDGE_INTENTS`: `MEDIUM` leads are no longer judged unless it
+  lists them. One migration, 00053 (#664), above.
+- Metrics, release-wide: new `aicc_bot_tool_talk_total` (#623),
+  `aicc_bot_phase_preamble_total` (#739) and
+  `aicc_bot_assistant_shape_calls_total` (#743);
+  `aicc_bot_machine_answered_calls_total` gains the `category`
+  `CUSTOMER_PLAYING_ASSISTANT`, `aicc_bot_lead_guard_total` the `reason`
+  `ASSISTANT_SHAPE`, and `aicc_campaign_attempts_total` the `outcome`
+  `MACHINE_ANSWERED`. No metric removed or renamed.
+- API contract, the whole release: additive only, and no stored flow needs a
+  change. `make api-breaking BASE=v0.9.2` reports no breaking change: 0 errors
+  and 22 warnings, every one `response-property-enum-value-added` for
+  `MACHINE_ANSWERED` (on the outcome fields and in `retryPolicy.retryOutcomes`
+  and `retryPolicy.intervalSec` of the campaign operations). `oasdiff
+  changelog` against v0.9.2 lists 6 info-level changes besides:
+  `MACHINE_ANSWERED` in the request bodies of `POST /campaigns` and
+  `PATCH /campaigns/{campaignId}` and in the `outcome` and `lastOutcome` query
+  parameters. A client that switches over `CampaignOutcome` or
+  `CampaignRetryOutcome` must handle the new value.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` differs from v0.9.2, so it is v0.9.2's
+  FreeSWITCH v1.11.4 build under the new tag, and a native switch needs
+  nothing copied in and no `reloadxml`.
 
 ### Added
 
@@ -116,7 +143,8 @@ carries the one-line installer's files.
   given (the budget once per step, so twice the setting), warns
   (`PROVIDER_SESSION_SLOW`) when it took more than half of that, and names the
   setting when it failed on time. A longer budget is longer silence before
-  the greeting when the provider is slow: up to twice the setting.
+  the greeting when the provider is slow: up to twice the setting (thanks
+  @KainanP).
 
 - **`global.isOfferInOpening`: no lead before the opening is heard** (#715).
   A flow whose opening line carries the offer says so, and a tool call that
@@ -317,6 +345,25 @@ carries the one-line installer's files.
   turns by verdict (`DROPPED`, `MISSED`, `CONTAINED` for such words among
   others). Not reproduced on the development stack; the new wording and the
   drop are not yet verified on a live call.
+
+### Docs and CI
+
+- **One host with FreeSBC at the edge is documented**
+  (`deploy/single-host-sbc.md`): the stack and FreeSBC on one cloud host
+  behind a 1:1 NAT with the switch on `127.0.0.2`, the layout, the ports to
+  open, the gateway values, the `.env` lines a browser phone needs and a table
+  of checks. The installer's closing message for a switch on a loopback
+  address now prints the host's inferred address for the web interface and
+  the browser phone's `SIP_WSS_URL` line, instead of a loopback web address
+  and an Allow Sites step for it; other addresses print what they
+  did before (#727).
+- The end-to-end workflow runs the carrier-timeout, frequency and daily-cap
+  cases in CI, after the caller-first case, and the cases' README no longer
+  says each needs a fresh `make e2e-up` (#590, #681). Thanks @sanketpatel32.
+- CI's `Test` step runs PostgreSQL without durability (`fsync`,
+  `synchronous_commit` and `full_page_writes` off, read back before the tests
+  start) and keeps the pinned sqlc binary between runs; `make sqlc-check`
+  still refuses any other version (#755, #756).
 
 ## v0.9.2 - 2026-11-25
 
