@@ -180,8 +180,37 @@ jobs:
             test "$value" = off
           done
 
+      # The run is kept as `go test -json`, which carries every test's time
+      # (#755): scripts/testsummary prints into the log what plain go test
+      # prints (a package's `ok` line, and the output of its failing tests),
+      # the next step puts the slowest tests and every package's time in the
+      # job summary, and the JSON is an artifact for a closer look. The step
+      # fails as go test does (pipefail); the tool never decides the result.
+      # -count=1 keeps every test running on every run: with the build cache
+      # restored, go test would otherwise answer an unchanged package from its
+      # cached result, which no database test should be allowed to do here,
+      # and the summary would show 0.00 s for it.
       - name: Test
-        run: go test -race ./...
+        run: |
+          set -o pipefail
+          go build -o "$RUNNER_TEMP/testsummary" ./scripts/testsummary
+          go test -race -count=1 -json ./... | tee "$RUNNER_TEMP/test.json" | "$RUNNER_TEMP/testsummary" log
+
+      - name: Slowest tests
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/test.json" ] && [ -x "$RUNNER_TEMP/testsummary" ]; then
+            "$RUNNER_TEMP/testsummary" summary -n 40 "$RUNNER_TEMP/test.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-test-json
+          path: ${{ runner.temp }}/test.json
+          retention-days: 14
+          if-no-files-found: ignore
 
       # The per-frame paths must not allocate. A regression here is invisible
       # at one call and fatal at two hundred.
