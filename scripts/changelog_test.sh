@@ -157,5 +157,17 @@ frag 5.fixed.md '- Entry.'
 frag 5.fixed.x.md '- Entry.'
 rejects "check names a malformed suffix" "5.fixed.x.md" sh "$script" check
 
+fresh allsections
+frag 1.ci.md '- Ci.'
+frag 1.removed.md '- Removed.'
+frag 1.fixed.md '- Fixed.'
+frag 1.changed.md '- Changed.'
+frag 1.added.md '- Added.'
+frag 1.breaking.md '- Breaking.'
+frag 1.upgrade.md '- Upgrade.'
+frag 1.security.md '- Security.'
+eq "the eight sections in release order" "$(sh "$script" preview | grep '^### ' | tr '\n' '|')" \
+	"### Security|### Upgrade notes|### Breaking (API)|### Added|### Changed|### Fixed|### Removed|### Docs and CI|"
+
 printf '\n%s tests, %s failed\n' "$tests" "$failures"
 [ "$failures" -eq 0 ]

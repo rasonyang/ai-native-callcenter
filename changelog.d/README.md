@@ -15,15 +15,18 @@ changelog.d/<number>.<section>.<n>.md
 
 - `<number>` is the issue the change belongs to; the pull request number only
   when there is no issue.
-- `<section>` is one of the five below. A release prints them in this order and
+- `<section>` is one of the eight below. A release prints them in this order and
   leaves out the ones with no fragment.
 
   | Section | Heading |
   | --- | --- |
+  | `security` | Security |
   | `upgrade` | Upgrade notes |
+  | `breaking` | Breaking (API) |
   | `added` | Added |
   | `changed` | Changed |
   | `fixed` | Fixed |
+  | `removed` | Removed |
   | `ci` | Docs and CI |
 
 - A second fragment of the same issue in the same section takes a number:

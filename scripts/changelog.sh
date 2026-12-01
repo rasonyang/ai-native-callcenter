@@ -20,14 +20,17 @@ dir=${CHANGELOG_DIR:-$root/changelog.d}
 file=${CHANGELOG_FILE:-$root/CHANGELOG.md}
 
 # Section suffixes in the order a release prints them, and their headings.
-sections="upgrade added changed fixed ci"
+sections="security upgrade breaking added changed fixed removed ci"
 
 heading() {
 	case "$1" in
+	security) echo "Security" ;;
 	upgrade) echo "Upgrade notes" ;;
+	breaking) echo "Breaking (API)" ;;
 	added) echo "Added" ;;
 	changed) echo "Changed" ;;
 	fixed) echo "Fixed" ;;
+	removed) echo "Removed" ;;
 	ci) echo "Docs and CI" ;;
 	esac
 }
