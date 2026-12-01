@@ -42,6 +42,24 @@ account that opens it answers for every line and every claim in it.
   it, write that under its own heading. A pull request that states its gaps is
   reviewed sooner than one that reads as complete and is not.
 
+## Changelog entries
+
+A pull request that changes behaviour adds its entry as one file in
+`changelog.d/`, named `<issue>.<section>.md` (the pull request number when
+there is no issue; `upgrade`, `added`, `changed`, `fixed` or `ci`;
+`changelog.d/README.md` has the details), and never edits `CHANGELOG.md`.
+Different pull requests add different files, so they do not conflict.
+`make changelog-preview` prints what is pending and `make changelog-check`
+validates the files; `make lint` and the `changelog` workflow run the check.
+
+The release step is part of the `release: prepare vX.Y.Z` commit: run
+`scripts/changelog.sh release vX.Y.Z`. It writes `## vX.Y.Z - <date>` above the
+previous release in `CHANGELOG.md` (the date defaults to today, UTC; pass one
+as a second argument to change it) and deletes the fragments. It refuses when
+there are no fragments, when the section already exists, or when the check
+fails. `scripts/release-notes.sh` reads the section from `CHANGELOG.md` as
+before.
+
 ## Integrations live outside the tree
 
 This repository is a call center: telephony, queues, the AI leg, the product

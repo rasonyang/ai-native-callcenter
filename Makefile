@@ -230,6 +230,23 @@ lint: ## Vet Go code and lint the frontend
 	gofmt -l . | grep -v node_modules && exit 1 || true
 	cd $(WEB) && npx oxlint .
 	scripts/check-web-lockfile.sh
+	$(MAKE) changelog-check
+
+.PHONY: changelog-preview
+changelog-preview: ## Print the pending changelog entries assembled from changelog.d/
+	@scripts/changelog.sh preview
+
+.PHONY: changelog-check
+changelog-check: ## Check changelog.d/ fragments and that CHANGELOG.md has no Unreleased section
+	@scripts/changelog.sh check
+
+.PHONY: changelog-test
+changelog-test: ## Unit-test scripts/changelog.sh (shellcheck, then scripts/changelog_test.sh)
+	@command -v shellcheck >/dev/null 2>&1 || { \
+	  echo "changelog-test: shellcheck is not installed (apt-get install shellcheck, or brew install shellcheck)" >&2; \
+	  exit 1; }
+	shellcheck -s sh scripts/changelog.sh scripts/changelog_test.sh
+	sh scripts/changelog_test.sh
 
 .PHONY: web-lock-fix
 web-lock-fix: ## Point web/package-lock.json back at registry.npmjs.org after an install behind a mirror (#525)

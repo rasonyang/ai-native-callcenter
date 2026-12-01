@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The changelog fragments: `make changelog-check` (every file under
+# changelog.d/ is named and filled as changelog.d/README.md says, and
+# CHANGELOG.md has no Unreleased section) and `make changelog-test` (the unit
+# test of scripts/changelog.sh). ci.yml ignores Markdown-only changes, and a
+# fragment is one, so it has a workflow of its own.
+name: changelog
+
+on:
+  pull_request:
+    paths:
+      - 'changelog.d/**'
+      - 'CHANGELOG.md'
+      - 'scripts/changelog.sh'
+      - 'scripts/changelog_test.sh'
+      - 'scripts/release-notes.sh'
+      - 'Makefile'
+      - '.github/workflows/changelog.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'changelog.d/**'
+      - 'CHANGELOG.md'
+      - 'scripts/changelog.sh'
+      - 'scripts/changelog_test.sh'
+      - 'scripts/release-notes.sh'
+      - 'Makefile'
+      - '.github/workflows/changelog.yml'
+
+concurrency:
+  group: changelog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # shellcheck is on the hosted runner image.
+      - name: make changelog-check changelog-test
+        run: make changelog-check changelog-test
