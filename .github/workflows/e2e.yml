@@ -14,6 +14,14 @@
 # frequency window of issue #578 and the day's dial cap of issue #577; and the
 # call assistant that plays the customer of issue #743.
 #
+# The cases run in three jobs, each in an environment of its own on its own
+# runner (the jobs cannot collide: no port is published and the project name
+# is per checkout). They share no state: every case restarts the callee
+# simulator, publishes its own flow and DID under a random number, keeps to a
+# number range of its own and reads the application's and the provider mock's
+# counters as differences (deploy/e2e/README.md). The split is by duration:
+# the daily dial cap alone waits about four minutes by design.
+#
 # Path-filtered to what can break an outbound call. The application is built
 # from the checkout; the switch image is the published one the base compose
 # file pins, pulled and never built here.
@@ -78,10 +86,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  smoke:
-    name: smoke and campaign
+  e2e:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      # One job's failure must not hide the others' results.
+      fail-fast: false
+      matrix:
+        include:
+          # About four minutes of designed waiting: the case is the job.
+          - name: daily cap
+            slug: daily-cap
+            targets: e2e-dailycap
+          - name: smoke, campaign, capacity
+            slug: core
+            targets: e2e-smoke e2e-campaign e2e-capacity
+            # The harness is compiled the same way in every job: one of them
+            # saves the build cache, so main does not save it three times.
+            save_cache: true
+          - name: caller-first, assistant, carrier timeout, frequency
+            slug: other
+            targets: e2e-callerfirst e2e-assistant e2e-carrier-timeout e2e-frequency
     steps:
       - uses: actions/checkout@v7
 
@@ -176,68 +202,43 @@ jobs:
 
       # The harness is compiled by now; save before the cases, so a failing
       # case does not lose it. Main only (a pull request's entry is unreadable
-      # by any other run).
+      # by any other run), and from one job of the matrix only: the key is the
+      # commit's, so a second save of it would only be refused.
       - name: Save the Go build cache
-        if: steps.up.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.up.outcome == 'success' && matrix.save_cache && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.gocache.outputs.build }}
           key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-      - name: Smoke
-        run: make e2e-smoke
-
-      # Runs on the same environment, also when the smoke failed: the two
-      # are independent, and both results are worth having from one build.
-      # About a minute and a half (a retry is at least 60 s away), plus the
-      # wait for the application's counters before the invariants.
-      - name: Campaign tests
+      # The job's cases, one after another on this environment, in the order
+      # of the matrix entry. Each runs even when an earlier one failed (they
+      # are independent, and every result is worth having from one build);
+      # the step fails if any did. Durations are in the log and the job
+      # summary.
+      - name: Run the cases
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-campaign
-
-      # K1 (overflow) and K2 (DID line limit), on the same environment, each
-      # after recreating the application with its settings; about a minute.
-      - name: Capacity tests
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-capacity
-
-      # Four AI outbound calls on a flow that listens first (#594), about a
-      # minute: a greeting at 800 ms, at 2.6 s, none, and a late one.
-      - name: Caller-first tests
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-callerfirst
-
-      # A Chinese campaign of two calls (#743): a scripted callee that repeats
-      # a question word for word, which the platform must end early without a
-      # lead, and a control that rewords it and runs to its own 80 s BYE.
-      # About a minute and a half.
-      - name: Call-assistant test
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-assistant
-
-      # The carrier's own refusal (#576): the callee rings 25 s, then answers
-      # 408; the attempt ends NO_ANSWER with the 180-to-408 ringSec and
-      # tech.sipStatus 408, spending one of maxAttempts. About half a minute.
-      - name: Carrier-timeout test
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-carrier-timeout
-
-      # Two campaigns in a row on a listed test number under a 24 h frequency
-      # window (#578). The case recreates the application with the window and
-      # recreates it on the defaults again, so it runs on this environment —
-      # what a repeat run of the case itself needs a fresh environment for is
-      # the window's 24 h hold on the case's numbers. About a quarter of a
-      # minute.
-      - name: Frequency-window test
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-frequency
-
-      # One number dialled to the day's cap of 3 and no further (#577), with
-      # the application recreated under the cap and restored after; about
-      # four minutes.
-      - name: Daily dial cap test
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-dailycap
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          failed=""
+          {
+            echo "| case | seconds | result |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for target in $TARGETS; do
+            echo "::group::make $target"
+            t0=$SECONDS
+            if make "$target"; then result=passed; else result=FAILED; failed="$failed $target"; fi
+            elapsed=$((SECONDS - t0))
+            echo "::endgroup::"
+            echo "$target: $result in $elapsed s"
+            echo "| $target | $elapsed | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi
 
       # The run directory holds the simulator's record, the CDRs, the smoke
       # summary, the campaign report with its failure bundles, the capacity
@@ -247,7 +248,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-run
+          name: e2e-run-${{ matrix.slug }}
           path: bin/e2e/*/run
           if-no-files-found: warn
 
@@ -259,7 +260,7 @@ jobs:
   # says why).
   prune:
     name: prune Go caches
-    needs: smoke
+    needs: e2e
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

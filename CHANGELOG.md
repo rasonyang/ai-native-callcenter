@@ -91,6 +91,14 @@ carries the one-line installer's files.
   -count=1 -json`, keeps the log as readable as before, puts the 40 slowest
   tests and every package's time and test counts in the job summary
   (`scripts/testsummary`) and uploads the JSON as `go-test-json` for 14 days.
+- **The end-to-end cases run in three parallel jobs** (#755). `e2e (daily
+  cap)`, `e2e (smoke, campaign, capacity)` and `e2e (caller-first, assistant,
+  carrier timeout, frequency)` each build the application image and start an
+  environment of their own, so the run takes as long as the longest job
+  instead of the sum of all the cases. The cases are unchanged and share no
+  state; the check `smoke and campaign` no longer exists, and a failed job
+  uploads `e2e-run-<job>`. `make e2e-up` and the `make e2e-*` targets work as
+  before.
 - **Deployment guides corrected after a live host** (#762). The preflight
   sentence in `deploy/README.md` says the 4 CPUs and 4 GiB minimum is the
   macOS runtimes' and that the installer checks neither on Linux; the Linux
