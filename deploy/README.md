@@ -53,7 +53,16 @@ with `docker manifest inspect`, which does not use the daemon's
 warns, and checks the architecture after the pull instead; a tag the registry
 says does not exist still stops it), no other stack named
 `aicc`, the stack's ports free, and on Linux an active ufw or firewalld
-allowing the stack's ports ([Ports and firewall](#ports-and-firewall)).
+allowing the stack's ports ([Ports and firewall](#ports-and-firewall)). On
+Linux a port counts as taken only by a listener that would collide with the
+stack: one on the wildcard (`0.0.0.0`, `[::]`) or on the address the stack
+binds that port on (the switch's SIP, 5066, 7443 and media ports and the bot's
+media ports on `FS_LOCAL_IP`, the metrics, ESL and PostgreSQL ports on
+`127.0.0.1`); the web port and the bot's SIP port bind the wildcard, so any
+listener on them counts. A
+listener on another address (an edge SBC on `127.0.0.3:5060` beside a switch
+on `127.0.0.2`) does not, and a failure names the address that holds the
+port.
 
 **What it asks, and what it works out itself:**
 

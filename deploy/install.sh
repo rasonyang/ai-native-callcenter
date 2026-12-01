@@ -240,17 +240,55 @@ random_secret() {
     printf '\n'
 }
 
-# linux_port_conflicts SS: host ports this stack binds that `ss -Hltnu`
-# already shows in use, as proto/port.
+# linux_port_specs HTTP_PORT PG_PORT RTP_START RTP_END HTTP_BIND LOCAL_IP: sets
+# LINUX_TCP_PORTS and LINUX_UDP_PORTS for linux_port_conflicts, each port with
+# the address the stack binds it on (compose.linux.yml, the sip profiles):
+# the switch's SIP, WS/WSS and media on FS_LOCAL_IP (sip-ip, rtp-ip, which the
+# 5066/7443 bindings follow); the bot's RTP on the address its INVITE was sent
+# to (internal/voice/uas.go allocateRTPPort), which is FS_LOCAL_IP; the web
+# port on HTTP_BIND; metrics, audio ingest, ESL and PostgreSQL on loopback.
+# Only the bot's SIP port (a wildcard socket) has no address. An empty
+# LOCAL_IP leaves its ports without one, so any listener on them collides.
+linux_port_specs() {
+    _ps_sw=${6:+@$6}
+    case ${5:-0.0.0.0} in 0.0.0.0 | '*' | '::') _ps_bind='' ;; *) _ps_bind=@$5 ;; esac
+    LINUX_TCP_PORTS="$1$_ps_bind 5060$_ps_sw 5066$_ps_sw 5080$_ps_sw 7443$_ps_sw 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 $2@127.0.0.1"
+    LINUX_UDP_PORTS="5060$_ps_sw 5080$_ps_sw 6060 $3-$4$_ps_sw 26000-29999$_ps_sw"
+}
+
+# linux_port_conflicts SS: the listeners in `ss -Hltnu` text that would collide
+# with what this stack binds, as proto/port@address (address as ss prints it,
+# `*` for any wildcard). LINUX_TCP_PORTS and LINUX_UDP_PORTS are lists of
+# PORT, PORT-PORT or either followed by @ADDRESS: the address the stack binds
+# the port on. Without @ADDRESS the stack binds the wildcard, so any listener
+# on the port collides. With one, a listener collides only when it is on a
+# wildcard (0.0.0.0, *, [::]) or on that very address; a listener on another
+# address (127.0.0.3 beside a stack on 127.0.0.2, an IPv6 address) does not.
 linux_port_conflicts() {
     printf '%s\n' "$1" | awk -v tcp="$LINUX_TCP_PORTS" -v udp="$LINUX_UDP_PORTS" '
-        BEGIN { nt = split(tcp, T, " "); nu = split(udp, U, " ") }
-        NF >= 5 {
-            p = $5; sub(/.*:/, "", p); p += 0
-            if ($1 == "tcp") for (i = 1; i <= nt; i++) if (p == T[i] + 0) hit["tcp/" p] = 1
-            if ($1 == "udp") for (i = 1; i <= nu; i++) {
-                n = split(U[i], r, "-"); lo = r[1] + 0; hi = (n > 1) ? r[2] + 0 : lo
-                if (p >= lo && p <= hi) hit["udp/" p] = 1
+        function load(list, kind,    n, i, f, a, r, m) {
+            n = split(list, f, " ")
+            for (i = 1; i <= n; i++) {
+                m = split(f[i], a, "@")
+                split(a[1], r, "-")
+                cnt++
+                K[cnt] = kind; LO[cnt] = r[1] + 0; HI[cnt] = (r[2] != "") ? r[2] + 0 : r[1] + 0
+                BIND[cnt] = (m > 1) ? a[2] : ""
+            }
+        }
+        function wild(a) { return a == "*" || a == "0.0.0.0" || a == "::" || a == "" }
+        BEGIN { load(tcp, "tcp"); load(udp, "udp") }
+        NF >= 5 && ($1 == "tcp" || $1 == "udp") {
+            l = $5
+            p = l; sub(/.*:/, "", p); p += 0
+            a = l; sub(/:[^:]*$/, "", a)
+            gsub(/[][]/, "", a)
+            sub(/%.*/, "", a)
+            sub(/^::[fF][fF][fF][fF]:/, "", a)
+            for (i = 1; i <= cnt; i++) {
+                if (K[i] != $1 || p < LO[i] || p > HI[i]) continue
+                if (BIND[i] == "" || wild(a) || a == BIND[i])
+                    hit[$1 "/" p "@" (wild(a) ? "*" : a)] = 1
             }
         }
         END { for (k in hit) print k }' | sort
@@ -761,12 +799,11 @@ preflight_ports() {
     _pp_re=$RTP_RANGE_END
     if [ "$OS" = linux ]; then
         _pp_pg=$(env_get "$ENV_FILE" PG_HOST_PORT)
-        LINUX_TCP_PORTS="$_pp_http 5060 5066 5080 7443 8090 9090 18021 ${_pp_pg:-15432}"
-        LINUX_UDP_PORTS="5060 5080 6060 $_pp_rs-$_pp_re 26000-29999"
+        linux_port_specs "$_pp_http" "${_pp_pg:-15432}" "$_pp_rs" "$_pp_re" "$(env_get "$ENV_FILE" HTTP_BIND)" "$LOCAL_IP"
         command -v ss >/dev/null 2>&1 || die "ss (iproute2) is needed to check ports"
         _pp_busy=$(linux_port_conflicts "$(ss -Hltnu 2>/dev/null)")
-        _pp_ports=$(printf '%s\n' "$_pp_busy" | sed 's|.*/||' | paste -s -d'|' -)
-        _pp_busy=$(printf '%s\n' "$_pp_busy" | paste -s -d' ' -)
+        _pp_ports=$(printf '%s\n' "$_pp_busy" | sed 's|@.*||; s|.*/||' | sort -u | paste -s -d'|' -)
+        _pp_busy=$(printf '%s\n' "$_pp_busy" | sed 's|@\(.*\)| (held on \1)|' | paste -s -d' ' -)
         _pp_fix="stop what holds them (sudo ss -Hltnup | grep -E ':($_pp_ports)[[:space:]]'), then rerun"
     else
         _pp_busy=''
@@ -946,9 +983,9 @@ preflight() {
     if [ "$OS" = macos ]; then preflight_macos_runtime; fi
     preflight_images
     preflight_collision
+    resolve_address
     preflight_ports
     preflight_firewall
-    resolve_address
 }
 
 # ---------------------------------------------------------------- inputs ----
