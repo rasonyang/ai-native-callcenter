@@ -4,7 +4,8 @@ This applies to a stack installed by [install.sh](one-line-installer.md), and to
 the compose stack in [the deployment guide](README.md). Paths are relative to
 the install directory (`/opt/aicc` on Linux, `~/.aicc` on macOS); in a checkout
 they are relative to `deploy/`. Everything below is in that directory: nothing
-is fetched from the repository.
+is fetched from the repository. Run the commands from that directory; on Linux
+it and its `.env` belong to root, so run them with `sudo`.
 
 The stack starts with a simulated public network: eighteen customer telephones
 any softphone can register as, and a dialplan that rings them when the
@@ -63,7 +64,9 @@ leaves them alone.
 
    With the overlay enabled and `PSTN_GATEWAY_HOST` or `PSTN_GATEWAY_PORT` unset,
    `docker compose` stops and says which one. With a file of step 1 missing it
-   stops naming the path; it never creates an empty one.
+   stops naming the path; it never creates an empty one. A start that stops
+   this way can leave the application's container removed: put the file back
+   and run `docker compose up -d` again.
 
 4. Start it. The switch is recreated, the application too if `AICC_OUTBOUND_ENDPOINT` changed:
 
@@ -77,6 +80,11 @@ leaves them alone.
    ```sh
    docker compose exec aicc aicc doctor --wait 5m --host-addrs <ip>
    ```
+
+   `<ip>` is the address the switch is on: the host's own address, or
+   `FS_EXTERNAL_IP` of `.env` where that was set (`127.0.0.0/8` in the
+   [single-host layout](single-host-sbc.md)). From a script, with no terminal,
+   it is `docker compose exec -T`.
 
    `outbound_gateway` passing means the switch has the gateway loaded and its
    status is not down. The example gateway sets no ping, so that status is UP
@@ -100,7 +108,8 @@ the running container.
   rung by number any more, and a mistyped number goes to the trunk. If you
   want your own narrower rule, edit `carrier/dialplan/00_pstn_gateway.xml`.
 - **A demo-seeded stack already has the example numbers** (95001 and the
-  others). To use one of them for a number your carrier gives you, edit the
+  others, and the `800555019x` toll-free ones). To use one of them for a
+  number your carrier gives you, edit the
   existing number (the Numbers page, or `PUT /dids/{didId}`): creating it again
   answers 409.
 - **A rerun or an upgrade of the installer** (plain, `--external-ip`,
@@ -119,7 +128,7 @@ the running container.
 
 A gateway the switch holds is not yet a gateway the application can place an AI
 outbound call through: `AICC_OUTBOUND_ENDPOINT` is the dial string it renders
-each number into, and it is a line in `deploy/.env`:
+each number into, and it is the line of `.env` that step 2 sets:
 
 ```ini
 AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
@@ -151,7 +160,8 @@ AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
   set. Setting the endpoint and then resuming is the whole recovery.
 - Recreate the application after changing it, and the switch after changing the
   gateway file: `docker compose up -d aicc` and
-  `docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD> -x "sofia profile external rescan"`.
+  `docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD> -x "sofia profile external rescan"`
+  (`<ESL_PASSWORD>` is that line's value in `.env`).
 
 ## Test numbers and the carrier's own limits
 
