@@ -291,9 +291,9 @@ func (s *Server) refuse(conn *websocket.Conn, seq int64, r Refusal) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _, _ = conn.ReadMessage()
+	s.refused.Add(1)
 	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(r.Code, r.Text),
 		time.Now().Add(2*time.Second))
-	s.refused.Add(1)
 	s.cfg.Log.Warn("mockprovider: session refused", "session", seq, "code", r.Code, "text", r.Text)
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	for {
