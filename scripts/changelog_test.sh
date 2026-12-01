@@ -115,7 +115,7 @@ eq "the earlier release is byte-identical" \
 	"$(sed -n '/^## v9\.9\.8/,$p' "$TMP/before.md" | cksum)"
 eq "the directory holds only the README" "$(find "$W/changelog.d" -mindepth 1 | sed 's|.*/||')" "README.md"
 want_notes=$(printf '%s\n' "$want")
-got_notes=$(cd "$W" && sh scripts/release-notes.sh v9.9.9 | awk '/^## The images$/ { exit } { print }' | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }')
+got_notes=$(cd "$W" && bash scripts/release-notes.sh v9.9.9 | awk '/^## The images$/ { exit } { print }' | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }')
 eq "release-notes.sh prints exactly the assembled section" "$got_notes" "$want_notes"
 
 # release refuses
