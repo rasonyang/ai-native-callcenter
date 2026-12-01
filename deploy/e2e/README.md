@@ -822,8 +822,9 @@ mock's counts moved, and, per call, its length and the leads read.
 | `e2e_calleesim.xml` | the rendered gateway file |
 | `calleesim-final.json` | the simulator's record at shutdown |
 
-CI (`.github/workflows/e2e.yml`) uploads this directory as an artifact when the
-job fails.
+CI (`.github/workflows/e2e.yml`) runs the cases in three jobs, each with an
+environment of its own, and uploads this directory as the artifact
+`e2e-run-<job>` when the job fails.
 
 ## Notes
 
