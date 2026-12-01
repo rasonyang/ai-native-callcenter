@@ -905,6 +905,9 @@ func TestAnEndpointQualifiedWithItsProfilePassesAndNamesTheProfileOnTheSwitch(t 
 	}
 	got := h.run()
 	wantState(t, got, DoctorCheckOutboundGateway, DoctorStatePass)
+	if msg := got[DoctorCheckOutboundGateway].Message; strings.Contains(msg, "reaches") || !strings.Contains(msg, "loaded") {
+		t.Errorf("the pass claims more than the check proves: %q", msg)
+	}
 	if len(asked) == 0 || asked[len(asked)-1] != "external::carrier_b" {
 		t.Errorf("the ping status was asked about %v, want external::carrier_b", asked)
 	}

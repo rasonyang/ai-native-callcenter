@@ -99,28 +99,24 @@ section out, or give it a port other than 8080, which the application holds.
 
 ## 3. Send the trunk through FreeSBC
 
-Follow [carrier.md](carrier.md) with these values: the gateway's next hop is
-FreeSBC's private socket, and its `proxy` is the carrier entry, byte for byte
-as `edge.carriers` has it, port included.
-
-```yaml
-services:
-  freeswitch:
-    environment:
-      PSTN_GATEWAY_HOST: 127.0.0.3
-      PSTN_GATEWAY_PORT: "5060"
-      PSTN_GATEWAY_PROXY: 198.51.100.10:5060
-```
-
-`.env`:
+Follow [carrier.md](carrier.md): its procedure is the same here, with these
+values. The gateway's next hop is FreeSBC's private socket, and its proxy is the
+carrier entry, byte for byte as `edge.carriers` has it, port included. In `.env`
+(the overlay itself, `compose.carrier.yml`, is added to `COMPOSE_FILE` as
+carrier.md step 3 says):
 
 ```ini
+PSTN_GATEWAY_HOST=127.0.0.3
+PSTN_GATEWAY_PORT=5060
+PSTN_GATEWAY_PROXY=198.51.100.10:5060
 AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
 AICC_OUTBOUND_SIP_HEADERS=X-FSBC-Out=1
 ```
 
-`aicc doctor` then reports `outbound_gateway` as `ping UP`: the ping reached
-the carrier through FreeSBC.
+`aicc doctor` then reports `outbound_gateway` as passing: the switch has the
+gateway loaded and its status is UP. The example gateway sets no ping, so that
+says nothing about FreeSBC or the carrier; the first proof of the trunk is a
+call, inbound and outbound.
 
 ## 4. The web interface and the browser phone
 

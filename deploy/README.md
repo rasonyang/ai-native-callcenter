@@ -550,8 +550,10 @@ dial string that renders a number into that gateway, such as
 `sofia/gateway/pstn_gateway/%s`. With the endpoint empty, `POST
 /campaigns/{id}/start` answers `409 OUTBOUND_NOT_CONFIGURED` and dials nothing:
 better than a campaign whose every attempt fails and is retried for hours.
-[carrier.md](carrier.md) sets up both, and `aicc doctor` warns about each while
-it is missing (see [aicc doctor](#aicc-doctor)).
+[carrier.md](carrier.md) sets up both, from the files in the install directory
+(`compose.carrier.yml` and the examples under `freeswitch/examples/`), and
+`aicc doctor` warns about each while it is missing (see
+[aicc doctor](#aicc-doctor)).
 
 The stack's country code is `86` while `.env` does not mention
 `AICC_DEFAULT_COUNTRY_CODE` — the same value it has always set, so upgrading
@@ -839,6 +841,10 @@ git fetch --depth 1 origin tag <tag> && git checkout <tag>
 - Published images: change `AICC_IMAGE` and `AICC_FS_IMAGE` to the same tag,
   then `docker compose pull && docker compose up -d`.
 - Built from the checkout: `docker compose up -d --build`.
+
+A stack with a carrier ([carrier.md](carrier.md)) keeps it through `--upgrade`:
+the installer leaves `compose.carrier.yml` in `COMPOSE_FILE`, the `PSTN_GATEWAY_*`
+lines of `.env` and the operator's files in `carrier/` as they are.
 
 Migrations run at startup and are forward-only. A single-instance advisory lock
 prevents two from running at once.

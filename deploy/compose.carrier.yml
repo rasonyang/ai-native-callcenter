@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Carrier overlay: connects the switch to your own trunk. Add it to
+# COMPOSE_FILE in .env (deploy/carrier.md has the whole procedure):
+#
+#   COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml
+#
+# It works with every other overlay (compose.linux.yml, compose.macos.yml).
+#
+# What it does:
+#   - passes the PSTN_GATEWAY_* settings of .env to the switch, where the
+#     gateway file reads them as $${pstn_gateway_host} and so on. HOST and PORT
+#     are required: enabling the overlay without them stops `docker compose`
+#     with a message instead of starting a switch with no way out.
+#   - mounts carrier/pstn_gateway.xml as the switch's gateway, and
+#     carrier/dialplan/ as the `aicc` dialplan context in place of the
+#     simulated public network (freeswitch/dialplan/). Both live in carrier/,
+#     which the installer never writes or removes, so an upgrade leaves them
+#     alone. The shipped examples are in freeswitch/examples/.
+#   - does not create a missing file or directory: a mount whose source is not
+#     there is an error naming it.
+
+services:
+  freeswitch:
+    environment:
+      # The next hop: where the switch sends datagrams (the gateway's
+      # outbound-proxy). The SBC's private address behind an SBC, else the
+      # carrier's address.
+      PSTN_GATEWAY_HOST: ${PSTN_GATEWAY_HOST:?set PSTN_GATEWAY_HOST in .env to the trunk's next hop (deploy/carrier.md)}
+      PSTN_GATEWAY_PORT: ${PSTN_GATEWAY_PORT:?set PSTN_GATEWAY_PORT in .env to the next hop's SIP port (deploy/carrier.md)}
+      # What the Request-URI names. Empty: HOST:PORT, which is right for a trunk
+      # with one address. Behind an SBC it is the carrier's entry, <host>:<port>.
+      PSTN_GATEWAY_PROXY: ${PSTN_GATEWAY_PROXY:-}
+      # A number you own, for calls that carry none of their own. Empty passes
+      # each call's own caller id through.
+      PSTN_GATEWAY_CALLER_ID: ${PSTN_GATEWAY_CALLER_ID:-}
+    volumes:
+      - type: bind
+        source: ./carrier/pstn_gateway.xml
+        target: /usr/local/freeswitch/conf/sip_profiles/external/pstn_gateway.xml
+        read_only: true
+        bind:
+          create_host_path: false
+      # The same target as the simulated network's mount in docker-compose.yml,
+      # so this one replaces it.
+      - type: bind
+        source: ./carrier/dialplan
+        target: /usr/local/freeswitch/conf/dialplan/aicc
+        read_only: true
+        bind:
+          create_host_path: false

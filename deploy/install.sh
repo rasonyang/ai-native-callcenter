@@ -298,6 +298,34 @@ rtp_effective_range() {
     RTP_RANGE_END=${RTP_RANGE_END:-$RTP_END_WANT}
 }
 
+# compose_file_keep WANT CURRENT: the compose file list a rewrite writes. WANT is
+# what this installer names; CURRENT is what .env holds. Every entry of CURRENT
+# that the installer never writes (compose.carrier.yml, an operator's own
+# override) stays, after WANT's, in its order. The four files the installer has
+# named in some release (docker-compose.yml, compose.release.yml and the two
+# platform overlays) come from WANT alone, so a bundle that renames one still
+# takes effect. Prints the list.
+compose_file_keep() {
+    _ck_out=$1
+    _ck_old_ifs=$IFS
+    IFS=:
+    # shellcheck disable=SC2086 # splitting on ':' is the point
+    set -- $2
+    IFS=$_ck_old_ifs
+    for _ck_e in "$@"; do
+        case $_ck_e in
+        '' | docker-compose.yml | compose.release.yml | compose.linux.yml | compose.macos.yml) ;;
+        *)
+            case ":$_ck_out:" in
+            *":$_ck_e:"*) ;;
+            *) _ck_out=$_ck_out:$_ck_e ;;
+            esac
+            ;;
+        esac
+    done
+    printf '%s\n' "$_ck_out"
+}
+
 # env_merge FILE: writes what this run decided into .env. A missing key is
 # added; an existing one is kept, secrets above all. The addresses are
 # rewritten only when REWRITE_ADDRESS=1 (an explicit --external-ip), the
@@ -311,8 +339,9 @@ env_merge() {
         [ -f "$1" ] || printf '# Written by install.sh. Secrets are generated once and never rewritten.\n' >"$1"
     )
     chmod 600 "$1"
-    if [ "$REWRITE_COMPOSE" = 1 ] && [ "$(env_get "$1" COMPOSE_FILE)" != "$COMPOSE_FILE_WANT" ]; then
-        env_set "$1" COMPOSE_FILE "$COMPOSE_FILE_WANT"
+    if [ "$REWRITE_COMPOSE" = 1 ]; then
+        _em_compose=$(compose_file_keep "$COMPOSE_FILE_WANT" "$(env_get "$1" COMPOSE_FILE)")
+        [ "$(env_get "$1" COMPOSE_FILE)" = "$_em_compose" ] || env_set "$1" COMPOSE_FILE "$_em_compose"
     fi
     if [ "$REWRITE_ADDRESS" = 1 ]; then
         [ "$(env_get "$1" FS_EXTERNAL_IP)" = "$EXTERNAL_IP" ] || env_set "$1" FS_EXTERNAL_IP "$EXTERNAL_IP"
@@ -1080,7 +1109,8 @@ dc() {
     (
         unset COMPOSE_FILE COMPOSE_PROJECT_NAME FS_EXTERNAL_IP FS_LOCAL_IP AICC_SEED \
             POSTGRES_PASSWORD ESL_PASSWORD LUA_PASSWORD AICC_SEED_PASSWORD \
-            RTP_START RTP_END PG_HOST_PORT AICC_PROVIDER
+            RTP_START RTP_END PG_HOST_PORT AICC_PROVIDER \
+            PSTN_GATEWAY_HOST PSTN_GATEWAY_PORT PSTN_GATEWAY_PROXY PSTN_GATEWAY_CALLER_ID
         cd "$DIR" && docker compose "$@"
     )
 }

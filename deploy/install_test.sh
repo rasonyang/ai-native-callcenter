@@ -468,6 +468,45 @@ eq '.env stays 0600 after a rewrite' "$(find "$env" -perm 600)" "$env"
 REWRITE_ADDRESS=0
 REWRITE_COMPOSE=0
 
+# The carrier overlay (and any other entry the installer never writes) survives
+# every rewrite of COMPOSE_FILE: --external-ip, --upgrade.
+env="$TMP/carrier.env"
+printf 'COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml:mine.yml\n' >"$env"
+COMPOSE_FILE_WANT=docker-compose.yml:compose.release.yml:compose.linux.yml
+REWRITE_COMPOSE=1
+env_merge "$env"
+eq 'a rewrite keeps the carrier overlay and an operator entry' "$(env_get "$env" COMPOSE_FILE)" \
+    docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml:mine.yml
+env_merge "$env"
+eq 'a second rewrite changes nothing' "$(env_get "$env" COMPOSE_FILE)" \
+    docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml:mine.yml
+printf 'COMPOSE_FILE=docker-compose.yml:compose.carrier.yml:compose.linux.yml\n' >"$env"
+env_merge "$env"
+eq 'the installer own files come from the installer, in its order' "$(env_get "$env" COMPOSE_FILE)" \
+    docker-compose.yml:compose.release.yml:compose.linux.yml:compose.carrier.yml
+printf 'COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.macos.yml\n' >"$env"
+env_merge "$env"
+eq 'a rewrite still corrects the platform overlay' "$(env_get "$env" COMPOSE_FILE)" \
+    docker-compose.yml:compose.release.yml:compose.linux.yml
+REWRITE_COMPOSE=0
+printf 'COMPOSE_FILE=docker-compose.yml:compose.carrier.yml\n' >"$env"
+env_merge "$env"
+eq 'a plain rerun leaves COMPOSE_FILE alone' "$(env_get "$env" COMPOSE_FILE)" docker-compose.yml:compose.carrier.yml
+
+# An upgrade refreshes what the bundle ships and never touches carrier/, the
+# operator's own copies of the trunk files.
+src="$TMP/stage"
+dst="$TMP/installdir"
+mkdir -p "$src/freeswitch/examples" "$dst/freeswitch/examples" "$dst/carrier/dialplan"
+printf 'new\n' >"$src/freeswitch/examples/pstn_gateway.xml"
+printf 'old\n' >"$dst/freeswitch/examples/pstn_gateway.xml"
+printf 'mine\n' >"$dst/carrier/pstn_gateway.xml"
+printf 'mine\n' >"$dst/carrier/dialplan/00_pstn_gateway.xml"
+sync_tree "$src" "$dst"
+eq 'an upgrade refreshes the shipped example' "$(cat "$dst/freeswitch/examples/pstn_gateway.xml")" new
+eq 'an upgrade keeps the operator gateway file' "$(cat "$dst/carrier/pstn_gateway.xml")" mine
+eq 'an upgrade keeps the operator dialplan file' "$(cat "$dst/carrier/dialplan/00_pstn_gateway.xml")" mine
+
 # Provider none: the bot is switched off and AICC_PROVIDER is never "none".
 env="$TMP/none.env"
 PROVIDER=none

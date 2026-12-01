@@ -35,8 +35,15 @@ stack-config: ## Validate the stack's compose files: the base, each overlay, and
 	  for r in "" "$$rel"; do \
 	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os}"; \
 	    docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} config -q; \
+	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os} + deploy/compose.carrier.yml"; \
+	    PSTN_GATEWAY_HOST=203.0.113.9 PSTN_GATEWAY_PORT=5060 \
+	      docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} -f deploy/compose.carrier.yml config -q; \
 	  done; \
-	done
+	done; \
+	echo "compose config: the carrier overlay without PSTN_GATEWAY_HOST must be refused"; \
+	if docker compose -f $(STACK) -f deploy/compose.carrier.yml config -q 2>/dev/null; then \
+	  echo "stack-config: compose.carrier.yml was accepted without PSTN_GATEWAY_HOST" >&2; exit 1; \
+	fi
 
 .PHONY: installer-check
 installer-check: ## Check the one-line installer: shellcheck, its unit tests, the compose files, a dry release bundle
@@ -51,7 +58,12 @@ installer-check: ## Check the one-line installer: shellcheck, its unit tests, th
 	trap 'rm -rf "$$out"' EXIT; \
 	scripts/release-bundle.sh v0.0.0-check "$$out"; \
 	cd "$$out"; \
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi; \
+	list=$$(tar -tzf aicc-deploy-v0.0.0-check.tar.gz); \
+	for f in compose.carrier.yml freeswitch/examples/pstn_gateway.xml freeswitch/examples/00_pstn_gateway.xml; do \
+	  echo "$$list" | grep -qx "./$$f" || { echo "installer-check: the bundle does not hold $$f" >&2; exit 1; }; \
+	  echo "bundle holds $$f"; \
+	done
 
 .PHONY: stack-down
 stack-down: ## Stop the stack (add ARGS=-v to discard its data)

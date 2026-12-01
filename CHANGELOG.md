@@ -5,6 +5,39 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## Unreleased
+
+### Changed
+
+- **A carrier connects to an installer stack from the files in the install
+  directory** (#726). The release bundle now carries `compose.carrier.yml` and
+  the two trunk examples under `freeswitch/examples/` (`pstn_gateway.xml`,
+  `00_pstn_gateway.xml`), so nothing is fetched from the repository.
+  Copy the examples into `carrier/`, set `PSTN_GATEWAY_HOST`,
+  `PSTN_GATEWAY_PORT` and, behind an SBC, `PSTN_GATEWAY_PROXY` (and optionally
+  `PSTN_GATEWAY_CALLER_ID`) in `.env`, add `compose.carrier.yml` to
+  `COMPOSE_FILE` and run `docker compose up -d`. The overlay stops with a
+  message when a required setting is missing and never creates a missing
+  mount source. `deploy/carrier.md` is now that procedure, and says that the
+  trunk rule takes over every 7 to 16 digit destination from the simulated
+  customers and that a demo-seeded stack already holds the example numbers.
+  `deploy/single-host-sbc.md` step 3 uses the same overlay.
+- **A rerun of `install.sh` keeps the entries of `COMPOSE_FILE` it did not
+  write**, `compose.carrier.yml` among them, on a plain rerun, with
+  `--external-ip` and with `--upgrade`. An upgrade refreshes
+  `compose.carrier.yml` and `freeswitch/examples/` and never touches `carrier/`,
+  where the operator's gateway and dialplan files live.
+- `aicc doctor`'s passing `outbound_gateway` line now says the switch has the
+  gateway loaded and its status is UP, instead of "reaches": a gateway with no
+  ping reports UP before anything has gone to the carrier, so a call is the
+  first proof of the trunk.
+
+### Upgrade notes
+
+- Nothing to do. A stack with a hand-written carrier override keeps working:
+  the entry in `COMPOSE_FILE` now survives `--upgrade`. To move to the shipped
+  overlay, follow `deploy/carrier.md` and drop the override.
+
 ## v0.9.3 - 2026-12-01
 
 ### Upgrade notes
