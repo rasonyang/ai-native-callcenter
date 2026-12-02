@@ -455,6 +455,7 @@ func (s *Server) router() chi.Router {
 			download.Use(s.auditTrail)
 			if s.ledger != nil {
 				download.Get("/cdrs/export", op.ExportCDRs)
+				download.Get("/cdrs/recordings/export", op.ExportCDRRecordings)
 			}
 		})
 

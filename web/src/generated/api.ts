@@ -1031,6 +1031,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/cdrs/recordings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export the recordings of the filtered calls as a zip archive
+         * @description The recordings of the calls the filters select, as one zip archive, streamed: the same filters as exportCDRs, with the same required window of at most two calendar months in the deployment's time zone. Nothing is buffered whole, no export job is created and no link is signed; the server reads each recording from storage, one at a time, as it writes the archive.
+         *
+         *     "Has a recording" is read from the recordings that are still stored (retention removes them), never from `CDR.hasRecording`, which retention does not clear. `CDRList.recordingCount` is how many of them the same filters select, so a client shows the count against the limit before it asks for the archive.
+         *
+         *     The archive holds, in this order: `calls.csv`, byte for byte what exportCDRs answers for the same filters and language; one `<start>_<callId>.wav` per recording, where `<start>` is the call's start in the deployment's time zone as `YYYYMMDD-HHMMSS` (a call with more than one recording names the second and later `<start>_<callId>_2.wav`, `_3` and so on, oldest first); and `manifest.csv`, always the last entry, with one row per call the filters select (one per recording for a call with several) in the columns `callId`, `recordingId`, `file` and `status`. The manifest's header names are English whatever the language. `status` is INCLUDED (the audio is in the archive under `file`), NO_RECORDING (the call has no stored recording; `recordingId` and `file` are empty) or AUDIO_MISSING (the recording is listed but its audio is no longer in storage; it is skipped, `recordingId` is set, `file` is empty, and the export carries on). A cell that would start like a formula is guarded as in exportCDRs.
+         *
+         *     At most 150 recordings per archive. A filter that selects more is refused before a byte is sent, never cut short. The export is written to the audit log once, before the archive starts: who, the filters, the number of recordings and their total size.
+         *
+         *     A failure after the first byte aborts the transfer, so a client sees an incomplete download and never a shorter archive taken for a whole one. Needs history:read:all, as exportCDRs does; there is no own-calls variant.
+         */
+        get: operations["exportCDRRecordings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cdrs/mine": {
         parameters: {
             query?: never;
@@ -2849,6 +2877,8 @@ export interface components {
             total: number;
             /** @description Sum of `billSec` over every call the filter selects, all `total` of them, not over this page. Seconds as recorded; 0 when none was billed. */
             billSecTotal: number;
+            /** @description How many recordings that are still stored belong to the calls the filter selects, all `total` of them, not this page's: the number exportCDRRecordings would put in its archive (at most 150 are allowed). Counted from the stored recordings, never from `CDR.hasRecording`. 0 when none. */
+            recordingCount: number;
             /** @description The deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset). The same on every answer: the export (exportCDRs) writes each call's start date and time in it, and a client that filters by calendar day turns the day into `from` and `to` in this zone, never its own, so a filtered day and the file exported from it hold the same calls. */
             timeZone: string;
         };
@@ -5907,6 +5937,66 @@ export interface operations {
                 };
             };
             /** @description Answered before any of the file is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    exportCDRRecordings: {
+        parameters: {
+            query: {
+                status?: components["schemas"]["CDRStatus"];
+                did?: string;
+                /** @description Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went. */
+                number?: string;
+                /** @description Substring of the caller's number: a call matches when its `fromNumber` contains it. */
+                fromNumber?: string;
+                /** @description Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled. */
+                toNumber?: string;
+                /** @description RFC 3339 window start, inclusive. Required. A calendar day starts at its midnight in the deployment's time zone (`CDRList.timeZone`). */
+                from: string;
+                /** @description RFC 3339 window end, exclusive. Required, and at most two calendar months after `from` in the deployment's time zone: `from` 2026-12-01T00:00:00+08:00 in Asia/Shanghai allows `to` up to 2027-02-01T00:00:00+08:00. */
+                to: string;
+                queueId?: string;
+                /** @description Only calls placed for this campaign. */
+                campaignId?: string;
+                agentId?: string;
+                /** @description Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all. */
+                billSecMin?: number;
+                /** @description Only calls whose `billSec` is at most this many seconds (inclusive). */
+                billSecMax?: number;
+                /** @description The language of `calls.csv`'s header row. When absent, the first of en or zh that `Accept-Language` prefers; en otherwise. Only that header row is translated: enum values are written as the API sends them, and `manifest.csv` is English. */
+                language?: "en" | "zh";
+            };
+            header?: {
+                /** @description Read only when `language` is absent: the tag with the highest quality whose primary subtag is en or zh decides the header row's language. */
+                "Accept-Language"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The archive, named `recordings-YYYYMMDD-YYYYMMDD.zip` in `Content-Disposition`: the window's first day and the last day it reaches, in the deployment's time zone, as exportCDRs names its file. */
+            200: {
+                headers: {
+                    /** @description attachment, with the file name. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description Answered before any of the archive is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2; a filter that selects more than 150 recordings has params.rule EXPORT_TOO_MANY_RECORDINGS, params.maxRecordings 150 and params.recordingCount, the number it selects. */
             400: {
                 headers: {
                     [name: string]: unknown;

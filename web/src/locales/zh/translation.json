@@ -146,6 +146,7 @@
       "DIRECTION_REQUIRED": "号码要能呼入、能呼出，至少占一样。",
       "DUPLICATE_DAY": "星期重复。",
       "EMPTY": "必填。",
+      "EXPORT_TOO_MANY_RECORDINGS": "一次导出最多包含 {{maxRecordings}} 条录音，当前筛选条件有 {{recordingCount}} 条，请缩小筛选范围。",
       "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
       "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
@@ -465,6 +466,8 @@
     "billedFilter": "计费（秒）",
     "billedMin": "计费时长不少于（秒）",
     "billedMax": "计费时长不超过（秒）",
+    "campaign": "活动",
+    "allCampaigns": "全部活动",
     "min": "最少",
     "max": "最多",
     "allStatuses": "全部状态",
@@ -491,6 +494,15 @@
       "hint": "把筛选出的全部通话导出为 CSV 文件，不只是本页。",
       "needsRange": "选择开始日期范围后才能导出。",
       "failed": "导出失败：{{reason}}"
+    },
+    "recordingsExport": {
+      "start": "导出录音",
+      "hint": "把筛选出的全部通话的录音打包为一个 zip 压缩包，并附通话清单和说明清单。",
+      "count_other": "{{count}} 条录音（上限 {{max}} 条）",
+      "none": "没有可导出的录音。",
+      "tooMany_other": "共 {{count}} 条录音，超过上限 {{max}} 条，请缩小筛选范围。",
+      "started": "已开始下载，压缩包由浏览器保存。",
+      "failed": "录音导出失败：{{reason}}"
     },
     "legs": {
       "TRUNK": "中继",

@@ -472,28 +472,30 @@ func seconds32(v *int) *int32 {
 	return &n
 }
 
+// CDRTotals is what a whole filter selects, over every call it matches rather
+// than a page.
+type CDRTotals struct {
+	// Total is how many calls the filter selects and BillSecTotal the seconds
+	// they were billed for.
+	Total        int64
+	BillSecTotal int64
+	// RecordingCount is how many recordings still stored (deleted_at IS NULL,
+	// never cdrs.has_recording) those calls hold, and RecordingBytes their
+	// size as recorded in recordings.size_bytes.
+	RecordingCount int64
+	RecordingBytes int64
+}
+
 // CDRPage is one page of the ledger, with what the whole filter selects.
 type CDRPage struct {
 	Items []CDR
-	// Total is how many calls the filter selects and BillSecTotal the seconds
-	// they were billed for: both over every one of them, not over the page.
-	Total        int64
-	BillSecTotal int64
+	CDRTotals
 }
 
-// ListCDRs pages through the ledger, newest first, with the totals for paging.
-func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, error) {
-	if filter.Limit <= 0 || filter.Limit > 200 {
-		filter.Limit = 50
-	}
-
+// CountCDRs is what the filter selects in all, with no page. It carries the
+// listing's filter, so it agrees with ListCDRs and ExportCDRs.
+func (l *LedgerStore) CountCDRs(ctx context.Context, filter CDRFilter) (CDRTotals, error) {
 	params := filter.listParams()
-	params.PageLimit = int32(filter.Limit)
-	params.PageOffset = int32(filter.Offset)
-	rows, err := l.q.ListCDRs(ctx, params)
-	if err != nil {
-		return CDRPage{}, err
-	}
 	totals, err := l.q.CountCDRs(ctx, queries.CountCDRsParams{
 		FromAt:     params.FromAt,
 		ToAt:       params.ToAt,
@@ -509,6 +511,27 @@ func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, 
 		BillSecMax: params.BillSecMax,
 	})
 	if err != nil {
+		return CDRTotals{}, err
+	}
+	return CDRTotals{Total: totals.Total, BillSecTotal: totals.BillSecTotal,
+		RecordingCount: totals.RecordingCount, RecordingBytes: totals.RecordingBytesTotal}, nil
+}
+
+// ListCDRs pages through the ledger, newest first, with the totals for paging.
+func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, error) {
+	if filter.Limit <= 0 || filter.Limit > 200 {
+		filter.Limit = 50
+	}
+
+	params := filter.listParams()
+	params.PageLimit = int32(filter.Limit)
+	params.PageOffset = int32(filter.Offset)
+	rows, err := l.q.ListCDRs(ctx, params)
+	if err != nil {
+		return CDRPage{}, err
+	}
+	totals, err := l.CountCDRs(ctx, filter)
+	if err != nil {
 		return CDRPage{}, err
 	}
 
@@ -522,7 +545,7 @@ func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, 
 	if err := attachLeads(ctx, l.q, out); err != nil {
 		return CDRPage{}, err
 	}
-	return CDRPage{Items: out, Total: totals.Total, BillSecTotal: totals.BillSecTotal}, nil
+	return CDRPage{Items: out, CDRTotals: totals}, nil
 }
 
 // cdrExportBatch is how many calls the export reads per statement.
@@ -1280,6 +1303,23 @@ func (l *LedgerStore) GetRecording(ctx context.Context, id uuid.UUID) (Recording
 // RecordingsByCall lists a call's artifacts.
 func (l *LedgerStore) RecordingsByCall(ctx context.Context, callID uuid.UUID) ([]Recording, error) {
 	rows, err := l.q.ListRecordingsByCall(ctx, callID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Recording, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, recordingFromRow(row))
+	}
+	return out, nil
+}
+
+// LiveRecordingsOf lists the recordings still stored of the given calls, each
+// call's in the order the recording export numbers them (created_at, id).
+func (l *LedgerStore) LiveRecordingsOf(ctx context.Context, callIDs []uuid.UUID) ([]Recording, error) {
+	if len(callIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := l.q.ListRecordingsByCalls(ctx, callIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -77,6 +77,7 @@ function list(items: CDR[], overrides: Partial<CDRList> = {}): CDRList {
     items,
     total: items.length,
     billSecTotal: items.reduce((sum, row) => sum + row.billSec, 0),
+    recordingCount: 0,
     timeZone: DEPLOYMENT_ZONE,
     ...overrides,
   }
@@ -94,6 +95,7 @@ const CSV_NAME = 'calls-20261201-20261201.csv'
 function render(options: {
   answer?: (query: URLSearchParams) => unknown
   file?: () => Response
+  campaigns?: Array<{ id: string; name: string }>
 } = {}) {
   const answer = options.answer ?? (() => list(Object.values(CALLS)))
   const file = options.file ?? (() => new Response('﻿Call ID\r\n', {
@@ -107,6 +109,9 @@ function render(options: {
       if (method !== 'GET') return undefined
       if (path.startsWith('/cdrs/export')) return file()
       if (path.startsWith('/cdrs?')) return answer(queryOf(path))
+      if (path.startsWith('/campaigns?') && options.campaigns) {
+        return { items: options.campaigns, total: options.campaigns.length }
+      }
       return undefined
     },
   })
@@ -382,5 +387,164 @@ describe('the export', () => {
     // The refusal was about that window; changing it clears it.
     fireEvent.change(screen.getByLabelText('Last day'), { target: { value: '2027-01-31' } })
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+})
+
+
+const CAMPAIGNS = [
+  { id: '0199f3a2-7c41-7d22-9b1e-00000000ca01', name: 'Renewals' },
+  { id: '0199f3a2-7c41-7d22-9b1e-00000000ca02', name: 'Collections' },
+]
+
+describe('the campaign filter', () => {
+  it('offers every campaign, defaults to all, and narrows the list and both exports', async () => {
+    const files = captureDownloads()
+    const { api, user } = render({
+      campaigns: CAMPAIGNS,
+      answer: () => list([CALLS[2]], { recordingCount: 3 }),
+    })
+    const select = await screen.findByLabelText('Campaign')
+    expect(select).toHaveValue('')
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'All campaigns', 'Renewals', 'Collections',
+    ])
+    expect(listings(api).at(-1)?.has('campaignId')).toBe(false)
+
+    await pickDays('2026-12-01', '2026-12-01')
+    fireEvent.change(select, { target: { value: CAMPAIGNS[1].id } })
+    await waitFor(() => expect(listings(api).at(-1)?.get('campaignId')).toBe(CAMPAIGNS[1].id))
+    expect(listings(api).at(-1)?.get('offset')).toBe('0')
+
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    await waitFor(() => expect(files).toHaveLength(1))
+    expect(exports(api)[0].get('campaignId')).toBe(CAMPAIGNS[1].id)
+
+    await user.click(screen.getByRole('button', { name: 'Export recordings' }))
+    expect(new URL(downloadFrame().src).searchParams.get('campaignId')).toBe(CAMPAIGNS[1].id)
+  })
+
+  it('is absent when the deployment has no campaign', async () => {
+    render({ campaigns: [] })
+    await screen.findByRole('link', { name: '2026-11-30 23:59:50' })
+    expect(screen.queryByLabelText('Campaign')).not.toBeInTheDocument()
+  })
+})
+
+/** The hidden frame the recordings export loads its url into. */
+function downloadFrame(): HTMLIFrameElement {
+  const frames = document.querySelectorAll('iframe')
+  expect(frames.length).toBeGreaterThan(0)
+  return frames[frames.length - 1]
+}
+
+/** What the frame would hold if the server refused the download: a JSON document. */
+function refuseInFrame(body: unknown) {
+  loadInFrame(typeof body === 'string' ? body : JSON.stringify(body))
+}
+
+/** jsdom does not navigate a frame; this gives it the document a browser would have loaded. */
+function loadInFrame(text: string) {
+  const frame = downloadFrame()
+  Object.defineProperty(frame, 'contentDocument', { configurable: true, value: { body: { textContent: text } } })
+  fireEvent.load(frame)
+}
+
+const recordingsButton = () => screen.getByRole('button', { name: 'Export recordings' })
+
+describe('the recordings export', () => {
+  async function ready(count: number, options: Parameters<typeof render>[0] = {}) {
+    const view = render({ ...options, answer: () => list([CALLS[2]], { recordingCount: count }) })
+    await screen.findByRole('link', { name: '2026-12-01 00:00:05' })
+    return view
+  }
+
+  it('needs a full date range, as the CSV export does', async () => {
+    await ready(3)
+    expect(recordingsButton()).toBeDisabled()
+    expect(recordingsButton()).toHaveAccessibleDescription('Choose a start date range to export.')
+    fireEvent.change(screen.getByLabelText('First day'), { target: { value: '2026-12-01' } })
+    expect(recordingsButton()).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Last day'), { target: { value: '2026-12-01' } })
+    await waitFor(() => expect(recordingsButton()).toBeEnabled())
+  })
+
+  it.each([
+    [0, false, 'No recordings to export.'],
+    [1, true, '1 recording (limit 150)'],
+    [150, true, '150 recordings (limit 150)'],
+    [151, false, '151 recordings are too many (limit 150); narrow the filters.'],
+  ])('with %i recordings: enabled %s, saying "%s"', async (count, isEnabled, said) => {
+    await ready(count)
+    await pickDays('2026-12-01', '2026-12-01')
+    await waitFor(() => expect(screen.getByText(said)).toBeInTheDocument())
+    if (isEnabled) expect(recordingsButton()).toBeEnabled()
+    else expect(recordingsButton()).toBeDisabled()
+    expect(recordingsButton()).toHaveAccessibleDescription(said)
+  })
+
+  it('downloads the url of the CSV export’s query, in the browser’s own download, never as a blob', async () => {
+    const files = captureDownloads()
+    const blob = vi.spyOn(Response.prototype, 'blob')
+    const { api, user } = await ready(3)
+    await pickDays('2026-12-01', '2026-12-01')
+    fireEvent.change(screen.getByPlaceholderText('Number…'), { target: { value: '138' } })
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'ANSWERED' } })
+    fireEvent.change(screen.getByLabelText('Billed at least, in seconds'), { target: { value: '5' } })
+    await waitFor(() => expect(listings(api).at(-1)?.get('billSecMin')).toBe('5'))
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    await waitFor(() => expect(files).toHaveLength(1))
+    blob.mockClear()
+    const before = api.requests.length
+
+    await user.click(recordingsButton())
+    const url = new URL(downloadFrame().src)
+    expect(url.pathname).toBe('/api/v1/cdrs/recordings/export')
+    expect(Object.fromEntries(url.searchParams)).toEqual(Object.fromEntries(exports(api)[0]))
+    // Same keys, same values, same order: one query for both exports.
+    expect([...url.searchParams]).toEqual([...exports(api)[0]])
+    // Said, not faked: no progress, only that it began; and not one request or blob.
+    expect(screen.getByRole('status')).toHaveTextContent('The download has started')
+    expect(api.requests.length).toBe(before)
+    expect(blob).not.toHaveBeenCalled()
+  })
+
+  it('shows the server’s refusal with both numbers, and clears it when the filter changes', async () => {
+    const { user } = await ready(150)
+    await pickDays('2026-12-01', '2026-12-01')
+    await waitFor(() => expect(recordingsButton()).toBeEnabled())
+    await user.click(recordingsButton())
+    refuseInFrame({
+      error: {
+        code: 'VALIDATION_FAILED',
+        message: 'too many recordings',
+        params: { field: 'filter', rule: 'EXPORT_TOO_MANY_RECORDINGS', maxRecordings: 150, recordingCount: 163 },
+      },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Recordings export failed: An export holds at most 150 recordings, and this filter selects 163; narrow the filters.',
+    )
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'ANSWERED' } })
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
+  it('shows any other refusal (an expired session, a server fault) as a message', async () => {
+    const { user } = await ready(2)
+    await pickDays('2026-12-01', '2026-12-01')
+    await user.click(recordingsButton())
+    refuseInFrame({ error: { code: 'SESSION_EXPIRED', message: 'expired' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Recordings export failed:')
+
+    await user.click(recordingsButton())
+    loadInFrame('<html>502 Bad Gateway</html>')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Recordings export failed:')
+  })
+
+  it('treats an empty frame (a download that began) as no refusal', async () => {
+    const { user } = await ready(2)
+    await pickDays('2026-12-01', '2026-12-01')
+    await user.click(recordingsButton())
+    fireEvent.load(downloadFrame())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeInTheDocument()
   })
 })

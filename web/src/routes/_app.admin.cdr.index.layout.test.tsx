@@ -84,6 +84,8 @@ function enumRows(): CDR[] {
   ]
 }
 
+const CAMPAIGN_ID = '0199f3a2-7c41-7d22-9b1e-00000000ca01'
+
 function render(rows: CDR[], total = rows.length) {
   return renderApp('/admin/cdr', {
     handle: ({ path, method }) => {
@@ -94,8 +96,13 @@ function render(rows: CDR[], total = rows.length) {
           total,
           // Over the whole filtered set: a month of calls bills thousands of hours.
           billSecTotal: 3_600_000 + rows.reduce((sum, row) => sum + row.billSec, 0),
+          recordingCount: 120,
           timeZone: 'Asia/Shanghai',
         }
+      }
+      // A campaign with the longest name the screen should hold in its select.
+      if (path.startsWith('/campaigns?')) {
+        return { items: [{ id: CAMPAIGN_ID, name: 'Q4 renewal reminders for lapsed premium accounts' }], total: 1 }
       }
       // One call by id, as a pasted id asks for it: none of these is on file.
       if (path.startsWith('/cdrs/')) {
@@ -184,6 +191,10 @@ describe('CDR explorer with every filter in use', () => {
     fill('cdr.filterTo', '13800000001')
     fill('cdr.billedMin', '60')
     fill('cdr.billedMax', '3600')
+    // The campaign's choice is there once its list has answered.
+    await waitFor(() => expect(screen.getByLabelText(i18n.t('cdr.campaign'))).toBeInTheDocument())
+    fill('cdr.campaign', CAMPAIGN_ID)
+    expect(screen.getByRole('button', { name: i18n.t('cdr.recordingsExport.start') })).toBeEnabled()
     expect(screen.getByRole('button', { name: i18n.t('cdr.export.start') })).toBeEnabled()
     await waitForRows(5)
     await expectLayout(ctx)

@@ -79,6 +79,16 @@ export type CDRExportFilter = Omit<operations['exportCDRs']['parameters']['query
   status?: string
 }
 
+/** The query of GET /cdrs/recordings/export: the CSV export's, filter for filter. */
+export type CDRRecordingsExportFilter = CDRExportFilter
+
+/**
+ * The most recordings one archive holds; a filter that selects more is refused
+ * by the server. The contract states the number in prose only, so it is kept
+ * here, once, for the screen to show the count against.
+ */
+export const MAX_EXPORT_RECORDINGS = 150
+
 /** One page of a list: how many rows, and how many to skip. */
 export interface PageParams {
   limit?: number
@@ -151,6 +161,16 @@ export const ledgerApi = {
 
   daily: (from?: string, to?: string) =>
     request<{ items: DailyReport[] }>(`/reports/daily${query({ from, to })}`),
+}
+
+/**
+ * Where the recordings archive of a filter is downloaded from. It is a link,
+ * not a request: the archive is streamed to the browser's own download and
+ * never passes through the page (see `startNativeDownload`). Same query, same
+ * encoding as exportCDRs, so the two exports of one selection cannot differ.
+ */
+export function recordingsExportUrl(filter: CDRRecordingsExportFilter): string {
+  return `/api/v1/cdrs/recordings/export${query({ ...filter })}`
 }
 
 /** The playback endpoint; used as an <audio> source, not fetched as JSON. */

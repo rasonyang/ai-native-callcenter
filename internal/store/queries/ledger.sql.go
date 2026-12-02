@@ -103,7 +103,15 @@ func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) 
 }
 
 const countCDRs = `-- name: CountCDRs :one
-SELECT count(*) AS total, coalesce(sum(bill_sec), 0)::bigint AS bill_sec_total FROM cdrs
+SELECT count(*) AS total, coalesce(sum(bill_sec), 0)::bigint AS bill_sec_total,
+       coalesce(sum(rec.n), 0)::bigint AS recording_count,
+       coalesce(sum(rec.bytes), 0)::bigint AS recording_bytes_total
+FROM cdrs
+LEFT JOIN LATERAL (
+    SELECT count(*) AS n, coalesce(sum(r.size_bytes), 0) AS bytes
+    FROM recordings r
+    WHERE r.call_id = cdrs.call_id AND r.deleted_at IS NULL
+) rec ON true
 WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce($2::timestamptz,   'infinity'::timestamptz)
   AND ($3::uuid IS NULL OR queue_id = $3)
@@ -136,12 +144,18 @@ type CountCDRsParams struct {
 }
 
 type CountCDRsRow struct {
-	Total        int64 `json:"total"`
-	BillSecTotal int64 `json:"billSecTotal"`
+	Total               int64 `json:"total"`
+	BillSecTotal        int64 `json:"billSecTotal"`
+	RecordingCount      int64 `json:"recordingCount"`
+	RecordingBytesTotal int64 `json:"recordingBytesTotal"`
 }
 
 // How many calls the listing's filter selects and the seconds they were billed
-// for, over all of them rather than a page.
+// for, over all of them rather than a page; and how many recordings that are
+// still stored (deleted_at IS NULL: never cdrs.has_recording, which retention
+// does not clear) those calls hold, and their bytes. The recordings of a call
+// are summed in a lateral subquery so a call with none or several stays one
+// row of the count.
 func (q *Queries) CountCDRs(ctx context.Context, arg CountCDRsParams) (CountCDRsRow, error) {
 	row := q.db.QueryRow(ctx, countCDRs,
 		arg.FromAt,
@@ -158,7 +172,12 @@ func (q *Queries) CountCDRs(ctx context.Context, arg CountCDRsParams) (CountCDRs
 		arg.BillSecMax,
 	)
 	var i CountCDRsRow
-	err := row.Scan(&i.Total, &i.BillSecTotal)
+	err := row.Scan(
+		&i.Total,
+		&i.BillSecTotal,
+		&i.RecordingCount,
+		&i.RecordingBytesTotal,
+	)
 	return i, err
 }
 
@@ -1128,6 +1147,45 @@ SELECT id, call_id, backend, bucket, object_key, size_bytes, duration_sec, forma
 
 func (q *Queries) ListRecordingsByCall(ctx context.Context, callID uuid.UUID) ([]Recording, error) {
 	rows, err := q.db.Query(ctx, listRecordingsByCall, callID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Recording{}
+	for rows.Next() {
+		var i Recording
+		if err := rows.Scan(
+			&i.ID,
+			&i.CallID,
+			&i.Backend,
+			&i.Bucket,
+			&i.ObjectKey,
+			&i.SizeBytes,
+			&i.DurationSec,
+			&i.Format,
+			&i.CreatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecordingsByCalls = `-- name: ListRecordingsByCalls :many
+SELECT id, call_id, backend, bucket, object_key, size_bytes, duration_sec, format, created_at, deleted_at FROM recordings
+WHERE call_id = ANY($1::uuid[]) AND deleted_at IS NULL
+ORDER BY call_id, created_at, id
+`
+
+// The stored recordings of a batch of calls, each call's in the order the
+// recording export numbers them (created_at, then id).
+func (q *Queries) ListRecordingsByCalls(ctx context.Context, callIds []uuid.UUID) ([]Recording, error) {
+	rows, err := q.db.Query(ctx, listRecordingsByCalls, callIds)
 	if err != nil {
 		return nil, err
 	}

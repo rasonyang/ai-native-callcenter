@@ -747,7 +747,11 @@ such as `Asia/Shanghai`; unset, it is `UTC`. The call records export
 call records listing (`GET /cdrs`) returns it as `timeZone`, so a day picked on
 the screen or by an integration selects the same calls as the file exported
 for that day, whatever zone the browser is in. One export covers at most two
-calendar months of that zone. Numbers of `AICC_DEFAULT_COUNTRY_CODE` are
+calendar months of that zone. The recordings of the same filter download as
+one zip archive (`GET /cdrs/recordings/export`, "Export recordings" on the
+Call records screen) with the same window rule, at most 150 recordings, the
+call list as `calls.csv` and a `manifest.csv` saying per call whether its audio
+is included. Numbers of `AICC_DEFAULT_COUNTRY_CODE` are
 written in national form in the file. An unknown zone name refuses startup.
 
 **Transcription.** Live transcription of the human phase is off by default.
