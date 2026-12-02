@@ -762,9 +762,17 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 				if event.IsFinal && !isMuted {
 					recorder.say(store.SpeakerBot, event.Text)
+					// A turn the provider cancelled before any of its audio
+					// reached the leg (#754): the row stays (what the model
+					// wrote), and the words are judged for nothing: no claim,
+					// no closing line, no goodbye for the farewell watch.
+					if event.isUnheard {
+						log.Info("left an unheard turn's words out of every judgement",
+							"turn", event.Turn, "text", event.Text)
+					}
 					// A wait line is the application's words, not a claim
 					// of the model's ("let me check" is what it says).
-					if !event.IsAside {
+					if !event.IsAside && !event.isUnheard {
 						found := claims.onBotSaid(event.Turn, event.Text)
 						reportClaims(event.Turn, found)
 						// The words an owed closing line is held against.

@@ -179,6 +179,12 @@ type Event struct {
 	// (callActions.onTurnDropped).
 	IsDropped bool
 
+	// isUnheard, on a final BOT_SAID, says the caller heard none of the turn: it
+	// was cancelled before a frame of its audio was queued (unheard_turn.go,
+	// #754). The words stay in the transcript and are judged for nothing. Only
+	// the orchestrator in this package reads it.
+	isUnheard bool
+
 	// IsAside marks the BOT_SAID, TURN_DONE and PLAYBACK_DONE of a turn that
 	// said an aside (SpeakAside): words the application put in while it
 	// worked, not a reply of the model's. It is no closing line and no reply
@@ -491,7 +497,26 @@ type Session struct {
 	// reset by beginTurn and read into a TOOL_CALL or TURN_DONE when it is
 	// emitted (Event.soFar). The buffer is reused from turn to turn.
 	// isTurnTextCut says words past maxTurnTextBytes were dropped.
-	turnText          []byte
+	turnText []byte
+	// The fate of a turn's words (unheard_turn.go, #754). A turn is heard
+	// once an audible frame of it was played (beginTurn resets
+	// it; a flush does not). endedTurn is the latest turn whose response has
+	// ended, unheardTurn the turn cancelled with no audio queued, and
+	// pendingFinals the final BOT_SAIDs held until the turn's fate is known.
+	// prevTurn and prevTurnHadAudio are the turn before the one in progress,
+	// for a cancellation reported after the next turn began.
+	// isTurnPlayed says an audible frame of the turn has been sent toward the
+	// caller (turnPlayedLocked); turnAudibleSeq is that frame's place among the
+	// frames queued since the last flush (txEpochQueued), 0 while none was
+	// queued. A flush sends nothing more, so it settles both (stopPlaybackLocked).
+	isTurnPlayed      bool
+	turnAudibleSeq    int
+	txEpochQueued     int
+	endedTurn         int
+	unheardTurn       int
+	pendingFinals     []Event
+	prevTurn          int
+	prevTurnHadAudio  bool
 	turnTextHasDeltas bool
 	isTurnTextCut     bool
 	turnToolCalls     int
@@ -1250,6 +1275,12 @@ func (s *Session) queueFrame(frame []byte) {
 		s.audibleUntil = s.audibleUntil.Add(frameDurationMs * time.Millisecond)
 	}
 	s.framesQueued++
+	s.txEpochQueued++
+	if !s.isTurnPlayed && s.turnAudibleSeq == 0 &&
+		s.leg.Law().MeanSquare(frame) >= audibleFloorMeanSquare {
+		// The first frame the caller could hear (unheard_turn.go).
+		s.turnAudibleSeq = s.txEpochQueued
+	}
 	if s.isOpeningTailQueued {
 		s.framesBehindOpening++
 	}
@@ -1343,6 +1374,8 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		if s.playAudio(event.Audio) {
 			s.emitDueBotFinals()
 		}
+		// Finals held for the turn go out once a frame of it is audible.
+		s.settlePendingFinals(fateAudible)
 
 	case provider.EventTypeSpeechStarted:
 		// The caller is talking, so there is no dead air to report whether or
@@ -1362,6 +1395,14 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// A provider that cancels a response and starts another can report the
 		// cancellation after the new turn has begun.
 		isCurrent := s.endInterruptedTurn()
+		// The words the turn made are heard or not by now: finals held for it
+		// go out flagged, and later ones are flagged as they arrive (#754).
+		isUnheard := false
+		if isCurrent {
+			isUnheard = s.settlePendingFinals(fateCancelled)
+		} else {
+			s.settlePendingFinals(fateStaleCancelled)
+		}
 		if s.endMutedLineTurn(isCurrent) {
 			// A turn the closing line's seal muted, cancelled by the provider:
 			// it queued nothing, and the flush below would take the line's
@@ -1439,11 +1480,17 @@ func (s *Session) handleModelEvent(event provider.Event) {
 			s.emitDueBotFinals()
 			s.reportToolTalk(talk)
 		}
+		// Words nobody heard are not what the response said (#754).
+		words := s.turnWords()
+		if isUnheard {
+			words = ""
+		}
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
-			soFar: responseSoFar{text: s.turnWords()}})
+			soFar: responseSoFar{text: words}})
 
 	case provider.EventTypeResponseStarted:
 		s.beginTurn(event.IsSpokenLine, event.IsLineAskedAgain)
+		s.settlePendingFinals(fateNewTurn)
 		// A turn the new one replaced before it ended may owe its finals.
 		s.emitDueBotFinals()
 		s.onReplyStartedForReplay()
@@ -1467,8 +1514,11 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
 		if !said.IsFinal || !s.deferBotFinal(said) {
 			s.emitDueBotFinals()
-			s.noteBotLine(said)
-			s.emit(said)
+			if said.IsFinal {
+				s.publishBotFinal(said)
+			} else {
+				s.emit(said)
+			}
 		}
 
 	case provider.EventTypeToolCall:
@@ -1489,6 +1539,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		s.log.Warn("model reported a recoverable error", "error", event.Err)
 
 	case provider.EventTypeClosed:
+		s.settlePendingFinals(fateClosed)
 		s.log.Info("model session closed")
 	}
 }
@@ -1923,6 +1974,7 @@ func (s *Session) stopPlayback(endsTheTurn bool) (playedMs int, hadQueued bool) 
 // frames the flush took out of the leg's queue.
 func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued bool, cleared int) {
 	cleared = s.leg.ClearTx()
+	s.settleTurnPlayedAtFlushLocked(cleared)
 	s.framer.reset()
 	// The opening's tail, if one was on its way: a flush that took only the
 	// frames queued behind it found it played in full (#715).
@@ -1982,6 +2034,8 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	s.framesQueued = 0
+	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
+	s.isTurnPlayed, s.turnAudibleSeq = false, 0
 	s.turnSeq++
 	s.turnText = s.turnText[:0]
 	s.turnTextHasDeltas = false
@@ -2219,6 +2273,7 @@ func (s *Session) currentTurn() int {
 func (s *Session) endResponse(isAbandoned bool) {
 	talk := s.settleToolTalk(true, isAbandoned)
 	s.emitDueBotFinals()
+	s.settlePendingFinals(fateEnded)
 	s.reportToolTalk(talk)
 	marker := s.finishTurn(isAbandoned || talk.isDropped)
 	marker.isDropped = talk.isDropped
