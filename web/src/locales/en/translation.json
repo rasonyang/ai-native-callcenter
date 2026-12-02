@@ -146,6 +146,7 @@
       "DIRECTION_REQUIRED": "A number must take calls, place them, or both.",
       "DUPLICATE_DAY": "A weekday is listed twice.",
       "EMPTY": "Required.",
+      "EXPORT_TOO_MANY_RECORDINGS": "An export holds at most {{maxRecordings}} recordings, and this filter selects {{recordingCount}}; narrow the filters.",
       "EXPORT_WINDOW_TOO_LONG": "An export covers at most {{maxMonths}} calendar months; narrow the date range.",
       "EXTENSION_RANGE_INVERTED": "The extension range ends before it starts; fix AICC_EXTENSION_RANGE.",
       "FLOW_REQUIRED": "A number callers can reach needs the flow it answers with.",
@@ -467,6 +468,8 @@
     "billedFilter": "Billed (s)",
     "billedMin": "Billed at least, in seconds",
     "billedMax": "Billed at most, in seconds",
+    "campaign": "Campaign",
+    "allCampaigns": "All campaigns",
     "min": "min",
     "max": "max",
     "allStatuses": "All statuses",
@@ -494,6 +497,17 @@
       "hint": "Every call the filters select, as a CSV file: the whole set, not this page.",
       "needsRange": "Choose a start date range to export.",
       "failed": "Export failed: {{reason}}"
+    },
+    "recordingsExport": {
+      "start": "Export recordings",
+      "hint": "The recordings of every call the filters select, as one zip archive with the call list and a manifest.",
+      "count_one": "{{count}} recording (limit {{max}})",
+      "count_other": "{{count}} recordings (limit {{max}})",
+      "none": "No recordings to export.",
+      "tooMany_one": "{{count}} recording is too many (limit {{max}}); narrow the filters.",
+      "tooMany_other": "{{count}} recordings are too many (limit {{max}}); narrow the filters.",
+      "started": "The download has started; the archive is saved by your browser.",
+      "failed": "Recordings export failed: {{reason}}"
     },
     "legs": {
       "TRUNK": "Trunk",

@@ -2,7 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Check, Copy, CopyX, Download, Loader2, Play, Square } from 'lucide-react'
+import { Archive, Check, Copy, CopyX, Download, Loader2, Play, Square } from 'lucide-react'
 
 import { PageHeader } from '@/components/page-header'
 import { Select } from '@/components/record-dialog'
@@ -14,10 +14,12 @@ import { copyText } from '@/lib/clipboard'
 import { downloadBlob } from '@/lib/download'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
+import { useCampaigns } from '@/lib/campaigns'
 import {
-  cdrQuery, formatDuration, ledgerApi, recordingAudioUrl, useCDRs,
+  MAX_EXPORT_RECORDINGS, cdrQuery, formatDuration, ledgerApi, recordingAudioUrl, recordingsExportUrl, useCDRs,
   type CDRStatus, type MissedReason,
 } from '@/lib/ledger'
+import { startNativeDownload } from '@/lib/native-download'
 import { dayWindowIn, formatInZone } from '@/lib/zoned-day'
 
 /**
@@ -33,6 +35,10 @@ import { dayWindowIn, formatInZone } from '@/lib/zoned-day'
  * page on screen; the export is the server's file (exportCDRs), which needs a
  * date range.
  *
+ * The recordings export is the same selection as a zip of audio, downloaded by
+ * the browser itself (`startNativeDownload`), never read into the page; the
+ * list's `recordingCount` is shown against its limit before it is asked for.
+ *
  * The number box matches either end of a call and opens a call whose whole id
  * is pasted into it (#714); the caller and called boxes each match one end.
  */
@@ -42,6 +48,8 @@ export const Route = createFileRoute('/_app/admin/cdr/')({
 })
 
 const PAGE_SIZE = 50
+/** Campaigns offered by the filter: one page of the list, which is far more than a deployment runs. */
+const CAMPAIGN_CHOICES = 1000
 const COLUMNS = 8
 const STATUSES: Array<CDRStatus | ''> = ['', 'ANSWERED', 'NO_ANSWER', 'BUSY', 'FAILED']
 
@@ -54,6 +62,8 @@ interface Filters {
   fromNumber: string
   toNumber: string
   status: string
+  /** A campaign's id, or '' for every call. */
+  campaignId: string
   billSecMin: string
   billSecMax: string
 }
@@ -65,6 +75,7 @@ const NO_FILTERS: Filters = {
   fromNumber: '',
   toNumber: '',
   status: '',
+  campaignId: '',
   billSecMin: '',
   billSecMax: '',
 }
@@ -88,6 +99,8 @@ function CDRExplorer() {
   const [page, setPage] = useState(0)
   const [zone, setZone] = useState<string>()
   const exporter = useServerExport()
+  const recordings = useRecordingsExport()
+  const campaigns = useCampaigns({ limit: CAMPAIGN_CHOICES })
   const lookup = useCallLookup()
   const copier = useRowCopy()
 
@@ -97,6 +110,7 @@ function CDRExplorer() {
   // The list, the totals and the export all read this one selection.
   const selection = {
     status: filters.status || undefined,
+    campaignId: filters.campaignId || undefined,
     number: filters.number.trim() || undefined,
     fromNumber: filters.fromNumber.trim() || undefined,
     toNumber: filters.toNumber.trim() || undefined,
@@ -119,6 +133,7 @@ function CDRExplorer() {
     setFilters((current) => ({ ...current, ...patch }))
     setPage(0)
     exporter.dismiss()
+    recordings.dismiss()
   }
 
   const rows = data?.items ?? []
@@ -132,6 +147,21 @@ function CDRExplorer() {
   // starts holds no call. (Same-format UTC instants compare as strings.)
   const canExport = Boolean(from && to && from < to)
   const needsRangeId = useId()
+  const recordingsHintId = useId()
+  const recordingCount = data?.recordingCount ?? 0
+  // The count is the list's, which shares this selection; the server checks it
+  // again, since it can move between the list and the click.
+  const recordingsBlock =
+    recordingCount === 0
+      ? t('cdr.recordingsExport.none')
+      : recordingCount > MAX_EXPORT_RECORDINGS
+        ? t('cdr.recordingsExport.tooMany', { count: recordingCount, max: MAX_EXPORT_RECORDINGS })
+        : null
+  const startRecordingsExport = () => {
+    if (!from || !to) return
+    const language = i18n.resolvedLanguage?.startsWith('zh') ? 'zh' : 'en'
+    recordings.start(recordingsExportUrl({ ...selection, from, to, language }))
+  }
   const isExporting = exporter.state.phase === 'running'
   const startExport = () => {
     if (!from || !to) return
@@ -158,6 +188,21 @@ function CDRExplorer() {
                 {t('cdr.export.needsRange')}
               </span>
             )}
+            {canExport && data && (
+              <span id={recordingsHintId} className="text-xs text-muted-foreground tabular">
+                {recordingsBlock ?? t('cdr.recordingsExport.count', { count: recordingCount, max: MAX_EXPORT_RECORDINGS })}
+              </span>
+            )}
+            <Button
+              variant="outline"
+              disabled={!canExport || !data || recordingsBlock !== null}
+              title={t('cdr.recordingsExport.hint')}
+              aria-describedby={canExport ? recordingsHintId : needsRangeId}
+              onClick={startRecordingsExport}
+            >
+              <Archive />
+              {t('cdr.recordingsExport.start')}
+            </Button>
             <Button
               variant="outline"
               disabled={!canExport || isExporting}
@@ -245,6 +290,19 @@ function CDRExplorer() {
             }))}
           />
         </div>
+        {campaigns.data && campaigns.data.items.length > 0 && (
+          <div className="w-44">
+            <Select
+              value={filters.campaignId}
+              ariaLabel={t('cdr.campaign')}
+              onChange={(next) => update({ campaignId: next })}
+              options={[
+                { value: '', label: t('cdr.allCampaigns') },
+                ...campaigns.data.items.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+            />
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           <span className="text-xs whitespace-nowrap text-muted-foreground">{t('cdr.billedFilter')}</span>
           <Input
@@ -287,6 +345,18 @@ function CDRExplorer() {
       {exporter.state.phase === 'failed' && (
         <p role="alert" className="mb-3 text-xs" style={{ color: 'var(--state-breach)' }}>
           {t('cdr.export.failed', { reason: exportRefusal(exporter.state.error, t) })}
+        </p>
+      )}
+
+      {recordings.state.phase === 'failed' && (
+        <p role="alert" className="mb-3 text-xs" style={{ color: 'var(--state-breach)' }}>
+          {t('cdr.recordingsExport.failed', { reason: exportRefusal(recordings.state.error, t) })}
+        </p>
+      )}
+
+      {recordings.state.phase === 'started' && (
+        <p role="status" className="mb-3 text-xs text-muted-foreground">
+          {t('cdr.recordingsExport.started')}
         </p>
       )}
 
@@ -544,6 +614,23 @@ function exportRefusal(error: unknown, t: ReturnType<typeof useTranslation>['t']
     return t(`errors.rules.${error.params.rule}`, { ...error.params, defaultValue: describeError(error, t) })
   }
   return describeError(error, t)
+}
+
+type RecordingsState = { phase: 'idle' } | { phase: 'started' } | { phase: 'failed'; error: unknown }
+
+/**
+ * The recordings archive is the browser's own download (`startNativeDownload`):
+ * the page learns only of a refusal, so it says the download has started and
+ * shows no progress it cannot see. Any change of filter clears either message.
+ */
+function useRecordingsExport() {
+  const [state, setState] = useState<RecordingsState>({ phase: 'idle' })
+  const start = useCallback((url: string) => {
+    setState({ phase: 'started' })
+    startNativeDownload(url, (error) => setState({ phase: 'failed', error }))
+  }, [])
+  const dismiss = useCallback(() => setState({ phase: 'idle' }), [])
+  return { state, start, dismiss }
 }
 
 type ExportState = { phase: 'idle' } | { phase: 'running' } | { phase: 'failed'; error: unknown }

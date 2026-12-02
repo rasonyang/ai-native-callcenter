@@ -58,10 +58,11 @@ func cdrFilterOf(params api.ListCDRsParams) store.CDRFilter {
 // a day's window as the export does.
 func (s *Server) cdrList(page store.CDRPage) map[string]any {
 	return map[string]any{
-		"items":        page.Items,
-		"total":        page.Total,
-		"billSecTotal": page.BillSecTotal,
-		"timeZone":     s.cfg.Location().String(),
+		"items":          page.Items,
+		"total":          page.Total,
+		"billSecTotal":   page.BillSecTotal,
+		"recordingCount": page.RecordingCount,
+		"timeZone":       s.cfg.Location().String(),
 	}
 }
 
@@ -76,27 +77,12 @@ func (s *Server) cdrList(page store.CDRPage) map[string]any {
 // first byte would be lost.
 func (s *Server) ExportCDRs(w http.ResponseWriter, r *http.Request, params api.ExportCDRsParams) {
 	zone := s.cfg.Location()
-	if params.To.After(params.From.In(zone).AddDate(0, cdrExportMaxMonths, 0)) {
-		writeError(w, http.StatusBadRequest, CodeValidationFailed,
-			"an export covers at most two calendar months",
-			map[string]any{"field": "to", "rule": "EXPORT_WINDOW_TOO_LONG", "maxMonths": cdrExportMaxMonths})
+	if isCDRExportWindowTooLong(params, zone) {
+		writeCDRExportWindowTooLong(w)
 		return
 	}
 
-	export := s.ledger.ExportCDRs(cdrFilterOf(api.ListCDRsParams{
-		Status:     params.Status,
-		DID:        params.DID,
-		Number:     params.Number,
-		FromNumber: params.FromNumber,
-		ToNumber:   params.ToNumber,
-		From:       &params.From,
-		To:         &params.To,
-		QueueID:    params.QueueID,
-		CampaignID: params.CampaignID,
-		AgentID:    params.AgentID,
-		BillSecMin: params.BillSecMin,
-		BillSecMax: params.BillSecMax,
-	}))
+	export := s.ledger.ExportCDRs(cdrExportFilterOf(params))
 	batch, err := export.Next(r.Context())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "cannot export calls", "error", err)
@@ -104,8 +90,9 @@ func (s *Server) ExportCDRs(w http.ResponseWriter, r *http.Request, params api.E
 		return
 	}
 
-	file := newCDRExportFile(w, cdrExportLanguage(params), zone, s.cfg.DefaultCountryCode)
-	file.begin(cdrExportFileName(params.From, params.To, zone))
+	beginCDRExportResponse(w, cdrExportFileName(params.From, params.To, zone))
+	file := newCDRExportFile(w, flusherOf(w), cdrExportLanguage(params), zone, s.cfg.DefaultCountryCode)
+	file.begin()
 	rows := 0
 	for len(batch) > 0 {
 		if err := file.write(batch); err != nil {

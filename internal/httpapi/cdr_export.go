@@ -40,6 +40,53 @@ var cdrExportHeaders = map[string][]string{
 	},
 }
 
+// cdrExportParamsOf is exportCDRRecordings' parameters as exportCDRs' own: the
+// two operations take the same filter, so the recordings archive selects what
+// the CSV does through the one conversion.
+func cdrExportParamsOf(p api.ExportCDRRecordingsParams) api.ExportCDRsParams {
+	out := api.ExportCDRsParams{
+		Status: p.Status, DID: p.DID, Number: p.Number, FromNumber: p.FromNumber, ToNumber: p.ToNumber,
+		From: p.From, To: p.To, QueueID: p.QueueID, CampaignID: p.CampaignID, AgentID: p.AgentID,
+		BillSecMin: p.BillSecMin, BillSecMax: p.BillSecMax, AcceptLanguage: p.AcceptLanguage,
+	}
+	if p.Language != nil {
+		lang := api.ExportCDRsParamsLanguage(*p.Language)
+		out.Language = &lang
+	}
+	return out
+}
+
+// cdrExportFilterOf is the ledger filter of both exports.
+func cdrExportFilterOf(params api.ExportCDRsParams) store.CDRFilter {
+	return cdrFilterOf(api.ListCDRsParams{
+		Status:     params.Status,
+		DID:        params.DID,
+		Number:     params.Number,
+		FromNumber: params.FromNumber,
+		ToNumber:   params.ToNumber,
+		From:       &params.From,
+		To:         &params.To,
+		QueueID:    params.QueueID,
+		CampaignID: params.CampaignID,
+		AgentID:    params.AgentID,
+		BillSecMin: params.BillSecMin,
+		BillSecMax: params.BillSecMax,
+	})
+}
+
+// isCDRExportWindowTooLong is the window rule of both exports: at most
+// cdrExportMaxMonths calendar months in the deployment's zone.
+func isCDRExportWindowTooLong(params api.ExportCDRsParams, zone *time.Location) bool {
+	return params.To.After(params.From.In(zone).AddDate(0, cdrExportMaxMonths, 0))
+}
+
+// writeCDRExportWindowTooLong is the refusal of a window past the rule.
+func writeCDRExportWindowTooLong(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, CodeValidationFailed,
+		"an export covers at most two calendar months",
+		map[string]any{"field": "to", "rule": "EXPORT_WINDOW_TOO_LONG", "maxMonths": cdrExportMaxMonths})
+}
+
 // cdrExportLanguage is the header row's language: the language parameter, else
 // what Accept-Language prefers of en and zh, else en.
 func cdrExportLanguage(params api.ExportCDRsParams) string {
@@ -86,17 +133,37 @@ func preferredLanguage(header string) string {
 // day>.csv in the deployment's zone. The window's end is exclusive, so a
 // window of whole days names the last day it holds, not the midnight after.
 func cdrExportFileName(from, to time.Time, zone *time.Location) string {
+	return "calls-" + cdrExportDays(from, to, zone) + ".csv"
+}
+
+// cdrExportDays is the window as the two exports name their files for it:
+// <first day>-<last day>, YYYYMMDD each, in the deployment's zone.
+func cdrExportDays(from, to time.Time, zone *time.Location) string {
 	last := to.Add(-time.Nanosecond)
 	if last.Before(from) {
 		last = from
 	}
-	return "calls-" + from.In(zone).Format("20060102") + "-" + last.In(zone).Format("20060102") + ".csv"
+	return from.In(zone).Format("20060102") + "-" + last.In(zone).Format("20060102")
+}
+
+// flusherOf is how a writer that is a response sends what it holds on to the
+// client; nil when it cannot.
+func flusherOf(w any) func() {
+	if f, ok := w.(http.Flusher); ok {
+		return f.Flush
+	}
+	return nil
 }
 
 // cdrExportFile is the CSV being written: UTF-8 with a byte order mark, CRLF
-// line ends, every cell quoted when it needs it (encoding/csv).
+// line ends, every cell quoted when it needs it (encoding/csv). It writes to
+// any io.Writer: the response of exportCDRs, or the calls.csv entry of the
+// recordings archive (exportCDRRecordings), which holds the same bytes.
 type cdrExportFile struct {
-	w           http.ResponseWriter
+	w io.Writer
+	// send moves what has been written on towards the client; nil when there
+	// is nothing further to push.
+	send        func()
 	csv         *csv.Writer
 	language    string
 	zone        *time.Location
@@ -104,21 +171,26 @@ type cdrExportFile struct {
 	row         []string
 }
 
-func newCDRExportFile(w http.ResponseWriter, language string, zone *time.Location, countryCode string) *cdrExportFile {
+func newCDRExportFile(w io.Writer, send func(), language string, zone *time.Location, countryCode string) *cdrExportFile {
 	out := csv.NewWriter(w)
 	out.UseCRLF = true
-	return &cdrExportFile{w: w, csv: out, language: language, zone: zone, countryCode: countryCode,
+	return &cdrExportFile{w: w, send: send, csv: out, language: language, zone: zone, countryCode: countryCode,
 		row: make([]string, len(cdrExportHeaders[language]))}
 }
 
-// begin sends the status line, the byte order mark and the header row.
-func (f *cdrExportFile) begin(name string) {
-	h := f.w.Header()
+// beginCDRExportResponse sends the status line and the headers of a CSV
+// download.
+func beginCDRExportResponse(w http.ResponseWriter, name string) {
+	h := w.Header()
 	h.Set("Content-Type", "text/csv; charset=utf-8")
 	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	// Call records: not for a shared cache.
 	h.Set("Cache-Control", "no-store")
-	f.w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusOK)
+}
+
+// begin sends the byte order mark and the header row.
+func (f *cdrExportFile) begin() {
 	// A spreadsheet that finds no BOM guesses a code page and garbles the
 	// Chinese header row.
 	_, _ = io.WriteString(f.w, "\uFEFF")
@@ -151,8 +223,8 @@ func (f *cdrExportFile) flush() error {
 	if err := f.csv.Error(); err != nil {
 		return err
 	}
-	if flusher, ok := f.w.(http.Flusher); ok {
-		flusher.Flush()
+	if f.send != nil {
+		f.send()
 	}
 	return nil
 }

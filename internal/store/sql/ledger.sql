@@ -121,8 +121,20 @@ LIMIT sqlc.arg('page_limit') OFFSET sqlc.arg('page_offset');
 
 -- name: CountCDRs :one
 -- How many calls the listing's filter selects and the seconds they were billed
--- for, over all of them rather than a page.
-SELECT count(*) AS total, coalesce(sum(bill_sec), 0)::bigint AS bill_sec_total FROM cdrs
+-- for, over all of them rather than a page; and how many recordings that are
+-- still stored (deleted_at IS NULL: never cdrs.has_recording, which retention
+-- does not clear) those calls hold, and their bytes. The recordings of a call
+-- are summed in a lateral subquery so a call with none or several stays one
+-- row of the count.
+SELECT count(*) AS total, coalesce(sum(bill_sec), 0)::bigint AS bill_sec_total,
+       coalesce(sum(rec.n), 0)::bigint AS recording_count,
+       coalesce(sum(rec.bytes), 0)::bigint AS recording_bytes_total
+FROM cdrs
+LEFT JOIN LATERAL (
+    SELECT count(*) AS n, coalesce(sum(r.size_bytes), 0) AS bytes
+    FROM recordings r
+    WHERE r.call_id = cdrs.call_id AND r.deleted_at IS NULL
+) rec ON true
 WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce(sqlc.narg('to_at')::timestamptz,   'infinity'::timestamptz)
   AND (sqlc.narg('queue_id')::uuid IS NULL OR queue_id = sqlc.narg('queue_id'))
@@ -176,6 +188,13 @@ SELECT * FROM recordings WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListRecordingsByCall :many
 SELECT * FROM recordings WHERE call_id = $1 AND deleted_at IS NULL ORDER BY created_at;
+
+-- The stored recordings of a batch of calls, each call's in the order the
+-- recording export numbers them (created_at, then id).
+-- name: ListRecordingsByCalls :many
+SELECT * FROM recordings
+WHERE call_id = ANY(sqlc.arg('call_ids')::uuid[]) AND deleted_at IS NULL
+ORDER BY call_id, created_at, id;
 
 -- name: InsertCallback :one
 INSERT INTO callbacks (id, call_id, queue_id, phone_number, message)
