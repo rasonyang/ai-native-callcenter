@@ -285,11 +285,13 @@ func TestAQuestionIsNotAskedFor(t *testing.T) {
 func TestAClaimTheCallerTalkedOverIsNotAskedFor(t *testing.T) {
 	h := newCueHarness(t, lookupCueFlow, "zh")
 
+	// Ten frames queued, three still waiting: seven went out, so the caller heard
+	// part of the promise (a turn is heard once an audible frame was sent, #754).
 	h.leg.holdFrames(3)
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
 		Text: zhLookupClaim, IsFinal: true}
-	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 320)}
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 1600)}
 	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted}
 	h.awaitLog(t, unbackedClaimLog)
 	h.leg.holdFrames(0)

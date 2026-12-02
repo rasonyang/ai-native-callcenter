@@ -623,8 +623,7 @@ func (s *Session) emitDueBotFinals() {
 	for _, said := range finals {
 		// A dropped turn is muted by now, and its words count for nothing
 		// (assistant_shape.go).
-		s.noteBotLine(said)
-		s.emit(said)
+		s.publishBotFinal(said)
 	}
 }
 

@@ -2560,9 +2560,11 @@ func unheardResultNote(language string) string {
 }
 
 // deleteUnheardItem takes one spoken item the caller heard none of out of the
-// conversation. Said at Info: an answer the model wrote and the caller never
-// heard is invisible in the call's transcript, which records what the model
-// wrote, and the log line is the trace that it was taken back.
+// conversation. Said at Info as the trace that it was taken back. The call's
+// transcript still records what the model wrote, so the row stays; the session
+// sees the same turn cancelled with no audible frame played and flags its final, so no
+// claim, closing line or goodbye is judged from it (aicall unheard_turn.go,
+// #754). Whether the row says the caller never heard it is #579.
 func (r *Realtime) deleteUnheardItem(itemID, status string) error {
 	r.mu.Lock()
 	r.deleteSentAt = time.Now()
