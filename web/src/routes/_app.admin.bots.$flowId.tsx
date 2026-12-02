@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Maximize, Minimize, Minus, Play, Plus, RotateCcw } from 'lucide-react'
+import { Dialog } from 'radix-ui'
 
 import { PageHeader } from '@/components/page-header'
 import { Field, Input, RecordDialog } from '@/components/record-dialog'
@@ -599,7 +600,9 @@ const GLOBAL_DROP = 28
 const MIN_AUTO_SCALE = 0.6
 const MIN_SCALE = 0.25
 const MAX_SCALE = 3
-const ZOOM_STEP = 0.15
+// Each zoom button press multiplies (or divides) the scale by this, so a step
+// feels the same at 30% and at 250%.
+const ZOOM_FACTOR = 1.2
 const WHEEL_ZOOM_SPEED = 0.002
 const LABEL =
   'absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground'
@@ -726,7 +729,7 @@ function PhaseGraph({
   onSelect: (id: string) => void
   orphans: string[]
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const board = useMemo(() => layout(spec), [spec])
   const nodes = spec.nodes ?? {}
   const orphaned = new Set(orphans)
@@ -755,8 +758,15 @@ function PhaseGraph({
   // phase flow is seen whole instead of being cut at the right edge and
   // finished below the fold. Scrolling stays for a flow too wide to shrink
   // legibly.
+  // The viewport lives in the dialog's portal while expanded, which Radix
+  // mounts after the render that opens it: effects follow the element itself.
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
   const box = useRef<HTMLDivElement | null>(null)
-  const dialog = useRef<HTMLDialogElement | null>(null)
+  const attachBox = useCallback((el: HTMLDivElement | null) => {
+    box.current = el
+    setBoxEl(el)
+  }, [])
+  const closeButton = useRef<HTMLButtonElement | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [fitScale, setFitScale] = useState(1)
   const [zoom, setZoom] = useState<number | null>(null)
@@ -765,10 +775,16 @@ function PhaseGraph({
   const fullEntry = useRef<{ center: { x: number; y: number }; left: number; top: number; scale: number } | null>(null)
   const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null)
   const dragged = useRef(false)
+  // The scale the next zoom step starts from. It is written by `changeZoom`
+  // itself, so wheel events that arrive faster than React renders accumulate
+  // instead of each starting from the last rendered scale.
+  const liveScale = useRef(scale)
+  // The scale the DOM was last drawn at: what scroll offsets are measured in.
+  const drawnScale = useRef(scale)
 
   const fitToViewport = useCallback((el: HTMLDivElement) => {
-    const width = el.clientWidth - 2
-    const height = el.clientHeight - 2
+    const width = el.clientWidth
+    const height = el.clientHeight
     return Math.max(MIN_AUTO_SCALE, Math.min(1, width / board.width, height / board.height))
   }, [board.width, board.height])
 
@@ -783,12 +799,36 @@ function PhaseGraph({
     const observer = new ResizeObserver(fit)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [expanded, fitToViewport])
+  }, [boxEl, expanded, fitToViewport])
+
+  useLayoutEffect(() => {
+    liveScale.current = scale
+    drawnScale.current = scale
+  }, [scale])
+
+  // Whether the graph is larger than its viewport, which is when dragging it
+  // means something. Written to the element (`data-overflows`) rather than to
+  // state: it only drives a cursor, and a render per resize buys nothing.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => {
+      el.dataset.overflows = String(el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [boxEl, scale, board.width, board.height])
 
   useLayoutEffect(() => {
     const el = box.current
     const anchor = viewAnchor.current
     if (!el || !anchor) return
+    // The two views hand a position to each other through `viewAnchor`. After
+    // the full-window view closes, the embedded viewport still holds the scale
+    // of the last render until its own fit pass has run: keep the anchor until
+    // the scale is the fitted one (or the user zoomed), then restore it once.
     if (!expanded && zoom === null && scale !== fitToViewport(el)) return
     viewAnchor.current = null
     el.scrollTo(
@@ -798,32 +838,44 @@ function PhaseGraph({
     if (expanded && !fullEntry.current) {
       fullEntry.current = { center: anchor, left: el.scrollLeft, top: el.scrollTop, scale }
     }
-  }, [expanded, fitToViewport, scale, zoom])
+  }, [boxEl, expanded, fitToViewport, scale, zoom])
 
-  const changeZoom = useCallback((requestedScale: number, point?: { x: number; y: number }) => {
+  // `change` maps the live scale to the requested one, so a burst of steps
+  // composes.
+  const changeZoom = useCallback((change: (current: number) => number, point?: { x: number; y: number }) => {
     const el = box.current
-    const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, requestedScale))
-    if (!el || nextScale === scale) return
+    const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, change(liveScale.current)))
+    if (!el || nextScale === liveScale.current) return
     const offsetX = point?.x ?? el.clientWidth / 2
     const offsetY = point?.y ?? el.clientHeight / 2
+    // Offsets are in the units of what is on screen, which a burst has not yet
+    // redrawn.
     viewAnchor.current = {
-      x: (el.scrollLeft + offsetX) / scale,
-      y: (el.scrollTop + offsetY) / scale,
+      x: (el.scrollLeft + offsetX) / drawnScale.current,
+      y: (el.scrollTop + offsetY) / drawnScale.current,
       pointer: point,
     }
+    liveScale.current = nextScale
     setZoom(nextScale)
-  }, [scale])
+  }, [])
 
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
     const wheel = (event: WheelEvent) => {
       const mode = event.deltaMode
-      if (event.ctrlKey || event.metaKey || event.deltaY === 0 || !event.cancelable) return
+      // A touchpad pinch arrives as a wheel event with ctrlKey set: it zooms
+      // the graph, and cancelling it keeps the browser from zooming the page.
+      // In the embedded preview only that and Ctrl/Cmd + wheel zoom; a plain
+      // wheel scrolls (the graph's own overflow, then the page). In the
+      // full-window view there is no page behind it to scroll, so a plain
+      // wheel zooms.
+      const isZoomGesture = event.ctrlKey || event.metaKey
+      if ((!expanded && !isZoomGesture) || event.deltaY === 0 || !event.cancelable) return
       event.preventDefault()
       const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? el.clientHeight : 1
       const bounds = el.getBoundingClientRect()
-      changeZoom(scale * Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
+      changeZoom((current) => current * Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
         x: event.clientX - bounds.left - el.clientLeft,
         y: event.clientY - bounds.top - el.clientTop,
       })
@@ -831,7 +883,7 @@ function PhaseGraph({
     // Listen at the viewport so we can cancel its native wheel scrolling.
     el.addEventListener('wheel', wheel, { passive: false })
     return () => el.removeEventListener('wheel', wheel)
-  }, [changeZoom, expanded])
+  }, [boxEl, changeZoom, expanded])
 
   // Capture before closing: the dialog viewport has no size after it hides.
   const rememberCenter = () => {
@@ -849,12 +901,21 @@ function PhaseGraph({
     }
   }
 
-  const openPreview = () => {
-    const modal = dialog.current
-    if (!modal) return
+  const endPan = () => {
+    pan.current = null
+    if (box.current) delete box.current.dataset.dragging
+  }
+
+  const setPreviewOpen = (open: boolean) => {
     rememberCenter()
-    modal.showModal()
-    setExpanded(true)
+    if (!open) {
+      fullEntry.current = null
+      // A drag in progress when the window closes would otherwise resume
+      // against the other viewport.
+      endPan()
+      dragged.current = false
+    }
+    setExpanded(open)
   }
 
   const resetView = () => {
@@ -869,13 +930,15 @@ function PhaseGraph({
 
   const viewport = (
     <div
-      ref={box}
+      ref={attachBox}
       role="region"
       aria-label={t('bots.graph.label')}
       tabIndex={0}
       className={cn(
-        'min-h-0 min-w-0 flex-1 cursor-grab select-none overflow-auto active:cursor-grabbing focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-        expanded && 'overscroll-contain',
+        'min-h-0 min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        'data-[overflows=true]:cursor-grab data-[overflows=true]:active:cursor-grabbing',
+        // Text is selectable (a phase id can be copied) until a drag starts.
+        'data-[dragging=true]:select-none',
       )}
       onPointerDown={(event) => {
         if (event.pointerType !== 'mouse' || event.button !== 0) return
@@ -893,15 +956,17 @@ function PhaseGraph({
           if (Math.hypot(dx, dy) < 4) return
           el.setPointerCapture(event.pointerId)
           dragged.current = true
+          el.dataset.dragging = 'true'
+          window.getSelection()?.removeAllRanges()
         }
         el.scrollLeft = start.left - dx
         el.scrollTop = start.top - dy
       }}
-      onPointerUp={() => { pan.current = null }}
-      onPointerCancel={() => { pan.current = null }}
-      onLostPointerCapture={() => { pan.current = null }}
+      onPointerUp={endPan}
+      onPointerCancel={endPan}
+      onLostPointerCapture={endPan}
       onPointerLeave={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) pan.current = null
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) endPan()
       }}
       onClickCapture={(event) => {
         if (dragged.current && event.detail > 0) event.stopPropagation()
@@ -1073,13 +1138,13 @@ function PhaseGraph({
   const controlBar = 'flex shrink-0 flex-wrap items-center justify-end gap-1 border-b px-2 py-1'
   const controls = (
     <>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomOut')} title={t('bots.graph.zoomOut')} disabled={scale <= MIN_SCALE} onClick={() => changeZoom(scale - ZOOM_STEP)}>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomOut')} title={t('bots.graph.zoomOut')} disabled={scale <= MIN_SCALE} onClick={() => changeZoom((current) => current / ZOOM_FACTOR)}>
         <Minus />
       </Button>
-      <span className="min-w-11 text-center text-xs tabular text-muted-foreground" aria-live="polite">
-        {new Intl.NumberFormat(lang, { style: 'percent' }).format(scale)}
+      <span className="min-w-11 text-center text-xs tabular text-muted-foreground">
+        {new Intl.NumberFormat(i18n.language, { style: 'percent' }).format(scale)}
       </span>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomIn')} title={t('bots.graph.zoomIn')} disabled={scale >= MAX_SCALE} onClick={() => changeZoom(scale + ZOOM_STEP)}>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomIn')} title={t('bots.graph.zoomIn')} disabled={scale >= MAX_SCALE} onClick={() => changeZoom((current) => current * ZOOM_FACTOR)}>
         <Plus />
       </Button>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.reset')} title={t('bots.graph.reset')} onClick={resetView}>
@@ -1089,55 +1154,59 @@ function PhaseGraph({
   )
 
   return (
-    <div className="min-w-0">
-      <div className="flex h-[620px] min-w-0 flex-col overflow-hidden rounded-md border bg-background">
-        <div className={controlBar}>
-          {controls}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="ml-1"
-            aria-label={t('bots.graph.fullScreen')}
-            title={t('bots.graph.fullScreen')}
-            aria-haspopup="dialog"
-            onClick={openPreview}
-          >
-            <Maximize />
-          </Button>
-        </div>
-        {!expanded && viewport}
-      </div>
-      <dialog
-        ref={dialog}
-        aria-label={t('bots.graph.label')}
-        onCancel={rememberCenter}
-        onClose={() => {
-          fullEntry.current = null
-          setExpanded(false)
-        }}
-        className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden overscroll-contain bg-background text-foreground backdrop:overflow-hidden backdrop:overscroll-contain"
-      >
-        <div className="flex h-full flex-col">
+    <Dialog.Root open={expanded} onOpenChange={setPreviewOpen}>
+      <div className="min-w-0">
+        <div className="flex h-[620px] min-w-0 flex-col overflow-hidden rounded-md border bg-background">
           <div className={controlBar}>
-            {expanded && controls}
-            <form method="dialog" onSubmit={rememberCenter} className="ml-1">
+            {controls}
+            <Dialog.Trigger asChild>
               <Button
-                type="submit"
-                autoFocus
+                type="button"
                 variant="ghost"
                 size="icon-sm"
-                aria-label={t('bots.graph.exitFullScreen')}
-                title={t('bots.graph.exitFullScreen')}
+                className="ml-1"
+                aria-label={t('bots.graph.fullScreen')}
+                title={t('bots.graph.fullScreen')}
               >
-                <Minimize />
+                <Maximize />
               </Button>
-            </form>
+            </Dialog.Trigger>
           </div>
-          {expanded && viewport}
+          {!expanded && viewport}
         </div>
-      </dialog>
-    </div>
+        <Dialog.Portal>
+          <Dialog.Content
+            aria-describedby={undefined}
+            // Focus the close button on purpose: the first tabbable element
+            // would be a zoom control.
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              closeButton.current?.focus()
+            }}
+            className="fixed inset-0 z-50 flex flex-col bg-background text-foreground outline-none"
+          >
+            <Dialog.Title className="sr-only">{t('bots.graph.label')}</Dialog.Title>
+            <div className={controlBar}>
+              {controls}
+              <Dialog.Close asChild>
+                <Button
+                  ref={closeButton}
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ml-1"
+                  aria-label={t('bots.graph.exitFullScreen')}
+                  title={t('bots.graph.exitFullScreen')}
+                >
+                  <Minimize />
+                </Button>
+              </Dialog.Close>
+            </div>
+            {viewport}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </div>
+    </Dialog.Root>
   )
 }
 
