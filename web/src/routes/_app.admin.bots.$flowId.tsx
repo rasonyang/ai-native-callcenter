@@ -885,6 +885,46 @@ function PhaseGraph({
     return () => el.removeEventListener('wheel', wheel)
   }, [boxEl, changeZoom, expanded])
 
+  // A two-finger touch pinch zooms the graph around the midpoint of the
+  // fingers. `touch-action: pan-x pan-y` on the viewport keeps the browser from
+  // page-zooming while one finger still scrolls natively.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    let last = 0
+    const spread = (touches: TouchList) =>
+      Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
+    const start = (event: TouchEvent) => {
+      last = event.touches.length === 2 ? spread(event.touches) : 0
+    }
+    const move = (event: TouchEvent) => {
+      if (event.touches.length !== 2 || last === 0) return
+      const now = spread(event.touches)
+      if (event.cancelable) event.preventDefault()
+      if (now === 0) return
+      const ratio = now / last
+      last = now
+      const bounds = el.getBoundingClientRect()
+      changeZoom((current) => current * ratio, {
+        x: (event.touches[0].clientX + event.touches[1].clientX) / 2 - bounds.left - el.clientLeft,
+        y: (event.touches[0].clientY + event.touches[1].clientY) / 2 - bounds.top - el.clientTop,
+      })
+    }
+    const end = (event: TouchEvent) => {
+      last = event.touches.length === 2 ? spread(event.touches) : 0
+    }
+    el.addEventListener('touchstart', start, { passive: true })
+    el.addEventListener('touchmove', move, { passive: false })
+    el.addEventListener('touchend', end, { passive: true })
+    el.addEventListener('touchcancel', end, { passive: true })
+    return () => {
+      el.removeEventListener('touchstart', start)
+      el.removeEventListener('touchmove', move)
+      el.removeEventListener('touchend', end)
+      el.removeEventListener('touchcancel', end)
+    }
+  }, [boxEl, changeZoom])
+
   // Capture before closing: the dialog viewport has no size after it hides.
   const rememberCenter = () => {
     const el = box.current
@@ -935,7 +975,7 @@ function PhaseGraph({
       aria-label={t('bots.graph.label')}
       tabIndex={0}
       className={cn(
-        'min-h-0 min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        'min-h-0 min-w-0 flex-1 touch-pan-x touch-pan-y overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
         'data-[overflows=true]:cursor-grab data-[overflows=true]:active:cursor-grabbing',
         // Text is selectable (a phase id can be copied) until a drag starts.
         'data-[dragging=true]:select-none',
@@ -1092,7 +1132,7 @@ function PhaseGraph({
                   {id === spec.initialNode && (
                     <Play className="size-3 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="truncate font-mono text-[13px] font-medium">{id}</span>
+                  <span className="select-text truncate font-mono text-[13px] font-medium">{id}</span>
                   {node.isTerminal && (
                     <span
                       className="ml-auto shrink-0 text-xs text-muted-foreground"

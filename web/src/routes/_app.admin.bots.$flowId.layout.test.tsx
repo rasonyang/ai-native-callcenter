@@ -482,6 +482,75 @@ it('zooms, pans and opens the phase graph in a viewport-filling dialog', async (
   expect(document.querySelector('mark')).toHaveTextContent(/^"phase_00_/)
 })
 
+it('zooms the graph on a two-finger touch pinch and never zooms the page', async () => {
+  await page.viewport(1024, 768)
+  const { user } = renderEditor()
+  const session = cdp() as unknown as { send: (method: string, params: object) => Promise<unknown> }
+  const name = 'Flow preview'
+  const pinch = async (graph: HTMLElement, scaleFactor: number) => {
+    await act(async () => {
+      graph.scrollIntoView({ block: 'center' })
+      await settle()
+    })
+    const bounds = graph.getBoundingClientRect()
+    await act(async () => {
+      await session.send('Input.synthesizePinchGesture', {
+        x: Math.round(bounds.left + bounds.width / 2),
+        y: Math.round(bounds.top + bounds.height / 2),
+        scaleFactor,
+        gestureSourceType: 'touch',
+      })
+    })
+  }
+  const check = async (graph: HTMLElement) => {
+    const before = phaseWidth(graph)
+    await pinch(graph, 1.5)
+    await waitFor(() => expect(phaseWidth(graph)).toBeGreaterThan(before * 1.2))
+    expect(window.visualViewport!.scale).toBe(1)
+    const zoomed = phaseWidth(graph)
+    await pinch(graph, 0.6)
+    await waitFor(() => expect(phaseWidth(graph)).toBeLessThan(zoomed * 0.8))
+    expect(window.visualViewport!.scale).toBe(1)
+  }
+  const graph = await screen.findByRole('region', { name })
+  await settle()
+  expect(getComputedStyle(graph).touchAction).toBe('pan-x pan-y')
+  await check(graph)
+  await user.click(screen.getByRole('button', { name: 'Full screen' }))
+  const dialog = await screen.findByRole('dialog', { name })
+  await check(within(dialog).getByRole('region', { name }))
+})
+
+it('lets a phase id be selected by a double click and still selects the phase on a single click', async () => {
+  await page.viewport(1024, 768)
+  renderEditor()
+  const graph = await screen.findByRole('region', { name: 'Flow preview' })
+  await settle()
+  const label = within(graph).getByText(/^phase_00_/)
+  const id = label.textContent!
+  await act(async () => {
+    label.scrollIntoView({ block: 'center' })
+    await settle()
+  })
+  const session = cdp() as unknown as { send: (method: string, params: object) => Promise<unknown> }
+  const click = async (clickCount: number) => {
+    // The test page sits in a scaled iframe: CDP wants top-level coordinates.
+    const frame = window.frameElement!.getBoundingClientRect()
+    const factor = frame.width / window.innerWidth
+    const box = label.getBoundingClientRect()
+    const x = Math.round(frame.left + (box.left + Math.min(20, box.width / 2)) * factor)
+    const y = Math.round(frame.top + (box.top + box.height / 2) * factor)
+    await act(async () => {
+      await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount })
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount })
+    })
+  }
+  await click(1)
+  await click(2)
+  expect(window.getSelection()!.toString().trim()).toBe(id)
+  await waitFor(() => expect(document.querySelector('mark')).toHaveTextContent(`"${id}`))
+})
+
 function phaseWidth(graph: HTMLElement) {
   return within(graph).getByRole('button', { name: /^phase_00_/ }).getBoundingClientRect().width
 }
