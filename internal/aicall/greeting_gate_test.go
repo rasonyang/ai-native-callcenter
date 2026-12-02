@@ -172,7 +172,10 @@ func TestMediaThatHasAlreadyStartedOpensTheGateAtOnce(t *testing.T) {
 	awaitClosed(t, startedGate(model), "media was already up")
 }
 
-func playFirstFrame(t *testing.T, session *Session, model *fakeModel, leg *fakeLeg) {
+// playFirstFrame plays one frame and returns once its first-audio line is in
+// logs. The leg holds the frame before queueFrame records the first audio, so
+// waiting for the frame alone can read the log before the line is written (#698).
+func playFirstFrame(t *testing.T, session *Session, model *fakeModel, leg *fakeLeg, logs *syncBuffer) {
 	t.Helper()
 	awaitBridgeEvent(t, session, EventTypeReady)
 	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
@@ -184,11 +187,14 @@ func playFirstFrame(t *testing.T, session *Session, model *fakeModel, leg *fakeL
 	if len(leg.sentFrames()) < 1 {
 		t.Fatal("the frame never reached the leg")
 	}
+	for !strings.Contains(logs.String(), "answerToFirstAudioMs=") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func TestFirstBotAudioBeforeMediaIsRecordedAsSuch(t *testing.T) {
 	session, leg, model, logs := startGated(t, Config{})
-	playFirstFrame(t, session, model, leg)
+	playFirstFrame(t, session, model, leg, logs)
 	out := logs.String()
 	if !strings.Contains(out, "answerToFirstAudioMs=") || !strings.Contains(out, "isBeforeMedia=true") {
 		t.Errorf("first audio before media was not recorded as such:\n%s", out)
@@ -198,7 +204,7 @@ func TestFirstBotAudioBeforeMediaIsRecordedAsSuch(t *testing.T) {
 func TestFirstBotAudioAfterMediaIsRecordedAsHeard(t *testing.T) {
 	session, leg, model, logs := startGated(t, Config{})
 	leg.startMedia()
-	playFirstFrame(t, session, model, leg)
+	playFirstFrame(t, session, model, leg, logs)
 	out := logs.String()
 	if !strings.Contains(out, "first bot audio") || !strings.Contains(out, "isBeforeMedia=false") {
 		t.Errorf("first audio after media was not recorded as heard:\n%s", out)
@@ -208,7 +214,7 @@ func TestFirstBotAudioAfterMediaIsRecordedAsHeard(t *testing.T) {
 func TestFirstBotAudioIsRecordedOncePerCall(t *testing.T) {
 	session, leg, model, logs := startGated(t, Config{})
 	leg.startMedia()
-	playFirstFrame(t, session, model, leg)
+	playFirstFrame(t, session, model, leg, logs)
 	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, media.FrameSamples*3)}
 	deadline := time.Now().Add(2 * time.Second)
 	for len(leg.sentFrames()) < 4 && time.Now().Before(deadline) {
