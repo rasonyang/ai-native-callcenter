@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { cdp, page, userEvent } from '@vitest/browser/context'
 import { describe, expect, it } from 'vitest'
 
-import type { FlowDetail, FlowRevisionDetail, FlowSpec } from '@/lib/flows'
+import { locateTransition, type FlowDetail, type FlowRevisionDetail, type FlowSpec } from '@/lib/flows'
 import i18n from '@/lib/i18n'
 import { renderApp } from '@/test/app'
 import {
@@ -643,126 +643,277 @@ it.each(['button', 'Escape'])('fills the fullscreen canvas and brings back the l
   expect(open).toHaveFocus()
 })
 
-function transitionSpec(): FlowSpec {
+// A fictional returns flow, long enough that its later rules are below the
+// editor's first screen.
+const OPEN_RULE = { tool: 'check_eligibility', condition: { slot: 'result.eligible', op: 'EQ', value: '1' }, target: 'refund' }
+const CLOSED_RULE = { tool: 'check_eligibility', condition: { slot: 'result.eligible', op: 'EQ', value: '0' }, target: 'handoff' }
+const GLOBAL_RULE = { tool: 'escalate', target: 'handoff' }
+
+const lines = (what: string) => ({
+  en: `${what} Keep it short, confirm the order number and never promise a date. Ask one question at a time.`,
+  zh: `${what} 请简短回答，确认订单号，不要承诺日期，一次只问一个问题。`,
+})
+
+function returnsSpec(): FlowSpec {
+  const filler = (name: string, next: string): NonNullable<FlowSpec['nodes']>[string] => ({
+    instruction: lines(`Handle the ${name} step.`),
+    announce: lines(`One moment for the ${name} step.`),
+    tools: ['find_order'],
+    transitions: [{ on: 'NO_INPUT', target: next }],
+  })
   return {
-    id: 'billing_followup',
+    id: 'parcel_returns',
     specVersion: 'v2',
-    initialNode: 'greet',
+    initialNode: 'intake',
     global: {
-      persona: { en: 'You are the billing assistant.', zh: '你是账单助手。' },
+      persona: { en: 'You are the returns assistant.', zh: '你是退货助手。' },
       rules: { en: ['Be brief.'], zh: ['请简短回答。'] },
-      closingTarget: 'goodbye',
+      transitions: [GLOBAL_RULE],
+      fallbackTarget: 'handoff',
+      closingTarget: 'farewell',
     },
     nodes: {
-      greet: { instruction: 'Greet the caller.', transitions: [{ on: 'NO_INPUT', target: 'verify' }] },
-      verify: {
-        instruction: 'Confirm the account holder.',
-        tools: ['lookup_account'],
-        transitions: [{
-          tool: 'lookup_account',
-          condition: { slot: 'result.active', op: 'EQ', value: true },
-          target: 'goodbye',
-        }],
+      intake: filler('intake', 'identify'),
+      identify: filler('identify', 'collect'),
+      collect: filler('collect', 'decide'),
+      decide: {
+        instruction: lines('Decide whether the parcel can be returned.'),
+        tools: ['check_eligibility'],
+        transitions: [OPEN_RULE, CLOSED_RULE],
       },
-      goodbye: { instruction: 'Close the call.', isTerminal: true },
+      refund: filler('refund', 'farewell'),
+      handoff: filler('handoff', 'farewell'),
+      farewell: { instruction: 'Close the call.', isTerminal: true },
     },
     tools: {
-      lookup_account: {
+      find_order: {
         kind: 'http',
-        description: { en: 'Looks up the caller account by customer id.', zh: '按客户编号查询账户。' },
-        parameters: {
-          properties: { customerId: { type: 'string', description: 'The customer id.' } },
-          required: ['customerId'],
-        },
-        http: {
-          method: 'GET',
-          path: '/customers/{args.customerId}',
-          result: { balance: '$.balance' },
-        },
+        description: { en: 'Finds an order.', zh: '查询订单。' },
+        parameters: { properties: { orderNo: { type: 'string', description: 'The order number.' } }, required: ['orderNo'] },
+        http: { method: 'GET', path: '/orders/{args.orderNo}', result: { found: '$.found' } },
       },
     },
   }
 }
 
-function layer(element: Element) {
-  return Number.parseInt(getComputedStyle(element).zIndex, 10) || 0
+const LINE = 20
+const PAD_TOP = 12
+
+// Real clicks (Playwright checks that the target is what is on top at the
+// point it clicks), wrapped in act like the CDP input above.
+const real = (action: () => Promise<void>) => act(async () => {
+  await action()
+})
+const graph = () => screen.getByRole('region', { name: 'Flow preview' })
+const label = (name: string | RegExp) => within(graph()).getByRole('button', { name })
+const phase = (id: string) => within(graph()).getByRole('button', { name: new RegExp(`^${id}\\b`) })
+const editor = () => screen.getByRole('textbox', { name: i18n.t('bots.specEditor') }) as HTMLTextAreaElement
+const pause = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+const marked = () => document.querySelector('pre mark')
+const markedRule = () => JSON.parse(marked()?.textContent ?? 'null')
+const lineOf = (offset: number) => editor().value.slice(0, offset).split('\n').length
+/** Whether the first line of the highlighted text is inside the editor's visible band. */
+const isInView = (line: number) => {
+  const top = PAD_TOP + (line - 1) * LINE
+  const area = editor()
+  return top >= area.scrollTop && top + LINE <= area.scrollTop + area.clientHeight
 }
 
-it('brings only the clicked condition forward directly from the graph', async () => {
-  await page.viewport(1024, 768)
-  const { user } = renderEditor({ spec: transitionSpec() })
-  const graph = screen
-  expect(screen.queryByRole('combobox', { name: 'Transition conditions' })).toBeNull()
-  const verify = await graph.findByRole('button', { name: /^verify / })
-  const incoming = graph.getByRole('button', { name: 'no input' })
-  const outgoing = graph.getByRole('button', { name: /^lookup_account · active/ })
-  const unrelated = graph.getByRole('button', { name: 'Closing target' })
-  expect(outgoing).toHaveTextContent(/^active = true$/)
-  const idleLayer = layer(unrelated)
+describe('bot editor, a connector reveals its rule in the JSON editor', () => {
+  const start = async (spec: FlowSpec = returnsSpec()) => {
+    await page.viewport(1024, 768)
+    renderEditor({ spec })
+    await screen.findByRole('region', { name: 'Flow preview' })
+    await act(async () => {
+      await settle()
+    })
+    await pause(300)
+  }
+  /** A real click inside the editor on `line` (1-based), well to the right of the indent. */
+  const clickLine = (line: number) => real(() => userEvent.click(editor(), {
+    position: { x: editor().clientWidth - 30, y: PAD_TOP + (line - 1) * LINE + LINE / 2 - editor().scrollTop },
+  }))
+  const openRule = () => label(/^check_eligibility · eligible = 1$/)
 
-  await user.click(verify)
-  expect(verify).toHaveAttribute('aria-pressed', 'true')
-  expect(layer(incoming)).toBe(idleLayer)
-  expect(layer(outgoing)).toBe(idleLayer)
-  expect(getComputedStyle(incoming.firstElementChild!).opacity).toBe('1')
-  expect(Number(getComputedStyle(unrelated.firstElementChild!).opacity)).toBeLessThan(0.4)
-  expect(getComputedStyle(outgoing.firstElementChild!).opacity).toBe('1')
-  const inboundPath = incoming.parentElement!.querySelector('path[marker-end="url(#phase-arrow-incoming)"]')!
-  const outboundPath = outgoing.parentElement!.querySelector('path[marker-end="url(#phase-arrow-selected)"]')!
-  expect(inboundPath).toBeTruthy()
-  expect(outboundPath).toBeTruthy()
-  expect(getComputedStyle(inboundPath).stroke).not.toBe(getComputedStyle(outboundPath).stroke)
-  await user.click(verify)
-  expect(verify).toHaveAttribute('aria-pressed', 'false')
-  expect(getComputedStyle(incoming.firstElementChild!).opacity).toBe('1')
-  await user.click(verify)
+  it('shows the tool and the condition on a connector, so the two branches out of a phase differ', async () => {
+    await start()
+    expect(openRule()).toBeVisible()
+    expect(label(/^check_eligibility · eligible = 0$/)).toBeVisible()
+    expect(label('Any phase · escalate')).toBeVisible()
+  })
 
-  await user.click(incoming)
-  expect(incoming).toHaveAttribute('aria-pressed', 'true')
-  expect(layer(incoming)).toBeGreaterThan(idleLayer)
-  expect(layer(incoming)).toBeGreaterThan(layer(verify))
-  expect(layer(outgoing)).toBe(idleLayer)
-  expect(layer(unrelated)).toBe(idleLayer)
+  it('reveals exactly the rule of a clicked label and clears on a second click', async () => {
+    await start()
+    await real(() => userEvent.click(openRule()))
+    expect(markedRule()).toEqual(OPEN_RULE)
+    await real(() => userEvent.click(label(/^check_eligibility · eligible = 0$/)))
+    expect(markedRule()).toEqual(CLOSED_RULE)
+    await real(() => userEvent.click(label(/^check_eligibility · eligible = 0$/)))
+    expect(marked()).toBeNull()
+  })
 
-  const paths = [...incoming.parentElement!.querySelectorAll<SVGPathElement>('path[marker-end]')]
-  expect(paths).toHaveLength(3)
-  expect(incoming.parentElement!.querySelector('path[marker-end="url(#phase-arrow-incoming)"]')).toBeNull()
-  const pathLayers = paths.map((path) => layer(path.ownerSVGElement!)).toSorted((a, b) => a - b)
-  expect(pathLayers[0]).toBe(pathLayers[1])
-  expect(pathLayers[2]).toBeGreaterThan(pathLayers[1])
-  expect(pathLayers[2]).toBeLessThan(idleLayer)
+  it('reveals the rule of a clicked arrow line, not only of its label', async () => {
+    await start()
+    // A curved arrow, a third of the way along (the label sits at its middle),
+    // clicked with the mouse at the screen position of that point.
+    const hit = [...graph().querySelectorAll<SVGPathElement>('path.cursor-pointer')].find((path) => {
+      const box = path.getBBox()
+      return box.width > 20 && box.height > 20
+    })!
+    await act(async () => {
+      hit.scrollIntoView({ block: 'center' })
+      await settle()
+    })
+    const box = hit.getBBox()
+    const rect = hit.getBoundingClientRect()
+    const point = hit.getPointAtLength(hit.getTotalLength() / 3)
+    // The test page sits in a scaled iframe: CDP wants top-level coordinates.
+    const frame = window.frameElement!.getBoundingClientRect()
+    const factor = frame.width / window.innerWidth
+    const x = Math.round(frame.left + (rect.left + (point.x - box.x) * (rect.width / box.width)) * factor)
+    const y = Math.round(frame.top + (rect.top + (point.y - box.y) * (rect.height / box.height)) * factor)
+    const session = cdp() as unknown as { send: (method: string, params: object) => Promise<unknown> }
+    await act(async () => {
+      await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    })
+    expect(marked()).not.toBeNull()
+    expect(within(graph()).getAllByRole('button', { pressed: true })).toHaveLength(1)
+  })
 
-  await user.click(outgoing)
-  expect(incoming).toHaveAttribute('aria-pressed', 'false')
-  expect(outgoing).toHaveAttribute('aria-pressed', 'true')
-  expect(layer(outgoing)).toBeGreaterThan(layer(incoming))
-  expect(screen.queryByRole('status', { name: 'Selected condition' })).toBeNull()
+  it('reveals a global rule and the fallback and closing targets', async () => {
+    await start()
+    await real(() => userEvent.click(label('Any phase · escalate')))
+    expect(markedRule()).toEqual(GLOBAL_RULE)
+    await real(() => userEvent.click(label('Fallback phase')))
+    expect(marked()).toHaveTextContent('"fallbackTarget": "handoff"')
+    await real(() => userEvent.click(label('Closing target')))
+    expect(marked()).toHaveTextContent('"closingTarget": "farewell"')
+  })
 
-  await user.click(outgoing)
-  expect(outgoing).toHaveAttribute('aria-pressed', 'false')
-  expect(verify).toHaveAttribute('aria-pressed', 'false')
-  expect(document.querySelector('path[marker-end="url(#phase-arrow-selected)"]')).toBeNull()
-  expect(document.querySelector('pre mark')).toBeNull()
-})
+  it('scrolls the revealed rule into view', async () => {
+    await start()
+    const [begin] = locateTransition(editor().value, ['nodes', 'decide', 'transitions', 0])!
+    expect(lineOf(begin)).toBeGreaterThan(40)
+    expect(editor().scrollTop).toBe(0)
+    await real(() => userEvent.click(openRule()))
+    expect(isInView(lineOf(begin))).toBe(true)
+    expect(editor().scrollTop).toBeGreaterThan(0)
+  })
 
-it('highlights just the selected transition in the JSON editor', async () => {
-  await page.viewport(1024, 768)
-  const spec = transitionSpec()
-  const rules = spec.nodes!.verify.transitions!
-  rules.push({ ...rules[0]!, target: 'verify' })
-  const { user, container } = renderEditor({ spec })
-  const graph = screen
-  const marked = () => container.querySelector('pre mark')
-  const [first, second] = await graph.findAllByRole('button', { name: 'lookup_account · active = true' })
-  await user.click(first!)
-  expect(JSON.parse(marked()?.textContent ?? 'null')).toEqual(rules[0])
-  second!.focus()
-  await user.keyboard('{Enter}')
-  expect(JSON.parse(marked()?.textContent ?? 'null')).toEqual(rules[1])
-  await user.click(graph.getByRole('button', { name: 'Closing target' }))
-  expect(marked()).toHaveTextContent('"closingTarget": "goodbye"')
-  await user.click(graph.getByRole('button', { name: 'Closing target' }))
-  expect(marked()).toBeNull()
-  await user.click(graph.getByRole('button', { name: /^verify / }))
-  expect(marked()).toHaveTextContent(/^"verify":/)
+  it('keeps the rule selected, and in view, when the caret is placed inside it', async () => {
+    await start()
+    await real(() => userEvent.click(openRule()))
+    const before = { scrollTop: editor().scrollTop, text: marked()!.textContent }
+    const [begin, end] = locateTransition(editor().value, ['nodes', 'decide', 'transitions', 0])!
+    const line = lineOf(begin) + 2 // the condition, inside the object
+    expect(isInView(line)).toBe(true)
+    await clickLine(line)
+    expect(editor().selectionStart).toBeGreaterThan(begin)
+    expect(editor().selectionStart).toBeLessThan(end)
+    expect(marked()?.textContent).toBe(before.text)
+    expect(editor().scrollTop).toBe(before.scrollTop)
+    expect(openRule()).toHaveAttribute('aria-pressed', 'true')
+    expect(isInView(line)).toBe(true)
+  })
+
+  it('selects the phase around a caret placed outside the rule', async () => {
+    await start()
+    await real(() => userEvent.click(openRule()))
+    const [begin] = locateTransition(editor().value, ['nodes', 'decide', 'transitions', 0])!
+    // `"transitions": [`, the line above the rule, is in view and in the phase.
+    await clickLine(lineOf(begin) - 1)
+    await waitFor(() => expect(marked()?.textContent).toMatch(/^"decide":/))
+    expect(openRule()).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('clears the selection on an edit and does not move the editor', async () => {
+    await start()
+    await real(() => userEvent.click(openRule()))
+    const [begin] = locateTransition(editor().value, ['nodes', 'decide', 'transitions', 0])!
+    await clickLine(lineOf(begin) + 2)
+    const scrollTop = editor().scrollTop
+    await real(() => userEvent.keyboard(' '))
+    await waitFor(() => expect(marked()).toBeNull())
+    await pause(400)
+    expect(marked()).toBeNull()
+    expect(editor().scrollTop).toBe(scrollTop)
+    expect(openRule()).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('does nothing harmful on a click while the text is not valid JSON', async () => {
+    await start()
+    await real(() => userEvent.fill(editor(), '{"nodes": {'))
+    await pause(400)
+    const labels = within(graph()).getAllByRole('button').length
+    await real(() => userEvent.click(openRule()))
+    expect(marked()).toBeNull()
+    expect(within(graph()).getAllByRole('button')).toHaveLength(labels)
+    expect(editor().value).toBe('{"nodes": {')
+  })
+
+  it('finds the rule in text that was reformatted by hand', async () => {
+    await start()
+    await real(() => userEvent.fill(editor(), JSON.stringify(returnsSpec())))
+    await pause(400)
+    await real(() => userEvent.click(openRule()))
+    await waitFor(() => expect(markedRule()).toEqual(OPEN_RULE))
+  })
+
+  it('selects a phase on a click just inside its bottom edge, not a transition', async () => {
+    await start()
+    const box = phase('identify').getBoundingClientRect()
+    await real(() => userEvent.click(phase('identify'), { position: { x: box.width / 2, y: box.height - 4 } }))
+    expect(marked()).toHaveTextContent(/^"identify":/)
+    await real(() => userEvent.click(phase('identify')))
+    expect(marked()).toHaveTextContent(/^"identify":/)
+  })
+
+  it('draws the arrows of a selected phase under the phase boxes, over the others', async () => {
+    await start()
+    await real(() => userEvent.click(phase('decide')))
+    const svgs = [...graph().querySelectorAll('svg')].filter((svg) => svg.parentElement?.classList.contains('relative'))
+    expect(svgs).toHaveLength(2)
+    const box = phase('decide')
+    expect(svgs[0].compareDocumentPosition(svgs[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(svgs[1].compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const element of [svgs[0], svgs[1], box]) expect(getComputedStyle(element).zIndex).toBe('auto')
+    // Incoming and outgoing arrows are emphasised; the words of the rest stay readable.
+    expect(svgs[1].querySelectorAll('path[marker-end]')).toHaveLength(3)
+    expect(getComputedStyle(label('Closing target')).opacity).toBe('1')
+  })
+
+  it('reaches a phase before any label when Tab leaves the editor', async () => {
+    await start()
+    editor().focus()
+    // Twenty Tab presses cover everything before the graph and its first stop.
+    const stops: string[] = []
+    const press = async (left: number): Promise<void> => {
+      if (left === 0) return
+      await real(() => userEvent.tab())
+      const active = document.activeElement as HTMLElement
+      if (graph().contains(active) && active !== graph()) stops.push(active.textContent ?? '')
+      if (stops.length === 0) await press(left - 1)
+    }
+    await press(25)
+    const reached = stops
+    expect(reached[0]).toMatch(/^intake/)
+  })
+
+  it('reveals a rule on Enter and Space from the keyboard', async () => {
+    await start()
+    openRule().focus()
+    await real(() => userEvent.keyboard('{Enter}'))
+    expect(markedRule()).toEqual(OPEN_RULE)
+    await real(() => userEvent.keyboard(' '))
+    expect(marked()).toBeNull()
+  })
+
+  it('selects a connector inside the full window too', async () => {
+    await start()
+    await real(() => userEvent.click(screen.getByRole('button', { name: 'Full screen' })))
+    const dialog = await screen.findByRole('dialog', { name: 'Flow preview' })
+    await real(() => userEvent.click(within(dialog).getByRole('button', { name: /^check_eligibility · eligible = 0$/ })))
+    expect(markedRule()).toEqual(CLOSED_RULE)
+  })
 })
