@@ -32,6 +32,11 @@ type Config struct {
 	Env         string // "dev" | "prod"; affects logging format and error verbosity
 	HTTPAddr    string // main listener, e.g. ":8080"
 	MetricsAddr string // separate unauthenticated listener for /metrics, /healthz, /readyz
+	// HTTPSlowRequest is AICC_HTTP_SLOW_REQUEST: a request that takes at
+	// least this long is logged at INFO, like a 5xx; every other request is
+	// logged at DEBUG (#304). Between 100ms and 1m; default 1s.
+	HTTPSlowRequest    time.Duration
+	httpSlowRequestErr error // a malformed value, refused by validate
 
 	DatabaseURL      string
 	DatabaseMaxConns int32
@@ -528,6 +533,14 @@ const (
 	MaxAgentMaxCallDuration     = 86400 * time.Second
 )
 
+// The duration past which a request is logged at INFO
+// (AICC_HTTP_SLOW_REQUEST): its default and bounds.
+const (
+	DefaultHTTPSlowRequest = time.Second
+	MinHTTPSlowRequest     = 100 * time.Millisecond
+	MaxHTTPSlowRequest     = time.Minute
+)
+
 // The budget for opening a voice provider session
 // (AICC_PROVIDER_DIAL_TIMEOUT): its default and bounds.
 const (
@@ -570,6 +583,10 @@ func Load() (Config, error) {
 	if !isAgentMaxCallSet {
 		agentMaxCall = DefaultAgentMaxCallDuration
 	}
+	slowRequest, isSlowRequestSet, slowRequestErr := envDurationIfSet("AICC_HTTP_SLOW_REQUEST")
+	if !isSlowRequestSet {
+		slowRequest = DefaultHTTPSlowRequest
+	}
 	providerDial, isProviderDialSet, providerDialErr := envDurationIfSet("AICC_PROVIDER_DIAL_TIMEOUT")
 	if !isProviderDialSet {
 		providerDial = DefaultProviderDialTimeout
@@ -591,6 +608,8 @@ func Load() (Config, error) {
 		Env:                             env("AICC_ENV", "dev"),
 		HTTPAddr:                        env("AICC_HTTP_ADDR", ":8080"),
 		MetricsAddr:                     env("AICC_METRICS_ADDR", "127.0.0.1:9090"),
+		HTTPSlowRequest:                 slowRequest,
+		httpSlowRequestErr:              slowRequestErr,
 		DatabaseURL:                     env("AICC_DATABASE_URL", "postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable"),
 		DatabaseMaxConns:                int32(envInt("AICC_DATABASE_MAX_CONNS", 10)),
 		ESLAddr:                         env("AICC_ESL_ADDR", "127.0.0.1:18021"),
@@ -943,6 +962,13 @@ func (c Config) validate() error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, c.providerQuotaErrs...)
+	if c.httpSlowRequestErr != nil {
+		errs = append(errs, c.httpSlowRequestErr)
+	} else if c.HTTPSlowRequest < MinHTTPSlowRequest || c.HTTPSlowRequest > MaxHTTPSlowRequest {
+		errs = append(errs, fmt.Errorf(
+			"AICC_HTTP_SLOW_REQUEST must be between %s and %s, got %s",
+			MinHTTPSlowRequest, MaxHTTPSlowRequest, c.HTTPSlowRequest))
+	}
 	if c.providerDialTimeoutErr != nil {
 		errs = append(errs, c.providerDialTimeoutErr)
 	} else if c.ProviderDialTimeout < MinProviderDialTimeout || c.ProviderDialTimeout > MaxProviderDialTimeout {

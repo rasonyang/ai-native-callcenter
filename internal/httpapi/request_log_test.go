@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
+	"github.com/rasonyang/ai-native-callcenter/internal/config"
+)
+
+// requestLines captures what the request log writes, one JSON object a line.
+type requestLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *requestLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *requestLines) logger() *slog.Logger {
+	return slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func (l *requestLines) raw() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *requestLines) lines(t *testing.T) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(l.raw()), "\n") {
+		if raw == "" {
+			continue
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("not JSON: %q: %v", raw, err)
+		}
+		if line["msg"] == "http request" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func onlyRequestLine(t *testing.T, l *requestLines) map[string]any {
+	t.Helper()
+	got := l.lines(t)
+	if len(got) != 1 {
+		t.Fatalf("%d request lines, want exactly one:\n%s", len(got), l.raw())
+	}
+	return got[0]
+}
+
+// A request answered through the generated wrapper is logged once, after the
+// answer, under its route pattern and its credential, and nothing it carried
+// in its path, query string, headers or body reaches the line (#304).
+func TestARequestIsLoggedOnceWithItsRouteAndNotWhatItCarried(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-key-value"
+	keys := aKey(secret, api.ScopeCallsCreate)
+	// A minute, so a request slowed by a loaded machine still logs at DEBUG.
+	srv := New(config.Config{SessionCookie: "aicc_session", HTTPSlowRequest: time.Minute}, Deps{
+		Outbound: &keyedDialer{},
+		Agents:   dialerPresence{},
+		AgentDir: dialerDirectory{},
+		Keys:     keys,
+	})
+	logged := &requestLines{}
+	srv.requestLogger = logged.logger()
+
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/calls?token=q-secret-value", strings.NewReader(
+		`{"kind":"AGENT_OUTBOUND","to":"13912345678","extensionNumber":"1009","password":"b-secret-value"}`))
+	r.Header.Set("Authorization", "Bearer "+secret)
+	r.Header.Set("Cookie", "aicc_session=c-secret-value")
+	w := httptest.NewRecorder()
+	srv.router().ServeHTTP(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("http = %d: %s", w.Code, w.Body)
+	}
+
+	line := onlyRequestLine(t, logged)
+	want := map[string]any{
+		"level":       "DEBUG",
+		"method":      "POST",
+		"route":       "/api/v1/calls",
+		"status":      float64(http.StatusCreated),
+		"bytes":       float64(w.Body.Len()),
+		"subjectKind": string(SubjectKey),
+		"subjectId":   keys.subject.KeyID.String(),
+	}
+	for key, value := range want {
+		if line[key] != value {
+			t.Errorf("%s = %v, want %v", key, line[key], value)
+		}
+	}
+	if id, _ := line["requestId"].(string); id == "" {
+		t.Errorf("no requestId: %v", line)
+	}
+	if _, ok := line["durationMs"].(float64); !ok {
+		t.Errorf("no durationMs: %v", line)
+	}
+	for _, leak := range []string{secret, "q-secret-value", "c-secret-value", "b-secret-value", "13912345678", "token="} {
+		if strings.Contains(logged.raw(), leak) {
+			t.Errorf("the log carries %q:\n%s", leak, logged.raw())
+		}
+	}
+}
+
+// A path no route declares, and a method a route does not take, are answered
+// with the envelope and logged under the API's catch-all pattern, never as the
+// path itself: a mistyped URL can carry an id, a number or a token.
+func TestAnUnknownPathOrMethodIsLoggedWithoutThePath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, method, path string
+		wantStatus         int
+	}{
+		{"no such path", http.MethodGet, "/api/v1/nope/+8613912345678", http.StatusNotFound},
+		// /dnc-numbers/{number} takes DELETE only.
+		{"no such method", http.MethodPatch, "/api/v1/dnc-numbers/+8613912345678", http.StatusMethodNotAllowed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{SPA: stubSPA(), DNC: stubDNC{}})
+			logged := &requestLines{}
+			srv.requestLogger = logged.logger()
+
+			w := httptest.NewRecorder()
+			srv.router().ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, nil))
+			if w.Code != tt.wantStatus {
+				t.Fatalf("http = %d, want %d", w.Code, tt.wantStatus)
+			}
+			line := onlyRequestLine(t, logged)
+			if line["status"] != float64(tt.wantStatus) || line["route"] != apiPrefix+"/*" {
+				t.Errorf("status %v route %v, want %d %s", line["status"], line["route"], tt.wantStatus, apiPrefix+"/*")
+			}
+			if strings.Contains(logged.raw(), "8613912345678") {
+				t.Errorf("the log carries the path:\n%s", logged.raw())
+			}
+			if _, ok := line["subjectKind"]; ok {
+				t.Errorf("an unauthenticated request names a subject: %v", line)
+			}
+		})
+	}
+}
+
+// pathParam is one parameter in a contract path, such as {callId}.
+var pathParam = regexp.MustCompile(`\{[A-Za-z]+\}`)
+
+// The table test #304 asks for, over every operation the contract declares.
+// Each is asked twice: without a credential, and with a key that authenticates
+// and holds no scope. Every request is logged exactly once, under its route
+// pattern, with the status the client got, and names the key exactly when the
+// key authenticated it. Its path values (ids, a phone number with a +) and a
+// 4 KB query string never reach the line.
+func TestEveryOperationIsLoggedOnceUnderItsRoutePattern(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-key-value"
+	keys := aKey(secret)
+	// Every optional dependency, so that every operation is mounted. None of
+	// them is called: each request is refused before its handler, or is one
+	// of the two anonymous operations.
+	srv := New(config.Config{SessionCookie: "aicc_session", HTTPSlowRequest: time.Minute}, Deps{
+		Auth: &auth.Service{}, Agents: stubAgents{}, AgentDir: dialerDirectory{}, Calls: stubCalls{},
+		Catalog: stubCatalog{}, Ledger: stubLedger(t), Contacts: stubContacts{}, DNC: stubDNC{},
+		TestNumbers: stubTestNumbers{}, Campaigns: stubCampaigns{}, Flows: &stubFlows{},
+		Webhooks: &stubWebhooks{}, Outbound: stubOutbound{}, Keys: keys,
+	})
+	router := srv.router()
+	const filler = "q4k-"
+	query := "?q=" + strings.Repeat(filler, 1024)
+
+	for route, sec := range api.OperationSecurityByRoute {
+		if sec.OperationID == "streamEvents" {
+			continue // left out for now: TestTheEventStreamIsNotLoggedAsARequest
+		}
+		method, pattern, _ := strings.Cut(route, " ")
+		values := []string{filler}
+		path := pathParam.ReplaceAllStringFunc(pattern, func(param string) string {
+			value := uuid.Must(uuid.NewV7()).String()
+			if param == "{number}" {
+				value = "+8613912345678"
+			}
+			values = append(values, value)
+			return value
+		})
+		for _, bearer := range []string{"", secret} {
+			name := route + " without a credential"
+			if bearer != "" {
+				name = route + " with a key"
+			}
+			t.Run(name, func(t *testing.T) {
+				logged := &requestLines{}
+				srv.requestLogger = logged.logger()
+				r := httptest.NewRequest(method, apiPrefix+path+query, nil)
+				if bearer != "" {
+					r.Header.Set("Authorization", "Bearer "+bearer)
+				}
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, r)
+				if w.Code >= http.StatusInternalServerError {
+					t.Fatalf("http = %d: %s", w.Code, w.Body)
+				}
+
+				line := onlyRequestLine(t, logged)
+				if line["method"] != method || line["route"] != apiPrefix+pattern || line["status"] != float64(w.Code) {
+					t.Errorf("method %v route %v status %v, want %s %s %d",
+						line["method"], line["route"], line["status"], method, apiPrefix+pattern, w.Code)
+				}
+				if bearer != "" && !sec.IsAnonymous {
+					if line["subjectKind"] != string(SubjectKey) || line["subjectId"] != keys.subject.KeyID.String() {
+						t.Errorf("subject %v %v, want the key", line["subjectKind"], line["subjectId"])
+					}
+				} else if _, ok := line["subjectKind"]; ok {
+					t.Errorf("a request nothing authenticated names a subject: %v", line)
+				}
+				for _, leak := range append(values, secret) {
+					if strings.Contains(logged.raw(), leak) {
+						t.Errorf("the log carries %q:\n%s", leak, logged.raw())
+					}
+				}
+			})
+		}
+	}
+}
+
+// A panic is logged as the 500 it was answered with, at INFO; so is a request
+// slower than the threshold. A fast success stays at DEBUG.
+func TestServerErrorsAndSlowRequestsAreLoggedAtInfo(t *testing.T) {
+	t.Parallel()
+	// The threshold is a minute where the answer must not depend on how
+	// loaded the machine is, and the sleep is past it where it must be slow.
+	tests := []struct {
+		name       string
+		slow       time.Duration
+		handler    http.HandlerFunc
+		wantStatus int
+		wantLevel  string
+	}{
+		{
+			name: "fast", slow: time.Minute,
+			handler:    func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			wantStatus: http.StatusNoContent, wantLevel: "DEBUG",
+		},
+		{
+			name: "panic", slow: time.Minute,
+			handler:    func(http.ResponseWriter, *http.Request) { panic("boom") },
+			wantStatus: http.StatusInternalServerError, wantLevel: "INFO",
+		},
+		{
+			name: "slow", slow: 100 * time.Millisecond,
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(150 * time.Millisecond)
+				_, _ = w.Write([]byte("late"))
+			},
+			wantStatus: http.StatusOK, wantLevel: "INFO",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := New(config.Config{HTTPSlowRequest: tt.slow}, Deps{})
+			logged := &requestLines{}
+			srv.requestLogger = logged.logger()
+			r := chi.NewRouter()
+			r.Use(srv.requestLog)
+			r.Use(middleware.Recoverer)
+			r.Get("/things/{thingId}", tt.handler)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/things/0193f0aa-1111-7000-8000-000000000001", nil))
+
+			line := onlyRequestLine(t, logged)
+			if line["status"] != float64(tt.wantStatus) || line["level"] != tt.wantLevel {
+				t.Errorf("status %v level %v, want %d %s", line["status"], line["level"], tt.wantStatus, tt.wantLevel)
+			}
+			if line["route"] != "/things/{thingId}" {
+				t.Errorf("route = %v, want the pattern", line["route"])
+			}
+		})
+	}
+}
+
+// The event stream is not a request that ends with an answer; it is left out.
+func TestTheEventStreamIsNotLoggedAsARequest(t *testing.T) {
+	t.Parallel()
+	srv := New(config.Config{}, Deps{})
+	logged := &requestLines{}
+	srv.requestLogger = logged.logger()
+	r := chi.NewRouter()
+	r.Use(srv.requestLog)
+	r.Get(apiPrefix+"/events", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, apiPrefix+"/events", nil))
+	if got := logged.lines(t); len(got) != 0 {
+		t.Errorf("the stream was logged: %v", got)
+	}
+}
+
+// What the request log costs one request (#304): at INFO, the default, where
+// a fast answer writes no line, and at DEBUG, where it writes one. Run it with
+// the r.Use(s.requestLog) line taken out of router() for the cost without it.
+func BenchmarkRequestLog(b *testing.B) {
+	const secret = "s3cret-key-value"
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		b.Run(level.String(), func(b *testing.B) {
+			srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{Agents: stubAgents{}, Keys: aKey(secret)})
+			srv.requestLogger = slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: level}))
+			router := srv.router()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+				r.Header.Set("Authorization", "Bearer "+secret)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, r)
+				if w.Code != http.StatusOK {
+					b.Fatalf("http = %d: %s", w.Code, w.Body)
+				}
+			}
+		})
+	}
+}

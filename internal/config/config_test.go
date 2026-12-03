@@ -402,6 +402,52 @@ func TestProviderDialTimeout(t *testing.T) {
 	}
 }
 
+// AICC_HTTP_SLOW_REQUEST (#304): unset is 1s, the bounds are inclusive, and
+// a value outside them or not a duration stops the application at startup,
+// naming the setting.
+func TestHTTPSlowRequest(t *testing.T) {
+	const key = "AICC_HTTP_SLOW_REQUEST"
+	tests := []struct {
+		name    string
+		value   *string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "unset is 1s", want: time.Second},
+		{name: "empty is unset", value: ptrTo(""), want: time.Second},
+		{name: "a value", value: ptrTo("250ms"), want: 250 * time.Millisecond},
+		{name: "the lower bound", value: ptrTo("100ms"), want: 100 * time.Millisecond},
+		{name: "the upper bound", value: ptrTo("1m"), want: time.Minute},
+		{name: "below the bound is refused", value: ptrTo("99ms"), wantErr: true},
+		{name: "above the bound is refused", value: ptrTo("61s"), wantErr: true},
+		{name: "zero is refused", value: ptrTo("0"), wantErr: true},
+		{name: "a malformed value is refused, not read as the default", value: ptrTo("2"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.value == nil {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			} else {
+				t.Setenv(key, *tt.value)
+			}
+			c, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), key) {
+					t.Fatalf("Load() error = %v, want one naming the setting", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if c.HTTPSlowRequest != tt.want {
+				t.Errorf("got %s, want %s", c.HTTPSlowRequest, tt.want)
+			}
+		})
+	}
+}
+
 func ptrTo[T any](v T) *T { return &v }
 
 func TestParsePeers(t *testing.T) {
@@ -654,6 +700,9 @@ func TestValidate(t *testing.T) {
 			}
 			if tt.cfg.ProviderDialTimeout == 0 {
 				tt.cfg.ProviderDialTimeout = DefaultProviderDialTimeout
+			}
+			if tt.cfg.HTTPSlowRequest == 0 {
+				tt.cfg.HTTPSlowRequest = DefaultHTTPSlowRequest
 			}
 			if tt.cfg.BotMaxCalls == 0 {
 				tt.cfg.BotMaxCalls = 220

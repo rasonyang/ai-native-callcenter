@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package httpapi
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/config"
+)
+
+// requestNote is what the request log learns from deeper in the chain. The
+// credential is resolved further down, by authenticate on the routes that
+// need one, so the log hands down a note that contextWithAuth fills in.
+type requestNote struct {
+	kind      SubjectKind
+	subjectID uuid.UUID
+}
+
+// noteSubject records who a request authenticated as, for the request log.
+func noteSubject(ctx context.Context, ac AuthContext) {
+	if note, ok := ctx.Value(requestNoteKey).(*requestNote); ok {
+		note.kind = ac.Kind
+		note.subjectID = ac.SubjectID
+	}
+}
+
+// requestLog writes one line per request once it has been answered (#304):
+// the method, the route pattern rather than the path (so ids and numbers stay
+// out of the log), the status, how long it took, the bytes written, the
+// request id and the credential. It never reads a body, a query string or a
+// header. A 5xx or a request slower than AICC_HTTP_SLOW_REQUEST is INFO,
+// everything else DEBUG.
+//
+// /events is left out: it is a stream that lasts as long as the tab, and a
+// line written when it ends says nothing about when it was opened.
+func (s *Server) requestLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == apiPrefix+"/events" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		note := &requestNote{}
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		started := time.Now()
+		defer func() {
+			elapsed := time.Since(started)
+			status := ww.Status()
+			if status == 0 {
+				status = http.StatusOK // nothing was written: net/http answers 200
+			}
+			level := slog.LevelDebug
+			if status >= http.StatusInternalServerError || elapsed >= s.slowRequest() {
+				level = slog.LevelInfo
+			}
+			logger := s.requestLogger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			ctx := r.Context()
+			if !logger.Enabled(ctx, level) {
+				return
+			}
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("route", matchedRoute(r)),
+				slog.Int("status", status),
+				slog.Int64("durationMs", elapsed.Milliseconds()),
+				slog.Int("bytes", ww.BytesWritten()),
+				slog.String("requestId", middleware.GetReqID(ctx)),
+			}
+			if note.kind != "" {
+				attrs = append(attrs, slog.String("subjectKind", string(note.kind)))
+				if note.subjectID != uuid.Nil {
+					attrs = append(attrs, slog.String("subjectId", note.subjectID.String()))
+				}
+			}
+			logger.LogAttrs(ctx, level, "http request", attrs...)
+		}()
+		next.ServeHTTP(ww, r.WithContext(context.WithValue(r.Context(), requestNoteKey, note)))
+	})
+}
+
+// slowRequest is the duration past which a request is logged at INFO.
+func (s *Server) slowRequest() time.Duration {
+	if s.cfg.HTTPSlowRequest > 0 {
+		return s.cfg.HTTPSlowRequest
+	}
+	return config.DefaultHTTPSlowRequest
+}
+
+// matchedRoute is the chi template that answered, e.g.
+// /api/v1/queues/{queueId}. A path no route declares is logged under the
+// pattern that caught it (/api/v1/* for the API's 404 and 405), or as "-"
+// when none did, never as itself: a mistyped path can carry anything.
+func matchedRoute(r *http.Request) string {
+	if ctx := chi.RouteContext(r.Context()); ctx != nil {
+		if pattern := ctx.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	return "-"
+}
