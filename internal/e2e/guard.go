@@ -46,9 +46,13 @@ type composeConfig struct {
 	} `json:"networks"`
 }
 
-// providerKeys are the environment variables a real provider is reached with.
-var providerKeys = []string{
-	"OPENAI_API_KEY", "XAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY",
+// isProviderKey reports whether an environment variable name is a provider's
+// key by the repository's naming rule: it ends in _API_KEY and is not one of
+// our own AICC_* settings (provider keys are never AICC_*). A rule instead of
+// a list, so a provider added later is covered without anyone editing this
+// guard.
+func isProviderKey(name string) bool {
+	return strings.HasSuffix(name, "_API_KEY") && !strings.HasPrefix(name, "AICC_")
 }
 
 // CheckComposeConfig refuses a resolved compose configuration that is not the
@@ -116,7 +120,14 @@ func CheckComposeConfig(data []byte) error {
 		if got := env("OPENAI_API_KEY"); got != "not-a-key" {
 			add("OPENAI_API_KEY is not the placeholder")
 		}
-		for _, key := range providerKeys[1:] {
+		keys := make([]string, 0, len(app.Environment))
+		for key := range app.Environment {
+			if isProviderKey(key) && key != "OPENAI_API_KEY" {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
 			if env(key) != "" {
 				add("%s is set; no real provider key may be present", key)
 			}

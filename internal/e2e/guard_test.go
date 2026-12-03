@@ -91,6 +91,9 @@ func TestAnythingThatCouldReachOutIsRefused(t *testing.T) {
 		"provider key beside the mock": func(c map[string]any) {
 			aiccEnv(c)["XAI_API_KEY"] = "xai-live"
 		},
+		"a provider key no list knows": func(c map[string]any) {
+			aiccEnv(c)["GEMINI_API_KEY"] = "gemini-live"
+		},
 		"public provider endpoint": func(c map[string]any) {
 			aiccEnv(c)["AICC_PROVIDER_ENDPOINT"] = "wss://api.openai.com/v1/realtime"
 		},
@@ -134,5 +137,29 @@ func TestOnlyTheTwoExpectedGatewaysAreAccepted(t *testing.T) {
 	}
 	if err := CheckGateways(""); err == nil {
 		t.Error("an empty answer: want a refusal")
+	}
+}
+
+// The guard knows a provider key by its name's shape, not by a list: an empty
+// provider key is no key, and our own AICC_*_API_KEY settings are not a
+// provider's.
+func TestOnlyANonEmptyProviderKeyByNameShapeIsRefused(t *testing.T) {
+	if err := check(t, func(c map[string]any) { aiccEnv(c)["XAI_API_KEY"] = "" }); err != nil {
+		t.Errorf("refused an empty provider key: %v", err)
+	}
+	if err := check(t, func(c map[string]any) { aiccEnv(c)["AICC_TEXT_LLM_API_KEY"] = "sk-text" }); err != nil {
+		t.Errorf("refused an AICC_* setting as a provider key: %v", err)
+	}
+	err := check(t, func(c map[string]any) {
+		aiccEnv(c)["ZZZ_API_KEY"] = "z"
+		aiccEnv(c)["GEMINI_API_KEY"] = "g"
+	})
+	if err == nil {
+		t.Fatal("accepted a GEMINI_API_KEY")
+	}
+	msg := err.Error()
+	gi, zi := strings.Index(msg, "GEMINI_API_KEY is set"), strings.Index(msg, "ZZZ_API_KEY is set")
+	if gi < 0 || zi < 0 || gi > zi {
+		t.Errorf("problems not reported by sorted name: %v", err)
 	}
 }
