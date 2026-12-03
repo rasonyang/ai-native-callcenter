@@ -81,6 +81,26 @@ type setupParams struct {
 	// service picks one.
 	Voice string
 	Tools []provider.ToolSpec
+	// LanguageCodes are the transcriber's language hints (see
+	// transcriptionLanguageCodes); none leaves the service's own detection.
+	LanguageCodes []string
+	// Temperature is sent only when the flow gave one.
+	Temperature *float64
+	// SilenceDurationMs is the quiet that ends an utterance. Zero leaves
+	// realtimeInputConfig out altogether, the service's own defaults.
+	SilenceDurationMs int
+}
+
+// transcriptionLanguageCodes maps the call's language (provider.SessionConfig
+// .Language: "zh", "zh-CN", "en", ...) to the codes the input transcriber is
+// told. Only Chinese is mapped, to "cmn-CN", the one code the service was
+// recorded accepting for it; any other language, and an empty one, gets none,
+// so the transcriber detects it, rather than a code nobody has tried.
+func transcriptionLanguageCodes(language string) []string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(language)), "zh") {
+		return []string{"cmn-CN"}
+	}
+	return nil
 }
 
 // setupFrame is the first frame and the only one of its kind.
@@ -90,29 +110,52 @@ type setupFrame struct {
 
 // setupBody is the configuration fixed at setup.
 //
-// The accepted shape on gemini-4-live (2026-12-03 probes) is model,
-// generationConfig.responseModalities, systemInstruction and the two empty
-// transcription objects. Voice and tools with behavior BLOCKING ride the same
-// frame in the shape the removed client used on its predecessor model; neither
-// was in a recorded gemini-4-live setup. NOT sent, for lack of a measurement on
-// this model: transcription language codes, realtimeInputConfig (activity
-// handling, silence duration), temperature, thinkingConfig, sessionResumption,
-// contextWindowCompression, proactivity.
+// Every field below was accepted by gemini-4-live in a recorded setup
+// (2026-12-03): model, generationConfig (responseModalities, a prebuilt voice,
+// temperature), systemInstruction, tools with behavior BLOCKING, the two
+// transcription objects (the input one with languageCodes) and
+// realtimeInputConfig (automaticActivityDetection.silenceDurationMs,
+// activityHandling). NOT sent, for lack of a measurement: thinkingConfig,
+// sessionResumption, contextWindowCompression, proactivity.
 type setupBody struct {
-	Model               string             `json:"model"`
-	GenerationConfig    generationConfig   `json:"generationConfig"`
-	SystemInstruction   *content           `json:"systemInstruction,omitempty"`
-	Tools               []toolDeclarations `json:"tools,omitempty"`
-	InputTranscription  emptyObject        `json:"inputAudioTranscription"`
-	OutputTranscription emptyObject        `json:"outputAudioTranscription"`
+	Model               string               `json:"model"`
+	GenerationConfig    generationConfig     `json:"generationConfig"`
+	SystemInstruction   *content             `json:"systemInstruction,omitempty"`
+	Tools               []toolDeclarations   `json:"tools,omitempty"`
+	RealtimeInputConfig *realtimeInputConfig `json:"realtimeInputConfig,omitempty"`
+	InputTranscription  inputTranscription   `json:"inputAudioTranscription"`
+	OutputTranscription emptyObject          `json:"outputAudioTranscription"`
 }
 
 // emptyObject is a field whose presence is the whole message.
 type emptyObject struct{}
 
+// inputTranscription turns the caller's transcript on; the language codes are
+// optional.
+type inputTranscription struct {
+	LanguageCodes []string `json:"languageCodes,omitempty"`
+}
+
+// realtimeInputConfig is the service's voice activity detection: automatic
+// detection stays on with the given silence, and speech over the model's
+// audio interrupts it.
+type realtimeInputConfig struct {
+	AutomaticActivityDetection automaticActivityDetection `json:"automaticActivityDetection"`
+	ActivityHandling           string                     `json:"activityHandling"`
+}
+
+type automaticActivityDetection struct {
+	Disabled          bool `json:"disabled"`
+	SilenceDurationMs int  `json:"silenceDurationMs"`
+}
+
+// activityInterrupts is the activity handling the client uses.
+const activityInterrupts = "START_OF_ACTIVITY_INTERRUPTS"
+
 type generationConfig struct {
 	ResponseModalities []string      `json:"responseModalities"`
 	SpeechConfig       *speechConfig `json:"speechConfig,omitempty"`
+	Temperature        *float64      `json:"temperature,omitempty"`
 }
 
 type speechConfig struct {
@@ -154,6 +197,14 @@ func buildSetup(params setupParams) ([]byte, error) {
 		Model:            wireModel,
 		GenerationConfig: generationConfig{ResponseModalities: []string{audioModality}},
 		Tools:            buildTools(params.Tools),
+	}
+	body.InputTranscription.LanguageCodes = params.LanguageCodes
+	body.GenerationConfig.Temperature = params.Temperature
+	if params.SilenceDurationMs > 0 {
+		body.RealtimeInputConfig = &realtimeInputConfig{
+			AutomaticActivityDetection: automaticActivityDetection{SilenceDurationMs: params.SilenceDurationMs},
+			ActivityHandling:           activityInterrupts,
+		}
 	}
 	if params.Voice != "" {
 		body.GenerationConfig.SpeechConfig = &speechConfig{VoiceConfig: voiceConfig{
@@ -227,6 +278,16 @@ func buildTextTurn(text string) ([]byte, error) {
 	}})
 }
 
+// buildOpeningTurn renders the turn that makes the model speak first: a
+// clientContent with no turns, complete. The model greets from its standing
+// instruction (recorded 2026-12-03); nothing is said on the caller's behalf.
+func buildOpeningTurn() ([]byte, error) {
+	return marshalFrame(clientContentFrame{ClientContent: clientContentBody{
+		Turns:        []content{},
+		TurnComplete: true,
+	}})
+}
+
 // toolResult is one answer to one function call.
 type toolResult struct {
 	ID   string
@@ -283,10 +344,11 @@ func asJSONValue(output string) json.RawMessage {
 // contextUpdate replaces the system instruction and the tool list of an open
 // session and starts no model turn (measured, 2026-12-03). Any other field in
 // it is refused and the refusal closes the socket (1007, "Unknown name ... at
-// 'context_update'"), so the two builders below are the only ways to write one:
-// no builder takes a voice, a turn-detection setting or anything else.
+// 'context_update'"), so the three builders below are the only ways to write
+// one: no builder takes a voice, a turn-detection setting or anything else.
 //
-// An update that names one field leaves the other as it was (one trial each).
+// An update that names one field leaves the other as it was; one frame may name
+// both and both apply.
 type contextUpdateFrame struct {
 	ContextUpdate contextUpdateBody `json:"contextUpdate"`
 }
@@ -316,6 +378,19 @@ func buildToolsUpdate(tools []provider.ToolSpec) ([]byte, error) {
 	}
 	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
 		Tools: &toolsUpdate{Tools: declarations},
+	}})
+}
+
+// buildContextUpdate replaces the instructions and the tool list in one frame,
+// which is how a phase change goes up. An empty list removes every tool.
+func buildContextUpdate(instructions string, tools []provider.ToolSpec) ([]byte, error) {
+	declarations := buildTools(tools)
+	if declarations == nil {
+		declarations = []toolDeclarations{}
+	}
+	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
+		SystemInstruction: &content{Parts: []part{{Text: instructions}}},
+		Tools:             &toolsUpdate{Tools: declarations},
 	}})
 }
 
@@ -424,29 +499,33 @@ type message struct {
 	// Audio is every inline audio part of the model turn, in order. Data is
 	// base64 as sent; decode it with audioPart.AppendPCM.
 	Audio []audioPart
-	// InputText and OutputText are transcription fragments, as streamed: not
-	// sentences, and the last one is not marked.
+	// InputText is the caller's whole utterance, one frame at its end: no
+	// partials and no final marker. OutputText is a fragment of the model's
+	// words riding an audio frame; some frames carry the object with no text,
+	// which decodes to empty.
 	InputText  string
 	OutputText string
 	// Interrupted, IsGenerationComplete and IsTurnComplete are the turn
-	// boundaries. A turn ends twice (generation, then turn); an interrupted
-	// one gets no generationComplete.
+	// boundaries. A turn that completes ends twice (generation, then turn); an
+	// interrupted one gets no generationComplete, only the turnComplete with
+	// its usage. Interrupted and a voiceActivity start arrive in either order.
 	Interrupted          bool
 	IsGenerationComplete bool
 	IsTurnComplete       bool
 
 	ToolCalls []functionCall
-	// CancelledCallIDs are calls the server withdrew (toolCallCancellation).
+	// CancelledCallIDs are calls the server withdrew (toolCallCancellation);
+	// an interrupted flag and a turnComplete follow, and the call is not issued
+	// again.
 	CancelledCallIDs []string
 
 	Usage *usage
 	// GoAway is set when the server announced the end of the connection.
 	GoAway *goAway
 
-	// VoiceActivity is the raw value of a voiceActivity key. GAP: no recorded
-	// frame of it exists, so its shape is not interpreted; see the report of
-	// the slice that wrote this file. Only the key's presence is known.
-	VoiceActivity json.RawMessage
+	// VoiceActivity is the service's own detection of speech in the uplink
+	// (a top-level voiceActivity key).
+	VoiceActivity *voiceActivity
 
 	// Unknown names every top-level key this decoder does not know, in no
 	// particular order. A new key is information, never an error.
@@ -461,6 +540,46 @@ func (m *message) IsEmpty() bool {
 		!m.Interrupted && !m.IsGenerationComplete && !m.IsTurnComplete &&
 		len(m.ToolCalls) == 0 && len(m.CancelledCallIDs) == 0 && m.Usage == nil &&
 		m.GoAway == nil && m.VoiceActivity == nil && len(m.Unknown) == 0
+}
+
+// activityKind is what a voiceActivity frame says.
+type activityKind int
+
+const (
+	// activityUnknown is a type this client does not know; the frame is carried,
+	// not refused.
+	activityUnknown activityKind = iota
+	activityStart
+	activityEnd
+)
+
+// voiceActivity is {"type":"ACTIVITY_START"|"ACTIVITY_END","audioOffset":"1.160s"}:
+// the offset is into the audio this session has been sent.
+type voiceActivity struct {
+	Kind        activityKind
+	AudioOffset time.Duration
+}
+
+// UnmarshalJSON reads the type and the "<seconds>s" offset. An unknown type is
+// activityUnknown and an absent or unparsable offset is zero, never an error.
+func (v *voiceActivity) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type        string `json:"type"`
+		AudioOffset string `json:"audioOffset"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	switch raw.Type {
+	case "ACTIVITY_START":
+		v.Kind = activityStart
+	case "ACTIVITY_END":
+		v.Kind = activityEnd
+	default:
+		v.Kind = activityUnknown
+	}
+	v.AudioOffset, _ = time.ParseDuration(raw.AudioOffset)
+	return nil
 }
 
 // audioPart is one inline audio blob of a model turn.
@@ -483,18 +602,19 @@ func (p audioPart) AppendPCM(dst []byte) ([]byte, error) {
 	return dst[:start+n], nil
 }
 
-// functionCall arrives whole (arguments are never streamed) and several may
-// arrive in one frame.
+// functionCall arrives whole (arguments are never streamed). Two calls of one
+// turn arrive as two frames of one call each; the decoder keeps a list anyway.
 type functionCall struct {
 	ID   string          `json:"id"`
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
 }
 
-// usage is what a turn cost, on the frame that ends it. Whether the totals are
-// per turn or cumulative is NOT established (the lifetime probe's counts grew
-// with the context, which a per-turn count would not do for a prompt, and the
-// response count did not). Callers must not assume either.
+// usage is what one response cost, on the frame that ends it: per response, not
+// cumulative. TotalTokenCount is PromptTokenCount plus ResponseTokenCount;
+// ThoughtsTokenCount is not part of it and is sometimes absent (zero). The
+// prompt count re-counts the whole context every response, so summing it over a
+// call overstates the input. An interrupted turn has no response details.
 type usage struct {
 	PromptTokenCount   int `json:"promptTokenCount"`
 	ResponseTokenCount int `json:"responseTokenCount"`
@@ -599,7 +719,10 @@ func decodeServerFrame(data []byte) (message, error) {
 			// Sent unasked, once, right after setupComplete. The call is never
 			// resumed (owner decision), so the handle is not even read.
 		case "voiceActivity":
-			m.VoiceActivity = raw
+			var body voiceActivity
+			if err = json.Unmarshal(raw, &body); err == nil {
+				m.VoiceActivity = &body
+			}
 		default:
 			m.Unknown = append(m.Unknown, key)
 		}
