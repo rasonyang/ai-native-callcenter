@@ -5,6 +5,213 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.4 - 2026-12-03
+
+### Upgrade notes
+
+- Carrier overlay (#726): a stack without a carrier has nothing to do.
+- **A stack with a hand-written carrier override: check where its files are
+  before the next rerun or upgrade of the installer.** The override's entry in
+  `COMPOSE_FILE` now survives a rerun, `--external-ip` and `--upgrade`. Its
+  files do not if they were put under `freeswitch/` in the install directory
+  (a gateway file in `freeswitch/external/`, a trunk rule in
+  `freeswitch/dialplan/`): the installer removes from that directory whatever
+  the bundle does not carry, as it did before this release. Move to the
+  shipped overlay first (`deploy/carrier.md`: the files go in `carrier/`, the
+  settings in `.env`) and drop the hand-written override.
+- **The switch's `storage` directory is a named volume, `fs-storage`.** It was
+  an anonymous volume. The stack's dialplan keeps no voicemail, so the old one
+  is empty on a stock install and the installer removes it on upgrade; if it
+  holds files it is kept and the installer prints the command that copies them
+  into `fs-storage`. A deployment that runs the compose files by hand lists
+  `fs-storage` in its backups with the other volumes. Anonymous volumes an
+  earlier `--uninstall` already left behind are not removed, because Docker
+  does not say which stack made them: `deploy/README.md` shows how to list and
+  remove them.
+- **Long campaign calls are now read by the lead judge, whatever lead they
+  recorded.** A campaign call the bot handled alone that lasted at least
+  `AICC_LEAD_JUDGE_MIN_DURATION` (default `20s`, answer to end) is judged after it
+  ends, including a call that ended with no lead and a call whose `MEDIUM` lead
+  `AICC_LEAD_JUDGE_INTENTS` (default `HIGH`) does not list. This costs one
+  text-model request per such call, and the call's webhook waits for the
+  verdict, up to 35 seconds, so those deliveries arrive later than before. A
+  `MEDIUM` lead on a long call can now be taken away by a verdict. To keep the
+  earlier behaviour, set `AICC_LEAD_JUDGE_MIN_DURATION=0`.
+
+- Settings, release-wide: two added, `AICC_LEAD_JUDGE_MIN_DURATION` (default
+  `20s`, `0` turns the rule off, a negative or malformed value refuses
+  startup) and `AICC_LEAD_JUDGE_MAX_CONCURRENT` (default 8, at least 1), both
+  from #791 and described above. None removed. One migration, 00054 (#791): it
+  widens the `declared_lead_intent` CHECK of `campaign_attempts` to the values
+  `NONE`, `LOW` and `DO_NOT_CALL` beside `HIGH` and `MEDIUM`, and adds the
+  nullable `lead_verdict_cause` column with its CHECK; no row is rewritten
+  going up. Rolling it back puts every attempt that declared anything but
+  `HIGH` or `MEDIUM` back as the flow recorded it, with no verdict, and drops
+  the column.
+- Metrics, release-wide: new `aicc_campaign_lead_not_judged_total{cause}`
+  (#791). No metric removed or renamed.
+- API contract, the whole release: additive only. `make api-breaking
+  BASE=v0.9.3` reports no breaking change, and `oasdiff changelog` against
+  v0.9.3 lists 8 info-level changes: the new `GET /cdrs/recordings/export`
+  (#786); `recordingCount` in the responses of `GET /cdrs` and
+  `GET /cdrs/mine`; and `leadVerdictCause` in the responses of
+  `GET /cdrs`, `GET /cdrs/mine`, `GET /cdrs/{callId}` and
+  `GET /campaigns/{campaignId}/attempts` and in the CDR webhook delivery. A
+  strict client that rejects an unknown response property must accept them.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` but `DOCKERHUB.md` differs from v0.9.3
+  and the `Dockerfile` is unchanged, so it is v0.9.3's FreeSWITCH v1.11.4
+  build under the new tag, and a native switch needs nothing copied in and no
+  `reloadxml`.
+
+### Added
+
+- The phase graph in the bot flow editor can be zoomed, reset and opened in a
+  full-window view (#734). In the preview, pinch (touchpad, or two fingers on
+  a touchscreen) or Ctrl/Cmd + wheel zooms around the pointer or fingers, and
+  the plain wheel scrolls the page; in the full-window view the plain wheel
+  zooms. Drag pans the graph, and a double click selects a phase id so it can
+  be copied. Thanks @C20C01.
+- The phase graph in the bot flow editor now traces connectors to the flow JSON (#745).
+  Select a connector or its label and the editor highlights that rule and scrolls it
+  into view; select a phase and its incoming and outgoing connectors are emphasised.
+  Labels are keyboard-operable. Thanks @C20C01.
+- `GET /cdrs/recordings/export` (`exportCDRRecordings`) streams one zip archive
+  of the recordings of the calls a call-record filter selects: the filters,
+  window rule and `history:read:all` scope of the CSV export, at most 150
+  recordings (refused with `VALIDATION_FAILED`, rule `EXPORT_TOO_MANY_RECORDINGS`,
+  before the first byte). It holds one `<start>_<callId>.wav` per stored
+  recording, `calls.csv` (the CSV export's file) and `manifest.csv`, written last,
+  which says per call whether its audio is included, the call has no recording
+  or the audio is no longer stored. Each export is one audit row. The call list
+  answers `recordingCount`, the stored recordings of the whole filter, beside
+  `total` and `billSecTotal`.
+- The Call records screen gains a campaign filter, which narrows the list and
+  both exports, and an "Export recordings" action that shows how many
+  recordings the filter selects against the limit and hands the archive to the
+  browser's own download.
+- **The lead judge finds a call that should have been a lead.** For a call that
+  recorded no lead, the judge asks whether the callee agreed to the offer or
+  showed clear interest in it, in their own words. A `CONFIRMED` verdict records
+  a `MEDIUM` lead on the call (never `HIGH`, which files a callback and stays
+  the flow's decision); every other verdict leaves the call without a lead.
+  `declaredLeadIntent` still says what the flow recorded, so a lead the judge
+  created can be told from one the flow recorded.
+- **A call the judge could not read says why.** `leadVerdictCause` on the call
+  record, the campaign attempt and the webhook payload is `RATE_LIMITED`,
+  `TIMED_OUT`, `MODEL_ERROR` or `DEADLINE_PASSED` when the verdict is
+  `NOT_JUDGED`, and the counter `aicc_campaign_lead_not_judged_total{cause}`
+  counts them. A text-model rate-limit answer is retried with a short backoff
+  while the call's deadline allows, and a call with a declared `HIGH` or
+  `MEDIUM` lead is taken before one read only for its length.
+  `AICC_LEAD_JUDGE_MAX_CONCURRENT` (default 8) sets the requests in flight.
+
+### Changed
+
+- **A carrier connects to an installer stack from the files in the install
+  directory** (#726). The release bundle now carries `compose.carrier.yml` and
+  the two trunk examples under `freeswitch/examples/` (`pstn_gateway.xml`,
+  `00_pstn_gateway.xml`), so nothing is fetched from the repository.
+  Copy the examples into `carrier/`, set `PSTN_GATEWAY_HOST`,
+  `PSTN_GATEWAY_PORT` and, behind an SBC, `PSTN_GATEWAY_PROXY` (and optionally
+  `PSTN_GATEWAY_CALLER_ID`) in `.env`, add `compose.carrier.yml` to
+  `COMPOSE_FILE` and run `docker compose up -d`. The overlay stops with a
+  message when a required setting is missing and never creates a missing
+  mount source. `deploy/carrier.md` is now that procedure, and says that the
+  trunk rule takes over every 7 to 16 digit destination from the simulated
+  customers and that a demo-seeded stack already holds the example numbers.
+  `deploy/single-host-sbc.md` step 3 uses the same overlay.
+- **A rerun of `install.sh` keeps the entries of `COMPOSE_FILE` it did not
+  write**, `compose.carrier.yml` among them, on a plain rerun, with
+  `--external-ip` and with `--upgrade`. An upgrade refreshes
+  `compose.carrier.yml` and `freeswitch/examples/` and never touches `carrier/`,
+  where the operator's gateway and dialplan files live.
+- `aicc doctor`'s passing `outbound_gateway` line now says the switch has the
+  gateway loaded and its status is UP, instead of "reaches": a gateway with no
+  ping reports UP before anything has gone to the carrier, so a call is the
+  first proof of the trunk.
+
+### Fixed
+
+- Words of a turn the caller heard none of are no longer judged as said (#754). When qwen started a response and cancelled it before any sound of it reached the call, including a response whose audio was only a silent lead-in sent and audible frames still queued behind it, the call's `unbackedClaims` could list a goodbye nobody heard, an owed closing line could count it as said, and the farewell rules were told of it. The transcript still shows the row; no claim, closing line or goodbye is taken from it, whether the cancellation or the transcript arrives first. A turn of which an audible frame was played, in full or in part, is judged as before.
+- The stack no longer creates anonymous Docker volumes (#763). `lua-role` ran
+  the PostgreSQL image only for its client and got a data volume it never used,
+  and the switch's `storage` directory had no mount, so every container held a
+  volume nobody named; `--uninstall` removed the containers and left them, and
+  `--uninstall --purge` ended with "Removed the stack, its volumes" while
+  anonymous ones remained (two after an `--uninstall`, one after a purge of a
+  running stack, on Docker Engine 29). `lua-role` (and the macOS overlay's `netns`) now
+  mount a tmpfs there, `storage` is `fs-storage`, `make stack-config` fails if
+  a service leaves a volume of its image unmounted, and the installer removes
+  its own old anonymous volumes on upgrade and uninstall.
+- **The installer's port check no longer stops on a listener that does not
+  collide** (#766). It compared ports alone, so an edge SBC listening on
+  `127.0.0.3:5060` stopped a fresh install of a switch on `127.0.0.2` with
+  `PREFLIGHT_PORT_IN_USE`. On Linux it now compares addresses: a listener
+  counts when it is on a wildcard or on the address the stack binds that port
+  on, and the failure names the address that holds the port.
+
+### Docs and CI
+
+- **CI spends less time rebuilding what has not changed, and shows where the
+  test time goes** (#755). The `go` and `e2e` jobs no longer use setup-go's
+  cache, whose key hashed `go.sum` alone: its one entry was saved on
+  2026-11-23 and restored, never refreshed, by every run since. They restore
+  the module cache by `go.sum` and a Go build cache with a key per commit,
+  falling back to the newest entry; only a push to `main` saves them, and a
+  `prune` job keeps the newest two of each so they do not crowd the
+  repository's cache limit. The `e2e` job no longer runs `go test -race
+  ./internal/e2e/` a second time (the `go` job runs that package, with the
+  same tags). The `go` job runs `go test -race
+  -count=1 -json`, keeps the log as readable as before, puts the 40 slowest
+  tests and every package's time and test counts in the job summary
+  (`scripts/testsummary`) and uploads the JSON as `go-test-json` for 14 days.
+- **The end-to-end cases run in three parallel jobs** (#755). `e2e (daily
+  cap)`, `e2e (smoke, campaign, capacity)` and `e2e (caller-first, assistant,
+  carrier timeout, frequency)` each build the application image and start an
+  environment of their own, so the run takes as long as the longest job
+  instead of the sum of all the cases. The cases are unchanged and share no
+  state; the check `smoke and campaign` no longer exists, and a failed job
+  uploads `e2e-run-<job>`. `make e2e-up` and the `make e2e-*` targets work as
+  before.
+- **The Go tests of CI run in parallel jobs** (#755). The `go` check is gone:
+  `go checks` (build, sqlc, vet, formatting, the allocation benchmarks, and a
+  check that the shards below cover every package exactly once) and
+  `go (dialer)`, `go (database)` and `go (rest)`, each with its own PostgreSQL
+  and its own build cache, upload `go-test-json-<shard>` in place of
+  `go-test-json`. `scripts/gotestshards` names the shards; a new package
+  lands in `rest` without a workflow edit. The dialer's in-memory capacity
+  and provider simulations run as parallel subtests, with the same seeds,
+  durations and thresholds.
+- **Deployment guides corrected after a live host** (#762). The preflight
+  sentence in `deploy/README.md` says the 4 CPUs and 4 GiB minimum is the
+  macOS runtimes' and that the installer checks neither on Linux; the Linux
+  overlay's row names PostgreSQL on `127.0.0.1:15432`; `--uninstall --purge`
+  says the images and Docker stay and how to remove the images.
+  `deploy/single-host-sbc.md` says `--external-ip` recreates the application
+  too, notes that FreeSBC's SIP port and media range are free to choose and
+  how many pairs a call takes, adds a variant for a host where only 443 is
+  open (FreeSBC's `ws` listener behind the TLS proxy by path, FreeSBC v0.9.0
+  or later), and carries the 2026-12-01 verification.
+- **Changelog entries are one file each, so pull requests stop conflicting in
+  `CHANGELOG.md`** (#779). An entry goes in `changelog.d/<issue>.<section>.md`
+  (`changelog.d/README.md` has the names and sections) and a pull request no
+  longer edits `CHANGELOG.md`, which has no `## Unreleased` section any more.
+  `scripts/changelog.sh release <tag>` writes the release section from the
+  fragments and deletes them in the `release: prepare` commit;
+  `make changelog-preview` shows what is pending and `make changelog-check`
+  (run by `make lint` and by the `changelog` workflow) validates the files.
+- Changelog fragments also take the sections earlier releases used beside the
+  usual five: `security`, `breaking` ("Breaking (API)") and `removed` (#779).
+- The Ubuntu 26.10 row joins the supported platforms table of
+  `deploy/one-line-installer.md` (#725).
+- The end-to-end carrier-timeout case compares its `ringSec` check in one unit
+  (#752), and two test-only fixes: the mock provider counts a refusal before
+  its close frame is sent (#748), and a backchannel test waits for the caller's
+  words to reach the call's drive loop before the call closes (#718). Thanks
+  @KainanP.
+
 ## v0.9.3 - 2026-12-01
 
 ### Upgrade notes
