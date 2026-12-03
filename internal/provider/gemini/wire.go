@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package gemini is the client for Google's Gemini Live API, model
+// gemini-4-live.
+//
+// It is a client of its own, not a Profile on provider.Realtime, because the
+// protocol is a different one: Google documents no OpenAI Realtime compatible
+// surface for Live. Frames are JSON objects keyed by their kind (setup,
+// realtimeInput, clientContent, toolResponse, contextUpdate upstream;
+// setupComplete, serverContent, toolCall and the rest downstream), audio is
+// base64 inside them, and a turn ends twice. CLAUDE.md ("Providers") says why a
+// new protocol earns a client and what it may share with the other two:
+// transport and audio plumbing, never a protocol event, decoder or dispatch.
+//
+// This file is the wire codec only: pure functions that build every client
+// frame and decode every server frame. It owns no socket and no goroutine. What
+// was measured on the wire, and what was not, is in the comments below and in
+// the issue this client was built for (#793).
+package gemini
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+)
+
+const (
+	// model is the conversation model this client speaks to, pinned here and
+	// not taken from AICC_PROVIDER_MODEL (the profile sets PinsModel): what this
+	// code knows how to hold a conversation with is this model's lifecycle,
+	// including contextUpdate, which earlier models do not have.
+	model = "gemini-4-live"
+	// wireModel is the same name in the form the protocol asks for.
+	wireModel = "models/" + model
+
+	// defaultEndpoint is where the API lives when a deployment says nothing. It
+	// repeats provider.GeminiProfile().Endpoint (this package may not be
+	// imported by the profile); a test keeps the two equal.
+	defaultEndpoint = "wss://generativelanguage.googleapis.com/ws/" +
+		"google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+	// apiKeyHeader carries the credential. A ?key= query parameter would put
+	// it into every URL this process logs; a header cannot be logged by
+	// accident.
+	apiKeyHeader = "x-goog-api-key"
+
+	// behaviorBlocking keeps the turn open until the tool result arrives
+	// (measured on gemini-4-live: without it the call arrives together with the
+	// turn's end). It is on EVERY declaration, in setup and in contextUpdate.
+	behaviorBlocking = "BLOCKING"
+
+	// audioModality is the response modality: speech, with its text as the
+	// output transcription.
+	audioModality = "AUDIO"
+
+	// inputRateHz is the rate of the caller audio sent up: audio/pcm;rate=8000
+	// was accepted and transcribed; audio/pcmu, audio/x-mulaw and audio/pcma
+	// are refused with close 1007 on the first frame.
+	inputRateHz = 8000
+	// outputRateHz is the rate of the audio that comes down, 16-bit linear
+	// (audio/pcm;rate=24000).
+	outputRateHz = 24000
+
+	inputAudioMime = "audio/pcm;rate=8000"
+)
+
+//
+// Upstream.
+//
+
+// setupParams is everything the session's one setup frame is built from. The
+// voice, instructions and tools are fixed here for the call; the instructions
+// and the tools can be replaced later by contextUpdate, nothing else can.
+type setupParams struct {
+	Instructions string
+	// Voice is a prebuilt voice name; empty leaves the field out and the
+	// service picks one.
+	Voice string
+	Tools []provider.ToolSpec
+}
+
+// setupFrame is the first frame and the only one of its kind.
+type setupFrame struct {
+	Setup setupBody `json:"setup"`
+}
+
+// setupBody is the configuration fixed at setup.
+//
+// The accepted shape on gemini-4-live (2026-12-03 probes) is model,
+// generationConfig.responseModalities, systemInstruction and the two empty
+// transcription objects. Voice and tools with behavior BLOCKING ride the same
+// frame in the shape the removed client used on its predecessor model; neither
+// was in a recorded gemini-4-live setup. NOT sent, for lack of a measurement on
+// this model: transcription language codes, realtimeInputConfig (activity
+// handling, silence duration), temperature, thinkingConfig, sessionResumption,
+// contextWindowCompression, proactivity.
+type setupBody struct {
+	Model               string             `json:"model"`
+	GenerationConfig    generationConfig   `json:"generationConfig"`
+	SystemInstruction   *content           `json:"systemInstruction,omitempty"`
+	Tools               []toolDeclarations `json:"tools,omitempty"`
+	InputTranscription  emptyObject        `json:"inputAudioTranscription"`
+	OutputTranscription emptyObject        `json:"outputAudioTranscription"`
+}
+
+// emptyObject is a field whose presence is the whole message.
+type emptyObject struct{}
+
+type generationConfig struct {
+	ResponseModalities []string      `json:"responseModalities"`
+	SpeechConfig       *speechConfig `json:"speechConfig,omitempty"`
+}
+
+type speechConfig struct {
+	VoiceConfig voiceConfig `json:"voiceConfig"`
+}
+
+type voiceConfig struct {
+	PrebuiltVoiceConfig prebuiltVoiceConfig `json:"prebuiltVoiceConfig"`
+}
+
+type prebuiltVoiceConfig struct {
+	VoiceName string `json:"voiceName"`
+}
+
+// content is a turn, or the standing instructions. Only text parts are sent.
+type content struct {
+	Role  string `json:"role,omitempty"`
+	Parts []part `json:"parts"`
+}
+
+type part struct {
+	Text string `json:"text"`
+}
+
+type toolDeclarations struct {
+	FunctionDeclarations []functionDeclaration `json:"functionDeclarations"`
+}
+
+type functionDeclaration struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Behavior    string          `json:"behavior"`
+}
+
+// buildSetup renders the setup frame.
+func buildSetup(params setupParams) ([]byte, error) {
+	body := setupBody{
+		Model:            wireModel,
+		GenerationConfig: generationConfig{ResponseModalities: []string{audioModality}},
+		Tools:            buildTools(params.Tools),
+	}
+	if params.Voice != "" {
+		body.GenerationConfig.SpeechConfig = &speechConfig{VoiceConfig: voiceConfig{
+			PrebuiltVoiceConfig: prebuiltVoiceConfig{VoiceName: params.Voice}}}
+	}
+	if params.Instructions != "" {
+		body.SystemInstruction = &content{Parts: []part{{Text: params.Instructions}}}
+	}
+	return marshalFrame(setupFrame{Setup: body})
+}
+
+// buildTools renders the flow's tools as function declarations. No tools is no
+// field (setup) or an empty list (see buildToolsUpdate), never a declaration
+// with nothing in it.
+func buildTools(tools []provider.ToolSpec) []toolDeclarations {
+	if len(tools) == 0 {
+		return nil
+	}
+	declarations := make([]functionDeclaration, 0, len(tools))
+	for _, tool := range tools {
+		declarations = append(declarations, functionDeclaration{
+			Name:        tool.Name,
+			Description: tool.Description,
+			Parameters:  geminiSchema(tool.Parameters),
+			Behavior:    behaviorBlocking,
+		})
+	}
+	return []toolDeclarations{{FunctionDeclarations: declarations}}
+}
+
+// appendAudioFrame appends one realtimeInput audio frame carrying pcm (16-bit
+// little-endian linear at inputRateHz) to dst and returns it. The JSON is
+// written by hand around the base64 so that a caller reusing dst allocates
+// nothing per 20 ms frame.
+func appendAudioFrame(dst, pcm []byte) []byte {
+	const prefix = `{"realtimeInput":{"audio":{"data":"`
+	const suffix = `","mimeType":"` + inputAudioMime + `"}}}`
+	dst = append(dst, prefix...)
+	n := base64.StdEncoding.EncodedLen(len(pcm))
+	start := len(dst)
+	dst = growBy(dst, n)
+	base64.StdEncoding.Encode(dst[start:], pcm)
+	return append(dst, suffix...)
+}
+
+// growBy extends dst by n bytes, reallocating only when its capacity is short.
+func growBy(dst []byte, n int) []byte {
+	if cap(dst)-len(dst) >= n {
+		return dst[:len(dst)+n]
+	}
+	grown := make([]byte, len(dst)+n, 2*cap(dst)+n)
+	copy(grown, dst)
+	return grown
+}
+
+type clientContentFrame struct {
+	ClientContent clientContentBody `json:"clientContent"`
+}
+
+type clientContentBody struct {
+	Turns        []content `json:"turns"`
+	TurnComplete bool      `json:"turnComplete"`
+}
+
+// buildTextTurn renders a user turn from this side (a keypress, a cue, a line
+// to say). With turnComplete it asks the model for an answer.
+func buildTextTurn(text string) ([]byte, error) {
+	return marshalFrame(clientContentFrame{ClientContent: clientContentBody{
+		Turns:        []content{{Role: "user", Parts: []part{{Text: text}}}},
+		TurnComplete: true,
+	}})
+}
+
+// toolResult is one answer to one function call.
+type toolResult struct {
+	ID   string
+	Name string
+	// Output is the tool's result as the application produced it: JSON goes up
+	// as the JSON value it is, anything else as a string.
+	Output string
+}
+
+type toolResponseFrame struct {
+	ToolResponse toolResponseBody `json:"toolResponse"`
+}
+
+type toolResponseBody struct {
+	FunctionResponses []functionResponse `json:"functionResponses"`
+}
+
+type functionResponse struct {
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Response functionOutput `json:"response"`
+}
+
+// functionOutput carries the result under "output", the key this API reads as
+// the function's return value.
+type functionOutput struct {
+	Output json.RawMessage `json:"output"`
+}
+
+// buildToolResponse renders one toolResponse answering every call in results,
+// in the order given.
+func buildToolResponse(results []toolResult) ([]byte, error) {
+	responses := make([]functionResponse, 0, len(results))
+	for _, result := range results {
+		responses = append(responses, functionResponse{
+			ID:       result.ID,
+			Name:     result.Name,
+			Response: functionOutput{Output: asJSONValue(result.Output)},
+		})
+	}
+	return marshalFrame(toolResponseFrame{ToolResponse: toolResponseBody{FunctionResponses: responses}})
+}
+
+// asJSONValue is the output as JSON: itself when it already is a JSON value, a
+// string otherwise, so a result that is prose is not sent as broken JSON.
+func asJSONValue(output string) json.RawMessage {
+	if json.Valid([]byte(output)) {
+		return json.RawMessage(output)
+	}
+	quoted, _ := json.Marshal(output)
+	return quoted
+}
+
+// contextUpdate replaces the system instruction and the tool list of an open
+// session and starts no model turn (measured, 2026-12-03). Any other field in
+// it is refused and the refusal closes the socket (1007, "Unknown name ... at
+// 'context_update'"), so the two builders below are the only ways to write one:
+// no builder takes a voice, a turn-detection setting or anything else.
+//
+// An update that names one field leaves the other as it was (one trial each).
+type contextUpdateFrame struct {
+	ContextUpdate contextUpdateBody `json:"contextUpdate"`
+}
+
+type contextUpdateBody struct {
+	SystemInstruction *content     `json:"systemInstruction,omitempty"`
+	Tools             *toolsUpdate `json:"tools,omitempty"`
+}
+
+type toolsUpdate struct {
+	Tools []toolDeclarations `json:"tools"`
+}
+
+// buildInstructionUpdate replaces the standing instructions.
+func buildInstructionUpdate(instructions string) ([]byte, error) {
+	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
+		SystemInstruction: &content{Parts: []part{{Text: instructions}}},
+	}})
+}
+
+// buildToolsUpdate replaces the tool list. An empty list removes every tool
+// and goes up as an empty array, never null.
+func buildToolsUpdate(tools []provider.ToolSpec) ([]byte, error) {
+	declarations := buildTools(tools)
+	if declarations == nil {
+		declarations = []toolDeclarations{}
+	}
+	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
+		Tools: &toolsUpdate{Tools: declarations},
+	}})
+}
+
+func marshalFrame(frame any) ([]byte, error) {
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return nil, fmt.Errorf("encode outbound frame: %w", err)
+	}
+	return data, nil
+}
+
+// geminiSchema is the flow's JSON Schema in the form this API's schema type
+// takes.
+//
+// The one difference is "type": here it is a protobuf enum whose JSON names are
+// STRING, OBJECT, ARRAY and the rest, while the schemas in this repository use
+// JSON Schema's lowercase. The names are rewritten recursively and nothing else
+// is touched: a keyword this API does not know is left in place to be refused
+// with a message that names it, a better failure than a field silently
+// dropped. (The predecessor model accepted lowercase too; the rewrite stays
+// because acceptance is not evidence that tool calling behaves the same.)
+// Re-encoding sorts object keys, which is harmless for a schema.
+func geminiSchema(parameters json.RawMessage) json.RawMessage {
+	if len(parameters) == 0 {
+		return nil
+	}
+	var schema any
+	if err := json.Unmarshal(parameters, &schema); err != nil {
+		// Flow schemas are validated at load; passing the bytes through leaves
+		// the provider to refuse them, the honest failure.
+		return parameters
+	}
+	rewritten, err := json.Marshal(upperCaseSchemaTypes(schema))
+	if err != nil {
+		return parameters
+	}
+	return rewritten
+}
+
+// upperCaseSchemaTypes walks a decoded schema and puts every "type" into the
+// casing the enum uses.
+func upperCaseSchemaTypes(node any) any {
+	object, isObject := node.(map[string]any)
+	if !isObject {
+		if list, isList := node.([]any); isList {
+			for i, item := range list {
+				list[i] = upperCaseSchemaTypes(item)
+			}
+		}
+		return node
+	}
+	for key, value := range object {
+		switch key {
+		case "type":
+			object[key] = upperCaseTypeName(value)
+		case "properties", "$defs", "definitions":
+			// A map from a name to a schema: the names are the flow's, only
+			// what they point at is a schema.
+			object[key] = upperCaseSchemaMap(value)
+		case "items", "additionalProperties", "anyOf", "oneOf", "allOf", "prefixItems":
+			object[key] = upperCaseSchemaTypes(value)
+		}
+	}
+	return object
+}
+
+func upperCaseSchemaMap(node any) any {
+	object, isObject := node.(map[string]any)
+	if !isObject {
+		return node
+	}
+	for name, schema := range object {
+		object[name] = upperCaseSchemaTypes(schema)
+	}
+	return object
+}
+
+// upperCaseTypeName handles both forms a type takes: one name, or a list where
+// the first that is not "null" is the one this API can express.
+func upperCaseTypeName(value any) any {
+	switch typed := value.(type) {
+	case string:
+		return strings.ToUpper(typed)
+	case []any:
+		for _, name := range typed {
+			text, isText := name.(string)
+			if isText && strings.ToLower(text) != "null" {
+				return strings.ToUpper(text)
+			}
+		}
+	}
+	return value
+}
+
+//
+// Downstream.
+//
+
+// message is one decoded server frame. A frame may carry several keys (usage
+// rides the turn's end), so every field is independent and the zero message is
+// "nothing": the service sends about a hundred empty {} frames a session, and
+// an empty frame is not an event.
+type message struct {
+	IsSetupComplete bool
+
+	// Audio is every inline audio part of the model turn, in order. Data is
+	// base64 as sent; decode it with audioPart.AppendPCM.
+	Audio []audioPart
+	// InputText and OutputText are transcription fragments, as streamed: not
+	// sentences, and the last one is not marked.
+	InputText  string
+	OutputText string
+	// Interrupted, IsGenerationComplete and IsTurnComplete are the turn
+	// boundaries. A turn ends twice (generation, then turn); an interrupted
+	// one gets no generationComplete.
+	Interrupted          bool
+	IsGenerationComplete bool
+	IsTurnComplete       bool
+
+	ToolCalls []functionCall
+	// CancelledCallIDs are calls the server withdrew (toolCallCancellation).
+	CancelledCallIDs []string
+
+	Usage *usage
+	// GoAway is set when the server announced the end of the connection.
+	GoAway *goAway
+
+	// VoiceActivity is the raw value of a voiceActivity key. GAP: no recorded
+	// frame of it exists, so its shape is not interpreted; see the report of
+	// the slice that wrote this file. Only the key's presence is known.
+	VoiceActivity json.RawMessage
+
+	// Unknown names every top-level key this decoder does not know, in no
+	// particular order. A new key is information, never an error.
+	Unknown []string
+}
+
+// IsEmpty reports whether the frame carried nothing this client acts on:
+// nothing decoded, no unknown key, and no turn boundary. A sessionResumption
+// update, decoded and ignored, leaves the message empty too.
+func (m *message) IsEmpty() bool {
+	return !m.IsSetupComplete && len(m.Audio) == 0 && m.InputText == "" && m.OutputText == "" &&
+		!m.Interrupted && !m.IsGenerationComplete && !m.IsTurnComplete &&
+		len(m.ToolCalls) == 0 && len(m.CancelledCallIDs) == 0 && m.Usage == nil &&
+		m.GoAway == nil && m.VoiceActivity == nil && len(m.Unknown) == 0
+}
+
+// audioPart is one inline audio blob of a model turn.
+type audioPart struct {
+	MimeType string
+	// Data is the base64 text.
+	Data string
+}
+
+// AppendPCM appends the decoded bytes of the part to dst and returns it. A part
+// whose base64 is not valid yields an error and leaves dst as it was: one bad
+// part is not a reason to end a call, so the caller decides.
+func (p audioPart) AppendPCM(dst []byte) ([]byte, error) {
+	start := len(dst)
+	dst = growBy(dst, base64.StdEncoding.DecodedLen(len(p.Data)))
+	n, err := base64.StdEncoding.Decode(dst[start:], []byte(p.Data))
+	if err != nil {
+		return dst[:start], fmt.Errorf("decode audio part: %w", err)
+	}
+	return dst[:start+n], nil
+}
+
+// functionCall arrives whole (arguments are never streamed) and several may
+// arrive in one frame.
+type functionCall struct {
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
+}
+
+// usage is what a turn cost, on the frame that ends it. Whether the totals are
+// per turn or cumulative is NOT established (the lifetime probe's counts grew
+// with the context, which a per-turn count would not do for a prompt, and the
+// response count did not). Callers must not assume either.
+type usage struct {
+	PromptTokenCount   int `json:"promptTokenCount"`
+	ResponseTokenCount int `json:"responseTokenCount"`
+	ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+	TotalTokenCount    int `json:"totalTokenCount"`
+}
+
+// goAway announces the connection's end; TimeLeft is a duration string such as
+// "30s". Never sent in a 20 minute probe, so it is tested only against a frame
+// written from the documentation.
+type goAway struct {
+	TimeLeft string `json:"timeLeft"`
+}
+
+// Remaining parses TimeLeft; an unparsable or absent value is zero.
+func (g *goAway) Remaining() time.Duration {
+	if g == nil {
+		return 0
+	}
+	left, err := time.ParseDuration(g.TimeLeft)
+	if err != nil {
+		return 0
+	}
+	return left
+}
+
+// The server's own shapes, decoded per key.
+
+type serverContent struct {
+	ModelTurn           *modelTurn     `json:"modelTurn"`
+	InputTranscription  *transcription `json:"inputTranscription"`
+	OutputTranscription *transcription `json:"outputTranscription"`
+	GenerationComplete  bool           `json:"generationComplete"`
+	TurnComplete        bool           `json:"turnComplete"`
+	Interrupted         bool           `json:"interrupted"`
+}
+
+type modelTurn struct {
+	Parts []modelPart `json:"parts"`
+}
+
+type modelPart struct {
+	InlineData *inlineData `json:"inlineData"`
+}
+
+type inlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+type transcription struct {
+	Text string `json:"text"`
+}
+
+type toolCallBody struct {
+	FunctionCalls []functionCall `json:"functionCalls"`
+}
+
+type toolCallCancellation struct {
+	IDs []string `json:"ids"`
+}
+
+// decodeServerFrame decodes one server frame. Only a frame that is not a JSON
+// object (or a known key whose value has the wrong shape) is an error; an
+// empty object is the zero message and an unknown key is listed, never
+// refused. Whitespace and the websocket opcode are irrelevant: the service
+// sends pretty-printed JSON in binary frames.
+func decodeServerFrame(data []byte) (message, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return message{}, fmt.Errorf("decode server frame: %w", err)
+	}
+	var m message
+	for key, raw := range keys {
+		var err error
+		switch key {
+		case "setupComplete":
+			m.IsSetupComplete = true
+		case "serverContent":
+			err = m.decodeContent(raw)
+		case "toolCall":
+			var body toolCallBody
+			if err = json.Unmarshal(raw, &body); err == nil {
+				m.ToolCalls = body.FunctionCalls
+			}
+		case "toolCallCancellation":
+			var body toolCallCancellation
+			if err = json.Unmarshal(raw, &body); err == nil {
+				m.CancelledCallIDs = body.IDs
+			}
+		case "usageMetadata":
+			var body usage
+			if err = json.Unmarshal(raw, &body); err == nil {
+				m.Usage = &body
+			}
+		case "goAway":
+			var body goAway
+			if err = json.Unmarshal(raw, &body); err == nil {
+				m.GoAway = &body
+			}
+		case "sessionResumptionUpdate":
+			// Sent unasked, once, right after setupComplete. The call is never
+			// resumed (owner decision), so the handle is not even read.
+		case "voiceActivity":
+			m.VoiceActivity = raw
+		default:
+			m.Unknown = append(m.Unknown, key)
+		}
+		if err != nil {
+			return message{}, fmt.Errorf("decode %s: %w", key, err)
+		}
+	}
+	return m, nil
+}
+
+func (m *message) decodeContent(raw json.RawMessage) error {
+	var body serverContent
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return err
+	}
+	if body.ModelTurn != nil {
+		for _, p := range body.ModelTurn.Parts {
+			if p.InlineData != nil && p.InlineData.Data != "" {
+				m.Audio = append(m.Audio, audioPart{MimeType: p.InlineData.MimeType, Data: p.InlineData.Data})
+			}
+		}
+	}
+	if body.InputTranscription != nil {
+		m.InputText = body.InputTranscription.Text
+	}
+	if body.OutputTranscription != nil {
+		m.OutputText = body.OutputTranscription.Text
+	}
+	m.Interrupted = body.Interrupted
+	m.IsGenerationComplete = body.GenerationComplete
+	m.IsTurnComplete = body.TurnComplete
+	return nil
+}

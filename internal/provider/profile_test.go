@@ -220,13 +220,20 @@ func TestOnlyDoubaoDropsAToolResultSentAfterALine(t *testing.T) {
 	}
 }
 
-// Only doubao pins its model in the client, so only its documented quota
-// survives a model override; another profile's is cleared, its model unknown.
-func TestOnlyDoubaoPinsItsModelAndIgnoresAnOverride(t *testing.T) {
+// The clients that fix their model themselves, doubao and gemini, say so with
+// PinsModel and no other profile does. A name ProfileFor knows keeps its
+// documented quota, and shows the model in use, when a model override arrives;
+// every other profile's limits are cleared, its model unknown. Gemini is not
+// registered in ProfileFor yet, so only its trait is checked here.
+func TestOnlyTheClientsThatFixTheirModelPinItAndIgnoreAnOverride(t *testing.T) {
 	t.Parallel()
-	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile()} {
-		if want := profile.Name == NameDoubao; profile.PinsModel != want {
+	pinning := map[string]bool{NameDoubao: true, NameGemini: true}
+	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
+		if want := pinning[profile.Name]; profile.PinsModel != want {
 			t.Errorf("%s: PinsModel = %v, want %v", profile.Name, profile.PinsModel, want)
+		}
+		if profile.Name == NameGemini {
+			continue
 		}
 		got, err := ProfileFor(profile.Name, Override{Model: "another-model"})
 		if err != nil {

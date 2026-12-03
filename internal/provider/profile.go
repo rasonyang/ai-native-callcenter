@@ -513,6 +513,42 @@ func DoubaoProfile() Profile {
 	}
 }
 
+// GeminiProfile is Google's Gemini Live API (model gemini-4-live), the second
+// provider here that is not reached over the Realtime protocol (#793).
+//
+// As with DoubaoProfile, everything only the Realtime client reads is left at
+// zero, because the client for this name (internal/provider/gemini) reads none
+// of it. Model is informational: the client pins it (PinsModel), so
+// AICC_PROVIDER_MODEL cannot move it.
+//
+// RequiresTerminalAnnounce is false: the model takes a text turn, so a phase
+// that never leaves needs no words of its own to be heard. No quota is stated
+// because no vendor document for this model has been read; both limits stay 0
+// (off) until one is.
+//
+// Telephone audio is refused (audio/pcmu, audio/x-mulaw and audio/pcma close
+// the socket with 1007 on the first frame): caller audio goes up as 16-bit
+// linear at 8 kHz and comes down as 16-bit linear at 24 kHz, so only the
+// output is resampled.
+func GeminiProfile() Profile {
+	return Profile{
+		Name:     NameGemini,
+		Endpoint: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+		Model:    "gemini-4-live",
+		// The key is read from this variable and sent in a header, never in
+		// the URL.
+		APIKeyEnv: "GEMINI_API_KEY",
+		// One of the vendor's prebuilt voice names; a flow that wants another
+		// says so in global.voice.
+		Voice:                    "Kore",
+		AcceptsG711:              false,
+		LinearInput:              media.PCM16Format(media.RateTelephone),
+		LinearOutput:             media.PCM16Format(media.RateProviderOut),
+		RequiresTerminalAnnounce: false,
+		PinsModel:                true,
+	}
+}
+
 // GrokProfile is xAI's Grok Voice, reached over the OpenAI Realtime protocol in
 // its GA shape: a profile on the one Realtime client, never a client of its own
 // (phase1-decisions A6). What was measured on the wire is in
@@ -581,6 +617,10 @@ const (
 	// choice is made in the composition root, not here: a client in a
 	// sub-package of this one cannot be built from inside it.
 	NameDoubao = "doubao"
+	// NameGemini is Google's Gemini Live API, a client of its own like
+	// doubao's. It is not selectable yet: ProfileFor learns the name when the
+	// client that answers for it exists (#793).
+	NameGemini = "gemini"
 )
 
 // Override replaces where the deployment's provider is reached and which model
