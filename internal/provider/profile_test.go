@@ -222,7 +222,7 @@ func TestOnlyDoubaoDropsAToolResultSentAfterALine(t *testing.T) {
 
 // Only doubao pins its model in the client, so only its documented quota
 // survives a model override; another profile's is cleared, its model unknown.
-func TestOnlyDoubaoPinsItsModelAndKeepsItsLimitsOnAnOverride(t *testing.T) {
+func TestOnlyDoubaoPinsItsModelAndIgnoresAnOverride(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile()} {
 		if want := profile.Name == NameDoubao; profile.PinsModel != want {
@@ -235,6 +235,12 @@ func TestOnlyDoubaoPinsItsModelAndKeepsItsLimitsOnAnOverride(t *testing.T) {
 		kept := got.SessionLimit == profile.SessionLimit && got.TokenLimit == profile.TokenLimit
 		if profile.PinsModel && !kept {
 			t.Errorf("%s: a pinning profile lost its limits on a model override", profile.Name)
+		}
+		if profile.PinsModel && got.Model != profile.Model {
+			t.Errorf("%s: a pinning profile shows model %q, want the one in use %q", profile.Name, got.Model, profile.Model)
+		}
+		if !profile.PinsModel && got.Model != "another-model" {
+			t.Errorf("%s: model = %q, want the override", profile.Name, got.Model)
 		}
 		if !profile.PinsModel && (got.SessionLimit != 0 || got.TokenLimit != 0) {
 			t.Errorf("%s: limits survived a model override: %d, %d", profile.Name, got.SessionLimit, got.TokenLimit)

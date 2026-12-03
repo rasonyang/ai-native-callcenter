@@ -238,8 +238,8 @@ type Profile struct {
 
 	// PinsModel means the client fixes the model itself (for doubao a protocol
 	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
-	// the engine and ProfileFor does not clear the documented quota when the
-	// setting differs from Model. Model then stays informational. Read by
+	// the engine. ProfileFor then ignores the setting: Model keeps the value
+	// in use and the documented quota, which belongs to it, stays. Read by
 	// ProfileFor only.
 	PinsModel bool
 
@@ -641,12 +641,12 @@ func ProfileFor(name string, override Override) (Profile, error) {
 	if override.Endpoint != "" {
 		profile.Endpoint = override.Endpoint
 	}
-	if override.Model != "" {
+	// A client that pins its model ignores the setting whole: Model stays the
+	// value in use, which is what the startup log and the doctor then show.
+	if override.Model != "" && !profile.PinsModel {
 		// A documented limit belongs to the profile's own model; another
-		// model's is unknown here, so none is assumed. Doubao's model is a
-		// protocol version its client pins (PinsModel), so the setting does not
-		// reach it.
-		if override.Model != profile.Model && !profile.PinsModel {
+		// model's is unknown here, so none is assumed.
+		if override.Model != profile.Model {
 			profile.SessionLimit, profile.TokenLimit = 0, 0
 		}
 		profile.Model = override.Model
