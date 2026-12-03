@@ -1218,6 +1218,12 @@ func (r *Realtime) onResponseCreated() (isLine, isAskedAgain bool) {
 	isLine = r.isResponseRequested && r.request.kind == responseKindLine
 	r.isLineResponse = isLine
 	r.isCancelSentForResponse = false
+	// The response is open from here, under the lock that cleared its cancel
+	// flag. SpeakText and Interrupt cancel an open response and set that flag
+	// under this lock; seeing the response open before the flag was cleared,
+	// they set it only to have it cleared here, and a call the cancelled turn
+	// then finished was handed out (#699).
+	r.isResponseOpen.Store(true)
 	r.lineTurn, r.lineCalls = responseRequest{}, nil
 	r.isOpeningResponse = r.isResponseRequested &&
 		(r.request.kind == responseKindOpening || r.isOpeningDropped)
@@ -1981,7 +1987,6 @@ func (r *Realtime) handle(event *wireEvent) {
 				"droppedAudioDeltas", droppedDeltas)
 		}
 		r.hasResponseAudio.Store(false)
-		r.isResponseOpen.Store(true)
 		isLine, isAskedAgain := r.onResponseCreated()
 		r.signal(watchResponseStarted)
 		r.emit(Event{Type: EventTypeResponseStarted, IsSpokenLine: isLine,
