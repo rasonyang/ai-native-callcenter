@@ -930,7 +930,11 @@ func wrapUpDrafter(cfg config.Config, st wrapupdraft.Store, pub wrapupdraft.Publ
 func leadJudge(cfg config.Config, st leadjudge.Store, getenv func(string) string, log *slog.Logger) *leadjudge.Service {
 	judgeCfg := leadjudge.Config{
 		Timeout: cfg.TextLLMTimeout, BudgetChars: cfg.TextLLMContextChars,
-		Intents: leadJudgeIntents(cfg.LeadJudgeIntents),
+		Intents: leadJudgeIntents(cfg.LeadJudgeIntents), MinDuration: cfg.LeadJudgeMinDuration,
+		MaxConcurrent: cfg.LeadJudgeMaxConcurrent,
+	}
+	if judgeCfg.MaxConcurrent <= 0 {
+		judgeCfg.MaxConcurrent = leadjudge.DefaultMaxConcurrent
 	}
 	off := func(reason string) *leadjudge.Service {
 		if reason != "" {
@@ -962,7 +966,8 @@ func leadJudge(cfg config.Config, st leadjudge.Store, getenv func(string) string
 		return off("")
 	}
 	log.Info("campaign leads are judged", "model", cfg.TextLLMModel,
-		"intents", strings.Join(cfg.LeadJudgeIntents, ","))
+		"intents", strings.Join(cfg.LeadJudgeIntents, ","),
+		"minDuration", cfg.LeadJudgeMinDuration, "maxConcurrent", judgeCfg.MaxConcurrent)
 	return leadjudge.New(st, llm, judgeCfg, log)
 }
 

@@ -176,6 +176,7 @@ func run() error {
 	// judgements an earlier run left owed.
 	leadJudges := leadJudge(cfg, st.LeadJudgements(), os.Getenv, slog.Default())
 	st.LeadJudgeIntents = leadJudges.JudgedIntents()
+	st.LeadJudgeMinDuration = leadJudges.MinDuration()
 	leadJudges.Start()
 	defer leadJudges.Stop()
 	// The dialer is built further down, after the services it depends on; what

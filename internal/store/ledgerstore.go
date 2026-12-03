@@ -101,6 +101,9 @@ type CDR struct {
 	DeclaredLeadIntent campaign.LeadIntent  `json:"declaredLeadIntent,omitempty"`
 	LeadVerdict        campaign.LeadVerdict `json:"leadVerdict,omitempty"`
 	LeadVerdictReason  string               `json:"leadVerdictReason,omitempty"`
+	// LeadVerdictCause is why LeadVerdict is NOT_JUDGED; empty otherwise and
+	// on a verdict written before causes were recorded.
+	LeadVerdictCause campaign.LeadVerdictCause `json:"leadVerdictCause,omitempty"`
 
 	AgentIDs       []uuid.UUID `json:"agentIds,omitempty"`
 	PrimaryAgentID *uuid.UUID  `json:"primaryAgentId,omitempty"`
@@ -336,12 +339,13 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 		switch row, err := q.CampaignOfCall(ctx, cdr.CallID); {
 		case errors.Is(err, pgx.ErrNoRows):
 			cdr.CampaignID = nil
-			setCDRLead(&cdr, nil, nil, nil, nil)
+			setCDRLead(&cdr, nil, nil, nil, nil, nil)
 		case err != nil:
 			return fmt.Errorf("read the call's campaign: %w", err)
 		default:
 			cdr.CampaignID = &row.CampaignID
-			setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason)
+			setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason,
+				row.LeadVerdictCause)
 			hold = leadJudgeHold(row.LeadVerdict, row.LeadJudgeDeadlineAt)
 		}
 		return enqueueFor(ctx, q, deliveredCDR(cdr), hold)
@@ -358,19 +362,21 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 }
 
 // setCDRLead puts a campaign attempt's lead columns on a CDR.
-func setCDRLead(cdr *CDR, lead, declared, verdict, reason *string) {
+func setCDRLead(cdr *CDR, lead, declared, verdict, reason, cause *string) {
 	cdr.LeadIntent = campaign.LeadIntent(deref(lead))
 	cdr.DeclaredLeadIntent = campaign.LeadIntent(deref(declared))
 	cdr.LeadVerdict = campaign.LeadVerdict(deref(verdict))
 	cdr.LeadVerdictReason = deref(reason)
+	cdr.LeadVerdictCause = campaign.LeadVerdictCause(deref(cause))
 }
 
 // deliveredCDR is the CDR as a webhook delivery carries it: a verdict still
 // PENDING goes out as NOT_JUDGED, the lead that stands if no verdict replaces
-// the delivery before its hold ends.
+// the delivery before its hold ends, and the cause the sweep writes then.
 func deliveredCDR(cdr CDR) CDR {
 	if cdr.LeadVerdict == campaign.VerdictPending {
 		cdr.LeadVerdict = campaign.VerdictNotJudged
+		cdr.LeadVerdictCause = campaign.CauseDeadlinePassed
 	}
 	return cdr
 }
@@ -408,7 +414,8 @@ func attachLeads(ctx context.Context, q *queries.Queries, cdrs []CDR) error {
 	}
 	for i := range cdrs {
 		if r, ok := byCall[cdrs[i].CallID]; ok {
-			setCDRLead(&cdrs[i], r.LeadIntent, r.DeclaredLeadIntent, r.LeadVerdict, r.LeadVerdictReason)
+			setCDRLead(&cdrs[i], r.LeadIntent, r.DeclaredLeadIntent, r.LeadVerdict, r.LeadVerdictReason,
+				r.LeadVerdictCause)
 		}
 	}
 	return nil

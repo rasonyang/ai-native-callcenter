@@ -437,6 +437,20 @@ func TestALeadVerdictIsCountedByVerdict(t *testing.T) {
 	}
 }
 
+func TestANotJudgedLeadIsCountedByCause(t *testing.T) {
+	reader := useTestReader()
+	before := sumByLabels(t, reader, "aicc_campaign_lead_not_judged_total", "cause")
+	RecordLeadNotJudged("RATE_LIMITED")
+	RecordLeadNotJudged("DEADLINE_PASSED")
+	RecordLeadNotJudged("DEADLINE_PASSED")
+	after := sumByLabels(t, reader, "aicc_campaign_lead_not_judged_total", "cause")
+	for key, want := range map[string]int64{"RATE_LIMITED": 1, "DEADLINE_PASSED": 2, "TIMED_OUT": 0} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
 func TestALineRefusalIsCountedByItsSIPStatus(t *testing.T) {
 	reader := useTestReader()
 	before := sumByLabels(t, reader, "aicc_campaign_line_rejected_total", "sip_status")

@@ -1596,7 +1596,7 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   a key. It does not need live transcription of the human phase, but it does need the caller's
   words in the bot phase's transcript, so `AICC_PROVIDER_TRANSCRIBE_MODEL=off` turns it off:
   every lead would be `NO_EVIDENCE`. `aicc_campaign_lead_verdicts_total{verdict}` counts what is
-  written. The startup line `campaign leads are judged` names the model and the intents.
+  written (and `aicc_campaign_lead_not_judged_total{cause}` the `NOT_JUDGED` ones, #791). The startup line `campaign leads are judged` names the model and the intents.
 - **Which leads** (#723). `AICC_LEAD_JUDGE_INTENTS` lists the declared leads that are judged:
   `HIGH`, `MEDIUM` or both, in capitals; an unknown value, a repeat or an empty item refuses
   startup. The default is `HIGH` (owner decision, 2026-11-25): a verdict can only take a `MEDIUM`
@@ -1605,6 +1605,55 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   (`leadjudge.Service.JudgedIntents`, none while the judge cannot judge), and the store owes a
   judgement only for those. A call whose lead is not listed is finished exactly as with the
   judge off: no `declared_lead_intent`, no verdict, no deadline, delivered at once.
+- **Every long call is read (#791).** Two triggers of one judgement, never two passes:
+  `campaign.LeadJudgeRule.IsOwed(declared, billSec)` is true when the declared lead is in
+  `AICC_LEAD_JUDGE_INTENTS` or the call's billed duration (answer to end) is at least
+  `AICC_LEAD_JUDGE_MIN_DURATION` (default 20 s; `0` is off, which is the rule above on its own).
+  The store applies it where it marks a judgement owed, so a call that matches both is one
+  `PENDING` row, one job (`inflight` is keyed by call; the attempt hook and the sweep may both hand
+  it over) and one verdict write. Its reason: the lead judge could only catch a lead that should
+  not be one; reading every call of a length where a person had time to say something finds the
+  call that should have been one, and gives an operator the verdict and reason of the rest.
+  The call's webhook hold is the same 35 s for every judged call; no second delivery path.
+  - **The question for a call with no declared lead.** For a declared `HIGH` or `MEDIUM` the
+    model confirms; for any other (`NONE`, `LOW`, `DO_NOT_CALL`) there is nothing to confirm, so
+    `render` uses `systemPromptNoLead{EN,ZH}` and no "lead the flow recorded" block: did the
+    callee agree to the offer or show clear interest in it, in their own words. Same five
+    verdicts and JSON answer, same code decisions before any request (no callee line or sounds
+    only: `NO_EVIDENCE`; a verbatim repeat or an assistant's shape: `MACHINE`). Only `CONFIRMED`
+    differs, and it creates a lead, so it is the strictest line: plain acceptance, or interest
+    shown by asking how or where to order or sign up, or by asking for it to be sent or explained
+    because they want it; politeness, a bare acknowledgement, a short "yes" to a question that
+    asks for no decision, and questions about the offer alone are `UNDECIDED`. The set in
+    `internal/leadjudge/testdata/eval` has no-lead cases for each verdict in both languages
+    (ids `*-nolead-*`, intent `NONE`).
+  - **What the verdict does.** `campaign.LeadAfterVerdict`: for a declared `NONE` or `LOW`,
+    `CONFIRMED` makes the effective lead `MEDIUM` (never `HIGH`: that files a callback, which stays
+    the flow's decision); every other verdict, `NOT_JUDGED` included, leaves it as declared;
+    `DO_NOT_CALL` is never changed. `declared_lead_intent` keeps what the flow recorded, so a lead
+    the judge created is told from one the flow recorded. As with every verdict, the attempt's
+    outcome and redial state are not recomputed.
+  - **Declared leads first.** The requests in flight are `AICC_LEAD_JUDGE_MAX_CONCURRENT` (default
+    8). They are limited by a small gate (`internal/leadjudge/gate.go`), not a semaphore: a freed
+    slot goes to the oldest waiter of a call with a declared `HIGH` or `MEDIUM` lead, and only
+    when there is none to the oldest waiter of a call read for its duration alone, so the
+    load this rule adds can never cost a `HIGH` lead its verdict. A held slot is never taken back.
+    A waiter leaves when its context (the judgement's deadline, less the write margin, or
+    `AICC_TEXT_LLM_TIMEOUT`) ends, and the call is `NOT_JUDGED`, `DEADLINE_PASSED`.
+  - **A rate limit is retried.** The text model's HTTP 429 is `textllm.ErrRateLimited`
+    (`RateLimitedError`, carrying `Retry-After`). The job waits 500 ms, doubling to 4 s, or the
+    `Retry-After` the model sent, and asks again, for as long as the context leaves that wait
+    plus the 1 s retry floor; this is in addition to the one retry any other failure gets. No
+    pacer and no rate meter: the quota is expected to be wide, and the cause counter below says
+    when it is not.
+  - **`NOT_JUDGED` says why.** `leadVerdictCause` (`campaign_attempts.lead_verdict_cause`, the
+    CDR, the attempt and the webhook; migration 00054) is `RATE_LIMITED` (limited to the end),
+    `TIMED_OUT` (a request ran out of time: the model's, the transport's or the job's bound),
+    `MODEL_ERROR` (any other failure, an unusable answer, a transcript that could not be read or
+    fit the prompt budget) or `DEADLINE_PASSED` (no slot or no time before a request, the sweep's
+    settling, and a judgement left owed by a run whose rules no longer cover the call). Empty for
+    every other verdict. `aicc_campaign_lead_not_judged_total{cause}` counts it wherever the
+    `NOT_JUDGED` is written. A call with no declared lead that ends `NOT_JUDGED` stays without one.
 - **A restart that narrows the list.** Judgements a run with a wider list left `PENDING` for a
   lead the new list leaves out (the upgrade from v0.9.2 to the default: `MEDIUM` attempts still
   awaiting a verdict) are settled by the job that picks them up at start, at once and with no

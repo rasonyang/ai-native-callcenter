@@ -81,6 +81,7 @@ var (
 	campaignLineRejected  metric.Int64Counter
 	campaignAttempts      metric.Int64Counter
 	campaignLeadVerdicts  metric.Int64Counter
+	campaignLeadNotJudged metric.Int64Counter
 	dialerInFlight        metric.Int64UpDownCounter
 	dialerBlocked         metric.Int64Counter
 	didOutboundInUse      metric.Int64UpDownCounter
@@ -409,6 +410,13 @@ func init() {
 			"NOT_JUDGED (no usable verdict in time; the declared lead stands). Counted once "+
 			"per call, when the verdict is written; a verdict that came too late and was "+
 			"discarded is not counted, the NOT_JUDGED that replaces it is."))
+	campaignLeadNotJudged, _ = meter.Int64Counter("aicc_campaign_lead_not_judged_total",
+		metric.WithDescription("Campaign leads that ended NOT_JUDGED, by cause "+
+			"(CampaignLeadVerdictCause): RATE_LIMITED (the text model kept answering that its "+
+			"rate limit was reached), TIMED_OUT (a request ran out of time), MODEL_ERROR (any "+
+			"other failure or an unusable answer), DEADLINE_PASSED (the judgement's deadline "+
+			"passed before a request could be made or answered). Counted once per call, "+
+			"wherever the NOT_JUDGED is written, the sweep's settling included."))
 	dialerInFlight, _ = meter.Int64UpDownCounter("aicc_dialer_in_flight",
 		metric.WithDescription("Campaign calls in flight, by kind: RINGING until the "+
 			"customer answers, TALKING from the answer to the end of the call."))
@@ -1273,6 +1281,14 @@ func RecordLeadVerdict(verdict string) {
 	if campaignLeadVerdicts != nil {
 		campaignLeadVerdicts.Add(context.Background(), 1,
 			metric.WithAttributes(attribute.String("verdict", verdict)))
+	}
+}
+
+// RecordLeadNotJudged counts one campaign lead that ended NOT_JUDGED, by cause.
+func RecordLeadNotJudged(cause string) {
+	if campaignLeadNotJudged != nil {
+		campaignLeadNotJudged.Add(context.Background(), 1,
+			metric.WithAttributes(attribute.String("cause", cause)))
 	}
 }
 

@@ -492,6 +492,9 @@ func TestTheLeadJudgeJudgesOnlyWhenEverythingItNeedsIsConfigured(t *testing.T) {
 		if got.IsJudging() != c.want {
 			t.Errorf("%s: judging = %v, want %v", c.name, got.IsJudging(), c.want)
 		}
+		if !c.want && got.MinDuration() != 0 {
+			t.Errorf("%s: the store would judge long calls (%s)", c.name, got.MinDuration())
+		}
 		if !c.want && got.JudgedIntents() != nil {
 			t.Errorf("%s: the store would owe judgements for %v", c.name, got.JudgedIntents())
 		}
@@ -515,8 +518,13 @@ func TestTheLeadJudgeJudgesTheListedIntents(t *testing.T) {
 			TextLLMEndpoint: "https://llm.example/v1", TextLLMModel: "m",
 			TextLLMTimeout: time.Second, TextLLMContextChars: 8000,
 			IsLeadJudgeEnabled: true, LeadJudgeIntents: list,
+			LeadJudgeMinDuration: 20 * time.Second, LeadJudgeMaxConcurrent: 3,
 		}
-		got := leadJudge(cfg, nil, withKey, log).JudgedIntents()
+		svc := leadJudge(cfg, nil, withKey, log)
+		if svc.MinDuration() != 20*time.Second {
+			t.Errorf("%v: the store would judge calls of %s, want 20s", list, svc.MinDuration())
+		}
+		got := svc.JudgedIntents()
 		want := leadJudgeIntents(list)
 		if !slices.Equal(got, want) {
 			t.Errorf("%v: judged %v, want %v", list, got, want)
@@ -527,8 +535,9 @@ func TestTheLeadJudgeJudgesTheListedIntents(t *testing.T) {
 			}
 		}
 		if line := buf.String(); !strings.Contains(line, "campaign leads are judged") ||
-			!strings.Contains(line, "intents="+strings.Join(list, ",")) {
-			t.Errorf("%v: the startup line does not name the intents:\n%s", list, line)
+			!strings.Contains(line, "intents="+strings.Join(list, ",")) ||
+			!strings.Contains(line, "minDuration=20s") || !strings.Contains(line, "maxConcurrent=3") {
+			t.Errorf("%v: the startup line does not name the intents, the minimum duration and the concurrency:\n%s", list, line)
 		}
 	}
 	for _, v := range config.LeadJudgeableIntents() {

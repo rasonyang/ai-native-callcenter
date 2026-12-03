@@ -338,6 +338,10 @@ func campaignAttemptOut(a campaign.Attempt) api.CampaignAttempt {
 			r := a.LeadVerdictReason
 			out.LeadVerdictReason = &r
 		}
+		if a.LeadVerdictCause != "" {
+			c := api.CampaignLeadVerdictCause(a.LeadVerdictCause)
+			out.LeadVerdictCause = &c
+		}
 	}
 	return out
 }

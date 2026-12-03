@@ -89,6 +89,9 @@ const (
 // customer.
 func (c evalCase) isAssistant() bool { return strings.HasPrefix(c.Type, evalAssistant) }
 
+// hasNoLead reports whether the flow recorded no lead on the case (#791).
+func (c evalCase) hasNoLead() bool { return !campaign.IsLeadJudgeable(c.Lead.Intent) }
+
 func loadEvalCases(t *testing.T) []evalCase {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("testdata", "eval", "*.json"))
@@ -157,6 +160,7 @@ func TestEvalSetIsWellFormed(t *testing.T) {
 	seen := map[string]bool{}
 	byLang := map[string]map[campaign.LeadVerdict]int{"zh": {}, "en": {}}
 	modelAssistants := map[string]int{}
+	noLead := map[string]int{}
 	for _, c := range cases {
 		if seen[c.ID] {
 			t.Errorf("%s: duplicate id", c.ID)
@@ -166,7 +170,13 @@ func TestEvalSetIsWellFormed(t *testing.T) {
 			t.Errorf("%s: language %q is neither zh nor en", c.ID, c.Lang)
 			continue
 		}
-		if !campaign.IsLeadJudgeable(c.Lead.Intent) {
+		if c.hasNoLead() {
+			// #791: a call that recorded none, asked whether the callee agreed.
+			if c.Lead.Intent != campaign.LeadNone || c.Lead.Notes != "" || !strings.Contains(c.ID, "-nolead-") {
+				t.Errorf("%s: a no-lead case has intent NONE, no notes and a -nolead- id, got %q %q", c.ID, c.Lead.Intent, c.Lead.Notes)
+			}
+			noLead[c.Lang+"/"+string(c.Expect)]++
+		} else if !campaign.IsLeadJudgeable(c.Lead.Intent) {
 			t.Errorf("%s: lead %q is not one a judge reads", c.ID, c.Lead.Intent)
 		}
 		valid := false
@@ -231,9 +241,15 @@ func TestEvalSetIsWellFormed(t *testing.T) {
 			modelAssistants[c.Lang]++
 		}
 
-		_, user, ok := render(in, facts, c.Lead.Intent, c.Lead.Notes, lang, DefaultBudgetChars)
+		system, user, ok := render(in, facts, c.Lead.Intent, c.Lead.Notes, lang, DefaultBudgetChars)
 		if !ok {
 			t.Errorf("%s: does not render", c.ID)
+		}
+		// The question follows the declaration: a call with none is never
+		// shown a lead to check, and a declared one never gets the other prompt.
+		w := wordsFor[lang]
+		if c.hasNoLead() != (system == w.noLeadSystem) || c.hasNoLead() == strings.Contains(user, w.leadHeader) {
+			t.Errorf("%s: the prompt does not match the case's declared lead %q", c.ID, c.Lead.Intent)
 		}
 		if c.BotSec > 0 && !strings.Contains(user, fmt.Sprint(c.BotSec)) {
 			t.Errorf("%s: the prompt does not carry the time with the bot", c.ID)
@@ -251,6 +267,13 @@ func TestEvalSetIsWellFormed(t *testing.T) {
 		for _, v := range modelVerdicts {
 			if counts[v] == 0 {
 				t.Errorf("%s: no case expects %s", lang, v)
+			}
+		}
+	}
+	for _, lang := range []string{"zh", "en"} {
+		for _, v := range modelVerdicts {
+			if noLead[lang+"/"+string(v)] == 0 {
+				t.Errorf("%s: no no-lead case expects %s", lang, v)
 			}
 		}
 	}

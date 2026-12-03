@@ -46,6 +46,8 @@ type LeadJudgement struct {
 	// BotSec is the CDR's time the callee spent with the bot; 0 when the CDR
 	// has none.
 	BotSec int
+	// BillSec is the CDR's billed time, answer to end; 0 when the CDR has none.
+	BillSec int
 	// DeadlineAt is when a verdict stops being accepted.
 	DeadlineAt time.Time
 }
@@ -70,7 +72,7 @@ func (j *LeadJudgeStore) LeadJudgement(ctx context.Context, callID uuid.UUID) (L
 	row, err := j.q.GetCDR(ctx, callID)
 	switch {
 	case err == nil:
-		out.Language, out.BotSec = row.Language, int(row.BotSec)
+		out.Language, out.BotSec, out.BillSec = row.Language, int(row.BotSec), int(row.BillSec)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return LeadJudgement{}, err
 	}
@@ -90,12 +92,23 @@ func (j *LeadJudgeStore) ListTranscript(ctx context.Context, callID uuid.UUID) (
 // campaign.LeadJudgeDeadline before DeadlineAt, when the call's CDR was
 // written.
 type PendingLeadJudgement struct {
-	CallID     uuid.UUID
-	DeadlineAt time.Time
+	CallID uuid.UUID
+	// DeclaredLeadIntent is the lead the flow recorded (NONE when none). HIGH
+	// and MEDIUM mark a call judged for its declared lead; any other value a
+	// call judged only for its duration (see IsDeclaredLead).
+	DeclaredLeadIntent campaign.LeadIntent
+	DeadlineAt         time.Time
 }
 
-// PendingLeadJudgements lists up to limit owed judgements still in time,
-// soonest deadline first.
+// IsDeclaredLead reports whether the call declared a HIGH or MEDIUM lead: the
+// class a judge under load takes before calls judged only for their duration.
+func (p PendingLeadJudgement) IsDeclaredLead() bool {
+	return campaign.IsLeadJudgeable(p.DeclaredLeadIntent)
+}
+
+// PendingLeadJudgements lists up to limit owed judgements still in time:
+// calls that declared a HIGH or MEDIUM lead first, then calls judged only for
+// their duration, each by soonest deadline.
 func (j *LeadJudgeStore) PendingLeadJudgements(ctx context.Context, limit int) ([]PendingLeadJudgement, error) {
 	rows, err := j.q.PendingLeadJudgements(ctx, int32(limit))
 	if err != nil {
@@ -103,25 +116,35 @@ func (j *LeadJudgeStore) PendingLeadJudgements(ctx context.Context, limit int) (
 	}
 	out := make([]PendingLeadJudgement, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, PendingLeadJudgement{CallID: r.CallID, DeadlineAt: r.LeadJudgeDeadlineAt.Time})
+		out = append(out, PendingLeadJudgement{
+			CallID: r.CallID, DeclaredLeadIntent: campaign.LeadIntent(deref(r.DeclaredLeadIntent)),
+			DeadlineAt: r.LeadJudgeDeadlineAt.Time,
+		})
 	}
 	return out, nil
 }
 
 // ApplyLeadVerdict settles an owed judgement with a verdict, in one
-// transaction: the verdict and its reason, the effective lead it leaves
+// transaction: the verdict, its reason and, for NOT_JUDGED, its cause (required
+// then, refused with any other verdict), the effective lead it leaves
 // (campaign.LeadAfterVerdict), the contact's lead while this attempt is still
-// its latest, the callback a lead still HIGH files, and the call's webhook
-// deliveries rebuilt from the rows and released.
+// its latest, the callback a lead still HIGH files (only a declared HIGH can
+// be: the judge never creates one), and the call's webhook deliveries rebuilt
+// from the rows and released. A call that declared no lead and is not
+// CONFIRMED keeps no lead: its attempt's lead stays unset.
 //
 // It applies only while the judgement is PENDING and its deadline (the
 // database's clock) has not passed. applied is false, and nothing is written,
 // when it is too late, already settled, or there is no such attempt: a late
 // verdict is discarded so the record agrees with what the receiver was sent.
 func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID, verdict campaign.LeadVerdict,
-	reason string) (lead campaign.LeadIntent, applied bool, err error) {
+	reason string, cause campaign.LeadVerdictCause) (lead campaign.LeadIntent, applied bool, err error) {
 	if !verdict.IsFinal() {
 		return "", false, fmt.Errorf("campaign: %q is not a verdict", verdict)
+	}
+	if isNotJudged := verdict == campaign.VerdictNotJudged; isNotJudged != (cause != "") ||
+		(cause != "" && !cause.IsValid()) {
+		return "", false, fmt.Errorf("campaign: cause %q does not go with verdict %q (NOT_JUDGED takes one cause, no other verdict any)", cause, verdict)
 	}
 	err = txFor(ctx, j.pool, func(q *queries.Queries) error {
 		att, err := q.LockAttemptByCall(ctx, callID)
@@ -136,9 +159,15 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 		}
 		declared := campaign.LeadIntent(deref(att.DeclaredLeadIntent))
 		after := campaign.LeadAfterVerdict(declared, verdict)
+		// A lead that stays as declared is not written: a call that declared
+		// none holds no lead (NULL), not NONE.
+		var written *string
+		if after != declared {
+			written = textPtr(string(after))
+		}
 		row, err := q.SettleLeadVerdict(ctx, queries.SettleLeadVerdictParams{
 			ID: att.ID, LeadVerdict: textPtr(string(verdict)), LeadVerdictReason: textPtr(reason),
-			LeadIntent: textPtr(string(after)),
+			LeadVerdictCause: textPtr(string(cause)), LeadIntent: written,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -162,8 +191,8 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 }
 
 // ExpireLeadJudgements settles up to limit owed judgements whose deadline has
-// passed as NOT_JUDGED: the declared lead stands and a HIGH one files its
-// callback. Their webhook deliveries are left as they are: queued while the
+// passed as NOT_JUDGED, cause DEADLINE_PASSED: the declared lead stands and a
+// HIGH one files its callback. Their webhook deliveries are left as they are: queued while the
 // verdict was awaited, they already say NOT_JUDGED, and go out by themselves
 // when their hold ends. It returns the calls it settled.
 func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([]uuid.UUID, error) {
@@ -203,6 +232,11 @@ func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([
 // redial state are not recomputed: the call was answered.
 func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.CampaignAttempt, declared campaign.LeadIntent) error {
 	lead := campaign.LeadIntent(deref(row.LeadIntent))
+	if lead == "" {
+		// A call that declared none holds no lead; its contact's lead is not
+		// this verdict's to change.
+		lead = declared
+	}
 	if lead != declared {
 		if _, err := q.SetContactLeadOfAttempt(ctx, queries.SetContactLeadOfAttemptParams{
 			ID: row.CampaignContactID, LeadIntent: textPtr(string(lead)), AttemptID: row.ID,
@@ -239,6 +273,7 @@ func releaseJudgedDeliveries(ctx context.Context, q *queries.Queries, row querie
 	cdr := fromRow(cdrRow)
 	campaignID := row.CampaignID
 	cdr.CampaignID = &campaignID
-	setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason)
+	setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason,
+		row.LeadVerdictCause)
 	return enqueueFor(ctx, q, deliveredCDR(cdr), nil)
 }
