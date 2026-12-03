@@ -182,6 +182,28 @@ func TestTheLinearProfilesReachTheCallerBothWays(t *testing.T) {
 	}
 }
 
+// Gemini is not selectable yet (ProfileFor refuses it), so it is checked
+// through its own constructor: PCM16 at 8 kHz up (no resampling, a decode of
+// the caller's G.711), PCM16 at 24 kHz down, for both laws.
+func TestTheGeminiProfileReachesTheCallerBothWays(t *testing.T) {
+	profile := GeminiProfile()
+	if profile.AcceptsG711 {
+		t.Fatal("the profile claims G.711 on a socket that takes none")
+	}
+	for _, law := range []media.Law{media.LawMu, media.LawAlaw} {
+		input, output := profile.FormatsFor(law)
+		if input != media.PCM16Format(8000) || output != media.PCM16Format(24000) {
+			t.Errorf("%s formats = %s / %s, want pcm16@8000 / pcm16@24000", law, input, output)
+		}
+		if _, err := media.NewConverter(media.G711Format(law), input); err != nil {
+			t.Errorf("caller audio cannot reach gemini on %s: %v", law, err)
+		}
+		if _, err := media.NewConverter(output, media.G711Format(law)); err != nil {
+			t.Errorf("gemini audio cannot reach the caller on %s: %v", law, err)
+		}
+	}
+}
+
 // How each engine delivers a closing line is a profile trait (table in
 // docs/provider-extension.md), and it is one capability. Only doubao makes a
 // flow's terminal phases carry their own words: nothing its client sends makes
