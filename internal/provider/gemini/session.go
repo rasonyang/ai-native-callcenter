@@ -44,11 +44,18 @@ const (
 
 	// firstAudioTimeout bounds the wait between a turn being announced (or a
 	// tool result being sent) and the first of it arriving; deltaStallTimeout
-	// bounds a gap in the middle of one. Both are the removed client's values,
-	// kept because nothing measured since says they are wrong: the downlink
-	// runs faster than real time, so a gap of seconds is a stall rather than the
-	// model thinking, while a reply to a tool result can take a moment to start.
-	firstAudioTimeout = 4 * time.Second
+	// bounds a gap in the middle of one.
+	//
+	// The first was 4 s, the removed client's value, and a live round on
+	// gemini-4-live (2026-12-03) overturned it: the opening turn answers in
+	// about 1.3 s (0.9 to 1.8 s over 26 sessions), but the answer to any later
+	// text turn (a cue, a line, a tool result) took 0.7 to 13.9 s with a median
+	// near 2.6 s over 39 turns, and 12 of the 39 were slower than 4 s, each one
+	// abandoned while the model was about to speak (its audio was then dropped as
+	// not for the caller). The slowest healthy answer was 13.9 s; one session
+	// stalled for a minute, which this still catches. The mid-turn gap was at
+	// most 3.0 s over 54 turns, so that bound stays.
+	firstAudioTimeout = 20 * time.Second
 	deltaStallTimeout = 4 * time.Second
 
 	// closeTimeout bounds the whole of Close: the uplink stopping, the socket

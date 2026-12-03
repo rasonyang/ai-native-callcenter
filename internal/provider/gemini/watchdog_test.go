@@ -104,3 +104,13 @@ func TestAHealthyTurnIsNotAbandoned(t *testing.T) {
 		t.Error("audio was altered")
 	}
 }
+
+// TestTheDefaultFirstAudioDeadlineCoversASlowTextTurn pins the measurement the
+// constant comes from: answers to text turns were seen taking up to 13.9 s, and
+// a deadline under that abandons a healthy turn.
+func TestTheDefaultFirstAudioDeadlineCoversASlowTextTurn(t *testing.T) {
+	if firstAudioTimeout < 15*time.Second {
+		t.Errorf("first audio deadline %v is shorter than a healthy slow answer (13.9 s measured)",
+			firstAudioTimeout)
+	}
+}
