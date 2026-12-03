@@ -545,6 +545,11 @@ func GeminiProfile() Profile {
 		LinearInput:              media.PCM16Format(media.RateTelephone),
 		LinearOutput:             media.PCM16Format(media.RateProviderOut),
 		RequiresTerminalAnnounce: false,
+		// A line is a text turn, and a text turn over a tool call that awaits
+		// its result makes the service withdraw the call
+		// (toolCallCancellation): the result sent afterwards is ignored. So a
+		// slow tool gets no wait line here either.
+		DropsToolResultAfterLine: true,
 		PinsModel:                true,
 	}
 }

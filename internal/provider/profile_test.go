@@ -208,12 +208,13 @@ func TestHowEachProfileDeliversAClosingLine(t *testing.T) {
 	}
 }
 
-// Only doubao drops a tool result sent after a line (doubao-findings W-D10), so
-// only doubao goes without the wait line. The Realtime profiles answer a result
-// after a line (the owed turn, #286) and keep it.
-func TestOnlyDoubaoDropsAToolResultSentAfterALine(t *testing.T) {
-	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile()} {
-		want := profile.Name == NameDoubao
+// Only doubao and gemini drop a tool result sent after a line: doubao's line
+// starts a new round (doubao-findings W-D10), gemini's text turn withdraws the
+// pending call (#793). So only they go without the wait line. The Realtime
+// profiles answer a result after a line (the owed turn, #286) and keep it.
+func TestOnlyDoubaoAndGeminiDropAToolResultSentAfterALine(t *testing.T) {
+	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
+		want := profile.Name == NameDoubao || profile.Name == NameGemini
 		if got := profile.DropsToolResultAfterLine; got != want {
 			t.Errorf("%s: DropsToolResultAfterLine = %v, want %v", profile.Name, got, want)
 		}
