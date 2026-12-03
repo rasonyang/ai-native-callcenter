@@ -236,6 +236,13 @@ type Profile struct {
 	// Unlike the traits above it is read by aicall, not by a client.
 	TranscriptLeadsAudio bool
 
+	// PinsModel means the client fixes the model itself (for doubao a protocol
+	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
+	// the engine and ProfileFor does not clear the documented quota when the
+	// setting differs from Model. Model then stays informational. Read by
+	// ProfileFor only.
+	PinsModel bool
+
 	// SessionLimit and TokenLimit are the provider's quota, each a count over
 	// its period (SessionPeriod, TokenPeriod; ProfileFor makes a zero period
 	// QuotaPeriod), where a vendor document states it for the profile's
@@ -493,6 +500,7 @@ func DoubaoProfile() Profile {
 		// keeps the phase's instruction and the line keeps SpeakText.
 		RequiresTerminalAnnounce: true,
 		DropsToolResultAfterLine: true,
+		PinsModel:                true,
 		// No TranscribeModel, and as on qwen that is the finding rather than an
 		// omission: this engine transcribes the caller unprompted, and its
 		// session payload has no field to ask for it in.
@@ -636,8 +644,9 @@ func ProfileFor(name string, override Override) (Profile, error) {
 	if override.Model != "" {
 		// A documented limit belongs to the profile's own model; another
 		// model's is unknown here, so none is assumed. Doubao's model is a
-		// protocol version its client pins, so the setting does not reach it.
-		if override.Model != profile.Model && profile.Name != NameDoubao {
+		// protocol version its client pins (PinsModel), so the setting does not
+		// reach it.
+		if override.Model != profile.Model && !profile.PinsModel {
 			profile.SessionLimit, profile.TokenLimit = 0, 0
 		}
 		profile.Model = override.Model

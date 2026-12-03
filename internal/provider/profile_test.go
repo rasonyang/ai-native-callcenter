@@ -220,6 +220,28 @@ func TestOnlyDoubaoDropsAToolResultSentAfterALine(t *testing.T) {
 	}
 }
 
+// Only doubao pins its model in the client, so only its documented quota
+// survives a model override; another profile's is cleared, its model unknown.
+func TestOnlyDoubaoPinsItsModelAndKeepsItsLimitsOnAnOverride(t *testing.T) {
+	t.Parallel()
+	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile()} {
+		if want := profile.Name == NameDoubao; profile.PinsModel != want {
+			t.Errorf("%s: PinsModel = %v, want %v", profile.Name, profile.PinsModel, want)
+		}
+		got, err := ProfileFor(profile.Name, Override{Model: "another-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := got.SessionLimit == profile.SessionLimit && got.TokenLimit == profile.TokenLimit
+		if profile.PinsModel && !kept {
+			t.Errorf("%s: a pinning profile lost its limits on a model override", profile.Name)
+		}
+		if !profile.PinsModel && (got.SessionLimit != 0 || got.TokenLimit != 0) {
+			t.Errorf("%s: limits survived a model override: %d, %d", profile.Name, got.SessionLimit, got.TokenLimit)
+		}
+	}
+}
+
 // The flow's temperature reaches only the profiles whose session object has a
 // field for it. The GA dialect has none, so sending it there would risk a
 // rejected session.update; the retry after a rejection drops it with the other
