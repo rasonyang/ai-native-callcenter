@@ -188,8 +188,12 @@ type Session struct {
 
 	// said is the model's words of the turn open, and isMimeWarned that a
 	// foreign audio format was already reported. Both belong to loopMu.
-	said           strings.Builder
-	isMimeWarned   bool
+	said         strings.Builder
+	isMimeWarned bool
+	// oddByte is the first half of a sample that ended an audio frame, kept
+	// when hasOddByte (whole16); it belongs to loopMu.
+	oddByte        byte
+	hasOddByte     bool
 	isGoAwayLogged bool
 
 	// The tool calls the service is waiting on, in the order it made them, and

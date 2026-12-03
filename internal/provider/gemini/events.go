@@ -346,6 +346,7 @@ func (s *Session) beginTurn() {
 	s.isLineOwed = false
 	s.isFenced, s.isPreempted, s.preemptReason = false, false, ""
 	s.isTailPossible = false
+	s.oddByte, s.hasOddByte = 0, false
 	s.isTurnOpen.Store(true)
 	// Whatever the model owed, it has begun paying.
 	s.isAnswerOwed.Store(false)
@@ -382,7 +383,29 @@ func (s *Session) onAudio(parts []audioPart) {
 	case outputInTurn:
 		s.dog.Signal(provider.WatchAudioArrived)
 	}
+	if pcm = s.whole16(pcm); len(pcm) == 0 {
+		return
+	}
 	s.emit(provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcm})
+}
+
+// whole16 keeps what goes to the caller a whole number of 16-bit samples: a
+// frame may end in half a sample (the service cuts its audio at any byte), and
+// the converter below drops a trailing odd byte, which would shift every later
+// sample by one byte for the rest of the turn. The odd byte waits for the
+// first byte of the next audio. A new turn forgets it. Called with loopMu held.
+func (s *Session) whole16(pcm []byte) []byte {
+	if s.hasOddByte {
+		pcm = append(pcm, 0)
+		copy(pcm[1:], pcm)
+		pcm[0] = s.oddByte
+		s.hasOddByte = false
+	}
+	if len(pcm)%2 == 1 {
+		s.oddByte, s.hasOddByte = pcm[len(pcm)-1], true
+		pcm = pcm[:len(pcm)-1]
+	}
+	return pcm
 }
 
 // onOutputText is a fragment of the model's own words. Fragments go on as they

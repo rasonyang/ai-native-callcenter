@@ -585,14 +585,25 @@ func (v *voiceActivity) UnmarshalJSON(data []byte) error {
 // audioPart is one inline audio blob of a model turn.
 type audioPart struct {
 	MimeType string
-	// Data is the base64 text.
+	// Data is the base64 text. The fast decoder (fastframe.go) leaves it empty
+	// and fills pcm instead, so a frame costs one allocation for its audio.
 	Data string
+
+	// pcm is the decoded audio when isDecoded; the part owns it.
+	pcm       []byte
+	isDecoded bool
 }
 
 // AppendPCM appends the decoded bytes of the part to dst and returns it. A part
 // whose base64 is not valid yields an error and leaves dst as it was: one bad
 // part is not a reason to end a call, so the caller decides.
 func (p audioPart) AppendPCM(dst []byte) ([]byte, error) {
+	if p.isDecoded {
+		if len(dst) == 0 && cap(dst) == 0 {
+			return p.pcm, nil
+		}
+		return append(dst, p.pcm...), nil
+	}
 	start := len(dst)
 	dst = growBy(dst, base64.StdEncoding.DecodedLen(len(p.Data)))
 	n, err := base64.StdEncoding.Decode(dst[start:], []byte(p.Data))
@@ -683,6 +694,16 @@ type toolCallCancellation struct {
 // refused. Whitespace and the websocket opcode are irrelevant: the service
 // sends pretty-printed JSON in binary frames.
 func decodeServerFrame(data []byte) (message, error) {
+	if m, ok := decodeFastFrame(data); ok {
+		return m, nil
+	}
+	return decodeGeneralFrame(data)
+}
+
+// decodeGeneralFrame is the decoder for every frame: the fast path in
+// fastframe.go answers only the common shapes and defers to this one for the
+// rest, and the two must agree (TestTheFastDecoderAgreesWithTheGeneralOne).
+func decodeGeneralFrame(data []byte) (message, error) {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(data, &keys); err != nil {
 		return message{}, fmt.Errorf("decode server frame: %w", err)
