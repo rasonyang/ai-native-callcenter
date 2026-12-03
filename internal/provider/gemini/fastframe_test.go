@@ -78,6 +78,16 @@ func differentialFrames() []string {
 			"            \"data\": \"" + b64 + "\",\n            \"mimeType\": \"audio/pcm;rate=24000\"\n          }\n        }\n      ]\n    }\n  }\n}\n",
 		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]}},"serverContent":{"turnComplete":true}}`,
 		`{"serverContent":{"newKey":1}}`,
+		// Audio mixed with every turn flag, in either key order, and with words.
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"generationComplete":true}}`,
+		`{"serverContent":{"generationComplete":true,"modelTurn":{"parts":[` + part(b64) + `]}}}`,
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"turnComplete":true},"usageMetadata":` + recordedUsage + `}`,
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"interrupted":true,"outputTranscription":{"text":"Yes"}}}`,
+		`{"serverContent":{"interrupted":true,"inputTranscription":{"text":"wait"},"outputTranscription":{}}}`,
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"generationComplete":true,"turnComplete":true,"interrupted":false}}`,
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"generationComplete":null}}`,
+		`{"serverContent":{"modelTurn":{"parts":[` + part(b64) + `]},"turnComplete":1}}`,
+		`{"serverContent":{"generationComplete":true,"turnComplete":true}}`,
 	}
 }
 

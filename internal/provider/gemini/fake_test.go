@@ -45,6 +45,10 @@ type fakeLive struct {
 	// while a reply is written from the server's.
 	writeMu sync.Mutex
 
+	// gate, when set, stops the server reading: frames pile up in the kernel's
+	// buffers until the client's writes block, which is a real stalled socket.
+	gate chan struct{}
+
 	closeOnce sync.Once
 }
 
@@ -66,6 +70,12 @@ func newFakeLive(t *testing.T, reply func(f *fakeLive, frame map[string]json.Raw
 		f.conn = conn
 		f.mu.Unlock()
 		for {
+			f.mu.Lock()
+			gate := f.gate
+			f.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			_, data, err := conn.ReadMessage()
 			if err != nil {
 				return
@@ -126,6 +136,30 @@ func (f *fakeLive) send(frame string) {
 	if err := conn.WriteMessage(websocket.BinaryMessage, []byte(frame)); err != nil {
 		f.t.Logf("fake service write failed: %v", err)
 	}
+}
+
+// stopReading makes the server stop reading what the client sends, after the
+// frame it may be in the middle of, until resumeReading.
+func (f *fakeLive) stopReading() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.gate == nil {
+		f.gate = make(chan struct{})
+		gate := f.gate
+		f.t.Cleanup(func() { f.resumeReading(gate) })
+	}
+}
+
+// resumeReading lets the server read again. A gate passed is released only if
+// it is still the current one; none releases whichever is.
+func (f *fakeLive) resumeReading(only ...chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.gate == nil || (len(only) > 0 && only[0] != f.gate) {
+		return
+	}
+	close(f.gate)
+	f.gate = nil
 }
 
 // closeWith ends the connection with a close frame, as a refusal does.

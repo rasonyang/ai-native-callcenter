@@ -16,6 +16,24 @@
 // frame and decode every server frame. It owns no socket and no goroutine. What
 // was measured on the wire, and what was not, is in the comments below and in
 // the issue this client was built for (#793).
+//
+// What the call should know about this client that the VoiceSession contract
+// does not say:
+//
+//   - A tool result for a call the service has already withdrawn (the caller
+//     spoke over it, or a cue or a line of the application's own replaced its
+//     turn, or the call was made in a turn that was fenced) is not sent and
+//     SendToolResult returns nil, with one log line naming the tool. The tool
+//     RAN: whatever it did to the world happened. The model never saw the
+//     result. The service holds a BLOCKING call until the next turn from this
+//     side or the next caller speech, when it cancels it; until then it is
+//     silent on that turn.
+//   - A line (SpeakText) is refused while a call waits for its result, unless it
+//     ends the call (ErrLineOverToolCall), for the same reason.
+//   - A turn ends at generationComplete, held up to a short bound for the
+//     service's own end of it so that words that trail the audio are in the
+//     final transcript; the turnComplete of a turn that already ended is
+//     swallowed. A frame of words with no audio never opens a turn.
 package gemini
 
 import (

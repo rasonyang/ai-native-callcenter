@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,4 +275,57 @@ func TestGoAwayIsLoggedOnceThenTheCloseEndsTheCall(t *testing.T) {
 		t.Errorf("after goAway and the close the call saw %v", got)
 	}
 	_ = session.Close(t.Context())
+}
+
+// A socket that has stopped taking writes (the server stops reading and the
+// kernel's buffers fill) blocks a write for the connection's write timeout. The
+// call is being hung up on: Close returns within its own bound whatever the
+// write is doing, and nothing is written after it.
+func TestCloseDoesNotWaitForAStalledWrite(t *testing.T) {
+	defer noGoroutinesLeft(t)()
+
+	f := newFakeLive(t, acceptSetup)
+	session := startedSession(t, f)
+	f.stopReading()
+
+	// Fill the buffers: a writer that sends large frames until one blocks.
+	big := strings.Repeat("x", 1<<20)
+	var sent atomic.Int64
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for session.UpdateInstructions(big) == nil {
+			sent.Add(1)
+		}
+	}()
+	// Blocked is no progress over a stretch of time that a loopback write of a
+	// megabyte takes a thousandth of.
+	for stable, last := 0, int64(-1); stable < 5; {
+		time.Sleep(100 * time.Millisecond)
+		if now := sent.Load(); now == last {
+			stable++
+		} else {
+			stable, last = 0, now
+		}
+	}
+
+	began := time.Now()
+	if err := session.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > closeTimeout+time.Second {
+		t.Errorf("Close took %v with a write blocked, want about %v at most", took, closeTimeout)
+	}
+	if err := session.UpdateInstructions("late"); err == nil {
+		t.Error("a frame was accepted after Close")
+	}
+
+	// The write ends once the server reads again; the writer sees the end.
+	f.resumeReading()
+	select {
+	case <-writerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the writer never ended")
+	}
+	drainEvents(t, session)
 }

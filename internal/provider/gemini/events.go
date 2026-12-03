@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -22,11 +23,25 @@ import (
 // the caller's voiceActivity start, and, around a BLOCKING tool call, stays open
 // on the wire until the result arrives. The rules that make one of the other:
 //
-//   - A turn opens with the first audio, words or tool call the service
-//     produces, and RESPONSE_STARTED goes out ahead of it.
-//   - It ends at the first of generationComplete, turnComplete, interrupted, a
-//     tool call, or the watchdog giving it up, and at that moment only: one
-//     ending per turn, whatever order the rest arrive in.
+//   - A turn opens with the first audio or tool call the service produces, and
+//     RESPONSE_STARTED goes out ahead of it. Words alone never open one: a
+//     transcript frame with no audio is a turn's words running ahead of its
+//     speech (held for the turn that opens next), behind it (that turn's late
+//     words, a fragment) or the leftovers of a turn that was cut or ended in a
+//     call (dropped).
+//   - It ends at the first of turnComplete, interrupted, a tool call, a stimulus
+//     (something said to the service), the watchdog giving it up, or, after
+//     generationComplete, a short bound (turnEndHold): generation finishing is
+//     the first ending, but words trail it, and the consumer judges the turn on
+//     its final transcript when it ends, so the turn waits for the second ending
+//     where the service sends it at once and does not wait where it sends it
+//     with the audio's play time. One ending per turn, whatever order the rest
+//     arrive in.
+//   - The service ends each of its turns with one turnComplete. One that belongs
+//     to a turn already ended here (by the bound, a cut, a replacement, a stall)
+//     is counted (staleCompletes) and swallowed, or it would end the next turn
+//     in the middle. A turn that ended in a tool call owes none until the reply
+//     to the result ends.
 //   - A tool call ENDS the turn it was made in. The service holds its own turn
 //     open until the result, but the call actor arms a hangup or a transfer in
 //     the turn that made the call and runs it on the playback of a LATER turn
@@ -62,6 +77,7 @@ func (s *Session) readLoop() {
 			s.isTurnOpen.Store(false)
 			s.isAnswerOwed.Store(false)
 			s.dog.Stop()
+			s.tearDownHold()
 			// The outcome is recorded before Start is released, because
 			// finishStart hands control back to the caller: one that gets it
 			// first can Close the session and stamp a clean outcome over the
@@ -167,9 +183,9 @@ func isCloseFrameCode(code int) bool {
 // handle is the whole mapping from this protocol to the call's vocabulary.
 //
 // A frame may carry several keys, whose order is lost in decoding, so they are
-// taken in the order the call needs: the caller starting, then a cut, then what
-// the caller said, then what the model produced (audio, words, calls), then the
-// flags about what came before them, then the caller stopping. Usage is told to
+// taken in the order the call needs: the caller starting, then what the caller
+// said, then what the model produced (audio, words), then a cut, then its calls,
+// then the flags about what came before them, then the caller stopping. Usage is told to
 // the quota whichever frame carries it.
 func (s *Session) handle(m *message, seen map[string]bool) {
 	s.loopMu.Lock()
@@ -203,9 +219,6 @@ func (s *Session) handle(m *message, seen map[string]bool) {
 	if m.VoiceActivity != nil && m.VoiceActivity.Kind == activityStart {
 		s.onCallerStarted()
 	}
-	if m.Interrupted {
-		s.onInterrupted()
-	}
 	if m.InputText != "" {
 		s.onInputTranscript(m.InputText)
 	}
@@ -215,14 +228,19 @@ func (s *Session) handle(m *message, seen map[string]bool) {
 	if m.OutputText != "" {
 		s.onOutputText(m.OutputText)
 	}
+	if m.Interrupted {
+		// After the model's output of the same frame: that is the cut turn's last
+		// of it, and taken after the cut it would open a turn of its own.
+		s.onInterrupted()
+	}
 	for _, call := range m.ToolCalls {
 		s.onToolCall(call)
 	}
 	if m.IsGenerationComplete {
-		s.onTurnFinished("generationComplete")
+		s.onGenerationComplete()
 	}
 	if m.IsTurnComplete {
-		s.onTurnFinished("turnComplete")
+		s.onTurnComplete()
 	}
 	if m.Usage != nil {
 		// Per response, never cumulative: the total is prompt plus response.
@@ -251,10 +269,16 @@ func (s *Session) onSetupComplete() {
 //
 
 // onCallerStarted is voiceActivity ACTIVITY_START. Something has been said to
-// the service, so what it produces next is a turn of its own.
+// the service, so what it produces next is a turn of its own, and the caller has
+// the floor: a line or a turn this client asked for and the model has not begun
+// is not what the caller is about to hear.
 func (s *Session) onCallerStarted() {
+	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
+	s.isLineOwed = false
+	s.isOwedByClient = false
+	s.isAnswerOwed.Store(false)
 	s.mu.Unlock()
 	s.emit(provider.Event{Type: provider.EventTypeSpeechStarted})
 }
@@ -262,6 +286,7 @@ func (s *Session) onCallerStarted() {
 // onCallerStopped is ACTIVITY_END. The transcript of the utterance arrives with
 // it, whole, in its own frame.
 func (s *Session) onCallerStopped() {
+	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
 	s.mu.Unlock()
@@ -271,6 +296,7 @@ func (s *Session) onCallerStopped() {
 // onInputTranscript is what the caller said, one whole utterance: no partials
 // and no marker of the last piece, so it is the final.
 func (s *Session) onInputTranscript(text string) {
+	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
 	s.mu.Unlock()
@@ -303,17 +329,23 @@ type outputSource int
 
 const (
 	sourceAudio outputSource = iota
-	sourceWords
 	sourceCall
 )
 
-// admitOutput decides what a piece of model output belongs to, opening a turn
-// when it starts one. The source matters only to a tail: audio that is late is
-// still the end of a sentence, words that are late are a transcript already
-// announced, and a call is never a tail, it starts something. Called with
+// admitOutput decides what a piece of audio or a call belongs to, opening a
+// turn when it starts one. Words never come here: they open nothing
+// (onOutputText). A call is never a tail, it starts something. Called with
 // loopMu held.
 func (s *Session) admitOutput(source outputSource) outputKind {
 	s.mu.Lock()
+	if s.isTurnOpen.Load() && s.isHeld && (s.isHoldReleased || source == sourceCall) {
+		// Something was said to the service since this turn finished generating,
+		// or the model is calling a function: what arrives now is not part of
+		// it, and the turn ends first.
+		s.mu.Unlock()
+		s.endHeld(false)
+		s.mu.Lock()
+	}
 	switch {
 	case s.isTurnOpen.Load():
 		isFenced := s.isFenced
@@ -327,10 +359,7 @@ func (s *Session) admitOutput(source outputSource) outputKind {
 		return outputDropped
 	case s.isTailPossible && source != sourceCall:
 		s.mu.Unlock()
-		if source == sourceAudio {
-			return outputTail
-		}
-		return outputDropped
+		return outputTail
 	}
 	s.mu.Unlock()
 	s.beginTurn()
@@ -338,22 +367,32 @@ func (s *Session) admitOutput(source outputSource) outputKind {
 }
 
 // beginTurn opens a turn. There is no frame that announces one on this
-// protocol: the first thing the model produces IS the turn starting, whether
-// that is a syllable or a function call.
+// protocol: the first audio or call the model produces IS the turn starting.
+// Words alone never are (onOutputText); any that came ahead of it join it here.
 func (s *Session) beginTurn() {
 	s.mu.Lock()
 	isLine := s.isLineOwed
 	s.isLineOwed = false
 	s.isFenced, s.isPreempted, s.preemptReason = false, false, ""
 	s.isTailPossible = false
+	s.isAfterCut, s.isAfterCall = false, false
+	s.isHeld, s.isHoldReleased = false, false
 	s.oddByte, s.hasOddByte = 0, false
 	s.isTurnOpen.Store(true)
+	s.owesComplete = true
+	held := s.heldWords
+	s.heldWords = ""
 	// Whatever the model owed, it has begun paying.
 	s.isAnswerOwed.Store(false)
+	s.isOwedByClient = false
 	s.mu.Unlock()
 
 	s.dog.Signal(provider.WatchResponseStarted)
 	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+	if held != "" {
+		s.said.WriteString(held)
+		s.emit(provider.Event{Type: provider.EventTypeOutputTranscript, Text: held})
+	}
 }
 
 // onAudio is the model speaking. Every audio part of a frame is speech and a
@@ -393,8 +432,12 @@ func (s *Session) onAudio(parts []audioPart) {
 // frame may end in half a sample (the service cuts its audio at any byte), and
 // the converter below drops a trailing odd byte, which would shift every later
 // sample by one byte for the rest of the turn. The odd byte waits for the
-// first byte of the next audio. A new turn forgets it. Called with loopMu held.
+// first byte of the next audio. It is forgotten wherever a turn begins, is cut,
+// fenced or abandoned. It is guarded by mu because a fence is recorded from the
+// call actor's goroutine. Called with loopMu held.
 func (s *Session) whole16(pcm []byte) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.hasOddByte {
 		pcm = append(pcm, 0)
 		copy(pcm[1:], pcm)
@@ -408,15 +451,52 @@ func (s *Session) whole16(pcm []byte) []byte {
 	return pcm
 }
 
-// onOutputText is a fragment of the model's own words. Fragments go on as they
-// come, each only its own text (the consumer joins them), and the whole line is
-// announced once, when the turn ends: nothing marks the last fragment.
+// maxHeldWords bounds what words that belong to no turn yet may pile up.
+const maxHeldWords = 4096
+
+// onOutputText is a fragment of the model's own words. Words alone never open a
+// turn: only audio or a call does (a frame of words and no audio is the
+// service's transcript running ahead of, or behind, its speech), so what a
+// fragment belongs to is decided by what came before it.
+//
+//   - A turn is open: it is the turn's. Fragments go on as they come, each only
+//     its own text (the consumer joins them), and the whole line is announced
+//     once, when the turn ends: nothing marks the last fragment.
+//   - A turn was fenced, cut or abandoned, or ended in a tool call, and nothing
+//     has been said to the service since: its words are not wanted.
+//   - A turn finished and nothing has been said since: they are that turn's late
+//     words, past the hold for them. They go on as a fragment, not in the final,
+//     which has been announced.
+//   - Otherwise they are held for the turn that opens next.
 func (s *Session) onOutputText(fragment string) {
-	if s.admitOutput(sourceWords) != outputInTurn {
-		return
+	s.mu.Lock()
+	if s.isTurnOpen.Load() && s.isHeld && s.isHoldReleased {
+		s.mu.Unlock()
+		s.endHeld(false)
+		s.mu.Lock()
 	}
-	s.said.WriteString(fragment)
-	s.emit(provider.Event{Type: provider.EventTypeOutputTranscript, Text: fragment})
+	switch {
+	case s.isTurnOpen.Load():
+		isFenced := s.isFenced
+		s.mu.Unlock()
+		if isFenced {
+			return
+		}
+		s.said.WriteString(fragment)
+		s.emit(provider.Event{Type: provider.EventTypeOutputTranscript, Text: fragment})
+	case s.isDropping || s.isAfterCut || s.isAfterCall:
+		s.mu.Unlock()
+		s.log.Debug("dropped words of a turn that is not for the caller", "bytes", len(fragment))
+	case s.isTailPossible:
+		s.mu.Unlock()
+		s.log.Debug("words arrived after their turn ended; passed on as a fragment", "bytes", len(fragment))
+		s.emit(provider.Event{Type: provider.EventTypeOutputTranscript, Text: fragment})
+	default:
+		if len(s.heldWords)+len(fragment) <= maxHeldWords {
+			s.heldWords += fragment
+		}
+		s.mu.Unlock()
+	}
 }
 
 // flushTranscript announces the model's finished line, once, before the turn's
@@ -438,7 +518,7 @@ func (s *Session) onToolCall(call functionCall) {
 		// stopped: running it now could do what the caller was just cut off
 		// from, and the service cancels it at the next turn anyway.
 		s.mu.Lock()
-		s.settled[call.ID] = callWithdrawn
+		s.settled[call.ID] = &settledCall{state: callWithdrawn, name: call.Name}
 		s.mu.Unlock()
 		s.log.Info("a tool call made in a turn that is no longer wanted is not run",
 			"tool", call.Name, "toolCallId", call.ID)
@@ -451,23 +531,26 @@ func (s *Session) onToolCall(call functionCall) {
 	s.mu.Lock()
 	s.calls[call.ID] = &pendingCall{name: call.Name}
 	s.callOrder = append(s.callOrder, call.ID)
+	// The service handles one turn at a time, so a turn of its own earlier than
+	// this one has ended.
+	s.staleCompletes = 0
 	s.mu.Unlock()
 
 	s.emit(provider.Event{
 		Type: provider.EventTypeToolCall, ToolCallID: call.ID, ToolName: call.Name, ToolArgs: arguments})
-	s.endTurn(false)
+	s.endTurn(false, endsInCall)
 }
 
 // onCallsCancelled is the service withdrawing calls: the caller spoke over them,
 // or a turn of ours did. An interrupted and a turnComplete follow, and the call
-// is not made again.
+// is not made again. The calls that are left may all have their answers by now,
+// and are then sent: nothing else would ever send them.
 func (s *Session) onCallsCancelled(ids []string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, id := range ids {
-		if _, ok := s.calls[id]; ok {
+		if call, ok := s.calls[id]; ok {
 			delete(s.calls, id)
-			s.settled[id] = callWithdrawn
+			s.settled[id] = &settledCall{state: callWithdrawn, name: call.name}
 		}
 	}
 	rest := s.callOrder[:0]
@@ -478,6 +561,11 @@ func (s *Session) onCallsCancelled(ids []string) {
 	}
 	s.callOrder = rest
 	s.log.Debug("the provider withdrew tool calls", "count", len(ids))
+	results := s.takeReadyResultsLocked()
+	s.mu.Unlock()
+	if err := s.sendResults(results); err != nil {
+		s.log.Warn("the results of the calls that were left could not be sent", "error", err)
+	}
 }
 
 // onInterrupted is a turn cut short, by the caller's voice or by a turn of ours.
@@ -488,59 +576,188 @@ func (s *Session) onCallsCancelled(ids []string) {
 // caller. With no turn open (generation had already finished, or a call was the
 // turn's end) there is nothing to close: the caller starting is reported by its
 // own voiceActivity, which is what makes the call flush what it was about to
-// play, and one turn gets one ending.
+// play, and one turn gets one ending. The service still ends the turn it cut
+// with a turnComplete, which is owed here and swallowed.
 func (s *Session) onInterrupted() {
 	s.mu.Lock()
 	s.withdrawCallsLocked()
 	s.isTailPossible = false
 	s.isDropping = false
-	// An answer the model owed is moot with the turn it belonged to.
-	s.isAnswerOwed.Store(false)
+	// What follows is the cut turn's: no words of it open anything.
+	s.isAfterCut = true
+	s.heldWords = ""
+	// An answer the model owed to a tool result is moot with the turn it belonged
+	// to; one owed to a turn this client asked for is not (the cut may be that
+	// turn replacing another).
+	if !s.isOwedByClient {
+		s.isAnswerOwed.Store(false)
+	}
+	if !s.isTurnOpen.Load() && s.owesComplete {
+		s.staleCompletes++
+		s.owesComplete = false
+	}
 	s.mu.Unlock()
-	s.endTurn(true)
+	s.endTurn(true, endsPlain)
 }
 
-// onTurnFinished is the service saying the model stopped (generationComplete)
-// or the turn is over on its side (turnComplete). Whichever comes first ends the
-// turn; the other finds it ended.
+// onGenerationComplete is the service saying the model stopped. The turn does
+// not end yet: its own end (turnComplete) usually arrives with it, and words
+// may trail the audio, so the turn waits for it (endHeld), a bounded time.
 //
-// A model that answered a tool result with nothing at all (the turn ends, with
-// no output ever opening one) is reported as the empty turn it was: the call
-// actor is waiting for the reply to its result, and a silent turn is a
+// A turn fenced meanwhile ends at once, as the cut it is. A model that answered
+// a tool result with nothing at all is reported as the empty turn it was: the
+// call actor is waiting for the reply to its result, and a silent turn is a
 // conversation, not a fault.
-func (s *Session) onTurnFinished(which string) {
+func (s *Session) onGenerationComplete() {
 	s.mu.Lock()
 	wasOwed := s.isAnswerOwed.Load() && !s.isTurnOpen.Load()
 	s.mu.Unlock()
 	if wasOwed {
-		s.log.Warn("the model answered a tool result with nothing", "frame", which)
+		s.log.Warn("the model answered with nothing", "frame", "generationComplete")
 		s.beginTurn()
 	}
 	s.mu.Lock()
-	// A finished turn has a tail only if it was not cut, and the end of the turn
-	// is not a stimulus.
 	isOpen := s.isTurnOpen.Load()
 	isFenced := s.isFenced
+	isHeld := s.isHeld
 	s.isDropping = false
+	if isOpen {
+		// The turn that is generating is the service's newest: every turn before it
+		// has completed, whether or not its turnComplete was seen.
+		s.staleCompletes = 0
+	}
 	s.mu.Unlock()
-	if !isOpen {
+	switch {
+	case !isOpen, isHeld:
+		return
+	case isFenced:
+		s.endTurn(false, endsPlain)
+	default:
+		s.mu.Lock()
+		s.isHeld, s.isHoldReleased = true, false
+		if s.holdTimer == nil {
+			s.holdTimer = time.AfterFunc(s.endHold, s.onHoldElapsed)
+		} else {
+			s.holdTimer.Reset(s.endHold)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// onTurnComplete is the service saying a turn is over on its side.
+//
+// Each turn the service ends sends exactly one. One for a turn this client has
+// already ended (it ended at generationComplete's hold, was cut, was replaced or
+// abandoned) is swallowed here: it says nothing about the turn that is open now,
+// and ending that turn on it would cut a line in half.
+func (s *Session) onTurnComplete() {
+	s.mu.Lock()
+	if s.staleCompletes > 0 {
+		s.staleCompletes--
+		left := s.staleCompletes
+		s.isDropping, s.isAfterCut, s.isAfterCall = false, false, false
+		s.mu.Unlock()
+		s.log.Debug("a turnComplete of a turn that had already ended", "stillOwed", left)
 		return
 	}
-	s.endTurn(false)
-	if !isFenced {
+	wasOwed := s.isAnswerOwed.Load() && !s.isTurnOpen.Load()
+	s.mu.Unlock()
+	if wasOwed {
+		s.log.Warn("the model answered with nothing", "frame", "turnComplete")
+		s.beginTurn()
+	}
+	s.mu.Lock()
+	isOpen := s.isTurnOpen.Load()
+	isFenced := s.isFenced
+	isHeld := s.isHeld
+	s.isDropping, s.isAfterCut, s.isAfterCall = false, false, false
+	if !isOpen {
+		s.owesComplete = false
+		s.heldWords = ""
+	}
+	s.mu.Unlock()
+	switch {
+	case !isOpen:
+	case isHeld:
+		s.endHeld(true)
+	default:
+		s.endTurn(false, endsOnComplete)
+		if !isFenced {
+			s.mu.Lock()
+			s.isTailPossible = true
+			s.mu.Unlock()
+		}
+	}
+}
+
+// onHoldElapsed is the bound on the wait for a turn's own end: the service
+// finished generating it and has not said it is over. It ends now, and the end
+// that comes later is swallowed (staleCompletes).
+func (s *Session) onHoldElapsed() {
+	s.loopMu.Lock()
+	defer s.loopMu.Unlock()
+	if s.isTornDown {
+		return
+	}
+	s.endHeld(false)
+}
+
+// endHeld ends the turn that finished generating, if one is waiting for its own
+// end. isComplete says that end has arrived. Called with loopMu held.
+func (s *Session) endHeld(isComplete bool) {
+	s.mu.Lock()
+	if !s.isHeld {
+		s.mu.Unlock()
+		return
+	}
+	isReleased := s.isHoldReleased
+	s.isHeld, s.isHoldReleased = false, false
+	s.stopHoldLocked()
+	s.mu.Unlock()
+
+	how := endsPlain
+	if isComplete {
+		how = endsOnComplete
+	}
+	s.endTurn(false, how)
+	if !isReleased {
+		// Nothing has been said since: audio that still arrives is the end of it.
 		s.mu.Lock()
 		s.isTailPossible = true
 		s.mu.Unlock()
 	}
 }
 
+// tearDownHold is the read loop's last word on the hold: the turn waiting for
+// its own end ends with the connection, and its timer emits nothing after.
+func (s *Session) tearDownHold() {
+	s.loopMu.Lock()
+	defer s.loopMu.Unlock()
+	s.endHeld(false)
+	s.isTornDown = true
+}
+
+// How a turn ended, for what the service still owes.
+type endKind int
+
+const (
+	// endsPlain: generation ended, the turn was cut, replaced or abandoned. The
+	// service's own end of it (turnComplete) is still to come, unless it came.
+	endsPlain endKind = iota
+	// endsOnComplete: the service's own end of it arrived.
+	endsOnComplete
+	// endsInCall: a tool call. The service holds its turn open until the result
+	// is answered, so no end of its own is owed yet: the reply's turn gets it.
+	endsInCall
+)
+
 // endTurn closes the turn that is open, if one is, and says how it ended: the
 // words first, then RESPONSE_DONE, or INTERRUPTED when the turn was cut.
 //
 // isInterrupt says the service reported a cut (the frame is the ending). A turn
 // this client fenced off ends as a cut as well, whichever frame ended it, with
-// the reason it was fenced for.
-func (s *Session) endTurn(isInterrupt bool) {
+// the reason it was fenced for. how says what the service still owes for it.
+func (s *Session) endTurn(isInterrupt bool, how endKind) {
 	s.mu.Lock()
 	wasOpen := s.isTurnOpen.Swap(false)
 	isCut := isInterrupt || s.isFenced
@@ -552,9 +769,32 @@ func (s *Session) endTurn(isInterrupt bool) {
 		}
 	}
 	s.isFenced, s.isPreempted, s.preemptReason = false, false, ""
+	s.isHeld, s.isHoldReleased = false, false
+	if wasOpen {
+		switch how {
+		case endsInCall:
+			s.isAfterCall = true
+		case endsOnComplete:
+			s.owesComplete = false
+		default:
+			if s.owesComplete {
+				s.staleCompletes++
+				s.owesComplete = false
+			}
+		}
+		if isCut {
+			s.oddByte, s.hasOddByte = 0, false
+		}
+	}
+	isOwed := s.isAnswerOwed.Load()
 	s.mu.Unlock()
 
 	s.dog.Signal(provider.WatchResponseEnded)
+	if isOwed {
+		// A turn this client asked for is still owed after this one ended (a cue
+		// that replaced it): the watch goes on.
+		s.dog.Signal(provider.WatchResponseStarted)
+	}
 	if !wasOpen {
 		return
 	}
@@ -567,14 +807,14 @@ func (s *Session) endTurn(isInterrupt bool) {
 }
 
 // onTurnStalled closes out a turn the provider walked away from, or an answer
-// to a tool result that never came. The watchdog calls it on its own goroutine,
-// having already decided the model owes the caller one of the two.
+// to a turn or a tool result that never came. The watchdog calls it on its own
+// goroutine, having already decided the model owes the caller one of the two.
 //
-// The tool case has no turn to close (the call's own turn ended when it was
-// made), so the turn the model owed is reported started and stalled in one
-// breath: the consumer always sees one RESPONSE_STARTED and one ending. What
-// the service goes on to send for the turn it was told is over is not wanted
-// until it marks a boundary or something is said to it again.
+// The owed case has no turn to close (a call's own turn ended when it was made,
+// and a cue's was never begun), so the turn the model owed is reported started
+// and stalled in one breath: the consumer always sees one RESPONSE_STARTED and
+// one ending. What the service goes on to send for the turn it was told is over
+// is not wanted until it marks a boundary or something is said to it again.
 func (s *Session) onTurnStalled(hasAudioArrived bool) {
 	s.loopMu.Lock()
 	defer s.loopMu.Unlock()
@@ -587,21 +827,37 @@ func (s *Session) onTurnStalled(hasAudioArrived bool) {
 		// The turn ended between the watchdog deciding and this running.
 		return
 	}
+	isByClient := s.isOwedByClient
+	s.isOwedByClient = false
+	isLine := s.isLineOwed && !wasOpen
+	if !wasOpen {
+		s.isLineOwed = false
+	}
 	s.isFenced, s.isPreempted, s.preemptReason = false, false, ""
+	s.isHeld, s.isHoldReleased = false, false
+	s.stopHoldLocked()
 	s.isDropping = true
 	s.isTailPossible = false
+	s.heldWords = ""
+	s.oddByte, s.hasOddByte = 0, false
+	if s.owesComplete {
+		s.staleCompletes++
+		s.owesComplete = false
+	}
 	s.mu.Unlock()
 
 	reason := "the provider never started speaking"
 	switch {
 	case hasAudioArrived:
 		reason = "the provider stopped partway through speaking"
+	case !wasOpen && isByClient:
+		reason = "the provider never answered the turn it was asked for"
 	case !wasOpen:
 		reason = "the provider never answered a tool result"
 	}
 	s.log.Warn("turn abandoned", "reason", reason, "hasAudioArrived", hasAudioArrived)
 	if !wasOpen {
-		s.emit(provider.Event{Type: provider.EventTypeResponseStarted})
+		s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
 	}
 	s.flushTranscript()
 	// Not fatal: the session is still usable and the caller heard whatever did

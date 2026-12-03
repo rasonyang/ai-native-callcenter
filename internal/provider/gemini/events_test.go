@@ -96,7 +96,7 @@ func TestTurnCompleteBeforeTheLastAudioFrame(t *testing.T) {
 
 	f.send(audioFrame(pcm(1, 480), "Your order has shipped."))
 	f.send(turnCompleteFrame)
-	f.send(audioFrame(pcm(9, 480), "ignored words of the tail"))
+	f.send(audioFrame(pcm(9, 480), "words of the tail"))
 	f.send(generationCompleteFrame)
 
 	// Said to the service: the caller speaks, and the next reply is a new turn.
@@ -108,6 +108,7 @@ func TestTurnCompleteBeforeTheLastAudioFrame(t *testing.T) {
 	got := expectSequence(t, f, session,
 		started, audio, words, words, done, // the turn, announced once
 		audio,             // its tail: audio, no turn
+		words,             // its late words: a fragment, no turn
 		speech, speechEnd, // the caller
 		started, audio, words, words, done) // the next turn
 	if !bytes.Equal(got[5].Audio, pcm(9, 480)) {
@@ -216,16 +217,18 @@ func TestInterruptedWithNoAudioDelivered(t *testing.T) {
 	expectSequence(t, f, session, speech)
 }
 
-// A turn open on words alone is cut like any other.
+// Words alone open no turn: there is nothing to cut, and nothing is invented.
 func TestInterruptedOverWordsAlone(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := startedSession(t, f)
 
+	f.send(activityStartFrame)
 	f.send(wordsFrame("Let me"))
 	f.send(interruptedFrame)
+	f.send(wordsFrame(" check"))
 	f.send(turnCompleteFrame)
 
-	expectSequence(t, f, session, started, words, words, cut)
+	expectSequence(t, f, session, speech)
 }
 
 // Whatever follows a cut is one ending, however many boundary frames come.

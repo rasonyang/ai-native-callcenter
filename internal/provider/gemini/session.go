@@ -51,10 +51,18 @@ const (
 	firstAudioTimeout = 4 * time.Second
 	deltaStallTimeout = 4 * time.Second
 
-	// closeTimeout bounds the wait for the read loop to end after the socket is
-	// closed. Every caller passes a context with no deadline in it, so the bound
-	// has to be this client's own.
+	// closeTimeout bounds the whole of Close: the uplink stopping, the socket
+	// closing and the read loop ending, together. Every caller passes a context
+	// with no deadline in it, so the bound has to be this client's own, whatever
+	// a socket write is doing.
 	closeTimeout = 2 * time.Second
+
+	// turnEndHold is how long a turn whose generation has finished waits for the
+	// service's own end of it (turnComplete) before ending anyway. The two usually
+	// arrive together; the wait is for words that trail the audio, which must be
+	// in the turn's final transcript (the consumer judges the turn on it when the
+	// turn ends). Short, because the turn's end gates the call's armed endings.
+	turnEndHold = 300 * time.Millisecond
 
 	// queueDepth is how many 20 ms frames of caller audio may wait for a stalled
 	// socket: two seconds. Uplink writes were once measured blocking for seconds
@@ -109,6 +117,14 @@ const (
 	callWithdrawn
 )
 
+// settledCall remembers a settled call: its name, for the one log line a result
+// that arrives for a withdrawn call gets.
+type settledCall struct {
+	state    callState
+	name     string
+	isLogged bool
+}
+
 // pendingCall is a tool call the service is waiting on.
 type pendingCall struct {
 	name       string
@@ -141,10 +157,6 @@ type Session struct {
 	// event channel is, so a Close called from the goroutine draining events
 	// never waits on itself.
 	readDone chan struct{}
-
-	// sendMu orders the transition to stopping against every write: a frame is
-	// only written by a holder that has just seen the session still running.
-	sendMu sync.Mutex
 
 	// loopMu serialises everything that turns what the service said into
 	// events: the read loop's dispatch of one frame, and the watchdog's stall.
@@ -186,12 +198,39 @@ type Session struct {
 	isTailPossible bool
 	isDropping     bool
 
-	// said is the model's words of the turn open, and isMimeWarned that a
-	// foreign audio format was already reported. Both belong to loopMu.
-	said         strings.Builder
-	isMimeWarned bool
-	// oddByte is the first half of a sample that ended an audio frame, kept
-	// when hasOddByte (whole16); it belongs to loopMu.
+	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
+	// that was cut (interrupted) or that ended in a tool call: they open nothing.
+	// Both end at the next boundary, stimulus or turn.
+	isAfterCut  bool
+	isAfterCall bool
+	// heldWords are words that arrived with no turn open and nothing to attach
+	// them to: they wait for the audio or call that opens the turn they belong
+	// to, and are dropped at the next stimulus.
+	heldWords string
+
+	// isHeld says the service finished generating the turn open (generationComplete)
+	// and its own end (turnComplete) is awaited, a short bounded time, so that
+	// words which trail the audio are in the turn's final transcript;
+	// isHoldReleased says something was said to the service meanwhile, so the
+	// turn ends now. holdTimer is the bound. endHold is its length.
+	isHeld         bool
+	isHoldReleased bool
+	holdTimer      *time.Timer
+	endHold        time.Duration
+	// isTornDown (loopMu) is set by the read loop on its way out, after which
+	// the hold's timer emits nothing.
+	isTornDown bool
+
+	// The service ends each of its turns with one turnComplete. owesComplete says
+	// the newest turn has not sent its own yet, staleCompletes how many are still
+	// to come for turns this client already ended, which are swallowed so they do
+	// not end a later turn. A turn ended in a tool call owes none until the
+	// reply to the result ends: the service holds it open meanwhile.
+	owesComplete   bool
+	staleCompletes int
+	isOwedByClient bool
+	isMimeWarned   bool
+	said           strings.Builder
 	oddByte        byte
 	hasOddByte     bool
 	isGoAwayLogged bool
@@ -201,7 +240,7 @@ type Session struct {
 	// whole set the service knew of when the result arrived.
 	calls     map[string]*pendingCall
 	callOrder []string
-	settled   map[string]callState
+	settled   map[string]*settledCall
 
 	// Deadlines and the wait for setup, held as fields so a test need not wait
 	// seconds for behaviour that is measured in seconds on a real call.
@@ -252,8 +291,9 @@ func newSession(profile provider.Profile, log *slog.Logger, opts ...provider.Opt
 		readDone: make(chan struct{}),
 
 		calls:   map[string]*pendingCall{},
-		settled: map[string]callState{},
+		settled: map[string]*settledCall{},
 
+		endHold:            turnEndHold,
 		firstAudioDeadline: firstAudioTimeout,
 		deltaStallDeadline: deltaStallTimeout,
 		setupWait:          profile.DialBudget(),
@@ -471,9 +511,40 @@ func (s *Session) openTheCall(cfg provider.SessionConfig) error {
 	}
 	s.mu.Lock()
 	s.noteStimulusLocked()
+	s.expectTurnLocked()
 	s.mu.Unlock()
+	return s.sendAsked(frame, "open the call")
+}
+
+// expectTurnLocked records that this client has asked the model for a turn (the
+// opening, a cue, a line) and that the model owes one. Called with mu held;
+// the watchdog is told by sendAsked, once the lock is gone.
+func (s *Session) expectTurnLocked() {
+	s.isOwedByClient = true
+	s.isAnswerOwed.Store(true)
+}
+
+// sendAsked writes a frame that asks for a turn and puts the watchdog on the
+// answer, as provider.Realtime does for a response it requested: without it a
+// service that takes the request and goes silent leaves the call in dead air
+// with nothing to say why. Only a turn this side asked for is watched. A caller
+// who does not speak, a held opening gate and a tool that runs for minutes are
+// none of them an owed answer, and nothing arms the watchdog for them. The
+// signal precedes the write, never follows it: the reply can be read before the
+// write returns.
+func (s *Session) sendAsked(frame []byte, what string) error {
+	s.dog.Signal(provider.WatchResponseStarted)
 	if err := s.sendFrame(frame); err != nil {
-		return fmt.Errorf("open the call: %w", err)
+		s.mu.Lock()
+		if s.isOwedByClient {
+			s.isOwedByClient = false
+			s.isAnswerOwed.Store(false)
+		}
+		s.mu.Unlock()
+		if what == "" {
+			return err
+		}
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
 }
@@ -527,9 +598,13 @@ func (s *Session) SendUserText(text string) error {
 	s.mu.Lock()
 	s.preemptLocked(provider.InterruptReasonSystem)
 	s.withdrawCallsLocked()
+	// A cue is not a line: a line asked for earlier that has not begun is not
+	// this turn's, and a turn that begins now is not that line.
+	s.isLineOwed = false
 	s.noteStimulusLocked()
+	s.expectTurnLocked()
 	s.mu.Unlock()
-	return s.sendFrame(frame)
+	return s.sendAsked(frame, "")
 }
 
 // SpeakText says a line the flow chose.
@@ -567,8 +642,9 @@ func (s *Session) SpeakText(text string, isClosing bool) error {
 	s.withdrawCallsLocked()
 	s.isLineOwed = true
 	s.noteStimulusLocked()
+	s.expectTurnLocked()
 	s.mu.Unlock()
-	return s.sendFrame(frame)
+	return s.sendAsked(frame, "")
 }
 
 // SendToolResult answers one function call.
@@ -579,20 +655,33 @@ func (s *Session) SpeakText(text string, isClosing bool) error {
 // answer; a call that arrives after that is answered by itself.
 //
 // A result for a call that was cancelled (the caller spoke over it, or a turn
-// of ours did) is dropped and logged and never sent: the service gives a
-// cancelled id no reaction, and the call's own turn is already over. The
-// answer asks for the turn that speaks it by existing; no separate request is
-// made.
+// of ours did) is dropped and never sent, and nil is returned: the service gives
+// a cancelled id no reaction, and the call's own turn is already over. The
+// consequence is the caller's to know: the flow RAN the tool (its side effects
+// happened), and the model never saw the result. One line per such call is
+// logged, with the tool's name. The answer asks for the turn that speaks it by
+// existing; no separate request is made.
 func (s *Session) SendToolResult(toolCallID, output string) error {
 	s.mu.Lock()
 	call, isPending := s.calls[toolCallID]
 	if !isPending {
-		state := s.settled[toolCallID]
+		settled := s.settled[toolCallID]
+		var state callState
+		var name string
+		isFirst := false
+		if settled != nil {
+			state, name = settled.state, settled.name
+			isFirst = !settled.isLogged
+			settled.isLogged = true
+		}
 		s.mu.Unlock()
 		switch state {
 		case callWithdrawn:
-			s.log.Info("a tool result arrived for a call that was cancelled; it is not sent",
-				"toolCallId", toolCallID)
+			if isFirst {
+				s.log.Info("a tool result arrived for a call that was cancelled; it is not sent, "+
+					"the tool ran and the model never saw its result",
+					"toolCallId", toolCallID, "tool", name)
+			}
 			return nil
 		case callAnswered:
 			return fmt.Errorf("gemini: tool call %q has already been answered", toolCallID)
@@ -607,24 +696,45 @@ func (s *Session) SendToolResult(toolCallID, output string) error {
 		return fmt.Errorf("gemini: tool call %q has already been answered", toolCallID)
 	}
 	call.isAnswered, call.output = true, output
+	results := s.takeReadyResultsLocked()
+	s.mu.Unlock()
+	return s.sendResults(results)
+}
 
+// takeReadyResultsLocked settles and returns the results of every call the
+// service is waiting on, but only once each of them has an answer: the service
+// takes them as one set. It returns nil while one is still out. Called with mu
+// held.
+func (s *Session) takeReadyResultsLocked() []toolResult {
+	if len(s.callOrder) == 0 {
+		return nil
+	}
 	results := make([]toolResult, 0, len(s.callOrder))
 	for _, id := range s.callOrder {
 		pending := s.calls[id]
 		if !pending.isAnswered {
-			s.mu.Unlock()
 			return nil
 		}
 		results = append(results, toolResult{ID: id, Name: pending.name, Output: pending.output})
 	}
 	for _, result := range results {
 		delete(s.calls, result.ID)
-		s.settled[result.ID] = callAnswered
+		s.settled[result.ID] = &settledCall{state: callAnswered, name: result.Name}
 	}
 	s.callOrder = nil
 	s.noteStimulusLocked()
-	s.mu.Unlock()
+	// What is owed now is the reply to a result, not to a turn this side asked
+	// for.
+	s.isOwedByClient = false
+	return results
+}
 
+// sendResults writes the results taken by takeReadyResultsLocked, if there are
+// any, and puts the watchdog on the model's answer.
+func (s *Session) sendResults(results []toolResult) error {
+	if len(results) == 0 {
+		return nil
+	}
 	frame, err := buildToolResponse(results)
 	if err != nil {
 		return err
@@ -677,11 +787,14 @@ func (s *Session) Interrupt(reason provider.InterruptReason, playedMs int) error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.isTurnOpen.Load() || s.isFenced {
+	// A turn whose generation has finished (held for its own end) has nothing
+	// left to fence: what is queued is the call's to flush.
+	if !s.isTurnOpen.Load() || s.isFenced || s.isHeld {
 		return nil
 	}
 	s.isFenced = true
 	s.isPreempted, s.preemptReason = true, reason
+	s.oddByte, s.hasOddByte = 0, false
 	s.log.Debug("stopping the turn", "reason", reason, "playedMs", playedMs)
 	return nil
 }
@@ -692,20 +805,30 @@ func (s *Session) Interrupt(reason provider.InterruptReason, playedMs int) error
 // The order is the whole of it: stopping closes first, so the pacer exits and
 // every other send starts refusing, and only then is the socket closed, which
 // sends the close frame; on this protocol the WebSocket close IS the goodbye.
+//
+// Close returns within closeTimeout whatever a write is doing. A write that is
+// blocked on a stalled socket holds the connection's write lock, which the
+// connection's own Close needs before it can close the socket, so the close
+// runs on a goroutine Close waits for only up to the bound; it ends by itself
+// when the write does (at the latest its write timeout) and writes nothing
+// after the session's end, because the connection refuses a send once closed.
 func (s *Session) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.beginStop()
 		s.mu.Lock()
 		conn, pacer, isStarted := s.conn, s.pacer, s.isStarted
+		s.stopHoldLocked()
 		s.mu.Unlock()
 		if conn == nil {
 			s.setOutcome(outcomeCleanClose)
 			return
 		}
+		bound, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
 		if pacer != nil {
 			select {
 			case <-pacer.Stopped():
-			case <-time.After(time.Second):
+			case <-bound.Done():
 				s.log.Warn("the uplink did not stop promptly")
 			}
 		}
@@ -715,9 +838,18 @@ func (s *Session) Close(ctx context.Context) error {
 			s.setOutcome(outcomeCleanClose)
 		}
 		// One close frame, from here and nowhere else.
-		conn.Close()
+		closed := make(chan struct{})
+		go func() {
+			conn.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-bound.Done():
+			s.log.Warn("the socket did not close promptly; a write is still blocked")
+		}
 		if isStarted {
-			s.awaitReadLoop(ctx)
+			s.awaitReadLoop(ctx, bound)
 		}
 
 		var stats uplink.Stats
@@ -734,14 +866,13 @@ func (s *Session) Close(ctx context.Context) error {
 // Stopping.
 //
 
-// beginStop is the one transition, owned by one Once: after it no frame can be
-// written at all.
+// beginStop is the one transition, owned by one Once: after it every send
+// refuses. It takes no lock a write could hold, so a write blocked on a stalled
+// socket cannot hold it up. A write that had already passed the check when it
+// closed may still finish; none can follow the connection's own Close, which
+// refuses a send once it has begun.
 func (s *Session) beginStop() {
-	s.stopOnce.Do(func() {
-		s.sendMu.Lock()
-		close(s.stopping)
-		s.sendMu.Unlock()
-	})
+	s.stopOnce.Do(func() { close(s.stopping) })
 }
 
 func (s *Session) hasStopBegun() bool {
@@ -766,13 +897,11 @@ func (s *Session) isSocketGone() bool {
 
 // awaitReadLoop waits for the session to finish ending, on this client's own
 // bound: nothing that goes wrong here may hold a phone call open.
-func (s *Session) awaitReadLoop(ctx context.Context) {
-	timer := time.NewTimer(closeTimeout)
-	defer timer.Stop()
+func (s *Session) awaitReadLoop(ctx, bound context.Context) {
 	select {
 	case <-s.readDone:
 	case <-ctx.Done():
-	case <-timer.C:
+	case <-bound.Done():
 		s.log.Warn("the provider session did not finish ending promptly")
 	}
 }
@@ -799,12 +928,17 @@ func (s *Session) outcome() string {
 //
 
 // sendFrame writes one already-encoded frame, unless the session has begun
-// ending. The check and the write are under one lock, which is what makes
-// "nothing after the close" true rather than likely.
+// ending. "Nothing after the close" is the connection's: it refuses a send once
+// its Close has begun, under the lock its writes hold. A lock of this client's
+// own around the write would make Close wait for a stalled socket.
+//
+// A write blocks until the frame is on the socket or the connection's write
+// timeout has passed, for every caller: the actor-side verbs (a tool result, a
+// cue, a line, an instruction) as much as the pacer. That is what the other
+// clients here do (provider.Realtime, doubao) and it is kept: a socket that
+// cannot take a frame in that time is not coming back, and the read loop ends
+// the call when it is gone. Close does not wait for it.
 func (s *Session) sendFrame(data []byte) error {
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
-
 	select {
 	case <-s.stopping:
 		return wsconn.ErrSessionClosed
@@ -848,11 +982,14 @@ func (s *Session) finishStart(err error) {
 // replace, and an earlier reason stands: a keypress that is then spoken to the
 // model is still the keypress.
 func (s *Session) preemptLocked(reason provider.InterruptReason) {
-	if !s.isTurnOpen.Load() || s.isPreempted {
+	if !s.isTurnOpen.Load() || s.isPreempted || s.isHeld {
 		return
 	}
 	s.isFenced = true
 	s.isPreempted, s.preemptReason = true, reason
+	// Half a sample of the turn this replaces is not the first half of one of the
+	// next turn.
+	s.oddByte, s.hasOddByte = 0, false
 }
 
 // noteStimulusLocked records that something has been said to the service, so
@@ -860,6 +997,26 @@ func (s *Session) preemptLocked(reason provider.InterruptReason) {
 func (s *Session) noteStimulusLocked() {
 	s.isTailPossible = false
 	s.isDropping = false
+	s.isAfterCut = false
+	s.isAfterCall = false
+	s.heldWords = ""
+	if s.isHeld && !s.isHoldReleased {
+		// A turn whose generation has finished ends now, not when its own end
+		// arrives: what the service says next is an answer to this. The read loop
+		// ends it (from here, on the actor's goroutine, nothing may be emitted),
+		// at once, through the hold's timer.
+		s.isHoldReleased = true
+		if s.holdTimer != nil {
+			s.holdTimer.Reset(0)
+		}
+	}
+}
+
+// stopHoldLocked stops the hold's timer for good. Called with mu held.
+func (s *Session) stopHoldLocked() {
+	if s.holdTimer != nil {
+		s.holdTimer.Stop()
+	}
 }
 
 func (s *Session) hasUnsentCallsLocked() bool { return len(s.calls) > 0 }
@@ -868,8 +1025,8 @@ func (s *Session) hasUnsentCallsLocked() bool { return len(s.calls) > 0 }
 // cancelled: the turn they belong to is gone, and the service gives their ids
 // no reaction.
 func (s *Session) withdrawCallsLocked() {
-	for id := range s.calls {
-		s.settled[id] = callWithdrawn
+	for id, call := range s.calls {
+		s.settled[id] = &settledCall{state: callWithdrawn, name: call.name}
 		delete(s.calls, id)
 	}
 	s.callOrder = nil
