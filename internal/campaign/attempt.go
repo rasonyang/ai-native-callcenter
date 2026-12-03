@@ -64,8 +64,10 @@ type Attempt struct {
 	DeclaredLeadIntent LeadIntent
 	LeadVerdict        LeadVerdict
 	LeadVerdictReason  string
-	StartedAt          time.Time
-	FinishedAt         *time.Time
+	// LeadVerdictCause is why the verdict is NOT_JUDGED; empty otherwise.
+	LeadVerdictCause LeadVerdictCause
+	StartedAt        time.Time
+	FinishedAt       *time.Time
 }
 
 // Ending is how an attempt ended, as the finish routine takes it.
@@ -103,4 +105,10 @@ type Finished struct {
 	// IsLeadJudgementOwed: this finish made the attempt's lead one a text model
 	// is to judge (its verdict is PENDING), so the judge is to be woken.
 	IsLeadJudgementOwed bool
+	// DeclaredLeadIntent is the lead the flow recorded on the call whose
+	// judgement this finish made owed (NONE when it recorded none); empty
+	// unless IsLeadJudgementOwed. HIGH and MEDIUM mark a call judged for its
+	// declared lead, which a call judged only for its duration never is, so
+	// a judge under load can take the first class first.
+	DeclaredLeadIntent LeadIntent
 }

@@ -79,8 +79,10 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 		UserData:     map[string]any{"botReason": "SESSION_LIMIT"},
 		Legs:         []store.Leg{{Kind: "BOT", Label: "bot", DurationSec: 30}},
 		// A campaign call's judged lead rides on the CDR too.
-		CampaignID: &campaignID, LeadIntent: campaign.LeadMedium, DeclaredLeadIntent: campaign.LeadHigh,
-		LeadVerdict: campaign.VerdictUndecided, LeadVerdictReason: "The callee asked the price and did not decide.",
+		// A verdict that could not be reached carries its cause (the reason
+		// is absent then, as the contract says).
+		CampaignID: &campaignID, LeadIntent: campaign.LeadHigh, DeclaredLeadIntent: campaign.LeadHigh,
+		LeadVerdict: campaign.VerdictNotJudged, LeadVerdictCause: campaign.CauseRateLimited,
 	}
 	payload, err := json.Marshal(cdr)
 	if err != nil {

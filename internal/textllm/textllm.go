@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,6 +36,40 @@ type Request struct {
 // honour ctx for cancellation and deadline; the caller owns the timeout.
 type Client interface {
 	Complete(ctx context.Context, req Request) (string, error)
+}
+
+// ErrRateLimited is what errors.Is finds in the error of a request the model
+// answered with HTTP 429: its rate limit was reached, and the same request
+// may succeed a moment later.
+var ErrRateLimited = errors.New("textllm: rate limited")
+
+// RateLimitedError is the error of an HTTP 429. It matches ErrRateLimited.
+type RateLimitedError struct {
+	// RetryAfter is the wait the server asked for (the Retry-After header),
+	// zero when it named none.
+	RetryAfter time.Duration
+	// Message is the server's own text, cut short.
+	Message string
+}
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("textllm: status %d: %s", http.StatusTooManyRequests, e.Message)
+}
+
+// Is makes errors.Is(err, ErrRateLimited) true.
+func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimited }
+
+// retryAfter reads a Retry-After header: whole seconds or an HTTP date. A
+// missing, malformed or past value is zero.
+func retryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if secs, err := strconv.Atoi(h); err == nil {
+		return max(time.Duration(secs)*time.Second, 0)
+	}
+	if at, err := http.ParseTime(h); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
 }
 
 // Config selects the endpoint, model and credential of the HTTP client.
@@ -135,6 +170,12 @@ func (h *HTTP) Complete(ctx context.Context, req Request) (string, error) {
 		msg := ""
 		if out.Error != nil {
 			msg = out.Error.Message
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return "", &RateLimitedError{
+				RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now()),
+				Message:    truncate(msg, 200),
+			}
 		}
 		return "", fmt.Errorf("textllm: status %d: %s", resp.StatusCode, truncate(msg, 200))
 	}

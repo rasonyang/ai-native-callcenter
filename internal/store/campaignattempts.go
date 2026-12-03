@@ -33,14 +33,15 @@ type attemptFinisher struct {
 	// zero Range means none.
 	outer dayrange.Range
 	now   func() time.Time
-	// judged is Store.LeadJudgeIntents: a CDR that finishes a bot-only
-	// campaign call with one of these leads marks its judgement owed. Empty,
-	// the judge is off.
-	judged campaign.LeadJudgeIntents
+	// judged is Store.LeadJudgeIntents and Store.LeadJudgeMinDuration: a CDR
+	// that finishes a bot-only campaign call with one of these leads, or long
+	// enough, marks its judgement owed. Empty and zero, the judge is off.
+	judged campaign.LeadJudgeRule
 }
 
 func (s *Store) finisher() attemptFinisher {
-	return attemptFinisher{outer: s.OutboundHours, now: time.Now, judged: s.LeadJudgeIntents}
+	return attemptFinisher{outer: s.OutboundHours, now: time.Now, judged: campaign.LeadJudgeRule{
+		Intents: s.LeadJudgeIntents, MinDuration: s.LeadJudgeMinDuration}}
 }
 
 // AttemptStore keeps the attempts of campaigns: the write-ahead row, the
@@ -235,13 +236,16 @@ func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CD
 	if err != nil {
 		return nil, fmt.Errorf("lock attempt: %w", err)
 	}
-	// The judgement of the lead becomes owed before the finish routine runs, so
+	// The judgement of the call becomes owed before the finish routine runs, so
 	// the routine already sees it PENDING and leaves a HIGH lead's callback to
-	// the verdict (leadSideEffects). A lead the deployment does not judge is
-	// finished as with the judge off.
+	// the verdict (leadSideEffects). A call the deployment does not judge (a
+	// lead it does not list, shorter than the minimum duration) is finished as
+	// with the judge off. The declared lead and the duration are two triggers
+	// of one judgement: the single OweLeadJudgement, and a call whose attempt
+	// already holds a judgement (a revised CDR) is never owed another.
 	isOwed := false
-	if att.DeclaredLeadIntent == nil &&
-		f.judged.IsJudged(campaign.LeadIntent(deref(att.LeadIntent))) && isJudgedCall(cdr) {
+	if att.DeclaredLeadIntent == nil && isJudgedCall(cdr) &&
+		f.judged.IsOwed(campaign.LeadIntent(deref(att.LeadIntent)), cdr.BillSec) {
 		owed, err := q.OweLeadJudgement(ctx, queries.OweLeadJudgementParams{
 			ID: att.ID, DeadlineSec: int32(campaign.LeadJudgeDeadline / time.Second),
 		})
@@ -251,8 +255,9 @@ func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CD
 		att, isOwed = owed, true
 	}
 	done, err := f.apply(ctx, q, att, endingFromCDR(cdr))
-	if done != nil {
-		done.IsLeadJudgementOwed = isOwed
+	if done != nil && isOwed {
+		done.IsLeadJudgementOwed = true
+		done.DeclaredLeadIntent = campaign.LeadIntent(deref(att.DeclaredLeadIntent))
 	}
 	return done, err
 }
@@ -537,6 +542,7 @@ func attemptOf(r queries.CampaignAttempt) campaign.Attempt {
 		DeclaredLeadIntent: campaign.LeadIntent(deref(r.DeclaredLeadIntent)),
 		LeadVerdict:        campaign.LeadVerdict(deref(r.LeadVerdict)),
 		LeadVerdictReason:  deref(r.LeadVerdictReason),
+		LeadVerdictCause:   campaign.LeadVerdictCause(deref(r.LeadVerdictCause)),
 		StartedAt:          r.StartedAt.Time, FinishedAt: timeOrNil(r.FinishedAt),
 	}
 }

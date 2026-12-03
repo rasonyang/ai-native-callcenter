@@ -84,6 +84,7 @@ type heldDelivery struct {
 	declared campaign.LeadIntent
 	verdict  campaign.LeadVerdict
 	reason   string
+	cause    campaign.LeadVerdictCause
 	dueIn    time.Duration
 }
 
@@ -104,10 +105,11 @@ func (e *judgeEnv) delivery(t *testing.T, callID uuid.UUID) heldDelivery {
 		t.Fatalf("%d deliveries for the call, want 1", len(found))
 	}
 	var body struct {
-		LeadIntent         campaign.LeadIntent  `json:"leadIntent"`
-		DeclaredLeadIntent campaign.LeadIntent  `json:"declaredLeadIntent"`
-		LeadVerdict        campaign.LeadVerdict `json:"leadVerdict"`
-		LeadVerdictReason  string               `json:"leadVerdictReason"`
+		LeadIntent         campaign.LeadIntent       `json:"leadIntent"`
+		DeclaredLeadIntent campaign.LeadIntent       `json:"declaredLeadIntent"`
+		LeadVerdict        campaign.LeadVerdict      `json:"leadVerdict"`
+		LeadVerdictReason  string                    `json:"leadVerdictReason"`
+		LeadVerdictCause   campaign.LeadVerdictCause `json:"leadVerdictCause"`
 	}
 	if err := json.Unmarshal(found[0].Payload, &body); err != nil {
 		t.Fatal(err)
@@ -117,7 +119,7 @@ func (e *judgeEnv) delivery(t *testing.T, callID uuid.UUID) heldDelivery {
 		t.Fatal(err)
 	}
 	return heldDelivery{WebhookDelivery: found[0], lead: body.LeadIntent, declared: body.DeclaredLeadIntent,
-		verdict: body.LeadVerdict, reason: body.LeadVerdictReason, dueIn: found[0].NextAttemptAt.Sub(dbNow)}
+		verdict: body.LeadVerdict, reason: body.LeadVerdictReason, cause: body.LeadVerdictCause, dueIn: found[0].NextAttemptAt.Sub(dbNow)}
 }
 
 func (e *judgeEnv) callbacks(t *testing.T, callID uuid.UUID) int {
@@ -395,7 +397,7 @@ func TestARestartOntoTheDefaultListSettlesAnOwedMediumLeadAtOnce(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].CallID != owed.CallID {
 		t.Fatalf("pending after the restart = %+v, %v", pending, err)
 	}
-	lead, applied, err := e.judges.ApplyLeadVerdict(ctx, owed.CallID, campaign.VerdictNotJudged, "")
+	lead, applied, err := e.judges.ApplyLeadVerdict(ctx, owed.CallID, campaign.VerdictNotJudged, "", campaign.CauseModelError)
 	if err != nil || !applied || lead != campaign.LeadMedium {
 		t.Fatalf("settle = %s %v %v, want MEDIUM applied", lead, applied, err)
 	}
@@ -441,24 +443,25 @@ func TestAVerdictInTimeDecidesTheLeadAndReleasesTheDelivery(t *testing.T) {
 		verdict  campaign.LeadVerdict
 		lead     campaign.LeadIntent
 		reason   string
+		cause    campaign.LeadVerdictCause
 	}{
-		{campaign.LeadHigh, campaign.VerdictConfirmed, campaign.LeadHigh, "The callee said: sign me up."},
-		{campaign.LeadHigh, campaign.VerdictUndecided, campaign.LeadMedium, "The callee only asked the price."},
-		{campaign.LeadMedium, campaign.VerdictRefused, campaign.LeadNone, "The callee declined."},
-		{campaign.LeadHigh, campaign.VerdictNoEvidence, campaign.LeadNone, "被叫在通话中只说了喂。"},
-		{campaign.LeadHigh, campaign.VerdictNotJudged, campaign.LeadHigh, ""},
+		{campaign.LeadHigh, campaign.VerdictConfirmed, campaign.LeadHigh, "The callee said: sign me up.", ""},
+		{campaign.LeadHigh, campaign.VerdictUndecided, campaign.LeadMedium, "The callee only asked the price.", ""},
+		{campaign.LeadMedium, campaign.VerdictRefused, campaign.LeadNone, "The callee declined.", ""},
+		{campaign.LeadHigh, campaign.VerdictNoEvidence, campaign.LeadNone, "被叫在通话中只说了喂。", ""},
+		{campaign.LeadHigh, campaign.VerdictNotJudged, campaign.LeadHigh, "", campaign.CauseTimedOut},
 	} {
 		t.Run(string(k.declared)+" judged "+string(k.verdict), func(t *testing.T) {
 			ctx := context.Background()
 			a := e.call(t, contacts[i], k.declared, nil)
-			lead, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, k.verdict, k.reason)
+			lead, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, k.verdict, k.reason, k.cause)
 			if err != nil || !applied || lead != k.lead {
 				t.Fatalf("apply = %s %v %v, want %s applied", lead, applied, err, k.lead)
 			}
 			got := e.attempt(t, a.CallID)
 			if got.LeadVerdict != k.verdict || got.LeadIntent != k.lead || got.DeclaredLeadIntent != k.declared ||
-				got.LeadVerdictReason != k.reason {
-				t.Errorf("attempt = %s lead %s declared %s reason %q", got.LeadVerdict, got.LeadIntent, got.DeclaredLeadIntent, got.LeadVerdictReason)
+				got.LeadVerdictReason != k.reason || got.LeadVerdictCause != k.cause {
+				t.Errorf("attempt = %s lead %s declared %s reason %q cause %q", got.LeadVerdict, got.LeadIntent, got.DeclaredLeadIntent, got.LeadVerdictReason, got.LeadVerdictCause)
 			}
 			if ct := e.contact(t, c, contacts[i].ID); ct.LeadIntent != k.lead {
 				t.Errorf("contact lead = %s, want %s", ct.LeadIntent, k.lead)
@@ -483,13 +486,26 @@ func TestAVerdictInTimeDecidesTheLeadAndReleasesTheDelivery(t *testing.T) {
 			}
 
 			// Settled once: a second verdict changes nothing.
-			if _, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictRefused, "again"); err != nil || applied {
+			if _, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictRefused, "again", ""); err != nil || applied {
 				t.Errorf("a second verdict: applied %v, %v", applied, err)
 			}
 		})
 	}
-	if _, _, err := e.judges.ApplyLeadVerdict(context.Background(), uuid.Must(uuid.NewV7()), campaign.VerdictPending, ""); err == nil {
+	if _, _, err := e.judges.ApplyLeadVerdict(context.Background(), uuid.Must(uuid.NewV7()), campaign.VerdictPending, "", ""); err == nil {
 		t.Error("PENDING was accepted as a verdict")
+	}
+	// A cause goes with NOT_JUDGED alone.
+	for name, c := range map[string]struct {
+		v     campaign.LeadVerdict
+		cause campaign.LeadVerdictCause
+	}{
+		"a NOT_JUDGED with no cause":   {campaign.VerdictNotJudged, ""},
+		"a NOT_JUDGED with an unknown": {campaign.VerdictNotJudged, "BORED"},
+		"a CONFIRMED with a cause":     {campaign.VerdictConfirmed, campaign.CauseTimedOut},
+	} {
+		if _, applied, err := e.judges.ApplyLeadVerdict(context.Background(), uuid.Must(uuid.NewV7()), c.v, "", c.cause); err == nil || applied {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }
 
@@ -516,7 +532,7 @@ func TestAJudgementPastItsDeadlineIsNotJudgedAndItsDeliveryGoesOutAsHeld(t *test
 	// The deadline passes, and the hold.
 	e.rewind(t, high.CallID, campaign.LeadJudgeHold+time.Second)
 	e.rewind(t, medium.CallID, campaign.LeadJudgeHold+time.Second)
-	if _, applied, err := e.judges.ApplyLeadVerdict(ctx, high.CallID, campaign.VerdictRefused, "late"); err != nil || applied {
+	if _, applied, err := e.judges.ApplyLeadVerdict(ctx, high.CallID, campaign.VerdictRefused, "late", ""); err != nil || applied {
 		t.Fatalf("a late verdict: applied %v, %v", applied, err)
 	}
 	if got := e.attempt(t, high.CallID); got.LeadVerdict != campaign.VerdictPending || got.LeadIntent != campaign.LeadHigh {
@@ -540,7 +556,8 @@ func TestAJudgementPastItsDeadlineIsNotJudgedAndItsDeliveryGoesOutAsHeld(t *test
 		{medium, contacts[1].ID, campaign.LeadMedium, 0},
 	} {
 		got := e.attempt(t, k.a.CallID)
-		if got.LeadVerdict != campaign.VerdictNotJudged || got.LeadIntent != k.lead || got.LeadVerdictReason != "" {
+		if got.LeadVerdict != campaign.VerdictNotJudged || got.LeadIntent != k.lead || got.LeadVerdictReason != "" ||
+			got.LeadVerdictCause != campaign.CauseDeadlinePassed {
 			t.Errorf("%s: %s lead %s reason %q", k.lead, got.LeadVerdict, got.LeadIntent, got.LeadVerdictReason)
 		}
 		if ct := e.contact(t, c, k.contact); ct.LeadIntent != k.lead {
@@ -585,7 +602,7 @@ func TestAVerdictLeavesALaterCallsContactAlone(t *testing.T) {
 		contacts[0].ID, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())); err != nil {
 		t.Fatal(err)
 	}
-	if _, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictRefused, "Declined."); err != nil || !applied {
+	if _, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictRefused, "Declined.", ""); err != nil || !applied {
 		t.Fatalf("apply: %v %v", applied, err)
 	}
 	if got := e.attempt(t, a.CallID); got.LeadIntent != campaign.LeadNone {

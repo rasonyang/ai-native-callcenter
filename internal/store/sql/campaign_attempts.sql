@@ -136,41 +136,48 @@ LIMIT sqlc.arg('row_limit');
 -- waits for a judgement still owed.
 -- name: CampaignOfCall :one
 SELECT campaign_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason,
-       lead_judge_deadline_at
+       lead_verdict_cause, lead_judge_deadline_at
 FROM campaign_attempts WHERE call_id = $1;
 
--- The lead of each of these calls that recorded one, for the ledger's reads.
+-- The lead of each of these calls that holds one or was judged, for the
+-- ledger's reads: a judged call that declared none and was not confirmed holds
+-- no lead and still carries its verdict.
 -- name: CampaignLeadsOfCalls :many
-SELECT call_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason
+SELECT call_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_verdict_cause
 FROM campaign_attempts
-WHERE call_id = ANY (sqlc.arg('call_ids')::uuid[]) AND lead_intent IS NOT NULL;
+WHERE call_id = ANY (sqlc.arg('call_ids')::uuid[])
+  AND (lead_intent IS NOT NULL OR lead_verdict IS NOT NULL);
 
--- A judgement of the lead becomes owed (design section 11.1): the flow's
--- intent is kept apart and the deadline set, both from the database's clock.
--- Only once per attempt, and only for a lead that is judged at all; a revised
--- CDR finds declared_lead_intent set and changes nothing.
+-- A judgement of the call becomes owed (design section 11.1): the flow's
+-- intent is kept apart (NONE when it recorded none) and the deadline set, both
+-- from the database's clock. Only once per attempt, whichever rule made it
+-- owed; a revised CDR finds declared_lead_intent set and changes nothing.
 -- name: OweLeadJudgement :one
 UPDATE campaign_attempts
-SET declared_lead_intent = lead_intent, lead_verdict = 'PENDING',
+SET declared_lead_intent = COALESCE(lead_intent, 'NONE'), lead_verdict = 'PENDING',
     lead_judge_deadline_at = now() + sqlc.arg('deadline_sec')::int * interval '1 second'
-WHERE id = $1 AND declared_lead_intent IS NULL AND lead_intent IN ('HIGH', 'MEDIUM')
+WHERE id = $1 AND declared_lead_intent IS NULL
 RETURNING *;
 
 -- The verdict and the lead it leaves, written only while the judgement is
 -- still owed and its deadline has not passed: no row back means too late, and
 -- the verdict is discarded, so the record says what the receiver was sent.
+-- A NULL lead_intent leaves the attempt's lead as it is (a call that declared
+-- none and stays without one holds NULL, not NONE); the cause is written only
+-- with NOT_JUDGED.
 -- name: SettleLeadVerdict :one
 UPDATE campaign_attempts
 SET lead_verdict = sqlc.arg('lead_verdict'), lead_verdict_reason = sqlc.narg('lead_verdict_reason'),
-    lead_intent = sqlc.arg('lead_intent')
+    lead_verdict_cause = sqlc.narg('lead_verdict_cause'),
+    lead_intent = COALESCE(sqlc.narg('lead_intent'), lead_intent)
 WHERE id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
 RETURNING *;
 
 -- A judgement whose deadline passed with no verdict: the lead the flow
--- declared stands, marked as not judged.
+-- declared stands, marked as not judged because the deadline passed.
 -- name: ExpireLeadJudgement :one
 UPDATE campaign_attempts
-SET lead_verdict = 'NOT_JUDGED', lead_verdict_reason = NULL
+SET lead_verdict = 'NOT_JUDGED', lead_verdict_reason = NULL, lead_verdict_cause = 'DEADLINE_PASSED'
 WHERE call_id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at <= now()
 RETURNING *;
 
@@ -181,13 +188,15 @@ WHERE lead_verdict = 'PENDING' AND lead_judge_deadline_at <= now()
 ORDER BY lead_judge_deadline_at
 LIMIT sqlc.arg('row_limit');
 
--- The judgements still owed and still in time, soonest deadline first, for a
--- worker that starts (or looks again) and finds work nobody handed it. The
--- deadline also says when the judgement became owed: LeadJudgeDeadline before.
+-- The judgements still owed and still in time, for a worker that starts (or
+-- looks again) and finds work nobody handed it: a call that declared a HIGH or
+-- MEDIUM lead first, a call judged only for its duration after it, each by
+-- soonest deadline. The deadline also says when the judgement became owed:
+-- LeadJudgeDeadline before.
 -- name: PendingLeadJudgements :many
-SELECT call_id, lead_judge_deadline_at FROM campaign_attempts
+SELECT call_id, declared_lead_intent, lead_judge_deadline_at FROM campaign_attempts
 WHERE lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-ORDER BY lead_judge_deadline_at
+ORDER BY (declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, lead_judge_deadline_at
 LIMIT sqlc.arg('row_limit');
 
 -- A verdict moves the contact's lead only while this attempt is still the

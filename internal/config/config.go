@@ -346,6 +346,18 @@ type Config struct {
 	// lead is not listed is finished as with the judge off. HIGH unless set.
 	LeadJudgeIntents    []string
 	leadJudgeIntentsErr error
+	// LeadJudgeMinDuration (AICC_LEAD_JUDGE_MIN_DURATION) is how long a
+	// campaign call the bot handled alone must have lasted, answer to end, to
+	// be judged whatever lead it declared, including none. Shorter calls are
+	// judged only for a declared lead LeadJudgeIntents lists. 20s unless set;
+	// 0 turns the rule off.
+	LeadJudgeMinDuration    time.Duration
+	leadJudgeMinDurationErr error
+	// LeadJudgeMaxConcurrent (AICC_LEAD_JUDGE_MAX_CONCURRENT) is the most
+	// text-model requests the judge has in flight; the rest wait in order
+	// inside their own deadline. 8 unless set, at least 1.
+	LeadJudgeMaxConcurrent    int
+	leadJudgeMaxConcurrentErr error
 
 	// Recordings. Backend FS keeps files where the switch wrote them;
 	// S3 uploads them to any S3-compatible store and clears the local spool.
@@ -540,6 +552,8 @@ func Load() (Config, error) {
 	outboundHours, outboundHoursErr := ParseOutboundHours(env("AICC_OUTBOUND_HOURS", DefaultOutboundHours))
 	timeZone, timeZoneErr := ParseTimeZone(env("AICC_TIME_ZONE", DefaultTimeZone))
 	leadJudgeIntents, leadJudgeIntentsErr := ParseLeadJudgeIntents(env("AICC_LEAD_JUDGE_INTENTS", DefaultLeadJudgeIntents))
+	leadJudgeMinDuration, leadJudgeMinDurationErr := ParseLeadJudgeMinDuration(env("AICC_LEAD_JUDGE_MIN_DURATION", DefaultLeadJudgeMinDuration))
+	leadJudgeMaxConcurrent, leadJudgeMaxConcurrentErr := ParseLeadJudgeMaxConcurrent(env("AICC_LEAD_JUDGE_MAX_CONCURRENT", DefaultLeadJudgeMaxConcurrent))
 	sessionLimit, sessionPeriod, sessionFrom, sessionErrs := envProviderLimit("SESSION")
 	tokenLimit, tokenPeriod, tokenFrom, tokenErrs := envProviderLimit("TOKEN")
 	c := Config{
@@ -603,6 +617,10 @@ func Load() (Config, error) {
 		IsLeadJudgeEnabled:            envBool("AICC_LEAD_JUDGE_ENABLED", true),
 		LeadJudgeIntents:              leadJudgeIntents,
 		leadJudgeIntentsErr:           leadJudgeIntentsErr,
+		LeadJudgeMinDuration:          leadJudgeMinDuration,
+		leadJudgeMinDurationErr:       leadJudgeMinDurationErr,
+		LeadJudgeMaxConcurrent:        leadJudgeMaxConcurrent,
+		leadJudgeMaxConcurrentErr:     leadJudgeMaxConcurrentErr,
 		IsPostCallTranscribeEnabled:   envBool("AICC_POSTCALL_TRANSCRIBE_ENABLED", false),
 		PostCallTranscribeEndpoint:    env("AICC_POSTCALL_TRANSCRIBE_ENDPOINT", ""),
 		PostCallTranscribeModel:       env("AICC_POSTCALL_TRANSCRIBE_MODEL", "qwen-audio-3.1-asr-flash"),
@@ -870,6 +888,12 @@ func (c Config) validate() error {
 	// too would judge HIGH alone with nothing to say so.
 	if c.leadJudgeIntentsErr != nil {
 		errs = append(errs, c.leadJudgeIntentsErr)
+	}
+	if c.leadJudgeMinDurationErr != nil {
+		errs = append(errs, c.leadJudgeMinDurationErr)
+	}
+	if c.leadJudgeMaxConcurrentErr != nil {
+		errs = append(errs, c.leadJudgeMaxConcurrentErr)
 	}
 	if c.outboundDialFormErr != nil {
 		errs = append(errs, c.outboundDialFormErr)
@@ -1225,6 +1249,41 @@ func ParseLeadJudgeIntents(raw string) ([]string, error) {
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// DefaultLeadJudgeMinDuration is AICC_LEAD_JUDGE_MIN_DURATION when it is
+// unset: a campaign call the bot handled alone that lasted 20 seconds or more
+// is judged whatever lead it declared.
+const DefaultLeadJudgeMinDuration = "20s"
+
+// DefaultLeadJudgeMaxConcurrent is AICC_LEAD_JUDGE_MAX_CONCURRENT when it is
+// unset.
+const DefaultLeadJudgeMaxConcurrent = "8"
+
+// ParseLeadJudgeMinDuration reads AICC_LEAD_JUDGE_MIN_DURATION: a Go duration,
+// 0 for the rule off. A negative value and anything that is not a duration are
+// errors, so a typo never falls back to the default behind the operator's back.
+func ParseLeadJudgeMinDuration(raw string) (time.Duration, error) {
+	const name = "AICC_LEAD_JUDGE_MIN_DURATION"
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a duration; use 0 to turn the rule off, or a Go duration such as 20s", name, raw)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%s=%q is negative; use 0 to turn the rule off, or a Go duration such as 20s", name, raw)
+	}
+	return d, nil
+}
+
+// ParseLeadJudgeMaxConcurrent reads AICC_LEAD_JUDGE_MAX_CONCURRENT: a whole
+// number of at least 1.
+func ParseLeadJudgeMaxConcurrent(raw string) (int, error) {
+	const name = "AICC_LEAD_JUDGE_MAX_CONCURRENT"
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s=%q is not a whole number of at least 1", name, raw)
+	}
+	return n, nil
 }
 
 // DefaultTimeZone is AICC_TIME_ZONE when it is unset.

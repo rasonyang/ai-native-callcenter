@@ -270,7 +270,7 @@ func TestAVerdictAfterTheMarkDoesNotReopenTheContact(t *testing.T) {
 	if got := e.attempt(t, a.CallID); got.Outcome != campaign.OutcomeAnswered || got.LeadVerdict != campaign.VerdictPending {
 		t.Fatalf("attempt = %+v, want ANSWERED with its judgement owed", got)
 	}
-	lead, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictMachine, "a call assistant")
+	lead, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictMachine, "a call assistant", "")
 	if err != nil || !applied {
 		t.Fatalf("ApplyLeadVerdict = %v %v %v", lead, applied, err)
 	}

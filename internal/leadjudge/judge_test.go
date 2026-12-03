@@ -30,6 +30,7 @@ type fakeStore struct {
 	lead    campaign.LeadIntent
 	lines   []store.TranscriptLine
 	reason  string
+	cause   campaign.LeadVerdictCause
 	writes  int
 	reads   int
 	applied chan campaign.LeadVerdict
@@ -61,14 +62,18 @@ func (f *fakeStore) ListTranscript(context.Context, uuid.UUID) ([]store.Transcri
 	return f.lines, nil
 }
 
-func (f *fakeStore) ApplyLeadVerdict(_ context.Context, callID uuid.UUID, v campaign.LeadVerdict, reason string) (campaign.LeadIntent, bool, error) {
+func (f *fakeStore) ApplyLeadVerdict(_ context.Context, callID uuid.UUID, v campaign.LeadVerdict, reason string, cause campaign.LeadVerdictCause) (campaign.LeadIntent, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes++
+	// The store's rule: only NOT_JUDGED has a cause, and it must have one.
+	if (v == campaign.VerdictNotJudged) != cause.IsValid() || (v != campaign.VerdictNotJudged && cause != "") {
+		return "", false, errors.New("verdict and cause do not go together")
+	}
 	if callID != f.j.CallID || f.j.Verdict != campaign.VerdictPending || !time.Now().Before(f.j.DeadlineAt) {
 		return "", false, nil
 	}
-	f.j.Verdict, f.reason = v, reason
+	f.j.Verdict, f.reason, f.cause = v, reason, cause
 	f.lead = campaign.LeadAfterVerdict(f.j.DeclaredLeadIntent, v)
 	f.applied <- v
 	return f.lead, true, nil
@@ -80,7 +85,7 @@ func (f *fakeStore) ExpireLeadJudgements(context.Context, int) ([]uuid.UUID, err
 	if f.j.Verdict != campaign.VerdictPending || time.Now().Before(f.j.DeadlineAt) {
 		return nil, nil
 	}
-	f.j.Verdict = campaign.VerdictNotJudged
+	f.j.Verdict, f.cause = campaign.VerdictNotJudged, campaign.CauseDeadlinePassed
 	f.applied <- campaign.VerdictNotJudged
 	return []uuid.UUID{f.j.CallID}, nil
 }
@@ -606,3 +611,221 @@ func TestTheTranscriptIsReadAfterItSettles(t *testing.T) {
 		t.Errorf("asked %s after the wake, want at least %s", waited, s.settle)
 	}
 }
+
+// The number of requests in flight is the deployment's setting, 8 when unset,
+// and a call judged for its duration alone is covered by the service's rule.
+func TestTheConcurrencyAndTheDurationRuleComeFromTheConfig(t *testing.T) {
+	t.Parallel()
+	if s := New(nil, nil, Config{Intents: bothLeads}, quiet()); s.slots.free != DefaultMaxConcurrent || DefaultMaxConcurrent != 8 {
+		t.Errorf("default concurrency = %d, want 8", s.slots.free)
+	}
+	if s := New(nil, nil, Config{Intents: bothLeads, MaxConcurrent: 3}, quiet()); s.slots.free != 3 {
+		t.Errorf("concurrency = %d, want 3", s.slots.free)
+	}
+	s := New(nil, &fakeLLM{}, Config{Intents: campaign.LeadJudgeIntents{campaign.LeadHigh}, MinDuration: 20 * time.Second}, quiet())
+	if s.MinDuration() != 20*time.Second {
+		t.Errorf("MinDuration = %s, want 20s", s.MinDuration())
+	}
+	if off := New(nil, nil, Config{Intents: bothLeads, MinDuration: 20 * time.Second}, quiet()); off.MinDuration() != 0 {
+		t.Errorf("a service with no model judges calls of %s", off.MinDuration())
+	}
+}
+
+func (f *fakeStore) causeWritten() campaign.LeadVerdictCause {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cause
+}
+
+// A call that matches the intents rule and the duration rule is one
+// judgement: one request, one verdict write, however many paths hand it over.
+func TestACallMatchingBothRulesIsJudgedOnce(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+	st.j.BillSec = 45
+	llm := &fakeLLM{replies: []func(context.Context) (string, error){says(`{"verdict":"CONFIRMED","reason":"Said sign me up."}`)}}
+	s := newTestService(st, llm)
+	s.cfg.MinDuration = 20 * time.Second
+	// The finish hook and two sweeps all hand it over.
+	s.AttemptFinished(campaign.Finished{CallID: st.j.CallID, IsLeadJudgementOwed: true, DeclaredLeadIntent: campaign.LeadHigh})
+	s.sweep()
+	s.sweep()
+	s.Wait()
+	if n := len(llm.requests()); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+	st.mu.Lock()
+	writes := st.writes
+	st.mu.Unlock()
+	if writes != 1 {
+		t.Errorf("%d verdict writes, want 1", writes)
+	}
+	if verdict, lead, _ := st.state(); verdict != campaign.VerdictConfirmed || lead != campaign.LeadHigh {
+		t.Errorf("verdict %s lead %s, want CONFIRMED HIGH", verdict, lead)
+	}
+}
+
+// A call with no declared lead is asked whether the callee agreed, never shown
+// a lead to check; CONFIRMED makes it a MEDIUM lead and nothing else does.
+func TestACallWithNoLeadIsAskedWhetherTheCalleeAgreed(t *testing.T) {
+	t.Parallel()
+	for _, declared := range []campaign.LeadIntent{campaign.LeadNone, campaign.LeadLow, campaign.LeadDoNotCall} {
+		for verdict, want := range map[campaign.LeadVerdict]campaign.LeadIntent{
+			campaign.VerdictConfirmed: campaign.LeadMedium, campaign.VerdictUndecided: declared,
+			campaign.VerdictRefused: declared, campaign.VerdictMachine: declared, campaign.VerdictNoEvidence: declared,
+		} {
+			if declared == campaign.LeadDoNotCall {
+				want = declared
+			}
+			st := newFakeStore(declared, "en", 10*time.Second, acceptedCall...)
+			st.j.BillSec = 30
+			llm := &fakeLLM{replies: []func(context.Context) (string, error){says(`{"verdict":"` + string(verdict) + `","reason":"x"}`)}}
+			s := newTestService(st, llm)
+			s.cfg.Intents, s.cfg.MinDuration = campaign.LeadJudgeIntents{campaign.LeadHigh}, 20*time.Second
+			judgeOnce(t, s, st)
+			got, lead, _ := st.state()
+			if got != verdict || lead != want {
+				t.Errorf("declared %s, model %s: verdict %s lead %s, want %s", declared, verdict, got, lead, want)
+			}
+			reqs := llm.requests()
+			if len(reqs) != 1 || reqs[0].System != systemPromptNoLeadEN ||
+				strings.Contains(reqs[0].User, "intent") || strings.Contains(reqs[0].User, "recorded") {
+				t.Errorf("declared %s: the request is not the no-lead question: %+v", declared, reqs)
+			}
+		}
+	}
+	// A declared lead keeps its own prompt.
+	st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+	llm := &fakeLLM{replies: []func(context.Context) (string, error){says(`{"verdict":"CONFIRMED","reason":"x"}`)}}
+	judgeOnce(t, newTestService(st, llm), st)
+	if reqs := llm.requests(); len(reqs) != 1 || reqs[0].System != systemPromptEN || !strings.Contains(reqs[0].User, "intent: HIGH") {
+		t.Errorf("a declared lead is not asked the declared-lead prompt: %+v", reqs)
+	}
+}
+
+// A rate limit is waited out with backoff while the deadline allows, and is
+// not one of the two tries a failure of any other kind gets.
+func TestARateLimitIsRetriedWhileTheDeadlineAllows(t *testing.T) {
+	t.Parallel()
+	limited := fails(&textllm.RateLimitedError{Message: "slow down"})
+	t.Run("then answered", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){
+			limited, limited, limited, says(`{"verdict":"CONFIRMED","reason":"Said sign me up."}`)}}
+		s := newTestService(st, llm)
+		s.backoff = time.Millisecond
+		judgeOnce(t, s, st)
+		if verdict, _, _ := st.state(); verdict != campaign.VerdictConfirmed || len(llm.requests()) != 4 {
+			t.Errorf("verdict %s after %d requests, want CONFIRMED after 4", verdict, len(llm.requests()))
+		}
+	})
+	t.Run("a failure of another kind after a rate limit still gets its retry", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){
+			limited, fails(errors.New("down")), says(`{"verdict":"REFUSED","reason":"x"}`)}}
+		s := newTestService(st, llm)
+		s.backoff = time.Millisecond
+		judgeOnce(t, s, st)
+		if verdict, _, _ := st.state(); verdict != campaign.VerdictRefused || len(llm.requests()) != 3 {
+			t.Errorf("verdict %s after %d requests, want REFUSED after 3", verdict, len(llm.requests()))
+		}
+	})
+	t.Run("until the deadline leaves no room", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		s := newTestService(st, nil)
+		s.backoff = time.Millisecond
+		third := func(context.Context) (string, error) {
+			s.now = func() time.Time { return st.j.DeadlineAt.Add(-s.margin - retryFloor/2) }
+			return "", &textllm.RateLimitedError{}
+		}
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){limited, limited, third}}
+		s.llm = llm
+		judgeOnce(t, s, st)
+		if n := len(llm.requests()); n != 3 {
+			t.Errorf("%d requests, want 3", n)
+		}
+		if verdict, lead, _ := st.state(); verdict != campaign.VerdictNotJudged || lead != campaign.LeadHigh || st.causeWritten() != campaign.CauseRateLimited {
+			t.Errorf("verdict %s lead %s cause %s, want NOT_JUDGED HIGH RATE_LIMITED", verdict, lead, st.causeWritten())
+		}
+	})
+	t.Run("a Retry-After beyond the deadline is not waited for", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 5*time.Second, acceptedCall...)
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){fails(&textllm.RateLimitedError{RetryAfter: time.Minute})}}
+		judgeOnce(t, newTestService(st, llm), st)
+		if n := len(llm.requests()); n != 1 || st.causeWritten() != campaign.CauseRateLimited {
+			t.Errorf("%d requests, cause %s, want 1 and RATE_LIMITED", n, st.causeWritten())
+		}
+	})
+}
+
+// Every way a job ends NOT_JUDGED says why.
+func TestNotJudgedSaysWhy(t *testing.T) {
+	t.Parallel()
+	t.Run("the model ran out of time", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		s := newTestService(st, &fakeLLM{replies: []func(context.Context) (string, error){hangs}})
+		s.cfg.Timeout = 200 * time.Millisecond
+		judgeOnce(t, s, st)
+		if c := st.causeWritten(); c != campaign.CauseTimedOut {
+			t.Errorf("cause %s, want TIMED_OUT", c)
+		}
+	})
+	t.Run("a transport timeout", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){fails(timeoutError{})}}
+		judgeOnce(t, newTestService(st, llm), st)
+		if c := st.causeWritten(); c != campaign.CauseTimedOut {
+			t.Errorf("cause %s, want TIMED_OUT", c)
+		}
+	})
+	t.Run("a failure or an unusable answer", func(t *testing.T) {
+		t.Parallel()
+		for _, reply := range []func(context.Context) (string, error){says("nonsense"), fails(errors.New("textllm: status 502"))} {
+			st := newFakeStore(campaign.LeadMedium, "en", 10*time.Second, acceptedCall...)
+			judgeOnce(t, newTestService(st, &fakeLLM{replies: []func(context.Context) (string, error){reply}}), st)
+			if c := st.causeWritten(); c != campaign.CauseModelError {
+				t.Errorf("cause %s, want MODEL_ERROR", c)
+			}
+		}
+	})
+	t.Run("no slot before the time ran out", func(t *testing.T) {
+		t.Parallel()
+		st := newFakeStore(campaign.LeadHigh, "en", 10*time.Second, acceptedCall...)
+		llm := &fakeLLM{replies: []func(context.Context) (string, error){says(`{"verdict":"CONFIRMED"}`)}}
+		s := newTestService(st, llm)
+		s.slots = newGate(1)
+		hold, err := s.slots.acquire(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold()
+		s.cfg.Timeout = 200 * time.Millisecond
+		judgeOnce(t, s, st)
+		if c := st.causeWritten(); c != campaign.CauseDeadlinePassed || len(llm.requests()) != 0 {
+			t.Errorf("cause %s after %d requests, want DEADLINE_PASSED after none", c, len(llm.requests()))
+		}
+	})
+	t.Run("the transcript could not be read in time", func(t *testing.T) {
+		t.Parallel()
+		if c := causeOfContext(context.Background()); c != campaign.CauseModelError {
+			t.Errorf("a live context: cause %s, want MODEL_ERROR", c)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if c := causeOfContext(ctx); c != campaign.CauseDeadlinePassed {
+			t.Errorf("an ended context: cause %s, want DEADLINE_PASSED", c)
+		}
+	})
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }

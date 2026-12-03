@@ -87,6 +87,12 @@ type Store struct {
 	// writes what it always did. Read when Ledger and Attempts are built, so
 	// set it before.
 	LeadJudgeIntents campaign.LeadJudgeIntents
+	// LeadJudgeMinDuration (AICC_LEAD_JUDGE_MIN_DURATION) is the billed
+	// duration, answer to end, from which a bot-only campaign call is judged
+	// whatever lead it declared, including none; zero turns the rule off. One
+	// judgement per call: a call that also declared a listed lead is owed it
+	// once. Read when Ledger and Attempts are built, so set it before.
+	LeadJudgeMinDuration time.Duration
 	// FlowPublishRules are the checks a flow must pass, beyond loading, before
 	// this deployment will let it answer a call. They depend on what the
 	// installation runs — which speech provider, today — and the store has no

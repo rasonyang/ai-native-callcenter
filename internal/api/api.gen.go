@@ -382,6 +382,30 @@ func (e CampaignLeadVerdict) Valid() bool {
 	}
 }
 
+// Defines values for CampaignLeadVerdictCause.
+const (
+	CampaignLeadVerdictCauseDEADLINEPASSED CampaignLeadVerdictCause = "DEADLINE_PASSED"
+	CampaignLeadVerdictCauseMODELERROR     CampaignLeadVerdictCause = "MODEL_ERROR"
+	CampaignLeadVerdictCauseRATELIMITED    CampaignLeadVerdictCause = "RATE_LIMITED"
+	CampaignLeadVerdictCauseTIMEDOUT       CampaignLeadVerdictCause = "TIMED_OUT"
+)
+
+// Valid indicates whether the value is a known member of the CampaignLeadVerdictCause enum.
+func (e CampaignLeadVerdictCause) Valid() bool {
+	switch e {
+	case CampaignLeadVerdictCauseDEADLINEPASSED:
+		return true
+	case CampaignLeadVerdictCauseMODELERROR:
+		return true
+	case CampaignLeadVerdictCauseRATELIMITED:
+		return true
+	case CampaignLeadVerdictCauseTIMEDOUT:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CampaignOutcome.
 const (
 	CampaignOutcomeANSWERED        CampaignOutcome = "ANSWERED"
@@ -1590,7 +1614,7 @@ type CDR struct {
 	// CampaignID The campaign this call was placed for. Absent for every other call. Set when the call's record is written (and again when a fuller record replaces it), from the campaign attempt that carries the call's id.
 	CampaignID *openapi_types.UUID `json:"campaignId,omitempty"`
 
-	// DeclaredLeadIntent The lead the flow recorded, before the verdict. Present only when leadVerdict is.
+	// DeclaredLeadIntent The lead the flow recorded, before the verdict, NONE when it recorded none. Present only when leadVerdict is.
 	DeclaredLeadIntent *CampaignLeadIntent `json:"declaredLeadIntent,omitempty"`
 	DID                *string             `json:"did,omitempty"`
 	Disposition        *string             `json:"disposition,omitempty"`
@@ -1610,11 +1634,14 @@ type CDR struct {
 	IsContained bool    `json:"isContained"`
 	Language    *string `json:"language,omitempty"`
 
-	// LeadIntent The lead this campaign call recorded, read from its campaign attempt (CampaignAttempt.leadIntent): after the verdict when the lead was judged. Absent on a call that is no campaign's and on one that recorded no lead.
+	// LeadIntent The lead this campaign call recorded, read from its campaign attempt (CampaignAttempt.leadIntent): after the verdict when the call was judged, so MEDIUM on a call that recorded none and was CONFIRMED. Absent on a call that is no campaign's and on one that holds no lead.
 	LeadIntent *CampaignLeadIntent `json:"leadIntent,omitempty"`
 
-	// LeadVerdict The text model's verdict on the declared lead (CampaignAttempt.leadVerdict). Absent on a call whose lead was not judged. A webhook delivery never carries PENDING: one queued while the verdict is awaited carries NOT_JUDGED and the declared lead, and is replaced by the verdict when it lands in time (webhooks.cdrDelivery).
+	// LeadVerdict The text model's verdict on the call (CampaignAttempt.leadVerdict). Absent on a call that was not judged. A webhook delivery never carries PENDING: one queued while the verdict is awaited carries NOT_JUDGED and the declared lead, and is replaced by the verdict when it lands in time (webhooks.cdrDelivery).
 	LeadVerdict *CampaignLeadVerdict `json:"leadVerdict,omitempty"`
+
+	// LeadVerdictCause Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
+	LeadVerdictCause *CampaignLeadVerdictCause `json:"leadVerdictCause,omitempty"`
 
 	// LeadVerdictReason The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none.
 	LeadVerdictReason *string `json:"leadVerdictReason,omitempty"`
@@ -1839,7 +1866,7 @@ type CampaignAttempt struct {
 	CampaignID openapi_types.UUID `json:"campaignId"`
 	ContactID  openapi_types.UUID `json:"contactId"`
 
-	// DeclaredLeadIntent The lead the flow recorded, as it was before the verdict. Present only when leadVerdict is.
+	// DeclaredLeadIntent The lead the flow recorded, as it was before the verdict, NONE when it recorded none. Present only when leadVerdict is. A call whose declaredLeadIntent is NONE and whose leadIntent is MEDIUM carries a lead the judge created.
 	DeclaredLeadIntent *CampaignLeadIntent `json:"declaredLeadIntent,omitempty"`
 
 	// FinishedAt Absent while DIALING. startedAt is the application's clock when the attempt was written and finishedAt the switch's stamp of the call's end (the application's clock for a call that never made a channel), so the two can disagree by the hosts' clock difference, but finishedAt is never reported earlier than startedAt.
@@ -1857,8 +1884,11 @@ type CampaignAttempt struct {
 	LeadIntent *CampaignLeadIntent `json:"leadIntent,omitempty"`
 	LeadNotes  *string             `json:"leadNotes,omitempty"`
 
-	// LeadVerdict The text model's verdict on the declared lead. Absent on an attempt whose lead was not judged.
+	// LeadVerdict The text model's verdict on the call. Absent on an attempt that was not judged.
 	LeadVerdict *CampaignLeadVerdict `json:"leadVerdict,omitempty"`
+
+	// LeadVerdictCause Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
+	LeadVerdictCause *CampaignLeadVerdictCause `json:"leadVerdictCause,omitempty"`
 
 	// LeadVerdictReason The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none.
 	LeadVerdictReason *string `json:"leadVerdictReason,omitempty"`
@@ -2059,16 +2089,24 @@ type CampaignLeadIntentCount struct {
 	LeadIntent CampaignLeadIntent `json:"leadIntent"`
 }
 
-// CampaignLeadVerdict What the platform's text model said, after a campaign call ended, about the lead the flow recorded. Only a call the bot handled alone that recorded a HIGH or MEDIUM lead is judged, and only on a deployment with a text model configured; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.
+// CampaignLeadVerdict What the platform's text model said, after a campaign call ended, about the lead the flow recorded or, for a call that recorded none, about whether the callee agreed to the offer. Only a call the bot handled alone is judged, and only on a deployment with a text model configured: a call that recorded a lead the deployment judges (HIGH, MEDIUM or both, by configuration), and a call that lasted at least the deployment's minimum duration (20 seconds unless configured, off at 0) whatever lead it recorded, including none; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.
 //
 // - PENDING: the call has ended and the verdict is awaited, for at most 30 seconds.
-// - CONFIRMED: a callee line states acceptance of the offer in plain words. The declared lead stands.
-// - UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays.
-// - REFUSED: the callee declined, put it off, or agreed and took it back. The lead becomes NONE.
-// - MACHINE: a voicemail prompt, a call assistant (also one that plays the customer and never says what it is), an IVR or a carrier announcement answered. The lead becomes NONE.
-// - NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. The lead becomes NONE.
-// - NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands.
+// - CONFIRMED: a callee line states acceptance of the offer in plain words. A declared HIGH or MEDIUM stands; a call that declared no HIGH or MEDIUM lead (none, LOW or NONE) gets a MEDIUM lead, with declaredLeadIntent keeping what the flow recorded. The judge never creates HIGH.
+// - UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays; a call with no HIGH or MEDIUM lead stays as it was.
+// - REFUSED: the callee declined, put it off, or agreed and took it back. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - MACHINE: a voicemail prompt, a call assistant (also one that plays the customer and never says what it is), an IVR or a carrier announcement answered. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands, and a call that declared none stays without a lead. leadVerdictCause says why.
 type CampaignLeadVerdict string
+
+// CampaignLeadVerdictCause Why a campaign call's verdict is NOT_JUDGED.
+//
+// - RATE_LIMITED: the text model answered that its rate limit was reached, and the call's deadline left no room to try again.
+// - TIMED_OUT: the text model did not answer in time.
+// - MODEL_ERROR: the text model failed or answered something unusable.
+// - DEADLINE_PASSED: the call's deadline passed before a verdict was reached, for instance while it waited for a free request. Absent on a call judged before this was recorded.
+type CampaignLeadVerdictCause string
 
 // CampaignList defines model for CampaignList.
 type CampaignList struct {

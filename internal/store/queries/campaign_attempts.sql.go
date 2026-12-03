@@ -69,9 +69,10 @@ func (q *Queries) CallHasRealCDR(ctx context.Context, callID uuid.UUID) (bool, e
 }
 
 const campaignLeadsOfCalls = `-- name: CampaignLeadsOfCalls :many
-SELECT call_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason
+SELECT call_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_verdict_cause
 FROM campaign_attempts
-WHERE call_id = ANY ($1::uuid[]) AND lead_intent IS NOT NULL
+WHERE call_id = ANY ($1::uuid[])
+  AND (lead_intent IS NOT NULL OR lead_verdict IS NOT NULL)
 `
 
 type CampaignLeadsOfCallsRow struct {
@@ -80,9 +81,12 @@ type CampaignLeadsOfCallsRow struct {
 	DeclaredLeadIntent *string   `json:"declaredLeadIntent"`
 	LeadVerdict        *string   `json:"leadVerdict"`
 	LeadVerdictReason  *string   `json:"leadVerdictReason"`
+	LeadVerdictCause   *string   `json:"leadVerdictCause"`
 }
 
-// The lead of each of these calls that recorded one, for the ledger's reads.
+// The lead of each of these calls that holds one or was judged, for the
+// ledger's reads: a judged call that declared none and was not confirmed holds
+// no lead and still carries its verdict.
 func (q *Queries) CampaignLeadsOfCalls(ctx context.Context, callIds []uuid.UUID) ([]CampaignLeadsOfCallsRow, error) {
 	rows, err := q.db.Query(ctx, campaignLeadsOfCalls, callIds)
 	if err != nil {
@@ -98,6 +102,7 @@ func (q *Queries) CampaignLeadsOfCalls(ctx context.Context, callIds []uuid.UUID)
 			&i.DeclaredLeadIntent,
 			&i.LeadVerdict,
 			&i.LeadVerdictReason,
+			&i.LeadVerdictCause,
 		); err != nil {
 			return nil, err
 		}
@@ -111,7 +116,7 @@ func (q *Queries) CampaignLeadsOfCalls(ctx context.Context, callIds []uuid.UUID)
 
 const campaignOfCall = `-- name: CampaignOfCall :one
 SELECT campaign_id, lead_intent, declared_lead_intent, lead_verdict, lead_verdict_reason,
-       lead_judge_deadline_at
+       lead_verdict_cause, lead_judge_deadline_at
 FROM campaign_attempts WHERE call_id = $1
 `
 
@@ -121,6 +126,7 @@ type CampaignOfCallRow struct {
 	DeclaredLeadIntent  *string            `json:"declaredLeadIntent"`
 	LeadVerdict         *string            `json:"leadVerdict"`
 	LeadVerdictReason   *string            `json:"leadVerdictReason"`
+	LeadVerdictCause    *string            `json:"leadVerdictCause"`
 	LeadJudgeDeadlineAt pgtype.Timestamptz `json:"leadJudgeDeadlineAt"`
 }
 
@@ -137,6 +143,7 @@ func (q *Queries) CampaignOfCall(ctx context.Context, callID uuid.UUID) (Campaig
 		&i.DeclaredLeadIntent,
 		&i.LeadVerdict,
 		&i.LeadVerdictReason,
+		&i.LeadVerdictCause,
 		&i.LeadJudgeDeadlineAt,
 	)
 	return i, err
@@ -186,13 +193,13 @@ func (q *Queries) DeleteDialingAttempt(ctx context.Context, callID uuid.UUID) (u
 
 const expireLeadJudgement = `-- name: ExpireLeadJudgement :one
 UPDATE campaign_attempts
-SET lead_verdict = 'NOT_JUDGED', lead_verdict_reason = NULL
+SET lead_verdict = 'NOT_JUDGED', lead_verdict_reason = NULL, lead_verdict_cause = 'DEADLINE_PASSED'
 WHERE call_id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at <= now()
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
 `
 
 // A judgement whose deadline passed with no verdict: the lead the flow
-// declared stands, marked as not judged.
+// declared stands, marked as not judged because the deadline passed.
 func (q *Queries) ExpireLeadJudgement(ctx context.Context, callID uuid.UUID) (CampaignAttempt, error) {
 	row := q.db.QueryRow(ctx, expireLeadJudgement, callID)
 	var i CampaignAttempt
@@ -219,6 +226,7 @@ func (q *Queries) ExpireLeadJudgement(ctx context.Context, callID uuid.UUID) (Ca
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }
@@ -289,7 +297,7 @@ func (q *Queries) FinishCampaignAttempt(ctx context.Context, arg FinishCampaignA
 }
 
 const getAttemptByCall = `-- name: GetAttemptByCall :one
-SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status FROM campaign_attempts WHERE call_id = $1
+SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause FROM campaign_attempts WHERE call_id = $1
 `
 
 func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (CampaignAttempt, error) {
@@ -318,6 +326,7 @@ func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (Campa
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }
@@ -357,7 +366,7 @@ INSERT INTO campaign_attempts (id, campaign_id, campaign_contact_id, number_e164
                                call_id, leg_id, started_at, is_test_number)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         EXISTS (SELECT 1 FROM test_numbers t WHERE t.number_e164 = $4))
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
 `
 
 type InsertCampaignAttemptParams struct {
@@ -406,12 +415,13 @@ func (q *Queries) InsertCampaignAttempt(ctx context.Context, arg InsertCampaignA
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }
 
 const lockAttemptByCall = `-- name: LockAttemptByCall :one
-SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status FROM campaign_attempts WHERE call_id = $1 FOR UPDATE
+SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause FROM campaign_attempts WHERE call_id = $1 FOR UPDATE
 `
 
 // The finish routine's lock. A CDR and a standalone finish for one call
@@ -442,6 +452,7 @@ func (q *Queries) LockAttemptByCall(ctx context.Context, callID uuid.UUID) (Camp
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }
@@ -501,10 +512,10 @@ func (q *Queries) MakeContactDue(ctx context.Context, arg MakeContactDueParams) 
 
 const oweLeadJudgement = `-- name: OweLeadJudgement :one
 UPDATE campaign_attempts
-SET declared_lead_intent = lead_intent, lead_verdict = 'PENDING',
+SET declared_lead_intent = COALESCE(lead_intent, 'NONE'), lead_verdict = 'PENDING',
     lead_judge_deadline_at = now() + $2::int * interval '1 second'
-WHERE id = $1 AND declared_lead_intent IS NULL AND lead_intent IN ('HIGH', 'MEDIUM')
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status
+WHERE id = $1 AND declared_lead_intent IS NULL
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
 `
 
 type OweLeadJudgementParams struct {
@@ -512,10 +523,10 @@ type OweLeadJudgementParams struct {
 	DeadlineSec int32     `json:"deadlineSec"`
 }
 
-// A judgement of the lead becomes owed (design section 11.1): the flow's
-// intent is kept apart and the deadline set, both from the database's clock.
-// Only once per attempt, and only for a lead that is judged at all; a revised
-// CDR finds declared_lead_intent set and changes nothing.
+// A judgement of the call becomes owed (design section 11.1): the flow's
+// intent is kept apart (NONE when it recorded none) and the deadline set, both
+// from the database's clock. Only once per attempt, whichever rule made it
+// owed; a revised CDR finds declared_lead_intent set and changes nothing.
 func (q *Queries) OweLeadJudgement(ctx context.Context, arg OweLeadJudgementParams) (CampaignAttempt, error) {
 	row := q.db.QueryRow(ctx, oweLeadJudgement, arg.ID, arg.DeadlineSec)
 	var i CampaignAttempt
@@ -542,25 +553,29 @@ func (q *Queries) OweLeadJudgement(ctx context.Context, arg OweLeadJudgementPara
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }
 
 const pendingLeadJudgements = `-- name: PendingLeadJudgements :many
-SELECT call_id, lead_judge_deadline_at FROM campaign_attempts
+SELECT call_id, declared_lead_intent, lead_judge_deadline_at FROM campaign_attempts
 WHERE lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-ORDER BY lead_judge_deadline_at
+ORDER BY (declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, lead_judge_deadline_at
 LIMIT $1
 `
 
 type PendingLeadJudgementsRow struct {
 	CallID              uuid.UUID          `json:"callId"`
+	DeclaredLeadIntent  *string            `json:"declaredLeadIntent"`
 	LeadJudgeDeadlineAt pgtype.Timestamptz `json:"leadJudgeDeadlineAt"`
 }
 
-// The judgements still owed and still in time, soonest deadline first, for a
-// worker that starts (or looks again) and finds work nobody handed it. The
-// deadline also says when the judgement became owed: LeadJudgeDeadline before.
+// The judgements still owed and still in time, for a worker that starts (or
+// looks again) and finds work nobody handed it: a call that declared a HIGH or
+// MEDIUM lead first, a call judged only for its duration after it, each by
+// soonest deadline. The deadline also says when the judgement became owed:
+// LeadJudgeDeadline before.
 func (q *Queries) PendingLeadJudgements(ctx context.Context, rowLimit int32) ([]PendingLeadJudgementsRow, error) {
 	rows, err := q.db.Query(ctx, pendingLeadJudgements, rowLimit)
 	if err != nil {
@@ -570,7 +585,7 @@ func (q *Queries) PendingLeadJudgements(ctx context.Context, rowLimit int32) ([]
 	items := []PendingLeadJudgementsRow{}
 	for rows.Next() {
 		var i PendingLeadJudgementsRow
-		if err := rows.Scan(&i.CallID, &i.LeadJudgeDeadlineAt); err != nil {
+		if err := rows.Scan(&i.CallID, &i.DeclaredLeadIntent, &i.LeadJudgeDeadlineAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -730,26 +745,32 @@ func (q *Queries) SettleCampaignContact(ctx context.Context, arg SettleCampaignC
 const settleLeadVerdict = `-- name: SettleLeadVerdict :one
 UPDATE campaign_attempts
 SET lead_verdict = $2, lead_verdict_reason = $3,
-    lead_intent = $4
+    lead_verdict_cause = $4,
+    lead_intent = COALESCE($5, lead_intent)
 WHERE id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
 `
 
 type SettleLeadVerdictParams struct {
 	ID                uuid.UUID `json:"id"`
 	LeadVerdict       *string   `json:"leadVerdict"`
 	LeadVerdictReason *string   `json:"leadVerdictReason"`
+	LeadVerdictCause  *string   `json:"leadVerdictCause"`
 	LeadIntent        *string   `json:"leadIntent"`
 }
 
 // The verdict and the lead it leaves, written only while the judgement is
 // still owed and its deadline has not passed: no row back means too late, and
 // the verdict is discarded, so the record says what the receiver was sent.
+// A NULL lead_intent leaves the attempt's lead as it is (a call that declared
+// none and stays without one holds NULL, not NONE); the cause is written only
+// with NOT_JUDGED.
 func (q *Queries) SettleLeadVerdict(ctx context.Context, arg SettleLeadVerdictParams) (CampaignAttempt, error) {
 	row := q.db.QueryRow(ctx, settleLeadVerdict,
 		arg.ID,
 		arg.LeadVerdict,
 		arg.LeadVerdictReason,
+		arg.LeadVerdictCause,
 		arg.LeadIntent,
 	)
 	var i CampaignAttempt
@@ -776,6 +797,7 @@ func (q *Queries) SettleLeadVerdict(ctx context.Context, arg SettleLeadVerdictPa
 		&i.LeadVerdictReason,
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
+		&i.LeadVerdictCause,
 	)
 	return i, err
 }

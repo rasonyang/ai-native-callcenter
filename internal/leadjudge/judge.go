@@ -24,7 +24,9 @@ package leadjudge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -49,7 +51,9 @@ const (
 	// AICC_TEXT_LLM_CONTEXT_CHARS.
 	DefaultTimeout     = 20 * time.Second
 	DefaultBudgetChars = 24000
-	maxConcurrent      = 8
+	// DefaultMaxConcurrent applies when Config leaves MaxConcurrent zero; the
+	// deployment's is AICC_LEAD_JUDGE_MAX_CONCURRENT.
+	DefaultMaxConcurrent = 8
 	// scanEvery is the crash-safety tick: owed judgements nobody handed the
 	// service are picked up, and those past their deadline settled.
 	scanEvery = 5 * time.Second
@@ -59,6 +63,11 @@ const (
 	writeMargin = time.Second
 	// retryFloor is the least time before the deadline a retry is worth.
 	retryFloor = time.Second
+	// rateLimitBackoff is the first wait after the text model answers that
+	// its rate limit was reached; it doubles up to rateLimitBackoffCap. A
+	// Retry-After the model sends replaces it.
+	rateLimitBackoff    = 500 * time.Millisecond
+	rateLimitBackoffCap = 4 * time.Second
 	// writeTimeout bounds the write of a verdict, which runs on a context of
 	// its own because the job's may be spent; the deadline is the database's
 	// to judge.
@@ -69,7 +78,7 @@ const (
 type Store interface {
 	LeadJudgement(ctx context.Context, callID uuid.UUID) (store.LeadJudgement, error)
 	ListTranscript(ctx context.Context, callID uuid.UUID) ([]store.TranscriptLine, error)
-	ApplyLeadVerdict(ctx context.Context, callID uuid.UUID, verdict campaign.LeadVerdict, reason string) (campaign.LeadIntent, bool, error)
+	ApplyLeadVerdict(ctx context.Context, callID uuid.UUID, verdict campaign.LeadVerdict, reason string, cause campaign.LeadVerdictCause) (campaign.LeadIntent, bool, error)
 	ExpireLeadJudgements(ctx context.Context, limit int) ([]uuid.UUID, error)
 	PendingLeadJudgements(ctx context.Context, limit int) ([]store.PendingLeadJudgement, error)
 }
@@ -87,6 +96,12 @@ type Config struct {
 	// only a run with a wider list can have left, is settled NOT_JUDGED
 	// without a request. Empty, nothing is judged.
 	Intents campaign.LeadJudgeIntents
+	// MinDuration (AICC_LEAD_JUDGE_MIN_DURATION) is the billed duration from
+	// which a call is judged whatever it declared; zero turns the rule off.
+	MinDuration time.Duration
+	// MaxConcurrent (AICC_LEAD_JUDGE_MAX_CONCURRENT) is the most requests in
+	// flight; DefaultMaxConcurrent when zero.
+	MaxConcurrent int
 }
 
 // Service runs the judgements.
@@ -102,11 +117,13 @@ type Service struct {
 	margin    time.Duration
 	scanEvery time.Duration
 
-	slots chan struct{}
-	ctx   context.Context
-	stop  context.CancelFunc
-	loop  sync.WaitGroup
-	jobs  sync.WaitGroup
+	// backoff is the first wait after a rate limit, replaced by tests.
+	backoff time.Duration
+	slots   *gate
+	ctx     context.Context
+	stop    context.CancelFunc
+	loop    sync.WaitGroup
+	jobs    sync.WaitGroup
 
 	mu       sync.Mutex
 	stopped  bool
@@ -124,6 +141,9 @@ func New(st Store, llm textllm.Client, cfg Config, log *slog.Logger) *Service {
 	if cfg.BudgetChars <= 0 {
 		cfg.BudgetChars = DefaultBudgetChars
 	}
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = DefaultMaxConcurrent
+	}
 	if log == nil {
 		log = slog.Default()
 	}
@@ -131,14 +151,22 @@ func New(st Store, llm textllm.Client, cfg Config, log *slog.Logger) *Service {
 	return &Service{
 		store: st, llm: llm, cfg: cfg, log: log,
 		now: time.Now, settle: Settle, margin: writeMargin, scanEvery: scanEvery,
-		slots: make(chan struct{}, maxConcurrent), ctx: ctx, stop: stop,
+		backoff: rateLimitBackoff, slots: newGate(cfg.MaxConcurrent), ctx: ctx, stop: stop,
 		inflight: map[uuid.UUID]struct{}{},
 	}
 }
 
 // IsJudging reports whether the service has a text model to judge with and a
-// lead to judge.
-func (s *Service) IsJudging() bool { return s != nil && s.llm != nil && len(s.cfg.Intents) > 0 }
+// call to judge: a declared lead in its list, or a duration from which every
+// call is read.
+func (s *Service) IsJudging() bool {
+	return s != nil && s.llm != nil && s.rule().IsOn()
+}
+
+// rule is when a call is owed a judgement.
+func (s *Service) rule() campaign.LeadJudgeRule {
+	return campaign.LeadJudgeRule{Intents: s.cfg.Intents, MinDuration: s.cfg.MinDuration}
+}
 
 // JudgedIntents are the declared leads the service judges, none when it does
 // not judge. The store marks a judgement owed only for these
@@ -148,6 +176,16 @@ func (s *Service) JudgedIntents() campaign.LeadJudgeIntents {
 		return nil
 	}
 	return slices.Clone(s.cfg.Intents)
+}
+
+// MinDuration is the billed duration from which the service judges a call
+// whatever it declared, zero when it does not judge or the rule is off
+// (store.Store.LeadJudgeMinDuration).
+func (s *Service) MinDuration() time.Duration {
+	if !s.IsJudging() {
+		return 0
+	}
+	return s.cfg.MinDuration
 }
 
 // Start sweeps once (settling expired judgements and picking up owed ones),
@@ -218,8 +256,9 @@ func (s *Service) sweep() {
 	}
 	for _, callID := range expired {
 		obs.RecordLeadVerdict(string(campaign.VerdictNotJudged))
+		obs.RecordLeadNotJudged(string(campaign.CauseDeadlinePassed))
 		s.log.Info("campaign lead not judged before its deadline; the declared lead stands",
-			"callId", callID, "verdict", campaign.VerdictNotJudged)
+			"callId", callID, "verdict", campaign.VerdictNotJudged, "cause", campaign.CauseDeadlinePassed)
 	}
 	if s.llm == nil {
 		return
@@ -286,14 +325,17 @@ func (s *Service) run(callID uuid.UUID, readAt time.Time) {
 	if j.Verdict != campaign.VerdictPending {
 		return
 	}
-	if !s.cfg.Intents.IsJudged(j.DeclaredLeadIntent) {
-		// A judgement owed by a run that judged this lead is settled here, at
+	if !s.rule().IsOwed(j.DeclaredLeadIntent, j.BillSec) {
+		// A judgement owed by a run that judged this call is settled here, at
 		// once and with no request, as a model that gave no answer would
 		// leave it: the declared lead stands and the held delivery goes out
-		// now. Only a restart that narrowed AICC_LEAD_JUDGE_INTENTS gets here.
-		log.Info("campaign lead not judged: AICC_LEAD_JUDGE_INTENTS no longer lists its declared lead",
+		// now. Only a restart that narrowed AICC_LEAD_JUDGE_INTENTS or raised
+		// AICC_LEAD_JUDGE_MIN_DURATION gets here.
+		log.Info("campaign lead not judged: the judge's rules no longer cover this call",
 			"declaredLeadIntent", j.DeclaredLeadIntent, "intents", s.cfg.Intents)
-		s.write(log, j, campaign.VerdictNotJudged, "", 0)
+		// No request was made and the judge did not get to the call in the
+		// terms its owner set: the closest of the four causes is the deadline.
+		s.write(log, j, outcome{verdict: campaign.VerdictNotJudged, cause: campaign.CauseDeadlinePassed})
 		return
 	}
 
@@ -302,7 +344,7 @@ func (s *Service) run(callID uuid.UUID, readAt time.Time) {
 	ctx, cancelJob := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancelJob()
 
-	verdict, reason, requests := campaign.VerdictNotJudged, "", 0
+	out := outcome{verdict: campaign.VerdictNotJudged, cause: campaign.CauseDeadlinePassed}
 	if wait := readAt.Sub(s.now()); wait > 0 {
 		timer := time.NewTimer(wait)
 		select {
@@ -312,54 +354,83 @@ func (s *Service) run(callID uuid.UUID, readAt time.Time) {
 		timer.Stop()
 	}
 	if ctx.Err() == nil {
-		verdict, reason, requests = s.decide(ctx, log, j)
+		out = s.judgeCall(ctx, log, j)
 	}
 	if s.ctx.Err() != nil {
 		// Stopping: leave it owed for the next start or the deadline.
 		return
 	}
-	s.write(log, j, verdict, reason, requests)
+	s.write(log, j, out)
+}
+
+// outcome is what a job decided: the verdict, its reason, the requests it
+// took, and for NOT_JUDGED why.
+type outcome struct {
+	verdict  campaign.LeadVerdict
+	reason   string
+	requests int
+	cause    campaign.LeadVerdictCause
+}
+
+// notJudged is a NOT_JUDGED outcome with its cause.
+func notJudged(cause campaign.LeadVerdictCause, requests int) outcome {
+	return outcome{verdict: campaign.VerdictNotJudged, cause: cause, requests: requests}
 }
 
 // write applies a verdict to the judgement and logs what it left.
-func (s *Service) write(log *slog.Logger, j store.LeadJudgement, verdict campaign.LeadVerdict, reason string, requests int) {
+func (s *Service) write(log *slog.Logger, j store.LeadJudgement, o outcome) {
 	wctx, cancelWrite := context.WithTimeout(s.ctx, writeTimeout)
 	defer cancelWrite()
-	lead, applied, err := s.store.ApplyLeadVerdict(wctx, j.CallID, verdict, reason)
+	lead, applied, err := s.store.ApplyLeadVerdict(wctx, j.CallID, o.verdict, o.reason, o.cause)
 	if err != nil {
-		log.Error("campaign lead judgement failed", "stage", "write the verdict", "verdict", verdict, "error", err)
+		log.Error("campaign lead judgement failed", "stage", "write the verdict", "verdict", o.verdict, "cause", o.cause, "error", err)
 		return
 	}
 	if !applied {
 		log.Info("campaign lead verdict discarded: the judgement was settled or its deadline passed",
-			"verdict", verdict, "requests", requests)
+			"verdict", o.verdict, "cause", o.cause, "requests", o.requests)
 		return
 	}
-	obs.RecordLeadVerdict(string(verdict))
-	log.Info("campaign lead judged", "verdict", verdict, "declaredLeadIntent", j.DeclaredLeadIntent,
-		"leadIntent", lead, "requests", requests)
+	obs.RecordLeadVerdict(string(o.verdict))
+	if o.verdict == campaign.VerdictNotJudged {
+		obs.RecordLeadNotJudged(string(o.cause))
+	}
+	log.Info("campaign lead judged", "verdict", o.verdict, "cause", o.cause, "declaredLeadIntent", j.DeclaredLeadIntent,
+		"leadIntent", lead, "requests", o.requests)
 }
 
-// decide reads the transcript and asks the model, at most twice. Some calls
-// are decided in code, without a request: one with no callee line, or only
-// greetings and acknowledgement sounds from the callee, is NO_EVIDENCE; one
-// whose callee said the same long sentence again in a later turn is MACHINE,
-// and then one whose callee's turns have a call assistant's shape (a run of
-// long question turns with no short reply after the greeting) is MACHINE too.
-// Every failure is NOT_JUDGED.
+// decide is judgeCall without its cause.
 func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudgement) (campaign.LeadVerdict, string, int) {
+	o := s.judgeCall(ctx, log, j)
+	return o.verdict, o.reason, o.requests
+}
+
+// judgeCall reads the transcript and asks the model. Some calls are decided in
+// code, without a request: one with no callee line, or only greetings and
+// acknowledgement sounds from the callee, is NO_EVIDENCE; one whose callee said
+// the same long sentence again in a later turn is MACHINE, and then one whose
+// callee's turns have a call assistant's shape (a run of long question turns
+// with no short reply after the greeting) is MACHINE too. Every failure is
+// NOT_JUDGED, with the cause it is counted under:
+//
+//	reading the transcript, building the prompt   MODEL_ERROR (DEADLINE_PASSED if the context ended)
+//	no slot, or no time for a request             DEADLINE_PASSED
+//	a request that ran out of time                TIMED_OUT
+//	rate limited until the time ran out           RATE_LIMITED
+//	any other failure, an unusable answer         MODEL_ERROR
+func (s *Service) judgeCall(ctx context.Context, log *slog.Logger, j store.LeadJudgement) outcome {
 	lines, err := s.store.ListTranscript(ctx, j.CallID)
 	if err != nil {
 		log.Error("campaign lead judgement failed", "stage", "read the transcript", "error", err)
-		return campaign.VerdictNotJudged, "", 0
+		return notJudged(causeOfContext(ctx), 0)
 	}
 	in := inputOf(lines)
 	lang := languageOf(j.Language, in)
 	if !hasCallee(in) {
-		return campaign.VerdictNoEvidence, noCalleeReason(lang), 0
+		return outcome{verdict: campaign.VerdictNoEvidence, reason: noCalleeReason(lang)}
 	}
 	if saysOnlySounds(in) {
-		return campaign.VerdictNoEvidence, onlySoundsReason(lang), 0
+		return outcome{verdict: campaign.VerdictNoEvidence, reason: onlySoundsReason(lang)}
 	}
 	turns := calleeTurns(in, lang)
 	if times, length := repetition(turns); times >= 2 {
@@ -367,7 +438,7 @@ func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudg
 		// sentence again; a person on a phone does not.
 		log.Info("campaign lead decided in code: the callee said a long sentence again word for word",
 			"times", times, "sentenceLength", length, "minRepeatedLength", minRepeatedRunes)
-		return campaign.VerdictMachine, repetitionReason(lang, times), 0
+		return outcome{verdict: campaign.VerdictMachine, reason: repetitionReason(lang, times)}
 	}
 	if ok, t, q, m, short := hasAssistantShape(turns, lang); ok {
 		// A person who asks many questions answers in short turns somewhere.
@@ -375,27 +446,30 @@ func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudg
 			"turns", t, "questions", q, "medianTurn", m, "shortRepliesAfterGreeting", short,
 			"minTurns", minShapeTurns, "minQuestions", minShapeQuestions, "minMedianTurn", minShapeMedian,
 			"maxShortReplies", maxShapeShortReplies)
-		return campaign.VerdictMachine, shapeReason(lang, t, q, m, short), 0
+		return outcome{verdict: campaign.VerdictMachine, reason: shapeReason(lang, t, q, m, short)}
 	}
 	facts := factsOf(turns, lang, j.BotSec)
 	system, user, ok := render(in, facts, j.DeclaredLeadIntent, j.LeadNotes, lang, s.cfg.BudgetChars)
 	if !ok {
 		log.Error("campaign lead judgement failed", "stage", "build the prompt",
 			"error", "the transcript does not fit the prompt budget", "budgetChars", s.cfg.BudgetChars)
-		return campaign.VerdictNotJudged, "", 0
+		return notJudged(campaign.CauseModelError, 0)
 	}
 
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
-		log.Error("campaign lead judgement failed", "stage", "wait for a slot", "error", ctx.Err())
-		return campaign.VerdictNotJudged, "", 0
+	// A call whose flow declared a lead goes before one read for its duration.
+	release, err := s.slots.acquire(ctx, hasDeclaredLead(j.DeclaredLeadIntent))
+	if err != nil {
+		log.Warn("campaign lead judgement failed", "stage", "wait for a slot", "error", err)
+		return notJudged(campaign.CauseDeadlinePassed, 0)
 	}
+	defer release()
 
-	requests := 0
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 && !s.hasTimeForRetry(ctx) {
+	// Two requests for a failure of any kind but a rate limit; a rate limit is
+	// waited out, with backoff, for as long as the context leaves room.
+	requests, failures, backoff := 0, 0, s.backoff
+	last := campaign.CauseDeadlinePassed
+	for failures < 2 {
+		if requests > 0 && !s.hasTimeForRetry(ctx) {
 			break
 		}
 		requests++
@@ -403,18 +477,71 @@ func (s *Service) decide(ctx context.Context, log *slog.Logger, j store.LeadJudg
 		if err == nil {
 			verdict, reason, perr := parseAnswer(answer)
 			if perr == nil {
-				return verdict, reason, requests
+				return outcome{verdict: verdict, reason: reason, requests: requests}
 			}
 			err = perr
 			log.Warn("campaign lead judgement: invalid answer", "attempt", requests, "error", err)
 		} else {
 			log.Warn("campaign lead judgement: the text model failed", "attempt", requests, "error", err)
 		}
+		last = causeOfFailure(err)
+		if last == campaign.CauseRateLimited {
+			wait := backoff
+			var rl *textllm.RateLimitedError
+			if errors.As(err, &rl) && rl.RetryAfter > 0 {
+				wait = rl.RetryAfter
+			}
+			if !s.waitFor(ctx, wait) {
+				break
+			}
+			backoff = min(backoff*2, rateLimitBackoffCap)
+			continue
+		}
+		failures++
 	}
-	return campaign.VerdictNotJudged, "", requests
+	return notJudged(last, requests)
 }
 
-// hasTimeForRetry reports whether the job's context leaves room for a second
+// waitFor sleeps d and reports whether it did, which it does not when the
+// context leaves less than d plus retryFloor, or ends meanwhile: a retry that
+// could not finish is not made.
+func (s *Service) waitFor(ctx context.Context, d time.Duration) bool {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Sub(s.now()) < d+retryFloor {
+		return false
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// causeOfFailure is the NOT_JUDGED cause of a failed request or an unusable
+// answer.
+func causeOfFailure(err error) campaign.LeadVerdictCause {
+	var ne net.Error
+	switch {
+	case errors.Is(err, textllm.ErrRateLimited):
+		return campaign.CauseRateLimited
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return campaign.CauseTimedOut
+	}
+	return campaign.CauseModelError
+}
+
+// causeOfContext is the cause of a job that failed at a step that makes no
+// request: the deadline when its context ended, else a failure.
+func causeOfContext(ctx context.Context) campaign.LeadVerdictCause {
+	if ctx.Err() != nil {
+		return campaign.CauseDeadlinePassed
+	}
+	return campaign.CauseModelError
+}
+
+// hasTimeForRetry reports whether the job's context leaves room for another
 // request.
 func (s *Service) hasTimeForRetry(ctx context.Context) bool {
 	if ctx.Err() != nil {

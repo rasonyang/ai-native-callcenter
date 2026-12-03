@@ -35,6 +35,27 @@ func TestEveryLeadVerdictIsOneTheContractNames(t *testing.T) {
 	}
 }
 
+// The cause vocabulary the store writes and the contract's
+// CampaignLeadVerdictCause enum stay in step, both ways.
+func TestEveryLeadVerdictCauseIsOneTheContractNames(t *testing.T) {
+	t.Parallel()
+	known := map[string]bool{}
+	for _, c := range campaign.AllLeadVerdictCauses() {
+		known[string(c)] = true
+		if !api.CampaignLeadVerdictCause(c).Valid() {
+			t.Errorf("the store can record %s, which the contract's CampaignLeadVerdictCause does not name", c)
+		}
+	}
+	for _, promised := range []api.CampaignLeadVerdictCause{
+		api.CampaignLeadVerdictCauseRATELIMITED, api.CampaignLeadVerdictCauseTIMEDOUT,
+		api.CampaignLeadVerdictCauseMODELERROR, api.CampaignLeadVerdictCauseDEADLINEPASSED,
+	} {
+		if !known[string(promised)] {
+			t.Errorf("the contract names %s but nothing can record it", promised)
+		}
+	}
+}
+
 // An attempt's judgement reaches the API as the contract says: the three
 // fields only on a judged attempt, the reason only when there is one.
 func TestAnAttemptCarriesItsVerdictOnlyWhenJudged(t *testing.T) {
@@ -53,6 +74,22 @@ func TestAnAttemptCarriesItsVerdictOnlyWhenJudged(t *testing.T) {
 		out.LeadVerdict == nil || *out.LeadVerdict != api.CampaignLeadVerdictUNDECIDED ||
 		out.LeadVerdictReason == nil || *out.LeadVerdictReason != judged.LeadVerdictReason {
 		t.Errorf("judged attempt = %+v", out)
+	}
+	// A call that declared none and was confirmed: the judge's MEDIUM lead,
+	// told from a flow's by the declared NONE.
+	created := base
+	created.LeadIntent, created.DeclaredLeadIntent, created.LeadVerdict = campaign.LeadMedium, campaign.LeadNone, campaign.VerdictConfirmed
+	if out := campaignAttemptOut(created); out.LeadIntent == nil || *out.LeadIntent != api.CampaignLeadIntentMEDIUM ||
+		out.DeclaredLeadIntent == nil || *out.DeclaredLeadIntent != api.CampaignLeadIntentNONE || out.LeadVerdictCause != nil {
+		t.Errorf("created lead = %+v", out)
+	}
+	// A call that declared none and was not judged holds no lead and says why.
+	notJudged := base
+	notJudged.LeadIntent, notJudged.DeclaredLeadIntent = "", campaign.LeadNone
+	notJudged.LeadVerdict, notJudged.LeadVerdictCause = campaign.VerdictNotJudged, campaign.CauseTimedOut
+	if out := campaignAttemptOut(notJudged); out.LeadIntent != nil || out.LeadVerdictCause == nil ||
+		*out.LeadVerdictCause != api.CampaignLeadVerdictCauseTIMEDOUT {
+		t.Errorf("not judged = %+v", out)
 	}
 	pending := base
 	pending.DeclaredLeadIntent, pending.LeadVerdict = campaign.LeadHigh, campaign.VerdictPending
