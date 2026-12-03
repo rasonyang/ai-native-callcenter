@@ -32,6 +32,7 @@ environment variable, not an `AICC_*` setting:
 | `qwen` | `ALIYUN_API_KEY` |
 | `gateway` | `REALTIME_API_KEY` and `AICC_PROVIDER_ENDPOINT=ws://…` |
 | `doubao` | `DOUBAO_API_KEY` |
+| `gemini` | `GEMINI_API_KEY` |
 
 Export the key and pass `--provider` when there is no terminal to prompt at; on
 Linux keep the exported key through sudo with `sudo --preserve-env=<KEY_NAME>`;

@@ -13,7 +13,7 @@ endpoint, a model, a dialect of the session payload, and a handful of
 behavioural traits discovered by calling them. A fifth that speaks the same
 protocol differs in exactly the same way.
 
-Only a different **protocol** earns another client, and one has. `doubao` is
+Only a different **protocol** earns another client, and two have. `doubao` is
 ByteDance's full-duplex dialogue API, and `internal/provider/doubao` is the
 client that speaks it. That is the same rule applied rather than an exception
 to it — `internal/transcribe` has held two clients under the same sentence since
@@ -23,6 +23,21 @@ rather than field names. Doubao bootstraps its session and waits to be told it
 exists, has no way to ask for a turn, announces neither the start nor the end of
 the caller speaking, returns tool results as items with a role, and ends with a
 handshake. None of that is expressible as values in a `Profile`.
+
+`gemini` is the other. `internal/provider/gemini` speaks Google's Live
+bidirectional API (model `gemini-4-live`, pinned in the client): the session is
+configured in a setup frame and a mid-call change of instructions or tools is one
+`contextUpdate` frame (the reason it is back, see
+[gemini-findings](design/gemini-findings.md)); the model stops generating before
+its turn is complete, so the client closes a turn on its own boundary; tools are
+blocking; a line is a text turn. Caller audio goes up as 16-bit linear at 8 kHz
+(G.711 mime types are refused by the service) and the answer comes down as 16-bit
+linear at 24 kHz, both through `media.Converter`. It has no `ControlsInterruption`,
+`QuietToolAnswerer` or `CallerTurnController`: the service detects speech and
+interrupts by itself. It does not reconnect or resume a session: a connection
+that drops or ends releases the call (owner decision), and `RequiresTerminalAnnounce`
+is false because a text turn makes the model speak. The upgrade answer carries no
+request id (measured: no `X-Goog-Request-Id`), so a failed start logs an empty one.
 
 Another client changes nothing above it. It lives in its own sub-package, it
 implements the same provider-neutral `VoiceSession`, and every event it produces
@@ -119,6 +134,9 @@ client, and `AICC_PROVIDER_MODEL` cannot move it. `RequiresTerminalAnnounce` is
 true on doubao, whose engine takes no text cue at all and whose `SpeakText`
 commits text the engine synthesises. So is `DropsToolResultAfterLine`, which the
 orchestrator reads: that engine drops a tool result sent after a line.
+`GeminiProfile` is filled in the same way and also sets `DropsToolResultAfterLine`
+(a text turn over a pending tool call withdraws the call), `PinsModel`, the two
+linear formats and `AcceptsG711: false`; its `RequiresTerminalAnnounce` is false.
 
 **Mid-call instructions (`UpdateInstructions`, an instructions-only
 `session.update`).** Qwen: MEASURED 2026-10-15 to be obeyed from the next reply,
@@ -145,7 +163,7 @@ Tools: `好的，王先生，我先去系统里查一下这个订单的状态。
 So an instructions-only update is a sufficient phase change on openai, mid-reply
 included, and tools survive it. NOT MEASURED, as on qwen: conflicting or repeated
 updates, a slot value recalled verbatim, an update late in a long call. Run
-with `-count=1`. Every engine this repository ships (openai, grok, qwen, gateway, doubao) applies a
+with `-count=1`. Every engine this repository ships (openai, grok, qwen, gateway, doubao, gemini) applies a
 mid-call instruction change at once; the provider layer assumes it.
 
 **A call finished after this client decided to cancel the response (#357).**
@@ -206,6 +224,7 @@ another (not on doubao, whose client pins its protocol version):
 |---|---|---|---|
 | qwen (`qwen-audio-3.1-realtime-flash`, Beijing) | 60 per 60 s | 100000 per 60 s | [Model Studio rate limits](https://help.aliyun.com/zh/model-studio/rate-limit), "Qwen-Audio-Realtime", read 2026-11-18: RPM counts connection establishments, TPM is input plus output, no concurrency limit |
 | doubao (per application id) | 60 per 60 s | 100000 per 60 s | DOC-A in [doubao-findings §9](design/doubao-findings.md) |
+| gemini | 0 | 0 | no vendor number sourced; model pinned, so a model override changes nothing |
 | openai | 0 | 0 | depends on the account's usage tier |
 | grok | 0 | 0 | no vendor number sourced |
 | gateway | 0 | 0 | the gateway's own deployment |
@@ -227,7 +246,7 @@ which shares no protocol event:
   confirmed becomes a `provider.StartFailure`, counted on
   `aicc_provider_dial_failures_total{provider,status,reason,limit}` and logged with
   the upgrade's request id (`X-Request-Id` on the Realtime vendors,
-  `X-Tt-Logid` on doubao). `status` is the HTTP status of a refused upgrade,
+  `X-Tt-Logid` on doubao, none on gemini). `status` is the HTTP status of a refused upgrade,
   `CLOSE_<code>` for a close during setup, `ERROR_EVENT`, `TIMEOUT` or
   `NETWORK`; `reason` is `QUOTA_EXCEEDED` (a 429, or vendor text: quota, rate
   limit, throttling, too many requests, `ExceededConcurrentLimit`),
@@ -301,7 +320,7 @@ One ordering rule is new: audio sent before the session configuration is
 acknowledged leaves the session deaf, with no error. `Start` returns only after
 `session.updated`, and `aicall.Session.Start` starts the caller-audio pump after
 `model.Start` returns (`TestNoCallerAudioReachesTheModelBeforeItsStartReturns`).
-As on gateway and doubao, set `AICC_TRANSCRIBE_PROVIDER` when live transcription
+As on gateway, doubao and gemini, set `AICC_TRANSCRIBE_PROVIDER` when live transcription
 of the human phase is on: xAI has no recogniser client here.
 
 ## The steps
@@ -400,8 +419,12 @@ drifted into.
 
 ## Attaching another protocol
 
-`AICC_PROVIDER=doubao` is the one name here that selects a client as well as a
-profile. What it costs, and what was measured to justify it, is written down in
+`AICC_PROVIDER=doubao` and `AICC_PROVIDER=gemini` are the names here that select a
+client as well as a profile. Gemini's setup is the same shape as the doubao block
+below, with `AICC_PROVIDER=gemini`, `GEMINI_API_KEY=…` and the same separate
+`AICC_TRANSCRIBE_PROVIDER`; `AICC_PROVIDER_MODEL` is ignored, the voice default is
+`Kore`, and no flow rule is added (a terminal phase needs no `announce`). What
+follows describes doubao. What it costs, and what was measured to justify it, is written down in
 [doubao-findings](design/doubao-findings.md); what a deployment has to know is
 short.
 

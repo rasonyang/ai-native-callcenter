@@ -620,20 +620,27 @@ eq 'parse_args: --provider doubao' "$(parse_args --provider doubao && echo "$PRO
 eq 'parse_args: --provider grok' "$(parse_args --provider grok && echo "$PROVIDER_FLAG")" grok
 eq 'provider_key_var: grok' "$(provider_key_var grok)" XAI_API_KEY
 eq 'provider_key_var: doubao' "$(provider_key_var doubao)" DOUBAO_API_KEY
-notok 'parse_args: the removed provider is not a choice' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --provider gemini" 2>/dev/null
-eq 'provider_key_var: the removed provider has none' "$(provider_key_var gemini)" ''
+eq 'parse_args: --provider gemini' "$(parse_args --provider gemini && echo "$PROVIDER_FLAG")" gemini
+eq 'provider_key_var: gemini' "$(provider_key_var gemini)" GEMINI_API_KEY
 
-# A kept .env that still names the removed provider stops the rerun with the
-# accepted values rather than starting a broken stack.
+# A kept .env naming gemini is accepted: the rerun keeps it.
+env="$TMP/kept-gemini.env"
+printf 'AICC_PROVIDER=gemini\nGEMINI_API_KEY=kept-key\n' >"$env"
+out=$(sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; ENV_FILE='$env'; PROVIDER_FLAG=''; resolve_provider; echo \"\$PROVIDER\"" 2>&1) && status=0 || status=$?
+eq 'kept .env naming gemini: the rerun keeps it' "$status" 0
+eq 'kept .env naming gemini: the provider is gemini' "$(printf '%s\n' "$out" | tail -1)" gemini
+
+# A kept .env naming a provider this release does not run stops the rerun with
+# the accepted values rather than starting a broken stack.
 env="$TMP/kept-removed.env"
-printf 'AICC_PROVIDER=gemini\nGEMINI_API_KEY=old-key\n' >"$env"
+printf 'AICC_PROVIDER=cascade\n' >"$env"
 out=$(sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; ENV_FILE='$env'; PROVIDER_FLAG=''; resolve_provider" 2>&1) && status=0 || status=$?
-eq 'kept .env naming the removed provider: the rerun stops' "$status" 1
+eq 'kept .env naming an unknown provider: the rerun stops' "$status" 1
 case $out in
-*'accepted: openai, grok, qwen, gateway, doubao'*) accepted=yes ;;
+*'accepted: openai, grok, qwen, gateway, doubao, gemini'*) accepted=yes ;;
 *) accepted=no ;;
 esac
-eq 'kept .env naming the removed provider: names the accepted values' "$accepted" yes
+eq 'kept .env naming an unknown provider: names the accepted values' "$accepted" yes
 notok 'parse_args: bad provider' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --provider bogus" 2>/dev/null
 notok 'parse_args: bad address' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --external-ip 1.2.3" 2>/dev/null
 notok 'parse_args: --purge alone' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --purge" 2>/dev/null

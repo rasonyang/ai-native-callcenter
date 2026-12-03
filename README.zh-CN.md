@@ -41,7 +41,7 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 **只控阶段，不写死对话。** 对话由模型主导，阶段由流程主导。每个阶段带一段指令和一
 份允许调用的工具清单，转移条件基于工具返回结果触发。阶段还可以带一句自己的话——开
 场白、转人工的交代、结束语——机器人应当照原文说出，而不是改写：`doubao` 直接把这句
-话交给引擎播报，另外四个厂商则被要求一字不差地复述。内置工具**可以拒绝**——"队列
+话交给引擎播报，其余厂商则被要求一字不差地复述。内置工具**可以拒绝**——"队列
 已关闭"是一句需要说给用户听的话，而不是一个错误。人设、规则和机器人的音色一起版本
 化并发布。
 
@@ -60,10 +60,10 @@ CDR、一份对话文本、一个录音文件，而不是三段碎片。录音�
 S3 的对象存储。
 
 **中英双语，并且明确告诉你在用哪个厂商。** 界面和机器人都支持中英文。一套部署只用
-一个语音厂商，启动时选定：中国大陆用 `qwen` 或 `doubao`，其他地区用 `openai` 或 `grok`，也可以用 `gateway` 指向自建的 Realtime 网关（例如
+一个语音厂商，启动时选定：中国大陆用 `qwen` 或 `doubao`，其他地区用 `openai`、`grok` 或 `gemini`，也可以用 `gateway` 指向自建的 Realtime 网关（例如
 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)）。
 **通话的语言永远不会用来选择厂商。** 其中四个是同一套协议的不同 profile；`doubao`
-走另一套协议，有自己的客户端
+和 `gemini` 各走另一套协议，各有自己的客户端
 （见[如何接入一个语音厂商](docs/provider-extension.md)）。
 
 ## 结构

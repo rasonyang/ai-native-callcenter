@@ -607,8 +607,8 @@ func GrokProfile() Profile {
 }
 
 // Provider names this build can run. A deployment runs exactly one of them,
-// chosen at startup: qwen or doubao inside mainland China, openai or grok
-// elsewhere, gateway for a self-hosted service behind the Realtime protocol.
+// chosen at startup: qwen or doubao inside mainland China, openai, grok or
+// gemini elsewhere, gateway for a self-hosted service behind the Realtime protocol.
 const (
 	NameOpenAI = "openai"
 	NameQwen   = "qwen"
@@ -623,8 +623,7 @@ const (
 	// sub-package of this one cannot be built from inside it.
 	NameDoubao = "doubao"
 	// NameGemini is Google's Gemini Live API, a client of its own like
-	// doubao's. It is not selectable yet: ProfileFor learns the name when the
-	// client that answers for it exists (#793).
+	// doubao's (internal/provider/gemini, chosen in the composition root).
 	NameGemini = "gemini"
 )
 
@@ -679,9 +678,11 @@ func ProfileFor(name string, override Override) (Profile, error) {
 		profile = GatewayProfile()
 	case NameDoubao:
 		profile = DoubaoProfile()
+	case NameGemini:
+		profile = GeminiProfile()
 	default:
-		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s)",
-			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao)
+		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s, %s)",
+			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao, NameGemini)
 	}
 	if override.Endpoint != "" {
 		profile.Endpoint = override.Endpoint

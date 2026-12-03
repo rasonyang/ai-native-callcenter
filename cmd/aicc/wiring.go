@@ -29,6 +29,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -665,6 +666,8 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 		switch profile.Name {
 		case provider.NameDoubao:
 			return doubao.New(profile, log, opts...)
+		case provider.NameGemini:
+			return gemini.New(profile, log, opts...)
 		default:
 			return provider.New(profile, log, opts...)
 		}
@@ -681,7 +684,7 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 // without this the process logs a healthy start, and the first sign of trouble
 // is a caller hearing hold music, because the orchestrator hands a call whose
 // session cannot open to the number's fallback queue. The variable comes from
-// the profile, which is where every client (Realtime, doubao) looks.
+// the profile, which is where every client (Realtime, doubao, gemini) looks.
 func reportMissingProviderKey(log *slog.Logger, profile provider.Profile, getenv func(string) string) bool {
 	if profile.APIKeyEnv == "" || getenv(profile.APIKeyEnv) != "" {
 		return false

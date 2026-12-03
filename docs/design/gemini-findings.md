@@ -1,64 +1,99 @@
-# Gemini provider — archive note (removed 2026-10-15)
+# Gemini provider findings
 
-The Gemini voice provider (`AICC_PROVIDER=gemini`, `internal/provider/gemini`,
-Google's Live bidirectional API) was added on 2026-09-19 and **removed on
-2026-10-15** by issue #224. This note replaces the full evidence record so the
-removal is not silent. The code, its tests and the original findings document
-were last present at commit `9f30922` on `main`; `git show 9f30922:docs/design/gemini-findings.md`
-prints the full record.
+`AICC_PROVIDER=gemini` runs `internal/provider/gemini`, a client for Google's Live
+bidirectional API, model `gemini-4-live`. The provider was added on 2026-09-19,
+removed on 2026-10-15 by issue #224 (see "History"), and brought back by issue
+#793 after a live round on 2026-12-03 through the client itself. This document
+records what was measured then and what was not. Measured milliseconds live here
+and nowhere else in the documentation.
 
-## Why it was removed
+## Why it returned
 
-Gemini was the one engine that could not apply a mid-call instruction change.
-The provider layer is to assume that a mid-call instruction update is sent as a
-frame and takes effect from the next reply. On 2026-10-15 that was measured live
-on every other engine (openai, qwen, gateway on the Realtime client, and doubao):
-the new instructions were obeyed 6 of 6 when sent idle and 6 of 6 when sent
-while the model was speaking, tools survived the update 3 of 3, and a control
-arm with no update showed the marker 0 of 9 times (qwen-findings W-Q7,
-doubao-findings W-D9, `docs/provider-extension.md`). Gemini could not do it, so
-the owner decided to delete the provider together with everything that existed
-only for it (the session-lifetime failure cause, its metric, an unbounded uplink
-drain policy, and the client's own energy detector).
+`gemini-4-live` accepts a `contextUpdate` client frame carrying a
+`systemInstruction` and/or `tools`. A mid-call change of instructions is therefore
+one frame, as on every other engine, which is the assumption the provider layer
+makes of all of them (`docs/provider-extension.md`). The earlier model could not
+do it, and that was the whole reason for the removal.
 
-## What had been established
+Measured on 2026-12-03:
 
-- **A separate protocol.** The session was configured once, in a setup frame
-  answered before anything else could be sent. Instructions, tools and voice
-  could not change while the connection was open. A turn ended twice
-  (`generationComplete` for the model having stopped, `turnComplete` for a
-  playback it presumed), there was no cancel primitive, and errors arrived only
-  as a WebSocket close code and a truncated sentence.
-- **Mid-call instructions (the finding behind the removal, §2.6).** A user-role
-  turn carrying replacement instructions was refused 0 of 3 (the model said it
-  could not change them); a model-role turn 0 of 3. The workaround that worked
-  was to prefix the new phase paragraph to the next tool result or text cue (18
-  of 18, against 0 of 6 for the control), so a phase change reached the model
-  with the next turn that carried something, not at once.
-- **Connection lifetime.** The connection was capped at about ten minutes with
-  no reconnect, by decision; the call was released with the hangup cause
-  `PROVIDER_SESSION_EXPIRED` and the caller was rescued to the fallback queue.
-  The `goAway` notice was never observed, even in a 17-minute session, so that
-  path was exercised by synthetic frames only.
-- **Uplink write stalls.** Writes to the endpoint blocked for seconds at a time
-  in most probe sockets and two live calls ended on a write timeout. Attribution
-  was never established: the development machine reached the endpoint through
-  a local TUN proxy, which produces the same signature, and two calls on the same
-  path had no stalls at all.
-- **Barge-in gate (the live acceptance run of 2026-09-20, 18 calls).** The
-  latency criteria were met in both rounds, but the zero-miss criterion failed in
-  both (2 misses in round 1, 1 in round 2, the latter on an uplink that was
-  healthy at the time), together with `interrupted` frames while the caller was
-  silent. The gate was never met for this provider; the same gate was met on
-  qwen.
-- **Other measured behaviour.** The model never greeted unprompted; tools
-  declared `BLOCKING` held the model silent while a call was pending; the
-  service accepted both lowercase and protobuf-enum schema type names;
-  `outputTranscription` and `sessionResumptionUpdate` arrived unsolicited.
+- A code-word rule sent in an update was obeyed in the next reply 5 of 6 times and
+  by the reply after that 6 of 6. The control arm, with no update, showed the word
+  0 of 6 times.
+- An update sent while a turn was being spoken left that turn uncut 2 of 2, and
+  was obeyed in the next reply 2 of 2.
+- A declared tool survived an update 3 of 3.
+- The tool declarations of all 7 seed flows were accepted at setup and in an
+  update.
 
-## What stays
+## Wire
 
-A6 in `docs/phase1-decisions.md` (a new protocol earns a client, a new engine on
-a known protocol is a profile) is unchanged; its Gemini amendment is now a
-removal record. The shared plumbing the client used (`wsconn`, `Watchdog`,
-`MergeHint`, `SayExactly`, `pacer`) remains for the clients that are left.
+- **A protocol of its own**, not OpenAI Realtime, so a third client
+  (`phase1-decisions` A6: a new protocol earns a client). It shares only transport
+  and audio plumbing with the other two.
+- **Audio.** Input PCM16 at 8 kHz (the G.711 mime types are rejected by the
+  service), output PCM16 at 24 kHz, both through `media.Converter`
+  (`Profile.AcceptsG711` false, `LinearInput`, `LinearOutput`).
+- **Model.** The constant `gemini-4-live`; the profile sets `PinsModel`, so
+  `AICC_PROVIDER_MODEL` is ignored. Voice default `Kore`.
+- **Turns.** Server-side turn detection and interruption only: no
+  `ControlsInterruption`, no `QuietToolAnswerer`, no `CallerTurnController`.
+- **Tools are BLOCKING.** The model waits for a result.
+- **Lines.** `SpeakText` is a text turn, said with `SayExactly`: best effort.
+  Measured verbatim in the round, in English and in Chinese.
+  `RequiresTerminalAnnounce` is false: a text turn makes the model speak.
+- **`DropsToolResultAfterLine` is true.** A text turn over a pending tool call
+  withdraws the call, so a result sent afterwards is ignored.
+- **No reconnect and no session resumption.** A dropped or ended connection
+  releases the call (owner decision). A 20-minute active session saw no `goAway`.
+- **No request id.** The upgrade answer carried no `X-Goog-Request-Id`. The header
+  names seen were Alt-Svc, Connection, Date, Sec-Websocket-Accept, Server-Timing,
+  Set-Cookie, Upgrade and X-Client-Wire-Protocol. A failed start is logged with an
+  empty id; the client does not read Set-Cookie or Server-Timing.
+- **Quota.** No vendor number is set on the profile (`SessionLimit` and
+  `TokenLimit` stay 0). Thoughts tokens appear in the usage report and not in the
+  total the client meters.
+- **Transcription.** The conversation session asks for the caller's words with the
+  call's language as a hint. The separate transcriber (`transcribe.ProfileFor`)
+  knows only openai and qwen, so a deployment with live transcription on says
+  `AICC_TRANSCRIBE_PROVIDER` explicitly, as doubao deployments are told; left
+  empty it follows `AICC_PROVIDER` and the server refuses to start.
+
+## Timing
+
+- **First-audio deadline: 20 s, raised from 4 s.** The answer to a text turn (a
+  cue, a line, a tool result) took 0.7 to 13.9 s, and 12 of 39 took more than
+  4 s, while the opening took 0.9 to 1.8 s. The largest gap inside a turn was
+  3.0 s.
+- **`generationComplete` to `turnComplete`:** a median gap of 0 ms, 4 of 55 over
+  300 ms, with no words in between.
+- **Interruption by synthesized speech:** the time from the start of the speech to
+  the `interrupted` event was 0.8 to 8.5 s over 7 runs.
+
+## Unsettled and open
+
+- In one run with a tool call pending, the call was re-issued after a caller turn;
+  in an earlier probe it was not (2 of 2). Not settled.
+- Uplink write stalls and dial timeouts were seen only on a host that reaches the
+  service through a tunnelling proxy, so they are unattributed.
+- **The barge-in acceptance gate has not been run** on this client. The gate of
+  2026-09-20 on the earlier client was not met (see "History").
+- **No call has been placed by the owner as the caller** on this client.
+
+## History
+
+The first version was added on 2026-09-19 and removed on 2026-10-15 (issue #224)
+because the model of that time could not apply a mid-call instruction change: the
+configuration was fixed at setup, a user-role turn carrying replacement
+instructions was refused 0 of 3 and a model-role turn 0 of 3, and the workaround
+(prefixing the new phase paragraph to the next tool result or cue) reached the
+model only with the next turn that carried something. The other engines were
+measured live on 2026-10-15 to apply an update at once, and the provider layer
+assumes that of every engine.
+
+Earlier findings that still bear on the client: the connection was capped at about
+ten minutes (the `goAway` notice was never observed); uplink writes stalled on one
+development host with the same signature as a tunnelling proxy; the 2026-09-20
+barge-in gate failed its zero-miss criterion (2 misses in one round, 1 in the
+other) with `interrupted` frames while the caller was silent; the model never
+greeted unprompted. The full earlier record is `git show 9f30922:docs/design/gemini-findings.md`.

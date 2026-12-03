@@ -87,8 +87,12 @@ const (
 	framesPerTick = 0
 
 	// requestIDHeader is where an upgrade answer may carry the request id the
-	// vendor's support answers from. It has not been recorded for this
-	// endpoint; an absent header is an empty id and harmless.
+	// vendor's support answers from. A live round (2026-12-03) found the
+	// service sends none on this endpoint: the answer's header names were Alt-Svc,
+	// Connection, Date, Sec-Websocket-Accept, Server-Timing, Set-Cookie, Upgrade
+	// and X-Client-Wire-Protocol. An absent header is an empty id and harmless,
+	// so a failed start is logged without one. Set-Cookie and Server-Timing are
+	// deliberately not read.
 	requestIDHeader = "X-Goog-Request-Id"
 )
 

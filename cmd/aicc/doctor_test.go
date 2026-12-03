@@ -654,8 +654,21 @@ func TestTheProviderChecks(t *testing.T) {
 		{"no key", func(h *harness) {
 			h.deps.getenv = func(string) string { return "" }
 		}, DoctorStateFail, DoctorStateSkip},
-		{"AICC_PROVIDER names a provider that was removed", func(h *harness) {
+		{"gemini with its key", func(h *harness) {
 			h.deps.cfg.Provider = "gemini"
+			h.deps.getenv = func(k string) string {
+				if k == "GEMINI_API_KEY" {
+					return "gemini-test"
+				}
+				return ""
+			}
+		}, DoctorStatePass, DoctorStatePass},
+		{"gemini without its key", func(h *harness) {
+			h.deps.cfg.Provider = "gemini"
+			h.deps.getenv = func(string) string { return "" }
+		}, DoctorStateFail, DoctorStateSkip},
+		{"AICC_PROVIDER names no provider this build runs", func(h *harness) {
+			h.deps.cfg.Provider = "nonesuch"
 		}, DoctorStateFail, DoctorStateSkip},
 		{"--skip-provider", func(h *harness) { h.opts.skipProvider = true }, DoctorStatePass, DoctorStateSkip},
 		{"the AI leg is off", func(h *harness) { h.deps.cfg.IsBotEnabled = false }, DoctorStateSkip, DoctorStateSkip},
