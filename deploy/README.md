@@ -161,6 +161,30 @@ List them with `docker volume ls --filter dangling=true --filter
 label=com.docker.volume.anonymous`, check each with `docker volume inspect`,
 and remove what you recognise with `docker volume rm <name>`.
 
+### A host that cannot reach Docker Hub
+
+On a network where Docker Hub does not answer (a host in mainland China, for
+example), point the Docker daemon at a registry mirror before running the
+installer. In `/etc/docker/daemon.json`:
+
+```json
+{ "registry-mirrors": ["https://docker.m.daocloud.io"] }
+```
+
+Then `sudo systemctl restart docker` and run the installer as usual. Nothing
+else changes: the images are still the published ones, pulled through the
+mirror.
+
+- The preflight reads each image's manifest straight from Docker Hub, which
+  the mirror does not serve. Each read times out, so the installer waits
+  about a minute and a half, prints one warning per image, and carries on:
+  the architecture is checked after the pull instead. The warnings are
+  expected on such a host, on reruns too.
+- `--install-docker` downloads from `get.docker.com`, which may not answer on
+  the same network. Install Docker Engine from your distribution's or your
+  cloud vendor's package mirror first, then run the installer without the
+  option.
+
 ### aicc doctor
 
 The installer ends by running `aicc doctor` inside the application container.
