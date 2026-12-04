@@ -357,6 +357,27 @@ describe('the campaign page keeps its tab, filter and page in the address', () =
     expect(await screen.findByText(i18n.t('common.pageOf', { page: 2, pages: 3, total: 120 }))).toBeInTheDocument()
   })
 
+  it('explains the not-in-service outcome only while the filter is on it, on both tabs', async () => {
+    const hint = i18n.t('campaign.invalidNumberHint')
+    const { user } = renderCampaignAt([DETAIL])
+    const status = await screen.findByRole('combobox', { name: i18n.t('campaign.contactStatus') })
+    expect(within(status).getByRole('option', { name: 'Not in service or bad number' })).toBeInTheDocument()
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    await user.selectOptions(status, 'INVALID_NUMBER')
+    expect(await screen.findByText(hint)).toBeInTheDocument()
+    await user.selectOptions(status, 'DONE')
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+
+    await user.click(await screen.findByRole('tab', tab('attempts')))
+    const outcome = await screen.findByRole('combobox', { name: i18n.t('campaign.outcome') })
+    expect(within(outcome).getByRole('option', { name: 'Not in service or bad number' })).toBeInTheDocument()
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    await user.selectOptions(outcome, 'INVALID_NUMBER')
+    expect(await screen.findByText(hint)).toBeInTheDocument()
+    await user.selectOptions(outcome, 'BUSY')
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+  })
+
   it('switches tab in place of the entry, so one Back still leaves the campaign', async () => {
     const { user, history } = renderCampaignAt(['/admin/campaigns', `${DETAIL}?status=DONE&page=2`])
     await user.click(await screen.findByRole('tab', tab('attempts')))

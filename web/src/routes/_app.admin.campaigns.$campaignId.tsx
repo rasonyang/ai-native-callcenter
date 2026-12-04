@@ -423,6 +423,9 @@ export function ContactsTab({ campaign, view, onView }: {
           ]}
         />
       </div>
+      {status === 'INVALID_NUMBER' && (
+        <p className="-mt-1 mb-3 text-xs text-muted-foreground">{t('campaign.invalidNumberHint')}</p>
+      )}
       <DataTable>
         <THead>
           <Th>{t('campaign.number')}</Th>
@@ -514,6 +517,9 @@ export function AttemptsTab({ campaign, view, onView }: {
           ]}
         />
       </div>
+      {outcome === 'INVALID_NUMBER' && (
+        <p className="-mt-1 mb-3 text-xs text-muted-foreground">{t('campaign.invalidNumberHint')}</p>
+      )}
       <DataTable>
         <THead>
           <Th>{t('campaign.startedAt')}</Th>

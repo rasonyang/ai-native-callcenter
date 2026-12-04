@@ -1,5 +1,5 @@
 import { screen } from '@testing-library/react'
-import { describe } from 'vitest'
+import { describe, expect } from 'vitest'
 
 import {
   CAMPAIGN_OUTCOMES, LEAD_INTENTS,
@@ -366,6 +366,27 @@ describe('campaign detail, attempts tab', () => {
       await expectLayout(ctx)
     })
   }
+})
+
+describe('campaign detail, number refusals in plain words', () => {
+  // The longest cause texts in both languages sit in a CellText: they truncate
+  // there with the whole text in the title, and the page does not scroll sideways.
+  layoutTest('campaigns/$campaignId attempts (number refusal causes)', async (ctx) => {
+    const { user } = render({
+      attempts: [
+        attempt(1, { outcome: 'INVALID_NUMBER', hangupCause: 'UNALLOCATED_NUMBER', sipStatus: 404, number: '+8613900000001' }),
+        attempt(2, { outcome: 'INVALID_NUMBER', hangupCause: 'INVALID_NUMBER_FORMAT', sipStatus: 484, number: '+8613900000002' }),
+        attempt(3, { outcome: 'INVALID_NUMBER', hangupCause: 'NUMBER_CHANGED', sipStatus: 410, number: '+8613900000003' }),
+        attempt(4, { outcome: 'INVALID_NUMBER', hangupCause: 'INVALID_NUMBER', sipStatus: undefined, number: '+8613900000004' }),
+      ],
+    })
+    await drawn()
+    await openTab(user, 'campaign.tabs.attempts')
+    const cause = await screen.findByTitle(i18n.t('campaign.causeText.INVALID_NUMBER_FORMAT_WITH_STATUS', { status: 484 }))
+    expect(cause.className).toContain('truncate')
+    await screen.findByTitle(i18n.t('campaign.causeText.NUMBER_CHANGED_WITH_STATUS', { status: 410 }))
+    await expectLayout(ctx)
+  })
 })
 
 describe('campaign detail, test-number marks', () => {

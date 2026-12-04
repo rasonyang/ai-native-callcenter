@@ -99,7 +99,7 @@ describe('the outcome tab of a campaign', () => {
     const firstCells = within(section).getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent)
     expect(firstCells).toEqual([
       'Answered', 'Machine answered', 'Bot failed', 'Dropped at capacity', 'No answer', 'Busy', 'Rejected',
-      'Unknown', 'Network error', 'Line rejected', 'Could not place', 'Invalid number', 'Skipped (do not call)',
+      'Unknown', 'Network error', 'Line rejected', 'Could not place', 'Not in service or bad number', 'Skipped (do not call)',
       'Total',
     ])
   })

@@ -1033,7 +1033,7 @@
       "active": "Active",
       "done": "Done",
       "exhausted": "Exhausted",
-      "invalidNumber": "Invalid",
+      "invalidNumber": "Not in service",
       "dnc": "Do not call"
     },
     "startNeedsContacts": "Import contacts before starting.",
@@ -1060,7 +1060,7 @@
       "ACTIVE": "Active",
       "DONE": "Done",
       "EXHAUSTED": "Exhausted",
-      "INVALID_NUMBER": "Invalid number",
+      "INVALID_NUMBER": "Not in service or bad number",
       "DNC": "Do not call"
     },
     "attemptsCount": "Attempts",
@@ -1113,7 +1113,7 @@
       "TRANSIENT": "Network error",
       "LINE_REJECTED": "Line rejected",
       "ORIGINATE_FAILED": "Could not place",
-      "INVALID_NUMBER": "Invalid number",
+      "INVALID_NUMBER": "Not in service or bad number",
       "DNC_SKIPPED": "Skipped (do not call)"
     },
     "attemptStates": {
@@ -1121,6 +1121,17 @@
     },
     "startedAt": "Started",
     "hangupCause": "Hangup cause",
+    "causeText": {
+      "UNALLOCATED_NUMBER": "Carrier: number does not exist",
+      "UNALLOCATED_NUMBER_WITH_STATUS": "Carrier: number does not exist (SIP {{status}})",
+      "INVALID_NUMBER_FORMAT": "Carrier: number format not accepted",
+      "INVALID_NUMBER_FORMAT_WITH_STATUS": "Carrier: number format not accepted (SIP {{status}})",
+      "NUMBER_CHANGED": "Carrier: number has changed",
+      "NUMBER_CHANGED_WITH_STATUS": "Carrier: number has changed (SIP {{status}})",
+      "INVALID_NUMBER": "Not dialled: not a dialable number",
+      "INVALID_NUMBER_WITH_STATUS": "Not dialled: not a dialable number (SIP {{status}})"
+    },
+    "invalidNumberHint": "Scattered ones are numbers not in service. Many in a row on numbers that look right point to the dial form (AICC_OUTBOUND_DIAL_FORM) or the gateway's destination-prefix, or to the carrier.",
     "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "Talk time",
     "call": "Call",

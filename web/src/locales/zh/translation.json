@@ -1026,7 +1026,7 @@
       "active": "待拨",
       "done": "已完成",
       "exhausted": "不再重拨",
-      "invalidNumber": "号码无效",
+      "invalidNumber": "空号/错号",
       "dnc": "免打扰"
     },
     "startNeedsContacts": "请先导入联系人再启动。",
@@ -1053,7 +1053,7 @@
       "ACTIVE": "待拨",
       "DONE": "已完成",
       "EXHAUSTED": "不再重拨",
-      "INVALID_NUMBER": "号码无效",
+      "INVALID_NUMBER": "空号或号码错误",
       "DNC": "免打扰"
     },
     "attemptsCount": "呼叫次数",
@@ -1106,7 +1106,7 @@
       "TRANSIENT": "网络错误",
       "LINE_REJECTED": "线路拒绝",
       "ORIGINATE_FAILED": "无法发起呼叫",
-      "INVALID_NUMBER": "号码无效",
+      "INVALID_NUMBER": "空号或号码错误",
       "DNC_SKIPPED": "已跳过（免打扰）"
     },
     "attemptStates": {
@@ -1114,6 +1114,17 @@
     },
     "startedAt": "开始时间",
     "hangupCause": "挂断原因",
+    "causeText": {
+      "UNALLOCATED_NUMBER": "运营商：号码不存在",
+      "UNALLOCATED_NUMBER_WITH_STATUS": "运营商：号码不存在（SIP {{status}}）",
+      "INVALID_NUMBER_FORMAT": "运营商：号码格式不被接受",
+      "INVALID_NUMBER_FORMAT_WITH_STATUS": "运营商：号码格式不被接受（SIP {{status}}）",
+      "NUMBER_CHANGED": "运营商：号码已改号",
+      "NUMBER_CHANGED_WITH_STATUS": "运营商：号码已改号（SIP {{status}}）",
+      "INVALID_NUMBER": "未外呼：号码无法拨打",
+      "INVALID_NUMBER_WITH_STATUS": "未外呼：号码无法拨打（SIP {{status}}）"
+    },
+    "invalidNumberHint": "零星出现的多为空号。号码看起来没错却成批出现时，请检查拨号格式（AICC_OUTBOUND_DIAL_FORM）或网关的 destination-prefix，或联系运营商。",
     "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "通话时长",
     "call": "通话",
