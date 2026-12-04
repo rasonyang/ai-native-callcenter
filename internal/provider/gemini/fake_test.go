@@ -247,7 +247,9 @@ func (f *fakeLive) barrier(t *testing.T, session *Session) [][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.UpdateInstructions(marker); err != nil {
+	// Written straight to the socket: UpdateInstructions holds its text back while
+	// an opening line is being said.
+	if err := session.sendFrame(want); err != nil {
 		t.Fatalf("barrier: %v", err)
 	}
 	deadline := time.After(5 * time.Second)
@@ -275,6 +277,10 @@ func (f *fakeLive) barrier(t *testing.T, session *Session) [][]byte {
 func testProfile(endpoint string) provider.Profile {
 	profile := provider.GeminiProfile()
 	profile.Endpoint = endpoint
+	// The dial and the wait for the setup share this budget. A loaded machine
+	// (make test-stress) must not fail a loopback dial, so the budget is long;
+	// a test about a timeout sets its own (setupWait, below).
+	profile.DialTimeout = 30 * time.Second
 	return profile
 }
 

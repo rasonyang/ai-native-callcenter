@@ -268,11 +268,13 @@ func TestSetupNeverAnswered(t *testing.T) {
 	f := newFakeLive(t, nil)
 	t.Setenv("GEMINI_API_KEY", "test-key")
 	profile := testProfile(f.endpoint())
-	profile.DialTimeout = 150 * time.Millisecond
 	session, err := newSession(profile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The wait for the setup is what is under test, not the dial: the dial keeps
+	// the profile's long budget so a loaded machine does not fail it first.
+	session.setupWait = 150 * time.Millisecond
 
 	err = session.Start(t.Context(), testConfig())
 	var failure *provider.StartFailure

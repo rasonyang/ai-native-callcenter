@@ -26,9 +26,10 @@ handshake. None of that is expressible as values in a `Profile`.
 
 `gemini` is the other. `internal/provider/gemini` speaks Google's Live
 bidirectional API (model `gemini-4-live`, pinned in the client): the session is
-configured in a setup frame and a mid-call change of instructions or tools is one
-`contextUpdate` frame (the reason it is back, see
-[gemini-findings](design/gemini-findings.md)); the model stops generating before
+configured in a setup frame (carrying the flow's tools, except when the flow has an
+opening line: the tools then follow the opening in one `contextUpdate`, see
+[gemini-findings](design/gemini-findings.md)) and a mid-call change of instructions or
+tools is one `contextUpdate` frame (the reason it is back); the model stops generating before
 its turn is complete, so the client closes a turn on its own boundary; tools are
 blocking; a line is a text turn. Caller audio goes up as 16-bit linear at 8 kHz
 (G.711 mime types are refused by the service) and the answer comes down as 16-bit

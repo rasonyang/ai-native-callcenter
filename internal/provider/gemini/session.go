@@ -189,8 +189,19 @@ type Session struct {
 	isStarted  bool
 	pacer      *uplink.Pacer
 	startError error
-	handshake  provider.Handshake
-	terminal   string
+	// What is withheld while the opening line is being said (see Start): the
+	// flow's tools and its instructions. releaseContext sends both, in one
+	// contextUpdate, when the opening turn is over. hasWithheld is the state; a
+	// flow with no line or no tools withholds nothing. An UpdateInstructions
+	// meanwhile replaces withheldInstructions. ctxMu orders the two writers of
+	// context frames (releaseContext, UpdateInstructions) so an older frame never
+	// lands after a newer one.
+	withheldTools        []provider.ToolSpec
+	withheldInstructions string
+	hasWithheld          bool
+	ctxMu                sync.Mutex
+	handshake            provider.Handshake
+	terminal             string
 
 	// The turn in progress (events.go). isFenced says the rest of the turn is
 	// not for the caller any more and is dropped; isPreempted says this client
@@ -264,6 +275,9 @@ type Session struct {
 	paced       chan struct{}
 	stopTicker  func()
 	uplinkWrite func([]byte) error
+	// contextWrite replaces the write of the update that follows the opening, so
+	// a test can fail it.
+	contextWrite func([]byte) error
 }
 
 // New builds a session for a profile. The credential is read from the
@@ -348,14 +362,29 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	if voice == "" {
 		voice = s.profile.Voice
 	}
+	// A flow whose first turn is a line of its own is opened WITHOUT its tools and
+	// WITHOUT its instructions. Measured 2026-12-04 on gemini-4-live: offered a
+	// tool its entry phase says to call first, the model's first act was that
+	// call in 18 of 18 sessions and the line was never said; with the tools
+	// removed alone it said the line as written in only part of the sessions (the
+	// flow's instructions made it greet in its own words instead), and with both
+	// removed it said it as written in every one. So the setup carries a neutral
+	// one-line instruction, and the flow's instructions and tools follow in one
+	// contextUpdate when the opening turn is over (releaseContext). A flow with
+	// no line, or with no tools, is set up as it always was.
+	setupTools, setupInstructions := cfg.Tools, cfg.Instructions
 	s.mu.Lock()
 	s.cfg = cfg
+	if cfg.OpeningText != "" && len(cfg.Tools) > 0 {
+		setupTools, setupInstructions = nil, openingInstructions(cfg.Language)
+		s.withheldTools, s.withheldInstructions, s.hasWithheld = cfg.Tools, cfg.Instructions, true
+	}
 	s.mu.Unlock()
 
 	setup, err := buildSetup(setupParams{
-		Instructions:      cfg.Instructions,
+		Instructions:      setupInstructions,
 		Voice:             voice,
-		Tools:             cfg.Tools,
+		Tools:             setupTools,
 		LanguageCodes:     transcriptionLanguageCodes(cfg.Language),
 		Temperature:       cfg.Temperature,
 		SilenceDurationMs: cfg.Turn.SilenceMs,
@@ -761,15 +790,84 @@ func (s *Session) sendResults(results []toolResult) error {
 	return nil
 }
 
+// openingInstructions is what the session is set up with while the opening line
+// is said: a persona with nothing to do, so the model has only the line to say.
+func openingInstructions(language string) string {
+	if strings.HasPrefix(strings.ToLower(language), "zh") {
+		return "你是电话语音助手。"
+	}
+	return "You are a telephone voice assistant."
+}
+
+// releaseContext sends what was withheld during the opening, once, in one
+// contextUpdate: the flow's instructions (the newest, if UpdateInstructions
+// replaced them meanwhile) and its tools. It is called from the read loop and the
+// watchdog (loopMu held) at the first of: the opening turn ending on any path
+// (endTurn: completed, held and elapsed, cut, fenced, replaced; and
+// onTurnStalled: abandoned), the caller starting to speak or being transcribed
+// (the opening may never have produced anything, and the reply to the caller's
+// words needs its tools). It goes out BEFORE the event that reports the end, so
+// the call never reacts to an ended opening ahead of the tools. It is a no-op
+// for a session that withheld nothing and after the first release.
+//
+// A failed write fails the call loudly, as a lost connection does: a call never
+// goes on with its tools silently missing. A session that is ending says
+// nothing. The tools are the flow's list from Start, the only one there is (no
+// verb changes the tools mid-call).
+func (s *Session) releaseContext(why string) {
+	s.ctxMu.Lock()
+	defer s.ctxMu.Unlock()
+	s.mu.Lock()
+	if !s.hasWithheld {
+		s.mu.Unlock()
+		return
+	}
+	instructions, tools := s.withheldInstructions, s.withheldTools
+	s.withheldInstructions, s.withheldTools, s.hasWithheld = "", nil, false
+	s.mu.Unlock()
+
+	frame, err := buildContextUpdate(instructions, tools)
+	if err == nil {
+		write := s.sendFrame
+		if s.contextWrite != nil {
+			write = s.contextWrite
+		}
+		err = write(frame)
+	}
+	if err != nil {
+		if s.hasStopBegun() {
+			return
+		}
+		s.log.Error("the instructions and tools could not be sent after the opening", "error", err, "when", why)
+		s.fail(fmt.Errorf("send the instructions and tools after the opening: %w", err),
+			"the provider session could not be given its tools")
+		return
+	}
+	s.log.Debug("the instructions and tools were sent after the opening", "when", why, "tools", len(tools))
+}
+
 // UpdateInstructions replaces the standing instructions with one contextUpdate
 // frame: no acknowledgement, no model turn, applied from the next reply, also
 // when a toolResponse follows it at once (all measured on gemini-4-live). The
-// frames go out in the order they are asked for.
+// frames go out in the order they are asked for. It carries no tools, so tools
+// already in place stay in place. While the opening line is being said the
+// flow's instructions and tools are withheld (Start): the text then REPLACES the
+// withheld instructions and nothing is sent, so the flow's newest instructions
+// are what follow the opening, never a stale set and never ahead of the line.
 func (s *Session) UpdateInstructions(text string) error {
 	frame, err := buildInstructionUpdate(text)
 	if err != nil {
 		return err
 	}
+	s.ctxMu.Lock()
+	defer s.ctxMu.Unlock()
+	s.mu.Lock()
+	if s.hasWithheld {
+		s.withheldInstructions = text
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
 	return s.sendFrame(frame)
 }
 

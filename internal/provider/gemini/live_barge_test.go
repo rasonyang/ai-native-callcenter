@@ -52,6 +52,10 @@ func liveUtterances() []liveUtterance {
 		liveUtterance{"en", "Samantha", "Hello, are you still there?", nil},
 		liveUtterance{"en", "Samantha", "Uh-huh.", nil},
 		liveUtterance{"zh", "Tingting", "嗯。", nil},
+		liveUtterance{"en", "Samantha", "Hello, I would like to check my appointment, please.", nil},
+		liveUtterance{"zh", "Tingting", "你好，我想查一下我的预约。", nil},
+		liveUtterance{"en", "Samantha", "Wait. My repair order is R M A 1 2 3 4 5, please check its status.", nil},
+		liveUtterance{"zh", "Tingting", "等一下，我的维修单号是 R M A 1 2 3 4 5，请帮我查一下进度。", nil},
 	)
 	return out
 }

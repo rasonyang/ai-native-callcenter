@@ -30,6 +30,11 @@
 //     silent on that turn.
 //   - A line (SpeakText) is refused while a call waits for its result, unless it
 //     ends the call (ErrLineOverToolCall), for the same reason.
+//   - A flow with an opening line and tools is set up WITHOUT its tools and
+//     instructions (a neutral one-line persona instead); both follow in one
+//     contextUpdate when the opening turn is over (Session.releaseContext). A
+//     model offered a tool its instructions tell it to call first never said the
+//     line, and one given the flow's instructions greets in its own words.
 //   - A turn ends at generationComplete, held up to a short bound for the
 //     service's own end of it so that words that trail the audio are in the
 //     final transcript; the turnComplete of a turn that already ended is

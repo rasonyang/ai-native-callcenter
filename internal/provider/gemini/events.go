@@ -273,6 +273,7 @@ func (s *Session) onSetupComplete() {
 // the floor: a line or a turn this client asked for and the model has not begun
 // is not what the caller is about to hear.
 func (s *Session) onCallerStarted() {
+	s.releaseContext("the caller started speaking")
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
@@ -296,6 +297,7 @@ func (s *Session) onCallerStopped() {
 // onInputTranscript is what the caller said, one whole utterance: no partials
 // and no marker of the last piece, so it is the final.
 func (s *Session) onInputTranscript(text string) {
+	s.releaseContext("the caller was transcribed")
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
@@ -789,6 +791,10 @@ func (s *Session) endTurn(isInterrupt bool, how endKind) {
 	isOwed := s.isAnswerOwed.Load()
 	s.mu.Unlock()
 
+	// Whatever ended, the opening is over by now; the tools go ahead of the
+	// event that tells the call so.
+	s.releaseContext("a turn ended")
+
 	s.dog.Signal(provider.WatchResponseEnded)
 	if isOwed {
 		// A turn this client asked for is still owed after this one ended (a cue
@@ -856,6 +862,7 @@ func (s *Session) onTurnStalled(hasAudioArrived bool) {
 		reason = "the provider never answered a tool result"
 	}
 	s.log.Warn("turn abandoned", "reason", reason, "hasAudioArrived", hasAudioArrived)
+	s.releaseContext("a turn was abandoned")
 	if !wasOpen {
 		s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
 	}

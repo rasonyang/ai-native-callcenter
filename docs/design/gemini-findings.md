@@ -38,7 +38,9 @@ Measured on 2026-12-03:
   `AICC_PROVIDER_MODEL` is ignored. Voice default `Kore`.
 - **Turns.** Server-side turn detection and interruption only: no
   `ControlsInterruption`, no `QuietToolAnswerer`, no `CallerTurnController`.
-- **Tools are BLOCKING.** The model waits for a result.
+- **Tools are BLOCKING.** The model waits for a result. They are declared in the
+  setup, except for a flow with an opening line, whose tools follow the opening
+  (see "The opening of a flow with tools").
 - **Lines.** `SpeakText` is a text turn, said with `SayExactly`: best effort.
   Measured verbatim in the round, in English and in Chinese.
   `RequiresTerminalAnnounce` is false: a text turn makes the model speak.
@@ -58,6 +60,74 @@ Measured on 2026-12-03:
   knows only openai and qwen, so a deployment with live transcription on says
   `AICC_TRANSCRIBE_PROVIDER` explicitly, as doubao deployments are told; left
   empty it follows `AICC_PROVIDER` and the server refuses to start.
+
+## The opening of a flow with tools
+
+Measured 2026-12-04 on a direct route. On `field_service_appointment`, whose entry
+phase tells the model to call `appt_lookup` at once, the model's first act was that
+call in 18 of 18 sessions (en and zh) and the line (`SessionConfig.OpeningText`,
+asked for as words to repeat) was never said. The other six seed flows said it.
+
+Two variants were measured on the same binary before the design was fixed (line
+said as written = similarity of at least 0.8 to the line):
+
+| Setup of the opening | novanet_support en | plan_change en | early_collections en | field_service en |
+| --- | --- | --- | --- | --- |
+| tools and the flow's instructions (as before) | 0 of 3 | 3 of 3 | not run | 0 of 18 (first act a call) |
+| no tools, the flow's instructions | 0 of 3 | 2 of 3 | 0 of 1 | 0 of 1 |
+| no tools, a one-line neutral instruction | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |
+
+With the tools removed alone the model no longer opens with a call, but it greets
+in its own words ("I can help you with your service questions ...", "I cannot
+repeat that") in about half of the sessions: the flow's instructions, not the
+tools, are what override the line. So the client withholds both. A session with an
+opening line and tools is set up with a one-line persona and no tools
+(`openingInstructions`), and the flow's instructions and tools follow in ONE
+`contextUpdate` (`buildContextUpdate`) when the opening turn is over, ahead of the
+event that reports the end (`releaseContext`): at `turnComplete`, at the end of
+the hold after `generationComplete`, when the caller's speech cuts the line
+(`interrupted`), on the caller's first `ACTIVITY_START` or transcript (even if the
+opening produced nothing), when a keypress or a line fences it, and when the
+watchdog abandons it. An `UpdateInstructions` meanwhile replaces the withheld
+instructions and sends nothing; no verb changes the tools mid-call, so the
+withheld list is always the newest. A failed write is a fatal error event. A flow
+with no line, or with no tools, is set up as before and sends no extra frame.
+
+Measured with that design (7 seed flows, en and zh; N is sessions):
+
+- The line said as written 24 of 24 on the six flows other than
+  `field_service_appointment` (N=2 per flow and language) and 12 of 12 on it
+  (N=6 per language), similarity 1.00 each; the first act a tool call 0 of 36. The
+  first audio came 0.6 to 1.0 s after the setup was accepted.
+- `field_service_appointment`, after the line: the model did NOT call `appt_lookup`
+  on its own in the following 8 s (0 of 12); it called it after the caller's first
+  words 12 of 12, and the result was answered with audio 12 of 12 with no turn
+  abandoned (three result shapes, half of them with an instruction update just
+  before the result). A flow that relies on "call at once" therefore waits for the
+  caller or for the application's own prompt (the dead-air cue).
+- Caller speech started 1 s into the line of `mobile_support` cut it 6 of 6; the
+  context update had been sent by then, and the request for a repair status was
+  answered with a `repair_status` call 5 of 6 (the sixth, in zh, was answered in
+  words).
+- Tools survive instruction updates sent during and after the opening: 3 of 3
+  sessions called a tool, had the result answered, took an update, and called a
+  tool again.
+- With no line (the cue as the opening, tools in the setup) `field_service_appointment`
+  opened with a call 4 of 4. That is what its instruction asks for, and there is
+  nothing to say first, so nothing was changed for the cue path.
+
+### "No audio after the tool result"
+
+An earlier round saw 4 sessions in which a result sent for a first-act call was
+followed by no audio. The raw frames of all four are explained: three were an EMPTY
+answer from the service (`generationComplete` and `turnComplete` with a response
+of 6 or 19 tokens plus 32 thoughts tokens, no `modelTurn`, no transcript; the
+client reports it as the empty turn it was, within about 0.6 s, and logs "the model
+answered with nothing"); in the fourth the model answered the result with a second
+call (`appt_slots`) that the probe never answered. Not reproduced since: 0 of 8
+sessions on the old setup (tools in the setup, call as the first act) and 0 of 12
+on the new one, which has not the call as the first act. The cause is the service,
+not the client: no frame of audio was dropped, none was missing from the client.
 
 ## Timing
 
