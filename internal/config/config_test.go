@@ -661,6 +661,9 @@ func TestValidate(t *testing.T) {
 			if tt.cfg.TrunkBreakerCount == 0 {
 				tt.cfg.TrunkBreakerCount = DefaultTrunkBreakerCount
 			}
+			if tt.cfg.CarrierRefusalBreakerCount == 0 {
+				tt.cfg.CarrierRefusalBreakerCount = DefaultCarrierRefusalBreakerCount
+			}
 			if tt.cfg.ProviderBreakerCount == 0 {
 				tt.cfg.ProviderBreakerCount = DefaultProviderBreakerCount
 			}

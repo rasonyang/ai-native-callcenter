@@ -57,6 +57,13 @@ type Store interface {
 	DialsToday(ctx context.Context, numbers []string, dayStarts []time.Time, now time.Time) ([]int, error)
 	Complete(ctx context.Context, campaignID uuid.UUID, at time.Time) (bool, error)
 	PauseFor(ctx context.Context, campaignID uuid.UUID, reason campaign.PauseReason) (bool, error)
+	// PauseForCarrierRefusals pauses a RUNNING campaign as CARRIER_REFUSED_NUMBERS
+	// and puts the run's contacts back to ACTIVE in one transaction (#804).
+	PauseForCarrierRefusals(ctx context.Context, campaignID uuid.UUID, attemptIDs []uuid.UUID, now time.Time) (bool, int, error)
+	// ReviveLateRefusal puts back the contact of a carrier refusal that finished
+	// after such a pause, when it is the contact's first (#804).
+	ReviveLateRefusal(ctx context.Context, contactID, attemptID uuid.UUID, now time.Time) (bool, error)
+	RecentAttemptsSince(ctx context.Context, campaignID uuid.UUID, since time.Time, limit int) ([]campaign.RecentAttempt, error)
 	DNCContacts(ctx context.Context, limit int) ([]uuid.UUID, error)
 	MarkDialingDNC(ctx context.Context) error
 	Dialing(ctx context.Context) ([]campaign.DialingAttempt, error)
@@ -130,6 +137,9 @@ type Config struct {
 	// TrunkBreakerCount and ProviderBreakerCount are the breakers' thresholds.
 	TrunkBreakerCount    int
 	ProviderBreakerCount int
+	// CarrierRefusalBreakerCount is the run of carrier refusals of the number
+	// that pauses a campaign (AICC_CARRIER_REFUSAL_BREAKER_COUNT).
+	CarrierRefusalBreakerCount int
 	// DialForm is how a number is written to the trunk
 	// (AICC_OUTBOUND_DIAL_FORM); empty is E164. DefaultCountryCode
 	// (AICC_DEFAULT_COUNTRY_CODE) is the NATIONAL form's fallback when a
@@ -180,6 +190,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.TrunkBreakerCount < 1 {
 		c.TrunkBreakerCount = 20
+	}
+	if c.CarrierRefusalBreakerCount < 1 {
+		c.CarrierRefusalBreakerCount = 20
 	}
 	if c.ProviderBreakerCount < 1 {
 		c.ProviderBreakerCount = 5

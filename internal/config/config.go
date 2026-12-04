@@ -99,6 +99,10 @@ type Config struct {
 	// ORIGINATE_FAILED attempts pause a campaign as TRUNK_FAILURE
 	// (AICC_TRUNK_BREAKER_COUNT).
 	TrunkBreakerCount int
+	// CarrierRefusalBreakerCount is how many consecutive attempts the carrier
+	// refused as a number that does not exist or is badly formed pause a
+	// campaign as CARRIER_REFUSED_NUMBERS (AICC_CARRIER_REFUSAL_BREAKER_COUNT).
+	CarrierRefusalBreakerCount int
 	// ProviderBreakerCount is how many consecutive answered calls ending
 	// BOT_FAILED pause a campaign as PROVIDER_FAILURE
 	// (AICC_PROVIDER_BREAKER_COUNT).
@@ -607,6 +611,7 @@ func Load() (Config, error) {
 		OverflowStopRate:                envFloat("AICC_OVERFLOW_STOP_RATE", DefaultOverflowStopRate),
 		OverflowHold:                    envDuration("AICC_OVERFLOW_HOLD", DefaultOverflowHold),
 		TrunkBreakerCount:               envInt("AICC_TRUNK_BREAKER_COUNT", DefaultTrunkBreakerCount),
+		CarrierRefusalBreakerCount:      envInt("AICC_CARRIER_REFUSAL_BREAKER_COUNT", DefaultCarrierRefusalBreakerCount),
 		ProviderBreakerCount:            envInt("AICC_PROVIDER_BREAKER_COUNT", DefaultProviderBreakerCount),
 		OutboundMaxRinging:              envInt("AICC_OUTBOUND_MAX_RINGING", DefaultOutboundMaxRinging),
 		CampaignFrequencyWindow:         envDuration("AICC_CAMPAIGN_FREQUENCY_WINDOW", DefaultCampaignFrequencyWindow),
@@ -865,6 +870,10 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf(
 			"AICC_TRUNK_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.TrunkBreakerCount))
 	}
+	if c.CarrierRefusalBreakerCount < 1 || c.CarrierRefusalBreakerCount > MaxBreakerCount {
+		errs = append(errs, fmt.Errorf(
+			"AICC_CARRIER_REFUSAL_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.CarrierRefusalBreakerCount))
+	}
 	if c.ProviderBreakerCount < 1 || c.ProviderBreakerCount > MaxBreakerCount {
 		errs = append(errs, fmt.Errorf(
 			"AICC_PROVIDER_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.ProviderBreakerCount))
@@ -1054,7 +1063,10 @@ const (
 const (
 	DefaultTrunkBreakerCount    = 20
 	DefaultProviderBreakerCount = 5
-	MaxBreakerCount             = 1000
+	// DefaultCarrierRefusalBreakerCount is the run of carrier refusals of the
+	// number that pauses a campaign (#804).
+	DefaultCarrierRefusalBreakerCount = 20
+	MaxBreakerCount                   = 1000
 )
 
 // The dialer's own limits. 100 ringing legs is what one trunk is commonly

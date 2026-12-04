@@ -116,6 +116,15 @@ func (s *simStore) Complete(context.Context, uuid.UUID, time.Time) (bool, error)
 func (s *simStore) PauseFor(context.Context, uuid.UUID, campaign.PauseReason) (bool, error) {
 	return false, nil
 }
+func (s *simStore) PauseForCarrierRefusals(context.Context, uuid.UUID, []uuid.UUID, time.Time) (bool, int, error) {
+	return false, 0, nil
+}
+func (s *simStore) ReviveLateRefusal(context.Context, uuid.UUID, uuid.UUID, time.Time) (bool, error) {
+	return false, nil
+}
+func (s *simStore) RecentAttemptsSince(context.Context, uuid.UUID, time.Time, int) ([]campaign.RecentAttempt, error) {
+	return nil, nil
+}
 func (s *simStore) DNCContacts(context.Context, int) ([]uuid.UUID, error) { return nil, nil }
 func (s *simStore) MarkDialingDNC(context.Context) error                  { return nil }
 func (s *simStore) Dialing(context.Context) ([]campaign.DialingAttempt, error) {
@@ -160,7 +169,7 @@ func (s *simStore) Finish(_ context.Context, callID uuid.UUID, e campaign.Ending
 		s.tally[a.CampaignID] = map[campaign.Outcome]int{}
 	}
 	s.tally[a.CampaignID][e.Outcome]++
-	f := campaign.Finished{CampaignID: a.CampaignID, ContactID: a.ContactID, AttemptID: a.ID, CallID: callID, Outcome: e.Outcome}
+	f := campaign.Finished{CampaignID: a.CampaignID, ContactID: a.ContactID, AttemptID: a.ID, CallID: callID, Outcome: e.Outcome, HangupCause: e.HangupCause}
 	cb := s.onFinish
 	s.mu.Unlock()
 	if cb != nil {
@@ -512,7 +521,7 @@ func newSim(t *testing.T, sp simSpec) *sim {
 	}
 	cfg := Config{
 		MaxRinging: max(sp.maxRinging, 1), OutboundHours: outer, Frequency: 24 * time.Hour,
-		TrunkBreakerCount: 1 << 30, ProviderBreakerCount: 1 << 30,
+		TrunkBreakerCount: 1 << 30, ProviderBreakerCount: 1 << 30, CarrierRefusalBreakerCount: 1 << 30,
 		InboundReserve: sp.inboundReserve, OverflowTightenRate: sp.tighten, OverflowStopRate: sp.stop,
 		noOverdial: sp.noOverdial,
 	}

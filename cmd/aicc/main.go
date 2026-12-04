@@ -421,17 +421,18 @@ func run() error {
 	var campaignObserver campaign.Observer
 	if cfg.IsBotEnabled {
 		dlr := dialer.New(dialer.Config{
-			MaxRinging:              cfg.OutboundMaxRinging,
-			Frequency:               cfg.CampaignFrequencyWindow,
-			MaxDialsPerNumberPerDay: cfg.OutboundMaxDialsPerNumberPerDay,
-			OutboundHours:           cfg.OutboundHours,
-			DialForm:                cfg.OutboundDialForm,
-			DefaultCountryCode:      cfg.DefaultCountryCode,
-			TrunkBreakerCount:       cfg.TrunkBreakerCount,
-			ProviderBreakerCount:    cfg.ProviderBreakerCount,
-			InboundReserve:          cfg.CampaignInboundReserve(),
-			OverflowTightenRate:     cfg.OverflowTightenRate,
-			OverflowStopRate:        cfg.OverflowStopRate,
+			MaxRinging:                 cfg.OutboundMaxRinging,
+			Frequency:                  cfg.CampaignFrequencyWindow,
+			MaxDialsPerNumberPerDay:    cfg.OutboundMaxDialsPerNumberPerDay,
+			OutboundHours:              cfg.OutboundHours,
+			DialForm:                   cfg.OutboundDialForm,
+			DefaultCountryCode:         cfg.DefaultCountryCode,
+			TrunkBreakerCount:          cfg.TrunkBreakerCount,
+			CarrierRefusalBreakerCount: cfg.CarrierRefusalBreakerCount,
+			ProviderBreakerCount:       cfg.ProviderBreakerCount,
+			InboundReserve:             cfg.CampaignInboundReserve(),
+			OverflowTightenRate:        cfg.OverflowTightenRate,
+			OverflowStopRate:           cfg.OverflowStopRate,
 			// The provider's quota, each limit over its period, as the
 			// profile and the deployment's settings resolved it (#604, #644).
 			ProviderSessionLimit:  profile.SessionLimit,

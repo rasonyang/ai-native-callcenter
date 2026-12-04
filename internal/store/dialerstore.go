@@ -289,6 +289,71 @@ func (d *DialerStore) PauseFor(ctx context.Context, campaignID uuid.UUID, reason
 	return n > 0, err
 }
 
+// PauseForCarrierRefusals pauses a RUNNING campaign as CARRIER_REFUSED_NUMBERS
+// and puts the contacts of the run that tripped it back to ACTIVE, due at now,
+// in one transaction (#804). A campaign that is not RUNNING is left alone and
+// nothing is revived. It reports whether it paused and how many contacts went
+// back; a contact that is no longer INVALID_NUMBER is not one of them.
+func (d *DialerStore) PauseForCarrierRefusals(ctx context.Context, campaignID uuid.UUID,
+	attemptIDs []uuid.UUID, now time.Time) (bool, int, error) {
+	var paused bool
+	var revived int64
+	err := txFor(ctx, d.pool, func(q *queries.Queries) error {
+		r := string(campaign.PauseCarrierRefusedNumbers)
+		n, err := q.PauseCampaignFor(ctx, queries.PauseCampaignForParams{CampaignID: campaignID, Reason: &r})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		paused = true
+		revived, err = q.ReviveRefusedContacts(ctx, queries.ReviveRefusedContactsParams{
+			CampaignID: campaignID, AttemptIds: attemptIDs, Now: ts(now),
+		})
+		return err
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	return paused, int(revived), nil
+}
+
+// ReviveLateRefusal puts a contact back to ACTIVE, due at now, when its
+// attempt is a carrier refusal that finished after its campaign was paused as
+// CARRIER_REFUSED_NUMBERS and is the contact's first. One conditional
+// statement: any other campaign state, reason or contact history revives
+// nothing (#804).
+func (d *DialerStore) ReviveLateRefusal(ctx context.Context, contactID, attemptID uuid.UUID, now time.Time) (bool, error) {
+	n, err := d.q.ReviveLateRefusal(ctx, queries.ReviveLateRefusalParams{
+		ContactID: contactID, AttemptID: &attemptID, Now: ts(now), RefusalCauses: campaign.CarrierRefusalCauses(),
+	})
+	return n > 0, err
+}
+
+// RecentAttemptsSince is the facts the carrier-refusal breaker reads of the
+// campaign's finished attempts since a time, newest first, up to limit.
+func (d *DialerStore) RecentAttemptsSince(ctx context.Context, campaignID uuid.UUID,
+	since time.Time, limit int) ([]campaign.RecentAttempt, error) {
+	rows, err := d.q.RecentAttemptFactsSince(ctx, queries.RecentAttemptFactsSinceParams{
+		CampaignID: campaignID, Since: ts(since), RowLimit: int32(limit), RefusalCauses: campaign.CarrierRefusalCauses(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]campaign.RecentAttempt, 0, len(rows))
+	for _, r := range rows {
+		if r.Outcome == nil {
+			continue
+		}
+		out = append(out, campaign.RecentAttempt{
+			AttemptID: r.AttemptID, ContactID: r.ContactID, IsLatest: r.IsLatest, Outcome: campaign.Outcome(*r.Outcome),
+			HangupCause: deref(r.HangupCause), HadEarlierRefusal: r.HadEarlierRefusal,
+		})
+	}
+	return out, nil
+}
+
 // DNCContacts returns up to limit waiting contacts of running campaigns whose
 // number is on the do-not-call list.
 func (d *DialerStore) DNCContacts(ctx context.Context, limit int) ([]uuid.UUID, error) {

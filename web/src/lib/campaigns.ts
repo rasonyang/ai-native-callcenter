@@ -865,7 +865,8 @@ export function describeState(
     campaign.status === 'PAUSED' &&
     (campaign.pauseReason === 'TRUNK_FAILURE' ||
       campaign.pauseReason === 'PROVIDER_FAILURE' ||
-      campaign.pauseReason === 'OUTBOUND_NOT_CONFIGURED')
+      campaign.pauseReason === 'OUTBOUND_NOT_CONFIGURED' ||
+      campaign.pauseReason === 'CARRIER_REFUSED_NUMBERS')
   const detail = activity ?? pause
   return { status, activity, pause, isBreakerPause, line: detail ? `${status} · ${detail}` : status }
 }

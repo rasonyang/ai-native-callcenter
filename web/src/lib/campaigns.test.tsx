@@ -173,10 +173,18 @@ describe('the sentence a campaign state reads as', () => {
     expect(words.isBreakerPause).toBe(true)
     expect(words.line).toBe('Paused · Paused automatically: this deployment has no outbound endpoint')
   })
+
+  it('treats a run of refused numbers as a pause that needs a person', () => {
+    const words = describeState(
+      campaignFixture({ status: 'PAUSED', pauseReason: 'CARRIER_REFUSED_NUMBERS' }), tEn, { locale: 'en', ...here },
+    )
+    expect(words.isBreakerPause).toBe(true)
+    expect(words.line).toBe('Paused · Paused automatically: the carrier is refusing the numbers')
+  })
 })
 
 describe('the pause reasons', () => {
-  const REASONS = ['MANUAL', 'TRUNK_FAILURE', 'PROVIDER_FAILURE', 'OUTBOUND_NOT_CONFIGURED'] as const
+  const REASONS = ['MANUAL', 'TRUNK_FAILURE', 'PROVIDER_FAILURE', 'OUTBOUND_NOT_CONFIGURED', 'CARRIER_REFUSED_NUMBERS'] as const
 
   it.each([
     ['en', en],
@@ -197,6 +205,15 @@ describe('the pause reasons', () => {
     expect(zh.campaign.pauseExplain.OUTBOUND_NOT_CONFIGURED).toContain('AICC_OUTBOUND_ENDPOINT')
     expect(en.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
     expect(zh.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
+  })
+
+  it('sends a run of refused numbers to the dial form and the gateway prefix, and says they are dialled again', () => {
+    for (const bundle of [en, zh]) {
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('AICC_OUTBOUND_DIAL_FORM')
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('destination-prefix')
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('deploy/carrier.md')
+    }
+    expect(en.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('dialled again')
   })
 })
 

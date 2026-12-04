@@ -2,7 +2,12 @@
 
 package campaign
 
-import "errors"
+import (
+	"errors"
+	"slices"
+
+	"github.com/google/uuid"
+)
 
 // TrunkBreakerTrips reports whether the campaign's most recent n finished
 // attempts all ended with a system outcome, TRANSIENT, LINE_REJECTED or
@@ -105,4 +110,89 @@ func ClassifyDialError(err error, k DialErrorKinds) DialVerdict {
 		return DialVerdict{IsVoid: true}
 	}
 	return DialVerdict{Outcome: OutcomeOriginateFailed}
+}
+
+// IsCarrierRefusal reports whether a finished attempt is the carrier refusing
+// the number: an INVALID_NUMBER outcome whose hangup cause is one the cause
+// table maps to INVALID_NUMBER (UNALLOCATED_NUMBER, INVALID_NUMBER_FORMAT,
+// NUMBER_CHANGED), with or without a SIP status. The platform's own
+// INVALID_NUMBER, a number it refused to dial (hangup cause INVALID_NUMBER,
+// outbound.ErrBadNumber), is not the carrier's and is not one.
+func IsCarrierRefusal(o Outcome, hangupCause string) bool {
+	return o == OutcomeInvalidNumber && causeOutcomes[hangupCause] == OutcomeInvalidNumber
+}
+
+// CarrierRefusalCauses are the hangup causes IsCarrierRefusal accepts, derived
+// from the cause table, sorted. The store filters on them.
+func CarrierRefusalCauses() []string {
+	var out []string
+	for cause, o := range causeOutcomes {
+		if o == OutcomeInvalidNumber {
+			out = append(out, cause)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// RecentAttempt is what the carrier-refusal breaker reads of one finished
+// attempt (#804).
+type RecentAttempt struct {
+	AttemptID   uuid.UUID
+	ContactID   uuid.UUID
+	Outcome     Outcome
+	HangupCause string
+	// HadEarlierRefusal: an earlier attempt of the same contact, in this
+	// campaign, was a carrier refusal too. Such a contact is one the breaker
+	// put back; its second refusal settles it for good.
+	HadEarlierRefusal bool
+	// IsLatest: the attempt is still its contact's latest one
+	// (campaign_contacts.last_attempt_id). A refusal that is not was followed by
+	// another dial: the contact was put back, and what it says now is what the
+	// later attempt said.
+	IsLatest bool
+}
+
+// CarrierRefusalBreakerTrips reads the campaign's recent finished attempts,
+// newest first, since its last start or resume, and reports whether the run of
+// carrier refusals at their head is n or longer, with the attempts that run
+// counted (design 10 section 7.4). A carrier that refuses every INVITE because
+// the call goes out in the wrong form, or with a wrong prefix, looks call by
+// call like a list of unallocated numbers; the run says which it is.
+//
+//   - A carrier refusal counts.
+//   - Skipped, neither counting nor breaking the run: a system outcome
+//     (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED), DNC_SKIPPED, the
+//     platform's own INVALID_NUMBER, and a carrier refusal of a contact that
+//     already had one: a contact the breaker put back settles INVALID_NUMBER
+//     for good at its second refusal, which must not pause the campaign again
+//     on every resume. So is a carrier refusal that is no longer its
+//     contact's latest attempt: after a restart the run reaches back past a
+//     resume, and the first refusals of the run that paused the campaign must
+//     not trip it again.
+//   - Any other outcome breaks the run.
+//
+// n is AICC_CARRIER_REFUSAL_BREAKER_COUNT. The returned attempt ids are the
+// counted ones, empty unless it trips.
+func CarrierRefusalBreakerTrips(recent []RecentAttempt, n int) (bool, []uuid.UUID) {
+	if n < 1 {
+		return false, nil
+	}
+	var counted []uuid.UUID
+scan:
+	for _, a := range recent {
+		switch {
+		case IsCarrierRefusal(a.Outcome, a.HangupCause):
+			if !a.HadEarlierRefusal && a.IsLatest {
+				counted = append(counted, a.AttemptID)
+			}
+		case ClassOf(a.Outcome) == ClassSystem, a.Outcome == OutcomeDNCSkipped, a.Outcome == OutcomeInvalidNumber:
+		default:
+			break scan
+		}
+	}
+	if len(counted) < n {
+		return false, nil
+	}
+	return true, counted
 }

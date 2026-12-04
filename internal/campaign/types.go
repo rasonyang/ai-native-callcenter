@@ -54,6 +54,10 @@ const (
 	// PauseOutboundNotConfigured: the dialer found the deployment with no
 	// outbound endpoint (AICC_OUTBOUND_ENDPOINT) while the campaign ran.
 	PauseOutboundNotConfigured PauseReason = "OUTBOUND_NOT_CONFIGURED"
+	// PauseCarrierRefusedNumbers: a run of attempts the carrier refused as a
+	// number that does not exist or is badly formed (#804); see
+	// CarrierRefusalBreakerTrips.
+	PauseCarrierRefusedNumbers PauseReason = "CARRIER_REFUSED_NUMBERS"
 )
 
 // ContactStatus is where a contact is in a campaign.

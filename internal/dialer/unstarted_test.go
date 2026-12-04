@@ -77,7 +77,7 @@ func newTermRig(t *testing.T, sessionLimit, maxConcurrent int, u voice.Usage, ed
 	}
 	r.d = New(Config{
 		MaxRinging: 1000, OutboundHours: outer, Frequency: 24 * time.Hour,
-		TrunkBreakerCount: 1 << 30, ProviderBreakerCount: 1 << 30, noOverdial: true,
+		TrunkBreakerCount: 1 << 30, ProviderBreakerCount: 1 << 30, CarrierRefusalBreakerCount: 1 << 30, noOverdial: true,
 		ProviderSessionLimit: sessionLimit, ProviderSessionPeriod: time.Minute,
 	}, deps)
 	r.st.onFinish = r.d.AttemptFinished

@@ -459,6 +459,7 @@ func (e CampaignOutcome) Valid() bool {
 
 // Defines values for CampaignPauseReason.
 const (
+	CampaignPauseReasonCARRIERREFUSEDNUMBERS CampaignPauseReason = "CARRIER_REFUSED_NUMBERS"
 	CampaignPauseReasonMANUAL                CampaignPauseReason = "MANUAL"
 	CampaignPauseReasonOUTBOUNDNOTCONFIGURED CampaignPauseReason = "OUTBOUND_NOT_CONFIGURED"
 	CampaignPauseReasonPROVIDERFAILURE       CampaignPauseReason = "PROVIDER_FAILURE"
@@ -468,6 +469,8 @@ const (
 // Valid indicates whether the value is a known member of the CampaignPauseReason enum.
 func (e CampaignPauseReason) Valid() bool {
 	switch e {
+	case CampaignPauseReasonCARRIERREFUSEDNUMBERS:
+		return true
 	case CampaignPauseReasonMANUAL:
 		return true
 	case CampaignPauseReasonOUTBOUNDNOTCONFIGURED:
@@ -1839,7 +1842,7 @@ type Campaign struct {
 	// NextDialAt Read-only. When the dialer expects to place the next call: the earliest time a pending contact is due and inside its calling window. Absent when it is not RUNNING, when contacts are due now, or when nothing is pending.
 	NextDialAt *time.Time `json:"nextDialAt,omitempty"`
 
-	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 	PauseReason *CampaignPauseReason `json:"pauseReason,omitempty"`
 
 	// RetryPolicy What happens to a contact after an attempt ends without settling it. Two budgets are counted separately: maxAttempts is how many times the customer's phone may be rung; maxSystemRetries is how many times our own or the network's failures are retried, and those never use up maxAttempts.
@@ -2179,7 +2182,7 @@ type CampaignPatch struct {
 	TimeZone *string `json:"timeZone,omitempty"`
 }
 
-// CampaignPauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+// CampaignPauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 type CampaignPauseReason string
 
 // CampaignRetryOutcome The outcomes a campaign may choose to dial again. MACHINE_ANSWERED is the one answered outcome among them: a call the platform marked as answered by a machine, dialled again on maxAttempts like NO_ANSWER only when the campaign lists it, which the default policy does not. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. Every other answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
@@ -3191,7 +3194,7 @@ type SSECampaignUpdatedPayload struct {
 	// NextDialAt As on Campaign: absent unless RUNNING and a future dial time is known.
 	NextDialAt *time.Time `json:"nextDialAt,omitempty"`
 
-	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 	PauseReason *CampaignPauseReason `json:"pauseReason,omitempty"`
 
 	// Status DRAFT is being written and dials nothing. RUNNING dials. PAUSED has stopped admitting new calls (pauseReason says who stopped it); calls in flight finish. COMPLETED and CANCELLED are final: nothing changes, contacts and leads stay readable. COMPLETED is reached only by the dialer, when nothing is left to dial and nothing is in flight; there is no operation for it.

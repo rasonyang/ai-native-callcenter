@@ -438,7 +438,7 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	}
 	done := &campaign.Finished{
 		CampaignID: att.CampaignID, ContactID: att.CampaignContactID, AttemptID: att.ID,
-		CallID: att.CallID, Outcome: e.Outcome, IsRevision: isRevision,
+		CallID: att.CallID, Outcome: e.Outcome, HangupCause: e.HangupCause, IsRevision: isRevision,
 		ContactStatus: campaign.ContactStatus(contact.Status), NextAttemptAt: timeOrNil(contact.NextAttemptAt),
 	}
 	if isRevision {
