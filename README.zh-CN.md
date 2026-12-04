@@ -34,10 +34,10 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 ## 设置提示词
 
-粘贴到 Claude Code、Codex、OpenCode 或 pi：
+粘贴到 Claude Code、OpenCode 或 pi：
 
 ```text
-用一行安装脚本在这台机器上安装 ai-native-callcenter 的最新发布版本，遵循 https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md。问我用哪个语音厂商、电话交换机应对外宣告本机的哪个地址，以及是否要演示数据。永远不要让我把 API 密钥粘贴到这个对话里。当 `aicc doctor` 全部通过后，注册 `aicc skill` 打印的 skill，然后告诉我怎么登录、怎么打第一通测试电话。
+用一行安装脚本在这台机器上安装 ai-native-callcenter 的最新发布版本，遵循 https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md。问我用哪个语音厂商，以及是否要演示数据。在问电话交换机应对外宣告本机的哪个地址之前，先检查这台机器是否暴露在公网上；如果是，按指南里“公网主机”一节处理，不要安装或配置 AICC 以外的任何东西。永远不要让我把 API 密钥粘贴到这个对话里。当 `aicc doctor` 全部通过后，注册 `aicc skill` 打印的 skill，然后告诉我怎么登录、怎么打第一通测试电话。
 ```
 
 ## 它做什么

@@ -17,14 +17,20 @@ This skill covers *using* a deployment. Installing one is
 
 ## Where things are
 
-- API base: `http://<host-address>:8080/api/v1`. The address is `FS_EXTERNAL_IP`
-  and the port `HTTP_PORT` in the install directory's `.env`; the install
-  directory is `/opt/aicc` on Linux (root-owned — every read and command goes
-  through `sudo`) and `~/.aicc` on macOS.
-- The `aicc` binary runs inside the `aicc` container. From the install
-  directory: `sudo docker compose exec aicc aicc <subcommand>` on Linux, the
-  same without `sudo` on macOS. Subcommands: `doctor`, `flowadd`, `flowsim`,
-  `useradd`, `passwd`, `skill`, `version`, `transcribe-recordings`.
+- API base: on the host itself `http://127.0.0.1:8080/api/v1` (the port is
+  `HTTP_PORT` in the install directory's `.env`, default 8080). From another
+  machine it is the host's LAN address (`FS_EXTERNAL_IP` in `.env`), or, on an
+  install behind an edge SBC (`FS_EXTERNAL_IP=127.0.0.2`), the edge's TLS
+  proxy. The install directory is `/opt/aicc` on Linux (root-owned — every
+  read and command goes through `sudo`) and `~/.aicc` on macOS.
+- The `aicc` binary exists only inside the `aicc` container; the host has no
+  wrapper. From the install directory: `sudo docker compose exec aicc aicc
+  <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
+  `doctor`, `flowadd`, `flowsim`, `useradd`, `passwd`, `skill`, `version`,
+  `transcribe-recordings`. A subcommand that reads a file (`flowsim`,
+  `flowadd`) reads it inside the container: first `docker compose cp
+  ./flow.json aicc:/tmp/flow.json` (and the scenario file), then pass
+  `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
   `.env` (`sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
   AICC_SEED_PASSWORD ~/.aicc/.env` on macOS). The same password opens the demo
@@ -36,9 +42,12 @@ This skill covers *using* a deployment. Installing one is
   equal credentials. Authorization is scopes; each operation's `security`
   block in the contract names them, and a key missing one gets
   `403 INSUFFICIENT_SCOPE`.
-- Issue a key with `POST /api/v1/api-keys` (itself needing `keys:manage`),
-  body `{"name": "…", "scopes": ["…"]}`; the secret is returned once and
-  cannot be read back. Store it; never print it again, and never put a key in
+- Sign in with `POST /api/v1/auth/login` (the cookie `aicc_session`; every
+  mutating request on a cookie also needs a non-empty `X-AICC-Csrf` header,
+  which a key request must not send), then issue a key with
+  `POST /api/v1/api-keys` (needs `keys:manage`), body
+  `{"name": "…", "scopes": ["…"]}`; the `secret` in the answer is returned once
+  and cannot be read back. Store it; never print it again, and never put a key in
   a place a transcript or log keeps.
 - `x-body-scopes` in the contract adds a scope when a request body names a
   value — `POST /calls` with `kind: AI_OUTBOUND` needs `calls:create:ai` on
@@ -96,8 +105,9 @@ This skill covers *using* a deployment. Installing one is
 - Live: `GET /api/v1/events` is the one ordered SSE stream (`SseEvent`
   envelope; `Last-Event-ID` resumes, `SYSTEM_RESET` means refetch state over
   REST). Leg events are `PARTY_*`, call-scoped ones `CALL_*`; a leg event goes
-  only to the agent whose leg it is, so an API key sees only broadcast events
-  unless it holds `calls:read:all` or carries `X-AICC-Agent-ID`. Reference:
+  only to the agent whose leg it is, so a key (it needs `calls:read:own`) sees only
+  broadcast events unless it holds `calls:read:all` or carries
+  `X-AICC-Agent-ID`. Reference:
   `docs/events.md`.
 - Afterwards: `GET /api/v1/cdrs` and `/cdrs/{callId}` — one CDR per
   conversation, bot phase and human phase together. The transcript is

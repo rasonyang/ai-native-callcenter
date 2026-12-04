@@ -37,10 +37,10 @@ Details: [deploy/one-line-installer.md](deploy/one-line-installer.md).
 
 ## Setup prompt
 
-Paste into Claude Code, Codex, OpenCode or pi:
+Paste into Claude Code, OpenCode or pi:
 
 ```text
-Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and which of this host's addresses the phone switch should advertise, and whether I want the demo data. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
+Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and whether I want the demo data. Before asking which of this host's addresses the phone switch should advertise, check whether this host is exposed to the public network; if it is, follow the guide's public-network section and do not install or configure anything beyond AICC. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
 ```
 
 ## What it does

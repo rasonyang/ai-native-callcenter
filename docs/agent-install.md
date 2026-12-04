@@ -1,6 +1,6 @@
 # Install AICC — instructions for a coding agent
 
-This document tells a coding agent (Claude Code, Codex, OpenCode, pi) how to
+This document tells a coding agent (Claude Code, OpenCode, pi) how to
 install the AI Native Call Center on the person's machine with its one-line
 installer, verify the result and hand over a working deployment. Work it top
 to bottom. Every choice the installer needs is a question for the person —
@@ -53,20 +53,22 @@ need that line for the address question below.
 
 Ask these together, not one per message.
 
-1. **Voice provider** — `--provider openai|grok|qwen|gateway|doubao|none`.
+1. **Voice provider** — `--provider openai|grok|qwen|gateway|doubao|gemini|none`.
    No default; the first install chooses, a rerun keeps what `.env` names.
-   `qwen` or `doubao` inside mainland China, `openai` or `grok` elsewhere,
-   `gateway` for the person's own Realtime gateway (which also needs
-   `AICC_PROVIDER_ENDPOINT=ws://…` or `wss://…` exported the same way the key
-   is), `none` for no bot — the human path works, no key is needed and calls
+   `qwen` or `doubao` inside mainland China, `openai`, `grok` or `gemini`
+   elsewhere, `gateway` for the person's own Realtime gateway (which also
+   needs `AICC_PROVIDER_ENDPOINT=ws://…` or `wss://…` exported the same way
+   the key is), `none` for no bot — the human path works, no key is needed and calls
    to the bot numbers go to their queues.
 2. **The external address** — `--external-ip`. Default: the address the
    preflight inferred. It must be one of *this host's own* addresses: its LAN
    address, or a loopback an edge SBC on this host forwards to (e.g.
-   `127.0.0.2`). A NAT's address, a public address or another machine's is
-   refused (`PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`). Ask the person to confirm
-   the inferred address; when the host has several, or a VPN/TUN proxy is in
-   play, ask which one phones on the LAN reach.
+   `127.0.0.2`). A NAT's address or another machine's is refused
+   (`PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`). **Before asking, run the check in
+   [Host on the public network](#host-on-the-public-network)**: on an exposed
+   host this question is replaced by that section's. Otherwise ask the person
+   to confirm the inferred address; when the host has several, or a VPN/TUN
+   proxy is in play, ask which one phones on the LAN reach.
 3. **Demo data** — default yes: the demo seed installs a team, two queues,
    published bilingual flows, a week of history and the `admin` account.
    `--no-demo` seeds nothing — the right answer for production, and it means
@@ -101,17 +103,35 @@ tool and say which you are using.
    | `grok` | `XAI_API_KEY` |
    | `qwen` | `ALIYUN_API_KEY` |
    | `doubao` | `DOUBAO_API_KEY` |
+   | `gemini` | `GEMINI_API_KEY` |
    | `gateway` | `REALTIME_API_KEY` |
 
-   The person enters the export themselves so your commands inherit it:
-   the `!` shell prefix in Claude Code, Codex and OpenCode runs a command in
-   the session's shell (`! export ALIYUN_API_KEY=…`); pi accepts the same.
-   Check that it landed without ever printing the value:
-   `[ -n "$ALIYUN_API_KEY" ] && echo set`. If your tool cannot carry their
-   export into your next command, ask them to write the export line into a
-   file you may source but never open or print — they create it
+   Your commands inherit only what the tool itself was started with, so the
+   reliable way is for the person to export the variable in their own
+   terminal and start the tool from that shell. A command run from inside the
+   session (the `!` prefix) does not carry an export into your next command:
+   each command is a fresh shell. Check that the variable reached you without
+   ever printing the value: `[ -n "$ALIYUN_API_KEY" ] && echo set`. If it did
+   not, ask them to write the export line into a file you may source but
+   never open or print — they create it
    (`umask 077; printf 'export ALIYUN_API_KEY=%s\n' '<key>' > /tmp/aicc-key.env`),
-   you source it inside the install run and delete it when the run ends.
+   you source it inside the same command as the install and delete it when
+   the run ends.
+
+   Per tool:
+
+   - **Claude Code, pi:** your shell commands run as children of the tool and
+     inherit the environment it was started with. Start the tool after the
+     export.
+   - **OpenCode:** by default its sessions run their tools in a shared
+     background service for the user (`opencode service`), not in the
+     terminal that launched the client. A service that was already running
+     when the person exported the variable keeps its old environment and
+     your commands will not see the key. Have the person run
+     `opencode --standalone` from the shell that holds the variable (a
+     private server that inherits it), or `opencode service stop` and start
+     OpenCode again from that shell. Do not store the key with `opencode
+     service set`: it would be written to the service's configuration file.
 2. **The installer's hidden prompt.** When the person can be at the terminal
    for the run — the tool hands over mid-command, or the person pastes the
    install line into their own shell — omit `--yes` and pass every other
@@ -123,9 +143,11 @@ tool and say which you are using.
    line to run in their own terminal; you still own preflight, the questions
    and verification.
 
-On Linux the key survives `sudo` only when it is exported *and* `sudo -E`
-keeps the environment. `sudo sh` without `-E` drops it, and the installer
-stops with `no key for <provider>`.
+On Linux the key survives `sudo` only when it is exported *and* named:
+`sudo --preserve-env=ALIYUN_API_KEY sh`. Plain `sudo sh` drops it, and
+`sudo -E` is not reliable (sudo-rs ignores it); either way the installer
+stops with `no key for <provider>` and prints the `--preserve-env` form to
+use. `gateway` needs both names: `--preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`.
 
 Never: ask the person to paste the key into the conversation; pass it as an
 argument; write it into a file yourself; echo, grep or log it; put it in
@@ -138,29 +160,52 @@ With the answers as flags, `--yes` accepts confirmations and fails on a
 missing value rather than prompting:
 
 ```sh
-# Linux — sudo -E keeps the exported provider key
-curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sudo -E sh -s -- --provider qwen --external-ip 192.168.1.20 --yes
+# Linux — --preserve-env keeps the exported provider key
+curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sudo --preserve-env=ALIYUN_API_KEY sh -s -- --provider qwen --external-ip 192.168.1.20 --yes
 
 # macOS
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sh -s -- --provider openai --yes
 ```
 
-Add `--no-demo` when the person declined the demo data, and `--install-docker`
+`--provider none` needs no key. Add `--no-demo` when the person declined the demo data, and `--install-docker`
 only after they agreed to it. The run ends with `aicc doctor` inside the
 stack, then `The call center is running.` and `Installed <tag> in <dir>` —
 the first install also prints the admin password once.
 
 ## 5. Verify
 
-The installer already ran `aicc doctor --wait 5m`. To re-check later, from
-the install directory:
+The installer already ran `aicc doctor --wait 5m`. There is no `aicc` on the
+host and the installer adds no wrapper: the binary lives in the `aicc`
+container, so every subcommand runs from the install directory (`/opt/aicc`
+on Linux, `~/.aicc` on macOS) through compose. To re-check later:
 
 ```sh
-sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # Linux; macOS without sudo
+cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # macOS: cd ~/.aicc, no sudo
 ```
 
+The same form runs `aicc useradd`, `aicc passwd`, `aicc skill` and
+`aicc version`. `aicc flowsim` and `aicc flowadd` read their files by path
+*inside the container*, which cannot see the host's files, so copy them in
+first (the container's `/tmp` is writable by `docker compose cp`; the files
+must be world-readable):
+
+```sh
+cd /opt/aicc && sudo docker compose cp ./flow.json aicc:/tmp/flow.json     # macOS: no sudo
+sudo docker compose cp ./scenarios.json aicc:/tmp/scenarios.json
+sudo docker compose exec aicc aicc flowsim -flow /tmp/flow.json -scenario /tmp/scenarios.json
+sudo docker compose exec aicc aicc flowadd -file /tmp/flow.json -did <number>
+```
+
+`flowsim` needs no database or switch; `flowadd` does, and applies the same
+publish rules as the API. Give `docker compose exec` the `-T` flag whenever
+its output is redirected or captured.
+
 No `FAIL` line and exit 0 is a pass. Then register the skill (next section)
-and hand over: the web interface is `http://<address>:8080`; sign in as
+and hand over: the web interface is `http://<address>:8080` (installed
+behind an edge SBC with `--external-ip 127.0.0.2`, it is the TLS proxy that
+[deploy/single-host-sbc.md](../deploy/single-host-sbc.md) puts in front of
+`127.0.0.1:8080`; until that proxy exists, the person reaches it through an SSH
+tunnel, `ssh -L 8080:127.0.0.1:8080 <host>`, then `http://localhost:8080`); sign in as
 `admin` with `AICC_SEED_PASSWORD` (the first install printed it; afterwards
 `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
 AICC_SEED_PASSWORD ~/.aicc/.env` on macOS); the browser phone is the
@@ -177,32 +222,79 @@ cd /opt/aicc && sudo docker compose exec aicc aicc useradd -username admin -pass
 
 `aicc skill` prints the SKILL.md embedded in the installed binary, so the
 skill always matches the release. Write it where the agent's tool reads
-skills — the directory named `aicc` under the tool's skills directory:
+skills — a directory named `aicc` under the tool's user-level skills
+directory. The skill is written for the person's account, so use the
+person's `$HOME`, not root's under `sudo`:
 
-| Tool | User-level location |
-|---|---|
-| Claude Code | `~/.claude/skills/aicc/SKILL.md` |
-| Codex | `${CODEX_HOME:-$HOME/.codex}/skills/aicc/SKILL.md` |
-| OpenCode | `~/.config/opencode/skills/aicc/SKILL.md` |
-| pi | `~/.pi/agent/skills/aicc/SKILL.md` |
+| Tool | User-level skills directory | Also scans |
+|---|---|---|
+| Claude Code | `~/.claude/skills/` | |
+| OpenCode | `~/.config/opencode/skills/` | `~/.claude/skills/`, `~/.agents/skills/` |
+| pi | `~/.pi/agent/skills/` | `~/.agents/skills/` |
 
-`~/.agents/skills/aicc/SKILL.md` is the shared location several of these
-tools also scan (OpenCode and pi read it; a project-level `.agents/skills/`
-works the same way inside a repository). Project-scoped locations —
-`.claude/skills/`, `.opencode/skills/`, `.pi/skills/` — register the skill for
-one checkout instead of every project.
+So `~/.agents/skills/aicc/SKILL.md` serves OpenCode and pi at once, and
+`~/.claude/skills/aicc/SKILL.md` serves Claude Code and OpenCode; use the
+tool's own directory when only one tool is in play. Each tool's project-level
+directories (`.claude/skills/`, `.opencode/skills/`, `.pi/skills/`, and
+`.agents/skills/` for OpenCode and pi) register the skill for one checkout
+instead of every project.
 
 ```sh
-mkdir -p ~/.claude/skills/aicc
-cd /opt/aicc && sudo docker compose exec -T aicc aicc skill > ~/.claude/skills/aicc/SKILL.md
-# macOS: cd ~/.aicc, docker compose exec -T aicc aicc skill, no sudo
+D=~/.claude/skills        # or ~/.config/opencode/skills, ~/.pi/agent/skills, ~/.agents/skills
+mkdir -p "$D/aicc"
+(cd /opt/aicc && sudo docker compose exec -T aicc aicc skill) > "$D/aicc/SKILL.md"
+# macOS: (cd ~/.aicc && docker compose exec -T aicc aicc skill), no sudo
 ```
 
-`-T` matters: over a PTY the output gains carriage returns, and the file
-must be the embedded one byte for byte. On a source checkout the binary is
-`bin/aicc skill` directly. A new session picks the skill up; verify the tool
-lists `aicc` (pi: `/skill:aicc`; OpenCode: `@aicc`; Claude Code and Codex
-advertise it by name).
+The redirect runs in the person's shell, so the file belongs to them, not to
+root. `-T` matters: over a PTY the output gains carriage returns, and the
+file must be the embedded one byte for byte. On a source checkout the binary
+is `bin/aicc skill` directly. A new session picks the skill up (pi: `/reload`
+in a running one); verify the tool lists `aicc` (pi: `/skill:aicc`; Claude
+Code and OpenCode list it among their skills).
+
+## Host on the public network
+
+AICC is installed on a LAN. The switch stays on the LAN and reaches the public
+network only through an edge SBC; the installer refuses an `--external-ip` the
+host does not own, and this guide keeps that rule. A host that is itself
+exposed is therefore guided, never handled: **check before asking for the
+address**, and on a hit stop and explain.
+
+**Detect.** The host is exposed when either holds:
+
+- **A public address on an interface.** List the host's addresses (Linux:
+  `ip -o addr show scope global`; macOS: `ifconfig | awk '$1=="inet"||$1=="inet6"{print $2}'`)
+  and look at each. Private or non-routable, and so not a hit: IPv4 RFC 1918
+  (`10/8`, `172.16/12`, `192.168/16`), `100.64/10` (carrier-grade NAT, also
+  where VPN overlays live), loopback `127/8`, link-local `169.254/16`;
+  IPv6 unique-local `fc00::/7`, link-local `fe80::/10`, `::1`. Any other
+  address on an interface that is up is public, with one exception: a
+  container or VM bridge (`docker0`, `br-*`, `virbr*`, `utun*`) is not the
+  host's own network, so ignore it.
+- **A private address behind a cloud provider's 1:1 NAT.** The host cannot see
+  this: its NIC shows only the private address. Ask the person: "will
+  carriers, phones or browsers outside this network reach this host from the
+  internet, through a public IP the provider maps to it?" (A cloud VM's
+  console shows a "public IP" or "elastic IP".) Ask; do not guess from the
+  provider's name or from the address range.
+
+**Guide, do not install.** On a hit, say that AICC itself is not put on the
+public network and that an edge SBC has to sit in front of it, and point to
+[deploy/single-host-sbc.md](../deploy/single-host-sbc.md) (FreeSBC on the same
+host, the switch on a loopback address). Then ask which way to go:
+
+1. **LAN only for now.** Install with the host's LAN address, as on any other
+   host. This is available only if the host has a private address of its own.
+   A cloud VM whose NIC carries only a public address has none, and then this
+   choice does not exist: say so and offer the second.
+2. **With an edge SBC.** Install with the loopback address the SBC forwards
+   to, `--external-ip 127.0.0.2`, and leave the SBC itself to the person or
+   to the SBC's own setup instructions.
+
+**Never on your own:** install or configure an SBC, open a firewall port, or
+bind the switch to a public address. Nothing outside the install changes
+without the person's decision.
 
 ## 7. Upgrade and remove
 
@@ -233,9 +325,9 @@ documented fix is reported, not retried.
 | `the docker daemon is not reachable` | `PREFLIGHT_DOCKER_DAEMON_DOWN` | `sudo systemctl start docker` (Linux); open Docker Desktop; `colima start --port-forwarder grpc --cpu 4 --memory 4`. |
 | `docker is the snap package` / rootless / too old, compose missing or too old | `PREFLIGHT_DOCKER_SNAP`, `PREFLIGHT_DOCKER_ROOTLESS`, `PREFLIGHT_DOCKER_TOO_OLD`, `PREFLIGHT_COMPOSE_MISSING`, `PREFLIGHT_COMPOSE_TOO_OLD` | The `fix:` line is the fix; every one changes what runs on the person's host — ask before running it. |
 | ports are in use | `PREFLIGHT_PORT_IN_USE` | The fix line names the ports; `sudo ss -Hltnup` (Linux) / `lsof -nP -i<spec>` (macOS) names the holder. **Stop:** ask the person before anything that is not this stack is stopped or moved. |
-| an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
+| an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. The usual cause is a cloud host's public or NAT'd address, which is not on any interface: that is the [public-network case](#host-on-the-public-network). **Stop** and take that section; never work around the check. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
 | the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry (mirror, proxy, firewall) — report it; the network is the person's to change. |
-| `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `-E`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
+| `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `--preserve-env=<NAME>`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
 | `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota: the person refreshes the variable or edits `.env`, then `cd <dir> && sudo docker compose up -d` and re-run doctor. Never ask for the key in chat. |
 | an active firewall refuses the stack's ports | `PREFLIGHT_FIREWALL` | The fix line is the rules the stack needs. **Stop:** opening ports changes the person's firewall — present the rule set and let them run or approve it. |
 | too few CPUs / memory, Colima forwarder or `--network-address` | `PREFLIGHT_RESOURCES`, `PREFLIGHT_COLIMA_PORT_FORWARDER`, `PREFLIGHT_COLIMA_NETWORK_ADDRESS` | The person's runtime settings to change; the fix line prints the restart command. |
@@ -243,6 +335,9 @@ documented fix is reported, not retried.
 
 ## When to stop and ask
 
+- **A host on the public network: stop and ask which way to go** ([the
+  section above](#host-on-the-public-network)); never install an SBC, open a
+  port or use a public address on your own.
 - **Never change the person's network, firewall or another service's ports
   on your own.** A `fix:` line that touches them is a proposal to read back,
   not a command to run.
