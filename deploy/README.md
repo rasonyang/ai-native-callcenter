@@ -965,8 +965,10 @@ hand instead of pulling it.
   `hangupCause=SILENCE_LIMIT` and is not counted as contained. The bot played
   no audio and the caller said nothing and pressed nothing, whatever the flow
   does: look at the provider's turns (`aicc_bot_silence_limit_calls_total` by
-  provider). The setting must be longer than `AICC_BOT_NO_INPUT_TIMEOUT` plus
-  10s and shorter than `AICC_BOT_MAX_CALL_DURATION`; there is no off.
+  provider). Unset, it is 30s, or `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when
+  that is longer. A value you set must be longer than
+  `AICC_BOT_NO_INPUT_TIMEOUT` plus 10s and shorter than
+  `AICC_BOT_MAX_CALL_DURATION`; there is no off.
 - **AI calls are wrapped up after five minutes.** That is the default
   `AICC_BOT_MAX_CALL_DURATION` (300s), the most a bot serves one call, and
   the limit of a flow that sets no `maxDurationSec`. Raise the setting (60s to

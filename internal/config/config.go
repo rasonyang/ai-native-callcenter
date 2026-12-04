@@ -140,6 +140,10 @@ type Config struct {
 	// BotMaxCallDuration; there is no off.
 	BotSilenceLimit    time.Duration
 	botSilenceLimitErr error // a malformed value, refused by validate
+	// isBotSilenceLimitSet says the value came from the environment. Only a
+	// set value is held under BotMaxCallDuration: the default follows the
+	// dead-air timeout, and a call's own maximum ends it first anyway.
+	isBotSilenceLimitSet bool
 	// BotMaxCallDuration is AICC_BOT_MAX_CALL_DURATION: the maximum for the
 	// part of a call a bot serves (#637). A flow's global.maxDurationSec may
 	// not exceed it: publishing one that sets 0 or more is refused, and a
@@ -549,7 +553,10 @@ func Load() (Config, error) {
 	}
 	silenceLimit, isSilenceLimitSet, silenceLimitErr := envDurationIfSet("AICC_BOT_SILENCE_LIMIT")
 	if !isSilenceLimitSet {
-		silenceLimit = DefaultBotSilenceLimit
+		// Unset, the limit keeps the default's margin over a longer dead-air
+		// timeout, so a deployment that raised only that one still starts.
+		silenceLimit = max(DefaultBotSilenceLimit,
+			noInput+DefaultBotSilenceLimit-DefaultBotNoInputTimeout)
 	}
 	botMaxCall, isBotMaxCallSet, botMaxCallErr := envDurationIfSet("AICC_BOT_MAX_CALL_DURATION")
 	if !isBotMaxCallSet {
@@ -614,6 +621,7 @@ func Load() (Config, error) {
 		BotMaxCallDuration:              botMaxCall,
 		BotSilenceLimit:                 silenceLimit,
 		botSilenceLimitErr:              silenceLimitErr,
+		isBotSilenceLimitSet:            isSilenceLimitSet,
 		botMaxCallDurationErr:           botMaxCallErr,
 		AgentMaxCallDuration:            agentMaxCall,
 		agentMaxCallDurationErr:         agentMaxCallErr,
@@ -946,7 +954,7 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf(
 			"AICC_BOT_SILENCE_LIMIT must be longer than AICC_BOT_NO_INPUT_TIMEOUT plus the slowest tool (%s), got %s",
 			floor, c.BotSilenceLimit))
-	} else if c.BotSilenceLimit >= c.BotMaxCallDuration {
+	} else if c.isBotSilenceLimitSet && c.BotSilenceLimit >= c.BotMaxCallDuration {
 		errs = append(errs, fmt.Errorf(
 			"AICC_BOT_SILENCE_LIMIT must be shorter than AICC_BOT_MAX_CALL_DURATION (%s), got %s",
 			c.BotMaxCallDuration, c.BotSilenceLimit))

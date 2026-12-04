@@ -200,9 +200,6 @@ func TestBotNoInputTimeout(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// The silence limit must clear the dead-air timeout; the upper
-			// bound needs room for it.
-			t.Setenv("AICC_BOT_SILENCE_LIMIT", "120s")
 			if tt.value == nil {
 				t.Setenv("AICC_BOT_NO_INPUT_TIMEOUT", "")
 				os.Unsetenv("AICC_BOT_NO_INPUT_TIMEOUT")
@@ -226,12 +223,9 @@ func TestBotNoInputTimeout(t *testing.T) {
 	}
 }
 
-// The two maximum call durations (#637) follow the dead-air timeout's rules:
-// unset is the default, the bounds are inclusive, there is no off, and a
-// value outside the range or not a duration stops the application at startup,
-// naming the setting.
-// AICC_BOT_SILENCE_LIMIT (#798): 30s unset, longer than the dead-air timeout
-// plus the slowest tool, shorter than the bot's maximum, never off.
+// AICC_BOT_SILENCE_LIMIT (#798): unset, 30s or the dead-air timeout plus 22s
+// when that is longer; a set value longer than the dead-air timeout plus the
+// slowest tool and shorter than the bot's maximum; never off.
 func TestBotSilenceLimit(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -242,6 +236,8 @@ func TestBotSilenceLimit(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "unset is 30s", want: 30 * time.Second},
+		{name: "unset follows a longer dead-air timeout", noInput: "25s", want: 47 * time.Second},
+		{name: "unset is not held under a short maximum", noInput: "60s", maxCall: "60s", want: 82 * time.Second},
 		{name: "empty is unset", limit: ptrTo(""), want: 30 * time.Second},
 		{name: "a value", limit: ptrTo("45s"), want: 45 * time.Second},
 		{name: "just above the dead-air timeout and a tool", limit: ptrTo("19s"), want: 19 * time.Second},
@@ -291,6 +287,10 @@ func TestSilenceToolAllowanceIsTheSlowestTool(t *testing.T) {
 	}
 }
 
+// The two maximum call durations (#637) follow the dead-air timeout's rules:
+// unset is the default, the bounds are inclusive, there is no off, and a
+// value outside the range or not a duration stops the application at startup,
+// naming the setting.
 func TestMaxCallDurations(t *testing.T) {
 	type tc struct {
 		name    string
