@@ -8,6 +8,7 @@
 #   deploy/e2e/e2e.sh campaign  run the campaign scenarios, probes and invariants (#245, #246)
 #   deploy/e2e/e2e.sh capacity  run the capacity scenarios K1, K2 and K3, each in an application start of its own (#247, #459)
 #   deploy/e2e/e2e.sh dailycap   the daily dial cap case: one number dialled to the cap of 3 and no further, in an application start with that cap (#577)
+#   deploy/e2e/e2e.sh refusedrun  the carrier-refusal breaker case: a list whose first three numbers the callee refuses with a 404 pauses its campaign as CARRIER_REFUSED_NUMBERS, in an application start with the breaker at 3; a resume dials them again (#804)
 #   deploy/e2e/e2e.sh frequency  the test-number case: two campaigns in a row on a listed number, in an application start with a 24 h frequency window (#578)
 #   deploy/e2e/e2e.sh carrier-timeout  the carrier's 408 case: a campaign of its own (ring 45 s, the default 2 h NO_ANSWER interval) whose callee rings, then answers 408 after 25 s (#576)
 #   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on a flow with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late (#594)
@@ -60,6 +61,9 @@ APP_FREQUENCY_WINDOW=""
 # The daily dial cap per number for the application's next start; empty is
 # the environment's 0 (off). Only cmd_dailycap sets it.
 APP_DAILY_CAP=""
+# The carrier-refusal breaker's count for the application's next start; empty
+# is the application's default. Only cmd_refusedrun sets it.
+APP_REFUSAL_BREAKER=""
 
 # Compose runs with a scrubbed environment: nothing from the caller's shell
 # (provider keys, AICC_* settings, a stray .env) can reach an interpolation.
@@ -78,6 +82,7 @@ compose() {
     E2E_BOT_RTP_PORT_LOW="$APP_BOT_RTP_PORT_LOW" E2E_BOT_RTP_PORT_HIGH="$APP_BOT_RTP_PORT_HIGH" \
     E2E_CAMPAIGN_FREQUENCY_WINDOW="$APP_FREQUENCY_WINDOW" \
     E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY="$APP_DAILY_CAP" \
+    E2E_CARRIER_REFUSAL_BREAKER_COUNT="$APP_REFUSAL_BREAKER" \
     docker compose -p "$PROJECT" --project-directory "$ROOT/deploy" \
     --env-file "$E2E/e2e.env" -f "$ROOT/deploy/docker-compose.yml" -f "$E2E/docker-compose.yml" "$@"
 }
@@ -397,6 +402,39 @@ cmd_dailycap() {
   fi
 }
 
+cmd_refusedrun() {
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
+  local id rc=0 t0=$SECONDS
+  id="refusedrun-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A fresh record: the simulator answers a number's n-th INVITE with the
+  # n-th behaviour, counted from its start.
+  compose restart calleesim >&2
+  APP_REFUSAL_BREAKER=3
+  if restart_app refusedrun; then
+    if compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+        -test.v -test.run '^TestRefusedRun$' -test.timeout 12m \
+        -e2e.api "http://$APP_IP:8080" -e2e.ready "http://$APP_IP:9090/readyz" \
+        -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+        -e2e.esl "$FS_IP:18021" -e2e.compose-config /run/e2e/compose.json \
+        -e2e.scenario /etc/e2e/scenario.json -e2e.provider-scenario /etc/e2e/provider-scenario.json \
+        -e2e.flow /etc/e2e/flow.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2; then
+      say "refusedrun case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
+    else
+      rc=1
+    fi
+  else
+    rc=1
+  fi
+  # The application goes back to its default breaker count.
+  APP_REFUSAL_BREAKER=""
+  restart_app defaults || rc=1
+  if [ "$rc" -ne 0 ]; then
+    collect_logs
+    say "refusedrun case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+}
+
 cmd_carrier_timeout() {
   [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
   render
@@ -498,10 +536,11 @@ case "${1:-}" in
   capacity) cmd_capacity ;;
   frequency) cmd_frequency ;;
   dailycap) cmd_dailycap ;;
+  refusedrun) cmd_refusedrun ;;
   carrier-timeout) cmd_carrier_timeout ;;
   callerfirst) cmd_callerfirst ;;
   assistant) cmd_assistant ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|carrier-timeout|callerfirst|assistant|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|down|config" >&2; exit 2 ;;
 esac

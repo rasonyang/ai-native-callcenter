@@ -134,12 +134,18 @@ func TestRequestURIUserPartsPerForm(t *testing.T) {
 // prefix and to nothing of the other's, and neither prefix starts the other.
 func TestScenarioKeysStayApartInEveryForm(t *testing.T) {
 	forEachForm(t, func(t *testing.T, form phonenum.DialForm) {
+		// The refused-run case dials synthetic numbers of a range of its own.
+		ranges := append(append([]Region{}, Regions...), RefusedRunRegion)
 		prefix := map[string]string{}
-		for _, r := range Regions {
+		for _, r := range ranges {
 			prefix[r.Code] = dialPrefix(r, form)
 		}
-		if strings.HasPrefix(prefix["US"], prefix["CN"]) || strings.HasPrefix(prefix["CN"], prefix["US"]) {
-			t.Fatalf("the dialled prefixes %v overlap", prefix)
+		for i, a := range ranges {
+			for _, b := range ranges[i+1:] {
+				if strings.HasPrefix(prefix[a.Code], prefix[b.Code]) || strings.HasPrefix(prefix[b.Code], prefix[a.Code]) {
+					t.Fatalf("the dialled prefixes %v overlap", prefix)
+				}
+			}
 		}
 		seen := map[string]string{}
 		check := func(label, key string, r Region) {
@@ -148,7 +154,7 @@ func TestScenarioKeysStayApartInEveryForm(t *testing.T) {
 				t.Errorf("%s and %s dial the same string %s", prev, label, key)
 			}
 			seen[key] = label
-			for _, other := range Regions {
+			for _, other := range ranges {
 				own := other.Code == r.Code
 				if has := strings.HasPrefix(key, prefix[other.Code]); has != own {
 					t.Errorf("%s (%s) has the prefix of %s: %v", label, key, other.Code, has)
@@ -182,6 +188,9 @@ func TestScenarioKeysStayApartInEveryForm(t *testing.T) {
 		}
 		for _, cs := range AssistantCases {
 			check(AssistantScenarioID+" "+cs.ID, AssistantRegion.DialKey(cs, form), AssistantRegion)
+		}
+		for _, cs := range RefusedRunCases {
+			check(RefusedRunScenarioID+" "+cs.ID, RefusedRunRegion.DialKey(cs, form), RefusedRunRegion)
 		}
 		// Every dialled key is in the form's file; the file holds nothing else
 		// but the direct calls and the smoke number.

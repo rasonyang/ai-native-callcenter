@@ -14,6 +14,7 @@ make e2e-campaign  # two campaigns (US, CN): answered and unanswered outcomes, S
 make e2e-capacity  # bot-slot overflow (K1), the DID outbound line limit (K2) and a refused bot leg (K3), each in its own application start
 make e2e-frequency # the list of test numbers: two campaigns in a row on a listed number, with a 24 h frequency window
 make e2e-dailycap  # the daily dial cap: one number dialled to the cap of 3 and no further
+make e2e-refusedrun # a carrier that refuses the first numbers with a 404: the campaign pauses as CARRIER_REFUSED_NUMBERS, the refused numbers are dialled again on resume
 make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_ANSWER, ringSec, the retry interval (own campaign, 2 h interval)
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
@@ -383,7 +384,7 @@ contact keep the canonical `+` number; only the dial string follows the form.
   three, before anything is built or started.
 - `up` fixes the form for the environment and records it in
   `bin/e2e/<project>/dial-form` (removed by `down`). Every other command
-  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `carrier-timeout`, `callerfirst`, `assistant`, `config`) runs in the recorded form, so
+  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `config`) runs in the recorded form, so
   `e2e-capacity`'s application restarts keep it. An explicit
   `E2E_OUTBOUND_DIAL_FORM` that differs from the recorded one is refused ("the
   environment is up with X; run: make e2e-down"); `down` ignores it, since it
@@ -651,6 +652,42 @@ The report is `dailycap-<time>/report.json` (the assertions, a timeline, the
 zone, the expected release time, the attempts, the contact and campaign as read
 at the cap and after the quiet period, the CDRs and the simulator's dialogs).
 
+## A carrier that refuses a run of numbers
+
+`make e2e-refusedrun` (issue #804, `internal/e2e/refusedrun*.go`) checks that a
+campaign whose carrier refuses its first numbers as not existing pauses as
+`CARRIER_REFUSED_NUMBERS` instead of settling the whole list as invalid numbers
+for good, and that a resume after the fix dials the refused numbers again.
+`e2e.sh refusedrun` recreates the application with
+`AICC_CARRIER_REFUSAL_BREAKER_COUNT=3` (`E2E_CARRIER_REFUSAL_BREAKER_COUNT`; the
+environment's default is the application's own 20), restarts the callee
+simulator, runs the case, and recreates the application on the default again,
+whatever the result.
+
+Ten synthetic numbers (`+86 139 0000 0020` to `0029`), one campaign,
+one call at a time, so the list is dialled in the order it was imported. The
+callee answers the first three with a 404 at 300 ms (no `Reason` header: the
+switch reports `UNALLOCATED_NUMBER`) and then, on each number's second INVITE,
+with a 200 and a hang-up 1 s later; the other seven only ever answer. The
+simulator answers a number's n-th INVITE with its n-th behaviour, which is how
+the carrier "gets fixed" between the pause and the resume.
+
+1. The campaign pauses with the reason `CARRIER_REFUSED_NUMBERS`. Exactly three
+   attempts were made, each `INVALID_NUMBER` with the cause
+   `UNALLOCATED_NUMBER`, and the callee saw three INVITEs.
+2. The three refused contacts are `ACTIVE` again with `attempts` 0 and
+   `systemFailures` 0, a `nextAttemptAt`, and `lastOutcome` `INVALID_NUMBER`
+   kept as history; the other seven are `ACTIVE`, never dialled. After a quiet
+   period of 15 s the callee still has three INVITEs and the campaign is
+   still `PAUSED`.
+3. The campaign is resumed. It `COMPLETED`: all ten contacts `DONE` with one
+   answered attempt, 13 attempts in all (the three refused numbers twice, with
+   an `INVALID_NUMBER` attempt followed by an `ANSWERED` one), two INVITEs at
+   the callee for each refused number and one for the others, and a CDR with the
+   campaign id for every attempt.
+
+The report is `refusedrun-<time>/report.json`.
+
 ## A carrier that ends an unanswered call with 408
 
 `make e2e-carrier-timeout` (issue #576, `internal/e2e/carrier_timeout*.go`)
@@ -810,6 +847,7 @@ mock's counts moved, and, per call, its length and the leads read.
 | `campaign-<time>/bundles/` | per failed attempt: attempt, dialog, CDRs and the sliced logs |
 | `capacity-<time>/K1/`, `K2/`, `K3/` | each capacity scenario's `report.json` and `capacity.md` (K3's with the switch log's lines) |
 | `dailycap-<time>/report.json` | the daily dial cap case: the zone, the timeline, every assertion, the contact and campaign at the cap and after the quiet period |
+| `refusedrun-<time>/report.json` | the carrier-refusal breaker case: the timeline, every assertion, the campaign, contacts and attempts at the pause and at the end, the simulator's dialogs |
 | `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and both campaigns' attempts |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
