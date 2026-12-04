@@ -454,6 +454,34 @@ describe('a line refusal', () => {
   })
 })
 
+describe('a refused number', () => {
+  const en2 = i18n.getFixedT('en')
+  const zh2 = i18n.getFixedT('zh')
+  const cases: [string, number | undefined, string, string][] = [
+    ['UNALLOCATED_NUMBER', 404, 'Carrier: number does not exist (SIP 404)', '运营商：号码不存在（SIP 404）'],
+    ['INVALID_NUMBER_FORMAT', 484, 'Carrier: number format not accepted (SIP 484)', '运营商：号码格式不被接受（SIP 484）'],
+    ['NUMBER_CHANGED', 410, 'Carrier: number has changed (SIP 410)', '运营商：号码已改号（SIP 410）'],
+    ['INVALID_NUMBER', undefined, 'Not dialled: not a dialable number', '未外呼：号码无法拨打'],
+    ['INVALID_NUMBER', 404, 'Not dialled: not a dialable number (SIP 404)', '未外呼：号码无法拨打（SIP 404）'],
+    ['UNALLOCATED_NUMBER', undefined, 'Carrier: number does not exist', '运营商：号码不存在'],
+    ['USER_BUSY', 486, 'USER_BUSY · 486', 'USER_BUSY · 486'],
+  ]
+  it.each(cases)('%s with status %s reads in plain words in both languages', (hangupCause, sipStatus, inEn, inZh) => {
+    expect(attemptCauseText({ hangupCause, sipStatus }, en2)).toBe(inEn)
+    expect(attemptCauseText({ hangupCause, sipStatus }, zh2)).toBe(inZh)
+  })
+  it('is named by who refused it, in the outcome, the contact status and the counts', () => {
+    expect(en.campaign.outcomes.INVALID_NUMBER).toBe('Not in service or bad number')
+    expect(en.campaign.contactStatuses.INVALID_NUMBER).toBe('Not in service or bad number')
+    expect(en.campaign.counts.invalidNumber).toBe('Not in service')
+    expect(zh.campaign.outcomes.INVALID_NUMBER).toBe('空号或号码错误')
+    expect(zh.campaign.contactStatuses.INVALID_NUMBER).toBe('空号或号码错误')
+    expect(zh.campaign.counts.invalidNumber).toBe('空号/错号')
+    expect(en.campaign.invalidNumberHint).toContain('AICC_OUTBOUND_DIAL_FORM')
+    expect(zh.campaign.invalidNumberHint).toContain('destination-prefix')
+  })
+})
+
 describe('a call a machine answered', () => {
   it('is the contract’s last outcome, a filter value, and named in both languages', () => {
     // Appended: the twelve outcomes before it keep their positions.
