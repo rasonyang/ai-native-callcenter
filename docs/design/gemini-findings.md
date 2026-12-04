@@ -61,10 +61,12 @@ Measured on 2026-12-03:
 
 ## Timing
 
-- **First-audio deadline: 20 s, raised from 4 s.** The answer to a text turn (a
-  cue, a line, a tool result) took 0.7 to 13.9 s, and 12 of 39 took more than
-  4 s, while the opening took 0.9 to 1.8 s. The largest gap inside a turn was
-  3.0 s.
+- **First-audio deadline: 4 s.** A first round through a tunnelling proxy saw
+  answers to text turns take 0.7 to 13.9 s and led to 20 s; that was the proxy.
+  On a direct route (2026-12-04, about 140 sessions) the opening, a cue, a line
+  and a tool result were answered in 0.4 to 1.3 s (median about 0.7 s); a model
+  that opens with a tool call shows its call in 0.4 to 0.8 s. The largest gap
+  inside a turn was 3.0 s.
 - **`generationComplete` to `turnComplete`:** a median gap of 0 ms, 4 of 55 over
   300 ms, with no words in between.
 - **Interruption by synthesized speech:** the time from the start of the speech to

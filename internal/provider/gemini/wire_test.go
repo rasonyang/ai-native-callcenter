@@ -229,13 +229,19 @@ func TestTextTurnIsByteExact(t *testing.T) {
 	}
 }
 
-func TestOpeningTurnIsByteExact(t *testing.T) {
-	got, err := buildOpeningTurn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := `{"clientContent":{"turns":[],"turnComplete":true}}`; string(got) != want {
-		t.Errorf("opening turn\n got: %s\nwant: %s", got, want)
+func TestOpeningTurnIsAnEnglishOrChineseCue(t *testing.T) {
+	for language, want := range map[string]string{
+		"en": `{"clientContent":{"turns":[{"role":"user","parts":[{"text":"(The call has connected. Greet the caller as instructed.)"}]}],"turnComplete":true}}`,
+		"zh": `{"clientContent":{"turns":[{"role":"user","parts":[{"text":"（电话已接通，请按照你的指示开始问候来电者。）"}]}],"turnComplete":true}}`,
+		"":   `{"clientContent":{"turns":[{"role":"user","parts":[{"text":"(The call has connected. Greet the caller as instructed.)"}]}],"turnComplete":true}}`,
+	} {
+		got, err := buildOpeningTurn(language)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("opening turn for %q\n got: %s\nwant: %s", language, got, want)
+		}
 	}
 }
 

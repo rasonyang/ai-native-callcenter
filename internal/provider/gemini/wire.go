@@ -296,14 +296,28 @@ func buildTextTurn(text string) ([]byte, error) {
 	}})
 }
 
-// buildOpeningTurn renders the turn that makes the model speak first: a
-// clientContent with no turns, complete. The model greets from its standing
-// instruction (recorded 2026-12-03); nothing is said on the caller's behalf.
-func buildOpeningTurn() ([]byte, error) {
-	return marshalFrame(clientContentFrame{ClientContent: clientContentBody{
-		Turns:        []content{},
-		TurnComplete: true,
-	}})
+// openingCue is the text turn that makes the model speak first when a flow has
+// no line of its own: the call has connected, greet as instructed. It stands in
+// for the empty turn (clientContent with no turns, complete) this client sent
+// before. The service was measured on a direct route (2026-12-04) to answer
+// that one unreliably: on a 141-byte instruction it sent nothing at all after
+// it, not even an empty frame, in 6 of 8 sessions (1 of 3 with no tools
+// either), and with a flow's own instruction and tools it sometimes opened
+// with a tool call instead of a greeting. The same configurations with this
+// cue were answered in 42 of 42 sessions (about 0.4 to 1.3 s to the first
+// frame). The cue is words in the
+// conversation, not a request for any particular sentence.
+func openingCue(language string) string {
+	if strings.HasPrefix(strings.ToLower(language), "zh") {
+		return "（电话已接通，请按照你的指示开始问候来电者。）"
+	}
+	return "(The call has connected. Greet the caller as instructed.)"
+}
+
+// buildOpeningTurn renders the turn that makes the model speak first when the
+// flow has no line: the cue as a user text turn.
+func buildOpeningTurn(language string) ([]byte, error) {
+	return buildTextTurn(openingCue(language))
 }
 
 // toolResult is one answer to one function call.

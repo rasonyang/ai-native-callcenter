@@ -105,12 +105,10 @@ func TestAHealthyTurnIsNotAbandoned(t *testing.T) {
 	}
 }
 
-// TestTheDefaultFirstAudioDeadlineCoversASlowTextTurn pins the measurement the
-// constant comes from: answers to text turns were seen taking up to 13.9 s, and
-// a deadline under that abandons a healthy turn.
-func TestTheDefaultFirstAudioDeadlineCoversASlowTextTurn(t *testing.T) {
-	if firstAudioTimeout < 15*time.Second {
-		t.Errorf("first audio deadline %v is shorter than a healthy slow answer (13.9 s measured)",
-			firstAudioTimeout)
+// TestTheDefaultFirstAudioDeadlineIsFourSeconds states the measured basis: on a
+// direct route every ask was answered in under 1.3 s, so the bound is 4 s.
+func TestTheDefaultFirstAudioDeadlineIsFourSeconds(t *testing.T) {
+	if firstAudioTimeout != 4*time.Second {
+		t.Errorf("first audio deadline is %v, want 4 s", firstAudioTimeout)
 	}
 }

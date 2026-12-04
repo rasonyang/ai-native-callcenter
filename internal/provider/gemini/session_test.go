@@ -88,15 +88,30 @@ func TestNewRefusesAMissingKey(t *testing.T) {
 }
 
 // The model has no greeting of its own to repeat: a flow without an opening
-// line gets a turn with nothing in it, which the model answers from its
-// instructions.
+// line gets a cue, in the call's language, which the model answers from its
+// instructions. Never a turn with nothing in it: the service ignored that one
+// on a short instruction.
 func TestTheOpeningWithoutALine(t *testing.T) {
-	f := newFakeLive(t, acceptSetup)
-	startedSession(t, f)
+	for language, cue := range map[string]string{
+		"en": "(The call has connected. Greet the caller as instructed.)",
+		"zh": "（电话已接通，请按照你的指示开始问候来电者。）",
+	} {
+		t.Run(language, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session, _ := testSession(t, f)
+			cfg := testConfig()
+			cfg.Language = language
+			start(t, session, cfg)
 
-	want, _ := buildOpeningTurn()
-	if got := f.awaitFrames(2)[1]; !bytes.Equal(got, want) {
-		t.Errorf("the opening is\n%s\nwant\n%s", got, want)
+			want, _ := buildTextTurn(cue)
+			got := f.awaitFrames(2)[1]
+			if !bytes.Equal(got, want) {
+				t.Errorf("the opening is\n%s\nwant\n%s", got, want)
+			}
+			if bytes.Contains(got, []byte(`"turns":[]`)) {
+				t.Errorf("the opening is an empty turn: %s", got)
+			}
+		})
 	}
 }
 
@@ -147,7 +162,7 @@ func TestTheOpeningWaitsForTheGate(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	want, _ := buildOpeningTurn()
+	want, _ := buildOpeningTurn(cfg.Language)
 	if got := f.awaitFrames(3)[2]; !bytes.Equal(got, want) {
 		t.Errorf("the opening is\n%s\nwant\n%s", got, want)
 	}

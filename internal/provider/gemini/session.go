@@ -46,16 +46,13 @@ const (
 	// tool result being sent) and the first of it arriving; deltaStallTimeout
 	// bounds a gap in the middle of one.
 	//
-	// The first was 4 s, the removed client's value, and a live round on
-	// gemini-4-live (2026-12-03) overturned it: the opening turn answers in
-	// about 1.3 s (0.9 to 1.8 s over 26 sessions), but the answer to any later
-	// text turn (a cue, a line, a tool result) took 0.7 to 13.9 s with a median
-	// near 2.6 s over 39 turns, and 12 of the 39 were slower than 4 s, each one
-	// abandoned while the model was about to speak (its audio was then dropped as
-	// not for the caller). The slowest healthy answer was 13.9 s; one session
-	// stalled for a minute, which this still catches. The mid-turn gap was at
-	// most 3.0 s over 54 turns, so that bound stays.
-	firstAudioTimeout = 20 * time.Second
+	// The first is 4 s. A round through a tunnelling proxy once suggested 20 s
+	// because its answers looked slow (0.7 to 13.9 s); that was the proxy. On a
+	// direct route (2026-12-04) every ask this client makes was answered in
+	// 0.5 to 1.3 s (the opening, a cue, a line, a tool result), so 4 s is a
+	// generous bound there. The mid-turn gap was at most 3.0 s over 54 turns,
+	// so that bound stays.
+	firstAudioTimeout = 4 * time.Second
 	deltaStallTimeout = 4 * time.Second
 
 	// closeTimeout bounds the whole of Close: the uplink stopping, the socket
@@ -336,8 +333,9 @@ func (s *Session) Handshake() provider.Handshake {
 //
 // The service says nothing unprompted, and the bot answers the telephone, so
 // something is always asked for: a flow with a line of its own asks for that
-// line as words to repeat, a flow without one asks for a turn with nothing in
-// it, which the model answers by greeting from its instructions.
+// line as words to repeat, a flow without one asks with a short cue (never an
+// empty turn, which the service ignores on a short instruction), which the
+// model answers by greeting from its instructions.
 func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	// The client passes audio through: whatever the call converts to is what
 	// goes up and what is played, so a format this service does not take is a
@@ -513,7 +511,7 @@ func (s *Session) openTheCall(cfg provider.SessionConfig) error {
 	var frame []byte
 	var err error
 	if cfg.OpeningText == "" {
-		frame, err = buildOpeningTurn()
+		frame, err = buildOpeningTurn(cfg.Language)
 	} else {
 		frame, err = buildTextTurn(provider.SayExactly(cfg.OpeningText, cfg.Language))
 	}
