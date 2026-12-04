@@ -216,7 +216,7 @@ func (r *leadRig) started() { r.send(provider.Event{Type: provider.EventTypeResp
 
 func (r *leadRig) speaks(text string) {
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: text, IsFinal: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, media.FrameSamples)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(media.FrameSamples)})
 }
 
 func (r *leadRig) call(id, tool, args string) {
@@ -420,7 +420,7 @@ func (r *leadRig) openingGenerated(t *testing.T) (frameBytes int) {
 	frameBytes = 2 * media.RateProviderOut / 50
 	r.started()
 	for sent := 0; sent < r.openingFrames; sent += 50 {
-		r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)})
+		r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)})
 	}
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true})
 	r.ended()
@@ -456,7 +456,7 @@ func (r *leadRig) cutOpeningWithWords(t *testing.T, heard int, words string) {
 	r.leg.holdFrames(0)
 	r.speechStopped("u1")
 	r.started()
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 5*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * frameBytes)})
 	r.final("u1", words)
 }
 
@@ -564,7 +564,7 @@ func TestAnAgreementWhileTheReplayStillPlaysIsRefused(t *testing.T) {
 			frameBytes := 2 * media.RateProviderOut / 50
 			r.leg.holdFrames(1 << 20)
 			r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-			r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 100*frameBytes)})
+			r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(100 * frameBytes)})
 			if tc.isLaterResponse {
 				r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: heldOpeningLine, IsFinal: true})
 				r.ended()
@@ -617,7 +617,7 @@ func TestAnAgreementOverTheReplayIsRefusedWithoutASecondReplay(t *testing.T) {
 	// the moment it hears the callee, then reports the speech.
 	r.leg.holdFrames(40)
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)})
 	r.send(provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech})
 	waitFor(t, "the cut of the replay", func() bool {
 		r.session.bc.mu.Lock()
@@ -1268,7 +1268,7 @@ func TestAnAcknowledgementJustAfterTheOpeningsGreetingRecordsNoLead(t *testing.T
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.leg.holdFrames(1 << 20)
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 100*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(100 * frameBytes)})
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: twoPartOpeningLine, IsFinal: true})
 	r.ended()
 
@@ -1509,7 +1509,7 @@ func (r *leadRig) replayCut(t *testing.T, turn int) {
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.leg.holdFrames(40)
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)})
 	r.send(provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech})
 	waitFor(t, "the cut of the replay", func() bool {
 		r.session.bc.mu.Lock()
@@ -1526,7 +1526,7 @@ func (r *leadRig) replayHeardInFull(t *testing.T) {
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.leg.holdFrames(1 << 20)
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 100*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(100 * frameBytes)})
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true})
 	r.leg.holdFrames(0)
 	r.ended()
@@ -1767,7 +1767,7 @@ func TestAnAgreementWhileTheReplayIsStillOnItsWayAsksForNoSecondReplay(t *testin
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.leg.holdFrames(1 << 20)
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
-	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 100*frameBytes)})
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(100 * frameBytes)})
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true})
 	r.ended()
 	r.started()
@@ -1902,7 +1902,7 @@ func TestSpeechLateInAnOpeningTurnWithOtherWordsIsNotTheOpeningHeard(t *testing.
 	r.leg.holdFrames(1 << 20)
 	r.started()
 	for sent := 0; sent < heldOpeningFrames; sent += 50 {
-		r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)})
+		r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)})
 	}
 	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: "您好，请问是机主本人吗？我这边是套餐服务中心的。", IsFinal: true})
 	r.ended()

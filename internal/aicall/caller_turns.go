@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -284,6 +285,9 @@ func (s *Session) noteCallerDeclined(itemID string) {
 // is marked before a wait for this final ends. It returns that rule's hit when
 // this final made it, for the final's event to carry, nil otherwise.
 func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) *assistantHit {
+	if strings.TrimSpace(text) != "" {
+		s.noteCallerActivity()
+	}
 	s.noteMachineWording(text)
 	hit := s.noteAssistantShape(text)
 	s.ct.mu.Lock()

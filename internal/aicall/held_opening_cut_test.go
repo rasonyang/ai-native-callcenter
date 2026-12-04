@@ -157,7 +157,7 @@ func (r *heldOpeningRig) cutHeldOpening(t *testing.T, heard int) {
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	for sent := 0; sent < heldOpeningFrames; sent += 50 {
-		r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)}
+		r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)}
 	}
 	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true}
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
@@ -203,7 +203,7 @@ func (r *heldOpeningRig) cutHeldOpening(t *testing.T, heard int) {
 	// starts to say something before it calls the tool.
 	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: "u1"}
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 5*frameBytes)}
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * frameBytes)}
 }
 
 // cutTimes is how much of the opening the callee heard before the cut
@@ -521,7 +521,7 @@ func TestABlankFinalOverTheReplayRunsTheTool(t *testing.T) {
 	frameBytes := 2 * media.RateProviderOut / 50
 	r.leg.holdFrames(40)
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)}
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)}
 	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u2"}
 	waitFor(t, "the cut over the replay", func() bool {
 		r.session.bc.mu.Lock()
@@ -583,8 +583,8 @@ func TestACutOfALaterTurnWithNoWordsStillRunsTheTool(t *testing.T) {
 	}{{"blank final", true}, {"no final", false}} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newOpeningRig(t)
-			r.started() // turn 1: the opening, heard
-			r.ended()
+			r.openingPlayed()
+
 			r.botSpeaksUntilCut(t, "u1") // turn 2
 			r.started()
 			if tt.isBlank {
@@ -707,7 +707,7 @@ func TestAnAcknowledgementOverTheReplayIsNotReplayedAgain(t *testing.T) {
 			frameBytes := 2 * media.RateProviderOut / 50
 			r.leg.holdFrames(40)
 			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
-			r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 50*frameBytes)}
+			r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)}
 			r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u2"}
 			waitFor(t, "the cut over the replay", func() bool {
 				r.session.bc.mu.Lock()
@@ -735,8 +735,8 @@ func TestAnAcknowledgementOverTheReplayIsNotReplayedAgain(t *testing.T) {
 // refused as an acknowledgement and nothing is said again.
 func TestAnAcknowledgementOverALaterTurnIsUnchanged(t *testing.T) {
 	r := newOpeningRig(t)
-	r.started() // turn 1: the opening, heard
-	r.ended()
+	r.openingPlayed()
+
 	r.botSpeaksUntilCut(t, "u1") // turn 2
 	r.started()
 	r.callerFinal("u1", "okay")

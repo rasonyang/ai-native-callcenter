@@ -733,6 +733,7 @@ func botConfig(
 	greetingMediaWait time.Duration,
 	noInput time.Duration,
 	maxCallDuration time.Duration,
+	silenceLimit time.Duration,
 	echoDumpDir string,
 	isEchoSuppressionEnabled bool,
 	countryCode string,
@@ -777,6 +778,9 @@ func botConfig(
 		// The cap on every call's time limit: the deployment's
 		// AICC_BOT_MAX_CALL_DURATION (#637).
 		MaxCallDuration: maxCallDuration,
+		// The bound under it: neither side audible for this long ends the
+		// call as SILENCE_LIMIT (#798), the deployment's AICC_BOT_SILENCE_LIMIT.
+		SilenceLimit: silenceLimit,
 		// Development aid: the deployment's AICC_BOT_ECHO_DUMP_DIR, empty off.
 		EchoDumpDir: echoDumpDir,
 		// The deployment's AICC_BOT_ECHO_SUPPRESS, off by default.

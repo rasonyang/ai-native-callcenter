@@ -57,6 +57,7 @@ var (
 	echoSuppressFrames metric.Int64Counter
 	echoGateOpenings   metric.Int64Counter
 	botSessionLimits   metric.Int64Counter
+	botSilenceLimits   metric.Int64Counter
 	botUnbacked        metric.Int64Counter
 	botClaimCues       metric.Int64Counter
 	botWordlessHangups metric.Int64Counter
@@ -223,6 +224,11 @@ func init() {
 			"flow's time limit (global.maxDurationSec), by how: TRANSFER, counted "+
 			"when the transfer to the number's queue is armed (not when it completes), "+
 			"or HANGUP when no queue was open."))
+	botSilenceLimits, _ = meter.Int64Counter("aicc_bot_silence_limit_calls_total",
+		metric.WithDescription("AI calls the platform hung up because neither side had "+
+			"been audible for AICC_BOT_SILENCE_LIMIT (hangupCause SILENCE_LIMIT, #798), "+
+			"by provider. Each one is a call that sat in silence with no bot audio "+
+			"played and no caller speech: look at the provider's turns first."))
 	botUnbacked, _ = meter.Int64Counter("aicc_bot_unbacked_claims_total",
 		metric.WithDescription("Bot turns that told the caller of an action no tool call "+
 			"backed, by claim (TRANSFER, LOOKUP, MESSAGE, FAREWELL) and provider. Read "+
@@ -720,6 +726,18 @@ func RecordSessionLimit(outcome string) {
 	}
 	botSessionLimits.Add(context.Background(), 1,
 		metric.WithAttributes(attribute.String("outcome", outcome)))
+}
+
+// RecordSilenceLimit counts one AI call the platform hung up because neither
+// side had been audible for the deployment's silence limit (#798), by provider.
+// It is the bound under the flow's own clocks: a rise says turns are being owed
+// and never played, which the provider's own metrics explain.
+func RecordSilenceLimit(provider string) {
+	if botSilenceLimits == nil {
+		return
+	}
+	botSilenceLimits.Add(context.Background(), 1,
+		metric.WithAttributes(attribute.String("provider", provider)))
 }
 
 // RecordUnbackedClaim counts one bot turn that claimed an action — a

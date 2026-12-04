@@ -2091,3 +2091,36 @@ is `limit="TOKENS"` and holds for the token period.
 **Not measured.** How many tokens a call of a given flow spends a minute, which is what decides
 whether the connect cap or the token cap binds first: the new counter is how a deployment finds out.
 Whether a connection the vendor refuses counts towards its RPM. Other models and regions.
+
+## W-Q21: a mid-call line is refused when the callee has said nothing and the opening's direction is gone (#798, 2026-12-04)
+
+**W-Q21 — a line asked for with the per-response override alone (`SpeakText`, not closing) is refused with
+`Cannot create response: conversation has no messages or no user message.` when the conversation holds no
+caller message.** It is the refusal of §7's empty conversation, reached mid-call: the opening's say-exactly
+direction is the only caller message of a call whose callee never speaks, and W-Q11 takes it out when the
+opening turn ends. A flow's `NO_INPUT` move into a phase with an `announce` then asks for that line with the
+override alone, and the provider refuses it. From the application log of one deployment (issue #798, call A):
+the opening was said in full, the `NO_INPUT` move's line was refused, and nothing asked again, so the call sat
+in silence until `maxDurationSec`, where the closing line was accepted because a closing line carries its
+direction as a caller message (`NeedsDirectedLineInConversation`, W-Q1). The same refusal answered a tool
+result's follow-up turn in #733.
+
+**The fix (`provider.Realtime.lineRequestLocked`, `retryLineWithDirection`).** The client tracks the caller
+messages the conversation holds (`conversation.item.created` with role `user`, less the ones deleted: the
+client's own deletes at the moment it sends them, the provider's `conversation.item.deleted`). On a profile with
+`NeedsCueForFirstTurn`, a line asked for while it holds none carries its direction as a caller message first,
+as a closing line does, and the message is taken out when the line's turn ends, as a line asked again's is
+(`removeAgainDirection`, W-Q10), so the history is left as it was and W-Q11's repeated opener cannot return.
+A refusal with that text for a line sent without one (the client believed a caller message was there and the
+provider never named it) is asked once more the same way, and the belief is dropped; the vendor's wording is
+matched in the provider package only. The caller's own speech, a keypress cue or a kept bare greeting cue is a
+caller message, so a call that has one keeps the override alone.
+
+**Confirmed live, 2026-12-04, `qwen-audio-3.1-realtime-flash`** (`TestLiveQwenRefusesALineWithNoCallerMessage`,
+`TestLiveQwenLineWithNoCallerMessageCarriesItsDirection`): the override-only line is refused on the raw wire once the
+opening's direction is deleted; committed caller audio is announced as a `role:user` message item before its
+transcription; through the client the line is said as written with audio, its direction is deleted after the turn,
+and the tracker is false before the caller speaks and true after.
+
+**Not measured.** The retry covers a provider that sends no item announcement for a committed caller utterance. A tool result's follow-up turn on an
+empty conversation (#733) is not covered here.

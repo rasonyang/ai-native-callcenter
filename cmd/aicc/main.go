@@ -565,6 +565,7 @@ func run() error {
 			cfg.BotGreetingMediaWait,
 			cfg.BotNoInputTimeout,
 			cfg.BotMaxCallDuration,
+			cfg.BotSilenceLimit,
 			cfg.BotEchoDumpDir,
 			cfg.IsBotEchoSuppressionEnabled,
 			cfg.DefaultCountryCode,

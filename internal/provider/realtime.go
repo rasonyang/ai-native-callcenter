@@ -105,6 +105,12 @@ type responseRequest struct {
 	// isStallReask marks the request for the turn an abandoned response
 	// owed the caller (onResponseStalled).
 	isStallReask bool
+	// isDirectionTemporary means the direction was put in the conversation
+	// only because the conversation held no caller message (NeedsCueForFirstTurn,
+	// lineRequestLocked), so the line could be made at all: it steers that one
+	// turn and is taken back out when the turn ends (removeAgainDirection),
+	// as a line asked again's is (#798).
+	isDirectionTemporary bool
 }
 
 // Realtime is a session against any provider speaking the realtime protocol.
@@ -188,6 +194,12 @@ type Realtime struct {
 	isOwedPastCreate bool
 	isCallerSpeaking bool
 
+	// lateMu and isEventsClosed keep a timer goroutine's event (emitLate: a
+	// request given up, #798) from landing after the read loop has said its
+	// last and closed the channel. Taken for writing once, by the read loop.
+	lateMu         sync.RWMutex
+	isEventsClosed bool
+
 	// The fields that bound the wait for response.created. See
 	// onRequestExpired.
 	//
@@ -235,6 +247,14 @@ type Realtime struct {
 	// one response, as isLineResponse does.
 	lineTurn  responseRequest
 	lineCalls []string
+	// userItems are the caller messages the conversation holds, by item id, as
+	// the provider named them (conversation.item.created) less the ones taken
+	// out (deleted, or asked to be: sendEvent). A provider that refuses a
+	// response on a conversation with none (NeedsCueForFirstTurn) is given a
+	// direction to answer first (lineRequestLocked). Guarded by itemsMu, a
+	// leaf: sendEvent is called with mu held and without it.
+	itemsMu   sync.Mutex
+	userItems map[string]struct{}
 	// againDirection is the direction of the line asked for again, put in the
 	// conversation as a caller message, until the provider names that item
 	// (conversation.item.created); againItemID is its name. The item steers
@@ -762,7 +782,7 @@ func (r *Realtime) lineRequestLocked(text string, isClosing bool) responseReques
 	if r.profile.NeedsToolFreeLineDirection {
 		direction = sayExactlyWithoutTools(text, r.cfg.Language)
 	}
-	return responseRequest{
+	request := responseRequest{
 		kind:      responseKindLine,
 		text:      text,
 		isClosing: isClosing,
@@ -770,6 +790,42 @@ func (r *Realtime) lineRequestLocked(text string, isClosing bool) responseReques
 		isDirectionInConversation: r.profile.IgnoresOverrideOnceTalking ||
 			(isClosing && r.profile.NeedsDirectedLineInConversation),
 	}
+	// A provider that refuses a response on a conversation with no caller
+	// message (NeedsCueForFirstTurn) refuses a line asked for with the
+	// override alone once the opening's direction has been taken out and the
+	// caller has said nothing (#798): the direction goes in as a caller
+	// message for this one turn and is taken out when it ends.
+	if !request.isDirectionInConversation && r.profile.NeedsCueForFirstTurn && !r.holdsUserItem() {
+		request.isDirectionInConversation, request.isDirectionTemporary = true, true
+		r.againDirection, r.againItemID = direction, ""
+	}
+	return request
+}
+
+// holdsUserItem reports whether the conversation holds a caller message as far
+// as this client has been told (userItems). Never called with itemsMu held.
+func (r *Realtime) holdsUserItem() bool {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	return len(r.userItems) > 0
+}
+
+// noteUserItem records a caller message the provider named.
+func (r *Realtime) noteUserItem(id string) {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	if r.userItems == nil {
+		r.userItems = make(map[string]struct{})
+	}
+	r.userItems[id] = struct{}{}
+}
+
+// forgetUserItem records that an item is gone from the conversation, or is
+// being taken out of it.
+func (r *Realtime) forgetUserItem(id string) {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	delete(r.userItems, id)
 }
 
 // askForLine asks for the turn that says one line, on a floor the caller has
@@ -1039,6 +1095,11 @@ func (r *Realtime) onRequestExpired(gen uint64) {
 	default:
 		r.log.Warn("the provider never created the response this client asked for, "+
 			"nor the retry; giving it up and freeing the floor", attrs...)
+		// The turn will not come: the consumer is told, from this timer's
+		// goroutine (#798).
+		r.emitLate(Event{Type: EventTypeError, IsResponseNotMade: true,
+			Err:  errors.New("the provider never created the response"),
+			Text: "the provider never created the response"})
 		r.releaseOwedTurn()
 	}
 }
@@ -1711,6 +1772,11 @@ func (r *Realtime) readLoop() {
 			r.stopTimersLocked()
 			r.isResponseOpen.Store(false)
 			r.mu.Unlock()
+			// A timer that is firing finishes its event first (emitLate), and
+			// none emits after this.
+			r.lateMu.Lock()
+			r.isEventsClosed = true
+			r.lateMu.Unlock()
 			// The watchdog is the only other goroutine that emits. Stop it,
 			// and wait for a stall in progress, before the last events and the
 			// close of the channel; mu is not held, onResponseStalled takes it.
@@ -1939,6 +2005,7 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.noteCreatedItem(event.Item)
 
 	case "conversation.item.deleted":
+		r.forgetUserItem(event.ItemID)
 		r.log.Debug("the provider removed an item from the conversation", "itemId", event.ItemID)
 
 	case "response.done":
@@ -2265,7 +2332,11 @@ func (r *Realtime) askForLineAgain(line responseRequest, calls []string, status 
 // the GA dialect), so removeAgainDirection or removeOpeningDirection can take
 // it out. Any other item is ignored.
 func (r *Realtime) noteCreatedItem(item *wireItem) {
-	if item == nil || item.ID == "" || item.Role != "user" || len(item.Content) == 0 {
+	if item == nil || item.ID == "" || item.Role != "user" {
+		return
+	}
+	r.noteUserItem(item.ID)
+	if len(item.Content) == 0 {
 		return
 	}
 	r.mu.Lock()
@@ -2286,7 +2357,7 @@ func (r *Realtime) noteCreatedItem(item *wireItem) {
 // with the previous phase's tool instead of the hangup the phase asked for
 // (qwen-findings W-Q10). An item the provider never named stays where it is.
 func (r *Realtime) removeAgainDirection(line responseRequest) {
-	if !line.isAskedAgain {
+	if !line.isAskedAgain && !line.isDirectionTemporary {
 		return
 	}
 	r.mu.Lock()
@@ -2738,6 +2809,12 @@ func (r *Realtime) handleError(event *wireEvent) {
 		return
 	}
 
+	// A line refused for want of a caller message that this client believed
+	// the conversation held: asked again with its direction in the conversation.
+	if r.retryLineWithDirection(err) {
+		return
+	}
+
 	// A request for a turn that the provider refused for any reason but a
 	// response already running will never be created, so it must not go on
 	// covering the tool results that follow it (SendToolResult).
@@ -2746,9 +2823,11 @@ func (r *Realtime) handleError(event *wireEvent) {
 	// line was on its way) was waiting for the line's turn to end, and there
 	// will be none: it is asked for now. Claiming the floor discharges it, so
 	// a refusal of that request too cannot loop.
+	isNotMade := false
 	if !strings.Contains(err.Message, "another response is in progress") {
 		r.mu.Lock()
 		isSettled := !r.isResponseOpen.Load() && r.isResponseRequested
+		isNotMade = isSettled
 		if !r.isResponseOpen.Load() {
 			r.settleRequestLocked()
 		}
@@ -2773,7 +2852,47 @@ func (r *Realtime) handleError(event *wireEvent) {
 	default:
 	}
 	r.finishStart(err)
-	r.emit(Event{Type: EventTypeError, Err: err, Text: err.Message})
+	// A request that was in flight and is refused makes no turn: the consumer
+	// is told, since nothing else will say so (#798).
+	r.emit(Event{Type: EventTypeError, Err: err, Text: err.Message, IsResponseNotMade: isNotMade})
+}
+
+// retryLineWithDirection asks once more for a line the provider refused
+// because the conversation held no caller message, with the direction in the
+// conversation as a caller message for that one turn (lineRequestLocked says
+// when that is done up front; this is for a conversation this client believed
+// held one, and forgets the belief). Vendor wording is matched only here. It
+// reports whether it did.
+func (r *Realtime) retryLineWithDirection(err *wireError) bool {
+	if !r.profile.NeedsCueForFirstTurn || !strings.Contains(err.Message, "no user message") {
+		return false
+	}
+	r.mu.Lock()
+	request := r.request
+	if !r.isResponseRequested || r.isResponseOpen.Load() || request.kind != responseKindLine ||
+		request.direction == "" || request.isDirectionInConversation {
+		r.mu.Unlock()
+		return false
+	}
+	retry := request
+	retry.isDirectionInConversation, retry.isDirectionTemporary = true, true
+	isOwedPastLine := r.isTurnOwed && r.isOwedPastCreate
+	r.claimFloorLocked(retry)
+	if isOwedPastLine {
+		r.isTurnOwed, r.isOwedPastCreate = true, true
+	}
+	r.againDirection, r.againItemID = retry.direction, ""
+	r.mu.Unlock()
+
+	r.itemsMu.Lock()
+	r.userItems = nil
+	r.itemsMu.Unlock()
+	r.log.Warn("the provider refused a line for want of a caller message; asking once more with its direction in the conversation",
+		"message", err.Message)
+	if askErr := r.askForLine(retry); askErr != nil {
+		r.log.Warn("could not ask again for the line the provider refused", "error", askErr)
+	}
+	return true
 }
 
 // canRetrySession allows exactly one reduced retry, before the session is up.
@@ -3125,6 +3244,19 @@ func (r *Realtime) emit(event Event) {
 	case <-r.conn.Done():
 		// The session is over; nobody is reading any more.
 	}
+}
+
+// emitLate is emit for a timer's goroutine (a request given up,
+// onRequestExpired): the read loop stops those with the watchdog, by waiting
+// for an emit in progress and then refusing the next (isEventsClosed), before
+// its last events and the close of the channel.
+func (r *Realtime) emitLate(event Event) {
+	r.lateMu.RLock()
+	defer r.lateMu.RUnlock()
+	if r.isEventsClosed {
+		return
+	}
+	r.emit(event)
 }
 
 func isNormalClosure(err error) bool {

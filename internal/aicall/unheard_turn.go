@@ -98,6 +98,10 @@ const (
 	// fateStaleCancelled: a cancellation of the turn before the one in
 	// progress, reported after the newer one began.
 	fateStaleCancelled
+	// fateAbandoned: the provider gave the response up (its watchdog) and
+	// cancelled it. It is unheard when no audible frame of it was queued or
+	// sent: one queued will still play, and is heard.
+	fateAbandoned
 	// fateNewTurn: a turn began; a final of a turn older than the one before
 	// it can wait for nothing more.
 	fateNewTurn
@@ -119,6 +123,12 @@ func (s *Session) settlePendingFinals(fate pendingFate) (isUnheard bool) {
 			s.unheardTurn = s.turnSeq
 			isUnheard = true
 		}
+	case fateAbandoned:
+		s.endedTurn = s.turnSeq
+		if !s.turnPlayedLocked() && s.turnAudibleSeq == 0 {
+			s.unheardTurn = s.turnSeq
+			isUnheard = true
+		}
 	case fateStaleCancelled:
 		isUnheard = s.prevTurn != 0 && !s.prevTurnHadAudio
 	}
@@ -133,7 +143,7 @@ func (s *Session) settlePendingFinals(fate pendingFate) (isUnheard bool) {
 			kept = append(kept, said)
 		case fate == fateAudible && (said.Turn != s.turnSeq || !s.turnPlayedLocked()):
 			kept = append(kept, said)
-		case fate == fateCancelled && said.Turn == s.turnSeq:
+		case (fate == fateCancelled || fate == fateAbandoned) && said.Turn == s.turnSeq:
 			said.isUnheard = isUnheard
 			due = append(due, said)
 		case fate == fateNewTurn && said.Turn >= s.prevTurn:

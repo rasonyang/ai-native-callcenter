@@ -197,6 +197,11 @@ type OrchestratorConfig struct {
 	// it (flow.Global.EffectiveMaxDuration, #637). Zero is no deployment cap,
 	// and the DSL's own ceiling stands in.
 	MaxCallDuration time.Duration
+	// SilenceLimit is AICC_BOT_SILENCE_LIMIT: the longest a call may run with
+	// neither side audible before it is hung up as SILENCE_LIMIT (#798,
+	// silencelimit.go). Zero is no limit, left to tests that drive a call
+	// without a clock; the deployment always sets one.
+	SilenceLimit time.Duration
 	// EchoDumpDir is AICC_BOT_ECHO_DUMP_DIR; see Config.EchoDumpDir. Empty is
 	// off.
 	EchoDumpDir string
@@ -622,6 +627,14 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 		limitDue = o.after(budget.limitAfter)
 	}
 	handoversFailed := actions.handoversFailed()
+	// silenceDue is the silence limit's look (silencelimit.go, #798); nil with
+	// no limit configured. The clock starts here, after the session started, so
+	// the wait for a provider session never counts.
+	var silenceDue <-chan time.Time
+	if o.cfg.SilenceLimit > 0 {
+		session.silence.reset(time.Now())
+		silenceDue = o.after(o.cfg.SilenceLimit)
+	}
 	// isLimitWaiting is a limit that came due while the bot held the floor,
 	// waiting for it to be free; limitDue is then its backstop.
 	isLimitWaiting := false
@@ -700,6 +713,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			default:
 				enforceLimit(limitFloorFree, session.currentTurn())
 			}
+			continue
+
+		case <-silenceDue:
+			silenceDue = o.onSilenceDue(ctx, o.cfg.SilenceLimit, session, actions, recorder, log)
 			continue
 
 		case failed := <-handoversFailed:
@@ -838,6 +855,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// tool batch it was said in was closed by its own
 					// response's TURN_DONE, which came first.
 					continue
+				}
+				if event.isOpeningUnplayed {
+					o.sayUnplayedOpening(event.Turn, session, runtime, actions, log)
 				}
 				guard.onTurnDone(event.Turn)
 				reportClaims(event.Turn, claims.onTurnDone(event.Turn,
@@ -2297,6 +2317,24 @@ func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.
 	return runtime.Engine().NodeID() == runtime.Engine().Spec().InitialNode &&
 		!actions.IsEndingUnderway() && !session.isAssistantRecognised() &&
 		session.openingReplayCount() < budget
+}
+
+// sayUnplayedOpening says the opening once more when its turn played nothing
+// (nothing_played.go, #798): the caller has heard none of it and nothing else
+// would say it. On the same terms as the replays of #610: only while the call
+// is still in its entry phase, no ending is armed or under way, the call has
+// not been recognised as a call assistant, and the opening has not been said
+// again (the session's budget). A replay that plays nothing too is not said
+// again: the dead-air watch takes over.
+func (o *Orchestrator) sayUnplayedOpening(turn int, session *Session, runtime *flow.Runtime,
+	actions *callActions, log *slog.Logger) {
+
+	if !o.canSayOpeningAgain(session, runtime, actions) {
+		log.Info("the opening played nothing, but it is not said again",
+			"turn", turn, "node", runtime.Engine().NodeID())
+		return
+	}
+	session.SayUnplayedOpeningAgain(turn)
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,

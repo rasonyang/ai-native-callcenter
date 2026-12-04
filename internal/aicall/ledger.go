@@ -91,6 +91,9 @@ type callRecorder struct {
 	// call: it ran out of the flow's time budget. Such a call is never
 	// contained (03-data: is_contained), however it closed.
 	isSessionLimited bool
+	// isSilenceLimited says the platform hung the call up because neither
+	// side had been audible for the silence limit (#798). Never contained.
+	isSilenceLimited bool
 	// unbackedClaims is each kind of claim the bot made with no tool call
 	// behind it (claimWatch).
 	unbackedClaims map[string]bool
@@ -285,6 +288,23 @@ func (r *callRecorder) markSessionLimit() {
 	r.mu.Unlock()
 }
 
+// hangupCauseSilenceLimit is what a call hung up for neither side being
+// audible for AICC_BOT_SILENCE_LIMIT is released with (#798).
+const hangupCauseSilenceLimit = "SILENCE_LIMIT"
+
+// markSilenceLimit records that the platform ended the call for its silence.
+// The hangup is the bot's own row, like a plain time-limit hangup: the cause
+// is SILENCE_LIMIT and the call is never contained.
+func (r *callRecorder) markSilenceLimit() {
+	r.mu.Lock()
+	r.isSilenceLimited = true
+	r.hangupCause = hangupCauseSilenceLimit
+	if r.endReason == "" {
+		r.endReason = "HANGUP"
+	}
+	r.mu.Unlock()
+}
+
 // markMachineAnswered records that the call was marked as answered by a
 // machine, by its wording (#409) or by the assistant-shape rule (#743). Like
 // the session's mark it is set once: the first kind is kept. It reaches the
@@ -353,7 +373,7 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	transferSummary := r.transferSummary
 	transferReason := r.transferReason
 	hangupReason := r.hangupReason
-	isSessionLimited := r.isSessionLimited
+	isSessionLimited := r.isSessionLimited || r.isSilenceLimited
 	machineKind := r.machineKind
 	r.mu.Unlock()
 	unbackedClaims := r.unbackedClaimList()

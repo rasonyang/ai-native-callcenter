@@ -332,4 +332,10 @@ type Event struct {
 	// rather than retried.
 	Err     error
 	IsFatal bool
+	// IsResponseNotMade says, on a non-fatal EventTypeError, that a response
+	// this client asked for will not come: the provider refused the request,
+	// or never created it nor its retry (Realtime, #798). The turn played
+	// nothing, and no ResponseStarted or ResponseDone follows for it, so a
+	// consumer that waits for one to know the caller was answered is told here.
+	IsResponseNotMade bool
 }
