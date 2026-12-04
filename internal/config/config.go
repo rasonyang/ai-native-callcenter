@@ -132,6 +132,14 @@ type Config struct {
 	// before the flow gets NO_INPUT. Between 2s and 60s; there is no off.
 	BotNoInputTimeout time.Duration
 	botNoInputErr     error // a malformed value, refused by validate
+	// BotSilenceLimit is AICC_BOT_SILENCE_LIMIT: how long a call may run with
+	// neither side audible (no bot audio played, no caller speech, keypress or
+	// transcript) before the platform hangs it up as SILENCE_LIMIT (#798). The
+	// flow-independent bound under global.maxDurationSec. Longer than
+	// BotNoInputTimeout plus the slowest tool and shorter than
+	// BotMaxCallDuration; there is no off.
+	BotSilenceLimit    time.Duration
+	botSilenceLimitErr error // a malformed value, refused by validate
 	// BotMaxCallDuration is AICC_BOT_MAX_CALL_DURATION: the maximum for the
 	// part of a call a bot serves (#637). A flow's global.maxDurationSec may
 	// not exceed it: publishing one that sets 0 or more is refused, and a
@@ -481,6 +489,14 @@ func parseRange(raw string) (low, high int, err error) {
 	return low, high, nil
 }
 
+// The silence limit (AICC_BOT_SILENCE_LIMIT, #798): its default, and the time
+// a tool may take that the limit must clear on top of the dead-air timeout
+// (flow.MaxToolTimeoutMs; a test keeps the two equal).
+const (
+	DefaultBotSilenceLimit = 30 * time.Second
+	SilenceToolAllowance   = 10 * time.Second
+)
+
 // The dead-air timeout (AICC_BOT_NO_INPUT_TIMEOUT): its default and bounds.
 const (
 	DefaultBotNoInputTimeout = 8 * time.Second
@@ -530,6 +546,10 @@ func Load() (Config, error) {
 	noInput, isNoInputSet, noInputErr := envDurationIfSet("AICC_BOT_NO_INPUT_TIMEOUT")
 	if !isNoInputSet {
 		noInput = DefaultBotNoInputTimeout
+	}
+	silenceLimit, isSilenceLimitSet, silenceLimitErr := envDurationIfSet("AICC_BOT_SILENCE_LIMIT")
+	if !isSilenceLimitSet {
+		silenceLimit = DefaultBotSilenceLimit
 	}
 	botMaxCall, isBotMaxCallSet, botMaxCallErr := envDurationIfSet("AICC_BOT_MAX_CALL_DURATION")
 	if !isBotMaxCallSet {
@@ -592,6 +612,8 @@ func Load() (Config, error) {
 		BotNoInputTimeout:               noInput,
 		botNoInputErr:                   noInputErr,
 		BotMaxCallDuration:              botMaxCall,
+		BotSilenceLimit:                 silenceLimit,
+		botSilenceLimitErr:              silenceLimitErr,
 		botMaxCallDurationErr:           botMaxCallErr,
 		AgentMaxCallDuration:            agentMaxCall,
 		agentMaxCallDurationErr:         agentMaxCallErr,
@@ -917,6 +939,17 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf(
 			"AICC_BOT_NO_INPUT_TIMEOUT must be between %ds and %ds, got %s",
 			int(MinBotNoInputTimeout.Seconds()), int(MaxBotNoInputTimeout.Seconds()), c.BotNoInputTimeout))
+	}
+	if c.botSilenceLimitErr != nil {
+		errs = append(errs, c.botSilenceLimitErr)
+	} else if floor := c.BotNoInputTimeout + SilenceToolAllowance; c.BotSilenceLimit <= floor {
+		errs = append(errs, fmt.Errorf(
+			"AICC_BOT_SILENCE_LIMIT must be longer than AICC_BOT_NO_INPUT_TIMEOUT plus the slowest tool (%s), got %s",
+			floor, c.BotSilenceLimit))
+	} else if c.BotSilenceLimit >= c.BotMaxCallDuration {
+		errs = append(errs, fmt.Errorf(
+			"AICC_BOT_SILENCE_LIMIT must be shorter than AICC_BOT_MAX_CALL_DURATION (%s), got %s",
+			c.BotMaxCallDuration, c.BotSilenceLimit))
 	}
 	if c.botMaxCallDurationErr != nil {
 		errs = append(errs, c.botMaxCallDurationErr)

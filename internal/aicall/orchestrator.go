@@ -197,6 +197,11 @@ type OrchestratorConfig struct {
 	// it (flow.Global.EffectiveMaxDuration, #637). Zero is no deployment cap,
 	// and the DSL's own ceiling stands in.
 	MaxCallDuration time.Duration
+	// SilenceLimit is AICC_BOT_SILENCE_LIMIT: the longest a call may run with
+	// neither side audible before it is hung up as SILENCE_LIMIT (#798,
+	// silencelimit.go). Zero is no limit, left to tests that drive a call
+	// without a clock; the deployment always sets one.
+	SilenceLimit time.Duration
 	// EchoDumpDir is AICC_BOT_ECHO_DUMP_DIR; see Config.EchoDumpDir. Empty is
 	// off.
 	EchoDumpDir string
@@ -622,6 +627,14 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 		limitDue = o.after(budget.limitAfter)
 	}
 	handoversFailed := actions.handoversFailed()
+	// silenceDue is the silence limit's look (silencelimit.go, #798); nil with
+	// no limit configured. The clock starts here, after the session started, so
+	// the wait for a provider session never counts.
+	var silenceDue <-chan time.Time
+	if o.cfg.SilenceLimit > 0 {
+		session.silence.reset(time.Now())
+		silenceDue = o.after(o.cfg.SilenceLimit)
+	}
 	// isLimitWaiting is a limit that came due while the bot held the floor,
 	// waiting for it to be free; limitDue is then its backstop.
 	isLimitWaiting := false
@@ -700,6 +713,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			default:
 				enforceLimit(limitFloorFree, session.currentTurn())
 			}
+			continue
+
+		case <-silenceDue:
+			silenceDue = o.onSilenceDue(ctx, o.cfg.SilenceLimit, session, actions, recorder, log)
 			continue
 
 		case failed := <-handoversFailed:

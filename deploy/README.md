@@ -960,6 +960,13 @@ hand instead of pulling it.
   (the wait after the bot's last word before the flow gets `NO_INPUT`) is 8 s by
   default; set `AICC_BOT_NO_INPUT_TIMEOUT` (2s to 60s) to change it. The log
   line `dead air` shows it as `afterMs`.
+- **A call is hung up in silence.** A bot call in which neither side has been
+  audible for `AICC_BOT_SILENCE_LIMIT` (30s by default) is ended with
+  `hangupCause=SILENCE_LIMIT` and is not counted as contained. The bot played
+  no audio and the caller said nothing and pressed nothing, whatever the flow
+  does: look at the provider's turns (`aicc_bot_silence_limit_calls_total` by
+  provider). The setting must be longer than `AICC_BOT_NO_INPUT_TIMEOUT` plus
+  10s and shorter than `AICC_BOT_MAX_CALL_DURATION`; there is no off.
 - **AI calls are wrapped up after five minutes.** That is the default
   `AICC_BOT_MAX_CALL_DURATION` (300s), the most a bot serves one call, and
   the limit of a flow that sets no `maxDurationSec`. Raise the setting (60s to

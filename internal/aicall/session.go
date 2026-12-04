@@ -480,6 +480,8 @@ type Session struct {
 	isFirstAudioRecorded bool
 	// timer measures caller-stopped to reply-on-the-wire, per turn.
 	timer turnTimer
+	// silence is the call's activity for the silence limit (silencelimit.go).
+	silence silenceClock
 
 	// Two generation counters invalidate watches already in flight. Stopping a
 	// timer races with it firing; letting a stale one fire and recognise
@@ -1282,6 +1284,9 @@ func (s *Session) queueFrame(frame []byte) {
 	}
 	if !s.audibleSince.IsZero() {
 		s.audibleUntil = s.audibleUntil.Add(frameDurationMs * time.Millisecond)
+		if s.leg.Law().MeanSquare(frame) >= audibleFloorMeanSquare {
+			s.silence.noteBotAudible(s.audibleUntil)
+		}
 	}
 	s.framesQueued++
 	s.txEpochQueued++
@@ -1387,12 +1392,14 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		s.settlePendingFinals(fateAudible)
 
 	case provider.EventTypeSpeechStarted:
+		s.noteCallerActivity()
 		// The caller is talking, so there is no dead air to report whether or
 		// not this turns out to be a real interruption; a held utterance
 		// leaves the watch alone until it takes the floor.
 		s.onSpeechStarted(event.ItemID)
 
 	case provider.EventTypeSpeechStopped:
+		s.noteCallerActivity()
 		s.onSpeechStopped(event.ItemID)
 
 	case provider.EventTypeInterrupted:
@@ -2635,6 +2642,7 @@ func (s *Session) pumpDigits() {
 				s.emit(Event{Type: EventTypeDigit, Text: digit})
 				continue
 			}
+			s.noteCallerActivity()
 			// A keypress is the caller's own input: it abandons an open turn
 			// measurement the way speech does, and is not the application
 			// stepping in.
