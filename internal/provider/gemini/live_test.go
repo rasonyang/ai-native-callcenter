@@ -5,12 +5,15 @@ package gemini
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +50,19 @@ import (
 // Caller speech is synthesized at test time with macOS `say` and `afconvert`
 // into the test's temporary directory (tests that need it skip where they are
 // missing); no audio is committed. Everything sent is invented text.
+//
+// On a machine without `say` (a Linux VM near the service, say), the speech is
+// synthesized on a Mac first and carried over: AICC_LIVE_GEMINI_SPEECH_DIR names
+// a directory of PCM16 8 kHz mono files. TestLiveSpeechPrepare fills it where
+// `say` exists; liveSpeech reads from it and falls back to `say` when a file is
+// missing. AICC_LIVE_GEMINI_FLOWS names the seed flows directory when the test
+// binary does not run from this package's directory.
+//
+// Other knobs: AICC_LIVE_GEMINI_WIDE_HOLD widens the client's wait for a turn's
+// own end to 5 s and times generationComplete against turnComplete (a measuring
+// mode, it changes when a turn ends, never what is sent); AICC_LIVE_GEMINI_FULL
+// runs the sample sizes of the direct-route round (barge-in: 20 interruptions,
+// 8 silent and 4 noisy sessions, 4 acknowledgements).
 //
 // AICC_LIVE_GEMINI_LOGDIR, when set, makes every session write a JSON-lines
 // trace (events, client log records, marks) into that directory, for offline
@@ -102,6 +118,7 @@ type liveTotals struct {
 	framesSent, framesDropped                  int
 	metrics                                    map[string][]float64
 	seq                                        int
+	staleCompletes, turnsDone                  int
 }
 
 var liveAll = &liveTotals{unknownKeys: map[string]int{}, headerNames: map[string]bool{}, metrics: map[string][]float64{}}
@@ -228,6 +245,9 @@ type liveCall struct {
 	feedStop chan struct{}
 	feedDone chan struct{}
 
+	heldMu sync.Mutex
+	heldAt []time.Time
+
 	finished sync.Once
 }
 
@@ -326,6 +346,31 @@ func liveOpen(t *testing.T, tag string, cfg provider.SessionConfig) *liveCall {
 	}
 	t.Skipf("%s: three dials in a row ended in EOF", tag)
 	return nil
+}
+
+// watchHold notes each moment the client begins waiting for a turn's own end,
+// which is the arrival of generationComplete, by polling the session's state.
+// Only the wide-hold measuring mode starts it.
+func (lc *liveCall) watchHold() {
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	was := false
+	for {
+		select {
+		case <-lc.done:
+			return
+		case <-ticker.C:
+		}
+		lc.s.mu.Lock()
+		is := lc.s.isHeld
+		lc.s.mu.Unlock()
+		if is && !was {
+			lc.heldMu.Lock()
+			lc.heldAt = append(lc.heldAt, time.Now())
+			lc.heldMu.Unlock()
+		}
+		was = is
+	}
 }
 
 func (lc *liveCall) recordHandshake() {
@@ -594,11 +639,25 @@ func (tr *liveTurn) finish(lc *liveCall, metric string) {
 	}
 	tr.text = strings.TrimSpace(finals.String() + partial.String())
 	if metric != "" {
-		if at, ok := lc.markTime(metric); ok && !tr.firstAudio.IsZero() {
-			liveAll.add("ask->first audio: "+metricGroup(metric), float64(tr.firstAudio.Sub(at).Milliseconds()))
+		if at, ok := lc.markTime(metric); ok {
+			if !tr.firstAudio.IsZero() {
+				liveAll.add("ask->first audio: "+metricGroup(metric), float64(tr.firstAudio.Sub(at).Milliseconds()))
+			}
+			if !tr.startedAt.IsZero() {
+				liveAll.add("ask->turn started: "+metricGroup(metric), float64(tr.startedAt.Sub(at).Milliseconds()))
+				if !tr.firstAudio.IsZero() {
+					liveAll.add("turn started->first audio: "+metricGroup(metric), float64(tr.firstAudio.Sub(tr.startedAt).Milliseconds()))
+				}
+			}
 		}
-		if tr.audioFrames > 1 {
-			liveAll.add("max audio gap in a turn", float64(tr.maxGap.Milliseconds()))
+	}
+	if tr.audioFrames > 1 && tr.end == "DONE" {
+		liveAll.add("max audio gap in a turn", float64(tr.maxGap.Milliseconds()))
+		// Audio seconds received per wall second, over a turn long enough to say.
+		audioSec := float64(tr.audioBytes) / float64(2*media.RateProviderOut)
+		wall := tr.lastAudio.Sub(tr.firstAudio).Seconds()
+		if audioSec >= 4 && wall > 0 {
+			liveAll.add("ratio: audio s per wall s (turns of 4 s+)", 1000*audioSec/wall)
 		}
 	}
 }
@@ -698,7 +757,48 @@ func (lc *liveCall) collect() {
 		}
 	}
 	lc.writeMu.Unlock()
+	lc.collectHold()
 	lc.writeTrace(liveAll.seq)
+}
+
+// collectHold turns the wide-hold watch into numbers: for each turn that ended
+// on its turnComplete, how long after generationComplete that came, and how many
+// output transcript or audio events fell in between. liveAll.mu is held.
+func (lc *liveCall) collectHold() {
+	lc.heldMu.Lock()
+	held := append([]time.Time(nil), lc.heldAt...)
+	lc.heldMu.Unlock()
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	var previousEnd time.Time
+	for i, e := range lc.evs {
+		if e.ev.Type != provider.EventTypeResponseDone && e.ev.Type != provider.EventTypeInterrupted {
+			continue
+		}
+		if e.ev.Type == provider.EventTypeResponseDone {
+			liveAll.turnsDone++
+		}
+		var at time.Time
+		for _, h := range held {
+			if h.After(previousEnd) && !h.After(e.at) {
+				at = h
+			}
+		}
+		previousEnd = e.at
+		if at.IsZero() || e.ev.Type != provider.EventTypeResponseDone {
+			continue
+		}
+		liveAll.metrics["generationComplete->turn end (wide hold)"] = append(
+			liveAll.metrics["generationComplete->turn end (wide hold)"], float64(e.at.Sub(at).Milliseconds()))
+		words := 0
+		for _, x := range lc.evs[:i] {
+			if x.at.After(at) && (x.ev.Type == provider.EventTypeOutputTranscript || x.ev.Type == provider.EventTypeAudioDelta) {
+				words++
+			}
+		}
+		liveAll.metrics["output events between them (wide hold)"] = append(
+			liveAll.metrics["output events between them (wide hold)"], float64(words))
+	}
 }
 
 func scrubbedAttrs(attrs map[string]string) string {
@@ -852,18 +952,38 @@ func containsFold(text, word string) bool {
 
 var liveSpeechCache sync.Map
 
-// liveSpeech renders text with the macOS voice and converts it to PCM16 mono at
-// 8 kHz, with the leading silence trimmed so the first frame is speech. It
-// skips the test where the tools are missing.
+// liveSpeechFile is where a synthesized utterance is kept in
+// AICC_LIVE_GEMINI_SPEECH_DIR: PCM16 8 kHz mono, named by a hash of voice and text.
+func liveSpeechFile(voice, text string) string {
+	dir := os.Getenv("AICC_LIVE_GEMINI_SPEECH_DIR")
+	if dir == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(voice + "|" + text))
+	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".pcm")
+}
+
+// liveSpeech returns text spoken by the macOS voice as PCM16 mono at 8 kHz, with
+// the leading silence trimmed so the first frame is speech. It reads it from
+// AICC_LIVE_GEMINI_SPEECH_DIR when it is there, else renders it with `say` (and
+// keeps it there when the directory is set), and skips the test where neither is
+// possible.
 func liveSpeech(t *testing.T, voice, text string) []byte {
 	t.Helper()
 	cacheKey := voice + "|" + text
 	if cached, ok := liveSpeechCache.Load(cacheKey); ok {
 		return cached.([]byte)
 	}
+	file := liveSpeechFile(voice, text)
+	if file != "" {
+		if pcm, err := os.ReadFile(file); err == nil && len(pcm) > 0 {
+			liveSpeechCache.Store(cacheKey, pcm)
+			return pcm
+		}
+	}
 	say, err := exec.LookPath("say")
 	if err != nil {
-		t.Skip("macOS `say` is not available to synthesize caller speech")
+		t.Skip("macOS `say` is not available and AICC_LIVE_GEMINI_SPEECH_DIR has no file for this utterance")
 	}
 	afconvert, err := exec.LookPath("afconvert")
 	if err != nil {
@@ -893,7 +1013,26 @@ func liveSpeech(t *testing.T, voice, text string) []byte {
 	first = max(0, first-liveFrameBytes) / 2 * 2
 	pcm = pcm[first:]
 	liveSpeechCache.Store(cacheKey, pcm)
+	if file != "" {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err == nil {
+			_ = os.WriteFile(file, pcm, 0o644)
+		}
+	}
 	return pcm
+}
+
+// liveNoise is white noise at the given level in dBFS (RMS), n frames long,
+// from a fixed seed.
+func liveNoise(dbfs float64, frames int) []byte {
+	rng := rand.New(rand.NewPCG(7, 11))
+	sigma := 32768 * math.Pow(10, dbfs/20)
+	out := make([]byte, frames*liveFrameBytes)
+	for i := 0; i < len(out)/2; i++ {
+		v := math.Round(rng.NormFloat64() * sigma)
+		v = math.Max(-32768, math.Min(32767, v))
+		binary.LittleEndian.PutUint16(out[2*i:], uint16(int16(v)))
+	}
+	return out
 }
 
 // liveWAVSamples returns the data chunk of a PCM16 mono 8 kHz WAVE file.
@@ -1087,7 +1226,7 @@ func TestLiveInstructionUpdateIdle(t *testing.T) {
 				if err := lc.s.SendUserText("And do you deliver to apartments?"); err != nil {
 					t.Fatalf("%s: user text: %v", tag, err)
 				}
-				b := lc.turn(from, "userText#"+tag)
+				b := lc.turn(from, "userText#"+tag+"-2")
 				t.Logf("%s: reply 1 %q (%s) reply 2 %q (%s)", tag, a.text, a.end, b.text, b.end)
 				if containsFold(a.text, word) {
 					first++
@@ -1116,59 +1255,71 @@ func TestLiveInstructionUpdateIdle(t *testing.T) {
 
 func TestLiveInstructionUpdateWhileSpeaking(t *testing.T) {
 	requireLive(t)
-	runs := liveN(2, 3)
+	// The ten sentence reply streams for about 40 s and a write after it timed
+	// out on a host behind a proxy; the direct-route round tries it again.
+	arms := []struct {
+		name, ask string
+		runs      int
+	}{
+		{"five sentences", mediumAsk, liveN(2, 5)},
+		{"ten sentences", longAsk, liveN(0, 3)},
+	}
 	const word = "PINEAPPLE"
-	var obeyed, uncut, duringGeneration int
-	for i := range runs {
-		tag := fmt.Sprintf("instr-speaking-%d", i)
-		lc, _ := openAndGreet(t, tag, liveConfig("en", livePersona("en"), "", nil))
-		from := lc.mark("userText#" + tag)
-		// Five sentences, not ten: a ten sentence answer streams for about 40 s
-		// and the write that follows it was seen timing out (see the findings).
-		if err := lc.s.SendUserText(mediumAsk); err != nil {
-			t.Fatalf("%s: user text: %v", tag, err)
+	for _, arm := range arms {
+		runs := arm.runs
+		var obeyed, uncut, duringGeneration int
+		for i := range runs {
+			tag := fmt.Sprintf("instr-speaking-%s-%d", strings.Fields(arm.name)[0], i)
+			lc, _ := openAndGreet(t, tag, liveConfig("en", livePersona("en"), "", nil))
+			from := lc.mark("userText#" + tag)
+			if err := lc.s.SendUserText(arm.ask); err != nil {
+				t.Fatalf("%s: user text: %v", tag, err)
+			}
+			audioAt, ok := lc.wait(from, liveTurnBudget, isType(provider.EventTypeAudioDelta))
+			if !ok {
+				t.Fatalf("%s: no audio for the long reply", tag)
+			}
+			time.Sleep(300 * time.Millisecond)
+			before := lc.count()
+			sentInto := before - from
+			lc.markAt("update-sent")
+			if err := lc.s.UpdateInstructions(livePersona("en") + liveWordRule("en", word)); err != nil {
+				t.Fatalf("%s: update: %v", tag, err)
+			}
+			long := lc.turn(from, "")
+			_ = audioAt
+			endedAfterUpdate := long.ended && long.endIdx >= before
+			if endedAfterUpdate {
+				duringGeneration++
+			}
+			if long.end == "DONE" {
+				uncut++
+			}
+			from = lc.mark("userText#" + tag + "-2")
+			if err := lc.s.SendUserText("Thanks. What is the warranty period on a kettle?"); err != nil {
+				t.Fatalf("%s: user text: %v", tag, err)
+			}
+			next := lc.turn(from, "userText#"+tag+"-2")
+			t.Logf("%s: long turn ended %q after the update=%v, %d audio frames, %d chars; the update was sent %d events into it; next reply %q",
+				tag, long.end, endedAfterUpdate, long.audioFrames, len(long.text), sentInto, next.text)
+			t.Logf("%s: events: %s", tag, lc.seq(0, -1))
+			if containsFold(next.text, word) {
+				obeyed++
+			}
+			requireClean(t, lc)
+			lc.finish()
 		}
-		audioAt, ok := lc.wait(from, liveTurnBudget, isType(provider.EventTypeAudioDelta))
-		if !ok {
-			t.Fatalf("%s: no audio for the long reply", tag)
+		if runs == 0 {
+			continue
 		}
-		time.Sleep(300 * time.Millisecond)
-		before := lc.count()
-		sentInto := before - from
-		lc.markAt("update-sent")
-		if err := lc.s.UpdateInstructions(livePersona("en") + liveWordRule("en", word)); err != nil {
-			t.Fatalf("%s: update: %v", tag, err)
+		t.Logf("instruction update while speaking (%s): long turn uncut %d/%d (update landed before its end %d/%d), code word in the next reply %d/%d",
+			arm.name, uncut, runs, duringGeneration, runs, obeyed, runs)
+		if uncut < liveNeed(runs) {
+			t.Errorf("%s: the update cut the turn it was sent in: uncut %d/%d", arm.name, uncut, runs)
 		}
-		long := lc.turn(from, "")
-		_ = audioAt
-		endedAfterUpdate := long.ended && long.endIdx >= before
-		if endedAfterUpdate {
-			duringGeneration++
+		if obeyed < liveNeed(runs) {
+			t.Errorf("%s: the update sent over speech was obeyed in the next reply %d/%d times", arm.name, obeyed, runs)
 		}
-		if long.end == "DONE" {
-			uncut++
-		}
-		from = lc.mark("userText#" + tag + "-2")
-		if err := lc.s.SendUserText("Thanks. What is the warranty period on a kettle?"); err != nil {
-			t.Fatalf("%s: user text: %v", tag, err)
-		}
-		next := lc.turn(from, "userText#"+tag)
-		t.Logf("%s: long turn ended %q after the update=%v, %d audio frames, %d chars; the update was sent %d events into it; next reply %q",
-			tag, long.end, endedAfterUpdate, long.audioFrames, len(long.text), sentInto, next.text)
-		t.Logf("%s: events: %s", tag, lc.seq(0, -1))
-		if containsFold(next.text, word) {
-			obeyed++
-		}
-		requireClean(t, lc)
-		lc.finish()
-	}
-	t.Logf("instruction update while speaking: long turn uncut %d/%d (update landed before its end %d/%d), code word in the next reply %d/%d",
-		uncut, runs, duringGeneration, runs, obeyed, runs)
-	if uncut < liveNeed(runs) {
-		t.Errorf("the update cut the turn it was sent in: uncut %d/%d", uncut, runs)
-	}
-	if obeyed < liveNeed(runs) {
-		t.Errorf("the update sent over speech was obeyed in the next reply %d/%d times", obeyed, runs)
 	}
 }
 
@@ -1260,7 +1411,7 @@ func TestLiveTools(t *testing.T) {
 		if err := lc.s.SendUserText("Please check my other order too, the number is B5678."); err != nil {
 			t.Fatalf("%s: user text: %v", tag, err)
 		}
-		old := lc.turn(from, "userText#"+tag)
+		old := lc.turn(from, "userText#"+tag+"-old")
 		calledOld := false
 		for _, c := range old.calls {
 			if c.ToolName == "check_order_status" {
@@ -1275,7 +1426,7 @@ func TestLiveTools(t *testing.T) {
 		if err := lc.s.SendUserText("Never mind that. Please book me a technician callback for tomorrow morning."); err != nil {
 			t.Fatalf("%s: user text: %v", tag, err)
 		}
-		fresh := lc.turn(from, "userText#"+tag)
+		fresh := lc.turn(from, "userText#"+tag+"-new")
 		for _, c := range fresh.calls {
 			if c.ToolName == "book_callback" {
 				newCalled++
@@ -1323,7 +1474,11 @@ func (liveNoActions) RecordLead(context.Context, flow.LeadRequest) (flow.Result,
 // provider appears nowhere outside this package, so the boundary gate holds.
 func TestLiveEveryToolTheProductSendsIsAccepted(t *testing.T) {
 	requireLive(t)
-	files, err := filepath.Glob("../../seed/flows/*.json")
+	flowsDir := os.Getenv("AICC_LIVE_GEMINI_FLOWS")
+	if flowsDir == "" {
+		flowsDir = "../../seed/flows"
+	}
+	files, err := filepath.Glob(filepath.Join(flowsDir, "*.json"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no seed flows found: %v", err)
 	}
@@ -1486,45 +1641,69 @@ func TestLiveCallerInterruptsTheModel(t *testing.T) {
 func TestLiveCallerSpeaksOverAPendingToolCall(t *testing.T) {
 	requireLive(t)
 	pcm := liveSpeech(t, "Samantha", "Hello, are you still there?")
-	tag := "pending-call"
-	persona := livePersona("en") + " Greet the caller first and call no tool until the caller has given you an order number, " +
-		"then call check_order_status with that number."
-	lc, _ := openAndGreet(t, tag, liveConfig("en", persona, "", []provider.ToolSpec{liveOrderTool()}))
-	from := lc.mark("userText#" + tag)
-	if err := lc.s.SendUserText("My order number is A1234. Where is my order?"); err != nil {
-		t.Fatal(err)
+	runs := liveN(1, 6)
+	var reissuedBefore, reissuedAfter, noCall int
+	for i := range runs {
+		tag := fmt.Sprintf("pending-call-%d", i)
+		persona := livePersona("en") + " Greet the caller first and call no tool until the caller has given you an order number, " +
+			"then call check_order_status with that number."
+		lc, _ := openAndGreet(t, tag, liveConfig("en", persona, "", []provider.ToolSpec{liveOrderTool()}))
+		from := lc.mark("userText#" + tag)
+		if err := lc.s.SendUserText("My order number is A1234. Where is my order?"); err != nil {
+			t.Fatal(err)
+		}
+		asked := lc.turn(from, "userText#"+tag)
+		if len(asked.calls) == 0 {
+			t.Errorf("%s: no tool call to leave pending: %s", tag, lc.seq(from, -1))
+			noCall++
+			lc.finish()
+			continue
+		}
+		call := asked.calls[0]
+		mid := lc.mark("caller-over-call")
+		lc.say(pcm)
+		if _, ok := lc.wait(mid, 10*time.Second, isType(provider.EventTypeInputTranscript)); !ok {
+			t.Logf("%s: no input transcript while the call was pending", tag)
+		}
+		reply := lc.turn(mid, "")
+		t.Logf("%s: after the caller spoke over the pending call: %s", tag, lc.seq(mid, -1))
+		t.Logf("%s: reply %q (%s)", tag, reply.text, reply.end)
+		before := 0
+		for _, e := range lc.eventsFrom(mid) {
+			if e.ev.Type == provider.EventTypeToolCall {
+				before++
+			}
+		}
+		if before > 0 {
+			reissuedBefore++
+		}
+		if err := lc.s.SendToolResult(call.ToolCallID, `{"status":"shipped"}`); err != nil {
+			t.Errorf("%s: a late result for a withdrawn call was not harmless: %v", tag, err)
+		}
+		after := lc.mark("after-late-result")
+		time.Sleep(time.Second)
+		if lc.count() > after {
+			t.Logf("%s: events after the late result: %s", tag, lc.seq(after, -1))
+			for _, e := range lc.eventsFrom(after) {
+				if e.ev.Type == provider.EventTypeToolCall {
+					reissuedAfter++
+					break
+				}
+			}
+		}
+		from = lc.mark("userText#" + tag + "-ping")
+		if err := lc.s.SendUserText("Just checking you are there. Say yes."); err != nil {
+			t.Fatal(err)
+		}
+		ping := lc.turn(from, "userText#"+tag+"-ping")
+		if !ping.started || ping.end != "DONE" {
+			t.Errorf("%s: the session did not go on after a late tool result: %s", tag, lc.seq(from, -1))
+		}
+		requireClean(t, lc)
+		lc.finish()
 	}
-	asked := lc.turn(from, "userText#"+tag)
-	if len(asked.calls) == 0 {
-		t.Fatalf("no tool call to leave pending: %s", lc.seq(from, -1))
-	}
-	call := asked.calls[0]
-	mid := lc.mark("caller-over-call")
-	lc.say(pcm)
-	if _, ok := lc.wait(mid, 10*time.Second, isType(provider.EventTypeInputTranscript)); !ok {
-		t.Logf("%s: no input transcript while the call was pending", tag)
-	}
-	reply := lc.turn(mid, "")
-	t.Logf("%s: after the caller spoke over the pending call: %s", tag, lc.seq(mid, -1))
-	t.Logf("%s: reply %q (%s)", tag, reply.text, reply.end)
-	if err := lc.s.SendToolResult(call.ToolCallID, `{"status":"shipped"}`); err != nil {
-		t.Errorf("a late result for a withdrawn call was not harmless: %v", err)
-	}
-	after := lc.mark("after-late-result")
-	time.Sleep(time.Second)
-	if lc.count() > after {
-		t.Logf("%s: events after the late result: %s", tag, lc.seq(after, -1))
-	}
-	from = lc.mark("userText#" + tag + "-ping")
-	if err := lc.s.SendUserText("Just checking you are there. Say yes."); err != nil {
-		t.Fatal(err)
-	}
-	ping := lc.turn(from, "userText#"+tag)
-	if !ping.started || ping.end != "DONE" {
-		t.Errorf("the session did not go on after a late tool result: %s", lc.seq(from, -1))
-	}
-	requireClean(t, lc)
-	lc.finish()
+	t.Logf("pending tool call, caller speaks over it: %d runs, call re-issued after the caller turn %d, after the late result %d, no call to leave pending %d",
+		runs, reissuedBefore, reissuedAfter, noCall)
 }
 
 //
@@ -1572,7 +1751,7 @@ func TestLiveSpeakText(t *testing.T) {
 			if err := lc.s.SpeakText(a.over, false); err != nil {
 				t.Fatalf("%s: speak over: %v", tag, err)
 			}
-			cut := lc.turn(over, "line#"+tag)
+			cut := lc.turn(over, "line#"+tag+"-over")
 			// The long turn is the one before the line: find how it ended.
 			longEnd := ""
 			for _, e := range lc.eventsFrom(from) {
@@ -1641,7 +1820,38 @@ func TestLiveZSummary(t *testing.T) {
 	for _, key := range keys {
 		values := append([]float64(nil), l.metrics[key]...)
 		sort.Float64s(values)
-		t.Logf("metric %-28s n=%d min=%.0f p50=%.0f max=%.0f ms", key, len(values), values[0],
-			values[len(values)/2], values[len(values)-1])
+		p := func(q int) float64 { return values[min(len(values)-1, len(values)*q/100)] }
+		switch {
+		case strings.HasPrefix(key, "ratio:"):
+			t.Logf("metric %-44s n=%d min=%.2f p50=%.2f p90=%.2f max=%.2f", key, len(values), values[0]/1000, p(50)/1000, p(90)/1000, values[len(values)-1]/1000)
+		case strings.HasPrefix(key, "output events"):
+			t.Logf("metric %-44s n=%d min=%.0f p50=%.0f p90=%.0f max=%.0f events", key, len(values), values[0], p(50), p(90), values[len(values)-1])
+		default:
+			over := func(limit float64) int {
+				n := 0
+				for _, v := range values {
+					if v > limit {
+						n++
+					}
+				}
+				return n
+			}
+			t.Logf("metric %-44s n=%d min=%.0f p50=%.0f p90=%.0f max=%.0f ms; over 300ms %d, 4s %d, 8s %d, 20s %d", key, len(values),
+				values[0], p(50), p(90), values[len(values)-1], over(300), over(4000), over(8000), over(20000))
+		}
+	}
+	t.Logf("turnComplete swallowed as stale (a turn that had ended: cut or hold over 300ms): %d, turns ended DONE %d", l.staleCompletes, l.turnsDone)
+}
+
+// TestLiveSpeechPrepare renders every utterance the live tests use into
+// AICC_LIVE_GEMINI_SPEECH_DIR, so they can run where `say` does not exist. It
+// calls no service and needs neither key nor live switch.
+func TestLiveSpeechPrepare(t *testing.T) {
+	if os.Getenv("AICC_LIVE_GEMINI_SPEECH_DIR") == "" {
+		t.Skip("set AICC_LIVE_GEMINI_SPEECH_DIR to render the caller speech")
+	}
+	for _, u := range liveUtterances() {
+		pcm := liveSpeech(t, u.voice, u.text)
+		t.Logf("%-9s %5d ms %q", u.voice, len(pcm)/16, u.text)
 	}
 }
