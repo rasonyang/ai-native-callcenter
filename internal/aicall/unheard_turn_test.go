@@ -353,3 +353,15 @@ func TestAPreviousTurnsTailIsNotThisTurnsAudio(t *testing.T) {
 		})
 	}
 }
+
+// toneBytes is n bytes of audible provider-output PCM16 (440 Hz at 24 kHz): a
+// fixture opening that plays, where zero bytes are silence and a turn that
+// queues only silence has played nothing (#754, #798).
+func toneBytes(n int) []byte {
+	out := make([]byte, n)
+	for i := 0; i+1 < n; i += 2 {
+		v := int16(8000 * math.Sin(2*math.Pi*440*float64(i/2)/24000))
+		out[i], out[i+1] = byte(v), byte(v>>8)
+	}
+	return out
+}

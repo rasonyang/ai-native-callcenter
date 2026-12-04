@@ -179,6 +179,12 @@ type Event struct {
 	// (callActions.onTurnDropped).
 	IsDropped bool
 
+	// isOpeningUnplayed, on a TURN_DONE, says the turn was the opening or its
+	// replay and nothing of it was played (nothing_played.go, #798): the
+	// orchestrator says it again once. Only the orchestrator in this package
+	// reads it.
+	isOpeningUnplayed bool
+
 	// isUnheard, on a final BOT_SAID, says the caller heard none of the turn: it
 	// was cancelled before a frame of its audio was queued (unheard_turn.go,
 	// #754). The words stay in the transcript and are judged for nothing. Only
@@ -520,6 +526,9 @@ type Session struct {
 	turnTextHasDeltas bool
 	isTurnTextCut     bool
 	turnToolCalls     int
+	// turnCallerActed says the caller spoke or pressed a key since the turn
+	// began (beginTurn resets it): a cut of the opening by them is #610's.
+	turnCallerActed bool
 	// talk is the tool-talk gate (tool_talk.go): the turn's words judged as
 	// they come, and its audio held while they could still be only tool talk.
 	// talkNow is its clock, nil for time.Now; a test sets it before Start.
@@ -1485,8 +1494,17 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		if isUnheard {
 			words = ""
 		}
+		s.mu.Lock()
+		isOpeningUnplayed := isCurrent && isUnheard && event.InterruptedBy == provider.InterruptReasonSystem &&
+			s.isOpeningUnplayedLocked()
+		s.mu.Unlock()
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
-			soFar: responseSoFar{text: words}})
+			isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
+		if isCurrent && isSilentCancel(event.InterruptedBy, hadQueued) {
+			// A cut turn has no PLAYBACK_DONE; the silence after it is
+			// watched all the same (nothing_played.go).
+			s.watchAfterNothingPlayed("turn cancelled")
+		}
 
 	case provider.EventTypeResponseStarted:
 		s.beginTurn(event.IsSpokenLine, event.IsLineAskedAgain)
@@ -1537,6 +1555,11 @@ func (s *Session) handleModelEvent(event provider.Event) {
 			return
 		}
 		s.log.Warn("model reported a recoverable error", "error", event.Err)
+		if event.IsResponseNotMade {
+			// The turn that was asked for will not come: silence goes on
+			// (nothing_played.go).
+			s.watchAfterNothingPlayed("response not made")
+		}
 
 	case provider.EventTypeClosed:
 		s.settlePendingFinals(fateClosed)
@@ -2041,6 +2064,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	s.turnTextHasDeltas = false
 	s.isTurnTextCut = false
 	s.turnToolCalls = 0
+	s.turnCallerActed = false
 	// Before openTurns counts this turn: whether the last one was still open
 	// decides whether this one's words can be judged.
 	s.beginToolTalkLocked()
@@ -2273,13 +2297,27 @@ func (s *Session) currentTurn() int {
 func (s *Session) endResponse(isAbandoned bool) {
 	talk := s.settleToolTalk(true, isAbandoned)
 	s.emitDueBotFinals()
-	s.settlePendingFinals(fateEnded)
+	// An abandoned response the caller heard none of is a turn nobody heard,
+	// its words included (#754, #798).
+	fate := fateEnded
+	if isAbandoned {
+		fate = fateAbandoned
+	}
+	isUnheard := s.settlePendingFinals(fate)
 	s.reportToolTalk(talk)
 	marker := s.finishTurn(isAbandoned || talk.isDropped)
 	marker.isDropped = talk.isDropped
+	s.mu.Lock()
+	isOpeningUnplayed := !talk.isDropped && s.isOpeningUnplayedLocked()
+	s.mu.Unlock()
+	marker.isOpeningUnplayed = isOpeningUnplayed
+	words := s.turnWords()
+	if isUnheard {
+		words = ""
+	}
 	s.emit(Event{Type: EventTypeTurnDone, Turn: marker.turn, HasAudio: marker.hasAudio,
 		IsInterrupted: talk.isDropped, IsDropped: talk.isDropped, IsAside: marker.isAside,
-		soFar: responseSoFar{text: s.turnWords()}})
+		isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:
 	default:
@@ -2346,6 +2384,15 @@ type playbackMarker struct {
 	// publishes no PLAYBACK_DONE for it and arms the dead-air watch all the
 	// same (endResponse).
 	isDropped bool
+	// isSilent says the turn ended with nothing played, or its request was
+	// refused (watchAfterNothingPlayed, #798): the watcher publishes no
+	// PLAYBACK_DONE and arms the dead-air watch from idleGeneration, read when
+	// the marker was made. isOpeningUnplayed says the turn was an opening of
+	// which nothing was audible: its playback marks the opening heard for no
+	// one.
+	isSilent          bool
+	idleGeneration    uint64
+	isOpeningUnplayed bool
 }
 
 //
@@ -2381,13 +2428,20 @@ func (s *Session) watchPlayback() {
 		if !drained {
 			continue
 		}
+		if marker.isSilent {
+			// Caller speech between the turn's end and now has moved the
+			// counter already: the watch stays stale.
+			idleGeneration = marker.idleGeneration
+		}
 		// The queue has drained: an opening queued ahead of this turn has been
 		// heard too, its own marker spent or not (#715).
 		s.settleOpeningTail()
 		// A dropped turn was heard by nobody: no PLAYBACK_DONE, as for a cut
 		// one, but the silence after it is watched like any other.
-		if !marker.isDropped {
-			s.noteOpeningHeard(marker.turn, marker.hasAudio)
+		if !marker.isDropped && !marker.isSilent {
+			if !marker.isOpeningUnplayed {
+				s.noteOpeningHeard(marker.turn, marker.hasAudio)
+			}
 			s.emit(Event{Type: EventTypePlaybackDone, Turn: marker.turn, HasAudio: marker.hasAudio,
 				IsAside: marker.isAside})
 			if s.afterPlaybackDone != nil {
@@ -2585,6 +2639,7 @@ func (s *Session) pumpDigits() {
 			// measurement the way speech does, and is not the application
 			// stepping in.
 			s.mu.Lock()
+			s.turnCallerActed = true
 			s.timer.onSpeechStarted()
 			s.mu.Unlock()
 			s.bargeIn(provider.InterruptReasonDTMF)

@@ -839,6 +839,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// response's TURN_DONE, which came first.
 					continue
 				}
+				if event.isOpeningUnplayed {
+					o.sayUnplayedOpening(event.Turn, session, runtime, actions, log)
+				}
 				guard.onTurnDone(event.Turn)
 				reportClaims(event.Turn, claims.onTurnDone(event.Turn,
 					event.Turn == wall.toolCallTurn, actions.isArmed()))
@@ -2297,6 +2300,24 @@ func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.
 	return runtime.Engine().NodeID() == runtime.Engine().Spec().InitialNode &&
 		!actions.IsEndingUnderway() && !session.isAssistantRecognised() &&
 		session.openingReplayCount() < budget
+}
+
+// sayUnplayedOpening says the opening once more when its turn played nothing
+// (nothing_played.go, #798): the caller has heard none of it and nothing else
+// would say it. On the same terms as the replays of #610: only while the call
+// is still in its entry phase, no ending is armed or under way, the call has
+// not been recognised as a call assistant, and the opening has not been said
+// again (the session's budget). A replay that plays nothing too is not said
+// again: the dead-air watch takes over.
+func (o *Orchestrator) sayUnplayedOpening(turn int, session *Session, runtime *flow.Runtime,
+	actions *callActions, log *slog.Logger) {
+
+	if !o.canSayOpeningAgain(session, runtime, actions) {
+		log.Info("the opening played nothing, but it is not said again",
+			"turn", turn, "node", runtime.Engine().NodeID())
+		return
+	}
+	session.SayUnplayedOpeningAgain(turn)
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,

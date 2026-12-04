@@ -252,6 +252,9 @@ func (b *backchannelState) remove(u *utterance) {
 // onSpeechStarted handles the provider reporting that the caller started to
 // speak.
 func (s *Session) onSpeechStarted(itemID string) {
+	s.mu.Lock()
+	s.turnCallerActed = true
+	s.mu.Unlock()
 	// First: a barge-in flushes the audio the utterance's start is dated by.
 	s.noteCallerStarted(itemID)
 	if !s.isHolding() {
