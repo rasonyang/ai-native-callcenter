@@ -100,6 +100,10 @@ e2e-frequency: ## Run the test-number case (two campaigns in a row on a listed n
 e2e-dailycap: ## Run the daily dial cap case (one number dialled to the cap of 3, no further) in an application start with that cap
 	deploy/e2e/e2e.sh dailycap
 
+.PHONY: e2e-refusedrun
+e2e-refusedrun: ## Run the carrier-refusal breaker case (a callee that 404s the first numbers pauses the campaign; a resume dials them again) in an application start with the breaker at 3
+	deploy/e2e/e2e.sh refusedrun
+
 .PHONY: e2e-carrier-timeout
 e2e-carrier-timeout: ## Run the carrier's 408 case (a ringing callee that answers 408 after 25 s) in a campaign of its own with the default 2 h NO_ANSWER interval
 	deploy/e2e/e2e.sh carrier-timeout

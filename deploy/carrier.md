@@ -238,6 +238,18 @@ prefix on the gateway, not in the dial string:
     needs a dialplan rule before `public/05_aicc.xml` that removes the prefix;
     that is not covered here.
 
+## A campaign that pauses as CARRIER_REFUSED_NUMBERS
+
+A carrier that answers every INVITE with a 404 or a 484 because the number is
+in the wrong form, or lacks the `destination-prefix`, looks exactly like a
+list of numbers that do not exist. After `AICC_CARRIER_REFUSAL_BREAKER_COUNT`
+such refusals in a row (default 20) the campaign pauses as
+`CARRIER_REFUSED_NUMBERS` and the contacts the carrier refused go back to the
+waiting list. Check `AICC_OUTBOUND_DIAL_FORM` and the gateway's
+`destination-prefix` as above, apply the change, then resume: those numbers are
+dialled again. A number the carrier refuses a second time is settled as an
+invalid number for good and does not pause the campaign again.
+
 ## A carrier that ends an unanswered call itself
 
 Some carriers give up on an unanswered call before the application's own ring

@@ -180,7 +180,7 @@ final.
 | `name` | |
 | `did_id` | the outbound DID; it names the flow and the caller id. Must have a flow. |
 | `status` | `DRAFT \| RUNNING \| PAUSED \| COMPLETED \| CANCELLED` |
-| `pause_reason` | `MANUAL \| TRUNK_FAILURE \| PROVIDER_FAILURE \| OUTBOUND_NOT_CONFIGURED`; NULL unless `PAUSED` |
+| `pause_reason` | `MANUAL \| TRUNK_FAILURE \| PROVIDER_FAILURE \| OUTBOUND_NOT_CONFIGURED \| CARRIER_REFUSED_NUMBERS`; NULL unless `PAUSED` |
 | `time_zone` | IANA name; the default for contacts that carry none (the window is evaluated per contact, §8.1) |
 | `calling_window` | jsonb: days of week and one or more `[start, end)` wall-clock ranges; must lie inside the outer calling hours (§8.1) |
 | `default_country_code` | used to normalise national numbers on import (§9) |
@@ -281,7 +281,7 @@ DRAFT ──start──▶ RUNNING ──pause──▶ PAUSED ──resume─�
 ```
 
 - `PAUSED` is entered by an operator (`MANUAL`), by a breaker (`TRUNK_FAILURE`,
-  `PROVIDER_FAILURE`) or by the dialer finding the deployment unable to dial
+  `PROVIDER_FAILURE`, `CARRIER_REFUSED_NUMBERS`) or by the dialer finding the deployment unable to dial
   (`OUTBOUND_NOT_CONFIGURED`), all in §7.4. Pausing stops new attempts; attempts in flight finish normally.
 - **A closed calling window is not `PAUSED`**; the campaign stays `RUNNING`. Three reasons:
   - Windows are evaluated in each contact's time zone (§8.1), so at one moment some contacts are
@@ -1206,6 +1206,58 @@ outside the window, and move to Tuesday 09:00.
   customer one (the job's `-ERR CALL_REJECTED` recorded `REJECTED`, then the channel's own record
   with its 402 revising it to `LINE_REJECTED`) is judged by the breaker as well, though it is not
   counted or sampled a second time.
+- **Carrier-refusal breaker (#804):** `K` carrier refusals of the number in a run (default 20,
+  `AICC_CARRIER_REFUSAL_BREAKER_COUNT`) → `PAUSED / CARRIER_REFUSED_NUMBERS`. A carrier that answers
+  every INVITE with a 404 or a 484 because the call goes out in the wrong form
+  (`AICC_OUTBOUND_DIAL_FORM`), with a missing or wrong `destination-prefix`, or to a range the trunk
+  may not dial looks, call by call, exactly like a list of unallocated numbers; `INVALID_NUMBER`
+  spends no budget and settles the contact for good, so without the run the dialer works through
+  the whole list and loses every contact. The rules:
+  1. *A counted attempt* is a finished attempt with outcome `INVALID_NUMBER` whose hangup cause is
+     one the cause table (§7.2) maps to `INVALID_NUMBER` (`UNALLOCATED_NUMBER`,
+     `INVALID_NUMBER_FORMAT`, `NUMBER_CHANGED`), with or without a SIP status: a placement
+     failure's `-ERR` has none and is still the carrier's. The predicate is derived from the
+     table (`campaign.IsCarrierRefusal`). The platform's own `INVALID_NUMBER`, which the dialer
+     writes with the cause `INVALID_NUMBER` for a number it refused to dial (`ErrBadNumber`), is no
+     evidence about the carrier and is not counted.
+  2. *The run* is read newest first, since the campaign's last start or resume (as the trunk
+     breaker's). A carrier refusal counts. Skipped, neither counting nor breaking: any system
+     outcome (`TRANSIENT`, `LINE_REJECTED`, `ORIGINATE_FAILED`), `DNC_SKIPPED`, the platform's own
+     `INVALID_NUMBER`, a carrier refusal of a contact that already had one earlier in the
+     campaign, and a carrier refusal that is no longer its contact's latest attempt (the run can
+     reach back past a resume after a restart, and the first refusals it finds there belong to
+     contacts already put back once). Every other outcome breaks the run. The last rule is what makes a genuinely
+     unallocated block safe: a contact the breaker put back settles `INVALID_NUMBER` for good at its
+     second refusal, is never put back again and does not count, so the block does not pause the
+     campaign again on every resume, for ever. `campaign.CarrierRefusalBreakerTrips` is the pure
+     rule; the store reads a bounded window of `max(K × 50, 200)` attempts, because skipped rows
+     do not count towards `K`.
+  3. *The trip* is one transaction: the campaign goes `RUNNING → PAUSED / CARRIER_REFUSED_NUMBERS`
+     (conditional on `RUNNING`) and the contacts whose latest attempt is one of the run's counted
+     attempts and that are still `INVALID_NUMBER` go back to `ACTIVE`, due at once: `next_attempt_at` is the trip's time,
+     `retry_at` NULL, both holds false, `attempts` and `system_failures` untouched (the refusal
+     spent no budget), `last_outcome`, `last_attempt_id` and `last_call_id` left as history. A
+     campaign that was not `RUNNING` revives nothing. They are dialled again after the contacts
+     already due, on resume. The log names the cause, the settings to check
+     (`AICC_OUTBOUND_DIAL_FORM`, the gateway's `destination-prefix`, `deploy/carrier.md`) and how
+     many contacts went back.
+  4. *Late finishers.* Attempts in flight at the trip finish afterwards. A carrier refusal that
+     finishes while its campaign is `PAUSED` with `CARRIER_REFUSED_NUMBERS` and is its contact's
+     first puts that contact back the same way, in one conditional statement that reads the
+     campaign's status and reason (and the contact's history) in SQL. It does not depend on what
+     the dialer remembers: after a restart the dialer adopts in-flight attempts with nothing in
+     its memory of the pause. A manual pause or another reason revives nothing.
+  5. *Revisions.* A revision that turns an attempt into a carrier refusal from anything but
+     `INVALID_NUMBER` is judged like a first finish, and goes through the late-finisher rule.
+  6. The trunk breaker is unchanged: a carrier `INVALID_NUMBER` still breaks its run of system
+     failures.
+
+  Measured 2026-12-04 on the dev trunk (a FreeSWITCH simulating the PSTN): a number in the wrong
+  form (`+86…`, `86…`) or with a wrong prefix gets a 404 carrying `Reason: Q.850;cause=3`, which
+  the switch reports as `NO_ROUTE_DESTINATION`; that cause is not in the table, so it is
+  `TRANSIENT` and the trunk breaker already covers it. A 404 without a `Reason` header, or with
+  cause 1, is `UNALLOCATED_NUMBER`, which is the case this breaker covers; the e2e callee
+  simulator's 404 is one.
 - **Provider breaker:** `M` consecutive answered calls (default 5) ending `BOT_FAILED` →
   `PAUSED / PROVIDER_FAILURE`. Answered contacts are not redialled, so a provider outage that does
   not stop the campaign burns one lead per answered call. An `ANSWERED` or a `MACHINE_ANSWERED`
@@ -1863,6 +1915,7 @@ configuration today, so only the env names `AICC_OVERFLOW_HOLD` and the like app
 | `AICC_OVERFLOW_HOLD` | `1500ms` | 6.4 |
 | `AICC_OVERFLOW_TIGHTEN_RATE` / `AICC_OVERFLOW_STOP_RATE` | `1%` / `3%` | 6.5 |
 | `AICC_TRUNK_BREAKER_COUNT` / `AICC_PROVIDER_BREAKER_COUNT` | `20` / `5` | 7.4 |
+| `AICC_CARRIER_REFUSAL_BREAKER_COUNT` | `20` | 7.4 |
 | `AICC_PROVIDER_SESSION_RPM` / `AICC_PROVIDER_TOKEN_RPM` | the profile's documented default; `0` off | 6.3 |
 
 **Metrics** (names as built — every instrument carries the `aicc_` prefix and lives in
@@ -1982,7 +2035,9 @@ Added by this design:
   `maxSystemRetries` makes the contact `EXHAUSTED`; a retry falling outside the window moves to the
   next window's start, including across midnight and on a daylight-saving changeover day.
 - **Breakers:** the trunk breaker trips on the `N`th failure and not the `N − 1`th; the provider
-  breaker trips on the `M`th consecutive `BOT_FAILED`.
+  breaker trips on the `M`th consecutive `BOT_FAILED`; the carrier-refusal breaker trips on the
+  `K`th carrier refusal in a run and not the `K − 1`th, skips system outcomes and a contact's
+  repeat refusal, and puts the run's contacts back (§7.4).
 - **Refused bot legs:** a campaign in which every third bot leg is refused finishes those
   attempts `BOT_FAILED` and the rest `ANSWERED`, keeps running (the refusals are not consecutive),
   and leaves nothing in flight; `M` refusals in a row pause it.

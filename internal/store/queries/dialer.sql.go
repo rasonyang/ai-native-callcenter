@@ -787,6 +787,75 @@ func (q *Queries) RearmHeldContacts(ctx context.Context, now pgtype.Timestamptz)
 	return result.RowsAffected(), nil
 }
 
+const recentAttemptFactsSince = `-- name: RecentAttemptFactsSince :many
+SELECT a.id AS attempt_id, a.campaign_contact_id AS contact_id, a.outcome, a.hangup_cause,
+       (c.last_attempt_id IS NOT DISTINCT FROM a.id) AS is_latest,
+       EXISTS (SELECT 1 FROM campaign_attempts b
+               WHERE b.campaign_contact_id = a.campaign_contact_id AND b.id <> a.id
+                 AND b.state = 'FINISHED' AND b.outcome = 'INVALID_NUMBER'
+                 AND b.hangup_cause = ANY($1::text[])
+                 AND (b.started_at, b.id) < (a.started_at, a.id)) AS had_earlier_refusal
+FROM campaign_attempts a
+JOIN campaign_contacts c ON c.id = a.campaign_contact_id
+WHERE a.campaign_id = $2 AND a.state = 'FINISHED'
+  AND a.finished_at >= $3::timestamptz
+ORDER BY a.finished_at DESC, a.id DESC
+LIMIT $4
+`
+
+type RecentAttemptFactsSinceParams struct {
+	RefusalCauses []string           `json:"refusalCauses"`
+	CampaignID    uuid.UUID          `json:"campaignId"`
+	Since         pgtype.Timestamptz `json:"since"`
+	RowLimit      int32              `json:"rowLimit"`
+}
+
+type RecentAttemptFactsSinceRow struct {
+	AttemptID         uuid.UUID `json:"attemptId"`
+	ContactID         uuid.UUID `json:"contactId"`
+	Outcome           *string   `json:"outcome"`
+	HangupCause       *string   `json:"hangupCause"`
+	IsLatest          bool      `json:"isLatest"`
+	HadEarlierRefusal bool      `json:"hadEarlierRefusal"`
+}
+
+// The facts the carrier-refusal breaker reads of a campaign's finished attempts
+// since a time, newest first (#804): which contact, how it ended, and whether
+// the contact had an earlier attempt the carrier refused as well (any time in
+// the campaign, not only since the run began). The limit is on rows, and the
+// breaker skips some, so the caller asks for more than the count it judges.
+func (q *Queries) RecentAttemptFactsSince(ctx context.Context, arg RecentAttemptFactsSinceParams) ([]RecentAttemptFactsSinceRow, error) {
+	rows, err := q.db.Query(ctx, recentAttemptFactsSince,
+		arg.RefusalCauses,
+		arg.CampaignID,
+		arg.Since,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RecentAttemptFactsSinceRow{}
+	for rows.Next() {
+		var i RecentAttemptFactsSinceRow
+		if err := rows.Scan(
+			&i.AttemptID,
+			&i.ContactID,
+			&i.Outcome,
+			&i.HangupCause,
+			&i.IsLatest,
+			&i.HadEarlierRefusal,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recentAttemptOutcomesSince = `-- name: RecentAttemptOutcomesSince :many
 SELECT outcome FROM campaign_attempts
 WHERE campaign_id = $1 AND state = 'FINISHED'
@@ -821,4 +890,73 @@ func (q *Queries) RecentAttemptOutcomesSince(ctx context.Context, arg RecentAtte
 		return nil, err
 	}
 	return items, nil
+}
+
+const reviveLateRefusal = `-- name: ReviveLateRefusal :execrows
+UPDATE campaign_contacts c
+SET status = 'ACTIVE', next_attempt_at = $1::timestamptz, retry_at = NULL,
+    is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
+FROM campaigns ca, campaign_attempts a
+WHERE c.id = $2 AND c.status = 'INVALID_NUMBER'
+  AND c.last_attempt_id = $3
+  AND ca.id = c.campaign_id AND ca.status = 'PAUSED' AND ca.pause_reason = 'CARRIER_REFUSED_NUMBERS'
+  AND a.id = $3 AND a.campaign_contact_id = c.id
+  AND a.state = 'FINISHED' AND a.outcome = 'INVALID_NUMBER'
+  AND a.hangup_cause = ANY($4::text[])
+  AND NOT EXISTS (SELECT 1 FROM campaign_attempts b
+                  WHERE b.campaign_contact_id = c.id AND b.id <> a.id
+                    AND b.state = 'FINISHED' AND b.outcome = 'INVALID_NUMBER'
+                    AND b.hangup_cause = ANY($4::text[])
+                    AND (b.started_at, b.id) < (a.started_at, a.id))
+`
+
+type ReviveLateRefusalParams struct {
+	Now           pgtype.Timestamptz `json:"now"`
+	ContactID     uuid.UUID          `json:"contactId"`
+	AttemptID     *uuid.UUID         `json:"attemptId"`
+	RefusalCauses []string           `json:"refusalCauses"`
+}
+
+// The same for one attempt that finished after the pause: a late finisher.
+// One statement, so the campaign's state, the attempt and the contact are read
+// together: the campaign is PAUSED for CARRIER_REFUSED_NUMBERS now, the attempt
+// is the contact's latest and a carrier refusal, and it is the contact's first.
+func (q *Queries) ReviveLateRefusal(ctx context.Context, arg ReviveLateRefusalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reviveLateRefusal,
+		arg.Now,
+		arg.ContactID,
+		arg.AttemptID,
+		arg.RefusalCauses,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reviveRefusedContacts = `-- name: ReviveRefusedContacts :execrows
+UPDATE campaign_contacts
+SET status = 'ACTIVE', next_attempt_at = $1::timestamptz, retry_at = NULL,
+    is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
+WHERE campaign_id = $2 AND last_attempt_id = ANY($3::uuid[])
+  AND status = 'INVALID_NUMBER'
+`
+
+type ReviveRefusedContactsParams struct {
+	Now        pgtype.Timestamptz `json:"now"`
+	CampaignID uuid.UUID          `json:"campaignId"`
+	AttemptIds []uuid.UUID        `json:"attemptIds"`
+}
+
+// The contacts a carrier-refusal pause puts back (#804): the INVALID_NUMBER
+// contacts whose latest attempt is one of the counted ones, due at once. attempts and system_failures are
+// untouched (the refusal spent no budget); last_outcome, last_attempt_id and
+// last_call_id stay as history. retry_at is NULL (no policy time) and neither
+// hold is set, as for a contact never tried.
+func (q *Queries) ReviveRefusedContacts(ctx context.Context, arg ReviveRefusedContactsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reviveRefusedContacts, arg.Now, arg.CampaignID, arg.AttemptIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -712,13 +712,16 @@ func obsInFlight(isTalking bool, delta int64) {
 // that something else, or not at all, and the run of failures the trunk
 // breaker reads now holds one more. That is the job's -ERR CALL_REJECTED
 // recorded REJECTED before the channel's own record revised it to
-// LINE_REJECTED (design 10 section 7.4).
+// LINE_REJECTED (design 10 section 7.4). The same holds for a revision into a
+// carrier refusal of the number from anything but INVALID_NUMBER (#804).
 func (d *Dialer) onFinished(ctx context.Context, f campaign.Finished) {
 	fl := d.drop(f.CallID)
 	d.isDirty = true
 	d.touch(f.CampaignID)
 	if f.IsRevision {
-		if campaign.ClassOf(f.Outcome) == campaign.ClassSystem && campaign.ClassOf(f.PreviousOutcome) != campaign.ClassSystem {
+		isNewSystem := campaign.ClassOf(f.Outcome) == campaign.ClassSystem && campaign.ClassOf(f.PreviousOutcome) != campaign.ClassSystem
+		isNewRefusal := campaign.IsCarrierRefusal(f.Outcome, f.HangupCause) && f.PreviousOutcome != campaign.OutcomeInvalidNumber
+		if isNewSystem || isNewRefusal {
 			d.judgeBreakers(ctx, f)
 		}
 		return
@@ -815,12 +818,33 @@ func (d *Dialer) matureSamples(now time.Time) time.Time {
 // campaign's last start or resume, so a resumed campaign is not paused again
 // by the failures that paused it.
 func (d *Dialer) judgeBreakers(ctx context.Context, f campaign.Finished) {
+	isRefusal := campaign.IsCarrierRefusal(f.Outcome, f.HangupCause)
+	if isRefusal {
+		// A refusal that finishes after its campaign was paused for refusals is
+		// put back whatever this dialer remembers: the SQL reads the campaign's
+		// status and reason, and a restart adopts in-flight attempts with an
+		// empty halted map (#804).
+		d.reviveLateRefusal(ctx, f)
+	}
 	if d.halted[f.CampaignID] {
 		return
 	}
 	since := d.since[f.CampaignID]
 	var reason campaign.PauseReason
+	var refusedAttempts []uuid.UUID
 	switch {
+	case isRefusal:
+		// The window is wider than the count: skipped attempts do not count
+		// towards it.
+		recent, err := d.st.RecentAttemptsSince(ctx, f.CampaignID, since, max(d.cfg.CarrierRefusalBreakerCount*50, 200))
+		if err != nil {
+			d.log.Error("dialer: cannot read the campaign's recent attempts", "campaignId", f.CampaignID, "error", err)
+			return
+		}
+		var trips bool
+		if trips, refusedAttempts = campaign.CarrierRefusalBreakerTrips(recent, d.cfg.CarrierRefusalBreakerCount); trips {
+			reason = campaign.PauseCarrierRefusedNumbers
+		}
 	case campaign.ClassOf(f.Outcome) == campaign.ClassSystem:
 		recent, err := d.st.RecentOutcomesSince(ctx, f.CampaignID, since, d.cfg.TrunkBreakerCount)
 		if err == nil && campaign.TrunkBreakerTrips(recent, d.cfg.TrunkBreakerCount) {
@@ -835,6 +859,10 @@ func (d *Dialer) judgeBreakers(ctx context.Context, f campaign.Finished) {
 	if reason == "" {
 		return
 	}
+	if reason == campaign.PauseCarrierRefusedNumbers {
+		d.pauseForCarrierRefusals(ctx, f.CampaignID, refusedAttempts)
+		return
+	}
 	paused, err := d.st.PauseFor(ctx, f.CampaignID, reason)
 	if err != nil {
 		d.log.Error("dialer: cannot pause the campaign", "campaignId", f.CampaignID, "error", err)
@@ -845,6 +873,43 @@ func (d *Dialer) judgeBreakers(ctx context.Context, f campaign.Finished) {
 		d.halted[f.CampaignID] = true
 		d.isDirty = true
 		d.log.Warn("dialer: campaign paused by a breaker", "campaignId", f.CampaignID, "reason", reason)
+	}
+}
+
+// pauseForCarrierRefusals pauses the campaign whose run of carrier refusals
+// tripped the breaker and puts the run's contacts back, in one transaction
+// (#804). The fix is not at the platform's numbers but in how a call reaches the
+// carrier, so the log names it.
+func (d *Dialer) pauseForCarrierRefusals(ctx context.Context, id uuid.UUID, refusedAttempts []uuid.UUID) {
+	paused, revived, err := d.st.PauseForCarrierRefusals(ctx, id, refusedAttempts, d.clock.Now())
+	if err != nil {
+		d.log.Error("dialer: cannot pause the campaign", "campaignId", id, "error", err)
+		return
+	}
+	if !paused {
+		return
+	}
+	d.touch(id)
+	d.halted[id] = true
+	d.isDirty = true
+	d.log.Warn("dialer: campaign paused: the carrier refused a run of numbers as not existing or badly formed "+
+		"(SIP 404, 484 or 410); check the dial form (AICC_OUTBOUND_DIAL_FORM) and the gateway's destination-prefix "+
+		"(deploy/carrier.md), then resume: the refused contacts are dialled again",
+		"campaignId", id, "reason", campaign.PauseCarrierRefusedNumbers,
+		"refusedAttempts", len(refusedAttempts), "contactsPutBack", revived)
+}
+
+// reviveLateRefusal puts back the contact of a carrier refusal that finished
+// after its campaign was paused for refusals.
+func (d *Dialer) reviveLateRefusal(ctx context.Context, f campaign.Finished) {
+	revived, err := d.st.ReviveLateRefusal(ctx, f.ContactID, f.AttemptID, d.clock.Now())
+	if err != nil {
+		d.log.Error("dialer: cannot put back a refused contact", "campaignId", f.CampaignID, "contactId", f.ContactID, "error", err)
+		return
+	}
+	if revived {
+		d.isDirty = true
+		d.log.Info("dialer: a refusal that finished after the pause was put back", "campaignId", f.CampaignID, "contactId", f.ContactID)
 	}
 }
 

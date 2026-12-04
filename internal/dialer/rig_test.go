@@ -245,8 +245,10 @@ type opts struct {
 	dailyCap  int
 	trunkN    int
 	providerM int
-	slots     *fakeSlots
-	lines     Lines
+	// refusalN is the carrier-refusal breaker's count; default off.
+	refusalN int
+	slots    *fakeSlots
+	lines    Lines
 	// outer calling hours; default 08:00-21:00.
 	outer string
 	// held keeps the reconcile gate closed until released.
@@ -334,7 +336,10 @@ func newRig(t *testing.T, o opts) *rig {
 	}
 	r.cfg = Config{
 		MaxRinging: o.maxRinging, Frequency: o.frequency, OutboundHours: outer, MaxDialsPerNumberPerDay: o.dailyCap,
-		TrunkBreakerCount: o.trunkN, ProviderBreakerCount: o.providerM,
+		TrunkBreakerCount: o.trunkN, ProviderBreakerCount: o.providerM, CarrierRefusalBreakerCount: o.refusalN,
+	}
+	if o.refusalN == 0 {
+		r.cfg.CarrierRefusalBreakerCount = 100000
 	}
 	if r.cfg.MaxRinging == 0 {
 		r.cfg.MaxRinging = 1000

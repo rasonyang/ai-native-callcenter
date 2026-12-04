@@ -90,6 +90,9 @@ type Finished struct {
 	AttemptID  uuid.UUID
 	CallID     uuid.UUID
 	Outcome    Outcome
+	// HangupCause is the cause the attempt now ends with; the carrier-refusal
+	// breaker reads it (IsCarrierRefusal).
+	HangupCause string
 	// IsRevision: the attempt was already FINISHED and a fuller CDR replaced
 	// its outcome.
 	IsRevision bool

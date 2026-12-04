@@ -96,6 +96,11 @@ func scenarioKeyClasses() (campaign map[string]campaignKeyOwner, direct map[stri
 			return nil, nil, err
 		}
 	}
+	for _, cs := range RefusedRunCases {
+		if err := addCampaign(RefusedRunRegion, cs, RefusedRunScenarioID); err != nil {
+			return nil, nil, err
+		}
+	}
 	for _, cs := range AssistantCases {
 		if err := addCampaign(AssistantRegion, cs, AssistantScenarioID); err != nil {
 			return nil, nil, err
