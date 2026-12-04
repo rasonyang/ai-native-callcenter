@@ -2116,7 +2116,11 @@ provider never named it) is asked once more the same way, and the belief is drop
 matched in the provider package only. The caller's own speech, a keypress cue or a kept bare greeting cue is a
 caller message, so a call that has one keeps the override alone.
 
-**Not measured.** Every statement above is from the fake provider and the logged refusal; no live call was run
-against the temporary caller message, and the qwen wire has not been checked for an item announcement of every
-committed caller utterance (the retry covers a provider that sends none). A tool result's follow-up turn on an
+**Confirmed live, 2026-12-04, `qwen-audio-3.1-realtime-flash`** (`TestLiveQwenRefusesALineWithNoCallerMessage`,
+`TestLiveQwenLineWithNoCallerMessageCarriesItsDirection`): the override-only line is refused on the raw wire once the
+opening's direction is deleted; committed caller audio is announced as a `role:user` message item before its
+transcription; through the client the line is said as written with audio, its direction is deleted after the turn,
+and the tracker is false before the caller speaks and true after.
+
+**Not measured.** The retry covers a provider that sends no item announcement for a committed caller utterance. A tool result's follow-up turn on an
 empty conversation (#733) is not covered here.
