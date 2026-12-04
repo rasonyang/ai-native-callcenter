@@ -57,6 +57,13 @@ This skill covers *using* a deployment. Installing one is
 
 ## Author, verify and publish a flow
 
+- The content is the person's: ask for the business facts a flow speaks
+  (names, opening hours, prices, policies, who takes a transfer) before
+  writing them, and never fill a gap with an invented placeholder. Facts that
+  do not change during a call go into the phase instructions. A tool is for
+  data that does, served by a business API the deployment already reaches
+  (`AICC_BOT_BACKEND_BASE`, or a tool's `http.baseUrl`); do not stand one up
+  on the host to give a flow something to call.
 - The DSL is `docs/flow-authoring.md` in the source repository; working
   bilingual flows are `internal/seed/flows/` and the annotated reference flow
   is `docs/examples/flows/knowledge_support.json`. Unknown fields are load
@@ -121,7 +128,14 @@ This skill covers *using* a deployment. Installing one is
 
 - Every bot call, and `aicc flowsim -tier 2` (which needs `AICC_LIVE_FLOWSIM=1`
   and `ALIYUN_API_KEY` in the environment and never runs without them), spends
-  the provider's quota. Ask before repeated, load or soak calls.
+  the provider's quota. "Try it" means `aicc flowsim` first, which is free;
+  before the first live call say what you will dial and how many calls, and
+  ask. Ask again before repeated, load or soak calls.
+- The host and the running stack are not a workbench. Do not install packages,
+  leave a process or service running, load a switch module, copy files into a
+  container (other than the inputs `flowsim` and `flowadd` read from `/tmp`) or
+  restart anything without asking: say what you would change and why, and let
+  the person decide.
 - A real outbound call rings a real telephone. Test calls go to `95001`/`95002`,
   an agent's softphone or the demo's seeded customer numbers; ask before
   dialling anything else, and never point a campaign at numbers the person has

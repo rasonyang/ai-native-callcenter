@@ -280,9 +280,11 @@ address**, and on a hit stop and explain.
   provider's name or from the address range.
 
 **Guide, do not install.** On a hit, say that AICC itself is not put on the
-public network and that an edge SBC has to sit in front of it, and point to
-[deploy/single-host-sbc.md](../deploy/single-host-sbc.md) (FreeSBC on the same
-host, the switch on a loopback address). Then ask which way to go:
+public network and that an edge SBC has to sit in front of it, and give the
+person the guide's link, written out in your message:
+<https://github.com/rasonyang/ai-native-callcenter/blob/main/deploy/single-host-sbc.md>
+(FreeSBC on the same host, the switch on a loopback address). Then ask which
+way to go:
 
 1. **LAN only for now.** Install with the host's LAN address, as on any other
    host. This is available only if the host has a private address of its own.
