@@ -304,10 +304,11 @@ func qwenConfig() SessionConfig {
 
 // startQwenCall starts a qwen session whose opening turn has finished, and
 // returns once the opening cue — the one item this profile always sends — is
-// on the wire.
+// on the wire. The fake names the cue as the provider does (announceItems), so
+// the conversation holds a caller message.
 func startQwenCall(t *testing.T) (*fakeProvider, *Realtime) {
 	t.Helper()
-	f := newFakeProvider(t, acceptSession)
+	f := newFakeProvider(t, announceItems)
 	session := testSession(t, f, QwenProfile())
 	if err := session.Start(t.Context(), qwenConfig()); err != nil {
 		t.Fatalf("start: %v", err)

@@ -67,7 +67,11 @@ type Profile struct {
 	// NeedsCueForFirstTurn means the provider refuses to speak into an empty
 	// conversation and must be given something to answer. Our bot answers the
 	// phone and greets first, so on those providers the opening turn has to be
-	// prompted with a synthetic cue.
+	// prompted with a synthetic cue. The same refusal reaches a line asked for
+	// mid-call while the conversation holds no caller message (the callee has
+	// said nothing and the opening's direction is gone): the line then carries
+	// its direction as a caller message for that one turn (#798, qwen-findings
+	// W-Q21).
 	NeedsCueForFirstTurn bool
 
 	// NeedsDirectedLineInConversation means a line that ends the call, asked
