@@ -78,6 +78,8 @@ var uplinkFormats = []uplinkFormat{
 	{"PCMA passthrough", media.LawAlaw, provider.OpenAIProfile(), true},
 	{"PCMU to PCM16", media.LawMu, provider.QwenProfile(), false},
 	{"PCMA to PCM16", media.LawAlaw, provider.QwenProfile(), false},
+	{"PCMU to PCM16 at 8 kHz", media.LawMu, provider.GeminiProfile(), false},
+	{"PCMA to PCM16 at 8 kHz", media.LawAlaw, provider.GeminiProfile(), false},
 }
 
 func newUplinkSession(t *testing.T, f uplinkFormat) (*Session, *uplinkRecorder) {
@@ -431,6 +433,22 @@ func TestAFillIsSilenceInTheProvidersFormat(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A profile that takes PCM16 at the telephone rate has no resampling on the
+// uplink: a fill and a converted frame are both 20 ms of 16-bit samples at
+// 8 kHz, 320 bytes.
+func TestTheUplinkSilenceOfPCM16At8kHzIsThreeHundredTwentyBytes(t *testing.T) {
+	for _, law := range []media.Law{media.LawMu, media.LawAlaw} {
+		input, _ := provider.GeminiProfile().FormatsFor(law)
+		if got := len(uplinkSilenceFrame(input)); got != 320 {
+			t.Errorf("%s: silence is %d bytes, want 320", input, got)
+		}
+		session, _ := newUplinkSession(t, uplinkFormat{"gemini", law, provider.GeminiProfile(), false})
+		if got := len(session.uplink.Convert(nil, realFrame(law, 0))); got != 320 {
+			t.Errorf("a converted frame is %d bytes, want 320", got)
+		}
 	}
 }
 

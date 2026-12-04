@@ -25,6 +25,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/transcript"
@@ -190,16 +191,18 @@ func TestAnUnknownProviderNameIsAStartupFailure(t *testing.T) {
 	if _, err := voiceProfile(config.Config{Provider: "nonesuch"}); err == nil {
 		t.Error("an unknown provider name was accepted")
 	}
-	// A deployment left over from the removed engine is refused with the
-	// values that do run, not started broken.
-	_, err := voiceProfile(config.Config{Provider: "gemini"})
+	// The refusal names every value that does run, gemini included.
+	_, err := voiceProfile(config.Config{Provider: "nonesuch"})
 	if err == nil {
-		t.Fatal("the removed provider gemini was accepted")
+		t.Fatal("an unknown provider name was accepted")
 	}
-	for _, name := range []string{"openai", "qwen", "gateway", "doubao"} {
+	for _, name := range []string{"openai", "grok", "qwen", "gateway", "doubao", "gemini"} {
 		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal for gemini does not name %q: %v", name, err)
+			t.Errorf("the refusal does not name %q: %v", name, err)
 		}
+	}
+	if gem, err := voiceProfile(config.Config{Provider: "gemini"}); err != nil || gem.Name != "gemini" || gem.APIKeyEnv != "GEMINI_API_KEY" {
+		t.Errorf("gemini resolved to %+v, %v", gem, err)
 	}
 	profile, err := voiceProfile(config.Config{
 		Provider: "openai", ProviderEndpoint: "wss://gateway.internal/realtime",
@@ -221,7 +224,7 @@ func TestAnUnknownProviderNameIsAStartupFailure(t *testing.T) {
 // be the first thing to notice.
 func TestTheProviderNameChoosesTheClient(t *testing.T) {
 	for _, keyEnv := range []string{
-		"OPENAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY", "XAI_API_KEY",
+		"OPENAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY",
 	} {
 		t.Setenv(keyEnv, "not-a-real-key")
 	}
@@ -231,6 +234,7 @@ func TestTheProviderNameChoosesTheClient(t *testing.T) {
 		want    provider.VoiceSession
 	}{
 		{provider.DoubaoProfile(), (*doubao.Session)(nil)},
+		{provider.GeminiProfile(), (*gemini.Session)(nil)},
 		{provider.OpenAIProfile(), (*provider.Realtime)(nil)},
 		{provider.QwenProfile(), (*provider.Realtime)(nil)},
 		{provider.GrokProfile(), (*provider.Realtime)(nil)},
@@ -292,12 +296,12 @@ func TestTheQuotaSummarySaysEachLimitWithItsPeriod(t *testing.T) {
 // none of its own, or each start would count twice; the orchestrator is wired
 // to the same meter the sessions report their tokens and refusals to.
 func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
-	for _, keyEnv := range []string{"ALIYUN_API_KEY", "DOUBAO_API_KEY"} {
+	for _, keyEnv := range []string{"ALIYUN_API_KEY", "DOUBAO_API_KEY", "GEMINI_API_KEY"} {
 		t.Setenv(keyEnv, "not-a-real-key")
 	}
 	meter := ratemeter.New(nil, ratemeter.Config{})
 	sessions := voiceSessions(meter)
-	for _, profile := range []provider.Profile{provider.QwenProfile(), provider.DoubaoProfile()} {
+	for _, profile := range []provider.Profile{provider.QwenProfile(), provider.DoubaoProfile(), provider.GeminiProfile()} {
 		if _, err := sessions(profile, nil); err != nil {
 			t.Fatalf("%s: %v", profile.Name, err)
 		}
@@ -322,7 +326,7 @@ func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
 // has nothing to be told.
 func TestAMissingProviderKeyIsReportedByTheNameItsClientReads(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen, provider.NameGateway, provider.NameDoubao} {
+	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen, provider.NameGateway, provider.NameDoubao, provider.NameGemini} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			profile, err := provider.ProfileFor(name, provider.Override{})
@@ -359,10 +363,10 @@ func TestAMissingProviderKeyIsReportedByTheNameItsClientReads(t *testing.T) {
 	}
 }
 
-// A deployment left over from the removed Gemini provider names it in .env (with
-// its key still set) or in the real environment. Neither may crash the loader:
-// both come out as the same refusal at startup, naming the values that run.
-func TestAGeminiDeploymentIsRefusedWithTheAcceptedValuesFromEnvOrDotEnv(t *testing.T) {
+// A deployment names gemini in .env (with its key) or in the real environment.
+// Both load the same name, and both resolve to the profile whose credential is
+// GEMINI_API_KEY.
+func TestAGeminiDeploymentIsSelectedFromEnvOrDotEnv(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T)
@@ -393,14 +397,12 @@ func TestAGeminiDeploymentIsRefusedWithTheAcceptedValuesFromEnvOrDotEnv(t *testi
 			if cfg.Provider != "gemini" {
 				t.Fatalf("Provider = %q, want gemini", cfg.Provider)
 			}
-			_, err = voiceProfile(cfg)
-			if err == nil {
-				t.Fatal("the removed provider gemini was accepted")
+			profile, err := voiceProfile(cfg)
+			if err != nil {
+				t.Fatalf("gemini was refused: %v", err)
 			}
-			for _, name := range []string{"openai", "qwen", "gateway", "doubao"} {
-				if !strings.Contains(err.Error(), name) {
-					t.Errorf("the refusal does not name %q: %v", name, err)
-				}
+			if profile.Name != "gemini" || profile.APIKeyEnv != "GEMINI_API_KEY" {
+				t.Errorf("profile = %s with key %q", profile.Name, profile.APIKeyEnv)
 			}
 		})
 	}

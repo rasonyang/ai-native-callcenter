@@ -74,7 +74,7 @@ func TestTheDialBudgetIsTheDeploymentsOrTheDefault(t *testing.T) {
 	if got := OpenAIProfile().DialBudget(); got != wsconn.DialTimeout {
 		t.Errorf("a profile with no budget gets %s, want the default %s", got, wsconn.DialTimeout)
 	}
-	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao} {
+	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao, NameGemini} {
 		kept, err := ProfileFor(name, Override{})
 		if err != nil {
 			t.Fatal(err)

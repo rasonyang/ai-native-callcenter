@@ -236,6 +236,13 @@ type Profile struct {
 	// Unlike the traits above it is read by aicall, not by a client.
 	TranscriptLeadsAudio bool
 
+	// PinsModel means the client fixes the model itself (for doubao a protocol
+	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
+	// the engine. ProfileFor then ignores the setting: Model keeps the value
+	// in use and the documented quota, which belongs to it, stays. Read by
+	// ProfileFor only.
+	PinsModel bool
+
 	// SessionLimit and TokenLimit are the provider's quota, each a count over
 	// its period (SessionPeriod, TokenPeriod; ProfileFor makes a zero period
 	// QuotaPeriod), where a vendor document states it for the profile's
@@ -493,6 +500,7 @@ func DoubaoProfile() Profile {
 		// keeps the phase's instruction and the line keeps SpeakText.
 		RequiresTerminalAnnounce: true,
 		DropsToolResultAfterLine: true,
+		PinsModel:                true,
 		// No TranscribeModel, and as on qwen that is the finding rather than an
 		// omission: this engine transcribes the caller unprompted, and its
 		// session payload has no field to ask for it in.
@@ -502,6 +510,47 @@ func DoubaoProfile() Profile {
 		// is pinned in the client, so AICC_PROVIDER_MODEL does not clear them.
 		SessionLimit: 60, SessionPeriod: time.Minute,
 		TokenLimit: 100000, TokenPeriod: time.Minute,
+	}
+}
+
+// GeminiProfile is Google's Gemini Live API (model gemini-4-live), the second
+// provider here that is not reached over the Realtime protocol (#793).
+//
+// As with DoubaoProfile, everything only the Realtime client reads is left at
+// zero, because the client for this name (internal/provider/gemini) reads none
+// of it. Model is informational: the client pins it (PinsModel), so
+// AICC_PROVIDER_MODEL cannot move it.
+//
+// RequiresTerminalAnnounce is false: the model takes a text turn, so a phase
+// that never leaves needs no words of its own to be heard. No quota is stated
+// because no vendor document for this model has been read; both limits stay 0
+// (off) until one is.
+//
+// Telephone audio is refused (audio/pcmu, audio/x-mulaw and audio/pcma close
+// the socket with 1007 on the first frame): caller audio goes up as 16-bit
+// linear at 8 kHz and comes down as 16-bit linear at 24 kHz, so only the
+// output is resampled.
+func GeminiProfile() Profile {
+	return Profile{
+		Name:     NameGemini,
+		Endpoint: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+		Model:    "gemini-4-live",
+		// The key is read from this variable and sent in a header, never in
+		// the URL.
+		APIKeyEnv: "GEMINI_API_KEY",
+		// One of the vendor's prebuilt voice names; a flow that wants another
+		// says so in global.voice.
+		Voice:                    "Kore",
+		AcceptsG711:              false,
+		LinearInput:              media.PCM16Format(media.RateTelephone),
+		LinearOutput:             media.PCM16Format(media.RateProviderOut),
+		RequiresTerminalAnnounce: false,
+		// A line is a text turn, and a text turn over a tool call that awaits
+		// its result makes the service withdraw the call
+		// (toolCallCancellation): the result sent afterwards is ignored. So a
+		// slow tool gets no wait line here either.
+		DropsToolResultAfterLine: true,
+		PinsModel:                true,
 	}
 }
 
@@ -558,8 +607,8 @@ func GrokProfile() Profile {
 }
 
 // Provider names this build can run. A deployment runs exactly one of them,
-// chosen at startup: qwen or doubao inside mainland China, openai or grok
-// elsewhere, gateway for a self-hosted service behind the Realtime protocol.
+// chosen at startup: qwen or doubao inside mainland China, openai, grok or
+// gemini elsewhere, gateway for a self-hosted service behind the Realtime protocol.
 const (
 	NameOpenAI = "openai"
 	NameQwen   = "qwen"
@@ -573,6 +622,9 @@ const (
 	// choice is made in the composition root, not here: a client in a
 	// sub-package of this one cannot be built from inside it.
 	NameDoubao = "doubao"
+	// NameGemini is Google's Gemini Live API, a client of its own like
+	// doubao's (internal/provider/gemini, chosen in the composition root).
+	NameGemini = "gemini"
 )
 
 // Override replaces where the deployment's provider is reached and which model
@@ -626,18 +678,21 @@ func ProfileFor(name string, override Override) (Profile, error) {
 		profile = GatewayProfile()
 	case NameDoubao:
 		profile = DoubaoProfile()
+	case NameGemini:
+		profile = GeminiProfile()
 	default:
-		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s)",
-			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao)
+		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s, %s)",
+			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao, NameGemini)
 	}
 	if override.Endpoint != "" {
 		profile.Endpoint = override.Endpoint
 	}
-	if override.Model != "" {
+	// A client that pins its model ignores the setting whole: Model stays the
+	// value in use, which is what the startup log and the doctor then show.
+	if override.Model != "" && !profile.PinsModel {
 		// A documented limit belongs to the profile's own model; another
-		// model's is unknown here, so none is assumed. Doubao's model is a
-		// protocol version its client pins, so the setting does not reach it.
-		if override.Model != profile.Model && profile.Name != NameDoubao {
+		// model's is unknown here, so none is assumed.
+		if override.Model != profile.Model {
 			profile.SessionLimit, profile.TokenLimit = 0, 0
 		}
 		profile.Model = override.Model

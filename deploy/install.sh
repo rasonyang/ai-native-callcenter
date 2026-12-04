@@ -65,7 +65,7 @@ Install, upgrade or remove the AI-native call center on this host.
 
 Usage: install.sh [options]
 
-  --provider P        the voice provider: openai, grok, qwen, gateway, doubao
+  --provider P        the voice provider: openai, grok, qwen, gateway, doubao, gemini
                       or none (none: the bot never answers; the human path works)
   --external-ip IP    this host's own address the switch binds and advertises:
                       its LAN address (default: the address of the default
@@ -84,7 +84,7 @@ Usage: install.sh [options]
   -h, --help          this text
 
 The provider key comes from the environment (OPENAI_API_KEY, XAI_API_KEY
-for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, REALTIME_API_KEY for gateway, which
+for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, GEMINI_API_KEY, REALTIME_API_KEY for gateway, which
 also needs AICC_PROVIDER_ENDPOINT) or a prompt. With sudo, keep it with
 `sudo --preserve-env=<KEY_NAME>`; gateway needs both names,
 `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT` (sudo-rs ignores
@@ -470,8 +470,8 @@ parse_args() {
         shift
     done
     case $PROVIDER_FLAG in
-    '' | openai | grok | qwen | gateway | doubao | none) ;;
-    *) die "--provider must be openai, grok, qwen, gateway, doubao or none, got '$PROVIDER_FLAG'" ;;
+    '' | openai | grok | qwen | gateway | doubao | gemini | none) ;;
+    *) die "--provider must be openai, grok, qwen, gateway, doubao, gemini or none, got '$PROVIDER_FLAG'" ;;
     esac
     if [ -n "$EXTERNAL_IP_FLAG" ] && ! is_ipv4 "$EXTERNAL_IP_FLAG"; then
         die "--external-ip must be an IPv4 address, got '$EXTERNAL_IP_FLAG'"
@@ -997,6 +997,7 @@ provider_key_var() {
     qwen) printf ALIYUN_API_KEY ;;
     gateway) printf REALTIME_API_KEY ;;
     doubao) printf DOUBAO_API_KEY ;;
+    gemini) printf GEMINI_API_KEY ;;
     esac
 }
 
@@ -1025,8 +1026,8 @@ resolve_provider() {
     if [ -n "$_rp_have" ]; then
         PROVIDER=$_rp_have
         case $PROVIDER in
-        openai | grok | qwen | gateway | doubao | none) ;;
-        *) die "$ENV_FILE names AICC_PROVIDER=$PROVIDER, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao). Edit $ENV_FILE to name one of them and set its API key, then run the installer again" ;;
+        openai | grok | qwen | gateway | doubao | gemini | none) ;;
+        *) die "$ENV_FILE names AICC_PROVIDER=$PROVIDER, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao, gemini). Edit $ENV_FILE to name one of them and set its API key, then run the installer again" ;;
         esac
         if [ -n "$PROVIDER_FLAG" ] && [ "$PROVIDER_FLAG" != "$PROVIDER" ]; then
             warn "$ENV_FILE already names provider $PROVIDER; keeping it (edit .env to change it)"
@@ -1034,13 +1035,13 @@ resolve_provider() {
     else
         PROVIDER=$PROVIDER_FLAG
         if [ -z "$PROVIDER" ] && can_prompt; then
-            ask "Voice provider (openai, grok, qwen, gateway, doubao, none): "
+            ask "Voice provider (openai, grok, qwen, gateway, doubao, gemini, none): "
             PROVIDER=$REPLY
         fi
         case $PROVIDER in
-        openai | grok | qwen | gateway | doubao | none) ;;
-        '') die "no provider chosen: pass --provider openai|grok|qwen|gateway|doubao|none" ;;
-        *) die "unknown provider '$PROVIDER': pass --provider openai|grok|qwen|gateway|doubao|none" ;;
+        openai | grok | qwen | gateway | doubao | gemini | none) ;;
+        '') die "no provider chosen: pass --provider openai|grok|qwen|gateway|doubao|gemini|none" ;;
+        *) die "unknown provider '$PROVIDER': pass --provider openai|grok|qwen|gateway|doubao|gemini|none" ;;
         esac
     fi
     PROVIDER_KEY_VAR=$(provider_key_var "$PROVIDER")

@@ -77,10 +77,10 @@ port.
   part of 127.0.0.0/8). Any other address, a NAT's or a public one, is refused
   with `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`. On Linux the address you give is
   also `FS_LOCAL_IP`, where the switch and the bot bind.
-- The voice provider (`--provider openai|grok|qwen|gateway|doubao|none`) and
+- The voice provider (`--provider openai|grok|qwen|gateway|doubao|gemini|none`) and
   its key. The key is read from the environment (`OPENAI_API_KEY`,
   `XAI_API_KEY` for grok, `ALIYUN_API_KEY` for qwen, `DOUBAO_API_KEY`,
-  `REALTIME_API_KEY` plus `AICC_PROVIDER_ENDPOINT` for gateway) or asked for at
+  `GEMINI_API_KEY`, `REALTIME_API_KEY` plus `AICC_PROVIDER_ENDPOINT` for gateway) or asked for at
   the terminal with the input hidden. With `sudo`, keep an exported key with
   `sudo --preserve-env=<KEY_NAME>` (`sudo -E` is ignored by sudo-rs, the
   default sudo on Ubuntu 26.04); gateway needs both of its variables kept,
@@ -104,7 +104,7 @@ would have had to ask for.
 
 | Option | Meaning |
 |---|---|
-| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao` or `none`. Only a first install chooses; later runs keep what `.env` names |
+| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao`, `gemini` or `none`. Only a first install chooses; later runs keep what `.env` names |
 | `--external-ip IP` | One of this host's own addresses: its LAN address, or a loopback address an edge SBC on this host forwards to; anything else is refused (`PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`). On a rerun, rewrites the address in `.env`. On Linux it is also `FS_LOCAL_IP` |
 | `--version TAG` | The release to install. Default: the release the script came from |
 | `--no-demo` | Do not seed the demo dataset (`AICC_SEED` empty). Use it for production |
@@ -778,7 +778,7 @@ AICC_TRANSCRIBE_ENDPOINT=wss://<workspace-id>.cn-beijing.maas.aliyuncs.com/api-w
 
 **Voice provider.** One provider answers every call, chosen at startup. A
 call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwen`,
-`gateway` or `doubao`, each with its own credential.
+`gateway`, `doubao` or `gemini`, each with its own credential.
 
 - `grok` uses `XAI_API_KEY` (xAI Grok Voice, `grok-voice-3.0`, over the same
   Realtime protocol as openai). If transcription is on, set
@@ -787,6 +787,10 @@ call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwe
 - On `doubao`, the client pins the model, so `AICC_PROVIDER_MODEL`
   is ignored. If transcription is on, set `AICC_TRANSCRIBE_PROVIDER` (also
   required on `gateway`).
+- `gemini` uses `GEMINI_API_KEY` (Google Live API, model `gemini-4-live`). The
+  client pins the model, so `AICC_PROVIDER_MODEL` is ignored; if transcription
+  is on, set `AICC_TRANSCRIBE_PROVIDER` (`qwen` or `openai`). A dropped
+  connection ends the call: there is no reconnect.
 - On `doubao`, every terminal phase of a flow needs an `announce`; publishing a
   flow without one is refused.
 

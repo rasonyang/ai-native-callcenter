@@ -13,7 +13,7 @@ endpoint, a model, a dialect of the session payload, and a handful of
 behavioural traits discovered by calling them. A fifth that speaks the same
 protocol differs in exactly the same way.
 
-Only a different **protocol** earns another client, and one has. `doubao` is
+Only a different **protocol** earns another client, and two have. `doubao` is
 ByteDance's full-duplex dialogue API, and `internal/provider/doubao` is the
 client that speaks it. That is the same rule applied rather than an exception
 to it — `internal/transcribe` has held two clients under the same sentence since
@@ -23,6 +23,22 @@ rather than field names. Doubao bootstraps its session and waits to be told it
 exists, has no way to ask for a turn, announces neither the start nor the end of
 the caller speaking, returns tool results as items with a role, and ends with a
 handshake. None of that is expressible as values in a `Profile`.
+
+`gemini` is the other. `internal/provider/gemini` speaks Google's Live
+bidirectional API (model `gemini-4-live`, pinned in the client): the session is
+configured in a setup frame (carrying the flow's tools, except when the flow has an
+opening line: the tools then follow the opening in one `contextUpdate`, see
+[gemini-findings](design/gemini-findings.md)) and a mid-call change of instructions or
+tools is one `contextUpdate` frame (the reason it is back); the model stops generating before
+its turn is complete, so the client closes a turn on its own boundary; tools are
+blocking; a line is a text turn. Caller audio goes up as 16-bit linear at 8 kHz
+(G.711 mime types are refused by the service) and the answer comes down as 16-bit
+linear at 24 kHz, both through `media.Converter`. It has no `ControlsInterruption`,
+`QuietToolAnswerer` or `CallerTurnController`: the service detects speech and
+interrupts by itself. It does not reconnect or resume a session: a connection
+that drops or ends releases the call (owner decision), and `RequiresTerminalAnnounce`
+is false because a text turn makes the model speak. The upgrade answer carries no
+request id (measured: no `X-Goog-Request-Id`), so a failed start logs an empty one.
 
 Another client changes nothing above it. It lives in its own sub-package, it
 implements the same provider-neutral `VoiceSession`, and every event it produces
@@ -70,7 +86,8 @@ Every field of `provider.Profile` exists because a vendor forced it to
 | `AcceptsTranscriptionLanguage` | Whether, with no `TranscribeModel`, the opening session configuration still tells the provider's own input transcriber the call's language, alone (Beta: `input_audio_transcription.language`; GA: `audio.input.transcription.language`), so a one-syllable reply is not written in another language. True on qwen only, measured: its default transcriber varies per session and `session.created` arrives after the opening update, so no model can be named, and the language alone is accepted, merges into the default and survives an instructions-only update (qwen-findings W-Q19, #602). False on openai (it names a model and sends the language with it), grok (the engine transcribes unasked and was exact on 9 of 9 clips, no language probed), gateway (not probed) and doubao (a different client). Only the opening session configuration carries it: the reduced retry drops it and a mid-call update never has it. |
 | `AcceptsResponseToolChoice` | Whether a line's `response.create` carries `tool_choice: "none"` in its `response` object, so the turn that says a line (`SpeakText`: an announce, the wait line) does not call a tool. No other request carries it. True on openai (documented, not measured). False on qwen (accepted and ignored, as is `response.tools: []`: a line asked for over an unanswered call repeated the call; qwen-findings W-Q8), grok (undocumented, not measured) and gateway (refused as "Unsupported parameter", which would cost the line). Whatever the profile, the client never hands out a call made in a line's turn and deletes its item when the turn ends; a turn that called a tool and said nothing is asked for once more (see "A line's turn that calls a tool" below). |
 | `NeedsToolFreeLineDirection` | Whether a mid-call line's direction (`SpeakText`) also bans any tool call in its turn and says the tool the line mentions is already running, in place of the plain `SayExactly`. True on qwen only: with `SayExactly` the wait line over a running tool was silent 3 of 3 (the flow's action-claim rule makes "我查一下" need a lookup call), with this direction it was said 6 of 6 with no call (qwen-findings W-Q8). The opening line and a tool result's hint keep `SayExactly`. |
-| `DropsToolResultAfterLine` | Whether a line spoken while a tool call is still owed (`SpeakText` between the call and its result) ends the turn the call belongs to, so the result sent afterwards is dropped with no error and never answered. When it is true the orchestrator says no wait line over a slow HTTP tool (#286). True on doubao only: with no line before it a result was answered 1 of 1; after a line 0 of 3 (SayHello, ChatTTSText, SayHello plus a forced audio commit) and in 3 of 3 live calls (doubao-findings W-D10). The Realtime profiles owe the result's turn past the line and answer it. The orchestrator reads it, not a client. |
+| `DropsToolResultAfterLine` | Whether a line spoken while a tool call is still owed (`SpeakText` between the call and its result) ends the turn the call belongs to, so the result sent afterwards is dropped with no error and never answered. When it is true the orchestrator says no wait line over a slow HTTP tool (#286). True on doubao: with no line before it a result was answered 1 of 1; after a line 0 of 3 (SayHello, ChatTTSText, SayHello plus a forced audio commit) and in 3 of 3 live calls (doubao-findings W-D10). Also true on gemini, by a different mechanism: a line is a text turn, and a text turn over a pending blocking call makes the service withdraw the call (`toolCallCancellation`), after which its result gets no reaction (2 of 2, one by text and one by speech, 2026-12-03). The Realtime profiles owe the result's turn past the line and answer it. The orchestrator reads it, not a client. |
+| `PinsModel` | Whether the client fixes the model itself (doubao: a protocol version constant in its client; gemini: the model constant), so `AICC_PROVIDER_MODEL` does not reach the engine. `ProfileFor` ignores the setting for such a profile: `Model` keeps the value in use, which the startup log and `aicc doctor` show, and the documented quota stays. True on doubao and gemini only; elsewhere an overriding model replaces `Model` and clears the profile's limits, whose figures belong to the default model. |
 | `TranscriptLeadsAudio` | Whether the transcript of the model's own speech reaches the client ahead of the audio it transcribes, so a turn's words are known before the caller would hear them. Where it is true the session holds a turn's audio while its words could still be only tool talk (a tool's name, "工具调用", "tool call", "调用") or could still begin with the phase preamble ("当前环节：", "Current phase:", #739), and drops a turn that is nothing but tool talk or that begins with the preamble, unplayed; an ordinary turn is not held, because its words have already diverged when its first audio arrives (#623, design 02 §5 "Tool talk"). Where it is false the session only counts such a turn (`aicc_bot_tool_talk_total`, `aicc_bot_phase_preamble_total`, `MISSED`): holding audio for words that come after it would delay every turn. True on qwen only, measured: the transcript came first in all 43 responses of the 2026-11-19 probes. Unmeasured on openai, grok, gateway and doubao. `aicall` reads it, not a client. |
 | `SessionLimit` / `SessionPeriod`, `TokenLimit` / `TokenPeriod` | The account's quota, each a count over a period: session starts (connection establishments) and tokens, input and output together. Set only where a vendor document states it for the profile's own default model; a limit of 0 is unknown, a zero period is 60 s. Campaign admission and a campaign call's session start pace themselves by them; `AICC_PROVIDER_SESSION_LIMIT` / `_PERIOD` and `AICC_PROVIDER_TOKEN_LIMIT` / `_PERIOD` (or the per-minute `AICC_PROVIDER_SESSION_RPM` / `AICC_PROVIDER_TOKEN_RPM`) override them. See [Quota](#quota). |
 | `AcceptsG711` | Whether telephone audio passes through untouched. True removes conversion from the hot path entirely. |
@@ -118,6 +135,9 @@ client, and `AICC_PROVIDER_MODEL` cannot move it. `RequiresTerminalAnnounce` is
 true on doubao, whose engine takes no text cue at all and whose `SpeakText`
 commits text the engine synthesises. So is `DropsToolResultAfterLine`, which the
 orchestrator reads: that engine drops a tool result sent after a line.
+`GeminiProfile` is filled in the same way and also sets `DropsToolResultAfterLine`
+(a text turn over a pending tool call withdraws the call), `PinsModel`, the two
+linear formats and `AcceptsG711: false`; its `RequiresTerminalAnnounce` is false.
 
 **Mid-call instructions (`UpdateInstructions`, an instructions-only
 `session.update`).** Qwen: MEASURED 2026-10-15 to be obeyed from the next reply,
@@ -144,7 +164,7 @@ Tools: `好的，王先生，我先去系统里查一下这个订单的状态。
 So an instructions-only update is a sufficient phase change on openai, mid-reply
 included, and tools survive it. NOT MEASURED, as on qwen: conflicting or repeated
 updates, a slot value recalled verbatim, an update late in a long call. Run
-with `-count=1`. Every engine this repository ships (openai, grok, qwen, gateway, doubao) applies a
+with `-count=1`. Every engine this repository ships (openai, grok, qwen, gateway, doubao, gemini) applies a
 mid-call instruction change at once; the provider layer assumes it.
 
 **A call finished after this client decided to cancel the response (#357).**
@@ -205,6 +225,7 @@ another (not on doubao, whose client pins its protocol version):
 |---|---|---|---|
 | qwen (`qwen-audio-3.1-realtime-flash`, Beijing) | 60 per 60 s | 100000 per 60 s | [Model Studio rate limits](https://help.aliyun.com/zh/model-studio/rate-limit), "Qwen-Audio-Realtime", read 2026-11-18: RPM counts connection establishments, TPM is input plus output, no concurrency limit |
 | doubao (per application id) | 60 per 60 s | 100000 per 60 s | DOC-A in [doubao-findings §9](design/doubao-findings.md) |
+| gemini | 0 | 0 | no vendor number sourced; model pinned, so a model override changes nothing |
 | openai | 0 | 0 | depends on the account's usage tier |
 | grok | 0 | 0 | no vendor number sourced |
 | gateway | 0 | 0 | the gateway's own deployment |
@@ -226,7 +247,7 @@ which shares no protocol event:
   confirmed becomes a `provider.StartFailure`, counted on
   `aicc_provider_dial_failures_total{provider,status,reason,limit}` and logged with
   the upgrade's request id (`X-Request-Id` on the Realtime vendors,
-  `X-Tt-Logid` on doubao). `status` is the HTTP status of a refused upgrade,
+  `X-Tt-Logid` on doubao, none on gemini). `status` is the HTTP status of a refused upgrade,
   `CLOSE_<code>` for a close during setup, `ERROR_EVENT`, `TIMEOUT` or
   `NETWORK`; `reason` is `QUOTA_EXCEEDED` (a 429, or vendor text: quota, rate
   limit, throttling, too many requests, `ExceededConcurrentLimit`),
@@ -300,7 +321,7 @@ One ordering rule is new: audio sent before the session configuration is
 acknowledged leaves the session deaf, with no error. `Start` returns only after
 `session.updated`, and `aicall.Session.Start` starts the caller-audio pump after
 `model.Start` returns (`TestNoCallerAudioReachesTheModelBeforeItsStartReturns`).
-As on gateway and doubao, set `AICC_TRANSCRIBE_PROVIDER` when live transcription
+As on gateway, doubao and gemini, set `AICC_TRANSCRIBE_PROVIDER` when live transcription
 of the human phase is on: xAI has no recogniser client here.
 
 ## The steps
@@ -399,8 +420,12 @@ drifted into.
 
 ## Attaching another protocol
 
-`AICC_PROVIDER=doubao` is the one name here that selects a client as well as a
-profile. What it costs, and what was measured to justify it, is written down in
+`AICC_PROVIDER=doubao` and `AICC_PROVIDER=gemini` are the names here that select a
+client as well as a profile. Gemini's setup is the same shape as the doubao block
+below, with `AICC_PROVIDER=gemini`, `GEMINI_API_KEY=…` and the same separate
+`AICC_TRANSCRIBE_PROVIDER`; `AICC_PROVIDER_MODEL` is ignored, the voice default is
+`Kore`, and no flow rule is added (a terminal phase needs no `announce`). What
+follows describes doubao. What it costs, and what was measured to justify it, is written down in
 [doubao-findings](design/doubao-findings.md); what a deployment has to know is
 short.
 

@@ -42,7 +42,7 @@ deploy/dev/restart.sh                             # build web/dist and /tmp/aicc
 go run ./cmd/aicc-mockbackend                     # business APIs the reference flows call (127.0.0.1:8770); the app uses it when AICC_BOT_BACKEND_BASE points there
 # logs: stderr and logs/aicc-<starttime>.log (read the file to analyse a run)
 
-# live provider tests: real money (OPENAI_/XAI_/ALIYUN_/DOUBAO_API_KEY)
+# live provider tests: real money (OPENAI_/XAI_/ALIYUN_/DOUBAO_/GEMINI_API_KEY)
 AICC_LIVE_PROVIDER_TEST=1 go test -count=1 -run Live -v ./internal/provider/...
 
 cd web && npm run dev                             # Vite on 5173
@@ -70,7 +70,7 @@ AICC_TEST_DATABASE_URL='postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable
 
 ## Config
 
-`AICC_*` environment variables; `.env` in the working directory is loaded and the real environment wins. `.env.example` is the registry of every setting with its real default, kept in step with `internal/config/config.go`. An empty value means unset, so a non-empty default cannot be blanked. There is no inline-comment syntax. Provider API keys are not `AICC_*`: `OPENAI_API_KEY`, `XAI_API_KEY` (grok), `ALIYUN_API_KEY`, `REALTIME_API_KEY` (gateway), `DOUBAO_API_KEY`. ESL is at `127.0.0.1:18021`, not the stock 8021.
+`AICC_*` environment variables; `.env` in the working directory is loaded and the real environment wins. `.env.example` is the registry of every setting with its real default, kept in step with `internal/config/config.go`. An empty value means unset, so a non-empty default cannot be blanked. There is no inline-comment syntax. Provider API keys are not `AICC_*`: `OPENAI_API_KEY`, `XAI_API_KEY` (grok), `ALIYUN_API_KEY`, `REALTIME_API_KEY` (gateway), `DOUBAO_API_KEY`, `GEMINI_API_KEY`. ESL is at `127.0.0.1:18021`, not the stock 8021.
 
 ## API contract: spec-first (mandatory)
 
@@ -102,9 +102,9 @@ Topology: FreeSWITCH always sits on the LAN and reaches the public network only 
 
 ### Providers (`docs/provider-extension.md`)
 
-- **One provider per deployment, chosen at startup** (A1): `AICC_PROVIDER` = `openai` | `grok` | `qwen` | `gateway` | `doubao`, with `AICC_PROVIDER_ENDPOINT` / `AICC_PROVIDER_MODEL`, resolved once by `provider.ProfileFor`. A call's `language` sets the greeting and the prompt language; it never selects the provider or the voice. A language→provider mapping is a regression.
+- **One provider per deployment, chosen at startup** (A1): `AICC_PROVIDER` = `openai` | `grok` | `qwen` | `gateway` | `doubao` | `gemini`, with `AICC_PROVIDER_ENDPOINT` / `AICC_PROVIDER_MODEL`, resolved once by `provider.ProfileFor`. A call's `language` sets the greeting and the prompt language; it never selects the provider or the voice. A language→provider mapping is a regression.
 - **The extension point is the wire protocol, not Go** (A6). A new engine on the OpenAI Realtime protocol is a new `Profile` and a new `AICC_PROVIDER` value, never a new client; `gateway` (a separate service composing ASR + LLM + TTS behind Realtime events) attached that way. Cascade never enters this repo.
-- Only a new protocol earns a client. There are two: `provider.Realtime` (openai, grok, qwen, gateway) and `internal/provider/doubao` (reasons in `docs/design/doubao-findings.md`). A new client lives in its own sub-package behind `provider.VoiceSession` and shares only transport and audio plumbing (`wsconn`, `Watchdog`, `MergeHint`, `SayExactly`, `pacer`, `Quota`), never a protocol event, decoder or dispatch. Do not generalise `VoiceSession`. The name→client choice is in `cmd/aicc/wiring.go`.
+- Only a new protocol earns a client. There are three: `provider.Realtime` (openai, grok, qwen, gateway), `internal/provider/doubao` (reasons in `docs/design/doubao-findings.md`) and `internal/provider/gemini` (`docs/design/gemini-findings.md`). A new client lives in its own sub-package behind `provider.VoiceSession` and shares only transport and audio plumbing (`wsconn`, `Watchdog`, `MergeHint`, `SayExactly`, `pacer`, `Quota`), never a protocol event, decoder or dispatch. Do not generalise `VoiceSession`. The name→client choice is in `cmd/aicc/wiring.go`.
 - A provider's quota is a rate, not a population (#604): session starts and tokens, each a count over a period the vendor chooses (`Profile.SessionLimit`/`SessionPeriod`, `TokenLimit`/`TokenPeriod`, set only from a vendor document for the default model; the deployment's `AICC_PROVIDER_*_LIMIT`/`_PERIOD`, or `_RPM` for per minute, #644). Every client hands each failure before its session is confirmed to `provider.Quota.Refused` and each response's usage to `Quota.Spent`; tell a quota refusal apart with `errors.Is(err, provider.ErrQuotaExceeded)`, never by vendor text outside `internal/provider`. The one rate meter (`internal/provider/ratemeter`) paces campaign admission, and a campaign call's session start waits on it, FIFO and at most `ratemeter.StartWaitBound`, for room in the session period (`aicall.Orchestrator.startSession`); inbound is counted and never held.
 
 ### Events
