@@ -1282,16 +1282,18 @@ func (s *Session) queueFrame(frame []byte) {
 			s.audibleUntil = now
 		}
 	}
+	// The one level test of a queued frame: the silence limit's bot audio
+	// (silencelimit.go) and a turn's first audible frame (unheard_turn.go).
+	isAudible := s.leg.Law().MeanSquare(frame) >= audibleFloorMeanSquare
 	if !s.audibleSince.IsZero() {
 		s.audibleUntil = s.audibleUntil.Add(frameDurationMs * time.Millisecond)
-		if s.leg.Law().MeanSquare(frame) >= audibleFloorMeanSquare {
+		if isAudible {
 			s.silence.noteBotAudible(s.audibleUntil)
 		}
 	}
 	s.framesQueued++
 	s.txEpochQueued++
-	if !s.isTurnPlayed && s.turnAudibleSeq == 0 &&
-		s.leg.Law().MeanSquare(frame) >= audibleFloorMeanSquare {
+	if !s.isTurnPlayed && s.turnAudibleSeq == 0 && isAudible {
 		// The first frame the caller could hear (unheard_turn.go).
 		s.turnAudibleSeq = s.txEpochQueued
 	}
