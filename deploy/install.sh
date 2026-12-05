@@ -46,8 +46,9 @@ pass() { printf 'PASS %s\n' "$*"; }
 
 # preflight_fail TAG message [fix...]: a stable tag an operator can search for,
 # what is wrong, and each command that fixes it. Nothing has been written or
-# started when this runs, except in the check after the pull
-# (recheck_deferred_images), which sets FAIL_FOOTER to say what is on disk.
+# started when this runs, except after install_docker (Docker Engine is on the
+# host) and in the check after the pull (recheck_deferred_images); each sets
+# FAIL_FOOTER to say what is on disk.
 FAIL_FOOTER="Nothing was installed or started."
 preflight_fail() {
     printf 'FAIL %s: %s\n' "$1" "$2" >&2
@@ -571,6 +572,7 @@ install_docker() {
     confirm "Run $DIR/get-docker.sh as root to install Docker Engine?" || die "Docker Engine was not installed"
     sh "$DIR/get-docker.sh" || die "get-docker.sh failed"
     DOCKER_INSTALLED=1
+    FAIL_FOOTER="Docker Engine was installed ($DIR/get-docker.sh); nothing else was installed or started."
 }
 
 docker_down_fix() {
@@ -746,6 +748,7 @@ image_arch_ok() {
 # recheck_deferred_images: after the pull, the images the preflight could not
 # read a manifest for are local, and are judged as local images are.
 recheck_deferred_images() {
+    _rd_footer=$FAIL_FOOTER
     FAIL_FOOTER="The release's files and .env are in $DIR; no container was created or changed (on an upgrade the old containers are still running)."
     for _rd_image in $DEFERRED_IMAGES; do
         image_local_arch_ok "$_rd_image" ||
@@ -753,7 +756,7 @@ recheck_deferred_images() {
                 "docker pull $_rd_image"
     done
     DEFERRED_IMAGES=
-    FAIL_FOOTER="Nothing was installed or started."
+    FAIL_FOOTER=$_rd_footer
 }
 
 preflight_images() {

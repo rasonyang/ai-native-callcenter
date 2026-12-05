@@ -858,7 +858,7 @@ eq 'orphan note: silent when there are none' "$orphan_none" ''
 # PATH holds no docker, whatever this host has.
 mkdir -p "$TMP/nodocker"
 for _t in awk head sed mkdir; do ln -s "$(command -v "$_t")" "$TMP/nodocker/$_t"; done
-check_close_run() { # docker-present(0|1) install-docker(0|1) get-docker-rc
+check_close_run() { # docker-present(0|1) install-docker(0|1) get-docker-rc [daemon-down(0|1)]
     (
         # shellcheck disable=SC2123 # on purpose: no docker on the search path
         PATH=$TMP/nodocker
@@ -867,7 +867,7 @@ check_close_run() { # docker-present(0|1) install-docker(0|1) get-docker-rc
         docker_stub() {
             docker() {
                 case "$1 $2" in
-                'version --format') echo 29.0.0 ;;
+                'version --format') [ "$DAEMON_DOWN" = 1 ] && return 1; echo 29.0.0 ;;
                 'compose version') echo 'Docker Compose version v2.29.1' ;;
                 esac
             }
@@ -878,14 +878,14 @@ check_close_run() { # docker-present(0|1) install-docker(0|1) get-docker-rc
         confirm() { return 0; }
         # shellcheck disable=SC2317
         sh() { [ "$GET_DOCKER_RC" = 0 ] && docker_stub; return "$GET_DOCKER_RC"; }
-        GET_DOCKER_RC=$3
+        GET_DOCKER_RC=$3 DAEMON_DOWN=${4:-0}
         [ "$1" = 1 ] && docker_stub
         preflight_docker
         preflight_passed_line
     ) 2>&1
 }
-check_close_case() { # name want-status want-last-line docker-present install-docker get-docker-rc
-    _cc_out=$(check_close_run "$4" "$5" "$6") && _cc_rc=0 || _cc_rc=$?
+check_close_case() { # name want-status want-last-line docker-present install-docker get-docker-rc [daemon-down]
+    _cc_out=$(check_close_run "$4" "$5" "$6" "${7:-0}") && _cc_rc=0 || _cc_rc=$?
     eq "check close: $1 (status)" "$_cc_rc" "$2"
     eq "check close: $1 (last line)" "$(printf '%s\n' "$_cc_out" | sed -n '$p')" "$3"
 }
@@ -896,6 +896,10 @@ check_close_case 'docker installed by --install-docker' 0 \
 check_close_case 'docker missing without --install-docker' 1 'Nothing was installed or started.' 0 0 0
 case $(check_close_run 0 0 0) in *'FAIL PREFLIGHT_DOCKER_MISSING'*) _f=yes ;; *) _f=no ;; esac
 eq 'check close: docker missing names PREFLIGHT_DOCKER_MISSING' "$_f" yes
+check_close_case 'daemon down after --install-docker' 1 \
+    "Docker Engine was installed ($TMP/aicc/get-docker.sh); nothing else was installed or started." 0 1 0 1
+case $(check_close_run 0 1 0 1) in *'FAIL PREFLIGHT_DOCKER_DAEMON_DOWN'*) _f=yes ;; *) _f=no ;; esac
+eq 'check close: daemon down after install names PREFLIGHT_DOCKER_DAEMON_DOWN' "$_f" yes
 check_close_case 'get-docker.sh fails' 1 'error: get-docker.sh failed' 0 1 1
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
