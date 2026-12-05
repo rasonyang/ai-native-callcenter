@@ -7,6 +7,43 @@ carries the one-line installer's files.
 
 ## v0.9.5 - 2026-12-05
 
+### Upgrade notes
+
+- Settings, release-wide: two added, `AICC_BOT_SILENCE_LIMIT` (default `30s`, or
+  `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when that is longer; a set value must be
+  longer than `AICC_BOT_NO_INPUT_TIMEOUT` plus 10s and shorter than
+  `AICC_BOT_MAX_CALL_DURATION`, otherwise startup is refused; there is no off)
+  hangs up a bot call in which neither side is audible for that long, and
+  `AICC_CARRIER_REFUSAL_BREAKER_COUNT` (default 20, 1 to 1000) is how many
+  carrier refusals of a number in a row (SIP 404, 484 or 410) pause a campaign.
+  `AICC_PROVIDER` also accepts `gemini`, with its own key `GEMINI_API_KEY`
+  (empty by default; a deployment that does not select it needs nothing). None
+  removed, and no default changed.
+- A deployment with a running campaign: a campaign now pauses as
+  `CARRIER_REFUSED_NUMBERS` after 20 carrier-refused numbers in a row, where
+  it used to settle them as invalid. Set `AICC_CARRIER_REFUSAL_BREAKER_COUNT`
+  higher to loosen it. A call with no audible activity for 30 seconds now ends
+  as `SILENCE_LIMIT`, under the flow's own limits.
+- One migration, 00055 (#804): it widens the `pause_reason` CHECK of `campaigns`
+  to allow `CARRIER_REFUSED_NUMBERS`; no row is rewritten going up. Rolling it
+  back rewrites every campaign paused for that reason to `TRUNK_FAILURE`
+  before it reinstalls the narrower constraint.
+- Metrics, release-wide: new `aicc_bot_silence_limit_calls_total{provider}`
+  (#798). No metric removed or renamed.
+- API contract, the whole release: additive only. `make api-breaking
+  BASE=v0.9.4` reports no breaking change, and `oasdiff changelog` against
+  v0.9.4 lists 8 warning-level changes, all one: the new
+  `CARRIER_REFUSED_NUMBERS` value of `pauseReason` in the responses of
+  `GET /campaigns`, `POST /campaigns`, `GET` and `PATCH /campaigns/{campaignId}`
+  and its `cancel`, `pause`, `resume` and `start` operations. A strict client
+  that rejects an unknown enum value must accept it.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` but `DOCKERHUB.md` differs from v0.9.4
+  and the `Dockerfile` is unchanged, so it is v0.9.4's FreeSWITCH v1.11.4
+  build under the new tag, and a native switch needs nothing copied in and no
+  `reloadxml`.
+
 ### Added
 
 - **A prompt to install it by.** The README has a Setup prompt (English and
