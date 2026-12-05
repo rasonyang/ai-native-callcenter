@@ -747,6 +747,40 @@ EXTERNAL_IP=192.0.2.1
 final_output >"$TMP/output-lan-again.txt"
 ok 'final_output: a LAN address is still the URL and the Allow Sites entry' grep -q 'add 192.0.2.1 in' "$TMP/output-lan-again.txt"
 
+# An HTTP_BIND on loopback keeps the web port off the LAN address (#814): the
+# web interface is at the switch's domain, or on loopback without one.
+_web_env() {
+    env="$TMP/output-web-$1.env"
+    {
+        printf 'AICC_SEED=demo\nAICC_SEED_PASSWORD=secret\n'
+        [ -z "$2" ] || printf 'HTTP_BIND=%s\n' "$2"
+        [ -z "$3" ] || printf 'SWITCH_DOMAIN=%s\n' "$3"
+        [ -z "$4" ] || printf 'HTTP_PORT=%s\n' "$4"
+    } >"$env"
+    ENV_FILE="$env"
+}
+INFERRED=10.77.0.2
+EXTERNAL_IP=10.77.0.2
+_web_env 1 '' '' ''
+final_output >"$TMP/output-web-1.txt"
+ok 'final_output: no HTTP_BIND keeps the LAN web URL' grep -q 'Web:        http://10.77.0.2:8080$' "$TMP/output-web-1.txt"
+EXTERNAL_IP=127.0.0.2
+_web_env 2 '' '' ''
+final_output >"$TMP/output-web-2.txt"
+ok 'final_output: no HTTP_BIND, loopback switch keeps the inferred address' grep -q 'Web:        http://10.77.0.2:8080$' "$TMP/output-web-2.txt"
+_web_env 3 127.0.0.1 cc.example.com ''
+final_output >"$TMP/output-web-3.txt"
+ok 'final_output: loopback HTTP_BIND with a domain names the https address' grep -q 'Web:        https://cc.example.com$' "$TMP/output-web-3.txt"
+notok 'final_output: loopback HTTP_BIND prints no LAN address' grep -q '10.77.0.2' "$TMP/output-web-3.txt"
+_web_env 4 127.0.0.1 '' 8081
+final_output >"$TMP/output-web-4.txt"
+ok 'final_output: loopback HTTP_BIND without a domain names the loopback URL' grep -q 'Web:        http://127.0.0.1:8081$' "$TMP/output-web-4.txt"
+ok 'final_output: loopback HTTP_BIND without a domain says it is loopback only' grep -q 'loopback only' "$TMP/output-web-4.txt"
+EXTERNAL_IP=192.0.2.1
+_web_env 5 0.0.0.0 cc.example.com ''
+final_output >"$TMP/output-web-5.txt"
+ok 'final_output: a wildcard HTTP_BIND keeps the address URL' grep -q 'Web:        http://192.0.2.1:8080$' "$TMP/output-web-5.txt"
+
 # ----------------------------------------------- anonymous volumes ----
 
 A64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
