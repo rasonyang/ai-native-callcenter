@@ -424,7 +424,8 @@ documented fix is reported, not retried.
   one.
 - **Never let the provider key through the conversation**, a command line, a
   file you write or a log — [the two channels](#3-the-provider-key--never-through-the-conversation)
-  exist precisely so it never does. Never print `.env` whole, and never open
+  exist precisely so it never does. Never print `.env` whole, not even with
+  values masked by a pattern (read each setting by its name), and never open
   a file that may hold a secret beyond what this guide does with it: a copy
   or backup of `.env`, another install's files, the key file you source.
 - **Never fetch the stack's images from anywhere but the registry the
