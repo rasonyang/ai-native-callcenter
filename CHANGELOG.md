@@ -5,6 +5,126 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.5 - 2026-12-05
+
+### Upgrade notes
+
+- Settings, release-wide: two added, `AICC_BOT_SILENCE_LIMIT` (default `30s`, or
+  `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when that is longer; a set value must be
+  longer than `AICC_BOT_NO_INPUT_TIMEOUT` plus 10s and shorter than
+  `AICC_BOT_MAX_CALL_DURATION`, otherwise startup is refused; there is no off)
+  hangs up a bot call in which neither side is audible for that long, and
+  `AICC_CARRIER_REFUSAL_BREAKER_COUNT` (default 20, 1 to 1000) is how many
+  carrier refusals of a number in a row (SIP 404, 484 or 410) pause a campaign.
+  `AICC_PROVIDER` also accepts `gemini`, with its own key `GEMINI_API_KEY`
+  (empty by default; a deployment that does not select it needs nothing). None
+  removed, and no default changed.
+- A deployment with a running campaign: a campaign now pauses as
+  `CARRIER_REFUSED_NUMBERS` after 20 carrier-refused numbers in a row, where
+  it used to settle them as invalid. Set `AICC_CARRIER_REFUSAL_BREAKER_COUNT`
+  higher to loosen it. A call with no audible activity for 30 seconds now ends
+  as `SILENCE_LIMIT`, under the flow's own limits.
+- One migration, 00055 (#804): it widens the `pause_reason` CHECK of `campaigns`
+  to allow `CARRIER_REFUSED_NUMBERS`; no row is rewritten going up. Rolling it
+  back rewrites every campaign paused for that reason to `TRUNK_FAILURE`
+  before it reinstalls the narrower constraint.
+- Metrics, release-wide: new `aicc_bot_silence_limit_calls_total{provider}`
+  (#798). No metric removed or renamed.
+- API contract, the whole release: additive only. `make api-breaking
+  BASE=v0.9.4` reports no breaking change, and `oasdiff changelog` against
+  v0.9.4 lists 8 warning-level changes, all one: the new
+  `CARRIER_REFUSED_NUMBERS` value of `pauseReason` in the responses of
+  `GET /campaigns`, `POST /campaigns`, `GET` and `PATCH /campaigns/{campaignId}`
+  and its `cancel`, `pause`, `resume` and `start` operations. A strict client
+  that rejects an unknown enum value must accept it.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` but `DOCKERHUB.md` differs from v0.9.4
+  and the `Dockerfile` is unchanged, so it is v0.9.4's FreeSWITCH v1.11.4
+  build under the new tag, and a native switch needs nothing copied in and no
+  `reloadxml`.
+
+### Added
+
+- **A prompt to install it by.** The README has a Setup prompt (English and
+  Chinese) to paste into Claude Code, OpenCode or pi, which then follows
+  `docs/agent-install.md`: preflight with `--check`, the provider key kept out of
+  the conversation, a host exposed to the public network installed only behind
+  an edge (`deploy/single-host-sbc.md`) that the person sets up, `aicc doctor`,
+  and a hand-over.
+  `aicc skill` prints the `SKILL.md` embedded in the binary (how to use a running
+  deployment: API keys, flows, test calls, CDRs and the event stream), which the
+  guide registers in the tool's own skills directory (#487; thanks
+  @sanketpatel32).
+- `AICC_PROVIDER=gemini` is selectable again: Google's Live API on `gemini-4-live`,
+  answered by a client of its own (the third, beside the Realtime client and
+  doubao's). It returns because the model accepts a `contextUpdate` frame, so a
+  mid-call change of instructions or tools takes effect from the next reply, which
+  is what removed it in #224. The key is `GEMINI_API_KEY`; the model is fixed by
+  the client, so `AICC_PROVIDER_MODEL` is ignored; the voice defaults to `Kore`.
+  Set `AICC_TRANSCRIBE_PROVIDER` when live transcription is on, as on doubao. A
+  connection that drops or ends releases the call: there is no reconnect. The
+  installer takes `--provider gemini`.
+- A bot call in which neither side is audible for `AICC_BOT_SILENCE_LIMIT` (30s
+  by default) is hung up with `hangupCause=SILENCE_LIMIT`, well before the flow's
+  `maxDurationSec`, whatever the flow's `NO_INPUT` rules do. The limit counts
+  audible bot audio played to the caller and the caller's speech, keypresses and
+  transcripts; it is held while a transfer settles, an ending is under way, or a
+  caller-first call is still listening. The call is not counted as contained,
+  and a campaign attempt that ends this way is classified as any answered call.
+  Unset, the limit is 30s, or `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when that
+  is longer; a value you set must be longer than `AICC_BOT_NO_INPUT_TIMEOUT`
+  plus 10s and shorter than `AICC_BOT_MAX_CALL_DURATION`; there is no off.
+  Counted in `aicc_bot_silence_limit_calls_total{provider}`.
+
+### Changed
+
+- A campaign attempt that ends as `INVALID_NUMBER` now says who refused the
+  number and why. The outcome reads "Not in service or bad number",
+  the attempts table's cause column reads "Carrier: number does not exist
+  (SIP 404)", "Carrier: number format not accepted (SIP 484)", "Carrier: number
+  has changed (SIP 410)" or "Not dialled: not a dialable number" (the platform's
+  own refusal) instead of the switch's cause name, and filtering by that outcome
+  shows a hint: scattered ones are numbers not in service, many in a row on
+  numbers that look right point to the dial form, the gateway's
+  `destination-prefix` or the carrier. The API values (`INVALID_NUMBER`,
+  `hangupCause`, `sipStatus`) are unchanged; the contract's description of the
+  outcome now names its four sources.
+
+### Fixed
+
+- With `AICC_PROVIDER=doubao`, a set `AICC_PROVIDER_MODEL` is now ignored
+  everywhere, as `.env.example` says: the startup log and `aicc doctor` show
+  the protocol version in use instead of the setting's value. Nothing sent to
+  the provider changes.
+- AI calls on the qwen realtime provider no longer go silent until the call's time limit when a no-input turn produces no audio. A line the flow asks for after the first silence, such as the next phase's `announce`, is now accepted when the callee has said nothing so far, and a bot turn that ends with nothing played (cancelled, refused or never created by the provider, or abandoned) counts as silence continuing, so the next no-input is reported on schedule. An opening of which nothing was played is said again once instead of the call running silent, and an abandoned turn that the callee heard none of is no longer judged as words the bot said.
+- A campaign whose carrier refuses a run of numbers as not existing or badly formed (a SIP 404, 484 or 410) now pauses as `CARRIER_REFUSED_NUMBERS`, after `AICC_CARRIER_REFUSAL_BREAKER_COUNT` of them in a row (default 20), instead of settling the whole list as invalid numbers for good. A wrong dial form (`AICC_OUTBOUND_DIAL_FORM`) or a wrong or missing gateway `destination-prefix` looks exactly like that. The contacts the carrier refused go back to the waiting list when the campaign pauses, so a resume after the fix dials them again; a number the carrier refuses a second time is settled as before and does not pause the campaign again. The campaign pause reasons in the API gain the value `CARRIER_REFUSED_NUMBERS`.
+
+### Docs and CI
+
+- `deploy/single-host-sbc.md` sets `HTTP_BIND=127.0.0.1`, so the web port
+  stays on loopback behind the TLS proxy instead of on every address of a public
+  host (#487).
+- The installation guide says what a host that cannot reach Docker Hub needs:
+  a registry mirror in the Docker daemon's configuration before the installer
+  runs, the manifest warnings to expect in the preflight, and Docker Engine
+  installed from a package mirror in place of `--install-docker`.
+- The installation guide proposes the DaoCloud registry mirror itself when
+  Docker Hub does not answer, and the person only confirms it. It asks about a
+  cloud provider's 1:1 NAT even when the metadata service shows a public
+  address, stops and asks when `--install-docker` cannot reach Docker's
+  servers, and never prints `.env` whole, masked or not. An upgrade asks nothing
+  the install settled. Behind an edge SBC the handover names
+  `https://<SWITCH_DOMAIN>`, and it never repeats the admin password. A full
+  removal names the stack's three images (#813).
+- The `aicc` skill names the repository the authoring documents are read from.
+  It stops at a question it cannot ask instead of writing a flow with facts the
+  person did not give, reads and changes state through the API rather than the
+  database, keeps its session cookie in a file only it can read, and leaves a
+  number's routing and the default caller id to the person (#813).
+- `deploy/carrier.md` says which number an agent's call through the trunk
+  shows, and that connecting the trunk does not change it (#813).
+
 ## v0.9.4 - 2026-12-03
 
 ### Upgrade notes
