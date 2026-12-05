@@ -150,9 +150,10 @@ stops with `no key for <provider>` and prints the `--preserve-env` form to
 use. `gateway` needs both names: `--preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`.
 
 Never: ask the person to paste the key into the conversation; pass it as an
-argument; write it into a file yourself; echo, grep or log it; put it in
-`.env` by hand (the installer writes it there itself, mode 0600). If a wrong
-key is already in `.env`, see the provider-key row of [Failures](#failures).
+argument; write it into a file of your own; echo, grep or log it, or print
+anything derived from it (its length, its first characters). The installer
+writes it into `.env` itself, mode 0600; the one time you touch that line is
+replacing a wrong key, as [Upgrade and remove](#7-upgrade-and-remove) says.
 
 ## 4. Install — non-interactively
 
@@ -310,10 +311,29 @@ without the person's decision.
   on) — then rerun the installer, or `docker compose up -d` in `<dir>`. The
   person edits secrets, or tells you the file may be edited; the key itself
   still never goes through the conversation.
+- **Replacing a wrong key:** a rerun keeps the key already in `.env`, so
+  exporting a new one and rerunning the installer changes nothing. Either the
+  person edits the line themselves (`sudoedit /opt/aicc/.env`), or, once they
+  have exported the new key where your commands run and asked you to go on,
+  replace the line from the environment so the value is never an argument
+  (macOS: `~/.aicc`, no `sudo`):
+
+  ```sh
+  sudo --preserve-env=GEMINI_API_KEY sh -s <<'EOF'
+  cd /opt/aicc && umask 077
+  awk -v n=GEMINI_API_KEY 'index($0, n "=") == 1 { $0 = n "=" ENVIRON[n] } { print }' .env > .env.new && mv .env.new .env
+  EOF
+  ```
+
+  with the provider's variable in place of `GEMINI_API_KEY`, then
+  `sudo docker compose up -d` and doctor once.
 - **Uninstall:** `--uninstall` stops and removes the containers and keeps
   the data volumes, `.env` and backups; `--uninstall --purge` also deletes
   them and the install directory. `--yes` answers the purge's confirmation —
-  never pass it unless the person explicitly asked for the data to go.
+  never pass it unless the person explicitly asked for the data to go. The
+  purge leaves the container images and the skill you registered; remove
+  those too only when the person asked for everything to go, and an image
+  only when no other container uses it.
 
 ## Failures
 
@@ -330,7 +350,7 @@ documented fix is reported, not retried.
 | an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. The usual cause is a cloud host's public or NAT'd address, which is not on any interface: that is the [public-network case](#host-on-the-public-network). **Stop** and take that section; never work around the check. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
 | the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry (mirror, proxy, firewall) — report it; the network is the person's to change. |
 | `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `--preserve-env=<NAME>`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
-| `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota: the person refreshes the variable or edits `.env`, then `cd <dir> && sudo docker compose up -d` and re-run doctor. Never ask for the key in chat. |
+| `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota. A rerun of the installer keeps it, so the fix is that line of `.env`: *Replacing a wrong key* in [Upgrade and remove](#7-upgrade-and-remove), then `cd <dir> && sudo docker compose up -d` and doctor once. Never ask for the key in chat. |
 | an active firewall refuses the stack's ports | `PREFLIGHT_FIREWALL` | The fix line is the rules the stack needs. **Stop:** opening ports changes the person's firewall — present the rule set and let them run or approve it. |
 | too few CPUs / memory, Colima forwarder or `--network-address` | `PREFLIGHT_RESOURCES`, `PREFLIGHT_COLIMA_PORT_FORWARDER`, `PREFLIGHT_COLIMA_NETWORK_ADDRESS` | The person's runtime settings to change; the fix line prints the restart command. |
 | another `aicc` compose project or a leftover volume | `PREFLIGHT_STACK_COLLISION` | Another install lives here. **Stop:** never `down` or remove a stack or volume that is not this install's; report what holds the name. |
@@ -349,8 +369,9 @@ documented fix is reported, not retried.
 - **Never let the provider key through the conversation**, a command line, a
   file you write or a log — [the two channels](#3-the-provider-key--never-through-the-conversation)
   exist precisely so it never does.
-- **Never `--purge` unprompted**, and never add `--yes` to it: that erases the
-  database, the recordings and the install directory.
+- **Never `--purge` unprompted**, and add `--yes` to it only when the person
+  explicitly asked for the data to go: it erases the database, the
+  recordings and the install directory.
 - **Do not loop a failure.** Run the documented fix once; if the same check
   fails again, report the FAIL line and what was tried — especially
   `provider_session`, whose retries spend real money on the provider.
