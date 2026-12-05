@@ -49,6 +49,19 @@ line names a stable tag and its `fix:` — most are answered by
 address it inferred (`PASS address 192.168.x.y (inferred 192.168.x.y)`); you
 need that line for the address question below.
 
+**Docker Hub.** The images are published on Docker Hub. Check whether this
+host reaches it, without asking:
+
+```sh
+curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://registry-1.docker.io/v2/
+```
+
+`401` means it answers; a timeout or a reset means it does not. When it does
+not, the images come through the DaoCloud mirror, `https://docker.m.daocloud.io`:
+the published images, unchanged
+([A host that cannot reach Docker Hub](../deploy/README.md#a-host-that-cannot-reach-docker-hub)).
+You propose it in question 6 below, and the person only confirms.
+
 ## 2. Ask the person — each question once, with its default
 
 Ask these together, not one per message, and wait for the answers. If your
@@ -90,6 +103,14 @@ provider, the address or the demo data yourself.
    `sudo sh`; if `sudo -n true` fails and the person cannot type a password
    where you run commands, they must run the install line themselves — your
    job narrows to handing them the exact line and reading the result.
+6. **The registry mirror** — only when Docker Hub did not answer in the
+   preflight. Do not ask the person to find a mirror; propose this one and
+   ask them to confirm: "Docker Hub does not answer from this host. I will
+   pull the published images through the DaoCloud mirror
+   (`https://docker.m.daocloud.io`), set in `/etc/docker/daemon.json`; Docker
+   restarts once. OK?" Default yes. If Docker already runs containers that
+   are not this install's (`docker ps`), name them: they restart with it. A
+   no leaves the registry to the person ([Failures](#failures)).
 
 ## 3. The provider key — never through the conversation
 
@@ -177,6 +198,24 @@ only after they agreed to it. The run ends with `aicc doctor` inside the
 stack, then `The call center is running.` and `Installed <tag> in <dir>` —
 the first install also prints the admin password once.
 
+With the mirror confirmed (question 6), set it after Docker is installed and
+before the run that pulls the images. When Docker is missing, install it
+first: the preflight installs it when given `--install-docker`
+(`… | sudo sh -s -- --check --install-docker --yes`). Then:
+
+```sh
+sudo mkdir -p /etc/docker
+sudo test -e /etc/docker/daemon.json || echo '{"registry-mirrors": ["https://docker.m.daocloud.io"]}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+sudo docker info --format '{{.RegistryConfig.Mirrors}}'   # [https://docker.m.daocloud.io/]
+```
+
+If `/etc/docker/daemon.json` already exists, add the `registry-mirrors` key
+and keep every other key; if it already names a mirror, leave it. The
+preflight still reads each image's manifest from Docker Hub itself, so it
+waits about a minute and a half and prints one warning per image; on this
+host those warnings are expected.
+
 ## 5. Verify
 
 The installer already ran `aicc doctor --wait 5m`. There is no `aicc` on the
@@ -209,11 +248,14 @@ No `FAIL` line and exit 0 is a pass. Then register the skill (next section)
 and hand over: the web interface is `http://<address>:8080` (installed
 behind an edge SBC with `--external-ip 127.0.0.2`, it is the TLS proxy that
 [deploy/single-host-sbc.md](../deploy/single-host-sbc.md) puts in front of
-`127.0.0.1:8080`; until that proxy exists, the person reaches it through an SSH
+`127.0.0.1:8080`, at `https://<SWITCH_DOMAIN>` (`sudo grep '^SWITCH_DOMAIN='
+/opt/aicc/.env`), not at the address the installer's closing `Web:` line
+shows; until that proxy exists, the person reaches it through an SSH
 tunnel, `ssh -L 8080:127.0.0.1:8080 <host>`, then `http://localhost:8080`); sign in as
 `admin` with `AICC_SEED_PASSWORD` (the first install printed it; afterwards
 `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
-AICC_SEED_PASSWORD ~/.aicc/.env` on macOS); the browser phone is the
+AICC_SEED_PASSWORD ~/.aicc/.env` on macOS; point the person there and never
+repeat the password in your reply); the browser phone is the
 [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
 extension with the host's address in its Allow Sites; dial `95001` (English)
 or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts —
@@ -282,7 +324,10 @@ address**, and on a hit stop and explain.
   carriers, phones or browsers outside this network reach this host from the
   internet, through a public IP the provider maps to it?" (A cloud VM's
   console shows a "public IP" or "elastic IP".) Ask; do not guess from the
-  provider's name or from the address range.
+  provider's name or from the address range, and ask even when the cloud's
+  metadata service or an SBC already on the host shows a public address:
+  whether the outside reaches the host depends on its security group and on
+  the person's plan, which only the person knows.
 
 **Guide, do not install.** On a hit, say that AICC itself is not put on the
 public network and that an edge SBC has to sit in front of it, and give the
@@ -309,7 +354,12 @@ without the person's decision.
   database to `<dir>/backups/` then moves the install to `--version <tag>`
   (default: the script's own release). Downgrades are refused. Rerunning the
   same release repairs and restarts; it never regenerates a secret and never
-  replaces a non-empty key.
+  replaces a non-empty key. An upgrade asks nothing the install already
+  settled: `.env` keeps the provider, the address and the demo choice, and
+  Docker's registry mirror stays as it is. Run the preflight with the same
+  flags (`--check --upgrade`), then the upgrade with `--yes`; stop and ask
+  only about a check that fails. Hand over as [Verify](#5-verify) says:
+  behind an edge SBC the web interface is `https://<SWITCH_DOMAIN>`.
 - **Changing provider or key:** edit `.env` — `AICC_PROVIDER` and the
   provider's key variable (drop `AICC_BOT_ENABLED=false` when turning the bot
   on) — then rerun the installer, or `docker compose up -d` in `<dir>`. The
@@ -337,7 +387,12 @@ without the person's decision.
   never pass it unless the person explicitly asked for the data to go. The
   purge leaves the container images and the skill you registered; remove
   those too only when the person asked for everything to go, and an image
-  only when no other container uses it.
+  only when no other container uses it. The stack's images are the three
+  its compose files name — `rasonyang/ai-native-callcenter`,
+  `rasonyang/freeswitch-aicc` and `postgres` — at the tags
+  `sudo docker compose config --images` prints in the install directory
+  before the purge. An image's creation date is when it was built, not when
+  this host pulled it.
 
 ## Failures
 
@@ -348,11 +403,12 @@ documented fix is reported, not retried.
 | Symptom | Tag | What to do |
 |---|---|---|
 | `docker is not installed` | `PREFLIGHT_DOCKER_MISSING` | Linux: ask, then `--install-docker`, or the person installs Docker Engine. macOS: the person installs Docker Desktop or Colima. |
+| `could not download https://get.docker.com`, `get-docker.sh failed` | (installer error, with `--install-docker`) | Docker's own servers did not answer. **Stop and ask**, with what failed and the choices: run `--install-docker` once more, or install Docker Engine another way, such as the distribution's packages (`docker.io` and `docker-compose-v2` on Ubuntu, when they are at least Engine 24.0.0 and Compose 2.24.4). The person picks; never fetch get-docker.sh yourself, switch to another package source or retry in a loop on your own. |
 | `the docker daemon is not reachable` | `PREFLIGHT_DOCKER_DAEMON_DOWN` | `sudo systemctl start docker` (Linux); open Docker Desktop; `colima start --port-forwarder grpc --cpu 4 --memory 4`. |
 | `docker is the snap package` / rootless / too old, compose missing or too old | `PREFLIGHT_DOCKER_SNAP`, `PREFLIGHT_DOCKER_ROOTLESS`, `PREFLIGHT_DOCKER_TOO_OLD`, `PREFLIGHT_COMPOSE_MISSING`, `PREFLIGHT_COMPOSE_TOO_OLD` | The `fix:` line is the fix; every one changes what runs on the person's host — ask before running it. |
 | ports are in use | `PREFLIGHT_PORT_IN_USE` | The fix line names the ports; `sudo ss -Hltnup` (Linux) / `lsof -nP -i<spec>` (macOS) names the holder. **Stop:** ask the person before anything that is not this stack is stopped or moved. |
 | an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. The usual cause is a cloud host's public or NAT'd address, which is not on any interface: that is the [public-network case](#host-on-the-public-network). **Stop** and take that section; never work around the check. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
-| the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry (mirror, proxy, firewall) — report it; the network is the person's to change. Never fetch the images from another registry or mirror, or retag them, on your own: where the images come from is the person's decision. |
+| the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry. Without the DaoCloud mirror yet, that is [question 6](#2-ask-the-person--each-question-once-with-its-default): propose it, and on the person's yes set it as [Install](#4-install--non-interactively) says and rerun. With it, report the failure; the network (proxy, firewall) is the person's to change. Never fetch the images from another registry or mirror, or retag them, on your own. |
 | `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `--preserve-env=<NAME>`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
 | `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota. A rerun of the installer keeps it, so the fix is that line of `.env`: *Replacing a wrong key* in [Upgrade and remove](#7-upgrade-and-remove), then `cd <dir> && sudo docker compose up -d` and doctor once. Never ask for the key in chat. |
 | an active firewall refuses the stack's ports | `PREFLIGHT_FIREWALL` | The fix line is the rules the stack needs. **Stop:** opening ports changes the person's firewall — present the rule set and let them run or approve it. |
@@ -372,12 +428,14 @@ documented fix is reported, not retried.
   one.
 - **Never let the provider key through the conversation**, a command line, a
   file you write or a log — [the two channels](#3-the-provider-key--never-through-the-conversation)
-  exist precisely so it never does. Never print `.env` whole, and never open
+  exist precisely so it never does. Never print `.env` whole, not even with
+  values masked by a pattern (read each setting by its name), and never open
   a file that may hold a secret beyond what this guide does with it: a copy
   or backup of `.env`, another install's files, the key file you source.
 - **Never fetch the stack's images from anywhere but the registry the
-  release names** — no mirror, proxy or retagged copy — unless the person
-  chose it.
+  release names** — no other mirror, proxy or retagged copy — except the
+  DaoCloud mirror of question 6, once the person has confirmed it. Any other
+  source is the person's choice.
 - **Never `--purge` unprompted**, and add `--yes` to it only when the person
   explicitly asked for the data to go: it erases the database, the
   recordings and the install directory.

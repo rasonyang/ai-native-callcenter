@@ -35,12 +35,18 @@ This skill covers *using* a deployment. Installing one is
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
   when you sign in for them, load it into a variable inside the command that
-  uses it and never print it. The same password opens the demo agents
+  uses it and never print it. The session cookie is a credential too: keep the
+  cookie jar in a file only you can read (`umask 077; jar=$(mktemp)`, made as
+  yourself: curl cannot write a jar `sudo` created), and delete it when the
+  task is done. The same password opens the demo agents
   (`amy`, `ben`, `wei`) and `supervisor`.
 - `.env` holds the provider key and every password. Read a setting by its
   name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
   the value of a key or a `*_PASSWORD`; a wrong key is replaced as
   `docs/agent-install.md` section 7 says.
+- Read and change the deployment's state through the API or the `aicc` CLI:
+  numbers are `GET /api/v1/dids`, flows `GET /api/v1/flows`. The database's
+  tables are not an interface; do not query or write them.
 
 ## API credentials
 
@@ -65,15 +71,24 @@ This skill covers *using* a deployment. Installing one is
 
 - The content is the person's: ask for the business facts a flow speaks
   (names, opening hours, prices, policies, who takes a transfer) before
-  writing them, and never fill a gap with an invented placeholder. Facts that
+  writing them, and never fill a gap with an invented placeholder or an
+  example value. If your tool cannot put a question to the person (a question
+  prompt that is cancelled, a non-interactive run that tells you to assume),
+  ask in your reply and stop there: a flow is not written, simulated or
+  published with facts the person has not given. Facts that
   do not change during a call go into the phase instructions. A tool is for
   data that does, served by a business API the deployment already reaches
   (`AICC_BOT_BACKEND_BASE`, or a tool's `http.baseUrl`); do not stand one up
   on the host to give a flow something to call.
-- The DSL is `docs/flow-authoring.md` in the source repository; working
-  bilingual flows are `internal/seed/flows/` and the annotated reference flow
-  is `docs/examples/flows/knowledge_support.json`. Unknown fields are load
-  errors, so write only the fields the document declares.
+- The DSL is `docs/flow-authoring.md` in the source repository,
+  https://github.com/rasonyang/ai-native-callcenter (read it at the tag
+  `aicc version` prints, the one this binary was built from); working
+  bilingual flows are `internal/seed/flows/` with their scenarios in
+  `internal/seed/scenarios/`, and the annotated reference flow is
+  `docs/examples/flows/knowledge_support.json`. None of these files is on the
+  host or in the image: fetch them from the repository, do not search the
+  host for them. Unknown fields are load errors, so write only the fields the
+  document declares.
 - Verify before publishing:
   `aicc flowsim -flow flow.json -scenario scenarios.json` replays scripted
   scenarios on the real engine and runtime, with the flow's HTTP tools served
@@ -150,3 +165,7 @@ This skill covers *using* a deployment. Installing one is
 - Never change `.env`, secrets, the host's network or firewall, or another
   service's ports on your own — state what is needed and let the person
   decide.
+- A number is part of the person's plan: which flow or queue answers it,
+  whether it may call out, and which number is the default caller id. Set
+  what the request names and ask about the rest; do not copy one number's
+  settings to another or move the default on your own.
