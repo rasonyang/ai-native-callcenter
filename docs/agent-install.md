@@ -384,7 +384,12 @@ without the person's decision.
   never pass it unless the person explicitly asked for the data to go. The
   purge leaves the container images and the skill you registered; remove
   those too only when the person asked for everything to go, and an image
-  only when no other container uses it.
+  only when no other container uses it. The stack's images are the three
+  its compose files name — `rasonyang/ai-native-callcenter`,
+  `rasonyang/freeswitch-aicc` and `postgres` — at the tags
+  `sudo docker compose config --images` prints in the install directory
+  before the purge. An image's creation date is when it was built, not when
+  this host pulled it.
 
 ## Failures
 
