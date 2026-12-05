@@ -431,6 +431,7 @@ parse_args() {
     PURGE=0
     ASSUME_YES=0
     INSTALL_DOCKER=0
+    DOCKER_INSTALLED=0
     NO_DEMO=0
     CHECK_ONLY=0
     ORIG_ARGS="$*"
@@ -569,6 +570,7 @@ install_docker() {
     say "Docker's install script is at $DIR/get-docker.sh; read it before it runs."
     confirm "Run $DIR/get-docker.sh as root to install Docker Engine?" || die "Docker Engine was not installed"
     sh "$DIR/get-docker.sh" || die "get-docker.sh failed"
+    DOCKER_INSTALLED=1
 }
 
 docker_down_fix() {
@@ -969,6 +971,17 @@ resolve_address() {
         fi
     fi
     pass "address $EXTERNAL_IP${INFERRED:+ (inferred $INFERRED)}"
+}
+
+# The closing line of --check. With --install-docker, the preflight may have
+# installed Docker Engine, so the line says so instead of claiming that nothing
+# was changed.
+preflight_passed_line() {
+    if [ "${DOCKER_INSTALLED:-0}" = 1 ]; then
+        say "Preflight passed. Docker Engine was installed ($DIR/get-docker.sh); nothing else was changed."
+    else
+        say "Preflight passed. Nothing was changed."
+    fi
 }
 
 preflight() {
@@ -1376,7 +1389,7 @@ main() {
     say "Checking this host for $TAG ($OS/$ARCH)"
     preflight
     if [ "$CHECK_ONLY" = 1 ]; then
-        say "Preflight passed. Nothing was changed."
+        preflight_passed_line
         return 0
     fi
     resolve_provider
