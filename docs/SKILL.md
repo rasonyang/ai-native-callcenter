@@ -32,9 +32,15 @@ This skill covers *using* a deployment. Installing one is
   ./flow.json aicc:/tmp/flow.json` (and the scenario file), then pass
   `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
-  `.env` (`sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
-  AICC_SEED_PASSWORD ~/.aicc/.env` on macOS). The same password opens the demo
-  agents (`amy`, `ben`, `wei`) and `supervisor`.
+  `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
+  /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
+  when you sign in for them, load it into a variable inside the command that
+  uses it and never print it. The same password opens the demo agents
+  (`amy`, `ben`, `wei`) and `supervisor`.
+- `.env` holds the provider key and every password. Read a setting by its
+  name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
+  the value of a key or a `*_PASSWORD`; a wrong key is replaced as
+  `docs/agent-install.md` section 7 says.
 
 ## API credentials
 
@@ -94,7 +100,8 @@ This skill covers *using* a deployment. Installing one is
   a person exercises the transfer into a queue. The demo's simulated customer
   numbers answer too.
 - Through the API: `POST /api/v1/calls` (createCall). `kind: AI_OUTBOUND`
-  starts the bot on whoever answers — it needs an outbound endpoint
+  starts the bot on whoever answers, with `did` set to the DID's number (not
+  its id) whose flow and caller id the call uses — it needs an outbound endpoint
   (`AICC_OUTBOUND_ENDPOINT`, which a default install does not have),
   `allowOutbound` on the DID and the `calls:create:ai` scope.
   `kind: AGENT_OUTBOUND` (the default) is click-to-dial: the named extension's

@@ -348,7 +348,7 @@ documented fix is reported, not retried.
 | `docker is the snap package` / rootless / too old, compose missing or too old | `PREFLIGHT_DOCKER_SNAP`, `PREFLIGHT_DOCKER_ROOTLESS`, `PREFLIGHT_DOCKER_TOO_OLD`, `PREFLIGHT_COMPOSE_MISSING`, `PREFLIGHT_COMPOSE_TOO_OLD` | The `fix:` line is the fix; every one changes what runs on the person's host — ask before running it. |
 | ports are in use | `PREFLIGHT_PORT_IN_USE` | The fix line names the ports; `sudo ss -Hltnup` (Linux) / `lsof -nP -i<spec>` (macOS) names the holder. **Stop:** ask the person before anything that is not this stack is stopped or moved. |
 | an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. The usual cause is a cloud host's public or NAT'd address, which is not on any interface: that is the [public-network case](#host-on-the-public-network). **Stop** and take that section; never work around the check. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
-| the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry (mirror, proxy, firewall) — report it; the network is the person's to change. |
+| the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry (mirror, proxy, firewall) — report it; the network is the person's to change. Never fetch the images from another registry or mirror, or retag them, on your own: where the images come from is the person's decision. |
 | `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `--preserve-env=<NAME>`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
 | `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota. A rerun of the installer keeps it, so the fix is that line of `.env`: *Replacing a wrong key* in [Upgrade and remove](#7-upgrade-and-remove), then `cd <dir> && sudo docker compose up -d` and doctor once. Never ask for the key in chat. |
 | an active firewall refuses the stack's ports | `PREFLIGHT_FIREWALL` | The fix line is the rules the stack needs. **Stop:** opening ports changes the person's firewall — present the rule set and let them run or approve it. |
@@ -368,7 +368,12 @@ documented fix is reported, not retried.
   one.
 - **Never let the provider key through the conversation**, a command line, a
   file you write or a log — [the two channels](#3-the-provider-key--never-through-the-conversation)
-  exist precisely so it never does.
+  exist precisely so it never does. Never print `.env` whole, and never open
+  a file that may hold a secret beyond what this guide does with it: a copy
+  or backup of `.env`, another install's files, the key file you source.
+- **Never fetch the stack's images from anywhere but the registry the
+  release names** — no mirror, proxy or retagged copy — unless the person
+  chose it.
 - **Never `--purge` unprompted**, and add `--yes` to it only when the person
   explicitly asked for the data to go: it erases the database, the
   recordings and the install directory.
