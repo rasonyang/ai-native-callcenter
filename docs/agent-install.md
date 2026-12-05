@@ -51,7 +51,11 @@ need that line for the address question below.
 
 ## 2. Ask the person — each question once, with its default
 
-Ask these together, not one per message.
+Ask these together, not one per message, and wait for the answers. If your
+tool cannot put a question to the person (a question prompt that is
+cancelled, a non-interactive run that tells you to assume), ask in your reply
+and stop there: never answer a question for the person, and never choose the
+provider, the address or the demo data yourself.
 
 1. **Voice provider** — `--provider openai|grok|qwen|gateway|doubao|gemini|none`.
    No default; the first install chooses, a rerun keeps what `.env` names.
