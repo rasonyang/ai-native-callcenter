@@ -152,9 +152,12 @@ Put a TLS proxy on 443 in front of `127.0.0.1:8080`
 SWITCH_DOMAIN=cc.example.com
 SIP_WSS_URL=wss://cc.example.com:7443/
 AICC_SECURE_COOKIES=true
+HTTP_BIND=127.0.0.1
 ```
 
-and `docker compose up -d`. Agents open `https://cc.example.com` and add that
+and `docker compose up -d`. `HTTP_BIND` keeps the application's plain-HTTP
+port on loopback, where the proxy reaches it, instead of on every address of
+a host that is on the public network. Agents open `https://cc.example.com` and add that
 name to the browser phone's Allow Sites.
 
 A browser phone has one way in here, through FreeSBC, by its `wss` listener or
