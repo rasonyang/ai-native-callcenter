@@ -35,7 +35,9 @@ This skill covers *using* a deployment. Installing one is
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
   when you sign in for them, load it into a variable inside the command that
-  uses it and never print it. The same password opens the demo agents
+  uses it and never print it. The session cookie is a credential too: keep the
+  cookie jar in a file only you can read (`umask 077`, `mktemp`), and delete
+  it when the task is done. The same password opens the demo agents
   (`amy`, `ben`, `wei`) and `supervisor`.
 - `.env` holds the provider key and every password. Read a setting by its
   name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
@@ -70,10 +72,15 @@ This skill covers *using* a deployment. Installing one is
   data that does, served by a business API the deployment already reaches
   (`AICC_BOT_BACKEND_BASE`, or a tool's `http.baseUrl`); do not stand one up
   on the host to give a flow something to call.
-- The DSL is `docs/flow-authoring.md` in the source repository; working
-  bilingual flows are `internal/seed/flows/` and the annotated reference flow
-  is `docs/examples/flows/knowledge_support.json`. Unknown fields are load
-  errors, so write only the fields the document declares.
+- The DSL is `docs/flow-authoring.md` in the source repository,
+  https://github.com/rasonyang/ai-native-callcenter (read it at the tag
+  `aicc version` prints, the one this binary was built from); working
+  bilingual flows are `internal/seed/flows/` with their scenarios in
+  `internal/seed/scenarios/`, and the annotated reference flow is
+  `docs/examples/flows/knowledge_support.json`. None of these files is on the
+  host or in the image: fetch them from the repository, do not search the
+  host for them. Unknown fields are load errors, so write only the fields the
+  document declares.
 - Verify before publishing:
   `aicc flowsim -flow flow.json -scenario scenarios.json` replays scripted
   scenarios on the real engine and runtime, with the flow's HTTP tools served
