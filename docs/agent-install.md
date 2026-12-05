@@ -349,7 +349,13 @@ without the person's decision.
   database to `<dir>/backups/` then moves the install to `--version <tag>`
   (default: the script's own release). Downgrades are refused. Rerunning the
   same release repairs and restarts; it never regenerates a secret and never
-  replaces a non-empty key.
+  replaces a non-empty key. An upgrade asks nothing the install already
+  settled: `.env` keeps the provider, the address and the demo choice, and
+  Docker's registry mirror stays as it is. Run the preflight with the same
+  flags (`--check --upgrade`), then the upgrade with `--yes`; stop and ask
+  only about a check that fails. Hand over as [Verify](#5-verify) says:
+  behind an edge SBC the web interface is the TLS proxy's name, whatever
+  address the installer's closing `Web:` line shows.
 - **Changing provider or key:** edit `.env` — `AICC_PROVIDER` and the
   provider's key variable (drop `AICC_BOT_ENABLED=false` when turning the bot
   on) — then rerun the installer, or `docker compose up -d` in `<dir>`. The
