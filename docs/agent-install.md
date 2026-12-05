@@ -324,7 +324,10 @@ address**, and on a hit stop and explain.
   carriers, phones or browsers outside this network reach this host from the
   internet, through a public IP the provider maps to it?" (A cloud VM's
   console shows a "public IP" or "elastic IP".) Ask; do not guess from the
-  provider's name or from the address range.
+  provider's name or from the address range, and ask even when the cloud's
+  metadata service or an SBC already on the host shows a public address:
+  whether the outside reaches the host depends on its security group and on
+  the person's plan, which only the person knows.
 
 **Guide, do not install.** On a hit, say that AICC itself is not put on the
 public network and that an edge SBC has to sit in front of it, and give the
