@@ -165,3 +165,7 @@ This skill covers *using* a deployment. Installing one is
 - Never change `.env`, secrets, the host's network or firewall, or another
   service's ports on your own — state what is needed and let the person
   decide.
+- A number is part of the person's plan: which flow or queue answers it,
+  whether it may call out, and which number is the default caller id. Set
+  what the request names and ask about the rest; do not copy one number's
+  settings to another or move the default on your own.
