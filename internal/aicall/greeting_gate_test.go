@@ -187,8 +187,12 @@ func playFirstFrame(t *testing.T, session *Session, model *fakeModel, leg *fakeL
 	if len(leg.sentFrames()) < 1 {
 		t.Fatal("the frame never reached the leg")
 	}
+	deadline = time.Now().Add(2 * time.Second)
 	for !strings.Contains(logs.String(), "answerToFirstAudioMs=") && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
+	}
+	if out := logs.String(); !strings.Contains(out, "answerToFirstAudioMs=") {
+		t.Fatalf("the frame reached the leg but its first-audio line was never logged:\n%s", out)
 	}
 }
 
