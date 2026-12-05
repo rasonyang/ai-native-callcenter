@@ -112,6 +112,12 @@ the running container.
   number your carrier gives you, edit the
   existing number (the Numbers page, or `PUT /dids/{didId}`): creating it again
   answers 409.
+- **The number an agent's call shows.** Click-to-dial presents the
+  deployment's default outbound number (the DID with `isDefaultOutbound`; on a
+  demo-seeded stack `8005550199`), and a campaign its own DID. A carrier
+  usually accepts only numbers it agreed to carry, so choose which number is
+  the default (the Numbers page, or `PUT /dids/{didId}`); connecting the trunk
+  does not change it.
 - **A rerun or an upgrade of the installer** (plain, `--external-ip`,
   `--upgrade`) keeps `compose.carrier.yml` and any other entry of `COMPOSE_FILE`
   it does not write itself, keeps every `PSTN_GATEWAY_*` and
