@@ -43,6 +43,9 @@ This skill covers *using* a deployment. Installing one is
   name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
   the value of a key or a `*_PASSWORD`; a wrong key is replaced as
   `docs/agent-install.md` section 7 says.
+- Read and change the deployment's state through the API or the `aicc` CLI:
+  numbers are `GET /api/v1/dids`, flows `GET /api/v1/flows`. The database's
+  tables are not an interface; do not query or write them.
 
 ## API credentials
 
@@ -67,7 +70,11 @@ This skill covers *using* a deployment. Installing one is
 
 - The content is the person's: ask for the business facts a flow speaks
   (names, opening hours, prices, policies, who takes a transfer) before
-  writing them, and never fill a gap with an invented placeholder. Facts that
+  writing them, and never fill a gap with an invented placeholder or an
+  example value. If your tool cannot put a question to the person (a question
+  prompt that is cancelled, a non-interactive run that tells you to assume),
+  ask in your reply and stop there: a flow is not written, simulated or
+  published with facts the person has not given. Facts that
   do not change during a call go into the phase instructions. A tool is for
   data that does, served by a business API the deployment already reaches
   (`AICC_BOT_BACKEND_BASE`, or a tool's `http.baseUrl`); do not stand one up
