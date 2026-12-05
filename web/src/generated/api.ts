@@ -2424,7 +2424,10 @@ export interface components {
             kind?: "AI_OUTBOUND" | "AGENT_OUTBOUND";
             /** @description The number to dial: 3 to 20 digits, optionally with one leading "+" (canonical E.164, for example +8613800138000). A national number is accepted too. The number is dialled and recorded in the call ledger exactly as sent. Spaces, dashes, brackets and a second "+" are refused. */
             to: string;
-            /** @description AI_OUTBOUND only: the DID whose flow and caller id the call uses. */
+            /**
+             * @description AI_OUTBOUND only: the DID's number, the `number` field of the DID as `GET /dids` lists it, not its `id`. A DID's number is digits only and is matched exactly as sent, so an id, a leading `+` or a space matches no DID. Campaigns name their DID by id instead (`didId`). The DID must be enabled, allow outbound and have a published flow; the call presents the number as caller id and hands the customer to the bot running that flow. A value that is no DID's number is refused with 400 VALIDATION_FAILED, and so is the number of a disabled DID, with a message of its own; a DID that does not allow outbound is refused with 422 DID_NOT_OUTBOUND, and one bound to no flow with 409 CONFLICT.
+             * @example 95001
+             */
             did?: string;
             /** @description AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one. */
             extensionNumber?: string;
@@ -4791,7 +4794,7 @@ export interface operations {
                     "application/json": components["schemas"]["CreateCallResponse"];
                 };
             };
-            /** @description The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE. */
+            /** @description The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE. For an AI_OUTBOUND request, VALIDATION_FAILED also answers a did that is not the number of an enabled DID: a value that is no DID's number (an id, an unknown number, a number written with `+` or spaces) and the number of a disabled DID each have their own message. */
             400: {
                 headers: {
                     [name: string]: unknown;

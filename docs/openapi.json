@@ -1463,13 +1463,23 @@
             }
           },
           "400": {
-            "description": "The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE.",
+            "description": "The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE. For an AI_OUTBOUND request, VALIDATION_FAILED also answers a did that is not the number of an enabled DID: a value that is no DID's number (an id, an unknown number, a number written with `+` or spaces) and the number of a disabled DID each have their own message.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 },
                 "examples": {
+                  "didIsNotANumber": {
+                    "summary": "did is not a DID's number",
+                    "value": {
+                      "error": {
+                        "code": "VALIDATION_FAILED",
+                        "message": "did names no DID: it must be the DID's number (the number field of GET /dids), not its id"
+                      }
+                    },
+                    "description": "Sent with the DID's id, or a number no DID has. Nothing was dialled or written."
+                  },
                   "userDataTooLarge": {
                     "summary": "A userData value is over the byte limit",
                     "value": {
@@ -10043,7 +10053,10 @@
           },
           "did": {
             "type": "string",
-            "description": "AI_OUTBOUND only: the DID whose flow and caller id the call uses."
+            "description": "AI_OUTBOUND only: the DID's number, the `number` field of the DID as `GET /dids` lists it, not its `id`. A DID's number is digits only and is matched exactly as sent, so an id, a leading `+` or a space matches no DID. Campaigns name their DID by id instead (`didId`). The DID must be enabled, allow outbound and have a published flow; the call presents the number as caller id and hands the customer to the bot running that flow. A value that is no DID's number is refused with 400 VALIDATION_FAILED, and so is the number of a disabled DID, with a message of its own; a DID that does not allow outbound is refused with 422 DID_NOT_OUTBOUND, and one bound to no flow with 409 CONFLICT.",
+            "examples": [
+              "95001"
+            ]
           },
           "extensionNumber": {
             "type": "string",

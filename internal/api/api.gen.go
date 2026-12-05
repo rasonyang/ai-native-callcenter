@@ -2327,7 +2327,9 @@ type CreateCallRequest struct {
 	// CallbackID AGENT_OUTBOUND only: the callback this call is placed to keep. It must be CLAIMED by the caller — a dial for a callback somebody else holds, or nobody does, is refused with 409 before anything is dialled or written. The call id is noted on the callback (lastAttemptCallId, lastAttemptAt) once the call is placed (201) or its placement is unconfirmed (202), and its outcome is copied back when the call ends, or at once if the call has already ended by then. A request that places nothing leaves the callback's last attempt as it was: a refusal of any kind, and a retry answering isDuplicate, whose call was noted by the request that placed it. A claim lost while the call is being placed leaves the callback alone; the call is still answered as placed. The callback itself stays CLAIMED until the agent closes it.
 	CallbackID *openapi_types.UUID `json:"callbackId,omitempty"`
 
-	// DID AI_OUTBOUND only: the DID whose flow and caller id the call uses.
+	// DID AI_OUTBOUND only: the DID's number, the `number` field of the DID as `GET /dids` lists it, not its `id`. A DID's number is digits only and is matched exactly as sent, so an id, a leading `+` or a space matches no DID. Campaigns name their DID by id instead (`didId`). The DID must be enabled, allow outbound and have a published flow; the call presents the number as caller id and hands the customer to the bot running that flow. A value that is no DID's number is refused with 400 VALIDATION_FAILED, and so is the number of a disabled DID, with a message of its own; a DID that does not allow outbound is refused with 422 DID_NOT_OUTBOUND, and one bound to no flow with 409 CONFLICT.
+	//
+	// Examples: 95001
 	DID *string `json:"did,omitempty"`
 
 	// ExtensionNumber AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one.

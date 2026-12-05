@@ -429,8 +429,13 @@ var (
 	// presenting whatever the gateway carries, which nobody chose and nothing
 	// records.
 	ErrNoDefaultOutbound = fmt.Errorf("outbound: no number is marked as the default outbound one")
-	ErrUnknownDID        = fmt.Errorf("outbound: no such DID")
-	ErrFlowless          = fmt.Errorf("outbound: the DID has no published flow")
+	// ErrUnknownDID means no DID has the number asked for: an id, a number
+	// written with a + or spaces, and an empty one included.
+	ErrUnknownDID = fmt.Errorf("outbound: no such DID")
+	// ErrDIDDisabled means the DID with that number exists and is disabled
+	// (#811): told apart from ErrUnknownDID so the refusal can say which.
+	ErrDIDDisabled = fmt.Errorf("outbound: the DID is disabled")
+	ErrFlowless    = fmt.Errorf("outbound: the DID has no published flow")
 	// ErrDIDNotOutbound means the DID named as the caller id is inbound-only
 	// (allowOutbound false). Refused before anything is recorded or sent: a
 	// number the operator never opened for outbound is not one to present.
@@ -1368,18 +1373,25 @@ func (s *Service) defaultOutboundNumber(ctx context.Context) (string, error) {
 	return "", ErrNoDefaultOutbound
 }
 
+// findDID resolves a DID by its number, compared exactly as given (numbers
+// are unique). Only the API tells a disabled DID from a missing one; recovery,
+// the bot fallback and the campaign dialer handle both alike.
 func (s *Service) findDID(ctx context.Context, number string) (catalog.DID, error) {
 	dids, err := s.dids.DIDs(ctx)
 	if err != nil {
 		return catalog.DID{}, err
 	}
 	for _, did := range dids {
-		if did.Number == number && did.IsEnabled {
-			if did.FlowID == nil {
-				return catalog.DID{}, ErrFlowless
-			}
-			return did, nil
+		if did.Number != number {
+			continue
 		}
+		switch {
+		case !did.IsEnabled:
+			return catalog.DID{}, ErrDIDDisabled
+		case did.FlowID == nil:
+			return catalog.DID{}, ErrFlowless
+		}
+		return did, nil
 	}
 	return catalog.DID{}, ErrUnknownDID
 }
