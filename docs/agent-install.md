@@ -43,7 +43,10 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sh -s -- --check
 ```
 
-`Preflight passed. Nothing was changed.` means the host is ready. A `FAIL`
+`Preflight passed. Nothing was changed.` means the host is ready. When
+`--install-docker` installed Docker Engine during the check, the line says so
+instead: `Preflight passed. Docker Engine was installed
+(/opt/aicc/get-docker.sh); nothing else was changed.` A `FAIL`
 line names a stable tag and its `fix:` — most are answered by
 [Failures](#failures). The preflight's address check also prints the LAN
 address it inferred (`PASS address 192.168.x.y (inferred 192.168.x.y)`); you
