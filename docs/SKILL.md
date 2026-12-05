@@ -36,8 +36,9 @@ This skill covers *using* a deployment. Installing one is
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
   when you sign in for them, load it into a variable inside the command that
   uses it and never print it. The session cookie is a credential too: keep the
-  cookie jar in a file only you can read (`umask 077`, `mktemp`), and delete
-  it when the task is done. The same password opens the demo agents
+  cookie jar in a file only you can read (`umask 077; jar=$(mktemp)`, made as
+  yourself: curl cannot write a jar `sudo` created), and delete it when the
+  task is done. The same password opens the demo agents
   (`amy`, `ben`, `wei`) and `supervisor`.
 - `.env` holds the provider key and every password. Read a setting by its
   name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
