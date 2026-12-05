@@ -248,7 +248,9 @@ No `FAIL` line and exit 0 is a pass. Then register the skill (next section)
 and hand over: the web interface is `http://<address>:8080` (installed
 behind an edge SBC with `--external-ip 127.0.0.2`, it is the TLS proxy that
 [deploy/single-host-sbc.md](../deploy/single-host-sbc.md) puts in front of
-`127.0.0.1:8080`; until that proxy exists, the person reaches it through an SSH
+`127.0.0.1:8080`, at `https://<SWITCH_DOMAIN>` (`sudo grep '^SWITCH_DOMAIN='
+/opt/aicc/.env`), not at the address the installer's closing `Web:` line
+shows; until that proxy exists, the person reaches it through an SSH
 tunnel, `ssh -L 8080:127.0.0.1:8080 <host>`, then `http://localhost:8080`); sign in as
 `admin` with `AICC_SEED_PASSWORD` (the first install printed it; afterwards
 `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
@@ -354,8 +356,7 @@ without the person's decision.
   Docker's registry mirror stays as it is. Run the preflight with the same
   flags (`--check --upgrade`), then the upgrade with `--yes`; stop and ask
   only about a check that fails. Hand over as [Verify](#5-verify) says:
-  behind an edge SBC the web interface is the TLS proxy's name, whatever
-  address the installer's closing `Web:` line shows.
+  behind an edge SBC the web interface is `https://<SWITCH_DOMAIN>`.
 - **Changing provider or key:** edit `.env` — `AICC_PROVIDER` and the
   provider's key variable (drop `AICC_BOT_ENABLED=false` when turning the bot
   on) — then rerun the installer, or `docker compose up -d` in `<dir>`. The
