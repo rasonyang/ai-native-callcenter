@@ -252,7 +252,8 @@ behind an edge SBC with `--external-ip 127.0.0.2`, it is the TLS proxy that
 tunnel, `ssh -L 8080:127.0.0.1:8080 <host>`, then `http://localhost:8080`); sign in as
 `admin` with `AICC_SEED_PASSWORD` (the first install printed it; afterwards
 `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
-AICC_SEED_PASSWORD ~/.aicc/.env` on macOS); the browser phone is the
+AICC_SEED_PASSWORD ~/.aicc/.env` on macOS; point the person there and never
+repeat the password in your reply); the browser phone is the
 [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
 extension with the host's address in its Allow Sites; dial `95001` (English)
 or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts —
