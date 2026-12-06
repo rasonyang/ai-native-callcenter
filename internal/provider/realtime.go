@@ -2462,6 +2462,12 @@ func (r *Realtime) removeAgainDirection(line responseRequest) {
 	if !line.isAskedAgain && !line.isDirectionTemporary {
 		return
 	}
+	// The item is the second ask's, or a first ask's own (a temporary one):
+	// the log says which, so a reader does not take the one for the other.
+	what := "the line asked again"
+	if !line.isAskedAgain {
+		what = "a line's own first-ask direction"
+	}
 	r.mu.Lock()
 	itemID := r.againItemID
 	r.againItemID, r.againDirection = "", ""
@@ -2470,18 +2476,18 @@ func (r *Realtime) removeAgainDirection(line responseRequest) {
 	}
 	r.mu.Unlock()
 	if itemID == "" {
-		r.log.Debug("the direction of the line asked again was never named; it stays in the conversation")
+		r.log.Debug("the direction of " + what + " was never named; it stays in the conversation")
 		return
 	}
 	if err := r.sendEvent(map[string]any{
 		"type":    "conversation.item.delete",
 		"item_id": itemID,
 	}); err != nil {
-		r.log.Debug("could not take the direction of the line asked again out of the conversation",
+		r.log.Debug("could not take the direction of "+what+" out of the conversation",
 			"itemId", itemID, "error", err)
 		return
 	}
-	r.log.Debug("took the direction of the line asked again out of the conversation", "itemId", itemID)
+	r.log.Debug("took the direction of "+what+" out of the conversation", "itemId", itemID)
 }
 
 // removeOpeningDirection takes the direction of the opening line out of the

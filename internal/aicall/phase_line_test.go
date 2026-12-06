@@ -486,3 +486,108 @@ func TestDriveFollowsTheProvidersSecondAskOfAPhaseLine(t *testing.T) {
 		t.Errorf("spoken lines = %q, want only the first ask", lines)
 	}
 }
+
+// F2: SAID is counted when the caller has heard the turn, not at its end.
+func TestAPhaseLineSaidIsCountedOnceTheCallerHeardIt(t *testing.T) {
+	t.Parallel()
+	r := newLineRig(t, talkProfile(provider.OpenAIProfile(), false))
+	r.ask(t)
+	r.send(lineTurn([]string{phaseLineText}, 4, 1, false)...)
+	r.judge(r.turnDone(t, 1), false)
+	if got := phaseLineCounts(t, r.name); len(got) != 0 {
+		t.Fatalf("counts = %v before the caller heard the turn, want none", got)
+	}
+	r.heard(r.playbackDone(t, 1))
+	if got := phaseLineCounts(t, r.name); got[obs.PhaseLineSaid] != 1 || len(got) != 1 {
+		t.Errorf("counts = %v, want one SAID", got)
+	}
+}
+
+// A caller who cuts the turn's tail, speaks or presses a key after its end and
+// before it was heard out makes it CUT and nothing else; so does one who did so
+// while it was generated (the interrupted TURN_DONE).
+func TestAPhaseLineCutBeforeItWasHeardOutIsCutNotSaid(t *testing.T) {
+	t.Parallel()
+	r := newLineRig(t, talkProfile(provider.OpenAIProfile(), false))
+	r.ask(t)
+	r.send(lineTurn([]string{phaseLineText}, 4, 1, false)...)
+	r.judge(r.turnDone(t, 1), false)
+	r.o.onPhaseLineCallerActed(r.actions, r.log) // BARGE_IN, CALLER_SPEECH or a key
+	r.heard(Event{Type: EventTypePlaybackDone, Turn: 1, HasAudio: true, isPhaseLine: true})
+	if got := phaseLineCounts(t, r.name); got[obs.PhaseLineCut] != 1 || len(got) != 1 {
+		t.Errorf("counts = %v, want one CUT and no SAID", got)
+	}
+	if lines := r.model.spokenLines(); len(lines) != 1 {
+		t.Errorf("spoken lines = %q, want only the first ask", lines)
+	}
+}
+
+// A said turn that played nothing has nothing to hear: counted at its end.
+func TestAPhaseLineSaidWithNoAudioIsCountedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newLineRig(t, talkProfile(provider.OpenAIProfile(), false))
+	r.ask(t)
+	r.judge(Event{Type: EventTypeTurnDone, Turn: 1, isPhaseLine: true,
+		soFar: responseSoFar{text: phaseLineText}}, false)
+	if got := phaseLineCounts(t, r.name); got[obs.PhaseLineSaid] != 1 || len(got) != 1 {
+		t.Errorf("counts = %v, want one SAID", got)
+	}
+}
+
+// F1, the live sequence: the flow's line says "已经为您登记", the model made no
+// take_message call, and the claim watch must not judge the flow's own words.
+// With other words in the turn, the model's claim is judged as before.
+func TestTheFlowsPhaseLineIsNotJudgedAsTheModelsClaim(t *testing.T) {
+	const zhLine = "好的，已经为您登记在今晚升级。升级生效的时候，您放心就好。"
+	flowJSON := strings.Replace(phaseLineFlow, `"alwaysAllowedTools": ["hangup"]`,
+		`"alwaysAllowedTools": ["hangup", "take_message"]`, 1)
+	flowJSON = strings.Replace(flowJSON, "本周的优惠是买二送一。", zhLine, 1)
+	for _, tc := range []struct {
+		name, words string
+		isClaimed   bool
+	}{
+		{"the line as written", zhLine, false},
+		{"other words that claim", "好的，我已经为您登记好了，您放心。", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &syncBuffer{}
+			profile := talkProfile(provider.OpenAIProfile(), false)
+			h := startToolPathFull(t, profile, "zh", flowJSON, "", nil, sink)
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_1",
+				ToolName: "note_name", ToolArgs: `{"value":"Ann"}`}
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			waitFor(t, "the phase's line to be asked for", func() bool { return len(h.model.spokenLines()) == 1 })
+			// The turn that answers the tool's result is made first and says
+			// nothing (the line pre-empts it); the line's turn is then not a reply
+			// to a result, as the claim watch counts, and its words are judged.
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			for _, e := range lineTurn([]string{tc.words}, 3, 1, false) {
+				h.model.events <- e
+			}
+			if tc.isClaimed {
+				waitFor(t, "the claim to be judged", func() bool {
+					return sink.count("the bot claimed an action no tool call backs") == 1
+				})
+				return
+			}
+			waitFor(t, "the line's outcome", func() bool {
+				return phaseLineCounts(t, profile.Name)[obs.PhaseLineSaid] == 1
+			})
+			settle()
+			if n := sink.count("the bot claimed an action"); n != 0 {
+				t.Errorf("the flow's line was judged as a claim:\n%s", sink.String())
+			}
+			if n := sink.count("asked the bot to act on a claim"); n != 0 {
+				t.Errorf("a claim cue was sent:\n%s", sink.String())
+			}
+			if got := h.model.recordedUserText(); len(got) != 0 {
+				t.Errorf("texts sent to the model: %q", got)
+			}
+			if n := sink.count("the words of the phase's line turn are the flow's line"); n != 1 {
+				t.Errorf("%d INFO lines for the exemption, want one:\n%s", n, sink.String())
+			}
+		})
+	}
+}

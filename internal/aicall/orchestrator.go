@@ -794,7 +794,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					}
 					// A wait line is the application's words, not a claim
 					// of the model's ("let me check" is what it says).
-					if !event.IsAside && !event.isUnheard {
+					// The flow's own line, said as written, is the application's
+					// words as a wait line is: not a claim of the model's, nor
+					// its goodbye (#797, phase_line.go).
+					isFlowLine := event.isPhaseLine && o.isFlowLineWords(event, &actions.phaseLine, log)
+					if !event.IsAside && !event.isUnheard && !isFlowLine {
 						found := claims.onBotSaid(event.Turn, event.Text)
 						reportClaims(event.Turn, found)
 						// The words an owed closing line is held against.

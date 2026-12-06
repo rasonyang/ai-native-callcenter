@@ -197,7 +197,7 @@ type Event struct {
 	// to the caller.
 	IsAside bool
 
-	// isPhaseLine, on a TURN_DONE or PLAYBACK_DONE, says the turn is the one the
+	// isPhaseLine, on a BOT_SAID, TURN_DONE or PLAYBACK_DONE, says the turn is the one the
 	// session took for a non-terminal phase's own line (SpeakPhaseLine,
 	// phase_line.go); isCallerActed, on its TURN_DONE, that the caller spoke or
 	// pressed a key while it was being made, and isTextCut that the words in
@@ -1598,7 +1598,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// of its own response (claimWatch).
 		turn, isAside := s.turnState()
 		said := Event{Type: EventTypeBotSaid, Text: kept, IsFinal: event.IsFinal,
-			Turn: turn, IsAside: isAside}
+			Turn: turn, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn)}
 		// The final of a turn the tool-talk gate holds waits for its verdict:
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
 		if !said.IsFinal && event.Text != "" && kept == "" {

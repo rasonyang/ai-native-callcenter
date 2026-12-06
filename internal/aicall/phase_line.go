@@ -56,6 +56,10 @@ type phaseLineWatch struct {
 	// waitTurn is the line turn that was not said and whose playback the
 	// re-ask waits for, zero for none.
 	waitTurn int
+	// saidTurn is the line turn whose words were the line's and whose playback
+	// its outcome waits for (SAID is only counted once the caller has heard
+	// the turn), zero for none.
+	saidTurn int
 }
 
 // asked starts watching a line that has just been asked for, replacing any
@@ -63,7 +67,7 @@ type phaseLineWatch struct {
 func (w *phaseLineWatch) asked(node, line string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.isActive, w.node, w.line, w.isReasked, w.waitTurn = true, node, line, false, 0
+	w.isActive, w.node, w.line, w.isReasked, w.waitTurn, w.saidTurn = true, node, line, false, 0, 0
 }
 
 // current is what is being watched.
@@ -76,7 +80,7 @@ func (w *phaseLineWatch) current() (node, line string, isReasked, isActive bool)
 // finish ends the watch.
 func (w *phaseLineWatch) finish() {
 	w.mu.Lock()
-	w.isActive, w.waitTurn = false, 0
+	w.isActive, w.waitTurn, w.saidTurn = false, 0, 0
 	w.mu.Unlock()
 }
 
@@ -98,11 +102,42 @@ func (w *phaseLineWatch) takeWait(turn int) bool {
 	return true
 }
 
-// isWaiting reports whether a re-ask waits for a turn's playback.
+// isWaiting reports whether the watch waits for a turn's playback: a re-ask for
+// a turn that did not say the line, or the outcome of one that did.
 func (w *phaseLineWatch) isWaiting() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.isActive && w.waitTurn != 0
+	return w.isActive && (w.waitTurn != 0 || w.saidTurn != 0)
+}
+
+// holdSaid says the outcome waits for turn's playback.
+func (w *phaseLineWatch) holdSaid(turn int) {
+	w.mu.Lock()
+	w.saidTurn = turn
+	w.mu.Unlock()
+}
+
+// takeSaid reports whether turn is the one whose outcome waits for its
+// playback, and whether the line it said was the one asked for once more.
+func (w *phaseLineWatch) takeSaid(turn int) (isReasked, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.isActive || w.saidTurn == 0 || w.saidTurn != turn {
+		return false, false
+	}
+	w.saidTurn = 0
+	return w.isReasked, true
+}
+
+// takeAnySaid is takeSaid for whichever turn it is.
+func (w *phaseLineWatch) takeAnySaid() (isReasked, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.isActive || w.saidTurn == 0 {
+		return false, false
+	}
+	w.saidTurn = 0
+	return w.isReasked, true
 }
 
 // reasked records that the line was asked for once more.
@@ -145,12 +180,14 @@ func (o *Orchestrator) onPhaseLineTurnDone(event Event, madeToolCall bool, sessi
 	words := judgeLineWords(line, event.soFar.text, event.isTextCut)
 	isSaid := !event.IsDropped && (words == openingWordsSaid || (words == openingWordsNone && event.HasAudio))
 	if isSaid {
-		w.finish()
-		outcome := obs.PhaseLineSaid
-		if isReasked {
-			outcome = obs.PhaseLineSaidAgain
+		if !event.HasAudio {
+			// Nothing to hear: the outcome is known.
+			o.recordPhaseLineSaid(w, isReasked)
+			return
 		}
-		obs.RecordPhaseLine(outcome, providerName)
+		// Counted when the caller has heard the turn: one who cuts it, or
+		// speaks over it, is CUT, and nothing else (onPhaseLinePlaybackDone).
+		w.holdSaid(event.Turn)
 		return
 	}
 	if isReasked {
@@ -185,12 +222,28 @@ func (o *Orchestrator) onPhaseLineTurnDone(event Event, madeToolCall bool, sessi
 	w.waitFor(event.Turn)
 }
 
+// recordPhaseLineSaid ends the watch with the line said.
+func (o *Orchestrator) recordPhaseLineSaid(w *phaseLineWatch, isReasked bool) {
+	w.finish()
+	outcome := obs.PhaseLineSaid
+	if isReasked {
+		outcome = obs.PhaseLineSaidAgain
+	}
+	obs.RecordPhaseLine(outcome, o.cfg.Profile.Name)
+}
+
 // onPhaseLinePlaybackDone asks for the line once more when the caller has heard
 // the turn that did not say it.
 func (o *Orchestrator) onPhaseLinePlaybackDone(event Event, session *Session,
 	runtime *flow.Runtime, actions *callActions, log *slog.Logger) {
 
 	w := &actions.phaseLine
+	if event.isPhaseLine {
+		if isReasked, ok := w.takeSaid(event.Turn); ok {
+			o.recordPhaseLineSaid(w, isReasked)
+			return
+		}
+	}
 	if !event.isPhaseLine || !w.takeWait(event.Turn) {
 		return
 	}
@@ -225,7 +278,7 @@ func (o *Orchestrator) onPhaseLineCallerActed(actions *callActions, log *slog.Lo
 	node, _, _, _ := w.current()
 	w.finish()
 	obs.RecordPhaseLine(obs.PhaseLineCut, o.cfg.Profile.Name)
-	log.Info("the caller acted before the phase's line was asked for again; not asked", "node", node)
+	log.Info("the caller acted before the phase's line turn was heard out; counted as cut, nothing asked", "node", node)
 }
 
 // onPhaseLineOtherTurnDone ends a re-ask that waits for the playback of a turn
@@ -236,6 +289,11 @@ func (o *Orchestrator) onPhaseLineOtherTurnDone(actions *callActions, log *slog.
 		return
 	}
 	node, _, _, _ := w.current()
+	if isReasked, ok := w.takeAnySaid(); ok {
+		// A turn that said the line, with no cut seen: counted as said.
+		o.recordPhaseLineSaid(w, isReasked)
+		return
+	}
 	w.finish()
 	obs.RecordPhaseLine(obs.PhaseLineSkipped, o.cfg.Profile.Name)
 	log.Info("another turn ended before the phase's line was asked for again; not asked",
@@ -277,4 +335,20 @@ func (o *Orchestrator) askPhaseLineAgain(session *Session, runtime *flow.Runtime
 	obs.RecordPhaseLine(obs.PhaseLineAskedAgain, providerName)
 	log.Info("the turn asked to say the phase's line did not say it; asking for it once more",
 		"words", words.String())
+}
+
+// isFlowLineWords reports whether a final BOT_SAID of the phase line's turn
+// says the line the watch is on, by the rule that judges the turn (judgeLineWords):
+// then its words are the flow's, and neither the claim watch nor the farewell
+// watch judges them, as for a wait line. A turn judged to have said something
+// else is the model's own words and is judged as any. Logged once per call and
+// turn.
+func (o *Orchestrator) isFlowLineWords(event Event, w *phaseLineWatch, log *slog.Logger) bool {
+	_, line, _, isActive := w.current()
+	if !isActive || judgeLineWords(line, event.Text, false) != openingWordsSaid {
+		return false
+	}
+	log.Info("the words of the phase's line turn are the flow's line; not judged as the model's own claim or goodbye",
+		"turn", event.Turn)
+	return true
 }
