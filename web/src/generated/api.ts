@@ -3364,8 +3364,9 @@ export interface components {
             agentId?: string;
             /** @description The method and the route template that matched, e.g. "PUT /api/v1/queues/{queueId}". The route template rather than the path, so the value is stable and greppable and cannot drift from the routing table. */
             action: string;
-            /** @description What kind of thing was acted on, derived from the last path parameter. Empty where the request named no instance. */
+            /** @description What kind of thing was acted on: the last path parameter with its "Id" suffix dropped, or, on a route keyed by {number}, the list the number keys into (dncNumber, testNumber). A create whose path names no instance still names what the request resolved — a POST to /dnc-numbers is a dncNumber. Empty where the request named no instance. */
             targetKind: string;
+            /** @description The instance's canonical identifier. Not always a uuid: a number-keyed target carries the canonical number (+8613800138000), however the request spelled or escaped it. */
             targetId: string;
             /** @description What the request carried. Fields whose name reads like a secret are stored as "[redacted]" — a marker rather than an omission, because a field that was sent and not kept is a different fact from one that was never sent. */
             detail: {

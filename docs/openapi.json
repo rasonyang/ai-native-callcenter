@@ -11426,10 +11426,11 @@
           },
           "targetKind": {
             "type": "string",
-            "description": "What kind of thing was acted on, derived from the last path parameter. Empty where the request named no instance."
+            "description": "What kind of thing was acted on: the last path parameter with its \"Id\" suffix dropped, or, on a route keyed by {number}, the list the number keys into (dncNumber, testNumber). A create whose path names no instance still names what the request resolved — a POST to /dnc-numbers is a dncNumber. Empty where the request named no instance."
           },
           "targetId": {
-            "type": "string"
+            "type": "string",
+            "description": "The instance's canonical identifier. Not always a uuid: a number-keyed target carries the canonical number (+8613800138000), however the request spelled or escaped it."
           },
           "detail": {
             "type": "object",
