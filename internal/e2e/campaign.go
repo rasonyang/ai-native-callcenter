@@ -589,11 +589,20 @@ func (d *driver) run(ctx context.Context) error {
 	}
 	// After the attempts were seen finished: a HIGH lead's callback is
 	// written in the same transaction as its attempt's finish.
-	var callbacks api.CallbackList
-	if err := d.c.do(ctx, http.MethodGet, "/callbacks?limit=100000", nil, &callbacks, http.StatusOK); err != nil {
-		return fmt.Errorf("list callbacks: %w", err)
+	// The list serves at most 200 a page (a larger limit is refused with 400):
+	// walk it by the rows that came back.
+	var callbacks []api.Callback
+	for {
+		var page api.CallbackList
+		if err := d.c.do(ctx, http.MethodGet, fmt.Sprintf("/callbacks?limit=200&offset=%d", len(callbacks)), nil, &page, http.StatusOK); err != nil {
+			return fmt.Errorf("list callbacks: %w", err)
+		}
+		callbacks = append(callbacks, page.Items...)
+		if len(page.Items) == 0 || len(callbacks) >= page.Total {
+			break
+		}
 	}
-	d.callbacks = callbacks.Items
+	d.callbacks = callbacks
 
 	view := d.view(post)
 	assess(d.rep, view, d.cfg.Cases, d.form, d.unexpectedBase)

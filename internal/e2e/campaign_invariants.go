@@ -404,11 +404,21 @@ func CheckFinishedNotBeforeStarted(_ context.Context, v *RunView, c *Checks) {
 func CheckOneCDRPerChannel(ctx context.Context, v *RunView, c *Checks) {
 	byDID := map[string]map[string][]api.CDR{}
 	for _, rv := range v.Regions {
+		// The list serves at most 200 a page (a larger limit is refused with
+		// 400): walk it by the rows that came back.
 		var l api.CDRList
-		path := "/cdrs?limit=1000&did=" + url.QueryEscape(rv.DID.Number)
-		if err := v.Do(ctx, http.MethodGet, path, nil, &l, http.StatusOK); err != nil {
-			c.That(false, "%s: list the CDRs of DID %s: %v", rv.Region.Code, rv.DID.Number, err)
-			return
+		for {
+			var page api.CDRList
+			path := fmt.Sprintf("/cdrs?limit=200&offset=%d&did=%s", len(l.Items), url.QueryEscape(rv.DID.Number))
+			if err := v.Do(ctx, http.MethodGet, path, nil, &page, http.StatusOK); err != nil {
+				c.That(false, "%s: list the CDRs of DID %s: %v", rv.Region.Code, rv.DID.Number, err)
+				return
+			}
+			l.Total = page.Total
+			l.Items = append(l.Items, page.Items...)
+			if len(page.Items) == 0 || len(l.Items) >= page.Total {
+				break
+			}
 		}
 		c.That(l.Total == len(l.Items), "%s: one page holds every CDR of DID %s (%d of %d)", rv.Region.Code, rv.DID.Number, len(l.Items), l.Total)
 		m := map[string][]api.CDR{}
