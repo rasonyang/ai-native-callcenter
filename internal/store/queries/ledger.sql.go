@@ -1022,7 +1022,7 @@ FROM callbacks c
 LEFT JOIN users u ON u.id = c.handled_by
 WHERE ($1::text = '' OR c.status = $1)
   AND ($2::uuid IS NULL OR c.call_id = $2)
-ORDER BY c.created_at DESC
+ORDER BY c.created_at DESC, c.id DESC
 LIMIT $4 OFFSET $3
 `
 

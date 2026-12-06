@@ -110,7 +110,16 @@ function render(options: {
       if (path.startsWith('/cdrs/export')) return file()
       if (path.startsWith('/cdrs?')) return answer(queryOf(path))
       if (path.startsWith('/campaigns?') && options.campaigns) {
-        return { items: options.campaigns, total: options.campaigns.length }
+        // As the server pages it: GET /campaigns serves at most 200 a page and refuses a larger limit.
+        const q = queryOf(path)
+        const limit = Number(q.get('limit') ?? 50)
+        if (limit > 200) {
+          return new Response(JSON.stringify({ error: { code: 'VALIDATION_FAILED', message: 'limit is outside the declared range' } }), {
+            status: 400, headers: { 'content-type': 'application/json' },
+          })
+        }
+        const offset = Number(q.get('offset') ?? 0)
+        return { items: options.campaigns.slice(offset, offset + limit), total: options.campaigns.length }
       }
       return undefined
     },
@@ -421,6 +430,17 @@ describe('the campaign filter', () => {
 
     await user.click(screen.getByRole('button', { name: 'Export recordings' }))
     expect(new URL(downloadFrame().src).searchParams.get('campaignId')).toBe(CAMPAIGNS[1].id)
+  })
+
+  it('offers all of them past the server\'s page of 200', async () => {
+    const many = Array.from({ length: 250 }, (_, n) => ({
+      id: `0199f3a2-7c41-7d22-9b1e-${String(n + 1000).padStart(12, '0')}`, name: `Campaign ${String(n).padStart(3, '0')}`,
+    }))
+    const { api } = render({ campaigns: many })
+    const select = await screen.findByLabelText('Campaign')
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(251))
+    const asked = api.requests.filter((r) => r.path.startsWith('/campaigns?')).map((r) => queryOf(r.path).get('offset'))
+    expect(asked).toEqual(['0', '200'])
   })
 
   it('is absent when the deployment has no campaign', async () => {

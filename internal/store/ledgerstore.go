@@ -526,7 +526,7 @@ func (l *LedgerStore) CountCDRs(ctx context.Context, filter CDRFilter) (CDRTotal
 
 // ListCDRs pages through the ledger, newest first, with the totals for paging.
 func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, error) {
-	if filter.Limit <= 0 || filter.Limit > 200 {
+	if filter.Limit <= 0 {
 		filter.Limit = 50
 	}
 
@@ -1081,7 +1081,7 @@ func (l *LedgerStore) InsertCallback(ctx context.Context, callID, queueID *uuid.
 // a nil callID every call's callbacks. The total counts the rows matching the
 // same filters, whatever the page.
 func (l *LedgerStore) ListCallbacks(ctx context.Context, status string, callID *uuid.UUID, limit, offset int) ([]Callback, int64, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
 	}
 	total, err := l.q.CountCallbacks(ctx, queries.CountCallbacksParams{Status: status, CallID: callID})
@@ -1738,6 +1738,9 @@ type AuditFilter struct {
 // ListAuditLogs pages the audit trail, newest first, with the total matching
 // the filter so a page can say how much it is a page of.
 func (l *LedgerStore) ListAuditLogs(ctx context.Context, f AuditFilter) ([]AuditEntry, int64, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
 	prefix := (*string)(nil)
 	if f.ActionPrefix != "" {
 		prefix = &f.ActionPrefix

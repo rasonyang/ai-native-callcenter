@@ -9,7 +9,7 @@ import zh from '@/locales/zh/translation.json'
 
 import { ApiError } from './api'
 import {
-  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
+  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, CAMPAIGN_PAGE_MAX, listEveryCampaign, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
   useCampaignMutations, actionsFor, applyCampaignUpdated, blankForm,
   campaignFieldError, campaignKey, campaignPayloadOf, createBodyOf, describeState, formFrom,
   defaultTimeZone, isFieldEditable, patchOf, retryFields, rangesOutsideHours, formProblems,
@@ -800,5 +800,48 @@ describe('the event stream updating the cache', () => {
       version: 1, seq: 8, type: 'CAMPAIGN_UPDATED', occurredAt: '2026-10-12T02:00:00Z', payload: {},
     })
     expect(listOf(queryClient)?.items.find((c) => c.id === ID)?.activity).toBe('DIALING')
+  })
+})
+
+describe('reading every campaign for a choice list', () => {
+  /** A server holding `count` campaigns that refuses a limit above the contract's maximum, as the real one does. */
+  function server(count: number) {
+    const calls: Array<{ limit?: number; offset?: number }> = []
+    const all = Array.from({ length: count }, (_, i) =>
+      campaignFixture({ id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `Campaign ${i}` }))
+    const list = async (filter: { limit?: number; offset?: number }) => {
+      calls.push(filter)
+      if ((filter.limit ?? 50) > CAMPAIGN_PAGE_MAX) throw new ApiError(400, { code: 'VALIDATION_FAILED', message: 'limit is outside the declared range' })
+      const offset = filter.offset ?? 0
+      return { items: all.slice(offset, offset + (filter.limit ?? 50)), total: count }
+    }
+    return { calls, list }
+  }
+
+  it('pages at the largest page the server serves and returns all of them', async () => {
+    const { calls, list } = server(450)
+    const result = await listEveryCampaign(list)
+    expect(result.items).toHaveLength(450)
+    expect(result.total).toBe(450)
+    expect(new Set(result.items.map((c) => c.id)).size).toBe(450)
+    expect(calls).toEqual([
+      { limit: 200, offset: 0 }, { limit: 200, offset: 200 }, { limit: 200, offset: 400 },
+    ])
+  })
+
+  it('asks once for a deployment with a few campaigns, and for none with none', async () => {
+    const few = server(3)
+    expect((await listEveryCampaign(few.list)).items).toHaveLength(3)
+    expect(few.calls).toHaveLength(1)
+    const none = server(0)
+    expect((await listEveryCampaign(none.list)).items).toEqual([])
+    expect(none.calls).toHaveLength(1)
+  })
+
+  it('stops on an empty page when the total outruns the rows', async () => {
+    const list = vi.fn(async (filter: { offset?: number }) =>
+      ({ items: filter.offset ? [] : [campaignFixture()], total: 5 }))
+    expect((await listEveryCampaign(list)).items).toHaveLength(1)
+    expect(list).toHaveBeenCalledTimes(2)
   })
 })

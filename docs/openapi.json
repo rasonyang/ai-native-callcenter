@@ -3778,11 +3778,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -4253,11 +4254,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -4788,11 +4790,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -5061,11 +5064,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -5352,11 +5356,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -5553,11 +5558,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -5756,11 +5762,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -6424,11 +6431,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 1000
             }
           },
           {
@@ -6620,11 +6628,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 1000
             }
           },
           {
@@ -6960,11 +6969,12 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.",
             "schema": {
               "type": "integer",
               "default": 50,
               "minimum": 0,
-              "maximum": 1000000
+              "maximum": 200
             }
           },
           {
@@ -6973,7 +6983,8 @@
             "schema": {
               "type": "integer",
               "default": 0,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 1000000
             }
           }
         ],

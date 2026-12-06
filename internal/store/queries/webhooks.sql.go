@@ -225,7 +225,7 @@ func (q *Queries) InsertWebhookSubscription(ctx context.Context, arg InsertWebho
 const listWebhookDeliveries = `-- name: ListWebhookDeliveries :many
 SELECT delivery_id, subscription_id, call_id, revision, payload, status, attempt_count, next_attempt_at, last_status_code, last_error, created_at, delivered_at FROM webhook_deliveries
 WHERE subscription_id = $1
-ORDER BY created_at DESC
+ORDER BY created_at DESC, delivery_id DESC
 LIMIT $2
 `
 

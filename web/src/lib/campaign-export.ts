@@ -18,9 +18,8 @@ import { nationalNumber } from './phonenum'
  */
 
 /**
- * Rows asked for per request. The contract allows a larger limit, but the
- * server answers at most 1000 contacts per page (a larger limit is served as
- * its default page of 50), so 1000 is the largest page that is honoured. The
+ * Rows asked for per request: the contract's `limit` maximum on this list, the
+ * largest page the server serves (a larger limit is refused with 400). The
  * paging below never relies on it: it moves on by the rows that came back.
  */
 export const EXPORT_PAGE_SIZE = 1000

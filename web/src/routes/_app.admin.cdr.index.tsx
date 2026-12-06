@@ -14,7 +14,7 @@ import { copyText } from '@/lib/clipboard'
 import { downloadBlob } from '@/lib/download'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
-import { useCampaigns } from '@/lib/campaigns'
+import { useAllCampaigns } from '@/lib/campaigns'
 import {
   MAX_EXPORT_RECORDINGS, cdrQuery, formatDuration, ledgerApi, recordingAudioUrl, recordingsExportUrl, useCDRs,
   type CDRStatus, type MissedReason,
@@ -48,8 +48,6 @@ export const Route = createFileRoute('/_app/admin/cdr/')({
 })
 
 const PAGE_SIZE = 50
-/** Campaigns offered by the filter: one page of the list, which is far more than a deployment runs. */
-const CAMPAIGN_CHOICES = 1000
 const COLUMNS = 8
 const STATUSES: Array<CDRStatus | ''> = ['', 'ANSWERED', 'NO_ANSWER', 'BUSY', 'FAILED']
 
@@ -100,7 +98,7 @@ function CDRExplorer() {
   const [zone, setZone] = useState<string>()
   const exporter = useServerExport()
   const recordings = useRecordingsExport()
-  const campaigns = useCampaigns({ limit: CAMPAIGN_CHOICES })
+  const campaigns = useAllCampaigns()
   const lookup = useCallLookup()
   const copier = useRowCopy()
 

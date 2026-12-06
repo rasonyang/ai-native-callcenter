@@ -5883,6 +5883,7 @@ export interface operations {
                 billSecMin?: number;
                 /** @description Only calls whose `billSec` is at most this many seconds (inclusive). */
                 billSecMax?: number;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6038,6 +6039,7 @@ export interface operations {
                 from?: string;
                 /** @description RFC 3339 window end. */
                 to?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6270,6 +6272,7 @@ export interface operations {
                 status?: components["schemas"]["CallbackStatus"];
                 /** @description Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its HIGH lead's), so a contact's lastCallId resolves to that callback or to an empty list. */
                 callId?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6384,6 +6387,7 @@ export interface operations {
                 q?: string;
                 /** @description Exact match. */
                 phoneNumber?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6518,6 +6522,7 @@ export interface operations {
             query?: {
                 /** @description A number prefix in any common spelling. "+8613" and "008613" are international; digits without either are national in the deployment's default country code (AICC_DEFAULT_COUNTRY_CODE), so "138" is "+86138" when it is 86, and one leading trunk 0 is dropped. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. A value that is not a number is 422 VALIDATION_FAILED, params {field: "prefix", rule: NUMBER_INVALID}. Omitted or empty returns everything. */
                 prefix?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6612,6 +6617,7 @@ export interface operations {
             query?: {
                 /** @description A number prefix in any common spelling. "+8613" and "008613" are international; digits without either are national in the deployment's default country code (AICC_DEFAULT_COUNTRY_CODE), so "138" is "+86138" when it is 86, and one leading trunk 0 is dropped. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. A value that is not a number is 422 VALIDATION_FAILED, params {field: "prefix", rule: NUMBER_INVALID}. Omitted or empty returns everything. */
                 prefix?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6706,6 +6712,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: components["schemas"]["CampaignStatus"];
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -6993,6 +7000,7 @@ export interface operations {
                 isTestNumber?: boolean;
                 /** @description Only the contact with this number (a campaign holds a number once). Typed as it is dialled in the campaign's own country, without a country code, it is completed with the campaign's defaultCountryCode (else the deployment's AICC_DEFAULT_COUNTRY_CODE) after one leading trunk 0 is dropped, as an imported row is: "13800138000" and "138 0013 8000" are "+8613800138000" when the code is 86. "+" or "00" in front makes it international and it is read as it is, so an E.164 value works too. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. The match is exact, on the whole number: part of a number (its last digits, say) matches nothing. A value that is not a phone number is 400 VALIDATION_FAILED, params {field: "phoneNumber", rule: NUMBER_INVALID or NUMBER_EMPTY}. Omitted or empty: no narrowing. */
                 phoneNumber?: string;
+                /** @description At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -7071,6 +7079,7 @@ export interface operations {
                 isTestNumber?: boolean;
                 /** @description Only the attempts that dialled this number: every call placed to the campaign's contact with this number. Typed as it is dialled in the campaign's own country, without a country code, it is completed with the campaign's defaultCountryCode (else the deployment's AICC_DEFAULT_COUNTRY_CODE) after one leading trunk 0 is dropped, as an imported row is: "13800138000" and "138 0013 8000" are "+8613800138000" when the code is 86. "+" or "00" in front makes it international and it is read as it is, so an E.164 value works too. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. The match is exact, on the whole number: part of a number (its last digits, say) matches nothing. A value that is not a phone number is 400 VALIDATION_FAILED, params {field: "phoneNumber", rule: NUMBER_INVALID or NUMBER_EMPTY}. Omitted or empty: no narrowing. */
                 phoneNumber?: string;
+                /** @description At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };
@@ -7217,6 +7226,7 @@ export interface operations {
                 from?: string;
                 /** @description Exclusive upper bound on occurredAt. */
                 to?: string;
+                /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
             };

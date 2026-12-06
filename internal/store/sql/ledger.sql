@@ -207,7 +207,7 @@ FROM callbacks c
 LEFT JOIN users u ON u.id = c.handled_by
 WHERE (sqlc.arg('status')::text = '' OR c.status = sqlc.arg('status'))
   AND (sqlc.narg('call_id')::uuid IS NULL OR c.call_id = sqlc.narg('call_id'))
-ORDER BY c.created_at DESC
+ORDER BY c.created_at DESC, c.id DESC
 LIMIT sqlc.arg('page_limit') OFFSET sqlc.arg('page_offset');
 
 -- name: CountCallbacks :one
