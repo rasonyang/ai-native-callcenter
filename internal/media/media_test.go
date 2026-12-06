@@ -359,3 +359,16 @@ func TestMeanSquareIsTheLevelOfAFrame(t *testing.T) {
 		}
 	}
 }
+
+// A frame buffer borrowed with GetBytes and returned with PutBytes is the
+// per-frame round trip of the RTP, jitter and uplink paths. It must not
+// allocate: the CI gate fails any benchmark here that reports more than
+// 0 allocs/op. (A test with testing.AllocsPerRun would flake under -race,
+// where sync.Pool drops puts at random.)
+func BenchmarkBufferRoundTrip(b *testing.B) {
+	b.ReportAllocs()
+	PutBytes(GetBytes(FrameSamples))
+	for b.Loop() {
+		PutBytes(GetBytes(FrameSamples))
+	}
+}
