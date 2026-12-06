@@ -49,16 +49,51 @@ export const CONTACT_STATUSES: CampaignContactStatus[] = [
   'ACTIVE', 'DONE', 'EXHAUSTED', 'INVALID_NUMBER', 'DNC',
 ]
 export const LEAD_INTENTS: CampaignLeadIntent[] = ['HIGH', 'MEDIUM', 'LOW', 'NONE', 'DO_NOT_CALL']
+/**
+ * Every outcome, in the contract's order, which is the order the outcome
+ * summary's lists come in. MACHINE_ANSWERED (an answered, billed call the
+ * platform marked as answered by a machine) is last: it was appended, so the
+ * twelve before it kept their positions.
+ */
 export const CAMPAIGN_OUTCOMES: CampaignOutcome[] = [
   'ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT',
-  'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED',
+  'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED', 'MACHINE_ANSWERED',
 ]
+/**
+ * The order the console draws outcome counts in: the answered ones first,
+ * with a machine's right after a customer's (an answered call shown apart),
+ * then the rest in the contract's order.
+ */
+const ANSWERED_FIRST: CampaignOutcome[] = ['ANSWERED', 'MACHINE_ANSWERED', 'BOT_FAILED', 'OVERFLOW']
+export const OUTCOME_DISPLAY_ORDER: CampaignOutcome[] = [
+  ...ANSWERED_FIRST, ...CAMPAIGN_OUTCOMES.filter((o) => !ANSWERED_FIRST.includes(o)),
+]
+/**
+ * Outcome rows in OUTCOME_DISPLAY_ORDER, whatever order they came in. A value
+ * the console does not know yet keeps its place after the known ones.
+ */
+export function inOutcomeDisplayOrder<T extends { outcome: CampaignOutcome }>(rows: readonly T[]): T[] {
+  const rank = (o: CampaignOutcome) => {
+    const i = OUTCOME_DISPLAY_ORDER.indexOf(o)
+    return i < 0 ? OUTCOME_DISPLAY_ORDER.length : i
+  }
+  return rows.toSorted((a, b) => rank(a.outcome) - rank(b.outcome))
+}
 export const WEEKDAYS: Weekday[] = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+/**
+ * The outcomes a campaign may choose to dial again, in the contract's order.
+ * MACHINE_ANSWERED, last, is the one answered outcome among them, and the
+ * deployment's default policy does not list it: a redial is billed again.
+ */
 export const RETRY_OUTCOMES: CampaignRetryOutcome[] = [
-  'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'ORIGINATE_FAILED',
+  'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED',
+  'MACHINE_ANSWERED',
 ]
-/** The outcomes whose retry waits on intervalSec; the other two use the backoff. */
-export const INTERVAL_OUTCOMES = ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN'] as const
+/**
+ * The outcomes whose retry waits on intervalSec, in the contract's order
+ * (MACHINE_ANSWERED last); the others use the backoff.
+ */
+export const INTERVAL_OUTCOMES = ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'MACHINE_ANSWERED'] as const
 export type IntervalOutcome = (typeof INTERVAL_OUTCOMES)[number]
 
 /** The most contacts the import operation takes in one request. */
@@ -159,6 +194,46 @@ export function useCampaigns(filter: CampaignFilter) {
   return useQuery({
     queryKey: [...LIST_KEY, filter],
     queryFn: () => campaignApi.list(filter),
+  })
+}
+
+/**
+ * The largest page GET /campaigns serves (the contract's `limit` maximum); a
+ * larger limit is refused with 400.
+ */
+export const CAMPAIGN_PAGE_MAX = 200
+
+/**
+ * Every campaign, read page by page at the bound. Each page starts where the
+ * rows already read end, and the walk stops at the total the server reports
+ * or at an empty page, so a list that shrinks under it cannot loop.
+ */
+export async function listEveryCampaign(
+  list: (filter: CampaignFilter) => Promise<components['schemas']['CampaignList']> = campaignApi.list,
+): Promise<components['schemas']['CampaignList']> {
+  const items: Campaign[] = []
+  let total = 0
+  for (;;) {
+    // One page at a time: the next offset is where this page ends.
+    // eslint-disable-next-line no-await-in-loop
+    const page = await list({ limit: CAMPAIGN_PAGE_MAX, offset: items.length })
+    total = page.total
+    if (page.items.length === 0) break
+    items.push(...page.items)
+    if (items.length >= total) break
+  }
+  return { items, total }
+}
+
+/**
+ * All campaigns, for a choice list that must offer each one. It lives under
+ * the list key, so a CAMPAIGN_UPDATED event patches and refetches it like any
+ * other list.
+ */
+export function useAllCampaigns() {
+  return useQuery({
+    queryKey: [...LIST_KEY, 'all'],
+    queryFn: () => listEveryCampaign(),
   })
 }
 
@@ -370,6 +445,32 @@ export function hasCallRecord(outcome: CampaignOutcome | undefined): boolean {
   return outcome !== 'DNC_SKIPPED' && outcome !== 'INVALID_NUMBER'
 }
 
+/** Causes the attempts table says in plain words: the carrier's refusals of a number, and the platform's own. */
+const PLAIN_CAUSES = new Set(['UNALLOCATED_NUMBER', 'INVALID_NUMBER_FORMAT', 'NUMBER_CHANGED', 'INVALID_NUMBER'])
+
+/**
+ * An attempt's hangup cause as the attempts table shows it. A number refusal
+ * (UNALLOCATED_NUMBER, INVALID_NUMBER_FORMAT, NUMBER_CHANGED from the carrier,
+ * INVALID_NUMBER from the platform before dialling) reads in plain words, who
+ * refused and why, with the SIP status in brackets when the switch reported
+ * one. Any other cause is shown as it is, with the far end's final SIP status
+ * after it when there is one (CALL_REJECTED · 402), so that a line's refusal
+ * and a callee's 603 read apart under the same cause. A dash when the attempt
+ * has neither.
+ */
+export function attemptCauseText(
+  attempt: Pick<CampaignAttempt, 'hangupCause' | 'sipStatus'>,
+  t: TFunction,
+): string {
+  const cause = attempt.hangupCause || '—'
+  if (PLAIN_CAUSES.has(cause)) {
+    if (attempt.sipStatus === undefined) return t(`campaign.causeText.${cause}`)
+    return t(`campaign.causeText.${cause}_WITH_STATUS`, { status: attempt.sipStatus })
+  }
+  if (attempt.sipStatus === undefined) return cause
+  return t('campaign.hangupCauseWithStatus', { cause, status: attempt.sipStatus })
+}
+
 /**
  * Whether a contact's last outcome says its last call certainly took place,
  * so the call page has a record to show. Stricter than hasCallRecord: a lead
@@ -460,6 +561,9 @@ export function retryFields(policy: CampaignRetryPolicy): Pick<
       BUSY: minutesOf(interval.BUSY),
       REJECTED: minutesOf(interval.REJECTED),
       UNKNOWN: minutesOf(interval.UNKNOWN),
+      // A policy stored before the outcome existed has no interval for it:
+      // left blank, it is not sent, and the server waits its own default.
+      MACHINE_ANSWERED: minutesOf(interval.MACHINE_ANSWERED),
     },
     backoffBaseSec: String(policy.transientBackoff.baseSec),
     backoffFactor: String(policy.transientBackoff.factor),
@@ -472,7 +576,7 @@ const EMPTY_RETRY_FIELDS: ReturnType<typeof retryFields> = {
   maxAttempts: '',
   maxSystemRetries: '',
   retryOutcomes: [],
-  intervalMin: { NO_ANSWER: '', BUSY: '', REJECTED: '', UNKNOWN: '' },
+  intervalMin: { NO_ANSWER: '', BUSY: '', REJECTED: '', UNKNOWN: '', MACHINE_ANSWERED: '' },
   backoffBaseSec: '',
   backoffFactor: '',
   backoffCapSec: '',
@@ -801,7 +905,8 @@ export function describeState(
     campaign.status === 'PAUSED' &&
     (campaign.pauseReason === 'TRUNK_FAILURE' ||
       campaign.pauseReason === 'PROVIDER_FAILURE' ||
-      campaign.pauseReason === 'OUTBOUND_NOT_CONFIGURED')
+      campaign.pauseReason === 'OUTBOUND_NOT_CONFIGURED' ||
+      campaign.pauseReason === 'CARRIER_REFUSED_NUMBERS')
   const detail = activity ?? pause
   return { status, activity, pause, isBreakerPause, line: detail ? `${status} · ${detail}` : status }
 }

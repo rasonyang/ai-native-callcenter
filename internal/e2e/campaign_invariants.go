@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
@@ -217,11 +218,22 @@ func wantRinging(v *RunView) int {
 // answered INVITE across the run, and none after it. An answered number is
 // never dialled again (design 10 section 7.2), so its answered INVITE is its
 // last; a number that was busy first (C04) has its earlier, refused INVITE
-// before the answer, which the rule allows.
+// before the answer, which the rule allows. The one exception is a call the
+// bot marked as answered by a machine, which a campaign may redial (issue
+// #664): a case written attempt by attempt whose callee answers more than
+// once (C13) gets as many answered INVITEs as its case says, and none after
+// the last of them. Which outcome each answer came to is the case's own
+// assessment.
 func CheckNoInviteAfterAnswer(_ context.Context, v *RunView, c *Checks) {
 	byNumber := map[string][]calleesim.DialogRecord{}
 	for _, d := range v.Dialogs {
 		byNumber[d.Number] = append(byNumber[d.Number], d)
+	}
+	answersOf := map[string]int{}
+	for _, rv := range v.Regions {
+		for _, cv := range rv.Contacts {
+			answersOf[rv.Region.DialKey(cv.Case, v.Form)] = cv.Case.AnsweredSteps()
+		}
 	}
 	wantNumbers := 0
 	for _, cs := range v.Cases {
@@ -250,20 +262,19 @@ func CheckNoInviteAfterAnswer(_ context.Context, v *RunView, c *Checks) {
 		// The record lists a number's dialogs in the order their INVITEs
 		// arrived, so "after the answer" is a position and reads no clock.
 		answered, after := 0, 0
-		first := -1
+		last := -1
 		for i, d := range list {
 			if d.Final != nil && d.Final.Status == 200 {
 				answered++
-				if first < 0 {
-					first = i
-				}
+				last = i
 			}
 		}
-		if first >= 0 {
-			after = len(list) - 1 - first
+		if last >= 0 {
+			after = len(list) - 1 - last
 		}
-		c.That(answered == 1, "%s: exactly one INVITE was answered (%d of its %d)", n, answered, len(list))
-		c.That(after == 0, "%s: no INVITE reached it after the answer (%d did)", n, after)
+		want := max(answersOf[n], 1)
+		c.That(answered == want, "%s: exactly %d INVITE(s) answered, as its case says (%d of its %d)", n, want, answered, len(list))
+		c.That(after == 0, "%s: no INVITE reached it after its last answer (%d did)", n, after)
 	}
 }
 
@@ -359,6 +370,31 @@ func CheckAttemptsFinishedOnce(_ context.Context, v *RunView, c *Checks) {
 	c.That(total > 0 && sum == float64(total), "%s moved by the run's %d attempts, once each (+%.0f)", MetricCampaignAttempts, total, sum)
 }
 
+// CheckFinishedNotBeforeStarted: no finished attempt ends before it started.
+// An attempt's startedAt is the dialer's clock when it wrote the attempt, and
+// its finishedAt the switch's stamp of the call's end; a call that ends sooner
+// than the switch's clock is behind (C12's line refusal) would read as ending
+// before it began, and the store never keeps such an end (issue #704). An
+// attempt with no end is attempts-finished-once's to fail, not this check's.
+func CheckFinishedNotBeforeStarted(_ context.Context, v *RunView, c *Checks) {
+	finished := 0
+	var early []string
+	for _, p := range pairAttempts(v) {
+		a := p.attempt
+		if a.State != attemptFinished || a.FinishedAt == nil {
+			continue
+		}
+		finished++
+		if a.FinishedAt.Before(a.StartedAt) {
+			early = append(early, fmt.Sprintf("%s: finished %s, %s before it started %s", p.label(),
+				a.FinishedAt.Format(time.RFC3339Nano), a.StartedAt.Sub(*a.FinishedAt), a.StartedAt.Format(time.RFC3339Nano)))
+		}
+	}
+	c.That(finished > 0 && len(early) == 0,
+		"each of the run's %d finished attempts has its finishedAt at or after its startedAt (%d do not: %s)",
+		finished, len(early), strings.Join(early, "; "))
+}
+
 // CheckOneCDRPerChannel: every attempt that created a channel has exactly one
 // CDR, and that CDR carries the campaign's id. An attempt creates a channel
 // unless it was never placed (DNC_SKIPPED) or failed before the switch made
@@ -368,11 +404,21 @@ func CheckAttemptsFinishedOnce(_ context.Context, v *RunView, c *Checks) {
 func CheckOneCDRPerChannel(ctx context.Context, v *RunView, c *Checks) {
 	byDID := map[string]map[string][]api.CDR{}
 	for _, rv := range v.Regions {
+		// The list serves at most 200 a page (a larger limit is refused with
+		// 400): walk it by the rows that came back.
 		var l api.CDRList
-		path := "/cdrs?limit=1000&did=" + url.QueryEscape(rv.DID.Number)
-		if err := v.Do(ctx, http.MethodGet, path, nil, &l, http.StatusOK); err != nil {
-			c.That(false, "%s: list the CDRs of DID %s: %v", rv.Region.Code, rv.DID.Number, err)
-			return
+		for {
+			var page api.CDRList
+			path := fmt.Sprintf("/cdrs?limit=200&offset=%d&did=%s", len(l.Items), url.QueryEscape(rv.DID.Number))
+			if err := v.Do(ctx, http.MethodGet, path, nil, &page, http.StatusOK); err != nil {
+				c.That(false, "%s: list the CDRs of DID %s: %v", rv.Region.Code, rv.DID.Number, err)
+				return
+			}
+			l.Total = page.Total
+			l.Items = append(l.Items, page.Items...)
+			if len(page.Items) == 0 || len(l.Items) >= page.Total {
+				break
+			}
 		}
 		c.That(l.Total == len(l.Items), "%s: one page holds every CDR of DID %s (%d of %d)", rv.Region.Code, rv.DID.Number, len(l.Items), l.Total)
 		m := map[string][]api.CDR{}

@@ -4,6 +4,7 @@ package obs
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
@@ -47,6 +48,7 @@ var (
 	providerRateLeft   metric.Int64Gauge
 	providerUnanswered metric.Int64Counter
 	botInterruptions   metric.Int64Counter
+	botTurnCuts        metric.Int64Counter
 	echoDelay          metric.Int64Histogram
 	echoReturnLoss     metric.Float64Histogram
 	echoCalls          metric.Int64Counter
@@ -55,10 +57,12 @@ var (
 	echoSuppressFrames metric.Int64Counter
 	echoGateOpenings   metric.Int64Counter
 	botSessionLimits   metric.Int64Counter
+	botSilenceLimits   metric.Int64Counter
 	botUnbacked        metric.Int64Counter
 	botClaimCues       metric.Int64Counter
 	botWordlessHangups metric.Int64Counter
 	botLeadGuard       metric.Int64Counter
+	botMachineAnswered metric.Int64Counter
 	botFirstMedia      metric.Int64Histogram
 	botFirstAudio      metric.Int64Histogram
 	botCallerFirstWait metric.Int64Histogram
@@ -75,7 +79,10 @@ var (
 	recordingSpoolUnbooked  metric.Int64Gauge
 
 	campaignUnmappedCause metric.Int64Counter
+	campaignLineRejected  metric.Int64Counter
 	campaignAttempts      metric.Int64Counter
+	campaignLeadVerdicts  metric.Int64Counter
+	campaignLeadNotJudged metric.Int64Counter
 	dialerInFlight        metric.Int64UpDownCounter
 	dialerBlocked         metric.Int64Counter
 	didOutboundInUse      metric.Int64UpDownCounter
@@ -167,7 +174,10 @@ func init() {
 			"event during setup, TIMEOUT for a setup the provider never confirmed, "+
 			"NETWORK for no answer to classify. reason is QUOTA_EXCEEDED (a 429, or "+
 			"vendor text that says quota, rate limit or throttling), AUTH_REJECTED "+
-			"(401, 403, or text about the key) or OTHER. A session the call gave up "+
+			"(401, 403, or text about the key) or OTHER. limit is the limit a quota "+
+			"refusal spoke for: REQUESTS (session starts) or TOKENS where the "+
+			"vendor's words name it, UNKNOWN where they do not; empty for a failure "+
+			"that is not a quota refusal (#652). A session the call gave up "+
 			"on (the caller hung up during setup) is not counted."))
 	providerTokens, _ = meter.Int64Counter("aicc_provider_tokens_total",
 		metric.WithDescription("Tokens the provider reported a response cost (response.done "+
@@ -214,6 +224,11 @@ func init() {
 			"flow's time limit (global.maxDurationSec), by how: TRANSFER, counted "+
 			"when the transfer to the number's queue is armed (not when it completes), "+
 			"or HANGUP when no queue was open."))
+	botSilenceLimits, _ = meter.Int64Counter("aicc_bot_silence_limit_calls_total",
+		metric.WithDescription("AI calls the platform hung up because neither side had "+
+			"been audible for AICC_BOT_SILENCE_LIMIT (hangupCause SILENCE_LIMIT, #798), "+
+			"by provider. Each one is a call that sat in silence with no bot audio "+
+			"played and no caller speech: look at the provider's turns first."))
 	botUnbacked, _ = meter.Int64Counter("aicc_bot_unbacked_claims_total",
 		metric.WithDescription("Bot turns that told the caller of an action no tool call "+
 			"backed, by claim (TRANSFER, LOOKUP, MESSAGE, FAREWELL) and provider. Read "+
@@ -236,9 +251,27 @@ func init() {
 			"OPENING_UNHEARD (the caller's words began before they had heard the opening to "+
 			"its final clause), DECLINED (the final transcript was only refusal phrases), "+
 			"NO_FINAL (none within the wait), BLANK_FINAL, NO_CALLER_TURN (the caller had "+
-			"said nothing). Ran: WORDS (any other words), UNCONFIRMED (words not known, let "+
-			"through: a later response on the same caller turn, or an ending under way). Read "+
-			"from the caller's transcript, so a signal rather than proof."))
+			"said nothing), MACHINE_WORDING (the call is marked as answered by a machine, "+
+			"#409; over an ending under way it runs and counts the same), ASSISTANT_SHAPE "+
+			"(the in-call rule recognised a call assistant playing the customer, #743; refused "+
+			"over an ending under way too). Ran: WORDS (any "+
+			"other words), UNCONFIRMED (words not known, let through: a later response on the "+
+			"same caller turn, or an ending under way). Read from the caller's transcript, so a "+
+			"signal rather than proof."))
+	botMachineAnswered, _ = meter.Int64Counter("aicc_bot_machine_answered_calls_total",
+		metric.WithDescription("AI calls the platform placed to a customer that were marked as "+
+			"answered by a machine, once per call, by category and provider: a final caller "+
+			"transcript carried wording from a built-in list of what a VOICEMAIL prompt, a "+
+			"CALL_ASSISTANT or a CARRIER_ANNOUNCEMENT says and a person answering their own "+
+			"phone does not, or the in-call rule recognised a CUSTOMER_PLAYING_ASSISTANT, a "+
+			"call assistant that plays the customer and says no such wording, by its "+
+			"repetition or the shape of its turns (aicc_bot_assistant_shape_calls_total). "+
+			"The category is that of whatever marked the call first. A marked call records "+
+			"no HIGH or MEDIUM lead (aicc_bot_lead_guard_total, MACHINE_WORDING or "+
+			"ASSISTANT_SHAPE). Read from "+
+			"the caller's transcript, so a signal rather than proof: a call with no caller "+
+			"transcript, or with wording outside the list that the in-call rule does not "+
+			"recognise, is never marked."))
 	botClaimCues, _ = meter.Int64Counter("aicc_bot_claim_cues_total",
 		metric.WithDescription("Cues the platform sent after a bot turn claimed a lookup, "+
 			"transfer or message no tool call backed, by claim, provider, trigger "+
@@ -246,6 +279,29 @@ func init() {
 			"in place of the dead-air prompt) and outcome (BACKED: the turn that answered "+
 			"the cue made a tool call; NOT_BACKED: it did not). The rate of BACKED is how "+
 			"often the second ask fixes the first."))
+	botTurnCuts, _ = meter.Int64Counter("aicc_bot_turn_cuts_total",
+		metric.WithDescription("Cuts of a bot line made by an engine that detects the "+
+			"caller's turns by itself and cuts on them (qwen, grok, gateway, doubao), "+
+			"once each: the session's barge-in over audible playback, or the provider's "+
+			"own cancellation for speech while audio was queued (for the opening, also "+
+			"before any was). Nothing is counted on openai, whose client holds the "+
+			"caller's speech until the words are known, nor for a keypress, the "+
+			"application's own pre-emption (a line said, a muted turn, an abandoned "+
+			"response), or speech the session ignored inside its barge-in guard or that "+
+			"had nothing audible to cut. "+
+			"words is what the final transcript of the utterance that cut made of it: "+
+			"WORDS (any words, an acknowledgement or a greeting included), BLANK (none), "+
+			"MISSING (no final judged it: another cut replaced it or the call ended "+
+			"first, or on the opening a tool call's wait for the verdict settled it as "+
+			"words unknown, #610; a later final changes nothing). line is where it fell, "+
+			"fixed when the cut was made: OPENING (the opening or its replay, or any line "+
+			"while the opening is owed after a cut), CLOSING (a turn after the one the "+
+			"armed ending was armed in) or LATER. The words follow the verdict's matching "+
+			"of finals to cuts: with no item id on the wire the next final judges the "+
+			"open cut, and a cut the provider reports before the speech that made it, "+
+			"while the previous utterance's final is still due, is judged by that final. "+
+			"Many BLANK and MISSING cuts point at sound on the callee's side taken for "+
+			"speech, or at a transcriber that wrote nothing (#626)."))
 	botInterruptions, _ = meter.Int64Counter("aicc_bot_interruptions_total",
 		metric.WithDescription("Times a caller took the floor back from the bot, by what "+
 			"took it: SPEECH or DTMF. Speech inside the barge-in guard is not counted — "+
@@ -344,9 +400,29 @@ func init() {
 		metric.WithDescription("Campaign attempts that ended with a hangup cause the "+
 			"outcome table has no row for. Each was treated as TRANSIENT (retried within "+
 			"maxSystemRetries); a rising count means the table needs a row."))
+	campaignLineRejected, _ = meter.Int64Counter("aicc_campaign_line_rejected_total",
+		metric.WithDescription("Campaign attempts the line refused before they reached a "+
+			"phone (outcome LINE_REJECTED: hangup cause CALL_REJECTED with a final SIP "+
+			"status other than the callee's 603 Decline), by that status (sip_status: 402 "+
+			"for a line out of credit, 401 or 407 for its authentication, 403, 608). A "+
+			"burst of one status is the line refusing every call, not callees declining."))
 	campaignAttempts, _ = meter.Int64Counter("aicc_campaign_attempts_total",
 		metric.WithDescription("Campaign attempts that finished, by outcome. A revision of "+
 			"an attempt that was already finished is not counted again."))
+	campaignLeadVerdicts, _ = meter.Int64Counter("aicc_campaign_lead_verdicts_total",
+		metric.WithDescription("Campaign leads the text model judged after the call ended, by "+
+			"verdict (CampaignLeadVerdict): CONFIRMED, UNDECIDED, REFUSED, MACHINE, "+
+			"NO_EVIDENCE (also decided without a request when the callee said nothing), and "+
+			"NOT_JUDGED (no usable verdict in time; the declared lead stands). Counted once "+
+			"per call, when the verdict is written; a verdict that came too late and was "+
+			"discarded is not counted, the NOT_JUDGED that replaces it is."))
+	campaignLeadNotJudged, _ = meter.Int64Counter("aicc_campaign_lead_not_judged_total",
+		metric.WithDescription("Campaign leads that ended NOT_JUDGED, by cause "+
+			"(CampaignLeadVerdictCause): RATE_LIMITED (the text model kept answering that its "+
+			"rate limit was reached), TIMED_OUT (a request ran out of time), MODEL_ERROR (any "+
+			"other failure or an unusable answer), DEADLINE_PASSED (the judgement's deadline "+
+			"passed before a request could be made or answered). Counted once per call, "+
+			"wherever the NOT_JUDGED is written, the sweep's settling included."))
 	dialerInFlight, _ = meter.Int64UpDownCounter("aicc_dialer_in_flight",
 		metric.WithDescription("Campaign calls in flight, by kind: RINGING until the "+
 			"customer answers, TALKING from the answer to the end of the call."))
@@ -355,10 +431,13 @@ func init() {
 			"reason: CAMPAIGN_CONCURRENCY, OUTBOUND_RINGING, BOT_CAPACITY (the expected "+
 			"answers would not fit in the bot's free capacity), DID_LINES (the campaign's "+
 			"DID is at its outbound line limit), PROVIDER_SESSION_RATE or "+
-			"PROVIDER_TOKEN_RATE (the last minute's provider session starts or tokens, "+
-			"plus what the expected answers would add, would pass the provider's "+
-			"per-minute quota) or PROVIDER_QUOTA_BACKOFF (the provider refused a session "+
-			"for its quota less than a minute ago)."))
+			"PROVIDER_TOKEN_RATE (the provider session starts or tokens counted over "+
+			"their periods, plus what the expected answers would add, would pass the "+
+			"provider's quota), PROVIDER_QUOTA_BACKOFF_REQUESTS or "+
+			"PROVIDER_QUOTA_BACKOFF_TOKENS (the provider refused a session for that "+
+			"limit less than its period ago) or PROVIDER_QUOTA_BACKOFF (it refused one "+
+			"without naming the limit, less than the longer period in force ago, 60 s "+
+			"when none is)."))
 	didOutboundInUse, _ = meter.Int64UpDownCounter("aicc_did_outbound_in_use",
 		metric.WithDescription("Outbound lines held on a DID: calls the platform placed "+
 			"or is placing from it, plus hand-dialled legs it observed. Compare with "+
@@ -509,6 +588,30 @@ func RecordBotFirstAudio(provider string, ms int64, isBeforeMedia bool) {
 		attribute.Bool("before_media", isBeforeMedia)))
 }
 
+// Turn-cut metric labels (RecordBotTurnCut, #626).
+const (
+	// TurnCutWords* say what the cut's final transcript made of it.
+	TurnCutWords        = "WORDS"
+	TurnCutWordsBlank   = "BLANK"
+	TurnCutWordsMissing = "MISSING"
+	// TurnCutLine* say where the cut fell.
+	TurnCutLineOpening = "OPENING"
+	TurnCutLineLater   = "LATER"
+	TurnCutLineClosing = "CLOSING"
+)
+
+// RecordBotTurnCut counts a cut an engine made by itself, once per cut, as the
+// step-0 measure of background sound taken for the callee (#626).
+func RecordBotTurnCut(provider, words, line string) {
+	if botTurnCuts == nil {
+		return
+	}
+	botTurnCuts.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("provider", provider),
+		attribute.String("words", words),
+		attribute.String("line", line)))
+}
+
 // RecordBotInterruption counts a caller taking the floor back from the bot.
 //
 // A rate rather than an occurrence, which is why it is here and not on the
@@ -625,6 +728,18 @@ func RecordSessionLimit(outcome string) {
 		metric.WithAttributes(attribute.String("outcome", outcome)))
 }
 
+// RecordSilenceLimit counts one AI call the platform hung up because neither
+// side had been audible for the deployment's silence limit (#798), by provider.
+// It is the bound under the flow's own clocks: a rise says turns are being owed
+// and never played, which the provider's own metrics explain.
+func RecordSilenceLimit(provider string) {
+	if botSilenceLimits == nil {
+		return
+	}
+	botSilenceLimits.Add(context.Background(), 1,
+		metric.WithAttributes(attribute.String("provider", provider)))
+}
+
 // RecordUnbackedClaim counts one bot turn that claimed an action — a
 // transfer, a lookup, a saved message, a goodbye — with no tool call behind
 // it (#44).
@@ -690,7 +805,37 @@ const (
 	// LeadGuardUnconfirmed: words not known, and the call ran: refused once
 	// already for the same caller turn, or the call's ending is under way.
 	LeadGuardUnconfirmed = "UNCONFIRMED"
+	// LeadGuardMachineWording: the call is marked as answered by a machine
+	// (#409); refused, unless the call's ending is under way.
+	LeadGuardMachineWording = "MACHINE_WORDING"
+	// LeadGuardAssistantShape: the in-call rule recognised a call assistant
+	// playing the customer (#743); refused, over an ending under way too.
+	LeadGuardAssistantShape = "ASSISTANT_SHAPE"
 )
+
+// The kinds of machine that mark a call as answered by one
+// (RecordMachineAnswered): the first three by their wording (#409), the last
+// by what it does rather than what it says (#743).
+const (
+	MachineVoicemail           = "VOICEMAIL"
+	MachineCallAssistant       = "CALL_ASSISTANT"
+	MachineCarrierAnnouncement = "CARRIER_ANNOUNCEMENT"
+	// MachineCustomerPlayingAssistant: a call assistant that plays the
+	// customer and says no machine wording, recognised by the in-call rule
+	// (RecordAssistantShapeCall) from its repetition or the shape of its turns.
+	MachineCustomerPlayingAssistant = "CUSTOMER_PLAYING_ASSISTANT"
+)
+
+// RecordMachineAnswered counts one call marked as answered by a machine
+// (#409), by the kind of machine (Machine*) that marked it. A call counts
+// once, when it is first marked.
+func RecordMachineAnswered(category, provider string) {
+	if botMachineAnswered == nil {
+		return
+	}
+	botMachineAnswered.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("category", category), attribute.String("provider", provider)))
+}
 
 // RecordLeadGuard counts one call the lead guard judged (#612), by what it
 // concluded (LeadGuard*). Every judged call counts once, refused or not, so the
@@ -701,6 +846,222 @@ func RecordLeadGuard(reason, provider string) {
 	}
 	botLeadGuard.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("reason", reason), attribute.String("provider", provider)))
+}
+
+// A call assistant that plays the customer (#743): it answers as if it were
+// the customer and says none of the wording of #409, so it is recognised in
+// the call by its repetition or the shape of its turns, and the call is ended.
+// A counter of its own rather than a label on the machine mark's: the mark
+// counts a call once, by whatever marked it first, while this one says which
+// rule decided and whether the call was ended. Kept in one block, its
+// instrument registered by an init of its own, so the registry above stays as
+// it was.
+var botAssistantShape metric.Int64Counter
+
+func init() {
+	botAssistantShape, _ = otel.Meter("aicc").Int64Counter("aicc_bot_assistant_shape_calls_total",
+		metric.WithDescription("AI calls on which the in-call rule recognised a call assistant "+
+			"playing the customer, once per call, by the rule that decided and what became of "+
+			"the call, and provider. rule: REPETITION (the callee said the same sentence word "+
+			"for word in two turns with a bot turn between) or SHAPE (the callee's turns had "+
+			"an assistant's shape: long, many of them questions, almost no short replies); "+
+			"whichever fired first. outcome: ENDED (the call was ended through "+
+			"global.closingTarget), NO_CLOSING_TARGET (the flow has none; the call was marked "+
+			"and ran on) or ENDING_UNDERWAY (an ending was already armed or under way and was "+
+			"left to run, or the call ended while its ending waited for the bot to finish its "+
+			"turn). Only Chinese calls the platform placed to a customer are judged; a "+
+			"call marked by wording alone (aicc_bot_machine_answered_calls_total) is never "+
+			"ended. Read from the caller's transcript, so a signal rather than proof."))
+}
+
+// The rule that recognised a call assistant playing the customer
+// (RecordAssistantShapeCall, #743).
+const (
+	// AssistantShapeRuleRepetition: the callee repeated a sentence word for
+	// word in two turns the bot spoke between.
+	AssistantShapeRuleRepetition = "REPETITION"
+	// AssistantShapeRuleShape: the callee's turns had an assistant's shape.
+	AssistantShapeRuleShape = "SHAPE"
+)
+
+// What became of a call the rule recognised (RecordAssistantShapeCall, #743).
+const (
+	// AssistantShapeOutcomeEnded: the call was ended through the flow's
+	// global.closingTarget.
+	AssistantShapeOutcomeEnded = "ENDED"
+	// AssistantShapeOutcomeNoClosingTarget: the flow has no
+	// global.closingTarget; the call was marked and ran on.
+	AssistantShapeOutcomeNoClosingTarget = "NO_CLOSING_TARGET"
+	// AssistantShapeOutcomeEndingUnderway: an ending was already armed or
+	// under way, and it was left to run; or the call ended by itself while
+	// the rule's ending waited for the bot to finish its turn.
+	AssistantShapeOutcomeEndingUnderway = "ENDING_UNDERWAY"
+)
+
+// RecordAssistantShapeCall counts one call on which the in-call rule
+// recognised a call assistant playing the customer (#743), by the rule that
+// decided (AssistantShapeRule*) and what became of the call
+// (AssistantShapeOutcome*). A call counts once, when it is first recognised.
+func RecordAssistantShapeCall(rule, outcome, provider string) {
+	if botAssistantShape == nil {
+		return
+	}
+	botAssistantShape.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("rule", rule), attribute.String("outcome", outcome),
+		attribute.String("provider", provider)))
+}
+
+// Tool talk (#623): a bot turn whose words are a tool's name, "工具调用" or
+// "tool call". Kept in one block, its instrument registered by an init of its
+// own, so the registry above stays as it was.
+var botToolTalk metric.Int64Counter
+
+func init() {
+	botToolTalk, _ = otel.Meter("aicc").Int64Counter("aicc_bot_tool_talk_total",
+		metric.WithDescription("Bot turns whose words were tool talk (a tool's name, \"工具调用\", "+
+			"\"tool call\", \"调用\"), once per turn, by verdict and provider: DROPPED (the "+
+			"turn's words were nothing else and none of its audio reached the caller: the "+
+			"session held it and dropped it, on an engine whose transcript leads its audio), "+
+			"MISSED (words that were nothing else, played: on any other engine, or when the "+
+			"hold reached its cap first) and CONTAINED (tool talk among other words, played). "+
+			"Read from the bot's own transcript, so a signal rather than proof; a turn whose "+
+			"words may hold another turn's late transcript is not judged."))
+}
+
+// What the tool-talk gate concluded about a turn (RecordToolTalk, #623).
+const (
+	// ToolTalkDropped: only tool talk, and none of it was played.
+	ToolTalkDropped = "DROPPED"
+	// ToolTalkMissed: only tool talk, and it was played.
+	ToolTalkMissed = "MISSED"
+	// ToolTalkContained: tool talk among other words, played.
+	ToolTalkContained = "CONTAINED"
+)
+
+// RecordToolTalk counts one bot turn the tool-talk gate judged (#623), by its
+// verdict (ToolTalk*).
+func RecordToolTalk(verdict, provider string) {
+	if botToolTalk == nil {
+		return
+	}
+	botToolTalk.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("verdict", verdict), attribute.String("provider", provider)))
+}
+
+// The phase preamble (#739): a bot turn whose words begin with the label the
+// platform puts ahead of a phase's instruction ("当前环节：", "Current phase:")
+// is the model reading its instructions out. A counter of its own beside tool
+// talk's rather than a label on it: the two are judged differently (a prefix,
+// not whole tokens), tool talk's CONTAINED has no counterpart here, and a new
+// label would split the series tool talk's dashboards already read.
+var botPhasePreamble metric.Int64Counter
+
+func init() {
+	botPhasePreamble, _ = otel.Meter("aicc").Int64Counter("aicc_bot_phase_preamble_total",
+		metric.WithDescription("Bot turns whose words began with the phase preamble (\"当前环节：\", "+
+			"\"Current phase:\", the label and its colon), the label the platform puts ahead of a "+
+			"phase's instruction, once "+
+			"per turn, by verdict and provider: DROPPED (the session held the turn's audio and "+
+			"none of it reached the caller, on an engine whose transcript leads its audio) and "+
+			"MISSED (played: on any other engine, or when the hold reached its cap first). Read "+
+			"from the bot's own transcript; a turn whose words may hold another turn's late "+
+			"transcript is not judged."))
+}
+
+// What the tool-talk gate concluded about a turn that began with the phase
+// preamble (RecordPhasePreamble, #739).
+const (
+	// PhasePreambleDropped: none of the turn's audio was played.
+	PhasePreambleDropped = "DROPPED"
+	// PhasePreambleMissed: the turn was played.
+	PhasePreambleMissed = "MISSED"
+)
+
+// RecordPhasePreamble counts one bot turn whose words began with the phase
+// preamble (#739), by its verdict (PhasePreamble*).
+func RecordPhasePreamble(verdict, provider string) {
+	if botPhasePreamble == nil {
+		return
+	}
+	botPhasePreamble.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("verdict", verdict), attribute.String("provider", provider)))
+}
+
+// The direction leak (#797): a bot turn whose words contain the wording of a
+// direction the client gave the model to have it say a line as written (the
+// say-exactly family, provider.DirectionMarkers), anywhere in the turn: the
+// model read its instruction out. Judged by the same gate as tool talk.
+var botDirectionLeak metric.Int64Counter
+
+func init() {
+	botDirectionLeak, _ = otel.Meter("aicc").Int64Counter("aicc_bot_direction_leak_total",
+		metric.WithDescription("Bot turns whose words contained the wording of a direction the client "+
+			"gave the model to say a line as written, once per turn, by outcome and provider: "+
+			"DROPPED (none of the turn was played: the session dropped its audio and kept its "+
+			"words out of the transcript, on an engine whose transcript leads its audio), "+
+			"TRUNCATED (the words before the direction were played, and the audio and words from "+
+			"the direction on were dropped) and MISSED (played: on any other engine). Read from the "+
+			"bot's own transcript; a turn whose words may hold another turn's late transcript is "+
+			"not judged."))
+}
+
+// What the gate concluded about a turn that contained a direction's wording
+// (RecordDirectionLeak, #797).
+const (
+	// DirectionLeakDropped: none of the turn was played.
+	DirectionLeakDropped = "DROPPED"
+	// DirectionLeakTruncated: the turn's audio from the direction on was
+	// dropped; what came before it was played.
+	DirectionLeakTruncated = "TRUNCATED"
+	// DirectionLeakMissed: the direction's words were played, on an engine that
+	// only detects (or after the hold's cap).
+	DirectionLeakMissed = "MISSED"
+)
+
+// RecordDirectionLeak counts one bot turn that contained a direction's wording
+// (#797), by its outcome (DirectionLeak*).
+func RecordDirectionLeak(outcome, provider string) {
+	if botDirectionLeak == nil {
+		return
+	}
+	botDirectionLeak.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("provider", provider)))
+}
+
+// A non-terminal phase's own line (#797): the platform asks for the phase's
+// announce and checks what the turn that was asked to say it said.
+var botPhaseLine metric.Int64Counter
+
+func init() {
+	botPhaseLine, _ = otel.Meter("aicc").Int64Counter("aicc_bot_phase_line_total",
+		metric.WithDescription("Judgements of the line of a non-terminal phase, once per line turn "+
+			"judged, by outcome and provider: SAID (its words were the line's, or it had no "+
+			"transcript and played), SAID_AGAIN (the same, for the line asked for once more), "+
+			"ASKED_AGAIN (it was not said and was asked for once more), NOT_SAID (the line asked "+
+			"for once more was not said either; nothing more is done), CUT (the caller cut or "+
+			"spoke over the turn, not judged) and SKIPPED (not "+
+			"said, and not asked for again: the flow left the phase, an ending is armed or under "+
+			"way, or the session is sealed)."))
+}
+
+// What was concluded about a non-terminal phase's line turn (RecordPhaseLine).
+const (
+	PhaseLineSaid       = "SAID"
+	PhaseLineSaidAgain  = "SAID_AGAIN"
+	PhaseLineAskedAgain = "ASKED_AGAIN"
+	PhaseLineNotSaid    = "NOT_SAID"
+	PhaseLineCut        = "CUT"
+	PhaseLineSkipped    = "SKIPPED"
+)
+
+// RecordPhaseLine counts one judged turn of a non-terminal phase's line (#797),
+// by its outcome (PhaseLine*).
+func RecordPhaseLine(outcome, provider string) {
+	if botPhaseLine == nil {
+		return
+	}
+	botPhaseLine.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("provider", provider)))
 }
 
 // Outcome values of a claim cue (RecordClaimCue).
@@ -743,14 +1104,15 @@ func RecordProviderSessionStarted(provider string) {
 // (provider.StartFailure). A quota refusal is the one this exists for: without
 // it a refused handshake looks like any other failed call, and the first sign
 // of a spent quota is a run of rescued callers (#604).
-func RecordProviderDialFailure(provider, status, reason string) {
+func RecordProviderDialFailure(provider, status, reason, limit string) {
 	if providerDialFails == nil {
 		return
 	}
 	providerDialFails.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("provider", provider),
 		attribute.String("status", status),
-		attribute.String("reason", reason)))
+		attribute.String("reason", reason),
+		attribute.String("limit", limit)))
 }
 
 // The kinds of aicc_provider_quota_per_minute.
@@ -964,12 +1326,17 @@ const (
 	DialerBlockedRinging  = "OUTBOUND_RINGING"
 	DialerBlockedBot      = "BOT_CAPACITY"
 	DialerBlockedDIDLines = "DID_LINES"
-	// The provider rule (#604): the speech provider's session starts or tokens
-	// per minute would pass its quota, or it refused a session for its quota
-	// less than a minute ago.
-	DialerBlockedProviderSessions = "PROVIDER_SESSION_RATE"
-	DialerBlockedProviderTokens   = "PROVIDER_TOKEN_RATE"
-	DialerBlockedProviderBackoff  = "PROVIDER_QUOTA_BACKOFF"
+	// The provider rule (#604, #644): the speech provider's session starts or
+	// tokens over their periods would pass its quota, or it refused a session
+	// for its quota within the backoff of the limit the refusal named (#652):
+	// _REQUESTS the session period, _TOKENS the token period, and
+	// PROVIDER_QUOTA_BACKOFF, the value from before #652, a refusal that named
+	// neither (the longer of the periods in force).
+	DialerBlockedProviderSessions        = "PROVIDER_SESSION_RATE"
+	DialerBlockedProviderTokens          = "PROVIDER_TOKEN_RATE"
+	DialerBlockedProviderBackoff         = "PROVIDER_QUOTA_BACKOFF"
+	DialerBlockedProviderBackoffRequests = "PROVIDER_QUOTA_BACKOFF_REQUESTS"
+	DialerBlockedProviderBackoffTokens   = "PROVIDER_QUOTA_BACKOFF_TOKENS"
 )
 
 // DIDOutboundInUseChanged moves the outbound-lines gauge of a DID.
@@ -1001,6 +1368,22 @@ func RecordCampaignAttempt(outcome string) {
 	if campaignAttempts != nil {
 		campaignAttempts.Add(context.Background(), 1,
 			metric.WithAttributes(attribute.String("outcome", outcome)))
+	}
+}
+
+// RecordLeadVerdict counts one campaign lead's verdict as written.
+func RecordLeadVerdict(verdict string) {
+	if campaignLeadVerdicts != nil {
+		campaignLeadVerdicts.Add(context.Background(), 1,
+			metric.WithAttributes(attribute.String("verdict", verdict)))
+	}
+}
+
+// RecordLeadNotJudged counts one campaign lead that ended NOT_JUDGED, by cause.
+func RecordLeadNotJudged(cause string) {
+	if campaignLeadNotJudged != nil {
+		campaignLeadNotJudged.Add(context.Background(), 1,
+			metric.WithAttributes(attribute.String("cause", cause)))
 	}
 }
 
@@ -1042,6 +1425,21 @@ func RecordCampaignUnmappedCause(cause string) {
 	}
 	campaignUnmappedCause.Add(context.Background(), 1,
 		metric.WithAttributes(attribute.String("cause", string(label))))
+}
+
+// RecordCampaignLineRejected counts an attempt the line refused, by its final
+// SIP status. A status is a label from a bounded set: one outside 100 to 699
+// is OTHER, so a malformed value cannot mint series.
+func RecordCampaignLineRejected(sipStatus int) {
+	if campaignLineRejected == nil {
+		return
+	}
+	label := "OTHER"
+	if sipStatus >= 100 && sipStatus <= 699 {
+		label = strconv.Itoa(sipStatus)
+	}
+	campaignLineRejected.Add(context.Background(), 1,
+		metric.WithAttributes(attribute.String("sip_status", label)))
 }
 
 // The stages of the time to the first word of an AI outbound call, the label

@@ -1,9 +1,10 @@
 import { screen } from '@testing-library/react'
-import { describe } from 'vitest'
+import { describe, expect } from 'vitest'
 
 import {
   CAMPAIGN_OUTCOMES, LEAD_INTENTS,
   type Campaign, type CampaignAttempt, type CampaignContact, type CampaignOutcomeSummary,
+  type CampaignSettings,
 } from '@/lib/campaigns'
 import i18n from '@/lib/i18n'
 import { renderApp, waitForRows } from '@/test/app'
@@ -12,7 +13,8 @@ import { expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
 
 /**
  * One campaign: header, counters, and the contacts, leads, attempts and
- * outcomes tabs (the settings tab is a form, covered with the other forms). The name is
+ * outcomes tabs, and the widest part of the settings tab's form, its retry
+ * policy. The name is
  * bounded by the contract; the DID number, the time zone, a contact's number,
  * the lead notes and an attempt's hangup cause are not.
  */
@@ -107,28 +109,58 @@ function attempts(overrides: Partial<CampaignAttempt> = {}): CampaignAttempt[] {
     attempt(3, { outcome: 'ORIGINATE_FAILED', hangupCause: 'USER_NOT_REGISTERED', ...overrides }),
     attempt(4, { state: 'DIALING', outcome: undefined, hangupCause: undefined, talkSec: undefined, finishedAt: undefined, ...overrides }),
     attempt(5, { outcome: 'DNC_SKIPPED', ...overrides }),
+    attempt(6, { outcome: 'LINE_REJECTED', hangupCause: 'CALL_REJECTED', sipStatus: 402, talkSec: 0, isTouched: false, ...overrides }),
   ]
 }
 
-/** Every outcome, intent and callback status with the count count(i) gives the i-th. */
+/**
+ * Every outcome, intent and callback status with the count count(i) gives the
+ * i-th: the attempts by outcome first, then the contacts by last outcome, the
+ * leads, the two opt-outs and the callbacks.
+ */
 function outcomeSummary(count: (i: number) => number): CampaignOutcomeSummary {
+  const contactsAt = CAMPAIGN_OUTCOMES.length
+  const leadsAt = contactsAt + CAMPAIGN_OUTCOMES.length
+  const optOutsAt = leadsAt + LEAD_INTENTS.length
   return {
     campaignId: CAMPAIGN_ID,
     attemptsByOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i) })),
-    contactsByLastOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i + 11) })),
-    contactsByLeadIntent: LEAD_INTENTS.map((leadIntent, i) => ({ leadIntent, count: count(i + 22) })),
-    optOuts: { saidInConversation: count(27), alreadyListed: count(28) },
+    contactsByLastOutcome: CAMPAIGN_OUTCOMES.map((outcome, i) => ({ outcome, count: count(i + contactsAt) })),
+    contactsByLeadIntent: LEAD_INTENTS.map((leadIntent, i) => ({ leadIntent, count: count(i + leadsAt) })),
+    optOuts: { saidInConversation: count(optOutsAt), alreadyListed: count(optOutsAt + 1) },
     callbacksByStatus: (['OPEN', 'CLAIMED', 'DONE', 'DISMISSED'] as const).map((status, i) => ({
-      status, count: count(i + 29),
+      status, count: count(i + optOutsAt + 2),
     })),
   }
 }
 
+/** The deployment's rules, as the server's defaults have them. */
+const SETTINGS: CampaignSettings = {
+  outboundHours: { start: '08:00', end: '21:00' },
+  defaults: {
+    maxConcurrent: 5,
+    ringTimeoutSec: 30,
+    retryPolicy: {
+      maxAttempts: 3,
+      maxSystemRetries: 5,
+      retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+      transientBackoff: { baseSec: 300, factor: 3, capSec: 14400 },
+    },
+  },
+  limits: { maxConcurrent: { min: 1, max: 100000 }, ringTimeoutSec: { min: 5, max: 59 } },
+}
+
 /** A campaign a few days in: 12,000 contacts, about 20,000 attempts. */
 const ordinarySummary = outcomeSummary((i) => [
-  2900, 610, 240, 9800, 3100, 820, 140, 600, 310, 120, 80,
-  2850, 600, 240, 2300, 700, 210, 40, 30, 15, 120, 80,
-  95, 180, 260, 410, 60, 60, 80, 40, 25, 20, 10,
+  // Attempts, in CAMPAIGN_OUTCOMES' order (MACHINE_ANSWERED last).
+  2900, 610, 240, 9800, 3100, 820, 140, 600, 90, 310, 120, 80, 380,
+  // Contacts by last outcome, in the same order.
+  2850, 600, 240, 2300, 700, 210, 40, 30, 25, 15, 120, 80, 210,
+  // Leads, opt-outs, callbacks.
+  95, 180, 260, 410, 60,
+  60, 80,
+  40, 25, 20, 10,
 ][i])
 
 function render(
@@ -159,6 +191,7 @@ function render(
       }
       if (path.startsWith(`/campaigns/${CAMPAIGN_ID}/attempts`)) return { items: attemptRows, total: 120 }
       if (path.split('?')[0] === `/campaigns/${CAMPAIGN_ID}/outcome-summary`) return summaryReply
+      if (path === '/campaigns/settings') return SETTINGS
       return undefined
     },
   })
@@ -320,7 +353,8 @@ describe('campaign detail, attempts tab', () => {
   // One column at a time, the other keeps its ordinary value.
   for (const [column, put] of [
     ['number', (v: string) => ({ number: v })],
-    ['hangup cause', (v: string) => ({ hangupCause: v })],
+    // The SIP status follows the cause, so an unbreakable cause carries one.
+    ['hangup cause', (v: string) => ({ hangupCause: v, sipStatus: 402 })],
   ] as const) {
     layoutTest(`campaigns/$campaignId attempts (unbreakable ${column})`, async (ctx) => {
       const { user } = render({
@@ -332,6 +366,27 @@ describe('campaign detail, attempts tab', () => {
       await expectLayout(ctx)
     })
   }
+})
+
+describe('campaign detail, number refusals in plain words', () => {
+  // The longest cause texts in both languages sit in a CellText: they truncate
+  // there with the whole text in the title, and the page does not scroll sideways.
+  layoutTest('campaigns/$campaignId attempts (number refusal causes)', async (ctx) => {
+    const { user } = render({
+      attempts: [
+        attempt(1, { outcome: 'INVALID_NUMBER', hangupCause: 'UNALLOCATED_NUMBER', sipStatus: 404, number: '+8613900000001' }),
+        attempt(2, { outcome: 'INVALID_NUMBER', hangupCause: 'INVALID_NUMBER_FORMAT', sipStatus: 484, number: '+8613900000002' }),
+        attempt(3, { outcome: 'INVALID_NUMBER', hangupCause: 'NUMBER_CHANGED', sipStatus: 410, number: '+8613900000003' }),
+        attempt(4, { outcome: 'INVALID_NUMBER', hangupCause: 'INVALID_NUMBER', sipStatus: undefined, number: '+8613900000004' }),
+      ],
+    })
+    await drawn()
+    await openTab(user, 'campaign.tabs.attempts')
+    const cause = await screen.findByTitle(i18n.t('campaign.causeText.INVALID_NUMBER_FORMAT_WITH_STATUS', { status: 484 }))
+    expect(cause.className).toContain('truncate')
+    await screen.findByTitle(i18n.t('campaign.causeText.NUMBER_CHANGED_WITH_STATUS', { status: 410 }))
+    await expectLayout(ctx)
+  })
 })
 
 describe('campaign detail, test-number marks', () => {
@@ -456,12 +511,37 @@ describe('campaign detail, outcomes tab', () => {
   })
 
   // The largest count the contract's integer carries, in every row: the
-  // column totals are eleven of them, an eleven-digit number.
+  // column totals are thirteen of them, an eleven-digit number.
   layoutTest('campaigns/$campaignId outcomes (largest counts)', async (ctx) => {
     const { user } = render({ summary: outcomeSummary(() => 2147483647) })
     await drawn()
     await openTab(user, 'campaign.tabs.outcomes')
-    await screen.findAllByText('23622320117')
+    await screen.findAllByText(String(2147483647 * CAMPAIGN_OUTCOMES.length))
+    await expectLayout(ctx)
+  })
+})
+
+describe('campaign detail, settings tab', () => {
+  // Every retry choice ticked that a campaign may tick, the machine-answered
+  // redial among them, every wait filled in (the fifth on a row of its own),
+  // and the hint on what that redial costs under the choices.
+  layoutTest('campaigns/$campaignId settings (retry policy with a machine-answered redial)', async (ctx) => {
+    const { user } = render({
+      campaign: campaign({
+        retryPolicy: {
+          maxAttempts: 3,
+          maxSystemRetries: 5,
+          retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'MACHINE_ANSWERED'],
+          intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+          transientBackoff: { baseSec: 300, factor: 3, capSec: 14400 },
+        },
+      }),
+    })
+    await drawn()
+    await openTab(user, 'campaign.tabs.settings')
+    await screen.findByText(
+      i18n.t('campaign.form.machineAnsweredHint', { outcome: i18n.t('campaign.outcomes.MACHINE_ANSWERED') }),
+    )
     await expectLayout(ctx)
   })
 })

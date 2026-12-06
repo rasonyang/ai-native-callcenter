@@ -57,17 +57,38 @@ const (
 	// carrierTimeoutRingMs is the callee's 180 to its 408 in the scenario:
 	// 25000 - 2000 ms.
 	carrierTimeoutRingMs = 23000.0
-	// carrierRingTolerance is how far the CDR's ringSec may sit from the
-	// simulator's own reading of the same ring. ringSec is truncated to whole
-	// seconds from stamps the switch took, so it may read up to a second under
-	// the simulator's value, and the two processes see the same message a few
-	// milliseconds apart.
-	carrierRingTolerance = 1000.0
+	// carrierRingSkewMs is how far the switch's own reading of the ring may
+	// sit from the simulator's, in either direction: the switch stamps the 180
+	// and the 408 when it receives them, the simulator when it sends them, so
+	// each stamp is a few milliseconds off and the two errors do not cancel.
+	// 100 ms is far above a hop on one compose network and far below the
+	// second a wrong ringSec is off by.
+	carrierRingSkewMs = 100.0
 	// carrierScenarioTolerance bounds how far the simulator's own reading of
 	// the ring may sit from the scenario's 23 s: a simulator that played
 	// another script would make the comparison with ringSec meaningless.
 	carrierScenarioTolerance = 1000.0
 )
+
+// ringSecMatches says whether the CDR's ringSec (whole seconds) is the ring the
+// simulator measured (milliseconds, its monotonic clock). The product's rule
+// (carrierRingSec in internal/telephony/cdr.go) is the switch's own stamps,
+// 408 seen minus first 180 seen, truncated to whole seconds. So ringSec is
+// floor(switchRingMs / 1000), and the switch's ring is the simulator's within
+// carrierRingSkewMs. That makes ringSec acceptable exactly when
+//
+//	ringSec*1000 <= simRingMs + skew  and  simRingMs - skew < (ringSec+1)*1000
+//
+// 23004 ms thus reads 22 (the switch saw 22.999 s) or 23, and 21 or 25 is
+// wrong. The returned string states the rule and the window for the failure
+// message.
+func ringSecMatches(ringSec int, simRingMs float64) (bool, string) {
+	lo := float64(ringSec) * 1000
+	hi := float64(ringSec+1) * 1000
+	ok := lo <= simRingMs+carrierRingSkewMs && simRingMs-carrierRingSkewMs < hi
+	return ok, fmt.Sprintf("ringSec truncates the switch's ring, so it covers [%.0f, %.0f) ms, and the simulator's %.0f ms must lie within it give or take %.0f ms",
+		lo, hi, simRingMs, carrierRingSkewMs)
+}
 
 // CarrierTimeoutCause is the hangup cause the switch gives a far-end 408.
 const CarrierTimeoutCause = causeRingTimer
@@ -285,10 +306,10 @@ func assessCarrierTimeout(o carrierTimeoutObservation) (CheckList, CarrierTimeou
 		// wall clocks are never compared (#565): the simulator's value is on
 		// its monotonic clock, the CDR's is the switch's own difference.
 		m.RingSec = cdr.RingSec
-		diff := math.Abs(float64(cdr.RingSec)*1000 - m.SimRingMs)
-		col.that(simRingOK && cdr.RingSec > 0 && diff <= carrierRingTolerance,
-			"the CDR's ringSec %d is within %.0f s of the simulator's 180 to 408, %.3f s on its monotonic clock (differs by %.3f s)",
-			cdr.RingSec, carrierRingTolerance/1000, m.SimRingMs/1000, diff/1000)
+		ringOK, ringRule := ringSecMatches(cdr.RingSec, m.SimRingMs)
+		col.that(simRingOK && cdr.RingSec > 0 && ringOK,
+			"the CDR's ringSec %d matches the simulator's 180 to 408, %.3f s on its monotonic clock (simulator ms minus ringSec*1000 = %.0f; %s)",
+			cdr.RingSec, m.SimRingMs/1000, m.SimRingMs-float64(cdr.RingSec)*1000, ringRule)
 	}
 
 	// The campaign was cancelled, so the 2 h retry cannot fire.

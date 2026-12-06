@@ -147,7 +147,10 @@ Consequences, in order of how far they travel:
   here. Dead air is reported once per bot turn's playback; the refused cue
   produces no turn, so no second NO_INPUT follows and the count stops at 1
   until the caller speaks. An authored rule at `GTE 1` is the only silence
-  rule that can end a doubao call (02-ai-voice §6).
+  rule that can end a doubao call (02-ai-voice §6). Since #228 that no longer
+  holds: a refused cue restarts the dead-air watch, so the next silence is
+  reported one timeout later and the count reaches 3, or an authored rule's
+  count, with no prompt between the silences.
 - A phase the call does not leave must carry its own words. The profile says so
   with `RequiresTerminalAnnounce`, and a flow whose terminal phases have no
   `announce` is **refused at publish**, with a reason, rather than discovered by

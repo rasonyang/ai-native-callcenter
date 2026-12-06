@@ -8,7 +8,19 @@
 # scenarios of issue #246 (no redial after an answer, a HIGH lead's callback)
 # and the run-wide invariants checked after every run; then the capacity
 # scenarios of issue #247 (bot-slot overflow, the DID outbound line limit),
-# each in an application start of its own.
+# each in an application start of its own; then the cases that recreate the
+# application with their own setting and restore the defaults: the caller who
+# speaks first of issue #594, the carrier's 408 of issue #576, the test-number
+# frequency window of issue #578 and the day's dial cap of issue #577; and the
+# call assistant that plays the customer of issue #743.
+#
+# The cases run in three jobs, each in an environment of its own on its own
+# runner (the jobs cannot collide: no port is published and the project name
+# is per checkout). They share no state: every case restarts the callee
+# simulator, publishes its own flow and DID under a random number, keeps to a
+# number range of its own and reads the application's and the provider mock's
+# counters as differences (deploy/e2e/README.md). The split is by duration:
+# the daily dial cap alone waits about four minutes by design.
 #
 # Path-filtered to what can break an outbound call. The application is built
 # from the checkout; the switch image is the published one the base compose
@@ -24,6 +36,7 @@ on:
       - 'internal/voice/**'
       - 'internal/telephony/**'
       - 'internal/aicall/**'
+      - 'internal/calleeshape/**'
       - 'internal/flow/**'
       - 'internal/provider/**'
       - 'internal/store/campaign*'
@@ -47,6 +60,7 @@ on:
       - 'internal/voice/**'
       - 'internal/telephony/**'
       - 'internal/aicall/**'
+      - 'internal/calleeshape/**'
       - 'internal/flow/**'
       - 'internal/provider/**'
       - 'internal/store/campaign*'
@@ -72,22 +86,67 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  smoke:
-    name: smoke and campaign
+  e2e:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      # One job's failure must not hide the others' results.
+      fail-fast: false
+      matrix:
+        include:
+          # About four minutes of designed waiting: the case is the job.
+          - name: daily cap
+            slug: daily-cap
+            targets: e2e-dailycap
+          - name: smoke, campaign, capacity
+            slug: core
+            targets: e2e-smoke e2e-campaign e2e-capacity
+            # The harness is compiled the same way in every job: one of them
+            # saves the build cache, so main does not save it three times.
+            save_cache: true
+          - name: caller-first, assistant, carrier timeout, frequency
+            slug: other
+            targets: e2e-callerfirst e2e-assistant e2e-carrier-timeout e2e-frequency
     steps:
       - uses: actions/checkout@v7
 
+      # Caches as in ci.yml (see there for why setup-go's is off). This job
+      # compiles the harness binaries and the campaign test binary with
+      # CGO_ENABLED=0 -trimpath, objects the race build of the ci job never
+      # makes, so its build cache has a key of its own. Modules are ci's
+      # entry, restored and never saved from here.
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
-      # The refusal rules and the campaign cases are plain Go; fail on them
-      # before building images.
-      - name: Harness unit tests
-        run: go test -race ./internal/e2e/
+      - name: Go cache directories
+        id: gocache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Go module cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-
+
+      # The harness's own unit tests are not run here: ci's `go test -race
+      # ./...` runs the same package with the same tags. The only files of
+      # internal/e2e with a build tag are the *_e2e_test.go ones, which belong
+      # to the campaign binary that `make e2e-up` compiles with -tags e2e and
+      # the cases run in the environment, and nothing in the package skips or
+      # reads an environment gate (#755).
 
       # A release-preparation PR, and main between its merge and the tag push,
       # pin a switch tag the release workflow has not published yet. Run
@@ -115,28 +174,45 @@ jobs:
         id: up
         run: make e2e-up
 
-      - name: Smoke
-        run: make e2e-smoke
+      # The harness is compiled by now; save before the cases, so a failing
+      # case does not lose it. Main only (a pull request's entry is unreadable
+      # by any other run), and from one job of the matrix only: the key is the
+      # commit's, so a second save of it would only be refused.
+      - name: Save the Go build cache
+        if: steps.up.outcome == 'success' && matrix.save_cache && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-      # Runs on the same environment, also when the smoke failed: the two
-      # are independent, and both results are worth having from one build.
-      # About a minute and a half (a retry is at least 60 s away), plus the
-      # wait for the application's counters before the invariants.
-      - name: Campaign tests
+      # The job's cases, one after another on this environment, in the order
+      # of the matrix entry. Each runs even when an earlier one failed (they
+      # are independent, and every result is worth having from one build);
+      # the step fails if any did. Durations are in the log and the job
+      # summary.
+      - name: Run the cases
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-campaign
-
-      # K1 (overflow) and K2 (DID line limit), on the same environment, each
-      # after recreating the application with its settings; about a minute.
-      - name: Capacity tests
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-capacity
-
-      # Four AI outbound calls on a flow that listens first (#594), about a
-      # minute: a greeting at 800 ms, at 2.6 s, none, and a late one.
-      - name: Caller-first tests
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-callerfirst
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          failed=""
+          {
+            echo "| case | seconds | result |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for target in $TARGETS; do
+            echo "::group::make $target"
+            t0=$SECONDS
+            if make "$target"; then result=passed; else result=FAILED; failed="$failed $target"; fi
+            elapsed=$((SECONDS - t0))
+            echo "::endgroup::"
+            echo "$target: $result in $elapsed s"
+            echo "| $target | $elapsed | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi
 
       # The run directory holds the simulator's record, the CDRs, the smoke
       # summary, the campaign report with its failure bundles, the capacity
@@ -146,10 +222,27 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-run
+          name: e2e-run-${{ matrix.slug }}
           path: bin/e2e/*/run
           if-no-files-found: warn
 
       - name: Tear down
         if: always()
         run: make e2e-down
+
+  # Keeps the newest two Go build caches of this workflow (ci.yml's prune job
+  # says why).
+  prune:
+    name: prune Go caches
+    needs: e2e
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/prune-gha-cache.sh gobuild-e2e- 2

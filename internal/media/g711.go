@@ -5,6 +5,8 @@
 // reuse that keeps two hundred concurrent calls off the allocator.
 package media
 
+import "math"
+
 // Law is a G.711 companding law.
 type Law uint8
 
@@ -146,10 +148,17 @@ const (
 	muClip = 32635
 )
 
+// negate returns -sample for a negative sample. -32768 has no positive int16:
+// it saturates to 32767 instead of overflowing back to itself, which would slip
+// past the encoders' clip.
+func negate(sample int16) int16 {
+	return -max(sample, -math.MaxInt16)
+}
+
 func linearToMuLaw(sample int16) byte {
 	sign := (sample >> 8) & 0x80
 	if sign != 0 {
-		sample = -sample
+		sample = negate(sample)
 	}
 	if sample > muClip {
 		sample = muClip
@@ -197,7 +206,7 @@ var muExponent = [256]int16{
 func linearToALaw(sample int16) byte {
 	sign := ((^sample) >> 8) & 0x80
 	if sign == 0 {
-		sample = -sample
+		sample = negate(sample)
 	}
 	if sample > 32635 {
 		sample = 32635

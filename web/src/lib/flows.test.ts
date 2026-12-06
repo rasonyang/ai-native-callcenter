@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ApiError, type ApiErrorBody } from '@/lib/api'
 import {
-  describeRule, flowRefusal, globalEntries, locateNodes, sameSpec, starterSpec, textFor,
+  describeRule, flowRefusal, globalEntries, locateNodes, locateTransition, sameSpec, starterSpec, textFor,
   textListFor, unreachableNodes,
   type FlowSpec,
 } from '@/lib/flows'
@@ -93,6 +93,75 @@ describe('locateNodes', () => {
 
   it('says nothing about a phase that is not in the text', () => {
     expect(locateNodes(JSON.stringify(CHAIN, null, 2), ['nope'])).toEqual({})
+  })
+})
+
+const reveal = (text: string, path: (string | number)[]) => {
+  const range = locateTransition(text, path)
+  return range ? text.slice(range[0], range[1]) : null
+}
+
+describe('locateTransition', () => {
+  const rule = { on: 'TOOL_RESULT', tool: 'lookup', target: 'answer' }
+
+  // What the editor highlights is the text of the rule itself: the braces of
+  // the object and everything inside, whatever the author's formatting.
+  it.each([
+    ['authored', JSON.stringify(CHAIN, null, 2)],
+    ['minified', JSON.stringify(CHAIN)],
+    ['tab-indented', JSON.stringify(CHAIN, null, '\t')],
+    ['with loose spacing', JSON.stringify(CHAIN, null, 2).replace(/: /g, ' :  ').replace(/,\n/g, ' ,\n\n')],
+  ])('reveals a rule in %s text', (_case, text) => {
+    const revealed = reveal(text, ['nodes', 'welcome', 'transitions', 0])
+    expect(JSON.parse(revealed ?? 'null')).toEqual(rule)
+    expect(revealed?.startsWith('{')).toBe(true)
+    expect(revealed?.endsWith('}')).toBe(true)
+  })
+
+  it('does not depend on key order', () => {
+    const text = `{"nodes": {"b": {"transitions": [{"target": "a"}]}, "welcome": {"transitions": [{"target": "x"}, ${JSON.stringify(rule)}], "instruction": "Hi"}}, "global": {}}`
+    expect(JSON.parse(reveal(text, ['nodes', 'welcome', 'transitions', 1]) ?? 'null')).toEqual(rule)
+    expect(reveal(text, ['nodes', 'b', 'transitions', 0])).toBe('{"target": "a"}')
+  })
+
+  it('is not fooled by braces, brackets, commas, quotes or key names inside strings', () => {
+    const tricky = { instruction: 'Say "}" then ], and "nodes": {', target: 'a' }
+    const text = JSON.stringify(
+      { nodes: { first: { instruction: '{"transitions": [', transitions: [tricky, rule] } } },
+      null,
+      2,
+    )
+    expect(JSON.parse(reveal(text, ['nodes', 'first', 'transitions', 0]) ?? 'null')).toEqual(tricky)
+    expect(JSON.parse(reveal(text, ['nodes', 'first', 'transitions', 1]) ?? 'null')).toEqual(rule)
+  })
+
+  it('gives identical rules distinct ranges', () => {
+    const text = JSON.stringify({ nodes: { a: { transitions: [rule, rule, rule] } } }, null, 2)
+    const ranges = [0, 1, 2].map((n) => locateTransition(text, ['nodes', 'a', 'transitions', n]))
+    expect(ranges.every((range) => range !== null)).toBe(true)
+    const [first, second, third] = ranges as [number, number][]
+    expect(first[1]).toBeLessThan(second[0])
+    expect(second[1]).toBeLessThan(third[0])
+    expect(text.slice(...second)).toBe(text.slice(...first))
+  })
+
+  it('reveals a global rule and the two global targets', () => {
+    const text = JSON.stringify(
+      { global: { transitions: [rule], fallbackTarget: 'goodbye', closingTarget: 'answer' }, nodes: {} },
+      null,
+      2,
+    )
+    expect(JSON.parse(reveal(text, ['global', 'transitions', 0]) ?? 'null')).toEqual(rule)
+    expect(reveal(text, ['global', 'fallbackTarget'])).toBe('"fallbackTarget": "goodbye"')
+    expect(reveal(text, ['global', 'closingTarget'])).toBe('"closingTarget": "answer"')
+  })
+
+  it('says nothing about a path that is not in the text', () => {
+    const text = JSON.stringify(CHAIN, null, 2)
+    expect(locateTransition(text, ['nodes', 'nope', 'transitions', 0])).toBeNull()
+    expect(locateTransition(text, ['nodes', 'welcome', 'transitions', 5])).toBeNull()
+    expect(locateTransition(text, ['nodes', 'welcome', 'instruction', 0])).toBeNull()
+    expect(locateTransition(text, ['global', 'closingTarget'])).toBeNull()
   })
 })
 

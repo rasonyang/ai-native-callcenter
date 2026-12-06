@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/aicall"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/transcript"
@@ -188,16 +191,18 @@ func TestAnUnknownProviderNameIsAStartupFailure(t *testing.T) {
 	if _, err := voiceProfile(config.Config{Provider: "nonesuch"}); err == nil {
 		t.Error("an unknown provider name was accepted")
 	}
-	// A deployment left over from the removed engine is refused with the
-	// values that do run, not started broken.
-	_, err := voiceProfile(config.Config{Provider: "gemini"})
+	// The refusal names every value that does run, gemini included.
+	_, err := voiceProfile(config.Config{Provider: "nonesuch"})
 	if err == nil {
-		t.Fatal("the removed provider gemini was accepted")
+		t.Fatal("an unknown provider name was accepted")
 	}
-	for _, name := range []string{"openai", "qwen", "gateway", "doubao"} {
+	for _, name := range []string{"openai", "grok", "qwen", "gateway", "doubao", "gemini"} {
 		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal for gemini does not name %q: %v", name, err)
+			t.Errorf("the refusal does not name %q: %v", name, err)
 		}
+	}
+	if gem, err := voiceProfile(config.Config{Provider: "gemini"}); err != nil || gem.Name != "gemini" || gem.APIKeyEnv != "GEMINI_API_KEY" {
+		t.Errorf("gemini resolved to %+v, %v", gem, err)
 	}
 	profile, err := voiceProfile(config.Config{
 		Provider: "openai", ProviderEndpoint: "wss://gateway.internal/realtime",
@@ -219,7 +224,7 @@ func TestAnUnknownProviderNameIsAStartupFailure(t *testing.T) {
 // be the first thing to notice.
 func TestTheProviderNameChoosesTheClient(t *testing.T) {
 	for _, keyEnv := range []string{
-		"OPENAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY", "XAI_API_KEY",
+		"OPENAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY",
 	} {
 		t.Setenv(keyEnv, "not-a-real-key")
 	}
@@ -229,6 +234,7 @@ func TestTheProviderNameChoosesTheClient(t *testing.T) {
 		want    provider.VoiceSession
 	}{
 		{provider.DoubaoProfile(), (*doubao.Session)(nil)},
+		{provider.GeminiProfile(), (*gemini.Session)(nil)},
 		{provider.OpenAIProfile(), (*provider.Realtime)(nil)},
 		{provider.QwenProfile(), (*provider.Realtime)(nil)},
 		{provider.GrokProfile(), (*provider.Realtime)(nil)},
@@ -290,12 +296,12 @@ func TestTheQuotaSummarySaysEachLimitWithItsPeriod(t *testing.T) {
 // none of its own, or each start would count twice; the orchestrator is wired
 // to the same meter the sessions report their tokens and refusals to.
 func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
-	for _, keyEnv := range []string{"ALIYUN_API_KEY", "DOUBAO_API_KEY"} {
+	for _, keyEnv := range []string{"ALIYUN_API_KEY", "DOUBAO_API_KEY", "GEMINI_API_KEY"} {
 		t.Setenv(keyEnv, "not-a-real-key")
 	}
 	meter := ratemeter.New(nil, ratemeter.Config{})
 	sessions := voiceSessions(meter)
-	for _, profile := range []provider.Profile{provider.QwenProfile(), provider.DoubaoProfile()} {
+	for _, profile := range []provider.Profile{provider.QwenProfile(), provider.DoubaoProfile(), provider.GeminiProfile()} {
 		if _, err := sessions(profile, nil); err != nil {
 			t.Fatalf("%s: %v", profile.Name, err)
 		}
@@ -304,7 +310,7 @@ func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
 		t.Errorf("the factory counted %d starts on the meter, want none: the orchestrator counts them", got)
 	}
 	cfg := botConfig(botUAS(config.Config{}, nil), nil, nil, nil, nil, nil, nil, provider.Profile{},
-		nil, nil, nil, nil, nil, false, 0, 0, 0, "", false, "", phonenum.FormE164, meter)
+		nil, nil, nil, nil, nil, false, 0, 0, 0, 0, "", false, "", phonenum.FormE164, meter, nil)
 	if cfg.SessionStarts != aicall.SessionStarts(meter) {
 		t.Errorf("the orchestrator counts starts on %v, want the process's meter", cfg.SessionStarts)
 	}
@@ -320,7 +326,7 @@ func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
 // has nothing to be told.
 func TestAMissingProviderKeyIsReportedByTheNameItsClientReads(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen, provider.NameGateway, provider.NameDoubao} {
+	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen, provider.NameGateway, provider.NameDoubao, provider.NameGemini} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			profile, err := provider.ProfileFor(name, provider.Override{})
@@ -357,10 +363,10 @@ func TestAMissingProviderKeyIsReportedByTheNameItsClientReads(t *testing.T) {
 	}
 }
 
-// A deployment left over from the removed Gemini provider names it in .env (with
-// its key still set) or in the real environment. Neither may crash the loader:
-// both come out as the same refusal at startup, naming the values that run.
-func TestAGeminiDeploymentIsRefusedWithTheAcceptedValuesFromEnvOrDotEnv(t *testing.T) {
+// A deployment names gemini in .env (with its key) or in the real environment.
+// Both load the same name, and both resolve to the profile whose credential is
+// GEMINI_API_KEY.
+func TestAGeminiDeploymentIsSelectedFromEnvOrDotEnv(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T)
@@ -391,14 +397,12 @@ func TestAGeminiDeploymentIsRefusedWithTheAcceptedValuesFromEnvOrDotEnv(t *testi
 			if cfg.Provider != "gemini" {
 				t.Fatalf("Provider = %q, want gemini", cfg.Provider)
 			}
-			_, err = voiceProfile(cfg)
-			if err == nil {
-				t.Fatal("the removed provider gemini was accepted")
+			profile, err := voiceProfile(cfg)
+			if err != nil {
+				t.Fatalf("gemini was refused: %v", err)
 			}
-			for _, name := range []string{"openai", "qwen", "gateway", "doubao"} {
-				if !strings.Contains(err.Error(), name) {
-					t.Errorf("the refusal does not name %q: %v", name, err)
-				}
+			if profile.Name != "gemini" || profile.APIKeyEnv != "GEMINI_API_KEY" {
+				t.Errorf("profile = %s with key %q", profile.Name, profile.APIKeyEnv)
 			}
 		})
 	}
@@ -441,6 +445,111 @@ func TestTheWrapUpDraftIsInertUnlessEverythingItNeedsIsConfigured(t *testing.T) 
 		got := wrapUpDrafter(cfg, nil, nil, c.getenv, log)
 		if (got != nil) != c.want {
 			t.Errorf("%s: drafter present = %v, want %v", c.name, got != nil, c.want)
+		}
+	}
+}
+
+// The lead judge judges only when every part of it is there: the feature on,
+// the text model configured with a key, and the caller's words transcribed by
+// the conversation session. Live transcription of the human phase is not one
+// of them. Anything less still builds a service, which only settles deadlines.
+func TestTheLeadJudgeJudgesOnlyWhenEverythingItNeedsIsConfigured(t *testing.T) {
+	on := config.Config{
+		TextLLMEndpoint: "https://llm.example/v1", TextLLMModel: "m",
+		TextLLMTimeout: time.Second, TextLLMContextChars: 8000,
+		IsLeadJudgeEnabled: true, LeadJudgeIntents: []string{"HIGH"},
+	}
+	withKey := func(k string) string {
+		if k == "TEXT_LLM_API_KEY" {
+			return "secret"
+		}
+		return ""
+	}
+	noKey := func(string) string { return "" }
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	cases := []struct {
+		name   string
+		mutate func(c *config.Config)
+		getenv func(string) string
+		want   bool
+	}{
+		{"everything configured", func(*config.Config) {}, withKey, true},
+		{"live transcription off is not needed", func(c *config.Config) { c.IsTranscriptionEnabled = false }, withKey, true},
+		{"a caller transcription model named", func(c *config.Config) { c.ProviderTranscribeModel = "gummy" }, withKey, true},
+		{"no endpoint", func(c *config.Config) { c.TextLLMEndpoint = "" }, withKey, false},
+		{"no model", func(c *config.Config) { c.TextLLMModel = "" }, withKey, false},
+		{"no key", func(*config.Config) {}, noKey, false},
+		{"switched off", func(c *config.Config) { c.IsLeadJudgeEnabled = false }, withKey, false},
+		{"caller transcription off", func(c *config.Config) { c.ProviderTranscribeModel = "OFF" }, withKey, false},
+		{"no lead listed", func(c *config.Config) { c.LeadJudgeIntents = nil }, withKey, false},
+	}
+	for _, c := range cases {
+		cfg := on
+		c.mutate(&cfg)
+		got := leadJudge(cfg, nil, c.getenv, log)
+		if got == nil {
+			t.Fatalf("%s: no service; one that settles deadlines is always built", c.name)
+		}
+		if got.IsJudging() != c.want {
+			t.Errorf("%s: judging = %v, want %v", c.name, got.IsJudging(), c.want)
+		}
+		if !c.want && got.MinDuration() != 0 {
+			t.Errorf("%s: the store would judge long calls (%s)", c.name, got.MinDuration())
+		}
+		if !c.want && got.JudgedIntents() != nil {
+			t.Errorf("%s: the store would owe judgements for %v", c.name, got.JudgedIntents())
+		}
+	}
+}
+
+// The store owes a judgement for exactly the leads AICC_LEAD_JUDGE_INTENTS
+// lists, and the startup line names them. Every value config accepts is a lead
+// a judge can read.
+func TestTheLeadJudgeJudgesTheListedIntents(t *testing.T) {
+	withKey := func(k string) string {
+		if k == "TEXT_LLM_API_KEY" {
+			return "secret"
+		}
+		return ""
+	}
+	for _, list := range [][]string{{"HIGH"}, {"MEDIUM"}, {"HIGH", "MEDIUM"}, {"MEDIUM", "HIGH"}} {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, nil))
+		cfg := config.Config{
+			TextLLMEndpoint: "https://llm.example/v1", TextLLMModel: "m",
+			TextLLMTimeout: time.Second, TextLLMContextChars: 8000,
+			IsLeadJudgeEnabled: true, LeadJudgeIntents: list,
+			LeadJudgeMinDuration: 20 * time.Second, LeadJudgeMaxConcurrent: 3,
+		}
+		svc := leadJudge(cfg, nil, withKey, log)
+		if svc.MinDuration() != 20*time.Second {
+			t.Errorf("%v: the store would judge calls of %s, want 20s", list, svc.MinDuration())
+		}
+		got := svc.JudgedIntents()
+		want := leadJudgeIntents(list)
+		if !slices.Equal(got, want) {
+			t.Errorf("%v: judged %v, want %v", list, got, want)
+		}
+		for _, lead := range campaign.AllLeadIntents() {
+			if got.IsJudged(lead) != slices.Contains(list, string(lead)) {
+				t.Errorf("%v: IsJudged(%s) = %v", list, lead, got.IsJudged(lead))
+			}
+		}
+		if line := buf.String(); !strings.Contains(line, "campaign leads are judged") ||
+			!strings.Contains(line, "intents="+strings.Join(list, ",")) ||
+			!strings.Contains(line, "minDuration=20s") || !strings.Contains(line, "maxConcurrent=3") {
+			t.Errorf("%v: the startup line does not name the intents, the minimum duration and the concurrency:\n%s", list, line)
+		}
+	}
+	for _, v := range config.LeadJudgeableIntents() {
+		if !campaign.IsLeadJudgeable(campaign.LeadIntent(v)) {
+			t.Errorf("config accepts %q, which no judge reads", v)
+		}
+	}
+	for _, lead := range campaign.AllLeadIntents() {
+		if campaign.IsLeadJudgeable(lead) && !slices.Contains(config.LeadJudgeableIntents(), string(lead)) {
+			t.Errorf("config refuses %s, which a judge reads", lead)
 		}
 	}
 }

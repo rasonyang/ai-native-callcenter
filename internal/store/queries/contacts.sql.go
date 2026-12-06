@@ -126,7 +126,7 @@ WHERE ($1::text = '' OR c.phone_number = $1)
        OR c.phone_number ILIKE '%' || $2 || '%'
        OR c.name ILIKE '%' || $2 || '%'
        OR c.company ILIKE '%' || $2 || '%')
-ORDER BY c.updated_at DESC
+ORDER BY c.updated_at DESC, c.id DESC
 LIMIT $4 OFFSET $3
 `
 

@@ -82,10 +82,10 @@ WHERE c.id = v.id AND c.status = 'ACTIVE'
 -- How many times each number was dialled in its local day, for the daily dial
 -- cap: the numbers and the start of each one's day (its contact's zone) come as
 -- two parallel arrays. A dial is a campaign attempt in flight or whose outcome
--- spent a budget (uncounted_outcomes lists the ones that did not: a DNC skip, a
--- bad number), from any campaign, plus an ad-hoc outbound call (a CDR with no
--- campaign) whose canonical callee is the number. A number on the list of test
--- numbers has no row: it is never capped.
+-- counts (uncounted_outcomes lists the ones that do not: a DNC skip, a bad
+-- number, a line's refusal), from any campaign, plus an ad-hoc outbound call
+-- (a CDR with no campaign) whose canonical callee is the number. A number on
+-- the list of test numbers has no row: it is never capped.
 -- name: DialsTodayByNumber :many
 SELECT v.number_e164::text AS number_e164, v.day_start::timestamptz AS day_start,
        ((SELECT count(*) FROM campaign_attempts a
@@ -232,6 +232,59 @@ WHERE campaign_id = sqlc.arg('campaign_id') AND state = 'FINISHED'
   AND finished_at >= sqlc.arg('since')::timestamptz
 ORDER BY finished_at DESC, id DESC
 LIMIT sqlc.arg('row_limit');
+
+-- The facts the carrier-refusal breaker reads of a campaign's finished attempts
+-- since a time, newest first (#804): which contact, how it ended, and whether
+-- the contact had an earlier attempt the carrier refused as well (any time in
+-- the campaign, not only since the run began). The limit is on rows, and the
+-- breaker skips some, so the caller asks for more than the count it judges.
+-- name: RecentAttemptFactsSince :many
+SELECT a.id AS attempt_id, a.campaign_contact_id AS contact_id, a.outcome, a.hangup_cause,
+       (c.last_attempt_id IS NOT DISTINCT FROM a.id) AS is_latest,
+       EXISTS (SELECT 1 FROM campaign_attempts b
+               WHERE b.campaign_contact_id = a.campaign_contact_id AND b.id <> a.id
+                 AND b.state = 'FINISHED' AND b.outcome = 'INVALID_NUMBER'
+                 AND b.hangup_cause = ANY(sqlc.arg('refusal_causes')::text[])
+                 AND (b.started_at, b.id) < (a.started_at, a.id)) AS had_earlier_refusal
+FROM campaign_attempts a
+JOIN campaign_contacts c ON c.id = a.campaign_contact_id
+WHERE a.campaign_id = sqlc.arg('campaign_id') AND a.state = 'FINISHED'
+  AND a.finished_at >= sqlc.arg('since')::timestamptz
+ORDER BY a.finished_at DESC, a.id DESC
+LIMIT sqlc.arg('row_limit');
+
+-- The contacts a carrier-refusal pause puts back (#804): the INVALID_NUMBER
+-- contacts whose latest attempt is one of the counted ones, due at once. attempts and system_failures are
+-- untouched (the refusal spent no budget); last_outcome, last_attempt_id and
+-- last_call_id stay as history. retry_at is NULL (no policy time) and neither
+-- hold is set, as for a contact never tried.
+-- name: ReviveRefusedContacts :execrows
+UPDATE campaign_contacts
+SET status = 'ACTIVE', next_attempt_at = sqlc.arg('now')::timestamptz, retry_at = NULL,
+    is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
+WHERE campaign_id = sqlc.arg('campaign_id') AND last_attempt_id = ANY(sqlc.arg('attempt_ids')::uuid[])
+  AND status = 'INVALID_NUMBER';
+
+-- The same for one attempt that finished after the pause: a late finisher.
+-- One statement, so the campaign's state, the attempt and the contact are read
+-- together: the campaign is PAUSED for CARRIER_REFUSED_NUMBERS now, the attempt
+-- is the contact's latest and a carrier refusal, and it is the contact's first.
+-- name: ReviveLateRefusal :execrows
+UPDATE campaign_contacts c
+SET status = 'ACTIVE', next_attempt_at = sqlc.arg('now')::timestamptz, retry_at = NULL,
+    is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
+FROM campaigns ca, campaign_attempts a
+WHERE c.id = sqlc.arg('contact_id') AND c.status = 'INVALID_NUMBER'
+  AND c.last_attempt_id = sqlc.arg('attempt_id')
+  AND ca.id = c.campaign_id AND ca.status = 'PAUSED' AND ca.pause_reason = 'CARRIER_REFUSED_NUMBERS'
+  AND a.id = sqlc.arg('attempt_id') AND a.campaign_contact_id = c.id
+  AND a.state = 'FINISHED' AND a.outcome = 'INVALID_NUMBER'
+  AND a.hangup_cause = ANY(sqlc.arg('refusal_causes')::text[])
+  AND NOT EXISTS (SELECT 1 FROM campaign_attempts b
+                  WHERE b.campaign_contact_id = c.id AND b.id <> a.id
+                    AND b.state = 'FINISHED' AND b.outcome = 'INVALID_NUMBER'
+                    AND b.hangup_cause = ANY(sqlc.arg('refusal_causes')::text[])
+                    AND (b.started_at, b.id) < (a.started_at, a.id));
 
 -- An attempt's number_e164 is its contact's, copied when it is written and
 -- never changed (a contact's number is its identity in the campaign), so the

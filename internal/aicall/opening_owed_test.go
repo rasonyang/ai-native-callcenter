@@ -288,8 +288,8 @@ func TestAProviderCutBeforeAnyAudioOpensACutOverTheOpening(t *testing.T) {
 // A greeting over an ordinary turn (not the opening) is words.
 func TestAGreetingOverAnotherTurnIsNotJudgedAsOne(t *testing.T) {
 	r := newOpeningRig(t)
-	r.started() // turn 1: the opening
-	r.ended()
+	r.openingPlayed()
+
 	r.botSpeaksUntilCut(t, "u1") // turn 2
 	r.started()
 	r.toolCall("fc_1", "classify", `{"value":"agree"}`)
@@ -583,4 +583,13 @@ func TestTheOpeningIsNoLongerOwedAfterWordsOrAFullyHeardReply(t *testing.T) {
 			t.Error("a muted turn cleared the owed opening")
 		}
 	})
+}
+
+// openingPlayed is the call's first turn, the opening, made and heard in full:
+// a turn of audible frames. A turn that queues none has played nothing and is
+// said again (#798).
+func (r *openingRig) openingPlayed() {
+	r.started()
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(160 * 50)}
+	r.ended()
 }

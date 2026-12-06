@@ -105,6 +105,13 @@ func (e *wireError) EventMessage() string { return e.Message }
 
 // sendEvent encodes one outbound event and writes it.
 func (r *Realtime) sendEvent(payload any) error {
+	if frame, ok := payload.(map[string]any); ok && frame["type"] == "conversation.item.delete" {
+		// Gone from the conversation as far as the next request is concerned,
+		// before the provider's acknowledgement arrives.
+		if id, _ := frame["item_id"].(string); id != "" {
+			r.forgetUserItem(id)
+		}
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode outbound event: %w", err)

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/docs"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -63,6 +64,7 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 	defer srv.Close()
 
 	flowID, queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	campaignID := uuid.Must(uuid.NewV7())
 	started := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	cdr := store.CDR{
 		CallID: uuid.Must(uuid.NewV7()), StartedAt: started,
@@ -76,6 +78,11 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 		HasRecording: true,
 		UserData:     map[string]any{"botReason": "SESSION_LIMIT"},
 		Legs:         []store.Leg{{Kind: "BOT", Label: "bot", DurationSec: 30}},
+		// A campaign call's judged lead rides on the CDR too.
+		// A verdict that could not be reached carries its cause (the reason
+		// is absent then, as the contract says).
+		CampaignID: &campaignID, LeadIntent: campaign.LeadHigh, DeclaredLeadIntent: campaign.LeadHigh,
+		LeadVerdict: campaign.VerdictNotJudged, LeadVerdictCause: campaign.CauseRateLimited,
 	}
 	payload, err := json.Marshal(cdr)
 	if err != nil {

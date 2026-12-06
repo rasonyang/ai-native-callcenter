@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -31,6 +33,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if low, high, err := c.QueuePool(); err != nil || low != 7000 || high != 7999 {
 		t.Errorf("QueuePool() = %d, %d, %v — want the documented 7000-7999", low, high, err)
+	}
+	if c.BotSilenceLimit != 30*time.Second {
+		t.Errorf("BotSilenceLimit = %s, want the documented 30s", c.BotSilenceLimit)
 	}
 	if c.BotRTPDeadTimeout != 5*time.Second || c.BotFirstMediaTimeout != 30*time.Second {
 		t.Errorf("bot media timeouts = %s, %s, want the documented 5s and 30s",
@@ -218,6 +223,70 @@ func TestBotNoInputTimeout(t *testing.T) {
 	}
 }
 
+// AICC_BOT_SILENCE_LIMIT (#798): unset, 30s or the dead-air timeout plus 22s
+// when that is longer; a set value longer than the dead-air timeout plus the
+// slowest tool and shorter than the bot's maximum; never off.
+func TestBotSilenceLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		limit   *string
+		noInput string
+		maxCall string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "unset is 30s", want: 30 * time.Second},
+		{name: "unset follows a longer dead-air timeout", noInput: "25s", want: 47 * time.Second},
+		{name: "unset is not held under a short maximum", noInput: "60s", maxCall: "60s", want: 82 * time.Second},
+		{name: "empty is unset", limit: ptrTo(""), want: 30 * time.Second},
+		{name: "a value", limit: ptrTo("45s"), want: 45 * time.Second},
+		{name: "just above the dead-air timeout and a tool", limit: ptrTo("19s"), want: 19 * time.Second},
+		{name: "equal to the dead-air timeout and a tool is refused", limit: ptrTo("18s"), wantErr: true},
+		{name: "below it is refused", limit: ptrTo("10s"), wantErr: true},
+		{name: "a longer dead-air timeout raises the floor", limit: ptrTo("30s"), noInput: "25s", wantErr: true},
+		{name: "equal to the bot's maximum is refused", limit: ptrTo("300s"), wantErr: true},
+		{name: "above the bot's maximum is refused", limit: ptrTo("400s"), wantErr: true},
+		{name: "just below the bot's maximum", limit: ptrTo("299s"), want: 299 * time.Second},
+		{name: "a short maximum bounds it", limit: ptrTo("30s"), maxCall: "60s", want: 30 * time.Second},
+		{name: "zero is refused, there is no off", limit: ptrTo("0"), wantErr: true},
+		{name: "negative is refused", limit: ptrTo("-30s"), wantErr: true},
+		{name: "a malformed value is refused, not read as the default", limit: ptrTo("thirty"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.limit == nil {
+				t.Setenv("AICC_BOT_SILENCE_LIMIT", "")
+				os.Unsetenv("AICC_BOT_SILENCE_LIMIT")
+			} else {
+				t.Setenv("AICC_BOT_SILENCE_LIMIT", *tt.limit)
+			}
+			t.Setenv("AICC_BOT_NO_INPUT_TIMEOUT", tt.noInput)
+			t.Setenv("AICC_BOT_MAX_CALL_DURATION", tt.maxCall)
+			c, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "AICC_BOT_SILENCE_LIMIT") {
+					t.Fatalf("Load() error = %v, want one naming the setting", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if c.BotSilenceLimit != tt.want {
+				t.Errorf("got %s, want %s", c.BotSilenceLimit, tt.want)
+			}
+		})
+	}
+}
+
+// The tool allowance the limit must clear is the slowest tool a flow may
+// declare.
+func TestSilenceToolAllowanceIsTheSlowestTool(t *testing.T) {
+	if SilenceToolAllowance != time.Duration(flow.MaxToolTimeoutMs)*time.Millisecond {
+		t.Errorf("SilenceToolAllowance = %s, want flow.MaxToolTimeoutMs", SilenceToolAllowance)
+	}
+}
+
 // The two maximum call durations (#637) follow the dead-air timeout's rules:
 // unset is the default, the bounds are inclusive, there is no off, and a
 // value outside the range or not a duration stops the application at startup,
@@ -283,6 +352,53 @@ func TestMaxCallDurations(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// AICC_PROVIDER_DIAL_TIMEOUT (#240): unset is today's 3s, the bounds are
+// inclusive, and a value outside them or not a duration stops the application
+// at startup, naming the setting.
+func TestProviderDialTimeout(t *testing.T) {
+	const key = "AICC_PROVIDER_DIAL_TIMEOUT"
+	tests := []struct {
+		name    string
+		value   *string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "unset is 3s", want: 3 * time.Second},
+		{name: "empty is unset", value: ptrTo(""), want: 3 * time.Second},
+		{name: "a value", value: ptrTo("6s"), want: 6 * time.Second},
+		{name: "the lower bound", value: ptrTo("1s"), want: time.Second},
+		{name: "the upper bound", value: ptrTo("15s"), want: 15 * time.Second},
+		{name: "below the bound is refused", value: ptrTo("999ms"), wantErr: true},
+		{name: "above the bound is refused", value: ptrTo("15001ms"), wantErr: true},
+		{name: "zero is refused, there is no off", value: ptrTo("0"), wantErr: true},
+		{name: "negative is refused", value: ptrTo("-3s"), wantErr: true},
+		{name: "a malformed value is refused, not read as the default", value: ptrTo("6"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.value == nil {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			} else {
+				t.Setenv(key, *tt.value)
+			}
+			c, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), key) {
+					t.Fatalf("Load() error = %v, want one naming the setting", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if c.ProviderDialTimeout != tt.want {
+				t.Errorf("got %s, want %s", c.ProviderDialTimeout, tt.want)
+			}
+		})
 	}
 }
 
@@ -530,14 +646,23 @@ func TestValidate(t *testing.T) {
 			if tt.cfg.BotMaxCallDuration == 0 {
 				tt.cfg.BotMaxCallDuration = DefaultBotMaxCallDuration
 			}
+			if tt.cfg.BotSilenceLimit == 0 {
+				tt.cfg.BotSilenceLimit = DefaultBotSilenceLimit
+			}
 			if tt.cfg.AgentMaxCallDuration == 0 {
 				tt.cfg.AgentMaxCallDuration = DefaultAgentMaxCallDuration
+			}
+			if tt.cfg.ProviderDialTimeout == 0 {
+				tt.cfg.ProviderDialTimeout = DefaultProviderDialTimeout
 			}
 			if tt.cfg.BotMaxCalls == 0 {
 				tt.cfg.BotMaxCalls = 220
 			}
 			if tt.cfg.TrunkBreakerCount == 0 {
 				tt.cfg.TrunkBreakerCount = DefaultTrunkBreakerCount
+			}
+			if tt.cfg.CarrierRefusalBreakerCount == 0 {
+				tt.cfg.CarrierRefusalBreakerCount = DefaultCarrierRefusalBreakerCount
 			}
 			if tt.cfg.ProviderBreakerCount == 0 {
 				tt.cfg.ProviderBreakerCount = DefaultProviderBreakerCount
@@ -604,7 +729,7 @@ func TestTheTextModelIsOffByDefaultAndChecksItsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.TextLLMEndpoint != "" || c.TextLLMModel != "" || c.TextLLMTimeout != 20*time.Second ||
-		c.TextLLMContextChars != 24000 || !c.IsWrapUpDraftEnabled {
+		c.TextLLMContextChars != 24000 || !c.IsWrapUpDraftEnabled || !c.IsLeadJudgeEnabled {
 		t.Errorf("defaults = %+v, want the ones .env.example documents", c)
 	}
 

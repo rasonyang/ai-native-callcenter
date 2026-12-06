@@ -16,6 +16,7 @@ const CAMPAIGN_ID = '0199f3a2-7c41-7d22-9b1e-5a2f4c8d1e07'
 
 const campaign = { id: CAMPAIGN_ID, name: 'Renewal wave 1' } as Campaign
 
+/** A summary as the server sends it: every outcome in the contract's order, MACHINE_ANSWERED last. */
 function summary(): CampaignOutcomeSummary {
   return {
     campaignId: CAMPAIGN_ID,
@@ -24,16 +25,18 @@ function summary(): CampaignOutcomeSummary {
       { outcome: 'OVERFLOW', count: 46 }, { outcome: 'NO_ANSWER', count: 925 },
       { outcome: 'BUSY', count: 420 }, { outcome: 'REJECTED', count: 160 },
       { outcome: 'UNKNOWN', count: 45 }, { outcome: 'TRANSIENT', count: 101 },
+      { outcome: 'LINE_REJECTED', count: 77 },
       { outcome: 'ORIGINATE_FAILED', count: 59 }, { outcome: 'INVALID_NUMBER', count: 30 },
-      { outcome: 'DNC_SKIPPED', count: 0 },
+      { outcome: 'DNC_SKIPPED', count: 0 }, { outcome: 'MACHINE_ANSWERED', count: 58 },
     ],
     contactsByLastOutcome: [
       { outcome: 'ANSWERED', count: 317 }, { outcome: 'BOT_FAILED', count: 113 },
       { outcome: 'OVERFLOW', count: 46 }, { outcome: 'NO_ANSWER', count: 140 },
       { outcome: 'BUSY', count: 60 }, { outcome: 'REJECTED', count: 25 },
       { outcome: 'UNKNOWN', count: 6 }, { outcome: 'TRANSIENT', count: 9 },
+      { outcome: 'LINE_REJECTED', count: 11 },
       { outcome: 'ORIGINATE_FAILED', count: 4 }, { outcome: 'INVALID_NUMBER', count: 30 },
-      { outcome: 'DNC_SKIPPED', count: 0 },
+      { outcome: 'DNC_SKIPPED', count: 0 }, { outcome: 'MACHINE_ANSWERED', count: 41 },
     ],
     contactsByLeadIntent: [
       { leadIntent: 'HIGH', count: 30 }, { leadIntent: 'MEDIUM', count: 50 },
@@ -81,13 +84,23 @@ describe('the outcome tab of a campaign', () => {
     expect(row(heading, i18n.t('campaign.outcomes.ANSWERED'))).toEqual(['Answered', '320', '317'])
     expect(row(heading, i18n.t('campaign.outcomes.BOT_FAILED'))).toEqual(['Bot failed', '113', '113'])
     expect(row(heading, i18n.t('campaign.outcomes.DNC_SKIPPED'))).toEqual(['Skipped (do not call)', '0', '0'])
-    expect(row(heading, i18n.t('campaign.summary.total'))).toEqual(['Total', '2219', '750'])
-    // Eleven outcomes and the total, in the contract's order.
+    // A line's refusals have a row of their own, apart from the callees who
+    // declined.
+    expect(row(heading, i18n.t('campaign.outcomes.REJECTED'))).toEqual(['Rejected', '160', '25'])
+    expect(row(heading, i18n.t('campaign.outcomes.LINE_REJECTED'))).toEqual(['Line rejected', '77', '11'])
+    // A call a machine answered has a row of its own, apart from the customers
+    // who answered, and counts in the totals as any answered call does.
+    expect(row(heading, i18n.t('campaign.outcomes.MACHINE_ANSWERED'))).toEqual(['Machine answered', '58', '41'])
+    expect(row(heading, i18n.t('campaign.summary.total'))).toEqual(['Total', '2354', '802'])
+    // Thirteen outcomes and the total, in the console's order, not the
+    // contract's: the answered ones first, the machine's right after the
+    // customer's although the server sends it last, then the rest as sent.
     const section = screen.getByRole('heading', { name: heading }).closest('section') as HTMLElement
     const firstCells = within(section).getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent)
     expect(firstCells).toEqual([
-      'Answered', 'Bot failed', 'Dropped at capacity', 'No answer', 'Busy', 'Rejected', 'Unknown',
-      'Network error', 'Could not place', 'Invalid number', 'Skipped (do not call)', 'Total',
+      'Answered', 'Machine answered', 'Bot failed', 'Dropped at capacity', 'No answer', 'Busy', 'Rejected',
+      'Unknown', 'Network error', 'Line rejected', 'Could not place', 'Not in service or bad number', 'Skipped (do not call)',
+      'Total',
     ])
   })
 
@@ -109,6 +122,19 @@ describe('the outcome tab of a campaign', () => {
     expect(row(callbacks, i18n.t('callbacks.statuses.DONE'))).toEqual(['Done', '6'])
     expect(row(callbacks, i18n.t('callbacks.statuses.DISMISSED'))).toEqual(['Dismissed', '4'])
     expect(row(callbacks, i18n.t('campaign.summary.total'))).toEqual(['Total', '30'])
+  })
+
+  it('names a machine-answered row in Chinese too', async () => {
+    await i18n.changeLanguage('zh')
+    try {
+      const { unmount } = render(summary)
+      const heading = i18n.t('campaign.summary.byOutcome')
+      await screen.findByRole('heading', { name: heading })
+      expect(row(heading, '机器接听')).toEqual(['机器接听', '58', '41'])
+      unmount()
+    } finally {
+      await i18n.changeLanguage('en')
+    }
   })
 
   it('says why when the summary cannot be read', async () => {

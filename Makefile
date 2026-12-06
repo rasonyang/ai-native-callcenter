@@ -35,8 +35,18 @@ stack-config: ## Validate the stack's compose files: the base, each overlay, and
 	  for r in "" "$$rel"; do \
 	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os}"; \
 	    docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} config -q; \
+	    docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} config --format json | python3 scripts/stack-volumes-check.py; \
+	    echo "compose config: $(STACK)$${r:+ + release}$${os:+ + $$os} + deploy/compose.carrier.yml"; \
+	    PSTN_GATEWAY_HOST=203.0.113.9 PSTN_GATEWAY_PORT=5060 \
+	      docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} -f deploy/compose.carrier.yml config -q; \
+	    PSTN_GATEWAY_HOST=203.0.113.9 PSTN_GATEWAY_PORT=5060 \
+	      docker compose -f $(STACK) $${r:+-f "$$r"} $${os:+-f "$$os"} -f deploy/compose.carrier.yml config --format json | python3 scripts/stack-volumes-check.py; \
 	  done; \
-	done
+	done; \
+	echo "compose config: the carrier overlay without PSTN_GATEWAY_HOST must be refused"; \
+	if docker compose -f $(STACK) -f deploy/compose.carrier.yml config -q 2>/dev/null; then \
+	  echo "stack-config: compose.carrier.yml was accepted without PSTN_GATEWAY_HOST" >&2; exit 1; \
+	fi
 
 .PHONY: installer-check
 installer-check: ## Check the one-line installer: shellcheck, its unit tests, the compose files, a dry release bundle
@@ -51,7 +61,12 @@ installer-check: ## Check the one-line installer: shellcheck, its unit tests, th
 	trap 'rm -rf "$$out"' EXIT; \
 	scripts/release-bundle.sh v0.0.0-check "$$out"; \
 	cd "$$out"; \
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi; \
+	list=$$(tar -tzf aicc-deploy-v0.0.0-check.tar.gz); \
+	for f in compose.carrier.yml freeswitch/examples/pstn_gateway.xml freeswitch/examples/00_pstn_gateway.xml; do \
+	  echo "$$list" | grep -qx "./$$f" || { echo "installer-check: the bundle does not hold $$f" >&2; exit 1; }; \
+	  echo "bundle holds $$f"; \
+	done
 
 .PHONY: stack-down
 stack-down: ## Stop the stack (add ARGS=-v to discard its data)
@@ -85,6 +100,10 @@ e2e-frequency: ## Run the test-number case (two campaigns in a row on a listed n
 e2e-dailycap: ## Run the daily dial cap case (one number dialled to the cap of 3, no further) in an application start with that cap
 	deploy/e2e/e2e.sh dailycap
 
+.PHONY: e2e-refusedrun
+e2e-refusedrun: ## Run the carrier-refusal breaker case (a callee that 404s the first numbers pauses the campaign; a resume dials them again) in an application start with the breaker at 3
+	deploy/e2e/e2e.sh refusedrun
+
 .PHONY: e2e-carrier-timeout
 e2e-carrier-timeout: ## Run the carrier's 408 case (a ringing callee that answers 408 after 25 s) in a campaign of its own with the default 2 h NO_ANSWER interval
 	deploy/e2e/e2e.sh carrier-timeout
@@ -92,6 +111,10 @@ e2e-carrier-timeout: ## Run the carrier's 408 case (a ringing callee that answer
 .PHONY: e2e-callerfirst
 e2e-callerfirst: ## Run the caller-first case (AI outbound calls that listen to the callee's greeting before they open) in the end-to-end environment
 	deploy/e2e/e2e.sh callerfirst
+
+.PHONY: e2e-assistant
+e2e-assistant: ## Run the call-assistant case (a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it) in the end-to-end environment
+	deploy/e2e/e2e.sh assistant
 
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
@@ -211,6 +234,23 @@ lint: ## Vet Go code and lint the frontend
 	gofmt -l . | grep -v node_modules && exit 1 || true
 	cd $(WEB) && npx oxlint .
 	scripts/check-web-lockfile.sh
+	$(MAKE) changelog-check
+
+.PHONY: changelog-preview
+changelog-preview: ## Print the pending changelog entries assembled from changelog.d/
+	@scripts/changelog.sh preview
+
+.PHONY: changelog-check
+changelog-check: ## Check changelog.d/ fragments and that CHANGELOG.md has no Unreleased section
+	@scripts/changelog.sh check
+
+.PHONY: changelog-test
+changelog-test: ## Unit-test scripts/changelog.sh (shellcheck, then scripts/changelog_test.sh)
+	@command -v shellcheck >/dev/null 2>&1 || { \
+	  echo "changelog-test: shellcheck is not installed (apt-get install shellcheck, or brew install shellcheck)" >&2; \
+	  exit 1; }
+	shellcheck -s sh scripts/changelog.sh scripts/changelog_test.sh
+	sh scripts/changelog_test.sh
 
 .PHONY: web-lock-fix
 web-lock-fix: ## Point web/package-lock.json back at registry.npmjs.org after an install behind a mirror (#525)

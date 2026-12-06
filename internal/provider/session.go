@@ -318,6 +318,12 @@ type Event struct {
 	// turn called a tool instead of saying it and said nothing (Realtime). It
 	// is the same line: whatever marked the first turn (an aside) marks this
 	// one too.
+	//
+	// On EventTypeResponseDone it says the opposite end of the same thing: the
+	// turn that ends here was a line's, called a tool and said nothing, and the
+	// client has already asked for the line again. The next turn's
+	// EventTypeResponseStarted carries IsSpokenLine and IsLineAskedAgain. The
+	// consumer must not ask for the line itself meanwhile.
 	IsLineAskedAgain bool
 	// IsAbandoned says, on EventTypeResponseDone, that the watchdog gave the
 	// response up (Realtime): the provider stopped producing it, or never
@@ -332,4 +338,10 @@ type Event struct {
 	// rather than retried.
 	Err     error
 	IsFatal bool
+	// IsResponseNotMade says, on a non-fatal EventTypeError, that a response
+	// this client asked for will not come: the provider refused the request,
+	// or never created it nor its retry (Realtime, #798). The turn played
+	// nothing, and no ResponseStarted or ResponseDone follows for it, so a
+	// consumer that waits for one to know the caller was answered is told here.
+	IsResponseNotMade bool
 }

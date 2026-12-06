@@ -359,3 +359,46 @@ func TestMeanSquareIsTheLevelOfAFrame(t *testing.T) {
 		}
 	}
 }
+
+// A frame buffer borrowed with GetBytes and returned with PutBytes is the
+// per-frame round trip of the RTP, jitter and uplink paths. It must not
+// allocate: the CI gate fails any benchmark here that reports more than
+// 0 allocs/op. (A test with testing.AllocsPerRun would flake under -race,
+// where sync.Pool drops puts at random.)
+func BenchmarkBufferRoundTrip(b *testing.B) {
+	b.ReportAllocs()
+	PutBytes(GetBytes(FrameSamples))
+	for b.Loop() {
+		PutBytes(GetBytes(FrameSamples))
+	}
+}
+
+// On a call the RTP reader borrows a frame and another goroutine (the jitter
+// buffer, the uplink) returns it, so the get and the put usually run on
+// different Ps. That round trip must not allocate either: sync.Pool takes a
+// spare pointer from another P's pool before it makes a new one (#542).
+func BenchmarkBufferRoundTripAcrossGoroutines(b *testing.B) {
+	b.ReportAllocs()
+	frames := make(chan []byte, 64)
+	// More buffers in the pool than can be in flight, so the loop never
+	// reaches the pool's New.
+	warm := make([][]byte, 2*cap(frames))
+	for i := range warm {
+		warm[i] = GetBytes(FrameSamples)
+	}
+	for _, frame := range warm {
+		PutBytes(frame)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for frame := range frames {
+			PutBytes(frame)
+		}
+	}()
+	for b.Loop() {
+		frames <- GetBytes(FrameSamples)
+	}
+	close(frames)
+	<-done
+}

@@ -278,6 +278,13 @@ func (r *Runtime) CloseAtSessionLimit() string {
 	return r.engine.CloseAtSessionLimit()
 }
 
+// CloseAtAssistantAnswered moves the call to the flow's closing target because
+// a phone's call assistant playing the customer answered it (#743), returning
+// the new phase or an empty string (Engine.CloseAtAssistantAnswered).
+func (r *Runtime) CloseAtAssistantAnswered() string {
+	return r.engine.CloseAtAssistantAnswered()
+}
+
 // ReturnTo puts the call back in a phase a move that never happened on the
 // line took it out of (Engine.ReturnTo). The caller re-pins the standing
 // instructions afterwards.
@@ -555,6 +562,12 @@ func (r *Runtime) ClaimsInterest(name, arguments string) bool {
 	return r.engine.wouldMoveIntoInterest(name, args, map[string]any{"ok": boolAsFlag(err == nil)}, slot, value)
 }
 
+// IsOfferInOpening reports whether the flow declares that its opening line
+// carries the offer (Global.IsOfferInOpening, #715): the application then
+// refuses a call that ClaimsInterest until the caller has heard the opening to
+// its final clause. It reads and changes nothing.
+func (r *Runtime) IsOfferInOpening() bool { return r.engine.Spec().Global.IsOfferInOpening }
+
 // RefuseAsUnheardOffer is the answer to a tool that would record the
 // customer's interest (ClaimsInterest) when the caller's words began before
 // they had heard the opening to its final clause (#612, #598): a callee
@@ -583,6 +596,29 @@ func (r *Runtime) RefuseAsUnheardOffer(name string, isOpeningSaidAgain bool) str
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
 
+// RefuseAsOfferNeverHeard is the answer to a tool that would record the
+// customer's interest on a flow that declares its offer is in the opening
+// (Global.IsOfferInOpening, #715) when the caller has still not heard the
+// opening to its final clause and it cannot be said to them again: it has been
+// said again as often as the rule allows, or the call has left its entry
+// phase. Nothing the caller says can then be an answer to the offer, so the
+// model is told to stop calling the tool on this call and to close it
+// politely; the call ends by the flow's ordinary endings, with no lead. A
+// refusal as a conversation, ok=0, carrying no hint: the reason is the way on,
+// and a phase instruction that asks for the offer's answer would contradict
+// it. It runs nothing and logs nothing; the caller logs the decision.
+func (r *Runtime) RefuseAsOfferNeverHeard(name string) string {
+	reason := "the caller has not heard the opening to the end, and it cannot be said to them again, so " +
+		"they have not heard the offer and nothing they say is an answer to it: " + name +
+		" was not carried out and no interest was recorded. Do not call " + name + " again on this call. " +
+		"Thank them, say goodbye politely and end the call"
+	if r.engine.Lang() == LangZH {
+		reason = "来电者一直没有听完开场白,开场白也不能再说一遍了,对方没有听到完整的内容,说的话都不能当作对它的回答," +
+			"所以没有执行 " + name + ",也没有记录任何意向。这通电话不要再调用 " + name + "。礼貌地感谢对方、道别并结束通话"
+	}
+	return Failed(reason, "").asToolOutput()
+}
+
 // RefuseAsDeclined is the answer to a tool that would record the customer's
 // interest when the caller's words it answered were only a refusal ("不要不要",
 // "no thanks", #612): a refusal as a conversation, ok=0, with the phase's
@@ -596,6 +632,24 @@ func (r *Runtime) RefuseAsDeclined(name string) string {
 	if r.engine.Lang() == LangZH {
 		reason = "来电者刚才说的只是拒绝(如“不要”“不用了”),不是同意,所以没有执行 " + name +
 			"。按对方拒绝来回应;如果你认为对方其实是同意,请对方明确说一下"
+	}
+	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
+}
+
+// RefuseAsMachine is the answer to a tool that would record the customer's
+// interest on a call the application has marked as answered by a machine
+// (#409): the caller side said wording only a voicemail prompt, a phone's call
+// assistant or a carrier announcement says, so nothing on the line is the
+// customer's answer. A refusal as a conversation, ok=0, with the phase's
+// instruction as the way on; nothing runs and no lead is written. It logs
+// nothing.
+func (r *Runtime) RefuseAsMachine(name string) string {
+	reason := "what answered this call is a recording or an automated assistant (a voicemail prompt, " +
+		"a phone's call assistant or a carrier announcement), not the customer, so nothing it says is " +
+		"the customer's answer: " + name + " was not carried out and no interest was recorded"
+	if r.engine.Lang() == LangZH {
+		reason = "接听这通电话的是录音或自动助理(如语音信箱提示、手机的来电助理或运营商的提示音),不是客户本人," +
+			"它说的话不是客户的回答,所以没有执行 " + name + ",也没有记录任何意向"
 	}
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
@@ -1033,15 +1087,31 @@ func (r *Runtime) wrapUpRule() string {
 		"Do not mention the time limit to the caller."
 }
 
+// The labels phasePreamble puts ahead of a phase's instruction: Chinese on a
+// zh call, English on any other. PhasePreambles hands them to the output path,
+// which takes a bot turn that begins with one for internal text (#739).
+const (
+	phasePreambleZH = "当前环节：\n"
+	phasePreambleEN = "Current phase:\n"
+)
+
 // phasePreamble labels an instruction so the model can tell a phase change
 // from ordinary guidance. It names no phase: a node id is an internal name
 // the model has no use for and could repeat to the caller.
 func (r *Runtime) phasePreamble() string {
 	if r.engine.Lang() == LangZH {
-		return "当前环节：\n"
+		return phasePreambleZH
 	}
-	return "Current phase:\n"
+	return phasePreambleEN
 }
+
+// PhasePreambles is every label phasePreamble can put ahead of an instruction,
+// one per language, as written. A model that reads one out is reading its
+// instructions to the caller: the session holds a bot turn whose words begin
+// with one and drops it unheard where the engine's transcript leads its audio,
+// and counts it elsewhere (#739). A new copy each call, so no caller can change
+// the runtime's.
+func PhasePreambles() []string { return []string{phasePreambleZH, phasePreambleEN} }
 
 // recoveryHint tells the model what to do when a backend has failed. Saying
 // nothing would leave it silent on the line.

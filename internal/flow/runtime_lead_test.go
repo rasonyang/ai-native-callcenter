@@ -82,6 +82,7 @@ func TestRecordLeadPassesAValidLeadToTheActionsAndLeavesThePhaseAlone(t *testing
 	t.Parallel()
 	actions := &fakeActions{}
 	r := leadRuntime(t, actions, true, leadFlow)
+	r.OnNoInput() // one silence so far
 	output, moved := r.Dispatch(t.Context(), ToolRecordLead, `{"intent":"high","notes":"  send the offer  "}`)
 	if decodeOutput(t, output)["ok"] != "1" || moved != "" {
 		t.Fatalf("output %s moved %q", output, moved)
@@ -91,6 +92,11 @@ func TestRecordLeadPassesAValidLeadToTheActionsAndLeavesThePhaseAlone(t *testing
 	}
 	if turns, ok := r.Engine().Slots()["turns"]; ok && turns != 0 {
 		t.Errorf("record_lead counted as a turn: %v", turns)
+	}
+	// Bookkeeping, not progress: the run of silence a NO_INPUT rule counts
+	// goes on (docs/flow-authoring.md 5.4).
+	if count := r.Engine().Slots()["noInput.count"]; count != 1 {
+		t.Errorf("noInput.count = %v after record_lead, want the silence still counted", count)
 	}
 }
 

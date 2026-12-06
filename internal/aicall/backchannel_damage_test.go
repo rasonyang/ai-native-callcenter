@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // The damage limits of an engine that cuts by itself (qwen here): the cut has
@@ -480,12 +483,16 @@ func TestABackchannelDoesNotReachTheFlow(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var model *holdModel
+			callID := uuid.Must(uuid.NewV7())
+			var transcripts *fakeTranscripts
 			h := newClaimsHarnessModel(t, provider.OpenAIProfile(), quietFlow, "en", "", quietConfig(),
 				func(m *fakeModel) provider.VoiceSession {
 					model = &holdModel{fakeModel: m}
 					return model
 				}, func(c *claimsHarness) {
 					c.runtime.OnNoInput() // one silence so far: noInput.count is 1
+					c.recorder, transcripts, _ = recorderWithTranscript(t, callID, time.Now())
+					c.actions.recorder = c.recorder
 				})
 			h.leg.holdFrames(40)
 			model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
@@ -495,6 +502,19 @@ func TestABackchannelDoesNotReachTheFlow(t *testing.T) {
 			model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "u1", Text: tt.said, IsFinal: true}
 			waitFor(t, "the utterance to be judged", func() bool {
 				return len(model.answers())+len(model.declines()) == 1
+			})
+			// The turn is asked for before the words reach drive (#718):
+			// closing the session now could drop them. drive records them in
+			// the transcript before the flow hears them, in the same step, so
+			// once they are recorded the flow has heard them or is about to,
+			// and drive returns only after it has.
+			waitFor(t, "the caller's words to reach drive", func() bool {
+				for _, line := range transcripts.get(callID) {
+					if line.Speaker == store.SpeakerCustomer && line.Content["text"] == tt.said {
+						return true
+					}
+				}
+				return false
 			})
 			h.session.Close(t.Context())
 			select {

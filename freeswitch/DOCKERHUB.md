@@ -10,21 +10,25 @@
 
 # rasonyang/freeswitch-aicc
 
-FreeSWITCH **v1.11.3**, built from source for [aicc](https://github.com/rasonyang/ai-native-callcenter), an AI-native call center. The module set, the configuration tree and the Lua scripts inside the image come from that repository; every external dependency — PostgreSQL, S3, the voice bot, the PSTN trunk — is injected at container start through environment variables.
+FreeSWITCH **v1.11.4**, built from source for [aicc](https://github.com/rasonyang/ai-native-callcenter), an AI-native call center. The module set, the configuration tree and the Lua scripts inside the image come from that repository; every external dependency — PostgreSQL, S3, the voice bot, the PSTN trunk — is injected at container start through environment variables.
 
 Nothing site-specific is baked in. The image carries no database credential, no ACL subnet belonging to anyone's office, no LAN address and no trunk.
 
 - Platforms: `linux/amd64` and `linux/arm64`
-- FreeSWITCH: tag `v1.11.3` (sofia-sip and spandsp pinned to commits — see the image labels)
+- FreeSWITCH: tag `v1.11.4` (sofia-sip and spandsp pinned to commits — see the image labels)
 - Extra module: `mod_audio_stream` from [rasonyang/mod_audio_stream](https://github.com/rasonyang/mod_audio_stream) at a pinned commit, with `libwsc` linked statically and SpeexDSP linked explicitly
 - Base image: `debian:bookworm-slim`
 
 ## Tags
 
-Tags are aicc release tags, not FreeSWITCH versions: `rasonyang/freeswitch-aicc:v0.9.1` is the switch for `rasonyang/ai-native-callcenter:v0.9.1`, built from the same commit. Run the switch tag that matches the application's release — the two share the `luacc.*` views the Lua scripts read, and a mismatched pair breaks phone registration. Every tag is a multi-arch manifest (`linux/amd64` + `linux/arm64`), published by the aicc repository's release workflow together with the application image. Exact tags only; there is no `latest`. The FreeSWITCH version is in the `freeswitch.version` label.
+Tags are aicc release tags, not FreeSWITCH versions: `rasonyang/freeswitch-aicc:v0.9.5` is the switch for `rasonyang/ai-native-callcenter:v0.9.5`, built from the same commit. Run the switch tag that matches the application's release — the two share the `luacc.*` views the Lua scripts read, and a mismatched pair breaks phone registration. Every tag is a multi-arch manifest (`linux/amd64` + `linux/arm64`), published by the aicc repository's release workflow together with the application image. Exact tags only; there is no `latest`. The FreeSWITCH version is in the `freeswitch.version` label.
 
 | Tag | Description |
 |---|---|
+| `v0.9.5` | aicc v0.9.5, FreeSWITCH v1.11.4 |
+| `v0.9.4` | aicc v0.9.4, FreeSWITCH v1.11.4 |
+| `v0.9.3` | aicc v0.9.3, FreeSWITCH v1.11.4 |
+| `v0.9.2` | aicc v0.9.2, FreeSWITCH v1.11.4 |
 | `v0.9.1` | aicc v0.9.1, FreeSWITCH v1.11.3 |
 | `v0.9.0` | aicc v0.9.0, FreeSWITCH v1.11.3 |
 | `v0.8.9` | aicc v0.8.9, FreeSWITCH v1.11.3 |
@@ -55,7 +59,7 @@ docker run -d --name freeswitch --network host \
   -e AICC_BOT_HOST=10.0.0.6 \
   -e FS_ESL_PASSWORD="$(openssl rand -hex 16)" \
   -v fs-db:/usr/local/freeswitch/db -v fs-log:/usr/local/freeswitch/log \
-  rasonyang/freeswitch-aicc:v0.9.1
+  rasonyang/freeswitch-aicc:v0.9.5
 
 docker exec freeswitch fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x status
 ```
@@ -171,7 +175,7 @@ At startup the entrypoint prints one `[entrypoint] injected: ...` line naming th
 | `/usr/local/freeswitch/db` | SQLite (core, sofia registrations, callcenter, voicemail) |
 | `/usr/local/freeswitch/log` | Logs and CDRs |
 | `/usr/local/freeswitch/recordings` | Local recordings |
-| `/usr/local/freeswitch/storage` | Voicemail |
+| `/usr/local/freeswitch/storage` | Voicemail. Mount a named volume here: an image VOLUME nobody mounts becomes an anonymous volume that `docker rm` leaves behind |
 | `/usr/local/freeswitch/certs` | Optional. Mount `wss.pem` and `dtls-srtp.pem`; self-signed certificates are generated when they are missing. |
 
 ## Modules (27)
@@ -198,6 +202,6 @@ VERSION=v0.1.0 MAKE_JOBS=3 freeswitch/build.sh                      # emulated b
 VERSION=v0.1.0 SOUNDS=none freeswitch/build.sh                      # no stock sound packs (queue hold music stops working; the aicc prompts stay)
 ```
 
-These are manual builds; a release is built and pushed by `.github/workflows/release.yml`. `VERSION` is required and is the image tag: the application's release tag for the same commit. `FS_REF` (default `v1.11.3`) selects the FreeSWITCH source and is never a tag. The build context is the repository's `freeswitch/` directory as it stands in the working tree. Nothing is read from the machine running the build: the FreeSWITCH and `mod_audio_stream` sources are cloned at pinned refs and the sound files are downloaded at pinned versions and checksummed. A push from a dirty working tree is refused, because `org.opencontainers.image.revision` would then name a commit nobody can check out.
+These are manual builds; a release is built and pushed by `.github/workflows/release.yml`. `VERSION` is required and is the image tag: the application's release tag for the same commit. `FS_REF` (default `v1.11.4`) selects the FreeSWITCH source and is never a tag. The build context is the repository's `freeswitch/` directory as it stands in the working tree. Nothing is read from the machine running the build: the FreeSWITCH and `mod_audio_stream` sources are cloned at pinned refs and the sound files are downloaded at pinned versions and checksummed. A push from a dirty working tree is refused, because `org.opencontainers.image.revision` would then name a commit nobody can check out.
 
 On Apple Silicon, run Colima with `--vz-rosetta` so the amd64 half compiles under Rosetta; QEMU user-mode emulation segfaults gcc at random.

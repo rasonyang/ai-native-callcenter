@@ -53,7 +53,7 @@ func TestARefusedDialCarriesTheStatus(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	_, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil, testLogger())
+	_, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, testLogger())
 	if err == nil {
 		t.Fatal("a refused upgrade was reported as a connection")
 	}
@@ -75,7 +75,7 @@ func TestARefusedDialKeepsWhatTheServerAnswered(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	_, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil, testLogger())
+	_, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, testLogger())
 	var refused *HandshakeError
 	if !errors.As(err, &refused) {
 		t.Fatalf("error = %v (%T), want a HandshakeError", err, err)
@@ -106,7 +106,7 @@ func TestTheHandshakeAnswerIsKept(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 	})
 
-	conn, err := Dial(t.Context(), endpoint, nil, testLogger())
+	conn, err := Dial(t.Context(), endpoint, nil, 0, testLogger())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestASendAfterCloseIsRefused(t *testing.T) {
 		}
 	})
 
-	conn, err := Dial(t.Context(), endpoint, nil, testLogger())
+	conn, err := Dial(t.Context(), endpoint, nil, 0, testLogger())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestTheKeepaliveStopsWithTheSocket(t *testing.T) {
 	})
 
 	before := keepaliveCount()
-	conn, err := Dial(t.Context(), endpoint, nil, testLogger())
+	conn, err := Dial(t.Context(), endpoint, nil, 0, testLogger())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestAPongPushesTheReadDeadlineOut(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 	})
 
-	conn, err := Dial(t.Context(), endpoint, nil, testLogger())
+	conn, err := Dial(t.Context(), endpoint, nil, 0, testLogger())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -211,6 +211,47 @@ func TestAPongPushesTheReadDeadlineOut(t *testing.T) {
 	if string(data) != `{"type":"late"}` {
 		t.Errorf("read %q", data)
 	}
+}
+
+// The dial and upgrade are bounded by the budget the caller gives (#240): an
+// upgrade slower than a short budget fails at it, as a timeout, and the same
+// upgrade succeeds on a longer one.
+func TestTheDialIsBoundedByTheGivenBudget(t *testing.T) {
+	t.Parallel()
+	stop := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-time.After(600 * time.Millisecond):
+		case <-stop:
+			return
+		}
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		_, _, _ = conn.ReadMessage()
+		_ = conn.Close()
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(stop) })
+	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	began := time.Now()
+	_, err := Dial(t.Context(), endpoint, nil, 200*time.Millisecond, testLogger())
+	var timeout interface{ Timeout() bool }
+	if !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Fatalf("Dial = %v, want a timeout", err)
+	}
+	if took := time.Since(began); took >= 600*time.Millisecond {
+		t.Errorf("Dial gave up after %s, want about 200ms", took)
+	}
+
+	conn, err := Dial(t.Context(), endpoint, nil, 2*time.Second, testLogger())
+	if err != nil {
+		t.Fatalf("Dial with a longer budget = %v", err)
+	}
+	conn.Close()
 }
 
 // keepaliveCount is how many goroutines are parked in this package's keepalive.

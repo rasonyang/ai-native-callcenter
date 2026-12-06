@@ -417,21 +417,27 @@ export function CampaignFormView({
                 />
               </Field>
             </div>
-            <Field label={t('campaign.form.retryOutcomes')} hint={t('campaign.form.retryOutcomesHint')}>
-              <span className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
-                {RETRY_OUTCOMES.map((outcome) => (
-                  <label key={outcome} className="flex items-center gap-1.5 text-sm">
-                    <input
-                      type="checkbox"
-                      disabled={isRetryLocked}
-                      checked={value.retryOutcomes.includes(outcome)}
-                      onChange={() => toggleOutcome(outcome)}
-                    />
-                    {t(`campaign.outcomes.${outcome}`)}
-                  </label>
-                ))}
-              </span>
-            </Field>
+            <div className="space-y-1">
+              <Field label={t('campaign.form.retryOutcomes')} hint={t('campaign.form.retryOutcomesHint')}>
+                <span className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
+                  {RETRY_OUTCOMES.map((outcome) => (
+                    <label key={outcome} className="flex items-center gap-1.5 text-sm">
+                      <input
+                        type="checkbox"
+                        disabled={isRetryLocked}
+                        checked={value.retryOutcomes.includes(outcome)}
+                        onChange={() => toggleOutcome(outcome)}
+                      />
+                      {t(`campaign.outcomes.${outcome}`)}
+                    </label>
+                  ))}
+                </span>
+              </Field>
+              {/* The one answered outcome a campaign may redial: what ticking it costs. */}
+              <p className="text-xs text-muted-foreground">
+                {t('campaign.form.machineAnsweredHint', { outcome: t('campaign.outcomes.MACHINE_ANSWERED') })}
+              </p>
+            </div>
             <div className="grid grid-cols-4 gap-3">
               {INTERVAL_OUTCOMES.map((outcome) => (
                 <Field key={outcome} label={t('campaign.form.intervalMin', { outcome: t(`campaign.outcomes.${outcome}`) })}>

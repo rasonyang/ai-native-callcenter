@@ -41,7 +41,11 @@ type fakeLeg struct {
 	// fake drains instantly, so it is zero unless a test says otherwise.
 	pendingFrames int
 	clearedCalls  int
-	stopOnce      sync.Once
+	// isManual makes the leg a real queue (manualQueue): Send queues, play
+	// takes frames out as the wire would, ClearTx drops what is left.
+	isManual    bool
+	manualQueue int
+	stopOnce    sync.Once
 
 	// media closes when the first inbound audio has arrived; answeredAt is the
 	// answer time. A fake leg's media has already started unless a test calls
@@ -101,6 +105,9 @@ func (l *fakeLeg) Send(frame []byte) bool {
 		return false
 	}
 	l.sent = append(l.sent, append([]byte(nil), frame...))
+	if l.isManual {
+		l.manualQueue++
+	}
 	return true
 }
 
@@ -110,13 +117,42 @@ func (l *fakeLeg) ClearTx() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.clearedCalls++
+	if l.isManual {
+		n := l.manualQueue
+		l.manualQueue = 0
+		return n
+	}
 	return l.pendingFrames
 }
 
 func (l *fakeLeg) Pending() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isManual {
+		return l.manualQueue
+	}
 	return l.pendingFrames
+}
+
+// manual makes the leg a queue that only play drains, so a test decides how
+// many of the frames queued have gone out by the moment of a cut.
+func (l *fakeLeg) manual() {
+	l.mu.Lock()
+	l.isManual = true
+	l.mu.Unlock()
+}
+
+// play sends n frames out of the queue, as the wire would.
+func (l *fakeLeg) play(n int) {
+	l.mu.Lock()
+	l.manualQueue = max(l.manualQueue-n, 0)
+	l.mu.Unlock()
+}
+
+// awaitQueued waits until n frames are queued on the manual leg.
+func (l *fakeLeg) awaitQueued(t *testing.T, n int) {
+	t.Helper()
+	waitFor(t, "the frames to be queued", func() bool { return l.Pending() >= n })
 }
 
 // holdFrames makes the leg report audio still waiting to go out, so a test can
@@ -370,9 +406,11 @@ func startBridgeModel(t *testing.T, profile provider.Profile, cfg Config,
 		Instructions: "answer the phone",
 		Turn:         provider.DefaultTurnDetection(),
 	}
-	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 
-	session, err := New(leg, voice, profile, cfg)
+	session, err := New(leg, voice, withoutToolTalkHold(profile), cfg)
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}

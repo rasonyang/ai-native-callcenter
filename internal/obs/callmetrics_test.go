@@ -360,13 +360,107 @@ func TestALeadGuardVerdictIsCountedByReasonAndProvider(t *testing.T) {
 	RecordLeadGuard(LeadGuardDeclined, "qwen")
 	RecordLeadGuard(LeadGuardOpeningUnheard, "qwen")
 	RecordLeadGuard(LeadGuardWords, "openai")
+	RecordLeadGuard(LeadGuardMachineWording, "qwen")
+	RecordLeadGuard(LeadGuardAssistantShape, "qwen")
 	after := read()
 	for key, want := range map[string]int64{
 		"DECLINED/qwen":        2,
 		"OPENING_UNHEARD/qwen": 1,
 		"WORDS/openai":         1,
+		"MACHINE_WORDING/qwen": 1,
+		"ASSISTANT_SHAPE/qwen": 1,
 		"NO_FINAL/qwen":        0,
 	} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
+func TestAMachineAnsweredCallIsCountedByCategoryAndProvider(t *testing.T) {
+	reader := useTestReader()
+	before := sumByLabels(t, reader, "aicc_bot_machine_answered_calls_total", "category", "provider")
+	RecordMachineAnswered(MachineCallAssistant, "qwen")
+	RecordMachineAnswered(MachineCallAssistant, "qwen")
+	RecordMachineAnswered(MachineVoicemail, "openai")
+	RecordMachineAnswered(MachineCarrierAnnouncement, "qwen")
+	RecordMachineAnswered(MachineCustomerPlayingAssistant, "qwen")
+	after := sumByLabels(t, reader, "aicc_bot_machine_answered_calls_total", "category", "provider")
+	for key, want := range map[string]int64{
+		"CALL_ASSISTANT/qwen":             2,
+		"VOICEMAIL/openai":                1,
+		"CARRIER_ANNOUNCEMENT/qwen":       1,
+		"CUSTOMER_PLAYING_ASSISTANT/qwen": 1,
+		"VOICEMAIL/qwen":                  0,
+	} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
+func TestAnAssistantShapeCallIsCountedByRuleOutcomeAndProvider(t *testing.T) {
+	reader := useTestReader()
+	const name = "aicc_bot_assistant_shape_calls_total"
+	before := sumByLabels(t, reader, name, "rule", "outcome", "provider")
+	RecordAssistantShapeCall(AssistantShapeRuleShape, AssistantShapeOutcomeEnded, "qwen")
+	RecordAssistantShapeCall(AssistantShapeRuleShape, AssistantShapeOutcomeEnded, "qwen")
+	RecordAssistantShapeCall(AssistantShapeRuleRepetition, AssistantShapeOutcomeEnded, "qwen")
+	RecordAssistantShapeCall(AssistantShapeRuleShape, AssistantShapeOutcomeNoClosingTarget, "qwen")
+	RecordAssistantShapeCall(AssistantShapeRuleRepetition, AssistantShapeOutcomeEndingUnderway, "doubao")
+	after := sumByLabels(t, reader, name, "rule", "outcome", "provider")
+	for key, want := range map[string]int64{
+		"SHAPE/ENDED/qwen":                  2,
+		"REPETITION/ENDED/qwen":             1,
+		"SHAPE/NO_CLOSING_TARGET/qwen":      1,
+		"REPETITION/ENDING_UNDERWAY/doubao": 1,
+		"REPETITION/ENDING_UNDERWAY/qwen":   0,
+		"SHAPE/ENDED/doubao":                0,
+	} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
+func TestALeadVerdictIsCountedByVerdict(t *testing.T) {
+	reader := useTestReader()
+	before := sumByLabels(t, reader, "aicc_campaign_lead_verdicts_total", "verdict")
+	RecordLeadVerdict("CONFIRMED")
+	RecordLeadVerdict("NOT_JUDGED")
+	RecordLeadVerdict("NOT_JUDGED")
+	after := sumByLabels(t, reader, "aicc_campaign_lead_verdicts_total", "verdict")
+	for key, want := range map[string]int64{"CONFIRMED": 1, "NOT_JUDGED": 2, "REFUSED": 0} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
+func TestANotJudgedLeadIsCountedByCause(t *testing.T) {
+	reader := useTestReader()
+	before := sumByLabels(t, reader, "aicc_campaign_lead_not_judged_total", "cause")
+	RecordLeadNotJudged("RATE_LIMITED")
+	RecordLeadNotJudged("DEADLINE_PASSED")
+	RecordLeadNotJudged("DEADLINE_PASSED")
+	after := sumByLabels(t, reader, "aicc_campaign_lead_not_judged_total", "cause")
+	for key, want := range map[string]int64{"RATE_LIMITED": 1, "DEADLINE_PASSED": 2, "TIMED_OUT": 0} {
+		if got := after[key] - before[key]; got != want {
+			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
+		}
+	}
+}
+
+func TestALineRefusalIsCountedByItsSIPStatus(t *testing.T) {
+	reader := useTestReader()
+	before := sumByLabels(t, reader, "aicc_campaign_line_rejected_total", "sip_status")
+	RecordCampaignLineRejected(402)
+	RecordCampaignLineRejected(402)
+	RecordCampaignLineRejected(403)
+	RecordCampaignLineRejected(0)
+	RecordCampaignLineRejected(1402)
+	after := sumByLabels(t, reader, "aicc_campaign_line_rejected_total", "sip_status")
+	for key, want := range map[string]int64{"402": 2, "403": 1, "OTHER": 2, "603": 0} {
 		if got := after[key] - before[key]; got != want {
 			t.Errorf("%s gained %d, want %d (before %v, after %v)", key, got, want, before, after)
 		}
@@ -413,15 +507,21 @@ func sumByLabels(t *testing.T, reader sdkmetric.Reader, name string, labels ...s
 func TestAProviderDialFailureIsCountedByStatusAndReason(t *testing.T) {
 	reader := useTestReader()
 	const name = "aicc_provider_dial_failures_total"
-	before := sumByLabels(t, reader, name, "provider", "status", "reason")
-	RecordProviderDialFailure("qwen", "CLOSE_1007", "QUOTA_EXCEEDED")
-	RecordProviderDialFailure("qwen", "CLOSE_1007", "QUOTA_EXCEEDED")
-	RecordProviderDialFailure("openai", "401", "AUTH_REJECTED")
-	after := sumByLabels(t, reader, name, "provider", "status", "reason")
+	before := sumByLabels(t, reader, name, "provider", "status", "reason", "limit")
+	// The two refusals of one qwen production day (#604), countable apart by
+	// limit (#652), an unnamed one, and a failure that is no quota refusal.
+	RecordProviderDialFailure("qwen", "CLOSE_1007", "QUOTA_EXCEEDED", "REQUESTS")
+	RecordProviderDialFailure("qwen", "CLOSE_1007", "QUOTA_EXCEEDED", "TOKENS")
+	RecordProviderDialFailure("qwen", "CLOSE_1007", "QUOTA_EXCEEDED", "TOKENS")
+	RecordProviderDialFailure("qwen", "429", "QUOTA_EXCEEDED", "UNKNOWN")
+	RecordProviderDialFailure("openai", "401", "AUTH_REJECTED", "")
+	after := sumByLabels(t, reader, name, "provider", "status", "reason", "limit")
 	for key, want := range map[string]int64{
-		"qwen/CLOSE_1007/QUOTA_EXCEEDED": 2,
-		"openai/401/AUTH_REJECTED":       1,
-		"qwen/429/QUOTA_EXCEEDED":        0,
+		"qwen/CLOSE_1007/QUOTA_EXCEEDED/REQUESTS": 1,
+		"qwen/CLOSE_1007/QUOTA_EXCEEDED/TOKENS":   2,
+		"qwen/CLOSE_1007/QUOTA_EXCEEDED/UNKNOWN":  0,
+		"qwen/429/QUOTA_EXCEEDED/UNKNOWN":         1,
+		"openai/401/AUTH_REJECTED/":               1,
 	} {
 		if got := after[key] - before[key]; got != want {
 			t.Errorf("%s gained %d, want %d", key, got, want)

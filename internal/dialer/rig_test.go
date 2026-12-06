@@ -245,8 +245,10 @@ type opts struct {
 	dailyCap  int
 	trunkN    int
 	providerM int
-	slots     *fakeSlots
-	lines     Lines
+	// refusalN is the carrier-refusal breaker's count; default off.
+	refusalN int
+	slots    *fakeSlots
+	lines    Lines
 	// outer calling hours; default 08:00-21:00.
 	outer string
 	// held keeps the reconcile gate closed until released.
@@ -255,6 +257,8 @@ type opts struct {
 	start time.Time
 	// onChange receives the dialer's change hints.
 	onChange func(uuid.UUID)
+	// log, when set, is the dialer's logger; default discards.
+	log *slog.Logger
 }
 
 type rig struct {
@@ -332,7 +336,10 @@ func newRig(t *testing.T, o opts) *rig {
 	}
 	r.cfg = Config{
 		MaxRinging: o.maxRinging, Frequency: o.frequency, OutboundHours: outer, MaxDialsPerNumberPerDay: o.dailyCap,
-		TrunkBreakerCount: o.trunkN, ProviderBreakerCount: o.providerM,
+		TrunkBreakerCount: o.trunkN, ProviderBreakerCount: o.providerM, CarrierRefusalBreakerCount: o.refusalN,
+	}
+	if o.refusalN == 0 {
+		r.cfg.CarrierRefusalBreakerCount = 100000
 	}
 	if r.cfg.MaxRinging == 0 {
 		r.cfg.MaxRinging = 1000
@@ -348,6 +355,9 @@ func newRig(t *testing.T, o opts) *rig {
 	}
 	st.CampaignFrequencyWindow = r.cfg.Frequency
 	r.dep = Deps{Store: st.Dialer(), Placer: r.placer, IsLive: r.placer.isLive, Clock: clock, Log: slog.New(slog.DiscardHandler), OnChange: o.onChange}
+	if o.log != nil {
+		r.dep.Log = o.log
+	}
 	if o.slots != nil {
 		r.dep.Slots = o.slots
 	}

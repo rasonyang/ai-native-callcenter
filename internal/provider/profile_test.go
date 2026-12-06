@@ -121,26 +121,32 @@ func TestAnUnknownProviderNamesTheOnesThereAre(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unknown provider started anyway")
 	}
-	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao} {
+	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao, NameGemini} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the refusal does not mention %q: %v", name, err)
 		}
 	}
 }
 
-// The removed provider is an unknown name like any other, and the refusal names
-// every value that does run. An .env left over from that deployment must stop
-// startup with this message.
-func TestTheRemovedGeminiProviderIsRefusedWithTheAcceptedValues(t *testing.T) {
+// gemini is a name ProfileFor knows, in any case and with stray white space,
+// and the refusal of an unknown name lists it with the others.
+func TestGeminiIsSelectableByName(t *testing.T) {
 	for _, name := range []string{"gemini", " Gemini "} {
-		_, err := ProfileFor(name, Override{})
-		if err == nil {
-			t.Fatalf("%q started anyway", name)
+		got, err := ProfileFor(name, Override{})
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
 		}
-		want := "(openai, grok, gateway, qwen, doubao)"
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("refusal = %v, want it to list %s", err, want)
+		if got.Name != NameGemini || got.APIKeyEnv != "GEMINI_API_KEY" {
+			t.Errorf("%q resolved to %s with key %q", name, got.Name, got.APIKeyEnv)
 		}
+	}
+	_, err := ProfileFor("cascade", Override{})
+	if err == nil {
+		t.Fatal("an unknown provider started anyway")
+	}
+	want := "(openai, grok, gateway, qwen, doubao, gemini)"
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("refusal = %v, want it to list %s", err, want)
 	}
 }
 
@@ -182,6 +188,27 @@ func TestTheLinearProfilesReachTheCallerBothWays(t *testing.T) {
 	}
 }
 
+// Gemini's profile is checked through its own constructor: PCM16 at 8 kHz up (no resampling, a decode of
+// the caller's G.711), PCM16 at 24 kHz down, for both laws.
+func TestTheGeminiProfileReachesTheCallerBothWays(t *testing.T) {
+	profile := GeminiProfile()
+	if profile.AcceptsG711 {
+		t.Fatal("the profile claims G.711 on a socket that takes none")
+	}
+	for _, law := range []media.Law{media.LawMu, media.LawAlaw} {
+		input, output := profile.FormatsFor(law)
+		if input != media.PCM16Format(8000) || output != media.PCM16Format(24000) {
+			t.Errorf("%s formats = %s / %s, want pcm16@8000 / pcm16@24000", law, input, output)
+		}
+		if _, err := media.NewConverter(media.G711Format(law), input); err != nil {
+			t.Errorf("caller audio cannot reach gemini on %s: %v", law, err)
+		}
+		if _, err := media.NewConverter(output, media.G711Format(law)); err != nil {
+			t.Errorf("gemini audio cannot reach the caller on %s: %v", law, err)
+		}
+	}
+}
+
 // How each engine delivers a closing line is a profile trait (table in
 // docs/provider-extension.md), and it is one capability. Only doubao makes a
 // flow's terminal phases carry their own words: nothing its client sends makes
@@ -208,14 +235,46 @@ func TestHowEachProfileDeliversAClosingLine(t *testing.T) {
 	}
 }
 
-// Only doubao drops a tool result sent after a line (doubao-findings W-D10), so
-// only doubao goes without the wait line. The Realtime profiles answer a result
-// after a line (the owed turn, #286) and keep it.
-func TestOnlyDoubaoDropsAToolResultSentAfterALine(t *testing.T) {
-	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile()} {
-		want := profile.Name == NameDoubao
+// Only doubao and gemini drop a tool result sent after a line: doubao's line
+// starts a new round (doubao-findings W-D10), gemini's text turn withdraws the
+// pending call (#793). So only they go without the wait line. The Realtime
+// profiles answer a result after a line (the owed turn, #286) and keep it.
+func TestOnlyDoubaoAndGeminiDropAToolResultSentAfterALine(t *testing.T) {
+	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
+		want := profile.Name == NameDoubao || profile.Name == NameGemini
 		if got := profile.DropsToolResultAfterLine; got != want {
 			t.Errorf("%s: DropsToolResultAfterLine = %v, want %v", profile.Name, got, want)
+		}
+	}
+}
+
+// The clients that fix their model themselves, doubao and gemini, say so with
+// PinsModel and no other profile does. A name ProfileFor knows keeps its
+// documented quota, and shows the model in use, when a model override arrives;
+// every other profile's limits are cleared, its model unknown.
+func TestOnlyTheClientsThatFixTheirModelPinItAndIgnoreAnOverride(t *testing.T) {
+	t.Parallel()
+	pinning := map[string]bool{NameDoubao: true, NameGemini: true}
+	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
+		if want := pinning[profile.Name]; profile.PinsModel != want {
+			t.Errorf("%s: PinsModel = %v, want %v", profile.Name, profile.PinsModel, want)
+		}
+		got, err := ProfileFor(profile.Name, Override{Model: "another-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := got.SessionLimit == profile.SessionLimit && got.TokenLimit == profile.TokenLimit
+		if profile.PinsModel && !kept {
+			t.Errorf("%s: a pinning profile lost its limits on a model override", profile.Name)
+		}
+		if profile.PinsModel && got.Model != profile.Model {
+			t.Errorf("%s: a pinning profile shows model %q, want the one in use %q", profile.Name, got.Model, profile.Model)
+		}
+		if !profile.PinsModel && got.Model != "another-model" {
+			t.Errorf("%s: model = %q, want the override", profile.Name, got.Model)
+		}
+		if !profile.PinsModel && (got.SessionLimit != 0 || got.TokenLimit != 0) {
+			t.Errorf("%s: limits survived a model override: %d, %d", profile.Name, got.SessionLimit, got.TokenLimit)
 		}
 	}
 }
@@ -366,6 +425,8 @@ func TestTheQuotaLimitsAreTheDefaultModelsAndOverridable(t *testing.T) {
 			Override{SessionLimit: 3, SessionPeriod: time.Second, IsSessionLimitSet: true,
 				TokenLimit: 60000, TokenPeriod: 12 * time.Second, IsTokenLimitSet: true},
 			3, 60000, time.Second, 12 * time.Second},
+		{"gemini states no vendor quota", NameGemini, Override{}, 0, 0, minute, minute},
+		{"gemini's model setting is ignored by its client", NameGemini, Override{Model: "anything"}, 0, 0, minute, minute},
 		{"grok", NameGrok, Override{}, 0, 0, minute, minute},
 		{"gateway", NameGateway, Override{}, 0, 0, minute, minute},
 	}

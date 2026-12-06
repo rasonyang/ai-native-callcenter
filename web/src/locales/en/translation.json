@@ -146,6 +146,8 @@
       "DIRECTION_REQUIRED": "A number must take calls, place them, or both.",
       "DUPLICATE_DAY": "A weekday is listed twice.",
       "EMPTY": "Required.",
+      "EXPORT_TOO_MANY_RECORDINGS": "An export holds at most {{maxRecordings}} recordings, and this filter selects {{recordingCount}}; narrow the filters.",
+      "EXPORT_WINDOW_TOO_LONG": "An export covers at most {{maxMonths}} calendar months; narrow the date range.",
       "EXTENSION_RANGE_INVERTED": "The extension range ends before it starts; fix AICC_EXTENSION_RANGE.",
       "FLOW_REQUIRED": "A number callers can reach needs the flow it answers with.",
       "INVALID": "Not a valid value.",
@@ -456,6 +458,20 @@
   "cdr": {
     "hint": "Every finished call, newest first.",
     "filterNumber": "Number…",
+    "filterNumberHint": "Either end's number, or a whole call ID to open that call",
+    "filterFrom": "From number…",
+    "filterTo": "To number…",
+    "startDate": "Start date",
+    "startDateIn": "Start date ({{zone}})",
+    "firstDay": "First day",
+    "lastDay": "Last day",
+    "billedFilter": "Billed (s)",
+    "billedMin": "Billed at least, in seconds",
+    "billedMax": "Billed at most, in seconds",
+    "campaign": "Campaign",
+    "allCampaigns": "All campaigns",
+    "min": "min",
+    "max": "max",
     "allStatuses": "All statuses",
     "statuses": {
       "ANSWERED": "Answered",
@@ -470,8 +486,29 @@
     "journey": "Journey",
     "status": "Status",
     "duration": "Duration",
+    "billed": "Billed",
     "noCalls": "No calls match.",
     "pageOf": "Page {{page}} of {{pages}} · {{total}} calls",
+    "totals_one": "{{calls}} call · {{billed}} billed ({{seconds}} s)",
+    "totals_other": "{{calls}} calls · {{billed}} billed ({{seconds}} s)",
+    "export": {
+      "start": "Export",
+      "running": "Exporting…",
+      "hint": "Every call the filters select, as a CSV file: the whole set, not this page.",
+      "needsRange": "Choose a start date range to export.",
+      "failed": "Export failed: {{reason}}"
+    },
+    "recordingsExport": {
+      "start": "Export recordings",
+      "hint": "The recordings of every call the filters select, as one zip archive with the call list and a manifest.",
+      "count_one": "{{count}} recording (limit {{max}})",
+      "count_other": "{{count}} recordings (limit {{max}})",
+      "none": "No recordings to export.",
+      "tooMany_one": "{{count}} recording is too many (limit {{max}}); narrow the filters.",
+      "tooMany_other": "{{count}} recordings are too many (limit {{max}}); narrow the filters.",
+      "started": "The download has started; the archive is saved by your browser.",
+      "failed": "Recordings export failed: {{reason}}"
+    },
     "legs": {
       "TRUNK": "Trunk",
       "DIALING": "Dialing",
@@ -510,7 +547,10 @@
       "HUMAN_AGENT": "Agent"
     },
     "noRecord": "No call record",
-    "noRecordHint": "This call has no record in the ledger. Calls that never reached the switch, such as a skipped number, leave none."
+    "noRecordHint": "This call has no record in the ledger. Calls that never reached the switch, such as a skipped number, leave none.",
+    "callIdCopyFailed": "Call ID not copied: open the call to copy it",
+    "callNotFound": "No call has the ID {{callId}}. The list below is not filtered by it.",
+    "callLookupFailed": "Could not look up call {{callId}}: {{reason}}"
   },
   "callbacks": {
     "hint": "Promises the bot made on the phone. Claim one before you ring.",
@@ -740,6 +780,14 @@
     "publishBlocked_other": "This revision can transfer the caller to a person, and {{count}} campaigns that have not finished (Draft, Running or Paused) dial with this flow; a campaign call has no way to a person. Finish or cancel those campaigns, or remove the transfer from the flow. Nothing was published.",
     "unreachable": "No transition reaches: {{nodes}}. The call can never get there.",
     "specEditor": "Flow spec JSON",
+    "graph": {
+      "label": "Flow preview",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "reset": "Reset view",
+      "fullScreen": "Full screen",
+      "exitFullScreen": "Exit full screen"
+    },
     "anyPhase": "Any phase",
     "terminal": "Terminal phase",
     "announce": "Says:",
@@ -788,6 +836,7 @@
     "off": "Off",
     "on": "On",
     "isCallerFirst": "Listen before opening (outbound)",
+    "isOfferInOpening": "Lead only after the opening is heard",
     "alwaysAllowed": "Always allowed",
     "builtinTool": "Built in — implemented by the platform, no HTTP call",
     "builtin": {
@@ -971,20 +1020,22 @@
       "MANUAL": "Paused by a person",
       "TRUNK_FAILURE": "Paused automatically: the trunk is failing",
       "PROVIDER_FAILURE": "Paused automatically: the realtime model provider's quota is reached, or it is unavailable",
-      "OUTBOUND_NOT_CONFIGURED": "Paused automatically: this deployment has no outbound endpoint"
+      "OUTBOUND_NOT_CONFIGURED": "Paused automatically: this deployment has no outbound endpoint",
+      "CARRIER_REFUSED_NUMBERS": "Paused automatically: the carrier is refusing the numbers"
     },
     "pauseExplain": {
       "MANUAL": "No new calls are placed. Calls in progress finish normally.",
       "TRUNK_FAILURE": "Too many calls failed to reach the carrier in a row. Nothing will resume this campaign by itself: check the trunk, then resume it.",
       "PROVIDER_FAILURE": "Several answered calls in a row could not start a bot session. The usual cause is the realtime model provider's per-minute quota (tokens or connections), which clears within a minute; an invalid API key or a network fault does the same. Nothing resumes this campaign by itself: lower the campaign's maximum concurrent calls or raise the quota, then resume it.",
-      "OUTBOUND_NOT_CONFIGURED": "The dialer found AICC_OUTBOUND_ENDPOINT empty, so no call could be placed. Set it to the dial string your carrier gateway takes (deploy/carrier.md) and recreate the app, then resume this campaign. Resuming is refused until it is set."
+      "OUTBOUND_NOT_CONFIGURED": "The dialer found AICC_OUTBOUND_ENDPOINT empty, so no call could be placed. Set it to the dial string your carrier gateway takes (deploy/carrier.md) and recreate the app, then resume this campaign. Resuming is refused until it is set.",
+      "CARRIER_REFUSED_NUMBERS": "The carrier refused many numbers in a row as not existing or badly formed. That is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like, so check both (deploy/carrier.md) before resuming. The refused numbers were put back and will be dialled again when you resume."
     },
     "counts": {
       "total": "Contacts",
       "active": "Active",
       "done": "Done",
       "exhausted": "Exhausted",
-      "invalidNumber": "Invalid",
+      "invalidNumber": "Not in service",
       "dnc": "Do not call"
     },
     "startNeedsContacts": "Import contacts before starting.",
@@ -1011,7 +1062,7 @@
       "ACTIVE": "Active",
       "DONE": "Done",
       "EXHAUSTED": "Exhausted",
-      "INVALID_NUMBER": "Invalid number",
+      "INVALID_NUMBER": "Not in service or bad number",
       "DNC": "Do not call"
     },
     "attemptsCount": "Attempts",
@@ -1054,6 +1105,7 @@
     "allOutcomes": "All outcomes",
     "outcomes": {
       "ANSWERED": "Answered",
+      "MACHINE_ANSWERED": "Machine answered",
       "BOT_FAILED": "Bot failed",
       "OVERFLOW": "Dropped at capacity",
       "NO_ANSWER": "No answer",
@@ -1061,8 +1113,9 @@
       "REJECTED": "Rejected",
       "UNKNOWN": "Unknown",
       "TRANSIENT": "Network error",
+      "LINE_REJECTED": "Line rejected",
       "ORIGINATE_FAILED": "Could not place",
-      "INVALID_NUMBER": "Invalid number",
+      "INVALID_NUMBER": "Not in service or bad number",
       "DNC_SKIPPED": "Skipped (do not call)"
     },
     "attemptStates": {
@@ -1070,6 +1123,18 @@
     },
     "startedAt": "Started",
     "hangupCause": "Hangup cause",
+    "causeText": {
+      "UNALLOCATED_NUMBER": "Carrier: number does not exist",
+      "UNALLOCATED_NUMBER_WITH_STATUS": "Carrier: number does not exist (SIP {{status}})",
+      "INVALID_NUMBER_FORMAT": "Carrier: number format not accepted",
+      "INVALID_NUMBER_FORMAT_WITH_STATUS": "Carrier: number format not accepted (SIP {{status}})",
+      "NUMBER_CHANGED": "Carrier: number has changed",
+      "NUMBER_CHANGED_WITH_STATUS": "Carrier: number has changed (SIP {{status}})",
+      "INVALID_NUMBER": "Not dialled: not a dialable number",
+      "INVALID_NUMBER_WITH_STATUS": "Not dialled: not a dialable number (SIP {{status}})"
+    },
+    "invalidNumberHint": "Scattered ones are numbers not in service. Many in a row on numbers that look right point to the dial form (AICC_OUTBOUND_DIAL_FORM) or the gateway's destination-prefix, or to the carrier.",
+    "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "Talk time",
     "call": "Call",
     "openCall": "Open call",
@@ -1142,12 +1207,13 @@
       "maxSystemRetriesHint": "Attempts that never reached the customer, per contact.",
       "retryOutcomes": "Retry after",
       "retryOutcomesHint": "Outcomes that schedule another attempt.",
+      "machineAnsweredHint": "{{outcome}}: the call was answered and billed, and a redial is billed again. A person marked as a machine by mistake is called a second time.",
       "intervalMin": "Wait after {{outcome}} (minutes)",
       "intervalHint": "How long to wait before dialling again after an outcome that reached the customer.",
       "backoffBase": "Network error: first wait (seconds)",
       "backoffFactor": "Network error: growth factor",
       "backoffCap": "Network error: longest wait (seconds)",
-      "backoffHint": "Network errors and failed placements wait base times factor for each failure so far, up to the longest wait.",
+      "backoffHint": "Network errors, line rejections and failed placements wait base times factor for each failure so far, up to the longest wait.",
       "lockedHint": "Locked while the campaign is running or paused. Only maximum concurrent calls, calling window and retry policy can change.",
       "finishedHint": "A finished campaign cannot be changed.",
       "saved": "Saved."
@@ -1155,7 +1221,7 @@
     "import": {
       "open": "Import contacts",
       "title": "Import contacts",
-      "hint": "Choose a CSV file or an Excel workbook. It is read in this browser and sent in requests of at most {{max}} rows. A number already on the campaign is reported as a duplicate, never added twice.",
+      "hint": "Choose a CSV file or an Excel workbook. It is read in this browser and sent in requests of at most {{max}} rows. A number already on the campaign is reported as a duplicate, never added twice. The first row is a header: a column headed 手机号 (or number) is enough, and other columns are ignored unless the campaign's flow reads them. A file edited in Excel can be saved as .xlsx and imported as it is.",
       "file": "CSV or Excel file",
       "choose": "Choose file",
       "noFile": "No file chosen.",
@@ -1221,7 +1287,10 @@
         "SLOT_UNKNOWN": "The flow does not read a field called {{detail}}.",
         "SLOT_TOO_LONG": "The value of {{detail}} is longer than 256 characters.",
         "ROW_SHAPE": "Wrong number of columns (found/expected {{detail}}); not sent."
-      }
+      },
+      "template": "Download template",
+      "templateNumber": "number",
+      "templateFile": "{{name}}-template.csv"
     }
   },
   "routeError": {

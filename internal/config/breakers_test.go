@@ -41,3 +41,36 @@ func TestCampaignBreakerSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestCarrierRefusalBreakerSetting(t *testing.T) {
+	tests := []struct {
+		name, value string
+		want        int
+		wantErr     bool
+	}{
+		{name: "default", want: 20},
+		{name: "set", value: "3", want: 3},
+		{name: "the largest", value: "1000", want: 1000},
+		{name: "zero", value: "0", wantErr: true},
+		{name: "negative", value: "-1", wantErr: true},
+		{name: "too large", value: "1001", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AICC_CARRIER_REFUSAL_BREAKER_COUNT", tt.value)
+			c, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "AICC_CARRIER_REFUSAL_BREAKER_COUNT") {
+					t.Fatalf("err = %v, want one naming AICC_CARRIER_REFUSAL_BREAKER_COUNT", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.CarrierRefusalBreakerCount != tt.want {
+				t.Errorf("count = %d, want %d", c.CarrierRefusalBreakerCount, tt.want)
+			}
+		})
+	}
+}

@@ -33,10 +33,15 @@ type attemptFinisher struct {
 	// zero Range means none.
 	outer dayrange.Range
 	now   func() time.Time
+	// judged is Store.LeadJudgeIntents and Store.LeadJudgeMinDuration: a CDR
+	// that finishes a bot-only campaign call with one of these leads, or long
+	// enough, marks its judgement owed. Empty and zero, the judge is off.
+	judged campaign.LeadJudgeRule
 }
 
 func (s *Store) finisher() attemptFinisher {
-	return attemptFinisher{outer: s.OutboundHours, now: time.Now}
+	return attemptFinisher{outer: s.OutboundHours, now: time.Now, judged: campaign.LeadJudgeRule{
+		Intents: s.LeadJudgeIntents, MinDuration: s.LeadJudgeMinDuration}}
 }
 
 // AttemptStore keeps the attempts of campaigns: the write-ahead row, the
@@ -231,8 +236,63 @@ func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CD
 	if err != nil {
 		return nil, fmt.Errorf("lock attempt: %w", err)
 	}
-	return f.apply(ctx, q, att, endingFromCDR(cdr))
+	// The judgement of the call becomes owed before the finish routine runs, so
+	// the routine already sees it PENDING and leaves a HIGH lead's callback to
+	// the verdict (leadSideEffects). A call the deployment does not judge (a
+	// lead it does not list, shorter than the minimum duration) is finished as
+	// with the judge off. The declared lead and the duration are two triggers
+	// of one judgement: the single OweLeadJudgement, and a call whose attempt
+	// already holds a judgement (a revised CDR) is never owed another.
+	isOwed := false
+	if att.DeclaredLeadIntent == nil && isJudgedCall(cdr) &&
+		f.judged.IsOwed(campaign.LeadIntent(deref(att.LeadIntent)), cdr.BillSec) {
+		owed, err := q.OweLeadJudgement(ctx, queries.OweLeadJudgementParams{
+			ID: att.ID, DeadlineSec: int32(campaign.LeadJudgeDeadline / time.Second),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("owe the lead's judgement: %w", err)
+		}
+		att, isOwed = owed, true
+	}
+	done, err := f.apply(ctx, q, att, endingFromCDR(cdr))
+	if done != nil && isOwed {
+		done.IsLeadJudgementOwed = true
+		done.DeclaredLeadIntent = campaign.LeadIntent(deref(att.DeclaredLeadIntent))
+	}
+	return done, err
 }
+
+// isJudgedCall reports whether a CDR is of a call whose lead a text model
+// reads (design 10 section 11.1): answered, more than a placement failure, and
+// handled by the bot alone. A call that reached a queue or an agent, or on
+// which an agent talked, was handed to a person and is not judged.
+func isJudgedCall(cdr CDR) bool {
+	if isPlacement, _ := cdr.Tech["isPlacementFailure"].(bool); isPlacement {
+		return false
+	}
+	if cdr.AnsweredAt.IsZero() && cdr.Status != CDRStatusAnswered {
+		return false
+	}
+	if cdr.QueueID != nil || cdr.PrimaryAgentID != nil || len(cdr.AgentIDs) > 0 || cdr.TalkSec > 0 {
+		return false
+	}
+	hasBot := cdr.BotSec > 0
+	for _, leg := range cdr.Legs {
+		switch leg.Kind {
+		case "QUEUE", "AGENT":
+			return false
+		case "BOT":
+			hasBot = true
+		}
+	}
+	return hasBot
+}
+
+// CDRUserDataMachineKind is the CDR's userData key that carries the bot's mark
+// that a machine answered the call, with its kind (VOICEMAIL, CALL_ASSISTANT,
+// CARRIER_ANNOUNCEMENT, CUSTOMER_PLAYING_ASSISTANT); absent when the call was
+// not marked.
+const CDRUserDataMachineKind = "botMachineKind"
 
 // endingFromCDR reads how a campaign call went off the ledger row.
 func endingFromCDR(cdr CDR) campaign.Ending {
@@ -249,6 +309,9 @@ func endingFromCDR(cdr CDR) campaign.Ending {
 		}
 	}
 	end.BotReason, _ = cdr.UserData["botReason"].(string)
+	// The bot's mark that a machine answered (#664). A record with none, a
+	// session a restart lost included, is classified as it always was.
+	end.MachineKind, _ = cdr.UserData[CDRUserDataMachineKind].(string)
 	if v, ok := cdr.Tech["isPlacementFailure"].(bool); ok {
 		end.IsPlacementFailure = v
 	}
@@ -264,6 +327,7 @@ func endingFromCDR(cdr CDR) campaign.Ending {
 	return campaign.Ending{
 		Outcome:     campaign.Classify(end),
 		HangupCause: cdr.HangupCause,
+		SIPStatus:   end.SIPStatus,
 		TalkSec:     cdr.BotSec + cdr.TalkSec,
 		EndedAt:     cdr.EndedAt,
 	}
@@ -303,13 +367,28 @@ func techInt(v any) int {
 // The contact's fate (status, next_attempt_at, last_outcome) follows only its
 // latest attempt: a revision of an older one moves the counters and nothing
 // else. A contact that is on the do-not-call list stays there.
+//
+// A call marked as answered by a machine whose attempt holds a HIGH or MEDIUM
+// lead is ANSWERED (#664): a customer who showed interest is never dialled
+// again. The lead guard refuses such a lead after the mark, so the attempt
+// recorded it before. The lead the flow declared counts as much as what a
+// verdict left of it, so a record revised after a verdict lowered the lead
+// does not reopen the contact. It is decided here, where the attempt's lead is
+// read, before anything is counted or stored; Classify reads CDR facts only.
 func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, e campaign.Ending) (*campaign.Finished, error) {
 	if !e.Outcome.IsValid() {
 		return nil, fmt.Errorf("campaign: %q is not an outcome", e.Outcome)
 	}
+	lead := campaign.LeadIntent(deref(att.LeadIntent))
+	if e.Outcome == campaign.OutcomeMachineAnswered &&
+		(isInterest(lead) || isInterest(campaign.LeadIntent(deref(att.DeclaredLeadIntent)))) {
+		e.Outcome = campaign.OutcomeAnswered
+	}
 	isRevision := att.State == string(campaign.AttemptFinished)
+	sipStatus := sipStatusOrNil(e.SIPStatus)
 	if isRevision && att.Outcome != nil && campaign.Outcome(*att.Outcome) == e.Outcome &&
-		deref(att.HangupCause) == e.HangupCause && int(derefInt(att.TalkSec)) == e.TalkSec {
+		deref(att.HangupCause) == e.HangupCause && int(derefInt(att.TalkSec)) == e.TalkSec &&
+		derefInt(att.SIPStatus) == derefInt(sipStatus) {
 		return nil, nil
 	}
 	endedAt := e.EndedAt
@@ -338,14 +417,17 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 
 	talk := int32(e.TalkSec)
 	cause := textPtr(e.HangupCause)
+	// The stored finished_at is never earlier than started_at, which is the
+	// application's clock while endedAt is the switch's (#704); the contact's
+	// schedule below is still measured from endedAt, the ending as it happened.
 	if err := q.FinishCampaignAttempt(ctx, queries.FinishCampaignAttemptParams{
 		ID: att.ID, Outcome: textPtr(string(e.Outcome)), HangupCause: cause, TalkSec: &talk,
 		IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
+		SIPStatus: sipStatus,
 	}); err != nil {
 		return nil, fmt.Errorf("finish attempt: %w", err)
 	}
 
-	lead := campaign.LeadIntent(deref(att.LeadIntent))
 	if err := leadSideEffects(ctx, q, att, cam, lead); err != nil {
 		return nil, err
 	}
@@ -356,8 +438,11 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	}
 	done := &campaign.Finished{
 		CampaignID: att.CampaignID, ContactID: att.CampaignContactID, AttemptID: att.ID,
-		CallID: att.CallID, Outcome: e.Outcome, IsRevision: isRevision,
+		CallID: att.CallID, Outcome: e.Outcome, HangupCause: e.HangupCause, IsRevision: isRevision,
 		ContactStatus: campaign.ContactStatus(contact.Status), NextAttemptAt: timeOrNil(contact.NextAttemptAt),
+	}
+	if isRevision {
+		done.PreviousOutcome = campaign.Outcome(deref(att.Outcome))
 	}
 	if isLatest != nil && !*isLatest {
 		done.NextAttemptAt = timeOrNil(contact.NextAttemptAt)
@@ -406,10 +491,23 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	return done, nil
 }
 
+// isInterest reports whether a lead is a customer's interest, HIGH or MEDIUM.
+func isInterest(l campaign.LeadIntent) bool {
+	return l == campaign.LeadHigh || l == campaign.LeadMedium
+}
+
 // leadSideEffects applies what the call concluded: a DO_NOT_CALL goes on the
 // list, a HIGH lead files one callback. Both are idempotent, because a revised
 // CDR runs the routine again for the same attempt.
+//
+// While a text model is still to judge the lead (PENDING) a HIGH lead files
+// nothing: the callback waits for the verdict, and is filed then only if the
+// lead it leaves is still HIGH (settleJudgedLead), NOT_JUDGED at the deadline
+// included.
 func leadSideEffects(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, cam campaign.Campaign, lead campaign.LeadIntent) error {
+	if lead == campaign.LeadHigh && campaign.LeadVerdict(deref(att.LeadVerdict)) == campaign.VerdictPending {
+		return nil
+	}
 	switch lead {
 	case campaign.LeadDoNotCall:
 		callID := att.CallID
@@ -438,9 +536,14 @@ func attemptOf(r queries.CampaignAttempt) campaign.Attempt {
 		ID: r.ID, CampaignID: r.CampaignID, ContactID: r.CampaignContactID, Number: r.NumberE164,
 		CallID: r.CallID, LegID: r.LegID, OriginateJobID: deref(r.OriginateJobID),
 		State: campaign.AttemptState(r.State), Outcome: campaign.Outcome(deref(r.Outcome)),
-		HangupCause: deref(r.HangupCause), TalkSec: int(derefInt(r.TalkSec)), IsTouched: r.IsTouched, IsTestNumber: r.IsTestNumber,
+		HangupCause: deref(r.HangupCause), SIPStatus: int(derefInt(r.SIPStatus)),
+		TalkSec: int(derefInt(r.TalkSec)), IsTouched: r.IsTouched, IsTestNumber: r.IsTestNumber,
 		LeadIntent: campaign.LeadIntent(deref(r.LeadIntent)), LeadNotes: deref(r.LeadNotes),
-		StartedAt: r.StartedAt.Time, FinishedAt: timeOrNil(r.FinishedAt),
+		DeclaredLeadIntent: campaign.LeadIntent(deref(r.DeclaredLeadIntent)),
+		LeadVerdict:        campaign.LeadVerdict(deref(r.LeadVerdict)),
+		LeadVerdictReason:  deref(r.LeadVerdictReason),
+		LeadVerdictCause:   campaign.LeadVerdictCause(deref(r.LeadVerdictCause)),
+		StartedAt:          r.StartedAt.Time, FinishedAt: timeOrNil(r.FinishedAt),
 	}
 }
 
@@ -449,6 +552,17 @@ func textPtr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// sipStatusOrNil is the attempt's sip_status for a status: NULL for none, and
+// for a number that is no SIP final or provisional status (the column's CHECK
+// holds 100 to 699).
+func sipStatusOrNil(status int) *int32 {
+	if status < 100 || status > 699 {
+		return nil
+	}
+	n := int32(status)
+	return &n
 }
 
 func derefInt(n *int32) int32 {

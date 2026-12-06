@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
 )
 
 // sessionStyle is which dialect of the session payload a provider speaks.
@@ -66,12 +67,15 @@ type Profile struct {
 	// NeedsCueForFirstTurn means the provider refuses to speak into an empty
 	// conversation and must be given something to answer. Our bot answers the
 	// phone and greets first, so on those providers the opening turn has to be
-	// prompted with a synthetic cue.
+	// prompted with a synthetic cue. The same refusal reaches a line asked for
+	// mid-call while the conversation holds no caller message (the callee has
+	// said nothing and the opening's direction is gone): the line then carries
+	// its direction as a caller message for that one turn (#798, qwen-findings
+	// W-Q21).
 	NeedsCueForFirstTurn bool
 
-	// NeedsDirectedLineInConversation means a line that ends the call, asked
-	// for mid-call (SpeakText with isClosing), must also be put in the
-	// conversation, as a caller message carrying the same SayExactly
+	// NeedsDirectedLineInConversation means a line asked for mid-call
+	// (SpeakText) must also be put in the conversation, as a caller message carrying the same SayExactly
 	// direction, ahead of the response.create that carries it as a
 	// per-response override. With the override alone the model answers the
 	// last thing on the caller's side of the conversation instead: 4 of 7 on
@@ -82,10 +86,15 @@ type Profile struct {
 	// repeated the two dead-air check-ins already in the conversation instead;
 	// the caller was released without hearing a goodbye.
 	//
-	// Closing lines only. The item stays in the history, and what it does to
-	// the turns after it has not been measured; a call that is ending has
-	// none. A line in a phase the conversation goes on from keeps the override
-	// alone.
+	// A closing line's item stays in the history: a call that is ending has
+	// no turns after it to spoil. Any other line's item is put in for that
+	// one turn and taken out when the turn ends (#797): with the override
+	// alone a phase line was said 0 of 5 (W-Q1, W-Q10), and the same
+	// direction as a caller message taken out again when the turn ends was
+	// said 10 of 10 with the caller's next reply still judged correctly
+	// (W-Q10). The exception is a line asked for while a tool call handed to
+	// the consumer still waits for its output (the wait line, #286): its
+	// override-alone form is the measured one (W-Q8) and it keeps it.
 	//
 	// Not NeedsCueForFirstTurn: that one records that an empty conversation is
 	// refused, a fact about starting a conversation. This one is about what the
@@ -220,6 +229,28 @@ type Profile struct {
 	// orchestrator, not by a client, so it is set on doubao's profile.
 	DropsToolResultAfterLine bool
 
+	// TranscriptLeadsAudio means the transcript of the model's own speech
+	// reaches this client ahead of the audio it transcribes: by the time a
+	// response's first audio arrives, the words it says are already known.
+	// Measured on qwen alone: the transcript came first in all 43 responses
+	// of the 2026-11-19 probes (the margins are in docs/design/02-ai-voice.md
+	// §5, "Tool talk"); unmeasured on the other engines.
+	//
+	// It is what lets the session hold a turn's audio, without delaying an
+	// ordinary turn, while the turn's words could still be only tool talk (a
+	// tool's name, 工具调用), and drop that turn unplayed (aicall, tool_talk.go,
+	// #623). Where it is false the session only detects and counts such a turn:
+	// holding audio for words that come after it would delay every turn.
+	// Unlike the traits above it is read by aicall, not by a client.
+	TranscriptLeadsAudio bool
+
+	// PinsModel means the client fixes the model itself (for doubao a protocol
+	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
+	// the engine. ProfileFor then ignores the setting: Model keeps the value
+	// in use and the documented quota, which belongs to it, stays. Read by
+	// ProfileFor only.
+	PinsModel bool
+
 	// SessionLimit and TokenLimit are the provider's quota, each a count over
 	// its period (SessionPeriod, TokenPeriod; ProfileFor makes a zero period
 	// QuotaPeriod), where a vendor document states it for the profile's
@@ -236,6 +267,27 @@ type Profile struct {
 	SessionPeriod time.Duration
 	TokenLimit    int
 	TokenPeriod   time.Duration
+
+	// DialTimeout is the deployment's budget for opening a session
+	// (DialTimeoutSetting): the dial and upgrade, and then the wait for the
+	// provider to confirm the session. Zero is wsconn.DialTimeout. It is not
+	// the vendor's: a slow route to the provider is the deployment's network
+	// (#240).
+	DialTimeout time.Duration
+}
+
+// DialTimeoutSetting is the setting a deployment sets Profile.DialTimeout
+// with. A failure to open a session in time names it, so an operator does not
+// have to read the code to find the budget.
+const DialTimeoutSetting = "AICC_PROVIDER_DIAL_TIMEOUT"
+
+// DialBudget is how long this profile's sessions get to open, each step of
+// it: Profile.DialTimeout, or wsconn.DialTimeout when that is not set.
+func (p Profile) DialBudget() time.Duration {
+	if p.DialTimeout > 0 {
+		return p.DialTimeout
+	}
+	return wsconn.DialTimeout
 }
 
 // QuotaPeriod is the period a quota limit is counted over when none is
@@ -324,9 +376,11 @@ func QwenProfile() Profile {
 		// Verified live: asking for a turn on an empty conversation is
 		// rejected with "conversation has no messages or no user message".
 		NeedsCueForFirstTurn: true,
-		// A closing line asked for with a per-response override alone lost to
-		// the conversation already there (W-Q1, and a dead-air goodbye on live
-		// call 01a0cbb9-…); the opening turn, told both ways, did not.
+		// A line asked for with a per-response override alone lost to the
+		// conversation already there (W-Q1, #797, and a dead-air goodbye on
+		// live call 01a0cbb9-…); the opening turn, told both ways, did not. A
+		// closing line keeps its item; any other line's is taken out when its
+		// turn ends (W-Q10).
 		NeedsDirectedLineInConversation: true,
 		// Undocumented (the vendor's response.create lists no fields at all,
 		// the instructions override included), and measured 2026-10-22
@@ -337,6 +391,9 @@ func QwenProfile() Profile {
 		// Measured 2026-10-22 (qwen-findings W-Q8): the plain SayExactly line
 		// over a running tool was silent 3 of 3, this one said 6 of 6.
 		NeedsToolFreeLineDirection: true,
+		// Measured 2026-11-19 (#623 probes): the transcript came before the
+		// audio in all 43 responses (docs/design/02-ai-voice.md §5).
+		TranscriptLeadsAudio: true,
 		// Documented for qwen-audio-3.1-realtime-flash in the Beijing region,
 		// which is this profile's endpoint and model: 60 connection
 		// establishments and 100,000 tokens (input and output) per minute, and
@@ -453,6 +510,7 @@ func DoubaoProfile() Profile {
 		// keeps the phase's instruction and the line keeps SpeakText.
 		RequiresTerminalAnnounce: true,
 		DropsToolResultAfterLine: true,
+		PinsModel:                true,
 		// No TranscribeModel, and as on qwen that is the finding rather than an
 		// omission: this engine transcribes the caller unprompted, and its
 		// session payload has no field to ask for it in.
@@ -462,6 +520,47 @@ func DoubaoProfile() Profile {
 		// is pinned in the client, so AICC_PROVIDER_MODEL does not clear them.
 		SessionLimit: 60, SessionPeriod: time.Minute,
 		TokenLimit: 100000, TokenPeriod: time.Minute,
+	}
+}
+
+// GeminiProfile is Google's Gemini Live API (model gemini-4-live), the second
+// provider here that is not reached over the Realtime protocol (#793).
+//
+// As with DoubaoProfile, everything only the Realtime client reads is left at
+// zero, because the client for this name (internal/provider/gemini) reads none
+// of it. Model is informational: the client pins it (PinsModel), so
+// AICC_PROVIDER_MODEL cannot move it.
+//
+// RequiresTerminalAnnounce is false: the model takes a text turn, so a phase
+// that never leaves needs no words of its own to be heard. No quota is stated
+// because no vendor document for this model has been read; both limits stay 0
+// (off) until one is.
+//
+// Telephone audio is refused (audio/pcmu, audio/x-mulaw and audio/pcma close
+// the socket with 1007 on the first frame): caller audio goes up as 16-bit
+// linear at 8 kHz and comes down as 16-bit linear at 24 kHz, so only the
+// output is resampled.
+func GeminiProfile() Profile {
+	return Profile{
+		Name:     NameGemini,
+		Endpoint: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+		Model:    "gemini-4-live",
+		// The key is read from this variable and sent in a header, never in
+		// the URL.
+		APIKeyEnv: "GEMINI_API_KEY",
+		// One of the vendor's prebuilt voice names; a flow that wants another
+		// says so in global.voice.
+		Voice:                    "Kore",
+		AcceptsG711:              false,
+		LinearInput:              media.PCM16Format(media.RateTelephone),
+		LinearOutput:             media.PCM16Format(media.RateProviderOut),
+		RequiresTerminalAnnounce: false,
+		// A line is a text turn, and a text turn over a tool call that awaits
+		// its result makes the service withdraw the call
+		// (toolCallCancellation): the result sent afterwards is ignored. So a
+		// slow tool gets no wait line here either.
+		DropsToolResultAfterLine: true,
+		PinsModel:                true,
 	}
 }
 
@@ -518,8 +617,8 @@ func GrokProfile() Profile {
 }
 
 // Provider names this build can run. A deployment runs exactly one of them,
-// chosen at startup: qwen or doubao inside mainland China, openai or grok
-// elsewhere, gateway for a self-hosted service behind the Realtime protocol.
+// chosen at startup: qwen or doubao inside mainland China, openai, grok or
+// gemini elsewhere, gateway for a self-hosted service behind the Realtime protocol.
 const (
 	NameOpenAI = "openai"
 	NameQwen   = "qwen"
@@ -533,6 +632,9 @@ const (
 	// choice is made in the composition root, not here: a client in a
 	// sub-package of this one cannot be built from inside it.
 	NameDoubao = "doubao"
+	// NameGemini is Google's Gemini Live API, a client of its own like
+	// doubao's (internal/provider/gemini, chosen in the composition root).
+	NameGemini = "gemini"
 )
 
 // Override replaces where the deployment's provider is reached and which model
@@ -561,6 +663,9 @@ type Override struct {
 	SessionLimit, TokenLimit           int
 	SessionPeriod, TokenPeriod         time.Duration
 	IsSessionLimitSet, IsTokenLimitSet bool
+	// DialTimeout replaces the default budget for opening a session; zero
+	// keeps it.
+	DialTimeout time.Duration
 }
 
 // ProfileFor returns the profile of the provider this deployment runs, with
@@ -583,18 +688,21 @@ func ProfileFor(name string, override Override) (Profile, error) {
 		profile = GatewayProfile()
 	case NameDoubao:
 		profile = DoubaoProfile()
+	case NameGemini:
+		profile = GeminiProfile()
 	default:
-		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s)",
-			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao)
+		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s, %s)",
+			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao, NameGemini)
 	}
 	if override.Endpoint != "" {
 		profile.Endpoint = override.Endpoint
 	}
-	if override.Model != "" {
+	// A client that pins its model ignores the setting whole: Model stays the
+	// value in use, which is what the startup log and the doctor then show.
+	if override.Model != "" && !profile.PinsModel {
 		// A documented limit belongs to the profile's own model; another
-		// model's is unknown here, so none is assumed. Doubao's model is a
-		// protocol version its client pins, so the setting does not reach it.
-		if override.Model != profile.Model && profile.Name != NameDoubao {
+		// model's is unknown here, so none is assumed.
+		if override.Model != profile.Model {
 			profile.SessionLimit, profile.TokenLimit = 0, 0
 		}
 		profile.Model = override.Model
@@ -604,6 +712,9 @@ func ProfileFor(name string, override Override) (Profile, error) {
 	}
 	if override.IsTokenLimitSet {
 		profile.TokenLimit, profile.TokenPeriod = override.TokenLimit, override.TokenPeriod
+	}
+	if override.DialTimeout > 0 {
+		profile.DialTimeout = override.DialTimeout
 	}
 	if profile.SessionPeriod <= 0 {
 		profile.SessionPeriod = QuotaPeriod
