@@ -197,6 +197,46 @@ export function useCampaigns(filter: CampaignFilter) {
   })
 }
 
+/**
+ * The largest page GET /campaigns serves (the contract's `limit` maximum); a
+ * larger limit is refused with 400.
+ */
+export const CAMPAIGN_PAGE_MAX = 200
+
+/**
+ * Every campaign, read page by page at the bound. Each page starts where the
+ * rows already read end, and the walk stops at the total the server reports
+ * or at an empty page, so a list that shrinks under it cannot loop.
+ */
+export async function listEveryCampaign(
+  list: (filter: CampaignFilter) => Promise<components['schemas']['CampaignList']> = campaignApi.list,
+): Promise<components['schemas']['CampaignList']> {
+  const items: Campaign[] = []
+  let total = 0
+  for (;;) {
+    // One page at a time: the next offset is where this page ends.
+    // eslint-disable-next-line no-await-in-loop
+    const page = await list({ limit: CAMPAIGN_PAGE_MAX, offset: items.length })
+    total = page.total
+    if (page.items.length === 0) break
+    items.push(...page.items)
+    if (items.length >= total) break
+  }
+  return { items, total }
+}
+
+/**
+ * All campaigns, for a choice list that must offer each one. It lives under
+ * the list key, so a CAMPAIGN_UPDATED event patches and refetches it like any
+ * other list.
+ */
+export function useAllCampaigns() {
+  return useQuery({
+    queryKey: [...LIST_KEY, 'all'],
+    queryFn: () => listEveryCampaign(),
+  })
+}
+
 const SETTINGS_KEY = ['campaigns', 'settings'] as const
 
 /**
