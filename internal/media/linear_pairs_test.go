@@ -161,11 +161,10 @@ func TestPCM16At24kToG711ByLaw(t *testing.T) {
 				t.Errorf("the 1 kHz tone came out at %.3f of its level", r)
 			}
 
-			// A near-full-scale tone clips cleanly: no wrap-around to the
-			// other sign. (Not 32767 itself: the filter's overshoot reaches
-			// -32768, which the G.711 encoders turn into near silence, #796.)
+			// A full-scale tone clips cleanly: no wrap-around to the other
+			// sign.
 			c.Reset()
-			loud := tone16(480*3, RateProviderOut, 300, 30000)
+			loud := tone16(480*3, RateProviderOut, 300, 32767)
 			out = c.Convert(nil, PCM16ToBytes(nil, loud))
 			peak := 0.0
 			for i, s := range law.Decode(nil, out) {
