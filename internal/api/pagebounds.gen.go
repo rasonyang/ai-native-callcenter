@@ -18,7 +18,7 @@ type QueryBound struct {
 var QueryBoundsByRoute = map[string]map[string]QueryBound{
 	"GET /audit-logs": {
 		"limit":  {Min: 0, Max: 200, HasMin: true, HasMax: true},
-		"offset": {Min: 0, Max: 0, HasMin: true, HasMax: false},
+		"offset": {Min: 0, Max: 1000000, HasMin: true, HasMax: true},
 	},
 	"GET /callbacks": {
 		"limit":  {Min: 0, Max: 200, HasMin: true, HasMax: true},
