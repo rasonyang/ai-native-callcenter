@@ -1323,7 +1323,23 @@ final_output() {
     # still listens on the host's own address.
     _fo_loopback=0
     case $EXTERNAL_IP in 127.*) _fo_loopback=1 ;; esac
-    if [ "$_fo_loopback" = 1 ]; then
+    # An HTTP_BIND on loopback keeps the web port off every other address, so
+    # no LAN address opens it: the edge's TLS proxy reaches it there, and the
+    # web interface is at the switch's domain.
+    _fo_web_host=''
+    case $(env_get "$ENV_FILE" HTTP_BIND) in
+    127.*) _fo_web_host=$(env_get "$ENV_FILE" HTTP_BIND) ;;
+    ::1 | '[::1]') _fo_web_host='[::1]' ;;
+    localhost) _fo_web_host=localhost ;;
+    esac
+    _fo_domain=$(env_get "$ENV_FILE" SWITCH_DOMAIN)
+    if [ -n "$_fo_web_host" ] && [ -n "$_fo_domain" ]; then
+        say "  Web:        https://$_fo_domain"
+        say "              (the web port is on $_fo_web_host only; the TLS proxy in front of it serves this address)"
+    elif [ -n "$_fo_web_host" ]; then
+        say "  Web:        http://$_fo_web_host:$_fo_port"
+        say "              (the web port is on loopback only: it is opened through the TLS proxy in front of it)"
+    elif [ "$_fo_loopback" = 1 ]; then
         _fo_host=${INFERRED:-}
         [ -n "$_fo_host" ] || _fo_host="<this host's address>"
         say "  Web:        http://$_fo_host:$_fo_port"
