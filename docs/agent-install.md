@@ -199,7 +199,9 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 `--provider none` needs no key. Add `--no-demo` when the person declined the demo data, and `--install-docker`
 only after they agreed to it. The run ends with `aicc doctor` inside the
 stack, then `The call center is running.` and `Installed <tag> in <dir>` —
-the first install also prints the admin password once.
+the run that completes the first install also prints the admin password once
+(a run that fails before that, on the image pull for example, leaves it to the
+next run).
 
 With the mirror confirmed (question 6), set it after Docker is installed and
 before the run that pulls the images. When Docker is missing, install it
@@ -255,8 +257,8 @@ behind an edge SBC with `--external-ip 127.0.0.2`, it is the TLS proxy that
 /opt/aicc/.env`), not at the address the installer's closing `Web:` line
 shows; until that proxy exists, the person reaches it through an SSH
 tunnel, `ssh -L 8080:127.0.0.1:8080 <host>`, then `http://localhost:8080`); sign in as
-`admin` with `AICC_SEED_PASSWORD` (the first install printed it; afterwards
-`sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
+`admin` with `AICC_SEED_PASSWORD` (the run that completed the first install
+printed it; afterwards `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on Linux, `grep
 AICC_SEED_PASSWORD ~/.aicc/.env` on macOS; point the person there and never
 repeat the password in your reply); the browser phone is the
 [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
