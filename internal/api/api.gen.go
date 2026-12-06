@@ -1565,9 +1565,11 @@ type AuditEntry struct {
 
 	// SubjectName The account name or the key name, snapshotted when the row was written. Snapshotted rather than joined, because a revoked key and a deleted account must both still be nameable here.
 	SubjectName *string `json:"subjectName,omitempty"`
-	TargetID    string  `json:"targetId"`
 
-	// TargetKind What kind of thing was acted on, derived from the last path parameter. Empty where the request named no instance.
+	// TargetID The instance's canonical identifier. Not always a uuid: a number-keyed target carries the canonical number (+8613800138000), however the request spelled or escaped it.
+	TargetID string `json:"targetId"`
+
+	// TargetKind What kind of thing was acted on: the last path parameter with its "Id" suffix dropped, or, on a route keyed by {number}, the list the number keys into (dncNumber, testNumber). A create whose path names no instance still names what the request resolved — a POST to /dnc-numbers is a dncNumber. Empty where the request named no instance.
 	TargetKind string `json:"targetKind"`
 }
 
