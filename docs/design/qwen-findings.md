@@ -2157,7 +2157,17 @@ empty conversation (#733) is not covered here.
 | Direction leak, re-ask | none, and no line needed a re-ask |
 | The tool result's own turn | cancelled before any audio in all 4 calls (unheard, its words taken out) |
 
-**Defect found in that round, and its fix.** In all 3 completed calls the claim watch judged the flow-authored line's words (a sentence saying the request was registered) as the model's unbacked claim. At the line's playback end it cued the model, which then retracted the line aloud ("that was a slip, nothing was registered"). The fix: a non-terminal phase line's turn whose words are the flow's line (judged SAID) is judged by neither the claim watch nor the farewell watch, as the wait line already is not; a turn whose words are something else is judged as before. Also changed: the `aicc_bot_phase_line_total` outcome is recorded at the line turn's playback end, and a caller's cut before then counts as CUT, not SAID. **The round ran before this fix; the fix itself awaits a second round.**
+**Defect found in that round, and its fix.** In all 3 completed calls the claim watch judged the flow-authored line's words (a sentence saying the request was registered) as the model's unbacked claim. At the line's playback end it cued the model, which then retracted the line aloud ("that was a slip, nothing was registered"). The fix: a non-terminal phase line's turn whose words are the flow's line (judged SAID) is judged by neither the claim watch nor the farewell watch, as the wait line already is not; a turn whose words are something else is judged as before. Also changed: the `aicc_bot_phase_line_total` outcome is recorded at the line turn's playback end, and a caller's cut before then counts as CUT, not SAID. The first round ran before this fix.
+
+**Second live round, 2026-12-06** (same probe, owner-placed, PR head 9a33b57d with the fix; counts, not rates). Calls `01a24b12-6fcb-7519-a836-abc9a709d86d`, `01a24b13-7787-75fd-8ee6-d1934eab5470`, `01a24b14-b398-78fd-9ee8-8bf6eda7106d`, `01a24b15-baa1-7ab2-89da-c09fd31459c2`.
+
+| | Said as written | Retracted afterwards | Notes |
+|---|---|---|---|
+| Tool-path line | 4 of 4 | 0 of 4 | call 4: the caller cut its tail ("I see") at 6.0 s; counted CUT, and the model answered the caller |
+| No-input line | 3 of 3 | 0 of 3 | call 2: after a caller question answered in the line's phase |
+| Terminal goodbye | 4 of 4 | — | call 4: through the caller's goodbye and the model's `hangup` |
+
+Every line turn was logged as the flow's own words and judged by neither watch (7 of 7); no claim was reported and no claim cue was sent. `aicc_bot_phase_line_total` read SAID 6, CUT 1. No direction leak, no re-ask. As in the first round, the tool result's own turn was cancelled before any of its audio was played in all 4 calls.
 
 **NOT MEASURED.**
 
