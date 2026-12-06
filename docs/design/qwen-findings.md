@@ -229,6 +229,8 @@ another client. **Confirmed on two live calls**, 2026-09-23, both
 the 8 of 8 the approach borrows from was measured on the opening turn, not
 mid-call.
 
+*Update 2026-12-06.* Every mid-call line now goes this way, and a line the call goes on from keeps its item for one turn only (W-Q10's form): see W-Q22. The "keeps the override alone" and "unmeasured" statements above are the 2026-09 state.
+
 **W-Q2 — a no-input move into a phase that carries an announce asks for two
 turns at once.** Provider-agnostic; qwen only makes it audible as an error.
 `handleDeadAir` (`internal/aicall/orchestrator.go:505-527`) calls `afterMove`
@@ -2124,3 +2126,33 @@ and the tracker is false before the caller speaks and true after.
 
 **Not measured.** The retry covers a provider that sends no item announcement for a committed caller utterance. A tool result's follow-up turn on an
 empty conversation (#733) is not covered here.
+
+## W-Q22: a mid-call phase line said 1 time in 7 on a production line (#797, 2026-12-06)
+
+**W-Q22 — a non-terminal phase's `announce` asked for with the per-response override alone was said in 1 of 7 occurrences of one production flow, and the direction itself was once read aloud.** Reported in #797 from one deployment's logs: seven occurrences of the line, reached through a tool move or a `NO_INPUT` move; one said. The misses are inferred from the logs (the log lines would confirm them): nothing said, a fragment of two words, or one word. On one call the callee heard the wrapper that directs the model to say the line, after a few words of the model's own. The flow's text is not quoted here.
+
+**Cause.** W-Q1 again, on the two paths it measured: the override replaces the session instructions for that response, and the model then follows the last caller-side item in the conversation, which is a tool result on the tool path and the earlier check-ins on the no-input path. A terminal phase's line escaped it long ago (in the tool result, A5c; or in the conversation, `NeedsDirectedLineInConversation`) and is checked afterwards (#262); a non-terminal line had neither. W-Q10 had measured the remedy and used it only to recover one failure shape (the second ask): the direction as a caller message taken out when the turn ends, 10 of 10 said with the caller's next reply still judged correctly, against 0 of 10 for the first ask. Because the override replaces the instructions, the line's turn also runs with no persona and no rules, and nothing looked at its words for the direction's own wording (#623's hold knew only tool talk and the phase preamble).
+
+**The change.**
+
+- *Delivery* (`provider.Realtime.lineRequestLocked`). On a profile with `NeedsDirectedLineInConversation`, every mid-call line goes in the conversation as a caller message carrying the direction, ahead of the override. A closing line's message stays; any other line's is there for its own turn and taken out when it ends (W-Q10's form, now on the first ask). A line asked while a tool call handed to the consumer still waits for its output (the wait line, #286) keeps the override alone (W-Q8). #798's rule is unchanged. A superseded, expired or refused line no longer leaves its message behind (one slot, with a stray list for a message not yet named).
+- *Leak guard* (`aicall/direction_leak.go`, `provider.DirectionMarkers`). Where the transcript leads the audio (qwen), a turn whose words contain a direction's wording anywhere is cut at the marker: the rest of its audio is dropped as it comes, its words from there on never reach the transcript or a judge, a turn none of which played is dropped like a tool-talk turn. Elsewhere it is counted. `aicc_bot_direction_leak_total{outcome=DROPPED|TRUNCATED|MISSED,provider}`. Nothing is sent to the provider, so the leaked words stay in the model's history.
+- *Check* (`aicall/phase_line.go`), on every engine. The line turn is judged at its end against the rendered line by the opening's rule (#715); a line not said is asked for once more (after its playback, or at once if nothing played), not when the caller cut or acted, the flow left the phase, an ending is armed or under way, the session is sealed, or the provider is already asking again (W-Q10). A second miss logs WARN `the phase line was not said`. `aicc_bot_phase_line_total{outcome=SAID|SAID_AGAIN|ASKED_AGAIN|NOT_SAID|CUT|SKIPPED,provider}`.
+
+**Measured live** (qwen flash, Chinese, small samples; counts, not rates), through the product client as the orchestrator drives it:
+
+| Test | Result |
+|---|---|
+| `TestLiveQwenTwoSentenceLineAfterMove` (tool path, a two-sentence line) | said 3 of 3; the caller's next reply still drew `hangup` 3 of 3 |
+| `TestLiveQwenLineAfterNoInput` (no-input path, after the caller had spoken) | the line 3 of 3; the two check-ins 6 of 6; the deletion echo after every line turn 9 of 9 |
+| `TestLiveQwenLineAfterMove/zh` (regression) | 1 of 1 |
+
+**NOT MEASURED.**
+
+- The production rate of the line after the change: no run on the reporting deployment's flow or any call of it.
+- English.
+- The re-ask on openai, grok and gateway: the check runs there, but no live run drove it.
+- A quiet tool result followed by a caller message (W-Q1 measured only "quiet result plus override alone", 0 of 3). Answering the results of a batch whose last move owes a line without asking for a turn is not done; it would remove the cancelled result turn and its fragment.
+- What a leaked direction left in the history does to later turns.
+
+Long term, #382 (render the fixed line in the call's voice and play it) is the only path that does not depend on the model at all.
