@@ -81,9 +81,11 @@ A default install seeds the demo dataset (`AICC_SEED=demo`), so it has an
 account to sign in with. Open `http://<ip>:8080` and sign in as `admin`; the
 password is generated with the other secrets on the first install and kept in
 the install directory's `.env` as `AICC_SEED_PASSWORD` (`/opt/aicc/.env` on
-Linux, `~/.aicc/.env` on macOS). The first install prints it, a rerun only
-names that key. The demo agents (`amy`, `ben`, `wei`), `supervisor` and the
-seeded SIP extensions and customer numbers share that password.
+Linux, `~/.aicc/.env` on macOS). The run that completes the first install
+prints it (one that fails before that, on the image pull for example, leaves it
+to the next run); a rerun only names that key. The demo agents (`amy`, `ben`,
+`wei`), `supervisor` and the seeded SIP extensions and customer numbers share
+that password.
 
 ```sh
 sudo grep AICC_SEED_PASSWORD /opt/aicc/.env    # Linux, root-owned mode 0600

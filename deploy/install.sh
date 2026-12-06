@@ -514,6 +514,8 @@ detect_platform() {
         RTP_END_OLD=16583
     fi
     ENV_FILE="$DIR/.env"
+    # Present from the moment a first install starts until a run completes it.
+    FIRST_INSTALL_MARK="$DIR/.first-install-pending"
 }
 
 script_url() {
@@ -753,7 +755,7 @@ recheck_deferred_images() {
     for _rd_image in $DEFERRED_IMAGES; do
         image_local_arch_ok "$_rd_image" ||
             preflight_fail PREFLIGHT_IMAGE_UNAVAILABLE "$_rd_image is not in the local daemon after the pull" \
-                "docker pull $_rd_image"
+                "$(sudo_prefix)docker pull $_rd_image"
     done
     DEFERRED_IMAGES=
     FAIL_FOOTER=$_rd_footer
@@ -1169,13 +1171,56 @@ dc() {
     )
 }
 
+# sudo_prefix: "sudo " on Linux, where the installer runs as root and the
+# operator's own shell needs it for a docker command a message prints; nothing
+# on macOS. Always returns 0, so $(sudo_prefix) is safe under set -e.
+sudo_prefix() {
+    if [ "$OS" = linux ]; then printf 'sudo '; fi
+    return 0
+}
+
 logs_hint() {
-    say "Logs: cd $DIR && docker compose logs --tail 100 aicc freeswitch lua-role postgres" >&2
+    say "Logs: cd $DIR && $(sudo_prefix)docker compose logs --tail 100 aicc freeswitch lua-role postgres" >&2
+}
+
+# pull_hint: after a failed pull no container exists, so there are no logs to
+# read. Name the images this host still lacks (compose stopped at one and
+# interrupted the rest) and say how to resume.
+pull_hint() {
+    _ph_missing=''
+    if _ph_images=$(dc config --images 2>/dev/null); then
+        for _ph_image in $(printf '%s\n' "$_ph_images" | sort -u); do
+            docker image inspect "$_ph_image" >/dev/null 2>&1 || _ph_missing="$_ph_missing $_ph_image"
+        done
+    fi
+    if [ -n "$_ph_missing" ]; then say "Not pulled yet:$_ph_missing" >&2; fi
+    if [ "$MODE" = upgrade ]; then
+        say "No container was created or changed: the old containers are still running." >&2
+        say "Rerun the installer without --upgrade to resume the pull ($DIR/VERSION already names the new release); images already pulled are kept." >&2
+    else
+        say "No container was created. Rerun the same command to resume the pull; images already pulled are kept." >&2
+    fi
+    return 0
+}
+
+# is_first_install: true until a run completes the install. .env alone cannot
+# tell: a first run can write it and die before the stack is up (a pull that
+# times out), and the rerun that completes the install is still the first one:
+# it prints the admin password and proves the provider key. The marker says an
+# earlier attempt of this installer never finished. An install made before the
+# marker existed (v0.9.5 and older) has none; its attempt that never brought
+# the stack up left no database volume, a completed one has it, so the volume
+# decides there. Needs a working docker daemon.
+is_first_install() {
+    [ -f "$ENV_FILE" ] || return 0
+    [ ! -f "$FIRST_INSTALL_MARK" ] || return 0
+    if docker volume inspect aicc_postgres-data >/dev/null 2>&1; then return 1; fi
+    return 0
 }
 
 backup_database() {
     dc ps --status running --services 2>/dev/null | grep -qx postgres ||
-        die "--upgrade backs up the database first, but its postgres is not running: start it with cd $DIR && docker compose up -d"
+        die "--upgrade backs up the database first, but its postgres is not running: start it with cd $DIR && $(sudo_prefix)docker compose up -d"
     mkdir -p "$DIR/backups"
     chmod 700 "$DIR/backups"
     _bd_file="$DIR/backups/aicc-$INSTALLED-$(date -u +%Y%m%dT%H%M%SZ).dump"
@@ -1247,7 +1292,7 @@ compose_up() {
     say "Pulling images"
     # missing: the tags are exact and never move, so what is here is right.
     dc pull --policy missing --quiet || {
-        logs_hint
+        pull_hint
         die "docker compose pull failed"
     }
     recheck_deferred_images
@@ -1304,15 +1349,11 @@ do_uninstall() {
 
 final_output() {
     _fo_seed=$(env_get "$ENV_FILE" AICC_SEED)
-    _fo_dc='docker compose'
+    _fo_dc="$(sudo_prefix)docker compose"
     # .env is root-owned mode 0600 on Linux, so the operator's own shell needs
     # sudo to read the password out of it; on macOS the file is theirs. The
     # hints below print the commands, so they work when pasted as they are.
-    _fo_read="grep AICC_SEED_PASSWORD $ENV_FILE"
-    if [ "$OS" = linux ]; then
-        _fo_dc='sudo docker compose'
-        _fo_read="sudo $_fo_read"
-    fi
+    _fo_read="$(sudo_prefix)grep AICC_SEED_PASSWORD $ENV_FILE"
     say ""
     say "The call center is running."
     say ""
@@ -1402,8 +1443,6 @@ main() {
         do_uninstall
         return 0
     fi
-    FIRST_INSTALL=1
-    [ -f "$ENV_FILE" ] && FIRST_INSTALL=0
     resolve_tag
     say "Checking this host for $TAG ($OS/$ARCH)"
     preflight
@@ -1411,20 +1450,27 @@ main() {
         preflight_passed_line
         return 0
     fi
+    FIRST_INSTALL=0
+    if is_first_install; then FIRST_INSTALL=1; fi
     resolve_provider
     SEED=demo
     [ "$NO_DEMO" = 1 ] && SEED=''
-    # The provider session is opened on a first install, an upgrade and an
-    # address change; a plain rerun only checks that the key is there.
+    # The provider session is opened on a first install (which lasts until a
+    # run completes it), an upgrade and an address change; a plain rerun of a
+    # completed install only checks that the key is there.
     SKIP_PROVIDER=1
     if [ "$FIRST_INSTALL" = 1 ] || [ "$REWRITE_COMPOSE" = 1 ]; then SKIP_PROVIDER=0; fi
     if [ "$MODE" = upgrade ]; then backup_database; fi
     fetch_bundle
     install_bundle
+    # Before .env exists, so on a first install .env never exists without it.
+    if [ "$FIRST_INSTALL" = 1 ]; then printf '%s\n' "$TAG" >"$FIRST_INSTALL_MARK"; fi
     env_merge "$ENV_FILE"
     compose_up
     run_doctor
     final_output
+    # The password has been printed: this install is complete.
+    rm -f "$FIRST_INSTALL_MARK"
 }
 
 [ -n "${AICC_INSTALL_LIB:-}" ] || main "$@"

@@ -1,13 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# Unit tests for install.sh's pure functions, fed with fixtures:
+# Unit tests for install.sh's functions, fed with fixtures, and whole runs of
+# its main with the outside world stubbed (install_run, near the end):
 #
 #   sh deploy/install_test.sh
 #
 # POSIX sh, so it runs under dash, bash, busybox and macOS's /bin/sh alike. It
 # sources install.sh with AICC_INSTALL_LIB=1, which defines the functions
-# without running main, and touches nothing outside a temporary directory.
+# without running main, and touches nothing outside a temporary directory: no
+# network, and no real docker (a stub keeps the daemon's state in files).
 
 here=$(cd "$(dirname "$0")" && pwd)
 AICC_INSTALL_LIB=1
@@ -935,6 +937,249 @@ check_close_case 'daemon down after --install-docker' 1 \
 case $(check_close_run 0 1 0 1) in *'FAIL PREFLIGHT_DOCKER_DAEMON_DOWN'*) _f=yes ;; *) _f=no ;; esac
 eq 'check close: daemon down after install names PREFLIGHT_DOCKER_DAEMON_DOWN' "$_f" yes
 check_close_case 'get-docker.sh fails' 1 'error: get-docker.sh failed' 0 1 1
+
+# ------------------------------------------ first install: marker, hints ----
+
+# is_first_install: .env alone does not say a first install is over.
+fi_dir="$TMP/fi"
+mkdir -p "$fi_dir"
+fi_case() { # volume(0|1) env(0|1) marker(0|1)
+    (
+        ENV_FILE="$fi_dir/env-$1$2$3" FIRST_INSTALL_MARK="$fi_dir/mark-$1$2$3"
+        rm -f "$ENV_FILE" "$FIRST_INSTALL_MARK"
+        if [ "$2" = 1 ]; then : >"$ENV_FILE"; fi
+        if [ "$3" = 1 ]; then : >"$FIRST_INSTALL_MARK"; fi
+        _vol=$1
+        # shellcheck disable=SC2317
+        docker() { [ "$1 $2 $3" = 'volume inspect aicc_postgres-data' ] && [ "$_vol" = 1 ]; }
+        is_first_install
+    )
+}
+ok 'first install: no .env is a first install' fi_case 0 0 0
+ok 'first install: no .env, whatever else is left behind' fi_case 1 0 1
+ok 'first install: .env and the marker is a first install (an earlier attempt never completed)' fi_case 0 1 1
+ok 'first install: the marker wins over a database volume (the attempt failed after up)' fi_case 1 1 1
+notok 'first install: .env, no marker, volume present is an existing install (a v0.9.5 install rerun)' fi_case 1 1 0
+ok 'first install: .env, no marker, no volume is a first install (an older installer died before up)' fi_case 0 1 0
+
+# sudo in the commands a message prints: Linux runs the installer as root, so
+# the operator's own shell needs sudo there; on macOS it must not have it.
+out=$( (OS=linux DIR=/opt/aicc logs_hint) 2>&1)
+eq 'logs_hint: linux prints sudo docker compose logs' "$out" 'Logs: cd /opt/aicc && sudo docker compose logs --tail 100 aicc freeswitch lua-role postgres'
+out=$( (OS=macos DIR=/home/x/.aicc logs_hint) 2>&1)
+eq 'logs_hint: macOS prints docker compose logs without sudo' "$out" 'Logs: cd /home/x/.aicc && docker compose logs --tail 100 aicc freeswitch lua-role postgres'
+bd_run() { # os
+    (
+        OS=$1 DIR=/opt/aicc INSTALLED=v0.9.5
+        # shellcheck disable=SC2317
+        dc() { return 1; }
+        backup_database
+    ) 2>&1
+}
+case $(bd_run linux) in *'start it with cd /opt/aicc && sudo docker compose up -d'*) _f=yes ;; *) _f=no ;; esac
+eq 'backup_database: linux die message carries sudo' "$_f" yes
+case $(bd_run macos) in *'start it with cd /opt/aicc && docker compose up -d'*) _f=yes ;; *) _f=no ;; esac
+eq 'backup_database: macOS die message carries no sudo' "$_f" yes
+rd_run() {
+    (
+        OS=linux DEFERRED_IMAGES=img:1
+        # shellcheck disable=SC2317
+        image_local_arch_ok() { return 1; }
+        recheck_deferred_images
+    ) 2>&1
+}
+case $(rd_run) in *'fix: sudo docker pull img:1'*) _f=yes ;; *) _f=no ;; esac
+eq 'recheck_deferred_images: linux fix line carries sudo' "$_f" yes
+
+# install_run: the real main, with the outside world stubbed. The platform, the
+# privileges, the preflight, the provider choice and the bundle download are
+# stubbed; env_merge, install_bundle, compose_up, run_doctor, final_output and
+# the first-install decision are the real ones. docker is a stub whose daemon
+# state lives in files under the scenario's directory, so the runs of one
+# scenario share an install directory and a daemon.
+#
+#   install_run SCENARIO PULL-FAIL-IMAGE|- DOCTOR-RC RELEASE [installer args...]
+#
+# Sets IR_RC (the exit status), IR_OUT (the output file), IR_DOCTOR (what aicc
+# received for doctor, empty if it never ran), IR_DIR (the install directory)
+# and IR_MARK. The stack's images are ir/app, ir/switch and ir/db, pulled in
+# that order; a failing pull has pulled the images before the failing one.
+install_run() {
+    _ir_sb="$TMP/ir-$1/daemon"
+    IR_DIR="$TMP/ir-$1/dir"
+    IR_MARK="$IR_DIR/.first-install-pending"
+    mkdir -p "$_ir_sb" "$TMP/ir-$1"
+    _ir_n=$(find "$TMP/ir-$1" -maxdepth 1 -name 'out-*' | wc -l | tr -d ' ')
+    IR_OUT="$TMP/ir-$1/out-$((_ir_n + 1))"
+    : >"$_ir_sb/doctor-args"
+    _ir_fail=$2 _ir_drc=$3 _ir_rel=$4
+    shift 4
+    IR_RC=0
+    (
+        SB=$_ir_sb PULL_FAIL=$_ir_fail DOCTOR_RC=$_ir_drc
+        AICC_RELEASE=$_ir_rel
+        # shellcheck disable=SC2317
+        detect_platform() {
+            OS=linux ARCH=amd64 DIR=$IR_DIR
+            ENV_FILE="$DIR/.env" FIRST_INSTALL_MARK="$DIR/.first-install-pending"
+            COMPOSE_FILE_WANT=docker-compose.yml:compose.release.yml:compose.linux.yml
+            RTP_START_WANT=20000 RTP_END_WANT=25999 RTP_START_OLD=16384 RTP_END_OLD=29999
+        }
+        # shellcheck disable=SC2317
+        check_privileges() { return 0; }
+        # shellcheck disable=SC2317
+        preflight() {
+            DEFERRED_IMAGES='' INFERRED=192.0.2.10 EXTERNAL_IP=192.0.2.10 LOCAL_IP=192.0.2.10
+            REWRITE_ADDRESS=0 REWRITE_COMPOSE=0
+            if [ "$MODE" = upgrade ]; then REWRITE_COMPOSE=1; fi
+            return 0
+        }
+        # shellcheck disable=SC2317
+        resolve_provider() {
+            PROVIDER=openai PROVIDER_KEY_VAR=OPENAI_API_KEY PROVIDER_KEY=sk-test PROVIDER_ENDPOINT=''
+        }
+        # shellcheck disable=SC2317
+        fetch_bundle() {
+            WORK="$SB/work"
+            rm -rf "$WORK"
+            mkdir -p "$WORK/stage"
+            : >"$WORK/stage/docker-compose.yml"
+            : >"$WORK/stage/compose.release.yml"
+        }
+        # shellcheck disable=SC2317
+        host_addrs() { printf '192.0.2.10\n'; }
+        # shellcheck disable=SC2317
+        sleep() { :; }
+        # shellcheck disable=SC2317
+        docker() {
+            case $1 in
+            volume) [ -f "$SB/volume" ] ;;
+            image) grep -qx "$3" "$SB/images" 2>/dev/null ;;
+            compose)
+                shift
+                case $1 in
+                config) printf 'ir/app\nir/switch\nir/db\nir/app\n' ;;
+                pull)
+                    : >"$SB/images"
+                    for _img in ir/app ir/switch ir/db; do
+                        if [ "$_img" = "$PULL_FAIL" ]; then
+                            printf ' Image %s Error context deadline exceeded\n' "$_img" >&2
+                            return 1
+                        fi
+                        printf '%s\n' "$_img" >>"$SB/images"
+                    done
+                    ;;
+                up) : >"$SB/volume" ;;
+                ps) case "$*" in *--services*) printf 'aicc\npostgres\n' ;; esac ;;
+                exec)
+                    case $* in
+                    *pg_dump*) printf 'dump\n' ;;
+                    *)
+                        printf '%s\n' "$*" >"$SB/doctor-args"
+                        return "$DOCTOR_RC"
+                        ;;
+                    esac
+                    ;;
+                esac
+                ;;
+            esac
+        }
+        main "$@"
+    ) >"$IR_OUT" 2>&1 || IR_RC=$?
+    IR_DOCTOR=$(cat "$_ir_sb/doctor-args")
+}
+ir_has() { grep -q -- "$1" "$IR_OUT"; }
+ir_pw() { env_get "$IR_DIR/.env" AICC_SEED_PASSWORD; }
+ir_skip() { case $IR_DOCTOR in *--skip-provider*) return 0 ;; *) return 1 ;; esac; }
+ir_ran() { [ -n "$IR_DOCTOR" ]; }
+
+# a-c: a pull that fails after .env is written, the run that completes the
+# install, and a rerun of the completed install.
+install_run resume ir/db 0 v0.9.6
+eq 'first install, pull fails: exit status is non-zero' "$((IR_RC != 0))" 1
+ok 'first install, pull fails: .env was written' test -s "$IR_DIR/.env"
+ok 'first install, pull fails: the output names the image it stopped on' ir_has 'Not pulled yet: ir/db'
+ok 'first install, pull fails: the hint says the pull resumes on a rerun' ir_has 'Rerun the same command to resume the pull'
+notok 'first install, pull fails: an image already pulled is not listed' ir_has 'ir/app'
+notok 'first install, pull fails: no docker compose logs hint' ir_has 'docker compose logs'
+ok 'first install, pull fails: the marker is left' test -f "$IR_MARK"
+cp "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
+install_run resume - 0 v0.9.6
+eq 'first install, resumed: exit status is zero' "$IR_RC" 0
+ok 'first install, resumed: prints admin / <the password in .env>' ir_has "admin / $(ir_pw)"
+ok 'first install, resumed: doctor ran' ir_ran
+notok 'first install, resumed: doctor ran without --skip-provider' ir_skip
+ok 'first install, resumed: .env is byte-identical to the failed run' cmp -s "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
+ok 'first install, resumed: the marker is gone' test ! -e "$IR_MARK"
+install_run resume - 0 v0.9.6
+eq 'completed install, rerun: exit status is zero' "$IR_RC" 0
+ok 'completed install, rerun: says the password is in .env' ir_has 'the password is AICC_SEED_PASSWORD in'
+notok 'completed install, rerun: does not print the password' ir_has "admin / $(ir_pw)"
+ok 'completed install, rerun: doctor skips the provider session' ir_skip
+ok 'completed install, rerun: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
+ok 'completed install, rerun: no marker is written' test ! -e "$IR_MARK"
+
+# d: an install made by v0.9.5, which wrote no marker, rerun with this installer.
+mkdir -p "$TMP/ir-v095/dir" "$TMP/ir-v095/daemon"
+cat >"$TMP/ir-v095/dir/.env" <<'ENVEOF'
+POSTGRES_PASSWORD=pg
+ESL_PASSWORD=esl
+LUA_PASSWORD=lua
+AICC_SEED_PASSWORD=oldseed
+AICC_SEED=demo
+AICC_PROVIDER=openai
+OPENAI_API_KEY=sk-old
+COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.linux.yml
+FS_EXTERNAL_IP=192.0.2.10
+FS_LOCAL_IP=192.0.2.10
+RTP_START=20000
+RTP_END=25999
+PG_HOST_PORT=15432
+ENVEOF
+printf 'v0.9.5\n' >"$TMP/ir-v095/dir/VERSION"
+: >"$TMP/ir-v095/dir/docker-compose.yml"
+: >"$TMP/ir-v095/daemon/volume"
+cp "$TMP/ir-v095/dir/.env" "$TMP/ir-v095/env-before"
+install_run v095 - 0 v0.9.5
+eq 'v0.9.5 install rerun: exit status is zero' "$IR_RC" 0
+notok 'v0.9.5 install rerun: counts as installed, no password printed' ir_has 'admin / oldseed'
+ok 'v0.9.5 install rerun: says the password is in .env' ir_has 'the password is AICC_SEED_PASSWORD in'
+ok 'v0.9.5 install rerun: doctor skips the provider session' ir_skip
+ok 'v0.9.5 install rerun: .env is unchanged' cmp -s "$IR_DIR/.env" "$TMP/ir-v095/env-before"
+ok 'v0.9.5 install rerun: no marker is written' test ! -e "$IR_MARK"
+
+# e: a first attempt that fails at doctor, after the stack is up.
+install_run doctorfail - 1 v0.9.6
+eq 'first install, doctor fails: exit status is non-zero' "$((IR_RC != 0))" 1
+ok 'first install, doctor fails: the marker is left' test -f "$IR_MARK"
+notok 'first install, doctor fails: no password printed yet' ir_has 'admin / '
+cp "$IR_DIR/.env" "$TMP/ir-doctorfail/env-run1"
+install_run doctorfail - 0 v0.9.6
+eq 'first install, doctor fixed: exit status is zero' "$IR_RC" 0
+ok 'first install, doctor fixed: prints admin / <the password in .env>' ir_has "admin / $(ir_pw)"
+notok 'first install, doctor fixed: doctor ran without --skip-provider' ir_skip
+ok 'first install, doctor fixed: the marker is gone' test ! -e "$IR_MARK"
+ok 'first install, doctor fixed: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-doctorfail/env-run1"
+
+# f: a pull that fails under --upgrade.
+mkdir -p "$TMP/ir-upgrade/dir" "$TMP/ir-upgrade/daemon"
+cp "$TMP/ir-v095/dir/.env" "$TMP/ir-upgrade/dir/.env"
+printf 'v0.9.5\n' >"$TMP/ir-upgrade/dir/VERSION"
+: >"$TMP/ir-upgrade/dir/docker-compose.yml"
+: >"$TMP/ir-upgrade/daemon/volume"
+install_run upgrade ir/switch 0 v0.9.6 --upgrade
+eq 'upgrade, pull fails: exit status is non-zero' "$((IR_RC != 0))" 1
+ok 'upgrade, pull fails: names the images not pulled yet' ir_has 'Not pulled yet: ir/db ir/switch'
+ok 'upgrade, pull fails: says the old containers are still running' ir_has 'the old containers are still running'
+ok 'upgrade, pull fails: says to rerun without --upgrade' ir_has 'Rerun the installer without --upgrade'
+notok 'upgrade, pull fails: no docker compose logs hint' ir_has 'docker compose logs'
+ok 'upgrade, pull fails: VERSION already names the new release' grep -qx v0.9.6 "$IR_DIR/VERSION"
+install_run upgrade ir/switch 0 v0.9.6 --upgrade
+ok 'upgrade, pull fails: a second --upgrade is refused, as the hint says' ir_has 'is already installed; rerun without --upgrade'
+install_run upgrade - 0 v0.9.6
+eq 'upgrade, resumed without --upgrade: exit status is zero' "$IR_RC" 0
+ok 'upgrade, resumed without --upgrade: runs doctor' ir_ran
+notok 'upgrade, resumed without --upgrade: prints no password (an existing install)' ir_has 'admin / '
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]

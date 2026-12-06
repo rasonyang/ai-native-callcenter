@@ -90,8 +90,10 @@ port.
   `AICC_SEED_PASSWORD` are generated (32 random characters each) and written
   to `<dir>/.env`, mode 0600 — root-owned on Linux, so only `sudo` reads it;
   the operator's own file on macOS. With the demo seed (the default), the
-  installer prints the admin password once, on the first install; afterwards
-  it is `AICC_SEED_PASSWORD` in that file, and the installer prints the
+  installer prints the admin password once, in the run that completes the
+  first install (a run that fails before that, on the image pull for
+  example, leaves it to the next run); afterwards it is
+  `AICC_SEED_PASSWORD` in that file, and the installer prints the
   command that reads it: `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on
   Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS. An install made with
   `--no-demo` seeds no account, so the installer prints the `aicc useradd`
@@ -118,7 +120,11 @@ would have had to ask for.
 **Where it installs.** `/opt/aicc` on Linux (run as root), `~/.aicc` on macOS
 (run as yourself, never as root). The directory holds the release's compose
 files and mounted configuration, `VERSION`, `.env` and, after an upgrade,
-`backups/`. Linux uses `compose.linux.yml` (host networking), macOS
+`backups/`. While a first install has not completed it also holds a small
+`.first-install-pending` file (the release tag): it tells the next run that it
+is still the first install, and the installer removes it once that run has
+printed the admin password. Do not delete it by hand.
+Linux uses `compose.linux.yml` (host networking), macOS
 `compose.macos.yml` (one shared network namespace); `COMPOSE_FILE` in `.env`
 names them, so plain `docker compose …` in that directory addresses the stack.
 Compose reads `.env` first, and on Linux that file is root-only, so there the
