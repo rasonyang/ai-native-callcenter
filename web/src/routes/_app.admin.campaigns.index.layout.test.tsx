@@ -75,6 +75,7 @@ const PAUSE_REASONS: Record<CampaignPauseReason, true> = {
   TRUNK_FAILURE: true,
   PROVIDER_FAILURE: true,
   OUTBOUND_NOT_CONFIGURED: true,
+  CARRIER_REFUSED_NUMBERS: true,
 }
 
 /**

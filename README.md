@@ -35,6 +35,14 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 Details: [deploy/one-line-installer.md](deploy/one-line-installer.md).
 
+## Setup prompt
+
+Paste into Claude Code, OpenCode or pi:
+
+```text
+Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and whether I want the demo data. Before asking which of this host's addresses the phone switch should advertise, check whether this host is exposed to the public network; if it is, follow the guide's public-network section and do not install or configure anything beyond AICC. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
+```
+
 ## What it does
 
 **Answers with a model, not a menu.** The AI leg is a SIP endpoint inside the
@@ -47,7 +55,7 @@ flow owns the phase. A phase carries instructions and a list of tools the model
 may use; transitions fire on tool results. A phase may also carry a line of its
 own — a greeting, a hand-over script, a goodbye — which the bot is meant to say
 as written rather than paraphrase: `doubao` is handed the words to speak, the
-other four providers are instructed to repeat them word for word. The built-in
+other providers are instructed to repeat them word for word. The built-in
 tools may *refuse* —
 "the queue is closed" is something to talk about, not an error — and the
 persona, the rules and the bot's voice are published and versioned together.
@@ -73,12 +81,12 @@ store.
 **Speaks two languages, and admits which provider it runs.** English and
 Chinese throughout, interface and bot. One provider answers every call in a
 deployment, chosen at startup: `qwen` or `doubao` inside mainland China,
-`openai` or `grok` elsewhere, or `gateway` for a Realtime gateway of your
+`openai`, `grok` or `gemini` elsewhere, or `gateway` for a Realtime gateway of your
 own (such as
 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)).
 A call's language never selects it. Four of those are profiles of one
-protocol; `doubao` speaks a different one and has a client of
-its own ([how a provider is added](docs/provider-extension.md)).
+protocol; `doubao` and `gemini` each speak a different one and have a client of
+their own ([how a provider is added](docs/provider-extension.md)).
 
 ## How it fits together
 

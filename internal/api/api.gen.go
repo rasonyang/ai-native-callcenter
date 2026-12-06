@@ -349,6 +349,63 @@ func (e CampaignLeadIntent) Valid() bool {
 	}
 }
 
+// Defines values for CampaignLeadVerdict.
+const (
+	CampaignLeadVerdictCONFIRMED  CampaignLeadVerdict = "CONFIRMED"
+	CampaignLeadVerdictMACHINE    CampaignLeadVerdict = "MACHINE"
+	CampaignLeadVerdictNOEVIDENCE CampaignLeadVerdict = "NO_EVIDENCE"
+	CampaignLeadVerdictNOTJUDGED  CampaignLeadVerdict = "NOT_JUDGED"
+	CampaignLeadVerdictPENDING    CampaignLeadVerdict = "PENDING"
+	CampaignLeadVerdictREFUSED    CampaignLeadVerdict = "REFUSED"
+	CampaignLeadVerdictUNDECIDED  CampaignLeadVerdict = "UNDECIDED"
+)
+
+// Valid indicates whether the value is a known member of the CampaignLeadVerdict enum.
+func (e CampaignLeadVerdict) Valid() bool {
+	switch e {
+	case CampaignLeadVerdictCONFIRMED:
+		return true
+	case CampaignLeadVerdictMACHINE:
+		return true
+	case CampaignLeadVerdictNOEVIDENCE:
+		return true
+	case CampaignLeadVerdictNOTJUDGED:
+		return true
+	case CampaignLeadVerdictPENDING:
+		return true
+	case CampaignLeadVerdictREFUSED:
+		return true
+	case CampaignLeadVerdictUNDECIDED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CampaignLeadVerdictCause.
+const (
+	CampaignLeadVerdictCauseDEADLINEPASSED CampaignLeadVerdictCause = "DEADLINE_PASSED"
+	CampaignLeadVerdictCauseMODELERROR     CampaignLeadVerdictCause = "MODEL_ERROR"
+	CampaignLeadVerdictCauseRATELIMITED    CampaignLeadVerdictCause = "RATE_LIMITED"
+	CampaignLeadVerdictCauseTIMEDOUT       CampaignLeadVerdictCause = "TIMED_OUT"
+)
+
+// Valid indicates whether the value is a known member of the CampaignLeadVerdictCause enum.
+func (e CampaignLeadVerdictCause) Valid() bool {
+	switch e {
+	case CampaignLeadVerdictCauseDEADLINEPASSED:
+		return true
+	case CampaignLeadVerdictCauseMODELERROR:
+		return true
+	case CampaignLeadVerdictCauseRATELIMITED:
+		return true
+	case CampaignLeadVerdictCauseTIMEDOUT:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CampaignOutcome.
 const (
 	CampaignOutcomeANSWERED        CampaignOutcome = "ANSWERED"
@@ -356,6 +413,8 @@ const (
 	CampaignOutcomeBUSY            CampaignOutcome = "BUSY"
 	CampaignOutcomeDNCSKIPPED      CampaignOutcome = "DNC_SKIPPED"
 	CampaignOutcomeINVALIDNUMBER   CampaignOutcome = "INVALID_NUMBER"
+	CampaignOutcomeLINEREJECTED    CampaignOutcome = "LINE_REJECTED"
+	CampaignOutcomeMACHINEANSWERED CampaignOutcome = "MACHINE_ANSWERED"
 	CampaignOutcomeNOANSWER        CampaignOutcome = "NO_ANSWER"
 	CampaignOutcomeORIGINATEFAILED CampaignOutcome = "ORIGINATE_FAILED"
 	CampaignOutcomeOVERFLOW        CampaignOutcome = "OVERFLOW"
@@ -377,6 +436,10 @@ func (e CampaignOutcome) Valid() bool {
 		return true
 	case CampaignOutcomeINVALIDNUMBER:
 		return true
+	case CampaignOutcomeLINEREJECTED:
+		return true
+	case CampaignOutcomeMACHINEANSWERED:
+		return true
 	case CampaignOutcomeNOANSWER:
 		return true
 	case CampaignOutcomeORIGINATEFAILED:
@@ -396,6 +459,7 @@ func (e CampaignOutcome) Valid() bool {
 
 // Defines values for CampaignPauseReason.
 const (
+	CampaignPauseReasonCARRIERREFUSEDNUMBERS CampaignPauseReason = "CARRIER_REFUSED_NUMBERS"
 	CampaignPauseReasonMANUAL                CampaignPauseReason = "MANUAL"
 	CampaignPauseReasonOUTBOUNDNOTCONFIGURED CampaignPauseReason = "OUTBOUND_NOT_CONFIGURED"
 	CampaignPauseReasonPROVIDERFAILURE       CampaignPauseReason = "PROVIDER_FAILURE"
@@ -405,6 +469,8 @@ const (
 // Valid indicates whether the value is a known member of the CampaignPauseReason enum.
 func (e CampaignPauseReason) Valid() bool {
 	switch e {
+	case CampaignPauseReasonCARRIERREFUSEDNUMBERS:
+		return true
 	case CampaignPauseReasonMANUAL:
 		return true
 	case CampaignPauseReasonOUTBOUNDNOTCONFIGURED:
@@ -421,6 +487,8 @@ func (e CampaignPauseReason) Valid() bool {
 // Defines values for CampaignRetryOutcome.
 const (
 	CampaignRetryOutcomeBUSY            CampaignRetryOutcome = "BUSY"
+	CampaignRetryOutcomeLINEREJECTED    CampaignRetryOutcome = "LINE_REJECTED"
+	CampaignRetryOutcomeMACHINEANSWERED CampaignRetryOutcome = "MACHINE_ANSWERED"
 	CampaignRetryOutcomeNOANSWER        CampaignRetryOutcome = "NO_ANSWER"
 	CampaignRetryOutcomeORIGINATEFAILED CampaignRetryOutcome = "ORIGINATE_FAILED"
 	CampaignRetryOutcomeREJECTED        CampaignRetryOutcome = "REJECTED"
@@ -432,6 +500,10 @@ const (
 func (e CampaignRetryOutcome) Valid() bool {
 	switch e {
 	case CampaignRetryOutcomeBUSY:
+		return true
+	case CampaignRetryOutcomeLINEREJECTED:
+		return true
+	case CampaignRetryOutcomeMACHINEANSWERED:
 		return true
 	case CampaignRetryOutcomeNOANSWER:
 		return true
@@ -1285,6 +1357,42 @@ func (e Weekday) Valid() bool {
 	}
 }
 
+// Defines values for ExportCDRsParamsLanguage.
+const (
+	ExportCDRsParamsLanguageEn ExportCDRsParamsLanguage = "en"
+	ExportCDRsParamsLanguageZh ExportCDRsParamsLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the ExportCDRsParamsLanguage enum.
+func (e ExportCDRsParamsLanguage) Valid() bool {
+	switch e {
+	case ExportCDRsParamsLanguageEn:
+		return true
+	case ExportCDRsParamsLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ExportCDRRecordingsParamsLanguage.
+const (
+	ExportCDRRecordingsParamsLanguageEn ExportCDRRecordingsParamsLanguage = "en"
+	ExportCDRRecordingsParamsLanguageZh ExportCDRRecordingsParamsLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the ExportCDRRecordingsParamsLanguage enum.
+func (e ExportCDRRecordingsParamsLanguage) Valid() bool {
+	switch e {
+	case ExportCDRRecordingsParamsLanguageEn:
+		return true
+	case ExportCDRRecordingsParamsLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIKey An API key as it can be read back. The secret is returned once, by the create operation, and never again — this shape carries only the prefix, which is what a person recognises a key by.
 type APIKey struct {
 	CreatedAt time.Time          `json:"createdAt"`
@@ -1507,16 +1615,21 @@ type CDR struct {
 	CallType CallType `json:"callType"`
 
 	// CampaignID The campaign this call was placed for. Absent for every other call. Set when the call's record is written (and again when a fuller record replaces it), from the campaign attempt that carries the call's id.
-	CampaignID  *openapi_types.UUID `json:"campaignId,omitempty"`
-	DID         *string             `json:"did,omitempty"`
-	Disposition *string             `json:"disposition,omitempty"`
-	EndedAt     time.Time           `json:"endedAt"`
+	CampaignID *openapi_types.UUID `json:"campaignId,omitempty"`
+
+	// DeclaredLeadIntent The lead the flow recorded, before the verdict, NONE when it recorded none. Present only when leadVerdict is.
+	DeclaredLeadIntent *CampaignLeadIntent `json:"declaredLeadIntent,omitempty"`
+	DID                *string             `json:"did,omitempty"`
+	Disposition        *string             `json:"disposition,omitempty"`
+	EndedAt            time.Time           `json:"endedAt"`
 
 	// FlowID The conversation the call was for: the DID's flow. Recorded on every call the bot answered, when it starts the conversation, and on an AI outbound call from the moment it is placed, so one whose bridge to the bot never ran still names it. When the bot answered and never started the conversation, the row takes the DID's flow at the moment it is written. Absent where no flow was resolved for the call: one that never reached a bot number (a person's call out, a caller sent straight to a queue), a number with no flow, a person's call to a bot number the bot never answered, and a row written before this was recorded.
 	FlowID     *openapi_types.UUID `json:"flowId,omitempty"`
 	FromNumber string              `json:"fromNumber"`
 
-	// HangupCause How the call ended: the switch's cause name (NORMAL_CLEARING, USER_BUSY and the like) of the leg that decides it, or a word of this platform's own, such as OVERFLOW, SESSION_LIMIT or MAX_CALL_DURATION. A free string: a client must accept a value it does not know.
+	// HangupCause How the call ended: the switch's cause name (NORMAL_CLEARING, USER_BUSY and the like) of the leg that decides it, or a word of this platform's own, such as OVERFLOW, SESSION_LIMIT, SILENCE_LIMIT or MAX_CALL_DURATION. A free string: a client must accept a value it does not know.
+	//
+	// SILENCE_LIMIT: the platform hung up a call a bot was serving because neither side had been audible for AICC_BOT_SILENCE_LIMIT (no bot audio played to the caller, and no caller speech, keypress or transcript). No goodbye was asked for and the flow's own rules did not decide it. The call is never counted as contained.
 	//
 	// MAX_CALL_DURATION: the switch ended the call because it reached the deployment's maximum duration: AICC_BOT_MAX_CALL_DURATION plus a 60 s grace for the part a bot serves, or AICC_AGENT_MAX_CALL_DURATION for the part an agent serves, counted from the call's first queue entry or, on a call an agent placed, from the agent's answer. A late answer is ALLOTTED_TIMEOUT, never this. It shows on a call handed to a person and on a call an agent placed; on a call a bot kept to the end the record comes from the bot, and a switch-side ending does not show here.
 	HangupCause  *string `json:"hangupCause,omitempty"`
@@ -1525,7 +1638,19 @@ type CDR struct {
 	// IsContained True when the bot finished the conversation without a human.
 	IsContained bool    `json:"isContained"`
 	Language    *string `json:"language,omitempty"`
-	Legs        []Leg   `json:"legs"`
+
+	// LeadIntent The lead this campaign call recorded, read from its campaign attempt (CampaignAttempt.leadIntent): after the verdict when the call was judged, so MEDIUM on a call that recorded none and was CONFIRMED. Absent on a call that is no campaign's and on one that holds no lead.
+	LeadIntent *CampaignLeadIntent `json:"leadIntent,omitempty"`
+
+	// LeadVerdict The text model's verdict on the call (CampaignAttempt.leadVerdict). Absent on a call that was not judged. A webhook delivery never carries PENDING: one queued while the verdict is awaited carries NOT_JUDGED and the declared lead, and is replaced by the verdict when it lands in time (webhooks.cdrDelivery).
+	LeadVerdict *CampaignLeadVerdict `json:"leadVerdict,omitempty"`
+
+	// LeadVerdictCause Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
+	LeadVerdictCause *CampaignLeadVerdictCause `json:"leadVerdictCause,omitempty"`
+
+	// LeadVerdictReason The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none.
+	LeadVerdictReason *string `json:"leadVerdictReason,omitempty"`
+	Legs              []Leg   `json:"legs"`
 
 	// MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 	//
@@ -1561,8 +1686,10 @@ type CDR struct {
 	TotalSec int `json:"totalSec"`
 
 	// UnbackedClaims Each kind of claim the bot made with no tool call behind it, once. Absent when it made none. Recording one does not change whether the call counts as contained: a call can be contained and still carry one, and a containment figure that should not count a caller who was told something that never happened leaves such calls out.
-	UnbackedClaims *[]UnbackedClaim        `json:"unbackedClaims,omitempty"`
-	UserData       *map[string]interface{} `json:"userData,omitempty"`
+	UnbackedClaims *[]UnbackedClaim `json:"unbackedClaims,omitempty"`
+
+	// UserData The call's business data (UserData), and the keys the platform adds beside it when a bot served the call, such as botReason and botSummary. botMachineKind is set when, on a call the platform placed to a customer, the bot marked the call as answered by a machine: VOICEMAIL, CALL_ASSISTANT or CARRIER_ANNOUNCEMENT when the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's; CUSTOMER_PLAYING_ASSISTANT when the callee said no such words but, on a Chinese call, spoke as a phone's call assistant that plays the customer does (a long sentence said again word for word, or a run of long turns, many of them questions, with hardly a short reply), and the platform then ends the call through the flow's closing target when the flow has one. The kind is that of whatever marked the call first, kept for reports. It is absent when the call was not marked. A campaign attempt whose call carries it is MACHINE_ANSWERED, unless the bot side failed or the attempt recorded a HIGH or MEDIUM lead (CampaignOutcome); a call recognised as a call assistant that plays the customer keeps no such lead. The keys are open and may grow.
+	UserData *map[string]interface{} `json:"userData,omitempty"`
 
 	// WrapUp The after-call work filed for this call: the requesting agent's own on GET /cdrs/mine, the primary agent's (else the latest) elsewhere. Absent when nobody filed one.
 	WrapUp *WrapUp `json:"wrapUp,omitempty"`
@@ -1578,7 +1705,15 @@ type CDRDetail struct {
 
 // CDRList defines model for CDRList.
 type CDRList struct {
-	Items []CDR `json:"items"`
+	// BillSecTotal Sum of `billSec` over every call the filter selects, all `total` of them, not over this page. Seconds as recorded; 0 when none was billed.
+	BillSecTotal int   `json:"billSecTotal"`
+	Items        []CDR `json:"items"`
+
+	// RecordingCount How many recordings that are still stored belong to the calls the filter selects, all `total` of them, not this page's: the number exportCDRRecordings would put in its archive (at most 150 are allowed). Counted from the stored recordings, never from `CDR.hasRecording`. 0 when none.
+	RecordingCount int `json:"recordingCount"`
+
+	// TimeZone The deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset). The same on every answer: the export (exportCDRs) writes each call's start date and time in it, and a client that filters by calendar day turns the day into `from` and `to` in this zone, never its own, so a filtered day and the file exported from it hold the same calls.
+	TimeZone string `json:"timeZone"`
 
 	// Total Total rows matching the filter, for paging.
 	Total int `json:"total"`
@@ -1707,7 +1842,7 @@ type Campaign struct {
 	// NextDialAt Read-only. When the dialer expects to place the next call: the earliest time a pending contact is due and inside its calling window. Absent when it is not RUNNING, when contacts are due now, or when nothing is pending.
 	NextDialAt *time.Time `json:"nextDialAt,omitempty"`
 
-	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 	PauseReason *CampaignPauseReason `json:"pauseReason,omitempty"`
 
 	// RetryPolicy What happens to a contact after an attempt ends without settling it. Two budgets are counted separately: maxAttempts is how many times the customer's phone may be rung; maxSystemRetries is how many times our own or the network's failures are retried, and those never use up maxAttempts.
@@ -1736,7 +1871,10 @@ type CampaignAttempt struct {
 	CampaignID openapi_types.UUID `json:"campaignId"`
 	ContactID  openapi_types.UUID `json:"contactId"`
 
-	// FinishedAt Absent while DIALING.
+	// DeclaredLeadIntent The lead the flow recorded, as it was before the verdict, NONE when it recorded none. Present only when leadVerdict is. A call whose declaredLeadIntent is NONE and whose leadIntent is MEDIUM carries a lead the judge created.
+	DeclaredLeadIntent *CampaignLeadIntent `json:"declaredLeadIntent,omitempty"`
+
+	// FinishedAt Absent while DIALING. startedAt is the application's clock when the attempt was written and finishedAt the switch's stamp of the call's end (the application's clock for a call that never made a channel), so the two can disagree by the hosts' clock difference, but finishedAt is never reported earlier than startedAt.
 	FinishedAt  *time.Time         `json:"finishedAt,omitempty"`
 	HangupCause *string            `json:"hangupCause,omitempty"`
 	ID          openapi_types.UUID `json:"id"`
@@ -1747,9 +1885,18 @@ type CampaignAttempt struct {
 	// IsTouched True when the outcome reached the customer, so it counts against maxAttempts and holds the number from other campaigns for the deployment's frequency window.
 	IsTouched bool `json:"isTouched"`
 
-	// LeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
+	// LeadIntent The lead the call recorded. On a call whose lead was judged (leadVerdict) it is the lead the verdict left; declaredLeadIntent keeps the one the flow recorded.
 	LeadIntent *CampaignLeadIntent `json:"leadIntent,omitempty"`
 	LeadNotes  *string             `json:"leadNotes,omitempty"`
+
+	// LeadVerdict The text model's verdict on the call. Absent on an attempt that was not judged.
+	LeadVerdict *CampaignLeadVerdict `json:"leadVerdict,omitempty"`
+
+	// LeadVerdictCause Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
+	LeadVerdictCause *CampaignLeadVerdictCause `json:"leadVerdictCause,omitempty"`
+
+	// LeadVerdictReason The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none.
+	LeadVerdictReason *string `json:"leadVerdictReason,omitempty"`
 
 	// LegID The customer leg's id.
 	LegID openapi_types.UUID `json:"legId"`
@@ -1757,9 +1904,12 @@ type CampaignAttempt struct {
 	// Number Canonical E.164 number dialled.
 	Number string `json:"number"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's.
-	Outcome   *CampaignOutcome `json:"outcome,omitempty"`
-	StartedAt time.Time        `json:"startedAt"`
+	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+	Outcome *CampaignOutcome `json:"outcome,omitempty"`
+
+	// SIPStatus The final SIP status the far end ended the call with, such as 402 or 603: the CDR's tech.sipStatus, kept on the attempt. Present only when the switch reported one; a ring this platform cancelled at its ring timeout and a placement failure have none.
+	SIPStatus *int      `json:"sipStatus,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
 
 	// State DIALING until the call ended and its outcome was written, once; a fuller CDR may later revise the outcome of a FINISHED attempt, never its state.
 	State CampaignAttemptState `json:"state"`
@@ -1779,7 +1929,7 @@ type CampaignAttemptList struct {
 // CampaignAttemptState DIALING until the call ended and its outcome was written, once; a fuller CDR may later revise the outcome of a FINISHED attempt, never its state.
 type CampaignAttemptState string
 
-// CampaignBackoff Spacing of the retries of a failure that never reached the customer (TRANSIENT, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.
+// CampaignBackoff Spacing of the retries of a failure that never reached the customer (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.
 type CampaignBackoff struct {
 	BaseSec int `json:"baseSec"`
 	CapSec  int `json:"capSec"`
@@ -1822,7 +1972,7 @@ type CampaignContact struct {
 	// LastCallID The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. A HIGH lead's callback is found with listCallbacks?callId=.
 	LastCallID *openapi_types.UUID `json:"lastCallId"`
 
-	// LastOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's.
+	// LastOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 	LastOutcome *CampaignOutcome `json:"lastOutcome,omitempty"`
 
 	// LeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
@@ -1841,7 +1991,7 @@ type CampaignContact struct {
 	// Slots Handed to the flow as userData.
 	Slots map[string]string `json:"slots"`
 
-	// Status ACTIVE is still to be dialled. DONE was answered, whatever came of it. EXHAUSTED used up maxAttempts or maxSystemRetries. INVALID_NUMBER is a number the carrier says does not exist. DNC is on the do-not-call list.
+	// Status ACTIVE is still to be dialled. DONE was answered, whatever came of it. EXHAUSTED used up maxAttempts or maxSystemRetries. INVALID_NUMBER is a number refused either by the carrier, with SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (hangupCause INVALID_NUMBER_FORMAT) or SIP 410 (hangupCause NUMBER_CHANGED), or by the platform, which refuses a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). DNC is on the do-not-call list.
 	Status CampaignContactStatus `json:"status"`
 
 	// SystemFailures Attempts that never reached the customer (against maxSystemRetries).
@@ -1881,7 +2031,7 @@ type CampaignContactRow struct {
 	TimeZone *string `json:"timeZone,omitempty"`
 }
 
-// CampaignContactStatus ACTIVE is still to be dialled. DONE was answered, whatever came of it. EXHAUSTED used up maxAttempts or maxSystemRetries. INVALID_NUMBER is a number the carrier says does not exist. DNC is on the do-not-call list.
+// CampaignContactStatus ACTIVE is still to be dialled. DONE was answered, whatever came of it. EXHAUSTED used up maxAttempts or maxSystemRetries. INVALID_NUMBER is a number refused either by the carrier, with SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (hangupCause INVALID_NUMBER_FORMAT) or SIP 410 (hangupCause NUMBER_CHANGED), or by the platform, which refuses a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). DNC is on the do-not-call list.
 type CampaignContactStatus string
 
 // CampaignContactsImport defines model for CampaignContactsImport.
@@ -1930,7 +2080,7 @@ type CampaignIntRange struct {
 	Min int `json:"min"`
 }
 
-// CampaignIntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT and ORIGINATE_FAILED follow transientBackoff instead.
+// CampaignIntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 type CampaignIntervalSec map[string]int
 
 // CampaignLeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
@@ -1943,6 +2093,25 @@ type CampaignLeadIntentCount struct {
 	// LeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
 	LeadIntent CampaignLeadIntent `json:"leadIntent"`
 }
+
+// CampaignLeadVerdict What the platform's text model said, after a campaign call ended, about the lead the flow recorded or, for a call that recorded none, about whether the callee agreed to the offer. Only a call the bot handled alone is judged, and only on a deployment with a text model configured: a call that recorded a lead the deployment judges (HIGH, MEDIUM or both, by configuration), and a call that lasted at least the deployment's minimum duration (20 seconds unless configured, off at 0) whatever lead it recorded, including none; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.
+//
+// - PENDING: the call has ended and the verdict is awaited, for at most 30 seconds.
+// - CONFIRMED: a callee line states acceptance of the offer in plain words. A declared HIGH or MEDIUM stands; a call that declared no HIGH or MEDIUM lead (none, LOW or NONE) gets a MEDIUM lead, with declaredLeadIntent keeping what the flow recorded. The judge never creates HIGH.
+// - UNDECIDED: a person talked about the offer and neither accepted nor refused it, or accepted in words whose meaning has to be inferred, conditionally, jokingly, or with a bare yes to a line that presents the offer and asks for the decision at once. HIGH becomes MEDIUM; MEDIUM stays; a call with no HIGH or MEDIUM lead stays as it was.
+// - REFUSED: the callee declined, put it off, or agreed and took it back. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - MACHINE: a voicemail prompt, a call assistant (also one that plays the customer and never says what it is), an IVR or a carrier announcement answered. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - NO_EVIDENCE: no callee words bear on the offer: none at all, only greetings or acknowledgements, noise, or fragments in another language. A declared HIGH or MEDIUM becomes NONE; a call with no such lead stays as it was.
+// - NOT_JUDGED: no verdict was reached in time (the model failed, answered something unusable, or took longer than the 30 seconds). The declared lead stands, and a call that declared none stays without a lead. leadVerdictCause says why.
+type CampaignLeadVerdict string
+
+// CampaignLeadVerdictCause Why a campaign call's verdict is NOT_JUDGED.
+//
+// - RATE_LIMITED: the text model answered that its rate limit was reached, and the call's deadline left no room to try again.
+// - TIMED_OUT: the text model did not answer in time.
+// - MODEL_ERROR: the text model failed or answered something unusable.
+// - DEADLINE_PASSED: the call's deadline passed before a verdict was reached, for instance while it waited for a free request. Absent on a call judged before this was recorded.
+type CampaignLeadVerdictCause string
 
 // CampaignList defines model for CampaignList.
 type CampaignList struct {
@@ -1961,14 +2130,14 @@ type CampaignOptOutCounts struct {
 	SaidInConversation int `json:"saidInConversation"`
 }
 
-// CampaignOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's.
+// CampaignOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 type CampaignOutcome string
 
 // CampaignOutcomeCount How many attempts or contacts of a campaign have one outcome.
 type CampaignOutcomeCount struct {
 	Count int `json:"count"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's.
+	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 	Outcome CampaignOutcome `json:"outcome"`
 }
 
@@ -2003,7 +2172,7 @@ type CampaignPatch struct {
 	MaxConcurrent   *int                `json:"maxConcurrent,omitempty"`
 	Name            *string             `json:"name,omitempty"`
 
-	// RetryPolicy A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome.
+	// RetryPolicy A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome but MACHINE_ANSWERED: a call the platform marked as answered by a machine is dialled again only when retryOutcomes names it, because that call was billed and a redial is billed again (CampaignRetryOutcome).
 	RetryPolicy *CampaignRetryPolicyWrite `json:"retryPolicy,omitempty"`
 
 	// RingTimeoutSec At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value.
@@ -2013,27 +2182,27 @@ type CampaignPatch struct {
 	TimeZone *string `json:"timeZone,omitempty"`
 }
 
-// CampaignPauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+// CampaignPauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 type CampaignPauseReason string
 
-// CampaignRetryOutcome The outcomes a campaign may choose to dial again. An answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
+// CampaignRetryOutcome The outcomes a campaign may choose to dial again. MACHINE_ANSWERED is the one answered outcome among them: a call the platform marked as answered by a machine, dialled again on maxAttempts like NO_ANSWER only when the campaign lists it, which the default policy does not. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. Every other answered number is never dialled again, and neither is an invalid or do-not-call one, so those outcomes are not choices.
 type CampaignRetryOutcome string
 
 // CampaignRetryPolicy What happens to a contact after an attempt ends without settling it. Two budgets are counted separately: maxAttempts is how many times the customer's phone may be rung; maxSystemRetries is how many times our own or the network's failures are retried, and those never use up maxAttempts.
 type CampaignRetryPolicy struct {
-	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT and ORIGINATE_FAILED follow transientBackoff instead.
+	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 	IntervalSec      CampaignIntervalSec    `json:"intervalSec"`
 	MaxAttempts      int                    `json:"maxAttempts"`
 	MaxSystemRetries int                    `json:"maxSystemRetries"`
 	RetryOutcomes    []CampaignRetryOutcome `json:"retryOutcomes"`
 
-	// TransientBackoff Spacing of the retries of a failure that never reached the customer (TRANSIENT, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.
+	// TransientBackoff Spacing of the retries of a failure that never reached the customer (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED): the first retry comes baseSec after the failure, each next one factor times later, never more than capSec.
 	TransientBackoff CampaignBackoff `json:"transientBackoff"`
 }
 
-// CampaignRetryPolicyWrite A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome.
+// CampaignRetryPolicyWrite A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome but MACHINE_ANSWERED: a call the platform marked as answered by a machine is dialled again only when retryOutcomes names it, because that call was billed and a redial is billed again (CampaignRetryOutcome).
 type CampaignRetryPolicyWrite struct {
-	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED and UNKNOWN, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400. TRANSIENT and ORIGINATE_FAILED follow transientBackoff instead.
+	// IntervalSec Seconds to wait after an outcome that reached the customer before dialling again: NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED, each from 60 to 2592000. Defaults: 7200, 1800, 86400, 86400, 7200. MACHINE_ANSWERED's default is a value of its own, never the campaign's NO_ANSWER interval, and is waited only when retryOutcomes lists it; a policy stored before it existed has no interval for it and waits the default. TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff instead.
 	IntervalSec      *CampaignIntervalSec    `json:"intervalSec,omitempty"`
 	MaxAttempts      *int                    `json:"maxAttempts,omitempty"`
 	MaxSystemRetries *int                    `json:"maxSystemRetries,omitempty"`
@@ -3025,7 +3194,7 @@ type SSECampaignUpdatedPayload struct {
 	// NextDialAt As on Campaign: absent unless RUNNING and a future dial time is known.
 	NextDialAt *time.Time `json:"nextDialAt,omitempty"`
 
-	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. Resuming is an operator's decision in every case.
+	// PauseReason Why a campaign is PAUSED. MANUAL: an operator paused it. TRUNK_FAILURE: the trunk breaker tripped, several attempts in a row ended in a transient or originate failure. PROVIDER_FAILURE: the voice-provider breaker tripped, several answered calls in a row could not start a bot session. OUTBOUND_NOT_CONFIGURED: the dialer found AICC_OUTBOUND_ENDPOINT empty while the campaign was running; set it, then resume. CARRIER_REFUSED_NUMBERS: the carrier refused several attempts in a row as a number that does not exist or is badly formed (a SIP 404, 484 or 410), which is what a wrong dial form (AICC_OUTBOUND_DIAL_FORM) or a wrong or missing destination-prefix on the carrier gateway looks like from the platform; check those (deploy/carrier.md) before resuming. The contacts those attempts refused are put back to ACTIVE when the campaign pauses, so a resume dials them again; a contact the carrier refuses a second time is settled INVALID_NUMBER for good and does not count towards another pause. Resuming is an operator's decision in every case.
 	PauseReason *CampaignPauseReason `json:"pauseReason,omitempty"`
 
 	// Status DRAFT is being written and dials nothing. RUNNING dials. PAUSED has stopped admitting new calls (pauseReason says who stopped it); calls in flight finish. COMPLETED and CANCELLED are final: nothing changes, contacts and leads stay readable. COMPLETED is reached only by the dialer, when nothing is left to dial and nothing is in flight; there is no operation for it.
@@ -3537,9 +3706,11 @@ type ListAuditLogsParams struct {
 	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
 
 	// To Exclusive upper bound on occurredAt.
-	To     *time.Time `form:"to,omitempty" json:"to,omitempty"`
-	Limit  *int       `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int       `form:"offset,omitempty" json:"offset,omitempty"`
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListCallbacksParams defines parameters for ListCallbacks.
@@ -3549,8 +3720,10 @@ type ListCallbacksParams struct {
 
 	// CallID Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its HIGH lead's), so a contact's lastCallId resolves to that callback or to an empty list.
 	CallID *openapi_types.UUID `form:"callId,omitempty" json:"callId,omitempty"`
-	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int                `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // GetCallTranscriptParams defines parameters for GetCallTranscript.
@@ -3563,8 +3736,10 @@ type GetCallTranscriptParams struct {
 // ListCampaignsParams defines parameters for ListCampaigns.
 type ListCampaignsParams struct {
 	Status *CampaignStatus `form:"status,omitempty" json:"status,omitempty"`
-	Limit  *int            `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int            `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListCampaignAttemptsParams defines parameters for ListCampaignAttempts.
@@ -3577,8 +3752,10 @@ type ListCampaignAttemptsParams struct {
 
 	// PhoneNumber Only the attempts that dialled this number: every call placed to the campaign's contact with this number. Typed as it is dialled in the campaign's own country, without a country code, it is completed with the campaign's defaultCountryCode (else the deployment's AICC_DEFAULT_COUNTRY_CODE) after one leading trunk 0 is dropped, as an imported row is: "13800138000" and "138 0013 8000" are "+8613800138000" when the code is 86. "+" or "00" in front makes it international and it is read as it is, so an E.164 value works too. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. The match is exact, on the whole number: part of a number (its last digits, say) matches nothing. A value that is not a phone number is 400 VALIDATION_FAILED, params {field: "phoneNumber", rule: NUMBER_INVALID or NUMBER_EMPTY}. Omitted or empty: no narrowing.
 	PhoneNumber *string `form:"phoneNumber,omitempty" json:"phoneNumber,omitempty"`
-	Limit       *int    `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset      *int    `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListCampaignContactsParams defines parameters for ListCampaignContacts.
@@ -3594,8 +3771,10 @@ type ListCampaignContactsParams struct {
 
 	// PhoneNumber Only the contact with this number (a campaign holds a number once). Typed as it is dialled in the campaign's own country, without a country code, it is completed with the campaign's defaultCountryCode (else the deployment's AICC_DEFAULT_COUNTRY_CODE) after one leading trunk 0 is dropped, as an imported row is: "13800138000" and "138 0013 8000" are "+8613800138000" when the code is 86. "+" or "00" in front makes it international and it is read as it is, so an E.164 value works too. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. The match is exact, on the whole number: part of a number (its last digits, say) matches nothing. A value that is not a phone number is 400 VALIDATION_FAILED, params {field: "phoneNumber", rule: NUMBER_INVALID or NUMBER_EMPTY}. Omitted or empty: no narrowing.
 	PhoneNumber *string `form:"phoneNumber,omitempty" json:"phoneNumber,omitempty"`
-	Limit       *int    `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset      *int    `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // GetCampaignOutcomeSummaryParams defines parameters for GetCampaignOutcomeSummary.
@@ -3610,22 +3789,76 @@ type ListCDRsParams struct {
 	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
 
 	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
-	Number     *string `form:"number,omitempty" json:"number,omitempty"`
+	Number *string `form:"number,omitempty" json:"number,omitempty"`
+
+	// FromNumber Substring of the caller's number: a call matches when its `fromNumber` contains it.
 	FromNumber *string `form:"fromNumber,omitempty" json:"fromNumber,omitempty"`
 
-	// From RFC 3339 window start.
+	// ToNumber Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled.
+	ToNumber *string `form:"toNumber,omitempty" json:"toNumber,omitempty"`
+
+	// From RFC 3339 window start, inclusive: calls that started at or after it. A client that filters by calendar day takes the day's midnight in the deployment's time zone (`CDRList.timeZone`), as the export does.
 	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
 
-	// To RFC 3339 window end.
+	// To RFC 3339 window end, exclusive: calls that started before it.
 	To      *time.Time          `form:"to,omitempty" json:"to,omitempty"`
 	QueueID *openapi_types.UUID `form:"queueId,omitempty" json:"queueId,omitempty"`
 
 	// CampaignID Only calls placed for this campaign.
 	CampaignID *openapi_types.UUID `form:"campaignId,omitempty" json:"campaignId,omitempty"`
 	AgentID    *openapi_types.UUID `form:"agentId,omitempty" json:"agentId,omitempty"`
-	Limit      *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset     *int                `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// BillSecMin Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all.
+	BillSecMin *int `form:"billSecMin,omitempty" json:"billSecMin,omitempty"`
+
+	// BillSecMax Only calls whose `billSec` is at most this many seconds (inclusive).
+	BillSecMax *int `form:"billSecMax,omitempty" json:"billSecMax,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
+
+// ExportCDRsParams defines parameters for ExportCDRs.
+type ExportCDRsParams struct {
+	Status *CDRStatus `form:"status,omitempty" json:"status,omitempty"`
+	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
+
+	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
+	Number *string `form:"number,omitempty" json:"number,omitempty"`
+
+	// FromNumber Substring of the caller's number: a call matches when its `fromNumber` contains it.
+	FromNumber *string `form:"fromNumber,omitempty" json:"fromNumber,omitempty"`
+
+	// ToNumber Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled.
+	ToNumber *string `form:"toNumber,omitempty" json:"toNumber,omitempty"`
+
+	// From RFC 3339 window start, inclusive. Required. A calendar day starts at its midnight in the deployment's time zone (`CDRList.timeZone`).
+	From time.Time `form:"from" json:"from"`
+
+	// To RFC 3339 window end, exclusive. Required, and at most two calendar months after `from` in the deployment's time zone: `from` 2026-12-01T00:00:00+08:00 in Asia/Shanghai allows `to` up to 2027-02-01T00:00:00+08:00.
+	To      time.Time           `form:"to" json:"to"`
+	QueueID *openapi_types.UUID `form:"queueId,omitempty" json:"queueId,omitempty"`
+
+	// CampaignID Only calls placed for this campaign.
+	CampaignID *openapi_types.UUID `form:"campaignId,omitempty" json:"campaignId,omitempty"`
+	AgentID    *openapi_types.UUID `form:"agentId,omitempty" json:"agentId,omitempty"`
+
+	// BillSecMin Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all.
+	BillSecMin *int `form:"billSecMin,omitempty" json:"billSecMin,omitempty"`
+
+	// BillSecMax Only calls whose `billSec` is at most this many seconds (inclusive).
+	BillSecMax *int `form:"billSecMax,omitempty" json:"billSecMax,omitempty"`
+
+	// Language The language of the header row. When absent, the first of en or zh that `Accept-Language` prefers; en otherwise. Only the header row is translated: enum values are written as the API sends them.
+	Language *ExportCDRsParamsLanguage `form:"language,omitempty" json:"language,omitempty"`
+
+	// AcceptLanguage Read only when `language` is absent: the tag with the highest quality whose primary subtag is en or zh decides the header row's language.
+	AcceptLanguage *string `json:"Accept-Language,omitempty"`
+}
+
+// ExportCDRsParamsLanguage defines parameters for ExportCDRs.
+type ExportCDRsParamsLanguage string
 
 // ListMyCDRsParams defines parameters for ListMyCDRs.
 type ListMyCDRsParams struct {
@@ -3641,10 +3874,53 @@ type ListMyCDRsParams struct {
 	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
 
 	// To RFC 3339 window end.
-	To     *time.Time `form:"to,omitempty" json:"to,omitempty"`
-	Limit  *int       `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int       `form:"offset,omitempty" json:"offset,omitempty"`
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
+
+// ExportCDRRecordingsParams defines parameters for ExportCDRRecordings.
+type ExportCDRRecordingsParams struct {
+	Status *CDRStatus `form:"status,omitempty" json:"status,omitempty"`
+	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
+
+	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
+	Number *string `form:"number,omitempty" json:"number,omitempty"`
+
+	// FromNumber Substring of the caller's number: a call matches when its `fromNumber` contains it.
+	FromNumber *string `form:"fromNumber,omitempty" json:"fromNumber,omitempty"`
+
+	// ToNumber Substring of the called number: a call matches when its `toNumber` contains it. A call this platform placed is stored from the line it went out on to the customer, so the customer's number is its `toNumber`; on an inbound call `toNumber` is the number dialled.
+	ToNumber *string `form:"toNumber,omitempty" json:"toNumber,omitempty"`
+
+	// From RFC 3339 window start, inclusive. Required. A calendar day starts at its midnight in the deployment's time zone (`CDRList.timeZone`).
+	From time.Time `form:"from" json:"from"`
+
+	// To RFC 3339 window end, exclusive. Required, and at most two calendar months after `from` in the deployment's time zone: `from` 2026-12-01T00:00:00+08:00 in Asia/Shanghai allows `to` up to 2027-02-01T00:00:00+08:00.
+	To      time.Time           `form:"to" json:"to"`
+	QueueID *openapi_types.UUID `form:"queueId,omitempty" json:"queueId,omitempty"`
+
+	// CampaignID Only calls placed for this campaign.
+	CampaignID *openapi_types.UUID `form:"campaignId,omitempty" json:"campaignId,omitempty"`
+	AgentID    *openapi_types.UUID `form:"agentId,omitempty" json:"agentId,omitempty"`
+
+	// BillSecMin Only calls whose `billSec` is at least this many seconds (inclusive). `billSecMin=1` keeps the calls that were billed at all.
+	BillSecMin *int `form:"billSecMin,omitempty" json:"billSecMin,omitempty"`
+
+	// BillSecMax Only calls whose `billSec` is at most this many seconds (inclusive).
+	BillSecMax *int `form:"billSecMax,omitempty" json:"billSecMax,omitempty"`
+
+	// Language The language of `calls.csv`'s header row. When absent, the first of en or zh that `Accept-Language` prefers; en otherwise. Only that header row is translated: enum values are written as the API sends them, and `manifest.csv` is English.
+	Language *ExportCDRRecordingsParamsLanguage `form:"language,omitempty" json:"language,omitempty"`
+
+	// AcceptLanguage Read only when `language` is absent: the tag with the highest quality whose primary subtag is en or zh decides the header row's language.
+	AcceptLanguage *string `json:"Accept-Language,omitempty"`
+}
+
+// ExportCDRRecordingsParamsLanguage defines parameters for ExportCDRRecordings.
+type ExportCDRRecordingsParamsLanguage string
 
 // ListContactsParams defines parameters for ListContacts.
 type ListContactsParams struct {
@@ -3652,16 +3928,20 @@ type ListContactsParams struct {
 
 	// PhoneNumber Exact match.
 	PhoneNumber *string `form:"phoneNumber,omitempty" json:"phoneNumber,omitempty"`
-	Limit       *int    `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset      *int    `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListDNCNumbersParams defines parameters for ListDNCNumbers.
 type ListDNCNumbersParams struct {
 	// Prefix A number prefix in any common spelling. "+8613" and "008613" are international; digits without either are national in the deployment's default country code (AICC_DEFAULT_COUNTRY_CODE), so "138" is "+86138" when it is 86, and one leading trunk 0 is dropped. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. A value that is not a number is 422 VALIDATION_FAILED, params {field: "prefix", rule: NUMBER_INVALID}. Omitted or empty returns everything.
 	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
-	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int    `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // StreamEventsParams defines parameters for StreamEvents.
@@ -3710,8 +3990,10 @@ type GetReportQueuesParams struct {
 type ListTestNumbersParams struct {
 	// Prefix A number prefix in any common spelling. "+8613" and "008613" are international; digits without either are national in the deployment's default country code (AICC_DEFAULT_COUNTRY_CODE), so "138" is "+86138" when it is 86, and one leading trunk 0 is dropped. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. A value that is not a number is 422 VALIDATION_FAILED, params {field: "prefix", rule: NUMBER_INVALID}. Omitted or empty returns everything.
 	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
-	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *int    `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListWebhookDeliveriesParams defines parameters for ListWebhookDeliveries.
@@ -4027,9 +4309,15 @@ type ServerInterface interface {
 	// ListCDRs Page the ledger
 	// (GET /cdrs)
 	ListCDRs(w http.ResponseWriter, r *http.Request, params ListCDRsParams)
+	// ExportCDRs Export the ledger as a CSV file
+	// (GET /cdrs/export)
+	ExportCDRs(w http.ResponseWriter, r *http.Request, params ExportCDRsParams)
 	// ListMyCDRs The caller's own finished calls
 	// (GET /cdrs/mine)
 	ListMyCDRs(w http.ResponseWriter, r *http.Request, params ListMyCDRsParams)
+	// ExportCDRRecordings Export the recordings of the filtered calls as a zip archive
+	// (GET /cdrs/recordings/export)
+	ExportCDRRecordings(w http.ResponseWriter, r *http.Request, params ExportCDRRecordingsParams)
 	// GetCDR One finished call, with everything it left behind
 	// (GET /cdrs/{callId})
 	GetCDR(w http.ResponseWriter, r *http.Request, callID openapi_types.UUID)
@@ -4567,9 +4855,21 @@ func (_ Unimplemented) ListCDRs(w http.ResponseWriter, r *http.Request, params L
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ExportCDRs Export the ledger as a CSV file
+// (GET /cdrs/export)
+func (_ Unimplemented) ExportCDRs(w http.ResponseWriter, r *http.Request, params ExportCDRsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListMyCDRs The caller's own finished calls
 // (GET /cdrs/mine)
 func (_ Unimplemented) ListMyCDRs(w http.ResponseWriter, r *http.Request, params ListMyCDRsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ExportCDRRecordings Export the recordings of the filtered calls as a zip archive
+// (GET /cdrs/recordings/export)
+func (_ Unimplemented) ExportCDRRecordings(w http.ResponseWriter, r *http.Request, params ExportCDRRecordingsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6654,6 +6954,19 @@ func (siw *ServerInterfaceWrapper) ListCDRs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// ------------- Optional query parameter "toNumber" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "toNumber", r.URL.Query(), &params.ToNumber, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "toNumber"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "toNumber", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "from" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
@@ -6719,6 +7032,32 @@ func (siw *ServerInterfaceWrapper) ListCDRs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// ------------- Optional query parameter "billSecMin" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMin", r.URL.Query(), &params.BillSecMin, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMin"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMin", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "billSecMax" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMax", r.URL.Query(), &params.BillSecMax, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMax"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMax", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "limit" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
@@ -6747,6 +7086,216 @@ func (siw *ServerInterfaceWrapper) ListCDRs(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListCDRs(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportCDRs operation middleware
+func (siw *ServerInterfaceWrapper) ExportCDRs(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportCDRsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "did" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "did", r.URL.Query(), &params.DID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "did"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "did", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "number" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "number", r.URL.Query(), &params.Number, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "number"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "number", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "fromNumber" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "fromNumber", r.URL.Query(), &params.FromNumber, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "fromNumber"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "fromNumber", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "toNumber" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "toNumber", r.URL.Query(), &params.ToNumber, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "toNumber"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "toNumber", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "queueId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "queueId", r.URL.Query(), &params.QueueID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "queueId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "queueId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "campaignId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "campaignId", r.URL.Query(), &params.CampaignID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "campaignId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "campaignId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "agentId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "agentId", r.URL.Query(), &params.AgentID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "agentId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "agentId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "billSecMin" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMin", r.URL.Query(), &params.BillSecMin, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMin"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMin", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "billSecMax" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMax", r.URL.Query(), &params.BillSecMax, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMax"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMax", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "language" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "language", r.URL.Query(), &params.Language, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "language"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "language", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Accept-Language" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Accept-Language")]; found {
+		var AcceptLanguage string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Accept-Language", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Accept-Language", valueList[0], &AcceptLanguage, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Accept-Language", Err: err})
+			return
+		}
+
+		params.AcceptLanguage = &AcceptLanguage
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportCDRs(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6858,6 +7407,216 @@ func (siw *ServerInterfaceWrapper) ListMyCDRs(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMyCDRs(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExportCDRRecordings operation middleware
+func (siw *ServerInterfaceWrapper) ExportCDRRecordings(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ExportCDRRecordingsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "did" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "did", r.URL.Query(), &params.DID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "did"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "did", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "number" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "number", r.URL.Query(), &params.Number, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "number"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "number", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "fromNumber" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "fromNumber", r.URL.Query(), &params.FromNumber, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "fromNumber"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "fromNumber", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "toNumber" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "toNumber", r.URL.Query(), &params.ToNumber, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "toNumber"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "toNumber", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "queueId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "queueId", r.URL.Query(), &params.QueueID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "queueId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "queueId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "campaignId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "campaignId", r.URL.Query(), &params.CampaignID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "campaignId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "campaignId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "agentId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "agentId", r.URL.Query(), &params.AgentID, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "agentId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "agentId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "billSecMin" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMin", r.URL.Query(), &params.BillSecMin, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMin"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMin", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "billSecMax" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "billSecMax", r.URL.Query(), &params.BillSecMax, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "billSecMax"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "billSecMax", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "language" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "language", r.URL.Query(), &params.Language, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "language"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "language", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Accept-Language" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Accept-Language")]; found {
+		var AcceptLanguage string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Accept-Language", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Accept-Language", valueList[0], &AcceptLanguage, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Accept-Language", Err: err})
+			return
+		}
+
+		params.AcceptLanguage = &AcceptLanguage
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExportCDRRecordings(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8609,7 +9368,13 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/cdrs", wrapper.ListCDRs)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/cdrs/export", wrapper.ExportCDRs)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/cdrs/mine", wrapper.ListMyCDRs)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/cdrs/recordings/export", wrapper.ExportCDRRecordings)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/cdrs/{callId}", wrapper.GetCDR)

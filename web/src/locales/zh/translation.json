@@ -146,6 +146,8 @@
       "DIRECTION_REQUIRED": "号码要能呼入、能呼出，至少占一样。",
       "DUPLICATE_DAY": "星期重复。",
       "EMPTY": "必填。",
+      "EXPORT_TOO_MANY_RECORDINGS": "一次导出最多包含 {{maxRecordings}} 条录音，当前筛选条件有 {{recordingCount}} 条，请缩小筛选范围。",
+      "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
       "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
       "INVALID": "取值无效。",
@@ -454,6 +456,20 @@
   "cdr": {
     "hint": "所有已结束的通话，最新在前。",
     "filterNumber": "号码…",
+    "filterNumberHint": "主叫或被叫号码；粘贴完整的通话 ID 可打开该通话",
+    "filterFrom": "主叫号码…",
+    "filterTo": "被叫号码…",
+    "startDate": "开始日期",
+    "startDateIn": "开始日期（{{zone}}）",
+    "firstDay": "起始日",
+    "lastDay": "截止日",
+    "billedFilter": "计费（秒）",
+    "billedMin": "计费时长不少于（秒）",
+    "billedMax": "计费时长不超过（秒）",
+    "campaign": "活动",
+    "allCampaigns": "全部活动",
+    "min": "最少",
+    "max": "最多",
     "allStatuses": "全部状态",
     "statuses": {
       "ANSWERED": "已接听",
@@ -468,8 +484,26 @@
     "journey": "通话轨迹",
     "status": "状态",
     "duration": "时长",
+    "billed": "计费时长",
     "noCalls": "没有符合条件的通话。",
     "pageOf": "第 {{page}} / {{pages}} 页 · 共 {{total}} 通",
+    "totals_other": "共 {{calls}} 通 · 计费时长 {{billed}}（{{seconds}} 秒）",
+    "export": {
+      "start": "导出",
+      "running": "正在导出…",
+      "hint": "把筛选出的全部通话导出为 CSV 文件，不只是本页。",
+      "needsRange": "选择开始日期范围后才能导出。",
+      "failed": "导出失败：{{reason}}"
+    },
+    "recordingsExport": {
+      "start": "导出录音",
+      "hint": "把筛选出的全部通话的录音打包为一个 zip 压缩包，并附通话清单和说明清单。",
+      "count_other": "{{count}} 条录音（上限 {{max}} 条）",
+      "none": "没有可导出的录音。",
+      "tooMany_other": "共 {{count}} 条录音，超过上限 {{max}} 条，请缩小筛选范围。",
+      "started": "已开始下载，压缩包由浏览器保存。",
+      "failed": "录音导出失败：{{reason}}"
+    },
     "legs": {
       "TRUNK": "中继",
       "DIALING": "呼出",
@@ -508,7 +542,10 @@
       "HUMAN_AGENT": "坐席"
     },
     "noRecord": "没有通话记录",
-    "noRecordHint": "账本中没有这通电话的记录。从未到达交换机的呼叫（例如被跳过的号码）不会留下记录。"
+    "noRecordHint": "账本中没有这通电话的记录。从未到达交换机的呼叫（例如被跳过的号码）不会留下记录。",
+    "callIdCopyFailed": "通话 ID 未复制：请打开该通话后复制",
+    "callNotFound": "没有 ID 为 {{callId}} 的通话。下方列表并未按它筛选。",
+    "callLookupFailed": "无法查找通话 {{callId}}：{{reason}}"
   },
   "callbacks": {
     "hint": "机器人在电话里承诺的回访。回拨前先认领。",
@@ -737,6 +774,14 @@
     "publishBlocked_other": "这个版本可以把来电转给人工，而有 {{count}} 个尚未结束（草稿、运行中或已暂停）的外呼活动在用这个流程拨打，外呼活动的通话没有转人工的途径。请结束或取消这些活动，或从流程中去掉转接。本次没有发布。",
     "unreachable": "没有任何转移能到达：{{nodes}}。通话永远走不到那里。",
     "specEditor": "流程配置 JSON",
+    "graph": {
+      "label": "流程预览",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "reset": "重置视图",
+      "fullScreen": "全屏",
+      "exitFullScreen": "退出全屏"
+    },
     "anyPhase": "任一阶段",
     "terminal": "终止阶段",
     "announce": "固定话术：",
@@ -782,6 +827,7 @@
     "maxDurationSec": "通话时长上限（秒）",
     "maxDurationAtCap": "部署上限",
     "isCallerFirst": "先听后说（外呼）",
+    "isOfferInOpening": "听完开场白才记录意向",
     "off": "关闭",
     "on": "开启",
     "alwaysAllowed": "始终可用",
@@ -967,20 +1013,22 @@
       "MANUAL": "已由人工暂停",
       "TRUNK_FAILURE": "已自动暂停：中继线路故障",
       "PROVIDER_FAILURE": "已自动暂停：实时模型服务商限额已满或不可用",
-      "OUTBOUND_NOT_CONFIGURED": "已自动暂停：部署未配置外呼出口"
+      "OUTBOUND_NOT_CONFIGURED": "已自动暂停：部署未配置外呼出口",
+      "CARRIER_REFUSED_NUMBERS": "已自动暂停：运营商连续拒绝号码"
     },
     "pauseExplain": {
       "MANUAL": "不会再拨出新电话，进行中的通话正常结束。",
       "TRUNK_FAILURE": "连续多个呼叫无法到达运营商。系统不会自动恢复，请检查中继线路后手动恢复。",
       "PROVIDER_FAILURE": "连续多个已接通的呼叫无法启动机器人会话。最常见的原因是实时模型服务商的每分钟限额（token 数或建连数）已满，通常一分钟内恢复；API key 失效或网络不通也会这样。系统不会自动恢复：请调低活动的最大并发或提高限额，再手动恢复。",
-      "OUTBOUND_NOT_CONFIGURED": "拨号器发现 AICC_OUTBOUND_ENDPOINT 为空，无法发起任何呼叫。请把它设为运营商网关使用的拨号串（见 deploy/carrier.md）并重建应用，然后再恢复该活动；未设置之前无法恢复。"
+      "OUTBOUND_NOT_CONFIGURED": "拨号器发现 AICC_OUTBOUND_ENDPOINT 为空，无法发起任何呼叫。请把它设为运营商网关使用的拨号串（见 deploy/carrier.md）并重建应用，然后再恢复该活动；未设置之前无法恢复。",
+      "CARRIER_REFUSED_NUMBERS": "运营商连续拒绝了多个号码，称号码不存在或格式不对。拨号格式（AICC_OUTBOUND_DIAL_FORM）错误，或运营商网关的 destination-prefix 缺失或错误，都会出现这种现象，请先检查这两项（见 deploy/carrier.md）再恢复。被拒绝的号码已放回待拨列表，恢复后会再次拨打。"
     },
     "counts": {
       "total": "联系人",
       "active": "待拨",
       "done": "已完成",
       "exhausted": "不再重拨",
-      "invalidNumber": "号码无效",
+      "invalidNumber": "空号/错号",
       "dnc": "免打扰"
     },
     "startNeedsContacts": "请先导入联系人再启动。",
@@ -1007,7 +1055,7 @@
       "ACTIVE": "待拨",
       "DONE": "已完成",
       "EXHAUSTED": "不再重拨",
-      "INVALID_NUMBER": "号码无效",
+      "INVALID_NUMBER": "空号或号码错误",
       "DNC": "免打扰"
     },
     "attemptsCount": "呼叫次数",
@@ -1050,6 +1098,7 @@
     "allOutcomes": "全部结果",
     "outcomes": {
       "ANSWERED": "已接通",
+      "MACHINE_ANSWERED": "机器接听",
       "BOT_FAILED": "机器人失败",
       "OVERFLOW": "容量不足被挂断",
       "NO_ANSWER": "无人接听",
@@ -1057,8 +1106,9 @@
       "REJECTED": "被拒接",
       "UNKNOWN": "未知",
       "TRANSIENT": "网络错误",
+      "LINE_REJECTED": "线路拒绝",
       "ORIGINATE_FAILED": "无法发起呼叫",
-      "INVALID_NUMBER": "号码无效",
+      "INVALID_NUMBER": "空号或号码错误",
       "DNC_SKIPPED": "已跳过（免打扰）"
     },
     "attemptStates": {
@@ -1066,6 +1116,18 @@
     },
     "startedAt": "开始时间",
     "hangupCause": "挂断原因",
+    "causeText": {
+      "UNALLOCATED_NUMBER": "运营商：号码不存在",
+      "UNALLOCATED_NUMBER_WITH_STATUS": "运营商：号码不存在（SIP {{status}}）",
+      "INVALID_NUMBER_FORMAT": "运营商：号码格式不被接受",
+      "INVALID_NUMBER_FORMAT_WITH_STATUS": "运营商：号码格式不被接受（SIP {{status}}）",
+      "NUMBER_CHANGED": "运营商：号码已改号",
+      "NUMBER_CHANGED_WITH_STATUS": "运营商：号码已改号（SIP {{status}}）",
+      "INVALID_NUMBER": "未外呼：号码无法拨打",
+      "INVALID_NUMBER_WITH_STATUS": "未外呼：号码无法拨打（SIP {{status}}）"
+    },
+    "invalidNumberHint": "零星出现的多为空号。号码看起来没错却成批出现时，请检查拨号格式（AICC_OUTBOUND_DIAL_FORM）或网关的 destination-prefix，或联系运营商。",
+    "hangupCauseWithStatus": "{{cause}} · {{status}}",
     "talkTime": "通话时长",
     "call": "通话",
     "openCall": "查看通话",
@@ -1138,12 +1200,13 @@
       "maxSystemRetriesHint": "每个联系人未能触达客户的呼叫次数上限。",
       "retryOutcomes": "以下结果后重试",
       "retryOutcomesHint": "出现这些结果时会安排下一次呼叫。",
+      "machineAnsweredHint": "{{outcome}}：该呼叫已接通并计费，重拨会再次计费；被误判为机器的真人会被再呼叫一次。",
       "intervalMin": "{{outcome}}后等待（分钟）",
       "intervalHint": "客户已被触达的结果之后，再次拨打前等待多久。",
       "backoffBase": "网络错误：首次等待（秒）",
       "backoffFactor": "网络错误：增长倍数",
       "backoffCap": "网络错误：最长等待（秒）",
-      "backoffHint": "网络错误和发起失败每失败一次，等待时间按倍数增长，直到最长等待。",
+      "backoffHint": "网络错误、线路拒绝和发起失败每失败一次，等待时间按倍数增长，直到最长等待。",
       "lockedHint": "活动运行或暂停期间不能修改。只有最大并发呼叫数、拨打时段和重试策略可以修改。",
       "finishedHint": "已结束的活动不能修改。",
       "saved": "已保存。"
@@ -1151,7 +1214,7 @@
     "import": {
       "open": "导入联系人",
       "title": "导入联系人",
-      "hint": "选择 CSV 或 Excel 文件。文件在本浏览器中解析，每次请求最多发送 {{max}} 行。名单中已有的号码会标记为重复，不会重复添加。",
+      "hint": "选择 CSV 或 Excel 文件。文件在本浏览器中解析，每次请求最多发送 {{max}} 行。名单中已有的号码会标记为重复，不会重复添加。第一行是表头：只需一列名为「手机号」（或 number）的号码列即可，其余列除流程读取的字段外都会被忽略。在 Excel 中编辑过的文件可另存为 .xlsx 直接导入。",
       "file": "CSV 或 Excel 文件",
       "choose": "选择文件",
       "noFile": "尚未选择文件。",
@@ -1212,7 +1275,10 @@
         "SLOT_UNKNOWN": "流程不读取名为 {{detail}} 的字段。",
         "SLOT_TOO_LONG": "{{detail}} 的值超过 256 个字符。",
         "ROW_SHAPE": "列数不符（实际/应有 {{detail}}），未发送。"
-      }
+      },
+      "template": "下载模板",
+      "templateNumber": "手机号",
+      "templateFile": "{{name}}-导入模板.csv"
     }
   },
   "routeError": {

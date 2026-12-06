@@ -1,7 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Play } from 'lucide-react'
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Maximize, Minimize, Minus, Play, Plus, RotateCcw } from 'lucide-react'
+import { Dialog } from 'radix-ui'
 
 import { PageHeader } from '@/components/page-header'
 import { Field, Input, RecordDialog } from '@/components/record-dialog'
@@ -16,6 +17,7 @@ import {
   flowRefusal,
   globalEntries,
   locateNodes,
+  locateTransition,
   revisionLabel,
   sameSpec,
   textFor,
@@ -62,6 +64,9 @@ function FlowDesigner() {
     setLang(i18n.language.startsWith('zh') ? 'zh' : 'en')
   }, [i18n.language])
   const [selected, setSelected] = useState<string | null>(null)
+  const [selectedTransition, setSelectedTransition] = useState<Edge | null>(null)
+  // Where the caret stood after the last edit made while a rule was revealed.
+  const afterEdit = useRef<number | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [note, setNote] = useState('')
   const [tab, setTab] = useState('designer')
@@ -74,7 +79,7 @@ function FlowDesigner() {
   const [restoredFrom, setRestoredFrom] = useState<string | null>(null)
   // The last document that parsed, so an in-progress edit does not blank the
   // graph beside it — a half-typed brace is not a reason to lose the picture.
-  const [spec, setSpec] = useState<FlowSpec>({})
+  const [{ spec, source: parsedSource }, setParsed] = useState<{ spec: FlowSpec; source: string }>({ spec: {}, source: '' })
   const [parseError, setParseError] = useState<string | null>(null)
   const loaded = useRef<string | null>(null)
 
@@ -87,24 +92,33 @@ function FlowDesigner() {
     if (!data || loaded.current === flowId) return
     loaded.current = flowId
     setName(data.flow.name)
-    setText(JSON.stringify(data.draftSpec, null, 2))
-    setSpec(data.draftSpec as FlowSpec)
+    const source = JSON.stringify(data.draftSpec, null, 2)
+    setText(source)
+    setParsed({ spec: data.draftSpec as FlowSpec, source })
+    setSelectedTransition(null)
   }, [data, flowId])
 
   useEffect(() => {
     const timer = setTimeout(() => {
       if (text === '') return
       try {
-        setSpec(JSON.parse(text) as FlowSpec)
+        if (parsedSource !== text) {
+          setParsed({ spec: JSON.parse(text) as FlowSpec, source: text })
+          setSelectedTransition(null)
+        }
         setParseError(null)
       } catch (e) {
         setParseError(e instanceof Error ? e.message : 'invalid JSON')
       }
     }, 250)
     return () => clearTimeout(timer)
-  }, [text])
+  }, [parsedSource, text])
 
   const nodeRanges = useMemo(() => locateNodes(text, Object.keys(spec.nodes ?? {})), [text, spec])
+  const transitionRange = useMemo(
+    () => selectedTransition && parsedSource === text ? locateTransition(text, selectedTransition.path) : null,
+    [selectedTransition, parsedSource, text],
+  )
   const orphans = useMemo(() => unreachableNodes(spec), [spec])
   const dateFormat = useMemo(
     () =>
@@ -153,10 +167,12 @@ function FlowDesigner() {
       {
         onSuccess: ({ spec: restored }) => {
           setName(data.flow.name)
-          setText(JSON.stringify(restored, null, 2))
-          setSpec(restored)
+          const source = JSON.stringify(restored, null, 2)
+          setText(source)
+          setParsed({ spec: restored, source })
           setParseError(null)
           setSelected(null)
+          setSelectedTransition(null)
           setRestoredFrom(revision.revisionId)
           setNote(t('bots.restoreNote', { id: revisionLabel(revision.revisionId) }))
           setRestoring(null)
@@ -268,9 +284,25 @@ function FlowDesigner() {
           <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] gap-3">
             <SpecEditor
               value={text}
-              onChange={setText}
-              highlight={selected ? (nodeRanges[selected] ?? null) : null}
+              onChange={(next, caret) => {
+                if (selectedTransition) afterEdit.current = caret
+                setSelectedTransition(null)
+                setText(next)
+              }}
+              highlight={selectedTransition ? transitionRange : selected ? (nodeRanges[selected] ?? null) : null}
               onCursor={(position) => {
+                // The caret event that follows an edit of the revealed rule is
+                // the edit's own: it must not turn the rule into its phase.
+                const edited = afterEdit.current
+                afterEdit.current = null
+                if (edited === position) return
+                // A caret inside the rule that was just revealed keeps it
+                // selected: revealing a rule and then editing it is the main
+                // path, and the phase around it would scroll the editor away.
+                if (selectedTransition && transitionRange && position >= transitionRange[0] && position <= transitionRange[1]) {
+                  return
+                }
+                setSelectedTransition(null)
                 for (const [id, [start, end]] of Object.entries(nodeRanges)) {
                   if (position >= start && position <= end) {
                     setSelected(id)
@@ -283,7 +315,15 @@ function FlowDesigner() {
               spec={spec}
               lang={lang}
               selected={selected}
-              onSelect={setSelected}
+              onSelect={(id) => {
+                setSelectedTransition(null)
+                setSelected(id)
+              }}
+              selectedTransition={selectedTransition}
+              onSelectTransition={(edge) => {
+                setSelectedTransition(edge)
+                if (edge) setSelected(null)
+              }}
               orphans={orphans}
             />
           </div>
@@ -500,7 +540,7 @@ function SpecEditor({
   onCursor,
 }: {
   value: string
-  onChange: (next: string) => void
+  onChange: (next: string, caret: number) => void
   highlight: [number, number] | null
   onCursor: (position: number) => void
 }) {
@@ -542,7 +582,7 @@ function SpecEditor({
         aria-label={t('bots.specEditor')}
         spellCheck={false}
         wrap="off"
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => onChange(e.target.value, e.target.selectionStart ?? 0)}
         onScroll={sync}
         onSelect={(e) => onCursor(e.currentTarget.selectionStart ?? 0)}
         className={cn(
@@ -596,9 +636,15 @@ const ROW_GAP = 168
 const PAD = 20
 const LABEL_H = 18
 const GLOBAL_DROP = 28
-const MIN_SCALE = 0.6
+const MIN_AUTO_SCALE = 0.6
+const MIN_SCALE = 0.25
+const MAX_SCALE = 3
+// Each zoom button press multiplies (or divides) the scale by this, so a step
+// feels the same at 30% and at 250%.
+const ZOOM_FACTOR = 1.2
+const WHEEL_ZOOM_SPEED = 0.002
 const LABEL =
-  'absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground'
+  'absolute z-10 -translate-x-1/2 -translate-y-1/2 cursor-pointer whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground focus-visible:z-30 focus-visible:outline-2 focus-visible:outline-ring'
 
 type Edge = {
   /** null: a global rule, which every phase can fire. */
@@ -607,7 +653,11 @@ type Edge = {
   label: string
   index: number
   count: number
+  /** Where the rule sits in the document, for locateTransition. */
+  path: (string | number)[]
 }
+
+const samePath = (a: Edge, b: Edge) => JSON.stringify(a.path) === JSON.stringify(b.path)
 
 /**
  * The arrows the global entries add (globalEntries: the global rules, the
@@ -633,9 +683,15 @@ function globalEdges(
         : entry.kind === 'fallback'
           ? fallback
           : closing
-    return { from: null, to: entry.to, label, index, count: perTarget[entry.to] }
+    const path = entry.kind === 'rule'
+      ? ['global', 'transitions', spec.global!.transitions!.indexOf(entry.rule)]
+      : ['global', entry.kind === 'fallback' ? 'fallbackTarget' : 'closingTarget']
+    return { from: null, to: entry.to, label, index, count: perTarget[entry.to], path }
   })
 }
+
+/** An edge as drawn: where its label sits and the SVG path of its arrow. */
+type Connection = { edge: Edge; x: number; y: number; path: string }
 
 /**
  * How far above its dashed arrow the index-th global label into one phase
@@ -656,7 +712,7 @@ const globalLift = (index: number) => index * (LABEL_H + 4)
  * The last row is what only the global rules reach — where a call goes when it
  * leaves the path it was on — followed by anything nothing reaches at all.
  */
-function layout(spec: FlowSpec) {
+function layout(spec: FlowSpec, edges: Edge[]) {
   const nodes = spec.nodes ?? {}
   const rows: string[][] = []
   const placed = new Set<string>()
@@ -702,8 +758,36 @@ function layout(spec: FlowSpec) {
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
+  const connections = edges.flatMap((edge): Connection[] => {
+    const to = at[edge.to]
+    if (!to) return []
+    const tx = to.x + NODE_W / 2
+    const ty = to.y - 4
+    if (edge.from === null) {
+      // From nowhere in particular: a short dashed drop into the phase,
+      // starting at its own label. Labels into one phase are wider than the
+      // 40px their arrows are apart, so each takes its own line above the one
+      // before, as sibling node-edge labels do.
+      const x = tx + edge.index * 40
+      const y = ty - GLOBAL_DROP - globalLift(edge.index)
+      return [{ edge, x, y: y - LABEL_H / 2, path: `M ${x} ${y} L ${x} ${ty}` }]
+    }
+    const from = at[edge.from]
+    if (!from) return []
+    const offset = edge.index - (edge.count - 1) / 2
+    const sx = from.x + NODE_W / 2 + offset * 40
+    const sy = from.y + NODE_H
+    // Sibling labels leave the same node 40px apart and are wider than that, so
+    // at one height they sit on each other. Each takes its own line instead, in
+    // the order its arrow leaves the node.
+    return [{
+      edge, x: (sx + tx) / 2, y: (sy + to.y) / 2 + offset * (LABEL_H + 4),
+      path: `M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`,
+    }]
+  })
   return {
     at,
+    connections,
     width: PAD * 2 + (widest - 1) * COL_GAP + NODE_W,
     height: PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
   }
@@ -714,16 +798,19 @@ function PhaseGraph({
   lang,
   selected,
   onSelect,
+  selectedTransition,
+  onSelectTransition,
   orphans,
 }: {
   spec: FlowSpec
   lang: SpecLang
   selected: string | null
   onSelect: (id: string) => void
+  selectedTransition: Edge | null
+  onSelectTransition: (edge: Edge | null) => void
   orphans: string[]
 }) {
-  const { t } = useTranslation()
-  const board = useMemo(() => layout(spec), [spec])
+  const { t, i18n } = useTranslation()
   const nodes = spec.nodes ?? {}
   const orphaned = new Set(orphans)
 
@@ -734,54 +821,329 @@ function PhaseGraph({
   // node that would be a lie about where the call came from. Without them the
   // phases only the global rules reach look orphaned, which is the opposite of
   // what they are — they are the phases every path can end in.
-  const edges: Edge[] = [
-    ...Object.entries(nodes).flatMap(([from, node]) =>
+  const edges: Edge[] = useMemo(() => [
+    ...Object.entries(spec.nodes ?? {}).flatMap(([from, node]) =>
       (node.transitions ?? []).map((rule, index, all) => ({
         from,
         to: rule.target ?? '',
         label: describeRule(rule),
         index,
         count: all.length,
+        path: ['nodes', from, 'transitions', index],
       })),
     ),
     ...globalEdges(spec, t('bots.anyPhase'), t('bots.fallbackTarget'), t('bots.closingTarget')),
-  ]
+  ], [spec, t])
+  const board = useMemo(() => layout(spec, edges), [spec, edges])
+
+  const isSelectedEdge = (edge: Edge) => selectedTransition !== null && samePath(edge, selectedTransition)
+  const selectEdge = (edge: Edge) => onSelectTransition(isSelectedEdge(edge) ? null : edge)
+  const hasSelection = selectedTransition !== null || selected !== null
+  const isIncoming = (edge: Edge) =>
+    selectedTransition === null && selected !== null && edge.to === selected && edge.from !== selected
+  const isHighlighted = (edge: Edge) =>
+    selectedTransition
+      ? isSelectedEdge(edge)
+      : selected !== null && (edge.to === selected || edge.from === selected)
+  const normalArrows: ReactNode[] = []
+  const highlightedArrows: ReactNode[] = []
+  const halos: ReactNode[] = []
+  const hitArrows: ReactNode[] = []
+  board.connections.forEach(({ edge, path }, i) => {
+    const incoming = isIncoming(edge)
+    const highlighted = isHighlighted(edge)
+    // A wide transparent stroke over the arrow: the line itself is 1px.
+    hitArrows.push(
+      <path
+        key={i}
+        d={path}
+        className="cursor-pointer"
+        pointerEvents="stroke"
+        stroke="transparent"
+        strokeWidth={12}
+        vectorEffect="non-scaling-stroke"
+        onClick={() => selectEdge(edge)}
+      />,
+    )
+    if (highlighted) {
+      halos.push(<path key={`halo-${i}`} d={path} stroke="var(--background)" strokeWidth={6} strokeLinejoin="round" />)
+    }
+    ;(highlighted ? highlightedArrows : normalArrows).push(
+      <path
+        key={i}
+        d={path}
+        stroke={incoming ? 'var(--muted-foreground)' : undefined}
+        strokeWidth={incoming ? 1.6 : highlighted ? 2 : 1.2}
+        opacity={hasSelection && !highlighted ? 0.23 : undefined}
+        strokeLinejoin="round"
+        strokeDasharray={edge.from === null ? '3 3' : undefined}
+        markerEnd={incoming ? 'url(#phase-arrow-incoming)' : highlighted ? 'url(#phase-arrow-selected)' : 'url(#phase-arrow)'}
+      />,
+    )
+  })
 
   // The graph is laid out at one size and shrunk to fit its box, so a nine-
   // phase flow is seen whole instead of being cut at the right edge and
   // finished below the fold. Scrolling stays for a flow too wide to shrink
   // legibly.
+  // The viewport lives in the dialog's portal while expanded, which Radix
+  // mounts after the render that opens it: effects follow the element itself.
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
   const box = useRef<HTMLDivElement | null>(null)
-  const [scale, setScale] = useState(1)
-  useEffect(() => {
+  const attachBox = useCallback((el: HTMLDivElement | null) => {
+    box.current = el
+    setBoxEl(el)
+  }, [])
+  const closeButton = useRef<HTMLButtonElement | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [fitScale, setFitScale] = useState(1)
+  const [zoom, setZoom] = useState<number | null>(null)
+  const scale = zoom ?? fitScale
+  const viewAnchor = useRef<{ x: number; y: number; pointer?: { x: number; y: number } } | null>(null)
+  const fullEntry = useRef<{ center: { x: number; y: number }; left: number; top: number; scale: number } | null>(null)
+  const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null)
+  const dragged = useRef(false)
+  // The scale the next zoom step starts from. It is written by `changeZoom`
+  // itself, so wheel events that arrive faster than React renders accumulate
+  // instead of each starting from the last rendered scale.
+  const liveScale = useRef(scale)
+  // The scale the DOM was last drawn at: what scroll offsets are measured in.
+  const drawnScale = useRef(scale)
+
+  const fitToViewport = useCallback((el: HTMLDivElement) => {
+    const width = el.clientWidth
+    const height = el.clientHeight
+    return Math.max(MIN_AUTO_SCALE, Math.min(1, width / board.width, height / board.height))
+  }, [board.width, board.height])
+
+  useLayoutEffect(() => {
+    // Expanding the canvas reveals more of the diagram at the same scale.
     const el = box.current
-    if (!el) return
+    if (expanded || !el) return
     const fit = () => {
-      const s = Math.min(
-        1,
-        (el.clientWidth - 2) / board.width,
-        (el.clientHeight - 2) / board.height,
-      )
-      setScale(Math.max(MIN_SCALE, s))
+      if (el.clientWidth > 0 && el.clientHeight > 0) setFitScale(fitToViewport(el))
     }
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [board.width, board.height])
+  }, [boxEl, expanded, fitToViewport])
 
-  return (
-    <div ref={box} className="h-[620px] overflow-auto rounded-md border bg-background">
-      <div style={{ width: board.width * scale, height: board.height * scale }}>
-        <div
-          className="relative origin-top-left"
-          style={{
-            width: board.width,
-            height: board.height,
-            transform: `scale(${scale})`,
-          }}
-        >
-          <svg className="absolute inset-0" width={board.width} height={board.height}>
+  useLayoutEffect(() => {
+    liveScale.current = scale
+    drawnScale.current = scale
+  }, [scale])
+
+  // Whether the graph is larger than its viewport, which is when dragging it
+  // means something. Written to the element (`data-overflows`) rather than to
+  // state: it only drives a cursor, and a render per resize buys nothing.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => {
+      el.dataset.overflows = String(el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [boxEl, scale, board.width, board.height])
+
+  useLayoutEffect(() => {
+    const el = box.current
+    const anchor = viewAnchor.current
+    if (!el || !anchor) return
+    // The two views hand a position to each other through `viewAnchor`. After
+    // the full-window view closes, the embedded viewport still holds the scale
+    // of the last render until its own fit pass has run: keep the anchor until
+    // the scale is the fitted one (or the user zoomed), then restore it once.
+    if (!expanded && zoom === null && scale !== fitToViewport(el)) return
+    viewAnchor.current = null
+    el.scrollTo(
+      anchor.x * scale - (anchor.pointer?.x ?? el.clientWidth / 2),
+      anchor.y * scale - (anchor.pointer?.y ?? el.clientHeight / 2),
+    )
+    if (expanded && !fullEntry.current) {
+      fullEntry.current = { center: anchor, left: el.scrollLeft, top: el.scrollTop, scale }
+    }
+  }, [boxEl, expanded, fitToViewport, scale, zoom])
+
+  // `change` maps the live scale to the requested one, so a burst of steps
+  // composes.
+  const changeZoom = useCallback((change: (current: number) => number, point?: { x: number; y: number }) => {
+    const el = box.current
+    const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, change(liveScale.current)))
+    if (!el || nextScale === liveScale.current) return
+    const offsetX = point?.x ?? el.clientWidth / 2
+    const offsetY = point?.y ?? el.clientHeight / 2
+    // Offsets are in the units of what is on screen, which a burst has not yet
+    // redrawn.
+    viewAnchor.current = {
+      x: (el.scrollLeft + offsetX) / drawnScale.current,
+      y: (el.scrollTop + offsetY) / drawnScale.current,
+      pointer: point,
+    }
+    liveScale.current = nextScale
+    setZoom(nextScale)
+  }, [])
+
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const wheel = (event: WheelEvent) => {
+      const mode = event.deltaMode
+      // A touchpad pinch arrives as a wheel event with ctrlKey set: it zooms
+      // the graph, and cancelling it keeps the browser from zooming the page.
+      // In the embedded preview only that and Ctrl/Cmd + wheel zoom; a plain
+      // wheel scrolls (the graph's own overflow, then the page). In the
+      // full-window view there is no page behind it to scroll, so a plain
+      // wheel zooms.
+      const isZoomGesture = event.ctrlKey || event.metaKey
+      if ((!expanded && !isZoomGesture) || event.deltaY === 0 || !event.cancelable) return
+      event.preventDefault()
+      const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? el.clientHeight : 1
+      const bounds = el.getBoundingClientRect()
+      changeZoom((current) => current * Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
+        x: event.clientX - bounds.left - el.clientLeft,
+        y: event.clientY - bounds.top - el.clientTop,
+      })
+    }
+    // Listen at the viewport so we can cancel its native wheel scrolling.
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [boxEl, changeZoom, expanded])
+
+  // A two-finger touch pinch zooms the graph around the midpoint of the
+  // fingers. `touch-action: pan-x pan-y` on the viewport keeps the browser from
+  // page-zooming while one finger still scrolls natively.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    let last = 0
+    const spread = (touches: TouchList) =>
+      Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
+    const start = (event: TouchEvent) => {
+      last = event.touches.length === 2 ? spread(event.touches) : 0
+    }
+    const move = (event: TouchEvent) => {
+      if (event.touches.length !== 2 || last === 0) return
+      const now = spread(event.touches)
+      if (event.cancelable) event.preventDefault()
+      if (now === 0) return
+      const ratio = now / last
+      last = now
+      const bounds = el.getBoundingClientRect()
+      changeZoom((current) => current * ratio, {
+        x: (event.touches[0].clientX + event.touches[1].clientX) / 2 - bounds.left - el.clientLeft,
+        y: (event.touches[0].clientY + event.touches[1].clientY) / 2 - bounds.top - el.clientTop,
+      })
+    }
+    const end = (event: TouchEvent) => {
+      last = event.touches.length === 2 ? spread(event.touches) : 0
+    }
+    el.addEventListener('touchstart', start, { passive: true })
+    el.addEventListener('touchmove', move, { passive: false })
+    el.addEventListener('touchend', end, { passive: true })
+    el.addEventListener('touchcancel', end, { passive: true })
+    return () => {
+      el.removeEventListener('touchstart', start)
+      el.removeEventListener('touchmove', move)
+      el.removeEventListener('touchend', end)
+      el.removeEventListener('touchcancel', end)
+    }
+  }, [boxEl, changeZoom])
+
+  // Capture before closing: the dialog viewport has no size after it hides.
+  const rememberCenter = () => {
+    const el = box.current
+    if (!el) return
+    const entry = fullEntry.current
+    // Clamping in the larger viewport can shift the centre even without a pan.
+    if (entry && entry.left === el.scrollLeft && entry.top === el.scrollTop && entry.scale === scale) {
+      viewAnchor.current = entry.center
+      return
+    }
+    viewAnchor.current = {
+      x: (el.scrollLeft + el.clientWidth / 2) / scale,
+      y: (el.scrollTop + el.clientHeight / 2) / scale,
+    }
+  }
+
+  const endPan = () => {
+    pan.current = null
+    if (box.current) delete box.current.dataset.dragging
+  }
+
+  const setPreviewOpen = (open: boolean) => {
+    rememberCenter()
+    if (!open) {
+      fullEntry.current = null
+      // A drag in progress when the window closes would otherwise resume
+      // against the other viewport.
+      endPan()
+      dragged.current = false
+    }
+    setExpanded(open)
+  }
+
+  const resetView = () => {
+    viewAnchor.current = null
+    const el = box.current
+    setZoom(expanded && el ? fitToViewport(el) : null)
+    if (el) {
+      el.scrollLeft = 0
+      el.scrollTop = 0
+    }
+  }
+
+  const viewport = (
+    <div
+      ref={attachBox}
+      role="region"
+      aria-label={t('bots.graph.label')}
+      tabIndex={0}
+      className={cn(
+        'min-h-0 min-w-0 flex-1 touch-pan-x touch-pan-y overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        'data-[overflows=true]:cursor-grab data-[overflows=true]:active:cursor-grabbing',
+        // Text is selectable (a phase id can be copied) until a drag starts.
+        'data-[dragging=true]:select-none',
+      )}
+      onPointerDown={(event) => {
+        if (event.pointerType !== 'mouse' || event.button !== 0) return
+        dragged.current = false
+        const el = event.currentTarget
+        pan.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop }
+      }}
+      onPointerMove={(event) => {
+        const start = pan.current
+        if (!start || event.pointerId !== start.pointerId) return
+        const dx = event.clientX - start.x
+        const dy = event.clientY - start.y
+        const el = event.currentTarget
+        if (!dragged.current) {
+          if (Math.hypot(dx, dy) < 4) return
+          el.setPointerCapture(event.pointerId)
+          dragged.current = true
+          el.dataset.dragging = 'true'
+          window.getSelection()?.removeAllRanges()
+        }
+        el.scrollLeft = start.left - dx
+        el.scrollTop = start.top - dy
+      }}
+      onPointerUp={endPan}
+      onPointerCancel={endPan}
+      onLostPointerCapture={endPan}
+      onPointerLeave={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) endPan()
+      }}
+      onClickCapture={(event) => {
+        if (dragged.current && event.detail > 0) event.stopPropagation()
+        dragged.current = false
+      }}
+    >
+      <div style={{ zoom: scale }}>
+        <div className="relative" style={{ width: board.width, height: board.height }}>
+          <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={board.width} height={board.height} fill="none" stroke="var(--muted-foreground)">
             <defs>
               <marker
                 id="phase-arrow"
@@ -792,86 +1154,32 @@ function PhaseGraph({
                 markerHeight="7"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" />
+                <path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" stroke="none" />
               </marker>
             </defs>
-            {edges.map((edge, i) => {
-              const to = board.at[edge.to]
-              if (!to) return null
-              const tx = to.x + NODE_W / 2 + (edge.from === null ? edge.index * 40 : 0)
-              const ty = to.y - 4
-              if (edge.from === null) {
-                // From nowhere in particular: a short dashed drop into the
-                // phase, starting at its own label.
-                return (
-                  <path
-                    key={i}
-                    d={`M ${tx} ${ty - GLOBAL_DROP - globalLift(edge.index)} L ${tx} ${ty}`}
-                    stroke="var(--muted-foreground)"
-                    strokeWidth="1.2"
-                    strokeDasharray="3 3"
-                    fill="none"
-                    markerEnd="url(#phase-arrow)"
-                  />
-                )
-              }
-              const from = board.at[edge.from]
-              if (!from) return null
-              const sx = from.x + NODE_W / 2 + (edge.index - (edge.count - 1) / 2) * 40
-              const sy = from.y + NODE_H
-              return (
-                <path
-                  key={i}
-                  d={`M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`}
-                  stroke="var(--muted-foreground)"
-                  strokeWidth="1.2"
-                  fill="none"
-                  markerEnd="url(#phase-arrow)"
-                />
-              )
-            })}
+            {normalArrows}
+            {hitArrows}
           </svg>
-
-          {edges.map((edge, i) => {
-            const to = board.at[edge.to]
-            if (!to || !edge.label) return null
-            if (edge.from === null) {
-              return (
-                <span
-                  key={`label-${i}`}
-                  className={cn(LABEL, 'border-dashed')}
-                  style={{
-                    left: to.x + NODE_W / 2 + edge.index * 40,
-                    // Labels into one phase are wider than the 40px their
-                    // arrows are apart, so each takes its own line above the
-                    // one before, as sibling node-edge labels do.
-                    top: to.y - 4 - GLOBAL_DROP - globalLift(edge.index) - LABEL_H / 2,
-                  }}
-                >
-                  {edge.label}
-                </span>
-              )
-            }
-            const from = board.at[edge.from]
-            if (!from) return null
-            const sx = from.x + NODE_W / 2 + (edge.index - (edge.count - 1) / 2) * 40
-            // Sibling labels leave the same node 40px apart and are wider than
-            // that, so at one height they sit on each other. Each takes its own
-            // line instead, in the order its arrow leaves the node.
-            const stagger = (edge.index - (edge.count - 1) / 2) * (LABEL_H + 4)
-            return (
-              <span
-                key={`label-${i}`}
-                className={LABEL}
-                style={{
-                  left: (sx + to.x + NODE_W / 2) / 2,
-                  top: (from.y + NODE_H + to.y) / 2 + stagger,
-                }}
-              >
-                {edge.label}
-              </span>
-            )
-          })}
+          {/* The emphasised arrows sit above the base ones and under the phase
+              boxes (later in the DOM, unstacked), so none runs through a title.
+              All halos are painted first so a highlighted path stays visible
+              where two cross. */}
+          {highlightedArrows.length > 0 && (
+            <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={board.width} height={board.height} fill="none" stroke="var(--primary)">
+              <defs>
+                {[
+                  ['phase-arrow-selected', 'var(--primary)'],
+                  ['phase-arrow-incoming', 'var(--muted-foreground)'],
+                ].map(([id, color]) => (
+                  <marker key={id} id={id} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 0 L 8 4 L 0 8 z" fill={color} stroke="none" />
+                  </marker>
+                ))}
+              </defs>
+              {halos}
+              {highlightedArrows}
+            </svg>
+          )}
 
           {Object.entries(nodes).map(([id, node]) => {
             const position = board.at[id]
@@ -885,7 +1193,7 @@ function PhaseGraph({
                   'absolute overflow-hidden rounded-md border bg-card p-2.5 text-left',
                   node.isTerminal && 'border-foreground/40',
                   orphaned.has(id) && 'border-dashed',
-                  selected === id && 'border-primary',
+                  selected === id && selectedTransition === null && 'border-primary',
                 )}
                 style={{
                   left: position.x,
@@ -898,7 +1206,7 @@ function PhaseGraph({
                   {id === spec.initialNode && (
                     <Play className="size-3 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="truncate font-mono text-[13px] font-medium">{id}</span>
+                  <span className="select-text truncate font-mono text-[13px] font-medium">{id}</span>
                   {node.isTerminal && (
                     <span
                       className="ml-auto shrink-0 text-xs text-muted-foreground"
@@ -936,9 +1244,107 @@ function PhaseGraph({
               </button>
             )
           })}
+
+          {/* After the phases, so Tab reaches the phases first (main's order);
+              stacked over them by z-index. */}
+          {board.connections.map(({ edge, x, y }, i) => {
+            const isSelected = isSelectedEdge(edge)
+            return (
+              <button
+                key={`label-${i}`}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => selectEdge(edge)}
+                className={cn(
+                  LABEL,
+                  edge.from === null && 'border-dashed',
+                  // Only the border and the arrow fade: the words stay readable.
+                  hasSelection && !isHighlighted(edge) && 'border-border/40 hover:border-border focus-visible:border-border',
+                  isSelected && 'z-20 border-primary font-medium text-foreground',
+                )}
+                style={{ left: x, top: y }}
+              >
+                {edge.label}
+              </button>
+            )
+          })}
         </div>
       </div>
     </div>
+  )
+
+  const controlBar = 'flex shrink-0 flex-wrap items-center justify-end gap-1 border-b px-2 py-1'
+  const controls = (
+    <>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomOut')} title={t('bots.graph.zoomOut')} disabled={scale <= MIN_SCALE} onClick={() => changeZoom((current) => current / ZOOM_FACTOR)}>
+        <Minus />
+      </Button>
+      <span className="min-w-11 text-center text-xs tabular text-muted-foreground">
+        {new Intl.NumberFormat(i18n.language, { style: 'percent' }).format(scale)}
+      </span>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.zoomIn')} title={t('bots.graph.zoomIn')} disabled={scale >= MAX_SCALE} onClick={() => changeZoom((current) => current * ZOOM_FACTOR)}>
+        <Plus />
+      </Button>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('bots.graph.reset')} title={t('bots.graph.reset')} onClick={resetView}>
+        <RotateCcw />
+      </Button>
+    </>
+  )
+
+  return (
+    <Dialog.Root open={expanded} onOpenChange={setPreviewOpen}>
+      <div className="min-w-0">
+        <div className="flex h-[620px] min-w-0 flex-col overflow-hidden rounded-md border bg-background">
+          <div className={controlBar}>
+            {controls}
+            <Dialog.Trigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="ml-1"
+                aria-label={t('bots.graph.fullScreen')}
+                title={t('bots.graph.fullScreen')}
+              >
+                <Maximize />
+              </Button>
+            </Dialog.Trigger>
+          </div>
+          {!expanded && viewport}
+        </div>
+        <Dialog.Portal>
+          <Dialog.Content
+            aria-describedby={undefined}
+            // Focus the close button on purpose: the first tabbable element
+            // would be a zoom control.
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              closeButton.current?.focus()
+            }}
+            className="fixed inset-0 z-50 flex flex-col bg-background text-foreground outline-none"
+          >
+            <Dialog.Title className="sr-only">{t('bots.graph.label')}</Dialog.Title>
+            <div className={controlBar}>
+              {controls}
+              <Dialog.Close asChild>
+                <Button
+                  ref={closeButton}
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ml-1"
+                  aria-label={t('bots.graph.exitFullScreen')}
+                  title={t('bots.graph.exitFullScreen')}
+                >
+                  <Minimize />
+                </Button>
+              </Dialog.Close>
+            </div>
+            {viewport}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </div>
+    </Dialog.Root>
   )
 }
 
@@ -1120,6 +1526,9 @@ function Persona({ spec, lang }: { spec: FlowSpec; lang: SpecLang }) {
           </Fact>
           <Fact label={t('bots.isCallerFirst')}>
             {spec.global?.isCallerFirst ? t('bots.on') : t('bots.off')}
+          </Fact>
+          <Fact label={t('bots.isOfferInOpening')}>
+            {spec.global?.isOfferInOpening ? t('bots.on') : t('bots.off')}
           </Fact>
           <Fact label={t('bots.alwaysAllowed')}>
             <span className="font-mono text-xs">

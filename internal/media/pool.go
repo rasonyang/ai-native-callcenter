@@ -9,12 +9,21 @@ import "sync"
 // direction. Reusing buffers keeps that traffic off the allocator and the
 // collector, which is what the capacity budget assumes.
 
-var bytePool = sync.Pool{New: func() any { b := make([]byte, 0, 8192); return &b }}
+// bytePool holds the free buffers, each behind a *[]byte so that putting one
+// back boxes nothing. The pointers a Get takes out go to spare, and a Put
+// takes one from there: taking the address of PutBytes's own parameter would
+// move a new slice header to the heap on every call.
+var (
+	bytePool = sync.Pool{New: func() any { b := make([]byte, 0, 8192); return &b }}
+	spare    sync.Pool
+)
 
 // GetBytes borrows a byte buffer with at least the given capacity.
 func GetBytes(capacity int) []byte {
 	p := bytePool.Get().(*[]byte)
 	b := *p
+	*p = nil
+	spare.Put(p)
 	if cap(b) < capacity {
 		b = make([]byte, 0, capacity)
 	}
@@ -26,8 +35,12 @@ func PutBytes(b []byte) {
 	if cap(b) == 0 {
 		return
 	}
-	b = b[:0]
-	bytePool.Put(&b)
+	p, ok := spare.Get().(*[]byte)
+	if !ok {
+		p = new([]byte)
+	}
+	*p = b[:0]
+	bytePool.Put(p)
 }
 
 // SilenceFrame returns one encoded 20 ms frame of silence in the given law.

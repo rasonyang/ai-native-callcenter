@@ -59,6 +59,11 @@ services:
       # with E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY=3, then with it empty
       # again.
       AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY: ${E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY:-0}
+      # Empty is the application's default (20). `e2e.sh refusedrun` (the
+      # carrier-refusal breaker case, internal/e2e/refusedrun.go) recreates the
+      # application with E2E_CARRIER_REFUSAL_BREAKER_COUNT=3, then with it empty
+      # again.
+      AICC_CARRIER_REFUSAL_BREAKER_COUNT: ${E2E_CARRIER_REFUSAL_BREAKER_COUNT:-}
       # Open all day, so a run never waits for the callee's local morning.
       AICC_OUTBOUND_HOURS: 00:00-24:00
       # Capacity tests (make e2e-capacity, internal/e2e/capacity*.go): e2e.sh
@@ -122,9 +127,9 @@ services:
 
   # Answers as a voice provider; the application reaches it by endpoint. It
   # plays provider-scenario.json: a call whose instructions carry a script's
-  # marker gets that script (C01 records a HIGH lead and ends the call), every
-  # other call the default one, which speaks and leaves the ending to the
-  # callee.
+  # marker gets that script (C01 records a HIGH lead and ends the call; the
+  # assistant case's two play a callee asking questions), every other call the
+  # default one, which speaks and leaves the ending to the callee.
   mockprovider:
     image: aicc-e2e-tools:${E2E_PROJECT}
     restart: "no"

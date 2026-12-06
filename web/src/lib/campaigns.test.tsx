@@ -9,7 +9,8 @@ import zh from '@/locales/zh/translation.json'
 
 import { ApiError } from './api'
 import {
-  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, campaignApi, hasCallRecord, isPlacedCall, useCampaignMutations, actionsFor, applyCampaignUpdated, blankForm,
+  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, CAMPAIGN_PAGE_MAX, listEveryCampaign, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
+  useCampaignMutations, actionsFor, applyCampaignUpdated, blankForm,
   campaignFieldError, campaignKey, campaignPayloadOf, createBodyOf, describeState, formFrom,
   defaultTimeZone, isFieldEditable, patchOf, retryFields, rangesOutsideHours, formProblems,
   type CampaignWrite, type CampaignSettings, type Campaign, type CampaignStatus, type SseCampaignUpdatedPayload,
@@ -172,10 +173,18 @@ describe('the sentence a campaign state reads as', () => {
     expect(words.isBreakerPause).toBe(true)
     expect(words.line).toBe('Paused · Paused automatically: this deployment has no outbound endpoint')
   })
+
+  it('treats a run of refused numbers as a pause that needs a person', () => {
+    const words = describeState(
+      campaignFixture({ status: 'PAUSED', pauseReason: 'CARRIER_REFUSED_NUMBERS' }), tEn, { locale: 'en', ...here },
+    )
+    expect(words.isBreakerPause).toBe(true)
+    expect(words.line).toBe('Paused · Paused automatically: the carrier is refusing the numbers')
+  })
 })
 
 describe('the pause reasons', () => {
-  const REASONS = ['MANUAL', 'TRUNK_FAILURE', 'PROVIDER_FAILURE', 'OUTBOUND_NOT_CONFIGURED'] as const
+  const REASONS = ['MANUAL', 'TRUNK_FAILURE', 'PROVIDER_FAILURE', 'OUTBOUND_NOT_CONFIGURED', 'CARRIER_REFUSED_NUMBERS'] as const
 
   it.each([
     ['en', en],
@@ -196,6 +205,15 @@ describe('the pause reasons', () => {
     expect(zh.campaign.pauseExplain.OUTBOUND_NOT_CONFIGURED).toContain('AICC_OUTBOUND_ENDPOINT')
     expect(en.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
     expect(zh.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
+  })
+
+  it('sends a run of refused numbers to the dial form and the gateway prefix, and says they are dialled again', () => {
+    for (const bundle of [en, zh]) {
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('AICC_OUTBOUND_DIAL_FORM')
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('destination-prefix')
+      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('deploy/carrier.md')
+    }
+    expect(en.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('dialled again')
   })
 })
 
@@ -429,15 +447,157 @@ describe('which attempts link to a call record', () => {
     expect(hasCallRecord('INVALID_NUMBER')).toBe(false)
   })
   it('keeps it for every outcome that placed a call, and for a failed placement', () => {
-    for (const o of ['ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'BOT_FAILED', 'OVERFLOW', 'ORIGINATE_FAILED'] as const) {
+    for (const o of ['ANSWERED', 'MACHINE_ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW', 'ORIGINATE_FAILED'] as const) {
       expect(hasCallRecord(o)).toBe(true)
     }
   })
 })
 
+describe('a line refusal', () => {
+  it('is an outcome, a filter value and a retry choice, named in both languages', () => {
+    expect(CAMPAIGN_OUTCOMES).toContain('LINE_REJECTED')
+    expect(CAMPAIGN_OUTCOMES.indexOf('LINE_REJECTED')).toBe(CAMPAIGN_OUTCOMES.indexOf('TRANSIENT') + 1)
+    expect(RETRY_OUTCOMES).toContain('LINE_REJECTED')
+    expect(en.campaign.outcomes.LINE_REJECTED).toBe('Line rejected')
+    expect(zh.campaign.outcomes.LINE_REJECTED).toBe('线路拒绝')
+  })
+  it('shows its SIP status after the hangup cause, and so does a decline', () => {
+    const t = i18n.getFixedT('en')
+    expect(attemptCauseText({ hangupCause: 'CALL_REJECTED', sipStatus: 402 }, t)).toBe('CALL_REJECTED · 402')
+    expect(attemptCauseText({ hangupCause: 'CALL_REJECTED', sipStatus: 603 }, t)).toBe('CALL_REJECTED · 603')
+    expect(attemptCauseText({ hangupCause: 'NO_ANSWER' }, t)).toBe('NO_ANSWER')
+    expect(attemptCauseText({}, t)).toBe('—')
+    expect(attemptCauseText({ hangupCause: 'CALL_REJECTED', sipStatus: 402 }, i18n.getFixedT('zh'))).toBe('CALL_REJECTED · 402')
+  })
+})
+
+describe('a refused number', () => {
+  const en2 = i18n.getFixedT('en')
+  const zh2 = i18n.getFixedT('zh')
+  const cases: [string, number | undefined, string, string][] = [
+    ['UNALLOCATED_NUMBER', 404, 'Carrier: number does not exist (SIP 404)', '运营商：号码不存在（SIP 404）'],
+    ['INVALID_NUMBER_FORMAT', 484, 'Carrier: number format not accepted (SIP 484)', '运营商：号码格式不被接受（SIP 484）'],
+    ['NUMBER_CHANGED', 410, 'Carrier: number has changed (SIP 410)', '运营商：号码已改号（SIP 410）'],
+    ['INVALID_NUMBER', undefined, 'Not dialled: not a dialable number', '未外呼：号码无法拨打'],
+    ['INVALID_NUMBER', 404, 'Not dialled: not a dialable number (SIP 404)', '未外呼：号码无法拨打（SIP 404）'],
+    ['UNALLOCATED_NUMBER', undefined, 'Carrier: number does not exist', '运营商：号码不存在'],
+    ['USER_BUSY', 486, 'USER_BUSY · 486', 'USER_BUSY · 486'],
+  ]
+  it.each(cases)('%s with status %s reads in plain words in both languages', (hangupCause, sipStatus, inEn, inZh) => {
+    expect(attemptCauseText({ hangupCause, sipStatus }, en2)).toBe(inEn)
+    expect(attemptCauseText({ hangupCause, sipStatus }, zh2)).toBe(inZh)
+  })
+  it('is named by who refused it, in the outcome, the contact status and the counts', () => {
+    expect(en.campaign.outcomes.INVALID_NUMBER).toBe('Not in service or bad number')
+    expect(en.campaign.contactStatuses.INVALID_NUMBER).toBe('Not in service or bad number')
+    expect(en.campaign.counts.invalidNumber).toBe('Not in service')
+    expect(zh.campaign.outcomes.INVALID_NUMBER).toBe('空号或号码错误')
+    expect(zh.campaign.contactStatuses.INVALID_NUMBER).toBe('空号或号码错误')
+    expect(zh.campaign.counts.invalidNumber).toBe('空号/错号')
+    expect(en.campaign.invalidNumberHint).toContain('AICC_OUTBOUND_DIAL_FORM')
+    expect(zh.campaign.invalidNumberHint).toContain('destination-prefix')
+  })
+})
+
+describe('a call a machine answered', () => {
+  it('is the contract’s last outcome, a filter value, and named in both languages', () => {
+    // Appended: the twelve outcomes before it keep their positions.
+    expect(CAMPAIGN_OUTCOMES).toEqual([
+      'ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT',
+      'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED', 'MACHINE_ANSWERED',
+    ])
+    expect(en.campaign.outcomes.MACHINE_ANSWERED).toBe('Machine answered')
+    expect(zh.campaign.outcomes.MACHINE_ANSWERED).toBe('机器接听')
+    expect(i18n.getFixedT('en')('campaign.form.machineAnsweredHint', { outcome: 'Machine answered' }))
+      .toMatch(/^Machine answered: the call was answered and billed, and a redial is billed again\./)
+    expect(i18n.getFixedT('zh')('campaign.form.machineAnsweredHint', { outcome: '机器接听' }))
+      .toMatch(/^机器接听：该呼叫已接通并计费，重拨会再次计费/)
+  })
+
+  it('is drawn right after ANSWERED, with the other answered outcomes, whatever order the rows come in', () => {
+    expect(OUTCOME_DISPLAY_ORDER).toEqual([
+      'ANSWERED', 'MACHINE_ANSWERED', 'BOT_FAILED', 'OVERFLOW', 'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN',
+      'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'INVALID_NUMBER', 'DNC_SKIPPED',
+    ])
+    const sent = CAMPAIGN_OUTCOMES.map((outcome, count) => ({ outcome, count }))
+    const drawn = inOutcomeDisplayOrder(sent)
+    expect(drawn.map((r) => r.outcome)).toEqual(OUTCOME_DISPLAY_ORDER)
+    // Each row keeps its own count, and the rows it was given are not moved.
+    expect(drawn[1]).toEqual({ outcome: 'MACHINE_ANSWERED', count: 12 })
+    expect(sent.at(-1)?.outcome).toBe('MACHINE_ANSWERED')
+    expect(inOutcomeDisplayOrder(sent.toReversed()).map((r) => r.outcome)).toEqual(OUTCOME_DISPLAY_ORDER)
+  })
+
+  it('is the last retry choice and the last wait, as in the contract', () => {
+    expect(RETRY_OUTCOMES).toEqual([
+      'NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED', 'MACHINE_ANSWERED',
+    ])
+    expect(INTERVAL_OUTCOMES).toEqual(['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'MACHINE_ANSWERED'])
+  })
+
+  const listing = (over: Partial<Campaign['retryPolicy']> = {}) => campaignFixture({
+    status: 'RUNNING',
+    retryPolicy: {
+      ...campaignFixture().retryPolicy,
+      retryOutcomes: ['NO_ANSWER', 'MACHINE_ANSWERED', 'BUSY'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 3600 },
+      ...over,
+    },
+  })
+
+  it('is not redialled by a new campaign that keeps the default policy, or edits it from the default', () => {
+    expect(blankForm('UTC').retryOutcomes).not.toContain('MACHINE_ANSWERED')
+    expect(createBodyOf(blankForm('UTC'))).not.toHaveProperty('retryPolicy')
+    // The deployment's default, as the server sends it: every retryable
+    // outcome but this one, which still has its own interval.
+    const defaults: Campaign['retryPolicy'] = {
+      ...campaignFixture().retryPolicy,
+      retryOutcomes: ['NO_ANSWER', 'BUSY', 'REJECTED', 'UNKNOWN', 'TRANSIENT', 'LINE_REJECTED', 'ORIGINATE_FAILED'],
+      intervalSec: { NO_ANSWER: 7200, BUSY: 1800, REJECTED: 86400, UNKNOWN: 86400, MACHINE_ANSWERED: 7200 },
+    }
+    const form = { ...blankForm('UTC'), name: 'Q4', didId: 'did-1', isDefaultRetry: false, ...retryFields(defaults) }
+    expect(form.intervalMin.MACHINE_ANSWERED).toBe('120')
+    const sent = createBodyOf(form).retryPolicy
+    expect(sent?.retryOutcomes).not.toContain('MACHINE_ANSWERED')
+    expect(sent?.intervalSec?.MACHINE_ANSWERED).toBe(7200)
+  })
+
+  it('keeps a redial enabled through the API when the form saves the policy', () => {
+    const campaign = listing()
+    // Untouched, nothing is sent.
+    expect(patchOf(campaign, formFrom(campaign))).toEqual({})
+    // Another retry field changed: the whole policy goes, and the redial with it.
+    const patch = patchOf(campaign, { ...formFrom(campaign), maxAttempts: '4' })
+    expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY', 'MACHINE_ANSWERED'])
+    expect(patch.retryPolicy?.intervalSec?.MACHINE_ANSWERED).toBe(3600)
+    expect(patch.retryPolicy?.maxAttempts).toBe(4)
+  })
+
+  it('never adds a redial the campaign did not ask for, and drops one only when it is unticked', () => {
+    const without = campaignFixture({ status: 'RUNNING' })
+    const patch = patchOf(without, { ...formFrom(without), maxAttempts: '4' })
+    expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY'])
+
+    const campaign = listing()
+    const form = formFrom(campaign)
+    const unticked = patchOf(campaign, { ...form, retryOutcomes: form.retryOutcomes.filter((o) => o !== 'MACHINE_ANSWERED') })
+    expect(unticked.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY'])
+  })
+
+  it('leaves the interval to the server for a policy stored before the outcome existed', () => {
+    const campaign = campaignFixture({ status: 'PAUSED', pauseReason: 'MANUAL' })
+    const form = formFrom(campaign)
+    expect(form.intervalMin.MACHINE_ANSWERED).toBe('')
+    expect(patchOf(campaign, form)).toEqual({})
+    const ticked = patchOf(campaign, { ...form, retryOutcomes: [...form.retryOutcomes, 'MACHINE_ANSWERED'] })
+    expect(ticked.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'BUSY', 'MACHINE_ANSWERED'])
+    expect(ticked.retryPolicy?.intervalSec).not.toHaveProperty('MACHINE_ANSWERED')
+  })
+})
+
 describe('which leads link to their last call', () => {
   it('links only an outcome that says the call rang', () => {
-    for (const o of ['ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'TRANSIENT', 'BOT_FAILED', 'OVERFLOW'] as const) {
+    for (const o of ['ANSWERED', 'MACHINE_ANSWERED', 'NO_ANSWER', 'BUSY', 'REJECTED', 'TRANSIENT', 'LINE_REJECTED', 'BOT_FAILED', 'OVERFLOW'] as const) {
       expect(isPlacedCall(o)).toBe(true)
     }
     for (const o of ['DNC_SKIPPED', 'INVALID_NUMBER', 'ORIGINATE_FAILED', 'UNKNOWN', undefined] as const) {
@@ -640,5 +800,48 @@ describe('the event stream updating the cache', () => {
       version: 1, seq: 8, type: 'CAMPAIGN_UPDATED', occurredAt: '2026-10-12T02:00:00Z', payload: {},
     })
     expect(listOf(queryClient)?.items.find((c) => c.id === ID)?.activity).toBe('DIALING')
+  })
+})
+
+describe('reading every campaign for a choice list', () => {
+  /** A server holding `count` campaigns that refuses a limit above the contract's maximum, as the real one does. */
+  function server(count: number) {
+    const calls: Array<{ limit?: number; offset?: number }> = []
+    const all = Array.from({ length: count }, (_, i) =>
+      campaignFixture({ id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `Campaign ${i}` }))
+    const list = async (filter: { limit?: number; offset?: number }) => {
+      calls.push(filter)
+      if ((filter.limit ?? 50) > CAMPAIGN_PAGE_MAX) throw new ApiError(400, { code: 'VALIDATION_FAILED', message: 'limit is outside the declared range' })
+      const offset = filter.offset ?? 0
+      return { items: all.slice(offset, offset + (filter.limit ?? 50)), total: count }
+    }
+    return { calls, list }
+  }
+
+  it('pages at the largest page the server serves and returns all of them', async () => {
+    const { calls, list } = server(450)
+    const result = await listEveryCampaign(list)
+    expect(result.items).toHaveLength(450)
+    expect(result.total).toBe(450)
+    expect(new Set(result.items.map((c) => c.id)).size).toBe(450)
+    expect(calls).toEqual([
+      { limit: 200, offset: 0 }, { limit: 200, offset: 200 }, { limit: 200, offset: 400 },
+    ])
+  })
+
+  it('asks once for a deployment with a few campaigns, and for none with none', async () => {
+    const few = server(3)
+    expect((await listEveryCampaign(few.list)).items).toHaveLength(3)
+    expect(few.calls).toHaveLength(1)
+    const none = server(0)
+    expect((await listEveryCampaign(none.list)).items).toEqual([])
+    expect(none.calls).toHaveLength(1)
+  })
+
+  it('stops on an empty page when the total outruns the rows', async () => {
+    const list = vi.fn(async (filter: { offset?: number }) =>
+      ({ items: filter.offset ? [] : [campaignFixture()], total: 5 }))
+    expect((await listEveryCampaign(list)).items).toHaveLength(1)
+    expect(list).toHaveBeenCalledTimes(2)
   })
 })

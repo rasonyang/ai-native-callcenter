@@ -90,6 +90,15 @@ type Settlement struct {
 // The rules, in order:
 //
 //   - a lead of DO_NOT_CALL ends the contact as DNC, whatever the outcome;
+//   - MACHINE_ANSWERED with a LOW or NONE lead, or none, is settled as a call
+//     that reached a phone and not a person (#664): when the policy lists it
+//     in RetryOutcomes and attempts are below maxAttempts it stays ACTIVE, due
+//     at finishedAt plus its own interval and moved into the schedule as any
+//     retry; otherwise it ends as DONE (the lead-recorded reason with a lead,
+//     the answered one without) when the policy does not list it, and, when it
+//     does and the budget is spent, as DONE with a lead and EXHAUSTED without.
+//     A HIGH or MEDIUM lead is a customer's interest and takes the next rule;
+//     the finish routine has already made such an attempt ANSWERED;
 //   - any other recorded lead (HIGH, MEDIUM, LOW, NONE) ends it as DONE and
 //     never has a next attempt, whatever the outcome: a recorded lead proves
 //     the customer talked to the bot, even when the call's own outcome is
@@ -103,13 +112,15 @@ type Settlement struct {
 //     system_failures at maxSystemRetries for a system one) ends it as
 //     EXHAUSTED;
 //   - otherwise it stays ACTIVE, due at finishedAt plus the outcome's
-//     interval (the transient backoff for TRANSIENT and ORIGINATE_FAILED,
-//     counted by system_failures) and moved into the schedule. RetryAt keeps
-//     the time before the move.
+//     interval (the transient backoff for TRANSIENT, LINE_REJECTED and
+//     ORIGINATE_FAILED, counted by system_failures) and moved into the
+//     schedule. RetryAt keeps the time before the move.
 func Settle(p RetryPolicy, c Counters, o Outcome, lead LeadIntent, finishedAt time.Time, s Schedule) Settlement {
 	switch {
 	case lead == LeadDoNotCall:
 		return Settlement{Status: ContactDoNotCall, Reason: SettleLeadDoNotCall}
+	case o == OutcomeMachineAnswered && lead != LeadHigh && lead != LeadMedium:
+		return settleMachine(p, c, lead, finishedAt, s)
 	case lead != "":
 		return Settlement{Status: ContactDone, Reason: SettleLeadRecorded}
 	case o == OutcomeInvalidNumber:
@@ -128,11 +139,7 @@ func Settle(p RetryPolicy, c Counters, o Outcome, lead LeadIntent, finishedAt ti
 		if c.Attempts >= p.MaxAttempts {
 			return Settlement{Status: ContactExhausted, Reason: SettleBudgetSpent}
 		}
-		sec, ok := p.IntervalSec[o]
-		if !ok {
-			sec = DefaultRetryPolicy().IntervalSec[o]
-		}
-		wait = time.Duration(sec) * time.Second
+		wait = p.interval(o)
 	case ClassSystem:
 		if c.SystemFailures >= p.MaxSystemRetries {
 			return Settlement{Status: ContactExhausted, Reason: SettleBudgetSpent}
@@ -141,7 +148,39 @@ func Settle(p RetryPolicy, c Counters, o Outcome, lead LeadIntent, finishedAt ti
 	default:
 		return Settlement{Status: ContactExhausted, Reason: SettleNotRetried}
 	}
+	return retryAfter(wait, finishedAt, s)
+}
 
+// settleMachine settles a MACHINE_ANSWERED attempt whose lead, if any, is LOW
+// or NONE: what answered was a machine, so the lead does not end the contact
+// when the campaign redials such calls, and the redial is paid for as any call
+// that reached a phone.
+func settleMachine(p RetryPolicy, c Counters, lead LeadIntent, finishedAt time.Time, s Schedule) Settlement {
+	isRedialled := slices.Contains(p.RetryOutcomes, OutcomeMachineAnswered)
+	switch {
+	case isRedialled && c.Attempts < p.MaxAttempts:
+		return retryAfter(p.interval(OutcomeMachineAnswered), finishedAt, s)
+	case lead != "":
+		return Settlement{Status: ContactDone, Reason: SettleLeadRecorded}
+	case !isRedialled:
+		return Settlement{Status: ContactDone, Reason: SettleAnswered}
+	}
+	return Settlement{Status: ContactExhausted, Reason: SettleBudgetSpent}
+}
+
+// interval is the wait after a reached outcome: the policy's, or the default
+// table's for a policy stored before the outcome had one.
+func (p RetryPolicy) interval(o Outcome) time.Duration {
+	sec, ok := p.IntervalSec[o]
+	if !ok {
+		sec = DefaultRetryPolicy().IntervalSec[o]
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// retryAfter keeps the contact ACTIVE, due wait after finishedAt, moved into
+// the schedule; RetryAt keeps the time before the move.
+func retryAfter(wait time.Duration, finishedAt time.Time, s Schedule) Settlement {
 	retry := finishedAt.Add(wait)
 	due := retry
 	if open, ok := s.NextOpen(due); ok {

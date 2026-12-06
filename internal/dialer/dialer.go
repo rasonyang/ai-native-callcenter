@@ -57,6 +57,13 @@ type Store interface {
 	DialsToday(ctx context.Context, numbers []string, dayStarts []time.Time, now time.Time) ([]int, error)
 	Complete(ctx context.Context, campaignID uuid.UUID, at time.Time) (bool, error)
 	PauseFor(ctx context.Context, campaignID uuid.UUID, reason campaign.PauseReason) (bool, error)
+	// PauseForCarrierRefusals pauses a RUNNING campaign as CARRIER_REFUSED_NUMBERS
+	// and puts the run's contacts back to ACTIVE in one transaction (#804).
+	PauseForCarrierRefusals(ctx context.Context, campaignID uuid.UUID, attemptIDs []uuid.UUID, now time.Time) (bool, int, error)
+	// ReviveLateRefusal puts back the contact of a carrier refusal that finished
+	// after such a pause, when it is the contact's first (#804).
+	ReviveLateRefusal(ctx context.Context, contactID, attemptID uuid.UUID, now time.Time) (bool, error)
+	RecentAttemptsSince(ctx context.Context, campaignID uuid.UUID, since time.Time, limit int) ([]campaign.RecentAttempt, error)
 	DNCContacts(ctx context.Context, limit int) ([]uuid.UUID, error)
 	MarkDialingDNC(ctx context.Context) error
 	Dialing(ctx context.Context) ([]campaign.DialingAttempt, error)
@@ -130,6 +137,9 @@ type Config struct {
 	// TrunkBreakerCount and ProviderBreakerCount are the breakers' thresholds.
 	TrunkBreakerCount    int
 	ProviderBreakerCount int
+	// CarrierRefusalBreakerCount is the run of carrier refusals of the number
+	// that pauses a campaign (AICC_CARRIER_REFUSAL_BREAKER_COUNT).
+	CarrierRefusalBreakerCount int
 	// DialForm is how a number is written to the trunk
 	// (AICC_OUTBOUND_DIAL_FORM); empty is E164. DefaultCountryCode
 	// (AICC_DEFAULT_COUNTRY_CODE) is the NATIONAL form's fallback when a
@@ -180,6 +190,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.TrunkBreakerCount < 1 {
 		c.TrunkBreakerCount = 20
+	}
+	if c.CarrierRefusalBreakerCount < 1 {
+		c.CarrierRefusalBreakerCount = 20
 	}
 	if c.ProviderBreakerCount < 1 {
 		c.ProviderBreakerCount = 5
@@ -276,6 +289,13 @@ type Dialer struct {
 	flights   map[uuid.UUID]*flight // by call id
 	inflight  map[uuid.UUID]int     // per campaign
 	ringing   int
+	// unstarted is the answered legs whose provider session start is not
+	// counted yet (design 10 section 6.3, #640): between the answer and the
+	// count a leg is in none of the terms the admission rules read — not
+	// ringing, not reserved, not waiting, not the meter's starts. The term
+	// is taken as the answer is handled and released when the start is
+	// counted or the leg ends (sessionCountedMsg, drop).
+	unstarted int
 	talking   int
 	// ringingBy is the ringing legs of each campaign: the weights of the
 	// expected-answer sum. stats is each campaign's answer-rate and overflow
@@ -326,6 +346,11 @@ type flight struct {
 	ring       time.Duration
 	nextCheck  time.Time
 	isAnswered bool
+	// isSessionCounted is set when the leg's provider session start was
+	// counted on the rate meter (#640): until then the leg stands in the
+	// dialer's unstarted term, since it is in none of the counts
+	// voice.Usage offers admission.
+	isSessionCounted bool
 }
 
 // New builds the dialer; Run starts it.
@@ -365,7 +390,10 @@ func New(cfg Config, d Deps) *Dialer {
 type (
 	finishedMsg campaign.Finished
 	answeredMsg uuid.UUID
-	wakeMsg     struct {
+	// sessionCountedMsg is the session factory's word that the call's
+	// provider session start was counted on the rate meter (#640).
+	sessionCountedMsg uuid.UUID
+	wakeMsg           struct {
 		dnc        bool
 		testNumber bool
 		rearmFor   uuid.UUID
@@ -393,6 +421,12 @@ func (d *Dialer) AttemptFinished(f campaign.Finished) { d.post(finishedMsg(f)) }
 // Answered tells the dialer a campaign call's customer picked up (the
 // outbound service's answer observer). It never blocks.
 func (d *Dialer) Answered(callID uuid.UUID) { d.post(answeredMsg(callID)) }
+
+// SessionCounted tells the dialer a call's provider session start was counted
+// on the rate meter (aicall's session factory, #640): the leg leaves the
+// unstarted term and joins the counts the admission rules already read. It
+// never blocks; a call id that is no flight's is ignored.
+func (d *Dialer) SessionCounted(callID uuid.UUID) { d.post(sessionCountedMsg(callID)) }
 
 // DNCAdded is the store's OnDNCAdded: waiting contacts on the number must be
 // skipped. It never blocks.
@@ -632,9 +666,18 @@ func (d *Dialer) handle(ctx context.Context, m any) {
 			d.ringing--
 			d.ringBy(f.campaignID, -1)
 			d.talking++
+			d.unstarted++
 			obsInFlight(false, -1)
 			obsInFlight(true, 1)
 			d.isDirty = true // a leg that stopped ringing frees a place in the ringing cap
+		}
+	case sessionCountedMsg:
+		if f := d.flights[uuid.UUID(m)]; f != nil && f.isAnswered && !f.isSessionCounted {
+			f.isSessionCounted = true
+			d.unstarted--
+			// A leg whose slot is taken counted in InUse and here: the bot
+			// rule has a place again, and no other event may come to say so.
+			d.isDirty = true
 		}
 	case wakeMsg:
 		d.isDirty = true

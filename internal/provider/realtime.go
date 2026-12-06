@@ -105,6 +105,12 @@ type responseRequest struct {
 	// isStallReask marks the request for the turn an abandoned response
 	// owed the caller (onResponseStalled).
 	isStallReask bool
+	// isDirectionTemporary means the direction was put in the conversation
+	// only because the conversation held no caller message (NeedsCueForFirstTurn,
+	// lineRequestLocked), so the line could be made at all: it steers that one
+	// turn and is taken back out when the turn ends (removeAgainDirection),
+	// as a line asked again's is (#798).
+	isDirectionTemporary bool
 }
 
 // Realtime is a session against any provider speaking the realtime protocol.
@@ -188,6 +194,12 @@ type Realtime struct {
 	isOwedPastCreate bool
 	isCallerSpeaking bool
 
+	// lateMu and isEventsClosed keep a timer goroutine's event (emitLate: a
+	// request given up, #798) from landing after the read loop has said its
+	// last and closed the channel. Taken for writing once, by the read loop.
+	lateMu         sync.RWMutex
+	isEventsClosed bool
+
 	// The fields that bound the wait for response.created. See
 	// onRequestExpired.
 	//
@@ -235,6 +247,14 @@ type Realtime struct {
 	// one response, as isLineResponse does.
 	lineTurn  responseRequest
 	lineCalls []string
+	// userItems are the caller messages the conversation holds, by item id, as
+	// the provider named them (conversation.item.created) less the ones taken
+	// out (deleted, or asked to be: sendEvent). A provider that refuses a
+	// response on a conversation with none (NeedsCueForFirstTurn) is given a
+	// direction to answer first (lineRequestLocked). Guarded by itemsMu, a
+	// leaf: sendEvent is called with mu held and without it.
+	itemsMu   sync.Mutex
+	userItems map[string]struct{}
 	// againDirection is the direction of the line asked for again, put in the
 	// conversation as a caller message, until the provider names that item
 	// (conversation.item.created); againItemID is its name. The item steers
@@ -242,6 +262,16 @@ type Realtime struct {
 	// (removeAgainDirection).
 	againDirection string
 	againItemID    string
+	// strayDirections are directions of earlier lines whose caller message had
+	// not been named when the slot above went to another line: the item is
+	// taken out the moment the provider names it (noteCreatedItem), so no
+	// caller message is left behind. Guarded by mu.
+	strayDirections []string
+	// handedCalls are the function calls this client has handed the consumer
+	// (EventTypeToolCall), by call id, whose output has not been sent yet
+	// (sendToolOutput). A line asked for while one is open is a wait line
+	// (#286). Guarded by mu.
+	handedCalls map[string]struct{}
 	// openingDirection is the direction of the opening line, put in the
 	// conversation as the caller's first message where the profile needs a cue
 	// for its first turn (NeedsCueForFirstTurn) and a line is named, until the
@@ -305,6 +335,11 @@ type Realtime struct {
 	deltaStallDeadline time.Duration
 	// responseCreatedDeadline is responseCreatedTimeout, held the same way.
 	responseCreatedDeadline time.Duration
+	// requestDeadline bounds one request's wait for its response.created
+	// (onRequestExpired); zero reads as responseCreatedDeadline. The
+	// caller-turn watch keeps responseCreatedDeadline: a test that answers a
+	// re-ask in its own time can calm only the request side (#540).
+	requestDeadline time.Duration
 	// stallHoldDeadline is stallHoldTimeout, held the same way.
 	stallHoldDeadline time.Duration
 
@@ -407,7 +442,7 @@ func New(profile Profile, log *slog.Logger, opts ...Option) (*Realtime, error) {
 		log:     log.With("provider", profile.Name, "model", profile.Model),
 		events:  make(chan Event, eventBuffer),
 		ready:   make(chan struct{}),
-		quota:   NewQuota(profile.Name, requestIDHeader, options.Meter),
+		quota:   NewQuota(profile.Name, requestIDHeader, options.Meter, profile.DialBudget()),
 
 		firstAudioDeadline:      firstAudioTimeout,
 		deltaStallDeadline:      deltaStallTimeout,
@@ -440,7 +475,7 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+r.apiKey)
 
-	conn, err := wsconn.Dial(ctx, r.profile.endpointURL(), headers, r.log)
+	conn, err := wsconn.Dial(ctx, r.profile.endpointURL(), headers, r.profile.DialBudget(), r.log)
 	if err != nil {
 		return r.quota.Refused(ctx, r.log, nil, err)
 	}
@@ -477,9 +512,13 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	case <-ctx.Done():
 		r.conn.Close()
 		return ctx.Err()
-	case <-time.After(wsconn.DialTimeout):
+	case <-time.After(r.profile.DialBudget()):
+		// What the provider said is read before the socket is closed: the
+		// read loop reports the close itself as a failure, and a session that
+		// simply did not open in time must read as a TIMEOUT.
+		err := r.startErr.get()
 		r.conn.Close()
-		if err := r.startErr.get(); err != nil {
+		if err != nil {
 			return r.quota.Refused(ctx, r.log, conn.Header(), fmt.Errorf("session rejected: %w", err))
 		}
 		return r.quota.Refused(ctx, r.log, conn.Header(),
@@ -625,8 +664,9 @@ func (r *Realtime) SendUserText(text string) error {
 // model is told to repeat one sentence and nothing else. That is best effort
 // rather than verbatim, and it is the honest limit of this client — an engine
 // that speaks text outright gets its own profile and says the line as written.
-// Where the override alone loses to the conversation already there, a line
-// that ends the call is put in the conversation too (askForLine). A turn that
+// Where the override alone loses to the conversation already there, a line is
+// put in the conversation too: for good if it ends the call, for its own turn
+// only otherwise (askForLine). A turn that
 // calls a tool instead of saying the line, and says nothing, is asked for once
 // more, with the direction in the conversation for that turn only
 // (askForLineAgain).
@@ -715,7 +755,10 @@ func (r *Realtime) claimFloorLocked(request responseRequest) {
 	if r.requestTimer != nil {
 		r.requestTimer.Stop()
 	}
-	deadline := r.responseCreatedDeadline
+	deadline := r.requestDeadline
+	if deadline <= 0 {
+		deadline = r.responseCreatedDeadline
+	}
 	if deadline <= 0 {
 		deadline = responseCreatedTimeout
 	}
@@ -745,12 +788,28 @@ func (r *Realtime) stopRequestTimerLocked() {
 // lineRequestLocked describes the request for one line: the direction it
 // carries as its override and whether that direction goes in the conversation
 // too (see askForLine for when). The caller holds mu.
+//
+// A direction goes in the conversation permanently for a closing line on a
+// profile with NeedsDirectedLineInConversation and for every line where the
+// engine ignores the override once talking (IgnoresOverrideOnceTalking). It goes
+// in for that one turn only (isDirectionTemporary, taken out by
+// removeAgainDirection when the turn ends) for:
+//
+//   - any other line on a profile with NeedsDirectedLineInConversation, on its
+//     first ask: the override alone lost to the conversation there (0 of 5 zh,
+//     qwen-findings W-Q1, #797) and the direction as a caller message taken out
+//     again when the turn ends said the line 10 of 10 with the turns after it
+//     unharmed (W-Q10). Not while a tool call handed to the consumer is still
+//     waiting for its output: that is the wait line (#286, W-Q8), whose
+//     override-alone form is measured and is kept;
+//   - a line on a profile that refuses a response on a conversation with no
+//     caller message (NeedsCueForFirstTurn) while it holds none (#798).
 func (r *Realtime) lineRequestLocked(text string, isClosing bool) responseRequest {
 	direction := sayExactly(text, r.cfg.Language)
 	if r.profile.NeedsToolFreeLineDirection {
 		direction = sayExactlyWithoutTools(text, r.cfg.Language)
 	}
-	return responseRequest{
+	request := responseRequest{
 		kind:      responseKindLine,
 		text:      text,
 		isClosing: isClosing,
@@ -758,23 +817,91 @@ func (r *Realtime) lineRequestLocked(text string, isClosing bool) responseReques
 		isDirectionInConversation: r.profile.IgnoresOverrideOnceTalking ||
 			(isClosing && r.profile.NeedsDirectedLineInConversation),
 	}
+	// Whatever an earlier line left in the slot is taken out first: a new line
+	// is only asked for when the floor is free, so that turn is over.
+	r.releaseAgainSlotLocked()
+	if !request.isDirectionInConversation {
+		isInConversation := r.profile.NeedsDirectedLineInConversation && len(r.handedCalls) == 0
+		isNoCallerMessage := r.profile.NeedsCueForFirstTurn && !r.holdsUserItem()
+		if isInConversation || isNoCallerMessage {
+			request.isDirectionInConversation, request.isDirectionTemporary = true, true
+		}
+	}
+	if request.isDirectionTemporary {
+		r.againDirection, r.againItemID = direction, ""
+	}
+	return request
+}
+
+// releaseAgainSlotLocked empties the slot of the direction put in the
+// conversation for one turn (againDirection, againItemID), taking its caller
+// message out if it is already named and marking it to be taken out when it is
+// named otherwise (strayDirections). The slot holds one direction; this is what
+// keeps a line that replaces another, a retry or a second ask from leaving the
+// earlier item in the conversation or deleting the wrong one. The caller holds
+// mu.
+func (r *Realtime) releaseAgainSlotLocked() {
+	switch {
+	case r.againItemID != "":
+		itemID := r.againItemID
+		r.deleteSentAt = time.Now()
+		if err := r.sendEvent(map[string]any{
+			"type":    "conversation.item.delete",
+			"item_id": itemID,
+		}); err != nil {
+			r.log.Debug("could not take the direction of an earlier line out of the conversation",
+				"itemId", itemID, "error", err)
+		} else {
+			r.log.Debug("took the direction of an earlier line out of the conversation", "itemId", itemID)
+		}
+	case r.againDirection != "":
+		r.strayDirections = append(r.strayDirections, r.againDirection)
+	}
+	r.againDirection, r.againItemID = "", ""
+}
+
+// holdsUserItem reports whether the conversation holds a caller message as far
+// as this client has been told (userItems). Never called with itemsMu held.
+func (r *Realtime) holdsUserItem() bool {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	return len(r.userItems) > 0
+}
+
+// noteUserItem records a caller message the provider named.
+func (r *Realtime) noteUserItem(id string) {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	if r.userItems == nil {
+		r.userItems = make(map[string]struct{})
+	}
+	r.userItems[id] = struct{}{}
+}
+
+// forgetUserItem records that an item is gone from the conversation, or is
+// being taken out of it.
+func (r *Realtime) forgetUserItem(id string) {
+	r.itemsMu.Lock()
+	defer r.itemsMu.Unlock()
+	delete(r.userItems, id)
 }
 
 // askForLine asks for the turn that says one line, on a floor the caller has
 // already claimed for it (claimFloorLocked): the request carrying the direction
-// as a per-response override and, for a line that ends the call on a profile
-// that needs it (NeedsDirectedLineInConversation), the same direction put in
-// the conversation as a caller message first. The item goes strictly before the
-// request, so the turn the request makes is made with it in view.
+// as a per-response override and, where lineRequestLocked says so, the same
+// direction put in the conversation as a caller message first. The item goes
+// strictly before the request, so the turn the request makes is made with it
+// in view.
 //
 // Where the engine ignores the override alone once the conversation has a turn
-// (IgnoresOverrideOnceTalking), every line is put in the conversation. Where
-// only NeedsDirectedLineInConversation is set, just a closing line is: the item
-// stays in the history, and what a caller message saying "repeat this
-// sentence" does to the turns after it has not been measured — a call that is
-// ending has no turns after it to spoil. A line in a phase the conversation
-// goes on from keeps the override alone there, for the reason answerToolCall
-// keeps such a line out of a tool result.
+// (IgnoresOverrideOnceTalking), every line is put in the conversation for good.
+// Where NeedsDirectedLineInConversation is set, a closing line is too: a call
+// that is ending has no turns after it to spoil. Any other line there is put in
+// for its own turn only and taken out when that turn ends
+// (removeAgainDirection), because the override alone lost to the conversation
+// (W-Q1, #797) and the item left in would steer the turns after the line
+// (W-Q10). The exception is a line asked for while a tool call is waiting for
+// its output (the wait line, #286): its override-alone form is the measured one.
 //
 // Both of SpeakText's ways to the floor end here — asked at once, or asked when
 // the turn that held it has ended — so a line is steered the same way whichever
@@ -848,16 +975,20 @@ var sayExactly = SayExactly
 // as its example. The default wait line, "请稍等，我查一下。", is that sentence, so
 // a model that obeys the rule calls the tool to be allowed to say it, or calls
 // it and says nothing (qwen-findings W-Q8).
+//
+// The words right before the line are SayExactly's demand, and the direction
+// never says "工具调用" or "tool call": a direction that ended in "…关于工具调用的
+// 规则：" was the prime suspect of a qwen turn that said 工具调用 aloud (#623),
+// the model reading the direction's last words as the start of the line.
 func sayExactlyWithoutTools(text, language string) string {
 	if strings.HasPrefix(strings.ToLower(language), "zh") {
-		return "这一轮只做一件事：一字不差地说出下面这句话，不要添加任何其它内容，也不要调用任何工具。" +
-			"这句话提到的工具已经在运行或已经运行过，结果会另外交给你，" +
-			"所以说这句话不违反关于工具调用的规则：\n" + text
+		return "这一轮只做一件事，不要调用任何工具。" +
+			"下面这句话提到的事已经在运行或已经运行过，结果会另外交给你，" +
+			"所以说这句话不违反任何规则。" + SayExactly(text, language)
 	}
-	return "This turn does one thing only: say the sentence below word for word, " +
-		"add nothing else, and call no tool. Any tool the sentence mentions is " +
-		"already running or has already run, and its result will reach you " +
-		"separately, so saying it breaks no rule about tool calls:\n" + text
+	return "This turn does one thing only; call no tool in it. Whatever the sentence " +
+		"below mentions is already running or has already run, and its result will " +
+		"reach you separately, so saying it breaks no rule. " + SayExactly(text, language)
 }
 
 // sayExactlyAfterCall is the direction of a line asked for again because its
@@ -871,34 +1002,36 @@ func sayExactlyWithoutTools(text, language string) string {
 // call hangup", the caller's last words were an agreement given to the phase
 // before, and the line's turn called hangup on them.
 //
-// isToolRunningNoted adds sayExactlyWithoutTools' last sentence, on a profile
-// that needs it (NeedsToolFreeLineDirection): a wait line's turn calls the very
-// tool still running, and a model that is told its call was dropped would
-// otherwise want to make it again.
+// isToolRunningNoted adds sayExactlyWithoutTools' running-tool sentence, on a
+// profile that needs it (NeedsToolFreeLineDirection): a wait line's turn calls
+// the very tool still running, and a model that is told its call was dropped
+// would otherwise want to make it again. There, as in sayExactlyWithoutTools,
+// the demand comes last, right before the line, and nothing says "工具调用" or
+// "tool call" (#623). The tools called are still named.
 func sayExactlyAfterCall(text string, tools []string, language string, isToolRunningNoted bool) string {
 	if strings.HasPrefix(strings.ToLower(language), "zh") {
 		called := strings.Join(tools, "、")
 		direction := "上一轮你没有说下面这句话，而是调用了 " + called + "。那次调用没有执行，现在也不需要执行。" +
-			"来电者还没有听到这句话，他之前说的话不是对这句话的回答。" +
-			"这一轮只做一件事：一字不差地说出下面这句话，不要添加任何其它内容，" +
-			"现在不要调用 " + called + "，也不要调用任何其它工具"
+			"来电者还没有听到这句话，他之前说的话不是对这句话的回答。"
 		if isToolRunningNoted {
-			direction += "。这句话提到的工具已经在运行或已经运行过，结果会另外交给你，" +
-				"所以说这句话不违反关于工具调用的规则"
+			return direction + "这一轮只做一件事，现在不要调用 " + called + "，也不要调用任何其它工具。" +
+				"下面这句话提到的事已经在运行或已经运行过，结果会另外交给你，" +
+				"所以说这句话不违反任何规则。" + SayExactly(text, language)
 		}
-		return direction + "：\n" + text
+		return direction + "这一轮只做一件事：一字不差地说出下面这句话，不要添加任何其它内容，" +
+			"现在不要调用 " + called + "，也不要调用任何其它工具：\n" + text
 	}
 	called := strings.Join(tools, ", ")
 	direction := "Last turn you called " + called + " instead of saying the sentence below. " +
 		"That call was not carried out, and it is not needed now. " +
-		"The caller has not heard the sentence yet, and nothing they said before was an answer to it. " +
-		"This turn does one thing only: say the sentence below word for word, add nothing else, " +
-		"and do not call " + called + " now, nor any other tool"
+		"The caller has not heard the sentence yet, and nothing they said before was an answer to it. "
 	if isToolRunningNoted {
-		direction += ". Any tool the sentence mentions is already running or has already run, " +
-			"and its result will reach you separately, so saying it breaks no rule about tool calls"
+		return direction + "This turn does one thing only; do not call " + called + " now, nor any other tool. " +
+			"Whatever the sentence below mentions is already running or has already run, and its " +
+			"result will reach you separately, so saying it breaks no rule. " + SayExactly(text, language)
 	}
-	return direction + ":\n" + text
+	return direction + "This turn does one thing only: say the sentence below word for word, add nothing else, " +
+		"and do not call " + called + " now, nor any other tool:\n" + text
 }
 
 // requestResponse asks the model for a turn and records that one is on its way
@@ -1021,6 +1154,13 @@ func (r *Realtime) onRequestExpired(gen uint64) {
 	default:
 		r.log.Warn("the provider never created the response this client asked for, "+
 			"nor the retry; giving it up and freeing the floor", attrs...)
+		// The turn will not come: the consumer is told, from this timer's
+		// goroutine (#798).
+		r.emitLate(Event{Type: EventTypeError, IsResponseNotMade: true,
+			Err:  errors.New("the provider never created the response"),
+			Text: "the provider never created the response"})
+		// No turn will take the line's direction out when it ends.
+		r.removeAgainDirection(expired)
 		r.releaseOwedTurn()
 	}
 }
@@ -1203,6 +1343,9 @@ func (r *Realtime) SendToolResult(toolCallID, output string) error {
 // sendToolOutput puts a tool call's output into the conversation. It asks for
 // nothing.
 func (r *Realtime) sendToolOutput(toolCallID, output string) error {
+	r.mu.Lock()
+	delete(r.handedCalls, toolCallID)
+	r.mu.Unlock()
 	return r.sendEvent(map[string]any{
 		"type": "conversation.item.create",
 		"item": map[string]any{
@@ -1693,6 +1836,11 @@ func (r *Realtime) readLoop() {
 			r.stopTimersLocked()
 			r.isResponseOpen.Store(false)
 			r.mu.Unlock()
+			// A timer that is firing finishes its event first (emitLate), and
+			// none emits after this.
+			r.lateMu.Lock()
+			r.isEventsClosed = true
+			r.lateMu.Unlock()
 			// The watchdog is the only other goroutine that emits. Stop it,
 			// and wait for a stall in progress, before the last events and the
 			// close of the channel; mu is not held, onResponseStalled takes it.
@@ -1908,6 +2056,7 @@ func (r *Realtime) handle(event *wireEvent) {
 			return
 		}
 		r.finishCall(event.ItemID, event.CallID)
+		r.noteHandedCall(event.CallID)
 		arguments := event.Arguments
 		if arguments == "" {
 			arguments = "{}"
@@ -1921,6 +2070,7 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.noteCreatedItem(event.Item)
 
 	case "conversation.item.deleted":
+		r.forgetUserItem(event.ItemID)
 		r.log.Debug("the provider removed an item from the conversation", "itemId", event.ItemID)
 
 	case "response.done":
@@ -2029,7 +2179,10 @@ func (r *Realtime) handleResponseDone(event *wireEvent) {
 		r.emit(Event{Type: EventTypeInterrupted, InterruptedBy: by})
 		return
 	}
-	r.emit(Event{Type: EventTypeResponseDone})
+	// A turn whose line was just asked for again says so: the line's next turn is
+	// the provider's own second ask, already in flight, and the consumer must not
+	// ask on top of it (#797).
+	r.emit(Event{Type: EventTypeResponseDone, IsLineAskedAgain: isLineAskedAgain})
 }
 
 // takeCancelReason returns why this client last cancelled, if it did so within
@@ -2052,6 +2205,20 @@ const statusCancelled = "cancelled"
 
 // statusCompleted is a response that ran to its end.
 const statusCompleted = "completed"
+
+// noteHandedCall records that a function call was handed to the consumer and
+// has no output yet (handedCalls).
+func (r *Realtime) noteHandedCall(callID string) {
+	if callID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.handedCalls == nil {
+		r.handedCalls = make(map[string]struct{})
+	}
+	r.handedCalls[callID] = struct{}{}
+}
 
 // finishCall records that a function call's arguments arrived, so it is a call
 // the consumer has been handed and will answer, never one to take back. The
@@ -2230,7 +2397,8 @@ func (r *Realtime) askForLineAgain(line responseRequest, calls []string, status 
 	if isOwed {
 		r.isTurnOwed, r.isOwedPastCreate = true, true
 	}
-	r.againDirection, r.againItemID = again.direction, ""
+	r.releaseAgainSlotLocked()
+	r.againDirection = again.direction
 	r.mu.Unlock()
 
 	r.log.Info("the turn asked for a line called a tool and said nothing; asking for the line once more", attrs...)
@@ -2247,16 +2415,39 @@ func (r *Realtime) askForLineAgain(line responseRequest, calls []string, status 
 // the GA dialect), so removeAgainDirection or removeOpeningDirection can take
 // it out. Any other item is ignored.
 func (r *Realtime) noteCreatedItem(item *wireItem) {
-	if item == nil || item.ID == "" || item.Role != "user" || len(item.Content) == 0 {
+	if item == nil || item.ID == "" || item.Role != "user" {
+		return
+	}
+	r.noteUserItem(item.ID)
+	if len(item.Content) == 0 {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	isStray := false
 	switch text := item.Content[0].Text; {
 	case r.againDirection != "" && text == r.againDirection:
 		r.againItemID, r.againDirection = item.ID, ""
 	case r.openingDirection != "" && text == r.openingDirection:
 		r.openingItemID, r.openingDirection = item.ID, ""
+	default:
+		for i, stray := range r.strayDirections {
+			if stray == text {
+				r.strayDirections = append(r.strayDirections[:i], r.strayDirections[i+1:]...)
+				r.deleteSentAt = time.Now()
+				isStray = true
+				break
+			}
+		}
+	}
+	r.mu.Unlock()
+	if isStray {
+		if err := r.sendEvent(map[string]any{
+			"type":    "conversation.item.delete",
+			"item_id": item.ID,
+		}); err != nil {
+			r.log.Debug("could not take the direction of an earlier line out of the conversation",
+				"itemId", item.ID, "error", err)
+		}
 	}
 }
 
@@ -2268,8 +2459,14 @@ func (r *Realtime) noteCreatedItem(item *wireItem) {
 // with the previous phase's tool instead of the hangup the phase asked for
 // (qwen-findings W-Q10). An item the provider never named stays where it is.
 func (r *Realtime) removeAgainDirection(line responseRequest) {
-	if !line.isAskedAgain {
+	if !line.isAskedAgain && !line.isDirectionTemporary {
 		return
+	}
+	// The item is the second ask's, or a first ask's own (a temporary one):
+	// the log says which, so a reader does not take the one for the other.
+	what := "the line asked again"
+	if !line.isAskedAgain {
+		what = "a line's own first-ask direction"
 	}
 	r.mu.Lock()
 	itemID := r.againItemID
@@ -2279,18 +2476,18 @@ func (r *Realtime) removeAgainDirection(line responseRequest) {
 	}
 	r.mu.Unlock()
 	if itemID == "" {
-		r.log.Debug("the direction of the line asked again was never named; it stays in the conversation")
+		r.log.Debug("the direction of " + what + " was never named; it stays in the conversation")
 		return
 	}
 	if err := r.sendEvent(map[string]any{
 		"type":    "conversation.item.delete",
 		"item_id": itemID,
 	}); err != nil {
-		r.log.Debug("could not take the direction of the line asked again out of the conversation",
+		r.log.Debug("could not take the direction of "+what+" out of the conversation",
 			"itemId", itemID, "error", err)
 		return
 	}
-	r.log.Debug("took the direction of the line asked again out of the conversation", "itemId", itemID)
+	r.log.Debug("took the direction of "+what+" out of the conversation", "itemId", itemID)
 }
 
 // removeOpeningDirection takes the direction of the opening line out of the
@@ -2542,9 +2739,11 @@ func unheardResultNote(language string) string {
 }
 
 // deleteUnheardItem takes one spoken item the caller heard none of out of the
-// conversation. Said at Info: an answer the model wrote and the caller never
-// heard is invisible in the call's transcript, which records what the model
-// wrote, and the log line is the trace that it was taken back.
+// conversation. Said at Info as the trace that it was taken back. The call's
+// transcript still records what the model wrote, so the row stays; the session
+// sees the same turn cancelled with no audible frame played and flags its final, so no
+// claim, closing line or goodbye is judged from it (aicall unheard_turn.go,
+// #754). Whether the row says the caller never heard it is #579.
 func (r *Realtime) deleteUnheardItem(itemID, status string) error {
 	r.mu.Lock()
 	r.deleteSentAt = time.Now()
@@ -2718,6 +2917,12 @@ func (r *Realtime) handleError(event *wireEvent) {
 		return
 	}
 
+	// A line refused for want of a caller message that this client believed
+	// the conversation held: asked again with its direction in the conversation.
+	if r.retryLineWithDirection(err) {
+		return
+	}
+
 	// A request for a turn that the provider refused for any reason but a
 	// response already running will never be created, so it must not go on
 	// covering the tool results that follow it (SendToolResult).
@@ -2726,9 +2931,11 @@ func (r *Realtime) handleError(event *wireEvent) {
 	// line was on its way) was waiting for the line's turn to end, and there
 	// will be none: it is asked for now. Claiming the floor discharges it, so
 	// a refusal of that request too cannot loop.
+	isNotMade := false
 	if !strings.Contains(err.Message, "another response is in progress") {
 		r.mu.Lock()
 		isSettled := !r.isResponseOpen.Load() && r.isResponseRequested
+		isNotMade = isSettled
 		if !r.isResponseOpen.Load() {
 			r.settleRequestLocked()
 		}
@@ -2736,7 +2943,12 @@ func (r *Realtime) handleError(event *wireEvent) {
 		if isOwedStranded {
 			r.isOwedPastCreate = false
 		}
+		refused := r.request
 		r.mu.Unlock()
+		// No turn will end to take a refused line's direction out.
+		if isSettled {
+			r.removeAgainDirection(refused)
+		}
 		if isOwedStranded {
 			r.releaseOwedTurn()
 		}
@@ -2753,7 +2965,48 @@ func (r *Realtime) handleError(event *wireEvent) {
 	default:
 	}
 	r.finishStart(err)
-	r.emit(Event{Type: EventTypeError, Err: err, Text: err.Message})
+	// A request that was in flight and is refused makes no turn: the consumer
+	// is told, since nothing else will say so (#798).
+	r.emit(Event{Type: EventTypeError, Err: err, Text: err.Message, IsResponseNotMade: isNotMade})
+}
+
+// retryLineWithDirection asks once more for a line the provider refused
+// because the conversation held no caller message, with the direction in the
+// conversation as a caller message for that one turn (lineRequestLocked says
+// when that is done up front; this is for a conversation this client believed
+// held one, and forgets the belief). Vendor wording is matched only here. It
+// reports whether it did.
+func (r *Realtime) retryLineWithDirection(err *wireError) bool {
+	if !r.profile.NeedsCueForFirstTurn || !strings.Contains(err.Message, "no user message") {
+		return false
+	}
+	r.mu.Lock()
+	request := r.request
+	if !r.isResponseRequested || r.isResponseOpen.Load() || request.kind != responseKindLine ||
+		request.direction == "" || request.isDirectionInConversation {
+		r.mu.Unlock()
+		return false
+	}
+	retry := request
+	retry.isDirectionInConversation, retry.isDirectionTemporary = true, true
+	isOwedPastLine := r.isTurnOwed && r.isOwedPastCreate
+	r.claimFloorLocked(retry)
+	if isOwedPastLine {
+		r.isTurnOwed, r.isOwedPastCreate = true, true
+	}
+	r.releaseAgainSlotLocked()
+	r.againDirection = retry.direction
+	r.mu.Unlock()
+
+	r.itemsMu.Lock()
+	r.userItems = nil
+	r.itemsMu.Unlock()
+	r.log.Warn("the provider refused a line for want of a caller message; asking once more with its direction in the conversation",
+		"message", err.Message)
+	if askErr := r.askForLine(retry); askErr != nil {
+		r.log.Warn("could not ask again for the line the provider refused", "error", askErr)
+	}
+	return true
 }
 
 // canRetrySession allows exactly one reduced retry, before the session is up.
@@ -3105,6 +3358,19 @@ func (r *Realtime) emit(event Event) {
 	case <-r.conn.Done():
 		// The session is over; nobody is reading any more.
 	}
+}
+
+// emitLate is emit for a timer's goroutine (a request given up,
+// onRequestExpired): the read loop stops those with the watchdog, by waiting
+// for an emit in progress and then refusing the next (isEventsClosed), before
+// its last events and the close of the channel.
+func (r *Realtime) emitLate(event Event) {
+	r.lateMu.RLock()
+	defer r.lateMu.RUnlock()
+	if r.isEventsClosed {
+		return
+	}
+	r.emit(event)
 }
 
 func isNormalClosure(err error) bool {

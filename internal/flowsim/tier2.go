@@ -330,9 +330,10 @@ func (m *modelRun) botTurn(ctx context.Context) error {
 		m.runtime.EndToolBatch()
 		m.runtime.OnBotTurnDone(true, false)
 		m.afterMove(before)
-		if m.engine.IsTerminal() && m.runtime.Announce() != "" {
-			// The closing phase has its own line, said as written; the call
-			// ends after it, so the model is not asked for another.
+		if m.engine.IsTerminal() {
+			// A terminal phase says its own line, as written (afterMove), and
+			// nothing else; without one it says nothing (#739). The call ends
+			// there, so the model is not asked for another round either way.
 			return nil
 		}
 		if isQuiet && m.engine.IsCallerNext() {

@@ -171,16 +171,21 @@ services:
     volumes:
       - ./postgres/lua-role.sh:/lua-role.sh:ro
       - ./sql/lua_role.sql:/lua_role.sql:ro
+    # The image declares VOLUME /var/lib/postgresql and this job uses only its
+    # client, so without a mount there Docker gives every container an
+    # anonymous volume that `down` leaves behind. A tmpfs takes the path.
+    tmpfs:
+      - /var/lib/postgresql
     entrypoint: ["/bin/sh", "/lua-role.sh"]
 
   freeswitch:
-    # This repository's own switch image: FreeSWITCH v1.11.3 from source, the
+    # This repository's own switch image: FreeSWITCH v1.11.4 from source, the
     # configuration tree in freeswitch/conf/, the Lua scripts, and
     # mod_audio_stream. Nothing site-specific is baked in; the entrypoint
     # injects what is below. freeswitch/DOCKERHUB.md is that contract in full.
     # Its tag is the application's release tag: the two share the luacc.*
     # contract, and a mismatched pair breaks phone registration.
-    image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:v0.9.1}
+    image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:v0.9.5}
     restart: unless-stopped
     depends_on:
       lua-role:
@@ -229,6 +234,10 @@ services:
       - recordings:/usr/local/freeswitch/recordings
       - fs-db:/usr/local/freeswitch/db
       - fs-log:/usr/local/freeswitch/log
+      # The image declares storage as a volume too: voicemail, were a
+      # deployment's own dialplan to use it. Named, so it is listed and
+      # backed up with the others and `down -v` removes it.
+      - fs-storage:/usr/local/freeswitch/storage
       # The simulated public network: eighteen customer telephones any
       # softphone can register as, and the dialplan that delivers what they
       # dial to the inbound doorway and rings the matching phone when the
@@ -267,4 +276,5 @@ volumes:
   recordings:
   fs-db:
   fs-log:
+  fs-storage:
   app-logs:

@@ -149,6 +149,20 @@ type callActions struct {
 	// isLineRefused says the one refusal of a hangup made while the line is
 	// owed has been spent (refuseHangupWhileLineOwed).
 	isLineRefused bool
+	// isSilentEnding says the armed ending belongs to a terminal phase with no
+	// line of its own (markSilent, #739): nothing more is said on the call, no
+	// closing line is owed or waited for, and the ending runs once the audio
+	// already queued has played (endOnceHeard), the cap its backstop.
+	// isSilentWatched says that watch has been started. Reset by armAs.
+	isSilentEnding  bool
+	isSilentWatched bool
+	// isLineWatched says the watch that runs the ending once the closing line
+	// of a call sealed after it has played has been started (runLineEnding).
+	// Reset by armAs.
+	isLineWatched bool
+	// armings counts the endings armed on this call, so the watch a silent
+	// ending started runs that ending and no later one.
+	armings int
 	// armedGeneration lets a cap timer recognise the action it belongs to, and
 	// retires the timer when the cap is moved.
 	armedGeneration int
@@ -173,6 +187,20 @@ type callActions struct {
 	failedHandovers chan failedHandover
 	// handoverAfter replaces time.After for the handover's waits. Tests only.
 	handoverAfter func(time.Duration) <-chan time.Time
+
+	// phaseLine follows the line of a non-terminal phase asked for through
+	// sayPhaseLine (phase_line.go, #797).
+	phaseLine phaseLineWatch
+
+	// leadMu orders the call's lead writes (RecordLead) against a withdrawal
+	// (withdrawInterest) and guards storedLead. It is not mu: a lead write
+	// waits on the attempt store, and mu is the ending's, which the session's
+	// callbacks take.
+	leadMu sync.Mutex
+	// storedLead is the intent of the last lead this call stored on its
+	// attempt (RecordLead), empty for none: what a withdrawal reads
+	// (withdrawInterest, #743).
+	storedLead string
 }
 
 // TransferToAgent checks the queue can take the caller, then arms the
@@ -371,11 +399,27 @@ func maskNumber(number string) string {
 // Nothing else happens now: the DNC row and the callback are written once, from
 // the final value, when the attempt finishes (design 10 section 11), so a model
 // that changes its mind leaves nothing to undo and the call is not ended.
+//
+// On a call the assistant-shape rule recognised (#743) a HIGH or MEDIUM lead is
+// not stored, whoever writes it: the lead guard refuses the tool calls that
+// would, and this catches the moves no tool makes (a NO_INPUT rule, a closing
+// target that declares one). The call keeps no interest; its earlier one was
+// withdrawn at the hit (withdrawInterest).
 func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) (flow.Result, error) {
 	if !a.isCampaign() || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
 		// The runtime offers the tool on a campaign call only, so this is a
 		// wiring gap; the model is told the lead was not saved.
 		a.log.Error("lead not recorded: no place to record it", "intent", request.Intent)
+		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
+	}
+	// Judged under leadMu, so a write and a withdrawal never cross: one
+	// judged before the hit is withdrawn after it, and one after it is not
+	// stored.
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	if a.isAssistantShape() && flow.IsInterestIntent(request.Intent) {
+		a.log.Info("lead not recorded: a call assistant played the customer on this call",
+			"intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
 	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID,
@@ -388,9 +432,58 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 		a.log.Warn("lead not saved: the attempt is gone or the call already has its final record", "intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
+	a.storedLead = request.Intent
 	a.log.Info("lead recorded", "intent", request.Intent,
 		"notesRunes", len([]rune(request.Notes)))
 	return flow.Succeeded(nil, ""), nil
+}
+
+// isAssistantShape reports whether the assistant-shape rule has recognised
+// this call (Session.assistantShapeHit, #743).
+func (a *callActions) isAssistantShape() bool {
+	if a.session == nil {
+		return false
+	}
+	_, ok := a.session.assistantShapeHit()
+	return ok
+}
+
+// leadWithdrawTimeout bounds the write that withdraws a lead
+// (withdrawInterest), which does not end with the call.
+const leadWithdrawTimeout = 5 * time.Second
+
+// withdrawInterest takes back a HIGH or MEDIUM lead this call stored, on a call
+// the assistant-shape rule recognised (#743, owner decision: such a call keeps
+// no HIGH or MEDIUM lead): the attempt's lead is set to NONE, with no notes,
+// through the same write as any other, so the finished attempt, its contact
+// and its CDR read NONE and nothing a HIGH lead files (a callback) or a judge
+// reads follows. Any other lead (LOW, NONE, DO_NOT_CALL) stays, and so does a
+// call with none; a lead already withdrawn is not written again. The write
+// outlives the call's context, which the callee's hangup cancels (the hit can
+// come as the call ends), bounded by leadWithdrawTimeout. It logs what it
+// withdrew, never the notes.
+func (a *callActions) withdrawInterest(ctx context.Context) {
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	withdrawn := a.storedLead
+	if !flow.IsInterestIntent(withdrawn) || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leadWithdrawTimeout)
+	defer cancel()
+	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID, campaign.LeadNone, "")
+	switch {
+	case err != nil:
+		a.log.Error("could not withdraw the lead a call assistant gave", "intent", withdrawn, "error", err)
+		return
+	case !ok:
+		a.log.Warn("lead not withdrawn: the attempt is gone or the call already has its final record",
+			"intent", withdrawn)
+		return
+	}
+	a.storedLead = flow.LeadNone
+	a.log.Info("lead withdrawn: a call assistant played the customer on this call",
+		"withdrawnIntent", withdrawn, "intent", flow.LeadNone)
 }
 
 // leadHint steers the model after a lead could not be saved: it carries on and
@@ -472,6 +565,8 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 	}
 	a.armed = action
 	a.isArmedTransfer = isTransfer
+	a.armings++
+	a.isSilentEnding, a.isSilentWatched, a.isLineWatched = false, false, false
 	a.armedInTurn = a.session.currentTurn()
 	a.isLineSpoken = false
 	a.isInterrupted = false
@@ -525,6 +620,7 @@ func (a *callActions) runAtCap(generation int) {
 	armed := a.armed
 	isStillArmed := armed != nil && a.armedGeneration == generation
 	isLineSpoken := a.isLineSpoken
+	isSilent := a.isSilentEnding
 	interruptions := a.interruptions
 	if isStillArmed {
 		a.armed = nil
@@ -534,6 +630,9 @@ func (a *callActions) runAtCap(generation int) {
 		return
 	}
 	switch {
+	case isSilent:
+		a.log.Warn("running an armed action at the cap; the audio queued before the call's " +
+			"silent ending had not finished playing")
 	case interruptions >= 2:
 		a.log.Info("the cap frozen at the second interruption ran out; running the armed action",
 			"interruptions", interruptions)
@@ -559,6 +658,17 @@ func (a *callActions) isArmed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.armed != nil
+}
+
+// isClosingLine reports whether a turn is the armed ending's closing line, as
+// onBargeIn and onCutAcknowledged judge a cut: an ending is armed and the turn
+// began after the one it was armed in (armedInTurn), so the turn that carried
+// the arming call is not the line. It labels a cut for aicc_bot_turn_cuts_total
+// (Config.IsClosingLine, #626) and decides nothing.
+func (a *callActions) isClosingLine(turn int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.armed != nil && turn > a.armedInTurn
 }
 
 // armedState reports whether an ending is armed and whether it is a transfer.
@@ -600,7 +710,9 @@ func (a *callActions) refuseBareHangup() bool {
 	finished, isSpeaking := a.session.audioProgress()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.armed == nil || !a.isInterrupted || a.isHangupRefused ||
+	// A silent ending (markSilent) has no answer to wait for: nothing more is
+	// said on the call.
+	if a.armed == nil || !a.isInterrupted || a.isHangupRefused || a.isSilentEnding ||
 		isSpeaking || finished > a.audioTurnsAtInterrupt {
 		return false
 	}
@@ -724,7 +836,8 @@ func (a *callActions) sayGoodbyeOnHangup() {
 	_, isSpeaking := a.session.audioProgress()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.armed == nil || a.isArmedTransfer || !a.isLineSaidByRule || a.goodbyeTurn != 0 || !isSpeaking {
+	if a.armed == nil || a.isArmedTransfer || a.isSilentEnding || !a.isLineSaidByRule ||
+		a.goodbyeTurn != 0 || !isSpeaking {
 		return
 	}
 	turn := a.session.currentTurn()
@@ -760,6 +873,95 @@ func (a *callActions) isEndingDecided() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.isEndingLocked
+}
+
+// markSilent makes the armed ending a silent one (#739): the call has entered a
+// terminal phase with no line of its own, so no closing line is owed or waited
+// for, and the ending runs once the audio already queued has played
+// (endOnceHeard). It reports whether an ending was armed to mark; with none
+// (the time limit locked one that has already run) there is nothing to run.
+func (a *callActions) markSilent() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.armed == nil {
+		return false
+	}
+	a.isSilentEnding = true
+	a.isLineOwed, a.closingLine = false, ""
+	return true
+}
+
+// unmarkSilent takes markSilent back: the conversation goes on after all,
+// because the transfer the silent ending ran never happened
+// (resumeAfterFailedHandover). An ending armed later waits for its closing
+// line as any other does.
+func (a *callActions) unmarkSilent() {
+	a.mu.Lock()
+	a.isSilentEnding, a.isSilentWatched = false, false
+	a.mu.Unlock()
+}
+
+// isSilent reports whether the armed ending is a silent one (markSilent).
+func (a *callActions) isSilent() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.armed != nil && a.isSilentEnding
+}
+
+// endOnceHeard starts the watch that runs a silent ending (markSilent) once
+// the audio already queued for the caller has played: the turn the ending was
+// decided in, still being generated or not, and any earlier tail
+// (Session.whenPlayedOut). Nothing is muted for it, and nothing after the
+// move is heard (Session.sealAfter), so no line is waited for. The cap is
+// moved out, never earlier, to cover what is queued now plus lineDrainMargin,
+// so a long last turn is not cut off; it stays the backstop. Once per arming;
+// it does nothing when no silent ending is armed.
+func (a *callActions) endOnceHeard() {
+	a.mu.Lock()
+	if a.armed == nil || !a.isSilentEnding || a.isSilentWatched {
+		a.mu.Unlock()
+		return
+	}
+	a.isSilentWatched = true
+	arming := a.armings
+	playout := a.session.queuedPlayout() + lineDrainMargin
+	if due := time.Now().Add(playout); due.After(a.capDue) {
+		a.startCapLocked(playout)
+	}
+	a.mu.Unlock()
+	a.session.whenPlayedOut(func() { a.runSilentEnding(arming) })
+}
+
+// runSilentEnding runs the silent ending endOnceHeard watched for, unless it
+// has run already, by the cap or another path, or another ending was armed
+// since.
+func (a *callActions) runSilentEnding(arming int) {
+	a.mu.Lock()
+	if a.armed == nil || a.armings != arming || !a.isSilentEnding {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the call's closing phase says nothing; running the armed action now that " +
+		"the audio already queued has played")
+	armed()
+}
+
+// runSilentEndingNow runs a silent ending at once, for a moment that says
+// nothing is playing (dead air). Any other armed ending is left to its line.
+func (a *callActions) runSilentEndingNow() {
+	a.mu.Lock()
+	if a.armed == nil || !a.isSilentEnding {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("dead air while the call ends in a phase that says nothing; running the armed action now")
+	armed()
 }
 
 // runArmedNow runs the armed action without waiting for a line, for an ending
@@ -839,10 +1041,15 @@ func (a *callActions) disarm() {
 // playback ends when the goodbye's queued audio has drained, which is the
 // goodbye's own playback end (the goodbye's PLAYBACK_DONE is superseded when
 // that turn begins).
+//
+// A silent ending (markSilent) is not run here, nor by a barge-in or an
+// acknowledgement: it has no line to hear, and its own watch runs it once the
+// queue has drained (endOnceHeard), which every playback end implies.
 func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 	a.mu.Lock()
 	isAfterGoodbye := a.goodbyeTurn != 0 && turn > a.goodbyeTurn
-	if a.armed == nil || turn <= a.armedInTurn || (a.isInterrupted && !hasAudio && !isAfterGoodbye) ||
+	if a.armed == nil || a.isSilentEnding || turn <= a.armedInTurn ||
+		(a.isInterrupted && !hasAudio && !isAfterGoodbye) ||
 		(a.isLineOwed && !a.isLineSpoken && !hasAudio) || turn <= a.notLineThrough {
 		a.mu.Unlock()
 		return
@@ -891,7 +1098,9 @@ func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 // there for it.
 func (a *callActions) onTurnDone(turn int, isInterrupted, hasAudio bool) {
 	a.mu.Lock()
-	if a.armed == nil || turn <= a.armedInTurn || isInterrupted ||
+	// A silent ending (markSilent) waits for no line, and its cap was moved
+	// once, for what was queued when its watch began (endOnceHeard).
+	if a.armed == nil || a.isSilentEnding || turn <= a.armedInTurn || isInterrupted ||
 		(a.isLineOwed && !hasAudio) {
 		a.mu.Unlock()
 		return
@@ -918,34 +1127,131 @@ func (a *callActions) onTurnDone(turn int, isInterrupted, hasAudio bool) {
 			default:
 				a.log.Info("the turn after the closing move did not say the closing line; "+
 					"the line is asked for once more", "turn", turn, "coverage", coverage)
-				a.notLineThrough = turn
-				// The line generates while this turn's tail plays and plays
-				// behind it; the cap covers both.
-				a.startCapLocked(a.capAfterLineAskLocked())
-				if a.session.isTurnGenerating() {
-					a.log.Info("a later turn is already being made; judging it before asking",
-						"turn", turn)
+				if ask = a.missLineLocked(turn); ask == "" {
 					a.mu.Unlock()
 					return
 				}
-				a.isLineAskedAgain = true
-				ask = a.closingLine
 			}
 		}
 	}
+	isLineWatch := false
 	if ask == "" {
 		a.isLineSpoken = true
 		playout := a.session.queuedPlayout() + lineDrainMargin
 		if due := time.Now().Add(playout); due.After(a.capDue) {
 			a.startCapLocked(playout)
 		}
-	}
-	a.mu.Unlock()
-	if ask != "" {
-		if err := a.session.Speak(ask, true); err != nil {
-			a.log.Warn("could not ask for the closing line again; the cap ends the call", "error", err)
+		// A call sealed after its closing line (#743) ends when the line has
+		// played, whatever a muted turn after it is doing.
+		if !a.isLineWatched && a.session.isLineTurn(turn) {
+			a.isLineWatched, isLineWatch = true, true
 		}
 	}
+	arming := a.armings
+	a.mu.Unlock()
+	a.askForLineAgain(ask)
+	if isLineWatch {
+		a.session.whenPlayedOut(func() { a.runLineEnding(arming) })
+	}
+}
+
+// runLineEnding runs the ending of a call sealed after its closing line
+// (Session.sealAfterClosingLine) once the line has finished generating and
+// played, unless it has run already, by the cap or another path, a caller cut
+// the line since (isLineSpoken is clear again), or another ending was armed.
+// Without it the ending waited for the PLAYBACK_DONE of the last turn, and a
+// muted turn the provider made after the line, still being generated when the
+// line had played, held it back.
+func (a *callActions) runLineEnding(arming int) {
+	a.mu.Lock()
+	if a.armed == nil || a.armings != arming || !a.isLineSpoken {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the closing line has played and nothing else is said after it; running the armed action now")
+	armed()
+}
+
+// missLineLocked is the owed closing line missed by turn (#262): that turn's
+// playback does not end the call, the cap is restarted to cover the line
+// asked for behind the turn's tail, and the line is returned to be asked for
+// once more. It returns "" while a later turn is already being made: that turn
+// may be the line, and is judged first. The caller holds mu.
+func (a *callActions) missLineLocked(turn int) string {
+	a.notLineThrough = turn
+	// The line generates while this turn's tail plays and plays behind it;
+	// the cap covers both.
+	a.startCapLocked(a.capAfterLineAskLocked())
+	if a.session.isTurnGenerating() {
+		a.log.Info("a later turn is already being made; judging it before asking", "turn", turn)
+		return ""
+	}
+	a.isLineAskedAgain = true
+	return a.closingLine
+}
+
+// askForLineAgain asks for the closing line missLineLocked returned; "" asks
+// for nothing. Called off the lock.
+func (a *callActions) askForLineAgain(line string) {
+	if line == "" {
+		return
+	}
+	if err := a.session.Speak(line, true); err != nil {
+		a.log.Warn("could not ask for the closing line again; the cap ends the call", "error", err)
+	}
+}
+
+// onTurnEnd is a TURN_DONE for the armed ending: onTurnDone, or onTurnDropped
+// for a turn the session dropped unheard.
+func (a *callActions) onTurnEnd(done Event) {
+	if done.IsDropped {
+		a.onTurnDropped(done.Turn)
+		return
+	}
+	a.onTurnDone(done.Turn, done.IsInterrupted, done.HasAudio)
+}
+
+// onTurnDropped is a turn after the arming one that the session dropped
+// unheard, because its words were only tool talk (Event.IsDropped, #623). Its
+// TURN_DONE is an interrupted one, which onTurnDone leaves alone; but when the
+// owed closing line was due in it, the caller has not heard the line and
+// nothing else would ask for it. So while the line is owed and not yet counted
+// as said, a dropped turn misses it as a heard turn with other words does
+// (missLineLocked): the line is asked for once more on that path, with its
+// cap, and nothing is counted as said. No interruption is counted (#465):
+// nobody spoke over the line. Anything else stays the turn cut before it was
+// heard that it was reported as.
+//
+// Once only, as for a heard turn: a dropped turn after the line has been asked
+// for again asks for nothing, and the cap that the ask restarted (the grace on
+// top of the audio then queued) ends the call. A line that is dropped every
+// time therefore cannot loop.
+func (a *callActions) onTurnDropped(turn int) {
+	a.mu.Lock()
+	if a.armed == nil || turn <= a.armedInTurn || !a.isLineOwed || a.isLineSpoken ||
+		a.closingLine == "" {
+		a.mu.Unlock()
+		return
+	}
+	for judged := range a.said {
+		if judged <= turn {
+			delete(a.said, judged)
+		}
+	}
+	if a.isLineAskedAgain {
+		a.mu.Unlock()
+		a.log.Warn("the closing line asked for again was dropped as tool talk too; the cap ends the call",
+			"turn", turn)
+		return
+	}
+	a.log.Info("the turn after the closing move was dropped as tool talk; the line is asked for once more",
+		"turn", turn)
+	ask := a.missLineLocked(turn)
+	a.mu.Unlock()
+	a.askForLineAgain(ask)
 }
 
 // capAfterLineAskLocked is how long the wait for a requested line is bounded:
@@ -1043,8 +1349,24 @@ func (a *callActions) onBargeIn(cut Event) {
 		a.log.Info("the caller spoke over the goodbye; the answer to them is played",
 			"unplayedMs", unplayed.Milliseconds())
 	}
-	if a.armed == nil {
+	if a.armed == nil || a.isSilentEnding {
+		// A silent ending (markSilent) has no line to cut: the flush has
+		// emptied the queue, and its watch runs it (endOnceHeard).
 		a.mu.Unlock()
+		return
+	}
+	if a.session.isLineStarted() {
+		// The call ends through its closing line and nothing is said after it
+		// (#743): the callee cut it, whatever the engine that noticed first, and
+		// nothing is asked for to answer them. The line is not said again, and
+		// the cut is not counted as an interruption: the ending runs now.
+		armed := a.armed
+		a.armed = nil
+		a.mu.Unlock()
+		a.log.Info("the caller cut in on the closing line of a call that says nothing after it; "+
+			"running the armed action now", "unplayedMs", unplayed.Milliseconds(),
+			"turn", cut.Turn, "isByProvider", cut.IsByProvider)
+		armed()
 		return
 	}
 	if !a.isLineSpoken {
@@ -1111,7 +1433,7 @@ func (a *callActions) onBargeIn(cut Event) {
 // it runs on its own, as it does from the cap's timer.
 func (a *callActions) onCutAcknowledged(cut Event) {
 	a.mu.Lock()
-	if a.armed == nil || cut.Turn == 0 || cut.Turn <= a.armedInTurn {
+	if a.armed == nil || a.isSilentEnding || cut.Turn == 0 || cut.Turn <= a.armedInTurn {
 		a.mu.Unlock()
 		return
 	}

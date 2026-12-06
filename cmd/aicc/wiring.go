@@ -24,10 +24,12 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/httpapi"
+	"github.com/rasonyang/ai-native-callcenter/internal/leadjudge"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -506,6 +508,8 @@ func voiceProfile(cfg config.Config) (provider.Profile, error) {
 		TokenLimit:        cfg.ProviderTokenLimit,
 		TokenPeriod:       cfg.ProviderTokenPeriod,
 		IsTokenLimitSet:   cfg.ProviderTokenLimitFrom != "",
+
+		DialTimeout: cfg.ProviderDialTimeout,
 	})
 }
 
@@ -662,6 +666,8 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 		switch profile.Name {
 		case provider.NameDoubao:
 			return doubao.New(profile, log, opts...)
+		case provider.NameGemini:
+			return gemini.New(profile, log, opts...)
 		default:
 			return provider.New(profile, log, opts...)
 		}
@@ -678,7 +684,7 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 // without this the process logs a healthy start, and the first sign of trouble
 // is a caller hearing hold music, because the orchestrator hands a call whose
 // session cannot open to the number's fallback queue. The variable comes from
-// the profile, which is where every client (Realtime, doubao) looks.
+// the profile, which is where every client (Realtime, doubao, gemini) looks.
 func reportMissingProviderKey(log *slog.Logger, profile provider.Profile, getenv func(string) string) bool {
 	if profile.APIKeyEnv == "" || getenv(profile.APIKeyEnv) != "" {
 		return false
@@ -727,11 +733,13 @@ func botConfig(
 	greetingMediaWait time.Duration,
 	noInput time.Duration,
 	maxCallDuration time.Duration,
+	silenceLimit time.Duration,
 	echoDumpDir string,
 	isEchoSuppressionEnabled bool,
 	countryCode string,
 	dialForm phonenum.DialForm,
 	quotaMeter *ratemeter.Meter,
+	sessionCounted func(callID uuid.UUID),
 ) aicall.OrchestratorConfig {
 	return aicall.OrchestratorConfig{
 		UAS: uas,
@@ -739,17 +747,20 @@ func botConfig(
 		// meter, which campaign admission reads (#604), and every start is
 		// counted on it, a campaign call's after waiting for room in the
 		// provider's session window (#644).
-		Sessions:           voiceSessions(quotaMeter),
-		SessionStarts:      quotaMeter,
-		Catalog:            catalogSvc,
-		Flows:              flows,
-		Switch:             sw,
-		Ledger:             ledger,
-		Transcripts:        transcripts,
-		Backend:            backend,
-		Profile:            profile,
-		AnnounceCallback:   announce,
-		AnnounceBotSession: announceBot,
+		Sessions:      voiceSessions(quotaMeter),
+		SessionStarts: quotaMeter,
+		// ...and campaign admission hears each counted start, so an answered
+		// leg's stay in the dialer's unstarted term ends here (#640).
+		OnProviderSessionCounted: sessionCounted,
+		Catalog:                  catalogSvc,
+		Flows:                    flows,
+		Switch:                   sw,
+		Ledger:                   ledger,
+		Transcripts:              transcripts,
+		Backend:                  backend,
+		Profile:                  profile,
+		AnnounceCallback:         announce,
+		AnnounceBotSession:       announceBot,
 		// A call the bot finishes alone writes the only ledger row it will
 		// ever have, so the business data has to reach the bot too.
 		CallData: callData,
@@ -767,6 +778,9 @@ func botConfig(
 		// The cap on every call's time limit: the deployment's
 		// AICC_BOT_MAX_CALL_DURATION (#637).
 		MaxCallDuration: maxCallDuration,
+		// The bound under it: neither side audible for this long ends the
+		// call as SILENCE_LIMIT (#798), the deployment's AICC_BOT_SILENCE_LIMIT.
+		SilenceLimit: silenceLimit,
 		// Development aid: the deployment's AICC_BOT_ECHO_DUMP_DIR, empty off.
 		EchoDumpDir: echoDumpDir,
 		// The deployment's AICC_BOT_ECHO_SUPPRESS, off by default.
@@ -908,6 +922,70 @@ func wrapUpDrafter(cfg config.Config, st wrapupdraft.Store, pub wrapupdraft.Publ
 		BudgetChars: cfg.TextLLMContextChars,
 		Settle:      wrapupdraft.DefaultSettle,
 	}, log)
+}
+
+// leadJudge builds the judge of campaign leads (design 10 section 11.1). It
+// always returns a service: one with no text model only settles, at their
+// deadline, judgements an earlier run left owed, so a lead never stays PENDING
+// and its callback is still filed. Its JudgedIntents are what the store
+// follows, and they are AICC_LEAD_JUDGE_INTENTS only when every part is there:
+// the feature on, the text model configured with a key, and the caller's words
+// in the bot phase's transcript (the conversation session transcribes them
+// unless AICC_PROVIDER_TRANSCRIBE_MODEL is "off"; with no callee line every
+// lead would be judged NO_EVIDENCE and dropped). Live transcription of the
+// human phase is not needed: a judged call never reached a person.
+func leadJudge(cfg config.Config, st leadjudge.Store, getenv func(string) string, log *slog.Logger) *leadjudge.Service {
+	judgeCfg := leadjudge.Config{
+		Timeout: cfg.TextLLMTimeout, BudgetChars: cfg.TextLLMContextChars,
+		Intents: leadJudgeIntents(cfg.LeadJudgeIntents), MinDuration: cfg.LeadJudgeMinDuration,
+		MaxConcurrent: cfg.LeadJudgeMaxConcurrent,
+	}
+	if judgeCfg.MaxConcurrent <= 0 {
+		judgeCfg.MaxConcurrent = leadjudge.DefaultMaxConcurrent
+	}
+	off := func(reason string) *leadjudge.Service {
+		if reason != "" {
+			log.Info("campaign leads are not judged: " + reason)
+		}
+		return leadjudge.New(st, nil, judgeCfg, log)
+	}
+	switch {
+	case !cfg.IsLeadJudgeEnabled:
+		return off("AICC_LEAD_JUDGE_ENABLED is false")
+	case len(judgeCfg.Intents) == 0:
+		// config.Load never leaves the list empty; a Config assembled in code can.
+		return off("AICC_LEAD_JUDGE_INTENTS lists no lead")
+	case cfg.TextLLMEndpoint == "" || cfg.TextLLMModel == "":
+		return off("")
+	case strings.EqualFold(cfg.ProviderTranscribeModel, "off"):
+		return off("the caller's words are not transcribed (AICC_PROVIDER_TRANSCRIBE_MODEL=off)")
+	}
+	key := getenv("TEXT_LLM_API_KEY")
+	if key == "" {
+		log.Error("campaign leads are not judged: TEXT_LLM_API_KEY is not set", "endpoint", cfg.TextLLMEndpoint)
+		return off("")
+	}
+	llm, err := textllm.New(textllm.Config{
+		Endpoint: cfg.TextLLMEndpoint, Model: cfg.TextLLMModel, APIKey: key,
+	}, nil)
+	if err != nil {
+		log.Error("campaign leads are not judged", "error", err)
+		return off("")
+	}
+	log.Info("campaign leads are judged", "model", cfg.TextLLMModel,
+		"intents", strings.Join(cfg.LeadJudgeIntents, ","),
+		"minDuration", cfg.LeadJudgeMinDuration, "maxConcurrent", judgeCfg.MaxConcurrent)
+	return leadjudge.New(st, llm, judgeCfg, log)
+}
+
+// leadJudgeIntents are the parsed AICC_LEAD_JUDGE_INTENTS as campaign lead
+// intents; config spells them as the campaign package does.
+func leadJudgeIntents(names []string) campaign.LeadJudgeIntents {
+	out := make(campaign.LeadJudgeIntents, 0, len(names))
+	for _, n := range names {
+		out = append(out, campaign.LeadIntent(n))
+	}
+	return out
 }
 
 // removedSettings are AICC_* variables an earlier release read and this one

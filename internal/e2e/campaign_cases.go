@@ -18,7 +18,9 @@ import (
 // config.MinOutboundRingTimeout, intervals campaign.minIntervalSec), so a
 // retry is observable within a minute. Both budgets are 2, so the second
 // attempt of a retried outcome spends its budget and the contact ends
-// EXHAUSTED, whichever budget the outcome draws on.
+// EXHAUSTED, whichever budget the outcome draws on. It retries every outcome
+// a campaign may retry, MACHINE_ANSWERED included, which the default policy
+// leaves out (issue #664).
 const (
 	RingTimeoutSec   = 5
 	RetryIntervalSec = 60
@@ -94,7 +96,8 @@ type Case struct {
 	// SIPStatus is the final response the simulator sends; zero for a callee
 	// that rings until it is cancelled.
 	SIPStatus int
-	// Provisional is the 1xx the callee sends: 180, or 183 with EarlyMedia.
+	// Provisional is the 1xx the callee sends: 180, or 183 with EarlyMedia;
+	// zero for a final response before any (C12).
 	Provisional int
 	EarlyMedia  bool
 	// IsOnDNC puts the number on the do-not-call list before the campaign
@@ -119,7 +122,8 @@ type Case struct {
 	// RingTimeoutTolerance (C07). Other ringing cases report the time only.
 	HasRingTimeoutBound bool
 	// Tech, when set, is what the CDR's tech must say about the dialled leg
-	// on every attempt of the case (C07, C11).
+	// on every attempt of the case (C05, C07, C11, C12), and its SIPStatus is
+	// what the attempt must carry as its sipStatus.
 	Tech *TechExpectation
 
 	// Steps, when set, lists the case's attempts one by one: what the callee
@@ -172,10 +176,28 @@ type Step struct {
 	// Outcome is the attempt's expected outcome, and Cause its expected
 	// hangup cause, asserted when set (an answered call's is recorded only).
 	Outcome, Cause string
+	// MachineKind is what an answered attempt's CDR must carry as
+	// userData.botMachineKind, the bot's mark that a machine answered the call
+	// (issue #664); empty: the CDR must carry no such key.
+	MachineKind string
 }
 
 // IsAnswered reports whether the callee answers this attempt.
 func (s Step) IsAnswered() bool { return s.SIPStatus == 200 }
+
+// outcomeMachineAnswered is the outcome of an answered call the bot marked as
+// answered by a machine; userDataMachineKind is the CDR key that carries the
+// mark (issue #664).
+const (
+	outcomeMachineAnswered = "MACHINE_ANSWERED"
+	userDataMachineKind    = "botMachineKind"
+)
+
+// isRetried reports whether the e2e policy dials the number again after an
+// attempt that ends as this step does, while the budget lasts: an unanswered
+// step of a stepped case, or a call a machine answered, the one answered
+// outcome the policy lists. Any other answer ends the contact.
+func (s Step) isRetried() bool { return !s.IsAnswered() || s.Outcome == outcomeMachineAnswered }
 
 // EndedBy is who ends an answered attempt's dialog, as the simulator records
 // it: the callee when it hangs up by itself, otherwise the caller.
@@ -235,14 +257,23 @@ const (
 	listedSkipCause   = "NUMBER_ON_DNC"
 )
 
-// DefaultCases are C03, C05, C06, C07, C11, C08, C09, C10 and P1 to P5
-// (issues #245, #496 and #613). C11 sits beside C07, its control: the same
-// ringing callee, ended by the far end's own 487 instead of our ring timeout.
+// DefaultCases are C03, C05, C12, C06, C07, C11, C08, C09, C10 and P1 to P5
+// (issues #245, #496, #613 and #702). C11 sits beside C07, its control: the
+// same ringing callee, ended by the far end's own 487 instead of our ring
+// timeout. C12 sits beside C05: the same hangup cause, CALL_REJECTED, from the
+// line refusing the call before any ring instead of a callee's 603, which the
+// final status tells apart.
 var DefaultCases = []Case{
 	{ID: "C03", Kind: KindScenario, Suffix: "03", Callee: "180, then 486 Busy Here", Provisional: 180, SIPStatus: 486,
 		Outcome: "BUSY", Cause: "USER_BUSY"},
 	{ID: "C05", Kind: KindScenario, Suffix: "05", Callee: "180, then 603 Decline", Provisional: 180, SIPStatus: 603,
-		Outcome: "REJECTED", Cause: "CALL_REJECTED"},
+		Outcome: "REJECTED", Cause: causeCallRejected,
+		Tech: &TechExpectation{EndedBy: techEndedByPeer, SIPStatus: 603}},
+	{ID: "C12", Kind: KindScenario, Suffix: "17",
+		Callee:    "402 Payment Required at 50 ms, before any 180 (the line refusing the call)",
+		SIPStatus: 402,
+		Outcome:   "LINE_REJECTED", Cause: causeCallRejected,
+		Tech: &TechExpectation{EndedBy: techEndedByPeer, SIPStatus: 402}},
 	{ID: "C06", Kind: KindScenario, Suffix: "06", Callee: "180, then 404 Not Found", Provisional: 180, SIPStatus: 404,
 		Outcome: "INVALID_NUMBER", Cause: "UNALLOCATED_NUMBER"},
 	{ID: "C07", Kind: KindScenario, Suffix: "07", Callee: "180, never answered", Provisional: 180,
@@ -288,9 +319,45 @@ var AnsweredCases = []Case{
 		}},
 }
 
+// The machine lines the mock provider's scripts make the callee say, taken
+// from the synthetic fixtures of the bot's built-in list
+// (internal/aicall/machine_wording_test.go), and the kind each one is marked
+// with.
+const (
+	machineLineVoicemail     = "Please leave a message after the tone."
+	machineLineCallAssistant = "Hi, the person you're calling is using a screening service."
+	machineKindVoicemail     = "VOICEMAIL"
+	machineKindCallAssistant = "CALL_ASSISTANT"
+)
+
+// MachineCases are C13 and C14 (issue #664): calls the bot marks as answered
+// by a machine, because the callee's words are on its built-in list. C13 is a
+// voicemail, and the policy lists MACHINE_ANSWERED, so its number is dialled
+// again at the interval; the NONE lead its calls record (as a flow's own
+// machine tool would) does not stop the redial, and on the last allowed
+// attempt it ends the contact DONE. C14 is a customer who agrees before the
+// call assistant's words: the HIGH lead recorded before the mark keeps the
+// call ANSWERED, and the number is never dialled again although the policy
+// redials machines. The machine line comes after the opening, as on a real
+// call, where a callee's first words over it may not be transcribed.
+var MachineCases = []Case{
+	{ID: "C13", Kind: KindScenario, Suffix: "18",
+		Callee: "180, then 200 after 2 s, a tone on the uplink; the callee says a voicemail prompt, the bot records a NONE lead and ends the call; the same on attempt 2",
+		Steps: []Step{
+			{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: outcomeMachineAnswered, MachineKind: machineKindVoicemail},
+			{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: outcomeMachineAnswered, MachineKind: machineKindVoicemail},
+		},
+		Script: "C13_MACHINE_VOICEMAIL", Lead: "NONE", LeadNotes: "e2e C13: machine: voicemail"},
+	{ID: "C14", Kind: KindScenario, Suffix: "19",
+		Callee: "180, then 200 after 2 s, a tone on the uplink; the customer agrees and the bot records a HIGH lead, then the callee says a call assistant's line and the bot ends the call",
+		Steps:  []Step{{Provisional: 180, SIPStatus: 200, FinalAfterMs: 2000, Outcome: "ANSWERED", MachineKind: machineKindCallAssistant}},
+		Script: "C14_LEAD_BEFORE_MACHINE", Lead: "HIGH", LeadNotes: "e2e C14: the customer asked to be called back", Callbacks: 1},
+}
+
 // AllCases is what a campaign run holds unless told otherwise: issue #245's
-// unanswered cases and probes, then issue #246's answered cases.
-var AllCases = append(append([]Case{}, DefaultCases...), AnsweredCases...)
+// unanswered cases and probes, then issue #246's answered cases and issue
+// #664's machine-answered ones.
+var AllCases = append(append(append([]Case{}, DefaultCases...), AnsweredCases...), MachineCases...)
 
 // Budget is what an outcome spends, as the contact's counters show it.
 type Budget string
@@ -322,6 +389,7 @@ var designOutcomes = map[string]designOutcome{
 	"REJECTED":         {Budget: BudgetAttempts},
 	"UNKNOWN":          {Budget: BudgetAttempts},
 	"TRANSIENT":        {Budget: BudgetSystem},
+	"LINE_REJECTED":    {Budget: BudgetSystem},
 	"ORIGINATE_FAILED": {Budget: BudgetSystem},
 	"INVALID_NUMBER":   {Budget: BudgetNone, TerminalStatus: "INVALID_NUMBER"},
 	"DNC_SKIPPED":      {Budget: BudgetNone, TerminalStatus: "DNC"},
@@ -332,13 +400,13 @@ var designOutcomes = map[string]designOutcome{
 // NO_ANSWER. A probe whose cause is listed must come out with the listed
 // outcome; a cause the design does not list is reported as a finding.
 //
-// RECOVERY_ON_TIMER_EXPIRE is not in the map: what it comes to depends on
-// more than the cause (issue #576). expectedOutcome holds that rule.
+// RECOVERY_ON_TIMER_EXPIRE, ORIGINATOR_CANCEL and CALL_REJECTED are not in
+// the map: what they come to depends on more than the cause (issues #576,
+// #613 and #702). expectedOutcome holds those rules.
 var designCauseOutcomes = map[string]string{
 	"NO_ANSWER":                 "NO_ANSWER",
 	"NO_USER_RESPONSE":          "NO_ANSWER",
 	"USER_BUSY":                 "BUSY",
-	"CALL_REJECTED":             "REJECTED",
 	"NORMAL_TEMPORARY_FAILURE":  "TRANSIENT",
 	"NETWORK_OUT_OF_ORDER":      "TRANSIENT",
 	"SWITCH_CONGESTION":         "TRANSIENT",
@@ -358,13 +426,29 @@ const causeRingTimer = "RECOVERY_ON_TIMER_EXPIRE"
 // the caller (C11). Our own ring timeout is NO_ANSWER.
 const causeFarEndTerminated = "ORIGINATOR_CANCEL"
 
-// expectedOutcome is the outcome design 10 section 7.2 (and issues #576 and
-// #613) gives an unanswered attempt that ended with cause. It reads the dialog
-// for the two causes that need it: the far end's 408, or its own 487, ends a
-// call that rang (180 or 183 first) as NO_ANSWER, which spends maxAttempts,
-// and one that never rang as TRANSIENT. The second result names the rule, for
-// the check's text; ok is false when the design does not say.
+// causeCallRejected is the hangup cause the switch reports for a callee's 603
+// Decline (C05) and for the line's own refusals, 401, 402, 403, 407 and 608
+// (C12).
+const causeCallRejected = "CALL_REJECTED"
+
+// expectedOutcome is the outcome design 10 section 7.2 (and issues #576, #613
+// and #702) gives an unanswered attempt that ended with cause. It reads the
+// dialog for the three causes that need it: the far end's 408, or its own
+// 487, ends a call that rang (180 or 183 first) as NO_ANSWER, which spends
+// maxAttempts, and one that never rang as TRANSIENT; a CALL_REJECTED is
+// REJECTED for the callee's 603 and LINE_REJECTED for any other final status,
+// rung or not. The second result names the rule, for the check's text; ok is
+// false when the design does not say.
 func expectedOutcome(cause string, d *calleesim.DialogRecord) (want, rule string, ok bool) {
+	if cause == causeCallRejected {
+		if d == nil || d.Final == nil {
+			return "", "", false
+		}
+		if d.Final.Status == 603 {
+			return "REJECTED", "a CALL_REJECTED that is the callee's 603", true
+		}
+		return "LINE_REJECTED", "a CALL_REJECTED with a status other than 603 (the line refused it)", true
+	}
 	if cause == causeFarEndTerminated {
 		if d == nil || d.Final == nil {
 			return "", "", false
@@ -408,7 +492,12 @@ var sipIntent = map[int]string{
 	480: "NO_ANSWER (the callee's side reports the user not reachable now)",
 	484: "INVALID_NUMBER (the number is malformed)",
 	486: "BUSY",
+	401: "LINE_REJECTED (the line's authentication failed; reported as CALL_REJECTED, #702)",
+	402: "LINE_REJECTED (the line's account is out of credit; reported as CALL_REJECTED, #702)",
+	403: "LINE_REJECTED (the carrier refused the call; reported as CALL_REJECTED, #702)",
+	407: "LINE_REJECTED (the line's authentication failed; reported as CALL_REJECTED, #702)",
 	487: "NO_ANSWER when the far end sends it by itself after the leg rang (180/183), TRANSIENT when it never rang (#613)",
 	503: "TRANSIENT (the network is unavailable)",
-	603: "REJECTED",
+	603: "REJECTED (the callee declined)",
+	608: "LINE_REJECTED (an intermediary refused the call; reported as CALL_REJECTED, #702)",
 }

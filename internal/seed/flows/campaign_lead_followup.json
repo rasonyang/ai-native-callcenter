@@ -48,6 +48,15 @@
         "on": "TOOL_RESULT",
         "tool": "hangup",
         "target": "finish"
+      },
+      {
+        "on": "NO_INPUT",
+        "condition": {
+          "slot": "noInput.count",
+          "op": "GTE",
+          "value": 1
+        },
+        "target": "finish"
       }
     ]
   },

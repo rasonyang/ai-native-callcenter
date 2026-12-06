@@ -14,8 +14,10 @@ make e2e-campaign  # two campaigns (US, CN): answered and unanswered outcomes, S
 make e2e-capacity  # bot-slot overflow (K1), the DID outbound line limit (K2) and a refused bot leg (K3), each in its own application start
 make e2e-frequency # the list of test numbers: two campaigns in a row on a listed number, with a 24 h frequency window
 make e2e-dailycap  # the daily dial cap: one number dialled to the cap of 3 and no further
+make e2e-refusedrun # a carrier that refuses the first numbers with a 404: the campaign pauses as CARRIER_REFUSED_NUMBERS, the refused numbers are dialled again on resume
 make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_ANSWER, ringSec, the retry interval (own campaign, 2 h interval)
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
+make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -124,7 +126,7 @@ e2e-up` is what gives a fresh database.
 ## Campaign tests
 
 `make e2e-campaign` runs the tests of `internal/e2e/campaign*.go` (issues
-#245 and #246). They are Go tests under the build tag `e2e`: `e2e.sh up`
+#245, #246 and #664). They are Go tests under the build tag `e2e`: `e2e.sh up`
 compiles them into a static test binary (`go test -c -tags e2e`) that goes into
 the harness image and runs with `docker compose run`, inside the internal
 network, like the smoke driver. They need an environment that is up; like the
@@ -147,7 +149,8 @@ be replaced by one a real trunk rings.
 | case | callee (`scenario.json`) | asserted |
 | --- | --- | --- |
 | C03 | 180, then 486 | `BUSY`, cause `USER_BUSY` |
-| C05 | 180, then 603 | `REJECTED`, cause `CALL_REJECTED` |
+| C05 | 180, then 603 | `REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 603 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 603 |
+| C12 | 402 at 50 ms, before any 180 (number `…17`) | `LINE_REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 0 and `systemFailures` 1, the contact `ACTIVE` with `nextAttemptAt` its end plus the 60 s backoff; CDR `tech.sipStatus` 402 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 402; the callee sent no 180 or 183 |
 | C06 | 180, then 404 | `INVALID_NUMBER`, cause `UNALLOCATED_NUMBER`; contact `INVALID_NUMBER`; no further INVITE |
 | C07 | 180, never answered | `NO_ANSWER`; CANCEL 3.75 to 6 s after the INVITE (the 5 s ring timeout, read on the simulator's monotonic clock); CDR `tech.endedBy` `PLATFORM` and no `tech.sipStatus`; no provider session |
 | C11 | 180, then 487 at 2 s by itself, before the ring timeout (number `…16`) | `NO_ANSWER`, cause `ORIGINATOR_CANCEL`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 487 and `tech.endedBy` `PEER`; the caller sent no CANCEL |
@@ -158,6 +161,8 @@ be replaced by one a real trunk rings.
 | C01 | 180, then 200 after 2 s, a tone on the uplink; the bot records `record_lead` `HIGH` and ends the call | `ANSWERED`; lead `HIGH` on the attempt and the contact; exactly one callback, for that call and number, the notes as its message; contact `DONE`; the caller's BYE |
 | C02 | 200, then the customer's BYE at 1 s | `ANSWERED`; contact `DONE`, no lead, no callback; no further INVITE to the number for the rest of the run |
 | C04 | 486 on attempt 1, 200 on attempt 2 (BYE at 3 s) | `BUSY` (`USER_BUSY`), then `ANSWERED`; exactly two INVITEs, at least the 60 s interval apart (less the 1 s INVITE slack, on the simulator's monotonic clock); contact `DONE` with 2 attempts |
+| C13 | 180, then 200 after 2 s on both attempts (number `…18`); the callee says a voicemail prompt after the opening, the bot records `record_lead` `NONE` and ends the call | `MACHINE_ANSWERED` on both attempts, each CDR with `userData.botMachineKind` `VOICEMAIL` and lead `NONE`; after the first attempt the contact is `ACTIVE`, `nextAttemptAt` its end plus 60 s; exactly two INVITEs, at least the interval apart; contact `DONE` with 2 attempts (a lead on the last allowed attempt ends it `DONE`, not `EXHAUSTED`); no callback |
+| C14 | 180, then 200 after 2 s (number `…19`); the customer agrees and the bot records `record_lead` `HIGH`, then the callee says a call assistant's screening line and the bot ends the call | `ANSWERED`, the CDR with `userData.botMachineKind` `CALL_ASSISTANT`: the lead recorded before the mark keeps the call answered; lead `HIGH`, exactly one callback; contact `DONE`, never dialled again although the policy redials machines |
 
 P2 (180 at 100 ms, then 408 at 300 ms) is `NO_ANSWER`, not `TRANSIENT` (#576):
 a 408 from the far end after a 180 or 183 means the phone rang, so the attempt
@@ -180,6 +185,16 @@ control: there our own CANCEL ends the leg, the cause is `NO_ANSWER`, and the
 CDR's `tech.endedBy` says `PLATFORM` where C11's says `PEER`. A probe whose
 cause is `ORIGINATOR_CANCEL` is held to the same rule (`expectedOutcome`).
 
+C12 (#702) is C05's mirror: the same hangup cause, `CALL_REJECTED`, but from
+the line refusing the call (a carrier's 402 for an account out of credit)
+before any ring, where C05's is a callee's 603 after a 180. The switch folds
+401, 402, 403, 407, 603 and 608 into that one cause, so the outcome table reads
+the final status: 603, or none, is `REJECTED` on `maxAttempts`; any other is
+`LINE_REJECTED`, a system outcome on `maxSystemRetries` and the transient
+backoff, whether or not the leg rang. With the e2e policy it is dialled twice
+and ends `EXHAUSTED` with `attempts` 0 and `systemFailures` 2. A probe whose
+cause is `CALL_REJECTED` is held to the same rule (`expectedOutcome`).
+
 C07's bound is read from the INVITE to the CANCEL on the simulator's
 monotonic clock (`afterInviteMs` on the dialog's `end`, `cancelAfterInviteMs`
 on the attempt), not from two wall-clock stamps: see "Clocks". The switch
@@ -194,8 +209,11 @@ a step of the VM's wall clock shows up.
 
 The policy is the validated minimum: ring timeout 5 s, every interval and the
 transient backoff 60 s, `maxAttempts` and `maxSystemRetries` 2, calling window
-00:00–24:00 every day. So a retried outcome is dialled exactly twice and ends
-`EXHAUSTED`, whichever budget it spends, and a terminal one is dialled once. A
+00:00–24:00 every day. It retries every outcome a campaign may retry,
+`MACHINE_ANSWERED` included, which the default policy leaves out. So a retried
+outcome is dialled exactly twice and ends `EXHAUSTED`, whichever budget it
+spends (C13 ends `DONE`, because its calls recorded a lead), and a terminal one
+is dialled once. A
 run lasts a little over a minute, most of it the wait for the retries.
 
 For every case and both countries the run asserts the attempt's outcome and
@@ -213,10 +231,23 @@ the run. Every equality is paired with a count. Latency is reported, never
 asserted.
 
 For an answered case the run also asserts, per attempt: one CDR, answered,
-typed `OUTBOUND`, with a `BOT` leg; the simulator's 200 acknowledged; who sent
-the BYE; and downlink audio above silence. The time from the 200 OK to the
+typed `OUTBOUND`, with a `BOT` leg, carrying `userData.botMachineKind` with the
+case's kind on C13 and C14 and no such key on any other; the simulator's 200
+acknowledged; who sent the BYE; and downlink audio above silence. The time from the 200 OK to the
 first downlink frame above silence is reported per answered call (`probes.md`,
 "First audio"), with no threshold.
+
+C13 and C14 are the bot's mark that a machine answered (#664). The mock
+provider scripts the callee's transcripts, so a recorded voicemail clip on the
+uplink could not mark a call: their scripts `HEAR` a line from the synthetic
+fixtures of the bot's built-in wording list ("Please leave a message after the
+tone.", "Hi, the person you're calling is using a screening service."), after
+the opening, as on a real call, where a callee's first words over the opening
+may not be transcribed. The driver refuses a scenario whose scripts say a
+machine line a case does not expect, or miss the one it does. The redial is
+asserted only with the policy listing it; a campaign that does not list it ends
+a marked contact `DONE`, which `internal/campaign`'s tests cover, since every
+case of a country runs in one campaign with one policy.
 
 C10 lists a number while its campaign runs, which C09 (listed before the
 campaign starts, so never selected) does not. The callee refuses attempt 1 with
@@ -303,7 +334,11 @@ wall clock's reading in each check's text), so a step shows up as the gap
 between the two. Where the wall clock does not step, the two agree.
 
 An attempt's `finishedAt`, a contact's `nextAttemptAt` and the CDR times are
-stamped from the switch's event timestamps instead. The switch follows the
+stamped from the switch's event timestamps instead, with one exception: the
+store never keeps a `finishedAt` earlier than the attempt's `startedAt` (the
+dialer's stamp), so an attempt that ends sooner than the switch's clock is
+behind reads its `startedAt` there, while its `nextAttemptAt` is still the
+switch's end plus the interval (#704). The switch follows the
 kernel's monotonic clock and does not step, so against the VM's wall clock it
 sits at an offset that moves as the wall clock does: on one environment it ran
 0.25 s ahead right after `make e2e-up` and 6.5 s ahead five runs later. A check
@@ -349,7 +384,7 @@ contact keep the canonical `+` number; only the dial string follows the form.
   three, before anything is built or started.
 - `up` fixes the form for the environment and records it in
   `bin/e2e/<project>/dial-form` (removed by `down`). Every other command
-  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `carrier-timeout`, `callerfirst`, `config`) runs in the recorded form, so
+  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `config`) runs in the recorded form, so
   `e2e-capacity`'s application restarts keep it. An explicit
   `E2E_OUTBOUND_DIAL_FORM` that differs from the recorded one is refused ("the
   environment is up with X; run: make e2e-down"); `down` ignores it, since it
@@ -359,8 +394,8 @@ contact keep the canonical `+` number; only the dial string follows the form.
   edited by hand and is the `E164` file. `scenario.E164_NO_PLUS.json` and
   `scenario.NATIONAL.json` are generated from it by `ScenarioForForm`
   (`internal/e2e/scenario_forms.go`): the key of every campaign contact (the
-  campaign table, K1 and K2's campaigns, K3's campaign, the frequency and
-  carrier-timeout cases) becomes the string
+  campaign table, K1 and K2's campaigns, K3's campaign, the frequency,
+  carrier-timeout and assistant cases) becomes the string
   the dialer produces in that form. Every other key stays as it is: the
   smoke's `13800000001` and the direct calls (K1's slot holders, K3's calls)
   are placed through `POST /calls`, which dials its number exactly as sent, in
@@ -394,10 +429,13 @@ imports C01's contact with the slot `e2eScript=C01_LEAD_HIGH` (a contact's
 slots become the call's `userData`). So C01 runs in the same campaign and flow
 as every other case, and only its calls render `E2E script: C01_LEAD_HIGH.`,
 which selects the script that speaks, calls `record_lead` (`HIGH`), waits for
-the result and ends the session. Every other call, the smoke's included,
+the result and ends the session. C13 and C14 get their scripts the same way
+(`C13_MACHINE_VOICEMAIL`, `C14_LEAD_BEFORE_MACHINE`), each with one
+`record_lead` per call, so every scripted answered call makes one tool call. Every other call, the smoke's included,
 renders `E2E script: .` and gets the default script: one spoken turn, no tool,
 no ending, so the callee hangs up. The driver refuses a run in which the
-scenario, the flow and the cases disagree.
+scenario, the flow and the cases disagree. The assistant case selects its two
+scripts the same way (see "A call assistant that plays the customer").
 
 ### Run-wide invariants
 
@@ -410,9 +448,10 @@ They read the application's metrics (`GET /metrics` on the ops listener,
 | invariant | how it is observed |
 | --- | --- |
 | provider sessions started = answered dialogs; none on a 180 or 183 | the mock's session count and the application's `aicc_provider_sessions_started_total` both moved by the number of dialogs the simulator answered with 200 (itself held to the cases); no session is live; every answered call's CDR has a `BOT` leg and no CDR of a call that only rang has one |
-| every answered number gets exactly one answered INVITE, and none after it | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
+| every answered number gets exactly one answered INVITE, and none after it; a machine the policy redials (C13) gets the answered INVITEs its case says, and none after the last | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
 | bot slots and DID outbound lines back to zero | `aicc_bot_slots{state="IN_USE"\|"RESERVED"}` and `aicc_did_outbound_in_use{did=<each campaign's DID>}` exist and are 0 |
 | every attempt finished exactly once | each attempt appears once in the API, `FINISHED` with an outcome and an end; `aicc_campaign_attempts_total`, which counts a finish when it first commits and never a revision, moved by exactly the attempts, per outcome |
+| no attempt finished before it started | every `FINISHED` attempt of every case, in the API: `finishedAt` (the switch's stamp) at or after `startedAt` (the dialer's), with at least one finished attempt; a failure names the region, case, attempt and call id (#704: C12's refusal ends sooner than the switch's clock may be behind) |
 | every attempt that created a channel has exactly one CDR carrying `campaignId` | the CDRs listed by the campaign's DID (not by campaign, so a row without its campaign id is still found): one per attempt that was placed, each with the campaign's id, also when read by call id; no CDR for a skipped attempt, none the campaign does not own |
 
 The counters move on hand-offs the API does not wait for (the dialer counts a
@@ -546,11 +585,12 @@ cross-campaign frequency window. The environment runs with
 `AICC_CAMPAIGN_FREQUENCY_WINDOW=0` so repeat runs are not held, so
 `e2e.sh frequency` recreates the application with `E2E_CAMPAIGN_FREQUENCY_WINDOW=24h`
 (the compose overlay's variable, empty by default), runs the case, and recreates
-the application on the defaults again, whatever the result. The case needs an
-environment that is up and, since it touches its numbers for 24 h, a fresh one
-for each run (`make e2e-down`, `make e2e-up`); the driver deletes its entries
-from the list before and after, and a repeat run fails at campaign A with a
-timeout.
+the application on the defaults again, whatever the result. One run of the
+case needs no environment of its own — it sits after the other cases on the
+same one, as the workflow runs it — but the window holds the case's numbers
+for 24 h, so running the case a second time needs a fresh environment
+(`make e2e-down`, `make e2e-up`); the driver deletes its entries from the list
+before and after, and a repeat run fails at campaign A with a timeout.
 
 Two numbers of the US range, dedicated to this case (`+1 202 555 0181` as N1,
 `0182` as N2), each answered with 200 and hung up by the callee after 3 s. They
@@ -580,10 +620,11 @@ the contact's local day. The environment runs with the cap at 0 (off:
 turns into 0), so smoke, campaign and capacity runs, which dial one number many
 times, are never held. `e2e.sh dailycap` recreates the application with the cap
 at 3, runs the case, and recreates the application on the default again,
-whatever the result. The case needs an environment that is up and a simulator
-with a fresh record (`e2e.sh dailycap` restarts it); the day's count lives in the
-application's database, so a repeat run in the same environment is held at once:
-`make e2e-down`, `make e2e-up` for each run.
+whatever the result. One run of the case needs no environment of its own — it sits
+after the other cases on the same one, as the workflow runs it — but the day's
+count lives in the application's database, so running the case a second time
+is held at once: `make e2e-down`, `make e2e-up`, and a simulator restart
+(`e2e.sh dailycap` restarts it) for each run.
 
 One number of the US range, dedicated to this case (`+1 202 555 0192`), whose
 callee sends 180 and rings until our ring timeout cancels the call, with four
@@ -610,6 +651,42 @@ report records it.
 The report is `dailycap-<time>/report.json` (the assertions, a timeline, the
 zone, the expected release time, the attempts, the contact and campaign as read
 at the cap and after the quiet period, the CDRs and the simulator's dialogs).
+
+## A carrier that refuses a run of numbers
+
+`make e2e-refusedrun` (issue #804, `internal/e2e/refusedrun*.go`) checks that a
+campaign whose carrier refuses its first numbers as not existing pauses as
+`CARRIER_REFUSED_NUMBERS` instead of settling the whole list as invalid numbers
+for good, and that a resume after the fix dials the refused numbers again.
+`e2e.sh refusedrun` recreates the application with
+`AICC_CARRIER_REFUSAL_BREAKER_COUNT=3` (`E2E_CARRIER_REFUSAL_BREAKER_COUNT`; the
+environment's default is the application's own 20), restarts the callee
+simulator, runs the case, and recreates the application on the default again,
+whatever the result.
+
+Ten synthetic numbers (`+86 139 0000 0020` to `0029`), one campaign,
+one call at a time, so the list is dialled in the order it was imported. The
+callee answers the first three with a 404 at 300 ms (no `Reason` header: the
+switch reports `UNALLOCATED_NUMBER`) and then, on each number's second INVITE,
+with a 200 and a hang-up 1 s later; the other seven only ever answer. The
+simulator answers a number's n-th INVITE with its n-th behaviour, which is how
+the carrier "gets fixed" between the pause and the resume.
+
+1. The campaign pauses with the reason `CARRIER_REFUSED_NUMBERS`. Exactly three
+   attempts were made, each `INVALID_NUMBER` with the cause
+   `UNALLOCATED_NUMBER`, and the callee saw three INVITEs.
+2. The three refused contacts are `ACTIVE` again with `attempts` 0 and
+   `systemFailures` 0, a `nextAttemptAt`, and `lastOutcome` `INVALID_NUMBER`
+   kept as history; the other seven are `ACTIVE`, never dialled. After a quiet
+   period of 15 s the callee still has three INVITEs and the campaign is
+   still `PAUSED`.
+3. The campaign is resumed. It `COMPLETED`: all ten contacts `DONE` with one
+   answered attempt, 13 attempts in all (the three refused numbers twice, with
+   an `INVALID_NUMBER` attempt followed by an `ANSWERED` one), two INVITEs at
+   the callee for each refused number and one for the others, and a CDR with the
+   campaign id for every attempt.
+
+The report is `refusedrun-<time>/report.json`.
 
 ## A carrier that ends an unanswered call with 408
 
@@ -695,6 +772,67 @@ constants, and the greeting's release (1500 ms) is told from the timeout
 report is `callerfirst-<time>/report.json`: the timeline, every assertion, and
 per call the simulator's dialog, the audio runs and the mock's session.
 
+## A call assistant that plays the customer
+
+`make e2e-assistant` (issue #743, `internal/e2e/assistant*.go`) checks the
+in-call rule that recognises a phone's call assistant answering a campaign call
+as if it were the customer: on a Chinese call the platform placed, a callee
+sentence of 10 or more Han characters said again word for word in a later turn,
+with the bot speaking in between, marks the call as answered by a machine
+(`userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT` in its CDR), withdraws
+a `HIGH` or `MEDIUM` lead it stored, and ends the call through the flow's
+`global.closingTarget`. With no interest left on it, the campaign attempt is
+`MACHINE_ANSWERED` under #664's rules.
+
+One campaign of two contacts in the Chinese range (`+86 139 8888 6653` and
+`6654`, `scenario.json` and, generated from it, the other two dial forms), on
+a DID created with language `zh` that runs `flow.json` (its `closingTarget` is
+`farewell`), both called at once. The callee answers at 300 ms and hangs up by
+itself 80 s after the answer, with a silent uplink: that BYE is where each call
+ends if nothing ends it first. What the callee says comes from the mock
+provider, as its transcriber would report it (`HEAR` steps of
+`provider-scenario.json`: speech started, stopped, committed, then the final
+transcript), because the application judges the final caller transcripts, not
+the audio. Each contact's slot `e2eScript` selects its script, as for C01. The
+two scripts are the same step for step but for the words of the fourth callee
+turn; every line is synthetic.
+
+| turn | both scripts | then |
+| --- | --- | --- |
+| 1 | 「喂，你好。」 | the bot speaks 3 s |
+| 2 | 「这个套餐的合约期一共是多长时间呢？」 | `record_lead` `MEDIUM`, its result, the bot speaks |
+| 3 | 「好的。」 | the bot speaks |
+| 4 | A1-N1 (`A1_ASSISTANT_REPEATS`): turn 2's sentence again, word for word; A1-N2 (`A1_CONTROL_REWORDS`): 「合约期具体是几个月，能再说一遍吗？」 | the bot speaks |
+| 5 to 14 | short replies and new questions, until after the callee's BYE | |
+
+| call | asserted |
+| --- | --- |
+| A1-N1, the assistant | the platform sends the BYE, within 50 s of the answer (30 s before the callee's own); the attempt read `MEDIUM` while the call was up (the lead was stored, then withdrawn, not refused) and the attempt, the contact and the CDR end with neither `HIGH` nor `MEDIUM`; the attempt is `MACHINE_ANSWERED` and the CDR carries `userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT` |
+| A1-N2, the control | the callee's own BYE at 80 s (within 2 s); the attempt and the contact keep `MEDIUM`; the attempt is `ANSWERED` and the CDR carries no `userData.botMachineKind` |
+| both | the attempt `FINISHED`, one INVITE, one CDR with status `ANSWERED` and language `zh`; `aicc_bot_assistant_shape_calls_total` moved by exactly 1, `{rule="REPETITION",outcome="ENDED"}`; `aicc_bot_machine_answered_calls_total` by exactly 1, `{category="CUSTOMER_PLAYING_ASSISTANT"}` (no call was marked by wording); the mock opened 2 sessions, made 2 tool calls and got 2 results |
+
+The control is what keeps the case from passing on a platform that ends every
+call early or writes no lead: it is the same callee, rewording its question as
+a person does when an answer was unclear. Before it places a call the driver
+refuses a scenario that would make the case vacuous
+(`checkAssistantScripts`): the two scripts must differ in the fourth turn's
+words only; the assistant's must first hold a verbatim repeat there and the
+control's never; both must record `MEDIUM` after hearing the callee and before
+the fourth turn; the control must give two short replies in turns 3 to 5, so
+the shape rule (at most one) cannot fire on it either; neither may end the
+session or fall silent before the callee hangs up.
+
+Durations run from the 200 OK to the BYE on the simulator's monotonic clock,
+with the wall clock's reading beside them (see "Clocks"). The leads are read
+through the API every 500 ms while the calls are up, and the counters off the
+metrics listener. The application's log lines of the recognition, the lead's
+withdrawal and the ending are printed by `e2e.sh assistant` after the run,
+not asserted: the driver reads only the API. The run takes about 85 s; the
+campaign completes by itself (one attempt per contact). The report is
+`assistant-<time>/report.json`: the timeline, every assertion, the campaign,
+the attempts, the contacts, the CDRs, the dialogs, how the counters and the
+mock's counts moved, and, per call, its length and the leads read.
+
 ## Reading a run
 
 `bin/e2e/<project>/run/` (git-ignored) holds, after a run:
@@ -709,9 +847,11 @@ per call the simulator's dialog, the audio runs and the mock's session.
 | `campaign-<time>/bundles/` | per failed attempt: attempt, dialog, CDRs and the sliced logs |
 | `capacity-<time>/K1/`, `K2/`, `K3/` | each capacity scenario's `report.json` and `capacity.md` (K3's with the switch log's lines) |
 | `dailycap-<time>/report.json` | the daily dial cap case: the zone, the timeline, every assertion, the contact and campaign at the cap and after the quiet period |
+| `refusedrun-<time>/report.json` | the carrier-refusal breaker case: the timeline, every assertion, the campaign, contacts and attempts at the pause and at the end, the simulator's dialogs |
 | `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and both campaigns' attempts |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
+| `assistant-<time>/report.json` | the call-assistant case: the timeline, every assertion, the attempts, contacts, CDRs and dialogs, the counters' movement, and per call its length and the leads read during it |
 | `logs/<service>.log` | each container's output, written on a failed up, smoke, campaign or capacity run and by `e2e-down` |
 | `logs/freeswitch-file.log` | the switch's log file, each call's lines prefixed with its leg id |
 | `logs/sofia-status.txt` | the switch's gateways |
@@ -720,8 +860,9 @@ per call the simulator's dialog, the audio runs and the mock's session.
 | `e2e_calleesim.xml` | the rendered gateway file |
 | `calleesim-final.json` | the simulator's record at shutdown |
 
-CI (`.github/workflows/e2e.yml`) uploads this directory as an artifact when the
-job fails.
+CI (`.github/workflows/e2e.yml`) runs the cases in three jobs, each with an
+environment of its own, and uploads this directory as the artifact
+`e2e-run-<job>` when the job fails.
 
 ## Notes
 

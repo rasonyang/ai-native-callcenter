@@ -31,7 +31,7 @@ WHERE (sqlc.arg('phone_number')::text = '' OR c.phone_number = sqlc.arg('phone_n
        OR c.phone_number ILIKE '%' || sqlc.arg('q') || '%'
        OR c.name ILIKE '%' || sqlc.arg('q') || '%'
        OR c.company ILIKE '%' || sqlc.arg('q') || '%')
-ORDER BY c.updated_at DESC
+ORDER BY c.updated_at DESC, c.id DESC
 LIMIT sqlc.arg('page_limit') OFFSET sqlc.arg('page_offset');
 
 -- name: CountContacts :one

@@ -109,7 +109,7 @@ cdrs(call_id uuid pk, started_at, answered_at, ended_at,
      agent_ids uuid[], primary_agent_id uuid,
      ring_sec int, bot_sec int, queue_wait_sec int, talk_sec int, total_sec int,
      status varchar check in ('ANSWERED','NO_ANSWER','BUSY','FAILED'),
-     hangup_cause text,                                           -- FS Q.850 token (already SCREAMING_SNAKE upstream); platform tokens sit beside them: OVERFLOW, BOT_BRIDGE_UNCONFIRMED, SESSION_LIMIT, BOT_START_FAILED, MAX_CALL_DURATION (the switch ended the call at the deployment's maximum, #637)
+     hangup_cause text,                                           -- FS Q.850 token (already SCREAMING_SNAKE upstream); platform tokens sit beside them: OVERFLOW, BOT_BRIDGE_UNCONFIRMED, SESSION_LIMIT, SILENCE_LIMIT, BOT_START_FAILED, MAX_CALL_DURATION (the switch ended the call at the deployment's maximum, #637)
      missed_reason varchar null check in ('SHORT_ABANDONED','ABANDONED_RINGING','ABANDONED_WAITING',
                                           'AGENTS_DID_NOT_ANSWER','NO_AVAILABLE_AGENT'),
                                        -- amended 2026-08-25 (00023): OUT_OF_HOURS left the vocabulary.
@@ -299,7 +299,7 @@ webhook_subscriptions(…) / webhook_deliveries(…)                  -- 00026; 
 
 ## 3. CDR semantics (from cti-server, extended)
 
-`missed_reason` derived from recorded facts, precedence caller-phase-first — never parsed from cause strings. `bot_sec` / `queue_wait_sec` / `talk_sec` come from party-established and callcenter event timestamps (first-class AI/human split). `is_contained` = answered ∧ ended in bot leg ∧ no transfer ∧ no `SESSION_LIMIT` reason. `CALL_CDR` (SSE) emitted exactly once; the `cdrs` row is the ledger that also backs outbound idempotency.
+`missed_reason` derived from recorded facts, precedence caller-phase-first — never parsed from cause strings. `bot_sec` / `queue_wait_sec` / `talk_sec` come from party-established and callcenter event timestamps (first-class AI/human split). `is_contained` = answered ∧ ended in bot leg ∧ no transfer ∧ no `SESSION_LIMIT` reason and not hung up as `SILENCE_LIMIT` (the platform ended a call that neither side could be heard on, #798). `CALL_CDR` (SSE) emitted exactly once; the `cdrs` row is the ledger that also backs outbound idempotency.
 
 ## 4. The Lua contract (`luacc` views)
 

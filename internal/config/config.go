@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // AICC_TIME_ZONE resolves in an image with no zoneinfo
 	"unicode"
 	"unicode/utf8"
 
@@ -93,9 +95,14 @@ type Config struct {
 	// OverflowHold is how long an answered outbound call waits for a bot slot
 	// before it is hung up as OVERFLOW (AICC_OVERFLOW_HOLD). 0 waits not at all.
 	OverflowHold time.Duration
-	// TrunkBreakerCount is how many consecutive TRANSIENT or ORIGINATE_FAILED
-	// attempts pause a campaign as TRUNK_FAILURE (AICC_TRUNK_BREAKER_COUNT).
+	// TrunkBreakerCount is how many consecutive TRANSIENT, LINE_REJECTED or
+	// ORIGINATE_FAILED attempts pause a campaign as TRUNK_FAILURE
+	// (AICC_TRUNK_BREAKER_COUNT).
 	TrunkBreakerCount int
+	// CarrierRefusalBreakerCount is how many consecutive attempts the carrier
+	// refused as a number that does not exist or is badly formed pause a
+	// campaign as CARRIER_REFUSED_NUMBERS (AICC_CARRIER_REFUSAL_BREAKER_COUNT).
+	CarrierRefusalBreakerCount int
 	// ProviderBreakerCount is how many consecutive answered calls ending
 	// BOT_FAILED pause a campaign as PROVIDER_FAILURE
 	// (AICC_PROVIDER_BREAKER_COUNT).
@@ -129,6 +136,18 @@ type Config struct {
 	// before the flow gets NO_INPUT. Between 2s and 60s; there is no off.
 	BotNoInputTimeout time.Duration
 	botNoInputErr     error // a malformed value, refused by validate
+	// BotSilenceLimit is AICC_BOT_SILENCE_LIMIT: how long a call may run with
+	// neither side audible (no bot audio played, no caller speech, keypress or
+	// transcript) before the platform hangs it up as SILENCE_LIMIT (#798). The
+	// flow-independent bound under global.maxDurationSec. Longer than
+	// BotNoInputTimeout plus the slowest tool and shorter than
+	// BotMaxCallDuration; there is no off.
+	BotSilenceLimit    time.Duration
+	botSilenceLimitErr error // a malformed value, refused by validate
+	// isBotSilenceLimitSet says the value came from the environment. Only a
+	// set value is held under BotMaxCallDuration: the default follows the
+	// dead-air timeout, and a call's own maximum ends it first anyway.
+	isBotSilenceLimitSet bool
 	// BotMaxCallDuration is AICC_BOT_MAX_CALL_DURATION: the maximum for the
 	// part of a call a bot serves (#637). A flow's global.maxDurationSec may
 	// not exceed it: publishing one that sets 0 or more is refused, and a
@@ -211,6 +230,14 @@ type Config struct {
 	// DefaultCountryCode is the built-in 1, which aicc doctor checks against
 	// the do-not-call list (dnc_country_code).
 	IsDefaultCountryCodeSet bool
+	// TimeZone (AICC_TIME_ZONE) is the deployment's own time zone, one IANA
+	// name for every reader: the call-record export dates each call in it, and
+	// the listing names it so that a client turns a calendar day into the same
+	// window. UTC when unset. Never "Local", which would be the host's zone
+	// and differ between a container and a laptop. Nil only in a Config built
+	// by hand (tests), which reads as UTC (Location).
+	TimeZone    *time.Location
+	timeZoneErr error // an unknown name, refused by validate
 	// OutboundDialForm (AICC_OUTBOUND_DIAL_FORM) is how the campaign dialer
 	// writes a number to the trunk: E164 (default), E164_NO_PLUS or NATIONAL.
 	// The bot's take_message writes a callback number in it too.
@@ -248,6 +275,14 @@ type Config struct {
 	ProviderTokenPeriod      time.Duration
 	ProviderTokenLimitFrom   string
 	providerQuotaErrs        []error // malformed or conflicting settings, refused by validate
+	// ProviderDialTimeout is AICC_PROVIDER_DIAL_TIMEOUT: how long a call
+	// waits for the voice provider's session to open, the dial and upgrade
+	// and then the provider's confirmation, each (#240). Every bot call opens
+	// one while the caller waits for the greeting, so a longer budget is
+	// longer silence when the provider is slow; it is for a route that needs
+	// it, not a tuning knob. Between 1s and 15s; default 3s.
+	ProviderDialTimeout    time.Duration
+	providerDialTimeoutErr error // a malformed value, refused by validate
 
 	// IsTranscriptionEnabled turns live transcription of the human phase off
 	// entirely. Off by default: it is a new external dependency, a new
@@ -313,6 +348,32 @@ type Config struct {
 	// IsWrapUpDraftEnabled turns the AI draft of after-call work on or off
 	// when the text model is configured and live transcription is enabled.
 	IsWrapUpDraftEnabled bool
+	// IsLeadJudgeEnabled turns the judging of campaign leads on or off when
+	// the text model is configured (design 10 section 11.1): after a campaign
+	// call the bot handled alone ends with a lead LeadJudgeIntents lists, the
+	// model reads its transcript and its verdict decides the lead, and the
+	// call's webhook delivery waits for it. It needs the caller's words in the
+	// bot phase's transcript, so it is off too when
+	// AICC_PROVIDER_TRANSCRIBE_MODEL is "off"; it does not need live
+	// transcription of the human phase.
+	IsLeadJudgeEnabled bool
+	// LeadJudgeIntents (AICC_LEAD_JUDGE_INTENTS) are the declared leads the
+	// judge reads: HIGH, MEDIUM or both, in the order written. A call whose
+	// lead is not listed is finished as with the judge off. HIGH unless set.
+	LeadJudgeIntents    []string
+	leadJudgeIntentsErr error
+	// LeadJudgeMinDuration (AICC_LEAD_JUDGE_MIN_DURATION) is how long a
+	// campaign call the bot handled alone must have lasted, answer to end, to
+	// be judged whatever lead it declared, including none. Shorter calls are
+	// judged only for a declared lead LeadJudgeIntents lists. 20s unless set;
+	// 0 turns the rule off.
+	LeadJudgeMinDuration    time.Duration
+	leadJudgeMinDurationErr error
+	// LeadJudgeMaxConcurrent (AICC_LEAD_JUDGE_MAX_CONCURRENT) is the most
+	// text-model requests the judge has in flight; the rest wait in order
+	// inside their own deadline. 8 unless set, at least 1.
+	LeadJudgeMaxConcurrent    int
+	leadJudgeMaxConcurrentErr error
 
 	// Recordings. Backend FS keeps files where the switch wrote them;
 	// S3 uploads them to any S3-compatible store and clears the local spool.
@@ -436,6 +497,14 @@ func parseRange(raw string) (low, high int, err error) {
 	return low, high, nil
 }
 
+// The silence limit (AICC_BOT_SILENCE_LIMIT, #798): its default, and the time
+// a tool may take that the limit must clear on top of the dead-air timeout
+// (flow.MaxToolTimeoutMs; a test keeps the two equal).
+const (
+	DefaultBotSilenceLimit = 30 * time.Second
+	SilenceToolAllowance   = 10 * time.Second
+)
+
 // The dead-air timeout (AICC_BOT_NO_INPUT_TIMEOUT): its default and bounds.
 const (
 	DefaultBotNoInputTimeout = 8 * time.Second
@@ -459,6 +528,14 @@ const (
 	MaxAgentMaxCallDuration     = 86400 * time.Second
 )
 
+// The budget for opening a voice provider session
+// (AICC_PROVIDER_DIAL_TIMEOUT): its default and bounds.
+const (
+	DefaultProviderDialTimeout = 3 * time.Second
+	MinProviderDialTimeout     = 1 * time.Second
+	MaxProviderDialTimeout     = 15 * time.Second
+)
+
 // The text model (AICC_TEXT_LLM_*): its defaults and bounds.
 const (
 	DefaultTextLLMTimeout      = 20 * time.Second
@@ -478,6 +555,13 @@ func Load() (Config, error) {
 	if !isNoInputSet {
 		noInput = DefaultBotNoInputTimeout
 	}
+	silenceLimit, isSilenceLimitSet, silenceLimitErr := envDurationIfSet("AICC_BOT_SILENCE_LIMIT")
+	if !isSilenceLimitSet {
+		// Unset, the limit keeps the default's margin over a longer dead-air
+		// timeout, so a deployment that raised only that one still starts.
+		silenceLimit = max(DefaultBotSilenceLimit,
+			noInput+DefaultBotSilenceLimit-DefaultBotNoInputTimeout)
+	}
 	botMaxCall, isBotMaxCallSet, botMaxCallErr := envDurationIfSet("AICC_BOT_MAX_CALL_DURATION")
 	if !isBotMaxCallSet {
 		botMaxCall = DefaultBotMaxCallDuration
@@ -486,6 +570,10 @@ func Load() (Config, error) {
 	if !isAgentMaxCallSet {
 		agentMaxCall = DefaultAgentMaxCallDuration
 	}
+	providerDial, isProviderDialSet, providerDialErr := envDurationIfSet("AICC_PROVIDER_DIAL_TIMEOUT")
+	if !isProviderDialSet {
+		providerDial = DefaultProviderDialTimeout
+	}
 	ringTimeout, isRingSet, ringErr := envDurationIfSet("AICC_OUTBOUND_RING_TIMEOUT")
 	if !isRingSet {
 		ringTimeout = DefaultOutboundRingTimeout
@@ -493,6 +581,10 @@ func Load() (Config, error) {
 	dialForm, dialFormErr := phonenum.ParseDialForm(env("AICC_OUTBOUND_DIAL_FORM", ""))
 	outboundHeaders, outboundHeadersErr := ParseOutboundSIPHeaders(env(outboundHeadersVar, ""))
 	outboundHours, outboundHoursErr := ParseOutboundHours(env("AICC_OUTBOUND_HOURS", DefaultOutboundHours))
+	timeZone, timeZoneErr := ParseTimeZone(env("AICC_TIME_ZONE", DefaultTimeZone))
+	leadJudgeIntents, leadJudgeIntentsErr := ParseLeadJudgeIntents(env("AICC_LEAD_JUDGE_INTENTS", DefaultLeadJudgeIntents))
+	leadJudgeMinDuration, leadJudgeMinDurationErr := ParseLeadJudgeMinDuration(env("AICC_LEAD_JUDGE_MIN_DURATION", DefaultLeadJudgeMinDuration))
+	leadJudgeMaxConcurrent, leadJudgeMaxConcurrentErr := ParseLeadJudgeMaxConcurrent(env("AICC_LEAD_JUDGE_MAX_CONCURRENT", DefaultLeadJudgeMaxConcurrent))
 	sessionLimit, sessionPeriod, sessionFrom, sessionErrs := envProviderLimit("SESSION")
 	tokenLimit, tokenPeriod, tokenFrom, tokenErrs := envProviderLimit("TOKEN")
 	c := Config{
@@ -519,6 +611,7 @@ func Load() (Config, error) {
 		OverflowStopRate:                envFloat("AICC_OVERFLOW_STOP_RATE", DefaultOverflowStopRate),
 		OverflowHold:                    envDuration("AICC_OVERFLOW_HOLD", DefaultOverflowHold),
 		TrunkBreakerCount:               envInt("AICC_TRUNK_BREAKER_COUNT", DefaultTrunkBreakerCount),
+		CarrierRefusalBreakerCount:      envInt("AICC_CARRIER_REFUSAL_BREAKER_COUNT", DefaultCarrierRefusalBreakerCount),
 		ProviderBreakerCount:            envInt("AICC_PROVIDER_BREAKER_COUNT", DefaultProviderBreakerCount),
 		OutboundMaxRinging:              envInt("AICC_OUTBOUND_MAX_RINGING", DefaultOutboundMaxRinging),
 		CampaignFrequencyWindow:         envDuration("AICC_CAMPAIGN_FREQUENCY_WINDOW", DefaultCampaignFrequencyWindow),
@@ -531,6 +624,9 @@ func Load() (Config, error) {
 		BotNoInputTimeout:               noInput,
 		botNoInputErr:                   noInputErr,
 		BotMaxCallDuration:              botMaxCall,
+		BotSilenceLimit:                 silenceLimit,
+		botSilenceLimitErr:              silenceLimitErr,
+		isBotSilenceLimitSet:            isSilenceLimitSet,
 		botMaxCallDurationErr:           botMaxCallErr,
 		AgentMaxCallDuration:            agentMaxCall,
 		agentMaxCallDurationErr:         agentMaxCallErr,
@@ -553,6 +649,13 @@ func Load() (Config, error) {
 		TextLLMTimeout:                envDuration("AICC_TEXT_LLM_TIMEOUT", DefaultTextLLMTimeout),
 		TextLLMContextChars:           envInt("AICC_TEXT_LLM_CONTEXT_CHARS", DefaultTextLLMContextChars),
 		IsWrapUpDraftEnabled:          envBool("AICC_WRAPUP_DRAFT_ENABLED", true),
+		IsLeadJudgeEnabled:            envBool("AICC_LEAD_JUDGE_ENABLED", true),
+		LeadJudgeIntents:              leadJudgeIntents,
+		leadJudgeIntentsErr:           leadJudgeIntentsErr,
+		LeadJudgeMinDuration:          leadJudgeMinDuration,
+		leadJudgeMinDurationErr:       leadJudgeMinDurationErr,
+		LeadJudgeMaxConcurrent:        leadJudgeMaxConcurrent,
+		leadJudgeMaxConcurrentErr:     leadJudgeMaxConcurrentErr,
 		IsPostCallTranscribeEnabled:   envBool("AICC_POSTCALL_TRANSCRIBE_ENABLED", false),
 		PostCallTranscribeEndpoint:    env("AICC_POSTCALL_TRANSCRIBE_ENDPOINT", ""),
 		PostCallTranscribeModel:       env("AICC_POSTCALL_TRANSCRIBE_MODEL", "qwen-audio-3.1-asr-flash"),
@@ -571,6 +674,8 @@ func Load() (Config, error) {
 		ProviderTokenPeriod:           tokenPeriod,
 		ProviderTokenLimitFrom:        tokenFrom,
 		providerQuotaErrs:             append(sessionErrs, tokenErrs...),
+		ProviderDialTimeout:           providerDial,
+		providerDialTimeoutErr:        providerDialErr,
 		IsBotEchoSuppressionEnabled:   envBool("AICC_BOT_ECHO_SUPPRESS", false),
 		OutboundEndpoint:              env("AICC_OUTBOUND_ENDPOINT", ""),
 		OutboundRingTimeout:           ringTimeout,
@@ -582,6 +687,8 @@ func Load() (Config, error) {
 		OutboundCallerID:              env("AICC_OUTBOUND_CLID", ""),
 		DefaultCountryCode:            env("AICC_DEFAULT_COUNTRY_CODE", "1"),
 		IsDefaultCountryCodeSet:       env("AICC_DEFAULT_COUNTRY_CODE", "") != "",
+		TimeZone:                      timeZone,
+		timeZoneErr:                   timeZoneErr,
 		OutboundDialForm:              dialForm,
 		outboundDialFormErr:           dialFormErr,
 		RecordingBackend:              env("AICC_RECORDING_BACKEND", "FS"),
@@ -763,6 +870,10 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf(
 			"AICC_TRUNK_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.TrunkBreakerCount))
 	}
+	if c.CarrierRefusalBreakerCount < 1 || c.CarrierRefusalBreakerCount > MaxBreakerCount {
+		errs = append(errs, fmt.Errorf(
+			"AICC_CARRIER_REFUSAL_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.CarrierRefusalBreakerCount))
+	}
 	if c.ProviderBreakerCount < 1 || c.ProviderBreakerCount > MaxBreakerCount {
 		errs = append(errs, fmt.Errorf(
 			"AICC_PROVIDER_BREAKER_COUNT must be between 1 and %d, got %d", MaxBreakerCount, c.ProviderBreakerCount))
@@ -808,6 +919,21 @@ func (c Config) validate() error {
 	if err := ValidateDefaultCountryCode(c.DefaultCountryCode); err != nil {
 		errs = append(errs, err)
 	}
+	if c.timeZoneErr != nil {
+		errs = append(errs, c.timeZoneErr)
+	}
+	// Refused whether or not the judge is on: a list that does not parse must
+	// not fall back to the default, or a deployment that meant to judge MEDIUM
+	// too would judge HIGH alone with nothing to say so.
+	if c.leadJudgeIntentsErr != nil {
+		errs = append(errs, c.leadJudgeIntentsErr)
+	}
+	if c.leadJudgeMinDurationErr != nil {
+		errs = append(errs, c.leadJudgeMinDurationErr)
+	}
+	if c.leadJudgeMaxConcurrentErr != nil {
+		errs = append(errs, c.leadJudgeMaxConcurrentErr)
+	}
 	if c.outboundDialFormErr != nil {
 		errs = append(errs, c.outboundDialFormErr)
 	}
@@ -817,12 +943,30 @@ func (c Config) validate() error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, c.providerQuotaErrs...)
+	if c.providerDialTimeoutErr != nil {
+		errs = append(errs, c.providerDialTimeoutErr)
+	} else if c.ProviderDialTimeout < MinProviderDialTimeout || c.ProviderDialTimeout > MaxProviderDialTimeout {
+		errs = append(errs, fmt.Errorf(
+			"AICC_PROVIDER_DIAL_TIMEOUT must be between %ds and %ds, got %s",
+			int(MinProviderDialTimeout.Seconds()), int(MaxProviderDialTimeout.Seconds()), c.ProviderDialTimeout))
+	}
 	if c.botNoInputErr != nil {
 		errs = append(errs, c.botNoInputErr)
 	} else if c.BotNoInputTimeout < MinBotNoInputTimeout || c.BotNoInputTimeout > MaxBotNoInputTimeout {
 		errs = append(errs, fmt.Errorf(
 			"AICC_BOT_NO_INPUT_TIMEOUT must be between %ds and %ds, got %s",
 			int(MinBotNoInputTimeout.Seconds()), int(MaxBotNoInputTimeout.Seconds()), c.BotNoInputTimeout))
+	}
+	if c.botSilenceLimitErr != nil {
+		errs = append(errs, c.botSilenceLimitErr)
+	} else if floor := c.BotNoInputTimeout + SilenceToolAllowance; c.BotSilenceLimit <= floor {
+		errs = append(errs, fmt.Errorf(
+			"AICC_BOT_SILENCE_LIMIT must be longer than AICC_BOT_NO_INPUT_TIMEOUT plus the slowest tool (%s), got %s",
+			floor, c.BotSilenceLimit))
+	} else if c.isBotSilenceLimitSet && c.BotSilenceLimit >= c.BotMaxCallDuration {
+		errs = append(errs, fmt.Errorf(
+			"AICC_BOT_SILENCE_LIMIT must be shorter than AICC_BOT_MAX_CALL_DURATION (%s), got %s",
+			c.BotMaxCallDuration, c.BotSilenceLimit))
 	}
 	if c.botMaxCallDurationErr != nil {
 		errs = append(errs, c.botMaxCallDurationErr)
@@ -919,7 +1063,10 @@ const (
 const (
 	DefaultTrunkBreakerCount    = 20
 	DefaultProviderBreakerCount = 5
-	MaxBreakerCount             = 1000
+	// DefaultCarrierRefusalBreakerCount is the run of carrier refusals of the
+	// number that pauses a campaign (#804).
+	DefaultCarrierRefusalBreakerCount = 20
+	MaxBreakerCount                   = 1000
 )
 
 // The dialer's own limits. 100 ringing legs is what one trunk is commonly
@@ -1116,6 +1263,107 @@ func (c Config) TranscribeProviderName() string {
 		return c.TranscribeProvider
 	}
 	return c.Provider
+}
+
+// DefaultLeadJudgeIntents is AICC_LEAD_JUDGE_INTENTS when it is unset: the
+// judge reads HIGH leads alone. HIGH,MEDIUM is what v0.9.2 judged.
+const DefaultLeadJudgeIntents = "HIGH"
+
+// LeadJudgeableIntents are the values AICC_LEAD_JUDGE_INTENTS accepts: the
+// declared leads a text model can read at all. They mirror campaign.LeadHigh
+// and campaign.LeadMedium (campaign.IsLeadJudgeable); config does not import
+// campaign.
+func LeadJudgeableIntents() []string { return []string{"HIGH", "MEDIUM"} }
+
+// ParseLeadJudgeIntents reads AICC_LEAD_JUDGE_INTENTS: a comma-separated list
+// of HIGH and MEDIUM, each at most once, written in capitals as the API writes
+// a lead intent. Whitespace around an item is ignored and the order written is
+// kept. A list with no item, an empty item (a leading, trailing or doubled
+// comma), an unknown value and a repeated one are each an error: the judge is
+// turned off with AICC_LEAD_JUDGE_ENABLED=false, not with an empty list.
+func ParseLeadJudgeIntents(raw string) ([]string, error) {
+	const name = "AICC_LEAD_JUDGE_INTENTS"
+	accepted := LeadJudgeableIntents()
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("%s must list HIGH, MEDIUM or both, got %q; "+
+			"AICC_LEAD_JUDGE_ENABLED=false turns the judge off", name, raw)
+	}
+	var out []string
+	for item := range strings.SplitSeq(raw, ",") {
+		item = strings.TrimSpace(item)
+		switch {
+		case item == "":
+			return nil, fmt.Errorf("%s has an empty item in %q (a leading, trailing or doubled comma)", name, raw)
+		case !slices.Contains(accepted, item):
+			return nil, fmt.Errorf("%s must list HIGH, MEDIUM or both, got %q in %q", name, item, raw)
+		case slices.Contains(out, item):
+			return nil, fmt.Errorf("%s names %s twice in %q", name, item, raw)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// DefaultLeadJudgeMinDuration is AICC_LEAD_JUDGE_MIN_DURATION when it is
+// unset: a campaign call the bot handled alone that lasted 20 seconds or more
+// is judged whatever lead it declared.
+const DefaultLeadJudgeMinDuration = "20s"
+
+// DefaultLeadJudgeMaxConcurrent is AICC_LEAD_JUDGE_MAX_CONCURRENT when it is
+// unset.
+const DefaultLeadJudgeMaxConcurrent = "8"
+
+// ParseLeadJudgeMinDuration reads AICC_LEAD_JUDGE_MIN_DURATION: a Go duration,
+// 0 for the rule off. A negative value and anything that is not a duration are
+// errors, so a typo never falls back to the default behind the operator's back.
+func ParseLeadJudgeMinDuration(raw string) (time.Duration, error) {
+	const name = "AICC_LEAD_JUDGE_MIN_DURATION"
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a duration; use 0 to turn the rule off, or a Go duration such as 20s", name, raw)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%s=%q is negative; use 0 to turn the rule off, or a Go duration such as 20s", name, raw)
+	}
+	return d, nil
+}
+
+// ParseLeadJudgeMaxConcurrent reads AICC_LEAD_JUDGE_MAX_CONCURRENT: a whole
+// number of at least 1.
+func ParseLeadJudgeMaxConcurrent(raw string) (int, error) {
+	const name = "AICC_LEAD_JUDGE_MAX_CONCURRENT"
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s=%q is not a whole number of at least 1", name, raw)
+	}
+	return n, nil
+}
+
+// DefaultTimeZone is AICC_TIME_ZONE when it is unset.
+const DefaultTimeZone = "UTC"
+
+// ParseTimeZone resolves AICC_TIME_ZONE, an IANA time zone name such as
+// Asia/Shanghai. "Local" is refused: it names whatever zone the host happens
+// to be in, which is not a setting. The zone database is compiled in
+// (time/tzdata), so a name resolves in a container that ships none.
+func ParseTimeZone(name string) (*time.Location, error) {
+	if name == "Local" {
+		return nil, errors.New(`AICC_TIME_ZONE must be an IANA time zone name such as Asia/Shanghai or UTC, got "Local"`)
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("AICC_TIME_ZONE must be an IANA time zone name such as Asia/Shanghai or UTC, got %q", name)
+	}
+	return loc, nil
+}
+
+// Location is the deployment's time zone (TimeZone), UTC when none was
+// loaded.
+func (c Config) Location() *time.Location {
+	if c.TimeZone == nil {
+		return time.UTC
+	}
+	return c.TimeZone
 }
 
 // ValidateDefaultCountryCode accepts empty (unset) or 1 to 3 ASCII digits with

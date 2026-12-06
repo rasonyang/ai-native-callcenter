@@ -200,6 +200,16 @@ export interface FlowGlobal {
    */
   isCallerFirst?: boolean
   /**
+   * Says the entry phase's announce, the opening line, carries what the caller
+   * must hear before an interest can be recorded: the offer itself, not only a
+   * greeting. A tool call that would record a HIGH or MEDIUM lead is then
+   * refused until the caller has heard the opening, or its replay, to its
+   * final clause; the opening is said again at most twice per call, then the
+   * bot is told to close the call. Requires an announce on the entry phase.
+   * Unset is off.
+   */
+  isOfferInOpening?: boolean
+  /**
    * The words of the wait line a caller hears when an HTTP tool has not
    * returned a second after it started and nothing else is playing. Said as
    * written; must be a statement, never a question. A language left empty
@@ -351,6 +361,92 @@ export function locateNodes(text: string, ids: string[]): Record<string, [number
     }
   }
   return found
+}
+
+/**
+ * Where one value sits in the text, found by following `path` (object keys
+ * and array indexes) through the document as written. It reveals a transition
+ * rule: the path is `['nodes', id, 'transitions', n]`, or one under `global`.
+ * The range of an object member starts at its key, as locateNodes's does, so
+ * `['global', 'closingTarget']` is `"closingTarget": "farewell"`.
+ *
+ * Like locateNodes it reads the author's text, so formatting, key order and
+ * braces inside strings do not matter. It expects valid JSON: the route calls
+ * it only when the text parsed, and on anything else the result is unspecified.
+ * Returns null when the path is not in the document. With a repeated key the
+ * last one wins, as in JSON.parse.
+ */
+export function locateTransition(text: string, path: (string | number)[]): [number, number] | null {
+  let i = 0
+  const skipSpace = () => {
+    while (i < text.length && /\s/.test(text[i])) i++
+  }
+  const readString = () => {
+    const start = i
+    i++
+    while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1
+    i++
+    return text.slice(start, i)
+  }
+  const skipValue = () => {
+    skipSpace()
+    const first = text[i]
+    if (first === '"') {
+      readString()
+    } else if (first === '{' || first === '[') {
+      let depth = 0
+      do {
+        const char = text[i]
+        if (char === '"') {
+          readString()
+          continue
+        }
+        if (char === '{' || char === '[') depth++
+        else if (char === '}' || char === ']') depth--
+        i++
+      } while (depth > 0 && i < text.length)
+    } else {
+      while (i < text.length && !/[\s,}\]]/.test(text[i])) i++
+    }
+  }
+  // Moves past the value at i; `level` is how far along `path` it sits. The
+  // value at the end of the path is the one whose range is returned.
+  const walk = (level: number, from?: number): [number, number] | null => {
+    skipSpace()
+    const start = from ?? i
+    if (level === path.length) {
+      skipValue()
+      return [start, i]
+    }
+    const open = text[i]
+    if (open !== '{' && open !== '[') {
+      skipValue()
+      return null
+    }
+    const close = open === '{' ? '}' : ']'
+    let found: [number, number] | null = null
+    let index = 0
+    i++
+    for (skipSpace(); i < text.length && text[i] !== close; skipSpace()) {
+      let key: string | number = index++
+      const memberStart = i
+      if (open === '{') {
+        key = JSON.parse(readString()) as string
+        skipSpace()
+        i++ // the colon
+      }
+      if (key === path[level]) {
+        found = walk(level + 1, memberStart) ?? found
+      } else {
+        skipValue()
+      }
+      skipSpace()
+      if (text[i] === ',') i++
+    }
+    i++
+    return found
+  }
+  return walk(0)
 }
 
 function escapeRegExp(value: string): string {

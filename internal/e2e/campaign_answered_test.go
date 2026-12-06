@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -37,18 +38,29 @@ func TestProviderScenarioFileCoversEveryScriptedCase(t *testing.T) {
 			scripted++
 		}
 	}
-	if scripted != 1 {
-		t.Fatalf("%d scripted cases, want 1 (C01)", scripted)
+	if scripted != 3 {
+		t.Fatalf("%d scripted cases, want 3 (C01, C13, C14)", scripted)
 	}
 }
 
 func TestProviderScenarioRefusals(t *testing.T) {
 	flow := []byte(`{"initialNode":"a","nodes":{"a":{"instruction":{"en":"x E2E script: {slots.userData.e2eScript}.","zh":"y E2E script: {slots.userData.e2eScript}."}}}}`)
+	// C13 and C14 are the machine-answered cases (issue #664): each says its
+	// machine line after the opening.
+	machines := `
+		{"name":"voicemail","instructionsContain":"E2E script: C13_MACHINE_VOICEMAIL.","steps":[
+			{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Please leave a message after the tone."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"NONE","notes":"e2e C13: machine: voicemail"}},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+		{"name":"lead then assistant","instructionsContain":"E2E script: C14_LEAD_BEFORE_MACHINE.","steps":[
+			{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Yes, call me back."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C14: the customer asked to be called back"}},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"HEAR","text":"Hi, the person you're calling is using a screening service."},{"op":"END_SESSION"}]},`
 	good := `{"scripts":[
 		{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 			{"op":"HEAR","text":"Yes, call me back."},
 			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + machines + `
 		{"name":"default","steps":[{"op":"SPEAK","durationSec":1}]}]}`
 	for name, tc := range map[string]struct {
 		scenario, flow string
@@ -58,16 +70,24 @@ func TestProviderScenarioRefusals(t *testing.T) {
 		"no marker in flow": {good, `{"initialNode":"a","nodes":{"a":{"instruction":{"en":"x","zh":"y"}}}}`, "entry instruction"},
 		"no default": {`{"scripts":[{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]}]}`, string(flow), "default script"},
+			{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + strings.TrimSuffix(strings.TrimSpace(machines), ",") + `]}`, string(flow), "default script"},
 		"default calls a tool": {`{"scripts":[
 			{"name":"lead","instructionsContain":"E2E script: C01_LEAD_HIGH.","steps":[
 				{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01: the customer asked to be called back"}},
-				{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},
+				{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}]},` + machines + `
 			{"name":"default","steps":[{"op":"SPEAK","durationSec":1},{"op":"CALL_TOOL","toolName":"hangup"}]}]}`, string(flow), "neither call a tool"},
 		"wrong notes": {strings.Replace(good, "asked to be called back", "said no", 1), string(flow), "does not record_lead"},
 		"never ends":  {strings.Replace(good, `{"op":"AWAIT_TOOL_RESULT"},{"op":"END_SESSION"}`, `{"op":"AWAIT_TOOL_RESULT"}`, 1), string(flow), "must end the call"},
 		// The platform refuses a HIGH lead the callee's words do not back (#612).
 		"hears nothing": {strings.Replace(good, `{"op":"HEAR","text":"Yes, call me back."},`, `{"op":"SPEAK","durationSec":1},`, 1), string(flow), "without hearing the callee"},
+		// The bot marks a machine by the callee's words (#664): a case that
+		// expects a mark must hear its kind's line, after the opening, and a
+		// case that expects none must hear no machine line.
+		"no machine line":                 {strings.Replace(good, `{"op":"HEAR","text":"Please leave a message after the tone."},`, ``, 1), string(flow), "never says the VOICEMAIL line"},
+		"machine line before the opening": {strings.Replace(good, `{"op":"SPEAK","durationSec":1},{"op":"HEAR","text":"Please leave`, `{"op":"HEAR","text":"Please leave`, 1), string(flow), "must speak the opening before the VOICEMAIL line"},
+		"a machine line the case does not expect": {strings.Replace(good, `{"op":"HEAR","text":"Yes, call me back."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01`, `{"op":"HEAR","text":"Yes, call me back."},{"op":"HEAR","text":"Please leave a message after the tone."},
+			{"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"HIGH","notes":"e2e C01`, 1), string(flow), "C01: script \"lead\" says the VOICEMAIL line"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sc, err := mockprovider.ParseScenario([]byte(tc.scenario))
@@ -176,7 +196,8 @@ func fakeRun(t *testing.T, form phonenum.DialForm) *RunView {
 	busy, answered := api.CampaignOutcome("BUSY"), api.CampaignOutcome("ANSWERED")
 	attempt := func(o *api.CampaignOutcome) api.CampaignAttempt {
 		end := base.Add(time.Minute)
-		return api.CampaignAttempt{ID: uuid.Must(uuid.NewV7()), CallID: uuid.Must(uuid.NewV7()), State: attemptFinished, Outcome: o, FinishedAt: &end}
+		return api.CampaignAttempt{ID: uuid.Must(uuid.NewV7()), CallID: uuid.Must(uuid.NewV7()), State: attemptFinished, Outcome: o,
+			StartedAt: base, FinishedAt: &end}
 	}
 	a03 := []api.CampaignAttempt{attempt(&busy), attempt(&busy)}
 	a04 := []api.CampaignAttempt{attempt(&busy), attempt(&answered)}
@@ -222,6 +243,7 @@ func TestInvariantsHoldOnAConsistentRun(t *testing.T) {
 		for name, check := range map[string]func(context.Context, *RunView, *Checks){
 			"sessions": CheckProviderSessions, "no-invite-after-answer": CheckNoInviteAfterAnswer,
 			"capacity": CheckCapacityReleased, "finished-once": CheckAttemptsFinishedOnce,
+			"finished-not-before-started": CheckFinishedNotBeforeStarted,
 		} {
 			if c := run(check, fakeRun(t, form)); c.Failed() || len(c.checks) == 0 {
 				t.Errorf("%s: %d checks, failures %v", name, len(c.checks), c.failures)
@@ -299,6 +321,48 @@ func TestFinishedOnceInvariantFails(t *testing.T) {
 		v.Regions[0].Contacts[1].Attempts[1].State = "DIALING"
 		if c := run(CheckAttemptsFinishedOnce, v); !c.Failed() {
 			t.Error("an unfinished attempt passed")
+		}
+	})
+}
+
+// An attempt's startedAt is the dialer's clock and its finishedAt the
+// switch's (issue #704): C12's line refusal, ended sooner than the switch's
+// clock was behind, read as ending 51 ms before it began.
+func TestFinishedNotBeforeStartedInvariant(t *testing.T) {
+	forEachForm(t, func(t *testing.T, form phonenum.DialForm) {
+		v := fakeRun(t, form)
+		a := &v.Regions[0].Contacts[1].Attempts[0]
+		early := a.StartedAt.Add(-51 * time.Millisecond)
+		a.FinishedAt = &early
+		c := run(CheckFinishedNotBeforeStarted, v)
+		if !c.Failed() {
+			t.Fatal("an attempt that finished before it started passed")
+		}
+		if want := fmt.Sprintf("%s %s attempt 1 (%s): finished", v.Regions[0].Region.Code, v.Regions[0].Contacts[1].Case.ID, a.CallID); !strings.Contains(c.failures[0], want) {
+			t.Errorf("the failure %q does not name the attempt (%q)", c.failures[0], want)
+		}
+
+		// The store's clamp: an end at the start itself holds.
+		v = fakeRun(t, form)
+		a = &v.Regions[0].Contacts[1].Attempts[0]
+		at := a.StartedAt
+		a.FinishedAt = &at
+		if c := run(CheckFinishedNotBeforeStarted, v); c.Failed() {
+			t.Errorf("an attempt that finished as it started failed: %v", c.failures)
+		}
+
+		// An attempt with no end is not this check's; one with none at all fails.
+		v = fakeRun(t, form)
+		v.Regions[0].Contacts[1].Attempts[1].State = "DIALING"
+		v.Regions[0].Contacts[1].Attempts[1].FinishedAt = nil
+		if c := run(CheckFinishedNotBeforeStarted, v); c.Failed() {
+			t.Errorf("an attempt still DIALING failed the check: %v", c.failures)
+		}
+		for i := range v.Regions[0].Contacts {
+			v.Regions[0].Contacts[i].Attempts = nil
+		}
+		if c := run(CheckFinishedNotBeforeStarted, v); !c.Failed() {
+			t.Error("a run with no finished attempt passed")
 		}
 	})
 }

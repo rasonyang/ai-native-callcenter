@@ -69,6 +69,7 @@ type campaignPlan struct {
 	low           int
 	none          int
 	noLead        int // answered, no lead recorded
+	machine       int // answered by a machine the bot marked, no lead recorded
 	botFailed     int
 	overflow      int
 	invalid       int
@@ -129,13 +130,13 @@ func openSummarySeed(t *testing.T) *summarySeed {
 
 	plans := []campaignPlan{
 		{high: 30, highBotFailed: 3, said: 20, skips: 20, skipSource: DNCSourceManual,
-			medium: 50, low: 70, none: 100, noLead: 60, botFailed: 112, overflow: 46, invalid: 30,
+			medium: 50, low: 70, none: 100, noLead: 60, machine: 25, botFailed: 112, overflow: 46, invalid: 30,
 			exhausted: 100, pending: 150, inFlight: 2},
 		{high: 30, highBotFailed: 4, said: 10, skips: 20, skipSource: DNCSourceImport, midCall: 3,
-			medium: 45, low: 75, none: 95, noLead: 55, botFailed: 113, overflow: 45, invalid: 25,
+			medium: 45, low: 75, none: 95, noLead: 55, machine: 24, botFailed: 113, overflow: 45, invalid: 25,
 			exhausted: 105, pending: 150, inFlight: 2},
 		{high: 30, highBotFailed: 2, said: 10, skips: 20,
-			medium: 55, low: 65, none: 105, noLead: 65, botFailed: 110, overflow: 44, invalid: 35,
+			medium: 55, low: 65, none: 105, noLead: 65, machine: 26, botFailed: 110, overflow: 44, invalid: 35,
 			exhausted: 95, pending: 145, inFlight: 1},
 	}
 	for i, p := range plans {
@@ -175,8 +176,8 @@ func pick[T any](r *rand.Rand, choices []T, weights []int) T {
 var (
 	reachedRetries = []campaign.Outcome{campaign.OutcomeNoAnswer, campaign.OutcomeBusy, campaign.OutcomeRejected, campaign.OutcomeUnknown}
 	reachedWeights = []int{60, 27, 10, 3}
-	systemRetries  = []campaign.Outcome{campaign.OutcomeTransient, campaign.OutcomeOriginateFailed}
-	systemWeights  = []int{65, 35}
+	systemRetries  = []campaign.Outcome{campaign.OutcomeTransient, campaign.OutcomeLineRejected, campaign.OutcomeOriginateFailed}
+	systemWeights  = []int{55, 10, 35}
 )
 
 // retries are the attempts that came to nothing before a contact's last: rings
@@ -202,11 +203,13 @@ func (s *summarySeed) someRetries() []campaign.Outcome {
 }
 
 var outcomeCause = map[campaign.Outcome]string{
-	campaign.OutcomeAnswered: "NORMAL_CLEARING", campaign.OutcomeBotFailed: "BOT_START_FAILED",
-	campaign.OutcomeOverflow: "OVERFLOW", campaign.OutcomeNoAnswer: "NO_ANSWER", campaign.OutcomeBusy: "USER_BUSY",
+	campaign.OutcomeAnswered: "NORMAL_CLEARING", campaign.OutcomeMachineAnswered: "NORMAL_CLEARING",
+	campaign.OutcomeBotFailed: "BOT_START_FAILED",
+	campaign.OutcomeOverflow:  "OVERFLOW", campaign.OutcomeNoAnswer: "NO_ANSWER", campaign.OutcomeBusy: "USER_BUSY",
 	campaign.OutcomeRejected: "CALL_REJECTED", campaign.OutcomeUnknown: "CHANNEL_VANISHED",
-	campaign.OutcomeTransient: "NORMAL_TEMPORARY_FAILURE", campaign.OutcomeOriginateFailed: "GATEWAY_DOWN",
-	campaign.OutcomeInvalidNumber: "UNALLOCATED_NUMBER", campaign.OutcomeDNCSkipped: "NUMBER_ON_DNC",
+	campaign.OutcomeTransient: "NORMAL_TEMPORARY_FAILURE", campaign.OutcomeLineRejected: "CALL_REJECTED",
+	campaign.OutcomeOriginateFailed: "GATEWAY_DOWN", campaign.OutcomeInvalidNumber: "UNALLOCATED_NUMBER",
+	campaign.OutcomeDNCSkipped: "NUMBER_ON_DNC",
 }
 
 // leadNotes are what the bot writes for each intent: synthetic sentences.
@@ -237,8 +240,12 @@ func (s *summarySeed) attempt(t *testing.T, w *summaryTally, ct seedContact, out
 	if campaign.IsAnsweredOutcome(out) {
 		talk = 20 + s.rng.IntN(280)
 	}
+	status := 0
+	if out == campaign.OutcomeLineRejected {
+		status = 402 // the line out of credit
+	}
 	if _, err := s.attempts.Finish(ctx, a.CallID, campaign.Ending{
-		Outcome: out, HangupCause: outcomeCause[out], TalkSec: talk, EndedAt: at.Add(40 * time.Second),
+		Outcome: out, HangupCause: outcomeCause[out], SIPStatus: status, TalkSec: talk, EndedAt: at.Add(40 * time.Second),
 	}); err != nil {
 		t.Fatalf("finish %s %s: %v", ct.number, out, err)
 	}
@@ -340,8 +347,8 @@ func (s *summarySeed) run(t *testing.T, index int, didID, queueID uuid.UUID, p c
 		outcome campaign.Outcome
 		n       int
 	}{
-		{campaign.OutcomeAnswered, p.noLead}, {campaign.OutcomeBotFailed, p.botFailed},
-		{campaign.OutcomeOverflow, p.overflow},
+		{campaign.OutcomeAnswered, p.noLead}, {campaign.OutcomeMachineAnswered, p.machine},
+		{campaign.OutcomeBotFailed, p.botFailed}, {campaign.OutcomeOverflow, p.overflow},
 	} {
 		for _, ct := range take(ending.n) {
 			s.history(t, w, ct, s.someRetries(), ending.outcome, "")

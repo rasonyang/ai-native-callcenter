@@ -260,28 +260,53 @@
     },
     {
       "name": "a customer who never engages is closed by the engine and leaves no lead",
-      "description": "Three NO_INPUTs reach closingTarget. Nothing was concluded, so the lead stays unrecorded, which is not NONE.",
+      "description": "The flow's NO_INPUT rule in global.transitions closes the call at the first silence, with the closing line said as written and no prompt before it. Nothing was concluded, so the lead stays unrecorded, which is not NONE.",
       "lang": "en",
       "isCampaign": true,
       "caller": "18688886666",
       "steps": [
-        {"noInput": true},
-        {"noInput": true},
-        {"noInput": true, "expect": {"phase": "finish"}}
+        {"noInput": true, "expect": {"phase": "finish", "announce": "Thank you for your time, and sorry for the interruption. Have a good day, goodbye."}}
       ],
       "expect": {"path": ["talk", "finish"], "ending": "none", "lead": {"isUnrecorded": true}}
     },
     {
       "name": "没有应答的客户由引擎结束通话,不产生记录",
+      "description": "流程 global.transitions 里的 NO_INPUT 规则在第一次沉默时结束通话,结束语照原文说出,之前不再追问。没有得出任何结论,所以不产生记录,这不等于 NONE。",
       "lang": "zh",
       "isCampaign": true,
       "caller": "18688886666",
       "steps": [
-        {"noInput": true},
-        {"noInput": true},
+        {"noInput": true, "expect": {"phase": "finish", "announce": "感谢您的时间,打扰了,祝您生活愉快,再见。"}}
+      ],
+      "expect": {"path": ["talk", "finish"], "ending": "none", "lead": {"isUnrecorded": true}}
+    },
+    {
+      "name": "a customer who goes silent after their stance is recorded is closed and keeps the lead",
+      "description": "The limit applies mid-conversation too: the first silence after the confirming question closes the call, with no prompt before the closing line. The lead recorded before it stands.",
+      "lang": "en",
+      "isCampaign": true,
+      "caller": "18688886666",
+      "steps": [
+        {"say": "Yes, send me the offer."},
+        {"call": "record_lead", "args": {"intent": "HIGH", "notes": "wants the offer"}, "expect": {"phase": "talk"}},
+        {"botTurn": "reply"},
         {"noInput": true, "expect": {"phase": "finish"}}
       ],
-      "expect": {"path": ["talk", "finish"], "lead": {"isUnrecorded": true}}
+      "expect": {"path": ["talk", "finish"], "ending": "none", "lead": {"intent": "HIGH", "notes": "wants the offer"}}
+    },
+    {
+      "name": "记录态度后客户不再出声:通话结束,记录保留",
+      "description": "通话中途同样适用:确认追问之后的第一次沉默就结束通话,结束语之前不再追问,之前的记录保留。",
+      "lang": "zh",
+      "isCampaign": true,
+      "caller": "18688886666",
+      "steps": [
+        {"say": "好的,把优惠发给我。"},
+        {"call": "record_lead", "args": {"intent": "HIGH", "notes": "想要优惠"}, "expect": {"phase": "talk"}},
+        {"botTurn": "reply"},
+        {"noInput": true, "expect": {"phase": "finish"}}
+      ],
+      "expect": {"path": ["talk", "finish"], "ending": "none", "lead": {"intent": "HIGH", "notes": "想要优惠"}}
     },
     {
       "name": "an unknown intent is refused and nothing is recorded",

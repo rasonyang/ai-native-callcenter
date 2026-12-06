@@ -35,9 +35,12 @@ const (
 	// writeTimeout bounds a single send. A socket that cannot absorb a frame
 	// of audio within this is not going to recover.
 	writeTimeout = 5 * time.Second
-	// DialTimeout bounds session setup. This is inside a phone call, so a
-	// provider that has not answered by now is not usable. It is exported
-	// because a client waits out the rest of its handshake on the same budget.
+	// DialTimeout is the default budget for session setup. This is inside a
+	// phone call, so a provider that has not answered by now is not usable. A
+	// deployment whose route to the provider is slow sets its own
+	// (AICC_PROVIDER_DIAL_TIMEOUT, provider.Profile.DialTimeout). It is
+	// exported because a client waits out the rest of its handshake on the
+	// same budget.
 	DialTimeout = 3 * time.Second
 )
 
@@ -57,12 +60,16 @@ type Conn struct {
 	done      chan struct{}
 }
 
-// Dial opens the socket and starts its keepalive.
-func Dial(ctx context.Context, endpoint string, headers http.Header, log *slog.Logger) (*Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, DialTimeout)
+// Dial opens the socket and starts its keepalive. timeout bounds the dial and
+// the upgrade; zero or less is DialTimeout.
+func Dial(ctx context.Context, endpoint string, headers http.Header, timeout time.Duration, log *slog.Logger) (*Conn, error) {
+	if timeout <= 0 {
+		timeout = DialTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	dialer := websocket.Dialer{HandshakeTimeout: DialTimeout}
+	dialer := websocket.Dialer{HandshakeTimeout: timeout}
 	conn, response, err := dialer.DialContext(ctx, endpoint, headers)
 	if err != nil {
 		if response != nil {

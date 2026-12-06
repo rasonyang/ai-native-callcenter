@@ -46,14 +46,25 @@ the release's files and `.env` are already written; no container is created or
 changed). `--check` runs only these checks.
 They cover: Docker Engine 24.0.0 or later and Compose 2.24.4 or later (not the
 snap package, not rootless), on macOS Docker Desktop or Colima 0.9.0 or later
-with the `grpc` port forwarder, at least 4 CPUs and 4 GiB for the runtime,
+with the `grpc` port forwarder and, for those two runtimes only, at least 4
+CPUs and 4 GiB in the VM (on Linux the installer checks neither the CPUs nor
+the memory of the host, so a host that is too small passes the preflight),
 both images published for this host's architecture (read from the registry
 with `docker manifest inspect`, which does not use the daemon's
 `registry-mirrors`: when the registry cannot be reached directly the installer
 warns, and checks the architecture after the pull instead; a tag the registry
 says does not exist still stops it), no other stack named
 `aicc`, the stack's ports free, and on Linux an active ufw or firewalld
-allowing the stack's ports ([Ports and firewall](#ports-and-firewall)).
+allowing the stack's ports ([Ports and firewall](#ports-and-firewall)). On
+Linux a port counts as taken only by a listener that would collide with the
+stack: one on the wildcard (`0.0.0.0`, `[::]`) or on the address the stack
+binds that port on (the switch's SIP, 5066, 7443 and media ports and the bot's
+media ports on `FS_LOCAL_IP`, the metrics, ESL and PostgreSQL ports on
+`127.0.0.1`); the web port and the bot's SIP port bind the wildcard, so any
+listener on them counts. A
+listener on another address (an edge SBC on `127.0.0.3:5060` beside a switch
+on `127.0.0.2`) does not, and a failure names the address that holds the
+port.
 
 **What it asks, and what it works out itself:**
 
@@ -66,19 +77,23 @@ allowing the stack's ports ([Ports and firewall](#ports-and-firewall)).
   part of 127.0.0.0/8). Any other address, a NAT's or a public one, is refused
   with `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`. On Linux the address you give is
   also `FS_LOCAL_IP`, where the switch and the bot bind.
-- The voice provider (`--provider openai|grok|qwen|gateway|doubao|none`) and
+- The voice provider (`--provider openai|grok|qwen|gateway|doubao|gemini|none`) and
   its key. The key is read from the environment (`OPENAI_API_KEY`,
   `XAI_API_KEY` for grok, `ALIYUN_API_KEY` for qwen, `DOUBAO_API_KEY`,
-  `REALTIME_API_KEY` plus `AICC_PROVIDER_ENDPOINT` for gateway) or asked for at
+  `GEMINI_API_KEY`, `REALTIME_API_KEY` plus `AICC_PROVIDER_ENDPOINT` for gateway) or asked for at
   the terminal with the input hidden. With `sudo`, keep an exported key with
-  `sudo -E`. `none` runs without a bot: calls to the bot numbers go to their
-  queues.
+  `sudo --preserve-env=<KEY_NAME>` (`sudo -E` is ignored by sudo-rs, the
+  default sudo on Ubuntu 26.04); gateway needs both of its variables kept,
+  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`. `none` runs
+  without a bot: calls to the bot numbers go to their queues.
 - Secrets: `POSTGRES_PASSWORD`, `ESL_PASSWORD`, `LUA_PASSWORD` and
   `AICC_SEED_PASSWORD` are generated (32 random characters each) and written
   to `<dir>/.env`, mode 0600 — root-owned on Linux, so only `sudo` reads it;
   the operator's own file on macOS. With the demo seed (the default), the
-  installer prints the admin password once, on the first install; afterwards
-  it is `AICC_SEED_PASSWORD` in that file, and the installer prints the
+  installer prints the admin password once, in the run that completes the
+  first install (a run that fails before that, on the image pull for
+  example, leaves it to the next run); afterwards it is
+  `AICC_SEED_PASSWORD` in that file, and the installer prints the
   command that reads it: `sudo grep AICC_SEED_PASSWORD /opt/aicc/.env` on
   Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS. An install made with
   `--no-demo` seeds no account, so the installer prints the `aicc useradd`
@@ -91,7 +106,7 @@ would have had to ask for.
 
 | Option | Meaning |
 |---|---|
-| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao` or `none`. Only a first install chooses; later runs keep what `.env` names |
+| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao`, `gemini` or `none`. Only a first install chooses; later runs keep what `.env` names |
 | `--external-ip IP` | One of this host's own addresses: its LAN address, or a loopback address an edge SBC on this host forwards to; anything else is refused (`PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`). On a rerun, rewrites the address in `.env`. On Linux it is also `FS_LOCAL_IP` |
 | `--version TAG` | The release to install. Default: the release the script came from |
 | `--no-demo` | Do not seed the demo dataset (`AICC_SEED` empty). Use it for production |
@@ -105,7 +120,11 @@ would have had to ask for.
 **Where it installs.** `/opt/aicc` on Linux (run as root), `~/.aicc` on macOS
 (run as yourself, never as root). The directory holds the release's compose
 files and mounted configuration, `VERSION`, `.env` and, after an upgrade,
-`backups/`. Linux uses `compose.linux.yml` (host networking), macOS
+`backups/`. While a first install has not completed it also holds a small
+`.first-install-pending` file (the release tag): it tells the next run that it
+is still the first install, and the installer removes it once that run has
+printed the admin password. Do not delete it by hand.
+Linux uses `compose.linux.yml` (host networking), macOS
 `compose.macos.yml` (one shared network namespace); `COMPOSE_FILE` in `.env`
 names them, so plain `docker compose …` in that directory addresses the stack.
 Compose reads `.env` first, and on Linux that file is root-only, so there the
@@ -128,7 +147,49 @@ macOS it runs without `sudo`.
 - **`--uninstall`**: removes the containers and keeps the data volumes, `.env`
   and `backups/`; rerunning the installer starts the same data again.
 - **`--uninstall --purge`**: also deletes the data volumes and the install
-  directory, after a confirmation.
+  directory, after a confirmation. The images and Docker itself stay (Docker
+  too when `--install-docker` installed it). List the stack's images with
+  `docker image ls` (`rasonyang/ai-native-callcenter`,
+  `rasonyang/freeswitch-aicc`, `postgres`) and remove each with
+  `docker image rm <repository>:<tag>`.
+
+No anonymous Docker volume belongs to the stack: every container's volumes are
+named below, and `docker volume ls` after `--uninstall --purge` shows nothing
+the stack created. Releases up to v0.9.3 gave `lua-role` and the switch's
+`storage` directory a volume nobody named, and `--uninstall` left both behind
+when it removed the containers. On upgrade, rerun and `--uninstall` the
+installer removes the ones its own containers still hold, a switch `storage`
+volume only if it is empty (otherwise it keeps it and prints the command that
+moves the files into `fs-storage`). Docker does not record which stack made an
+anonymous volume, so ones an earlier `--uninstall` already orphaned cannot be
+told from other software's; they are empty, and the installer only counts them.
+List them with `docker volume ls --filter dangling=true --filter
+label=com.docker.volume.anonymous`, check each with `docker volume inspect`,
+and remove what you recognise with `docker volume rm <name>`.
+
+### A host that cannot reach Docker Hub
+
+On a network where Docker Hub does not answer (a host in mainland China, for
+example), point the Docker daemon at a registry mirror before running the
+installer. In `/etc/docker/daemon.json`:
+
+```json
+{ "registry-mirrors": ["https://docker.m.daocloud.io"] }
+```
+
+Then `sudo systemctl restart docker` and run the installer as usual. Nothing
+else changes: the images are still the published ones, pulled through the
+mirror.
+
+- The preflight reads each image's manifest straight from Docker Hub, which
+  the mirror does not serve. Each read times out, so the installer waits
+  about a minute and a half, prints one warning per image, and carries on:
+  the architecture is checked after the pull instead. The warnings are
+  expected on such a host, on reruns too.
+- `--install-docker` downloads from `get.docker.com`, which may not answer on
+  the same network. Install Docker Engine from your distribution's or your
+  cloud vendor's package mirror first, then run the installer without the
+  option.
 
 ### aicc doctor
 
@@ -172,7 +233,7 @@ just-recreated `aicc_bot` gateway up to 45 seconds to answer again.
 | `recording_storage` | `RECORDING_UPLOAD_FAILED` |
 | `recording_spool` | `RECORDING_SPOOL_NOT_CLEARABLE`, `RECORDING_SPOOL_NOT_SHARED` |
 | `provider_key` | `PROVIDER_KEY_MISSING` |
-| `provider_session` | `PROVIDER_SESSION_FAILED` |
+| `provider_session` | `PROVIDER_SESSION_FAILED`, `PROVIDER_SESSION_SLOW` (a `WARN`, not a failure) |
 | `switch_rtp_range` | `SWITCH_RTP_RANGE_INVALID`, `SWITCH_RTP_RANGE_NARROW` (a `WARN`, not a failure) |
 | `bot_rtp_range` | `BOT_RTP_RANGE_OVERLAPS_SWITCH` |
 | `bot_rtp_ephemeral` | `BOT_RTP_RANGE_EPHEMERAL` (a `WARN`, not a failure) |
@@ -265,7 +326,7 @@ whose ping status is `DOWN` warns too.
 
 | Overlay | Switch media (RTP) | Bot media | How ports reach the stack |
 |---|---|---|---|
-| `compose.linux.yml` (installer, Linux) | `20000-25999/udp` (3,000 legs) | `26000-29999/udp`, bot SIP `6060` | Host networking: the switch and the application bind the host's addresses; nothing is published |
+| `compose.linux.yml` (installer, Linux) | `20000-25999/udp` (3,000 legs) | `26000-29999/udp`, bot SIP `6060` | Host networking: the switch and the application bind the host's addresses; the one published port is PostgreSQL on `127.0.0.1:15432` (`PG_HOST_PORT`), loopback only |
 | `compose.macos.yml` (installer, macOS) | `20000-20199/udp` (100 legs) | not published | The `netns` container publishes 8080/tcp, 5060/udp+tcp, 5066/tcp and the RTP range |
 | none (manual quick start) | `20000-20099/udp` (50 legs) | not published | Published by the switch and application containers |
 
@@ -329,7 +390,7 @@ The fallback: the same stack from a git checkout, without the installer.
 **1. Get the stack and copy the example config.**
 
 ```sh
-git clone --depth 1 --branch v0.9.1 https://github.com/rasonyang/ai-native-callcenter
+git clone --depth 1 --branch v0.9.5 https://github.com/rasonyang/ai-native-callcenter
 cd ai-native-callcenter/deploy
 cp .env.example .env
 ```
@@ -367,8 +428,8 @@ first start builds the application from this checkout (a few minutes; later
 starts take seconds). To skip the build, uncomment these two lines in `.env`:
 
 ```ini
-AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.1
-AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.1
+AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.5
+AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.5
 ```
 
 - The application image contains the executable with the SPA embedded;
@@ -548,8 +609,10 @@ dial string that renders a number into that gateway, such as
 `sofia/gateway/pstn_gateway/%s`. With the endpoint empty, `POST
 /campaigns/{id}/start` answers `409 OUTBOUND_NOT_CONFIGURED` and dials nothing:
 better than a campaign whose every attempt fails and is retried for hours.
-[carrier.md](carrier.md) sets up both, and `aicc doctor` warns about each while
-it is missing (see [aicc doctor](#aicc-doctor)).
+[carrier.md](carrier.md) sets up both, from the files in the install directory
+(`compose.carrier.yml` and the examples under `freeswitch/examples/`), and
+`aicc doctor` warns about each while it is missing (see
+[aicc doctor](#aicc-doctor)).
 
 The stack's country code is `86` while `.env` does not mention
 `AICC_DEFAULT_COUNTRY_CODE` — the same value it has always set, so upgrading
@@ -630,10 +693,13 @@ docker compose logs aicc | grep 'ai conversation started'
 | `postgres` | PostgreSQL 18. Holds `aicc` and mod_callcenter's `aicc_fs` |
 | `aicc` | The application: REST API, event stream, embedded SPA, and the SIP endpoint for AI calls |
 | `lua-role` | Runs once, creates the confined role the switch reads the database with, and exits |
-| `freeswitch` | FreeSWITCH v1.11.3, this repository's own image |
+| `freeswitch` | FreeSWITCH v1.11.4, this repository's own image |
 
 Volumes: `postgres-data`, `recordings` (written by the switch, read by the
-application), `fs-db`, `fs-log`, `app-logs`.
+application), `fs-db`, `fs-log`, `fs-storage` (the switch's voicemail
+directory; this product's dialplan does not use it, a deployment's own may),
+`app-logs`. `lua-role` mounts a tmpfs where its image would otherwise create an
+anonymous volume.
 
 Published ports (on `HTTP_BIND` or `SIP_BIND`):
 
@@ -705,6 +771,19 @@ repository's [`.env.example`](../.env.example). Two rules:
 The wiring keys in `docker-compose.yml` are set under `environment:`, which
 overrides `env_file:`, so `.env` cannot break them.
 
+**Time zone.** `AICC_TIME_ZONE` is the deployment's time zone, an IANA name
+such as `Asia/Shanghai`; unset, it is `UTC`. The call records export
+(`GET /cdrs/export`) writes each call's start date and time in it, and the
+call records listing (`GET /cdrs`) returns it as `timeZone`, so a day picked on
+the screen or by an integration selects the same calls as the file exported
+for that day, whatever zone the browser is in. One export covers at most two
+calendar months of that zone. The recordings of the same filter download as
+one zip archive (`GET /cdrs/recordings/export`, "Export recordings" on the
+Call records screen) with the same window rule, at most 150 recordings, the
+call list as `calls.csv` and a `manifest.csv` saying per call whether its audio
+is included. Numbers of `AICC_DEFAULT_COUNTRY_CODE` are
+written in national form in the file. An unknown zone name refuses startup.
+
 **Transcription.** Live transcription of the human phase is off by default.
 To turn it on, set in `deploy/.env`:
 
@@ -729,7 +808,7 @@ AICC_TRANSCRIBE_ENDPOINT=wss://<workspace-id>.cn-beijing.maas.aliyuncs.com/api-w
 
 **Voice provider.** One provider answers every call, chosen at startup. A
 call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwen`,
-`gateway` or `doubao`, each with its own credential.
+`gateway`, `doubao` or `gemini`, each with its own credential.
 
 - `grok` uses `XAI_API_KEY` (xAI Grok Voice, `grok-voice-3.0`, over the same
   Realtime protocol as openai). If transcription is on, set
@@ -738,6 +817,10 @@ call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwe
 - On `doubao`, the client pins the model, so `AICC_PROVIDER_MODEL`
   is ignored. If transcription is on, set `AICC_TRANSCRIBE_PROVIDER` (also
   required on `gateway`).
+- `gemini` uses `GEMINI_API_KEY` (Google Live API, model `gemini-4-live`). The
+  client pins the model, so `AICC_PROVIDER_MODEL` is ignored; if transcription
+  is on, set `AICC_TRANSCRIBE_PROVIDER` (`qwen` or `openai`). A dropped
+  connection ends the call: there is no reconnect.
 - On `doubao`, every terminal phase of a flow needs an `announce`; publishing a
   flow without one is refused.
 
@@ -829,6 +912,10 @@ git fetch --depth 1 origin tag <tag> && git checkout <tag>
   then `docker compose pull && docker compose up -d`.
 - Built from the checkout: `docker compose up -d --build`.
 
+A stack with a carrier ([carrier.md](carrier.md)) keeps it through `--upgrade`:
+the installer leaves `compose.carrier.yml` in `COMPOSE_FILE`, the `PSTN_GATEWAY_*`
+lines of `.env` and the operator's files in `carrier/` as they are.
+
 Migrations run at startup and are forward-only. A single-instance advisory lock
 prevents two from running at once.
 [freeswitch/README.md](../freeswitch/README.md) covers installing the switch by
@@ -864,10 +951,30 @@ hand instead of pulling it.
   `AICC_BOT_GREETING_MEDIA_WAIT` (`0` waits for the first inbound RTP however
   long, `3s` waits for it or 3 s) so the greeting is asked for only after media
   has started; unset keeps the greeting immediate.
+- **Every AI call fails with `i/o timeout` or `context deadline exceeded`
+  while `aicc doctor` passes now and then.** The session with the provider
+  opens in two steps (the dial and upgrade, then the provider confirming it),
+  each with 3 s, and a slow route to the provider (a proxy, a distant region)
+  can use all of it. `aicc doctor`'s `provider_session` says how long the
+  session took against the 6 s it was given and warns
+  (`PROVIDER_SESSION_SLOW`) past half of that; the log line
+  `provider session did not open within its budget` names it. Fix the route,
+  or set `AICC_PROVIDER_DIAL_TIMEOUT` (1s to 15s, each step): every bot call
+  can wait up to twice that long, in silence, for the provider before the
+  greeting.
 - **A silent caller is prompted too soon or too late.** The dead-air timeout
   (the wait after the bot's last word before the flow gets `NO_INPUT`) is 8 s by
   default; set `AICC_BOT_NO_INPUT_TIMEOUT` (2s to 60s) to change it. The log
   line `dead air` shows it as `afterMs`.
+- **A call is hung up in silence.** A bot call in which neither side has been
+  audible for `AICC_BOT_SILENCE_LIMIT` (30s by default) is ended with
+  `hangupCause=SILENCE_LIMIT` and is not counted as contained. The bot played
+  no audio and the caller said nothing and pressed nothing, whatever the flow
+  does: look at the provider's turns (`aicc_bot_silence_limit_calls_total` by
+  provider). Unset, it is 30s, or `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when
+  that is longer. A value you set must be longer than
+  `AICC_BOT_NO_INPUT_TIMEOUT` plus 10s and shorter than
+  `AICC_BOT_MAX_CALL_DURATION`; there is no off.
 - **AI calls are wrapped up after five minutes.** That is the default
   `AICC_BOT_MAX_CALL_DURATION` (300s), the most a bot serves one call, and
   the limit of a flow that sets no `maxDurationSec`. Raise the setting (60s to
@@ -944,3 +1051,5 @@ hand instead of pulling it.
   trunk.
 - [production-checklist.md](production-checklist.md): passwords, demo data, TLS
   and firewalling before the stack faces anyone.
+- [single-host-sbc.md](single-host-sbc.md): the stack and FreeSBC on one cloud
+  host, with the switch on loopback.

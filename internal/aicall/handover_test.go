@@ -121,6 +121,12 @@ type handoverCall struct {
 
 func newHandoverCall(t *testing.T) *handoverCall {
 	t.Helper()
+	return newHandoverCallOn(t, handoverFlow)
+}
+
+// newHandoverCallOn is newHandoverCall on a flow of the test's own.
+func newHandoverCallOn(t *testing.T, flowJSON string) *handoverCall {
+	t.Helper()
 	sw := &fakeSwitch{transferErr: fmt.Errorf("%w: uuid_transfer", esl.ErrTimeout)}
 	session, leg, model := startBridge(t, provider.OpenAIProfile())
 	awaitBridgeEvent(t, session, EventTypeReady)
@@ -130,7 +136,7 @@ func newHandoverCall(t *testing.T) *handoverCall {
 	o.budgetAfter = clock.after
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	spec, err := flow.Load([]byte(handoverFlow))
+	spec, err := flow.Load([]byte(flowJSON))
 	if err != nil {
 		t.Fatalf("load flow: %v", err)
 	}
@@ -519,4 +525,77 @@ func TestAHandoverThatNeverRanResumesThePhaseItWasMadeFrom(t *testing.T) {
 			t.Errorf("aicc_bot_finished = %q, want unmarked", got)
 		}
 	})
+}
+
+// #739: a transfer into a terminal phase with no line of its own seals the
+// call, and the transfer runs once the words of the response that made it have
+// played. When the switch never runs it, the conversation resumes in the phase
+// it was made from with the seal lifted: the model is told, the turns after
+// that are heard, and a later ending into a phase with a line waits for that
+// line as any ending does.
+func TestAFailedHandoverOutOfASilentClosingPhaseResumesAHeardConversation(t *testing.T) {
+	silentHandover := strings.Replace(handoverFlow, `"announce": "I am putting you through now.",`, "", 1)
+	h := newHandoverCallOn(t, silentHandover)
+
+	h.turn("One moment, I'll get you a colleague.", flow.ToolTransferToAgent,
+		`{"queue":"support","reason":"BILLING","summary":"wants a refund"}`)
+	h.toolResults(t, 1)
+	h.awaitSettling(t)
+	if !h.session.isSealedNow() {
+		t.Fatal("the move into a closing phase that says nothing did not seal the call")
+	}
+	if got := h.model.recordedUserText(); len(got) != 0 {
+		t.Fatalf("cues = %q before the handover settled, want none", got)
+	}
+
+	h.ticks <- time.Time{} // the caller is still on the bot leg: the transfer never ran
+	h.told(t)
+	if h.session.isSealedNow() {
+		t.Fatal("the conversation resumed with the call still sealed")
+	}
+	if got := h.engine.NodeID(); got != "welcome" {
+		t.Fatalf("phase = %s, want welcome", got)
+	}
+
+	// The model's apology is heard.
+	before := len(h.leg.sentFrames())
+	h.turn("Sorry, I could not put you through. Can I take a message?", "", "")
+	waitUntil(t, "the apology to play", func() bool { return len(h.leg.sentFrames()) > before })
+	if turn := h.session.currentTurn(); h.session.isMutedTurn(turn) {
+		t.Errorf("turn %d after the resume is muted", turn)
+	}
+
+	// A later ending into a phase with a line waits for the line.
+	h.turn("", flow.ToolHangup, goodbyeHangup)
+	results := h.toolResults(t, 2)
+	if !strings.Contains(results[1].output, farewellLine) || !h.actions.isArmed() {
+		t.Fatalf("the hangup did not carry the goodbye: %s armed=%v", results[1].output, h.actions.isArmed())
+	}
+	h.actions.mu.Lock()
+	isSilent, isLineOwed := h.actions.isSilentEnding, h.actions.isLineOwed
+	h.actions.mu.Unlock()
+	if isSilent || !isLineOwed {
+		t.Fatalf("silent ending %v, line owed %v: want an ending that waits for its line", isSilent, isLineOwed)
+	}
+	waitUntil(t, "the hangup's response to end", func() bool {
+		h.session.mu.Lock()
+		defer h.session.mu.Unlock()
+		return !h.session.isResponding
+	})
+	time.Sleep(150 * time.Millisecond)
+	if h.session.isClosed() {
+		t.Fatal("the call ended before its goodbye was said")
+	}
+	before = len(h.leg.sentFrames())
+	h.turn(farewellLine, "", "")
+	h.awaitEnd(t)
+	if len(h.leg.sentFrames()) <= before {
+		t.Error("the goodbye was not played")
+	}
+	if got := h.sw.variable("aicc_bot_finished"); got != "HANGUP" {
+		t.Errorf("aicc_bot_finished = %q, want HANGUP", got)
+	}
+	if got := h.sw.recordedTransfers(); len(got) != 1 {
+		t.Errorf("transfers = %v, want the one", got)
+	}
 }

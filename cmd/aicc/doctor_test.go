@@ -118,11 +118,19 @@ type fakeSession struct {
 	closed    atomic.Bool
 	events    chan provider.Event
 	handshake provider.Handshake
+	// starting, when set, runs inside Start: a test moves the fake clock there
+	// to say how long the session took to open.
+	starting func()
 }
 
-func (s *fakeSession) Start(context.Context, provider.SessionConfig) error { return s.startErr }
-func (s *fakeSession) Handshake() provider.Handshake                       { return s.handshake }
-func (s *fakeSession) Events() <-chan provider.Event                       { return s.events }
+func (s *fakeSession) Start(context.Context, provider.SessionConfig) error {
+	if s.starting != nil {
+		s.starting()
+	}
+	return s.startErr
+}
+func (s *fakeSession) Handshake() provider.Handshake { return s.handshake }
+func (s *fakeSession) Events() <-chan provider.Event { return s.events }
 func (s *fakeSession) Close(context.Context) error {
 	if s.closed.CompareAndSwap(false, true) {
 		close(s.events)
@@ -646,8 +654,21 @@ func TestTheProviderChecks(t *testing.T) {
 		{"no key", func(h *harness) {
 			h.deps.getenv = func(string) string { return "" }
 		}, DoctorStateFail, DoctorStateSkip},
-		{"AICC_PROVIDER names a provider that was removed", func(h *harness) {
+		{"gemini with its key", func(h *harness) {
 			h.deps.cfg.Provider = "gemini"
+			h.deps.getenv = func(k string) string {
+				if k == "GEMINI_API_KEY" {
+					return "gemini-test"
+				}
+				return ""
+			}
+		}, DoctorStatePass, DoctorStatePass},
+		{"gemini without its key", func(h *harness) {
+			h.deps.cfg.Provider = "gemini"
+			h.deps.getenv = func(string) string { return "" }
+		}, DoctorStateFail, DoctorStateSkip},
+		{"AICC_PROVIDER names no provider this build runs", func(h *harness) {
+			h.deps.cfg.Provider = "nonesuch"
 		}, DoctorStateFail, DoctorStateSkip},
 		{"--skip-provider", func(h *harness) { h.opts.skipProvider = true }, DoctorStatePass, DoctorStateSkip},
 		{"the AI leg is off", func(h *harness) { h.deps.cfg.IsBotEnabled = false }, DoctorStateSkip, DoctorStateSkip},
@@ -706,6 +727,56 @@ func TestTheProviderChecksSayTheQuotaAndTheRequestID(t *testing.T) {
 	}
 	if !strings.Contains(r.Fix, "the provider's quota is spent") {
 		t.Errorf("fix = %q, want the quota's own", r.Fix)
+	}
+}
+
+// provider_session says how long the session took against what it was given,
+// the budget once for each of its two steps, WARNs when it took more than half
+// of that rather than passing on a lucky run, and names the setting when it
+// did not open in time (#240).
+func TestTheProviderSessionIsMeasuredAgainstItsBudget(t *testing.T) {
+	cases := []struct {
+		name    string
+		setting time.Duration // AICC_PROVIDER_DIAL_TIMEOUT; zero is unset
+		took    time.Duration
+		err     error
+		state   DoctorState
+		code    DoctorCode
+		message string
+	}{
+		{name: "fast", took: 400 * time.Millisecond, state: DoctorStatePass,
+			message: "opened a session in 400ms of the 6s it was given (3s per step, AICC_PROVIDER_DIAL_TIMEOUT)"},
+		{name: "past half of one step, a healthy setup", took: 2600 * time.Millisecond, state: DoctorStatePass,
+			message: "in 2.6s of the 6s it was given"},
+		{name: "exactly half of what it was given", took: 3 * time.Second, state: DoctorStatePass,
+			message: "in 3s of the 6s it was given"},
+		{name: "more than half of what it was given", took: 4200 * time.Millisecond, state: DoctorStateWarn,
+			code:    DoctorCodeProviderSessionSlow,
+			message: "in 4.2s of the 6s it was given (3s per step, AICC_PROVIDER_DIAL_TIMEOUT)"},
+		{name: "a raised budget with room to spare", setting: 8 * time.Second, took: 4200 * time.Millisecond,
+			state: DoctorStatePass, message: "in 4.2s of the 16s it was given (8s per step"},
+		{name: "past the budget", took: 6 * time.Second, state: DoctorStateFail, code: DoctorCodeProviderSessionFailed,
+			err: &provider.StartFailure{Status: provider.StartStatusTimeout, Reason: provider.StartReasonOther,
+				Err: errors.New("dial wss://api.x.ai/v1/realtime: i/o timeout")},
+			message: "(status TIMEOUT, OTHER); it was given 3s per step, 6s in all (AICC_PROVIDER_DIAL_TIMEOUT)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.cfg.ProviderDialTimeout = tc.setting
+			h.session.startErr = tc.err
+			h.session.starting = func() { h.deps.sleep(context.Background(), tc.took) }
+			r := h.run()[DoctorCheckProviderSession]
+			if r.State != tc.state || r.Code != tc.code {
+				t.Errorf("state %s code %q, want %s %q (%s)", r.State, r.Code, tc.state, tc.code, r.Message)
+			}
+			if !strings.Contains(r.Message, tc.message) {
+				t.Errorf("message = %q, want it to contain %q", r.Message, tc.message)
+			}
+			if tc.state != DoctorStatePass && !strings.Contains(r.Fix, "AICC_PROVIDER_DIAL_TIMEOUT") {
+				t.Errorf("fix = %q, want the setting named", r.Fix)
+			}
+		})
 	}
 }
 
@@ -847,6 +918,9 @@ func TestAnEndpointQualifiedWithItsProfilePassesAndNamesTheProfileOnTheSwitch(t 
 	}
 	got := h.run()
 	wantState(t, got, DoctorCheckOutboundGateway, DoctorStatePass)
+	if msg := got[DoctorCheckOutboundGateway].Message; strings.Contains(msg, "reaches") || !strings.Contains(msg, "loaded") {
+		t.Errorf("the pass claims more than the check proves: %q", msg)
+	}
 	if len(asked) == 0 || asked[len(asked)-1] != "external::carrier_b" {
 		t.Errorf("the ping status was asked about %v, want external::carrier_b", asked)
 	}

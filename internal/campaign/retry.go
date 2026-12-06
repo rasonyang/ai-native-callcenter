@@ -8,7 +8,7 @@ import (
 )
 
 // Backoff spaces the retries of a failure that never reached the customer
-// (TRANSIENT, ORIGINATE_FAILED): the first retry comes BaseSec after the
+// (TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED): the first retry comes BaseSec after the
 // failure, each further one Factor times later than the one before, never more
 // than CapSec.
 type Backoff struct {
@@ -20,7 +20,9 @@ type Backoff struct {
 // RetryPolicy is what happens to a contact after an attempt ends without
 // settling it (design 10 section 7). The outcomes that settle a contact
 // (ANSWERED, BOT_FAILED, OVERFLOW, INVALID_NUMBER, DNC_SKIPPED) are not
-// configurable and do not appear here.
+// configurable and do not appear here. MACHINE_ANSWERED is the one answered
+// outcome that may: it settles the contact unless RetryOutcomes lists it,
+// which the default does not.
 type RetryPolicy struct {
 	// MaxAttempts is how many times the customer's phone may be rung.
 	MaxAttempts int `json:"maxAttempts"`
@@ -30,9 +32,9 @@ type RetryPolicy struct {
 	// RetryOutcomes are the outcomes that are dialled again.
 	RetryOutcomes []Outcome `json:"retryOutcomes"`
 	// IntervalSec is the wait after an outcome that reached the customer:
-	// NO_ANSWER, BUSY, REJECTED and UNKNOWN.
+	// NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED.
 	IntervalSec map[Outcome]int `json:"intervalSec"`
-	// TransientBackoff paces TRANSIENT and ORIGINATE_FAILED.
+	// TransientBackoff paces TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED.
 	TransientBackoff Backoff `json:"transientBackoff"`
 }
 
@@ -54,24 +56,29 @@ const (
 // reachedOutcomes are the retryable outcomes that spend MaxAttempts and wait
 // IntervalSec; systemOutcomes spend MaxSystemRetries and use TransientBackoff.
 var (
-	reachedOutcomes = []Outcome{OutcomeNoAnswer, OutcomeBusy, OutcomeRejected, OutcomeUnknown}
-	systemOutcomes  = []Outcome{OutcomeTransient, OutcomeOriginateFailed}
+	reachedOutcomes = []Outcome{OutcomeNoAnswer, OutcomeBusy, OutcomeRejected, OutcomeUnknown, OutcomeMachineAnswered}
+	systemOutcomes  = []Outcome{OutcomeTransient, OutcomeLineRejected, OutcomeOriginateFailed}
 )
 
-// DefaultRetryPolicy is the policy of design 10 section 7.2.
+// DefaultRetryPolicy is the policy of design 10 section 7.2. It retries every
+// retryable outcome but MACHINE_ANSWERED, whose redial a campaign asks for
+// itself: a machine-answered call was billed, and a redial is billed again.
+// MACHINE_ANSWERED still has its interval, a value of its own, so a campaign
+// that lists it without one waits that and never its NO_ANSWER interval.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{
 		MaxAttempts:      defaultMaxAttempts,
 		MaxSystemRetries: defaultSystemRetries,
 		RetryOutcomes: []Outcome{
 			OutcomeNoAnswer, OutcomeBusy, OutcomeRejected, OutcomeUnknown,
-			OutcomeTransient, OutcomeOriginateFailed,
+			OutcomeTransient, OutcomeLineRejected, OutcomeOriginateFailed,
 		},
 		IntervalSec: map[Outcome]int{
-			OutcomeNoAnswer: 2 * 3600,
-			OutcomeBusy:     30 * 60,
-			OutcomeRejected: 24 * 3600,
-			OutcomeUnknown:  24 * 3600,
+			OutcomeNoAnswer:        2 * 3600,
+			OutcomeBusy:            30 * 60,
+			OutcomeRejected:        24 * 3600,
+			OutcomeUnknown:         24 * 3600,
+			OutcomeMachineAnswered: 2 * 3600,
 		},
 		TransientBackoff: Backoff{BaseSec: 300, Factor: 3, CapSec: 4 * 3600},
 	}
@@ -95,7 +102,7 @@ func (p RetryPolicy) Normalize() (RetryPolicy, error) {
 	for _, o := range p.RetryOutcomes {
 		if !slices.Contains(reachedOutcomes, o) && !slices.Contains(systemOutcomes, o) {
 			return RetryPolicy{}, invalid(field+".retryOutcomes", "NOT_RETRYABLE",
-				"%q cannot be retried; the outcomes that can are NO_ANSWER, BUSY, REJECTED, UNKNOWN, TRANSIENT and ORIGINATE_FAILED", o)
+				"%q cannot be retried; the outcomes that can are NO_ANSWER, BUSY, REJECTED, UNKNOWN, TRANSIENT, LINE_REJECTED, ORIGINATE_FAILED and MACHINE_ANSWERED", o)
 		}
 		if !slices.Contains(outcomes, o) {
 			outcomes = append(outcomes, o)
@@ -107,7 +114,7 @@ func (p RetryPolicy) Normalize() (RetryPolicy, error) {
 	for o := range p.IntervalSec {
 		if !slices.Contains(reachedOutcomes, o) {
 			return RetryPolicy{}, invalid(field+".intervalSec", "UNKNOWN_OUTCOME",
-				"%q has no interval; intervals are for NO_ANSWER, BUSY, REJECTED and UNKNOWN (TRANSIENT and ORIGINATE_FAILED follow transientBackoff)", o)
+				"%q has no interval; intervals are for NO_ANSWER, BUSY, REJECTED, UNKNOWN and MACHINE_ANSWERED (TRANSIENT, LINE_REJECTED and ORIGINATE_FAILED follow transientBackoff)", o)
 		}
 	}
 	for _, o := range reachedOutcomes {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"time"
 
@@ -89,6 +90,20 @@ type CDR struct {
 	// CampaignID is the campaign this call was placed for, from the attempt
 	// that carries its call id; nil for every other call.
 	CampaignID *uuid.UUID `json:"campaignId,omitempty"`
+	// The lead the call's campaign attempt holds, read from that attempt like
+	// CampaignID and never written with the row: empty on a call that is no
+	// campaign's or recorded no lead. LeadIntent is the effective lead; the
+	// other three are set only when a text model was owed to judge it (design
+	// 10 section 11.1). A webhook delivery never says PENDING: one queued while
+	// the verdict is awaited says NOT_JUDGED, which is what goes out if no
+	// verdict lands in time.
+	LeadIntent         campaign.LeadIntent  `json:"leadIntent,omitempty"`
+	DeclaredLeadIntent campaign.LeadIntent  `json:"declaredLeadIntent,omitempty"`
+	LeadVerdict        campaign.LeadVerdict `json:"leadVerdict,omitempty"`
+	LeadVerdictReason  string               `json:"leadVerdictReason,omitempty"`
+	// LeadVerdictCause is why LeadVerdict is NOT_JUDGED; empty otherwise and
+	// on a verdict written before causes were recorded.
+	LeadVerdictCause campaign.LeadVerdictCause `json:"leadVerdictCause,omitempty"`
 
 	AgentIDs       []uuid.UUID `json:"agentIds,omitempty"`
 	PrimaryAgentID *uuid.UUID  `json:"primaryAgentId,omitempty"`
@@ -317,16 +332,23 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 			return err
 		}
 		// The row carries the campaign of that attempt (InsertCDR copies it);
-		// the deliveries below are filtered and written from the same fact.
-		switch id, err := q.CampaignOfCall(ctx, cdr.CallID); {
+		// the deliveries below are filtered and written from the same fact,
+		// and carry the lead the attempt holds now. A lead still being judged
+		// holds them until the judgement's bound (design 10 section 11.1).
+		var hold *time.Time
+		switch row, err := q.CampaignOfCall(ctx, cdr.CallID); {
 		case errors.Is(err, pgx.ErrNoRows):
 			cdr.CampaignID = nil
+			setCDRLead(&cdr, nil, nil, nil, nil, nil)
 		case err != nil:
 			return fmt.Errorf("read the call's campaign: %w", err)
 		default:
-			cdr.CampaignID = &id
+			cdr.CampaignID = &row.CampaignID
+			setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason,
+				row.LeadVerdictCause)
+			hold = leadJudgeHold(row.LeadVerdict, row.LeadJudgeDeadlineAt)
 		}
-		return enqueueFor(ctx, q, cdr)
+		return enqueueFor(ctx, q, deliveredCDR(cdr), hold)
 	})
 	if err == nil && finished != nil && l.onAttemptFinished != nil {
 		l.onAttemptFinished(*finished)
@@ -337,6 +359,66 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 		}
 	}
 	return err
+}
+
+// setCDRLead puts a campaign attempt's lead columns on a CDR.
+func setCDRLead(cdr *CDR, lead, declared, verdict, reason, cause *string) {
+	cdr.LeadIntent = campaign.LeadIntent(deref(lead))
+	cdr.DeclaredLeadIntent = campaign.LeadIntent(deref(declared))
+	cdr.LeadVerdict = campaign.LeadVerdict(deref(verdict))
+	cdr.LeadVerdictReason = deref(reason)
+	cdr.LeadVerdictCause = campaign.LeadVerdictCause(deref(cause))
+}
+
+// deliveredCDR is the CDR as a webhook delivery carries it: a verdict still
+// PENDING goes out as NOT_JUDGED, the lead that stands if no verdict replaces
+// the delivery before its hold ends, and the cause the sweep writes then.
+func deliveredCDR(cdr CDR) CDR {
+	if cdr.LeadVerdict == campaign.VerdictPending {
+		cdr.LeadVerdict = campaign.VerdictNotJudged
+		cdr.LeadVerdictCause = campaign.CauseDeadlinePassed
+	}
+	return cdr
+}
+
+// leadJudgeHold is when a delivery of a call whose lead is still being judged
+// is first due: the judgement's deadline plus the margin between the deadline
+// and the hold, both counted from the CDR's write. Nil when nothing is owed.
+func leadJudgeHold(verdict *string, deadline pgtype.Timestamptz) *time.Time {
+	if campaign.LeadVerdict(deref(verdict)) != campaign.VerdictPending || !deadline.Valid {
+		return nil
+	}
+	at := deadline.Time.Add(campaign.LeadJudgeHold - campaign.LeadJudgeDeadline)
+	return &at
+}
+
+// attachLeads fills the campaign lead of every CDR whose call recorded one, as
+// the delivery that told a subscriber about the call carries it.
+func attachLeads(ctx context.Context, q *queries.Queries, cdrs []CDR) error {
+	ids := make([]uuid.UUID, 0, len(cdrs))
+	for _, c := range cdrs {
+		if c.CampaignID != nil {
+			ids = append(ids, c.CallID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.CampaignLeadsOfCalls(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("read the calls' leads: %w", err)
+	}
+	byCall := make(map[uuid.UUID]queries.CampaignLeadsOfCallsRow, len(rows))
+	for _, r := range rows {
+		byCall[r.CallID] = r
+	}
+	for i := range cdrs {
+		if r, ok := byCall[cdrs[i].CallID]; ok {
+			setCDRLead(&cdrs[i], r.LeadIntent, r.DeclaredLeadIntent, r.LeadVerdict, r.LeadVerdictReason,
+				r.LeadVerdictCause)
+		}
+	}
+	return nil
 }
 
 // CDRFilter narrows a ledger listing. Zero values mean "any".
@@ -354,47 +436,110 @@ type CDRFilter struct {
 	DID     string
 	// FromNumber matches as a substring, for finding a caller.
 	FromNumber string
+	// ToNumber matches as a substring of the called number, as FromNumber
+	// does of the caller's.
+	ToNumber string
 	// Number matches as a substring of either end, whichever way the call went.
 	Number string
-	Limit  int
-	Offset int
+	// BillSecMin and BillSecMax bound the billed seconds, both inclusive; nil
+	// is no bound.
+	BillSecMin *int
+	BillSecMax *int
+	Limit      int
+	Offset     int
 }
 
-// ListCDRs pages through the ledger, newest first, with the total for paging.
-func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) ([]CDR, int64, error) {
-	if filter.Limit <= 0 || filter.Limit > 200 {
+// listParams is the filter as the listing statement takes it, with no page
+// and no cursor. The page, the count and the export all start from it, so
+// what one of them selects the others select too.
+func (f CDRFilter) listParams() queries.ListCDRsParams {
+	return queries.ListCDRsParams{
+		FromAt:     stamp(f.From),
+		ToAt:       stamp(f.To),
+		QueueID:    f.QueueID,
+		CampaignID: f.CampaignID,
+		AgentID:    f.AgentID,
+		Status:     f.Status,
+		Did:        f.DID,
+		FromNumber: f.FromNumber,
+		ToNumber:   f.ToNumber,
+		Number:     f.Number,
+		BillSecMin: seconds32(f.BillSecMin),
+		BillSecMax: seconds32(f.BillSecMax),
+	}
+}
+
+// seconds32 narrows a bound to the column's int, saturating: a bound past
+// what the column can hold bounds nothing more than its largest value does.
+func seconds32(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	n := int32(min(max(*v, math.MinInt32), math.MaxInt32))
+	return &n
+}
+
+// CDRTotals is what a whole filter selects, over every call it matches rather
+// than a page.
+type CDRTotals struct {
+	// Total is how many calls the filter selects and BillSecTotal the seconds
+	// they were billed for.
+	Total        int64
+	BillSecTotal int64
+	// RecordingCount is how many recordings still stored (deleted_at IS NULL,
+	// never cdrs.has_recording) those calls hold, and RecordingBytes their
+	// size as recorded in recordings.size_bytes.
+	RecordingCount int64
+	RecordingBytes int64
+}
+
+// CDRPage is one page of the ledger, with what the whole filter selects.
+type CDRPage struct {
+	Items []CDR
+	CDRTotals
+}
+
+// CountCDRs is what the filter selects in all, with no page. It carries the
+// listing's filter, so it agrees with ListCDRs and ExportCDRs.
+func (l *LedgerStore) CountCDRs(ctx context.Context, filter CDRFilter) (CDRTotals, error) {
+	params := filter.listParams()
+	totals, err := l.q.CountCDRs(ctx, queries.CountCDRsParams{
+		FromAt:     params.FromAt,
+		ToAt:       params.ToAt,
+		QueueID:    params.QueueID,
+		CampaignID: params.CampaignID,
+		AgentID:    params.AgentID,
+		Status:     params.Status,
+		Did:        params.Did,
+		FromNumber: params.FromNumber,
+		ToNumber:   params.ToNumber,
+		Number:     params.Number,
+		BillSecMin: params.BillSecMin,
+		BillSecMax: params.BillSecMax,
+	})
+	if err != nil {
+		return CDRTotals{}, err
+	}
+	return CDRTotals{Total: totals.Total, BillSecTotal: totals.BillSecTotal,
+		RecordingCount: totals.RecordingCount, RecordingBytes: totals.RecordingBytesTotal}, nil
+}
+
+// ListCDRs pages through the ledger, newest first, with the totals for paging.
+func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, error) {
+	if filter.Limit <= 0 {
 		filter.Limit = 50
 	}
 
-	rows, err := l.q.ListCDRs(ctx, queries.ListCDRsParams{
-		FromAt:     stamp(filter.From),
-		ToAt:       stamp(filter.To),
-		QueueID:    filter.QueueID,
-		CampaignID: filter.CampaignID,
-		AgentID:    filter.AgentID,
-		Status:     filter.Status,
-		Did:        filter.DID,
-		FromNumber: filter.FromNumber,
-		Number:     filter.Number,
-		PageLimit:  int32(filter.Limit),
-		PageOffset: int32(filter.Offset),
-	})
+	params := filter.listParams()
+	params.PageLimit = int32(filter.Limit)
+	params.PageOffset = int32(filter.Offset)
+	rows, err := l.q.ListCDRs(ctx, params)
 	if err != nil {
-		return nil, 0, err
+		return CDRPage{}, err
 	}
-	total, err := l.q.CountCDRs(ctx, queries.CountCDRsParams{
-		FromAt:     stamp(filter.From),
-		ToAt:       stamp(filter.To),
-		QueueID:    filter.QueueID,
-		CampaignID: filter.CampaignID,
-		AgentID:    filter.AgentID,
-		Status:     filter.Status,
-		Did:        filter.DID,
-		FromNumber: filter.FromNumber,
-		Number:     filter.Number,
-	})
+	totals, err := l.CountCDRs(ctx, filter)
 	if err != nil {
-		return nil, 0, err
+		return CDRPage{}, err
 	}
 
 	out := make([]CDR, 0, len(rows))
@@ -402,9 +547,75 @@ func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) ([]CDR, in
 		out = append(out, fromRow(row))
 	}
 	if err := l.attachWrapUps(ctx, out, filter.AgentID); err != nil {
-		return nil, 0, err
+		return CDRPage{}, err
 	}
-	return out, total, nil
+	if err := attachLeads(ctx, l.q, out); err != nil {
+		return CDRPage{}, err
+	}
+	return CDRPage{Items: out, CDRTotals: totals}, nil
+}
+
+// cdrExportBatch is how many calls the export reads per statement.
+const cdrExportBatch = 1000
+
+// CDRExport reads every call a filter selects, newest first, a batch at a
+// time; see ExportCDRs.
+type CDRExport struct {
+	q      *queries.Queries
+	params queries.ListCDRsParams
+	isDone bool
+}
+
+// ExportCDRs reads every call the filter selects, in the order ListCDRs pages
+// through them, with no page bound. The filter's Limit and Offset are ignored.
+//
+// It reads through the listing's own statement, one batch after the last row
+// read rather than at an offset, so a batch costs the same at the end of a
+// large window as at its start, and no statement or connection is held between
+// batches: a reader that stops reading holds nothing in the database. Each
+// batch is a statement of its own, so a call written while the export runs is
+// in the file when it is older than the batches still to be read, not
+// otherwise. A row carries its campaign lead (LeadIntent) and no wrap-up.
+func (l *LedgerStore) ExportCDRs(filter CDRFilter) *CDRExport {
+	params := filter.listParams()
+	params.PageLimit = cdrExportBatch
+	return &CDRExport{q: l.q, params: params}
+}
+
+// Next returns the next batch, newest first, and an empty one once every call
+// the filter selects has been read.
+func (e *CDRExport) Next(ctx context.Context) ([]CDR, error) {
+	if e.isDone {
+		return nil, nil
+	}
+	rows, err := e.q.ListCDRs(ctx, e.params)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) < int(e.params.PageLimit) {
+		e.isDone = true
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	out := make([]CDR, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, fromRow(row))
+	}
+	if err := attachLeads(ctx, e.q, out); err != nil {
+		return nil, err
+	}
+
+	// The next batch starts after the last row read. The window's end moves
+	// down to that row as well, one microsecond (the column's resolution)
+	// past it so the rows that share its started_at stay in: the time bound
+	// is what the index scan starts from, the cursor only orders the tie.
+	last := rows[len(rows)-1]
+	callID := last.CallID
+	e.params.BeforeCallID = &callID
+	e.params.BeforeStartedAt = last.StartedAt
+	e.params.ToAt = pgtype.Timestamptz{Time: last.StartedAt.Time.Add(time.Microsecond), Valid: true}
+	return out, nil
 }
 
 // attachWrapUps puts the wrap-up filed against each call on its row: the
@@ -479,6 +690,9 @@ func (l *LedgerStore) GetCDR(ctx context.Context, callID uuid.UUID) (CDR, error)
 	}
 	out := []CDR{fromRow(row)}
 	if err := l.attachWrapUps(ctx, out, nil); err != nil {
+		return CDR{}, err
+	}
+	if err := attachLeads(ctx, l.q, out); err != nil {
 		return CDR{}, err
 	}
 	return out[0], nil
@@ -867,7 +1081,7 @@ func (l *LedgerStore) InsertCallback(ctx context.Context, callID, queueID *uuid.
 // a nil callID every call's callbacks. The total counts the rows matching the
 // same filters, whatever the page.
 func (l *LedgerStore) ListCallbacks(ctx context.Context, status string, callID *uuid.UUID, limit, offset int) ([]Callback, int64, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
 	}
 	total, err := l.q.CountCallbacks(ctx, queries.CountCallbacksParams{Status: status, CallID: callID})
@@ -1096,6 +1310,23 @@ func (l *LedgerStore) GetRecording(ctx context.Context, id uuid.UUID) (Recording
 // RecordingsByCall lists a call's artifacts.
 func (l *LedgerStore) RecordingsByCall(ctx context.Context, callID uuid.UUID) ([]Recording, error) {
 	rows, err := l.q.ListRecordingsByCall(ctx, callID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Recording, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, recordingFromRow(row))
+	}
+	return out, nil
+}
+
+// LiveRecordingsOf lists the recordings still stored of the given calls, each
+// call's in the order the recording export numbers them (created_at, id).
+func (l *LedgerStore) LiveRecordingsOf(ctx context.Context, callIDs []uuid.UUID) ([]Recording, error) {
+	if len(callIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := l.q.ListRecordingsByCalls(ctx, callIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1507,6 +1738,9 @@ type AuditFilter struct {
 // ListAuditLogs pages the audit trail, newest first, with the total matching
 // the filter so a page can say how much it is a page of.
 func (l *LedgerStore) ListAuditLogs(ctx context.Context, f AuditFilter) ([]AuditEntry, int64, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
 	prefix := (*string)(nil)
 	if f.ActionPrefix != "" {
 		prefix = &f.ActionPrefix

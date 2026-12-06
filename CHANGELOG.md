@@ -5,16 +5,979 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
-## Unreleased
+## v0.9.5 - 2026-12-05
+
+### Upgrade notes
+
+- Settings, release-wide: two added, `AICC_BOT_SILENCE_LIMIT` (default `30s`, or
+  `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when that is longer; a set value must be
+  longer than `AICC_BOT_NO_INPUT_TIMEOUT` plus 10s and shorter than
+  `AICC_BOT_MAX_CALL_DURATION`, otherwise startup is refused; there is no off)
+  hangs up a bot call in which neither side is audible for that long, and
+  `AICC_CARRIER_REFUSAL_BREAKER_COUNT` (default 20, 1 to 1000) is how many
+  carrier refusals of a number in a row (SIP 404, 484 or 410) pause a campaign.
+  `AICC_PROVIDER` also accepts `gemini`, with its own key `GEMINI_API_KEY`
+  (empty by default; a deployment that does not select it needs nothing). None
+  removed, and no default changed.
+- A deployment with a running campaign: a campaign now pauses as
+  `CARRIER_REFUSED_NUMBERS` after 20 carrier-refused numbers in a row, where
+  it used to settle them as invalid. Set `AICC_CARRIER_REFUSAL_BREAKER_COUNT`
+  higher to loosen it. A call with no audible activity for 30 seconds now ends
+  as `SILENCE_LIMIT`, under the flow's own limits.
+- One migration, 00055 (#804): it widens the `pause_reason` CHECK of `campaigns`
+  to allow `CARRIER_REFUSED_NUMBERS`; no row is rewritten going up. Rolling it
+  back rewrites every campaign paused for that reason to `TRUNK_FAILURE`
+  before it reinstalls the narrower constraint.
+- Metrics, release-wide: new `aicc_bot_silence_limit_calls_total{provider}`
+  (#798). No metric removed or renamed.
+- API contract, the whole release: additive only. `make api-breaking
+  BASE=v0.9.4` reports no breaking change, and `oasdiff changelog` against
+  v0.9.4 lists 8 warning-level changes, all one: the new
+  `CARRIER_REFUSED_NUMBERS` value of `pauseReason` in the responses of
+  `GET /campaigns`, `POST /campaigns`, `GET` and `PATCH /campaigns/{campaignId}`
+  and its `cancel`, `pause`, `resume` and `start` operations. A strict client
+  that rejects an unknown enum value must accept it.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` but `DOCKERHUB.md` differs from v0.9.4
+  and the `Dockerfile` is unchanged, so it is v0.9.4's FreeSWITCH v1.11.4
+  build under the new tag, and a native switch needs nothing copied in and no
+  `reloadxml`.
+
+### Added
+
+- **A prompt to install it by.** The README has a Setup prompt (English and
+  Chinese) to paste into Claude Code, OpenCode or pi, which then follows
+  `docs/agent-install.md`: preflight with `--check`, the provider key kept out of
+  the conversation, a host exposed to the public network installed only behind
+  an edge (`deploy/single-host-sbc.md`) that the person sets up, `aicc doctor`,
+  and a hand-over.
+  `aicc skill` prints the `SKILL.md` embedded in the binary (how to use a running
+  deployment: API keys, flows, test calls, CDRs and the event stream), which the
+  guide registers in the tool's own skills directory (#487; thanks
+  @sanketpatel32).
+- `AICC_PROVIDER=gemini` is selectable again: Google's Live API on `gemini-4-live`,
+  answered by a client of its own (the third, beside the Realtime client and
+  doubao's). It returns because the model accepts a `contextUpdate` frame, so a
+  mid-call change of instructions or tools takes effect from the next reply, which
+  is what removed it in #224. The key is `GEMINI_API_KEY`; the model is fixed by
+  the client, so `AICC_PROVIDER_MODEL` is ignored; the voice defaults to `Kore`.
+  Set `AICC_TRANSCRIBE_PROVIDER` when live transcription is on, as on doubao. A
+  connection that drops or ends releases the call: there is no reconnect. The
+  installer takes `--provider gemini`.
+- A bot call in which neither side is audible for `AICC_BOT_SILENCE_LIMIT` (30s
+  by default) is hung up with `hangupCause=SILENCE_LIMIT`, well before the flow's
+  `maxDurationSec`, whatever the flow's `NO_INPUT` rules do. The limit counts
+  audible bot audio played to the caller and the caller's speech, keypresses and
+  transcripts; it is held while a transfer settles, an ending is under way, or a
+  caller-first call is still listening. The call is not counted as contained,
+  and a campaign attempt that ends this way is classified as any answered call.
+  Unset, the limit is 30s, or `AICC_BOT_NO_INPUT_TIMEOUT` plus 22s when that
+  is longer; a value you set must be longer than `AICC_BOT_NO_INPUT_TIMEOUT`
+  plus 10s and shorter than `AICC_BOT_MAX_CALL_DURATION`; there is no off.
+  Counted in `aicc_bot_silence_limit_calls_total{provider}`.
+
+### Changed
+
+- A campaign attempt that ends as `INVALID_NUMBER` now says who refused the
+  number and why. The outcome reads "Not in service or bad number",
+  the attempts table's cause column reads "Carrier: number does not exist
+  (SIP 404)", "Carrier: number format not accepted (SIP 484)", "Carrier: number
+  has changed (SIP 410)" or "Not dialled: not a dialable number" (the platform's
+  own refusal) instead of the switch's cause name, and filtering by that outcome
+  shows a hint: scattered ones are numbers not in service, many in a row on
+  numbers that look right point to the dial form, the gateway's
+  `destination-prefix` or the carrier. The API values (`INVALID_NUMBER`,
+  `hangupCause`, `sipStatus`) are unchanged; the contract's description of the
+  outcome now names its four sources.
 
 ### Fixed
 
+- With `AICC_PROVIDER=doubao`, a set `AICC_PROVIDER_MODEL` is now ignored
+  everywhere, as `.env.example` says: the startup log and `aicc doctor` show
+  the protocol version in use instead of the setting's value. Nothing sent to
+  the provider changes.
+- AI calls on the qwen realtime provider no longer go silent until the call's time limit when a no-input turn produces no audio. A line the flow asks for after the first silence, such as the next phase's `announce`, is now accepted when the callee has said nothing so far, and a bot turn that ends with nothing played (cancelled, refused or never created by the provider, or abandoned) counts as silence continuing, so the next no-input is reported on schedule. An opening of which nothing was played is said again once instead of the call running silent, and an abandoned turn that the callee heard none of is no longer judged as words the bot said.
+- A campaign whose carrier refuses a run of numbers as not existing or badly formed (a SIP 404, 484 or 410) now pauses as `CARRIER_REFUSED_NUMBERS`, after `AICC_CARRIER_REFUSAL_BREAKER_COUNT` of them in a row (default 20), instead of settling the whole list as invalid numbers for good. A wrong dial form (`AICC_OUTBOUND_DIAL_FORM`) or a wrong or missing gateway `destination-prefix` looks exactly like that. The contacts the carrier refused go back to the waiting list when the campaign pauses, so a resume after the fix dials them again; a number the carrier refuses a second time is settled as before and does not pause the campaign again. The campaign pause reasons in the API gain the value `CARRIER_REFUSED_NUMBERS`.
+
+### Docs and CI
+
+- `deploy/single-host-sbc.md` sets `HTTP_BIND=127.0.0.1`, so the web port
+  stays on loopback behind the TLS proxy instead of on every address of a public
+  host (#487).
+- The installation guide says what a host that cannot reach Docker Hub needs:
+  a registry mirror in the Docker daemon's configuration before the installer
+  runs, the manifest warnings to expect in the preflight, and Docker Engine
+  installed from a package mirror in place of `--install-docker`.
+- The installation guide proposes the DaoCloud registry mirror itself when
+  Docker Hub does not answer, and the person only confirms it. It asks about a
+  cloud provider's 1:1 NAT even when the metadata service shows a public
+  address, stops and asks when `--install-docker` cannot reach Docker's
+  servers, and never prints `.env` whole, masked or not. An upgrade asks nothing
+  the install settled. Behind an edge SBC the handover names
+  `https://<SWITCH_DOMAIN>`, and it never repeats the admin password. A full
+  removal names the stack's three images (#813).
+- The `aicc` skill names the repository the authoring documents are read from.
+  It stops at a question it cannot ask instead of writing a flow with facts the
+  person did not give, reads and changes state through the API rather than the
+  database, keeps its session cookie in a file only it can read, and leaves a
+  number's routing and the default caller id to the person (#813).
+- `deploy/carrier.md` says which number an agent's call through the trunk
+  shows, and that connecting the trunk does not change it (#813).
+
+## v0.9.4 - 2026-12-03
+
+### Upgrade notes
+
+- Carrier overlay (#726): a stack without a carrier has nothing to do.
+- **A stack with a hand-written carrier override: check where its files are
+  before the next rerun or upgrade of the installer.** The override's entry in
+  `COMPOSE_FILE` now survives a rerun, `--external-ip` and `--upgrade`. Its
+  files do not if they were put under `freeswitch/` in the install directory
+  (a gateway file in `freeswitch/external/`, a trunk rule in
+  `freeswitch/dialplan/`): the installer removes from that directory whatever
+  the bundle does not carry, as it did before this release. Move to the
+  shipped overlay first (`deploy/carrier.md`: the files go in `carrier/`, the
+  settings in `.env`) and drop the hand-written override.
+- **The switch's `storage` directory is a named volume, `fs-storage`.** It was
+  an anonymous volume. The stack's dialplan keeps no voicemail, so the old one
+  is empty on a stock install and the installer removes it on upgrade; if it
+  holds files it is kept and the installer prints the command that copies them
+  into `fs-storage`. A deployment that runs the compose files by hand lists
+  `fs-storage` in its backups with the other volumes. Anonymous volumes an
+  earlier `--uninstall` already left behind are not removed, because Docker
+  does not say which stack made them: `deploy/README.md` shows how to list and
+  remove them.
+- **Long campaign calls are now read by the lead judge, whatever lead they
+  recorded.** A campaign call the bot handled alone that lasted at least
+  `AICC_LEAD_JUDGE_MIN_DURATION` (default `20s`, answer to end) is judged after it
+  ends, including a call that ended with no lead and a call whose `MEDIUM` lead
+  `AICC_LEAD_JUDGE_INTENTS` (default `HIGH`) does not list. This costs one
+  text-model request per such call, and the call's webhook waits for the
+  verdict, up to 35 seconds, so those deliveries arrive later than before. A
+  `MEDIUM` lead on a long call can now be taken away by a verdict. To keep the
+  earlier behaviour, set `AICC_LEAD_JUDGE_MIN_DURATION=0`.
+
+- Settings, release-wide: two added, `AICC_LEAD_JUDGE_MIN_DURATION` (default
+  `20s`, `0` turns the rule off, a negative or malformed value refuses
+  startup) and `AICC_LEAD_JUDGE_MAX_CONCURRENT` (default 8, at least 1), both
+  from #791 and described above. None removed. One migration, 00054 (#791): it
+  widens the `declared_lead_intent` CHECK of `campaign_attempts` to the values
+  `NONE`, `LOW` and `DO_NOT_CALL` beside `HIGH` and `MEDIUM`, and adds the
+  nullable `lead_verdict_cause` column with its CHECK; no row is rewritten
+  going up. Rolling it back puts every attempt that declared anything but
+  `HIGH` or `MEDIUM` back as the flow recorded it, with no verdict, and drops
+  the column.
+- Metrics, release-wide: new `aicc_campaign_lead_not_judged_total{cause}`
+  (#791). No metric removed or renamed.
+- API contract, the whole release: additive only. `make api-breaking
+  BASE=v0.9.3` reports no breaking change, and `oasdiff changelog` against
+  v0.9.3 lists 8 info-level changes: the new `GET /cdrs/recordings/export`
+  (#786); `recordingCount` in the responses of `GET /cdrs` and
+  `GET /cdrs/mine`; and `leadVerdictCause` in the responses of
+  `GET /cdrs`, `GET /cdrs/mine`, `GET /cdrs/{callId}` and
+  `GET /campaigns/{campaignId}/attempts` and in the CDR webhook delivery. A
+  strict client that rejects an unknown response property must accept them.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` but `DOCKERHUB.md` differs from v0.9.3
+  and the `Dockerfile` is unchanged, so it is v0.9.3's FreeSWITCH v1.11.4
+  build under the new tag, and a native switch needs nothing copied in and no
+  `reloadxml`.
+
+### Added
+
+- The phase graph in the bot flow editor can be zoomed, reset and opened in a
+  full-window view (#734). In the preview, pinch (touchpad, or two fingers on
+  a touchscreen) or Ctrl/Cmd + wheel zooms around the pointer or fingers, and
+  the plain wheel scrolls the page; in the full-window view the plain wheel
+  zooms. Drag pans the graph, and a double click selects a phase id so it can
+  be copied. Thanks @C20C01.
+- The phase graph in the bot flow editor now traces connectors to the flow JSON (#745).
+  Select a connector or its label and the editor highlights that rule and scrolls it
+  into view; select a phase and its incoming and outgoing connectors are emphasised.
+  Labels are keyboard-operable. Thanks @C20C01.
+- `GET /cdrs/recordings/export` (`exportCDRRecordings`) streams one zip archive
+  of the recordings of the calls a call-record filter selects: the filters,
+  window rule and `history:read:all` scope of the CSV export, at most 150
+  recordings (refused with `VALIDATION_FAILED`, rule `EXPORT_TOO_MANY_RECORDINGS`,
+  before the first byte). It holds one `<start>_<callId>.wav` per stored
+  recording, `calls.csv` (the CSV export's file) and `manifest.csv`, written last,
+  which says per call whether its audio is included, the call has no recording
+  or the audio is no longer stored. Each export is one audit row. The call list
+  answers `recordingCount`, the stored recordings of the whole filter, beside
+  `total` and `billSecTotal`.
+- The Call records screen gains a campaign filter, which narrows the list and
+  both exports, and an "Export recordings" action that shows how many
+  recordings the filter selects against the limit and hands the archive to the
+  browser's own download.
+- **The lead judge finds a call that should have been a lead.** For a call that
+  recorded no lead, the judge asks whether the callee agreed to the offer or
+  showed clear interest in it, in their own words. A `CONFIRMED` verdict records
+  a `MEDIUM` lead on the call (never `HIGH`, which files a callback and stays
+  the flow's decision); every other verdict leaves the call without a lead.
+  `declaredLeadIntent` still says what the flow recorded, so a lead the judge
+  created can be told from one the flow recorded.
+- **A call the judge could not read says why.** `leadVerdictCause` on the call
+  record, the campaign attempt and the webhook payload is `RATE_LIMITED`,
+  `TIMED_OUT`, `MODEL_ERROR` or `DEADLINE_PASSED` when the verdict is
+  `NOT_JUDGED`, and the counter `aicc_campaign_lead_not_judged_total{cause}`
+  counts them. A text-model rate-limit answer is retried with a short backoff
+  while the call's deadline allows, and a call with a declared `HIGH` or
+  `MEDIUM` lead is taken before one read only for its length.
+  `AICC_LEAD_JUDGE_MAX_CONCURRENT` (default 8) sets the requests in flight.
+
+### Changed
+
+- **A carrier connects to an installer stack from the files in the install
+  directory** (#726). The release bundle now carries `compose.carrier.yml` and
+  the two trunk examples under `freeswitch/examples/` (`pstn_gateway.xml`,
+  `00_pstn_gateway.xml`), so nothing is fetched from the repository.
+  Copy the examples into `carrier/`, set `PSTN_GATEWAY_HOST`,
+  `PSTN_GATEWAY_PORT` and, behind an SBC, `PSTN_GATEWAY_PROXY` (and optionally
+  `PSTN_GATEWAY_CALLER_ID`) in `.env`, add `compose.carrier.yml` to
+  `COMPOSE_FILE` and run `docker compose up -d`. The overlay stops with a
+  message when a required setting is missing and never creates a missing
+  mount source. `deploy/carrier.md` is now that procedure, and says that the
+  trunk rule takes over every 7 to 16 digit destination from the simulated
+  customers and that a demo-seeded stack already holds the example numbers.
+  `deploy/single-host-sbc.md` step 3 uses the same overlay.
+- **A rerun of `install.sh` keeps the entries of `COMPOSE_FILE` it did not
+  write**, `compose.carrier.yml` among them, on a plain rerun, with
+  `--external-ip` and with `--upgrade`. An upgrade refreshes
+  `compose.carrier.yml` and `freeswitch/examples/` and never touches `carrier/`,
+  where the operator's gateway and dialplan files live.
+- `aicc doctor`'s passing `outbound_gateway` line now says the switch has the
+  gateway loaded and its status is UP, instead of "reaches": a gateway with no
+  ping reports UP before anything has gone to the carrier, so a call is the
+  first proof of the trunk.
+
+### Fixed
+
+- Words of a turn the caller heard none of are no longer judged as said (#754). When qwen started a response and cancelled it before any sound of it reached the call, including a response whose audio was only a silent lead-in sent and audible frames still queued behind it, the call's `unbackedClaims` could list a goodbye nobody heard, an owed closing line could count it as said, and the farewell rules were told of it. The transcript still shows the row; no claim, closing line or goodbye is taken from it, whether the cancellation or the transcript arrives first. A turn of which an audible frame was played, in full or in part, is judged as before.
+- The stack no longer creates anonymous Docker volumes (#763). `lua-role` ran
+  the PostgreSQL image only for its client and got a data volume it never used,
+  and the switch's `storage` directory had no mount, so every container held a
+  volume nobody named; `--uninstall` removed the containers and left them, and
+  `--uninstall --purge` ended with "Removed the stack, its volumes" while
+  anonymous ones remained (two after an `--uninstall`, one after a purge of a
+  running stack, on Docker Engine 29). `lua-role` (and the macOS overlay's `netns`) now
+  mount a tmpfs there, `storage` is `fs-storage`, `make stack-config` fails if
+  a service leaves a volume of its image unmounted, and the installer removes
+  its own old anonymous volumes on upgrade and uninstall.
+- **The installer's port check no longer stops on a listener that does not
+  collide** (#766). It compared ports alone, so an edge SBC listening on
+  `127.0.0.3:5060` stopped a fresh install of a switch on `127.0.0.2` with
+  `PREFLIGHT_PORT_IN_USE`. On Linux it now compares addresses: a listener
+  counts when it is on a wildcard or on the address the stack binds that port
+  on, and the failure names the address that holds the port.
+
+### Docs and CI
+
+- **CI spends less time rebuilding what has not changed, and shows where the
+  test time goes** (#755). The `go` and `e2e` jobs no longer use setup-go's
+  cache, whose key hashed `go.sum` alone: its one entry was saved on
+  2026-11-23 and restored, never refreshed, by every run since. They restore
+  the module cache by `go.sum` and a Go build cache with a key per commit,
+  falling back to the newest entry; only a push to `main` saves them, and a
+  `prune` job keeps the newest two of each so they do not crowd the
+  repository's cache limit. The `e2e` job no longer runs `go test -race
+  ./internal/e2e/` a second time (the `go` job runs that package, with the
+  same tags). The `go` job runs `go test -race
+  -count=1 -json`, keeps the log as readable as before, puts the 40 slowest
+  tests and every package's time and test counts in the job summary
+  (`scripts/testsummary`) and uploads the JSON as `go-test-json` for 14 days.
+- **The end-to-end cases run in three parallel jobs** (#755). `e2e (daily
+  cap)`, `e2e (smoke, campaign, capacity)` and `e2e (caller-first, assistant,
+  carrier timeout, frequency)` each build the application image and start an
+  environment of their own, so the run takes as long as the longest job
+  instead of the sum of all the cases. The cases are unchanged and share no
+  state; the check `smoke and campaign` no longer exists, and a failed job
+  uploads `e2e-run-<job>`. `make e2e-up` and the `make e2e-*` targets work as
+  before.
+- **The Go tests of CI run in parallel jobs** (#755). The `go` check is gone:
+  `go checks` (build, sqlc, vet, formatting, the allocation benchmarks, and a
+  check that the shards below cover every package exactly once) and
+  `go (dialer)`, `go (database)` and `go (rest)`, each with its own PostgreSQL
+  and its own build cache, upload `go-test-json-<shard>` in place of
+  `go-test-json`. `scripts/gotestshards` names the shards; a new package
+  lands in `rest` without a workflow edit. The dialer's in-memory capacity
+  and provider simulations run as parallel subtests, with the same seeds,
+  durations and thresholds.
+- **Deployment guides corrected after a live host** (#762). The preflight
+  sentence in `deploy/README.md` says the 4 CPUs and 4 GiB minimum is the
+  macOS runtimes' and that the installer checks neither on Linux; the Linux
+  overlay's row names PostgreSQL on `127.0.0.1:15432`; `--uninstall --purge`
+  says the images and Docker stay and how to remove the images.
+  `deploy/single-host-sbc.md` says `--external-ip` recreates the application
+  too, notes that FreeSBC's SIP port and media range are free to choose and
+  how many pairs a call takes, adds a variant for a host where only 443 is
+  open (FreeSBC's `ws` listener behind the TLS proxy by path, FreeSBC v0.9.0
+  or later), and carries the 2026-12-01 verification.
+- **Changelog entries are one file each, so pull requests stop conflicting in
+  `CHANGELOG.md`** (#779). An entry goes in `changelog.d/<issue>.<section>.md`
+  (`changelog.d/README.md` has the names and sections) and a pull request no
+  longer edits `CHANGELOG.md`, which has no `## Unreleased` section any more.
+  `scripts/changelog.sh release <tag>` writes the release section from the
+  fragments and deletes them in the `release: prepare` commit;
+  `make changelog-preview` shows what is pending and `make changelog-check`
+  (run by `make lint` and by the `changelog` workflow) validates the files.
+- Changelog fragments also take the sections earlier releases used beside the
+  usual five: `security`, `breaking` ("Breaking (API)") and `removed` (#779).
+- The Ubuntu 26.10 row joins the supported platforms table of
+  `deploy/one-line-installer.md` (#725).
+- The end-to-end carrier-timeout case compares its `ringSec` check in one unit
+  (#752), and two test-only fixes: the mock provider counts a refusal before
+  its close frame is sent (#748), and a backchannel test waits for the caller's
+  words to reach the call's drive loop before the call closes (#718). Thanks
+  @KainanP.
+
+## v0.9.3 - 2026-12-01
+
+### Upgrade notes
+
+- **A new campaign outcome, `MACHINE_ANSWERED`** (#664), below. Consumers of
+  the attempts and contacts API (`outcome`, `lastOutcome`) and of
+  `GET /campaigns/{campaignId}/outcome-summary` meet a value they have not
+  seen: the summary's `attemptsByOutcome` and `contactsByLastOutcome` now hold
+  13 items, not 12, and both lists' outcome filters accept the value. It is
+  appended as the 13th item, last in `CampaignOutcome` (and last in
+  `CampaignRetryOutcome`), so the positions of the twelve existing outcomes are
+  unchanged.
+  `aicc_campaign_attempts_total` gains the same `outcome` label value. A CDR,
+  and its webhook delivery, may carry a new `userData.botMachineKind` key; the
+  CDR webhook carries no campaign outcome. The redial is opt-in: the default
+  retry policy leaves the outcome out and migration 00053 adds it to no stored
+  policy, so an upgrade places no call the release before it would not have
+  placed, and a marked call's contact ends `DONE` as before. The migration
+  widens the two outcome CHECKs; rolling it back rewrites `MACHINE_ANSWERED` to
+  `ANSWERED` and removes it from every stored retry policy. No setting added.
+- **`MEDIUM` campaign leads are no longer judged unless you ask for it**
+  (#723). The lead judge of v0.9.2 (#661) read every campaign call the bot
+  handled alone that ended `HIGH` or `MEDIUM`; it now reads the leads
+  `AICC_LEAD_JUDGE_INTENTS` lists, and that defaults to `HIGH`. With nothing
+  set, a call that ends `MEDIUM` is recorded and delivered as with the judge
+  off: its webhook delivery goes out at once, it carries no `leadVerdict` or
+  `declaredLeadIntent`, and its `leadIntent` is the one the flow recorded, so
+  the judge no longer turns any `MEDIUM` lead into `NONE`. Set
+  `AICC_LEAD_JUDGE_INTENTS=HIGH,MEDIUM` to keep v0.9.2's behaviour. `HIGH`
+  leads are judged as before. A deployment with no text model, or with
+  `AICC_LEAD_JUDGE_ENABLED=false`, sees no change.
+- A `MEDIUM` attempt that v0.9.2 left awaiting its verdict when it stopped is
+  settled when this release starts (at its deadline, as before, where this
+  release has no text model): `NOT_JUDGED`, the `MEDIUM` lead standing, and
+  its held webhook delivery sent then, with no text-model request (#723).
+- One setting added: `AICC_LEAD_JUDGE_INTENTS` (default `HIGH`, #723), above.
+  An unknown value, a repeated one or an empty item refuses startup. None
+  removed. No API contract change and no migration.
+- A flow can set the new `global.isOfferInOpening` (#715); a flow that does
+  not is judged as before, and no seeded flow sets it. The lead guard's line
+  gains `isOpeningHeard` on every flow.
+- The seeded `campaign_lead_followup` flow closes a call at the first silence
+  (#740), below. A deployment that seeded it earlier keeps its stored copy
+  until it adds the rule to the flow's `global.transitions`, saves and
+  publishes again. No engine change, no setting, no API contract change and
+  no migration.
+- One setting added: `AICC_PROVIDER_DIAL_TIMEOUT` (default `3s`, 1s to 15s,
+  #240), below. Unset, nothing changes; a malformed or out-of-range value
+  refuses startup. `aicc doctor`'s `provider_session` can now be a `WARN`,
+  `PROVIDER_SESSION_SLOW`.
+- **Behaviour change: a terminal phase without an `announce` says nothing**
+  (#739). A terminal phase says its `announce` and nothing else. A move into
+  one without an `announce` no longer asks the model for a turn: the caller
+  hears what the bot was already saying, and the call then ends, with no
+  goodbye or hand-over line of the model's own. The same holds when such a
+  phase is the flow's `closingTarget` and the platform moves the call there
+  (three silences, `maxTurnsWithoutTool`, `maxDurationSec`): no goodbye is
+  asked for. **A flow that relied on the model's own goodbye or hand-over line
+  in a terminal phase without an `announce` must give that phase an
+  `announce`.** A terminal phase with an `announce` is unchanged, and no
+  seeded flow has one without. No setting, API contract or migration change.
+- **Behaviour change: a call assistant that plays the customer has its call
+  ended** (#743), below. On a Chinese call the platform placed to a
+  customer, a callee the platform recognises as such an assistant now has the
+  call ended through the flow's `global.closingTarget` once the bot has
+  finished its reply, and a `HIGH` or `MEDIUM` lead the call had recorded
+  becomes `NONE`. The callee hears the target's `announce`, or nothing when it
+  has none, so check that line. A flow without a `closingTarget` is marked
+  and runs on. Every seeded flow has one. Such a call's CDR, and its webhook
+  delivery, carries `userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT`, a
+  fourth kind the API contract now documents, and its campaign attempt is
+  `MACHINE_ANSWERED` (#664), where it was `ANSWERED`. **A campaign that lists
+  `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` redials these numbers
+  too, where the same assistant will most likely answer again.** No setting,
+  flow field or migration change.
+- Settings, release-wide: two added, `AICC_LEAD_JUDGE_INTENTS` (default
+  `HIGH`, #723) and `AICC_PROVIDER_DIAL_TIMEOUT` (default `3s`, #240), both
+  above. None removed. The one default that changes what a deployment sees is
+  `AICC_LEAD_JUDGE_INTENTS`: `MEDIUM` leads are no longer judged unless it
+  lists them. One migration, 00053 (#664), above.
+- Metrics, release-wide: new `aicc_bot_tool_talk_total` (#623),
+  `aicc_bot_phase_preamble_total` (#739) and
+  `aicc_bot_assistant_shape_calls_total` (#743);
+  `aicc_bot_machine_answered_calls_total` gains the `category`
+  `CUSTOMER_PLAYING_ASSISTANT`, `aicc_bot_lead_guard_total` the `reason`
+  `ASSISTANT_SHAPE`, and `aicc_campaign_attempts_total` the `outcome`
+  `MACHINE_ANSWERED`. No metric removed or renamed.
+- API contract, the whole release: additive only, and no stored flow needs a
+  change. `make api-breaking BASE=v0.9.2` reports no breaking change: 0 errors
+  and 22 warnings, every one `response-property-enum-value-added` for
+  `MACHINE_ANSWERED` (on the outcome fields and in `retryPolicy.retryOutcomes`
+  and `retryPolicy.intervalSec` of the campaign operations). `oasdiff
+  changelog` against v0.9.2 lists 6 info-level changes besides:
+  `MACHINE_ANSWERED` in the request bodies of `POST /campaigns` and
+  `PATCH /campaigns/{campaignId}` and in the `outcome` and `lastOutcome` query
+  parameters. A client that switches over `CampaignOutcome` or
+  `CampaignRetryOutcome` must handle the new value.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image does not change in this
+  release: nothing under `freeswitch/` differs from v0.9.2, so it is v0.9.2's
+  FreeSWITCH v1.11.4 build under the new tag, and a native switch needs
+  nothing copied in and no `reloadxml`.
+
+### Added
+
+- **A call a machine answered is a campaign outcome of its own, and a campaign
+  may redial it** (#664). A campaign call the platform marked as answered by a
+  machine (a voicemail prompt, a call assistant or a carrier announcement, by
+  the built-in wording list) is `MACHINE_ANSWERED` where it was `ANSWERED`: it
+  is always recorded and shown apart in the outcome summary, and it counts as
+  an answered call for capacity, the breakers, `maxAttempts`, the frequency
+  limit and the daily dial cap. The CDR of every call the platform placed to a
+  customer that it marked, campaign or not, carries the mark's kind as
+  `userData.botMachineKind` (`VOICEMAIL`, `CALL_ASSISTANT` or
+  `CARRIER_ANNOUNCEMENT`, and `CUSTOMER_PLAYING_ASSISTANT` from #743, below);
+  the kind is kept for reports and never decides the outcome. A campaign that
+  lists `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` dials the number
+  again after `intervalSec.MACHINE_ANSWERED` (2 hours by default), on
+  `maxAttempts`; a `LOW` or `NONE` lead does not stop the redial, and
+  `DO_NOT_CALL` does. An attempt that recorded `HIGH` or `MEDIUM` before the
+  mark stays `ANSWERED` and is never dialled again. A flow's own machine tool does not set the outcome:
+  the platform's mark does. A machine-answered call was answered at the
+  carrier and billed, and a redial is billed again; how often a person is
+  marked as a machine by mistake has not been measured, so turning the redial
+  on can mean a second call to a person who already answered.
+  `docs/flow-authoring.md` section 4.6 says what it means for a flow.
+
+- **The budget for opening the provider's session is a setting** (#240).
+  `AICC_PROVIDER_DIAL_TIMEOUT` replaces the fixed 3 s both clients gave the
+  dial and upgrade and then the provider's confirmation, for a deployment
+  whose route to the provider is slow. A session that does not open in time
+  is logged with its budget and the setting, and is a `TIMEOUT` even when
+  the provider had said nothing before the socket was closed (it could read as a
+  `NETWORK` failure of the closed socket before). `aicc doctor`'s
+  `provider_session` says how long the session took against what it was
+  given (the budget once per step, so twice the setting), warns
+  (`PROVIDER_SESSION_SLOW`) when it took more than half of that, and names the
+  setting when it failed on time. A longer budget is longer silence before
+  the greeting when the provider is slow: up to twice the setting (thanks
+  @KainanP).
+
+- **`global.isOfferInOpening`: no lead before the opening is heard** (#715).
+  A flow whose opening line carries the offer says so, and a tool call that
+  would record `HIGH` or `MEDIUM` is then refused as a conversation until the
+  callee has heard the opening, or its replay, to its final clause: played in
+  full, or cut or spoken over inside that clause, by a turn whose own words
+  were the opening's. Another line the bot says ("can you hear me?") and the
+  callee's answer to it do not count, nor does a turn meant to be the opening
+  or its replay in which the engine said something else: the bot's transcript
+  of the turn is compared with the opening, loosely enough for a numeral
+  written another way, and such a turn logs `the turn taken for the opening
+  did not say the opening's words`. So a callee whose opening was cut before
+  the offer and who only confirms the line records no lead; a callee who
+  hears the opening and agrees still does.
+  The refusal says the opening again, at most twice per call, and after that
+  the model is told to stop calling the tool and close the call politely, so
+  the refusal cannot repeat without end. The flow is refused at load when its
+  entry phase has no `announce`, and the bot's runtime panel shows the field.
+  Every judged call's `a tool that would record the customer's interest was
+  judged` line now says whether the opening had been heard (`isOpeningHeard`),
+  on every flow, and a refusal by this rule logs `guard=OFFER` with
+  `verdict=OPENING_UNHEARD`. `docs/flow-authoring.md` sections 2.2 and 2.7.1
+  say how to write such an opening (thanks @Yshuro).
+
+### Changed
+
+- **The demo campaign flow ends a silent call at the first silence** (#740).
+  `campaign_lead_followup` now carries a `NO_INPUT` rule in
+  `global.transitions`, `noInput.count GTE 1 → finish`. A callee who answers
+  and never says a word hears the opening line, one dead-air wait
+  (`AICC_BOT_NO_INPUT_TIMEOUT`) and the closing line; before, the bot asked
+  twice whether they were there and closed the call at the third silence. It
+  applies in the middle of the conversation too: a callee who goes quiet after
+  a question is closed the same way, and a lead recorded before the silence
+  stands. A rule in `global.transitions` has always applied in every phase,
+  so any flow can do the same. `docs/flow-authoring.md` has a new section on
+  silence (5.4): when a silence is counted, what starts the count over, what
+  the caller hears, how a phase's own rule and a flow-wide rule combine, and
+  what a flow that calls customers should carry. The wall clock is now
+  section 5.5 and the standing prompt 5.6.
+
+- **The lead judge reads the declared leads a deployment lists** (#723).
+  `AICC_LEAD_JUDGE_INTENTS` is a comma-separated list of `HIGH` and `MEDIUM`;
+  `HIGH`, the default, judges `HIGH` leads alone, and `HIGH,MEDIUM` judges both
+  as v0.9.2 did. A verdict can only take a `MEDIUM` lead away (`REFUSED`,
+  `MACHINE` and `NO_EVIDENCE` leave no lead), so a deployment that uses
+  `MEDIUM` as a wide net keeps it whole, and spends no text-model request and
+  no webhook hold on it. A call whose lead is not listed is finished exactly
+  as with the judge off. The startup line `campaign leads are judged` names
+  the intents. `docs/flow-authoring.md` section 2.7.1 says what it means for a
+  flow.
+
+### Fixed
+
+- **More machines are told from people on a campaign call** (#742). The
+  built-in list of #409 now knows a call assistant's screening lines
+  (「我会帮你确认此人是否方便接听」, 「请说出您的姓名和来电原因」,
+  「我会通知对方，感谢您的来电」), a voicemail's prompts about the recording
+  (「录音超时」, 「重新录制」) and English carrier announcements of a call that
+  will not be connected ("your account balance is too low to complete this
+  call"). A person's 「感谢您的来电」, 「什么来电原因」 or 「我帮你转达」 is still
+  not marked.
+
+- **The lead judge recognises a call assistant that plays the customer**
+  (#741). A phone's call assistant that answers for its owner, never says what
+  it is and asks one question about the offer after another read as a careful
+  customer who had not decided: the judge returned `UNDECIDED`, so its
+  `MEDIUM` lead was kept and a `HIGH` one became `MEDIUM`. Two shapes are now
+  `MACHINE` without a text-model request, each with a reason that says what
+  decided it and gives its counts. First repetition: the callee says the same
+  long sentence again word for word, in turns the bot spoke between ("long" is
+  10 characters on a Chinese call and 10 words on any other). Then shape: at
+  least 6 callee turns, at least 4 of them questions, a median turn of at
+  least 10 characters (words off a Chinese call), and at most one short reply
+  after the greeting. Both sets of lines are provisional; off a Chinese call
+  they are not calibrated. Every other call is sent to the model with facts
+  counted over the whole call beside the transcript: the time with the bot, the callee's turns
+  and their median length, how many end in a question, how many are short
+  replies, the longest sentence said again, and whether a long sentence was
+  said again nearly word for word. The `MACHINE` rule describes such an
+  assistant: long turns with no short spoken reply set it apart from a person
+  who asks many questions, and the other signs are weighed with that one; the
+  rest of the prompt is unchanged. Many
+  questions alone, or fillers such as "um" or 嗯, never make `MACHINE`, and
+  when the signs are not clear the verdict stays `UNDECIDED`. No new verdict,
+  setting or migration.
+
+- **A call assistant that plays the customer is recognised during the call,
+  and the call is ended** (#743). Such an assistant says none of the wording
+  the platform listens for, each of its questions is a tool call the flow
+  accepts, and the model answers every one, so the call ran the flow's whole
+  question path and recorded a lead; the lead judge (#741) took that lead
+  away only after the call. Now, on a Chinese call the platform placed to a
+  customer, the call so far is judged after every final transcript of the
+  callee's words by the judge's two rules, in code the two now share. First
+  repetition: the same long sentence (10 characters or more) said again word
+  for word in turns the bot spoke between. Then shape: at least 5 callee
+  turns, at least 3 of them questions, a median turn of at least 10
+  characters, and at most one short reply after the greeting; the judge's
+  own lines (6 turns, 4 questions) are unchanged. A hit marks the call as
+  answered by a machine (`aicc_bot_machine_answered_calls_total` gains the
+  category `CUSTOMER_PLAYING_ASSISTANT`), turns a `HIGH` or `MEDIUM` lead the
+  call recorded into `NONE`, even when the callee has just hung up, refuses
+  every later one, even while the call is ending (`aicc_bot_lead_guard_total`
+  gains the reason `ASSISTANT_SHAPE`), says the opening again no more, and
+  ends the call through `global.closingTarget` after the bot's reply in
+  progress, however long it plays: the target's `announce` is said, or the
+  call ends in silence when it has none, and nothing the model does replaces
+  that ending. Only a bot that holds the floor with no progress for ten
+  seconds is cut. The announce is the last thing the callee hears: every other
+  turn after it is muted, nothing is asked of the model for what the callee
+  says, and the call ends when the line has played. An ending already under
+  way is left as it is (a transfer
+  the switch never runs leaves the call to be ended then), and a flow
+  without a `closingTarget` is marked and runs on. A call marked by its
+  wording alone is still not ended; calls in another language, inbound and
+  internal calls are never judged. Each recognised call logs the rule that
+  decided and counts in the new
+  `aicc_bot_assistant_shape_calls_total{rule,outcome,provider}` (`REPETITION`
+  or `SHAPE`; `ENDED`, `NO_CLOSING_TARGET` or `ENDING_UNDERWAY`), and the
+  lead guard's line gains `isAssistantShape`. A person who says a long
+  sentence again word for word after the bot has spoken would be taken for
+  an assistant, and the rule's lines are provisional. `docs/flow-authoring.md` section 4.6 says what a flow should
+  carry. The end-to-end suite has a case for it (`make e2e-assistant`): a
+  scripted callee that repeats a question word for word has its call ended
+  without its lead, as `MACHINE_ANSWERED` with the kind
+  `CUSTOMER_PLAYING_ASSISTANT`, and a control that rewords it runs on with its
+  lead, `ANSWERED` and unmarked. Such a call is a machine-answered call like
+  the other kinds: its CDR carries `userData.botMachineKind`
+  `CUSTOMER_PLAYING_ASSISTANT` (unless wording marked the call first), and its
+  campaign attempt is `MACHINE_ANSWERED` (#664). The lead recorded before the
+  call was recognised does not keep it `ANSWERED`, as an interest recorded
+  before a wording mark does, because the call no longer holds it. A campaign
+  that lists `MACHINE_ANSWERED` in `retryPolicy.retryOutcomes` redials these
+  numbers too, where the same assistant will most likely answer again. The API
+  contract documents the fourth kind; no new setting or migration.
+
+- **A silent closing phase no longer reads its instructions aloud** (#739).
+  On qwen outbound calls whose flow had reported a machine and moved into its
+  silent closing phase, the bot sometimes said that phase's instruction to the
+  voicemail or call assistant, starting with the platform's own label
+  「当前环节：」, and the recording kept it: the move asked the model for a turn
+  and played whatever it said. Now no turn is asked for (the tool's result
+  goes into the conversation without one), nothing the model says after the
+  move is played or written to the transcript, and the call ends as soon as
+  what was already queued has played, not after a turn of the model's or at
+  the grace cap. As a backstop, a bot turn whose words begin with that label
+  and its colon (「当前环节：」, "Current phase:"), in any phase, is held on
+  qwen and dropped before the caller hears any of it, logged at WARN with its
+  words and left out of the transcript; on the other engines it is played and
+  counted. Words that only start with the label ("当前环节需要…") are an
+  ordinary turn. The
+  new metric `aicc_bot_phase_preamble_total` counts these turns by verdict
+  (`DROPPED`, `MISSED`). The flow simulator's tier 2 no longer asks the bot
+  model for a reply after a move into any terminal phase. The silent ending is
+  verified on live qwen calls; the label backstop and a muted later turn did
+  not occur on them and rest on unit tests.
+
+- **The installer's sudo advice for the gateway provider names both
+  variables** (#736; thanks @qwist1233-cpu). `--provider gateway` needs
+  `REALTIME_API_KEY` and `AICC_PROVIDER_ENDPOINT`, and sudo drops both. The
+  errors advised keeping only the key, so the next run failed on the URL with
+  no hint about sudo. Both errors, `--help` and the docs now give
+  `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`, and leave out
+  a variable the install's `.env` already holds.
+
+- **The installer's sudo advice works with sudo-rs** (#725; thanks
+  @susheelg1197). Ubuntu 26.04 ships sudo-rs, which ignores `sudo -E`, so the
+  documented one-line install failed with `no key for <provider>` and the
+  error repeated the same advice. The docs and the error now say
+  `sudo --preserve-env=<KEY_NAME>`, which works with both sudo and sudo-rs.
+
+- **The end of a bot turn is always reported before the end of its playback**
+  (#627, #692; thanks @sanketpatel32). When a turn's audio had almost finished
+  playing as the model finished the turn, the call could learn that the caller
+  had heard the turn before it learned that the turn was over. Everything that
+  acts on a heard turn then judged it without what the turn's end records: the
+  turns-without-a-tool wall waited one bot reply too many before the goodbye,
+  an armed transfer or hangup could run on a turn that was not the closing
+  line, so the caller never heard the line, a promise the bot made without a
+  tool call was not asked about when the caller had heard it, and a goodbye
+  the bot said without hanging up was ended by the dead-air backstop instead
+  of the short grace after it. The turn's end is now reported first on every
+  path, including an opening held for a callee who speaks first. Found in
+  testing; not seen on a live call.
+- **The bot no longer says "工具调用" or a tool's name aloud** (#623, #692;
+  thanks @sanketpatel32). On a qwen call the callee once heard the bot say
+  "工具调用" ("tool call") right after noise cut the opening. The instruction
+  that asks qwen to say a line word for word ended in those words, just before
+  the line; it no longer names tool calls, and ends in the demand to say the
+  line as written. And a bot turn whose words are only a tool's name, "工具调用"
+  or "tool call" is now held on qwen and dropped before the caller hears any of
+  it, logged at WARN with its words: the call goes on as after a turn the
+  caller cut before hearing it, the dead-air prompt picks up the silence, a
+  dropped opening line is said again, and a dropped closing line is asked for
+  once more before the call ends. On the other engines such a turn is
+  counted and played. The new metric `aicc_bot_tool_talk_total` counts these
+  turns by verdict (`DROPPED`, `MISSED`, `CONTAINED` for such words among
+  others). Not reproduced on the development stack; the new wording and the
+  drop are not yet verified on a live call.
+
+### Docs and CI
+
+- **One host with FreeSBC at the edge is documented**
+  (`deploy/single-host-sbc.md`): the stack and FreeSBC on one cloud host
+  behind a 1:1 NAT with the switch on `127.0.0.2`, the layout, the ports to
+  open, the gateway values, the `.env` lines a browser phone needs and a table
+  of checks. The installer's closing message for a switch on a loopback
+  address now prints the host's inferred address for the web interface and
+  the browser phone's `SIP_WSS_URL` line, instead of a loopback web address
+  and an Allow Sites step for it; other addresses print what they
+  did before (#727).
+- The end-to-end workflow runs the carrier-timeout, frequency and daily-cap
+  cases in CI, after the caller-first case, and the cases' README no longer
+  says each needs a fresh `make e2e-up` (#590, #681). Thanks @sanketpatel32.
+- CI's `Test` step runs PostgreSQL without durability (`fsync`,
+  `synchronous_commit` and `full_page_writes` off, read back before the tests
+  start) and keeps the pinned sqlc binary between runs; `make sqlc-check`
+  still refuses any other version (#755, #756).
+
+## v0.9.2 - 2026-11-25
+
+### Upgrade notes
+
+- **A deployment with a text model configured now judges campaign leads**
+  (#661). `AICC_LEAD_JUDGE_ENABLED` is new and defaults to `true`; it takes
+  effect only where `AICC_TEXT_LLM_ENDPOINT`, `AICC_TEXT_LLM_MODEL` and
+  `TEXT_LLM_API_KEY` are set. Expect fewer `HIGH` leads and callbacks, and the
+  webhook delivery of a call with a `HIGH` or `MEDIUM` lead to arrive up to
+  35 seconds after the call ends. Set `AICC_LEAD_JUDGE_ENABLED=false` to keep
+  leads as the flow records them.
+- Migration 00051 runs at startup (#661). It adds four columns to
+  `campaign_attempts` (`declared_lead_intent`, `lead_verdict`,
+  `lead_verdict_reason`, `lead_judge_deadline_at`), their CHECKs and a partial
+  index; the columns are NULL on every existing attempt, and no row is
+  rewritten or backfilled.
+- Migration 00052 runs at startup (#702). It adds
+  `campaign_attempts.sip_status` (NULL for every existing attempt; nothing is
+  backfilled) and widens the outcome CHECKs of attempts and contacts to the
+  new `LINE_REJECTED`; no attempt or contact is rewritten, so contacts already
+  recorded `REJECTED` stay so. Every campaign whose retry policy retries
+  `TRANSIENT` is given `LINE_REJECTED` beside it in `retryOutcomes`, so a
+  running campaign does not end a contact `EXHAUSTED` on the line's first
+  refusal; a policy that does not retry `TRANSIENT` is left as it was. The
+  rollback rewrites `LINE_REJECTED` attempts and contacts to `TRANSIENT`, the
+  old outcome with the same budget, and takes the value out of the policies.
+- API contract (#702): additive only. `CampaignOutcome` and
+  `CampaignRetryOutcome` gain `LINE_REJECTED`; a client that switches over
+  those enums must handle it. The two outcome breakdowns of the outcome
+  summary list twelve outcomes instead of eleven. `CampaignAttempt` gains
+  `sipStatus`.
+- `AICC_TRUNK_BREAKER_COUNT` now also counts `LINE_REJECTED` attempts, so a
+  line that refuses every call pauses its campaign `PAUSED / TRUNK_FAILURE`,
+  and `AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` does not count them (#702).
+  Neither setting's default changed.
+- **Dashboards and alerts on a provider quota refusal** (#652). The dialer's
+  hold reason `PROVIDER_QUOTA_BACKOFF` in
+  `aicc_dialer_admission_blocked_total{reason}` is now three values:
+  `PROVIDER_QUOTA_BACKOFF_REQUESTS`, `PROVIDER_QUOTA_BACKOFF_TOKENS`, and
+  `PROVIDER_QUOTA_BACKOFF` for a refusal that named neither limit. A query
+  that matches the old value alone misses the first two; match
+  `reason=~"PROVIDER_QUOTA_BACKOFF.*"`. `aicc_provider_dial_failures_total`
+  gains a `limit` label; a query that sums it by its other labels is
+  unaffected.
+- `AICC_TIME_ZONE` is new (#711): the deployment's time zone, an IANA name,
+  `UTC` when unset. The call-record export dates calls in it, and the call
+  records listing tells clients which zone it is. Set it to where the
+  deployment's operators are (`Asia/Shanghai`, say); an unknown name or
+  `Local` refuses startup.
+- API contract (#711): additive only. `CDRList` gains the required
+  `billSecTotal` and `timeZone`, on `GET /cdrs` and `GET /cdrs/mine` alike;
+  `listCDRs` gains the optional `toNumber`, `billSecMin` and `billSecMax`; the
+  new operation `exportCDRs` (`GET /cdrs/export`) needs `history:read:all`.
+  The listing now breaks a tie of `startedAt` by `callId`, newest first.
+- API contract (#661): additive only. The new `CampaignLeadVerdict`, and
+  `declaredLeadIntent`, `leadVerdict` and `leadVerdictReason` on
+  `CampaignAttempt` and on the CDR, which now also carries `leadIntent`: in
+  `GET /cdrs`, `GET /cdrs/mine`, `GET /cdrs/{callId}` and the `cdrDelivery`
+  webhook alike. The `CampaignAttempt` description says which clock
+  `startedAt` and `finishedAt` come from (#704).
+- Two settings added: `AICC_LEAD_JUDGE_ENABLED` (default `true`, #661) and
+  `AICC_TIME_ZONE` (default `UTC`, #711), both above. None removed; no default
+  changed.
+- API contract, the whole release: additive only, and no stored flow needs a
+  change. `make api-breaking BASE=v0.9.1` reports no breaking change: 0 errors
+  and 13 warnings, every one `response-property-enum-value-added` for
+  `LINE_REJECTED` on the campaign operations. `oasdiff changelog` against
+  v0.9.1 lists 32 info-level changes besides: the `exportCDRs` operation,
+  `LINE_REJECTED` in request bodies and query parameters, and the new
+  parameters and properties above, `CDRList`'s two required ones included.
+- Upgrade both images together, as always: they are published under one tag
+  and the deploy stack names both. The switch image changes in this release
+  (#709): it builds FreeSWITCH v1.11.4 with sofia-sip v1.13.19, and its
+  configuration tree changes only in two comments
+  (`sip_profiles/internal.xml`, `autoload_configs/verto.conf.xml`); no Lua
+  script, dialplan or module changed. A switch installed natively needs no
+  file copied in and no `reloadxml`, and the application needs nothing from
+  v1.11.4: moving such a switch to v1.11.4 is a FreeSWITCH upgrade of its own.
+
+### Added
+
+- **A text model reads a finished campaign call and decides its lead** (#661).
+  After a campaign call the bot handled alone ends with a `HIGH` or `MEDIUM`
+  lead, the platform's text model (`AICC_TEXT_LLM_*`, not the voice provider)
+  reads the callee's and the bot's words of the transcript, never a tool call,
+  and gives a verdict with a one-sentence reason in the call's language:
+  `CONFIRMED` keeps the lead, `UNDECIDED` lowers `HIGH` to `MEDIUM`,
+  `REFUSED`, `MACHINE` and `NO_EVIDENCE` leave no lead (`NONE`), and
+  `NOT_JUDGED` (no usable verdict within 30 seconds) keeps it. A call with no
+  words from the callee is `NO_EVIDENCE` without asking the model. The callback
+  a `HIGH` lead files waits for the verdict and is filed only if the lead is
+  still `HIGH`. The call's webhook delivery is held for the verdict, at most
+  35 seconds, and already carries `leadVerdict: NOT_JUDGED` with the declared
+  lead, so it is correct if no verdict comes; a verdict in time replaces it and
+  releases it at once. Every other call, a call with no lead or one that was
+  never answered included, is delivered at once as before. The contract adds
+  `CampaignLeadVerdict`, and `declaredLeadIntent`, `leadVerdict` and
+  `leadVerdictReason` on `CampaignAttempt` and the CDR, which also carries the
+  campaign call's `leadIntent` now. The judge needs the caller's words in the
+  transcript, so it is off with `AICC_PROVIDER_TRANSCRIBE_MODEL=off`. The new
+  counter `aicc_campaign_lead_verdicts_total{verdict}` counts the verdicts
+  written. `docs/flow-authoring.md` section 2.7.1 says what this means for a
+  flow's opening and `notes`.
+- **A call's ID can be copied from Call records, and a pasted one opens the
+  call** (#714). The call page shows the ID in full as its own item with a
+  copy button, out of the line under the title. Each row of the list has an
+  icon button beside the play button that copies the row's call ID without
+  opening the call; the list has no ID column. The list's filter box opens a
+  call when it holds a whole call ID, as pasted from a log line or a webhook
+  delivery (surrounding spaces and any letter case are fine); an ID no call has
+  is said to be not found and leaves the list and its filters as they were.
+  Anything else in the box filters by number as before. No contract change.
+- **The cuts of the bot's lines are counted**, the measurement step of #626
+  (sound on the callee's side taken for the callee); no call behaves
+  differently. `aicc_bot_turn_cuts_total{provider,words,line}` counts, once
+  each, the cuts an engine that detects turns by itself (qwen, grok, gateway,
+  doubao) makes over a bot line: `words` is what the final transcript of the
+  words that cut made of them (`WORDS`, `BLANK`, or `MISSING` when no final
+  judged the cut), `line` is where it fell, fixed when it was made (`OPENING`,
+  `CLOSING` for a turn after the one the armed ending was armed in, `LATER`).
+  Nothing is counted on openai, whose client holds the caller's speech until
+  the words are known, nor for a keypress or a line the platform cut itself.
+  Each call with a cut logs one `ai turn cuts` line with `cutsWords`,
+  `cutsBlank`, `cutsMissing`, `cutsOpening`, `cutsLater`, `cutsClosing` and,
+  on a campaign call, `campaignId`, so the counts add up per call and per
+  campaign. `docs/design/11-backchannels.md` says exactly what is counted
+  (#626, #678; thanks @sanketpatel32).
+- **Call records filter by called number and billed duration, total the
+  billed seconds, and export as a CSV file** (#711). `GET /cdrs` takes
+  `toNumber` (a substring of the called number, as `fromNumber` is of the
+  caller's) and `billSecMin` / `billSecMax` (inclusive), and answers
+  `billSecTotal`, the billed seconds of every call the filters select, beside
+  `total`, whatever the page. The new `GET /cdrs/export` writes every call the
+  same filters select, in the listing's order, as one CSV file streamed as it
+  is read: UTF-8 with a byte order mark, a header row in the request's
+  language (`language=en|zh`, else `Accept-Language`), then `callId`, the
+  start date and start time in the deployment's time zone, `callType`, the
+  two numbers, `status`, `hangupCause`, `ringSec`, `talkSec`, `billSec`,
+  `totalSec`, `campaignId` and `leadIntent`. Numbers of the deployment's
+  country code are written in national form and every number as text, so a
+  spreadsheet keeps a leading 0 and a long number. `from` and `to` are
+  required and at most two calendar months apart in the deployment's zone; a
+  wider or missing window is answered 400 `VALIDATION_FAILED` (a too-wide one
+  with `params.rule` `EXPORT_WINDOW_TOO_LONG`) before any of the file is sent.
+  The Call records screen uses all of it: the start shows with its date and
+  year in the deployment's time zone, a Billed column sits beside the
+  duration, the filters are a start date range (whole days in that zone),
+  either end's number (the box that also opens a pasted call ID, #714),
+  caller, called number, status and billed duration, a totals line gives the
+  filtered calls' count and billed seconds, and Export downloads the filtered
+  set. Below 1280 px the Journey column is hidden to make room.
+- **The campaign import dialog offers a fill-in template** (#586, #683; thanks
+  @sanketpatel32). A Download template button beside the file picker, usable
+  before a file is chosen, downloads a CSV file with a header row only: the
+  number column as the console's language names it (`number`, 「手机号」), then
+  one column for each field the campaign's flow reads, in the flow's order. It
+  has no example row, which would be dialled if it were left in. The dialog's
+  hint now also says that the first row is a header, that a number column is
+  enough, that other columns are ignored unless the flow reads them, and that
+  a file edited in Excel can be saved as `.xlsx` and imported as it is.
+
+### Changed
+
+- **The switch image builds FreeSWITCH v1.11.4, up from v1.11.3** (#709).
+  Upstream describes the release as security fixes and stability
+  improvements; among them is a fix for a crash on mod_lua's concurrent first
+  run, and mod_lua renders the directory and `callcenter.conf` and runs every
+  call's dialplan actions. sofia-sip moves to its v1.13.19 tag, which v1.11.4
+  requires, and the image installs Debian's miniupnpc and libnatpmp libraries,
+  which v1.11.4 no longer bundles. The module set is unchanged. The
+  configuration tree takes upstream's two comment-only changes
+  (`sip_profiles/internal.xml`, `autoload_configs/verto.conf.xml`), so a switch
+  installed natively needs no file copied in for this.
+- **A provider's quota refusal says which limit refused, and admission holds
+  for that limit's own period** (#652, #676; thanks @sanketpatel32). A
+  provider refuses a session either for its session-start rate or for its
+  token rate, and both were counted and handled as one: the same
+  `QUOTA_EXCEEDED` metric, and one hold of campaign admission as long as the
+  longer of the two periods. A refusal is now classified `REQUESTS`,
+  `TOKENS` or `UNKNOWN` from the provider's own words, only where a vendor
+  document or a production log says which limit they speak for; anything
+  else, a bare 429 included, is `UNKNOWN`. The value is the new `limit`
+  label of `aicc_provider_dial_failures_total` (empty for a failure that is
+  not a quota refusal) and is on the log line of a refused start and of a
+  quota error during a call. Campaign admission then holds for the session
+  period after a `REQUESTS` refusal, for the token period after a `TOKENS`
+  one, and as before after `UNKNOWN`; with refusals of both kinds
+  outstanding it resumes when the later hold ends. The dialer's hold reason
+  and its log line name the limit and the period. Calls, CDRs and the API
+  are unchanged: a refused start is still `BOT_START_FAILED`.
+- Newer `golang.org/x/net` (v0.62.0) and `github.com/klauspost/compress`
+  (v1.20.2), past three advisories the vuln scan lists at module level; none
+  of them is in code the server calls (#548, #670; thanks @sanketpatel32).
+- In Chinese, a campaign contact in status `EXHAUSTED` reads 「不再重拨」 (not
+  redialled) instead of 「已用尽」 ("used up"), which said neither what was used
+  up nor what happens to the contact. It holds for both ways a contact ends
+  so: a spent attempt budget, and an outcome the retry policy does not retry.
+  It shows in the campaign list's state summary, the campaign's counts, the
+  contact status filter and the contacts table. Text only: the English label,
+  the enum and the contract are unchanged (#653).
+
+### Fixed
+
+- **A campaign attempt no longer finishes before it started** (#704). An
+  attempt's `startedAt` is the application's clock when the dialer writes it,
+  and its `finishedAt` the switch's stamp of the call's end. With the switch
+  on another host whose clock is behind, a call refused at once (a line
+  answering 402 before any ring) was listed with `finishedAt` earlier than
+  `startedAt`, and a duration computed from the two came out negative. The
+  stored `finishedAt` is now never earlier than `startedAt`; the retry is still
+  scheduled from the end of the call as the switch stamped it. Attempts
+  finished before the upgrade are not rewritten. The `CampaignAttempt`
+  description in the API says which clock each stamp comes from.
+- **Campaign admission counts an answered call before its AI session has
+  started** (#640, #694; thanks @sanketpatel32). Between a callee's answer and
+  the moment the call's provider session start was counted, the call was in
+  none of the numbers the dialer reads to decide whether to place another:
+  no longer ringing, not yet holding a bot slot, not yet a start on the
+  provider's rate. Calls placed in that gap could take the bot past the
+  places kept for inbound callers, or start more sessions than the provider's
+  limit allows, and a session the provider refuses is an answered callee who
+  is hung up on and never redialled. The dialer now counts each such call
+  itself, from the answer until its start is counted or the call ends, in
+  both the bot-capacity rule and the provider-quota rule; a call waiting for
+  room in the provider's session window is counted once. Nothing to
+  configure, and inbound calls are, as before, counted and never held.
+- **A carrier that refuses campaign calls is a line fault, not callees
+  declining** (#702). The switch reports a carrier's own refusal of an INVITE
+  (402 Payment Required for an account out of credit, 401 or 407 for the
+  line's authentication, 403 Forbidden, 608 Rejected) with the same hangup
+  cause as a callee's 603 Decline, `CALL_REJECTED`, so such an attempt was
+  recorded `REJECTED`: it spent `maxAttempts`, waited 24 hours like a person
+  who said no, and never paused the campaign, and a line that refused every
+  call used up the whole list in minutes. It is now `LINE_REJECTED`, read from
+  the final SIP status whether or not the leg rang: it spends
+  `maxSystemRetries` on the transient backoff, never `maxAttempts`, does not
+  hold the number from other campaigns, does not count towards the daily dial
+  cap (`AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY`; a `TRANSIENT` still does),
+  and is a system failure for the trunk breaker, so `AICC_TRUNK_BREAKER_COUNT`
+  refusals in a row pause the campaign `PAUSED / TRUNK_FAILURE`. A 603, or a `CALL_REJECTED` with no status, stays
+  `REJECTED` on its 24-hour interval. The default retry policy retries
+  `LINE_REJECTED`. In the console it reads "Line rejected" (「线路拒绝」), has a
+  row of its own in the outcome summary, apart from "Rejected" and after
+  "Network error", and is in the outcome filter and among the outcomes a retry
+  policy can choose. Each attempt carries the far end's final status (`sipStatus`), which
+  the attempts table shows after the hangup cause (`CALL_REJECTED · 402`; a
+  603 shows its status too). The new counter
+  `aicc_campaign_line_rejected_total{sip_status}` counts the refusals by
+  status.
+- **A machine that answers a campaign call records no lead** (#409). On a call
+  the platform placed to a customer, each final transcript of the callee's
+  words is now checked against a built-in Chinese and English list of what a
+  voicemail prompt, a phone's call assistant or a carrier announcement says
+  ("请在提示音后录制留言", "我是机主的智能助理，机主现在不方便接听",
+  "您拨打的用户已关机", "please leave a message after the tone"). A match marks
+  the call for the rest of it, and every tool call that would then record a
+  `HIGH` or `MEDIUM` lead is refused as a conversation, a call assistant's later
+  「好的，我会转告他」 included: no such lead is written and no callback is
+  filed, and the model is told that what answered is a recording or an
+  automated assistant, not the customer. Nothing configures it and a flow needs
+  no change. The call itself goes on as before and still ends as `ANSWERED`;
+  inbound and internal calls are never checked. Expect fewer `HIGH` and
+  `MEDIUM` leads on campaigns whose numbers often reach voicemail or a call
+  assistant. The new counter
+  `aicc_bot_machine_answered_calls_total{category,provider}` counts marked calls
+  by kind (`VOICEMAIL`, `CALL_ASSISTANT`, `CARRIER_ANNOUNCEMENT`), each logged
+  once (`the call is marked as answered by a machine`), and
+  `aicc_bot_lead_guard_total` has a new reason, `MACHINE_WORDING`.
+  `docs/flow-authoring.md` section 4.6 describes how a flow can also report a
+  machine itself and end such a call.
 - Docs: `deploy/README.md` names `grok` among the installer's `--provider`
   values, and says the `aicc_bot` gateway reads `Status DOWN` while the AI leg
   is off (an install made with `--provider none`, or `AICC_BOT_ENABLED=false`):
   that is expected, and `aicc doctor` skips the check. It turns `UP` once the
   `AICC_BOT_ENABLED=false` line is removed and `docker compose up -d` has
   recreated the application (#552, #654; thanks @sanketpatel32).
+
+### Docs and CI
+
+- Tests that failed now and then under `make test-stress` no longer race a
+  fixed wall-clock deadline: the outbound suite bounds every poll-wait and
+  waits on the placement claims instead of a fixed sleep (#584, #671); the
+  caller-turn re-ask test calms only the request watchdog, through a deadline
+  field of its own that production leaves unset (#540, #673); and the
+  provider's unanswered-request and opening-direction tests answer the opening
+  inside the fake's request-read loop (#397, #675). Thanks @sanketpatel32.
 
 ## v0.9.1 - 2026-11-20
 

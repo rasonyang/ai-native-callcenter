@@ -46,8 +46,9 @@ pass() { printf 'PASS %s\n' "$*"; }
 
 # preflight_fail TAG message [fix...]: a stable tag an operator can search for,
 # what is wrong, and each command that fixes it. Nothing has been written or
-# started when this runs, except in the check after the pull
-# (recheck_deferred_images), which sets FAIL_FOOTER to say what is on disk.
+# started when this runs, except after install_docker (Docker Engine is on the
+# host) and in the check after the pull (recheck_deferred_images); each sets
+# FAIL_FOOTER to say what is on disk.
 FAIL_FOOTER="Nothing was installed or started."
 preflight_fail() {
     printf 'FAIL %s: %s\n' "$1" "$2" >&2
@@ -65,7 +66,7 @@ Install, upgrade or remove the AI-native call center on this host.
 
 Usage: install.sh [options]
 
-  --provider P        the voice provider: openai, grok, qwen, gateway, doubao
+  --provider P        the voice provider: openai, grok, qwen, gateway, doubao, gemini
                       or none (none: the bot never answers; the human path works)
   --external-ip IP    this host's own address the switch binds and advertises:
                       its LAN address (default: the address of the default
@@ -84,9 +85,11 @@ Usage: install.sh [options]
   -h, --help          this text
 
 The provider key comes from the environment (OPENAI_API_KEY, XAI_API_KEY
-for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, REALTIME_API_KEY for gateway, which
+for grok, ALIYUN_API_KEY for qwen, DOUBAO_API_KEY, GEMINI_API_KEY, REALTIME_API_KEY for gateway, which
 also needs AICC_PROVIDER_ENDPOINT) or a prompt. With sudo, keep it with
-`sudo -E`.
+`sudo --preserve-env=<KEY_NAME>`; gateway needs both names,
+`sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT` (sudo-rs ignores
+`sudo -E`).
 
 Installs into /opt/aicc on Linux (as root) and ~/.aicc on macOS (not as root).
 EOF
@@ -238,17 +241,55 @@ random_secret() {
     printf '\n'
 }
 
-# linux_port_conflicts SS: host ports this stack binds that `ss -Hltnu`
-# already shows in use, as proto/port.
+# linux_port_specs HTTP_PORT PG_PORT RTP_START RTP_END HTTP_BIND LOCAL_IP: sets
+# LINUX_TCP_PORTS and LINUX_UDP_PORTS for linux_port_conflicts, each port with
+# the address the stack binds it on (compose.linux.yml, the sip profiles):
+# the switch's SIP, WS/WSS and media on FS_LOCAL_IP (sip-ip, rtp-ip, which the
+# 5066/7443 bindings follow); the bot's RTP on the address its INVITE was sent
+# to (internal/voice/uas.go allocateRTPPort), which is FS_LOCAL_IP; the web
+# port on HTTP_BIND; metrics, audio ingest, ESL and PostgreSQL on loopback.
+# Only the bot's SIP port (a wildcard socket) has no address. An empty
+# LOCAL_IP leaves its ports without one, so any listener on them collides.
+linux_port_specs() {
+    _ps_sw=${6:+@$6}
+    case ${5:-0.0.0.0} in 0.0.0.0 | '*' | '::') _ps_bind='' ;; *) _ps_bind=@$5 ;; esac
+    LINUX_TCP_PORTS="$1$_ps_bind 5060$_ps_sw 5066$_ps_sw 5080$_ps_sw 7443$_ps_sw 8090@127.0.0.1 9090@127.0.0.1 18021@127.0.0.1 $2@127.0.0.1"
+    LINUX_UDP_PORTS="5060$_ps_sw 5080$_ps_sw 6060 $3-$4$_ps_sw 26000-29999$_ps_sw"
+}
+
+# linux_port_conflicts SS: the listeners in `ss -Hltnu` text that would collide
+# with what this stack binds, as proto/port@address (address as ss prints it,
+# `*` for any wildcard). LINUX_TCP_PORTS and LINUX_UDP_PORTS are lists of
+# PORT, PORT-PORT or either followed by @ADDRESS: the address the stack binds
+# the port on. Without @ADDRESS the stack binds the wildcard, so any listener
+# on the port collides. With one, a listener collides only when it is on a
+# wildcard (0.0.0.0, *, [::]) or on that very address; a listener on another
+# address (127.0.0.3 beside a stack on 127.0.0.2, an IPv6 address) does not.
 linux_port_conflicts() {
     printf '%s\n' "$1" | awk -v tcp="$LINUX_TCP_PORTS" -v udp="$LINUX_UDP_PORTS" '
-        BEGIN { nt = split(tcp, T, " "); nu = split(udp, U, " ") }
-        NF >= 5 {
-            p = $5; sub(/.*:/, "", p); p += 0
-            if ($1 == "tcp") for (i = 1; i <= nt; i++) if (p == T[i] + 0) hit["tcp/" p] = 1
-            if ($1 == "udp") for (i = 1; i <= nu; i++) {
-                n = split(U[i], r, "-"); lo = r[1] + 0; hi = (n > 1) ? r[2] + 0 : lo
-                if (p >= lo && p <= hi) hit["udp/" p] = 1
+        function load(list, kind,    n, i, f, a, r, m) {
+            n = split(list, f, " ")
+            for (i = 1; i <= n; i++) {
+                m = split(f[i], a, "@")
+                split(a[1], r, "-")
+                cnt++
+                K[cnt] = kind; LO[cnt] = r[1] + 0; HI[cnt] = (r[2] != "") ? r[2] + 0 : r[1] + 0
+                BIND[cnt] = (m > 1) ? a[2] : ""
+            }
+        }
+        function wild(a) { return a == "*" || a == "0.0.0.0" || a == "::" || a == "" }
+        BEGIN { load(tcp, "tcp"); load(udp, "udp") }
+        NF >= 5 && ($1 == "tcp" || $1 == "udp") {
+            l = $5
+            p = l; sub(/.*:/, "", p); p += 0
+            a = l; sub(/:[^:]*$/, "", a)
+            gsub(/[][]/, "", a)
+            sub(/%.*/, "", a)
+            sub(/^::[fF][fF][fF][fF]:/, "", a)
+            for (i = 1; i <= cnt; i++) {
+                if (K[i] != $1 || p < LO[i] || p > HI[i]) continue
+                if (BIND[i] == "" || wild(a) || a == BIND[i])
+                    hit[$1 "/" p "@" (wild(a) ? "*" : a)] = 1
             }
         }
         END { for (k in hit) print k }' | sort
@@ -296,6 +337,34 @@ rtp_effective_range() {
     RTP_RANGE_END=${RTP_RANGE_END:-$RTP_END_WANT}
 }
 
+# compose_file_keep WANT CURRENT: the compose file list a rewrite writes. WANT is
+# what this installer names; CURRENT is what .env holds. Every entry of CURRENT
+# that the installer never writes (compose.carrier.yml, an operator's own
+# override) stays, after WANT's, in its order. The four files the installer has
+# named in some release (docker-compose.yml, compose.release.yml and the two
+# platform overlays) come from WANT alone, so a bundle that renames one still
+# takes effect. Prints the list.
+compose_file_keep() {
+    _ck_out=$1
+    _ck_old_ifs=$IFS
+    IFS=:
+    # shellcheck disable=SC2086 # splitting on ':' is the point
+    set -- $2
+    IFS=$_ck_old_ifs
+    for _ck_e in "$@"; do
+        case $_ck_e in
+        '' | docker-compose.yml | compose.release.yml | compose.linux.yml | compose.macos.yml) ;;
+        *)
+            case ":$_ck_out:" in
+            *":$_ck_e:"*) ;;
+            *) _ck_out=$_ck_out:$_ck_e ;;
+            esac
+            ;;
+        esac
+    done
+    printf '%s\n' "$_ck_out"
+}
+
 # env_merge FILE: writes what this run decided into .env. A missing key is
 # added; an existing one is kept, secrets above all. The addresses are
 # rewritten only when REWRITE_ADDRESS=1 (an explicit --external-ip), the
@@ -309,8 +378,9 @@ env_merge() {
         [ -f "$1" ] || printf '# Written by install.sh. Secrets are generated once and never rewritten.\n' >"$1"
     )
     chmod 600 "$1"
-    if [ "$REWRITE_COMPOSE" = 1 ] && [ "$(env_get "$1" COMPOSE_FILE)" != "$COMPOSE_FILE_WANT" ]; then
-        env_set "$1" COMPOSE_FILE "$COMPOSE_FILE_WANT"
+    if [ "$REWRITE_COMPOSE" = 1 ]; then
+        _em_compose=$(compose_file_keep "$COMPOSE_FILE_WANT" "$(env_get "$1" COMPOSE_FILE)")
+        [ "$(env_get "$1" COMPOSE_FILE)" = "$_em_compose" ] || env_set "$1" COMPOSE_FILE "$_em_compose"
     fi
     if [ "$REWRITE_ADDRESS" = 1 ]; then
         [ "$(env_get "$1" FS_EXTERNAL_IP)" = "$EXTERNAL_IP" ] || env_set "$1" FS_EXTERNAL_IP "$EXTERNAL_IP"
@@ -362,6 +432,7 @@ parse_args() {
     PURGE=0
     ASSUME_YES=0
     INSTALL_DOCKER=0
+    DOCKER_INSTALLED=0
     NO_DEMO=0
     CHECK_ONLY=0
     ORIG_ARGS="$*"
@@ -401,8 +472,8 @@ parse_args() {
         shift
     done
     case $PROVIDER_FLAG in
-    '' | openai | grok | qwen | gateway | doubao | none) ;;
-    *) die "--provider must be openai, grok, qwen, gateway, doubao or none, got '$PROVIDER_FLAG'" ;;
+    '' | openai | grok | qwen | gateway | doubao | gemini | none) ;;
+    *) die "--provider must be openai, grok, qwen, gateway, doubao, gemini or none, got '$PROVIDER_FLAG'" ;;
     esac
     if [ -n "$EXTERNAL_IP_FLAG" ] && ! is_ipv4 "$EXTERNAL_IP_FLAG"; then
         die "--external-ip must be an IPv4 address, got '$EXTERNAL_IP_FLAG'"
@@ -443,6 +514,8 @@ detect_platform() {
         RTP_END_OLD=16583
     fi
     ENV_FILE="$DIR/.env"
+    # Present from the moment a first install starts until a run completes it.
+    FIRST_INSTALL_MARK="$DIR/.first-install-pending"
 }
 
 script_url() {
@@ -500,6 +573,8 @@ install_docker() {
     say "Docker's install script is at $DIR/get-docker.sh; read it before it runs."
     confirm "Run $DIR/get-docker.sh as root to install Docker Engine?" || die "Docker Engine was not installed"
     sh "$DIR/get-docker.sh" || die "get-docker.sh failed"
+    DOCKER_INSTALLED=1
+    FAIL_FOOTER="Docker Engine was installed ($DIR/get-docker.sh); nothing else was installed or started."
 }
 
 docker_down_fix() {
@@ -675,14 +750,15 @@ image_arch_ok() {
 # recheck_deferred_images: after the pull, the images the preflight could not
 # read a manifest for are local, and are judged as local images are.
 recheck_deferred_images() {
+    _rd_footer=$FAIL_FOOTER
     FAIL_FOOTER="The release's files and .env are in $DIR; no container was created or changed (on an upgrade the old containers are still running)."
     for _rd_image in $DEFERRED_IMAGES; do
         image_local_arch_ok "$_rd_image" ||
             preflight_fail PREFLIGHT_IMAGE_UNAVAILABLE "$_rd_image is not in the local daemon after the pull" \
-                "docker pull $_rd_image"
+                "$(sudo_prefix)docker pull $_rd_image"
     done
     DEFERRED_IMAGES=
-    FAIL_FOOTER="Nothing was installed or started."
+    FAIL_FOOTER=$_rd_footer
 }
 
 preflight_images() {
@@ -730,12 +806,11 @@ preflight_ports() {
     _pp_re=$RTP_RANGE_END
     if [ "$OS" = linux ]; then
         _pp_pg=$(env_get "$ENV_FILE" PG_HOST_PORT)
-        LINUX_TCP_PORTS="$_pp_http 5060 5066 5080 7443 8090 9090 18021 ${_pp_pg:-15432}"
-        LINUX_UDP_PORTS="5060 5080 6060 $_pp_rs-$_pp_re 26000-29999"
+        linux_port_specs "$_pp_http" "${_pp_pg:-15432}" "$_pp_rs" "$_pp_re" "$(env_get "$ENV_FILE" HTTP_BIND)" "$LOCAL_IP"
         command -v ss >/dev/null 2>&1 || die "ss (iproute2) is needed to check ports"
         _pp_busy=$(linux_port_conflicts "$(ss -Hltnu 2>/dev/null)")
-        _pp_ports=$(printf '%s\n' "$_pp_busy" | sed 's|.*/||' | paste -s -d'|' -)
-        _pp_busy=$(printf '%s\n' "$_pp_busy" | paste -s -d' ' -)
+        _pp_ports=$(printf '%s\n' "$_pp_busy" | sed 's|@.*||; s|.*/||' | sort -u | paste -s -d'|' -)
+        _pp_busy=$(printf '%s\n' "$_pp_busy" | sed 's|@\(.*\)| (held on \1)|' | paste -s -d' ' -)
         _pp_fix="stop what holds them (sudo ss -Hltnup | grep -E ':($_pp_ports)[[:space:]]'), then rerun"
     else
         _pp_busy=''
@@ -903,6 +978,17 @@ resolve_address() {
     pass "address $EXTERNAL_IP${INFERRED:+ (inferred $INFERRED)}"
 }
 
+# The closing line of --check. With --install-docker, the preflight may have
+# installed Docker Engine, so the line says so instead of claiming that nothing
+# was changed.
+preflight_passed_line() {
+    if [ "${DOCKER_INSTALLED:-0}" = 1 ]; then
+        say "Preflight passed. Docker Engine was installed ($DIR/get-docker.sh); nothing else was changed."
+    else
+        say "Preflight passed. Nothing was changed."
+    fi
+}
+
 preflight() {
     for _pr_tool in tar awk sed; do
         command -v "$_pr_tool" >/dev/null 2>&1 || preflight_fail PREFLIGHT_TOOL_MISSING "$_pr_tool is not installed" "install $_pr_tool"
@@ -915,9 +1001,9 @@ preflight() {
     if [ "$OS" = macos ]; then preflight_macos_runtime; fi
     preflight_images
     preflight_collision
+    resolve_address
     preflight_ports
     preflight_firewall
-    resolve_address
 }
 
 # ---------------------------------------------------------------- inputs ----
@@ -929,7 +1015,21 @@ provider_key_var() {
     qwen) printf ALIYUN_API_KEY ;;
     gateway) printf REALTIME_API_KEY ;;
     doubao) printf DOUBAO_API_KEY ;;
+    gemini) printf GEMINI_API_KEY ;;
     esac
+}
+
+# preserve_env_names: the variables a sudo rerun has to keep for this
+# provider, comma-separated: its key, and for gateway also the endpoint, each
+# left out once .env holds it. sudo drops every exported variable it is not
+# told to keep, so the advice names all of them at once.
+preserve_env_names() {
+    _pen=''
+    [ -n "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" ] || _pen=$PROVIDER_KEY_VAR
+    if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
+        _pen="${_pen:+$_pen,}AICC_PROVIDER_ENDPOINT"
+    fi
+    printf '%s' "$_pen"
 }
 
 # resolve_provider: the provider this install runs, and its key. An install
@@ -944,8 +1044,8 @@ resolve_provider() {
     if [ -n "$_rp_have" ]; then
         PROVIDER=$_rp_have
         case $PROVIDER in
-        openai | grok | qwen | gateway | doubao | none) ;;
-        *) die "$ENV_FILE names AICC_PROVIDER=$PROVIDER, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao). Edit $ENV_FILE to name one of them and set its API key, then run the installer again" ;;
+        openai | grok | qwen | gateway | doubao | gemini | none) ;;
+        *) die "$ENV_FILE names AICC_PROVIDER=$PROVIDER, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao, gemini). Edit $ENV_FILE to name one of them and set its API key, then run the installer again" ;;
         esac
         if [ -n "$PROVIDER_FLAG" ] && [ "$PROVIDER_FLAG" != "$PROVIDER" ]; then
             warn "$ENV_FILE already names provider $PROVIDER; keeping it (edit .env to change it)"
@@ -953,13 +1053,13 @@ resolve_provider() {
     else
         PROVIDER=$PROVIDER_FLAG
         if [ -z "$PROVIDER" ] && can_prompt; then
-            ask "Voice provider (openai, grok, qwen, gateway, doubao, none): "
+            ask "Voice provider (openai, grok, qwen, gateway, doubao, gemini, none): "
             PROVIDER=$REPLY
         fi
         case $PROVIDER in
-        openai | grok | qwen | gateway | doubao | none) ;;
-        '') die "no provider chosen: pass --provider openai|grok|qwen|gateway|doubao|none" ;;
-        *) die "unknown provider '$PROVIDER': pass --provider openai|grok|qwen|gateway|doubao|none" ;;
+        openai | grok | qwen | gateway | doubao | gemini | none) ;;
+        '') die "no provider chosen: pass --provider openai|grok|qwen|gateway|doubao|gemini|none" ;;
+        *) die "unknown provider '$PROVIDER': pass --provider openai|grok|qwen|gateway|doubao|gemini|none" ;;
         esac
     fi
     PROVIDER_KEY_VAR=$(provider_key_var "$PROVIDER")
@@ -974,7 +1074,7 @@ resolve_provider() {
             PROVIDER_KEY=$REPLY
         fi
         [ -n "$PROVIDER_KEY" ] ||
-            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo -E) or run at a terminal"
+            die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal"
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
     fi
     if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
@@ -985,6 +1085,7 @@ resolve_provider() {
         fi
         case $PROVIDER_ENDPOINT in
         ws://* | wss://*) value_ok "$PROVIDER_ENDPOINT" || die "AICC_PROVIDER_ENDPOINT cannot be carried in .env unquoted" ;;
+        '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
         *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
         esac
     fi
@@ -1064,18 +1165,62 @@ dc() {
     (
         unset COMPOSE_FILE COMPOSE_PROJECT_NAME FS_EXTERNAL_IP FS_LOCAL_IP AICC_SEED \
             POSTGRES_PASSWORD ESL_PASSWORD LUA_PASSWORD AICC_SEED_PASSWORD \
-            RTP_START RTP_END PG_HOST_PORT AICC_PROVIDER
+            RTP_START RTP_END PG_HOST_PORT AICC_PROVIDER \
+            PSTN_GATEWAY_HOST PSTN_GATEWAY_PORT PSTN_GATEWAY_PROXY PSTN_GATEWAY_CALLER_ID
         cd "$DIR" && docker compose "$@"
     )
 }
 
+# sudo_prefix: "sudo " on Linux, where the installer runs as root and the
+# operator's own shell needs it for a docker command a message prints; nothing
+# on macOS. Always returns 0, so $(sudo_prefix) is safe under set -e.
+sudo_prefix() {
+    if [ "$OS" = linux ]; then printf 'sudo '; fi
+    return 0
+}
+
 logs_hint() {
-    say "Logs: cd $DIR && docker compose logs --tail 100 aicc freeswitch lua-role postgres" >&2
+    say "Logs: cd $DIR && $(sudo_prefix)docker compose logs --tail 100 aicc freeswitch lua-role postgres" >&2
+}
+
+# pull_hint: after a failed pull no container exists, so there are no logs to
+# read. Name the images this host still lacks (compose stopped at one and
+# interrupted the rest) and say how to resume.
+pull_hint() {
+    _ph_missing=''
+    if _ph_images=$(dc config --images 2>/dev/null); then
+        for _ph_image in $(printf '%s\n' "$_ph_images" | sort -u); do
+            docker image inspect "$_ph_image" >/dev/null 2>&1 || _ph_missing="$_ph_missing $_ph_image"
+        done
+    fi
+    if [ -n "$_ph_missing" ]; then say "Not pulled yet:$_ph_missing" >&2; fi
+    if [ "$MODE" = upgrade ]; then
+        say "No container was created or changed: the old containers are still running." >&2
+        say "Rerun the installer without --upgrade to resume the pull ($DIR/VERSION already names the new release); images already pulled are kept." >&2
+    else
+        say "No container was created. Rerun the same command to resume the pull; images already pulled are kept." >&2
+    fi
+    return 0
+}
+
+# is_first_install: true until a run completes the install. .env alone cannot
+# tell: a first run can write it and die before the stack is up (a pull that
+# times out), and the rerun that completes the install is still the first one:
+# it prints the admin password and proves the provider key. The marker says an
+# earlier attempt of this installer never finished. An install made before the
+# marker existed (v0.9.5 and older) has none; its attempt that never brought
+# the stack up left no database volume, a completed one has it, so the volume
+# decides there. Needs a working docker daemon.
+is_first_install() {
+    [ -f "$ENV_FILE" ] || return 0
+    [ ! -f "$FIRST_INSTALL_MARK" ] || return 0
+    if docker volume inspect aicc_postgres-data >/dev/null 2>&1; then return 1; fi
+    return 0
 }
 
 backup_database() {
     dc ps --status running --services 2>/dev/null | grep -qx postgres ||
-        die "--upgrade backs up the database first, but its postgres is not running: start it with cd $DIR && docker compose up -d"
+        die "--upgrade backs up the database first, but its postgres is not running: start it with cd $DIR && $(sudo_prefix)docker compose up -d"
     mkdir -p "$DIR/backups"
     chmod 700 "$DIR/backups"
     _bd_file="$DIR/backups/aicc-$INSTALLED-$(date -u +%Y%m%dT%H%M%SZ).dump"
@@ -1087,16 +1232,75 @@ backup_database() {
     chmod 600 "$_bd_file"
 }
 
+# Anonymous volumes. Up to v0.9.3 the stack gave two containers a volume nobody
+# named: lua-role (postgres:18 declares /var/lib/postgresql; the job uses only
+# the client) and the switch (its image declares storage). Docker labels such a
+# volume only as anonymous, with no compose project, and `down` leaves it behind
+# when it removes the container, so an --uninstall orphaned two per install and
+# a later --purge could not attribute them. They are found through the
+# containers, while those still exist: only a volume mounted by a container of
+# this project, with a 64-hex name, at one of the two paths above.
+#
+# anon_volumes_of_stack prints "<volume> <path> <image>" per such mount.
+anon_volumes_of_stack() {
+    dc ps -aq 2>/dev/null | while read -r _av_id; do
+        [ -n "$_av_id" ] || continue
+        _av_img=$(docker inspect --format '{{.Config.Image}}' "$_av_id" 2>/dev/null) || continue
+        docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}' "$_av_id" 2>/dev/null |
+            while read -r _av_name _av_path; do
+                case $_av_path in /var/lib/postgresql | /usr/local/freeswitch/storage) ;; *) continue ;; esac
+                case $_av_name in *[!0-9a-f]* | '') continue ;; esac
+                [ "${#_av_name}" = 64 ] || continue
+                printf '%s %s %s\n' "$_av_name" "$_av_path" "$_av_img"
+            done
+    done
+}
+
+# reap_anon_volumes: removes what anon_volumes_of_stack listed before the
+# containers were recreated or removed. A volume still mounted somewhere is
+# refused by docker and left. The switch's storage is data (voicemail): it is
+# removed only if empty, otherwise kept and named with the command that moves
+# it into the stack's own fs-storage volume.
+reap_anon_volumes() { # list
+    [ -n "$1" ] || return 0
+    printf '%s\n' "$1" | while read -r _ra_name _ra_path _ra_img; do
+        [ -n "$_ra_name" ] || continue
+        docker volume inspect "$_ra_name" >/dev/null 2>&1 || continue
+        if [ "$_ra_path" = /usr/local/freeswitch/storage ]; then
+            if ! docker run --rm --pull never --entrypoint sh -v "$_ra_name:/v:ro" "$_ra_img" -c 'test -z "$(ls -A /v)"' >/dev/null 2>&1; then
+                say "Kept the switch's old storage volume $_ra_name: it holds files (voicemail). To move them into the stack's volume:"
+                say "  docker run --rm --entrypoint sh -v $_ra_name:/from:ro -v aicc_fs-storage:/to $_ra_img -c 'cp -a /from/. /to/' && docker volume rm $_ra_name"
+                continue
+            fi
+        fi
+        docker volume rm "$_ra_name" >/dev/null 2>&1 || true
+    done
+}
+
+# orphan_anon_note: volumes an older install left behind when its containers
+# were removed cannot be attributed, so they are counted and named, not removed.
+orphan_anon_note() {
+    _oa_n=$(docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous 2>/dev/null | wc -l | tr -d ' ')
+    [ "${_oa_n:-0}" != 0 ] || return 0
+    say "This host has $_oa_n unattached anonymous volume(s). Docker does not record which stack made one, so they are left alone."
+    say "An earlier install (v0.9.3 and older left two per uninstall) may have made some, and they are empty: list them with"
+    say "  docker volume ls --filter dangling=true --filter label=com.docker.volume.anonymous"
+    say "and remove the ones you recognise with docker volume rm (deploy/README.md)."
+}
+
 compose_up() {
     say "Pulling images"
     # missing: the tags are exact and never move, so what is here is right.
     dc pull --policy missing --quiet || {
-        logs_hint
+        pull_hint
         die "docker compose pull failed"
     }
     recheck_deferred_images
+    _cu_anon=$(anon_volumes_of_stack)
     say "Starting the stack"
-    dc up -d --no-build --remove-orphans || {
+    # -V: a recreated container takes a new anonymous volume instead of the old
+    # one's, so the old ones are detached and reap_anon_volumes can remove them.
+    dc up -d --no-build --remove-orphans ${_cu_anon:+--renew-anon-volumes} || {
         logs_hint
         die "docker compose up failed"
     }
@@ -1109,6 +1313,7 @@ compose_up() {
         fi
         sleep 2
     done
+    reap_anon_volumes "$_cu_anon"
 }
 
 run_doctor() {
@@ -1132,8 +1337,11 @@ do_uninstall() {
         dc down -v --remove-orphans || die "docker compose down -v failed"
         rm -rf "$DIR"
         say "Removed the stack, its volumes and $DIR."
+        orphan_anon_note
     else
+        _du_anon=$(anon_volumes_of_stack)
         dc down --remove-orphans || die "docker compose down failed"
+        reap_anon_volumes "$_du_anon"
         say "Stopped and removed the containers. The data volumes, $ENV_FILE and $DIR/backups are kept."
         say "Start it again by rerunning the installer; remove everything with --uninstall --purge."
     fi
@@ -1141,19 +1349,45 @@ do_uninstall() {
 
 final_output() {
     _fo_seed=$(env_get "$ENV_FILE" AICC_SEED)
-    _fo_dc='docker compose'
+    _fo_dc="$(sudo_prefix)docker compose"
     # .env is root-owned mode 0600 on Linux, so the operator's own shell needs
     # sudo to read the password out of it; on macOS the file is theirs. The
     # hints below print the commands, so they work when pasted as they are.
-    _fo_read="grep AICC_SEED_PASSWORD $ENV_FILE"
-    if [ "$OS" = linux ]; then
-        _fo_dc='sudo docker compose'
-        _fo_read="sudo $_fo_read"
-    fi
+    _fo_read="$(sudo_prefix)grep AICC_SEED_PASSWORD $ENV_FILE"
     say ""
     say "The call center is running."
     say ""
-    say "  Web:        http://$EXTERNAL_IP:$(env_get "$ENV_FILE" HTTP_PORT | grep . || echo 8080)"
+    _fo_port=$(env_get "$ENV_FILE" HTTP_PORT | grep . || echo 8080)
+    # With the switch on a loopback address (an edge SBC on this host forwards
+    # to it, deploy/single-host-sbc.md) EXTERNAL_IP is where the switch
+    # listens, not an address a browser or a phone can open. The web interface
+    # still listens on the host's own address.
+    _fo_loopback=0
+    case $EXTERNAL_IP in 127.*) _fo_loopback=1 ;; esac
+    # An HTTP_BIND on loopback keeps the web port off every other address, so
+    # no LAN address opens it: the edge's TLS proxy reaches it there, and the
+    # web interface is at the switch's domain.
+    _fo_web_host=''
+    case $(env_get "$ENV_FILE" HTTP_BIND) in
+    127.*) _fo_web_host=$(env_get "$ENV_FILE" HTTP_BIND) ;;
+    ::1 | '[::1]') _fo_web_host='[::1]' ;;
+    localhost) _fo_web_host=localhost ;;
+    esac
+    _fo_domain=$(env_get "$ENV_FILE" SWITCH_DOMAIN)
+    if [ -n "$_fo_web_host" ] && [ -n "$_fo_domain" ]; then
+        say "  Web:        https://$_fo_domain"
+        say "              (the web port is on $_fo_web_host only; the TLS proxy in front of it serves this address)"
+    elif [ -n "$_fo_web_host" ]; then
+        say "  Web:        http://$_fo_web_host:$_fo_port"
+        say "              (the web port is on loopback only: it is opened through the TLS proxy in front of it)"
+    elif [ "$_fo_loopback" = 1 ]; then
+        _fo_host=${INFERRED:-}
+        [ -n "$_fo_host" ] || _fo_host="<this host's address>"
+        say "  Web:        http://$_fo_host:$_fo_port"
+        say "              (the switch is on $EXTERNAL_IP, behind the edge SBC on this host)"
+    else
+        say "  Web:        http://$EXTERNAL_IP:$_fo_port"
+    fi
     if [ "$_fo_seed" = demo ]; then
         if [ "$FIRST_INSTALL" = 1 ]; then
             say "  Sign in:    admin / $(env_get "$ENV_FILE" AICC_SEED_PASSWORD)"
@@ -1167,7 +1401,19 @@ final_output() {
         say "              cd $DIR && $_fo_dc exec aicc aicc useradd -username admin -password '<password>' -role ADMIN"
     fi
     say "  Phone:      install the browser phone, $EXTENSION_URL"
-    say "              and add $EXTERNAL_IP in the extension's Allow Sites"
+    if [ "$_fo_loopback" = 1 ]; then
+        say "              and add the name agents open the web interface at in the"
+        say "              extension's Allow Sites. A browser phone reaches the switch"
+        say "              through the SBC's WSS listener only:"
+        if [ -n "$(env_get "$ENV_FILE" SIP_WSS_URL)" ]; then
+            say "              SIP_WSS_URL is $(env_get "$ENV_FILE" SIP_WSS_URL)"
+        else
+            say "              set SIP_WSS_URL=wss://<name>:<port>/ in $ENV_FILE and rerun"
+            say "              this installer (deploy/single-host-sbc.md)."
+        fi
+    else
+        say "              and add $EXTERNAL_IP in the extension's Allow Sites"
+    fi
     # `aicc doctor` already printed a WARN; this says what it means for the
     # first thing an operator tries to do. A stack has no trunk of its own, so
     # campaigns would dial nothing until a gateway is configured.
@@ -1197,29 +1443,34 @@ main() {
         do_uninstall
         return 0
     fi
-    FIRST_INSTALL=1
-    [ -f "$ENV_FILE" ] && FIRST_INSTALL=0
     resolve_tag
     say "Checking this host for $TAG ($OS/$ARCH)"
     preflight
     if [ "$CHECK_ONLY" = 1 ]; then
-        say "Preflight passed. Nothing was changed."
+        preflight_passed_line
         return 0
     fi
+    FIRST_INSTALL=0
+    if is_first_install; then FIRST_INSTALL=1; fi
     resolve_provider
     SEED=demo
     [ "$NO_DEMO" = 1 ] && SEED=''
-    # The provider session is opened on a first install, an upgrade and an
-    # address change; a plain rerun only checks that the key is there.
+    # The provider session is opened on a first install (which lasts until a
+    # run completes it), an upgrade and an address change; a plain rerun of a
+    # completed install only checks that the key is there.
     SKIP_PROVIDER=1
     if [ "$FIRST_INSTALL" = 1 ] || [ "$REWRITE_COMPOSE" = 1 ]; then SKIP_PROVIDER=0; fi
     if [ "$MODE" = upgrade ]; then backup_database; fi
     fetch_bundle
     install_bundle
+    # Before .env exists, so on a first install .env never exists without it.
+    if [ "$FIRST_INSTALL" = 1 ]; then printf '%s\n' "$TAG" >"$FIRST_INSTALL_MARK"; fi
     env_merge "$ENV_FILE"
     compose_up
     run_doctor
     final_output
+    # The password has been printed: this install is complete.
+    rm -f "$FIRST_INSTALL_MARK"
 }
 
 [ -n "${AICC_INSTALL_LIB:-}" ] || main "$@"

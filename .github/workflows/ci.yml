@@ -28,9 +28,166 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: go
+  # Everything about the Go code that is not `go test`: the build, the
+  # generated code, vet, formatting, the check that the test shards below
+  # cover every package, and the allocation benchmarks. Nothing here needs a
+  # database. It runs beside the test jobs, so the benchmarks, which want a
+  # quiet machine, have a runner of their own and nothing CPU-heavy before
+  # them but the vet.
+  go-checks:
+    name: go checks
     runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-go's own cache is off: its key hashes go.sum alone, so the one
+      # entry written on the day it was first saved was restored by every run
+      # and never saved again, and the build cache it held went stale as the
+      # code moved (#755). The two caches below replace it. A pull request
+      # restores what main saved last and saves nothing (a pull request's
+      # cache is unreadable by any other, and its entries only crowd the
+      # repository's 10 GB limit); main saves at the end of a green run and
+      # the `prune` job keeps the newest two of each.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Go cache directories
+        id: gocache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      # Keyed on go.sum, as setup-go keyed it; a changed go.sum starts from
+      # the newest entry and downloads only the difference. Every job of this
+      # workflow restores it; this job alone saves it, so that two jobs never
+      # race to reserve the same key.
+      - name: Go module cache
+        id: gomod
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      # One key per commit, so the newest entry of main is always the fallback.
+      # The Go build cache is content-addressed: a restored object is used
+      # only when its inputs match, and the go command drops entries unused
+      # for five days, so an old entry never makes a result wrong or grows
+      # without bound. Each job has a cache of its own (`gobuild-ci-<job>-`),
+      # because what it compiles differs: this one the plain build and the
+      # vet, each test shard its own race test binaries.
+      - name: Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-checks-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: gobuild-ci-checks-${{ runner.os }}-${{ runner.arch }}-
+
+      # The SPA is embedded with `go:embed all:dist`, and the placeholder in
+      # web/dist keeps that compilable without a frontend build. Nothing here
+      # needs the real one.
+      - name: Build
+        run: go build ./...
+
+      # internal/store/queries is generated from the migrations and the
+      # queries. A migration that changed a view without a regenerate left it
+      # stale on main, and the next person to run sqlc inherited the
+      # diff (#111).
+      #
+      # The pinned sqlc is built from source with cgo, so its binary is kept
+      # between runs under the version the Makefile pins: a new SQLC_VERSION
+      # is a new key and a fresh build. sqlc-check still refuses any binary
+      # whose version is not the pinned one (#755).
+      - name: Pinned sqlc version
+        id: sqlc
+        run: |
+          echo "version=$(sed -n 's/^SQLC_VERSION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: sqlc binary cache
+        id: sqlc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin/sqlc
+          key: sqlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.sqlc.outputs.version }}
+
+      - name: Install sqlc
+        if: steps.sqlc-cache.outputs.cache-hit != 'true'
+        run: make sqlc-install
+
+      - name: sqlc generated code matches the schema
+        run: make sqlc-check
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l cmd internal web)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would change:"; echo "$unformatted"; exit 1
+          fi
+
+      # The test jobs below each run the packages scripts/gotestshards gives
+      # them. A package no shard runs would go untested without a word, and
+      # one in two shards would run twice: this step fails on either, on a
+      # named package that no longer exists, and on a matrix that differs from
+      # the shard list. A new package needs no edit anywhere: the last shard
+      # takes every package the others do not name. When a shard is added to
+      # or removed from the matrix below, change -expect with it.
+      - name: Test shards cover every package exactly once
+        run: go run ./scripts/gotestshards -check -expect dialer,database,rest
+
+      # The per-frame paths must not allocate. A regression here is invisible
+      # at one call and fatal at two hundred.
+      - name: Allocation benchmarks
+        run: |
+          go test -run XXX -bench . -benchmem ./internal/media/ ./internal/aicall/ ./internal/echoprobe/ \
+            | tee /tmp/bench.txt
+          if grep -E '^Benchmark' /tmp/bench.txt | grep -vE '[[:space:]]0 allocs/op'; then
+            echo "a hot-path benchmark allocates; see 06 §7 L1"; exit 1
+          fi
+
+      # Main only, after a green run: the build cache now holds every object
+      # of the build, the vet and the benchmarks, and the module cache every
+      # module of this go.sum, the test-only ones included: the test jobs
+      # restore it and download nothing.
+      - name: Download every module of go.sum
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true'
+        run: go mod download
+
+      - name: Save the Go module cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+
+      - name: Save the Go build cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-checks-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # `go test -race` in parallel jobs, one per shard of scripts/gotestshards
+  # (#755): the slowest shard sets the time, not the sum of the packages. Each
+  # job has a PostgreSQL of its own, since the database tests of one shard
+  # must not meet another's, and runs only its shard's packages. The job name
+  # is `go (<shard>)`.
+  go-test:
+    name: go (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      # A failing shard must not hide what the others show.
+      fail-fast: false
+      matrix:
+        # Keep in step with scripts/gotestshards (the check above fails when
+        # they differ).
+        shard: [dialer, database, rest]
 
     # PostgreSQL, because a large part of this suite needs one and silently
     # passed without it. Eight test files call scratchDB, which skips when
@@ -61,39 +218,38 @@ jobs:
       # scratchDB uses this to create a throwaway database per test, so it is
       # an administrative connection rather than the one an application uses.
       AICC_TEST_DATABASE_URL: postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable
+      SHARD: ${{ matrix.shard }}
 
     steps:
       - uses: actions/checkout@v7
 
+      # See the `go-checks` job for why setup-go's cache is off and how the
+      # two caches work. The module cache is restored here and saved there;
+      # the build cache is this shard's own, saved on main only.
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
-      # The SPA is embedded with `go:embed all:dist`, and the placeholder in
-      # web/dist keeps that compilable without a frontend build. Nothing here
-      # needs the real one.
-      - name: Build
-        run: go build ./...
-
-      # internal/store/queries is generated from the migrations and the
-      # queries. A migration that changed a view without a regenerate left it
-      # stale on main, and the next person to run sqlc inherited the
-      # diff (#111).
-      - name: sqlc generated code matches the schema
+      - name: Go cache directories
+        id: gocache
         run: |
-          make sqlc-install
-          make sqlc-check
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
-      - name: Vet
-        run: go vet ./...
+      - name: Go module cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Formatting
-        run: |
-          unformatted=$(gofmt -l cmd internal web)
-          if [ -n "$unformatted" ]; then
-            echo "gofmt would change:"; echo "$unformatted"; exit 1
-          fi
+      - name: Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: gobuild-ci-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-
 
       # Always -race. It has caught real bugs in this codebase, in the actor
       # and jitter paths that only misbehave under load.
@@ -104,18 +260,98 @@ jobs:
       - name: Lua role
         run: psql "$AICC_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE ROLE aicc_lua NOLOGIN'
 
-      - name: Test
-        run: go test -race ./...
-
-      # The per-frame paths must not allocate. A regression here is invisible
-      # at one call and fatal at two hundred.
-      - name: Allocation benchmarks
+      # This server holds nothing that outlives the job, and every database
+      # test creates, migrates and drops a database of its own, all of which
+      # wait on the disk. Durability is what is switched off, never behaviour:
+      # the SQL the tests exercise runs as it does on a deployment. All three
+      # settings take effect on a reload (#755).
+      - name: PostgreSQL without durability
         run: |
-          go test -run XXX -bench . -benchmem ./internal/media/ ./internal/aicall/ ./internal/echoprobe/ \
-            | tee /tmp/bench.txt
-          if grep -E '^Benchmark' /tmp/bench.txt | grep -vE '[[:space:]]0 allocs/op'; then
-            echo "a hot-path benchmark allocates; see 06 §7 L1"; exit 1
+          psql "$AICC_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          SQL
+          sleep 1
+          for setting in fsync synchronous_commit full_page_writes; do
+            value=$(psql "$AICC_TEST_DATABASE_URL" -At -c "SHOW $setting")
+            echo "$setting=$value"
+            test "$value" = off
+          done
+
+      # The run is kept as `go test -json`, which carries every test's time
+      # (#755): scripts/testsummary prints into the log what plain go test
+      # prints (a package's `ok` line, and the output of its failing tests),
+      # the next step puts the slowest tests and every package's time in the
+      # job summary, and the JSON is an artifact for a closer look. The step
+      # fails as go test does (pipefail); the tool never decides the result.
+      # -count=1 keeps every test running on every run: with the build cache
+      # restored, go test would otherwise answer an unchanged package from its
+      # cached result, which no database test should be allowed to do here,
+      # and the summary would show 0.00 s for it.
+      #
+      # The packages are the shard's, from scripts/gotestshards, and an empty
+      # list fails the step instead of testing nothing.
+      - name: Test
+        run: |
+          set -o pipefail
+          go build -o "$RUNNER_TEMP/testsummary" ./scripts/testsummary
+          go build -o "$RUNNER_TEMP/gotestshards" ./scripts/gotestshards
+          "$RUNNER_TEMP/gotestshards" "$SHARD" > "$RUNNER_TEMP/packages.txt"
+          mapfile -t packages < "$RUNNER_TEMP/packages.txt"
+          test "${#packages[@]}" -gt 0
+          echo "shard $SHARD: ${#packages[@]} packages"
+          go test -race -count=1 -json "${packages[@]}" | tee "$RUNNER_TEMP/test.json" | "$RUNNER_TEMP/testsummary" log
+
+      - name: Slowest tests
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/test.json" ] && [ -x "$RUNNER_TEMP/testsummary" ]; then
+            "$RUNNER_TEMP/testsummary" summary -n 40 "$RUNNER_TEMP/test.json" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload the test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-test-json-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Main only, after a green run: the build cache now holds every object
+      # of this shard's race build.
+      - name: Save the Go build cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: gobuild-ci-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # Every save above adds an entry; GitHub evicts the least recently used one
+  # only once the repository passes 10 GB, and image.yml keeps about 1 GB of
+  # buildkit blobs there too. Keep the newest two of each Go cache instead.
+  # The prefixes end in the job's name and a dash, so none is a prefix of
+  # another; a new shard needs its line here.
+  prune:
+    name: prune Go caches
+    needs: [go-checks, go-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/prune-gha-cache.sh gobuild-ci-checks- 2
+      - run: scripts/prune-gha-cache.sh gobuild-ci-dialer- 2
+      - run: scripts/prune-gha-cache.sh gobuild-ci-database- 2
+      - run: scripts/prune-gha-cache.sh gobuild-ci-rest- 2
+      - run: scripts/prune-gha-cache.sh gomod- 2
 
   web:
     name: web

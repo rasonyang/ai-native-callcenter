@@ -171,6 +171,7 @@ func runMidCall(t *testing.T, profile Profile) {
 
 type midReply struct {
 	text  string
+	audio int // bytes of the turn's audio
 	tools []Event
 }
 
@@ -332,6 +333,8 @@ func (c *midCall) expectReply(t *testing.T, what string) midReply {
 				if ev.IsFinal {
 					reply.text += ev.Text
 				}
+			case EventTypeAudioDelta:
+				reply.audio += len(ev.Audio)
 			case EventTypeToolCall:
 				reply.tools = append(reply.tools, ev)
 			case EventTypeSessionReady:

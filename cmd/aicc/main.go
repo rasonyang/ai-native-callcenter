@@ -63,6 +63,8 @@ func main() {
 			handler = runTranscribeRecordings
 		case "doctor":
 			handler = runDoctor
+		case "skill":
+			handler = runSkill
 		case "version", "-version", "--version":
 			handler = runVersion
 		}
@@ -168,6 +170,17 @@ func run() error {
 	// dialer (a later slice) sets st.OnAttemptFinished to wake itself.
 	st.OutboundHours = cfg.OutboundHours
 	st.CampaignFrequencyWindow = cfg.CampaignFrequencyWindow
+	// A text model judges the lead of a campaign call the bot handled alone
+	// once it ends (design 10 section 11.1). The store marks a judgement owed
+	// only when the judge can make one, and only for the leads
+	// AICC_LEAD_JUDGE_INTENTS lists; set before any store is built from st.
+	// With no text model the judge still settles, at their deadline, the
+	// judgements an earlier run left owed.
+	leadJudges := leadJudge(cfg, st.LeadJudgements(), os.Getenv, slog.Default())
+	st.LeadJudgeIntents = leadJudges.JudgedIntents()
+	st.LeadJudgeMinDuration = leadJudges.MinDuration()
+	leadJudges.Start()
+	defer leadJudges.Stop()
 	// The dialer is built further down, after the services it depends on; what
 	// the store tells it is forwarded once it exists. Events before then are
 	// not lost: the dialer reads the database when it starts.
@@ -188,6 +201,7 @@ func run() error {
 		if d := campaignDialer.Load(); d != nil {
 			d.AttemptFinished(f)
 		}
+		leadJudges.AttemptFinished(f)
 	}
 	st.OnDNCAdded = func() {
 		if d := campaignDialer.Load(); d != nil {
@@ -409,17 +423,18 @@ func run() error {
 	var campaignObserver campaign.Observer
 	if cfg.IsBotEnabled {
 		dlr := dialer.New(dialer.Config{
-			MaxRinging:              cfg.OutboundMaxRinging,
-			Frequency:               cfg.CampaignFrequencyWindow,
-			MaxDialsPerNumberPerDay: cfg.OutboundMaxDialsPerNumberPerDay,
-			OutboundHours:           cfg.OutboundHours,
-			DialForm:                cfg.OutboundDialForm,
-			DefaultCountryCode:      cfg.DefaultCountryCode,
-			TrunkBreakerCount:       cfg.TrunkBreakerCount,
-			ProviderBreakerCount:    cfg.ProviderBreakerCount,
-			InboundReserve:          cfg.CampaignInboundReserve(),
-			OverflowTightenRate:     cfg.OverflowTightenRate,
-			OverflowStopRate:        cfg.OverflowStopRate,
+			MaxRinging:                 cfg.OutboundMaxRinging,
+			Frequency:                  cfg.CampaignFrequencyWindow,
+			MaxDialsPerNumberPerDay:    cfg.OutboundMaxDialsPerNumberPerDay,
+			OutboundHours:              cfg.OutboundHours,
+			DialForm:                   cfg.OutboundDialForm,
+			DefaultCountryCode:         cfg.DefaultCountryCode,
+			TrunkBreakerCount:          cfg.TrunkBreakerCount,
+			CarrierRefusalBreakerCount: cfg.CarrierRefusalBreakerCount,
+			ProviderBreakerCount:       cfg.ProviderBreakerCount,
+			InboundReserve:             cfg.CampaignInboundReserve(),
+			OverflowTightenRate:        cfg.OverflowTightenRate,
+			OverflowStopRate:           cfg.OverflowStopRate,
 			// The provider's quota, each limit over its period, as the
 			// profile and the deployment's settings resolved it (#604, #644).
 			ProviderSessionLimit:  profile.SessionLimit,
@@ -553,11 +568,17 @@ func run() error {
 			cfg.BotGreetingMediaWait,
 			cfg.BotNoInputTimeout,
 			cfg.BotMaxCallDuration,
+			cfg.BotSilenceLimit,
 			cfg.BotEchoDumpDir,
 			cfg.IsBotEchoSuppressionEnabled,
 			cfg.DefaultCountryCode,
 			cfg.OutboundDialForm,
 			quotaMeter,
+			func(callID uuid.UUID) {
+				if d := campaignDialer.Load(); d != nil {
+					d.SessionCounted(callID)
+				}
+			},
 		))
 		if err != nil {
 			return fmt.Errorf("build ai voice leg: %w", err)

@@ -977,6 +977,9 @@ func TestCutsThatAreNotTheCallerCuttingTheLineAreNotCounted(t *testing.T) {
 	t.Run("the arming turn", func(t *testing.T) {
 		// A closing phase with no line of its own does not mute the turn that
 		// called hangup (#441): it goes on speaking, and the caller cuts it.
+		// The cut is no interruption of a closing line, for the phase has none
+		// (#739): nothing is asked for after it, no later turn is waited for,
+		// and with nothing left queued the call ends at once, not on the cap.
 		logs := &syncBuffer{}
 		r := &cutRig{toolPath: startToolPathFull(t, provider.QwenProfile(), "en", noLineFlow, "",
 			map[string]any{"name": "Ann"}, logs), logs: logs}
@@ -997,13 +1000,14 @@ func TestCutsThatAreNotTheCallerCuttingTheLineAreNotCounted(t *testing.T) {
 		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
 		r.await(t, "the arming turn's cut to close it", func() bool { return !r.isResponding() })
 		r.leg.holdFrames(0)
-		next := r.generating(t, shortLineFrames, generatingTail)
-		r.cutFrom(t, true, 1)
-		r.awaitCutLogged(t, next)
-		if n, logged := r.interruptions(), r.cutsLoggedFor(armed); n != 1 || logged != 0 {
-			t.Errorf("interruptions = %d, the arming turn's cut logged %d times; want only the cut of the line",
-				n, logged)
+		r.awaitCallEnded(t, 2*time.Second)
+		if n, logged := r.interruptions(), r.cutsLoggedFor(armed); n != 0 || logged != 0 {
+			t.Errorf("interruptions = %d, the arming turn's cut logged %d times; want neither", n, logged)
 		}
+		if got := r.model.recordedUserText(); len(got) != 0 {
+			t.Errorf("cues = %q, want none", got)
+		}
+		r.assertNotEndedOnTheCap(t)
 	})
 }
 

@@ -124,7 +124,7 @@ func startTurnRig(t *testing.T, profile provider.Profile, noInput time.Duration)
 			Turn:         provider.DefaultTurnDetection(),
 		},
 	}
-	session, err := New(leg, model, profile, cfg)
+	session, err := New(leg, model, withoutToolTalkHold(profile), cfg)
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
@@ -653,7 +653,7 @@ func dropThreeTurns(t *testing.T, callerWords string) (cues, lines []string, clo
 	model.answerLinesWithATurn(session)
 	for range 3 {
 		runtime.OnCallerSpoke(callerWords)
-		o.handleDeadAir(session, runtime, actions, false, nil, nil, callerWords, log)
+		o.handleDeadAir(session, runtime, actions, false, nil, nil, callerWords, session.currentTurn(), log)
 	}
 	return model.recordedUserText(), model.spokenLines(), engine.IsTerminal()
 }
