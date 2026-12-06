@@ -376,10 +376,10 @@ func TestAClosingLineIsAlsoPutInTheConversationWhereTheOverrideAloneLoses(t *tes
 	}
 }
 
-// A line in a phase the conversation goes on from keeps the override alone,
-// even on qwen: the item would stay in the history, and what it does to the
-// turns after it has not been measured.
-func TestALineTheCallGoesOnFromStaysOutOfTheConversation(t *testing.T) {
+// A line in a phase the conversation goes on from is put in the conversation
+// on qwen too, for its own turn only (#797, W-Q1, W-Q10): the override alone
+// lost to the conversation, and the item is taken out when the turn ends.
+func TestALineTheCallGoesOnFromIsInTheConversationForItsTurnOnly(t *testing.T) {
 	f, session := startQwenCall(t)
 
 	if err := session.SpeakText("请稍等，我帮您查一下。", false); err != nil {
@@ -391,8 +391,8 @@ func TestALineTheCallGoesOnFromStaysOutOfTheConversation(t *testing.T) {
 	if !strings.Contains(direction, "请稍等，我帮您查一下。") {
 		t.Errorf("the request does not carry the line: %q", direction)
 	}
-	if items := f.messagesOfType("conversation.item.create"); len(items) != 1 {
-		t.Errorf("the client sent %d items, want only the opening cue", len(items))
+	if items := f.messagesOfType("conversation.item.create"); len(items) != 2 {
+		t.Errorf("the client sent %d items, want the opening cue and the line's direction (#797)", len(items))
 	}
 }
 

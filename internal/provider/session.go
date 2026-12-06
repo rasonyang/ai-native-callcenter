@@ -318,6 +318,12 @@ type Event struct {
 	// turn called a tool instead of saying it and said nothing (Realtime). It
 	// is the same line: whatever marked the first turn (an aside) marks this
 	// one too.
+	//
+	// On EventTypeResponseDone it says the opposite end of the same thing: the
+	// turn that ends here was a line's, called a tool and said nothing, and the
+	// client has already asked for the line again. The next turn's
+	// EventTypeResponseStarted carries IsSpokenLine and IsLineAskedAgain. The
+	// consumer must not ask for the line itself meanwhile.
 	IsLineAskedAgain bool
 	// IsAbandoned says, on EventTypeResponseDone, that the watchdog gave the
 	// response up (Realtime): the provider stopped producing it, or never
