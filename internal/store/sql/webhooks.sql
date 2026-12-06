@@ -117,7 +117,7 @@ WHERE delivery_id = $1 AND attempt_count = $2 AND status = 'PENDING';
 -- name: ListWebhookDeliveries :many
 SELECT * FROM webhook_deliveries
 WHERE subscription_id = $1
-ORDER BY created_at DESC
+ORDER BY created_at DESC, delivery_id DESC
 LIMIT $2;
 
 -- SweepWebhookDeliveries removes settled rows past their own window. PENDING
