@@ -7,7 +7,8 @@ import i18n from '@/lib/i18n'
 import { renderApp, waitForRows } from '@/test/app'
 import { asciiRun, chineseRun, digits, longUrl, maxLengthOf, mixedNote, words } from '@/test/hostile'
 import {
-  expectLayout, layoutTest, LayoutViolation, restoreLanguage, type LayoutContext,
+  countTextLineTops, expectLayout, expectNumbersRead, expectOneLine, layoutTest, LayoutViolation,
+  restoreLanguage, type LayoutContext,
 } from '@/test/layout'
 
 /**
@@ -45,10 +46,14 @@ function campaign(n: number, overrides: Partial<Campaign> = {}): Campaign {
 /** One of each status, the running one in its wordiest state. */
 function statusRows(overrides: Partial<Campaign> = {}): Campaign[] {
   return [
+    // An 11-digit and a 13-digit DID: ordinary display values, not E.164
+    // maxima, whose widths the column's floor must still carry in full (#650
+    // review: `95099` alone never showed the floor cutting them).
     campaign(1, {
-      status: 'RUNNING', activity: 'WAITING_WINDOW', nextDialAt: '2026-10-30T01:00:00Z', inFlight: 5, ...overrides,
+      status: 'RUNNING', activity: 'WAITING_WINDOW', nextDialAt: '2026-10-30T01:00:00Z', inFlight: 5,
+      didNumber: '02161234567', ...overrides,
     }),
-    campaign(2, { status: 'PAUSED', pauseReason: 'PROVIDER_FAILURE', ...overrides }),
+    campaign(2, { status: 'PAUSED', pauseReason: 'PROVIDER_FAILURE', didNumber: '8613800138000', ...overrides }),
     campaign(3, { status: 'COMPLETED', ...overrides }),
     campaign(4, { status: 'DRAFT', contacts: { total: 0, active: 0, done: 0, exhausted: 0, invalidNumber: 0, dnc: 0 }, ...overrides }),
     campaign(5, { status: 'CANCELLED', ...overrides }),
@@ -134,40 +139,28 @@ function expectStatusWordOnOneLine(ctx: LayoutContext) {
 /**
  * #650: a header label and a Created date are each one line, however narrow
  * their columns are squeezed — Chinese breaks between any two characters, so
- * the check has to measure, not read. Line tops are counted on the text nodes
- * themselves, the same way expectOneLine does for body cells.
+ * the check has to measure, not read. The dates are body cells, which
+ * `expectOneLine` already covers; the headers use the same line-top
+ * measurement it is built on.
  */
-function textLineCount(root: Element) {
-  const tops = new Set<number>()
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.textContent?.trim()) continue
-    const range = document.createRange()
-    range.selectNodeContents(node)
-    for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top))
-  }
-  return tops.size
-}
-
-function expectHeadersAndDatesOnOneLine(ctx: LayoutContext) {
+function expectHeadersOnOneLine(ctx: LayoutContext) {
   const problems: string[] = []
   const headers = [...document.querySelectorAll('thead th')]
   if (headers.length === 0) problems.push('  no table headers to measure')
   for (const [i, th] of headers.entries()) {
-    const lines = textLineCount(th)
+    const lines = countTextLineTops(th)
     if (lines > 1) problems.push(`  header ${i + 1} "${th.textContent}" wraps onto ${lines} lines`)
-  }
-  for (const [r, tr] of [...document.querySelectorAll('tbody tr')].entries()) {
-    const cell = tr.querySelectorAll('td')[5]
-    if (!cell) continue
-    const lines = textLineCount(cell)
-    if (lines > 1) problems.push(`  row ${r + 1}: the date "${cell.textContent}" wraps onto ${lines} lines`)
   }
   if (problems.length > 0) {
     throw new LayoutViolation(
-      `${ctx.screen} @ ${ctx.viewport.width}x${ctx.viewport.height} [${ctx.lang}]: a label or a date wraps:\n${problems.join('\n')}`,
+      `${ctx.screen} @ ${ctx.viewport.width}x${ctx.viewport.height} [${ctx.lang}]: a header label wraps:\n${problems.join('\n')}`,
     )
   }
+}
+
+function expectHeadersAndDatesOnOneLine(ctx: LayoutContext) {
+  expectHeadersOnOneLine(ctx)
+  expectOneLine(ctx, [5])
 }
 
 function render(rows: Campaign[], total = rows.length) {
@@ -186,6 +179,8 @@ describe('campaign list with ordinary campaigns', () => {
     await waitForRows(5)
     await expectLayout(ctx)
     expectHeadersAndDatesOnOneLine(ctx)
+    // Column 4 is the DID: the 11- and 13-digit fixture values read in full.
+    expectNumbersRead(ctx, 4)
   })
 })
 

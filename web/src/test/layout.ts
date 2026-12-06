@@ -148,6 +148,25 @@ export function layoutTest(
 }
 
 /**
+ * The distinct line tops of an element's text — the measurement both
+ * `expectOneLine` and a header-wrapping check are built on, so it lives here
+ * exactly once. A dot or an icon beside the text sits at its own height and
+ * says nothing about wrapping, which is why the text nodes are measured
+ * rather than the box.
+ */
+export function countTextLineTops(target: Element): number {
+  const tops = new Set<number>()
+  const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent?.trim()) continue
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top))
+  }
+  return tops.size
+}
+
+/**
  * Fails when the text of any cell in the given table columns (0-based) is laid
  * out on more than one line. For a column that must read as one line whatever
  * the other columns hold (a time, a status): the squeeze belongs to the free
@@ -168,16 +187,9 @@ export function expectOneLine(ctx: LayoutContext, columns: number[], options: La
       // The line tops of the text itself: a dot or an icon beside it sits at
       // its own height and says nothing about wrapping.
       const target = cell.firstElementChild ?? cell
-      const tops = new Set<number>()
-      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent?.trim()) continue
-        const range = document.createRange()
-        range.selectNodeContents(node)
-        for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top))
-      }
-      if (tops.size > 1) {
-        problems.push(`  row ${r + 1}, column ${column + 1}: ${describeEl(cell)} wraps onto ${tops.size} lines`)
+      const tops = countTextLineTops(target as Element)
+      if (tops > 1) {
+        problems.push(`  row ${r + 1}, column ${column + 1}: ${describeEl(cell)} wraps onto ${tops} lines`)
       }
     }
   }
