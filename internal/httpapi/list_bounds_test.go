@@ -137,6 +137,8 @@ func TestEveryListServesThePageItsContractDeclares(t *testing.T) {
 	for i := 0; i < 201; i++ {
 		f.createCampaign(admin, didID, func(b map[string]any) { b["name"] = fmt.Sprintf("Campaign %03d", i) })
 	}
+	// Rows written in one statement share a timestamp, on purpose: the lists
+	// break the tie by id, and the byte-identical check below pins it.
 	f.exec(`INSERT INTO contacts (id, phone_number, name)
 	        SELECT gen_random_uuid(), '+86138001' || lpad(n::text, 5, '0'), 'Contact ' || n FROM generate_series(1, 201) n`)
 	f.exec(`INSERT INTO dnc_numbers (number_e164, source)
@@ -266,6 +268,55 @@ func TestEveryListServesThePageItsContractDeclares(t *testing.T) {
 			bySession, byKey := get(false, fmt.Sprint(l.max)), get(true, fmt.Sprint(l.max))
 			if bySession.status != byKey.status || !bytes.Equal(bySession.body, byKey.body) {
 				t.Errorf("a session and a key with %v are answered differently at the bound", l.scopes)
+			}
+
+			// A page is a window onto one order, whatever its size: the rows of
+			// a small page are the first rows of a large one, and walking the
+			// list by offset meets every row once. Rows that tie on the sort
+			// key (several seeded above are written in one statement) only
+			// keep to that if the query breaks the tie.
+			itemsOf := func(r reply) []string {
+				var page struct {
+					Items []json.RawMessage `json:"items"`
+				}
+				if err := json.Unmarshal(r.body, &page); err != nil {
+					t.Fatalf("not a page: %v: %.200s", err, r.body)
+				}
+				out := make([]string, len(page.Items))
+				for i, it := range page.Items {
+					out[i] = string(it)
+				}
+				return out
+			}
+			large := itemsOf(bySession)
+			for _, size := range []int{7, 50} {
+				small := itemsOf(get(false, fmt.Sprint(size)))
+				if !slices.Equal(small, large[:size]) {
+					t.Errorf("limit=%d is not the first %d rows of limit=%d", size, size, l.max)
+				}
+			}
+			if l.operationID == "getCallTranscript" || l.operationID == "listWebhookDeliveries" {
+				return // no offset to walk: the first check covers these
+			}
+			seen := map[string]bool{}
+			for offset := 0; ; offset += 50 {
+				r := f.do(call{method: http.MethodGet, path: fmt.Sprintf("%s?limit=50&offset=%d", seed.path, offset), cookie: seed.cookie})
+				if r.status != http.StatusOK {
+					t.Fatalf("offset=%d: %d %.200s", offset, r.status, r.body)
+				}
+				page := itemsOf(r)
+				for _, it := range page {
+					if seen[it] {
+						t.Fatalf("offset=%d repeats a row of an earlier page: %.120s", offset, it)
+					}
+					seen[it] = true
+				}
+				if len(page) < 50 {
+					break
+				}
+			}
+			if len(seen) < 201 {
+				t.Errorf("walking the list by offset met %d rows, want at least 201", len(seen))
 			}
 		})
 	}
