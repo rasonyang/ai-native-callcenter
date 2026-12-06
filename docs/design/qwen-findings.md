@@ -2147,6 +2147,18 @@ empty conversation (#733) is not covered here.
 | `TestLiveQwenLineAfterNoInput` (no-input path, after the caller had spoken) | the line 3 of 3; the two check-ins 6 of 6; the deletion echo after every line turn 9 of 9 |
 | `TestLiveQwenLineAfterMove/zh` (regression) | 1 of 1 |
 
+**Live round, 2026-12-06** (owner-placed calls, zh, qwen flash, PR head 0cac96d4, inbound on a scratch DID with a probe flow kept outside the repository; counts, not rates). The probe flow: an entry phase whose slot tool moves to a non-terminal phase whose `announce` is a `{slots.x}` sentence plus a fixed sentence; `NO_INPUT` from there to a second non-terminal phase with a fixed `announce` of about 60 characters; then a terminal goodbye. Calls `01a24ac9-109a-7750-ac5c-56ada0c7001a`, `01a24aca-57f3-7354-b46d-80e72e7eb2d3`, `01a24acb-bc7f-7871-afd6-ba0edea69e1c`, `01a24ace-28b7-771d-b2d2-3ca3fbf8901c`.
+
+| Path | Result |
+|---|---|
+| Tool-path line | said as written 3 of 3 (calls 1 to 3); call 4 was cut by the caller during its tail, as the script asked, and the model answered the caller |
+| No-input line | said as written 3 of 3 |
+| Terminal goodbye | 3 of 3 |
+| Direction leak, re-ask | none, and no line needed a re-ask |
+| The tool result's own turn | cancelled before any audio in all 4 calls (unheard, its words taken out) |
+
+**Defect found in that round, and its fix.** In all 3 completed calls the claim watch judged the flow-authored line's words (a sentence saying the request was registered) as the model's unbacked claim. At the line's playback end it cued the model, which then retracted the line aloud ("that was a slip, nothing was registered"). The fix: a non-terminal phase line's turn whose words are the flow's line (judged SAID) is judged by neither the claim watch nor the farewell watch, as the wait line already is not; a turn whose words are something else is judged as before. Also changed: the `aicc_bot_phase_line_total` outcome is recorded at the line turn's playback end, and a caller's cut before then counts as CUT, not SAID. **The round ran before this fix; the fix itself awaits a second round.**
+
 **NOT MEASURED.**
 
 - The production rate of the line after the change: no run on the reporting deployment's flow or any call of it.
