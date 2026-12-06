@@ -1738,6 +1738,9 @@ type AuditFilter struct {
 // ListAuditLogs pages the audit trail, newest first, with the total matching
 // the filter so a page can say how much it is a page of.
 func (l *LedgerStore) ListAuditLogs(ctx context.Context, f AuditFilter) ([]AuditEntry, int64, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
 	prefix := (*string)(nil)
 	if f.ActionPrefix != "" {
 		prefix = &f.ActionPrefix

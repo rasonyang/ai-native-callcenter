@@ -744,14 +744,21 @@ func TestABoundedParameterOutsideItsRangeIsRefused(t *testing.T) {
 			}{
 				{name: "below the minimum", value: ptr(bound.Min - 1), want: http.StatusBadRequest},
 				{name: "above the maximum", value: ptr(bound.Max + 1), want: http.StatusBadRequest},
-				{name: "at the bound serves a page", value: ptr(bound.Max), want: http.StatusOK},
+				{name: "at the maximum serves a page", value: ptr(bound.Max), want: http.StatusOK},
+				{name: "at the minimum serves a page", value: ptr(bound.Min), want: http.StatusOK},
 				{name: "unreadable is the binding's own answer", value: nil, want: http.StatusOK},
 			} {
-				if !bound.HasMin && tt.name == "below the minimum" {
-					continue
-				}
-				if !bound.HasMax && tt.name != "unreadable is the binding's own answer" {
-					continue
+				// Each case runs only for the side of the range the contract
+				// declares: a minimum-only parameter is still refused below it.
+				switch tt.name {
+				case "below the minimum", "at the minimum serves a page":
+					if !bound.HasMin {
+						continue
+					}
+				case "above the maximum", "at the maximum serves a page":
+					if !bound.HasMax {
+						continue
+					}
 				}
 				t.Run(route+"?"+name+"/"+tt.name, func(t *testing.T) {
 					reached := false
