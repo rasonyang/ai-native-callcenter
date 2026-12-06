@@ -92,7 +92,7 @@ func TestALineOnAConversationWithNoCallerMessageCarriesItsDirectionAndTakesItOut
 	f.awaitMessages("conversation.item.create", 3)
 }
 
-func TestALineAfterTheCalleeSpokeKeepsTheOverrideAlone(t *testing.T) {
+func TestALineAfterTheCalleeSpokeIsPutInTheConversationForItsTurnOnly(t *testing.T) {
 	f, session := startSilentCalleeCall(t, nil)
 	f.send(map[string]any{"type": "conversation.item.created", "item": map[string]any{
 		"id": "caller_1", "type": "message", "role": "user",
@@ -107,8 +107,8 @@ func TestALineAfterTheCalleeSpokeKeepsTheOverrideAlone(t *testing.T) {
 		t.Fatalf("speak: %v", err)
 	}
 	f.awaitMessages("response.create", 2)
-	if items := f.messagesOfType("conversation.item.create"); len(items) != 1 {
-		t.Errorf("the client sent %d items, want only the opening's", len(items))
+	if items := f.messagesOfType("conversation.item.create"); len(items) != 2 {
+		t.Errorf("the client sent %d items, want the opening's and the line's (#797)", len(items))
 	}
 }
 
@@ -143,7 +143,11 @@ func TestALineRefusedForNoCallerMessageIsAskedOnceMoreWithItsDirection(t *testin
 				"type": "invalid_request_error", "code": "invalid_value", "message": noUserMessage}})
 		}
 	})
-	session := testSession(t, f, QwenProfile())
+	// A profile that refuses an empty conversation but does not put every
+	// line in the conversation, so the refusal is the only way to the item.
+	profile := QwenProfile()
+	profile.NeedsDirectedLineInConversation = false
+	session := testSession(t, f, profile)
 	if err := session.Start(t.Context(), qwenConfig()); err != nil {
 		t.Fatalf("start: %v", err)
 	}

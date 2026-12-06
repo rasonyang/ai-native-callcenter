@@ -340,8 +340,9 @@ func TestStartFailsWhenTheProviderRefusesTheSessionAfterTheUpgrade(t *testing.T)
 // A line asked for mid-call reaches the engine as a caller item first, then the
 // override, when the engine drops the override alone once the conversation has
 // a turn (IgnoresOverrideOnceTalking); where it does not, the closing line
-// follows NeedsDirectedLineInConversation and any other line is the override
-// alone. The inserted item is a text item: it must not become caller speech.
+// follows NeedsDirectedLineInConversation, and so does any other line on its
+// first ask (#797, put in for its own turn only); where neither is set a line
+// is the override alone. The inserted item is a text item: it must not become caller speech.
 func TestAMidCallLineIsPutInTheConversationOnlyWhereTheEngineNeedsIt(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
@@ -354,8 +355,8 @@ func TestAMidCallLineIsPutInTheConversationOnlyWhereTheEngineNeedsIt(t *testing.
 		{"ignores the override, closing line", true, false, true, true},
 		{"honours the override, phase line", false, false, false, false},
 		{"honours the override, closing line", false, false, true, false},
-		{"directed closing only, phase line", false, true, false, false},
-		{"directed closing only, closing line", false, true, true, true},
+		{"directed, phase line", false, true, false, true},
+		{"directed, closing line", false, true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := GrokProfile()

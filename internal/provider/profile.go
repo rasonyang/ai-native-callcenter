@@ -74,9 +74,8 @@ type Profile struct {
 	// W-Q21).
 	NeedsCueForFirstTurn bool
 
-	// NeedsDirectedLineInConversation means a line that ends the call, asked
-	// for mid-call (SpeakText with isClosing), must also be put in the
-	// conversation, as a caller message carrying the same SayExactly
+	// NeedsDirectedLineInConversation means a line asked for mid-call
+	// (SpeakText) must also be put in the conversation, as a caller message carrying the same SayExactly
 	// direction, ahead of the response.create that carries it as a
 	// per-response override. With the override alone the model answers the
 	// last thing on the caller's side of the conversation instead: 4 of 7 on
@@ -87,10 +86,15 @@ type Profile struct {
 	// repeated the two dead-air check-ins already in the conversation instead;
 	// the caller was released without hearing a goodbye.
 	//
-	// Closing lines only. The item stays in the history, and what it does to
-	// the turns after it has not been measured; a call that is ending has
-	// none. A line in a phase the conversation goes on from keeps the override
-	// alone.
+	// A closing line's item stays in the history: a call that is ending has
+	// no turns after it to spoil. Any other line's item is put in for that
+	// one turn and taken out when the turn ends (#797): with the override
+	// alone a phase line was said 0 of 5 (W-Q1, W-Q10), and the same
+	// direction as a caller message taken out again when the turn ends was
+	// said 10 of 10 with the caller's next reply still judged correctly
+	// (W-Q10). The exception is a line asked for while a tool call handed to
+	// the consumer still waits for its output (the wait line, #286): its
+	// override-alone form is the measured one (W-Q8) and it keeps it.
 	//
 	// Not NeedsCueForFirstTurn: that one records that an empty conversation is
 	// refused, a fact about starting a conversation. This one is about what the
@@ -372,9 +376,11 @@ func QwenProfile() Profile {
 		// Verified live: asking for a turn on an empty conversation is
 		// rejected with "conversation has no messages or no user message".
 		NeedsCueForFirstTurn: true,
-		// A closing line asked for with a per-response override alone lost to
-		// the conversation already there (W-Q1, and a dead-air goodbye on live
-		// call 01a0cbb9-…); the opening turn, told both ways, did not.
+		// A line asked for with a per-response override alone lost to the
+		// conversation already there (W-Q1, #797, and a dead-air goodbye on
+		// live call 01a0cbb9-…); the opening turn, told both ways, did not. A
+		// closing line keeps its item; any other line's is taken out when its
+		// turn ends (W-Q10).
 		NeedsDirectedLineInConversation: true,
 		// Undocumented (the vendor's response.create lists no fields at all,
 		// the instructions override included), and measured 2026-10-22

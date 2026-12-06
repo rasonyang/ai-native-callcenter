@@ -188,6 +188,10 @@ type callActions struct {
 	// handoverAfter replaces time.After for the handover's waits. Tests only.
 	handoverAfter func(time.Duration) <-chan time.Time
 
+	// phaseLine follows the line of a non-terminal phase asked for through
+	// sayPhaseLine (phase_line.go, #797).
+	phaseLine phaseLineWatch
+
 	// leadMu orders the call's lead writes (RecordLead) against a withdrawal
 	// (withdrawInterest) and guards storedLead. It is not mu: a lead write
 	// waits on the attempt store, and mu is the ending's, which the session's

@@ -75,6 +75,18 @@ func (w openingWords) String() string {
 // an opening and is far below both. Pure; it runs once per turn taken for the
 // opening, off the frame path.
 func judgeOpeningWords(opening, words string, isCut bool) openingWords {
+	return judgeLineWords(opening, words, isCut)
+}
+
+// lineWords is the verdict on a turn's words against a line: the opening's
+// (openingWords) and a non-terminal phase's line's (#797) are judged by the one
+// rule.
+type lineWords = openingWords
+
+// judgeLineWords is the rule judgeOpeningWords describes, for any line the flow
+// wrote and the call rendered: the opening's, and the announce of a non-terminal
+// phase (phaseLineWatch). In its first two arguments the line comes first.
+func judgeLineWords(opening, words string, isCut bool) lineWords {
 	said := compactRunes(words)
 	if len(said) == 0 {
 		return openingWordsNone

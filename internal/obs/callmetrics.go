@@ -987,6 +987,83 @@ func RecordPhasePreamble(verdict, provider string) {
 		attribute.String("verdict", verdict), attribute.String("provider", provider)))
 }
 
+// The direction leak (#797): a bot turn whose words contain the wording of a
+// direction the client gave the model to have it say a line as written (the
+// say-exactly family, provider.DirectionMarkers), anywhere in the turn: the
+// model read its instruction out. Judged by the same gate as tool talk.
+var botDirectionLeak metric.Int64Counter
+
+func init() {
+	botDirectionLeak, _ = otel.Meter("aicc").Int64Counter("aicc_bot_direction_leak_total",
+		metric.WithDescription("Bot turns whose words contained the wording of a direction the client "+
+			"gave the model to say a line as written, once per turn, by outcome and provider: "+
+			"DROPPED (none of the turn was played: the session dropped its audio and kept its "+
+			"words out of the transcript, on an engine whose transcript leads its audio), "+
+			"TRUNCATED (the words before the direction were played, and the audio and words from "+
+			"the direction on were dropped) and MISSED (played: on any other engine). Read from the "+
+			"bot's own transcript; a turn whose words may hold another turn's late transcript is "+
+			"not judged."))
+}
+
+// What the gate concluded about a turn that contained a direction's wording
+// (RecordDirectionLeak, #797).
+const (
+	// DirectionLeakDropped: none of the turn was played.
+	DirectionLeakDropped = "DROPPED"
+	// DirectionLeakTruncated: the turn's audio from the direction on was
+	// dropped; what came before it was played.
+	DirectionLeakTruncated = "TRUNCATED"
+	// DirectionLeakMissed: the direction's words were played, on an engine that
+	// only detects (or after the hold's cap).
+	DirectionLeakMissed = "MISSED"
+)
+
+// RecordDirectionLeak counts one bot turn that contained a direction's wording
+// (#797), by its outcome (DirectionLeak*).
+func RecordDirectionLeak(outcome, provider string) {
+	if botDirectionLeak == nil {
+		return
+	}
+	botDirectionLeak.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("provider", provider)))
+}
+
+// A non-terminal phase's own line (#797): the platform asks for the phase's
+// announce and checks what the turn that was asked to say it said.
+var botPhaseLine metric.Int64Counter
+
+func init() {
+	botPhaseLine, _ = otel.Meter("aicc").Int64Counter("aicc_bot_phase_line_total",
+		metric.WithDescription("Judgements of the line of a non-terminal phase, once per line turn "+
+			"judged, by outcome and provider: SAID (its words were the line's, or it had no "+
+			"transcript and played), SAID_AGAIN (the same, for the line asked for once more), "+
+			"ASKED_AGAIN (it was not said and was asked for once more), NOT_SAID (the line asked "+
+			"for once more was not said either; nothing more is done), CUT (the caller cut or "+
+			"spoke over the turn, not judged) and SKIPPED (not "+
+			"said, and not asked for again: the flow left the phase, an ending is armed or under "+
+			"way, or the session is sealed)."))
+}
+
+// What was concluded about a non-terminal phase's line turn (RecordPhaseLine).
+const (
+	PhaseLineSaid       = "SAID"
+	PhaseLineSaidAgain  = "SAID_AGAIN"
+	PhaseLineAskedAgain = "ASKED_AGAIN"
+	PhaseLineNotSaid    = "NOT_SAID"
+	PhaseLineCut        = "CUT"
+	PhaseLineSkipped    = "SKIPPED"
+)
+
+// RecordPhaseLine counts one judged turn of a non-terminal phase's line (#797),
+// by its outcome (PhaseLine*).
+func RecordPhaseLine(outcome, provider string) {
+	if botPhaseLine == nil {
+		return
+	}
+	botPhaseLine.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("provider", provider)))
+}
+
 // Outcome values of a claim cue (RecordClaimCue).
 const (
 	ClaimCueBacked    = "BACKED"

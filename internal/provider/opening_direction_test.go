@@ -180,7 +180,8 @@ func TestAnOpeningReplacedByALineKeepsItsDirectionUntilTheLineEnds(t *testing.T)
 	awaitEvent(t, session, EventTypeResponseStarted)
 	f.awaitMessages("conversation.item.delete", 0)
 	endResponse(t, f, session, statusCompleted)
-	f.awaitMessages("conversation.item.delete", 1)
+	// The opening's direction, and the line's own (#797).
+	f.awaitMessages("conversation.item.delete", 2)
 }
 
 // An item the provider never names cannot be taken out and stays.

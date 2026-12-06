@@ -197,6 +197,21 @@ type Event struct {
 	// to the caller.
 	IsAside bool
 
+	// isPhaseLine, on a BOT_SAID, TURN_DONE or PLAYBACK_DONE, says the turn is the one the
+	// session took for a non-terminal phase's own line (SpeakPhaseLine,
+	// phase_line.go); isCallerActed, on its TURN_DONE, that the caller spoke or
+	// pressed a key while it was being made, and isTextCut that the words in
+	// soFar are the first maxTurnTextBytes of more. Only the orchestrator in this
+	// package reads them.
+	isPhaseLine   bool
+	isCallerActed bool
+	isTextCut     bool
+	// isLineReasked, on a TURN_DONE, says the provider has already asked for the
+	// line again after this turn, which called a tool and said nothing
+	// (provider.Event.IsLineAskedAgain on the response's end): the watch of a
+	// phase's line follows that turn and asks nothing itself.
+	isLineReasked bool
+
 	Err error
 }
 
@@ -544,6 +559,15 @@ type Session struct {
 	// See SpeakAside.
 	isAsideOwed bool
 	asideTurn   int
+	// isPhaseLineOwed says SpeakPhaseLine asked for a non-terminal phase's line
+	// and no spoken-line turn has started since; phaseLineTurn is the turn the
+	// session took for that line, or for the line asked for again by the
+	// provider, zero for none (phase_line.go).
+	isPhaseLineOwed bool
+	phaseLineTurn   int
+	// isLineReasked is the provider's flag on the response end being handled,
+	// read and cleared by endResponse.
+	isLineReasked bool
 	// playbackDone is signalled when a turn's audio has finished generating and
 	// the queue should be watched until it drains.
 	playbackDone chan playbackMarker
@@ -994,14 +1018,38 @@ func (s *Session) Reinstruct(text string) error {
 // A line is the application stepping in: an open turn measurement the engine
 // has not answered closes as unanswered (reason LINE) before the line is sent.
 func (s *Session) Speak(text string, isClosing bool) error {
+	return s.speak(text, isClosing, false)
+}
+
+// SpeakPhaseLine is Speak for the line of a non-terminal phase (#797): the first
+// spoken-line turn to start after it is the phase line's, and so is the line
+// the provider asks for again after it (IsLineAskedAgain). Its TURN_DONE and
+// PLAYBACK_DONE carry isPhaseLine, which is how the orchestrator knows which
+// turn to hold against the line (phaseLineWatch).
+func (s *Session) SpeakPhaseLine(text string) error {
+	return s.speak(text, false, true)
+}
+
+// speak is Speak and SpeakPhaseLine. A closing line takes any phase line still
+// owed: it is the turn the next spoken line is.
+func (s *Session) speak(text string, isClosing, isPhaseLine bool) error {
 	s.mu.Lock()
 	isRefused := s.isSealed || (s.isLineSealed && !isClosing)
+	if !isRefused {
+		s.isPhaseLineOwed = isPhaseLine
+	}
 	s.mu.Unlock()
 	if isRefused {
 		return errEndingInSilence
 	}
 	s.stepIn(turnUnansweredLine)
-	return s.model.SpeakText(text, isClosing)
+	err := s.model.SpeakText(text, isClosing)
+	if err != nil && isPhaseLine {
+		s.mu.Lock()
+		s.isPhaseLineOwed = false
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // SpeakAside says a line the application puts in while it works — the wait
@@ -1048,6 +1096,14 @@ func (s *Session) isQuiet() bool {
 	return !s.isResponding && !s.isBotSpeaking && !s.isAsideOwed &&
 		(s.turnOwedUntil.IsZero() || !time.Now().Before(s.turnOwedUntil)) &&
 		s.leg.Pending() == 0
+}
+
+// isPhaseLineTurn reports whether turn is the one taken for a non-terminal
+// phase's line.
+func (s *Session) isPhaseLineTurn(turn int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return turn != 0 && turn == s.phaseLineTurn
 }
 
 // turnState is the turn in progress and whether it is an aside.
@@ -1508,6 +1564,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 			s.isOpeningUnplayedLocked()
 		s.mu.Unlock()
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
+			isPhaseLine:       s.isPhaseLineTurn(turn),
 			isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
 		if isCurrent && isSilentCancel(event.InterruptedBy, hadQueued) {
 			// A cut turn has no PLAYBACK_DONE; the silence after it is
@@ -1523,6 +1580,11 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		s.onReplyStartedForReplay()
 
 	case provider.EventTypeResponseDone:
+		// The provider has already asked for the line again (#797): the end of
+		// this turn says so, for the watch of a phase's line.
+		s.mu.Lock()
+		s.isLineReasked = event.IsLineAskedAgain
+		s.mu.Unlock()
 		s.endResponse(event.IsAbandoned)
 
 	case provider.EventTypeInputTranscript:
@@ -1531,15 +1593,19 @@ func (s *Session) handleModelEvent(event provider.Event) {
 	case provider.EventTypeOutputTranscript:
 		// Kept for the turn first, so a tool call that follows is judged with
 		// every word that came before it on the wire (Event.soFar).
-		s.noteBotWords(event.Text, event.IsFinal)
+		kept := s.noteBotWords(event.Text, event.IsFinal)
 		// The turn rides along so the line can be judged with the tool calls
 		// of its own response (claimWatch).
 		turn, isAside := s.turnState()
-		said := Event{Type: EventTypeBotSaid, Text: event.Text, IsFinal: event.IsFinal,
-			Turn: turn, IsAside: isAside}
+		said := Event{Type: EventTypeBotSaid, Text: kept, IsFinal: event.IsFinal,
+			Turn: turn, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn)}
 		// The final of a turn the tool-talk gate holds waits for its verdict:
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
-		if !said.IsFinal || !s.deferBotFinal(said) {
+		if !said.IsFinal && event.Text != "" && kept == "" {
+			// Wholly a direction's wording, or after it (direction_leak.go): no
+			// delta to publish.
+			s.emitDueBotFinals()
+		} else if !said.IsFinal || !s.deferBotFinal(said) {
 			s.emitDueBotFinals()
 			if said.IsFinal {
 				s.publishBotFinal(said)
@@ -2091,6 +2157,16 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	case isSpokenLine && isLineAskedAgain && s.asideTurn != 0 && s.asideTurn == s.turnSeq-1:
 		s.asideTurn = s.turnSeq
 	}
+	// The line of a non-terminal phase (#797): the first spoken-line turn after
+	// SpeakPhaseLine, unless the aside or the opening's replay took it, or the
+	// provider's second ask of the line just judged.
+	switch {
+	case s.isPhaseLineOwed && isSpokenLine && s.asideTurn != s.turnSeq && s.replayTurn != s.turnSeq:
+		s.isPhaseLineOwed = false
+		s.phaseLineTurn = s.turnSeq
+	case isSpokenLine && isLineAskedAgain && s.phaseLineTurn != 0 && s.phaseLineTurn == s.turnSeq-1:
+		s.phaseLineTurn = s.turnSeq
+	}
 	// A response that starts after speech_stopped answers the caller's turn,
 	// whether or not it makes a sound (a tool call does not).
 	s.timer.onResponseStarted()
@@ -2173,15 +2249,24 @@ const maxTurnTextBytes = 1024
 // none. Past maxTurnTextBytes the rest is dropped, cut at a character
 // boundary. This is not the per-frame path, but it runs on every delta, so it
 // reuses one buffer and allocates nothing once that has grown.
-func (s *Session) noteBotWords(text string, isFinal bool) {
+func (s *Session) noteBotWords(text string, isFinal bool) (kept string) {
 	if text == "" {
-		return
+		return ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	g := &s.talk
 	if isFinal && s.turnTextHasDeltas {
-		return
+		return s.cutFinalLocked(text)
 	}
+	if g.isHolding && g.leak.isHit {
+		// The turn ended at a direction's wording (direction_leak.go): nothing
+		// after it is kept, or published.
+		return ""
+	}
+	// What is published is the piece as it came, less a direction's wording;
+	// what is judged is as much of it as the budget keeps.
+	kept = text
 	if !isFinal {
 		s.turnTextHasDeltas = true
 	} else if len(s.turnText) > 0 {
@@ -2190,7 +2275,7 @@ func (s *Session) noteBotWords(text string, isFinal bool) {
 	room := maxTurnTextBytes - len(s.turnText)
 	if room <= 0 {
 		s.isTurnTextCut = true
-		return
+		return kept
 	}
 	if len(text) > room {
 		for room > 0 && !utf8.RuneStart(text[room]) {
@@ -2199,8 +2284,42 @@ func (s *Session) noteBotWords(text string, isFinal bool) {
 		text = text[:room]
 		s.isTurnTextCut = true
 	}
+	start := len(s.turnText)
 	s.turnText = append(s.turnText, text...)
+	// A direction's wording anywhere in the turn (#797). Found, it is cut away
+	// on an engine that holds; on any other it is only counted.
+	if at := g.leak.find(s.turnText); at >= 0 {
+		g.leak.isHit = true
+		if g.isHolding {
+			s.turnText = s.turnText[:at]
+			text, kept = "", ""
+			if at > start {
+				text = string(s.turnText[start:])
+				kept = text
+			}
+		}
+	}
 	s.noteToolTalkWordsLocked(text)
+	return kept
+}
+
+// cutFinalLocked is a final transcript of a turn that sent deltas, cut at a
+// direction's wording where the engine holds (noteBotWords): the final repeats
+// what the deltas said and is what the transcript row carries. A final that does
+// not contain the wording its deltas did is the turn's kept words. The caller
+// holds mu.
+func (s *Session) cutFinalLocked(text string) string {
+	g := &s.talk
+	if !g.isHolding {
+		return text
+	}
+	if at := g.leak.find([]byte(text)); at >= 0 {
+		return text[:at]
+	}
+	if g.leak.isHit {
+		return string(s.turnText)
+	}
+	return text
 }
 
 // turnWords is the words of the turn in progress so far.
@@ -2324,8 +2443,15 @@ func (s *Session) endResponse(isAbandoned bool) {
 	if isUnheard {
 		words = ""
 	}
+	s.mu.Lock()
+	isCallerActed, isTextCut := s.turnCallerActed, s.isTurnTextCut
+	isLineReasked := s.isLineReasked
+	s.isLineReasked = false
+	s.mu.Unlock()
 	s.emit(Event{Type: EventTypeTurnDone, Turn: marker.turn, HasAudio: marker.hasAudio,
 		IsInterrupted: talk.isDropped, IsDropped: talk.isDropped, IsAside: marker.isAside,
+		isPhaseLine: marker.isPhaseLine, isCallerActed: isCallerActed, isTextCut: isTextCut,
+		isLineReasked:     isLineReasked,
 		isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:
@@ -2376,7 +2502,8 @@ func (s *Session) finishTurn(isAbandoned bool) playbackMarker {
 		s.timer.onResponseAbandoned()
 	}
 	marker := playbackMarker{generation: s.drainGeneration, turn: s.turnSeq, hasAudio: hasAudio,
-		isAside: s.asideTurn != 0 && s.turnSeq == s.asideTurn}
+		isAside:     s.asideTurn != 0 && s.turnSeq == s.asideTurn,
+		isPhaseLine: s.phaseLineTurn != 0 && s.turnSeq == s.phaseLineTurn}
 	s.mu.Unlock()
 	return marker
 }
@@ -2387,8 +2514,10 @@ type playbackMarker struct {
 	turn       int
 	// hasAudio says the turn queued audio for the caller.
 	hasAudio bool
-	// isAside says the turn said an aside (SpeakAside).
-	isAside bool
+	// isAside says the turn said an aside (SpeakAside); isPhaseLine that it is
+	// the line of a non-terminal phase (SpeakPhaseLine).
+	isAside     bool
+	isPhaseLine bool
 	// isDropped says the tool-talk gate dropped the turn unheard: the watcher
 	// publishes no PLAYBACK_DONE for it and arms the dead-air watch all the
 	// same (endResponse).
@@ -2452,7 +2581,7 @@ func (s *Session) watchPlayback() {
 				s.noteOpeningHeard(marker.turn, marker.hasAudio)
 			}
 			s.emit(Event{Type: EventTypePlaybackDone, Turn: marker.turn, HasAudio: marker.hasAudio,
-				IsAside: marker.isAside})
+				IsAside: marker.isAside, isPhaseLine: marker.isPhaseLine})
 			if s.afterPlaybackDone != nil {
 				s.afterPlaybackDone()
 			}

@@ -194,7 +194,14 @@ func TestALineWhoseTurnCalledAToolIsAskedForAgain(t *testing.T) {
 			if got := lineToolChoice(t, requests[2]); got != lineToolChoice(t, first) {
 				t.Errorf("asked again with tool_choice %q, the first request had %q", got, lineToolChoice(t, first))
 			}
-			if deleted := f.awaitMessages("conversation.item.delete", 1); deleted[0]["item_id"] != "item_fc_line" {
+			// A first ask that was put in the conversation for its own turn
+			// only (#797) is taken out with the call it made.
+			isFirstTemporary := profile.NeedsDirectedLineInConversation && !profile.IgnoresOverrideOnceTalking
+			firstDeletes := 1
+			if isFirstTemporary {
+				firstDeletes = 2
+			}
+			if deleted := f.awaitMessages("conversation.item.delete", firstDeletes); deleted[0]["item_id"] != "item_fc_line" {
 				t.Errorf("deleted %v, want the line's call", deleted[0]["item_id"])
 			}
 			types := typesOf(f.messages())
@@ -209,7 +216,7 @@ func TestALineWhoseTurnCalledAToolIsAskedForAgain(t *testing.T) {
 			// profile says so (grok); the second ask's always does.
 			texts, ids := lineItems(t, f, phaseLine)
 			wantTexts := []string{want}
-			if profile.IgnoresOverrideOnceTalking {
+			if profile.IgnoresOverrideOnceTalking || isFirstTemporary {
 				wantTexts = []string{lineRequestDirection(profile, phaseLine), want}
 			}
 			if strings.Join(texts, "|") != strings.Join(wantTexts, "|") {
@@ -219,8 +226,8 @@ func TestALineWhoseTurnCalledAToolIsAskedForAgain(t *testing.T) {
 			awaitAgainDirectionNamed(t, session)
 			sayTheLineAskedAgain(t, f, session)
 			f.awaitMessages("response.create", 3)
-			f.awaitMessages("conversation.item.delete", 2)
-			if got := deletedIDs(f); got[1] != ids[len(ids)-1] {
+			f.awaitMessages("conversation.item.delete", firstDeletes+1)
+			if got := deletedIDs(f); got[firstDeletes] != ids[len(ids)-1] {
 				t.Errorf("deleted %v, want the call and then the direction asked again (%s)", got, ids[len(ids)-1])
 			}
 			if n := strings.Count(logs.String(), "asking for the line once more"); n != 1 {
@@ -255,8 +262,8 @@ func TestALineAskedAgainThatCallsAToolIsGivenUp(t *testing.T) {
 	}
 
 	f.awaitMessages("response.create", 3)
-	f.awaitMessages("conversation.item.delete", 3)
-	if got, want := deletedIDs(f), []string{"item_fc_first", "item_fc_second", "user_2"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	f.awaitMessages("conversation.item.delete", 4)
+	if got, want := deletedIDs(f), []string{"item_fc_first", "user_2", "item_fc_second", "user_3"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("deleted %v, want %v", got, want)
 	}
 	if n := countWarnings(logs, "giving it up"); n != 1 {
@@ -447,8 +454,8 @@ func TestACallerWhoTalksOverTheLineAskedAgainTakesTheFloor(t *testing.T) {
 	}
 	f.awaitMessages("response.create", 3)
 	_, ids := lineItems(t, f, "今晚零点起网速就是 500 兆。")
-	if got := deletedIDs(f); len(ids) != 1 || !strings.Contains(strings.Join(got, ","), ids[0]) {
-		t.Errorf("deleted %v, want the direction asked again among them (%v)", got, ids)
+	if got := deletedIDs(f); len(ids) != 2 || !strings.Contains(strings.Join(got, ","), ids[1]) {
+		t.Errorf("deleted %v, want the direction asked again among them (%v)", got, ids[1:])
 	}
 }
 

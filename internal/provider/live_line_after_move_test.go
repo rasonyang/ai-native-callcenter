@@ -96,6 +96,7 @@ type lineAfterMoveRun struct {
 	askedAgain  int           // lines the client asked for again
 	givenUp     int           // lines asked again whose turn called a tool too
 	takenOut    int           // directions of a line asked again taken back out
+	echoes      int           // conversation.item.deleted the provider sent, any item
 	otherTools  []string      // calls in no line's turn other than the expected two
 	beforeLine  []string      // calls handed out after the move and before any line turn
 	replyText   string        // what the model said after the caller's answer
@@ -104,6 +105,12 @@ type lineAfterMoveRun struct {
 }
 
 func runLineAfterMove(t *testing.T, profile Profile, language string) {
+	runLineAfterMoveWith(t, profile, language, "")
+}
+
+// runLineAfterMoveWith is runLineAfterMove with the phase's line replaced when
+// line is not empty.
+func runLineAfterMoveWith(t *testing.T, profile Profile, language, line string) {
 	requireLive(t, profile)
 	runs := 3
 	if v, err := strconv.Atoi(os.Getenv("AICC_LIVE_RUNS")); err == nil && v > 0 {
@@ -124,6 +131,9 @@ func runLineAfterMove(t *testing.T, profile Profile, language string) {
 	fx, ok := fixtures[language]
 	if !ok {
 		t.Skipf("%s has no %s session", path, language)
+	}
+	if line != "" {
+		fx.PhaseLine = line
 	}
 	input, output := profile.FormatsFor(media.LawMu)
 	agree := readMidClip(t, input, "q_agree_"+language)
@@ -149,14 +159,15 @@ func runLineAfterMove(t *testing.T, profile Profile, language string) {
 		r.askedAgain = tap.count("asking for the line once more")
 		r.givenUp = tap.count("giving it up")
 		r.takenOut = tap.count("took the direction of the line asked again out")
+		r.echoes = tap.count("the provider removed an item from the conversation")
 		tap.print(t)
 		c.close(t)
 		r.isLineSaid = r.lineAudio > 0 &&
 			strings.Contains(midNormalize(r.lineText), midNormalize(fx.PhaseLine))
 		t.Logf("[%s #%d] moved=%v beforeLine=%v lineTurns=%d firstSilent=%v said=%v after=%v text=%q "+
-			"keptBack=%d heldBack=%d askedAgain=%d givenUp=%d takenOut=%d handedOut=%v other=%v replied=%v hungUp=%v reply=%q",
+			"keptBack=%d heldBack=%d askedAgain=%d givenUp=%d takenOut=%d deletedEchoes=%d handedOut=%v other=%v replied=%v hungUp=%v reply=%q",
 			language, run, r.isMoved, r.beforeLine, r.lineTurns, r.firstSilent, r.isLineSaid,
-			r.lineAfter.Round(time.Millisecond), r.lineText, r.keptBack, r.heldBack, r.askedAgain, r.givenUp, r.takenOut,
+			r.lineAfter.Round(time.Millisecond), r.lineText, r.keptBack, r.heldBack, r.askedAgain, r.givenUp, r.takenOut, r.echoes,
 			r.handedOut, r.otherTools, r.isReplied, r.isHungUp, r.replyText)
 		handedOut += len(r.handedOut)
 		if !r.isMoved {
@@ -332,3 +343,89 @@ func (c *midCall) lineAfterMoveRound(t *testing.T, fx lineAfterMoveSession, agre
 // liveHangupTool is the built-in the phase tells the model to call
 // on the caller's answer; the provider package does not know flow's names.
 const liveHangupTool = "hangup"
+
+// liveTwoSentenceLine is a non-terminal phase's line of the shape #797 met: a
+// sentence carrying the value a slot tool recorded, then a fixed one.
+const liveTwoSentenceLine = "好的，已经为您登记了，今晚零点起网速就是 500 兆。路由器不用动，也不会收取任何额外费用。"
+
+// TestLiveQwenTwoSentenceLineAfterMove counts a non-terminal two-sentence line
+// said as written on the tool path (#797): the line is asked for with its
+// direction as a caller message ahead of the override, and the message is taken
+// out when the line's turn ends. Costs money; zh only.
+//
+//	AICC_LIVE_PROVIDER_TEST=1 AICC_LIVE_RUNS=3 go test -count=1 -run 'TestLiveQwenTwoSentenceLineAfterMove' -v ./internal/provider/
+func TestLiveQwenTwoSentenceLineAfterMove(t *testing.T) {
+	runLineAfterMoveWith(t, liveProfile(QwenProfile()), "zh", liveTwoSentenceLine)
+}
+
+// TestLiveQwenLineAfterNoInput counts a non-terminal line said as written on
+// the no-input path (#797): the callee spoke early in the call, then two
+// check-ins went unanswered, and the flow's own line is asked for. So the
+// conversation holds a caller message and #798's rule does not apply; the
+// first-ask form is what puts the line's direction in. Each line turn's
+// direction must be taken out when the turn ends (the provider's
+// conversation.item.deleted). Costs money; zh only.
+//
+//	AICC_LIVE_PROVIDER_TEST=1 AICC_LIVE_RUNS=3 go test -count=1 -run 'TestLiveQwenLineAfterNoInput' -v ./internal/provider/
+func TestLiveQwenLineAfterNoInput(t *testing.T) {
+	profile := liveProfile(QwenProfile())
+	requireLive(t, profile)
+	runs := 3
+	if v, err := strconv.Atoi(os.Getenv("AICC_LIVE_RUNS")); err == nil && v > 0 {
+		runs = v
+	}
+	const finalLine = "好的，我先把这件事记下了。后续有消息会短信通知您。"
+	checkIns := []string{"请问您还在吗？", "喂，请问您还能听到我说话吗？"}
+	input, output := profile.FormatsFor(media.LawMu)
+	hello := readMidClip(t, input, "q_hello_zh")
+
+	said, items, deleted := 0, 0, 0
+	for run := 1; run <= runs; run++ {
+		tap := &liveLogTap{}
+		c := openLiveCall(t, profile, slog.New(tap), SessionConfig{
+			Instructions: "你是 NovaNet 宽带的回访专员，用中文简短自然地和用户通话。",
+			OpeningText:  "您好，我是 NovaNet 宽带的回访专员，请问您现在方便说话吗？",
+			Language:     "zh",
+			Turn:         DefaultTurnDetection(),
+			InputFormat:  input,
+			OutputFormat: output,
+		})
+		opening := c.expectReply(t, "opening")
+		t.Logf("[run %d] opening: %q", run, opening.text)
+		// The callee speaks once, so the conversation holds a caller message.
+		c.say(hello)
+		reply := c.expectReply(t, "reply to the callee")
+		t.Logf("[run %d] reply: %q", run, reply.text)
+
+		lines := append(append([]string(nil), checkIns...), finalLine)
+		for i, line := range lines {
+			before := tap.count("the provider removed an item from the conversation")
+			time.Sleep(1 * time.Second)
+			if err := c.session.SpeakText(line, false); err != nil {
+				t.Fatalf("speak: %v", err)
+			}
+			got := c.expectReply(t, "line")
+			// The deletion's echo can trail the turn's end.
+			time.Sleep(500 * time.Millisecond)
+			echoes := tap.count("the provider removed an item from the conversation") - before
+			isSaid := got.audio > 0 && strings.Contains(midNormalize(got.text), midNormalize(line))
+			t.Logf("[run %d line %d] said=%v tools=%d deletedEchoes=%d text=%q", run, i+1, isSaid, len(got.tools), echoes, got.text)
+			if i == len(lines)-1 {
+				items++
+				if isSaid {
+					said++
+				}
+			}
+			if echoes > 0 {
+				deleted++
+			}
+		}
+		tap.print(t)
+		c.close(t)
+	}
+	t.Logf("RESULT qwen/zh no-input: final line said %d/%d; line turns whose direction was deleted %d/%d (check-ins included)",
+		said, items, deleted, items*3)
+	if said != items {
+		t.Errorf("the line was said as written in %d of %d runs", said, items)
+	}
+}
