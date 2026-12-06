@@ -65,6 +65,15 @@ import (
 // emitted muted. Words that only contain the preamble later on are not judged
 // for it. Every other engine only counts a turn that played one
 // (aicc_bot_phase_preamble_total, MISSED).
+//
+// And one more (#797): a turn whose words contain the wording of a direction the
+// client gave the model to say a line as written, ANYWHERE in the turn, not
+// only at its start (direction_leak.go). On an engine that holds, the turn ends
+// at the marker: the rest of its audio is dropped as it comes, what is held is
+// discarded, what was released plays out, and the words from the marker on are
+// kept out of the transcript and of every judgement. A turn none of which was
+// played is dropped with tool talk's semantics, its final emitted muted. Every
+// other engine only counts (aicc_bot_direction_leak_total, MISSED).
 
 // toolTalkHoldCap bounds how long a turn's audio is held for its words: from
 // the first chunk held, and as much audio as plays in that time. Longer than a
@@ -110,7 +119,9 @@ type toolTalkSettled struct {
 	// none: the turn's words did not begin with it, or it neither played nor
 	// had any audio kept from the caller.
 	preamble string
-	turn     int
+	// leak is the direction leak's (obs.DirectionLeak*, #797), empty for none.
+	leak string
+	turn int
 	// words are the turn's words, for the log, when there is a verdict.
 	words string
 	// isDropped says the gate dropped audio it held at the response's end.
@@ -311,6 +322,12 @@ type toolTalkGate struct {
 	// any of the turn played: its audio is dropped as it comes.
 	preamble           preambleWords
 	isPreambleDropping bool
+	// leak finds a direction's wording in the turn's words (#797);
+	// isLeakDropping says it did, on an engine that holds: the turn's audio from
+	// then on is dropped as it comes, and its words are cut at the marker
+	// (noteBotWords).
+	leak           directionLeak
+	isLeakDropping bool
 	// names are the call's tool names, lower-cased, for containment; folded
 	// is containsToolTalk's buffer.
 	names  [][]byte
@@ -365,6 +382,7 @@ func newToolTalkGate(isHolding bool, output media.AudioFormat) toolTalkGate {
 			reach: make([]bool, 1, maxTurnTextBytes+1),
 		},
 		preamble: newPreambleWords(),
+		leak:     newDirectionLeak(),
 		folded:   make([]byte, 0, maxTurnTextBytes),
 		held:     make([][]byte, 0, 64),
 	}
@@ -488,7 +506,16 @@ func (g *toolTalkGate) isWordsOpen() bool {
 // dropped, and the turn with it at its end. The caller holds mu.
 func (s *Session) holdToolTalkLocked(audio []byte) bool {
 	g := &s.talk
-	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged {
+	if !g.isHolding || g.isSettled || g.isUnjudged {
+		return false
+	}
+	if g.isLeakDropping {
+		// The words from a direction's wording on are never played (#797), the
+		// hold released or not.
+		g.hasHeld = true
+		return true
+	}
+	if g.isReleased {
 		return false
 	}
 	if g.isPreambleDropping {
@@ -524,7 +551,13 @@ func (s *Session) noteToolTalkWordsLocked(text string) {
 	}
 	g.words.add(text)
 	g.preamble.add(text)
-	if !g.isHolding || g.isReleased || g.isPreambleDropping {
+	if g.isHolding && g.leak.isHit && !g.isLeakDropping {
+		// A direction's wording is in the turn (#797): what is held goes, and so
+		// does the rest of the turn's audio (holdToolTalkLocked).
+		g.isLeakDropping = true
+		s.discardToolTalkLocked()
+	}
+	if !g.isHolding || g.isReleased || g.isPreambleDropping || g.isLeakDropping {
 		return
 	}
 	switch {
@@ -600,8 +633,11 @@ func (s *Session) deferBotFinal(said Event) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := &s.talk
-	if !g.isHolding || g.isSettled || g.isReleased || g.isUnjudged ||
-		(!g.isWordsOpen() && !g.isPreambleDropping) || said.Turn != g.turn {
+	// A turn that leaked a direction and played nothing is dropped at its end,
+	// released hold or not (#797): its final waits for the mute.
+	isLeakHeld := g.isLeakDropping && !g.hasPlayed
+	if !g.isHolding || g.isSettled || g.isUnjudged || said.Turn != g.turn ||
+		(!isLeakHeld && (g.isReleased || (!g.isWordsOpen() && !g.isPreambleDropping))) {
 		return false
 	}
 	g.finals = append(g.finals, said)
@@ -655,7 +691,8 @@ func (s *Session) beginToolTalkLocked() {
 	g.isLastEndAbandoned = false
 	g.turn = s.turnSeq
 	g.isSettled, g.isReleased, g.hasHeld, g.hasPlayed = false, false, false, false
-	g.isPreambleDropping = false
+	g.isPreambleDropping, g.isLeakDropping = false, false
+	g.leak.reset()
 	g.words.reset()
 	g.preamble.reset()
 	s.discardToolTalkLocked()
@@ -705,6 +742,18 @@ func (s *Session) settleToolTalkLocked(isResponseEnd, isAbandoned bool) toolTalk
 		if g.hasHeld {
 			r.preamble = obs.PhasePreambleDropped
 		}
+	case g.isLeakDropping && !g.hasPlayed && g.hasHeld && isResponseEnd:
+		// A direction's wording (#797), and none of the turn played: dropped as
+		// a turn of tool talk is. Its words before the wording were never
+		// heard either.
+		s.discardToolTalkLocked()
+		s.mutedTurn = g.turn
+		r.isDropped = true
+		r.isOpening, r.toolCalls = s.isOpeningTurnLocked(g.turn), s.turnToolCalls
+	case g.isLeakDropping && !g.hasPlayed:
+		// Cut or replaced first, or with no audio to keep: nobody heard it.
+		s.discardToolTalkLocked()
+		s.mutedTurn = g.turn
 	case isTalk && !g.hasPlayed && len(g.held) > 0 && isResponseEnd:
 		s.discardToolTalkLocked()
 		s.mutedTurn = g.turn
@@ -730,6 +779,15 @@ func (s *Session) settleToolTalkLocked(isResponseEnd, isAbandoned bool) toolTalk
 			r.preamble = obs.PhasePreambleMissed
 		}
 	}
+	switch {
+	case g.isLeakDropping && g.hasPlayed:
+		r.leak = obs.DirectionLeakTruncated
+	case g.isLeakDropping:
+		r.leak = obs.DirectionLeakDropped
+	case g.leak.isHit && g.hasPlayed:
+		// An engine that only detects, or a hold released at its cap first.
+		r.leak = obs.DirectionLeakMissed
+	}
 	if r.verdict != "" || r.preamble != "" {
 		r.words = string(s.turnText)
 	}
@@ -749,6 +807,13 @@ func (s *Session) reportToolTalk(r toolTalkSettled) {
 		obs.RecordPhasePreamble(r.preamble, s.providerName)
 		s.log.Warn("a bot turn that began with the phase preamble was played to the caller",
 			"turn", r.turn, "words", r.words, "verdict", r.preamble)
+	}
+	if r.leak != "" {
+		obs.RecordDirectionLeak(r.leak, s.providerName)
+		// Never the words: they are the direction's.
+		s.log.Warn("a bot turn said the wording of a direction it was given; "+
+			"the rest of it was kept from the caller where it could be",
+			"turn", r.turn, "kind", "DIRECTION_LEAK", "outcome", r.leak)
 	}
 	if r.verdict == "" {
 		return

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -740,6 +741,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			}
 			switch event.Type {
 			case EventTypeCustomerSaid:
+				if event.IsFinal && strings.TrimSpace(event.Text) != "" {
+					o.onPhaseLineCallerActed(actions, log)
+				}
 				if event.IsFinal && event.IsBackchannel {
 					// An acknowledgement said over the bot, held and
 					// declined: the caller's words in the transcript, and
@@ -765,6 +769,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 
 			case EventTypeCallerSpeech:
+				o.onPhaseLineCallerActed(actions, log)
 				fw.onCallerSpoke()
 				guard.onCallerSpeech()
 
@@ -803,6 +808,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 
 			case EventTypeDigit:
+				o.onPhaseLineCallerActed(actions, log)
 				recorder.say(store.SpeakerCustomer, "[keypad] "+event.Text)
 				runtime.OnCallerKeyed()
 				fw.onCallerSpoke()
@@ -870,6 +876,15 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					o.reportClaimCueOutcome(out, event.Turn, event.IsInterrupted, log)
 				}
 				actions.onTurnEnd(event)
+				// The line of a non-terminal phase is judged before the batch
+				// closes: closing it may move the call and ask for another line
+				// (#797, phase_line.go).
+				if event.isPhaseLine {
+					o.onPhaseLineTurnDone(event, event.Turn == wall.toolCallTurn, session, runtime,
+						actions, log)
+				} else {
+					o.onPhaseLineOtherTurnDone(actions, log)
+				}
 				wall.onTurnDone(event.Turn, event.IsInterrupted, runtime)
 				// After the claim watch and the wall: both note a tool-call turn
 				// as one whose reply is a tool's, which a quiet close undoes.
@@ -887,6 +902,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 
 			case EventTypeBargeIn:
+				o.onPhaseLineCallerActed(actions, log)
 				bargedTurn = event.Turn
 				actions.onBargeIn(event)
 				claims.onBargeIn(event.Turn)
@@ -950,6 +966,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// a call they are acting on is not left on the bot's goodbye.
 				o.checkOwnFarewell(&fw, &claims, c != nil || claims.standingClaim() != nil,
 					isLimitWaiting, session, runtime, actions, log)
+				// After a re-ask of a claim or a farewell has had its say: the
+				// line not said is asked for again only when nothing else is
+				// (phase_line.go).
+				o.onPhaseLinePlaybackDone(event, session, runtime, actions, log)
 
 			case EventTypeFailed:
 				if actions.isSettlingHandover() {
@@ -1591,23 +1611,36 @@ func (o *Orchestrator) afterMove(moved string, afterTurn int, session *Session,
 	// the line first would race that turn into existence before the turn is
 	// recorded, and then no playback would ever count: the call would end ten
 	// seconds later on the grace cap, in silence the caller has to sit through.
-	return o.sayPhaseLine(session, runtime, log)
+	return o.sayPhaseLine(session, runtime, actions, log)
 }
 
 // sayPhaseLine asks for the current phase's own line, where it has one, and
 // reports whether it did.
+//
+// The line of a phase the call goes on from is watched (phaseLineWatch, #797):
+// if the turn that was asked to say it did not, it is asked for once more. A
+// terminal phase's is checked by the armed ending instead
+// (callActions.onTurnDone).
 func (o *Orchestrator) sayPhaseLine(session *Session, runtime *flow.Runtime,
-	log *slog.Logger) bool {
+	actions *callActions, log *slog.Logger) bool {
 
 	line := runtime.Announce()
 	if line == "" {
 		return false
 	}
-	if err := session.Speak(line, runtime.Engine().IsTerminal()); err != nil {
-		log.Warn("could not say the phase's own line",
-			"node", runtime.Engine().NodeID(), "error", err)
+	node := runtime.Engine().NodeID()
+	if runtime.Engine().IsTerminal() {
+		if err := session.Speak(line, true); err != nil {
+			log.Warn("could not say the phase's own line", "node", node, "error", err)
+			return false
+		}
+		return true
+	}
+	if err := session.SpeakPhaseLine(line); err != nil {
+		log.Warn("could not say the phase's own line", "node", node, "error", err)
 		return false
 	}
+	actions.phaseLine.asked(node, line)
 	return true
 }
 
@@ -1728,7 +1761,7 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string
 	}
 	*batch = toolBatch{}
 	if lineOwedIn != "" && lineOwedIn == runtime.Engine().NodeID() {
-		o.sayPhaseLine(session, runtime, log)
+		o.sayPhaseLine(session, runtime, actions, log)
 	}
 	return isQuiet, refusals
 }
