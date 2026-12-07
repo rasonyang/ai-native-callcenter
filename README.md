@@ -147,10 +147,9 @@ Before reading the code:
 
 * The domain model follows the Genesys lineage. A **call** aggregates
   **parties**. Leg events are `PARTY_*` and call-scoped events are `CALL_*`.
-* Every live call is an actor: one goroutine is its only mutator, and readers
-  get snapshots through its mailbox. Call state is never shared, so nothing in
-  `internal/telephony` locks it. The AI leg is the exception. It holds mutexes
-  over the playback and recording state that its own goroutines share.
+* In `internal/telephony`, every live call is an actor: one goroutine is its
+  only mutator, and readers get snapshots through its mailbox. Call state is
+  never shared, so nothing there locks it.
 
 The full design is in [`docs/design/`](docs/design/), starting with
 [the overview](docs/design/00-overview.md).
