@@ -171,6 +171,10 @@ api-check: api-lint ## CI gate: contract lints and committed generated code matc
 	@test -z "$$(git status --porcelain -- internal/api web/src/generated)" \
 		|| { git status --short -- internal/api web/src/generated; echo 'untracked generated files'; exit 1; }
 
+.PHONY: api-docs
+api-docs: ## Render the API reference a full release publishes on GitHub Pages into bin/api-docs (serve it, open /api/)
+	scripts/api-docs.sh
+
 BASE ?= main
 # Breaking changes that were reviewed and accepted, one pinned line each.
 API_BREAKING_IGNORE ?= .oasdiff-breaking-ignore.txt
