@@ -1273,10 +1273,14 @@ install_run() {
             if [ "$MODE" = upgrade ]; then REWRITE_COMPOSE=1; fi
             return 0
         }
-        # No terminal: a value the real run would have prompted for fails, as
-        # it does under --yes.
+        # A prompt is a terminal answering IR_PROMPT_REPLY, which a test sets
+        # for the run; without one there is no terminal, as under --yes.
         # shellcheck disable=SC2317
-        can_prompt() { return 1; }
+        can_prompt() { [ -n "${IR_PROMPT_REPLY:-}" ]; }
+        # shellcheck disable=SC2317
+        ask() { REPLY=${IR_PROMPT_REPLY:-}; }
+        # shellcheck disable=SC2317
+        ask_secret() { REPLY=${IR_PROMPT_REPLY:-}; }
         # shellcheck disable=SC2317
         fetch_bundle() {
             WORK="$SB/work"
@@ -1736,6 +1740,45 @@ install_run fp - 0 v0.9.6
 notok 'fingerprint, the endpoint edited on qwen: doctor runs provider_session' ir_skip
 install_run fp - 0 v0.9.6
 ok 'fingerprint, the endpoint and model unchanged: doctor skips the provider session' ir_skip
+
+# A gateway URL this run obtains is written even when .env holds an endpoint
+# line for nobody (no AICC_PROVIDER): typed at the prompt, or exported.
+ir_existing gw-typed none REALTIME_API_KEY=sk-gw-kept AICC_PROVIDER_ENDPOINT=wss://old.example/v1
+cp "$IR_DIR/.env" "$TMP/ir-gw-typed/env-before"
+IR_PROMPT_REPLY=wss://new.example/v1
+install_run gw-typed - 0 v0.9.6 --provider gateway
+unset IR_PROMPT_REPLY
+eq 'gateway URL typed, .env names no provider: exit status is zero' "$IR_RC" 0
+eq 'gateway URL typed: one active endpoint line' "$(grep -c '^AICC_PROVIDER_ENDPOINT=' "$IR_DIR/.env")" 1
+eq 'gateway URL typed: it holds the typed URL' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT)" wss://new.example/v1
+notok 'gateway URL typed: the old URL is gone from .env' grep -q 'wss://old.example/v1' "$IR_DIR/.env"
+notok 'gateway URL typed: the URL value is never printed' ir_has 'wss://new.example/v1'
+notok 'gateway URL typed: the old URL value is never printed' ir_has 'wss://old.example/v1'
+
+ir_existing gw-exported none REALTIME_API_KEY=sk-gw-kept AICC_PROVIDER_ENDPOINT=wss://old.example/v2
+export AICC_PROVIDER_ENDPOINT=wss://new.example/v2
+install_run gw-exported - 0 v0.9.6 --provider gateway
+unset AICC_PROVIDER_ENDPOINT
+eq 'gateway URL exported, .env names no provider: exit status is zero' "$IR_RC" 0
+eq 'gateway URL exported: one active endpoint line' "$(grep -c '^AICC_PROVIDER_ENDPOINT=' "$IR_DIR/.env")" 1
+eq 'gateway URL exported: it holds the exported URL' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT)" wss://new.example/v2
+notok 'gateway URL exported: the old URL is gone from .env' grep -q 'wss://old.example/v2' "$IR_DIR/.env"
+notok 'gateway URL exported: the URL value is never printed' ir_has 'wss://new.example/v2'
+notok 'gateway URL exported: the old URL value is never printed' ir_has 'wss://old.example/v2'
+
+# --provider with the key .env holds and the variable not exported: the key is
+# kept, and one note says so and names --preserve-env. The value never appears.
+ir_existing kept-note qwen ALIYUN_API_KEY=sk-qwen-kept
+install_run kept-note - 0 v0.9.6 --provider qwen
+eq '--provider keeping the key: exit status is zero' "$IR_RC" 0
+eq '--provider keeping the key: one note, the variable and the sudo way' \
+    "$(grep '^note: kept the' "$IR_OUT")" \
+    'note: kept the ALIYUN_API_KEY already in .env (ALIYUN_API_KEY was not exported; with sudo, use sudo --preserve-env=ALIYUN_API_KEY)'
+eq '--provider keeping the key: exactly one note' "$(grep -c '^note: kept the' "$IR_OUT")" 1
+notok '--provider keeping the key: the key value is never printed' ir_has 'sk-qwen-kept'
+eq '--provider keeping the key: the key line is unchanged' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen-kept
+install_run kept-note - 0 v0.9.6
+notok 'a rerun without --provider: no kept-key note' ir_has 'note: kept the'
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]

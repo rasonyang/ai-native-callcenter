@@ -1236,6 +1236,11 @@ resolve_provider() {
         [ -n "$PROVIDER_KEY" ] ||
             die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal"
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
+    elif [ "$REWRITE_PROVIDER" = 1 ]; then
+        # --provider names the provider and .env holds its key, but the variable
+        # is not exported: the key is kept, and that is said, because sudo drops
+        # an export that --preserve-env did not name.
+        say "note: kept the $PROVIDER_KEY_VAR already in .env ($PROVIDER_KEY_VAR was not exported; with sudo, use sudo --preserve-env=$PROVIDER_KEY_VAR)"
     fi
     if [ "$PROVIDER" = gateway ]; then
         # The URL is the endpoint .env holds for the gateway itself, else the
@@ -1255,6 +1260,10 @@ resolve_provider() {
             '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
             *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
             esac
+            # A URL this run obtained is written: with .env's endpoint not the
+            # gateway's own, the line .env holds is not its URL, typed or
+            # exported alike.
+            PROVIDER_ENDPOINT_REPLACE=1
         fi
     fi
     return 0
