@@ -32,6 +32,46 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 详见 [deploy/one-line-installer.md](deploy/one-line-installer.md)。
 
+## API
+
+API 就是产品本身。[`docs/openapi.json`](docs/openapi.json) 是契约；Web 界面只是它的
+一个使用方，没有任何专属的路由或权限；带相应 scope 的 API 密钥，能访问会话 cookie
+能访问的一切。
+
+- 参考文档：<https://rasonyang.dev/ai-native-callcenter/api/>，对应最新发布版本。运行
+  中的部署在 `GET /api/v1/openapi.json` 提供它自己的契约。
+- 主动推送：[事件流](docs/events.md)（英文），以及 CDR webhook（契约中的
+  `webhooks.cdrDelivery`；[设计文档](docs/design/09-webhooks.md)）。
+
+下面五步针对演示环境（[`make stack-up`](deploy/README.md#manual-install-with-compose)），
+需要一部注册为分机 1001 的软电话（见[演示数据](deploy/README.md#demo-data)）。输出取自
+一个没有配置语音厂商密钥的环境，此时 95001 会把通话转入队列。
+
+```sh
+API=http://localhost:8080/api/v1
+# 1. 以 admin 登录，再签发一把带第 2–5 步所需 scope 的密钥
+curl -c cookies -H 'Content-Type: application/json' -d '{"username":"admin","password":"aicc@123"}' $API/auth/login
+curl -b cookies -H 'X-AICC-Csrf: 1' -H 'Content-Type: application/json' $API/api-keys \
+  -d '{"name":"quickstart","scopes":["calls:create","calls:read:own","calls:read:all","history:read:all","config:write"]}'
+# {"createdAt":"2026-12-07T04:39:46.846011Z",…,"name":"quickstart","scopes":[…],"secret":"<key>","status":"ENABLED"}
+KEY=<key>
+# 2. 先呼分机 1001；它接听后，通话再拨往机器人号码 95001
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' $API/calls -d '{"extensionNumber":"1001","to":"95001"}'
+# {"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76"}
+# 3. 跟踪事件流；软电话挂机后 CALL_CDR 随即到达（Ctrl-C 结束）
+curl -N -H "Authorization: Bearer $KEY" $API/events
+# …
+# id: 12
+# event: CALL_CDR
+# data: {"version":1,"seq":12,"type":"CALL_CDR",…,"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76","callType":"OUTBOUND","payload":{…}}
+# 4. 读取这通电话的记录
+curl -H "Authorization: Bearer $KEY" $API/cdrs/01a24ecc-fdc2-780d-943a-7592aa2e8d76
+# {"cdr":{"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76",…,"callType":"OUTBOUND","fromNumber":"1001","toNumber":"95001",…,"legs":[…]},"recordings":[…],"transcript":[]}
+# 5. 让每通结束的电话的 CDR 都 POST 到你的端点
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' $API/webhook-subscriptions -d '{"name":"crm","url":"https://example.com/aicc/cdr"}'
+# {"createdAt":"2026-12-07T04:41:54.858594Z","filter":{},…,"isEnabled":true,"name":"crm","subscriptionId":"01a24ece-f1aa-7438-9f85-373c1f943635",…}
+```
+
 ## 设置提示词
 
 粘贴到 Claude Code、OpenCode 或 pi：
