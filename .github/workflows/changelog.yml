@@ -2,8 +2,9 @@
 #
 # The changelog fragments: `make changelog-check` (every file under
 # changelog.d/ is named and filled as changelog.d/README.md says, and
-# CHANGELOG.md has no Unreleased section) and `make changelog-test` (the unit
-# test of scripts/changelog.sh). ci.yml ignores Markdown-only changes, and a
+# CHANGELOG.md has no Unreleased section), `make changelog-test` (the unit test
+# of scripts/changelog.sh) and `make release-notes-test` (the unit test of
+# scripts/release-notes.sh). ci.yml ignores Markdown-only changes, and a
 # fragment is one, so it has a workflow of its own.
 name: changelog
 
@@ -15,6 +16,9 @@ on:
       - 'scripts/changelog.sh'
       - 'scripts/changelog_test.sh'
       - 'scripts/release-notes.sh'
+      - 'scripts/release-notes_test.sh'
+      - 'go.mod'
+      - 'go.sum'
       - 'Makefile'
       - '.github/workflows/changelog.yml'
   push:
@@ -25,6 +29,9 @@ on:
       - 'scripts/changelog.sh'
       - 'scripts/changelog_test.sh'
       - 'scripts/release-notes.sh'
+      - 'scripts/release-notes_test.sh'
+      - 'go.mod'
+      - 'go.sum'
       - 'Makefile'
       - '.github/workflows/changelog.yml'
 
@@ -38,6 +45,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       # shellcheck is on the hosted runner image.
-      - name: make changelog-check changelog-test
-        run: make changelog-check changelog-test
+      - name: make changelog-check changelog-test release-notes-test
+        run: make changelog-check changelog-test release-notes-test
