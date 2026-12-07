@@ -101,7 +101,7 @@ FreeSWITCH 的用户目录和 `mod_callcenter` 队列配置都放在数据库里
 看代码之前，先了解两点：
 
 - 领域模型沿用 Genesys 的思路。一通电话（call）下面有多个参与方（party），单个参与方的事件叫 `PARTY_*`，整通电话的事件叫 `CALL_*`。
-- 每通在线电话是一个 actor。只有一个 goroutine 能改它的状态，其他 goroutine 要读，就发消息向它要一份快照，所以 `internal/telephony` 里的通话状态没有加锁。AI 这条腿是例外，它的几个 goroutine 要共享播放和记录状态，用了互斥锁。
+- 在 `internal/telephony` 里，每通在线电话是一个 actor。只有一个 goroutine 能改它的状态，其他 goroutine 要读，就发消息向它要一份快照，所以通话状态不用加锁。
 
 完整设计在 [`docs/design/`](docs/design/)，建议从[总览](docs/design/00-overview.md)看起。
 
