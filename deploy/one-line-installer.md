@@ -21,9 +21,10 @@ password.
 
 ## Choosing the voice provider
 
-The provider is chosen once, on the first install (`--provider P` or the
-prompt); a later run keeps what `.env` names. Its key is the vendor's own
-environment variable, not an `AICC_*` setting:
+The provider is chosen on the first install (`--provider P` or the prompt). A
+later run keeps what `.env` names unless `--provider` names another provider,
+which switches the install. Its key is the vendor's own environment variable,
+not an `AICC_*` setting:
 
 | Provider | Key |
 |---|---|
@@ -54,17 +55,28 @@ export ALIYUN_API_KEY='<your-key>'
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sh -s -- --provider qwen
 ```
 
-`--provider none` installs with the AI leg off and no key. A rerun never
-replaces a non-empty key; to change the provider or fix a key, edit `.env` in
-the install directory (`/opt/aicc/.env` on Linux, `~/.aicc/.env` on macOS) and
-rerun the installer, or `docker compose up -d` there. On Linux both need root:
-the install directory and its `.env` belong to root, so edit with `sudo`, run
-compose as `sudo docker compose`, and rerun the installer with
-`sudo --preserve-env=<KEY_NAME>` when the new key is exported. Turning the bot
-back on after `--provider none` also means removing the
-`AICC_BOT_ENABLED=false` line (or setting it to `true`).
-`aicc doctor`'s `provider_key` and `provider_session` checks say whether the
-key reached the app.
+`--provider none` installs with the AI leg off and no key. On a rerun,
+`--provider P` switches the install to P: it rewrites `AICC_PROVIDER` in `.env`
+and, when P's key variable is exported, replaces the key in `.env` with the
+exported one, which is also how a wrong key is fixed. Without `--provider` a
+rerun never replaces a non-empty key: it keeps the provider `.env` names and
+that provider's key. `--provider none` sets `AICC_BOT_ENABLED=false`, and
+naming a provider after it removes that line again. The other provider's key
+line stays in `.env`, where the application ignores it.
+
+Editing `.env` by hand still works: the file is `/opt/aicc/.env` on Linux and
+`~/.aicc/.env` on macOS, and the next run reads it, as `docker compose up -d`
+there does. On Linux both need root — the install directory and its `.env`
+belong to root — so edit with `sudo`, run compose as `sudo docker compose`, and
+rerun the installer with `sudo --preserve-env=<KEY_NAME>` when a key is
+exported.
+
+Every run ends with `aicc doctor`, whose `provider_session` check opens a real
+session with the provider. A run opens one on a first install, an upgrade, an
+address change, and whenever the provider, its key or the gateway's URL changed
+since the last run that passed it; a run that changes nothing prints
+`SKIP provider_session --skip-provider` instead. `provider_key` and
+`provider_session` say whether the key reached the application.
 
 ## What you get
 

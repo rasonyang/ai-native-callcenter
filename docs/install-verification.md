@@ -333,13 +333,30 @@ curl -fsSL "$URL" | sudo sh -s -- --uninstall
 Pass: no container of project `aicc` remains
 (`docker ps -a --filter label=com.docker.compose.project=aicc` is empty);
 `docker volume ls --filter label=com.docker.compose.project=aicc` still lists
-the volumes; `<dir>/.env` and `<dir>/backups` still exist.
+the volumes; `<dir>/.env` still exists; and `<dir>/backups` still exists only
+when step 10 ran, because an upgrade creates it and a fresh install never does.
 
 ```sh
 curl -fsSL "$URL" | sudo sh -s -- --uninstall --purge
 ```
 
-Pass: after confirming, no volume of project `aicc` remains and `<dir>` does
+The purge deletes the database, the recordings and the install directory, so it
+asks first, on the run's own terminal:
+
+```text
+Delete the database, the recordings and /opt/aicc for good? [y/N]
+```
+
+The path is `<dir>`'s: `~/.aicc` on macOS. `y` (or `yes`) goes on; anything
+else, or an empty answer, stops it with `nothing was removed` and exit status
+1. With no terminal to ask at (a CI job, an `ssh` command without `-t`), the
+run stops instead of guessing and says to rerun with `--yes`:
+
+```sh
+curl -fsSL "$URL" | sudo sh -s -- --uninstall --purge --yes
+```
+
+Pass, after the purge: no volume of project `aicc` remains and `<dir>` does
 not exist.
 
 ### 12. Preflight refusals
