@@ -312,5 +312,34 @@ assert_contains "failing oasdiff keeps The images section" "$out" "## The images
 sec="$(api_section "$out")"
 assert_contains "failing oasdiff prints failure notice" "$sec" "API changes could not be computed (oasdiff failed)."
 
+# 5. Fail-safe severity split: a mismatched ERR line on the second oasdiff pass
+#    lists every B line under Breaking changes with the notice and never under Warnings.
+MISMATCHBIN="${TMP}/mismatchbin"
+mkdir -p "$MISMATCHBIN"
+REAL_GO="$(command -v go)"
+cat > "${MISMATCHBIN}/go" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+	if [ "\$arg" = "ERR" ]; then
+		printf '%s\n' '\`GET /mismatch\`: an unmatched error line'
+		exit 0
+	fi
+done
+exec "${REAL_GO}" "\$@"
+EOF
+chmod +x "${MISMATCHBIN}/go"
+
+out="$(PATH="${MISMATCHBIN}:${PATH}" RELEASE_NOTES_REPO="$R2" bash "$script" v0.2.0)"
+rc=$?
+if [ "$rc" -eq 0 ]; then pass "mismatched ERR pass exits 0"; else fail "mismatched ERR pass exits 0" "exit $rc"; fi
+sec="$(api_section "$out")"
+assert_contains "mismatched ERR pass has Breaking heading" "$sec" "### Breaking changes"
+assert_contains "mismatched ERR pass prints split fallback notice" "$sec" "Severity could not be split reliably; every warning-level change is listed as breaking."
+assert_contains "mismatched ERR pass keeps ERR /legacy under Breaking" "$sec" "**Breaking** \`GET /legacy\`"
+assert_contains "mismatched ERR pass lists WARN /ping under Breaking" "$sec" "**Breaking** \`GET /ping\`"
+assert_not_contains "mismatched ERR pass omits Warnings heading" "$sec" "### Warnings: may affect strict clients"
+assert_contains "mismatched ERR pass keeps INFO /orders under Other changes" "$sec" "### Other changes"
+assert_contains "mismatched ERR pass keeps /orders" "$sec" 'GET /orders'
+
 printf '\n%s tests, %s failed\n' "$tests" "$failures"
 [ "$failures" -eq 0 ]

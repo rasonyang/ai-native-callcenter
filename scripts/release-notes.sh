@@ -213,31 +213,54 @@ TMPL
 		}
 		{
 			if ($0 !~ /[^ \t]/) next
-			kind = substr($0, 1, 1)
+			prefix = substr($0, 1, 2)
 			line = substr($0, 3)
-			if (kind == "B") {
+			if (prefix == "B\t") {
+				all_b[++n_b] = line
 				if (err_count[line] > 0) {
 					err_count[line]--
 					err[++n_err] = line
 				} else {
 					warn[++n_warn] = line
 				}
-			} else {
+			} else if (prefix == "I\t") {
 				info[++n_info] = line
+			} else {
+				bad_split = 1
 			}
 		}
 		END {
-			if (n_err > 0) {
-				print ""
-				print "### Breaking changes"
-				print ""
-				for (i = 1; i <= n_err; i++) print "- **Breaking** " err[i]
+			for (k in err_count) {
+				if (err_count[k] > 0) {
+					bad_split = 1
+					break
+				}
 			}
-			if (n_warn > 0) {
-				print ""
-				print "### Warnings: may affect strict clients"
-				print ""
-				for (i = 1; i <= n_warn; i++) print "- " warn[i]
+			if (bad_split) {
+				if (n_b > 0) {
+					print ""
+					print "### Breaking changes"
+					print ""
+					print "Severity could not be split reliably; every warning-level change is listed as breaking."
+					print ""
+					for (i = 1; i <= n_b; i++) print "- **Breaking** " all_b[i]
+				} else {
+					print ""
+					print "Severity could not be split reliably; every warning-level change is listed as breaking."
+				}
+			} else {
+				if (n_err > 0) {
+					print ""
+					print "### Breaking changes"
+					print ""
+					for (i = 1; i <= n_err; i++) print "- **Breaking** " err[i]
+				}
+				if (n_warn > 0) {
+					print ""
+					print "### Warnings: may affect strict clients"
+					print ""
+					for (i = 1; i <= n_warn; i++) print "- " warn[i]
+				}
 			}
 			if (n_info > 0) {
 				print ""
