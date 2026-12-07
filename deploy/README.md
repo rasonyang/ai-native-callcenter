@@ -85,7 +85,10 @@ port.
   `sudo --preserve-env=<KEY_NAME>` (`sudo -E` is ignored by sudo-rs, the
   default sudo on Ubuntu 26.04); gateway needs both of its variables kept,
   `sudo --preserve-env=REALTIME_API_KEY,AICC_PROVIDER_ENDPOINT`. `none` runs
-  without a bot: calls to the bot numbers go to their queues.
+  without a bot: calls to the bot numbers go to their queues. A rerun keeps the
+  provider `.env` names; `--provider P` switches the install to P and, with P's
+  key exported, replaces the key in `.env`, so neither needs an editor
+  ([choosing the voice provider](one-line-installer.md#choosing-the-voice-provider)).
 - Secrets: `POSTGRES_PASSWORD`, `ESL_PASSWORD`, `LUA_PASSWORD` and
   `AICC_SEED_PASSWORD` are generated (32 random characters each) and written
   to `<dir>/.env`, mode 0600 — root-owned on Linux, so only `sudo` reads it;
@@ -106,7 +109,7 @@ would have had to ask for.
 
 | Option | Meaning |
 |---|---|
-| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao`, `gemini` or `none`. Only a first install chooses; later runs keep what `.env` names |
+| `--provider P` | `openai`, `grok`, `qwen`, `gateway`, `doubao`, `gemini` or `none`. The first install chooses; on a later run it switches the install to P, and with P's key exported it replaces the key in `.env` ([how to change the provider](one-line-installer.md#choosing-the-voice-provider)) |
 | `--external-ip IP` | One of this host's own addresses: its LAN address, or a loopback address an edge SBC on this host forwards to; anything else is refused (`PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST`). On a rerun, rewrites the address in `.env`. On Linux it is also `FS_LOCAL_IP` |
 | `--version TAG` | The release to install. Default: the release the script came from |
 | `--no-demo` | Do not seed the demo dataset (`AICC_SEED` empty). Use it for production |
@@ -120,7 +123,12 @@ would have had to ask for.
 **Where it installs.** `/opt/aicc` on Linux (run as root), `~/.aicc` on macOS
 (run as yourself, never as root). The directory holds the release's compose
 files and mounted configuration, `VERSION`, `.env` and, after an upgrade,
-`backups/`. While a first install has not completed it also holds a small
+`backups/`. `.provider-fingerprint` is the digest of the provider, its key, its
+endpoint and its model that the last run proved with a real provider session —
+mode 0600, a digest and never the key — and a run whose doctor passes without
+opening a session leaves it as it is; delete it and the next run proves the key
+once more. While
+a first install has not completed the directory also holds a small
 `.first-install-pending` file (the release tag): it tells the next run that it
 is still the first install, and the installer removes it once that run has
 printed the admin password. Do not delete it by hand.
@@ -210,7 +218,11 @@ is judged against the wrong host. Each line is `PASS`, `WARN`, `FAIL` or `SKIP`,
 check's name and a message; a `FAIL` or `WARN` also carries a code and a `fix:`
 line. The exit status is 1 if and only if a check failed; a `WARN` (a working
 deployment that will not do what its operator expects) does not change it. `--skip-provider` leaves out
-the provider session; `--json` prints the results as JSON. `--wait` keeps
+the provider session; the installer passes it when the provider, its key, its
+endpoint and its model are the same as in the last run that opened one, so that
+a plain rerun opens no paid session ([choosing the voice
+provider](one-line-installer.md#choosing-the-voice-provider)). `--json` prints
+the results as JSON. `--wait` keeps
 asking until the application is ready and its switch link is up, and gives a
 just-recreated `aicc_bot` gateway up to 45 seconds to answer again.
 
@@ -723,11 +735,14 @@ reflect the ping. With the AI leg off — an install made with
 ping, so the gateway shows `Status DOWN` and the switch logs
 `Ping failed aicc_bot with code 503`. That reading is expected, not a fault:
 `aicc doctor` skips `bot_gateway` as "the AI leg is off". To turn the AI leg
-on, remove the `AICC_BOT_ENABLED=false` line from `.env` (or set it to
-`true`), make sure `.env` names `AICC_PROVIDER` and its key
-([choosing the voice provider](one-line-installer.md#choosing-the-voice-provider)),
-then run `docker compose up -d` or rerun the installer; `docker compose restart`
-does not re-read `.env`. The gateway turns `UP` at its next answered ping,
+on, rerun the installer with `--provider <name>`: it removes the
+`AICC_BOT_ENABLED=false` line, writes the provider and, with the key exported,
+the key ([choosing the voice
+provider](one-line-installer.md#choosing-the-voice-provider)). By hand, remove
+the `AICC_BOT_ENABLED=false` line from `.env` (or set it to `true`), make sure
+`.env` names `AICC_PROVIDER` and its key, then run `docker compose up -d`;
+`docker compose restart` does not re-read `.env`. The gateway turns `UP` at its
+next answered ping,
 within 30 seconds of the application coming up; `aicc doctor --wait` waits for
 it.
 
@@ -808,7 +823,11 @@ AICC_TRANSCRIBE_ENDPOINT=wss://<workspace-id>.cn-beijing.maas.aliyuncs.com/api-w
 
 **Voice provider.** One provider answers every call, chosen at startup. A
 call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwen`,
-`gateway`, `doubao` or `gemini`, each with its own credential.
+`gateway`, `doubao` or `gemini`, each with its own credential. The installer
+chooses it on a first install and switches it on a later run with `--provider
+<name>`, which comments out the settings that belonged to the provider it
+leaves ([choosing the voice
+provider](one-line-installer.md#choosing-the-voice-provider)).
 
 - `grok` uses `XAI_API_KEY` (xAI Grok Voice, `grok-voice-3.0`, over the same
   Realtime protocol as openai). If transcription is on, set

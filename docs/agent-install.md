@@ -74,7 +74,8 @@ and stop there: never answer a question for the person, and never choose the
 provider, the address or the demo data yourself.
 
 1. **Voice provider** — `--provider openai|grok|qwen|gateway|doubao|gemini|none`.
-   No default; the first install chooses, a rerun keeps what `.env` names.
+   No default; the first install chooses, and a rerun keeps what `.env` names
+   unless `--provider` names another one, which switches the install.
    `qwen` or `doubao` inside mainland China, `openai`, `grok` or `gemini`
    elsewhere, `gateway` for the person's own Realtime gateway (which also
    needs `AICC_PROVIDER_ENDPOINT=ws://…` or `wss://…` exported the same way
@@ -180,8 +181,9 @@ use. `gateway` needs both names: `--preserve-env=REALTIME_API_KEY,AICC_PROVIDER_
 Never: ask the person to paste the key into the conversation; pass it as an
 argument; write it into a file of your own; echo, grep or log it, or print
 anything derived from it (its length, its first characters). The installer
-writes it into `.env` itself, mode 0600; the one time you touch that line is
-replacing a wrong key, as [Upgrade and remove](#7-upgrade-and-remove) says.
+writes it into `.env` itself, mode 0600; the one way you replace one is
+`--provider` with the new key exported, as
+[Upgrade and remove](#7-upgrade-and-remove) says.
 
 ## 4. Install — non-interactively
 
@@ -365,27 +367,42 @@ without the person's decision.
   flags (`--check --upgrade`), then the upgrade with `--yes`; stop and ask
   only about a check that fails. Hand over as [Verify](#5-verify) says:
   behind an edge SBC the web interface is `https://<SWITCH_DOMAIN>`.
-- **Changing provider or key:** edit `.env` — `AICC_PROVIDER` and the
-  provider's key variable (drop `AICC_BOT_ENABLED=false` when turning the bot
-  on) — then rerun the installer, or `docker compose up -d` in `<dir>`. The
-  person edits secrets, or tells you the file may be edited; the key itself
-  still never goes through the conversation.
-- **Replacing a wrong key:** a rerun keeps the key already in `.env`, so
-  exporting a new one and rerunning the installer changes nothing. Either the
-  person edits the line themselves (`sudoedit /opt/aicc/.env`), or, once they
-  have exported the new key where your commands run and asked you to go on,
-  replace the line from the environment so the value is never an argument
-  (macOS: `~/.aicc`, no `sudo`):
+- **Changing provider or key:** rerun the installer with `--provider <name>` —
+  the same name to fix that provider's key, another one to switch. On a rerun
+  `--provider` rewrites `AICC_PROVIDER` in `.env`; with `<name>`'s key exported
+  it replaces that provider's key line too, and naming a provider after it
+  removes the `AICC_BOT_ENABLED=false` line. The other provider's key line
+  stays where it is. A switch also comments out, behind one line naming the
+  provider they were set for, the settings that would otherwise follow it:
+  `AICC_PROVIDER_ENDPOINT`, `AICC_PROVIDER_MODEL`, `AICC_PROVIDER_TRANSCRIBE_MODEL`
+  and the quota overrides (`AICC_PROVIDER_SESSION_LIMIT`, `_SESSION_PERIOD`,
+  `_TOKEN_LIMIT`, `_TOKEN_PERIOD`, `_SESSION_RPM`, `_TOKEN_RPM`); the run prints
+  their names, never their values, and `AICC_PROVIDER_DIAL_TIMEOUT` and
+  `AICC_PROVIDER_BREAKER_COUNT` stay. A switch to `gateway` needs its URL
+  exported (`AICC_PROVIDER_ENDPOINT`) or typed: it never reuses the endpoint
+  line another provider had. `--provider none` turns the bot off and leaves
+  these settings for when it comes back, commented out only if the provider
+  that comes back is another one. Without `--provider` a rerun keeps the
+  provider `.env` names and never replaces a non-empty key. The person may still
+  edit the file themselves (`sudoedit /opt/aicc/.env`, or `~/.aicc/.env` on
+  macOS); `docker compose up -d` in `<dir>` re-reads it. The run's `aicc doctor`
+  opens a real provider session whenever the provider, its key, its endpoint or
+  its model changed since the last run that passed one, so the run itself proves
+  the key.
+- **Replacing a wrong key:** export the new key where your commands run, then
+  rerun the installer with `--provider` naming the provider already in `.env`:
+  an explicit `--provider` replaces the key in `.env` with the exported one and
+  the run's `provider_session` check opens a session with it, so a wrong value
+  fails the run and names the variable. The key is never an argument, never a
+  file of yours and never part of the conversation:
 
   ```sh
-  sudo --preserve-env=GEMINI_API_KEY sh -s <<'EOF'
-  cd /opt/aicc && umask 077
-  awk -v n=GEMINI_API_KEY 'index($0, n "=") == 1 { $0 = n "=" ENVIRON[n] } { print }' .env > .env.new && mv .env.new .env
-  EOF
+  curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sudo --preserve-env=GEMINI_API_KEY sh -s -- --provider gemini --yes
   ```
 
-  with the provider's variable in place of `GEMINI_API_KEY`, then
-  `sudo docker compose up -d` and doctor once.
+  (macOS: no `sudo`.) If the person cannot export it where your commands run,
+  they run that line in their own terminal, or edit the line themselves with
+  `sudoedit /opt/aicc/.env` and `docker compose up -d`.
 - **Uninstall:** `--uninstall` stops and removes the containers and keeps
   the data volumes, `.env` and backups; `--uninstall --purge` also deletes
   them and the install directory. `--yes` answers the purge's confirmation —
