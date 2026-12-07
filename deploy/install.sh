@@ -14,8 +14,11 @@
 # nothing anywhere except the downloads it names.
 #
 # Run it again to repair or restart: it adds only what .env lacks, never
-# regenerates a secret, and leaves unchanged containers alone. --help lists the
-# rest. POSIX sh, so that `| sh` works wherever sh is dash, bash or busybox.
+# regenerates a secret, and leaves unchanged containers alone. --provider on a
+# rerun switches the install to that provider, and its exported key replaces
+# the one in .env, so an operator changes the provider or fixes a key with the
+# installer alone. --help lists the rest. POSIX sh, so that `| sh` works
+# wherever sh is dash, bash or busybox.
 
 AICC_RELEASE='@RELEASE_TAG@'
 
@@ -67,7 +70,9 @@ Install, upgrade or remove the AI-native call center on this host.
 Usage: install.sh [options]
 
   --provider P        the voice provider: openai, grok, qwen, gateway, doubao, gemini
-                      or none (none: the bot never answers; the human path works)
+                      or none (none: the bot never answers; the human path works).
+                      On a rerun it switches the install to P, and with P's key
+                      exported it replaces the key already in .env
   --external-ip IP    this host's own address the switch binds and advertises:
                       its LAN address (default: the address of the default
                       route's interface) or a loopback address an edge SBC on
@@ -322,6 +327,18 @@ env_add_missing() {
     env_has "$1" "$2" || env_set "$1" "$2" "$3"
 }
 
+# env_unset_value FILE KEY VALUE: drops every line that is exactly KEY=VALUE,
+# and only those. AICC_BOT_ENABLED=false is what --provider removes to turn the
+# bot back on; a `true` the operator wrote is left alone. The file stays 0600.
+env_unset_value() {
+    [ -f "$1" ] || return 0
+    _ev_tmp="$1.tmp.$$"
+    (
+        umask 077
+        awk -v l="$2=$3" '$0 != l' "$1" >"$_ev_tmp"
+    ) && mv "$_ev_tmp" "$1" && chmod 600 "$1"
+}
+
 # rtp_effective_range: sets RTP_RANGE_START and RTP_RANGE_END to the range the
 # stack will run with. A range in .env wins, except one equal to the previous
 # installer default (RTP_START_OLD/RTP_END_OLD, v0.2.0 to v0.7.1 wrote it),
@@ -369,9 +386,13 @@ compose_file_keep() {
 # added; an existing one is kept, secrets above all. The addresses are
 # rewritten only when REWRITE_ADDRESS=1 (an explicit --external-ip), the
 # compose file list only when REWRITE_COMPOSE=1 (that, or an --upgrade, whose
-# bundle may name other files). Reads OS,
-# COMPOSE_FILE_WANT, EXTERNAL_IP, LOCAL_IP, SEED, PROVIDER, PROVIDER_KEY_VAR,
-# PROVIDER_KEY, PROVIDER_ENDPOINT, RTP_START_WANT, RTP_END_WANT.
+# bundle may name other files). The provider block is rewritten only when
+# REWRITE_PROVIDER=1 (an explicit --provider, which may switch the install);
+# PROVIDER_KEY_REPLACE and PROVIDER_ENDPOINT_REPLACE are set when that
+# provider's key or endpoint arrived in an exported variable and replaces the
+# one in .env. Reads OS, COMPOSE_FILE_WANT, EXTERNAL_IP, LOCAL_IP, SEED,
+# PROVIDER, PROVIDER_KEY_VAR, PROVIDER_KEY, PROVIDER_ENDPOINT, RTP_START_WANT,
+# RTP_END_WANT.
 env_merge() {
     (
         umask 077
@@ -410,13 +431,29 @@ env_merge() {
     env_add_missing "$1" RTP_END "$RTP_END_WANT"
     if [ "$OS" = linux ]; then env_add_missing "$1" PG_HOST_PORT 15432; fi
     if [ "$PROVIDER" = none ]; then
-        env_add_missing "$1" AICC_BOT_ENABLED false
+        if [ "$REWRITE_PROVIDER" = 1 ]; then
+            env_set "$1" AICC_BOT_ENABLED false
+        else
+            env_add_missing "$1" AICC_BOT_ENABLED false
+        fi
     else
-        env_add_missing "$1" AICC_PROVIDER "$PROVIDER"
-        # An empty key is as good as none, so it is filled like a missing one.
-        [ -n "$(env_get "$1" "$PROVIDER_KEY_VAR")" ] || env_set "$1" "$PROVIDER_KEY_VAR" "$PROVIDER_KEY"
-        if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$1" AICC_PROVIDER_ENDPOINT)" ]; then
-            env_set "$1" AICC_PROVIDER_ENDPOINT "$PROVIDER_ENDPOINT"
+        if [ "$REWRITE_PROVIDER" = 1 ]; then
+            env_set "$1" AICC_PROVIDER "$PROVIDER"
+            # From none to a provider: AICC_BOT_ENABLED=false would keep the
+            # bot off, so the line goes.
+            env_unset_value "$1" AICC_BOT_ENABLED false
+        else
+            env_add_missing "$1" AICC_PROVIDER "$PROVIDER"
+        fi
+        # An empty key is as good as none, so it is filled like a missing one;
+        # a key exported with --provider replaces a non-empty one.
+        if [ "$PROVIDER_KEY_REPLACE" = 1 ] || [ -z "$(env_get "$1" "$PROVIDER_KEY_VAR")" ]; then
+            env_set "$1" "$PROVIDER_KEY_VAR" "$PROVIDER_KEY"
+        fi
+        if [ "$PROVIDER" = gateway ]; then
+            if [ "$PROVIDER_ENDPOINT_REPLACE" = 1 ] || [ -z "$(env_get "$1" AICC_PROVIDER_ENDPOINT)" ]; then
+                env_set "$1" AICC_PROVIDER_ENDPOINT "$PROVIDER_ENDPOINT"
+            fi
         fi
     fi
     return 0
@@ -516,6 +553,9 @@ detect_platform() {
     ENV_FILE="$DIR/.env"
     # Present from the moment a first install starts until a run completes it.
     FIRST_INSTALL_MARK="$DIR/.first-install-pending"
+    # The digest of the provider, its key and the gateway's endpoint whose
+    # provider session the last run proved. It is a digest, never the key.
+    PROVIDER_FP_FILE="$DIR/.provider-fingerprint"
 }
 
 script_url() {
@@ -1032,8 +1072,16 @@ preserve_env_names() {
     printf '%s' "$_pen"
 }
 
-# resolve_provider: the provider this install runs, and its key. An install
-# keeps the provider its .env names; only a first install chooses.
+# resolve_provider: the provider this install runs, and its key.
+#
+# Without --provider the install keeps the provider its .env names (none when
+# it says AICC_BOT_ENABLED=false), and a key already in .env is never replaced.
+# --provider names the provider to run: another one switches the install, and
+# the key its variable is exported with replaces the one in .env, so that a
+# wrong key is fixed with the installer alone. The key comes from .env, from
+# the exported variable or from a terminal, and with none of the three the run
+# stops before anything is written. REWRITE_PROVIDER, PROVIDER_KEY_REPLACE and
+# PROVIDER_ENDPOINT_REPLACE say what env_merge writes.
 resolve_provider() {
     _rp_have=''
     if [ "$(env_get "$ENV_FILE" AICC_BOT_ENABLED)" = false ]; then
@@ -1041,18 +1089,21 @@ resolve_provider() {
     elif env_has "$ENV_FILE" AICC_PROVIDER; then
         _rp_have=$(env_get "$ENV_FILE" AICC_PROVIDER)
     fi
-    if [ -n "$_rp_have" ]; then
-        PROVIDER=$_rp_have
-        case $PROVIDER in
-        openai | grok | qwen | gateway | doubao | gemini | none) ;;
-        *) die "$ENV_FILE names AICC_PROVIDER=$PROVIDER, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao, gemini). Edit $ENV_FILE to name one of them and set its API key, then run the installer again" ;;
-        esac
-        if [ -n "$PROVIDER_FLAG" ] && [ "$PROVIDER_FLAG" != "$PROVIDER" ]; then
-            warn "$ENV_FILE already names provider $PROVIDER; keeping it (edit .env to change it)"
-        fi
-    else
+    REWRITE_PROVIDER=0
+    PROVIDER_KEY_REPLACE=0
+    PROVIDER_ENDPOINT_REPLACE=0
+    if [ -n "$PROVIDER_FLAG" ]; then
         PROVIDER=$PROVIDER_FLAG
-        if [ -z "$PROVIDER" ] && can_prompt; then
+        REWRITE_PROVIDER=1
+    elif [ -n "$_rp_have" ]; then
+        case $_rp_have in
+        openai | grok | qwen | gateway | doubao | gemini | none) ;;
+        *) die "$ENV_FILE names AICC_PROVIDER=$_rp_have, which is not a provider this release runs (accepted: openai, grok, qwen, gateway, doubao, gemini). Pass --provider with the one to run, or edit $ENV_FILE" ;;
+        esac
+        PROVIDER=$_rp_have
+    else
+        PROVIDER=''
+        if can_prompt; then
             ask "Voice provider (openai, grok, qwen, gateway, doubao, gemini, none): "
             PROVIDER=$REPLY
         fi
@@ -1067,8 +1118,15 @@ resolve_provider() {
     PROVIDER_ENDPOINT=''
     [ "$PROVIDER" = none ] && return 0
     [ -n "$PROVIDER_KEY_VAR" ] || die "$ENV_FILE names provider '$PROVIDER', which this installer does not manage"
-    if [ -z "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" ]; then
-        eval "PROVIDER_KEY=\${$PROVIDER_KEY_VAR:-}"
+    _rp_env_key=$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")
+    _rp_exported=''
+    eval "_rp_exported=\${$PROVIDER_KEY_VAR:-}"
+    if [ "$REWRITE_PROVIDER" = 1 ] && [ -n "$_rp_exported" ]; then
+        PROVIDER_KEY=$_rp_exported
+        PROVIDER_KEY_REPLACE=1
+        value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
+    elif [ -z "$_rp_env_key" ]; then
+        PROVIDER_KEY=$_rp_exported
         if [ -z "$PROVIDER_KEY" ] && can_prompt; then
             ask_secret "$PROVIDER_KEY_VAR (input hidden): "
             PROVIDER_KEY=$REPLY
@@ -1077,18 +1135,94 @@ resolve_provider() {
             die "no key for $PROVIDER: export $PROVIDER_KEY_VAR (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal"
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
     fi
-    if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
-        PROVIDER_ENDPOINT=${AICC_PROVIDER_ENDPOINT:-}
-        if [ -z "$PROVIDER_ENDPOINT" ] && can_prompt; then
-            ask "The gateway's Realtime URL (ws:// or wss://): "
-            PROVIDER_ENDPOINT=$REPLY
+    if [ "$PROVIDER" = gateway ]; then
+        _rp_env_endpoint=$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)
+        _rp_endpoint_exported=${AICC_PROVIDER_ENDPOINT:-}
+        # The endpoint .env keeps, except that an explicit provider with the
+        # variable exported replaces it, as the key does.
+        PROVIDER_ENDPOINT=$_rp_env_endpoint
+        if [ "$REWRITE_PROVIDER" = 1 ] && [ -n "$_rp_endpoint_exported" ]; then
+            PROVIDER_ENDPOINT=$_rp_endpoint_exported
+            PROVIDER_ENDPOINT_REPLACE=1
         fi
-        case $PROVIDER_ENDPOINT in
-        ws://* | wss://*) value_ok "$PROVIDER_ENDPOINT" || die "AICC_PROVIDER_ENDPOINT cannot be carried in .env unquoted" ;;
-        '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
-        *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
-        esac
+        if [ "$PROVIDER_ENDPOINT_REPLACE" = 1 ] || [ -z "$_rp_env_endpoint" ]; then
+            if [ -z "$PROVIDER_ENDPOINT" ] && can_prompt; then
+                ask "The gateway's Realtime URL (ws:// or wss://): "
+                PROVIDER_ENDPOINT=$REPLY
+            fi
+            case $PROVIDER_ENDPOINT in
+            ws://* | wss://*) value_ok "$PROVIDER_ENDPOINT" || die "AICC_PROVIDER_ENDPOINT cannot be carried in .env unquoted" ;;
+            '') die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://... (with sudo, use sudo --preserve-env=$(preserve_env_names)) or run at a terminal" ;;
+            *) die "gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://..." ;;
+            esac
+        fi
     fi
+    return 0
+}
+
+# ------------------------------------------------------- provider session ----
+
+# The provider session opens a real session with the provider, and it is paid
+# for by the call or the tokens: not part of every rerun. It runs on a first
+# install (which lasts until a run completes it), an upgrade and an address
+# change, as it always has, and whenever what .env now holds differs from what
+# the last passing run proved: the provider, its key variable, the key's value
+# or the gateway's endpoint. That proof is one digest in a 0600 file beside the
+# install (root-owned on Linux); the key itself is in .env and nowhere else. An
+# install made before the digest existed has none, so it proves its provider
+# once.
+
+# sha256_hex: the SHA-256 of standard input in hex, with either tool the
+# preflight accepts.
+sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -d' ' -f1
+    else
+        shasum -a 256 | cut -d' ' -f1
+    fi
+}
+
+provider_fingerprint() { # provider key-var key-value endpoint
+    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" | sha256_hex
+}
+
+# resolve_provider_session: says whether this run opens a provider session
+# (SKIP_PROVIDER=0, which run_doctor turns into the absence of
+# --skip-provider) and keeps the digest of what .env holds in PROVIDER_FP. A
+# `none` install opens none.
+resolve_provider_session() {
+    SKIP_PROVIDER=1
+    PROVIDER_FP=''
+    [ "$PROVIDER" = none ] && return 0
+    _ps_endpoint=''
+    if [ "$PROVIDER" = gateway ]; then _ps_endpoint=$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT); fi
+    PROVIDER_FP=$(provider_fingerprint "$PROVIDER" "$PROVIDER_KEY_VAR" \
+        "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" "$_ps_endpoint")
+    if [ "$FIRST_INSTALL" = 1 ] || [ "$REWRITE_COMPOSE" = 1 ]; then
+        SKIP_PROVIDER=0
+    else
+        _ps_proved=$(cat "$PROVIDER_FP_FILE" 2>/dev/null || true)
+        [ "$_ps_proved" = "$PROVIDER_FP" ] || SKIP_PROVIDER=0
+    fi
+    return 0
+}
+
+# record_provider_session: after doctor passed, remembers what it proved. A run
+# that opened no session writes nothing (doctor exits before this on a
+# failure), so the file only ever names a provider and key that worked. A
+# `none` install drops an earlier digest, so that turning the bot back on
+# proves the key again.
+record_provider_session() {
+    if [ "$PROVIDER" = none ]; then
+        rm -f "$PROVIDER_FP_FILE"
+        return 0
+    fi
+    if [ "$SKIP_PROVIDER" != 0 ] || [ -z "$PROVIDER_FP" ]; then return 0; fi
+    if ! (umask 077 && printf '%s\n' "$PROVIDER_FP" >"$PROVIDER_FP_FILE"); then
+        warn "could not write $PROVIDER_FP_FILE: the next run proves the provider key again"
+        return 0
+    fi
+    chmod 600 "$PROVIDER_FP_FILE"
     return 0
 }
 
@@ -1455,19 +1589,18 @@ main() {
     resolve_provider
     SEED=demo
     [ "$NO_DEMO" = 1 ] && SEED=''
-    # The provider session is opened on a first install (which lasts until a
-    # run completes it), an upgrade and an address change; a plain rerun of a
-    # completed install only checks that the key is there.
-    SKIP_PROVIDER=1
-    if [ "$FIRST_INSTALL" = 1 ] || [ "$REWRITE_COMPOSE" = 1 ]; then SKIP_PROVIDER=0; fi
     if [ "$MODE" = upgrade ]; then backup_database; fi
     fetch_bundle
     install_bundle
     # Before .env exists, so on a first install .env never exists without it.
     if [ "$FIRST_INSTALL" = 1 ]; then printf '%s\n' "$TAG" >"$FIRST_INSTALL_MARK"; fi
     env_merge "$ENV_FILE"
+    # What .env now holds, against what the last passing run proved: the
+    # decision to open a provider session (resolve_provider_session).
+    resolve_provider_session
     compose_up
     run_doctor
+    record_provider_session
     final_output
     # The password has been printed: this install is complete.
     rm -f "$FIRST_INSTALL_MARK"

@@ -394,6 +394,9 @@ RTP_START_OLD=16384
 RTP_END_OLD=29999
 REWRITE_ADDRESS=0
 REWRITE_COMPOSE=0
+REWRITE_PROVIDER=0
+PROVIDER_KEY_REPLACE=0
+PROVIDER_ENDPOINT_REPLACE=0
 
 env="$TMP/fresh.env"
 env_merge "$env"
@@ -577,6 +580,48 @@ env_merge "$env"
 eq 'gateway: endpoint' "$(env_get "$env" AICC_PROVIDER_ENDPOINT)" wss://gw.example.com/v1/realtime
 eq 'gateway: key' "$(env_get "$env" REALTIME_API_KEY)" sk-test
 
+# The provider block of an explicit --provider: a switch rewrites the provider
+# line and replaces a key it carries, and the old provider keeps its own key.
+env="$TMP/switch.env"
+printf 'AICC_PROVIDER=qwen\nALIYUN_API_KEY=sk-old\nDOUBAO_API_KEY=\n' >"$env"
+PROVIDER=doubao
+PROVIDER_KEY_VAR=DOUBAO_API_KEY
+PROVIDER_KEY=sk-new
+PROVIDER_ENDPOINT=''
+REWRITE_PROVIDER=1
+PROVIDER_KEY_REPLACE=1
+env_merge "$env"
+eq 'switch: AICC_PROVIDER rewritten in place' "$(env_get "$env" AICC_PROVIDER)" doubao
+eq 'switch: one AICC_PROVIDER line' "$(grep -c '^AICC_PROVIDER=' "$env")" 1
+eq 'switch: the empty key replaced' "$(env_get "$env" DOUBAO_API_KEY)" sk-new
+eq 'switch: the provider .env had keeps its key' "$(env_get "$env" ALIYUN_API_KEY)" sk-old
+REWRITE_PROVIDER=0
+PROVIDER_KEY_REPLACE=0
+
+# none switches the bot off in place and leaves the provider line as it was;
+# a provider after it takes the AICC_BOT_ENABLED=false line away.
+env="$TMP/switch-none.env"
+printf 'AICC_PROVIDER=qwen\nALIYUN_API_KEY=sk-old\n' >"$env"
+PROVIDER=none
+PROVIDER_KEY_VAR=''
+PROVIDER_KEY=''
+REWRITE_PROVIDER=1
+env_merge "$env"
+eq 'switch to none: the bot off' "$(env_get "$env" AICC_BOT_ENABLED)" false
+eq 'switch to none: the provider line stays' "$(env_get "$env" AICC_PROVIDER)" qwen
+PROVIDER=qwen
+PROVIDER_KEY_VAR=ALIYUN_API_KEY
+PROVIDER_KEY=sk-old
+REWRITE_PROVIDER=1
+env_merge "$env"
+notok 'switch from none: the AICC_BOT_ENABLED line is gone' grep -q '^AICC_BOT_ENABLED=' "$env"
+eq 'switch from none: the key .env had is kept' "$(env_get "$env" ALIYUN_API_KEY)" sk-old
+REWRITE_PROVIDER=0
+PROVIDER=qwen
+PROVIDER_KEY_VAR=ALIYUN_API_KEY
+PROVIDER_KEY=sk-test
+PROVIDER_ENDPOINT=''
+
 # resolve_provider without a terminal: the error for a missing gateway value
 # names every variable a sudo rerun has to keep, and only the ones .env does
 # not hold yet. Other providers keep their one-name advice (#736).
@@ -615,6 +660,15 @@ resolve_case 'gateway rerun, .env has the endpoint' "$env" '' '' 1 \
 env_set "$env" X 'a/b@c=d'
 eq 'env_set keeps the value verbatim' "$(env_get "$env" X)" 'a/b@c=d'
 
+# env_unset_value: the line a switch names, and only that line.
+env="$TMP/unset.env"
+printf 'AICC_BOT_ENABLED=false\nAICC_BOT_ENABLED=true\nAICC_PROVIDER=qwen\n' >"$env"
+env_unset_value "$env" AICC_BOT_ENABLED false
+eq 'env_unset_value: the named line is gone' "$(grep -c '^AICC_BOT_ENABLED=false$' "$env")" 0
+eq 'env_unset_value: another value of the key stays' "$(grep -c '^AICC_BOT_ENABLED=true$' "$env")" 1
+eq 'env_unset_value: the other lines stay' "$(env_get "$env" AICC_PROVIDER)" qwen
+eq 'env_unset_value: the file stays 0600' "$(find "$env" -perm 600)" "$env"
+
 # --------------------------------------------------------------- arguments ----
 
 eq 'parse_args: --provider=' "$(parse_args --provider=none --yes && echo "$PROVIDER_FLAG $ASSUME_YES")" 'none 1'
@@ -643,6 +697,10 @@ case $out in
 *) accepted=no ;;
 esac
 eq 'kept .env naming an unknown provider: names the accepted values' "$accepted" yes
+# An explicit --provider repairs a stored value this release does not run: the
+# installer alone can put such an install right.
+printf 'AICC_PROVIDER=cascade\n' >"$env"
+resolve_case 'unknown provider in .env, --provider qwen' "$env" qwen 'ALIYUN_API_KEY=sk-test' 0 ''
 notok 'parse_args: bad provider' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --provider bogus" 2>/dev/null
 notok 'parse_args: bad address' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --external-ip 1.2.3" 2>/dev/null
 notok 'parse_args: --purge alone' sh -c "AICC_INSTALL_LIB=1; . '$here/install.sh'; parse_args --purge" 2>/dev/null
@@ -992,11 +1050,13 @@ case $(rd_run) in *'fix: sudo docker pull img:1'*) _f=yes ;; *) _f=no ;; esac
 eq 'recheck_deferred_images: linux fix line carries sudo' "$_f" yes
 
 # install_run: the real main, with the outside world stubbed. The platform, the
-# privileges, the preflight, the provider choice and the bundle download are
-# stubbed; env_merge, install_bundle, compose_up, run_doctor, final_output and
-# the first-install decision are the real ones. docker is a stub whose daemon
-# state lives in files under the scenario's directory, so the runs of one
-# scenario share an install directory and a daemon.
+# privileges, the preflight and the bundle download are stubbed; the provider
+# choice, env_merge, install_bundle, compose_up, run_doctor, the provider
+# session decision, final_output and the first-install decision are the real
+# ones. docker is a stub whose daemon state lives in files under the scenario's
+# directory, so the runs of one scenario share an install directory and a
+# daemon. A provider key is exported where the test assigned it, exactly as
+# `sudo --preserve-env=<KEY_NAME>` hands it to the real run.
 #
 #   install_run SCENARIO PULL-FAIL-IMAGE|- DOCTOR-RC RELEASE [installer args...]
 #
@@ -1022,6 +1082,7 @@ install_run() {
         detect_platform() {
             OS=linux ARCH=amd64 DIR=$IR_DIR
             ENV_FILE="$DIR/.env" FIRST_INSTALL_MARK="$DIR/.first-install-pending"
+            PROVIDER_FP_FILE="$DIR/.provider-fingerprint"
             COMPOSE_FILE_WANT=docker-compose.yml:compose.release.yml:compose.linux.yml
             RTP_START_WANT=20000 RTP_END_WANT=25999 RTP_START_OLD=16384 RTP_END_OLD=29999
         }
@@ -1034,10 +1095,10 @@ install_run() {
             if [ "$MODE" = upgrade ]; then REWRITE_COMPOSE=1; fi
             return 0
         }
+        # No terminal: a value the real run would have prompted for fails, as
+        # it does under --yes.
         # shellcheck disable=SC2317
-        resolve_provider() {
-            PROVIDER=openai PROVIDER_KEY_VAR=OPENAI_API_KEY PROVIDER_KEY=sk-test PROVIDER_ENDPOINT=''
-        }
+        can_prompt() { return 1; }
         # shellcheck disable=SC2317
         fetch_bundle() {
             WORK="$SB/work"
@@ -1092,10 +1153,14 @@ ir_has() { grep -q -- "$1" "$IR_OUT"; }
 ir_pw() { env_get "$IR_DIR/.env" AICC_SEED_PASSWORD; }
 ir_skip() { case $IR_DOCTOR in *--skip-provider*) return 0 ;; *) return 1 ;; esac; }
 ir_ran() { [ -n "$IR_DOCTOR" ]; }
+ir_fp() { cat "$IR_DIR/.provider-fingerprint" 2>/dev/null; }
+ir_has_fp() { test -s "$IR_DIR/.provider-fingerprint"; }
 
 # a-c: a pull that fails after .env is written, the run that completes the
-# install, and a rerun of the completed install.
-install_run resume ir/db 0 v0.9.6
+# install, and a rerun of the completed install. A first install chooses the
+# provider, so it names one and hands its key over the way sudo does.
+export OPENAI_API_KEY=sk-test
+install_run resume ir/db 0 v0.9.6 --provider openai
 eq 'first install, pull fails: exit status is non-zero' "$((IR_RC != 0))" 1
 ok 'first install, pull fails: .env was written' test -s "$IR_DIR/.env"
 ok 'first install, pull fails: the output names the image it stopped on' ir_has 'Not pulled yet: ir/db'
@@ -1103,21 +1168,26 @@ ok 'first install, pull fails: the hint says the pull resumes on a rerun' ir_has
 notok 'first install, pull fails: an image already pulled is not listed' ir_has 'ir/app'
 notok 'first install, pull fails: no docker compose logs hint' ir_has 'docker compose logs'
 ok 'first install, pull fails: the marker is left' test -f "$IR_MARK"
+notok 'first install, pull fails: no provider digest is written' ir_has_fp
 cp "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
-install_run resume - 0 v0.9.6
+install_run resume - 0 v0.9.6 --provider openai
 eq 'first install, resumed: exit status is zero' "$IR_RC" 0
 ok 'first install, resumed: prints admin / <the password in .env>' ir_has "admin / $(ir_pw)"
 ok 'first install, resumed: doctor ran' ir_ran
 notok 'first install, resumed: doctor ran without --skip-provider' ir_skip
 ok 'first install, resumed: .env is byte-identical to the failed run' cmp -s "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
 ok 'first install, resumed: the marker is gone' test ! -e "$IR_MARK"
-install_run resume - 0 v0.9.6
+ok 'first install, completed: the provider digest is written' ir_has_fp
+eq 'the provider digest is a sha256' "$(awk '{ print length }' "$IR_DIR/.provider-fingerprint")" 64
+eq 'the provider digest is 0600' "$(find "$IR_DIR/.provider-fingerprint" -perm 600)" "$IR_DIR/.provider-fingerprint"
+install_run resume - 0 v0.9.6 --provider openai
 eq 'completed install, rerun: exit status is zero' "$IR_RC" 0
 ok 'completed install, rerun: says the password is in .env' ir_has 'the password is AICC_SEED_PASSWORD in'
 notok 'completed install, rerun: does not print the password' ir_has "admin / $(ir_pw)"
 ok 'completed install, rerun: doctor skips the provider session' ir_skip
 ok 'completed install, rerun: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-resume/env-run1"
 ok 'completed install, rerun: no marker is written' test ! -e "$IR_MARK"
+unset OPENAI_API_KEY
 
 # d: an install made by v0.9.5, which wrote no marker, rerun with this installer.
 mkdir -p "$TMP/ir-v095/dir" "$TMP/ir-v095/daemon"
@@ -1141,15 +1211,20 @@ printf 'v0.9.5\n' >"$TMP/ir-v095/dir/VERSION"
 : >"$TMP/ir-v095/daemon/volume"
 cp "$TMP/ir-v095/dir/.env" "$TMP/ir-v095/env-before"
 install_run v095 - 0 v0.9.5
-eq 'v0.9.5 install rerun: exit status is zero' "$IR_RC" 0
-notok 'v0.9.5 install rerun: counts as installed, no password printed' ir_has 'admin / oldseed'
-ok 'v0.9.5 install rerun: says the password is in .env' ir_has 'the password is AICC_SEED_PASSWORD in'
-ok 'v0.9.5 install rerun: doctor skips the provider session' ir_skip
-ok 'v0.9.5 install rerun: .env is unchanged' cmp -s "$IR_DIR/.env" "$TMP/ir-v095/env-before"
-ok 'v0.9.5 install rerun: no marker is written' test ! -e "$IR_MARK"
+eq 'install made before the digest, rerun: exit status is zero' "$IR_RC" 0
+notok 'install made before the digest, rerun: counts as installed, no password printed' ir_has 'admin / oldseed'
+ok 'install made before the digest, rerun: says the password is in .env' ir_has 'the password is AICC_SEED_PASSWORD in'
+ok 'install made before the digest, rerun: no digest is known, so it opens a provider session' ir_ran
+notok 'install made before the digest, rerun: doctor ran without --skip-provider' ir_skip
+ok 'install made before the digest, rerun: .env is unchanged' cmp -s "$IR_DIR/.env" "$TMP/ir-v095/env-before"
+ok 'install made before the digest, rerun: no marker is written' test ! -e "$IR_MARK"
+ok 'install made before the digest, rerun: the digest is written' ir_has_fp
+install_run v095 - 0 v0.9.5
+ok 'install made before the digest, second rerun: doctor skips the provider session' ir_skip
 
 # e: a first attempt that fails at doctor, after the stack is up.
-install_run doctorfail - 1 v0.9.6
+export OPENAI_API_KEY=sk-test
+install_run doctorfail - 1 v0.9.6 --provider openai
 eq 'first install, doctor fails: exit status is non-zero' "$((IR_RC != 0))" 1
 ok 'first install, doctor fails: the marker is left' test -f "$IR_MARK"
 notok 'first install, doctor fails: no password printed yet' ir_has 'admin / '
@@ -1180,6 +1255,225 @@ install_run upgrade - 0 v0.9.6
 eq 'upgrade, resumed without --upgrade: exit status is zero' "$IR_RC" 0
 ok 'upgrade, resumed without --upgrade: runs doctor' ir_ran
 notok 'upgrade, resumed without --upgrade: prints no password (an existing install)' ir_has 'admin / '
+
+# ---------------------------------------------- --provider on a rerun ----
+
+# g: --provider on an existing install, and the digest over the provider, its
+# key variable, its key and the gateway's endpoint that decides whether a
+# rerun opens a provider session at all. Every scenario below starts from an
+# install an earlier release left: .env, the database volume, and no digest.
+ir_existing() { # scenario provider [LINE...]
+    _ie_name=$1
+    IR_DIR="$TMP/ir-$_ie_name/dir"
+    mkdir -p "$IR_DIR" "$TMP/ir-$_ie_name/daemon"
+    {
+        printf 'POSTGRES_PASSWORD=pg\nESL_PASSWORD=esl\nLUA_PASSWORD=lua\n'
+        printf 'AICC_SEED_PASSWORD=oldseed\nAICC_SEED=demo\n'
+        printf 'COMPOSE_FILE=docker-compose.yml:compose.release.yml:compose.linux.yml\n'
+        printf 'FS_EXTERNAL_IP=192.0.2.10\nFS_LOCAL_IP=192.0.2.10\n'
+        printf 'RTP_START=20000\nRTP_END=25999\nPG_HOST_PORT=15432\n'
+        if [ "$2" = none ]; then
+            printf 'AICC_BOT_ENABLED=false\n'
+        else
+            printf 'AICC_PROVIDER=%s\n' "$2"
+        fi
+        shift 2
+        for _ie_line in "$@"; do printf '%s\n' "$_ie_line"; done
+    } >"$IR_DIR/.env"
+    printf 'v0.9.6\n' >"$IR_DIR/VERSION"
+    : >"$IR_DIR/docker-compose.yml"
+    : >"$TMP/ir-$_ie_name/daemon/volume"
+}
+
+# ir_files_with VALUE: every file of the install directory that holds VALUE,
+# except .env, which is the one file a key belongs in.
+ir_files_with() {
+    grep -rl -- "$1" "$IR_DIR" 2>/dev/null | grep -v '/\.env$'
+}
+
+unset OPENAI_API_KEY XAI_API_KEY ALIYUN_API_KEY DOUBAO_API_KEY GEMINI_API_KEY \
+    REALTIME_API_KEY AICC_PROVIDER_ENDPOINT
+
+# The digest itself: a sha256 of all four values, so a change in any of them is
+# a different digest.
+eq 'provider_fingerprint: the same values give the same digest' \
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" \
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')"
+eq 'provider_fingerprint: a sha256 in hex' \
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' | awk '{ print length }')" 64
+eq 'provider_fingerprint: the key changes it' \
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" != "$(provider_fingerprint qwen ALIYUN_API_KEY sk-b '')" ] && echo yes)" yes
+eq 'provider_fingerprint: the provider and its key variable change it' \
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" != "$(provider_fingerprint doubao DOUBAO_API_KEY sk-a '')" ] && echo yes)" yes
+eq 'provider_fingerprint: the endpoint changes it' \
+    "$([ "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://one/)" != "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://two/)" ] && echo yes)" yes
+
+# A digest nobody wrote (an install made before it existed) means one provider
+# session; after it, a rerun that changes nothing opens none.
+ir_existing same qwen ALIYUN_API_KEY=sk-qwen
+install_run same - 0 v0.9.6
+eq 'install with no digest: exit status is zero' "$IR_RC" 0
+ok 'install with no digest: the rerun opens a provider session' ir_ran
+notok 'install with no digest: doctor ran without --skip-provider' ir_skip
+ok 'install with no digest: the digest is written' ir_has_fp
+eq 'the digest is a sha256' "$(awk '{ print length }' "$IR_DIR/.provider-fingerprint")" 64
+eq 'the digest is 0600' "$(find "$IR_DIR/.provider-fingerprint" -perm 600)" "$IR_DIR/.provider-fingerprint"
+notok 'the digest holds no key value' grep -q sk-qwen "$IR_DIR/.provider-fingerprint"
+cp "$IR_DIR/.env" "$TMP/ir-same/env-before"
+_fp=$(ir_fp)
+install_run same - 0 v0.9.6
+eq 'same provider and key: exit status is zero' "$IR_RC" 0
+ok 'same provider and key: doctor skips the provider session' ir_skip
+ok 'same provider and key: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-same/env-before"
+eq 'same provider and key: the digest is unchanged' "$(ir_fp)" "$_fp"
+
+# --provider with its key exported switches the install and replaces the key,
+# and the provider .env had keeps its own key line.
+export DOUBAO_API_KEY=sk-doubao-241
+install_run same - 0 v0.9.6 --provider doubao
+unset DOUBAO_API_KEY
+eq 'switch, key exported: exit status is zero' "$IR_RC" 0
+eq 'switch, key exported: .env names the new provider' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" doubao
+eq 'switch, key exported: .env holds the exported key' "$(env_get "$IR_DIR/.env" DOUBAO_API_KEY)" sk-doubao-241
+eq 'switch, key exported: the old provider keeps its key line' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen
+ok 'switch, key exported: doctor runs provider_session' ir_ran
+notok 'switch, key exported: doctor ran without --skip-provider' ir_skip
+notok 'switch, key exported: no "keeping it" warning' ir_has 'keeping it'
+ok 'switch, key exported: the digest changed' test "$(ir_fp)" != "$_fp"
+eq 'switch, key exported: the key reached no file but .env' "$(ir_files_with sk-doubao-241)" ''
+_fp=$(ir_fp)
+
+# The same provider with a different key exported replaces it: how an operator
+# fixes a wrong key with the installer alone.
+export DOUBAO_API_KEY=sk-doubao-fixed
+install_run same - 0 v0.9.6 --provider doubao
+unset DOUBAO_API_KEY
+eq 'fixed key: .env holds the new key' "$(env_get "$IR_DIR/.env" DOUBAO_API_KEY)" sk-doubao-fixed
+notok 'fixed key: the old key is gone from .env' grep -q sk-doubao-241 "$IR_DIR/.env"
+ok 'fixed key: doctor runs provider_session' ir_ran
+notok 'fixed key: doctor ran without --skip-provider' ir_skip
+ok 'fixed key: the digest changed' test "$(ir_fp)" != "$_fp"
+eq 'fixed key: the key reached no file but .env' "$(ir_files_with sk-doubao-fixed)" ''
+cp "$IR_DIR/.env" "$TMP/ir-same/env-fixed"
+install_run same - 0 v0.9.6 --provider doubao
+ok 'fixed key, rerun without the export: doctor skips the provider session' ir_skip
+ok 'fixed key, rerun without the export: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-same/env-fixed"
+
+# A different --provider whose key .env already holds, left there by an earlier
+# install, keeps it and switches.
+ir_existing keptkey qwen ALIYUN_API_KEY=sk-qwen DOUBAO_API_KEY=sk-doubao-old
+install_run keptkey - 0 v0.9.6
+ok 'key already in .env: the first run proves qwen' ir_ran
+_fp=$(ir_fp)
+install_run keptkey - 0 v0.9.6 --provider doubao
+eq 'switch keeping the key in .env: exit status is zero' "$IR_RC" 0
+eq 'switch keeping the key in .env: .env names doubao' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" doubao
+eq 'switch keeping the key in .env: the key .env had is kept' "$(env_get "$IR_DIR/.env" DOUBAO_API_KEY)" sk-doubao-old
+notok 'switch keeping the key in .env: doctor runs provider_session' ir_skip
+ok 'switch keeping the key in .env: the digest changed' test "$(ir_fp)" != "$_fp"
+
+# A different --provider with no key anywhere writes nothing: .env keeps every
+# byte, and the bundle is not even applied.
+ir_existing nokey qwen ALIYUN_API_KEY=sk-qwen
+printf 'mine\n' >"$IR_DIR/docker-compose.yml"
+cp "$IR_DIR/.env" "$TMP/ir-nokey/env-before"
+install_run nokey - 0 v0.9.6 --provider doubao --yes
+eq 'switch with no key: exit status is non-zero' "$((IR_RC != 0))" 1
+ok 'switch with no key: the message names the key variable and --preserve-env' \
+    ir_has 'no key for doubao: export DOUBAO_API_KEY (with sudo, use sudo --preserve-env=DOUBAO_API_KEY)'
+ok 'switch with no key: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-nokey/env-before"
+eq 'switch with no key: the install directory was not touched' "$(cat "$IR_DIR/docker-compose.yml")" mine
+notok 'switch with no key: no doctor ran' ir_ran
+notok 'switch with no key: no digest is written' ir_has_fp
+
+# Provider none: the bot off and no session; back to a provider, the bot on and
+# the key proved again.
+ir_existing noneprov qwen ALIYUN_API_KEY=sk-qwen
+install_run noneprov - 0 v0.9.6
+ok 'provider to none: the first run proves qwen' ir_ran
+ok 'provider to none: the digest is written' ir_has_fp
+install_run noneprov - 0 v0.9.6 --provider none
+eq 'provider to none: exit status is zero' "$IR_RC" 0
+eq 'provider to none: the bot is off in .env' "$(env_get "$IR_DIR/.env" AICC_BOT_ENABLED)" false
+eq 'provider to none: the provider key line stays' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen
+ok 'provider to none: doctor skips the provider session' ir_skip
+notok 'provider to none: the digest is gone' ir_has_fp
+install_run noneprov - 0 v0.9.6 --provider qwen
+eq 'none to provider: exit status is zero' "$IR_RC" 0
+notok 'none to provider: the AICC_BOT_ENABLED line is gone' grep -q '^AICC_BOT_ENABLED=' "$IR_DIR/.env"
+eq 'none to provider: .env names qwen' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" qwen
+eq 'none to provider: the key .env had is kept' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen
+notok 'none to provider: doctor runs provider_session' ir_skip
+ok 'none to provider: the digest is written' ir_has_fp
+
+# An install made with none, turned on with its key exported.
+ir_existing fromnone none
+export ALIYUN_API_KEY=sk-qwen-new
+install_run fromnone - 0 v0.9.6 --provider qwen
+unset ALIYUN_API_KEY
+eq 'none install, --provider: exit status is zero' "$IR_RC" 0
+notok 'none install, --provider: no AICC_BOT_ENABLED line' grep -q '^AICC_BOT_ENABLED=' "$IR_DIR/.env"
+eq 'none install, --provider: .env names qwen' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" qwen
+eq 'none install, --provider: .env holds the exported key' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen-new
+notok 'none install, --provider: doctor runs provider_session' ir_skip
+eq 'none install, --provider: the key reached no file but .env' "$(ir_files_with sk-qwen-new)" ''
+
+# A .env the operator edited by hand: only what changed proves the provider.
+ir_existing handedit qwen ALIYUN_API_KEY=sk-qwen
+install_run handedit - 0 v0.9.6
+ok 'hand-edited .env: the first run proves the key' ir_ran
+install_run handedit - 0 v0.9.6
+ok 'hand-edited .env, nothing changed: doctor skips the provider session' ir_skip
+_fp=$(ir_fp)
+env_set "$IR_DIR/.env" ALIYUN_API_KEY sk-qwen-edited
+install_run handedit - 0 v0.9.6
+notok 'hand-edited .env, only the key: doctor runs provider_session' ir_skip
+ok 'hand-edited .env, only the key: the digest changed' test "$(ir_fp)" != "$_fp"
+_fp=$(ir_fp)
+env_set "$IR_DIR/.env" AICC_PROVIDER doubao
+env_set "$IR_DIR/.env" DOUBAO_API_KEY sk-doubao-edited
+install_run handedit - 0 v0.9.6
+notok 'hand-edited .env, the provider: doctor runs provider_session' ir_skip
+ok 'hand-edited .env, the provider: the digest changed' test "$(ir_fp)" != "$_fp"
+eq 'hand-edited .env, the provider: the old key line stays' "$(env_get "$IR_DIR/.env" ALIYUN_API_KEY)" sk-qwen-edited
+
+# A doctor that fails records nothing, so the next run proves the key again.
+ir_existing faildigest qwen ALIYUN_API_KEY=sk-qwen
+install_run faildigest - 0 v0.9.6
+_fp=$(ir_fp)
+env_set "$IR_DIR/.env" ALIYUN_API_KEY sk-qwen-changed
+install_run faildigest - 1 v0.9.6
+eq 'changed key, doctor fails: exit status is non-zero' "$((IR_RC != 0))" 1
+eq 'changed key, doctor fails: the digest still names the proved key' "$(ir_fp)" "$_fp"
+install_run faildigest - 0 v0.9.6
+notok 'changed key, doctor passes: doctor runs provider_session' ir_skip
+ok 'changed key, doctor passes: the digest changed' test "$(ir_fp)" != "$_fp"
+install_run faildigest - 0 v0.9.6
+ok 'changed key, rerun: doctor skips the provider session' ir_skip
+
+# gateway: the endpoint follows the key's rule, and an edited endpoint is a
+# change the session proves too.
+ir_existing gwswitch qwen ALIYUN_API_KEY=sk-qwen AICC_PROVIDER_ENDPOINT=wss://old.example/v1
+install_run gwswitch - 0 v0.9.6
+export REALTIME_API_KEY=sk-gw-new
+export AICC_PROVIDER_ENDPOINT=wss://new.example/v1
+install_run gwswitch - 0 v0.9.6 --provider gateway
+unset REALTIME_API_KEY AICC_PROVIDER_ENDPOINT
+eq 'switch to gateway: .env names gateway' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" gateway
+eq 'switch to gateway: the exported key is written' "$(env_get "$IR_DIR/.env" REALTIME_API_KEY)" sk-gw-new
+eq 'switch to gateway: the exported endpoint replaces the one in .env' \
+    "$(env_get "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT)" wss://new.example/v1
+eq 'switch to gateway: one endpoint line' "$(grep -c '^AICC_PROVIDER_ENDPOINT=' "$IR_DIR/.env")" 1
+notok 'switch to gateway: doctor runs provider_session' ir_skip
+cp "$IR_DIR/.env" "$TMP/ir-gwswitch/env-before"
+install_run gwswitch - 0 v0.9.6 --provider gateway
+ok 'gateway, rerun without the exports: the endpoint in .env is kept' \
+    grep -qx 'AICC_PROVIDER_ENDPOINT=wss://new.example/v1' "$IR_DIR/.env"
+ok 'gateway, rerun without the exports: doctor skips the provider session' ir_skip
+ok 'gateway, rerun without the exports: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-gwswitch/env-before"
+env_set "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT wss://edited.example/v1
+install_run gwswitch - 0 v0.9.6
+notok 'gateway, the endpoint edited in .env: doctor runs provider_session' ir_skip
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]
