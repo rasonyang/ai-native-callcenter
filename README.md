@@ -35,6 +35,47 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 Details: [deploy/one-line-installer.md](deploy/one-line-installer.md).
 
+## API
+
+The API is the product. [`docs/openapi.json`](docs/openapi.json) is the
+contract; the web interface is one consumer of it, with no route or privilege
+of its own, and a scoped API key reaches everything a session cookie reaches.
+
+- Reference: <https://rasonyang.dev/ai-native-callcenter/api/>, for the latest
+  release. A running deployment serves its own at `GET /api/v1/openapi.json`.
+- Pushed to you: the [event stream](docs/events.md) and the CDR webhook
+  (`webhooks.cdrDelivery` in the contract; [design](docs/design/09-webhooks.md)).
+
+Five steps against the demo stack
+([`make stack-up`](deploy/README.md#manual-install-with-compose)), with a
+softphone registered as extension 1001 ([demo data](deploy/README.md#demo-data)).
+The outputs are from a stack without a provider key, where 95001 queues the call.
+
+```sh
+API=http://localhost:8080/api/v1
+# 1. Sign in as admin, then issue a key with the scopes steps 2-5 need
+curl -c cookies -H 'Content-Type: application/json' -d '{"username":"admin","password":"aicc@123"}' $API/auth/login
+curl -b cookies -H 'X-AICC-Csrf: 1' -H 'Content-Type: application/json' $API/api-keys \
+  -d '{"name":"quickstart","scopes":["calls:create","calls:read:own","calls:read:all","history:read:all","config:write"]}'
+# {"createdAt":"2026-12-07T04:39:46.846011Z",…,"name":"quickstart","scopes":[…],"secret":"<key>","status":"ENABLED"}
+KEY=<key>
+# 2. Ring extension 1001; once it answers, the call dials the bot number 95001
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' $API/calls -d '{"extensionNumber":"1001","to":"95001"}'
+# {"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76"}
+# 3. Follow the events; hang up the softphone and CALL_CDR arrives (Ctrl-C ends the stream)
+curl -N -H "Authorization: Bearer $KEY" $API/events
+# …
+# id: 12
+# event: CALL_CDR
+# data: {"version":1,"seq":12,"type":"CALL_CDR",…,"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76","callType":"OUTBOUND","payload":{…}}
+# 4. Read the call's record
+curl -H "Authorization: Bearer $KEY" $API/cdrs/01a24ecc-fdc2-780d-943a-7592aa2e8d76
+# {"cdr":{"callId":"01a24ecc-fdc2-780d-943a-7592aa2e8d76",…,"callType":"OUTBOUND","fromNumber":"1001","toNumber":"95001",…,"legs":[…]},"recordings":[…],"transcript":[]}
+# 5. Have every finished call's CDR POSTed to your endpoint
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' $API/webhook-subscriptions -d '{"name":"crm","url":"https://example.com/aicc/cdr"}'
+# {"createdAt":"2026-12-07T04:41:54.858594Z","filter":{},…,"isEnabled":true,"name":"crm","subscriptionId":"01a24ece-f1aa-7438-9f85-373c1f943635",…}
+```
+
 ## Setup prompt
 
 Paste into Claude Code, OpenCode or pi:
