@@ -5,6 +5,154 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.6 - 2026-12-07
+
+### Upgrade notes
+
+- An integration that asks a list for more rows than its bound now gets 400
+  `VALIDATION_FAILED` instead of 200 OK with 50 rows: page at the bound and walk
+  `offset` (see Breaking (API), #622).
+
+### Breaking (API)
+
+- A list's `limit` maximum is now the page the server serves, and a larger
+  value is refused with 400 `VALIDATION_FAILED` (`{"field": "limit"}`) like any
+  parameter outside its schema (#622, #693; thanks @sanketpatel32). Before, the
+  contract allowed 1,000,000 while the server silently answered 200 OK with the
+  default page of 50 rows for anything above its own bound, so asking for more
+  returned less. The maximum is 1,000 on `GET /campaigns/{campaignId}/contacts`
+  and `GET /campaigns/{campaignId}/attempts`, and 200 on `GET /cdrs`,
+  `GET /cdrs/mine`, `GET /callbacks`, `GET /contacts`, `GET /dnc-numbers`,
+  `GET /test-numbers`, `GET /campaigns` and `GET /audit-logs`; the transcript
+  (1,000) and webhook delivery (200) listings keep theirs. The bounds of every
+  other integer query parameter are enforced the same way, so these requests
+  answer 400 where they answered 200 OK or 503 before:
+  - `limit` below 0 on a list (it was served as the default page of 50).
+  - `limit` of 0 or below on `GET /calls/{callId}/transcript` (served as the
+    default 500) and on `GET /webhook-subscriptions/{subscriptionId}/deliveries`
+    (0 answered an empty list and a negative value 503 `STORAGE_DOWN`), and
+    `limit` above 1,000 on the transcript (it was cut to 1,000).
+  - `offset` below 0 or above 1,000,000 on a list (it was read as 0, the first
+    page again). `GET /audit-logs` now declares that maximum too.
+  - `sinceSeq` below 0 on the transcript (it was read as 0).
+  - `billSecMin` or `billSecMax` below 0 on `GET /cdrs`, `GET /cdrs/export` and
+    `GET /cdrs/recordings/export` (a negative minimum matched every call and a
+    negative maximum none).
+
+  `limit=0`, or no `limit`, still serves the default page of 50, now on
+  `GET /audit-logs` as well (`limit=0` there answered an empty page). A client
+  that wants more rows than the bound pages at the bound and walks `offset`
+  until it has `total` rows or receives an empty page; it must not decide it is
+  at the end because a page is shorter than the `limit` it asked for. The
+  web console's campaign choice on the Call records screen pages the same way.
+
+### Changed
+
+- `install.sh --provider P` on an existing install now switches it to P: it
+  rewrites `AICC_PROVIDER` in `.env` (or sets `AICC_BOT_ENABLED=false` for
+  `none`, and removes that line when a provider follows it), and, when P's key
+  variable is exported, replaces the key in `.env` with the exported one, so a
+  wrong key is fixed with the installer alone, and when it is not exported one
+  note says that the key `.env` holds was kept and names `--preserve-env`. The provider `.env` had keeps
+  its own key line, and the settings that would otherwise follow the new
+  provider — `AICC_PROVIDER_ENDPOINT`, `AICC_PROVIDER_MODEL`,
+  `AICC_PROVIDER_TRANSCRIBE_MODEL` and the quota overrides — are commented out
+  behind a marker naming the provider they were set for, their names printed
+  and their values never; `AICC_PROVIDER_DIAL_TIMEOUT` and
+  `AICC_PROVIDER_BREAKER_COUNT` are deployment-wide and stay. A switch to
+  `gateway` takes its URL only from the exported `AICC_PROVIDER_ENDPOINT` or
+  the prompt, never from a line another provider was using, and a URL it took
+  is written even when `.env` still holds such a line. A rerun without `--provider`
+  still never replaces a non-empty key, and `--provider P` where `.env` already
+  names P no longer prints a "keeping it" warning. (#241)
+
+### Fixed
+
+- A rerun of the installer now proves the provider key with a real session
+  whenever the provider, its key, its endpoint or its model changed since the
+  last run that passed `provider_session`, a provider switched or a key, an
+  endpoint or a model changed in `.env` included; before, only a first install,
+  an upgrade and an address change opened one and every other rerun printed
+  `SKIP provider_session --skip-provider`. The installer keeps the digest of what was proved in a
+  `.provider-fingerprint` file in the install directory (mode 0600, a digest,
+  never the key) and writes it only after a doctor run that passed; an install
+  made before the file existed proves its provider once. (#241)
+- Changing the provider and replacing a wrong key through `--provider` are
+  described in the deployment guide, the one-line installer page and the agent
+  guide, and the install verification checklist says that `<dir>/backups`
+  exists only after an upgrade and shows `--uninstall --purge --yes` for a run
+  with no terminal to confirm at. (#241)
+- Returning a frame buffer to the media pool no longer allocates. `media.PutBytes` took the address of its own parameter, which moved a new slice header to the heap on every call, once per frame on the RTP, jitter and uplink paths. The pool now reuses the pointers it handed out, and a benchmark of the get/put round trip holds it at 0 allocs/op. (#542; thanks @sarankumar1325)
+- The installer's run that completes a first install prints the admin password and opens the provider session, whatever failed on earlier attempts: a first run that wrote `.env` and then died (an image pull that timed out, a doctor failure) no longer makes the rerun count as an existing install. The installer keeps a `.first-install-pending` file in the install directory until that run is done. An install made by an earlier release still counts as installed. After a failed image pull the installer names the images not yet pulled and says how to resume, instead of pointing at `docker compose logs`, which shows nothing before a container exists; the docker commands it prints carry `sudo` on Linux. (#551)
+- **An audit row names the number a number-keyed route acted on** (#580).
+  Removing a number from the do-not-call list or the test numbers recorded an
+  empty target — the trail could not say which number was removed — and a
+  create kept the number only in `detail.request`, spelled however it was
+  posted. The row now carries `targetKind` `dncNumber` or `testNumber` and
+  `targetId` the canonical number (`+8613800138000`) whichever spelling was
+  posted or escaped in the path, and the console's audit page shows a number
+  whole rather than shortened to eight characters like a uuid.
+- `GET /callbacks`, `GET /contacts` and
+  `GET /webhook-subscriptions/{subscriptionId}/deliveries` return rows with the
+  same timestamp in a fixed order (newest first, then by id). They sorted on
+  the timestamp alone, so rows written together could come back in a different
+  order on the next request, and paging with `offset` could skip or repeat rows
+  (#622).
+- **The campaign list's header labels and Created dates stay on one line** (#650).
+  At 1024 px in zh the 「进行中」 header stacked a character per line and the
+  date read 「10 / 月 / 20 / 日」 down four, because a squeezed Chinese column
+  breaks between any two characters. The labels and dates now hold their line
+  and the width comes from the name and contacts columns; the DID cell's floor
+  carries an ordinary 13-digit number in full.
+- G.711 encoding no longer turns a full-scale negative sample (-32768) into
+  near silence on PCMU and PCMA. Such a sample now encodes as -32767 does, so
+  loud audio from an engine whose output is converted no longer drops to zero
+  there. (#796; thanks @jseiden12)
+- On qwen, the line of a phase the call goes on from (a phase's `announce` that
+  is not terminal) often went unsaid after a tool move or a no-input move: the
+  model answered the conversation instead, said part of the line, or read out
+  the instruction that tells it what to say. The line is now put to the model
+  as a caller message for its own turn and taken out when the turn ends, and a
+  turn that reads that instruction out is cut at it, so the callee does not
+  hear it and the transcript does not keep it. On every engine the turn that
+  was asked to say the line is now checked against it, and a line that was not
+  said is asked for once more (a `the phase line was not said` WARN on a second
+  miss). New counters: `aicc_bot_phase_line_total` and
+  `aicc_bot_direction_leak_total`. On qwen the line is still best effort: text
+  that must be heard as written belongs in the opening line or a terminal
+  phase. A line that states an action the flow took (such as a registration)
+  is no longer answered by the bot taking it back. (#797)
+- The installer's closing `Web:` line no longer names the host's LAN address when `HTTP_BIND` keeps the web port on loopback, an address that answers nothing. It now prints `https://<SWITCH_DOMAIN>` when that is set, and otherwise the loopback URL with a note that the port is opened through the TLS proxy in front of it. An installer without `HTTP_BIND` on loopback prints the same line as before. (#814; thanks @sarankumar1325)
+- `install.sh --check --install-docker` on a host without Docker no longer ends with `Preflight passed. Nothing was changed.` after it installed Docker Engine. The closing line now says `Preflight passed. Docker Engine was installed (/opt/aicc/get-docker.sh); nothing else was changed.` A check that installed nothing keeps the old line. A preflight failure after `--install-docker` installed Docker Engine now says so instead of `Nothing was installed or started.` (#815; thanks @sarankumar1325)
+
+### Docs and CI
+
+- **The API reference is published with each full release** (#429). A full
+  release deploys a rendered reference of its contract to this repository's
+  GitHub Pages site, at https://rasonyang.dev/ai-native-callcenter/api/, with
+  `openapi.json` beside it, byte for byte `docs/openapi.json` at the tag, so the
+  API can be read without cloning the repository or running the stack. The
+  page is read-only: it has no test-request button. The site holds the latest
+  full release only, replaced whole by the next one; a pre-release leaves it
+  as it was. `make api-docs` renders the same page from the working tree, and
+  a `workflow_dispatch` run of `release.yml` uploads it as the `api-docs`
+  artifact without deploying it.
+- **The README has an API section** (#432), in English and Chinese, right
+  after Try it: the contract as the product, the published reference, a
+  deployment's own `GET /api/v1/openapi.json`, the event stream guide and the
+  CDR webhook, and a five-step `curl` quickstart against the demo stack (an API
+  key, `POST /calls`, the `/events` stream, `GET /cdrs/{callId}` and a webhook
+  subscription) whose commands and outputs come from a run on `make stack-up`.
+- Release notes (`scripts/release-notes.sh`) now append a best-effort
+  `## API changes` section generated by `go tool oasdiff changelog -f markdown`,
+  grouped into breaking changes (ERR, listed first and labelled as breaking),
+  warnings (WARN) and other changes (INFO) (#433). A full release (and a
+  `*-dryrun+*` preview) compares `docs/openapi.json` against the previous full
+  release (skipping pre-releases); a pre-release compares against the previous
+  `v*` tag. A `workflow_dispatch` dry run of `release.yml` prints the rendered
+  notes into the job summary, and `make release-notes-test` runs the unit test
+  suite.
+
 ## v0.9.5 - 2026-12-05
 
 ### Upgrade notes
