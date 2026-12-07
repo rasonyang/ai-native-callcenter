@@ -1,12 +1,23 @@
 # AI Native Call Center
 
-AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需要时再转人工。
+AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需要时再转人工，也支持 AI 批量外呼。
 
-电话从 FreeSWITCH 进来后，直接交给语音大模型和客户实时对话。聊什么由模型决定，聊到哪一步、什么时候该转人工由流程决定。转人工时电话进队列，坐席在浏览器里接听（音频由配套的 Chrome 扩展负责）。不管中间有没有转人工，一通电话只留一条通话记录。
-
-部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。
+部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。语音模型可以用 OpenAI、Grok、Gemini、通义千问（Qwen）或豆包（Doubao），也可以接自己搭的、兼容 OpenAI Realtime 协议的网关。
 
 [English](README.md) · [部署文档](deploy/README.md) · [设计文档](docs/design/00-overview.md)（除本页外，文档目前只有英文）
+
+```
+                    ┌─────────── 一个 Go 可执行文件 ───────────┐
+  来电 ──▶ FreeSWITCH ──▶ SIP UAS ──▶ 语音厂商（Realtime，端到端语音）
+                 │           │
+                 │           └─ 流程引擎：阶段、工具、转接
+                 │
+                 ├─ mod_callcenter 队列 ──▶ 坐席（浏览器 + web-sip-phone）
+                 │
+                 └─ ESL ──▶ 通话注册表 ──▶ REST + SSE ──▶ Web 界面
+                                                 │
+                                            PostgreSQL
+```
 
 <!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
 ![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
@@ -47,7 +58,7 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 ### 对话流程
 
-对话交给模型，流程只管阶段。每个阶段有一段指令和一份工具清单，模型只能调用清单里的工具，流程再根据工具的返回结果决定跳到哪个阶段。
+流程把一通电话分成几个阶段。每个阶段有一段指令和一份工具清单，模型只能调用清单里的工具，流程再根据工具的返回结果决定跳到哪个阶段。阶段之内怎么说，由模型决定。
 
 有些话需要照原文说，比如开场白、转人工前的提示、结束语。这种情况可以给阶段配一句固定话术：`doubao` 会把这句话直接交给引擎播报，其他厂商是让模型一字不差地念出来。
 
@@ -59,9 +70,17 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 转人工走 `mod_callcenter` 队列。坐席话机响铃的同时，页面会通过 SSE 收到 `PARTY_RINGING` 事件，里面有来电信息和这通电话的 `userData`，可以直接弹屏。通话 ID 在电话进来时就定了，转接后不变，所以坐席接起之前就能看到 AI 和客户前面聊了什么。
 
-坐席的操作都在浏览器里完成，包括切换状态、控制通话和处理回呼。音频不经过页面，由 Chrome 扩展 [web-sip-phone](https://github.com/rasonyang/web-sip-phone) 负责（代码在另一个仓库）。坐席登录后，扩展用系统下发的 SIP 账号自动注册。扩展没有拨号盘，接听、保持、挂断都是页面调 REST 接口，后端再通过 ESL 的 `uuid_phone_event` 通知话机。
+坐席的操作都在浏览器里完成，包括切换状态、控制通话和处理回电。音频不经过页面，由 Chrome 扩展 [web-sip-phone](https://github.com/rasonyang/web-sip-phone) 负责（代码在另一个仓库）。坐席登录后，扩展用系统下发的 SIP 账号自动注册。扩展没有拨号盘，接听、保持、挂断都是页面调 REST 接口，后端再通过 ESL 的 `uuid_phone_event` 通知话机。
 
 主管可以看实时看板、队列和坐席列表。
+
+### 外呼
+
+坐席外呼是点击拨号：先呼坐席自己的话机，坐席接起后再拨客户号码。
+
+AI 外呼以外呼活动的形式进行。一个活动用一个号码呼叫一批联系人，客户接听后由这个号码对应的流程来对话。系统先呼客户，客户接听后才创建 AI 这一路通话。每个活动可以设置拨打时段（按联系人所在时区计算）、重呼策略和并发上限。外呼活动的通话不转人工，结果是每个联系人的一条线索，由坐席通过回电跟进。
+
+所有外呼都会先查免打扰名单。单通外呼（坐席外呼或 AI 外呼）也可以直接调 API 发起。
 
 ### 通话记录和录音
 
@@ -73,22 +92,9 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 
 一套部署只用一家语音厂商，启动时选定，不会按通话语言切换。中国大陆可以用 `qwen`（通义千问）或 `doubao`（豆包），其他地区可以用 `openai`、`grok` 或 `gemini`。也可以选 `gateway`，接自己搭的 Realtime 网关，例如 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)。
 
-`openai`、`grok`、`qwen` 和 `gateway` 用同一套协议，共用一个客户端，区别只在 profile。`doubao` 和 `gemini` 的协议不一样，各有各的客户端。接入新厂商的方法见 [docs/provider-extension.md](docs/provider-extension.md)。
+ASR + LLM + TTS 级联应该放在这样的网关里做。本项目不在进程内做级联，以后也不会。
 
-## 架构
-
-```
-                    ┌─────────── 一个 Go 可执行文件 ───────────┐
-  来电 ──▶ FreeSWITCH ──▶ SIP UAS ──▶ 语音厂商（Realtime，端到端语音）
-                 │           │
-                 │           └─ 流程引擎：阶段、工具、转接
-                 │
-                 ├─ mod_callcenter 队列 ──▶ 坐席（浏览器 + web-sip-phone）
-                 │
-                 └─ ESL ──▶ 通话注册表 ──▶ REST + SSE ──▶ Web 界面
-                                                 │
-                                            PostgreSQL
-```
+## 设计要点
 
 FreeSWITCH 的用户目录和 `mod_callcenter` 队列配置都放在数据库里，由 Lua 脚本读出来交给它。拨号计划是静态 XML，里面不写判断逻辑，每通电话都交给 Lua 脚本查数据库决定怎么走。所以加分机、加队列、加号码只需要改数据库，路由规则本身变了才要动 FreeSWITCH 的配置文件。
 
@@ -102,28 +108,20 @@ FreeSWITCH 的用户目录和 `mod_callcenter` 队列配置都放在数据库里
 ## 从源码构建
 
 ```sh
-make dev-up            # 用 Docker 启动 PostgreSQL
-cd web && npm install && npm run build && cd ..
-make build             # 生成 bin/aicc，前端已经打包在里面
+make dev-up                       # 用 Docker 启动 PostgreSQL
+cd web && npm install && cd ..    # 只需执行一次
+make build                        # 生成 bin/aicc，前端已经打包在里面
 ./bin/aicc useradd -username admin -password '…' -role ADMIN
 ./bin/aicc
 ```
 
-开发前端时运行 `make web-dev`，Vite 监听 5173，接口请求转发给 8080 上的后端。
+开发前端时运行 `make web-dev`，Vite 监听 5173，接口请求转发给 8080 上的后端。提交代码前运行 `make test`（Go 测试带 `-race`，然后是前端测试）、`make lint` 和 `make api-check`。
 
-提交代码前跑一遍：
-
-```sh
-go test -race ./...    # 必须带 -race，它在这个项目里查出过真实的 bug
-make lint              # go vet、gofmt、oxlint
-make api-check         # 检查接口定义，以及生成的代码是否和它一致
-```
-
-HTTP API 以 [`docs/openapi.json`](docs/openapi.json) 为准，Go 服务端和 TypeScript 客户端的代码都由它生成。改接口时先改 `openapi.json`，再运行 `make api-generate`，最后写实现，顺序不能反。
+Go 服务端和 TypeScript 客户端的代码都由 [`docs/openapi.json`](docs/openapi.json) 生成，所以改接口要从它开始：先改 `openapi.json`，再运行 `make api-generate`，最后写实现。
 
 ## 二次开发
 
-- 接入新的语音厂商：协议兼容 OpenAI Realtime 的，加一个 profile 就行，不用写新客户端。见 [`docs/provider-extension.md`](docs/provider-extension.md)。
+- 接入新的语音厂商：`openai`、`grok`、`qwen` 和 `gateway` 共用一个 Realtime 客户端，区别只在 profile，所以协议兼容 OpenAI Realtime 的新厂商加一个 profile 就行。`doubao` 和 `gemini` 的协议不一样，各有各的客户端。见 [`docs/provider-extension.md`](docs/provider-extension.md)。
 - 编写对话流程：流程是 JSON 文件，加载时会校验。写法见 [`docs/flow-authoring.md`](docs/flow-authoring.md)，[`internal/seed/flows/`](internal/seed/flows/) 里有能直接运行的中英双语示例。
 - 新增前端页面：按 [`web/CLAUDE.md`](web/CLAUDE.md) 里的设计规范来，这份规范是强制的。
 - 对接业务系统：另写一个服务，让流程通过后端地址调用它，对接代码不放进本仓库。见 [`CONTRIBUTING.md`](CONTRIBUTING.md#integrations-live-outside-the-tree)。
@@ -131,8 +129,6 @@ HTTP API 以 [`docs/openapi.json`](docs/openapi.json) 为准，Go 服务端和 T
 ## 项目状态
 
 人工坐席、AI 接听、Web 界面和安装部署都已完成，并在真实的 FreeSWITCH 和语音厂商上测试过。
-
-本项目不做 ASR + LLM + TTS 级联，以后也不会放进这个进程。需要级联的话，可以单独起一个服务，对外提供同样的 Realtime 协议，例如 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)。
 
 ## 许可证
 
