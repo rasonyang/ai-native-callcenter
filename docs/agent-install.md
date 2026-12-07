@@ -372,13 +372,23 @@ without the person's decision.
   `--provider` rewrites `AICC_PROVIDER` in `.env`; with `<name>`'s key exported
   it replaces that provider's key line too, and naming a provider after it
   removes the `AICC_BOT_ENABLED=false` line. The other provider's key line
-  stays where it is, and everything else in `.env` is kept. `--provider none`
-  turns the bot off. Without `--provider` a rerun keeps the provider `.env`
-  names and never replaces a non-empty key. The person may still edit the file
-  themselves (`sudoedit /opt/aicc/.env`, or `~/.aicc/.env` on macOS);
-  `docker compose up -d` in `<dir>` re-reads it. The run's `aicc doctor` opens
-  a real provider session whenever the provider, its key or the gateway's URL
-  changed since the last run that passed one, so the run itself proves the key.
+  stays where it is. A switch also comments out, behind one line naming the
+  provider they were set for, the settings that would otherwise follow it:
+  `AICC_PROVIDER_ENDPOINT`, `AICC_PROVIDER_MODEL`, `AICC_PROVIDER_TRANSCRIBE_MODEL`
+  and the quota overrides (`AICC_PROVIDER_SESSION_LIMIT`, `_SESSION_PERIOD`,
+  `_TOKEN_LIMIT`, `_TOKEN_PERIOD`, `_SESSION_RPM`, `_TOKEN_RPM`); the run prints
+  their names, never their values, and `AICC_PROVIDER_DIAL_TIMEOUT` and
+  `AICC_PROVIDER_BREAKER_COUNT` stay. A switch to `gateway` needs its URL
+  exported (`AICC_PROVIDER_ENDPOINT`) or typed: it never reuses the endpoint
+  line another provider had. `--provider none` turns the bot off and leaves
+  these settings for when it comes back, commented out only if the provider
+  that comes back is another one. Without `--provider` a rerun keeps the
+  provider `.env` names and never replaces a non-empty key. The person may still
+  edit the file themselves (`sudoedit /opt/aicc/.env`, or `~/.aicc/.env` on
+  macOS); `docker compose up -d` in `<dir>` re-reads it. The run's `aicc doctor`
+  opens a real provider session whenever the provider, its key, its endpoint or
+  its model changed since the last run that passed one, so the run itself proves
+  the key.
 - **Replacing a wrong key:** export the new key where your commands run, then
   rerun the installer with `--provider` naming the provider already in `.env`:
   an explicit `--provider` replaces the key in `.env` with the exported one and

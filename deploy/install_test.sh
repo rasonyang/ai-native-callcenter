@@ -397,6 +397,9 @@ REWRITE_COMPOSE=0
 REWRITE_PROVIDER=0
 PROVIDER_KEY_REPLACE=0
 PROVIDER_ENDPOINT_REPLACE=0
+PROVIDER_SWITCH=0
+PROVIDER_STORED=''
+PROVIDER_ENDPOINT_KNOWN=0
 
 env="$TMP/fresh.env"
 env_merge "$env"
@@ -617,6 +620,159 @@ env_merge "$env"
 notok 'switch from none: the AICC_BOT_ENABLED line is gone' grep -q '^AICC_BOT_ENABLED=' "$env"
 eq 'switch from none: the key .env had is kept' "$(env_get "$env" ALIYUN_API_KEY)" sk-old
 REWRITE_PROVIDER=0
+PROVIDER_STORED=''
+PROVIDER_SWITCH=0
+PROVIDER=qwen
+PROVIDER_KEY_VAR=ALIYUN_API_KEY
+PROVIDER_KEY=sk-test
+PROVIDER_ENDPOINT=''
+
+# A switch must not hand the old provider's settings to the new one: they pick
+# the host it dials, the model it runs and the quota it is paced by. They are
+# commented out behind one marker, named in the output, and their values are
+# never printed. The dial timeout and the breaker count are deployment-wide.
+env="$TMP/switch-scope.env"
+cat >"$env" <<'EOF'
+AICC_PROVIDER=gateway
+REALTIME_API_KEY=sk-gw-kept
+AICC_PROVIDER_ENDPOINT=wss://gw.example.net/v1/realtime
+AICC_PROVIDER_MODEL=gateway-model-x
+AICC_PROVIDER_TRANSCRIBE_MODEL=gateway-asr-x
+AICC_PROVIDER_DIAL_TIMEOUT=4s
+AICC_PROVIDER_BREAKER_COUNT=7
+EOF
+PROVIDER=openai
+PROVIDER_KEY_VAR=OPENAI_API_KEY
+PROVIDER_KEY=sk-openai-new
+PROVIDER_ENDPOINT=''
+PROVIDER_STORED=gateway
+PROVIDER_SWITCH=1
+REWRITE_PROVIDER=1
+PROVIDER_KEY_REPLACE=1
+note=$(env_merge "$env")
+eq 'switch, gateway to openai: .env names openai' "$(env_get "$env" AICC_PROVIDER)" openai
+eq 'switch, gateway to openai: the exported key is written' "$(env_get "$env" OPENAI_API_KEY)" sk-openai-new
+eq 'switch, gateway to openai: the gateway key line stays' "$(env_get "$env" REALTIME_API_KEY)" sk-gw-kept
+eq 'switch, gateway to openai: no active endpoint line' "$(grep -c '^AICC_PROVIDER_ENDPOINT=' "$env")" 0
+eq 'switch, gateway to openai: the endpoint line is commented, not dropped' \
+    "$(grep -c '^#AICC_PROVIDER_ENDPOINT=wss://gw.example.net/v1/realtime$' "$env")" 1
+eq 'switch, gateway to openai: the model is commented' "$(grep -c '^#AICC_PROVIDER_MODEL=gateway-model-x$' "$env")" 1
+eq 'switch, gateway to openai: the transcribe model is commented' \
+    "$(grep -c '^#AICC_PROVIDER_TRANSCRIBE_MODEL=gateway-asr-x$' "$env")" 1
+eq 'switch, gateway to openai: one marker naming both providers' \
+    "$(grep -c '^# set for gateway; the installer switched to openai:$' "$env")" 1
+eq 'switch, gateway to openai: the dial timeout survives' "$(env_get "$env" AICC_PROVIDER_DIAL_TIMEOUT)" 4s
+eq 'switch, gateway to openai: the breaker count survives' "$(env_get "$env" AICC_PROVIDER_BREAKER_COUNT)" 7
+eq 'switch, gateway to openai: the note names the lines, never a value' "$note" \
+    "note: commented out the settings for gateway in $env; the installer switched to openai: AICC_PROVIDER_ENDPOINT AICC_PROVIDER_MODEL AICC_PROVIDER_TRANSCRIBE_MODEL"
+eq 'switch, gateway to openai: .env is 0600' "$(find "$env" -perm 600)" "$env"
+
+# The same with a quota override and a qwen workspace endpoint.
+env="$TMP/switch-quota.env"
+cat >"$env" <<'EOF'
+AICC_PROVIDER=qwen
+ALIYUN_API_KEY=sk-qwen-kept
+AICC_PROVIDER_ENDPOINT=wss://ws-workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference
+AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-flash
+AICC_PROVIDER_SESSION_LIMIT=42
+AICC_PROVIDER_TOKEN_RPM=99
+AICC_PROVIDER_DIAL_TIMEOUT=5s
+AICC_PROVIDER_BREAKER_COUNT=3
+EOF
+PROVIDER=doubao
+PROVIDER_KEY_VAR=DOUBAO_API_KEY
+PROVIDER_KEY=sk-doubao-new
+PROVIDER_ENDPOINT=''
+PROVIDER_STORED=qwen
+PROVIDER_SWITCH=1
+REWRITE_PROVIDER=1
+PROVIDER_KEY_REPLACE=1
+note=$(env_merge "$env")
+eq 'switch, qwen to doubao: the marker' "$(grep -c '^# set for qwen; the installer switched to doubao:$' "$env")" 1
+eq 'switch, qwen to doubao: the model is commented' \
+    "$(grep -c '^#AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-flash$' "$env")" 1
+eq 'switch, qwen to doubao: the quota line is commented' "$(grep -c '^#AICC_PROVIDER_SESSION_LIMIT=42$' "$env")" 1
+eq 'switch, qwen to doubao: no active quota line' "$(env_get "$env" AICC_PROVIDER_SESSION_LIMIT)" ''
+eq 'switch, qwen to doubao: the dial timeout survives' "$(env_get "$env" AICC_PROVIDER_DIAL_TIMEOUT)" 5s
+eq 'switch, qwen to doubao: the breaker count survives' "$(env_get "$env" AICC_PROVIDER_BREAKER_COUNT)" 3
+eq 'switch, qwen to doubao: the note names the lines, never a value' "$note" \
+    "note: commented out the settings for qwen in $env; the installer switched to doubao: AICC_PROVIDER_ENDPOINT AICC_PROVIDER_MODEL AICC_PROVIDER_SESSION_LIMIT AICC_PROVIDER_TOKEN_RPM"
+
+# A second switch comments nothing twice and writes no second marker.
+PROVIDER=openai
+PROVIDER_KEY_VAR=OPENAI_API_KEY
+PROVIDER_KEY=sk-openai-two
+PROVIDER_STORED=doubao
+PROVIDER_SWITCH=1
+note=$(env_merge "$env")
+eq 'a second switch: no second marker' "$(grep -c '^# set for' "$env")" 1
+eq 'a second switch: no note' "$note" ''
+
+# --provider X where .env already names X touches none of these lines.
+env="$TMP/switch-same.env"
+PROVIDER=qwen
+PROVIDER_KEY_VAR=ALIYUN_API_KEY
+PROVIDER_KEY=sk-qwen
+PROVIDER_ENDPOINT=''
+PROVIDER_STORED=qwen
+PROVIDER_SWITCH=0
+REWRITE_PROVIDER=0
+PROVIDER_KEY_REPLACE=0
+env_merge "$env" >/dev/null
+printf 'AICC_PROVIDER_ENDPOINT=wss://ws-qwen.example/\nAICC_PROVIDER_MODEL=qwen-model\nAICC_PROVIDER_SESSION_LIMIT=10\n' >>"$env"
+cp "$env" "$TMP/switch-same.before"
+REWRITE_PROVIDER=1
+note=$(env_merge "$env")
+eq 'switch, qwen to qwen: no note' "$note" ''
+ok 'switch, qwen to qwen: .env is byte-identical' cmp -s "$env" "$TMP/switch-same.before"
+
+# none, then the same provider: the bot line goes, the settings stay as they
+# were (the provider did not change).
+env="$TMP/switch-none-same.env"
+PROVIDER=qwen
+PROVIDER_KEY_VAR=ALIYUN_API_KEY
+PROVIDER_KEY=sk-qwen
+PROVIDER_ENDPOINT=''
+PROVIDER_STORED=qwen
+PROVIDER_SWITCH=0
+REWRITE_PROVIDER=0
+PROVIDER_KEY_REPLACE=0
+env_merge "$env" >/dev/null
+printf 'AICC_BOT_ENABLED=false\nAICC_PROVIDER_MODEL=qwen-model\nAICC_PROVIDER_SESSION_LIMIT=10\n' >>"$env"
+REWRITE_PROVIDER=1
+note=$(env_merge "$env")
+notok 'none then the same provider: the AICC_BOT_ENABLED line is gone' grep -q '^AICC_BOT_ENABLED=' "$env"
+eq 'none then the same provider: the model line stays active' "$(env_get "$env" AICC_PROVIDER_MODEL)" qwen-model
+eq 'none then the same provider: the quota line stays active' "$(env_get "$env" AICC_PROVIDER_SESSION_LIMIT)" 10
+notok 'none then the same provider: no marker' grep -q '^# set for' "$env"
+eq 'none then the same provider: no note' "$note" ''
+
+# .env does not say which provider the settings were set for: they cannot be
+# attributed, so they stay and are named in a warning.
+env="$TMP/switch-unknown.env"
+PROVIDER=none
+PROVIDER_KEY_VAR=''
+PROVIDER_KEY=''
+PROVIDER_ENDPOINT=''
+PROVIDER_STORED=''
+PROVIDER_SWITCH=0
+REWRITE_PROVIDER=0
+env_merge "$env" >/dev/null
+env_unset_value "$env" AICC_BOT_ENABLED false
+printf 'AICC_PROVIDER_MODEL=someone-model\nAICC_PROVIDER_TOKEN_LIMIT=7\n' >>"$env"
+PROVIDER=doubao
+PROVIDER_KEY_VAR=DOUBAO_API_KEY
+PROVIDER_KEY=sk-doubao
+REWRITE_PROVIDER=1
+warning=$(env_merge "$env" 2>&1)
+eq 'switch, unknown provenance: the model line stays active' "$(env_get "$env" AICC_PROVIDER_MODEL)" someone-model
+eq 'switch, unknown provenance: the quota line stays active' "$(env_get "$env" AICC_PROVIDER_TOKEN_LIMIT)" 7
+notok 'switch, unknown provenance: no marker' grep -q '^# set for' "$env"
+eq 'switch, unknown provenance: the warning names them, never a value' "$warning" \
+    "warning: $env holds provider settings that do not say which provider they were set for; check them for doubao: AICC_PROVIDER_MODEL AICC_PROVIDER_TOKEN_LIMIT"
+REWRITE_PROVIDER=0
+PROVIDER_STORED=''
+PROVIDER_SWITCH=0
 PROVIDER=qwen
 PROVIDER_KEY_VAR=ALIYUN_API_KEY
 PROVIDER_KEY=sk-test
@@ -668,6 +824,28 @@ eq 'env_unset_value: the named line is gone' "$(grep -c '^AICC_BOT_ENABLED=false
 eq 'env_unset_value: another value of the key stays' "$(grep -c '^AICC_BOT_ENABLED=true$' "$env")" 1
 eq 'env_unset_value: the other lines stay' "$(env_get "$env" AICC_PROVIDER)" qwen
 eq 'env_unset_value: the file stays 0600' "$(find "$env" -perm 600)" "$env"
+
+# A commented line is dead: nothing reads it, and nothing revives it.
+env="$TMP/commented.env"
+printf '#AICC_PROVIDER_MODEL=commented-model\nAICC_PROVIDER_ENDPOINT=wss://active.example/\n' >"$env"
+eq 'env_get ignores a commented line' "$(env_get "$env" AICC_PROVIDER_MODEL)" ''
+notok 'env_has ignores a commented line' env_has "$env" AICC_PROVIDER_MODEL
+env_add_missing "$env" AICC_PROVIDER_MODEL added-model
+eq 'env_add_missing appends below a commented line' "$(grep -c '^#AICC_PROVIDER_MODEL=commented-model$' "$env")" 1
+eq 'env_add_missing writes an active line' "$(env_get "$env" AICC_PROVIDER_MODEL)" added-model
+env_set "$env" AICC_PROVIDER_MODEL set-model
+eq 'env_set rewrites the active line, not the comment' "$(grep -c '^AICC_PROVIDER_MODEL=set-model$' "$env")" 1
+eq 'env_set leaves the commented line as it was' "$(grep -c '^#AICC_PROVIDER_MODEL=commented-model$' "$env")" 1
+
+# provider_scoped_present: active provider-scoped lines, in one fixed order.
+env="$TMP/scoped.env"
+printf 'AICC_PROVIDER_MODEL=m\n#AICC_PROVIDER_ENDPOINT=wss://x/\nAICC_PROVIDER_TOKEN_RPM=5\nAICC_PROVIDER_DIAL_TIMEOUT=3s\n' >"$env"
+eq 'provider_scoped_present: active lines only, in list order' \
+    "$(provider_scoped_present "$env")" 'AICC_PROVIDER_MODEL AICC_PROVIDER_TOKEN_RPM'
+eq 'provider_scoped_present: a key to leave out' \
+    "$(provider_scoped_present "$env" AICC_PROVIDER_MODEL)" AICC_PROVIDER_TOKEN_RPM
+eq 'provider_scoped_present: the deployment-wide lines are not on the list' \
+    "$(provider_scoped_present "$env" | grep -c DIAL_TIMEOUT)" 0
 
 # --------------------------------------------------------------- arguments ----
 
@@ -1297,16 +1475,18 @@ unset OPENAI_API_KEY XAI_API_KEY ALIYUN_API_KEY DOUBAO_API_KEY GEMINI_API_KEY \
 # The digest itself: a sha256 of all four values, so a change in any of them is
 # a different digest.
 eq 'provider_fingerprint: the same values give the same digest' \
-    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" \
-    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')"
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '')" \
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '')"
 eq 'provider_fingerprint: a sha256 in hex' \
-    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' | awk '{ print length }')" 64
+    "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '' | awk '{ print length }')" 64
 eq 'provider_fingerprint: the key changes it' \
-    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" != "$(provider_fingerprint qwen ALIYUN_API_KEY sk-b '')" ] && echo yes)" yes
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '')" != "$(provider_fingerprint qwen ALIYUN_API_KEY sk-b '' '')" ] && echo yes)" yes
 eq 'provider_fingerprint: the provider and its key variable change it' \
-    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '')" != "$(provider_fingerprint doubao DOUBAO_API_KEY sk-a '')" ] && echo yes)" yes
-eq 'provider_fingerprint: the endpoint changes it' \
-    "$([ "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://one/)" != "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://two/)" ] && echo yes)" yes
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '')" != "$(provider_fingerprint doubao DOUBAO_API_KEY sk-a '' '')" ] && echo yes)" yes
+eq 'provider_fingerprint: the endpoint changes it, gateway or not' \
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a wss://one/ '')" != "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a wss://two/ '')" ] && echo yes)$([ "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://one/ '')" != "$(provider_fingerprint gateway REALTIME_API_KEY sk-a wss://two/ '')" ] && echo yes)" yesyes
+eq 'provider_fingerprint: the model changes it' \
+    "$([ "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' model-one)" != "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' model-two)" ] && echo yes)" yes
 
 # A digest nobody wrote (an install made before it existed) means one provider
 # session; after it, a rerun that changes nothing opens none.
@@ -1474,6 +1654,88 @@ ok 'gateway, rerun without the exports: .env is byte-identical' cmp -s "$IR_DIR/
 env_set "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT wss://edited.example/v1
 install_run gwswitch - 0 v0.9.6
 notok 'gateway, the endpoint edited in .env: doctor runs provider_session' ir_skip
+
+# A switch comments out the old provider's settings, so the new provider does
+# not dial the old one's host or run its model, and the output names the lines
+# without ever printing their values.
+ir_existing scope-gw gateway REALTIME_API_KEY=sk-gw-kept \
+    AICC_PROVIDER_ENDPOINT=wss://gw.example.net/v1/realtime \
+    AICC_PROVIDER_MODEL=gateway-model-x \
+    AICC_PROVIDER_DIAL_TIMEOUT=4s AICC_PROVIDER_BREAKER_COUNT=7
+export OPENAI_API_KEY=sk-openai-new
+install_run scope-gw - 0 v0.9.6 --provider openai
+unset OPENAI_API_KEY
+eq 'switch, gateway to openai: exit status is zero' "$IR_RC" 0
+eq 'switch, gateway to openai: .env names openai' "$(env_get "$IR_DIR/.env" AICC_PROVIDER)" openai
+eq 'switch, gateway to openai: the exported key is written' "$(env_get "$IR_DIR/.env" OPENAI_API_KEY)" sk-openai-new
+eq 'switch, gateway to openai: the gateway key line stays' "$(env_get "$IR_DIR/.env" REALTIME_API_KEY)" sk-gw-kept
+eq 'switch, gateway to openai: no active endpoint line' "$(grep -c '^AICC_PROVIDER_ENDPOINT=' "$IR_DIR/.env")" 0
+eq 'switch, gateway to openai: the endpoint is commented, not dropped' \
+    "$(grep -c '^#AICC_PROVIDER_ENDPOINT=wss://gw.example.net/v1/realtime$' "$IR_DIR/.env")" 1
+eq 'switch, gateway to openai: the model is commented' \
+    "$(grep -c '^#AICC_PROVIDER_MODEL=gateway-model-x$' "$IR_DIR/.env")" 1
+eq 'switch, gateway to openai: one marker naming both providers' \
+    "$(grep -c '^# set for gateway; the installer switched to openai:$' "$IR_DIR/.env")" 1
+eq 'switch, gateway to openai: the dial timeout survives' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_DIAL_TIMEOUT)" 4s
+eq 'switch, gateway to openai: the breaker count survives' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_BREAKER_COUNT)" 7
+eq 'switch, gateway to openai: the note names the lines and no value' "$(grep '^note: commented out' "$IR_OUT")" \
+    "note: commented out the settings for gateway in $IR_DIR/.env; the installer switched to openai: AICC_PROVIDER_ENDPOINT AICC_PROVIDER_MODEL"
+notok 'switch, gateway to openai: the old endpoint value is never printed' ir_has 'wss://gw.example.net'
+notok 'switch, gateway to openai: the old model value is never printed' ir_has 'gateway-model-x'
+
+# The same from qwen with a workspace endpoint, a transcribe model and a quota.
+ir_existing scope-qwen qwen ALIYUN_API_KEY=sk-qwen-kept \
+    AICC_PROVIDER_ENDPOINT=wss://ws-workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference \
+    AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-flash \
+    AICC_PROVIDER_TRANSCRIBE_MODEL=qwen-asr-x \
+    AICC_PROVIDER_SESSION_LIMIT=42 AICC_PROVIDER_TOKEN_RPM=99 \
+    AICC_PROVIDER_DIAL_TIMEOUT=5s AICC_PROVIDER_BREAKER_COUNT=3
+export DOUBAO_API_KEY=sk-doubao-new
+install_run scope-qwen - 0 v0.9.6 --provider doubao
+unset DOUBAO_API_KEY
+eq 'switch, qwen to doubao: exit status is zero' "$IR_RC" 0
+eq 'switch, qwen to doubao: no active model line' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_MODEL)" ''
+eq 'switch, qwen to doubao: no active endpoint line' "$(env_get "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT)" ''
+eq 'switch, qwen to doubao: the quota line is commented' \
+    "$(grep -c '^#AICC_PROVIDER_SESSION_LIMIT=42$' "$IR_DIR/.env")" 1
+eq 'switch, qwen to doubao: the note names them, never a value' "$(grep '^note: commented out' "$IR_OUT")" \
+    "note: commented out the settings for qwen in $IR_DIR/.env; the installer switched to doubao: AICC_PROVIDER_ENDPOINT AICC_PROVIDER_MODEL AICC_PROVIDER_TRANSCRIBE_MODEL AICC_PROVIDER_SESSION_LIMIT AICC_PROVIDER_TOKEN_RPM"
+notok 'switch, qwen to doubao: the old endpoint value is never printed' ir_has 'ws-workspace'
+notok 'switch, qwen to doubao: the old model value is never printed' ir_has 'qwen-audio-3.1-realtime-flash'
+
+# A switch to gateway takes its URL from the exported variable or the prompt,
+# never from an earlier provider's endpoint line: under --yes it stops before
+# writing anything.
+ir_existing scope-gw-nourl qwen ALIYUN_API_KEY=sk-qwen-kept REALTIME_API_KEY=sk-gw-old \
+    AICC_PROVIDER_ENDPOINT=wss://ws-workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference
+printf 'mine\n' >"$IR_DIR/docker-compose.yml"
+cp "$IR_DIR/.env" "$TMP/ir-scope-gw-nourl/env-before"
+install_run scope-gw-nourl - 0 v0.9.6 --provider gateway --yes
+eq 'switch to gateway with no URL: exit status is non-zero' "$((IR_RC != 0))" 1
+ok 'switch to gateway with no URL: the message names the URL' \
+    ir_has 'gateway needs its URL: export AICC_PROVIDER_ENDPOINT=ws://... or wss://...'
+ok 'switch to gateway with no URL: the advice names the endpoint for sudo' \
+    ir_has 'sudo --preserve-env=AICC_PROVIDER_ENDPOINT'
+ok 'switch to gateway with no URL: .env is byte-identical' cmp -s "$IR_DIR/.env" "$TMP/ir-scope-gw-nourl/env-before"
+eq 'switch to gateway with no URL: the install directory was not touched' "$(cat "$IR_DIR/docker-compose.yml")" mine
+notok 'switch to gateway with no URL: no doctor ran' ir_ran
+notok 'switch to gateway with no URL: no digest is written' ir_has_fp
+
+# The digest covers the endpoint of every provider and the model, because both
+# change what the session opens against; an unchanged rerun still skips.
+ir_existing fp qwen ALIYUN_API_KEY=sk-qwen AICC_PROVIDER_MODEL=qwen-model-a
+install_run fp - 0 v0.9.6
+ok 'fingerprint, the first run proves the key' ir_ran
+install_run fp - 0 v0.9.6
+ok 'fingerprint, nothing changed: doctor skips the provider session' ir_skip
+env_set "$IR_DIR/.env" AICC_PROVIDER_MODEL qwen-model-b
+install_run fp - 0 v0.9.6
+notok 'fingerprint, the model edited on qwen: doctor runs provider_session' ir_skip
+env_set "$IR_DIR/.env" AICC_PROVIDER_ENDPOINT wss://ws-edited.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference
+install_run fp - 0 v0.9.6
+notok 'fingerprint, the endpoint edited on qwen: doctor runs provider_session' ir_skip
+install_run fp - 0 v0.9.6
+ok 'fingerprint, the endpoint and model unchanged: doctor skips the provider session' ir_skip
 
 printf '\n%d tests, %d failed\n' "$tests" "$failures"
 [ "$failures" = 0 ]

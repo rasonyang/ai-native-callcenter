@@ -123,9 +123,9 @@ would have had to ask for.
 **Where it installs.** `/opt/aicc` on Linux (run as root), `~/.aicc` on macOS
 (run as yourself, never as root). The directory holds the release's compose
 files and mounted configuration, `VERSION`, `.env` and, after an upgrade,
-`backups/`. `.provider-fingerprint` is the digest of the provider, its key and
-the gateway's URL that the last run proved with a real provider session — mode
-0600, a digest and never the key — and a run whose doctor passes without
+`backups/`. `.provider-fingerprint` is the digest of the provider, its key, its
+endpoint and its model that the last run proved with a real provider session —
+mode 0600, a digest and never the key — and a run whose doctor passes without
 opening a session leaves it as it is; delete it and the next run proves the key
 once more. While
 a first install has not completed the directory also holds a small
@@ -218,9 +218,9 @@ is judged against the wrong host. Each line is `PASS`, `WARN`, `FAIL` or `SKIP`,
 check's name and a message; a `FAIL` or `WARN` also carries a code and a `fix:`
 line. The exit status is 1 if and only if a check failed; a `WARN` (a working
 deployment that will not do what its operator expects) does not change it. `--skip-provider` leaves out
-the provider session; the installer passes it when the provider, its key and
-the gateway's URL are the same as in the last run that opened one, so that a
-plain rerun opens no paid session ([choosing the voice
+the provider session; the installer passes it when the provider, its key, its
+endpoint and its model are the same as in the last run that opened one, so that
+a plain rerun opens no paid session ([choosing the voice
 provider](one-line-installer.md#choosing-the-voice-provider)). `--json` prints
 the results as JSON. `--wait` keeps
 asking until the application is ready and its switch link is up, and gives a
@@ -825,7 +825,8 @@ AICC_TRANSCRIBE_ENDPOINT=wss://<workspace-id>.cn-beijing.maas.aliyuncs.com/api-w
 call's language does not select it. `AICC_PROVIDER` takes `openai`, `grok`, `qwen`,
 `gateway`, `doubao` or `gemini`, each with its own credential. The installer
 chooses it on a first install and switches it on a later run with `--provider
-<name>` ([choosing the voice
+<name>`, which comments out the settings that belonged to the provider it
+leaves ([choosing the voice
 provider](one-line-installer.md#choosing-the-voice-provider)).
 
 - `grok` uses `XAI_API_KEY` (xAI Grok Voice, `grok-voice-3.0`, over the same

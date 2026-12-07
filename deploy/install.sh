@@ -339,6 +339,56 @@ env_unset_value() {
     ) && mv "$_ev_tmp" "$1" && chmod 600 "$1"
 }
 
+# The provider-scoped settings of .env: the ones that change what the next
+# provider dials, which model it runs or how its quota is read, so a switch
+# must not hand them over. AICC_PROVIDER_DIAL_TIMEOUT and
+# AICC_PROVIDER_BREAKER_COUNT are deployment-wide and stay.
+PROVIDER_SCOPED_KEYS='AICC_PROVIDER_ENDPOINT AICC_PROVIDER_MODEL AICC_PROVIDER_TRANSCRIBE_MODEL AICC_PROVIDER_SESSION_LIMIT AICC_PROVIDER_SESSION_PERIOD AICC_PROVIDER_TOKEN_LIMIT AICC_PROVIDER_TOKEN_PERIOD AICC_PROVIDER_SESSION_RPM AICC_PROVIDER_TOKEN_RPM'
+
+# provider_scoped_present FILE [KEY]: the keys above FILE holds an active line
+# for, space-separated, minus KEY. A commented line does not count: env_has
+# reads `^KEY=` only.
+provider_scoped_present() {
+    _pp_out=''
+    # shellcheck disable=SC2086 # the key list is meant to split into words
+    for _pp_k in $PROVIDER_SCOPED_KEYS; do
+        [ "$_pp_k" = "${2:-}" ] && continue
+        if env_has "$1" "$_pp_k"; then _pp_out="${_pp_out:+$_pp_out }$_pp_k"; fi
+    done
+    printf '%s' "$_pp_out"
+}
+
+# env_comment_provider_scoped FILE MARKER: comments out, where they are, the
+# lines provider_scoped_present names, behind one MARKER line above the first,
+# and prints the names. Their values are left where they were and never
+# printed. Prints nothing when FILE holds none of them, so a second switch
+# writes no second marker and comments nothing twice.
+env_comment_provider_scoped() {
+    _cp_names=$(provider_scoped_present "$1")
+    [ -n "$_cp_names" ] || return 0
+    _cp_tmp="$1.tmp.$$"
+    (
+        umask 077
+        awk -v marker="$2" -v keys="$_cp_names" '
+            BEGIN {
+                n = split(keys, K, " ")
+                for (i = 1; i <= n; i++) want[K[i]] = 1
+                marked = 0
+            }
+            {
+                eq = index($0, "=")
+                key = (eq > 0) ? substr($0, 1, eq - 1) : ""
+                if (key != "" && (key in want)) {
+                    if (!marked) { print marker; marked = 1 }
+                    print "#" $0
+                    next
+                }
+                print
+            }' "$1" >"$_cp_tmp"
+    ) && mv "$_cp_tmp" "$1" && chmod 600 "$1" || return 1
+    printf '%s\n' "$_cp_names"
+}
+
 # rtp_effective_range: sets RTP_RANGE_START and RTP_RANGE_END to the range the
 # stack will run with. A range in .env wins, except one equal to the previous
 # installer default (RTP_START_OLD/RTP_END_OLD, v0.2.0 to v0.7.1 wrote it),
@@ -390,9 +440,10 @@ compose_file_keep() {
 # REWRITE_PROVIDER=1 (an explicit --provider, which may switch the install);
 # PROVIDER_KEY_REPLACE and PROVIDER_ENDPOINT_REPLACE are set when that
 # provider's key or endpoint arrived in an exported variable and replaces the
-# one in .env. Reads OS, COMPOSE_FILE_WANT, EXTERNAL_IP, LOCAL_IP, SEED,
-# PROVIDER, PROVIDER_KEY_VAR, PROVIDER_KEY, PROVIDER_ENDPOINT, RTP_START_WANT,
-# RTP_END_WANT.
+# one in .env; PROVIDER_SWITCH=1 (with PROVIDER_STORED, the provider .env
+# names) comments out the old provider's settings. Reads OS, COMPOSE_FILE_WANT,
+# EXTERNAL_IP, LOCAL_IP, SEED, PROVIDER, PROVIDER_KEY_VAR, PROVIDER_KEY,
+# PROVIDER_ENDPOINT, RTP_START_WANT, RTP_END_WANT.
 env_merge() {
     (
         umask 077
@@ -442,6 +493,27 @@ env_merge() {
             # From none to a provider: AICC_BOT_ENABLED=false would keep the
             # bot off, so the line goes.
             env_unset_value "$1" AICC_BOT_ENABLED false
+            # A switch must not hand the old provider's settings to the new
+            # one: they change what it dials, which model it runs and how its
+            # quota is read, and the doctor cannot see that. They are commented
+            # out where they are, behind a marker naming the provider they were
+            # set for, and named here — never their values.
+            if [ "$PROVIDER_SWITCH" = 1 ]; then
+                _em_names=$(env_comment_provider_scoped "$1" \
+                    "# set for $PROVIDER_STORED; the installer switched to $PROVIDER:") ||
+                    die "could not comment out the settings of $PROVIDER_STORED in $1"
+                [ -z "$_em_names" ] ||
+                    say "note: commented out the settings for $PROVIDER_STORED in $1; the installer switched to $PROVIDER: $_em_names"
+            elif [ -z "$PROVIDER_STORED" ]; then
+                # .env does not say which provider they were set for, so they
+                # cannot be attributed: they stay, and are named. The one a
+                # gateway URL arrives in is replaced when one was exported.
+                _em_skip=''
+                [ "$PROVIDER_ENDPOINT_REPLACE" = 1 ] && _em_skip=AICC_PROVIDER_ENDPOINT
+                _em_left=$(provider_scoped_present "$1" "$_em_skip")
+                [ -z "$_em_left" ] ||
+                    warn "$1 holds provider settings that do not say which provider they were set for; check them for $PROVIDER: $_em_left"
+            fi
         else
             env_add_missing "$1" AICC_PROVIDER "$PROVIDER"
         fi
@@ -1061,12 +1133,13 @@ provider_key_var() {
 
 # preserve_env_names: the variables a sudo rerun has to keep for this
 # provider, comma-separated: its key, and for gateway also the endpoint, each
-# left out once .env holds it. sudo drops every exported variable it is not
-# told to keep, so the advice names all of them at once.
+# left out once this run has it (PROVIDER_ENDPOINT_KNOWN for the endpoint, so
+# an earlier provider's line does not count). sudo drops every exported
+# variable it is not told to keep, so the advice names all of them at once.
 preserve_env_names() {
     _pen=''
     [ -n "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" ] || _pen=$PROVIDER_KEY_VAR
-    if [ "$PROVIDER" = gateway ] && [ -z "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" ]; then
+    if [ "$PROVIDER" = gateway ] && [ "$PROVIDER_ENDPOINT_KNOWN" != 1 ]; then
         _pen="${_pen:+$_pen,}AICC_PROVIDER_ENDPOINT"
     fi
     printf '%s' "$_pen"
@@ -1081,20 +1154,41 @@ preserve_env_names() {
 # wrong key is fixed with the installer alone. The key comes from .env, from
 # the exported variable or from a terminal, and with none of the three the run
 # stops before anything is written. REWRITE_PROVIDER, PROVIDER_KEY_REPLACE and
-# PROVIDER_ENDPOINT_REPLACE say what env_merge writes.
+# PROVIDER_ENDPOINT_REPLACE say what env_merge writes; PROVIDER_STORED (the
+# provider .env names, empty when it names none this release runs) and
+# PROVIDER_SWITCH (the flag names another provider than that) say what it
+# comments out; PROVIDER_ENDPOINT_KNOWN says whether .env's endpoint is the
+# running provider's own.
 resolve_provider() {
+    _rp_stored=''
     _rp_have=''
+    if env_has "$ENV_FILE" AICC_PROVIDER; then
+        _rp_stored=$(env_get "$ENV_FILE" AICC_PROVIDER)
+    fi
     if [ "$(env_get "$ENV_FILE" AICC_BOT_ENABLED)" = false ]; then
         _rp_have=none
-    elif env_has "$ENV_FILE" AICC_PROVIDER; then
-        _rp_have=$(env_get "$ENV_FILE" AICC_PROVIDER)
+    else
+        _rp_have=$_rp_stored
     fi
+    case $_rp_stored in
+    openai | grok | qwen | gateway | doubao | gemini) ;;
+    *) _rp_stored='' ;;
+    esac
     REWRITE_PROVIDER=0
     PROVIDER_KEY_REPLACE=0
     PROVIDER_ENDPOINT_REPLACE=0
+    PROVIDER_STORED=$_rp_stored
+    PROVIDER_SWITCH=0
     if [ -n "$PROVIDER_FLAG" ]; then
         PROVIDER=$PROVIDER_FLAG
         REWRITE_PROVIDER=1
+        # A switch, for what env_merge comments out: the flag names a provider
+        # and .env names another. A bot that was off for the same provider is
+        # not one, and neither is --provider none, which keeps them for when
+        # the bot comes back.
+        if [ "$PROVIDER" != none ] && [ -n "$PROVIDER_STORED" ] && [ "$PROVIDER_STORED" != "$PROVIDER" ]; then
+            PROVIDER_SWITCH=1
+        fi
     elif [ -n "$_rp_have" ]; then
         case $_rp_have in
         openai | grok | qwen | gateway | doubao | gemini | none) ;;
@@ -1116,6 +1210,14 @@ resolve_provider() {
     PROVIDER_KEY_VAR=$(provider_key_var "$PROVIDER")
     PROVIDER_KEY=''
     PROVIDER_ENDPOINT=''
+    # .env's endpoint is the running provider's own unless a flag names another
+    # provider: then the line was that provider's, and env_merge comments it
+    # out. A gateway's URL is never taken from an earlier provider's line.
+    _rp_endpoint=$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)
+    PROVIDER_ENDPOINT_KNOWN=0
+    if [ -n "$_rp_endpoint" ] && { [ "$REWRITE_PROVIDER" != 1 ] || [ "$PROVIDER_STORED" = gateway ]; }; then
+        PROVIDER_ENDPOINT_KNOWN=1
+    fi
     [ "$PROVIDER" = none ] && return 0
     [ -n "$PROVIDER_KEY_VAR" ] || die "$ENV_FILE names provider '$PROVIDER', which this installer does not manage"
     _rp_env_key=$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")
@@ -1136,16 +1238,14 @@ resolve_provider() {
         value_ok "$PROVIDER_KEY" || die "$PROVIDER_KEY_VAR holds whitespace, a quote, \$, \\, \` or #, which .env cannot carry unquoted"
     fi
     if [ "$PROVIDER" = gateway ]; then
-        _rp_env_endpoint=$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)
-        _rp_endpoint_exported=${AICC_PROVIDER_ENDPOINT:-}
-        # The endpoint .env keeps, except that an explicit provider with the
-        # variable exported replaces it, as the key does.
-        PROVIDER_ENDPOINT=$_rp_env_endpoint
-        if [ "$REWRITE_PROVIDER" = 1 ] && [ -n "$_rp_endpoint_exported" ]; then
-            PROVIDER_ENDPOINT=$_rp_endpoint_exported
+        # The URL is the endpoint .env holds for the gateway itself, else the
+        # exported variable, which replaces the line, else the prompt.
+        if [ "$PROVIDER_ENDPOINT_KNOWN" = 1 ]; then PROVIDER_ENDPOINT=$_rp_endpoint; fi
+        if [ "$REWRITE_PROVIDER" = 1 ] && [ -n "${AICC_PROVIDER_ENDPOINT:-}" ]; then
+            PROVIDER_ENDPOINT=${AICC_PROVIDER_ENDPOINT}
             PROVIDER_ENDPOINT_REPLACE=1
         fi
-        if [ "$PROVIDER_ENDPOINT_REPLACE" = 1 ] || [ -z "$_rp_env_endpoint" ]; then
+        if [ "$PROVIDER_ENDPOINT_REPLACE" = 1 ] || [ "$PROVIDER_ENDPOINT_KNOWN" = 0 ]; then
             if [ -z "$PROVIDER_ENDPOINT" ] && can_prompt; then
                 ask "The gateway's Realtime URL (ws:// or wss://): "
                 PROVIDER_ENDPOINT=$REPLY
@@ -1166,11 +1266,11 @@ resolve_provider() {
 # for by the call or the tokens: not part of every rerun. It runs on a first
 # install (which lasts until a run completes it), an upgrade and an address
 # change, as it always has, and whenever what .env now holds differs from what
-# the last passing run proved: the provider, its key variable, the key's value
-# or the gateway's endpoint. That proof is one digest in a 0600 file beside the
-# install (root-owned on Linux); the key itself is in .env and nowhere else. An
-# install made before the digest existed has none, so it proves its provider
-# once.
+# the last passing run proved: the provider, its key variable, the key's value,
+# the endpoint (whichever provider, a workspace host for qwen for example) or
+# the model. That proof is one digest in a 0600 file beside the install
+# (root-owned on Linux); the key itself is in .env and nowhere else. An install
+# made before the digest existed has none, so it proves its provider once.
 
 # sha256_hex: the SHA-256 of standard input in hex, with either tool the
 # preflight accepts.
@@ -1182,8 +1282,8 @@ sha256_hex() {
     fi
 }
 
-provider_fingerprint() { # provider key-var key-value endpoint
-    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" | sha256_hex
+provider_fingerprint() { # provider key-var key-value endpoint model
+    printf '%s\n%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" "$5" | sha256_hex
 }
 
 # resolve_provider_session: says whether this run opens a provider session
@@ -1194,10 +1294,10 @@ resolve_provider_session() {
     SKIP_PROVIDER=1
     PROVIDER_FP=''
     [ "$PROVIDER" = none ] && return 0
-    _ps_endpoint=''
-    if [ "$PROVIDER" = gateway ]; then _ps_endpoint=$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT); fi
     PROVIDER_FP=$(provider_fingerprint "$PROVIDER" "$PROVIDER_KEY_VAR" \
-        "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" "$_ps_endpoint")
+        "$(env_get "$ENV_FILE" "$PROVIDER_KEY_VAR")" \
+        "$(env_get "$ENV_FILE" AICC_PROVIDER_ENDPOINT)" \
+        "$(env_get "$ENV_FILE" AICC_PROVIDER_MODEL)")
     if [ "$FIRST_INSTALL" = 1 ] || [ "$REWRITE_COMPOSE" = 1 ]; then
         SKIP_PROVIDER=0
     else
