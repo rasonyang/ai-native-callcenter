@@ -17,6 +17,8 @@ on:
       - 'scripts/changelog_test.sh'
       - 'scripts/release-notes.sh'
       - 'scripts/release-notes_test.sh'
+      - 'go.mod'
+      - 'go.sum'
       - 'Makefile'
       - '.github/workflows/changelog.yml'
   push:
@@ -28,6 +30,8 @@ on:
       - 'scripts/changelog_test.sh'
       - 'scripts/release-notes.sh'
       - 'scripts/release-notes_test.sh'
+      - 'go.mod'
+      - 'go.sum'
       - 'Makefile'
       - '.github/workflows/changelog.yml'
 

@@ -6,10 +6,11 @@
 #
 #   bash scripts/release-notes_test.sh
 #
-# Covers: first tag, previous tag without a contract, pre-release vs previous
-# tag, full release after rcs (comparing against previous full release),
-# breaking changes ordered first and labelled as breaking, no API change, both
-# CHANGELOG.md and commit-log bodies, and an untagged dry-run ref.
+# Covers: first tag, missing contract at previous/target tag, unresolved tag,
+# pre-release vs previous tag, full release after rcs, ERR/WARN/INFO grouping
+# and ordering, WARN-only release, no API change, both CHANGELOG.md and
+# commit-log bodies, dry-run ref skipping rcs, and best-effort handling when
+# oasdiff fails.
 set -uo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,6 +100,10 @@ ${paths}
 EOF
 }
 
+ping_endpoint() { # enum_json_list
+	printf '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "enum": [%s]}}}}}}}}}' "$1"
+}
+
 run_notes() { # dir tag
 	RELEASE_NOTES_REPO="$1" bash "$script" "$2"
 }
@@ -106,7 +111,7 @@ run_notes() { # dir tag
 # 1. First tag in a repository (no earlier tag).
 R1="${TMP}/first-tag"
 init_repo "$R1"
-write_spec "$R1" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}}'
+write_spec "$R1" "$(ping_endpoint '"OPEN"')"
 commit_and_tag "$R1" "feat: initial" "v0.1.0"
 
 out="$(run_notes "$R1" v0.1.0)"
@@ -116,32 +121,41 @@ sec="$(api_section "$out")"
 assert_contains "first tag has API changes heading" "$sec" "## API changes"
 assert_contains "first tag says no previous release" "$sec" "No previous release to compare"
 
+# Case: unresolved non-dryrun tag exits non-zero.
+err="$(run_notes "$R1" v1.0.O 2>&1 >/dev/null)"
+rc=$?
+if [ "$rc" -ne 0 ]; then pass "unresolved tag exits non-zero"; else fail "unresolved tag exits non-zero" "expected non-zero, got 0"; fi
+assert_contains "unresolved tag names the missing tag on stderr" "$err" "v1.0.O"
+
 # 2. Full timeline:
-#    v0.0.1 (no spec) -> v0.1.0 (base spec with /ping and /legacy)
-#    -> v0.2.0-rc.1 (adds /orders)
-#    -> v0.2.0-rc.2 (removes /legacy [breaking], adds /reports)
-#    -> v0.2.0 (adds /health, has CHANGELOG.md section)
+#    v0.0.1 (no spec)
+#    -> v0.1.0 (base spec with /ping[OPEN] and /legacy)
+#    -> v0.2.0-rc.1 (adds /orders [INFO])
+#    -> v0.2.0-rc.2 (removes /legacy [ERR], adds enum CLOSED on /ping [WARN], adds /reports [INFO])
+#    -> v0.2.0 (adds /health [INFO], has CHANGELOG.md section)
 #    -> v0.2.1 (no spec change, commit-log body)
-#    -> untagged HEAD (adds /dryrun)
+#    -> v0.2.2 (adds enum ARCHIVED on /ping [WARN only])
+#    -> v0.3.0-rc.1 (adds /rc-feature [INFO])
+#    -> untagged HEAD (adds /dryrun [INFO])
 R2="${TMP}/timeline"
 init_repo "$R2"
 
 printf 'hello\n' > "${R2}/README.md"
 commit_and_tag "$R2" "chore: bootstrap" "v0.0.1"
 
-write_spec "$R2" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}},
-    "/legacy": {"get": {"operationId": "legacy", "responses": {"200": {"description": "ok"}}}}'
+write_spec "$R2" "$(ping_endpoint '"OPEN"'),
+    \"/legacy\": {\"get\": {\"operationId\": \"legacy\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
 commit_and_tag "$R2" "feat: add initial contract" "v0.1.0"
 
-write_spec "$R2" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}},
-    "/legacy": {"get": {"operationId": "legacy", "responses": {"200": {"description": "ok"}}}},
-    "/orders": {"get": {"operationId": "listOrders", "responses": {"200": {"description": "ok"}}}}'
+write_spec "$R2" "$(ping_endpoint '"OPEN"'),
+    \"/legacy\": {\"get\": {\"operationId\": \"legacy\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
 commit_and_tag "$R2" "feat: add orders endpoint" "v0.2.0-rc.1"
 
-write_spec "$R2" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}},
-    "/orders": {"get": {"operationId": "listOrders", "responses": {"200": {"description": "ok"}}}},
-    "/reports": {"get": {"operationId": "listReports", "responses": {"200": {"description": "ok"}}}}'
-commit_and_tag "$R2" "feat: remove legacy, add reports" "v0.2.0-rc.2"
+write_spec "$R2" "$(ping_endpoint '"OPEN", "CLOSED"'),
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/reports\": {\"get\": {\"operationId\": \"listReports\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
+commit_and_tag "$R2" "feat: remove legacy, add CLOSED status and reports" "v0.2.0-rc.2"
 
 cat > "${R2}/CHANGELOG.md" <<'EOF'
 # Changelog
@@ -152,20 +166,34 @@ cat > "${R2}/CHANGELOG.md" <<'EOF'
 
 - Orders, reports and health endpoints.
 EOF
-write_spec "$R2" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}},
-    "/orders": {"get": {"operationId": "listOrders", "responses": {"200": {"description": "ok"}}}},
-    "/reports": {"get": {"operationId": "listReports", "responses": {"200": {"description": "ok"}}}},
-    "/health": {"get": {"operationId": "health", "responses": {"200": {"description": "ok"}}}}'
+write_spec "$R2" "$(ping_endpoint '"OPEN", "CLOSED"'),
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/reports\": {\"get\": {\"operationId\": \"listReports\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/health\": {\"get\": {\"operationId\": \"health\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
 commit_and_tag "$R2" "release: v0.2.0" "v0.2.0"
 
 printf 'patch\n' >> "${R2}/README.md"
 commit_and_tag "$R2" "fix: readme typo" "v0.2.1"
 
-write_spec "$R2" '    "/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "ok"}}}},
-    "/orders": {"get": {"operationId": "listOrders", "responses": {"200": {"description": "ok"}}}},
-    "/reports": {"get": {"operationId": "listReports", "responses": {"200": {"description": "ok"}}}},
-    "/health": {"get": {"operationId": "health", "responses": {"200": {"description": "ok"}}}},
-    "/dryrun": {"get": {"operationId": "dryrun", "responses": {"200": {"description": "ok"}}}}'
+write_spec "$R2" "$(ping_endpoint '"OPEN", "CLOSED", "ARCHIVED"'),
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/reports\": {\"get\": {\"operationId\": \"listReports\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/health\": {\"get\": {\"operationId\": \"health\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
+commit_and_tag "$R2" "feat: add ARCHIVED status" "v0.2.2"
+
+write_spec "$R2" "$(ping_endpoint '"OPEN", "CLOSED", "ARCHIVED"'),
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/reports\": {\"get\": {\"operationId\": \"listReports\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/health\": {\"get\": {\"operationId\": \"health\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/rc-feature\": {\"get\": {\"operationId\": \"rcFeature\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
+commit_and_tag "$R2" "feat: add rc-feature" "v0.3.0-rc.1"
+
+write_spec "$R2" "$(ping_endpoint '"OPEN", "CLOSED", "ARCHIVED"'),
+    \"/orders\": {\"get\": {\"operationId\": \"listOrders\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/reports\": {\"get\": {\"operationId\": \"listReports\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/health\": {\"get\": {\"operationId\": \"health\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/rc-feature\": {\"get\": {\"operationId\": \"rcFeature\", \"responses\": {\"200\": {\"description\": \"ok\"}}}},
+    \"/dryrun\": {\"get\": {\"operationId\": \"dryrun\", \"responses\": {\"200\": {\"description\": \"ok\"}}}}"
 commit_and_tag "$R2" "feat: add dryrun endpoint" ""
 
 # Case: previous tag exists but had no docs/openapi.json.
@@ -173,7 +201,8 @@ out="$(run_notes "$R2" v0.1.0)"
 rc=$?
 if [ "$rc" -eq 0 ]; then pass "missing contract at previous tag exits 0"; else fail "missing contract at previous tag exits 0" "exit $rc"; fi
 sec="$(api_section "$out")"
-assert_contains "missing contract at previous tag says no previous release" "$sec" "No previous release to compare"
+assert_contains "missing contract at previous tag names the tag" "$sec" "No contract at \`v0.0.1\`."
+assert_not_contains "missing contract at previous tag does not say no previous release" "$sec" "No previous release to compare"
 
 # Case: first pre-release compares against previous v* tag (v0.1.0).
 out="$(run_notes "$R2" v0.2.0-rc.1)"
@@ -181,18 +210,28 @@ rc=$?
 if [ "$rc" -eq 0 ]; then pass "v0.2.0-rc.1 exits 0"; else fail "v0.2.0-rc.1 exits 0" "exit $rc"; fi
 sec="$(api_section "$out")"
 assert_contains "v0.2.0-rc.1 compares against v0.1.0" "$sec" "Compared against \`v0.1.0\`."
-assert_contains "v0.2.0-rc.1 lists added /orders" "$sec" 'GET /orders'
+assert_contains "v0.2.0-rc.1 lists added /orders under Other changes" "$sec" "### Other changes"
+assert_contains "v0.2.0-rc.1 lists /orders" "$sec" 'GET /orders'
+assert_not_contains "v0.2.0-rc.1 has no Breaking heading" "$sec" "### Breaking changes"
 
-# Case: second pre-release compares against previous v* tag (v0.2.0-rc.1), not v0.1.0.
+# Case: second pre-release compares against previous v* tag (v0.2.0-rc.1), not v0.1.0,
+# and separates ERR, WARN and INFO in order.
 out="$(run_notes "$R2" v0.2.0-rc.2)"
 rc=$?
 if [ "$rc" -eq 0 ]; then pass "v0.2.0-rc.2 exits 0"; else fail "v0.2.0-rc.2 exits 0" "exit $rc"; fi
 sec="$(api_section "$out")"
 assert_contains "v0.2.0-rc.2 compares against v0.2.0-rc.1" "$sec" "Compared against \`v0.2.0-rc.1\`."
 assert_not_contains "v0.2.0-rc.2 omits /orders from rc.1" "$sec" 'GET /orders'
-assert_contains "v0.2.0-rc.2 labels /legacy removal as breaking" "$sec" "**Breaking** \`GET /legacy\`"
-assert_contains "v0.2.0-rc.2 lists added /reports" "$sec" 'GET /reports'
-assert_before "v0.2.0-rc.2 puts breaking change before non-breaking change" "$sec" 'GET /legacy' 'GET /reports'
+assert_contains "v0.2.0-rc.2 labels ERR /legacy removal as breaking" "$sec" "**Breaking** \`GET /legacy\`"
+assert_contains "v0.2.0-rc.2 puts WARN enum addition in Warnings section" "$sec" "### Warnings: may affect strict clients"
+assert_contains "v0.2.0-rc.2 lists CLOSED enum value" "$sec" 'CLOSED'
+assert_not_contains "v0.2.0-rc.2 does not label WARN /ping as breaking" "$sec" "**Breaking** \`GET /ping\`"
+assert_contains "v0.2.0-rc.2 lists INFO /reports under Other changes" "$sec" "### Other changes"
+assert_contains "v0.2.0-rc.2 lists /reports" "$sec" 'GET /reports'
+assert_before "v0.2.0-rc.2 puts Breaking before Warnings" "$sec" "### Breaking changes" "### Warnings: may affect strict clients"
+assert_before "v0.2.0-rc.2 puts Warnings before Other changes" "$sec" "### Warnings: may affect strict clients" "### Other changes"
+assert_before "v0.2.0-rc.2 puts /legacy before /ping" "$sec" 'GET /legacy' 'GET /ping'
+assert_before "v0.2.0-rc.2 puts /ping before /reports" "$sec" 'GET /ping' 'GET /reports'
 
 # Case: full release after rcs compares against previous full release (v0.1.0).
 out="$(run_notes "$R2" v0.2.0)"
@@ -201,12 +240,13 @@ if [ "$rc" -eq 0 ]; then pass "v0.2.0 exits 0"; else fail "v0.2.0 exits 0" "exit
 assert_contains "v0.2.0 keeps CHANGELOG.md body" "$out" "Orders, reports and health endpoints."
 sec="$(api_section "$out")"
 assert_contains "v0.2.0 compares against v0.1.0 (skipping rcs)" "$sec" "Compared against \`v0.1.0\`."
-assert_contains "v0.2.0 includes breaking /legacy removal" "$sec" "**Breaking** \`GET /legacy\`"
+assert_contains "v0.2.0 includes ERR /legacy removal" "$sec" "**Breaking** \`GET /legacy\`"
+assert_contains "v0.2.0 includes WARN CLOSED enum value" "$sec" 'CLOSED'
 assert_contains "v0.2.0 includes /orders from rc.1" "$sec" 'GET /orders'
 assert_contains "v0.2.0 includes /reports from rc.2" "$sec" 'GET /reports'
 assert_contains "v0.2.0 includes /health from v0.2.0" "$sec" 'GET /health'
-assert_before "v0.2.0 lists breaking /legacy before non-breaking /health" "$sec" 'GET /legacy' 'GET /health'
-assert_before "v0.2.0 lists breaking /legacy before non-breaking /orders" "$sec" 'GET /legacy' 'GET /orders'
+assert_before "v0.2.0 lists Breaking before Warnings" "$sec" "### Breaking changes" "### Warnings: may affect strict clients"
+assert_before "v0.2.0 lists Warnings before Other changes" "$sec" "### Warnings: may affect strict clients" "### Other changes"
 
 # Case: no API change (commit-log body).
 out="$(run_notes "$R2" v0.2.1)"
@@ -217,13 +257,60 @@ sec="$(api_section "$out")"
 assert_contains "v0.2.1 compares against v0.2.0" "$sec" "Compared against \`v0.2.0\`."
 assert_contains "v0.2.1 says No API changes" "$sec" "No API changes"
 
-# Case: untagged dry-run ref compares latest v* tag (v0.2.1) against HEAD.
+# Case: WARN-only release (like v0.9.5) shows Warnings and no Breaking section.
+out="$(run_notes "$R2" v0.2.2)"
+rc=$?
+if [ "$rc" -eq 0 ]; then pass "WARN-only release exits 0"; else fail "WARN-only release exits 0" "exit $rc"; fi
+sec="$(api_section "$out")"
+assert_contains "v0.2.2 compares against v0.2.1" "$sec" "Compared against \`v0.2.1\`."
+assert_contains "v0.2.2 has Warnings heading" "$sec" "### Warnings: may affect strict clients"
+assert_contains "v0.2.2 lists ARCHIVED enum value" "$sec" 'ARCHIVED'
+assert_not_contains "v0.2.2 has no Breaking heading" "$sec" "### Breaking changes"
+assert_not_contains "v0.2.2 has no Breaking label" "$sec" "**Breaking**"
+assert_not_contains "v0.2.2 has no Other changes heading" "$sec" "### Other changes"
+
+# Case: untagged dry-run ref previews full-release comparison (skips v0.3.0-rc.1, compares v0.2.2..HEAD).
 out="$(run_notes "$R2" v0.0.0-dryrun+abcdef123456)"
 rc=$?
 if [ "$rc" -eq 0 ]; then pass "dry-run tag exits 0"; else fail "dry-run tag exits 0" "exit $rc"; fi
 sec="$(api_section "$out")"
-assert_contains "dry-run compares against v0.2.1" "$sec" "Compared against \`v0.2.1\`."
-assert_contains "dry-run lists /dryrun from HEAD" "$sec" 'GET /dryrun'
+assert_contains "dry-run compares against v0.2.2 (skipping v0.3.0-rc.1)" "$sec" "Compared against \`v0.2.2\`."
+assert_contains "dry-run includes /rc-feature from skipped rc" "$sec" 'GET /rc-feature'
+assert_contains "dry-run includes /dryrun from HEAD" "$sec" 'GET /dryrun'
+
+# 3. Missing docs/openapi.json at the target tag reports "No contract at <tag>", never "No API changes".
+R3="${TMP}/missing-target-contract"
+init_repo "$R3"
+write_spec "$R3" "$(ping_endpoint '"OPEN"')"
+commit_and_tag "$R3" "feat: initial" "v0.1.0"
+rm -f "${R3}/docs/openapi.json"
+printf 'removed contract\n' > "${R3}/README.md"
+commit_and_tag "$R3" "chore: drop contract" "v0.2.0"
+
+out="$(run_notes "$R3" v0.2.0)"
+rc=$?
+if [ "$rc" -eq 0 ]; then pass "missing contract at target tag exits 0"; else fail "missing contract at target tag exits 0" "exit $rc"; fi
+sec="$(api_section "$out")"
+assert_contains "missing contract at target tag names the tag" "$sec" "No contract at \`v0.2.0\`."
+assert_not_contains "missing contract at target tag never says No API changes" "$sec" "No API changes"
+
+# 4. Best-effort when oasdiff fails: exit 0 with body, images section, and notice.
+FAILBIN="${TMP}/failbin"
+mkdir -p "$FAILBIN"
+cat > "${FAILBIN}/go" <<'EOF'
+#!/bin/sh
+echo "simulated oasdiff failure" >&2
+exit 1
+EOF
+chmod +x "${FAILBIN}/go"
+
+out="$(PATH="${FAILBIN}:${PATH}" RELEASE_NOTES_REPO="$R2" bash "$script" v0.2.0 2>/dev/null)"
+rc=$?
+if [ "$rc" -eq 0 ]; then pass "failing oasdiff still exits 0"; else fail "failing oasdiff still exits 0" "exit $rc"; fi
+assert_contains "failing oasdiff keeps CHANGELOG.md body" "$out" "Orders, reports and health endpoints."
+assert_contains "failing oasdiff keeps The images section" "$out" "## The images"
+sec="$(api_section "$out")"
+assert_contains "failing oasdiff prints failure notice" "$sec" "API changes could not be computed (oasdiff failed)."
 
 printf '\n%s tests, %s failed\n' "$tests" "$failures"
 [ "$failures" -eq 0 ]
