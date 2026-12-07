@@ -28,7 +28,9 @@ gateway that speaks the OpenAI Realtime protocol.
      call answered, the live transcript filling in, then after-call work. -->
 ![Agent desktop: an inbound call is answered, the live transcript fills in, then after-call work](docs/assets/agent-desktop.gif)
 
-## Setup prompt
+## Install
+
+### With a coding agent
 
 Paste into Claude Code, OpenCode or pi:
 
@@ -36,7 +38,7 @@ Paste into Claude Code, OpenCode or pi:
 Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and whether I want the demo data. Before asking which of this host's addresses the phone switch should advertise, check whether this host is exposed to the public network; if it is, follow the guide's public-network section and do not install or configure anything beyond AICC. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
 ```
 
-## Install
+### One-line installer
 
 Linux:
 

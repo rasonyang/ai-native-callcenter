@@ -22,7 +22,9 @@ AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需
 <!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
 ![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
 
-## 让 AI 帮你装
+## 安装
+
+### 让 AI 帮你装
 
 把下面这段话发给 Claude Code、OpenCode 或 pi：
 
@@ -30,7 +32,7 @@ AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需
 请按照 https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md 的说明，用一键安装脚本在这台机器上安装最新发布版的 ai-native-callcenter。先问我用哪家语音厂商、要不要演示数据。在问我电话交换机该对外宣告本机哪个地址之前，先检查这台机器是否暴露在公网上；如果是，按文档里“Host on the public network”（公网主机）一节处理，不要安装或配置 AICC 以外的任何东西。任何时候都不要让我把 API 密钥粘贴到对话里。等 `aicc doctor` 全部通过后，注册 `aicc skill` 打印的 skill，然后告诉我怎么登录、怎么打第一通测试电话。
 ```
 
-## 一键安装
+### 一键安装
 
 Linux：
 
