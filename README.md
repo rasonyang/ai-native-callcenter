@@ -1,19 +1,28 @@
 # AI Native Call Center
 
-An open-source call center where the AI is the default answer, not an add-on.
+An open-source call center where a voice model answers inbound calls,
+transfers them to human agents when needed, and runs outbound campaigns.
 
-Calls arrive at FreeSWITCH and are answered by a voice model over a
-speech-to-speech connection the application terminates itself. The model talks;
-a flow steers the conversation and decides when a person is needed. When one
-is, the caller is transferred into a real queue where real agents are waiting,
-their SIP leg held by a companion Chrome extension. Everything the two halves
-do lands in one call record.
-
-It is **one Go binary** — REST API, event stream and the whole web interface
-inside it — plus PostgreSQL and FreeSWITCH.
+It runs as **one Go binary** (REST API, event stream and web interface)
+alongside PostgreSQL and FreeSWITCH. The voice model is a hosted
+speech-to-speech model (OpenAI, Grok, Gemini, Qwen or Doubao) or your own
+gateway that speaks the OpenAI Realtime protocol.
 
 [简体中文](README.zh-CN.md) · [Deploying](deploy/README.md) ·
 [Design](docs/design/00-overview.md)
+
+```
+                    ┌──────────── one Go binary ────────────┐
+  caller ──▶ FreeSWITCH ──▶ SIP UAS ──▶ provider (Realtime, speech-to-speech)
+                 │            │
+                 │            └─ flow engine: phases, tools, transfers
+                 │
+                 ├─ mod_callcenter queues ──▶ agents (browser + web-sip-phone)
+                 │
+                 └─ ESL ──▶ call registry ──▶ REST + SSE ──▶ web interface
+                                                    │
+                                              PostgreSQL
+```
 
 <!-- Recorded from the agent desktop prototype (ui-test / CallDesk): an inbound
      call answered, the live transcript filling in, then after-call work. -->
@@ -27,7 +36,7 @@ Paste into Claude Code, OpenCode or pi:
 Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and whether I want the demo data. Before asking which of this host's addresses the phone switch should advertise, check whether this host is exposed to the public network; if it is, follow the guide's public-network section and do not install or configure anything beyond AICC. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
 ```
 
-## Try it
+## Install
 
 Linux:
 
@@ -45,82 +54,103 @@ Details: [deploy/one-line-installer.md](deploy/one-line-installer.md).
 
 ## API
 
-The API is the product. Reference: <https://rasonyang.dev/ai-native-callcenter/api/>.
+All functionality is available over the HTTP API, and the web interface is a client of the same API. Reference: <https://rasonyang.dev/ai-native-callcenter/api/>.
 
 ## What it does
 
-**Answers with a model, not a menu.** The AI leg is a SIP endpoint inside the
-application: FreeSWITCH bridges the caller to it and audio goes straight to the
-provider — G.711 passed through byte for byte where the provider accepts it, so
-nothing decodes or resamples on the way.
+### AI answering
 
-**Steers without scripting the conversation.** The model owns the dialogue; the
-flow owns the phase. A phase carries instructions and a list of tools the model
-may use; transitions fire on tool results. A phase may also carry a line of its
-own — a greeting, a hand-over script, a goodbye — which the bot is meant to say
-as written rather than paraphrase: `doubao` is handed the words to speak, the
-other providers are instructed to repeat them word for word. The built-in
-tools may *refuse* —
-"the queue is closed" is something to talk about, not an error — and the
-persona, the rules and the bot's voice are published and versioned together.
+Inbound calls are answered by the voice model, with no IVR menu in front of it.
+The AI leg is a SIP endpoint inside the application: FreeSWITCH bridges the
+caller to it, and audio goes directly to the provider. Where the provider
+accepts G.711, the audio is passed through byte for byte, so nothing decodes or
+resamples it on the way.
 
-**Hands over to people properly.** Transfers go into `mod_callcenter` queues,
-and the agent's screen has popped by the time the phone rings: a
-`PARTY_RINGING` event over SSE says who is calling and carries the call's
-`userData`, and the bot-phase transcript is already there to read, because the
-call id is minted before any leg exists and survives the transfer. Agents work
-in the browser: presence, call control, callbacks — but not the audio, which
-belongs to the [web-sip-phone](https://github.com/rasonyang/web-sip-phone)
-Chrome extension, a separate repository. It holds the agent's SIP registration
-with credentials this application issues at sign-in, and it has no dialpad of
-its own: answering, holding and hanging up are REST calls here, carried to the
-phone over ESL `uuid_phone_event`. Supervisors get a live wallboard, the queue
-view and the roster.
+### Flows
 
-**Keeps one record per conversation.** A call that a bot answered, handed to a
-queue and an agent finished is one CDR with one transcript and one recording —
-not three fragments. Recordings go to a filesystem or to any S3-compatible
-store.
+A flow divides a call into phases. Each phase carries instructions and a list
+of tools the model may use, and transitions fire on tool results. What is said
+within a phase is left to the model.
 
-**Speaks two languages, and admits which provider it runs.** English and
-Chinese throughout, interface and bot. One provider answers every call in a
-deployment, chosen at startup: `qwen` or `doubao` inside mainland China,
-`openai`, `grok` or `gemini` elsewhere, or `gateway` for a Realtime gateway of your
-own (such as
-[cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)).
-A call's language never selects it. Four of those are profiles of one
-protocol; `doubao` and `gemini` each speak a different one and have a client of
-their own ([how a provider is added](docs/provider-extension.md)).
+A phase can also carry a line of its own (a greeting, a hand-over script, a
+goodbye) that the bot is meant to say as written. `doubao` is handed the words
+to speak; the other providers are instructed to repeat them word for word.
 
-## How it fits together
+The built-in tools can refuse a request, for example when the queue is closed.
+The refusal goes back to the model, which explains it to the caller, and the
+call continues.
 
-```
-                    ┌──────────── one Go binary ────────────┐
-  caller ──▶ FreeSWITCH ──▶ SIP UAS ──▶ provider (Realtime, speech-to-speech)
-                 │            │
-                 │            └─ flow engine: phases, tools, transfers
-                 │
-                 ├─ mod_callcenter queues ──▶ agents (browser + web-sip-phone)
-                 │
-                 └─ ESL ──▶ call registry ──▶ REST + SSE ──▶ web interface
-                                                    │
-                                              PostgreSQL
-```
+The persona, the rules and the bot's voice are published and versioned
+together.
 
-FreeSWITCH reads its directory and its `mod_callcenter` queues *from the
-database*, through Lua. The dialplan is static XML, but its rules decide
-nothing by themselves: each one hands the call to a Lua script that looks the
-answer up. Adding an extension, a queue or a number is a database change; the
+### Transfer to agents
+
+Transfers go into `mod_callcenter` queues. The agent's screen pops when the
+phone rings: a `PARTY_RINGING` event over SSE says who is calling and carries
+the call's `userData`. The transcript of the bot phase is readable at that
+point too, because the call ID is assigned before any leg exists and stays the
+same across the transfer.
+
+Agents work in the browser, which handles presence, call control and
+callbacks. Audio is handled by the
+[web-sip-phone](https://github.com/rasonyang/web-sip-phone) Chrome extension,
+which lives in a separate repository. The extension holds the agent's SIP
+registration, using credentials this application issues at sign-in. It has no
+dialpad. Answering, holding and hanging up are REST calls to this application,
+which carries them to the phone over ESL `uuid_phone_event`.
+
+Supervisors get a live wallboard, the queue view and the roster.
+
+### Outbound calls
+
+Agents dial out by click-to-dial: the agent's phone rings first, and the
+destination is dialled when the agent picks up.
+
+The bot dials out in campaigns. A campaign calls a list of contacts from one
+DID, and each answered call talks to that DID's flow. The customer is dialled
+first, and the bot leg is created only when they answer. Each campaign has a
+calling window in the contact's time zone, a retry policy and a concurrency
+limit. A campaign call is never transferred to a person: its result is a
+structured lead per contact, which agents follow up through callbacks.
+
+Every outbound call is checked against a do-not-call list. A single call of
+either kind can be placed through the API.
+
+### One record per call
+
+A call that a bot answered, handed to a queue and an agent finished is one CDR
+with one transcript and one recording. Recordings go to a filesystem or to any
+S3-compatible store.
+
+### Languages and providers
+
+The interface and the bot both support English and Chinese.
+
+A deployment uses one voice provider for every call, chosen at startup: `qwen`
+or `doubao` inside mainland China, `openai`, `grok` or `gemini` elsewhere, or
+`gateway` for a Realtime gateway of your own, such as
+[cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway).
+A call's language never selects the provider.
+
+A cascaded ASR + LLM + TTS pipeline belongs in such a gateway. It is out of
+scope for this process, permanently.
+
+## Design notes
+
+FreeSWITCH reads its directory and its `mod_callcenter` queues from the
+database, through Lua. The dialplan is static XML and its rules hold no routing
+logic: each one hands the call to a Lua script that looks the answer up in the
+database. Adding an extension, a queue or a number is a database change. The
 switch's own files change only when the routing itself does.
 
-Two design notes worth knowing before reading the code:
+Before reading the code:
 
-* The domain model is Genesys-lineage. A **call** aggregates **parties**; leg
-  events are `PARTY_*`, call-scoped ones are `CALL_*`.
-* Every live call is an actor — one goroutine as its sole mutator, snapshots by
-  mailbox. Nothing in `internal/telephony` locks call state, because there is
-  no shared call state; the AI leg is the exception, holding mutexes over the
-  playback and recording state its own goroutines share.
+* The domain model follows the Genesys lineage. A **call** aggregates
+  **parties**. Leg events are `PARTY_*` and call-scoped events are `CALL_*`.
+* Every live call is an actor: one goroutine is its only mutator, and readers
+  get snapshots through its mailbox. Call state is never shared, so nothing in
+  `internal/telephony` locks it. The AI leg is the exception. It holds mutexes
+  over the playback and recording state that its own goroutines share.
 
 The full design is in [`docs/design/`](docs/design/), starting with
 [the overview](docs/design/00-overview.md).
@@ -128,48 +158,41 @@ The full design is in [`docs/design/`](docs/design/), starting with
 ## Building
 
 ```sh
-make dev-up            # PostgreSQL in Docker
-cd web && npm install && npm run build && cd ..
-make build             # bin/aicc, with the interface embedded
+make dev-up                       # PostgreSQL in Docker
+cd web && npm install && cd ..    # once
+make build                        # bin/aicc, with the web interface embedded
 ./bin/aicc useradd -username admin -password '…' -role ADMIN
 ./bin/aicc
 ```
 
 For frontend work, `make web-dev` runs Vite on 5173 against the API on 8080.
+Before sending a change, run `make test` (Go with `-race`, then the web
+tests), `make lint` and `make api-check`.
 
-```sh
-go test -race ./...    # always -race; it has caught real bugs here
-make lint              # go vet, gofmt, oxlint
-make api-check         # the API contract gate
-```
-
-The HTTP API is spec-first: [`docs/openapi.json`](docs/openapi.json) is the
-single source of truth, and the Go server and the TypeScript client are
-generated from it. Edit the contract, run `make api-generate`, then implement.
-Never the other way round.
+The Go server and the TypeScript client are generated from
+[`docs/openapi.json`](docs/openapi.json), so an API change starts there: edit
+the contract, run `make api-generate`, then implement.
 
 ## Extending it
 
-* **A new voice provider** is a profile, not a client:
+* `openai`, `grok`, `qwen` and `gateway` are profiles of one Realtime client,
+  so a new provider on that protocol is a new profile. `doubao` and `gemini`
+  speak other protocols and each have a client of their own:
   [`docs/provider-extension.md`](docs/provider-extension.md).
-* **A new flow** is a JSON document validated at load — see
-  [`docs/flow-authoring.md`](docs/flow-authoring.md) for how to write one and
-  [`internal/seed/flows/`](internal/seed/flows/) for working bilingual ones.
-* **A new screen** follows the design system in
-  [`web/CLAUDE.md`](web/CLAUDE.md), which is binding rather than advisory.
-* **An integration with another product** is a service behind the flow's
-  backend URL, never code in this tree:
+* A new flow is a JSON document validated at load.
+  [`docs/flow-authoring.md`](docs/flow-authoring.md) explains how to write one,
+  and [`internal/seed/flows/`](internal/seed/flows/) has working bilingual
+  ones.
+* A new screen must follow the design system in
+  [`web/CLAUDE.md`](web/CLAUDE.md).
+* An integration with another product is a separate service behind the flow's
+  backend URL. Its code stays outside this repository:
   [`CONTRIBUTING.md`](CONTRIBUTING.md#integrations-live-outside-the-tree).
 
 ## Status
 
-The human path, the AI path, the product surface and the packaging are built
-and verified against live FreeSWITCH and live providers.
-
-What is deliberately *not* here, and will not be: any cascaded
-ASR + LLM + TTS pipeline inside this process. That composition belongs in a
-separate service speaking the same protocol, such as
-[cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway).
+The human path, the AI path, the web interface and the packaging are built and
+verified against live FreeSWITCH and live providers.
 
 ## License
 
