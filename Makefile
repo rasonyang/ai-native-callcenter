@@ -252,6 +252,14 @@ changelog-test: ## Unit-test scripts/changelog.sh (shellcheck, then scripts/chan
 	shellcheck -s sh scripts/changelog.sh scripts/changelog_test.sh
 	sh scripts/changelog_test.sh
 
+.PHONY: release-notes-test
+release-notes-test: ## Unit-test scripts/release-notes.sh (shellcheck, then scripts/release-notes_test.sh)
+	@command -v shellcheck >/dev/null 2>&1 || { \
+	  echo "release-notes-test: shellcheck is not installed (apt-get install shellcheck, or brew install shellcheck)" >&2; \
+	  exit 1; }
+	shellcheck -s bash scripts/release-notes.sh scripts/release-notes_test.sh
+	bash scripts/release-notes_test.sh
+
 .PHONY: web-lock-fix
 web-lock-fix: ## Point web/package-lock.json back at registry.npmjs.org after an install behind a mirror (#525)
 	scripts/check-web-lockfile.sh --fix
