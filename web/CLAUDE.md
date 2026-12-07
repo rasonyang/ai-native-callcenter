@@ -37,11 +37,19 @@ day, NOT a marketing site.
   `src/test/layout.ts`); a screen that shows typed text gets a layout test.
 - The narrowest desktop viewport is 1024px, which leaves a 739px card beside the
   sidebar once a classic scrollbar takes its 15px (Windows always shows one; the
-  layout tests force it). No page scrolls sideways there. Common and core business tables read
-  in full there with ordinary data. A table that cannot fit without losing
+  layout tests force it). 1024px is the floor a screen must work at, not the
+  width it is designed for: a screen is designed and accepted at 1280px, where
+  common and core business tables read in full with ordinary data. At 1024px
+  two things hold, and breaking either is a defect: no page scrolls sideways,
+  and every control and value stays reachable (nothing overlaps or is cut off
+  with no way to read it). A header or value that wraps, or a cell that
+  truncates with its full value in `title`, at 1024px only is not a defect and
+  gets no issue until a user reports it. A table that cannot fit without losing
   information users need may scroll inside its own card, never the page, and the
   change that does so names the table and the reason. The layout tests' smallest
-  viewport (`VIEWPORTS` in `src/test/layout.ts`) stays 1024×768.
+  viewport (`VIEWPORTS` in `src/test/layout.ts`) stays 1024×768, and the checks
+  that exist stay as they are; a new screen's layout test owes 1024px only the
+  two rules above.
 - Sidebar width 220px, nav item height 32px, icon 16px
 - KPI stat cards: label 12px secondary on top, value 24px semibold below, delta 12px
 - Buttons: h-8 (32px) default, h-9 for primary page actions only
