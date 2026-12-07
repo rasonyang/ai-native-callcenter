@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Cutting a release: two container images under one tag, and three files on
-# the GitHub release of that tag, and that is the release.
+# Cutting a release: two container images under one tag, three files on the
+# GitHub release of that tag and, for a full release, the API reference on this
+# repository's GitHub Pages site, and that is the release.
 #
 #   git tag -a v0.1.0 -m "…" && git push origin v0.1.0
 #
@@ -25,6 +26,20 @@
 # pre-releases, so a pre-release is installed with its own URL
 # (`releases/download/<tag>/install.sh`) or with `--version <tag>`.
 #
+# The api-docs job publishes the API reference of the latest full release at
+# https://rasonyang.dev/ai-native-callcenter/api/, built by
+# `scripts/api-docs.sh` (`make api-docs` renders the same page from the working
+# tree): `api/index.html`, Scalar's reference page, read-only, and beside it
+# `api/openapi.json`, the tag's docs/openapi.json byte for byte. It runs after
+# publish, for a full release only; a pre-release leaves the site as it was.
+# Each deployment replaces the whole site, so it holds that one release's
+# contract and nothing older: there is no per-tag archive. It needs no secret,
+# but two repository settings, made once by hand: Settings → Pages → Source
+# "GitHub Actions", and Settings → Environments → `github-pages` → deployment
+# branches and tags, with the tag rule `v*` (the environment allows only the
+# default branch at first, and refuses a deployment from a tag). Without either
+# the deploy step fails rather than skipping.
+#
 # The `smoke` job gates the GitHub release: it runs scripts/installer-smoke.sh,
 # the stamped installer against these images (--provider none) on amd64 and
 # arm64, and requires `aicc doctor` to pass. The static checks run on pull
@@ -41,7 +56,8 @@
 # build it runs, and a tag that moves cannot be named. A `workflow_dispatch` run
 # builds both images but pushes nothing; it builds the installer bundle under a
 # dry-run tag and uploads it as a workflow artifact, prints the release notes
-# into the job summary, and never creates a release.
+# into the job summary, renders the API reference and uploads it as the
+# `api-docs` artifact, and never creates a release or deploys the site.
 #
 # Credentials: both images go to Docker Hub, so the repository needs
 # `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token with Read & Write,
@@ -306,9 +322,11 @@ jobs:
             fi
           done
 
-  # A dispatch run's installer bundle and release notes: built as a release
-  # would build them, under a tag no release carries, with the bundle kept as a
-  # workflow artifact and the notes printed to the job summary.
+  # A dispatch run's installer bundle, release notes and API reference: built
+  # as a release would build them, the bundle under a tag no release carries,
+  # with the bundle kept as a workflow artifact, the notes printed to the job
+  # summary, and the reference kept as the `api-docs` artifact
+  # (api/index.html, api/openapi.json) and deployed nowhere.
   bundle-dry-run:
     name: bundle-dry-run
     needs: [deploy-tags]
@@ -340,6 +358,19 @@ jobs:
         with:
           name: installer-bundle
           path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Render the API reference
+        run: scripts/api-docs.sh "${RUNNER_TEMP}/api-docs"
+
+      # The site directory, not its api/ directory: the artifact keeps paths
+      # relative to the directory uploaded, so it holds api/index.html and
+      # api/openapi.json as the site serves them.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: api-docs
+          path: ${{ runner.temp }}/api-docs
           if-no-files-found: error
           retention-days: 7
 
@@ -397,8 +428,9 @@ jobs:
           scripts/release-bundle.sh "${GITHUB_REF_NAME}" "${RUNNER_TEMP}/assets"
           (cd "${RUNNER_TEMP}/assets" && sha256sum -c checksums.txt)
 
-      # The release is the two images, which the notes name, and the three
-      # installer files attached here.
+      # The GitHub release is the two images, which the notes name, and the
+      # three installer files attached here; api-docs then publishes a full
+      # release's API reference.
       - uses: softprops/action-gh-release@v3
         with:
           name: ${{ github.ref_name }}
@@ -411,3 +443,36 @@ jobs:
           fail_on_unmatched_files: true
           # A hyphen in the tag is a pre-release: v0.1.0-rc.1, v0.2.0-beta.2.
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # The API reference of a full release on this repository's GitHub Pages
+  # site, https://rasonyang.dev/ai-native-callcenter/api/, once the release is
+  # out. A pre-release skips it and leaves the site as it was. The deployment
+  # replaces the whole site. The Pages and OIDC permissions are this job's
+  # alone; the repository settings it needs are in the header.
+  api-docs:
+    name: api-docs
+    needs: [publish]
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    # Job-level permissions replace the workflow's: contents: read is the
+    # checkout's.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      # page_url is the site's root, which has no page; it ends in a slash.
+      url: ${{ steps.deployment.outputs.page_url }}api/
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Render the API reference
+        run: scripts/api-docs.sh "${RUNNER_TEMP}/api-docs"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/api-docs
+
+      - id: deployment
+        uses: actions/deploy-pages@v5
