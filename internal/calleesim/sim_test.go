@@ -797,11 +797,9 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sent := make(chan int, 1)
-	go func() {
-		sent <- uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
-	}()
-	framesSent := <-sent
+	// Sent on the test's goroutine: remoteRTP fails the test, which only the
+	// test's own goroutine may do, and the send is awaited at once anyway.
+	framesSent := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
 	var rec DialogRecord
 	eventually(t, "the first audible frame", func() bool {
 		rec = only(t, sim.Report())
@@ -818,12 +816,11 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 	// load, so wait for the frames to drain before judging how many arrived
 	// (#566). A receiver that really drops frames never reaches the count.
 	want := framesSent * 4 / 5
-	eventually(t, "most of the sent frames to be counted", func() bool {
+	if !within(5*time.Second, func() bool {
 		rec = only(t, sim.Report())
 		return rec.Downlink.Frames >= want
-	})
-	if rec.Downlink.Frames < want {
-		t.Fatalf("frames = %d, want most of the %d sent", rec.Downlink.Frames, framesSent)
+	}) {
+		t.Fatalf("frames = %d counted after a 5 s drain, want at least %d of the %d sent", rec.Downlink.Frames, want, framesSent)
 	}
 	var silent, loud int
 	var lastSilentStart, firstLoudStart = -1, -1
@@ -1023,6 +1020,11 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 		}
 		return loud >= 10
 	})
+	// The send loop stamps the first frame before it writes it, so a frame
+	// heard means the stamp is there.
+	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs == nil {
+		t.Error("the WAV was heard, but the record does not say when its first frame was sent")
+	}
 	time.Sleep(600 * time.Millisecond)
 	frames := uac.uplinkFrames()
 	loud, quietTail := 0, 0
@@ -1039,6 +1041,22 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 	}
 	if quietTail < 5 {
 		t.Errorf("only %d quiet frames after the file ended", quietTail)
+	}
+}
+
+// The RTP session's own silent padding is not the uplink's first frame: a
+// SILENCE uplink sends frames all call long and never records one as sent.
+func TestASilentUplinkRecordsNoFirstFrameSent(t *testing.T) {
+	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{}}}), nil)
+	uac := newUAC(t, loopback, sim.Addr(), "1")
+	uac.invite()
+	uac.waitFinal()
+	// Ten padding frames heard: the send loop has written them, and would
+	// have stamped one had it counted padding.
+	eventually(t, "the session's silent frames", func() bool { return len(uac.uplinkFrames()) >= 10 })
+	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs != nil {
+		t.Errorf("a SILENCE uplink recorded a first frame sent %.1f ms after the INVITE; only padding was sent",
+			*rec.UplinkFirstFrameSentAfterInviteMs)
 	}
 }
 

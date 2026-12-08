@@ -85,10 +85,10 @@ type DialogRecord struct {
 	UplinkStartedAfterInviteMs *float64 `json:"uplinkStartedAfterInviteMs,omitempty"`
 	// UplinkFirstFrameSentAfterInviteMs is when the first frame of the
 	// behaviour's uplink was sent (a TONE's or WAV's first frame, a BURSTS
-	// uplink's first burst), on the monotonic clock: stamped by the RTP send
-	// loop on the tick that writes it, so it is when the callee's audio left.
-	// Absent when none was sent, as for a SILENCE uplink, whose silent frames
-	// the RTP session sends by itself.
+	// uplink's first burst), on the monotonic clock: the time the RTP send
+	// loop's tick that sends it took just before its socket write, so it is
+	// when the callee's audio left. Absent when none was sent, as for a
+	// SILENCE uplink, whose silent frames the RTP session sends by itself.
 	UplinkFirstFrameSentAfterInviteMs *float64 `json:"uplinkFirstFrameSentAfterInviteMs,omitempty"`
 	Downlink                          Downlink `json:"downlink"`
 }
@@ -184,10 +184,6 @@ func (r *DialogRecord) snapshot() DialogRecord {
 	if r.UplinkStartedAfterInviteMs != nil {
 		v := *r.UplinkStartedAfterInviteMs
 		out.UplinkStartedAfterInviteMs = &v
-	}
-	if r.UplinkFirstFrameSentAfterInviteMs != nil {
-		v := *r.UplinkFirstFrameSentAfterInviteMs
-		out.UplinkFirstFrameSentAfterInviteMs = &v
 	}
 	if r.Final != nil {
 		f := *r.Final
