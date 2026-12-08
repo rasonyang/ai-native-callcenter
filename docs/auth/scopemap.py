@@ -172,9 +172,9 @@ OPS = {
     "createDncNumber":          (["dnc:write"], S, True),
     "deleteDncNumber":          (["dnc:write"], S, True),
 
-    # Test numbers: exempt from the cross-campaign frequency window, a
-    # protection that exists for customers, so the same floor as the
-    # do-not-call list.
+    # Test numbers: exempt from the cross-campaign frequency window and the
+    # daily dial cap, protections that exist for customers, so the same floor
+    # as the do-not-call list.
     "listTestNumbers":          (["testnumbers:read"], S, True),
     "createTestNumber":         (["testnumbers:write"], S, True),
     "deleteTestNumber":         (["testnumbers:write"], S, True),

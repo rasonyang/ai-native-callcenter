@@ -157,12 +157,18 @@ WHERE c.id = sqlc.arg('contact_id')
       - make_interval(secs => sqlc.arg('frequency_sec')::float8)
   AND NOT EXISTS (SELECT 1 FROM test_numbers t WHERE t.number_e164 = c.number_e164);
 
--- A number was put on the list of test numbers: the contacts of RUNNING
--- campaigns that the frequency window or the daily dial cap deferred
--- (is_frequency_held and is_daily_cap_held, set only by those holds' own
--- deferral) are due again. A contact waiting on its campaign's retry policy
--- carries no mark and keeps its time, as does one being dialled. retry_at is
--- not written.
+-- A number was put on the list of test numbers (also run when the dialer
+-- starts and when a campaign starts or resumes): every ACTIVE contact of a
+-- RUNNING campaign whose number is listed and that the frequency window or the
+-- daily dial cap deferred (is_frequency_held or is_daily_cap_held, set only by
+-- those holds' own deferral) is due now, the moment of the listing, not at its
+-- retry time. That is intended: the list is for ringing a test phone at once,
+-- and the daily cap may have deferred the contact before its retry time came
+-- (the early deferral in the dialer's account), so now can be earlier than its
+-- retry_at; admission still judges the calling window. retry_at is not
+-- written. A contact no hold deferred (one waiting out its retry interval)
+-- carries no mark and keeps its time; so does a held contact whose number is
+-- being dialled, until the next re-arm or the end of its hold.
 -- name: RearmHeldContacts :execrows
 UPDATE campaign_contacts c
 SET next_attempt_at = sqlc.arg('now')::timestamptz, is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
