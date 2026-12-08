@@ -93,7 +93,7 @@ e2e-capacity: ## Run the capacity scenarios (bot-slot overflow, DID line limit) 
 	deploy/e2e/e2e.sh capacity
 
 .PHONY: e2e-frequency
-e2e-frequency: ## Run the test-number case (two campaigns in a row on a listed number) in an application start with a 24 h frequency window
+e2e-frequency: ## Run the test-number case (two campaigns in a row on a listed number, then a hold's release reported from the first read) in an application start with a 24 h frequency window
 	deploy/e2e/e2e.sh frequency
 
 .PHONY: e2e-dailycap

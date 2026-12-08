@@ -12,7 +12,7 @@ make e2e-up        # fresh database, application built from the working tree
 make e2e-smoke     # one AI outbound call; checks the callee's record, the CDR, the webhook and the event stream
 make e2e-campaign  # two campaigns (US, CN): answered and unanswered outcomes, SIP probes, run-wide invariants
 make e2e-capacity  # bot-slot overflow (K1), the DID outbound line limit (K2) and a refused bot leg (K3), each in its own application start
-make e2e-frequency # the list of test numbers: two campaigns in a row on a listed number, with a 24 h frequency window
+make e2e-frequency # the list of test numbers: two campaigns in a row on a listed number, with a 24 h frequency window; then the hold's release reported from the first read
 make e2e-dailycap  # the daily dial cap: one number dialled to the cap of 3 and no further
 make e2e-refusedrun # a carrier that refuses the first numbers with a 404: the campaign pauses as CARRIER_REFUSED_NUMBERS, the refused numbers are dialled again on resume
 make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_ANSWER, ringSec, the retry interval (own campaign, 2 h interval)
@@ -581,7 +581,9 @@ assertion and every call) and `capacity.md` (the tables, also printed by
 
 `make e2e-frequency` (issue #578, `internal/e2e/frequency*.go`) checks that the
 list of test numbers (`POST /test-numbers`) exempts a number from the
-cross-campaign frequency window. The environment runs with
+cross-campaign frequency window, and (issue #593, step 4) that a campaign the
+window holds reports the hold's release as `nextDialAt` from its first read,
+also for a contact whose own retry time comes first. The environment runs with
 `AICC_CAMPAIGN_FREQUENCY_WINDOW=0` so repeat runs are not held, so
 `e2e.sh frequency` recreates the application with `E2E_CAMPAIGN_FREQUENCY_WINDOW=24h`
 (the compose overlay's variable, empty by default), runs the case, and recreates
@@ -592,7 +594,7 @@ for 24 h, so running the case a second time needs a fresh environment
 (`make e2e-down`, `make e2e-up`); the driver deletes its entries from the list
 before and after, and a repeat run fails at campaign A with a timeout.
 
-Two numbers of the US range, dedicated to this case (`+1 202 555 0181` as N1,
+Two numbers of the US range, dedicated to steps 1 to 3 (`+1 202 555 0181` as N1,
 `0182` as N2), each answered with 200 and hung up by the callee after 3 s. They
 are in `scenario.json` and, generated from it, in the other two forms, with two
 behaviours each (A's call and B's), so the case runs in every dial form.
@@ -606,10 +608,29 @@ behaviours each (A's call and B's), so the case runs in every dial form.
    simulator has seen one INVITE for N1 and two for N2.
 3. N1 goes on the list. B dials it within 60 s (`isTestNumber=true`) and
    completes.
+4. The hold on a contact whose own retry time comes first (#593), on a third
+   number, `+1 202 555 0183` (N3), that A and B never dial, in two more
+   campaigns. C (N3, `BUSY` retried after an hour, `maxAttempts` 2) dials N3
+   and the callee answers 486: C's contact is due again an hour after the
+   call. N3 goes on the list, D (N3) dials it (200, hung up after 3 s,
+   `isTestNumber=true`, touched) and completes, and N3 comes off the list.
+   From then on D's touch holds C's contact until D's start plus the window,
+   long after C's own retry time. On C's first read with activity
+   `WAITING_FREQUENCY`, its `nextDialAt`, and then its N3 contact's
+   `nextAttemptAt` and `frequencyHoldEndsAt`, equal the start of D's attempt
+   plus the window (2 s of slack): never C's own retry time, at which the
+   dialer would only move the contact on. C has made one attempt and the
+   simulator has seen two INVITEs for N3. Every time compared is the
+   dialer's (D's attempt start, and the times computed from it), so no clock
+   of another process is read; the hour of C's interval keeps its own retry
+   time far ahead of the read. The dialer looks again at C within its 60 s
+   safety scan of taking N3 off the list (a removal does not wake it), inside
+   the 90 s wait.
 
 The report is `frequency-<time>/report.json` (the assertions, a timeline and
-both campaigns' attempts). Without the entry of step 3 the second dial would
-come a window later; step 2 is that control.
+the attempts of the four campaigns). Without the entry of step 3 the second
+dial would come a window later; step 2 is that control. Step 4's N3 has two
+behaviours in the scenario (the 486 to C, the 200 to D), in every dial form.
 
 ## The daily dial cap
 
@@ -849,7 +870,7 @@ mock's counts moved, and, per call, its length and the leads read.
 | `capacity-<time>/K1/`, `K2/`, `K3/` | each capacity scenario's `report.json` and `capacity.md` (K3's with the switch log's lines) |
 | `dailycap-<time>/report.json` | the daily dial cap case: the zone, the timeline, every assertion, the contact and campaign at the cap and after the quiet period |
 | `refusedrun-<time>/report.json` | the carrier-refusal breaker case: the timeline, every assertion, the campaign, contacts and attempts at the pause and at the end, the simulator's dialogs |
-| `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and both campaigns' attempts |
+| `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and the attempts of the four campaigns |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
 | `assistant-<time>/report.json` | the call-assistant case: the timeline, every assertion, the attempts, contacts, CDRs and dialogs, the counters' movement, and per call its length and the leads read during it |
