@@ -2178,3 +2178,15 @@ Every line turn was logged as the flow's own words and judged by neither watch (
 - What a leaked direction left in the history does to later turns.
 
 Long term, #382 (render the fixed line in the call's voice and play it) is the only path that does not depend on the model at all.
+
+## W-Q23: the response asked for the opening was a tool call and nothing else (#733, 2026-11-26)
+
+**W-Q23 — asked for the opening line (its say-exactly direction in the conversation), flash answered with one `record_lead` call (`intent=NONE`, a note saying the customer had not responded) and no words or audio.** Seen once in six answered calls of the #623 live round (dev stack, zh, a campaign call on a flow that listens first, `record_lead` among the entry phase's tools); the tool-talk gate judged nothing on that call. The call ran and wrote a lead before the callee had heard anything. Its result asked for a turn 27 ms later, on a conversation W-Q11 had already emptied of the opening's direction, and was refused with W-Q21's text; nothing asked for the opening again, and the callee heard silence until their own second "喂" drew a line of the model's own, not the flow's opening.
+
+**What the platform does now** (design 02 section 6, `aicall/opening_calls.go`). A call the opening's own response makes before any of it is audible waits for the response's end; if nothing of the response was audible, it is not run, whatever the tool, and is answered with a refusal (`Runtime.RefuseWhileOpening`) without asking for a turn (`SendToolResultQuietly`: a `function_call_output` item, no `response.create`), then the opening is asked for as a line. On an emptied conversation that line carries its direction as a caller message (W-Q21's delivery), so the request is not the refused shape. Checked against the fake only (`TestAToolOnlyOpeningAnsweredQuietlyIsThenSaidAsALineWithItsDirection`).
+
+**NOT MEASURED.**
+
+- How often flash answers the opening's request with a call alone: one call in six is a count, not a rate.
+- The change on a live call: no live round was run. It cannot be provoked on demand.
+- Whether the quiet refusal in the conversation changes how the opening, said after it, is worded.

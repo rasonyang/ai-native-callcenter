@@ -272,3 +272,30 @@ func TestTheRefusalForAnOfferNeverHeardClosesTheCall(t *testing.T) {
 		}
 	}
 }
+
+// #733: a tool call the opening's own response made before any of it was
+// heard is refused as a conversation that tells the model the caller has heard
+// nothing yet and to go on as the phase instructs once they have. Its reason is the way on: no hint.
+func TestTheRefusalOfAnOpeningsOwnCallSendsTheModelBackToItsPhase(t *testing.T) {
+	t.Parallel()
+	for lang, want := range map[string][]string{
+		LangEN: {"record_lead was not carried out", "has not heard anything", "go on as the current phase instructs"},
+		LangZH: {"没有执行 record_lead", "还没有听到", "按当前环节的要求继续"},
+	} {
+		r, logs := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
+		started := logs.String()
+		output := r.RefuseWhileOpening("record_lead")
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || got["hint"] != nil {
+			t.Errorf("%s: %s, want ok 0 and no hint", lang, output)
+		}
+		for _, phrase := range want {
+			if !strings.Contains(asString(got["error"]), phrase) {
+				t.Errorf("%s: %s lacks %q", lang, output, phrase)
+			}
+		}
+		if got := strings.TrimPrefix(logs.String(), started); got != "" {
+			t.Errorf("%s: the refusal logged %q; the caller logs the decision", lang, got)
+		}
+	}
+}

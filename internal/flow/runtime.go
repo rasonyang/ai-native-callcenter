@@ -733,6 +733,27 @@ func (r *Runtime) RefuseAsUnheardOpening(name string) string {
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
 
+// RefuseWhileOpening is the answer to a tool call made by the response that was
+// to say the opening, when nothing of that response was heard (#733): the call
+// has only begun, the caller has heard nothing yet, and nothing they said can
+// have called for the tool. A refusal as a conversation, ok=0, carrying no
+// hint: the reason is the way on, and the phase's instruction is the standing
+// one. It names no condition of its own for calling the tool later: a phase
+// may order a lookup whatever the caller says (field_service_appointment). It is read without a turn of its own where the provider allows it, and
+// the opening is said after it when it can be, so it does not say whether the
+// opening follows. It runs nothing and logs nothing; the caller logs the
+// decision.
+func (r *Runtime) RefuseWhileOpening(name string) string {
+	reason := "the call has only just begun and the caller has not heard anything from you yet, so " + name +
+		" was not carried out. Once the caller has heard you, go on as the current phase instructs, and call " + name +
+		" then if it still applies"
+	if r.engine.Lang() == LangZH {
+		reason = "通话刚开始,来电者还没有听到你说的任何话,所以没有执行 " + name +
+			"。等来电者听到你的话之后,按当前环节的要求继续,届时如仍适用再调用 " + name
+	}
+	return Failed(reason, "").asToolOutput()
+}
+
 // RefuseWhileAnswering is the answer to a hangup made in a response that was
 // answering the caller (#484): a refusal as a conversation, with ok=0 and a
 // reason that tells the model the call goes on, not to repeat its answer, and

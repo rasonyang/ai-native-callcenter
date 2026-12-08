@@ -677,8 +677,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// still waiting, or one drive never saw, is counted.
 	var assistant assistantEnding
 	defer o.onCallEndedForAssistant(ctx, &assistant, session, actions, log)
-	// opening is an opening that played nothing while the call listened for
-	// the callee, owed until it stops (#857, nothing_played.go).
+	// opening is what an opening that played nothing left owed: its replay,
+	// and the answers to its own calls, which were not run, while the call
+	// listens for the callee (#857, nothing_played.go), and those calls while
+	// its response has not ended (#733, opening_calls.go).
 	var opening owedOpening
 	defer opening.onCallEnded(log)
 	events := session.Events()
@@ -741,9 +743,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 
 		case <-opening.due:
 			// The call has stopped listening: the opening that played nothing
-			// meanwhile is judged again, as at its TURN_DONE.
+			// meanwhile is judged again, as at its TURN_DONE, and its calls'
+			// refusals go first.
 			opening.due = nil
-			o.sayUnplayedOpening(opening.turn, &opening, session, runtime, actions, log)
+			o.settleOpening(&opening, session, runtime, actions, recorder, log)
 			continue
 
 		case event, ok := <-events:
@@ -837,7 +840,13 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					batch.isOpen = true
 					runtime.BeginToolBatch()
 				}
-				o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
+				if event.isOpeningCall {
+					// The opening's own response, nothing of it heard yet: its
+					// end decides whether the call runs (#733).
+					opening.holdOpeningCall(event, log)
+				} else {
+					o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
+				}
 
 			case EventTypeNoInput:
 				if actions.isSettlingHandover() {
@@ -877,8 +886,16 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// response's TURN_DONE, which came first.
 					continue
 				}
-				if event.isOpeningUnplayed {
-					o.sayUnplayedOpening(event.Turn, &opening, session, runtime, actions, log)
+				// The opening's own calls first (#733): run if its response was
+				// heard after all, refused if not. Then an opening that played
+				// nothing is said again, after the refusals (nothing_played.go).
+				openingRefusals := o.settleOpeningCalls(ctx, &opening, event, &batch, &guard, session,
+					runtime, actions, recorder, log)
+				if event.isOpeningUnplayed || event.isOpeningDropped || openingRefusals > 0 {
+					opening.turn = event.Turn
+					opening.isUnplayed = opening.isUnplayed || event.isOpeningUnplayed
+					opening.isDropped = opening.isDropped || event.isOpeningDropped
+					o.settleOpening(&opening, session, runtime, actions, recorder, log)
 				}
 				guard.onTurnDone(event.Turn)
 				reportClaims(event.Turn, claims.onTurnDone(event.Turn,
@@ -914,6 +931,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						guard.onRefusalAnsweredQuietly(event.Turn, runtime.Engine().NodeID(),
 							event.soFar.text, isCut, log)
 					}
+				} else if openingRefusals > 0 && session.CanAnswerQuietly() {
+					// The opening's own calls are answered without a turn
+					// (opening_calls.go): no reply to them is coming.
+					claims.onToolReplyNotComing()
+					runtime.OnToolReplyNotComing()
 				}
 
 			case EventTypeBargeIn:
@@ -2380,37 +2402,6 @@ func (o *Orchestrator) openingReplayRefusal(session *Session, runtime *flow.Runt
 		return replayBudgetSpent
 	}
 	return replayNotRefused
-}
-
-// sayUnplayedOpening says the opening once more when its turn played nothing
-// (nothing_played.go, #798): the caller has heard none of it and nothing else
-// would say it. On the same terms as the replays of #610: only while the call
-// is still in its entry phase, no ending is armed or under way, the call has
-// not been recognised as a call assistant, and the opening has not been said
-// again (the session's budget). A replay that plays nothing too is not said
-// again: the dead-air watch takes over.
-//
-// A call that still listens for the callee (#594) asks nothing of the model,
-// so the replay is owed until it stops (owed): drive calls this again then, and
-// the terms are judged again (#857). Each refusal writes one line with its
-// reason.
-func (o *Orchestrator) sayUnplayedOpening(turn int, owed *owedOpening, session *Session, runtime *flow.Runtime,
-	actions *callActions, log *slog.Logger) {
-
-	refusal := o.openingReplayRefusal(session, runtime, actions, 1)
-	if refusal == replayNotRefused {
-		if until := session.listeningUntil(); until != nil {
-			owed.turn, owed.due = turn, until
-			log.Info("the opening played nothing; it is owed until the call stops listening for the callee",
-				"turn", turn)
-			return
-		}
-		refusal = session.SayUnplayedOpeningAgain(turn)
-	}
-	if refusal != replayNotRefused {
-		log.Info(unplayedOpeningRefused, "turn", turn, "reason", string(refusal),
-			"node", runtime.Engine().NodeID())
-	}
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,

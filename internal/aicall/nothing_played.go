@@ -5,6 +5,7 @@ package aicall
 import (
 	"log/slog"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
 
@@ -27,7 +28,9 @@ import (
 // as the flush's bump. A turn that begins, or caller speech, makes it stale.
 //
 // An opening of which nothing was played (no audible frame queued or sent, by
-// the test of unheard_turn.go) is said again once (SayUnplayedOpeningAgain).
+// the test of unheard_turn.go) is said again once (SayUnplayedOpeningAgain),
+// one whose response made only tool calls included: those calls are not run,
+// and their refusals are answered before the line (opening_calls.go, #733).
 //
 // On a call that listens first (#594) the opening's TURN_DONE is released at
 // the end of the wait for the callee's greeting, while the uplink still
@@ -79,12 +82,13 @@ func (c *callerTurns) hasOpenUtterance() bool {
 
 // isOpeningUnplayedLocked reports whether the turn in progress, ending now, is
 // the opening or its replay and nothing of it was played: no audible frame was
-// queued or sent (turnPlayedLocked, turnAudibleSeq), the caller did not speak
-// or key over it (a cut by the caller is #610's), it made no tool call (the
-// tool's result answers it) and it was not muted. The caller holds mu.
+// queued or sent (isTurnInaudibleLocked), the caller did not speak or key over
+// it (a cut by the caller is #610's), no tool call it made ran (the tool's
+// result answers it; the calls of a turn nothing of which was audible are not
+// run, #733) and it was not muted. The caller holds mu.
 func (s *Session) isOpeningUnplayedLocked() bool {
-	return s.isOpeningTurnLocked(s.turnSeq) && s.mutedTurn != s.turnSeq && s.turnToolCalls == 0 &&
-		!s.turnCallerActed && !s.turnPlayedLocked() && s.turnAudibleSeq == 0
+	return s.isOpeningTurnLocked(s.turnSeq) && s.mutedTurn != s.turnSeq &&
+		(s.turnToolCalls == 0 || s.isOpeningCallHeld) && !s.turnCallerActed && s.isTurnInaudibleLocked()
 }
 
 // replayRefusal is why the opening is not said again, as the line that
@@ -115,7 +119,8 @@ const unplayedOpeningRefused = "the opening played nothing, but it is not said a
 // SayUnplayedOpeningAgain says the opening once more, on the call's one
 // replay of it, when its turn played nothing. The orchestrator has judged that
 // the flow is still in the entry phase, no ending is armed or under way and the
-// call no longer listens for the callee (sayUnplayedOpening). It reports why
+// call no longer listens for the callee, and has answered the opening's own
+// calls (settleOpening). It reports why
 // the line is not on its way, empty when it is: the call has no opening
 // (NO_OPENING) or is over (CALL_ENDED), still listens (LISTENING: nothing is
 // asked of the model then; the orchestrator owes the line until it stops), an
@@ -150,20 +155,94 @@ func (s *Session) SayUnplayedOpeningAgain(turn int) replayRefusal {
 	return replayNotRefused
 }
 
-// owedOpening is an opening that played nothing while the call still listened
-// for the callee (#857), drive's own: from the TURN_DONE that found it until
-// the call stops listening, when due closes (Session.listeningUntil) and the
-// replay is judged again. due is nil when nothing is owed.
+// owedOpening is what an opening that played nothing leaves the orchestrator
+// to do, drive's own: the answers to the calls its response made, which were
+// not run (refusals, #733, opening_calls.go), then its replay, on the #798
+// path (isUnplayed) or as a turn dropped as tool talk (isDropped,
+// Session.sayDroppedOpeningAgain). turn is the opening's turn. All of it is
+// settled at the turn's TURN_DONE (settleOpening) unless the call still
+// listens for the callee (#857): then it is owed until due closes
+// (Session.listeningUntil) and settled then. due is nil when nothing is owed.
+// held are the calls of the opening's own response still waiting for its end
+// (opening_calls.go), which decides whether they run.
 type owedOpening struct {
-	turn int
-	due  <-chan struct{}
+	turn                  int
+	due                   <-chan struct{}
+	isUnplayed, isDropped bool
+	refusals              []heldAnswer
+	held                  []Event
 }
 
 // onCallEnded writes the refusal of an opening still owed when the call ends:
 // the call ended before it stopped listening, and the line was never asked for.
 func (w *owedOpening) onCallEnded(log *slog.Logger) {
-	if w.due != nil {
+	if w.due != nil && (w.isUnplayed || w.isDropped) {
 		log.Info(unplayedOpeningRefused, "turn", w.turn, "reason", string(replayCallEnded))
+	}
+}
+
+// unplayedOpeningOwedLine is the line that owes the replay of an opening that
+// played nothing until the call stops listening for the callee.
+const unplayedOpeningOwedLine = "the opening played nothing; it is owed until the call stops listening for the callee"
+
+// settleOpening does what an opening that played nothing left owed (w): the
+// answers to its own calls first, then its replay. The replay of #798
+// (isUnplayed) is said once more only while the flow is still in its entry
+// phase, no ending is armed or under way, the call has not been recognised as
+// a call assistant, and the opening has not been said again (the session's
+// budget, Session.SayUnplayedOpeningAgain); the replay of a dropped turn
+// (isDropped) on the session's own terms (Session.sayDroppedOpeningAgain). A
+// replay that plays nothing too is not said again: the dead-air watch takes
+// over.
+//
+// A call that still listens for the callee (#594) asks nothing of the model
+// and sends it nothing, a tool's answer included, so everything is owed until
+// it stops (w.due): drive calls this again then, and the replay's terms are
+// judged again (#857). The terms are judged first, so a replay refused while
+// the call listens is refused at once. The answers go before the line: the
+// line is said with them in the conversation, and on a provider that refuses a
+// line while a call waits for its answer (gemini) it could not be said at all.
+// Each refusal of the replay writes one line with its reason.
+func (o *Orchestrator) settleOpening(w *owedOpening, session *Session, runtime *flow.Runtime,
+	actions *callActions, recorder *callRecorder, log *slog.Logger) {
+
+	if w.isUnplayed {
+		if refusal := o.openingReplayRefusal(session, runtime, actions, 1); refusal != replayNotRefused {
+			log.Info(unplayedOpeningRefused, "turn", w.turn, "reason", string(refusal),
+				"node", runtime.Engine().NodeID())
+			w.isUnplayed = false
+		}
+	}
+	if !w.isUnplayed && !w.isDropped && len(w.refusals) == 0 {
+		w.due = nil
+		return
+	}
+	if until := session.listeningUntil(); until != nil {
+		if w.due == nil {
+			if w.isUnplayed || w.isDropped {
+				log.Info(unplayedOpeningOwedLine, "turn", w.turn, "isDropped", w.isDropped)
+			}
+			if len(w.refusals) > 0 {
+				log.Info("the answers to the opening's own calls wait until the call stops listening for the callee",
+					"turn", w.turn, "calls", len(w.refusals))
+			}
+		}
+		w.due = until
+		return
+	}
+	w.due = nil
+	o.answerOpeningCalls(w.refusals, session, recorder, log)
+	w.refusals = nil
+	if w.isUnplayed {
+		w.isUnplayed = false
+		if refusal := session.SayUnplayedOpeningAgain(w.turn); refusal != replayNotRefused {
+			log.Info(unplayedOpeningRefused, "turn", w.turn, "reason", string(refusal),
+				"node", runtime.Engine().NodeID())
+		}
+	}
+	if w.isDropped {
+		w.isDropped = false
+		session.sayDroppedOpeningAgain(w.turn)
 	}
 }
 

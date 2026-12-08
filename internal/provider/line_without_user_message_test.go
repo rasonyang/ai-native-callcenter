@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,61 @@ func TestALineOnAConversationWithNoCallerMessageCarriesItsDirectionAndTakesItOut
 	}
 	f.awaitMessages("response.create", 3)
 	f.awaitMessages("conversation.item.create", 3)
+}
+
+// #733: the opening's response is one tool call and nothing else. The
+// application does not run the call: it answers it without asking for a turn
+// (the answer would bring a turn of the model's own ahead of the opening), and
+// then asks for the opening as a line. The answer asks for nothing, and the
+// line, on a conversation that holds no caller message, carries its direction
+// there, so qwen takes the request.
+func TestAToolOnlyOpeningAnsweredQuietlyIsThenSaidAsALineWithItsDirection(t *testing.T) {
+	const opening = "您好，我是测试助手，请问您方便吗？"
+	f := newFakeProvider(t, announceItems)
+	session := testSession(t, f, QwenProfile())
+	cfg := qwenConfig()
+	cfg.OpeningText = opening
+	cfg.Tools = append(cfg.Tools, ToolSpec{Name: "record_lead", Description: "Record the lead.",
+		Parameters: json.RawMessage(`{"type":"object","properties":{"intent":{"type":"string"}}}`)})
+	if err := session.Start(t.Context(), cfg); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	awaitEvent(t, session, EventTypeSessionReady)
+	awaitDirectionNamed(t, session)
+	f.awaitMessages("response.create", 1)
+	f.send(map[string]any{"type": "response.created"})
+	awaitEvent(t, session, EventTypeResponseStarted)
+	const callID, itemID = "call_1", "item_call_1"
+	f.send(map[string]any{"type": "response.output_item.added",
+		"item": map[string]any{"id": itemID, "type": "function_call", "call_id": callID}})
+	f.send(map[string]any{"type": "response.function_call_arguments.done",
+		"item_id": itemID, "call_id": callID, "name": "record_lead", "arguments": `{"intent":"NONE"}`})
+	f.send(map[string]any{"type": "response.done", "response": map[string]any{"status": statusCompleted,
+		"output": []any{map[string]any{"id": itemID, "type": "function_call", "call_id": callID}}}})
+	if call := awaitEvent(t, session, EventTypeToolCall); call.ToolCallID != callID {
+		t.Fatalf("the opening's call was handed out as %q, want %q", call.ToolCallID, callID)
+	}
+	awaitEvent(t, session, EventTypeResponseDone)
+	// The opening's direction is taken out as its turn ends: the conversation
+	// holds no caller message.
+	f.awaitMessages("conversation.item.delete", 1)
+
+	if err := session.SendToolResultQuietly(callID, `{"ok":"0","error":"not carried out"}`); err != nil {
+		t.Fatalf("send quietly: %v", err)
+	}
+	awaitOutputs(t, f, 1)
+	f.awaitMessages("response.create", 1)
+
+	if err := session.SpeakText(opening, false); err != nil {
+		t.Fatalf("speak: %v", err)
+	}
+	requests := f.awaitMessages("response.create", 2)
+	items := f.messagesOfType("conversation.item.create")
+	if len(items) != 3 {
+		t.Fatalf("the client sent %d items, want the opening's direction, the call's answer and the line's direction",
+			len(items))
+	}
+	assertLineIsAlsoInTheConversation(t, f, items, requests, opening)
 }
 
 func TestALineAfterTheCalleeSpokeIsPutInTheConversationForItsTurnOnly(t *testing.T) {

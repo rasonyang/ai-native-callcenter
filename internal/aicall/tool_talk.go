@@ -127,7 +127,7 @@ type toolTalkSettled struct {
 	// isDropped says the gate dropped audio it held at the response's end.
 	isDropped bool
 	// isOpening and toolCalls decide whether a dropped turn's opening line is
-	// said again (sayDroppedOpeningAgain).
+	// said again, and by whom (endResponse, sayDroppedOpeningAgain).
 	isOpening bool
 	toolCalls int
 }
@@ -833,18 +833,21 @@ func (s *Session) reportToolTalk(r toolTalkSettled) {
 }
 
 // sayDroppedOpeningAgain says the opening line again when the turn the gate
-// dropped was the opening or its replay and made no tool call: the caller has
-// heard none of it, and nothing else would say it. A first opening dropped
-// unheard was never cut, so nothing owes it; a replay spent the owed opening,
-// and its share of the replay budget (openingReplays), when it was asked for.
-// This line is said outside that budget and spends none of it: it stands in
-// for a turn nobody heard. Once per call, and not over an armed ending or a
-// closed call. A turn that made a tool call is answered by the tool's result
-// instead, and the dead-air watch takes any other.
-func (s *Session) sayDroppedOpeningAgain(r toolTalkSettled) {
+// dropped (turn) was the opening or its replay: the caller has heard none of
+// it, and nothing else would say it. A first opening dropped unheard was never
+// cut, so nothing owes it; a replay spent the owed opening, and its share of
+// the replay budget (openingReplays), when it was asked for. This line is said
+// outside that budget and spends none of it: it stands in for a turn nobody
+// heard. Once per call, and not over an armed ending or a closed call. The
+// caller has judged the turn (endResponse): a dropped turn that made a tool
+// call that ran is answered by the tool's result instead, and is not said
+// again; one whose calls were not run (#733, opening_calls.go) is, by the
+// orchestrator once their answers have gone, as is any on a call still
+// listening for the callee, which asks nothing of the model until it stops
+// (Orchestrator.settleOpening). The dead-air watch takes any other turn.
+func (s *Session) sayDroppedOpeningAgain(turn int) {
 	text := s.cfg.Session.OpeningText
-	if !r.isOpening || r.toolCalls > 0 || text == "" || s.isClosed() ||
-		(s.cfg.IsEndingArmed != nil && s.cfg.IsEndingArmed()) {
+	if text == "" || s.isClosed() || (s.cfg.IsEndingArmed != nil && s.cfg.IsEndingArmed()) {
 		return
 	}
 	s.mu.Lock()
@@ -852,9 +855,9 @@ func (s *Session) sayDroppedOpeningAgain(r toolTalkSettled) {
 	s.talk.isOpeningResaid = true
 	s.mu.Unlock()
 	if isResaid {
-		s.log.Info("a dropped opening was said again once already; not again", "turn", r.turn)
+		s.log.Info("a dropped opening was said again once already; not again", "turn", turn)
 		return
 	}
-	s.log.Info("the opening was dropped as tool talk; saying it again", "turn", r.turn)
+	s.log.Info("the opening was dropped as tool talk; saying it again", "turn", turn)
 	s.sayOpening(text)
 }
