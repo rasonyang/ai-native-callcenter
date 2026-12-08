@@ -3,6 +3,7 @@
 package dialer
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -121,6 +122,15 @@ func TestAFrequencyReleaseOutsideTheCallingHoursMovesToTheOpening(t *testing.T) 
 	if _, freqHeld := r.marks(b, n2); !freqHeld {
 		t.Error("the window-bound contact carries no frequency mark")
 	}
+	// It is now the earliest pending contact: the report names the opening,
+	// and the contact is dialled there.
+	if p := r.progress(b); p.Activity != campaign.ActivityWaitingFrequency || p.NextDialAt == nil || !p.NextDialAt.Equal(release) {
+		t.Errorf("progress = %+v, want WAITING_FREQUENCY until the opening %v", p, release)
+	}
+	r.at(release)
+	if got := r.placer.placedTo(n2); got != 1 {
+		t.Errorf("the window-bound contact was placed %d times at the opening, want 1", got)
+	}
 	r.noViolations()
 }
 
@@ -198,4 +208,122 @@ func TestAContactWhoseRetryComesAfterTheFrequencyReleaseIsNotMoved(t *testing.T)
 		t.Errorf("progress = %+v, want WAITING_RETRY until %v", p, later)
 	}
 	r.noViolations()
+}
+
+// Both holds at once: the frequency window and the daily dial cap bind on the
+// same contact, whose own retry time comes before either releases it. The
+// hold that releases last names the activity, and nextDialAt, the stored due
+// time and the one mark the contact carries (ck_campaign_contacts_one_hold)
+// name that hold too, so a call goes out at the reported time and nothing at
+// the other hold's release. Before #593 the early deferral always used the
+// cap's release and mark, so with the frequency hold releasing last the
+// campaign reported WAITING_FREQUENCY with the cap's release as nextDialAt, a
+// time at which the dialer only moved the contact on to the frequency
+// release.
+func TestWithBothHoldsTheLaterReleaseNamesTheReportTheDueTimeAndTheMark(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		prefix    string
+		frequency time.Duration
+		// touchAt is when A touches the number and B reaches the cap. With
+		// isCapFirst the dialer judges the cap one pass before A's touch.
+		touchAt    string
+		isCapFirst bool
+		activity   campaign.Activity
+		// release is the later of the two releases, earlier the other.
+		release, earlier string
+		isFrequencyMark  bool
+	}{
+		{
+			// A's touch at 10:30 holds the number until 10:30 tomorrow; the
+			// cap lets it go at 09:00 tomorrow, the window's opening.
+			name: "frequency hold later than the cap", prefix: "89", frequency: 24 * time.Hour,
+			touchAt: "2026-06-01 10:30", activity: campaign.ActivityWaitingFrequency,
+			release: "2026-06-02 10:30", earlier: "2026-06-02 09:00", isFrequencyMark: true,
+		},
+		{
+			// The same, with the cap seen first: the contact already waits at
+			// the cap's release with the cap's mark when A's touch comes.
+			name: "frequency hold later than the cap, bound after the cap's deferral", prefix: "90", frequency: 24 * time.Hour,
+			touchAt: "2026-06-01 10:30", isCapFirst: true, activity: campaign.ActivityWaitingFrequency,
+			release: "2026-06-02 10:30", earlier: "2026-06-02 09:00", isFrequencyMark: true,
+		},
+		{
+			// A 4 h window: A's touch at 10:30 holds the number until 14:30
+			// today; the cap holds it until 09:00 tomorrow.
+			name: "cap later than the frequency hold", prefix: "91", frequency: 4 * time.Hour,
+			touchAt: "2026-06-01 10:30", activity: campaign.ActivityWaitingDailyCap,
+			release: "2026-06-02 09:00", earlier: "2026-06-01 14:30", isFrequencyMark: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, opts{dailyCap: 3, frequency: tc.frequency})
+			specs := numbers(tc.prefix, 1)
+			n := specs[0].number
+			a := r.otherCampaign("A", specs)
+			b := r.newCampaign("B", nil)
+			r.importContacts(b, specs)
+			r.start(b)
+
+			// B's dial at 10:00 ends unanswered; the contact is due again at
+			// noon, before either hold ends.
+			r.end(r.placer.liveCalls()[0], endNoAnswer)
+			r.settle()
+			r.setNextAttempt(b, n, ny(t, "2026-06-01 12:00"))
+			r.at(ny(t, tc.touchAt))
+			// Two more dials of B's today make three, the cap.
+			for i := 0; i < 2; i++ {
+				r.dialed(b, n, campaign.OutcomeNoAnswer, r.clock.Now())
+			}
+			if tc.isCapFirst {
+				r.dialer().Wake()
+				r.settle()
+				if ct := r.contactOf(b, n); ct.NextAttemptAt == nil || !ct.NextAttemptAt.Equal(ny(t, tc.earlier)) {
+					t.Fatalf("before A's touch the contact is due %v, want the cap's release %v", ct.NextAttemptAt, tc.earlier)
+				}
+				if capHeld, _ := r.marks(b, n); !capHeld {
+					t.Fatal("before A's touch the contact carries no cap mark")
+				}
+			}
+			r.dialed(a, n, campaign.OutcomeNoAnswer, r.clock.Now())
+			r.dialer().Wake()
+			r.tick(time.Second)
+
+			release, earlier := ny(t, tc.release), ny(t, tc.earlier)
+			p := r.progress(b)
+			if p.Activity != tc.activity {
+				t.Errorf("activity = %s, want %s", p.Activity, tc.activity)
+			}
+			if p.NextDialAt == nil || !p.NextDialAt.Equal(release) {
+				t.Errorf("nextDialAt = %v, want the later release %v", p.NextDialAt, release)
+			}
+			if ct := r.contactOf(b, n); ct.NextAttemptAt == nil || !ct.NextAttemptAt.Equal(release) {
+				t.Errorf("the contact is due %v, want the later release %v", ct.NextAttemptAt, release)
+			}
+			wantMark := map[bool]string{true: "the frequency hold's", false: "the cap's"}[tc.isFrequencyMark]
+			if capHeld, freqHeld := r.marks(b, n); freqHeld != tc.isFrequencyMark || capHeld == tc.isFrequencyMark {
+				t.Errorf("marks: dailyCap %v frequency %v, want only %s", capHeld, freqHeld, wantMark)
+			}
+			var both int
+			if err := r.st.Pool.QueryRow(context.Background(),
+				`SELECT count(*) FROM campaign_contacts WHERE is_frequency_held AND is_daily_cap_held`).Scan(&both); err != nil {
+				t.Fatal(err)
+			}
+			if both != 0 {
+				t.Errorf("%d contacts carry both marks, want none", both)
+			}
+
+			// Nothing goes out at the other hold's release; the call goes out
+			// at the reported one.
+			r.at(earlier)
+			if got := r.placer.placedTo(n); got != 1 {
+				t.Errorf("placed %d times at the earlier release %v, want only B's first dial", got, earlier)
+			}
+			r.at(release)
+			if got := r.placer.placedTo(n); got != 2 {
+				t.Errorf("placed %d times at the later release %v, want the second dial", got, release)
+			}
+			r.noViolations()
+		})
+	}
 }
