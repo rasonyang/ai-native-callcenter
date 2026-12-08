@@ -196,6 +196,10 @@ type Session struct {
 	ticks      <-chan time.Time
 	paced      chan struct{}
 	stopTicker func()
+
+	// clock, when set, replaces time.Now for measuring Start's dial and
+	// confirmation steps in tests.
+	clock func() time.Time
 }
 
 // requestIDHeader is where this protocol answers an upgrade with the session's
@@ -259,6 +263,13 @@ func (s *Session) Handshake() provider.Handshake {
 	return s.handshake
 }
 
+func (s *Session) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
+}
+
 // Start connects, creates the session and waits for the provider to confirm
 // it, then says the opening line if the flow gave one.
 //
@@ -280,16 +291,19 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	headers := http.Header{}
 	headers.Set("X-Api-Key", s.apiKey)
 
+	dialStart := s.now()
 	conn, err := wsconn.Dial(ctx, s.profile.Endpoint, headers, s.profile.DialBudget(), s.log)
 	if err != nil {
 		return s.quota.Refused(ctx, s.log, nil, err)
 	}
+	dialDuration := s.now().Sub(dialStart)
 	s.conn = conn
 	// The session's identity is in the upgrade response, not in a frame. It is
 	// what a support ticket is answered from, so it is logged once and carried
 	// by every line this session writes afterwards. A rate limit the vendor
 	// stated there is logged with it (#604).
 	handshake := s.quota.Upgraded(conn.Header())
+	handshake.DialDuration = dialDuration
 	s.mu.Lock()
 	s.handshake = handshake
 	s.mu.Unlock()
@@ -312,6 +326,7 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	go s.readLoop()
 	go s.dog.Run()
 
+	confirmStart := s.now()
 	if err := s.sendEvent(s.buildSession("session.create", cfg.Instructions)); err != nil {
 		s.conn.Close()
 		return s.quota.Refused(ctx, s.log, conn.Header(), fmt.Errorf("create session: %w", err))
@@ -340,6 +355,10 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 		s.conn.Close()
 		return s.quota.Refused(ctx, s.log, conn.Header(), fmt.Errorf("session refused: %w", err))
 	}
+	confirmDuration := s.now().Sub(confirmStart)
+	s.mu.Lock()
+	s.handshake.ConfirmDuration = confirmDuration
+	s.mu.Unlock()
 
 	// The opening line goes out as a line to speak, the same frame a mid-call
 	// one uses. Its words are reported when the engine starts saying them, from

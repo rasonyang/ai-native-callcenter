@@ -4,12 +4,18 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
 )
@@ -116,4 +122,106 @@ func TestATimedOutStartNamesItsBudgetAndTheSetting(t *testing.T) {
 	if strings.Contains(lines[1], DialTimeoutSetting) {
 		t.Errorf("a refused connection names the budget's setting: %s", lines[1])
 	}
+}
+
+type stepClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func newStepClock() *stepClock {
+	return &stepClock{at: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)}
+}
+
+func (c *stepClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *stepClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.at = c.at.Add(d)
+	c.mu.Unlock()
+}
+
+// Handshake reports the dial-and-upgrade duration and the provider confirmation
+// duration separately so aicc doctor can judge each step against its own budget
+// (#834).
+func TestHandshakeReportsDialAndConfirmDurations(t *testing.T) {
+	cases := []struct {
+		name        string
+		dialStep    time.Duration
+		confirmStep time.Duration
+	}{
+		{name: "stalled upgrade", dialStep: 400 * time.Millisecond, confirmStep: 25 * time.Millisecond},
+		{name: "stalled confirmation", dialStep: 25 * time.Millisecond, confirmStep: 400 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newStepClock()
+			upgrader := websocket.Upgrader{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				clock.advance(tc.dialStep)
+				conn, err := upgrader.Upgrade(w, req, http.Header{"X-Request-Id": []string{"req-step"}})
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				for {
+					_, data, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					var msg map[string]any
+					if json.Unmarshal(data, &msg) == nil && msg["type"] == "session.update" {
+						clock.advance(tc.confirmStep)
+						reply, _ := json.Marshal(map[string]any{"type": "session.updated"})
+						_ = conn.WriteMessage(websocket.TextMessage, reply)
+					}
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			t.Setenv("OPENAI_API_KEY", "test-key")
+			profile := OpenAIProfile()
+			profile.Endpoint = "ws" + strings.TrimPrefix(srv.URL, "http")
+			profile.DialTimeout = 30 * time.Second
+			session, err := New(profile, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.clock = clock.now
+			t.Cleanup(func() { _ = session.Close(context.Background()) })
+
+			if err := session.Start(t.Context(), basicConfig()); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			h := session.Handshake()
+			if h.DialDuration != tc.dialStep {
+				t.Errorf("DialDuration = %s, want %s", h.DialDuration, tc.dialStep)
+			}
+			if h.ConfirmDuration != tc.confirmStep {
+				t.Errorf("ConfirmDuration = %s, want %s", h.ConfirmDuration, tc.confirmStep)
+			}
+			if h.RequestID != "req-step" {
+				t.Errorf("RequestID = %q, want req-step", h.RequestID)
+			}
+		})
+	}
+
+	t.Run("real clock records positive step durations", func(t *testing.T) {
+		f := newFakeProvider(t, acceptSession)
+		profile := OpenAIProfile()
+		profile.DialTimeout = 30 * time.Second
+		session := testSession(t, f, profile)
+		if err := session.Start(t.Context(), basicConfig()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		h := session.Handshake()
+		if h.DialDuration <= 0 || h.ConfirmDuration <= 0 {
+			t.Errorf("Handshake = {DialDuration: %s, ConfirmDuration: %s}, want both positive",
+				h.DialDuration, h.ConfirmDuration)
+		}
+	})
 }

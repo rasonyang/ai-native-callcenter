@@ -975,12 +975,12 @@ hand instead of pulling it.
   while `aicc doctor` passes now and then.** The session with the provider
   opens in two steps (the dial and upgrade, then the provider confirming it),
   each with 3 s, and a slow route to the provider (a proxy, a distant region)
-  can use all of it. `aicc doctor`'s `provider_session` says how long the
-  session took against the 6 s it was given and warns
-  (`PROVIDER_SESSION_SLOW`) past half of that; the log line
-  `provider session did not open within its budget` names it. Fix the route,
-  or set `AICC_PROVIDER_DIAL_TIMEOUT` (1s to 15s, each step): every bot call
-  can wait up to twice that long, in silence, for the provider before the
+  can use all of it. `aicc doctor`'s `provider_session` reports both steps
+  against that per-step budget and warns (`PROVIDER_SESSION_SLOW`) when either
+  step takes more than half of its budget, naming which step was slow; the log
+  line `provider session did not open within its budget` names it. Fix the
+  route, or set `AICC_PROVIDER_DIAL_TIMEOUT` (1s to 15s, each step): every bot
+  call can wait up to twice that long, in silence, for the provider before the
   greeting.
 - **A silent caller is prompted too soon or too late.** The dead-air timeout
   (the wait after the bot's last word before the flow gets `NO_INPUT`) is 8 s by

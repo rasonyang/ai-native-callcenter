@@ -374,11 +374,17 @@ func RateLimits(header http.Header) []RateLimit {
 }
 
 // Handshake is what the provider answered a session's upgrade with that
-// matters to its quota: the request id its support asks for and any rate-limit
-// headers.
+// matters to its quota, plus how long each of the two start steps took: the
+// dial and WebSocket upgrade, and the provider's confirmation of the session.
 type Handshake struct {
 	RequestID  string
 	RateLimits []RateLimit
+
+	// DialDuration is how long the TCP/TLS dial and WebSocket upgrade took;
+	// ConfirmDuration is how long the provider took to confirm the session
+	// after the upgrade. Each step has Profile.DialBudget() (#834).
+	DialDuration    time.Duration
+	ConfirmDuration time.Duration
 }
 
 // LogAttrs are the rate-limit headers as log attributes, none when there were
@@ -395,8 +401,8 @@ func (h Handshake) LogAttrs() []any {
 }
 
 // HandshakeReporter is a session that can say what the provider answered its
-// upgrade with. Optional, and read by aicc doctor only; both clients here
-// implement it.
+// upgrade with and how long each step of opening the session took. Optional,
+// and read by aicc doctor only; all three clients here implement it.
 type HandshakeReporter interface {
 	Handshake() Handshake
 }

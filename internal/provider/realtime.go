@@ -401,6 +401,10 @@ type Realtime struct {
 	// happened (the empty id is "the next commit"). Both are bounded.
 	committedItems map[string]struct{}
 	wantedItems    map[string]struct{}
+
+	// clock, when set, replaces time.Now for measuring Start's dial and
+	// confirmation steps in tests.
+	clock func() time.Time
 }
 
 // The names this client knows the watchdog's signals by.
@@ -461,6 +465,13 @@ func (r *Realtime) Handshake() Handshake {
 	return r.handshake
 }
 
+func (r *Realtime) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
+}
+
 // Start connects, configures the session, and asks for the opening turn.
 //
 // A failure before the session is confirmed is a StartFailure (quota.go):
@@ -475,14 +486,17 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+r.apiKey)
 
+	dialStart := r.now()
 	conn, err := wsconn.Dial(ctx, r.profile.endpointURL(), headers, r.profile.DialBudget(), r.log)
 	if err != nil {
 		return r.quota.Refused(ctx, r.log, nil, err)
 	}
+	dialDuration := r.now().Sub(dialStart)
 	r.conn = conn
 	// Once per session, before anything else can log: the id a support ticket
 	// is answered from, and any rate limit the vendor stated.
 	handshake := r.quota.Upgraded(conn.Header())
+	handshake.DialDuration = dialDuration
 	r.mu.Lock()
 	r.handshake = handshake
 	r.mu.Unlock()
@@ -499,6 +513,7 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	go r.readLoop()
 	go r.dog.Run()
 
+	confirmStart := r.now()
 	if err := r.sendEvent(r.buildSessionUpdate(cfg, false)); err != nil {
 		r.conn.Close()
 		return r.quota.Refused(ctx, r.log, conn.Header(), fmt.Errorf("configure session: %w", err))
@@ -528,6 +543,10 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 		r.conn.Close()
 		return r.quota.Refused(ctx, r.log, conn.Header(), fmt.Errorf("session rejected: %w", err))
 	}
+	confirmDuration := r.now().Sub(confirmStart)
+	r.mu.Lock()
+	r.handshake.ConfirmDuration = confirmDuration
+	r.mu.Unlock()
 
 	// The session is ready; the request for the first turn may still be held
 	// back (SessionConfig.OpeningGate). The handshake deadline above is over,

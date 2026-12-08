@@ -730,48 +730,151 @@ func TestTheProviderChecksSayTheQuotaAndTheRequestID(t *testing.T) {
 	}
 }
 
-// provider_session says how long the session took against what it was given,
-// the budget once for each of its two steps, WARNs when it took more than half
-// of that rather than passing on a lucky run, and names the setting when it
-// did not open in time (#240).
-func TestTheProviderSessionIsMeasuredAgainstItsBudget(t *testing.T) {
+// provider_session judges each step (the dial and upgrade, and the provider's
+// confirmation) against its own budget, WARNs PROVIDER_SESSION_SLOW when
+// either step took more than half of one step's budget naming the slow step
+// and both durations, and FAILs on a timeout in either step as before (#240,
+// #834).
+func TestTheProviderSessionWarnsPastHalfOfEachStepsBudget(t *testing.T) {
 	cases := []struct {
-		name    string
-		setting time.Duration // AICC_PROVIDER_DIAL_TIMEOUT; zero is unset
-		took    time.Duration
-		err     error
-		state   DoctorState
-		code    DoctorCode
-		message string
+		name     string
+		setting  time.Duration // AICC_PROVIDER_DIAL_TIMEOUT; zero is unset (3s)
+		dial     time.Duration
+		confirm  time.Duration
+		took     time.Duration // used when dial == 0 && confirm == 0
+		err      error
+		state    DoctorState
+		code     DoctorCode
+		contains []string
 	}{
-		{name: "fast", took: 400 * time.Millisecond, state: DoctorStatePass,
-			message: "opened a session in 400ms of the 6s it was given (3s per step, AICC_PROVIDER_DIAL_TIMEOUT)"},
-		{name: "past half of one step, a healthy setup", took: 2600 * time.Millisecond, state: DoctorStatePass,
-			message: "in 2.6s of the 6s it was given"},
-		{name: "exactly half of what it was given", took: 3 * time.Second, state: DoctorStatePass,
-			message: "in 3s of the 6s it was given"},
-		{name: "more than half of what it was given", took: 4200 * time.Millisecond, state: DoctorStateWarn,
+		{
+			name:    "0.1s dial + 0.1s confirm passes at 3s budget",
+			dial:    100 * time.Millisecond,
+			confirm: 100 * time.Millisecond,
+			state:   DoctorStatePass,
+			contains: []string{
+				"opened a session (dial 100ms, confirm 100ms; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "2.8s dial + 0.1s confirm warns slow dial past half of 3s budget",
+			dial:    2800 * time.Millisecond,
+			confirm: 100 * time.Millisecond,
+			state:   DoctorStateWarn,
 			code:    DoctorCodeProviderSessionSlow,
-			message: "in 4.2s of the 6s it was given (3s per step, AICC_PROVIDER_DIAL_TIMEOUT)"},
-		{name: "a raised budget with room to spare", setting: 8 * time.Second, took: 4200 * time.Millisecond,
-			state: DoctorStatePass, message: "in 4.2s of the 16s it was given (8s per step"},
-		{name: "past the budget", took: 6 * time.Second, state: DoctorStateFail, code: DoctorCodeProviderSessionFailed,
-			err: &provider.StartFailure{Status: provider.StartStatusTimeout, Reason: provider.StartReasonOther,
-				Err: errors.New("dial wss://api.x.ai/v1/realtime: i/o timeout")},
-			message: "(status TIMEOUT, OTHER); it was given 3s per step, 6s in all (AICC_PROVIDER_DIAL_TIMEOUT)"},
+			contains: []string{
+				"slow dial (dial 2.8s, confirm 100ms; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "0.1s dial + 2.8s confirm warns slow confirmation past half of 3s budget",
+			dial:    100 * time.Millisecond,
+			confirm: 2800 * time.Millisecond,
+			state:   DoctorStateWarn,
+			code:    DoctorCodeProviderSessionSlow,
+			contains: []string{
+				"slow confirmation (dial 100ms, confirm 2.8s; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "1.4s dial + 1.4s confirm passes under the half-budget rule",
+			dial:    1400 * time.Millisecond,
+			confirm: 1400 * time.Millisecond,
+			state:   DoctorStatePass,
+			contains: []string{
+				"opened a session (dial 1.4s, confirm 1.4s; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "1.5s dial + 1.5s confirm passes at exactly half of each step budget",
+			dial:    1500 * time.Millisecond,
+			confirm: 1500 * time.Millisecond,
+			state:   DoctorStatePass,
+			contains: []string{
+				"opened a session (dial 1.5s, confirm 1.5s; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "2s dial + 2s confirm warns both steps past half of 3s budget",
+			dial:    2 * time.Second,
+			confirm: 2 * time.Second,
+			state:   DoctorStateWarn,
+			code:    DoctorCodeProviderSessionSlow,
+			contains: []string{
+				"slow dial and confirmation (dial 2s, confirm 2s; budget 3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:    "2.8s dial + 0.1s confirm passes with raised 8s budget",
+			setting: 8 * time.Second,
+			dial:    2800 * time.Millisecond,
+			confirm: 100 * time.Millisecond,
+			state:   DoctorStatePass,
+			contains: []string{
+				"opened a session (dial 2.8s, confirm 100ms; budget 8s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:  "timeout in dial step fails as today",
+			took:  3 * time.Second,
+			state: DoctorStateFail,
+			code:  DoctorCodeProviderSessionFailed,
+			err: &provider.StartFailure{
+				Status: provider.StartStatusTimeout,
+				Reason: provider.StartReasonOther,
+				Err:    errors.New("dial wss://api.x.ai/v1/realtime: i/o timeout"),
+			},
+			contains: []string{
+				"(status TIMEOUT, OTHER); it was given 3s per step, 6s in all (AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:  "timeout in confirmation step fails as today",
+			dial:  100 * time.Millisecond,
+			took:  3100 * time.Millisecond,
+			state: DoctorStateFail,
+			code:  DoctorCodeProviderSessionFailed,
+			err: &provider.StartFailure{
+				Status: provider.StartStatusTimeout,
+				Reason: provider.StartReasonOther,
+				Err:    provider.StartTimedOut("provider did not confirm the session configuration"),
+			},
+			contains: []string{
+				"(status TIMEOUT, OTHER); it was given 3s per step, 6s in all (AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
+		{
+			name:  "fallback without per-step durations warns past half of combined budget",
+			took:  4200 * time.Millisecond,
+			state: DoctorStateWarn,
+			code:  DoctorCodeProviderSessionSlow,
+			contains: []string{
+				"in 4.2s of the 6s it was given (3s per step, AICC_PROVIDER_DIAL_TIMEOUT)",
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.deps.cfg.ProviderDialTimeout = tc.setting
 			h.session.startErr = tc.err
-			h.session.starting = func() { h.deps.sleep(context.Background(), tc.took) }
+			h.session.handshake = provider.Handshake{
+				DialDuration:    tc.dial,
+				ConfirmDuration: tc.confirm,
+			}
+			elapsed := tc.took
+			if elapsed == 0 {
+				elapsed = tc.dial + tc.confirm
+			}
+			h.session.starting = func() { h.deps.sleep(context.Background(), elapsed) }
 			r := h.run()[DoctorCheckProviderSession]
 			if r.State != tc.state || r.Code != tc.code {
 				t.Errorf("state %s code %q, want %s %q (%s)", r.State, r.Code, tc.state, tc.code, r.Message)
 			}
-			if !strings.Contains(r.Message, tc.message) {
-				t.Errorf("message = %q, want it to contain %q", r.Message, tc.message)
+			for _, want := range tc.contains {
+				if !strings.Contains(r.Message, want) {
+					t.Errorf("message = %q, want it to contain %q", r.Message, want)
+				}
 			}
 			if tc.state != DoctorStatePass && !strings.Contains(r.Fix, "AICC_PROVIDER_DIAL_TIMEOUT") {
 				t.Errorf("fix = %q, want the setting named", r.Fix)

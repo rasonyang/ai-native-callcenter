@@ -278,6 +278,10 @@ type Session struct {
 	// contextWrite replaces the write of the update that follows the opening, so
 	// a test can fail it.
 	contextWrite func([]byte) error
+
+	// clock, when set, replaces time.Now for measuring Start's dial and
+	// confirmation steps in tests.
+	clock func() time.Time
 }
 
 // New builds a session for a profile. The credential is read from the
@@ -342,6 +346,13 @@ func (s *Session) Handshake() provider.Handshake {
 	return s.handshake
 }
 
+func (s *Session) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
+}
+
 // Start connects, configures the session and waits for the service to accept
 // it, then asks for the opening turn.
 //
@@ -399,11 +410,14 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
+	dialStart := s.now()
 	conn, err := wsconn.Dial(ctx, endpoint, headers, s.profile.DialBudget(), s.log)
 	if err != nil {
 		return s.quota.Refused(ctx, s.log, nil, err)
 	}
+	dialDuration := s.now().Sub(dialStart)
 	handshake := s.quota.Upgraded(conn.Header())
+	handshake.DialDuration = dialDuration
 
 	// The connection is published and the goroutines started in one step that
 	// Close cannot fall in the middle of: either Close has begun and the
@@ -433,6 +447,7 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	go s.readLoop()
 	go s.dog.Run()
 
+	confirmStart := s.now()
 	if err := s.sendFrame(setup); err != nil {
 		conn.Close()
 		return s.quota.Refused(ctx, s.log, conn.Header(), fmt.Errorf("configure the session: %w", err))
@@ -467,6 +482,10 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 		conn.Close()
 		return s.quota.Refused(ctx, s.log, conn.Header(), fmt.Errorf("session refused: %w", err))
 	}
+	confirmDuration := s.now().Sub(confirmStart)
+	s.mu.Lock()
+	s.handshake.ConfirmDuration = confirmDuration
+	s.mu.Unlock()
 
 	// SessionConfig.OpeningGate: the first turn is asked for only once the
 	// caller's media path is up. The setup is done, so this wait is not part of
