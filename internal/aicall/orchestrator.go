@@ -677,6 +677,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// still waiting, or one drive never saw, is counted.
 	var assistant assistantEnding
 	defer o.onCallEndedForAssistant(ctx, &assistant, session, actions, log)
+	// opening is an opening that played nothing while the call listened for
+	// the callee, owed until it stops (#857, nothing_played.go).
+	var opening owedOpening
+	defer opening.onCallEnded(log)
 	events := session.Events()
 	for {
 		select {
@@ -733,6 +737,13 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 
 		case <-fw.due:
 			o.onOwnFarewellGraceDue(&fw, &claims, isLimitWaiting, session, runtime, actions, log)
+			continue
+
+		case <-opening.due:
+			// The call has stopped listening: the opening that played nothing
+			// meanwhile is judged again, as at its TURN_DONE.
+			opening.due = nil
+			o.sayUnplayedOpening(opening.turn, &opening, session, runtime, actions, log)
 			continue
 
 		case event, ok := <-events:
@@ -867,7 +878,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					continue
 				}
 				if event.isOpeningUnplayed {
-					o.sayUnplayedOpening(event.Turn, session, runtime, actions, log)
+					o.sayUnplayedOpening(event.Turn, &opening, session, runtime, actions, log)
 				}
 				guard.onTurnDone(event.Turn)
 				reportClaims(event.Turn, claims.onTurnDone(event.Turn,
@@ -2351,9 +2362,24 @@ func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtim
 // times than that.
 func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.Runtime, actions *callActions,
 	budget int) bool {
-	return runtime.Engine().NodeID() == runtime.Engine().Spec().InitialNode &&
-		!actions.IsEndingUnderway() && !session.isAssistantRecognised() &&
-		session.openingReplayCount() < budget
+	return o.openingReplayRefusal(session, runtime, actions, budget) == replayNotRefused
+}
+
+// openingReplayRefusal is canSayOpeningAgainWithin's judgement with its
+// reason: the first of its terms the call fails, empty when it fails none.
+func (o *Orchestrator) openingReplayRefusal(session *Session, runtime *flow.Runtime, actions *callActions,
+	budget int) replayRefusal {
+	switch {
+	case runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode:
+		return replayLeftEntryPhase
+	case actions.IsEndingUnderway():
+		return replayEnding
+	case session.isAssistantRecognised():
+		return replayAssistantShape
+	case session.openingReplayCount() >= budget:
+		return replayBudgetSpent
+	}
+	return replayNotRefused
 }
 
 // sayUnplayedOpening says the opening once more when its turn played nothing
@@ -2363,15 +2389,28 @@ func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.
 // not been recognised as a call assistant, and the opening has not been said
 // again (the session's budget). A replay that plays nothing too is not said
 // again: the dead-air watch takes over.
-func (o *Orchestrator) sayUnplayedOpening(turn int, session *Session, runtime *flow.Runtime,
+//
+// A call that still listens for the callee (#594) asks nothing of the model,
+// so the replay is owed until it stops (owed): drive calls this again then, and
+// the terms are judged again (#857). Each refusal writes one line with its
+// reason.
+func (o *Orchestrator) sayUnplayedOpening(turn int, owed *owedOpening, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
 
-	if !o.canSayOpeningAgain(session, runtime, actions) {
-		log.Info("the opening played nothing, but it is not said again",
-			"turn", turn, "node", runtime.Engine().NodeID())
-		return
+	refusal := o.openingReplayRefusal(session, runtime, actions, 1)
+	if refusal == replayNotRefused {
+		if until := session.listeningUntil(); until != nil {
+			owed.turn, owed.due = turn, until
+			log.Info("the opening played nothing; it is owed until the call stops listening for the callee",
+				"turn", turn)
+			return
+		}
+		refusal = session.SayUnplayedOpeningAgain(turn)
 	}
-	session.SayUnplayedOpeningAgain(turn)
+	if refusal != replayNotRefused {
+		log.Info(unplayedOpeningRefused, "turn", turn, "reason", string(refusal),
+			"node", runtime.Engine().NodeID())
+	}
 }
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,

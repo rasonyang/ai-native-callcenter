@@ -248,8 +248,8 @@ var noSpeech = listenOutcome{speechStart: -1, speechEnd: -1}
 // The wait's end releases the opening to the caller (the downlink hold,
 // pumpModelEvents), but the uplink goes on listening for a grace: at least
 // listenGraceMin, longer while the callee is still heard, at most
-// listenGraceCap. Then isListening clears and the pump sends from the next
-// slot.
+// listenGraceCap. Then isListening clears, graceEnded closes (an opening owed
+// meanwhile is asked for then, #857) and the pump sends from the next slot.
 func (s *Session) listenToSlot(clock *uplinkClock, n int, frame []byte) {
 	end := clock.start.Add(time.Duration(clock.slotsDone-int64(n)+1) * uplinkSlot)
 	from := s.listenAnsweredAt
@@ -281,13 +281,29 @@ func (s *Session) listenToSlot(clock *uplinkClock, n int, frame []byte) {
 		s.graceQuiet++
 	}
 	elapsed := since - s.graceFrom
-	if elapsed >= listenGraceCap || (elapsed >= listenGraceMin && s.graceQuiet >= listenGraceQuietSlots) {
-		s.isListening.Store(false)
+	if (elapsed >= listenGraceCap || (elapsed >= listenGraceMin && s.graceQuiet >= listenGraceQuietSlots)) &&
+		s.isListening.CompareAndSwap(true, false) {
 		s.log.Info("caller-first grace ended",
 			"graceMs", elapsed.Milliseconds(),
 			"isExtended", elapsed > listenGraceMin,
 			"isCapped", elapsed >= listenGraceCap)
+		// After isListening has cleared: whoever is woken finds the call no
+		// longer listening (listeningUntil).
+		close(s.graceEnded)
 	}
+}
+
+// listeningUntil returns a channel that closes once the call has stopped
+// listening for the callee (the grace after the wait to open has ended), or nil
+// when it is not listening: a call that does not listen first, or one whose
+// grace is over. Nothing is asked of the model while the call listens, so an
+// opening that played nothing then is owed until the channel closes (#857).
+// A call that ends first never closes it.
+func (s *Session) listeningUntil() <-chan struct{} {
+	if !s.isListening.Load() {
+		return nil
+	}
+	return s.graceEnded
 }
 
 // endListening ends the wait to open, once: it logs how, records the metric
