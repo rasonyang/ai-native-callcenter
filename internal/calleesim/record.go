@@ -78,11 +78,19 @@ type DialogRecord struct {
 
 	// Codec is the negotiated law (PCMU or PCMA); empty when none was.
 	Codec string `json:"codec,omitempty"`
-	// UplinkStartedAfterInviteMs is when the simulator began sending its
+	// UplinkStartedAfterInviteMs is when the simulator began pacing its
 	// uplink (the zero of a BURSTS uplink's timings), on the monotonic clock;
-	// absent when media never started.
+	// absent when media never started. No frame of the uplink has left by
+	// then.
 	UplinkStartedAfterInviteMs *float64 `json:"uplinkStartedAfterInviteMs,omitempty"`
-	Downlink                   Downlink `json:"downlink"`
+	// UplinkFirstFrameSentAfterInviteMs is when the first frame of the
+	// behaviour's uplink was sent (a TONE's or WAV's first frame, a BURSTS
+	// uplink's first burst), on the monotonic clock: stamped by the RTP send
+	// loop on the tick that writes it, so it is when the callee's audio left.
+	// Absent when none was sent, as for a SILENCE uplink, whose silent frames
+	// the RTP session sends by itself.
+	UplinkFirstFrameSentAfterInviteMs *float64 `json:"uplinkFirstFrameSentAfterInviteMs,omitempty"`
+	Downlink                          Downlink `json:"downlink"`
 }
 
 // ProvisionalRecord is a 1xx the simulator sent.
@@ -176,6 +184,10 @@ func (r *DialogRecord) snapshot() DialogRecord {
 	if r.UplinkStartedAfterInviteMs != nil {
 		v := *r.UplinkStartedAfterInviteMs
 		out.UplinkStartedAfterInviteMs = &v
+	}
+	if r.UplinkFirstFrameSentAfterInviteMs != nil {
+		v := *r.UplinkFirstFrameSentAfterInviteMs
+		out.UplinkFirstFrameSentAfterInviteMs = &v
 	}
 	if r.Final != nil {
 		f := *r.Final

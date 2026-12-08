@@ -127,10 +127,11 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 	early := uac.waitResponse(183, "INVITE")
 	// Early media: the simulator already sends audio, before the 200. Under
 	// load the first audible frame can reach the test UAC after the 200 has
-	// arrived, so the order is judged from the simulator's record — the
-	// uplink opened when the 183 went out, and the record says whether the
-	// 200 left after it (#566).
-	eventually(t, "uplink audio during early media", func() bool {
+	// arrived, so the order is judged from the simulator's record, which
+	// stamps both as they leave, on its monotonic clock: the first uplink
+	// frame on the send loop's tick that writes it, the 200 where it is sent
+	// (#566). The UAC only has to hear that the audio is audible.
+	eventually(t, "audible uplink audio", func() bool {
 		for _, f := range uac.uplinkFrames() {
 			if f.rms > silenceRMS {
 				return true
@@ -140,11 +141,17 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 	})
 	final := uac.waitFinal()
 	rec := only(t, sim.Report())
-	if rec.UplinkStartedAfterInviteMs == nil || rec.Final == nil ||
-		*rec.UplinkStartedAfterInviteMs >= rec.Final.AfterInviteMs {
-		t.Fatalf("the 200 left before the early media: uplink started %v after the invite, final sent %v",
-			rec.UplinkStartedAfterInviteMs, rec.Final)
+	switch {
+	case rec.Final == nil:
+		t.Fatal("the final response the caller received is not in the record")
+	case rec.UplinkFirstFrameSentAfterInviteMs == nil:
+		t.Fatalf("no uplink frame is recorded as sent; the final left %.1f ms after the INVITE", rec.Final.AfterInviteMs)
+	case *rec.UplinkFirstFrameSentAfterInviteMs >= rec.Final.AfterInviteMs:
+		t.Fatalf("the 200 left before the early media: the first uplink frame was sent %.1f ms after the INVITE, the final %.1f ms",
+			*rec.UplinkFirstFrameSentAfterInviteMs, rec.Final.AfterInviteMs)
 	}
+	t.Logf("first uplink frame sent %.1f ms after the INVITE, the 200 %.1f ms",
+		*rec.UplinkFirstFrameSentAfterInviteMs, rec.Final.AfterInviteMs)
 	if final.status != 200 {
 		t.Fatalf("final = %d", final.status)
 	}

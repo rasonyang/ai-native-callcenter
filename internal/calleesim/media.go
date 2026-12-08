@@ -32,11 +32,31 @@ func (d *dialog) startMediaLocked(offer *voice.SDPOffer, payloadType int) error 
 	}
 	d.rtp = session
 	d.localRTPPort = session.LocalPort
+	d.watchFirstUplinkFrame(session)
 
 	go session.Run()
 	go d.receive(session)
 	go d.feed(session)
 	return nil
+}
+
+// watchFirstUplinkFrame records when the send loop puts the first frame of the
+// behaviour's uplink on the wire: when the callee's audio actually left, not
+// when feed began to pace it (the session prebuffers before it plays, and a
+// BURSTS uplink starts with silence). The session's own silent padding is not
+// that frame. The tap runs on the send goroutine, is handed the frame of the
+// tick that writes it to the socket, and removes itself after the first one.
+func (d *dialog) watchFirstUplinkFrame(session *voice.RTPSession) {
+	session.SetTxTap(func(frame []byte, at time.Time) {
+		if frame == nil {
+			return
+		}
+		session.SetTxTap(nil)
+		sentMs := monotonicMs(at, d.inviteAt)
+		d.mu.Lock()
+		d.rec.UplinkFirstFrameSentAfterInviteMs = &sentMs
+		d.mu.Unlock()
+	})
 }
 
 // openRTP binds a media port, within the configured range when there is one.
