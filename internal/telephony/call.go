@@ -628,8 +628,6 @@ func (c *Call) ActiveParties() []*Party {
 	return out
 }
 
-// AnsweredAt reports when the call was first answered by anybody, including
-// the bot; the human/AI split comes from per-party timestamps.
 // AgentIDs is every agent with a party on this call, which is the audience for
 // anything that happens on it.
 //
@@ -652,6 +650,13 @@ func (c *Call) AgentIDs() []uuid.UUID {
 	return out
 }
 
+// AnsweredAt reports when any leg of the call first answered, the originator
+// and the bot included; the zero time when none did. It is the anchor a live
+// transcript measures its offsets from, the instant the recording starts.
+//
+// It is not the CDR's answeredAt. On a call an agent placed it is their own
+// phone's auto-answer, which the CDR does not count: the CDR and the CALL_CDR
+// event both take theirs from cdrAnsweredAt.
 func (c *Call) AnsweredAt() time.Time {
 	var first time.Time
 	for _, p := range c.Parties {

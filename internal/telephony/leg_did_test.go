@@ -103,7 +103,7 @@ func TestAStampedTrunkLegDoesNotMakeAHumanCallADIDCall(t *testing.T) {
 					Bridges: []BridgeSpan{{OtherChannelID: "chan-agent", StartedAt: at(8), EndedAt: at(30)}}},
 			},
 		}
-		return newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+		return newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	}
 	before, after := rowFor(hangup(nil)), rowFor(stamped)
 	if after.CallType != before.CallType || after.DID != before.DID ||

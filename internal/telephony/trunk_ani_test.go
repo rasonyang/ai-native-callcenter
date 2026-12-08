@@ -111,7 +111,7 @@ func TestWhoWritesACallIsDecidedByTheSwitchNotByTheCallersNumber(t *testing.T) {
 			registry := NewRegistry(nullPublisher{})
 			t.Cleanup(registry.Shutdown)
 			ledger := &memoryLedger{}
-			assembler := newAssembler(ledger, staticQueues{})
+			assembler := newAssembler(t, ledger, staticQueues{})
 			finished := &finishedCollector{}
 			registry.OnCallFinished = func(s Snapshot) {
 				finished.add(s)

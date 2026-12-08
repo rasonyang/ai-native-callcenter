@@ -43,7 +43,7 @@ type answeredAtCase struct {
 func checkAnsweredAt(t *testing.T, tc answeredAtCase) {
 	t.Helper()
 	queues := staticQueues{"support": uuid.Must(uuid.NewV7()), "internal_queue": uuid.Must(uuid.NewV7())}
-	cdr := newAssembler(&memoryLedger{}, queues).assemble(t.Context(), tc.snap)
+	cdr := newAssembler(t, &memoryLedger{}, queues).assemble(t.Context(), tc.snap)
 
 	switch {
 	case tc.wantAnswer == nil && !cdr.AnsweredAt.IsZero():

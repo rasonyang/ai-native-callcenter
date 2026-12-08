@@ -28,7 +28,7 @@ func TestARingOnACallPlacedToAnOutsideNumberIsTheCarrierLegsFirstProvisional(t *
 		}
 	}
 	assemble := func(s Snapshot) store.CDR {
-		return newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+		return newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 	}
 
 	t.Run("nobody answered: first 180 to release, with the far end's 408", func(t *testing.T) {
@@ -140,7 +140,7 @@ func TestARingOnACallAnAgentPlacedIsTheTrunkLegs(t *testing.T) {
 	placer := PartySnapshot{Role: RoleOriginator, Number: "1008", AgentID: &agent, ExtensionNumber: "1008",
 		ChannelID: "chan-agent", CreatedAt: at(0), AnsweredAt: atPtr(1), ReleasedAt: atPtr(40)}
 	assemble := func(parties ...PartySnapshot) store.CDR {
-		return newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+		return newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
 			CreatedAt: at(0), EndedAt: atPtr(40), Parties: append([]PartySnapshot{placer}, parties...),
 		})
@@ -187,7 +187,7 @@ func TestARingOnACallAnAgentPlacedIsTheTrunkLegs(t *testing.T) {
 			Parties: []PartySnapshot{placer, {Role: RoleTarget, IsBotLeg: true, ChannelID: "bot",
 				CreatedAt: at(1), AnsweredAt: atPtr(2), ReleasedAt: atPtr(40)}},
 		}
-		got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+		got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 		if got.RingSec != 0 {
 			t.Errorf("ringSec = %d, want 0", got.RingSec)
 		}
@@ -214,7 +214,7 @@ func TestRingSecOfAnInboundCallIsStillTheAgentLegs(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "customer", StartedAt: at(30), EndedAt: at(60)}}},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 	if got.RingSec != 8 {
 		t.Errorf("ringSec = %d, want 8 (agent leg created at 22, bridged at 30)", got.RingSec)
 	}
@@ -241,7 +241,7 @@ func TestTheCDRSaysWhichSideEndedTheCarrierFacingLeg(t *testing.T) {
 		}
 	}
 	assemble := func(s Snapshot) store.CDR {
-		return newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+		return newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 	}
 	tests := []struct {
 		name        string
