@@ -4806,7 +4806,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The request collides with current state. For createCall: the DID is at its outbound line limit (DID_CHANNELS_EXHAUSTED), the deployment cannot dial out (OUTBOUND_NOT_CONFIGURED), or something the request names cannot run as asked (CONFLICT: no number marked default-outbound, a DID with no published flow, a callback somebody else holds, a phone not registered or not answering). Nothing was placed and no CDR was written. */
+            /** @description The request collides with current state. For createCall: the DID is at its outbound line limit (DID_CHANNELS_EXHAUSTED), the deployment cannot dial out (OUTBOUND_NOT_CONFIGURED), or something the request names cannot run as asked (CONFLICT: no number marked default-outbound, a DID with no published flow or with a language a call cannot carry, a callback the caller has not claimed, a signed-in agent at no phone, or a phone that is unknown, not registered or not answering). Nothing was placed and no CDR was written. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5029,7 +5029,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The request collides with current state: the call has no leg at an extension to hang up (CONFLICT). An agent's own calls end through their leg; a call with no agent leg — one the bot still holds — cannot be ended through this operation. */
+            /** @description The request collides with current state: code CONFLICT, when a caller with no agent identity (an administrator, a supervisor not staffed as an agent, or an API key) names a call that has no live leg at one of this platform's extensions, the only leg this operation hangs up for them. An agent ends their own leg instead and is never answered this. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5876,7 +5876,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The request collides with current state: publishing this revision would hand a campaign that has not finished a way to a person — code CAMPAIGN_FLOW_HAS_TRANSFER, params.campaigns counting how many. Cancel or finish the campaign, or remove the transfer. */
+            /** @description The request collides with current state: publishing this revision would hand a campaign that has not finished a way to a person — code CAMPAIGN_FLOW_HAS_TRANSFER, params.rule PUBLISH_BLOCKED, params.campaigns counting how many. Cancel or finish the campaign, or remove the transfer. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5885,7 +5885,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The body parsed but a field is missing or invalid. For publishFlow: VALIDATION_FAILED names the offender, and TERMINAL_ANNOUNCE_REQUIRED names the phases an announce would have to cover on this deployment's speech provider, in params.nodes. */
+            /** @description The body parsed but a field is missing or invalid, or the draft cannot go live. For publishFlow: VALIDATION_FAILED, with params.field and params.rule for a note over 200 characters (NOTE_TOO_LONG) or params.problems listing every problem the draft has; TERMINAL_ANNOUNCE_REQUIRED names the phases an announce would have to cover on this deployment's speech provider, in params.nodes. */
             422: {
                 headers: {
                     [name: string]: unknown;

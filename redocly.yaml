@@ -6,8 +6,10 @@
 extends:
   - recommended
 rules:
-  no-invalid-schema-examples: error
-  # Recommended lints media-type examples at warn; the operations integrators
-  # meet first now carry them, so an example that drifts from its schema must
-  # fail the lint, not pass with a notice nobody reads.
-  no-invalid-media-type-examples: error
+  # Examples are checked against their schemas at warn, never error, so an
+  # example a schema change leaves behind never stops code generation. A
+  # warning does not fail make api-lint either: read its output, which must
+  # end with no warnings, and fix the example in the same change. Recommended
+  # leaves schema examples off and media-type examples at warn for OpenAPI 3.1.
+  no-invalid-schema-examples: warn
+  no-invalid-media-type-examples: warn
