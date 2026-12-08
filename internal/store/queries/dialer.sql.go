@@ -566,6 +566,62 @@ func (q *Queries) ListDialingAttempts(ctx context.Context) ([]ListDialingAttempt
 	return items, nil
 }
 
+const listHeldOnTestNumbers = `-- name: ListHeldOnTestNumbers :many
+SELECT c.id, c.campaign_id, c.time_zone, c.next_attempt_at::timestamptz AS next_attempt_at, c.retry_at
+FROM campaign_contacts c
+JOIN campaigns ca ON ca.id = c.campaign_id
+WHERE ca.status = 'RUNNING'
+  AND c.status = 'ACTIVE' AND (c.is_frequency_held OR c.is_daily_cap_held)
+  AND c.next_attempt_at > $1::timestamptz
+  AND EXISTS (SELECT 1 FROM test_numbers t WHERE t.number_e164 = c.number_e164)
+  AND NOT EXISTS (SELECT 1 FROM campaign_attempts d
+                  WHERE d.number_e164 = c.number_e164 AND d.state = 'DIALING')
+ORDER BY c.id
+`
+
+type ListHeldOnTestNumbersRow struct {
+	ID            uuid.UUID          `json:"id"`
+	CampaignID    uuid.UUID          `json:"campaignId"`
+	TimeZone      *string            `json:"timeZone"`
+	NextAttemptAt pgtype.Timestamptz `json:"nextAttemptAt"`
+	RetryAt       pgtype.Timestamptz `json:"retryAt"`
+}
+
+// A number was put on the list of test numbers: the contacts of RUNNING
+// campaigns that the frequency window or the daily dial cap deferred
+// (is_frequency_held and is_daily_cap_held, set only by those holds' own
+// deferral) and whose number is on the list are to be lifted. The dialer
+// judges each one in Go as the window re-arm judges a waiting contact, from
+// retry_at in the contact's own zone, and writes the result with
+// RearmHeldContacts. A contact waiting on its campaign's retry policy carries
+// no mark and is not listed, nor is one whose number is being dialled. At most
+// one row per campaign and listed number (UNIQUE (campaign_id, number_e164)).
+func (q *Queries) ListHeldOnTestNumbers(ctx context.Context, now pgtype.Timestamptz) ([]ListHeldOnTestNumbersRow, error) {
+	rows, err := q.db.Query(ctx, listHeldOnTestNumbers, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHeldOnTestNumbersRow{}
+	for rows.Next() {
+		var i ListHeldOnTestNumbersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CampaignID,
+			&i.TimeZone,
+			&i.NextAttemptAt,
+			&i.RetryAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunningCampaigns = `-- name: ListRunningCampaigns :many
 
 
@@ -763,24 +819,41 @@ func (q *Queries) RearmContacts(ctx context.Context, arg RearmContactsParams) (i
 
 const rearmHeldContacts = `-- name: RearmHeldContacts :execrows
 UPDATE campaign_contacts c
-SET next_attempt_at = $1::timestamptz, is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
-FROM campaigns ca
-WHERE ca.id = c.campaign_id AND ca.status = 'RUNNING'
+SET next_attempt_at = v.at, is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
+FROM (SELECT unnest($1::uuid[]) AS id,
+             unnest($2::timestamptz[]) AS judged_at,
+             unnest($3::timestamptz[]) AS retry_at,
+             unnest($4::timestamptz[]) AS at) AS v,
+     campaigns ca
+WHERE c.id = v.id AND ca.id = c.campaign_id AND ca.status = 'RUNNING'
   AND c.status = 'ACTIVE' AND (c.is_frequency_held OR c.is_daily_cap_held)
-  AND c.next_attempt_at > $1::timestamptz
+  AND c.next_attempt_at = v.judged_at AND c.retry_at IS NOT DISTINCT FROM v.retry_at
   AND EXISTS (SELECT 1 FROM test_numbers t WHERE t.number_e164 = c.number_e164)
   AND NOT EXISTS (SELECT 1 FROM campaign_attempts d
                   WHERE d.number_e164 = c.number_e164 AND d.state = 'DIALING')
 `
 
-// A number was put on the list of test numbers: the contacts of RUNNING
-// campaigns that the frequency window or the daily dial cap deferred
-// (is_frequency_held and is_daily_cap_held, set only by those holds' own
-// deferral) are due again. A contact waiting on its campaign's retry policy
-// carries no mark and keeps its time, as does one being dialled. retry_at is
-// not written.
-func (q *Queries) RearmHeldContacts(ctx context.Context, now pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, rearmHeldContacts, now)
+type RearmHeldContactsParams struct {
+	Ids       []uuid.UUID          `json:"ids"`
+	JudgedAts []pgtype.Timestamptz `json:"judgedAts"`
+	RetryAts  []pgtype.Timestamptz `json:"retryAts"`
+	Ats       []pgtype.Timestamptz `json:"ats"`
+}
+
+// Lifts the holds ListHeldOnTestNumbers listed: each contact gets the due time
+// the dialer judged for it and loses its mark (ids, the due time and retry
+// time each was judged from, and its new due time, as parallel arrays). The
+// list's guards are checked again, and a contact whose row is no longer what
+// was judged (claimed, settled again, deferred again, its number taken off the
+// list, its campaign no longer RUNNING) is left alone; an unchanged due time
+// is still later than the now it was listed at. retry_at is not written.
+func (q *Queries) RearmHeldContacts(ctx context.Context, arg RearmHeldContactsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rearmHeldContacts,
+		arg.Ids,
+		arg.JudgedAts,
+		arg.RetryAts,
+		arg.Ats,
+	)
 	if err != nil {
 		return 0, err
 	}

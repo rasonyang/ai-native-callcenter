@@ -64,8 +64,8 @@ type Store struct {
 	// do-not-call list, so the dialer can skip the contacts waiting on it.
 	OnDNCAdded func()
 	// OnTestNumberAdded, when set, is told that a number was newly put on the
-	// list of test numbers, so the dialer can make the contacts that were
-	// waiting out the frequency window for it due again.
+	// list of test numbers, so the dialer can lift the holds of the contacts
+	// the frequency window or the daily dial cap held for it.
 	OnTestNumberAdded func()
 	// CampaignFrequencyWindow is the deployment's cross-campaign frequency
 	// window (AICC_CAMPAIGN_FREQUENCY_WINDOW). A contact listing says, from it,

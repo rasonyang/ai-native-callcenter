@@ -53,7 +53,8 @@ type Store interface {
 	Pending(ctx context.Context, campaignID uuid.UUID, now time.Time) (campaign.Pending, error)
 	EarliestPending(ctx context.Context, campaignID uuid.UUID) (*campaign.Contact, error)
 	FrequencyHold(ctx context.Context, contactID uuid.UUID, now time.Time, frequency time.Duration) (*time.Time, error)
-	RearmHeld(ctx context.Context, now time.Time) error
+	HeldOnTestNumbers(ctx context.Context, now time.Time) ([]campaign.Waiting, error)
+	RearmHeld(ctx context.Context, judged []campaign.Waiting, at []time.Time) (int, error)
 	DialsToday(ctx context.Context, numbers []string, dayStarts []time.Time, now time.Time) ([]int, error)
 	Complete(ctx context.Context, campaignID uuid.UUID, at time.Time) (bool, error)
 	PauseFor(ctx context.Context, campaignID uuid.UUID, reason campaign.PauseReason) (bool, error)
@@ -279,10 +280,11 @@ type Dialer struct {
 	isReady  bool
 	isDirty  bool
 	dncDirty bool
-	// testDirty: a number joined the list of test numbers, so the contacts
-	// waiting out the frequency window for it are due again. Also set at start
-	// and when a campaign starts or resumes, because the nudge is in memory
-	// and the re-arm only reaches RUNNING campaigns.
+	// testDirty: a number joined the list of test numbers, so the contacts the
+	// frequency window or the daily dial cap held for it are judged again
+	// (rearmHeld). Also set at start and when a campaign starts or resumes,
+	// because the nudge is in memory and the re-arm only reaches RUNNING
+	// campaigns.
 	testDirty bool
 	nextWake  time.Time
 	rot       int
@@ -432,8 +434,9 @@ func (d *Dialer) SessionCounted(callID uuid.UUID) { d.post(sessionCountedMsg(cal
 // skipped. It never blocks.
 func (d *Dialer) DNCAdded() { d.post(wakeMsg{dnc: true}) }
 
-// TestNumberAdded is the store's OnTestNumberAdded: contacts waiting out the
-// frequency window for the number are due again. It never blocks.
+// TestNumberAdded is the store's OnTestNumberAdded: contacts the frequency
+// window or the daily dial cap held for the number are due again as soon as
+// their retry policy and calling window allow. It never blocks.
 func (d *Dialer) TestNumberAdded() { d.post(wakeMsg{testNumber: true}) }
 
 // SlotFreed is BotSlots.SetOnFree: capacity may have appeared. It never blocks.

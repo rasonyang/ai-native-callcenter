@@ -77,8 +77,8 @@ func TestTheRetryTimeIsWrittenBySettleAndLeftAloneByDeferrals(t *testing.T) {
 	if _, _, err := e.st.TestNumbers().Add(ctx, settled.Number, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RearmHeld(ctx, ny(t, "2026-06-01 17:30")); err != nil {
-		t.Fatal(err)
+	if n := liftHeldAt(t, d, ny(t, "2026-06-01 17:30"), ny(t, "2026-06-01 17:30")); n != 1 {
+		t.Fatalf("the test-number re-arm lifted %d contacts, want 1", n)
 	}
 	if got = readContactTimes(t, e.st, settled.ID); !sameTime(got.retry, ny(t, "2026-06-01 19:10")) {
 		t.Errorf("after the test-number re-arm the retry time is %v, want it kept", got.retry)

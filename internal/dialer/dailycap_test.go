@@ -451,10 +451,22 @@ func TestTheFirstReportAfterTheCapNamesTheRelease(t *testing.T) {
 	if got := r.placer.placedTo(n); got != 3 {
 		t.Errorf("placed %d times, want 3", got)
 	}
-	// Listing the number still lifts the hold.
+	// Listing the number lifts the hold, to the retry time the third call left
+	// (a minute on), not to the moment of the listing (#846).
+	retry := r.clock.Now().Add(60 * time.Second)
 	r.listTestNumber(n)
+	if got := r.placer.placedTo(n); got != 3 {
+		t.Errorf("placed %d times at the listing, want none before the retry time %v", got, retry)
+	}
+	if ct := r.contactOf(b, n); ct.NextAttemptAt == nil || !ct.NextAttemptAt.Equal(retry) {
+		t.Errorf("after the listing the contact is due %v, want its retry time %v", ct.NextAttemptAt, retry)
+	}
+	if capHeld, _ := r.marks(b, n); capHeld {
+		t.Error("the listing left the cap's mark")
+	}
+	r.at(retry)
 	if got := r.placer.placedTo(n); got != 4 {
-		t.Errorf("placed %d times after listing, want the 4th", got)
+		t.Errorf("placed %d times at the retry time, want the 4th", got)
 	}
 	r.noViolations()
 }

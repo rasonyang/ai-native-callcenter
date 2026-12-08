@@ -482,8 +482,8 @@ func TestListingANumberRearmsOnlyWhatTheFrequencyWindowDeferred(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := d.RearmHeld(ctx, time.Now()); err != nil {
-		t.Fatal(err)
+	if n := liftHeldAt(t, d, time.Now(), time.Now()); n != 1 {
+		t.Errorf("the re-arm lifted %d contacts, want the deferred one", n)
 	}
 	dueAt := func(id uuid.UUID) (at *time.Time, marked bool) {
 		if err := st.Pool.QueryRow(ctx, `SELECT next_attempt_at, is_frequency_held FROM campaign_contacts WHERE id = $1`, id).Scan(&at, &marked); err != nil {

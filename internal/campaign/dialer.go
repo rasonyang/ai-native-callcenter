@@ -89,11 +89,13 @@ type Held struct {
 	LastTouch time.Time
 }
 
-// Waiting is an ACTIVE contact due later than now that no hold moved: what the
-// dialer judges again when a calling window or the outer hours may have
-// changed.
+// Waiting is an ACTIVE contact due later than now: what the dialer judges again
+// against its calling schedule, from its retry time. One that no hold moved,
+// when a calling window or the outer hours may have changed; one that a hold
+// moved, when its number joined the list of test numbers.
 type Waiting struct {
-	ContactID uuid.UUID
+	ContactID  uuid.UUID
+	CampaignID uuid.UUID
 	// TimeZone is the contact's own zone; empty means the campaign's.
 	TimeZone      string
 	NextAttemptAt time.Time

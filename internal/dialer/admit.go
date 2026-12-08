@@ -63,10 +63,10 @@ func (d *Dialer) pass(ctx context.Context) {
 		d.testDirty = false
 		// A number joined the list of test numbers: contacts of running
 		// campaigns that were waiting out the frequency window or the daily dial
-		// cap for it are due again. They are judged like any due contact in this
-		// pass.
+		// cap for it are due again when their retry policy and calling window
+		// allow. Those due now are judged like any due contact in this pass.
 		if d.cfg.Frequency > 0 || d.cfg.MaxDialsPerNumberPerDay > 0 {
-			if err := d.st.RearmHeld(ctx, now); err != nil {
+			if err := d.rearmHeld(ctx, running, now); err != nil {
 				d.log.Error("dialer: cannot re-arm contacts held for a test number", "error", err)
 				d.testDirty = true
 			}
@@ -264,8 +264,60 @@ func (d *Dialer) judgePage(ctx context.Context, c campaign.Campaign, after uuid.
 	return waiting[len(waiting)-1].ContactID, nil
 }
 
+// rearmHeld lifts the holds of the contacts whose number joined the list of
+// test numbers (design 10 sections 3.4a and 5.2): the contacts of the running
+// campaigns that the frequency window or the daily dial cap deferred, marked as
+// such. A hold may have deferred a contact before its retry time had come (the
+// cap's release, as soon as the dialer sees the contact capped), so a lifted
+// contact is not due at once: it is due where dueAgain puts a waiting contact
+// after a window change, the later of now and its retry time, moved to the
+// next opening of its schedule in its own zone. A contact never tried, or
+// whose retry time has passed, is due at once inside its window. One rule for
+// both re-arms, and one guarded write that sets the time and clears the mark
+// together, so no pass and no read sees a lifted contact due at a time it
+// would not be dialled.
+//
+// A contact whose schedule has no opening within reach keeps its time, as the
+// window re-arm leaves it, and loses its mark: the hold no longer applies.
+// Every judged contact is written, its time changed or not, so the mark goes.
+// The list holds at most one contact per running campaign and listed number.
+func (d *Dialer) rearmHeld(ctx context.Context, running []campaign.Campaign, now time.Time) error {
+	held, err := d.st.HeldOnTestNumbers(ctx, now)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	byID := make(map[uuid.UUID]campaign.Campaign, len(running))
+	for _, c := range running {
+		byID[c.ID] = c
+	}
+	judged := make([]campaign.Waiting, 0, len(held))
+	ats := make([]time.Time, 0, len(held))
+	for _, w := range held {
+		c, ok := byID[w.CampaignID]
+		if !ok {
+			continue // not running in this pass: judged when it starts or resumes
+		}
+		at, ok := d.dueAgain(c, w, now)
+		if !ok {
+			at = w.NextAttemptAt
+		}
+		judged, ats = append(judged, w), append(ats, at)
+	}
+	lifted, err := d.st.RearmHeld(ctx, judged, ats)
+	if err != nil {
+		return err
+	}
+	if lifted > 0 {
+		d.log.Info("dialer: held contacts on test numbers judged again against their retry time and calling schedule",
+			"lifted", lifted)
+	}
+	return nil
+}
+
 // dueAgain is when a waiting contact is due under its schedule as it stands:
 // the later of now and its retry time, moved to the schedule's next opening.
+// It is the one rule of both re-arms: after a window change (judgePage) and
+// when a hold is lifted for a test number (rearmHeld).
 // False when the schedule has no opening within reach: the contact keeps its
 // time. A contact with no schedule has no window applied, as at admission.
 func (d *Dialer) dueAgain(c campaign.Campaign, w campaign.Waiting, now time.Time) (time.Time, bool) {

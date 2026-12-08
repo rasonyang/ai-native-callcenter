@@ -108,7 +108,12 @@ func (s *simStore) EarliestPending(context.Context, uuid.UUID) (*campaign.Contac
 func (s *simStore) FrequencyHold(context.Context, uuid.UUID, time.Time, time.Duration) (*time.Time, error) {
 	return nil, nil
 }
-func (s *simStore) RearmHeld(context.Context, time.Time) error { return nil }
+func (s *simStore) HeldOnTestNumbers(context.Context, time.Time) ([]campaign.Waiting, error) {
+	return nil, nil
+}
+func (s *simStore) RearmHeld(context.Context, []campaign.Waiting, []time.Time) (int, error) {
+	return 0, nil
+}
 func (s *simStore) DialsToday(_ context.Context, numbers []string, _ []time.Time, _ time.Time) ([]int, error) {
 	return make([]int, len(numbers)), nil
 }

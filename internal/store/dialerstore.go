@@ -143,7 +143,8 @@ func (d *DialerStore) Waiting(ctx context.Context, campaignID uuid.UUID, now tim
 	out := make([]campaign.Waiting, len(rows))
 	for i, r := range rows {
 		out[i] = campaign.Waiting{
-			ContactID: r.ID, TimeZone: deref(r.TimeZone), NextAttemptAt: r.NextAttemptAt.Time, RetryAt: timeOrNil(r.RetryAt),
+			ContactID: r.ID, CampaignID: campaignID, TimeZone: deref(r.TimeZone),
+			NextAttemptAt: r.NextAttemptAt.Time, RetryAt: timeOrNil(r.RetryAt),
 		}
 	}
 	return out, nil
@@ -161,21 +162,28 @@ func (d *DialerStore) Rearm(ctx context.Context, judged []campaign.Waiting, at [
 	if len(judged) == 0 {
 		return 0, nil
 	}
-	p := queries.RearmContactsParams{
-		Ids: make([]uuid.UUID, len(judged)), JudgedAts: make([]pgtype.Timestamptz, len(judged)),
-		RetryAts: make([]pgtype.Timestamptz, len(judged)), Ats: make([]pgtype.Timestamptz, len(judged)),
-	}
-	for i, w := range judged {
-		p.Ids[i], p.JudgedAts[i], p.Ats[i] = w.ContactID, ts(w.NextAttemptAt), ts(at[i])
-		if w.RetryAt != nil {
-			p.RetryAts[i] = ts(*w.RetryAt)
-		}
-	}
-	n, err := d.q.RearmContacts(ctx, p)
+	ids, judgedAts, retryAts, ats := judgedArrays(judged, at)
+	n, err := d.q.RearmContacts(ctx, queries.RearmContactsParams{Ids: ids, JudgedAts: judgedAts, RetryAts: retryAts, Ats: ats})
 	if err != nil {
 		return 0, fmt.Errorf("rearm contacts: %w", err)
 	}
 	return int(n), nil
+}
+
+// judgedArrays is what a guarded re-arm writes, as parallel arrays: each
+// judged contact's id, the due time and retry time it was judged from (a NULL
+// retry time for none), and its new due time.
+func judgedArrays(judged []campaign.Waiting, at []time.Time) (ids []uuid.UUID, judgedAts, retryAts, ats []pgtype.Timestamptz) {
+	n := len(judged)
+	ids = make([]uuid.UUID, n)
+	judgedAts, retryAts, ats = make([]pgtype.Timestamptz, n), make([]pgtype.Timestamptz, n), make([]pgtype.Timestamptz, n)
+	for i, w := range judged {
+		ids[i], judgedAts[i], ats[i] = w.ContactID, ts(w.NextAttemptAt), ts(at[i])
+		if w.RetryAt != nil {
+			retryAts[i] = ts(*w.RetryAt)
+		}
+	}
+	return ids, judgedAts, retryAts, ats
 }
 
 // Pending says where the campaign's contact list stands at now.
@@ -208,12 +216,45 @@ func (d *DialerStore) FrequencyHold(ctx context.Context, contactID uuid.UUID, no
 	return &end, nil
 }
 
-// RearmHeld makes the contacts of RUNNING campaigns that the frequency window or
-// the daily dial cap deferred (and only those: the ones carrying a mark) due at
-// now, for a number that joined the list of test numbers.
-func (d *DialerStore) RearmHeld(ctx context.Context, now time.Time) error {
-	_, err := d.q.RearmHeldContacts(ctx, ts(now))
-	return err
+// HeldOnTestNumbers lists the contacts of RUNNING campaigns that the frequency
+// window or the daily dial cap deferred (and only those: the ones carrying a
+// mark) and whose number is on the list of test numbers: ACTIVE, due later than
+// now, the number not being dialled anywhere. The caller judges when each is
+// due once lifted, and writes it with RearmHeld.
+func (d *DialerStore) HeldOnTestNumbers(ctx context.Context, now time.Time) ([]campaign.Waiting, error) {
+	rows, err := d.q.ListHeldOnTestNumbers(ctx, ts(now))
+	if err != nil {
+		return nil, fmt.Errorf("held contacts on test numbers: %w", err)
+	}
+	out := make([]campaign.Waiting, len(rows))
+	for i, r := range rows {
+		out[i] = campaign.Waiting{
+			ContactID: r.ID, CampaignID: r.CampaignID, TimeZone: deref(r.TimeZone),
+			NextAttemptAt: r.NextAttemptAt.Time, RetryAt: timeOrNil(r.RetryAt),
+		}
+	}
+	return out, nil
+}
+
+// RearmHeld lifts the holds of contacts HeldOnTestNumbers listed: each judged
+// contact gets its new due time (at is parallel to judged) and loses its mark,
+// and the count lifted is returned. A contact whose due time or retry time is
+// no longer what was judged, that carries no mark any more, whose number left
+// the list, whose number is being dialled or whose campaign is no longer
+// RUNNING is left alone. No retry time is written.
+func (d *DialerStore) RearmHeld(ctx context.Context, judged []campaign.Waiting, at []time.Time) (int, error) {
+	if len(judged) != len(at) {
+		return 0, fmt.Errorf("rearm held: %d contacts and %d times", len(judged), len(at))
+	}
+	if len(judged) == 0 {
+		return 0, nil
+	}
+	ids, judgedAts, retryAts, ats := judgedArrays(judged, at)
+	n, err := d.q.RearmHeldContacts(ctx, queries.RearmHeldContactsParams{Ids: ids, JudgedAts: judgedAts, RetryAts: retryAts, Ats: ats})
+	if err != nil {
+		return 0, fmt.Errorf("rearm held contacts: %w", err)
+	}
+	return int(n), nil
 }
 
 // DialsToday counts, for each (number, day start) pair, the dials of the number

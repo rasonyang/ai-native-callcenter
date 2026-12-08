@@ -240,52 +240,129 @@ func TestEachDeferralLeavesOneMarkAndClearsTheOther(t *testing.T) {
 	_ = c
 }
 
-// The re-arm for a number that joined the list of test numbers lifts either
-// mark and nothing else.
-func TestRearmHeldLiftsEitherMarkOnAListedNumberOnly(t *testing.T) {
+// liftHeldAt lifts every contact HeldOnTestNumbers lists at now to the due time
+// at, as the dialer does for the contacts its schedule and retry times put
+// there, and returns how many it lifted.
+func liftHeldAt(t *testing.T, d *DialerStore, now, at time.Time) int {
+	t.Helper()
+	held, err := d.HeldOnTestNumbers(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ats := make([]time.Time, len(held))
+	for i := range ats {
+		ats[i] = at
+	}
+	n, err := d.RearmHeld(context.Background(), held, ats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The re-arm for a number that joined the list of test numbers lists the
+// contacts carrying either mark on a listed number of a RUNNING campaign, due
+// later than now, whose number nobody is dialling, and nothing else. It writes
+// each judged due time and clears the mark only where the row is still what
+// was judged and the guards still hold; the retry time is never written
+// (#846).
+func TestHeldOnTestNumbersAndRearmHeldLiftEitherMarkOnAListedNumberOnly(t *testing.T) {
 	ctx := context.Background()
 	e := openAttempts(t)
-	_, cts := e.campaign(t, "A", "73", 5, nil)
+	a, cts := e.campaign(t, "A", "73", 6, nil)
 	d := e.st.Dialer()
-	later := time.Now().Add(6 * time.Hour).Truncate(time.Microsecond)
-	capHeld, freqHeld, unmarked, notListed := cts[0], cts[1], cts[2], cts[3]
-	for _, x := range []struct {
-		ct   campaign.Contact
-		hold campaign.HoldKind
-	}{{capHeld, campaign.HoldDailyCap}, {freqHeld, campaign.HoldFrequency}, {notListed, campaign.HoldDailyCap}} {
-		if err := d.Defer(ctx, []uuid.UUID{x.ct.ID}, []time.Time{later}, x.hold); err != nil {
+	now := time.Now().Truncate(time.Microsecond)
+	later := now.Add(6 * time.Hour)
+	retry := now.Add(time.Hour)
+	past := now.Add(-time.Minute)
+	set := func(id uuid.UUID, next, retry *time.Time, capHeld, freqHeld bool) {
+		t.Helper()
+		if _, err := e.st.Pool.Exec(ctx,
+			`UPDATE campaign_contacts SET next_attempt_at = $2, retry_at = $3, is_daily_cap_held = $4, is_frequency_held = $5 WHERE id = $1`,
+			id, next, retry, capHeld, freqHeld); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.st.Pool.Exec(ctx, `UPDATE campaign_contacts SET next_attempt_at = $2 WHERE id = $1`, unmarked.ID, later); err != nil {
+	capHeld, freqHeld, unmarked, notListed, pastDue, dialledElsewhere := cts[0], cts[1], cts[2], cts[3], cts[4], cts[5]
+	set(capHeld.ID, &later, &retry, true, false)
+	set(freqHeld.ID, &later, nil, false, true)
+	set(unmarked.ID, &later, &retry, false, false)
+	set(notListed.ID, &later, &retry, true, false)
+	set(pastDue.ID, &past, &retry, true, false)
+	set(dialledElsewhere.ID, &later, &retry, true, false)
+	// Campaign B dials the last number now.
+	_, others := e.campaign(t, "B", "73", 6, nil)
+	if _, err := e.attempts.Begin(ctx, others[5].ID, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, ct := range []campaign.Contact{capHeld, freqHeld, unmarked} {
+	// A paused campaign's held contact on a listed number.
+	p, pcts := e.campaign(t, "P", "77", 1, nil)
+	set(pcts[0].ID, &later, &retry, true, false)
+	if _, err := e.cs.Pause(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, ct := range []campaign.Contact{capHeld, freqHeld, unmarked, pastDue, dialledElsewhere, pcts[0]} {
 		if _, _, err := e.st.TestNumbers().Add(ctx, ct.Number, "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	now := time.Now()
-	if err := d.RearmHeld(ctx, now); err != nil {
+
+	held, err := d.HeldOnTestNumbers(ctx, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	state := func(id uuid.UUID) (at time.Time, capMark, freqMark bool) {
-		if err := e.st.Pool.QueryRow(ctx,
-			`SELECT next_attempt_at, is_daily_cap_held, is_frequency_held FROM campaign_contacts WHERE id = $1`, id).Scan(&at, &capMark, &freqMark); err != nil {
-			t.Fatal(err)
+	if len(held) != 2 || held[0].ContactID != capHeld.ID || held[1].ContactID != freqHeld.ID {
+		t.Fatalf("listed %+v, want the cap-held and the frequency-held contacts, in id order", held)
+	}
+	if w := held[0]; w.CampaignID != a.ID || !w.NextAttemptAt.Equal(later) || !sameTime(w.RetryAt, retry) {
+		t.Errorf("cap-held: %+v, want campaign %s, due %v, retry %v", w, a.ID, later, retry)
+	}
+	if w := held[1]; w.CampaignID != a.ID || !w.NextAttemptAt.Equal(later) || w.RetryAt != nil {
+		t.Errorf("frequency-held: %+v, want due %v and no retry time", w, later)
+	}
+
+	// The two listed are lifted; the others, judged as if they had been, are not.
+	judgedAs := func(ct campaign.Contact) campaign.Waiting {
+		return campaign.Waiting{ContactID: ct.ID, CampaignID: ct.CampaignID, NextAttemptAt: later, RetryAt: &retry}
+	}
+	judged := append(append([]campaign.Waiting{}, held...), judgedAs(notListed), judgedAs(dialledElsewhere), judgedAs(pcts[0]))
+	ats := []time.Time{retry, now, now, now, now}
+	lifted, err := d.RearmHeld(ctx, judged, ats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lifted != 2 {
+		t.Errorf("lifted %d, want 2", lifted)
+	}
+	if got := readContactTimes(t, e.st, capHeld.ID); !sameTime(got.next, retry) || !sameTime(got.retry, retry) || got.capHeld || got.freqHeld {
+		t.Errorf("cap-held: %+v, want due at its retry time, unmarked, the retry time kept", got)
+	}
+	if got := readContactTimes(t, e.st, freqHeld.ID); !sameTime(got.next, now) || got.retry != nil || got.capHeld || got.freqHeld {
+		t.Errorf("frequency-held: %+v, want due now, unmarked, still no retry time", got)
+	}
+	for name, ct := range map[string]campaign.Contact{
+		"not listed": notListed, "dialled elsewhere": dialledElsewhere, "paused campaign": pcts[0],
+	} {
+		if got := readContactTimes(t, e.st, ct.ID); !sameTime(got.next, later) || !got.capHeld {
+			t.Errorf("%s: %+v, want it kept held until %v", name, got, later)
 		}
-		return
 	}
-	for name, ct := range map[string]campaign.Contact{"cap-held": capHeld, "frequency-held": freqHeld} {
-		if at, c, f := state(ct.ID); at.After(now.Add(time.Second)) || c || f {
-			t.Errorf("%s contact: due %v marks %v/%v, want due now and unmarked", name, at, c, f)
-		}
+	if got := readContactTimes(t, e.st, unmarked.ID); !sameTime(got.next, later) || got.capHeld || got.freqHeld {
+		t.Errorf("unmarked: %+v, want %v kept", got, later)
 	}
-	if at, _, _ := state(unmarked.ID); !at.Equal(later) {
-		t.Errorf("the unmarked contact moved to %v, want %v kept", at, later)
+	if got := readContactTimes(t, e.st, pastDue.ID); !sameTime(got.next, past) || !got.capHeld {
+		t.Errorf("already due: %+v, want it left as it was", got)
 	}
-	if at, c, _ := state(notListed.ID); !at.Equal(later) || !c {
-		t.Errorf("a contact whose number is not listed: due %v cap mark %v, want it kept held", at, c)
+
+	// A judgement the rows have moved on from lands nowhere.
+	if lifted, err := d.RearmHeld(ctx, held, []time.Time{now, now}); err != nil || lifted != 0 {
+		t.Errorf("a stale judgement lifted %d (%v), want 0", lifted, err)
+	}
+	if got := readContactTimes(t, e.st, capHeld.ID); !sameTime(got.next, retry) {
+		t.Errorf("cap-held after a stale judgement: due %v, want %v kept", got.next, retry)
+	}
+	if _, err := d.RearmHeld(ctx, held, nil); err == nil {
+		t.Error("RearmHeld took lists of different lengths")
 	}
 }
 
