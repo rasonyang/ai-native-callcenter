@@ -75,7 +75,8 @@ leaves them alone.
    ```
 
 5. Check it. The switch takes some tens of seconds to come back, and a doctor
-   run before that fails `switch_link`; `--wait` waits for it:
+   run before that fails `switch_link`; `--wait <duration>` keeps asking for up
+   to that long (`0` asks once):
 
    ```sh
    docker compose exec aicc aicc doctor --wait 5m --host-addrs <ip>
