@@ -204,9 +204,9 @@ final.
 | `attempts` | attempts that reached the customer; counted against `maxAttempts` (§7) |
 | `system_failures` | attempts that never reached the customer; counted against `maxSystemRetries` (§7) |
 | `next_attempt_at` | when it may be dialled next; NULL unless `ACTIVE` |
-| `retry_at` | the time the retry policy gave it: the last call's end plus the outcome's interval, before the calling window moved it into `next_attempt_at` (§7.3), which is never earlier. Written by the settle, NULL'd by the claim and by a void, left alone by every deferral (a calling window's, the frequency hold's, the daily cap's). NULL means no policy time (never tried, voided, in flight): due as soon as a window allows. NULL unless `ACTIVE`. The re-arm after a window change starts from it (§8.1). Migration 00050 gave each waiting contact with a history its due time at the upgrade, never earlier than its policy's. Not an API field |
+| `retry_at` | the time the retry policy gave it: the last call's end plus the outcome's interval, before the calling window moved it into `next_attempt_at` (§7.3), which is never earlier. Written by the settle, NULL'd by the claim and by a void, left alone by every deferral (a calling window's, the frequency hold's, the daily cap's). NULL means no policy time (never tried, voided, in flight): due as soon as a window allows. NULL unless `ACTIVE`. The re-arm after a window change starts from it (§8.1), and so does the re-arm that lifts a hold when the number is put on the list of test numbers (§5.2). Migration 00050 gave each waiting contact with a history its due time at the upgrade, never earlier than its policy's. For a contact a hold had marked at that moment, that is the hold's end: listing its number before then lifts the mark and leaves it due at the hold's end, as without the listing. Its policy's time was never recorded and may be later than the listing, so due at once could dial it early; the case ends with that hold, when the contact is claimed. Not an API field |
 | `is_frequency_held` | true while `next_attempt_at` is where the cross-campaign frequency hold put it (§5.2); set only by that deferral and cleared by every other write of `next_attempt_at`. Read by the re-arm when the number is put on the list of test numbers (§3.4a) |
-| `is_daily_cap_held` | the same for the daily dial cap (§5.2): true while `next_attempt_at` is where the cap put it. At most one of the two marks is set (a CHECK); each is cleared by every write of `next_attempt_at` that is not its own deferral, and the re-arm lifts either |
+| `is_daily_cap_held` | the same for the daily dial cap (§5.2): true while `next_attempt_at` is where the cap put it. At most one of the two marks is set (a CHECK); each is cleared by every write of `next_attempt_at` that is not its own deferral, and the re-arm for a listed number lifts either, to the time the contact's retry policy and calling window give (§5.2) |
 | `last_outcome` | from the latest attempt |
 | `lead_intent`, `lead_notes` | the recorded lead (§11); NULL means never recorded. A contact with one is never dialled again (§7.2), except after a `MACHINE_ANSWERED` attempt with a `LOW` or `NONE` lead on a campaign that redials that outcome |
 | `last_attempt_id`, `last_call_id` | the latest finished attempt and its call; NULL before the first attempt finishes. Written with `last_outcome` when the latest attempt settles, so they follow every attempt; once a call records a lead there is no later attempt (§7.2), but for the redial of a `MACHINE_ANSWERED` one, so the pair names that call (§14). Not foreign keys, like `call_id` everywhere; migration 00042 backfilled them from the latest `FINISHED` attempt by `started_at` |
@@ -249,7 +249,9 @@ deployment's default country code. Every entry gives up a protection that exists
 the list holds at most 100 numbers (`store.MaxTestNumbers`): a new number on a full list is
 refused `409 TEST_NUMBER_LIMIT_REACHED`, a number already listed is not an error. Adds are
 serialised by a transaction-scoped advisory lock taken before the size check, so two adds racing
-for the last place cannot both land.
+for the last place cannot both land. Listing a number lifts the holds of the contacts waiting
+on it; each is then due as soon as its own retry policy and calling window allow, not at once
+(§5.2).
 
 The exemption is this platform's alone. A carrier line's own limits on calls to one callee (a cap
 per callee per day or hour) still apply to a test number unless the carrier exempts it too
@@ -379,11 +381,17 @@ single `createCall` is not subject to this rule.
 from this check: it is still never dialled when on the do-not-call list, still skipped while any
 attempt to it is in flight, still held to the calling window and `AICC_OUTBOUND_HOURS`, and its
 campaign's own `maxAttempts` and retry policy are unchanged. Putting a number on the list makes
-the contacts that were waiting out the window for it due again at once (the dialer is told, as for
-a do-not-call add; the re-arm is also run when the dialer starts and when a campaign starts or
-resumes, so a listing made while the campaign was paused, or lost to a restart, is not forgotten):
-the contacts of `RUNNING` campaigns with that number that the hold itself
-deferred. The hold marks what it defers (`campaign_contacts.is_frequency_held`, set only where
+the contacts that were waiting out the window for it due again as soon as their own retry policy
+and calling window allow (the dialer is told, as for a do-not-call add; the re-arm is also run
+when the dialer starts and when a campaign starts or resumes, so a listing made while the
+campaign was paused, or lost to a restart, is not forgotten): the contacts of `RUNNING` campaigns
+with that number that the hold itself deferred. That is not always at once, because a hold may
+have deferred a contact before its retry time came (the daily cap does, below) and that time is
+still its policy's (#846). The re-arm judges each one by the rule of the window re-arm (§8.1):
+the later of now and its `retry_at`, moved to its schedule's next opening in its own zone. A
+contact never tried, or whose retry time has passed, is due at once if its window is open. The
+new time and the cleared mark are one guarded write, so neither admission nor a progress read
+sees a lifted contact due at a time it would not be dialled. The hold marks what it defers (`campaign_contacts.is_frequency_held`, set only where
 `HeldByFrequency`'s deferral moves the due time and cleared by every other write of it: the claim,
 the settle, a calling-window deferral, a re-arm); a contact waiting on its own retry policy carries
 no mark and keeps its time, however it compares with the other campaign's touch. Taking the number off the list
@@ -424,9 +432,12 @@ not sent. It is the deployment's, never a campaign's: the cap belongs to the car
   next local day, that is the next local midnight moved to the schedule's first opening from there
   (the next local midnight itself when there is no window or no opening).
 - *Test numbers.* A number on the list is exempt exactly where the frequency check exempts it. The
-  re-arm run for a number that joins the list (`RearmHeldContacts`) lifts a contact carrying either
-  mark, and only a marked one, never by inferring from attempt times; it runs when
-  `AICC_CAMPAIGN_FREQUENCY_WINDOW` or the cap is on. Taking a number off the list needs nothing:
+  re-arm run for a number that joins the list (`ListHeldOnTestNumbers`, then `RearmHeldContacts`)
+  lifts a contact carrying either mark, and only a marked one, never by inferring from attempt
+  times; it runs when `AICC_CAMPAIGN_FREQUENCY_WINDOW` or the cap is on. A lifted contact is due
+  where its retry time and calling window put it (above), not at once: the cap defers a contact
+  before its retry time has come (*Activity*, below), and lifting the hold gives the contact that
+  retry time back, never an earlier one (#846). Taking a number off the list needs nothing:
   the next admission counts today's dials and holds it until the next day's window. The carrier's
   own limit still applies to a test number's 4th dial.
 - *Activity.* `WAITING_DAILY_CAP` with `nextDialAt` the release time, as §4.1 says. Like the
@@ -1312,8 +1323,9 @@ outside the window, and move to Tuesday 09:00.
   only a time that differs is written (a guarded batch: a contact claimed, settled again or held
   meanwhile is left alone). A narrowed window may move a contact later, to the opening admission
   would defer it to anyway. A contact the frequency window or the daily cap holds keeps its time
-  and mark; admission judges the hold again when it is due. A contact being dialled has no due
-  time and is not touched. The list is read 500 contacts at a time, at most 20 reads per pass;
+  and mark; admission judges the hold again when it is due, and when its number is put on the
+  list of test numbers the hold is lifted by this same rule (§5.2). A contact being dialled has
+  no due time and is not touched. The list is read 500 contacts at a time, at most 20 reads per pass;
   the passes that follow at once finish it. `activity` and `nextDialAt` are computed after the
   re-arm in the same pass, so they follow the change without a restart.
 - Daylight saving: boundaries are computed for each day with `time.LoadLocation`, never by adding
