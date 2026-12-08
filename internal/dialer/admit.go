@@ -62,9 +62,10 @@ func (d *Dialer) pass(ctx context.Context) {
 	if d.testDirty {
 		d.testDirty = false
 		// A number joined the list of test numbers: contacts of running
-		// campaigns that were waiting out the frequency window or the daily dial
-		// cap for it are due again. They are judged like any due contact in this
-		// pass.
+		// campaigns that the frequency window or the daily dial cap deferred for
+		// it are due now, even before their retry time (the cap may have
+		// deferred one early, see account). They are judged like any due
+		// contact in this pass, calling window included.
 		if d.cfg.Frequency > 0 || d.cfg.MaxDialsPerNumberPerDay > 0 {
 			if err := d.st.RearmHeld(ctx, now); err != nil {
 				d.log.Error("dialer: cannot re-arm contacts held for a test number", "error", err)

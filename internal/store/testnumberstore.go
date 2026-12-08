@@ -29,8 +29,9 @@ const MaxTestNumberNote = 200
 // from both.
 const testNumberLockKey int64 = 0x414943430003 // "AICC" + 3
 
-// TestNumberStore is the list of test numbers: numbers the cross-campaign
-// frequency window does not hold back. Every number it holds is canonical E.164.
+// TestNumberStore is the list of test numbers: numbers neither the
+// cross-campaign frequency window nor the daily dial cap holds back. Every
+// number it holds is canonical E.164.
 type TestNumberStore struct {
 	pool    *pgxpool.Pool
 	q       *queries.Queries

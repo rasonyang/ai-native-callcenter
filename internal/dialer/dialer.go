@@ -280,9 +280,10 @@ type Dialer struct {
 	isDirty  bool
 	dncDirty bool
 	// testDirty: a number joined the list of test numbers, so the contacts
-	// waiting out the frequency window for it are due again. Also set at start
-	// and when a campaign starts or resumes, because the nudge is in memory
-	// and the re-arm only reaches RUNNING campaigns.
+	// the frequency window or the daily dial cap deferred for it are due at
+	// once (RearmHeld). Also set at start and when a campaign starts or
+	// resumes, because the nudge is in memory and the re-arm only reaches
+	// RUNNING campaigns.
 	testDirty bool
 	nextWake  time.Time
 	rot       int
@@ -432,8 +433,9 @@ func (d *Dialer) SessionCounted(callID uuid.UUID) { d.post(sessionCountedMsg(cal
 // skipped. It never blocks.
 func (d *Dialer) DNCAdded() { d.post(wakeMsg{dnc: true}) }
 
-// TestNumberAdded is the store's OnTestNumberAdded: contacts waiting out the
-// frequency window for the number are due again. It never blocks.
+// TestNumberAdded is the store's OnTestNumberAdded: contacts the frequency
+// window or the daily dial cap deferred for the number are due at once. It
+// never blocks.
 func (d *Dialer) TestNumberAdded() { d.post(wakeMsg{testNumber: true}) }
 
 // SlotFreed is BotSlots.SetOnFree: capacity may have appeared. It never blocks.

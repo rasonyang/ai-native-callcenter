@@ -210,7 +210,8 @@ func (d *DialerStore) FrequencyHold(ctx context.Context, contactID uuid.UUID, no
 
 // RearmHeld makes the contacts of RUNNING campaigns that the frequency window or
 // the daily dial cap deferred (and only those: the ones carrying a mark) due at
-// now, for a number that joined the list of test numbers.
+// now, for a number that joined the list of test numbers, even where their
+// retry_at is later. A contact no hold deferred keeps its time.
 func (d *DialerStore) RearmHeld(ctx context.Context, now time.Time) error {
 	_, err := d.q.RearmHeldContacts(ctx, ts(now))
 	return err
