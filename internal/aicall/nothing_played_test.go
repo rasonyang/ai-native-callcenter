@@ -216,6 +216,7 @@ func TestAnOpeningOfWhichNothingWasPlayedIsFlagged(t *testing.T) {
 	tone := provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(300)}
 	silence := provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmSilence(300)}
 	words := provider.Event{Type: provider.EventTypeOutputTranscript, Text: "您好，", IsFinal: true}
+	call := provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_1", ToolName: "hangup", ToolArgs: "{}"}
 	for _, tc := range []struct {
 		name   string
 		events []provider.Event
@@ -234,8 +235,11 @@ func TestAnOpeningOfWhichNothingWasPlayedIsFlagged(t *testing.T) {
 			{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}}, false},
 		{"the caller spoke over it", []provider.Event{{Type: provider.EventTypeSpeechStarted, ItemID: "u1"},
 			{Type: provider.EventTypeResponseDone, IsAbandoned: true}}, false},
-		{"it made a tool call", []provider.Event{{Type: provider.EventTypeToolCall, ToolCallID: "fc_1",
-			ToolName: "hangup", ToolArgs: "{}"}, {Type: provider.EventTypeResponseDone}}, false},
+		// A call the response made before any of it was audible is not run
+		// (#733): the opening played nothing all the same.
+		{"it made only a tool call", []provider.Event{call, {Type: provider.EventTypeResponseDone}}, true},
+		{"it made a tool call, then spoke", []provider.Event{call, tone, {Type: provider.EventTypeResponseDone}}, false},
+		{"it spoke, then made a tool call", []provider.Event{tone, call, {Type: provider.EventTypeResponseDone}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session, model := openingCall(t)
@@ -246,6 +250,14 @@ func TestAnOpeningOfWhichNothingWasPlayedIsFlagged(t *testing.T) {
 			done, _ := awaitTurnDone(t, session)
 			if done.isOpeningUnplayed != tc.want {
 				t.Errorf("isOpeningUnplayed = %v, want %v", done.isOpeningUnplayed, tc.want)
+			}
+			// Its calls are refused exactly when the opening played nothing
+			// because of them; a call after audio ran at once.
+			wantRefused := tc.want && slices.ContainsFunc(tc.events, func(e provider.Event) bool {
+				return e.Type == provider.EventTypeToolCall
+			})
+			if done.isOpeningCallRefused != wantRefused {
+				t.Errorf("isOpeningCallRefused = %v, want %v", done.isOpeningCallRefused, wantRefused)
 			}
 		})
 	}
@@ -431,6 +443,9 @@ type unplayedOpeningCall struct {
 	// noInput is the dead-air timeout, as Config.NoInput: negative turns the
 	// watch off.
 	noInput time.Duration
+	// isQuiet gives the model a way to answer a tool call without asking for a
+	// turn (provider.QuietToolAnswerer), as the Realtime client has.
+	isQuiet bool
 }
 
 // unplayedOpeningRig is a call on the seed campaign flow in zh on the qwen
@@ -445,6 +460,14 @@ type unplayedOpeningRig struct {
 	runtime *flow.Runtime
 	actions *callActions
 	logs    *lockedBuffer
+	// quiet is the model as the session has it when the call isQuiet, nil
+	// otherwise.
+	quiet *quietModel
+	// leads are the campaign attempt's lead writes; transcripts and callID
+	// the call's transcript.
+	leads       *guardLeads
+	transcripts *fakeTranscripts
+	callID      uuid.UUID
 	// opening and goodbye are the flow's own lines as the call says them: the
 	// entry phase's announce and that of its closing target.
 	opening, goodbye string
@@ -454,12 +477,13 @@ func newUnplayedOpeningRig(t *testing.T, call unplayedOpeningCall) *unplayedOpen
 	t.Helper()
 	profile := provider.QwenProfile()
 	leg := newFakeLeg(media.LawMu)
-	r := &unplayedOpeningRig{ownedUplink: newOwnedUplink(t, leg), t: t, model: newFakeModel(), logs: &lockedBuffer{}}
+	r := &unplayedOpeningRig{ownedUplink: newOwnedUplink(t, leg), t: t, model: newFakeModel(), logs: &lockedBuffer{},
+		leads: &guardLeads{}, callID: uuid.Must(uuid.NewV7())}
 	log := slog.New(slog.NewJSONHandler(r.logs, nil))
 
 	o, err := NewOrchestrator(OrchestratorConfig{
 		Catalog: &fakeCatalog{queues: []catalog.Queue{}}, Flows: fakeFlows{}, Switch: &orderedSwitch{},
-		Profile: profile, Leads: &guardLeads{}, NoInput: call.noInput, Logger: log,
+		Profile: profile, Leads: r.leads, NoInput: call.noInput, Logger: log,
 	})
 	if err != nil {
 		t.Fatalf("new orchestrator: %v", err)
@@ -473,7 +497,8 @@ func newUnplayedOpeningRig(t *testing.T, call unplayedOpeningCall) *unplayedOpen
 		facts.callType, facts.isPlacedToCustomer = callTypeOutbound, true
 	}
 	engine := flow.NewEngine(spec, "zh", nil, log)
-	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
+	var recorder *callRecorder
+	recorder, r.transcripts, _ = recorderWithTranscript(t, r.callID, time.Now())
 	r.actions = &callActions{orchestrator: o, log: log, callerChannel: "chan-9", recorder: recorder, facts: facts}
 	if !call.isInbound {
 		r.actions.campaignID, r.actions.attemptID = "c-1", "a-1"
@@ -496,7 +521,12 @@ func newUnplayedOpeningRig(t *testing.T, call unplayedOpeningCall) *unplayedOpen
 		t.Fatalf("the seed flow has no opening (%q) or goodbye (%q)", r.opening, r.goodbye)
 	}
 
-	session, err := New(leg, r.model, profile, cfg)
+	var model provider.VoiceSession = r.model
+	if call.isQuiet {
+		r.quiet = &quietModel{fakeModel: r.model}
+		model = r.quiet
+	}
+	session, err := New(leg, model, profile, cfg)
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
@@ -511,8 +541,21 @@ func newUnplayedOpeningRig(t *testing.T, call unplayedOpeningCall) *unplayedOpen
 	r.awaitFirstRead()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
+	done := make(chan struct{})
+	// Before the transcript is closed (recorderWithTranscript's cleanup, which
+	// runs after this one): drive writes to it until it returns, and returns
+	// once the session's events are closed.
+	t.Cleanup(func() {
+		cancel()
+		session.Close(context.Background())
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("drive did not return after the session closed")
+		}
+	})
 	go func() {
+		defer close(done)
 		o.drive(ctx, session, r.runtime, r.actions, recorder, sessionBudget{}, log)
 		r.actions.disarm()
 	}()

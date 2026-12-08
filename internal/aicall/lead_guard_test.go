@@ -1814,12 +1814,14 @@ func TestOnOpenAIAnOpeningHeardInFullLetsTheAgreementRun(t *testing.T) {
 }
 
 // Over an ending under way the offer rule does not refuse: A and B judge as on
-// any flow.
+// any flow. The turn taken for the opening has played (other words, so the
+// opening is not heard): a call in that turn's own response would be #733's.
 func TestOverAnEndingUnderwayTheOfferRuleDoesNotRefuse(t *testing.T) {
 	r := newOfferRig(t, true)
 	r.actions.mu.Lock()
 	r.actions.isEndingLocked = true
 	r.actions.mu.Unlock()
+	r.checksTheLine(t, false)
 	r.callerSpoke("u1")
 	r.final("u1", "好的。")
 	r.started()
@@ -1833,21 +1835,27 @@ func TestOverAnEndingUnderwayTheOfferRuleDoesNotRefuse(t *testing.T) {
 
 // A live call (qwen, a probe flow): the first response, the opening's, was a
 // bare agreement tool call with no audio; it was refused and the opening asked
-// for again; the provider refused the request (an empty conversation); the
-// line the client still owed was asked for later and taken, as a spoken line,
-// for the replay, but the engine said a line check in it. That turn played in
-// full and counted as the opening heard; the callee confirmed the line and the
-// agreement recorded HIGH. The replay's turn said other words, so the opening
-// stays unheard: the agreement is refused, the opening said a second time, and
-// once that replay is heard the callee's agreement runs.
+// for again (since #733 as the opening's own call, which nothing of the opening
+// was heard for, before the offer rule judges it); the provider refused the
+// request (an empty conversation); the line the client still owed was asked
+// for later and taken, as a spoken line, for the replay, but the engine said a
+// line check in it. That turn played in full and counted as the opening heard;
+// the callee confirmed the line and the agreement recorded HIGH. The replay's
+// turn said other words, so the opening stays unheard: the agreement is
+// refused, the opening said a second time, and once that replay is heard the
+// callee's agreement runs.
 func TestAReplayTakenByATurnWithOtherWordsIsNotTheOpeningHeard(t *testing.T) {
 	r := newOfferRig(t, true)
 	r.started()
 	r.agree("fc_1")
 	r.ended()
-	r.assertRefused(t, r.result(t, 1), "开场白会再对他说一遍")
-	r.assertLine(t, 1, "turn=1", "callerTurn=0", "guard=OFFER", "verdict=OPENING_UNHEARD", "isRefused=true",
-		"isOpeningSaidAgain=true", "isOpeningHeard=false")
+	r.assertRefused(t, r.result(t, 1), "还没有听到你说的任何话")
+	if lines := r.guardLines(); len(lines) != 0 {
+		t.Errorf("the opening's own call was judged by the guard: %q", lines)
+	}
+	if !strings.Contains(r.logs.String(), "the opening's own tool call is not run") {
+		t.Errorf("no line says the opening's own call was not run:\n%s", r.logs.String())
+	}
 	waitFor(t, "the opening to be asked for again", func() bool { return len(r.model.spokenLines()) >= 1 })
 	r.send(provider.Event{Type: provider.EventTypeError, Text: "invalid_value",
 		Err: errors.New("invalid_value: Cannot create response: conversation has no messages or no user message.")})
@@ -1858,7 +1866,7 @@ func TestAReplayTakenByATurnWithOtherWordsIsNotTheOpeningHeard(t *testing.T) {
 	r.agreesAfterALineCheck("u1", "fc_2")
 	r.ended()
 	r.assertRefused(t, r.result(t, 2), "开场白会再对他说一遍")
-	r.assertLine(t, 2, "turn=3", "callerTurn=1", "guard=OFFER", "verdict=OPENING_UNHEARD", "isRefused=true",
+	r.assertLine(t, 1, "turn=3", "callerTurn=1", "guard=OFFER", "verdict=OPENING_UNHEARD", "isRefused=true",
 		"isOpeningSaidAgain=true", "isOpeningHeard=false")
 	waitFor(t, "the opening to be asked for a second time", func() bool { return len(r.model.spokenLines()) >= 2 })
 
@@ -1869,7 +1877,7 @@ func TestAReplayTakenByATurnWithOtherWordsIsNotTheOpeningHeard(t *testing.T) {
 	r.agree("fc_3")
 	r.ended()
 	r.assertAgreed(t, r.result(t, 3))
-	r.assertLine(t, 3, "callerTurn=2", "guard=B", "verdict=WORDS", "isOpeningHeard=true")
+	r.assertLine(t, 2, "callerTurn=2", "guard=B", "verdict=WORDS", "isOpeningHeard=true")
 	r.probe(t)
 	r.assertReplays(t, 2)
 }

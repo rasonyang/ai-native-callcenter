@@ -185,6 +185,21 @@ type Event struct {
 	// reads it.
 	isOpeningUnplayed bool
 
+	// isOpeningCall, on a TOOL_CALL, says the call was made by the opening's
+	// own response (the opening or its replay) before any of that response
+	// was audible, or after another such call of it: it waits for the
+	// response's end, which decides whether it runs (opening_calls.go, #733).
+	// isOpeningCallRefused, on that response's TURN_DONE, says nothing of it
+	// was audible after all: none of those calls is run. isOpeningDropped, on
+	// a TURN_DONE, says the turn was the opening or its replay, dropped as
+	// tool talk, and the orchestrator is to say it again
+	// (Session.sayDroppedOpeningAgain): its calls' answers go first, or the
+	// call still listens for the callee. Only the orchestrator in this package
+	// reads them.
+	isOpeningCall        bool
+	isOpeningCallRefused bool
+	isOpeningDropped     bool
+
 	// isUnheard, on a final BOT_SAID, says the caller heard none of the turn: it
 	// was cancelled before a frame of its audio was queued (unheard_turn.go,
 	// #754). The words stay in the transcript and are judged for nothing. Only
@@ -543,6 +558,11 @@ type Session struct {
 	turnTextHasDeltas bool
 	isTurnTextCut     bool
 	turnToolCalls     int
+	// isOpeningCallHeld says the turn is the opening or its replay and its
+	// first tool call came before any audible frame of it was queued or sent:
+	// that call and every later one of the turn wait for the turn's end
+	// (Event.isOpeningCall, opening_calls.go, #733). beginTurn resets it.
+	isOpeningCallHeld bool
 	// turnCallerActed says the caller spoke or pressed a key since the turn
 	// began (beginTurn resets it): a cut of the opening by them is #610's.
 	turnCallerActed bool
@@ -1568,10 +1588,12 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		s.mu.Lock()
 		isOpeningUnplayed := isCurrent && isUnheard && event.InterruptedBy == provider.InterruptReasonSystem &&
 			s.isOpeningUnplayedLocked()
+		isOpeningCallRefused := isCurrent && s.isOpeningCallRefusedLocked()
 		s.mu.Unlock()
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
 			isPhaseLine:       s.isPhaseLineTurn(turn),
-			isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
+			isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
+			soFar: responseSoFar{text: words}})
 		if isCurrent && isSilentCancel(event.InterruptedBy, hadQueued) {
 			// A cut turn has no PLAYBACK_DONE; the silence after it is
 			// watched all the same (nothing_played.go).
@@ -1621,12 +1643,13 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		}
 
 	case provider.EventTypeToolCall:
-		turn, soFar := s.toolCallSoFar()
+		turn, soFar, isOpeningCall := s.toolCallSoFar()
 		s.emit(Event{
 			Type: EventTypeToolCall, ToolCallID: event.ToolCallID,
 			ToolName: event.ToolName, ToolArgs: event.ToolArgs,
 			Turn: turn, cut: s.cutFor(turn), soFar: soFar,
 			answered: s.callerTurnAnswered(), calledAt: time.Now(),
+			isOpeningCall: isOpeningCall,
 		})
 
 	case provider.EventTypeError:
@@ -2145,6 +2168,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	s.turnTextHasDeltas = false
 	s.isTurnTextCut = false
 	s.turnToolCalls = 0
+	s.isOpeningCallHeld = false
 	s.turnCallerActed = false
 	// Before openTurns counts this turn: whether the last one was still open
 	// decides whether this one's words can be judged.
@@ -2336,8 +2360,11 @@ func (s *Session) turnWords() string {
 }
 
 // toolCallSoFar numbers a tool call of the turn in progress and reports the
-// turn and what its response had done before the call (responseSoFar).
-func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar) {
+// turn and what its response had done before the call (responseSoFar), and
+// whether the call waits for the response's end because the opening's own
+// response made it before any of it was audible (isOpeningCall, #733): the
+// turn's first call decides for all of them.
+func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	soFar = responseSoFar{
@@ -2346,8 +2373,11 @@ func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar) {
 		queued:     time.Duration(s.leg.Pending()*frameDurationMs) * time.Millisecond,
 		priorCalls: s.turnToolCalls,
 	}
+	if s.turnToolCalls == 0 {
+		s.isOpeningCallHeld = s.isOpeningTurnLocked(s.turnSeq) && s.isTurnInaudibleLocked()
+	}
 	s.turnToolCalls++
-	return s.turnSeq, soFar
+	return s.turnSeq, soFar, s.isOpeningCallHeld
 }
 
 // isHoldingTheFloor reports whether the bot has the floor: a turn is being
@@ -2443,8 +2473,16 @@ func (s *Session) endResponse(isAbandoned bool) {
 	marker.isDropped = talk.isDropped
 	s.mu.Lock()
 	isOpeningUnplayed := !talk.isDropped && s.isOpeningUnplayedLocked()
+	isOpeningCallRefused := s.isOpeningCallRefusedLocked()
 	s.mu.Unlock()
 	marker.isOpeningUnplayed = isOpeningUnplayed
+	// A dropped opening is said again unless a call it made ran: that call's
+	// result answers it. One whose calls were not run, which are answered
+	// first, or on a call still listening for the callee, is said again by the
+	// orchestrator, which owns both (#733): said from here, the line could go
+	// to the model ahead of those answers, or inside the grace.
+	isDroppedOpening := talk.isDropped && talk.isOpening && (talk.toolCalls == 0 || isOpeningCallRefused)
+	isOpeningDropped := isDroppedOpening && (isOpeningCallRefused || s.isListening.Load())
 	words := s.turnWords()
 	if isUnheard {
 		words = ""
@@ -2458,14 +2496,15 @@ func (s *Session) endResponse(isAbandoned bool) {
 		IsInterrupted: talk.isDropped, IsDropped: talk.isDropped, IsAside: marker.isAside,
 		isPhaseLine: marker.isPhaseLine, isCallerActed: isCallerActed, isTextCut: isTextCut,
 		isLineReasked:     isLineReasked,
-		isOpeningUnplayed: isOpeningUnplayed, soFar: responseSoFar{text: words}})
+		isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
+		isOpeningDropped: isOpeningDropped, soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:
 	default:
 		s.log.Warn("playback watcher is behind; a turn boundary was not tracked")
 	}
-	if talk.isDropped {
-		s.sayDroppedOpeningAgain(talk)
+	if isDroppedOpening && !isOpeningDropped {
+		s.sayDroppedOpeningAgain(talk.turn)
 	}
 }
 
