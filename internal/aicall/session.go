@@ -611,6 +611,11 @@ type Session struct {
 	pumpStop chan struct{}
 	// listenEnded closes when the wait to open has ended, by whichever path.
 	listenEnded chan struct{}
+	// graceEnded closes when the grace after that wait has ended and the call
+	// stops listening (listenToSlot); never on a call that does not listen
+	// first. An opening that played nothing while the call listened is owed
+	// until then (listeningUntil, #857).
+	graceEnded chan struct{}
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -671,6 +676,7 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		done:          make(chan struct{}),
 		pumpStop:      make(chan struct{}),
 		listenEnded:   make(chan struct{}),
+		graceEnded:    make(chan struct{}),
 	}, nil
 }
 

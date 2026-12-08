@@ -2,7 +2,11 @@
 
 package aicall
 
-import "github.com/rasonyang/ai-native-callcenter/internal/provider"
+import (
+	"log/slog"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+)
 
 // A bot turn that played nothing (#798).
 //
@@ -24,6 +28,16 @@ import "github.com/rasonyang/ai-native-callcenter/internal/provider"
 //
 // An opening of which nothing was played (no audible frame queued or sent, by
 // the test of unheard_turn.go) is said again once (SayUnplayedOpeningAgain).
+//
+// On a call that listens first (#594) the opening's TURN_DONE is released at
+// the end of the wait for the callee's greeting, while the uplink still
+// listens for its grace, in which nothing is asked of the model. The replay is
+// then owed (owedOpening) until the grace ends (Session.listeningUntil), and
+// judged again at that moment on the same terms (#857). The dead-air watch the
+// opening's end arms cannot fire first: the shortest timeout a deployment
+// takes (2 s) is longer than the grace's cap (1.5 s), and the replay's turn
+// makes the watch stale. Every refusal of the replay writes one line with its
+// reason (replayRefusal).
 
 // watchAfterNothingPlayed arms the dead-air watch for a bot turn that ended
 // with nothing played, or whose request was refused. It does nothing while a
@@ -73,25 +87,59 @@ func (s *Session) isOpeningUnplayedLocked() bool {
 		!s.turnCallerActed && !s.turnPlayedLocked() && s.turnAudibleSeq == 0
 }
 
+// replayRefusal is why the opening is not said again, as the line that
+// refuses a replay names it (#857); empty is no refusal.
+type replayRefusal string
+
+const (
+	replayNotRefused replayRefusal = ""
+	// The orchestrator's (openingReplayRefusal): the flow has left its entry
+	// phase, an ending is armed or under way, the call has been recognised as
+	// a call assistant playing the customer (#743), or the replay budget is
+	// spent.
+	replayLeftEntryPhase replayRefusal = "LEFT_ENTRY_PHASE"
+	replayEnding         replayRefusal = "ENDING"
+	replayAssistantShape replayRefusal = "ASSISTANT_SHAPE"
+	replayBudgetSpent    replayRefusal = "REPLAY_SPENT"
+	// The session's besides (SayUnplayedOpeningAgain), and a call that ended
+	// while the replay was owed (owedOpening).
+	replayNoOpening      replayRefusal = "NO_OPENING"
+	replayCallEnded      replayRefusal = "CALL_ENDED"
+	replayStillListening replayRefusal = "LISTENING"
+)
+
+// unplayedOpeningRefused is the line that refuses the replay of an opening
+// that played nothing, one per refusal, with its reason.
+const unplayedOpeningRefused = "the opening played nothing, but it is not said again"
+
 // SayUnplayedOpeningAgain says the opening once more, on the call's one
 // replay of it, when its turn played nothing. The orchestrator has judged that
-// the flow is still in the entry phase and no ending is armed or under way
-// (canSayOpeningAgain). It reports whether the line is on its way: false when
-// the call has no opening, has already said it again on any path (the replay
-// budget, and the dropped-opening replay's once), a replay is waiting for the
-// model's reply to a cut, or the call is listening for the callee first. It
-// does not mark the opening heard: that takes the audio playing.
-func (s *Session) SayUnplayedOpeningAgain(turn int) bool {
+// the flow is still in the entry phase, no ending is armed or under way and the
+// call no longer listens for the callee (sayUnplayedOpening). It reports why
+// the line is not on its way, empty when it is: the call has no opening
+// (NO_OPENING) or is over (CALL_ENDED), still listens (LISTENING: nothing is
+// asked of the model then; the orchestrator owes the line until it stops), an
+// ending is armed (ENDING), or the opening has already been said again on any
+// path (REPLAY_SPENT: the replay budget, the dropped-opening replay's once, a
+// replay waiting for the model's reply to a cut or for its turn). The caller
+// logs the refusal. It does not mark the opening heard: that takes the audio
+// playing.
+func (s *Session) SayUnplayedOpeningAgain(turn int) replayRefusal {
 	text := s.cfg.Session.OpeningText
-	if text == "" || s.isClosed() || s.isListening.Load() ||
-		(s.cfg.IsEndingArmed != nil && s.cfg.IsEndingArmed()) {
-		return false
+	switch {
+	case text == "":
+		return replayNoOpening
+	case s.isClosed():
+		return replayCallEnded
+	case s.isListening.Load():
+		return replayStillListening
+	case s.cfg.IsEndingArmed != nil && s.cfg.IsEndingArmed():
+		return replayEnding
 	}
 	s.mu.Lock()
 	if s.openingReplays >= 1 || s.talk.isOpeningResaid || s.isReplayWaiting || s.isReplayOwed {
 		s.mu.Unlock()
-		s.log.Info("the opening played nothing and has been said again already; not again", "turn", turn)
-		return false
+		return replayBudgetSpent
 	}
 	s.openingReplays++
 	s.talk.isOpeningResaid = true
@@ -99,7 +147,24 @@ func (s *Session) SayUnplayedOpeningAgain(turn int) bool {
 	s.clearOpeningOwed()
 	s.log.Info("the opening played nothing; saying it again", "turn", turn)
 	s.sayOpening(text)
-	return true
+	return replayNotRefused
+}
+
+// owedOpening is an opening that played nothing while the call still listened
+// for the callee (#857), drive's own: from the TURN_DONE that found it until
+// the call stops listening, when due closes (Session.listeningUntil) and the
+// replay is judged again. due is nil when nothing is owed.
+type owedOpening struct {
+	turn int
+	due  <-chan struct{}
+}
+
+// onCallEnded writes the refusal of an opening still owed when the call ends:
+// the call ended before it stopped listening, and the line was never asked for.
+func (w *owedOpening) onCallEnded(log *slog.Logger) {
+	if w.due != nil {
+		log.Info(unplayedOpeningRefused, "turn", w.turn, "reason", string(replayCallEnded))
+	}
 }
 
 // isSilentCancel reports whether a provider's cancellation of a turn is

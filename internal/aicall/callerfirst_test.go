@@ -234,19 +234,111 @@ func (m *gatedModel) isGateOpen() bool {
 	}
 }
 
+// ownedUplink is an uplink clock the test owns: a session's pump reads its
+// time from it and takes its ticks from it, so a slot passes only when the test
+// plays one. The leg's answer is the clock's epoch.
+type ownedUplink struct {
+	t     *testing.T
+	leg   *fakeLeg
+	epoch time.Time
+	ticks chan time.Time
+	// offset is the clock's time, from the epoch.
+	offset atomic.Int64
+	// reads counts the pump's reads of the clock: one at its start and one per
+	// tick it has taken.
+	reads atomic.Int64
+	at    time.Duration
+	// firstRead closes at the pump's first read of the clock.
+	firstRead chan struct{}
+	once      sync.Once
+}
+
+func newOwnedUplink(t *testing.T, leg *fakeLeg) *ownedUplink {
+	u := &ownedUplink{t: t, leg: leg, epoch: time.Unix(1_000_000, 0), ticks: make(chan time.Time),
+		firstRead: make(chan struct{})}
+	leg.answeredAt = u.epoch
+	return u
+}
+
+// install runs the session's uplink pump on this clock. Before Start.
+func (u *ownedUplink) install(session *Session) {
+	session.uplinkNow = func() time.Time {
+		// The offset is read before the test is told of the read (the first
+		// one, or one of a tick): a test that moves the offset on at once must
+		// not be what this read sees.
+		at := u.epoch.Add(time.Duration(u.offset.Load()))
+		u.reads.Add(1)
+		u.once.Do(func() { close(u.firstRead) })
+		return at
+	}
+	session.uplinkTicks = u.ticks
+}
+
+// awaitFirstRead waits for the pump to have started its clock.
+func (u *ownedUplink) awaitFirstRead() {
+	u.t.Helper()
+	select {
+	case <-u.firstRead:
+	case <-time.After(10 * time.Second):
+		u.t.Fatal("the uplink pump never started its clock")
+	}
+}
+
+func (u *ownedUplink) wake() {
+	u.t.Helper()
+	select {
+	case u.ticks <- u.epoch.Add(u.at):
+	case <-time.After(10 * time.Second):
+		u.t.Fatal("the uplink pump did not take its tick")
+	}
+}
+
+// slot advances one slot with the given frame (nil: no packet) and waits for
+// the pump to have judged it.
+func (u *ownedUplink) slot(frame []byte) {
+	u.t.Helper()
+	if frame != nil {
+		u.leg.frames <- frame
+	}
+	u.at += uplinkSlot
+	u.offset.Store(int64(u.at))
+	// The pump takes a tick only when it has finished the one before, so by
+	// the second it has judged every slot the first owed. The second tick has
+	// nothing owed, but it reads the clock after it is taken: wait for that
+	// read, so the next slot's time is not what it reads.
+	base := u.reads.Load()
+	u.wake()
+	u.wake()
+	for deadline := time.Now().Add(10 * time.Second); u.reads.Load() < base+2; {
+		if time.Now().After(deadline) {
+			u.t.Fatal("the pump did not read the clock for its ticks")
+		}
+		runtime.Gosched()
+	}
+}
+
+// play runs a scenario (see scenario) one slot per character.
+func (u *ownedUplink) play(line string) {
+	u.t.Helper()
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case 'v':
+			u.slot(squareFrame(media.LawMu, speechAmp))
+		case 'n':
+			u.slot(squareFrame(media.LawMu, noiseAmp))
+		default:
+			u.slot(nil)
+		}
+	}
+}
+
 // listenRig runs a Session that listens first on a clock the test owns.
 type listenRig struct {
+	*ownedUplink
 	t       *testing.T
 	session *Session
 	model   *gatedModel
 	leg     *fakeLeg
-	epoch   time.Time
-	ticks   chan time.Time
-	offset  atomic.Int64
-	// reads counts the pump's reads of the clock: one at its start and one per
-	// tick it has taken.
-	reads   atomic.Int64
-	at      time.Duration
 	logs    *lockedBuffer
 	started chan error
 	cancel  context.CancelFunc
@@ -255,10 +347,9 @@ type listenRig struct {
 func newListenRig(t *testing.T, cfg Config, model *gatedModel, leg *fakeLeg) *listenRig {
 	t.Helper()
 	r := &listenRig{
-		t: t, model: model, leg: leg, epoch: time.Unix(1_000_000, 0),
-		ticks: make(chan time.Time), logs: &lockedBuffer{}, started: make(chan error, 1),
+		ownedUplink: newOwnedUplink(t, leg),
+		t:           t, model: model, leg: leg, logs: &lockedBuffer{}, started: make(chan error, 1),
 	}
-	leg.answeredAt = r.epoch
 	cfg.BargeGuard, cfg.NoInput = -1, -1
 	cfg.IsCallerFirst = true
 	cfg.Logger = slog.New(slog.NewJSONHandler(r.logs, nil))
@@ -266,82 +357,19 @@ func newListenRig(t *testing.T, cfg Config, model *gatedModel, leg *fakeLeg) *li
 	if err != nil {
 		t.Fatal(err)
 	}
-	clockRead := make(chan struct{})
-	var once sync.Once
-	session.uplinkNow = func() time.Time {
-		// The offset is read before the test is told of the read (the first
-		// one, or one of a tick): a test that moves the offset on at once must
-		// not be what this read sees.
-		at := r.epoch.Add(time.Duration(r.offset.Load()))
-		r.reads.Add(1)
-		once.Do(func() { close(clockRead) })
-		return at
-	}
-	session.uplinkTicks = r.ticks
+	r.install(session)
 	r.session = session
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 	t.Cleanup(func() { cancel(); session.Close(context.Background()) })
 	go func() { r.started <- session.Start(ctx) }()
-	select {
-	case <-clockRead:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the uplink pump never started its clock")
-	}
+	r.awaitFirstRead()
 	select {
 	case <-model.entered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the model was never started")
 	}
 	return r
-}
-
-func (r *listenRig) wake() {
-	r.t.Helper()
-	select {
-	case r.ticks <- r.epoch.Add(r.at):
-	case <-time.After(10 * time.Second):
-		r.t.Fatal("the uplink pump did not take its tick")
-	}
-}
-
-// slot advances one slot with the given frame (nil: no packet) and waits for
-// the pump to have judged it.
-func (r *listenRig) slot(frame []byte) {
-	r.t.Helper()
-	if frame != nil {
-		r.leg.frames <- frame
-	}
-	r.at += uplinkSlot
-	r.offset.Store(int64(r.at))
-	// The pump takes a tick only when it has finished the one before, so by
-	// the second it has judged every slot the first owed. The second tick has
-	// nothing owed, but it reads the clock after it is taken: wait for that
-	// read, so the next slot's time is not what it reads.
-	base := r.reads.Load()
-	r.wake()
-	r.wake()
-	for deadline := time.Now().Add(10 * time.Second); r.reads.Load() < base+2; {
-		if time.Now().After(deadline) {
-			r.t.Fatal("the pump did not read the clock for its ticks")
-		}
-		runtime.Gosched()
-	}
-}
-
-// play runs a scenario (see scenario) one slot per character.
-func (r *listenRig) play(line string) {
-	r.t.Helper()
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case 'v':
-			r.slot(squareFrame(media.LawMu, speechAmp))
-		case 'n':
-			r.slot(squareFrame(media.LawMu, noiseAmp))
-		default:
-			r.slot(nil)
-		}
-	}
 }
 
 func (r *listenRig) awaitStart() {
