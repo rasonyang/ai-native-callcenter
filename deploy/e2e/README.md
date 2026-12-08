@@ -747,8 +747,9 @@ during the wait or the grace after it (800 ms, extended while voice is heard,
 at most 1500 ms after the release).
 
 The callee is the simulator's `BURSTS` uplink: silence with bursts of a tone at
-set times (`atMs`, `durationMs`), timed from the moment it begins to send
-(recorded as `uplinkStartedAfterInviteMs`). Its record also holds the
+set times (`atMs`, `durationMs`), timed from the moment its media starts
+(recorded as `uplinkStartedAfterInviteMs`; the first burst's first frame
+leaves later, at `uplinkFirstFrameSentAfterInviteMs`). Its record also holds the
 downlink's `audioRuns`: the stretches of frames above silence, a run going on
 while the next such frame arrives within 100 ms. The mock provider counts, per
 session, the uplink frames it received and those above silence

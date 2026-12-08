@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
@@ -148,9 +149,7 @@ func (s *Server) Report() Report {
 
 	report := Report{StartedAt: s.startedAt.UTC(), AfterStartMs: takenMs, Dialogs: make([]DialogRecord, 0, len(dialogs))}
 	for _, d := range dialogs {
-		d.mu.Lock()
-		rec := d.rec.snapshot()
-		d.mu.Unlock()
+		rec := d.record()
 		if !rec.IsExpected {
 			report.UnexpectedCount++
 		}
@@ -158,6 +157,20 @@ func (s *Server) Report() Report {
 	}
 	report.Failed = report.UnexpectedCount > 0
 	return report
+}
+
+// record is a copy of the dialog's record as it stands, with the first uplink
+// frame's send time, which the send loop keeps outside rec, filled in. Every
+// report is built from it.
+func (d *dialog) record() DialogRecord {
+	d.mu.Lock()
+	rec := d.rec.snapshot()
+	d.mu.Unlock()
+	if sent := d.uplinkFirstFrameSentMs.Load(); sent != nil {
+		v := *sent
+		rec.UplinkFirstFrameSentAfterInviteMs = &v
+	}
+	return rec
 }
 
 func (s *Server) handle(data []byte, from *net.UDPAddr) {
@@ -305,6 +318,13 @@ type dialog struct {
 
 	ackCh   chan struct{}
 	ackOnce sync.Once
+
+	// uplinkFirstFrameSentMs is DialogRecord.UplinkFirstFrameSentAfterInviteMs,
+	// set once by the RTP send loop's tap and copied into every record taken
+	// (record). It is kept out of rec because the tap must not wait for mu:
+	// answer() holds mu while it sends the 200, and a send tick blocked there
+	// would write its frame after the 200 with a stamp taken before it.
+	uplinkFirstFrameSentMs atomic.Pointer[float64]
 
 	mu           sync.Mutex
 	rec          DialogRecord

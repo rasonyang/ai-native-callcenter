@@ -125,8 +125,13 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 	uac := newUAC(t, loopback, sim.Addr(), "13800000001")
 	uac.invite()
 	early := uac.waitResponse(183, "INVITE")
-	// Early media: the simulator already sends audio, before the 200.
-	eventually(t, "uplink audio during early media", func() bool {
+	// Early media: the simulator already sends audio, before the 200. Under
+	// load the first audible frame can reach the test UAC after the 200 has
+	// arrived, so the order is judged from the simulator's record, which
+	// stamps both as they leave, on its monotonic clock: the first uplink
+	// frame on the send loop's tick that writes it, the 200 where it is sent
+	// (#566). The UAC only has to hear that the audio is audible.
+	eventually(t, "audible uplink audio", func() bool {
 		for _, f := range uac.uplinkFrames() {
 			if f.rms > silenceRMS {
 				return true
@@ -134,10 +139,19 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 		}
 		return false
 	})
-	if len(uac.statuses()) == 0 || uac.statuses()[len(uac.statuses())-1] != 183 {
-		t.Fatalf("the 200 arrived before the early media was heard: %v", uac.statuses())
-	}
 	final := uac.waitFinal()
+	rec := only(t, sim.Report())
+	switch {
+	case rec.Final == nil:
+		t.Fatal("the final response the caller received is not in the record")
+	case rec.UplinkFirstFrameSentAfterInviteMs == nil:
+		t.Fatalf("no uplink frame is recorded as sent; the final left %.1f ms after the INVITE", rec.Final.AfterInviteMs)
+	case *rec.UplinkFirstFrameSentAfterInviteMs >= rec.Final.AfterInviteMs:
+		t.Fatalf("the 200 left before the early media: the first uplink frame was sent %.1f ms after the INVITE, the final %.1f ms",
+			*rec.UplinkFirstFrameSentAfterInviteMs, rec.Final.AfterInviteMs)
+	}
+	t.Logf("first uplink frame sent %.1f ms after the INVITE, the 200 %.1f ms",
+		*rec.UplinkFirstFrameSentAfterInviteMs, rec.Final.AfterInviteMs)
 	if final.status != 200 {
 		t.Fatalf("final = %d", final.status)
 	}
@@ -145,7 +159,6 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 		t.Errorf("media address moved between the 183 and the 200: %s -> %s", want, got)
 	}
 
-	var rec DialogRecord
 	eventually(t, "the ACK to be recorded", func() bool {
 		rec = only(t, sim.Report())
 		return rec.AckAt != nil
@@ -784,12 +797,9 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sent := make(chan struct{})
-	go func() {
-		uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
-		close(sent)
-	}()
-	<-sent
+	// Sent on the test's goroutine: remoteRTP fails the test, which only the
+	// test's own goroutine may do, and the send is awaited at once anyway.
+	framesSent := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
 	var rec DialogRecord
 	eventually(t, "the first audible frame", func() bool {
 		rec = only(t, sim.Report())
@@ -802,8 +812,15 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 		t.Errorf("first audio at %.1f ms, but the first %v were silent", got, lead)
 	}
 
-	if rec.Downlink.Frames < 40 {
-		t.Fatalf("frames = %d, want most of the 50 sent", rec.Downlink.Frames)
+	// The sender has finished; the receiver's count can still lag it under
+	// load, so wait for the frames to drain before judging how many arrived
+	// (#566). A receiver that really drops frames never reaches the count.
+	want := framesSent * 4 / 5
+	if !within(5*time.Second, func() bool {
+		rec = only(t, sim.Report())
+		return rec.Downlink.Frames >= want
+	}) {
+		t.Fatalf("frames = %d counted after a 5 s drain, want at least %d of the %d sent", rec.Downlink.Frames, want, framesSent)
 	}
 	var silent, loud int
 	var lastSilentStart, firstLoudStart = -1, -1
@@ -1003,6 +1020,11 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 		}
 		return loud >= 10
 	})
+	// The send loop stamps the first frame before it writes it, so a frame
+	// heard means the stamp is there.
+	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs == nil {
+		t.Error("the WAV was heard, but the record does not say when its first frame was sent")
+	}
 	time.Sleep(600 * time.Millisecond)
 	frames := uac.uplinkFrames()
 	loud, quietTail := 0, 0
@@ -1019,6 +1041,22 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 	}
 	if quietTail < 5 {
 		t.Errorf("only %d quiet frames after the file ended", quietTail)
+	}
+}
+
+// The RTP session's own silent padding is not the uplink's first frame: a
+// SILENCE uplink sends frames all call long and never records one as sent.
+func TestASilentUplinkRecordsNoFirstFrameSent(t *testing.T) {
+	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{}}}), nil)
+	uac := newUAC(t, loopback, sim.Addr(), "1")
+	uac.invite()
+	uac.waitFinal()
+	// Ten padding frames heard: the send loop has written them, and would
+	// have stamped one had it counted padding.
+	eventually(t, "the session's silent frames", func() bool { return len(uac.uplinkFrames()) >= 10 })
+	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs != nil {
+		t.Errorf("a SILENCE uplink recorded a first frame sent %.1f ms after the INVITE; only padding was sent",
+			*rec.UplinkFirstFrameSentAfterInviteMs)
 	}
 }
 

@@ -101,6 +101,13 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 	if rec.UplinkStartedAfterInviteMs == nil {
 		t.Fatal("the record does not say when the uplink started")
 	}
+	// The first frame sent is the burst's, not the silence the session sent
+	// before it: a floor, since the burst cannot leave before it is due.
+	if sent := rec.UplinkFirstFrameSentAfterInviteMs; sent == nil {
+		t.Error("the record does not say when the first uplink frame was sent")
+	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 {
+		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, before the burst due at 300 ms", gap)
+	}
 	frames := uac.uplinkFrames()
 	var first, last time.Time
 	var loud int

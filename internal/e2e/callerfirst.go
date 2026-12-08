@@ -31,8 +31,9 @@ import (
 // Four calls, one after the other, each to a number of its own that the
 // simulator answers with a different uplink (deploy/e2e/scenario.json). Every
 // interval is measured on the simulator's monotonic clock (clocks.go: an order
-// between two processes' wall clocks is never read), counted from the moment
-// the simulator began sending, which is its media start. What the mock
+// between two processes' wall clocks is never read), counted from the callee's
+// media start: the moment the simulator began pacing its uplink
+// (uplinkStartedAfterInviteMs in its record). What the mock
 // provider saw of the uplink is read as counts, never ordered against the
 // simulator's events.
 
@@ -78,7 +79,7 @@ type CallerFirstCase struct {
 	Callee string
 	Bursts []calleesim.Burst
 	// FirstAudioMinMs and FirstAudioMaxMs bound the first downlink audio, in
-	// milliseconds after the simulator began sending.
+	// milliseconds after the callee's media start.
 	FirstAudioMinMs, FirstAudioMaxMs float64
 	// IsRunWhole asserts the opening as one continuous run of at least
 	// callerFirstRunMinMs.
@@ -148,8 +149,8 @@ type CallerFirstResult struct {
 	CallID string          `json:"callId"`
 	DID    string          `json:"did"`
 	// FirstAudioAfterMediaStartMs is the first downlink audio, on the
-	// simulator's monotonic clock from the moment it began sending; absent
-	// when there was none.
+	// simulator's monotonic clock from the callee's media start; absent when
+	// there was none.
 	FirstAudioAfterMediaStartMs *float64 `json:"firstAudioAfterMediaStartMs,omitempty"`
 	// RunMs is the length of the first run of audio.
 	RunMs float64                   `json:"firstRunMs"`
@@ -221,7 +222,7 @@ func assessCallerFirst(col *collector, cs CallerFirstCase, d calleesim.DialogRec
 	col.that(d.IsExpected && d.Number == cs.Number, "%sthe dialog is the scenario's for %s (%q, expected %v)", pre, cs.Number, d.Number, d.IsExpected)
 	col.that(d.Final != nil && d.Final.Status == 200 && d.AckAt != nil, "%sthe call was answered and acknowledged", pre)
 	col.that(d.End != nil, "%sthe dialog ended", pre)
-	col.that(d.UplinkStartedAfterInviteMs != nil, "%sthe simulator recorded when it began sending", pre)
+	col.that(d.UplinkStartedAfterInviteMs != nil, "%sthe simulator recorded the callee's media start", pre)
 
 	if d.UplinkStartedAfterInviteMs != nil && len(d.Downlink.AudioRuns) > 0 {
 		run := d.Downlink.AudioRuns[0]

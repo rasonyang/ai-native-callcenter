@@ -278,8 +278,12 @@ func remoteRTP(t *testing.T, r uacResponse) *net.UDPAddr {
 }
 
 // sendDownlink plays the caller's audio: silent frames for lead, then a tone
-// for toneFor. It returns when the last frame is sent or ctx ends.
-func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) {
+// for toneFor. It returns when the last frame is sent or ctx ends, with the
+// number of frames the socket accepted: under load the pacing lags, so a
+// receiver-side check measures against what was sent, not what the durations
+// asked for. A frame whose write failed is not counted; its sequence number
+// is still used, as a lost packet's would be.
+func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent int) {
 	tone := newToneSource(media.LawMu, 440)
 	silence := media.SilenceFrame(media.LawMu)
 	packet := make([]byte, 12+media.FrameSamples)
@@ -292,7 +296,7 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	for now := range ticker.C {
 		elapsed := now.Sub(start)
 		if elapsed >= lead+toneFor || ctx.Err() != nil {
-			return
+			return sent
 		}
 		frame := silence
 		if elapsed >= lead {
@@ -302,20 +306,32 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 		packet[4], packet[5], packet[6], packet[7] = byte(ts>>24), byte(ts>>16), byte(ts>>8), byte(ts)
 		packet[11] = 7
 		copy(packet[12:], frame)
-		_, _ = u.rtp.WriteToUDP(packet, remote)
+		if _, err := u.rtp.WriteToUDP(packet, remote); err == nil {
+			sent++
+		}
 		seq++
 		ts += media.FrameSamples
 	}
+	return sent
+}
+
+// within polls cond every 5 ms until it holds or d has passed, and says
+// whether it held. A test that needs to report what it saw on a timeout uses
+// it directly; eventually is the common case.
+func within(d time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !within(5*time.Second, cond) {
+		t.Fatalf("timed out waiting for %s", what)
 	}
-	t.Fatalf("timed out waiting for %s", what)
 }
