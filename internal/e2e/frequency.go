@@ -27,6 +27,15 @@ import (
 // Both numbers are in the US range, suffixes 81 and 82, and answer with 200
 // and hang up after 3 s. Each has two identical behaviours in the scenario
 // (A's call and B's), in every dial form.
+//
+// A third number, N3 (suffix 83), is the hold that binds on a contact whose
+// own retry time comes first (issue #593), in two more campaigns. C dials N3
+// first and the callee answers 486, so C's contact waits out its BUSY interval
+// (FrequencyGapRetrySec). N3 is then listed while D dials it (answered, a
+// touch) and taken off the list: from then on D's touch holds C's contact
+// until D's start plus the window, long after C's own retry time. C's first
+// WAITING_FREQUENCY read must name that release as nextDialAt, never C's own
+// retry time, at which the dialer would only move the contact on.
 
 // FrequencyScenarioID names the case in reports.
 const FrequencyScenarioID = "F1"
@@ -34,13 +43,23 @@ const FrequencyScenarioID = "F1"
 // The application setting the case changes.
 const EnvCampaignFrequencyWindow = "AICC_CAMPAIGN_FREQUENCY_WINDOW"
 
-var frequencyStep = Step{Provisional: 180, SIPStatus: 200, FinalAfterMs: 300, ByeAfterMs: 3000}
+// FrequencyGapRetrySec is campaign C's BUSY interval: an hour, far longer
+// than the case, so C's own retry time is still ahead when D's touch starts
+// to hold C's contact.
+const FrequencyGapRetrySec = 3600
 
-// FrequencyUnlisted and FrequencyListed are the case's two contacts.
+var (
+	frequencyStep     = Step{Provisional: 180, SIPStatus: 200, FinalAfterMs: 300, ByeAfterMs: 3000}
+	frequencyBusyStep = Step{Provisional: 180, SIPStatus: 486, FinalAfterMs: 300, Outcome: "BUSY"}
+)
+
+// FrequencyUnlisted and FrequencyListed are A's and B's two contacts;
+// FrequencyGap is C's and D's.
 var (
 	FrequencyUnlisted = Case{ID: "F1-N1", Kind: KindScenario, Suffix: "81", Callee: "200 after 300 ms, hangs up 3 s later; not on the test list", Steps: []Step{frequencyStep, frequencyStep}}
 	FrequencyListed   = Case{ID: "F1-N2", Kind: KindScenario, Suffix: "82", Callee: "200 after 300 ms, hangs up 3 s later; on the test list", Steps: []Step{frequencyStep, frequencyStep}}
-	FrequencyCases    = []Case{FrequencyUnlisted, FrequencyListed}
+	FrequencyGap      = Case{ID: "F1-N3", Kind: KindScenario, Suffix: "83", Callee: "486 to C's call; 200 after 300 ms and a hang-up 3 s later to D's, made while the number is listed", Steps: []Step{frequencyBusyStep, frequencyStep}}
+	FrequencyCases    = []Case{FrequencyUnlisted, FrequencyListed, FrequencyGap}
 	// FrequencyRegion is the one country the case uses.
 	FrequencyRegion = Regions[0]
 )
@@ -87,6 +106,63 @@ func HoldCheck(got *time.Time, touch time.Time, window, slack time.Duration) err
 	return nil
 }
 
+// frequencyGapObservation is what the N3 step read (issue #593).
+type frequencyGapObservation struct {
+	Window time.Duration
+	// Own is C's attempt, answered 486: C's contact is due again its end
+	// plus FrequencyGapRetrySec. Touch is D's, made while N3 was listed.
+	Own, Touch api.CampaignAttempt
+	// Held is C at its first read with activity WAITING_FREQUENCY, Contact
+	// C's N3 contact read right after it.
+	Held    api.Campaign
+	Contact api.CampaignContact
+	// OwnAttempts is how many attempts C had then, Invites how many INVITEs
+	// the simulator had seen for N3.
+	OwnAttempts, Invites int
+}
+
+// assessFrequencyGap makes the N3 step's assertions. Every time it compares
+// is the dialer's (D's start, nextDialAt, nextAttemptAt, frequencyHoldEndsAt
+// all come from the same stored start), so no clock of another process is
+// read.
+func assessFrequencyGap(o frequencyGapObservation) CheckList {
+	var col collector
+	ownRetry := "unknown"
+	if o.Own.FinishedAt != nil {
+		ownRetry = o.Own.FinishedAt.Add(FrequencyGapRetrySec * time.Second).UTC().Format(time.RFC3339)
+	}
+	col.that(o.Own.State == attemptFinished && deref(o.Own.Outcome) == string(api.CampaignOutcomeBUSY) && o.Own.IsTouched && !o.Own.IsTestNumber,
+		"C's attempt to N3 is FINISHED as BUSY, touched, not a test number (%s, %s, touched %v, isTestNumber %v): C's contact is due again about %s",
+		o.Own.State, deref(o.Own.Outcome), o.Own.IsTouched, o.Own.IsTestNumber, ownRetry)
+	col.that(o.Touch.State == attemptFinished && o.Touch.IsTouched && o.Touch.IsTestNumber,
+		"D's attempt to the listed N3 is FINISHED, touched, a test number (%s, touched %v, isTestNumber %v)", o.Touch.State, o.Touch.IsTouched, o.Touch.IsTestNumber)
+	act := "none"
+	if o.Held.Activity != nil {
+		act = string(*o.Held.Activity)
+	}
+	col.that(o.Held.Status == api.CampaignStatusRUNNING && act == string(api.CampaignActivityWAITINGFREQUENCY),
+		"C is RUNNING with activity WAITING_FREQUENCY (%s, %s)", o.Held.Status, act)
+	for _, h := range []struct {
+		what string
+		got  *time.Time
+	}{
+		{"C's nextDialAt at its first WAITING_FREQUENCY read", o.Held.NextDialAt},
+		{"C's N3 contact's nextAttemptAt", o.Contact.NextAttemptAt},
+		{"C's N3 contact's frequencyHoldEndsAt", o.Contact.FrequencyHoldEndsAt},
+	} {
+		if err := HoldCheck(h.got, o.Touch.StartedAt, o.Window, frequencySlack); err != nil {
+			col.that(false, "%s is D's N3 start + window, not C's own retry time (about %s): %v", h.what, ownRetry, err)
+		} else {
+			col.that(true, "%s is D's N3 start + window (%s), not C's own retry time (about %s)", h.what, h.got.UTC().Format(time.RFC3339), ownRetry)
+		}
+	}
+	col.that(o.Contact.Status == api.CampaignContactStatusACTIVE && o.Contact.Attempts == 1,
+		"C's N3 contact is ACTIVE with 1 attempt (%s, %d)", o.Contact.Status, o.Contact.Attempts)
+	col.that(o.OwnAttempts == 1, "C has made 1 attempt (%d): nothing was dialled at a bare retry time", o.OwnAttempts)
+	col.that(o.Invites == 2, "the callee saw 2 INVITEs for N3 (%d): C's and D's", o.Invites)
+	return CheckList{Checks: col.checks, Failures: col.failures}
+}
+
 type frequencyRun struct {
 	cfg  CampaignConfig
 	c    *httpc
@@ -94,8 +170,10 @@ type frequencyRun struct {
 	chk  *collector
 	n1   string
 	n2   string
+	n3   string
 	k1   string // dial keys, the simulator's
 	k2   string
+	k3   string
 	did  api.DID
 	form string
 }
@@ -128,8 +206,8 @@ func RunFrequency(ctx context.Context, cfg CampaignConfig) (*FrequencyReport, er
 	r := FrequencyRegion
 	f := &frequencyRun{
 		cfg: cfg, c: pre.c, form: string(pre.form),
-		n1: r.Number(FrequencyUnlisted), n2: r.Number(FrequencyListed),
-		k1: r.DialKey(FrequencyUnlisted, pre.form), k2: r.DialKey(FrequencyListed, pre.form),
+		n1: r.Number(FrequencyUnlisted), n2: r.Number(FrequencyListed), n3: r.Number(FrequencyGap),
+		k1: r.DialKey(FrequencyUnlisted, pre.form), k2: r.DialKey(FrequencyListed, pre.form), k3: r.DialKey(FrequencyGap, pre.form),
 	}
 	f.rep = &FrequencyReport{Scenario: FrequencyScenarioID, StartedAt: time.Now().UTC(), DialForm: f.form, WindowSec: window.Seconds(), Attempts: map[string][]api.CampaignAttempt{}}
 	f.chk = &collector{}
@@ -156,9 +234,9 @@ func RunFrequency(ctx context.Context, cfg CampaignConfig) (*FrequencyReport, er
 }
 
 func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
-	// A repeat run in the same database finds both numbers touched less than
+	// A repeat run in the same database finds the numbers touched less than
 	// a window ago by the earlier run, and A's N1 would be held.
-	for _, n := range []string{f.n1, f.n2} {
+	for _, n := range []string{f.n1, f.n2, f.n3} {
 		if err := f.c.do(ctx, http.MethodDelete, "/test-numbers/"+url.PathEscape(n), nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
 			return fmt.Errorf("clear %s from the test list: %w", n, err)
 		}
@@ -166,7 +244,7 @@ func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		for _, n := range []string{f.n1, f.n2} {
+		for _, n := range []string{f.n1, f.n2, f.n3} {
 			_ = f.c.do(cctx, http.MethodDelete, "/test-numbers/"+url.PathEscape(n), nil, nil, http.StatusNoContent, http.StatusNotFound)
 		}
 	}()
@@ -186,7 +264,7 @@ func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
 	f.note("listed N2 %s before A starts", f.n2)
 
 	// Campaign A: both numbers, listed N2 and unlisted N1.
-	a, err := f.createCampaign(ctx, "A")
+	a, err := f.createCampaign(ctx, "A", []string{f.n1, f.n2}, nil)
 	if err != nil {
 		return err
 	}
@@ -218,7 +296,7 @@ func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
 
 	// Campaign B: the same numbers; N2 dials, N1 waits for the window.
 	bStart := time.Now()
-	b, err := f.createCampaign(ctx, "B")
+	b, err := f.createCampaign(ctx, "B", []string{f.n1, f.n2}, nil)
 	if err != nil {
 		return err
 	}
@@ -300,12 +378,107 @@ func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
 	}
 	f.rep.Attempts["B"] = attB
 	f.chk.that(len(attB) == 2, "B made 2 attempts in all (%d)", len(attB))
+	return f.gap(ctx, window)
+}
+
+// gap is the N3 step (issue #593): a hold that binds on a contact whose own
+// retry time comes before the hold ends is reported with its release from
+// the first read.
+func (f *frequencyRun) gap(ctx context.Context, window time.Duration) error {
+	// C dials N3; the callee answers 486, so C's contact waits an hour.
+	attempts, interval := 2, FrequencyGapRetrySec
+	c, err := f.createCampaign(ctx, "C", []string{f.n3}, &api.CampaignRetryPolicyWrite{
+		MaxAttempts:   &attempts,
+		RetryOutcomes: &[]api.CampaignRetryOutcome{api.CampaignRetryOutcomeBUSY},
+		IntervalSec:   &api.CampaignIntervalSec{"BUSY": interval},
+	})
+	if err != nil {
+		return err
+	}
+	defer f.cancel(context.WithoutCancel(ctx), c)
+	if err := f.start(ctx, c, "C"); err != nil {
+		return err
+	}
+	own, err := f.waitAttempt(ctx, c, f.n3, frequencyDialBound)
+	if err != nil {
+		return fmt.Errorf("C did not dial N3: %w", err)
+	}
+	f.note("C attempt %s: started %s, outcome %s, touched %v", f.n3, own.StartedAt.UTC().Format(time.RFC3339), outcomeOf(own), own.IsTouched)
+
+	// D dials N3 while it is listed, so C's touch does not hold it back; then
+	// N3 leaves the list and D's touch holds C's contact.
+	if err := f.c.do(ctx, http.MethodPost, "/test-numbers", api.TestNumberWrite{Number: f.n3, Note: ptr("e2e frequency case")}, nil, http.StatusOK, http.StatusCreated); err != nil {
+		return fmt.Errorf("list %s: %w", f.n3, err)
+	}
+	f.note("listed N3 %s for D", f.n3)
+	d, err := f.createCampaign(ctx, "D", []string{f.n3}, nil)
+	if err != nil {
+		return err
+	}
+	defer f.cancel(context.WithoutCancel(ctx), d)
+	if err := f.start(ctx, d, "D"); err != nil {
+		return err
+	}
+	touch, err := f.waitAttempt(ctx, d, f.n3, frequencyDialBound)
+	if err != nil {
+		return fmt.Errorf("D did not dial the listed N3: %w", err)
+	}
+	f.note("D attempt %s: started %s, outcome %s, touched %v", f.n3, touch.StartedAt.UTC().Format(time.RFC3339), outcomeOf(touch), touch.IsTouched)
+	if err := f.waitCampaign(ctx, d, "D", func(c api.Campaign) bool { return c.Status == api.CampaignStatusCOMPLETED }, "COMPLETED"); err != nil {
+		return err
+	}
+	if err := f.c.do(ctx, http.MethodDelete, "/test-numbers/"+url.PathEscape(f.n3), nil, nil, http.StatusNoContent); err != nil {
+		return fmt.Errorf("take %s off the test list: %w", f.n3, err)
+	}
+	f.note("took N3 %s off the list", f.n3)
+
+	// The first read that names the hold must name its release.
+	obs := frequencyGapObservation{Window: window, Own: own, Touch: touch}
+	if err := f.waitCampaign(ctx, c, "C", func(cp api.Campaign) bool {
+		obs.Held = cp
+		return cp.Activity != nil && *cp.Activity == api.CampaignActivityWAITINGFREQUENCY
+	}, "activity WAITING_FREQUENCY"); err != nil {
+		return err
+	}
+	f.note("C activity %s, nextDialAt %s", *obs.Held.Activity, timeStr(obs.Held.NextDialAt))
+	contacts, err := f.contacts(ctx, c)
+	if err != nil {
+		return err
+	}
+	obs.Contact = contacts[f.n3]
+	f.note("C N3 contact: status %s, nextAttemptAt %s, frequencyHoldEndsAt %s", obs.Contact.Status, timeStr(obs.Contact.NextAttemptAt), timeStr(obs.Contact.FrequencyHoldEndsAt))
+	attC, err := f.attempts(ctx, c)
+	if err != nil {
+		return err
+	}
+	obs.OwnAttempts = len(attC)
+	rep, err := f.simulator(ctx)
+	if err != nil {
+		return err
+	}
+	obs.Invites = countDialogs(rep, f.k3)
+	attD, err := f.attempts(ctx, d)
+	if err != nil {
+		return err
+	}
+	f.rep.Attempts["C"], f.rep.Attempts["D"] = attC, attD
+	chk := assessFrequencyGap(obs)
+	f.chk.checks = append(f.chk.checks, chk.Checks...)
+	f.chk.failures = append(f.chk.failures, chk.Failures...)
 	return nil
 }
 
-func (f *frequencyRun) createCampaign(ctx context.Context, name string) (api.Campaign, error) {
+// createCampaign creates a campaign on the case's DID with numbers as its
+// contacts. A nil policy is one attempt per contact.
+func (f *frequencyRun) createCampaign(ctx context.Context, name string, numbers []string, policy *api.CampaignRetryPolicyWrite) (api.Campaign, error) {
 	r := FrequencyRegion
 	maxConcurrent, ring, attempts, system := 2, RingTimeoutSec, 1, MaxSystemRetries
+	if policy == nil {
+		policy = &api.CampaignRetryPolicyWrite{MaxAttempts: &attempts}
+	}
+	if policy.MaxSystemRetries == nil {
+		policy.MaxSystemRetries = &system
+	}
 	cc := r.CountryCode
 	var camp api.Campaign
 	if err := f.c.do(ctx, http.MethodPost, "/campaigns", api.CampaignWrite{
@@ -316,11 +489,14 @@ func (f *frequencyRun) createCampaign(ctx context.Context, name string) (api.Cam
 		MaxConcurrent:      &maxConcurrent,
 		RingTimeoutSec:     &ring,
 		DefaultCountryCode: &cc,
-		RetryPolicy:        &api.CampaignRetryPolicyWrite{MaxAttempts: &attempts, MaxSystemRetries: &system},
+		RetryPolicy:        policy,
 	}, &camp, http.StatusCreated); err != nil {
 		return camp, fmt.Errorf("create campaign %s: %w", name, err)
 	}
-	rows := []api.CampaignContactRow{{Number: f.n1}, {Number: f.n2}}
+	rows := make([]api.CampaignContactRow, len(numbers))
+	for i, n := range numbers {
+		rows[i] = api.CampaignContactRow{Number: n}
+	}
 	var imp api.CampaignImportResult
 	if err := f.c.do(ctx, http.MethodPost, "/campaigns/"+camp.ID.String()+"/contacts", api.CampaignContactsImport{Contacts: rows}, &imp, http.StatusOK); err != nil {
 		return camp, fmt.Errorf("import contacts into %s: %w", name, err)

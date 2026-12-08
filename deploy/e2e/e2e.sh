@@ -9,7 +9,7 @@
 #   deploy/e2e/e2e.sh capacity  run the capacity scenarios K1, K2 and K3, each in an application start of its own (#247, #459)
 #   deploy/e2e/e2e.sh dailycap   the daily dial cap case: one number dialled to the cap of 3 and no further, in an application start with that cap (#577)
 #   deploy/e2e/e2e.sh refusedrun  the carrier-refusal breaker case: a list whose first three numbers the callee refuses with a 404 pauses its campaign as CARRIER_REFUSED_NUMBERS, in an application start with the breaker at 3; a resume dials them again (#804)
-#   deploy/e2e/e2e.sh frequency  the test-number case: two campaigns in a row on a listed number, in an application start with a 24 h frequency window (#578)
+#   deploy/e2e/e2e.sh frequency  the test-number case: two campaigns in a row on a listed number, then a hold's release reported from the first read, in an application start with a 24 h frequency window (#578, #593)
 #   deploy/e2e/e2e.sh carrier-timeout  the carrier's 408 case: a campaign of its own (ring 45 s, the default 2 h NO_ANSWER interval) whose callee rings, then answers 408 after 25 s (#576)
 #   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on a flow with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late (#594)
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
