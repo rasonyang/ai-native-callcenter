@@ -804,3 +804,33 @@ func TestAnUnplayedOpeningIsSaidAgainAtItsEndOnACallThatDoesNotListenFirst(t *te
 		})
 	}
 }
+
+// Whichever comes first, drive judging the opening's TURN_DONE or the grace's
+// end, the opening is said again once, never before the grace has ended, and
+// nothing goes toward the provider while the call listens.
+func TestAnUnplayedOpeningIsSaidOnceWhicheverComesFirstItsEndOrTheGracesEnd(t *testing.T) {
+	r := newUnplayedOpeningRig(t, unplayedOpeningCall{noInput: -1})
+	r.emptyResponse(false)
+	waitLong(t, "the pump to hold the opening", func() bool { return len(r.model.events) == 0 })
+	// The greeting, then the whole grace, with no wait for drive between them.
+	r.play(scenario(slots('n', 800), slots('v', 400), slots('n', 300), slots('n', 800)))
+	r.awaitLine("caller-first grace ended")
+	r.awaitReplay()
+	settle()
+	t.Logf("the opening's end was judged while the call listened: %v", r.record(unplayedOpeningOwed) != nil)
+	if got := r.model.spokenLines(); len(got) != 1 {
+		t.Errorf("said %q, want the opening once", got)
+	}
+	if r.lineAt("caller-first grace ended") > r.lineAt("the opening played nothing; saying it again") {
+		t.Error("the opening was said again before the grace ended")
+	}
+	if got := r.model.recordedCalls(); !slices.Equal(got, []string{"SpeakText"}) {
+		t.Errorf("the model was asked %v, want the opening's line alone", got)
+	}
+	if got := len(r.model.receivedAudio()); got != 0 {
+		t.Errorf("the model was sent %d frames while the call listened", got)
+	}
+	if got := r.refusals(); len(got) != 0 {
+		t.Errorf("the replay was refused for %v", got)
+	}
+}
