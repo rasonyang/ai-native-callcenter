@@ -63,7 +63,7 @@ func (d *Dialer) pass(ctx context.Context) {
 		d.testDirty = false
 		// A number joined the list of test numbers: contacts of running
 		// campaigns that the frequency window or the daily dial cap deferred for
-		// it are due now, even before their retry time (the cap may have
+		// it are due now, even before their retry time (either hold may have
 		// deferred one early, see account). They are judged like any due
 		// contact in this pass, calling window included.
 		if d.cfg.Frequency > 0 || d.cfg.MaxDialsPerNumberPerDay > 0 {
@@ -960,7 +960,8 @@ const maxEagerDefers = 20
 // the release, account defers it to the release at once (marked as refill
 // marks it), so nextDialAt and the activity describe the next contact the
 // dialer would really dial and not a retry time at which nothing can be
-// placed.
+// placed. When both hold it, the release and the mark are those of the hold
+// that ends later, the one the activity names.
 func (d *Dialer) account(ctx context.Context, c campaign.Campaign, b *bucket, now time.Time) time.Time {
 	pending, err := d.st.Pending(ctx, c.ID, now)
 	if err != nil {

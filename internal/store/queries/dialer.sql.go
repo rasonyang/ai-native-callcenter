@@ -779,7 +779,7 @@ WHERE ca.id = c.campaign_id AND ca.status = 'RUNNING'
 // daily dial cap deferred (is_frequency_held or is_daily_cap_held, set only by
 // those holds' own deferral) is due now, the moment of the listing, not at its
 // retry time. That is intended: the list is for ringing a test phone at once,
-// and the daily cap may have deferred the contact before its retry time came
+// and either hold may have deferred the contact before its retry time came
 // (the early deferral in the dialer's account), so now can be earlier than its
 // retry_at; admission still judges the calling window. retry_at is not
 // written. A contact no hold deferred (one waiting out its retry interval)
