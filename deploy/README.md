@@ -222,9 +222,10 @@ the provider session; the installer passes it when the provider, its key, its
 endpoint and its model are the same as in the last run that opened one, so that
 a plain rerun opens no paid session ([choosing the voice
 provider](one-line-installer.md#choosing-the-voice-provider)). `--json` prints
-the results as JSON. `--wait` keeps
-asking until the application is ready and its switch link is up, and gives a
-just-recreated `aicc_bot` gateway up to 45 seconds to answer again.
+the results as JSON. `--wait <duration>` (for example `--wait 60s`) keeps
+asking for up to that long until the application is ready and its switch link
+is up, and gives a just-recreated `aicc_bot` gateway up to 45 seconds to answer
+again; `0` (the default) asks once.
 
 | Check | Code on failure |
 |---|---|
@@ -743,8 +744,8 @@ the `AICC_BOT_ENABLED=false` line from `.env` (or set it to `true`), make sure
 `.env` names `AICC_PROVIDER` and its key, then run `docker compose up -d`;
 `docker compose restart` does not re-read `.env`. The gateway turns `UP` at its
 next answered ping,
-within 30 seconds of the application coming up; `aicc doctor --wait` waits for
-it.
+within 30 seconds of the application coming up; `aicc doctor --wait 60s` waits
+for it (the duration is how long it keeps asking; `0` asks once).
 
 ## Common commands
 
