@@ -55,7 +55,7 @@ func TestTheDialingHopOfAnAgentsUnreachedCallNamesTheNumberDialled(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 
 			if want := []string{"DIALING:" + tc.want + ":0"}; !slices.Equal(journey(cdr.Legs), want) {
 				t.Errorf("legs = %v, want %v", journey(cdr.Legs), want)
@@ -82,7 +82,7 @@ func TestTheDialingHopOfAnAgentsUnreachedCallNamesTheNumberDialled(t *testing.T)
 // of an empty string (#331).
 func TestADialingHopWithNoDestinationFallsBackToTheOriginator(t *testing.T) {
 	t.Parallel()
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 		CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
 		CreatedAt: at(0), EndedAt: atPtr(6),
 		Parties: []PartySnapshot{{
@@ -104,7 +104,7 @@ func TestADialingHopWithNoDestinationFallsBackToTheOriginator(t *testing.T) {
 // same contradiction from the other side (#331).
 func TestTheDialingHopOfAnUnansweredInboundCallNamesTheNumberTheCallerDialled(t *testing.T) {
 	t.Parallel()
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 		CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeInbound,
 		CreatedAt: at(0), EndedAt: atMsPtr(1800),
 		Parties: []PartySnapshot{{

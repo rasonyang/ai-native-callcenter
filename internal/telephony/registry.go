@@ -477,14 +477,14 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		a.call.Bot.Merge(ev.Bot)
 		a.transition(party, TriggerRelease, ev, events.TypePartyReleased)
 		if a.call.Finish(ev.OccurredAt) {
-			a.publish(events.TypeCallCDR, nil, map[string]any{
-				"answeredAt": a.call.AnsweredAt(),
-				"endedAt":    a.call.EndedAt,
-			})
+			// The snapshot is taken inside the actor, so it is the final,
+			// consistent view. One snapshot for both: the event reads its
+			// answeredAt off the same view the CDR is assembled from.
+			snap := a.call.Snapshot()
+			a.publish(events.TypeCallCDR, nil, callCDRPayload(snap, a.call.EndedAt))
 			if a.registry.OnCallFinished != nil {
-				// The snapshot is taken inside the actor, so it is the final,
-				// consistent view; the handler must not block this goroutine.
-				a.registry.OnCallFinished(a.call.Snapshot())
+				// The handler must not block this goroutine.
+				a.registry.OnCallFinished(snap)
 			}
 			a.stop()
 		}
@@ -563,6 +563,19 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	case KindRecordStop:
 		a.publish(events.TypeCallRecordingStopped, nil, nil)
 	}
+}
+
+// callCDRPayload is what CALL_CDR carries: endedAt, and answeredAt when the
+// CDR has one. answeredAt is the CDR's own (cdrAnsweredAt), never the earliest
+// answer of any leg: on a call an agent placed that is their phone's
+// auto-answer, which the CDR does not count. With none the key is left out,
+// as every absent field is, never sent as the zero time.
+func callCDRPayload(snap Snapshot, endedAt time.Time) map[string]any {
+	payload := map[string]any{"endedAt": endedAt}
+	if answeredAt, ok := cdrAnsweredAt(snap); ok {
+		payload["answeredAt"] = answeredAt
+	}
+	return payload
 }
 
 // transition applies a party trigger and publishes the matching event.

@@ -60,8 +60,27 @@ func (q staticQueues) QueueIDByName(_ context.Context, name string) (uuid.UUID, 
 	return id, ok
 }
 
-func newAssembler(ledger *memoryLedger, queues staticQueues) *CDRAssembler {
-	return NewCDRAssembler(ledger, queues, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+func newAssembler(t testing.TB, ledger *memoryLedger, queues staticQueues) assemblerUnderTest {
+	return assemblerUnderTest{
+		CDRAssembler: NewCDRAssembler(ledger, queues, nil, slog.New(slog.NewTextHandler(io.Discard, nil))),
+		t:            t,
+	}
+}
+
+// assemblerUnderTest is the assembler the tables in this package drive. Its
+// assemble is the real one followed by checkCDREventAgrees, so every snapshot
+// a table assembles also holds the CALL_CDR payload the call's actor would
+// publish for that snapshot to the row: the same answeredAt, or none in both.
+type assemblerUnderTest struct {
+	*CDRAssembler
+	t testing.TB
+}
+
+func (a assemblerUnderTest) assemble(ctx context.Context, snap Snapshot) store.CDR {
+	a.t.Helper()
+	cdr := a.CDRAssembler.assemble(ctx, snap)
+	checkCDREventAgrees(a.t, snap, cdr)
+	return cdr
 }
 
 // The bot writes the CDR for calls it finished; this path writes for calls a
@@ -92,7 +111,7 @@ func TestTheBotOwnsItsFinishedCalls(t *testing.T) {
 	transferred.Bot = BotShare{Sec: 20, DID: "95012", IsStamped: true, IsSessionStarted: true}
 
 	ledger := &memoryLedger{}
-	assembler := newAssembler(ledger, staticQueues{})
+	assembler := newAssembler(t, ledger, staticQueues{})
 	assembler.CallFinished(contained)
 	assembler.CallFinished(transferred)
 
@@ -134,7 +153,7 @@ func TestAnImmediateHandoverIsStillAHandover(t *testing.T) {
 		},
 	}
 	ledger := &memoryLedger{}
-	newAssembler(ledger, staticQueues{}).CallFinished(snap)
+	newAssembler(t, ledger, staticQueues{}).CallFinished(snap)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -196,7 +215,7 @@ func TestTheDurationsMeasureTheCallRatherThanPartitionIt(t *testing.T) {
 		},
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"support-zh": queueID}).
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"support-zh": queueID}).
 		assemble(t.Context(), snap)
 
 	if cdr.Status != store.CDRStatusAnswered {
@@ -267,7 +286,7 @@ func TestACallThatNeverSoughtAPersonHasNoMissedReason(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 				CallID:    uuid.Must(uuid.NewV7()),
 				CallType:  tt.callType,
 				CreatedAt: at(0),
@@ -381,7 +400,7 @@ func TestMissedReasons(t *testing.T) {
 			tt.snap.CreatedAt = at(0)
 			tt.snap.EndedAt = atPtr(300)
 
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tt.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tt.snap)
 			if cdr.Status != store.CDRStatusNoAnswer {
 				t.Fatalf("status = %s", cdr.Status)
 			}
@@ -404,7 +423,7 @@ func TestBotOnlyCallIsAnswered(t *testing.T) {
 			{Role: RoleOriginator, Number: "1007", AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	if cdr.Status != store.CDRStatusAnswered || cdr.BotSec != 40 {
 		t.Errorf("status=%s botSec=%d", cdr.Status, cdr.BotSec)
 	}
@@ -419,7 +438,7 @@ func TestQueueEventsAreRecorded(t *testing.T) {
 	t.Parallel()
 	ledger := &memoryLedger{}
 	queueID := uuid.Must(uuid.NewV7())
-	assembler := newAssembler(ledger, staticQueues{"support-en": queueID})
+	assembler := newAssembler(t, ledger, staticQueues{"support-en": queueID})
 
 	callID := uuid.Must(uuid.NewV7())
 	events := []SwitchEvent{
@@ -464,7 +483,7 @@ func TestQueueEventsAreRecorded(t *testing.T) {
 func TestAnAbandonedMemberIsRecordedAsAbandoned(t *testing.T) {
 	t.Parallel()
 	ledger := &memoryLedger{}
-	assembler := newAssembler(ledger, staticQueues{"support-en": uuid.Must(uuid.NewV7())})
+	assembler := newAssembler(t, ledger, staticQueues{"support-en": uuid.Must(uuid.NewV7())})
 
 	assembler.QueueEvent(t.Context(), SwitchEvent{
 		Kind: KindQueueMemberLeft, Queue: "support-en",
@@ -522,7 +541,7 @@ func TestACallPlacedForAnAgentWhoNeverSignedInIsStillTheirPhonesCall(t *testing.
 		},
 	}
 
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	if got.Status != store.CDRStatusAnswered {
 		t.Errorf("status = %q, want ANSWERED", got.Status)
 	}
@@ -575,7 +594,7 @@ func TestAssembleAttributesCallsTheAgentPlaced(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "chan-agent", StartedAt: at(8), EndedAt: at(30)}}},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), answeredOut)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), answeredOut)
 	if got.Status != store.CDRStatusAnswered {
 		t.Errorf("status = %q, want ANSWERED", got.Status)
 	}
@@ -603,7 +622,7 @@ func TestAssembleAttributesCallsTheAgentPlaced(t *testing.T) {
 		{Role: RoleOriginator, Number: "1008", AgentID: &agentID, ExtensionNumber: "1008", AnsweredAt: atPtr(0), ReleasedAt: atPtr(12)},
 		{Role: RoleTarget, Number: "18688886669", CreatedAt: at(2), ReleasedAt: atPtr(12)},
 	}
-	missed := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered)
+	missed := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered)
 	if got := missed; got.Status != store.CDRStatusNoAnswer {
 		t.Errorf("nobody picked up, status = %q, want NO_ANSWER", got.Status)
 	}
@@ -725,7 +744,7 @@ func TestAnAgentWhoPlacedACallAndHandedItOnIsInItsJourney(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.snap.CallID = uuid.Must(uuid.NewV7())
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 			if got := journey(cdr.Legs); !slices.Equal(got, tc.want) {
 				t.Errorf("legs = %v, want %v", got, tc.want)
 			}
@@ -761,7 +780,7 @@ func TestAnAgentWhoHangsUpFirstHandedNothingOn(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "agent", StartedAt: at(8), EndedAt: at(30)}}},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	if got, want := journey(cdr.Legs), []string{"TRUNK:18688886669:22"}; !slices.Equal(got, want) {
 		t.Errorf("legs = %v, want %v", got, want)
 	}
@@ -944,7 +963,7 @@ func TestTheCauseOfAHandedOnCallIsTheLegThatEndedIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.snap.CallID = uuid.Must(uuid.NewV7())
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 			if cdr.HangupCause != tc.want {
 				t.Errorf("hangupCause = %q, want %q", cdr.HangupCause, tc.want)
 			}
@@ -972,7 +991,7 @@ func TestTheCauseOfAHandedOnCallIsTheLegThatEndedIt(t *testing.T) {
 					Bridges: []BridgeSpan{{OtherChannelID: "wei", StartedAt: at(8), EndedAt: at(30)}}},
 			},
 		}
-		cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+		cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 		if cdr.HangupCause != "NORMAL_CLEARING" {
 			t.Errorf("hangupCause = %q, want the agent's own NORMAL_CLEARING", cdr.HangupCause)
 		}
@@ -1038,7 +1057,7 @@ func TestALegAtOneOfOurPhonesIsAnAgentsLeg(t *testing.T) {
 				CreatedAt: at(0), EndedAt: ms(56, 20),
 				Parties: []PartySnapshot{placer, customer, tc.target},
 			}
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 			want := []string{"AGENT:1008:20", "TRUNK:18688886666:50", tc.want}
 			if got := journey(cdr.Legs); !slices.Equal(got, want) {
 				t.Errorf("legs = %v, want %v", got, want)
@@ -1102,7 +1121,7 @@ func TestAnInboundJourneyIsInTheOrderItHappened(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.snap.CallID = uuid.Must(uuid.NewV7())
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 			if got := journey(cdr.Legs); !slices.Equal(got, tc.want) {
 				t.Errorf("legs = %v, want %v", got, tc.want)
 			}
@@ -1137,7 +1156,7 @@ func TestACallNobodyAnsweredIsNotAnsweredByTheBotHavingSpoken(t *testing.T) {
 		})
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 
 	if cdr.Status != store.CDRStatusNoAnswer {
 		t.Errorf("status = %s, want NO_ANSWER — the bot spoke, but nobody the caller was waiting for did",
@@ -1184,7 +1203,7 @@ func TestTheBotLegOfATransferredCallNamesTheFlow(t *testing.T) {
 		},
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 
 	var bot *store.Leg
 	for i := range cdr.Legs {
@@ -1227,7 +1246,7 @@ func TestATransferredCallKeepsTheBotsUnbackedClaims(t *testing.T) {
 			{Role: RoleOriginator, Number: "18688886669", AnsweredAt: atPtr(0), ReleasedAt: atPtr(60)},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	if want := []string{"TRANSFER", "LOOKUP"}; !slices.Equal(cdr.UnbackedClaims, want) {
 		t.Errorf("unbackedClaims = %v, want %v", cdr.UnbackedClaims, want)
 	}
@@ -1260,7 +1279,7 @@ func TestTalkTimeCountsEveryAgentTheCallReached(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "caller", StartedAt: at(165), EndedAt: at(200)}}},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 
 	if cdr.TalkSec != 58+35 {
 		t.Errorf("talkSec = %d, want 93 — wei's 58 and ben's 35 are both work", cdr.TalkSec)
@@ -1294,7 +1313,7 @@ func TestALegThatAnsweredWithoutABridgeReachedNobody(t *testing.T) {
 				ReleaseCause: "INCOMPATIBLE_DESTINATION"},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 
 	if cdr.Status != store.CDRStatusNoAnswer {
 		t.Errorf("status = %s, want NO_ANSWER — the phone answered, the caller heard nobody", cdr.Status)
@@ -1328,7 +1347,7 @@ func TestHoldCountsAsTalk(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "caller", StartedAt: at(10), EndedAt: at(100)}}},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 
 	if cdr.TalkSec != 90 {
 		t.Errorf("talkSec = %d, want 90 — the 30 seconds on hold are still the agent's call", cdr.TalkSec)
@@ -1354,7 +1373,7 @@ func TestBillingRunsFromTheSwitchAnsweringNotTheAgent(t *testing.T) {
 				CreatedAt: at(21), ReleasedAt: atPtr(142)},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), missed)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), missed)
 
 	if cdr.Status != store.CDRStatusNoAnswer {
 		t.Fatalf("status = %s, want NO_ANSWER", cdr.Status)
@@ -1381,7 +1400,7 @@ func TestBillingRunsFromTheSwitchAnsweringNotTheAgent(t *testing.T) {
 			CreatedAt: at(21), AnsweredAt: atPtr(30), ReleasedAt: atPtr(142),
 			Bridges: []BridgeSpan{{OtherChannelID: "caller", StartedAt: at(30), EndedAt: at(142)}}},
 	}
-	answered := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), took)
+	answered := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), took)
 	if answered.BillSec != 142 {
 		t.Errorf("billSec = %d, want 142 — the agent arriving at 30 does not move the carrier's clock",
 			answered.BillSec)
@@ -1408,7 +1427,7 @@ func TestBillableTimeIsCheckedAgainstTheSwitch(t *testing.T) {
 	}
 
 	// One second apart is arithmetic: we truncate where the switch rounds.
-	agreed := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), base(104))
+	agreed := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), base(104))
 	if agreed.BillSec != 103 {
 		t.Errorf("billSec = %d, want 103", agreed.BillSec)
 	}
@@ -1417,7 +1436,7 @@ func TestBillableTimeIsCheckedAgainstTheSwitch(t *testing.T) {
 	}
 
 	// A leg the switch never billed leaves the field off rather than claiming 0.
-	none := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), base(0))
+	none := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), base(0))
 	if _, present := none.Tech["switchBillSec"]; present {
 		t.Error("tech carries a switch figure the switch never gave")
 	}
@@ -1446,7 +1465,7 @@ func TestBillingIgnoresTheAgentsOwnAutoAnsweredLeg(t *testing.T) {
 				Bridges: []BridgeSpan{{OtherChannelID: "agent", StartedAt: at(6), EndedAt: at(40)}}},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), outbound)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), outbound)
 	if got.BillSec != 34 {
 		t.Errorf("billSec = %d, want 34 — the carrier charges from when the person answered at 6, "+
 			"not from the agent's own phone picking up at 0", got.BillSec)
@@ -1460,7 +1479,7 @@ func TestBillingIgnoresTheAgentsOwnAutoAnsweredLeg(t *testing.T) {
 	internal := outbound
 	internal.CallID = uuid.Must(uuid.NewV7())
 	internal.CallType = events.CallTypeInternal
-	got = newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), internal)
+	got = newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), internal)
 	if got.BillSec != 0 {
 		t.Errorf("billSec = %d on a call between two extensions, want 0 — nobody bills for it",
 			got.BillSec)
@@ -1478,7 +1497,7 @@ func TestBillingIgnoresTheAgentsOwnAutoAnsweredLeg(t *testing.T) {
 				AnsweredAt: atPtr(1), ReleasedAt: atPtr(40)},
 		},
 	}
-	got = newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), inbound)
+	got = newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), inbound)
 	if got.BillSec != 39 {
 		t.Errorf("billSec = %d, want 39 — inbound still bills from the switch answering", got.BillSec)
 	}
@@ -1510,7 +1529,7 @@ func TestAssembleGivesAnOutboundCallOnADIDItsRealDirection(t *testing.T) {
 				CreatedAt: at(16), AnsweredAt: atPtr(20), ReleasedAt: atPtr(30)},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), placed)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), placed)
 	if got.FromNumber != "95002" {
 		t.Errorf("fromNumber = %q, want the DID 95002 — the number this platform "+
 			"called from", got.FromNumber)
@@ -1524,7 +1543,7 @@ func TestAssembleGivesAnOutboundCallOnADIDItsRealDirection(t *testing.T) {
 	arrived := placed
 	arrived.CallID = uuid.Must(uuid.NewV7())
 	arrived.CallType = events.CallTypeInbound
-	got = newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), arrived)
+	got = newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), arrived)
 	if got.FromNumber != "18688886669" || got.ToNumber != "95002" {
 		t.Errorf("an inbound call landed as %q → %q, want 18688886669 → 95002",
 			got.FromNumber, got.ToNumber)
@@ -1550,7 +1569,7 @@ func TestAssembleKeepsAnAgentsCallToABotNumberInItsDirection(t *testing.T) {
 				ChannelID: "chan-agent", AnsweredAt: atPtr(0), ReleasedAt: atPtr(20)},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), signedIn)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), signedIn)
 	if got.FromNumber != "1000" || got.ToNumber != "95001" {
 		t.Errorf("an agent's call to a bot number landed as %q → %q, want 1000 → 95001",
 			got.FromNumber, got.ToNumber)
@@ -1563,7 +1582,7 @@ func TestAssembleKeepsAnAgentsCallToABotNumberInItsDirection(t *testing.T) {
 		{Role: RoleOriginator, Number: "1000", ExtensionNumber: "1000",
 			ChannelID: "chan-agent", AnsweredAt: atPtr(0), ReleasedAt: atPtr(20)},
 	}
-	got = newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), signedOut)
+	got = newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), signedOut)
 	if got.FromNumber != "1000" || got.ToNumber != "95001" {
 		t.Errorf("a signed-out extension's call to a bot number landed as %q → %q, "+
 			"want 1000 → 95001", got.FromNumber, got.ToNumber)
@@ -1592,7 +1611,7 @@ func TestAssembleBillsTheLegFacingTheCarrierOnEitherKindOfOutboundCall(t *testin
 				CreatedAt: at(16), AnsweredAt: atPtr(20), ReleasedAt: atPtr(30)},
 		},
 	}
-	got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), placed)
+	got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), placed)
 	if got.BillSec != 26 {
 		t.Errorf("billSec = %d, want 26 — the customer answered at 4 and the call "+
 			"ran to 30, and the carrier charges for all of it", got.BillSec)
@@ -1614,16 +1633,19 @@ func TestAssembleBillsTheLegFacingTheCarrierOnEitherKindOfOutboundCall(t *testin
 			{Role: RoleTarget, Number: "18688886669", CreatedAt: at(2), ReleasedAt: atPtr(12)},
 		},
 	}
-	if got = newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered); got.BillSec != 0 {
+	if got = newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered); got.BillSec != 0 {
 		t.Errorf("billSec = %d on a dial-out nobody answered, want 0", got.BillSec)
 	}
 }
 
 // warnings captures what the assembler said, so an alarm can be tested for
 // silence as well as for sounding.
-func assemblerLogging(buf *bytes.Buffer) *CDRAssembler {
-	return NewCDRAssembler(&memoryLedger{}, staticQueues{}, nil,
-		slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+func assemblerLogging(t testing.TB, buf *bytes.Buffer) assemblerUnderTest {
+	return assemblerUnderTest{
+		CDRAssembler: NewCDRAssembler(&memoryLedger{}, staticQueues{}, nil,
+			slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn}))),
+		t: t,
+	}
 }
 
 // The drift warning compared our figure for one leg against the switch's for
@@ -1645,7 +1667,7 @@ func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 		// whole time the far end rang; we bill the leg facing the carrier,
 		// which never answered, so nothing.
 		var buf bytes.Buffer
-		cdr := assemblerLogging(&buf).assemble(t.Context(), Snapshot{
+		cdr := assemblerLogging(t, &buf).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
 			CreatedAt: at(0), EndedAt: atPtr(30),
 			Parties: []PartySnapshot{
@@ -1666,7 +1688,7 @@ func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 	t.Run("two extensions talking have no billing claim to check", func(t *testing.T) {
 		t.Parallel()
 		var buf bytes.Buffer
-		cdr := assemblerLogging(&buf).assemble(t.Context(), Snapshot{
+		cdr := assemblerLogging(t, &buf).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeInternal,
 			CreatedAt: at(0), EndedAt: atPtr(30),
 			Parties: []PartySnapshot{
@@ -1690,7 +1712,7 @@ func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 		// so the disagreement is made on that same leg: ours is the 21 seconds
 		// since it answered, and the switch is made to say 40.
 		var buf bytes.Buffer
-		cdr := assemblerLogging(&buf).assemble(t.Context(), Snapshot{
+		cdr := assemblerLogging(t, &buf).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
 			CreatedAt: at(0), EndedAt: atPtr(21),
 			Bot: BotShare{Sec: 21, DID: "95002"},
@@ -1718,7 +1740,7 @@ func TestACallThatNeverConnectedStillRecordsWhoItWasBetween(t *testing.T) {
 		t.Parallel()
 		// 95009 is served by nobody, so aicc_inbound rejects before a second
 		// leg exists. The only leg there is knows its own destination.
-		cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+		cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeInbound,
 			CreatedAt: at(0), EndedAt: atPtr(0),
 			Parties: []PartySnapshot{
@@ -1742,7 +1764,7 @@ func TestACallThatNeverConnectedStillRecordsWhoItWasBetween(t *testing.T) {
 		t.Parallel()
 		// The DID rides the customer's leg from creation, so the row takes the
 		// direction a platform-placed call has even though nothing answered.
-		cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+		cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
 			CreatedAt: at(0), EndedAt: atPtr(0),
 			Bot: BotShare{DID: "95002"},
@@ -1799,7 +1821,7 @@ func TestAnAgentsCallThatTheBotEndedIsTheAgentsCall(t *testing.T) {
 				},
 			}
 			ledger := &memoryLedger{}
-			newAssembler(ledger, staticQueues{}).CallFinished(snap)
+			newAssembler(t, ledger, staticQueues{}).CallFinished(snap)
 			awaitCDRs(t, ledger, 1)
 
 			got := ledger.cdrs[0]
@@ -1888,7 +1910,7 @@ func TestACallerTheBotKeptIsStillLeftToTheBot(t *testing.T) {
 		},
 	}
 	ledger := &memoryLedger{}
-	newAssembler(ledger, staticQueues{}).CallFinished(snap)
+	newAssembler(t, ledger, staticQueues{}).CallFinished(snap)
 	time.Sleep(100 * time.Millisecond)
 	ledger.mu.Lock()
 	defer ledger.mu.Unlock()
@@ -1938,7 +1960,9 @@ func (finishedStorage) Pending(context.Context, time.Time) ([]string, error) {
 
 // finishCall hands the snapshot to CallFinished and returns the rows this path
 // wrote for it, once its goroutine has finished deciding. No sleep: the
-// storage's Ingest is the goroutine's own last step before returning.
+// storage's Ingest is the goroutine's own last step before returning. Each
+// stored row is held to the CALL_CDR payload of the same snapshot
+// (checkCDREventAgrees).
 func finishCall(t *testing.T, snap Snapshot) []store.CDR {
 	t.Helper()
 	ledger := &memoryLedger{}
@@ -1954,6 +1978,9 @@ func finishCall(t *testing.T, snap Snapshot) []store.CDR {
 	}
 	ledger.mu.Lock()
 	defer ledger.mu.Unlock()
+	for _, row := range ledger.cdrs {
+		checkCDREventAgrees(t, snap, row)
+	}
 	return slices.Clone(ledger.cdrs)
 }
 
@@ -2228,7 +2255,7 @@ func TestAnUnansweredOutboundCallToABusyCalleeIsBusy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tt.snap)
+			got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tt.snap)
 			if got.Status != tt.want {
 				t.Errorf("status = %s, want %s", got.Status, tt.want)
 			}
@@ -2245,7 +2272,7 @@ func TestAnUnansweredOutboundCallToABusyCalleeIsBusy(t *testing.T) {
 			Role: RoleTarget, Number: "18688886670", ChannelID: "far2",
 			CreatedAt: at(10), ReleasedAt: atPtr(11), ReleaseCause: "USER_BUSY",
 		})
-		got := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+		got := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 		if got.Status != store.CDRStatusAnswered {
 			t.Errorf("status = %s, want ANSWERED", got.Status)
 		}
@@ -2254,7 +2281,7 @@ func TestAnUnansweredOutboundCallToABusyCalleeIsBusy(t *testing.T) {
 	t.Run("a busy row keeps what the unanswered branch would have given it", func(t *testing.T) {
 		t.Parallel()
 		asm := func(s Snapshot) store.CDR {
-			return newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
+			return newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), s)
 		}
 		busy, noAnswer := asm(agent("NORMAL_CLEARING", "USER_BUSY", false)), asm(agent("NORMAL_CLEARING", "NO_ANSWER", false))
 		if busy.Status != store.CDRStatusBusy || noAnswer.Status != store.CDRStatusNoAnswer {
@@ -2409,7 +2436,7 @@ func TestAnAnsweredCallThatReachedNobodyIsTheTrunkItWasAnsweredOn(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 			if got := journey(cdr.Legs); !slices.Equal(got, tc.want) {
 				t.Errorf("legs = %v, want %v", got, tc.want)
 			}
@@ -2469,7 +2496,7 @@ func TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered(tc.cause))
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), unanswered(tc.cause))
 			if got, want := journey(cdr.Legs), []string{"DIALING:18688886666:0"}; !slices.Equal(got, want) {
 				t.Errorf("legs = %v, want %v", got, want)
 			}
@@ -2576,7 +2603,7 @@ func TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), tc.snap)
 			if got := journey(cdr.Legs); !slices.Equal(got, tc.want) {
 				t.Errorf("legs = %v, want %v", got, tc.want)
 			}
@@ -2602,7 +2629,7 @@ func TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney(t *testin
 					CreatedAt: at(0), AnsweredAt: atPtr(0), ReleasedAt: atPtr(45)},
 			},
 		}
-		cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+		cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 		if got, want := journey(cdr.Legs), []string{"BOT:lead_qualification:45"}; !slices.Equal(got, want) {
 			t.Errorf("legs = %v, want %v", got, want)
 		}
@@ -2629,7 +2656,7 @@ func TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney(t *testin
 					Bridges: []BridgeSpan{{OtherChannelID: "customer", StartedAt: at(60), EndedAt: at(200)}}},
 			},
 		}
-		cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+		cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 		want := []string{"BOT:lead_qualification:30", "QUEUE:support-en:28", "AGENT:1008:140"}
 		if got := journey(cdr.Legs); !slices.Equal(got, want) {
 			t.Errorf("legs = %v, want %v", got, want)

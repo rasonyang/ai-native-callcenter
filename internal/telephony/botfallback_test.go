@@ -125,7 +125,7 @@ func TestABotReasonReachesTheCDRWithoutASummary(t *testing.T) {
 				AnsweredAt: atPtr(2), ReleasedAt: atPtr(10), ReleaseCause: "NORMAL_TEMPORARY_FAILURE"},
 		},
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
 	if got := cdr.UserData["botReason"]; got != "BOT_LEG_FAILED" {
 		t.Errorf("userData.botReason = %v", got)
 	}

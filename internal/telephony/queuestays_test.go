@@ -209,7 +209,7 @@ func TestACallAnsweredInTwoQueuesShowsBothStays(t *testing.T) {
 		}
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
 	want := []string{"QUEUE:sales:7", "AGENT:1009:did not answer", "AGENT:1008:60", "QUEUE:support:28", "AGENT:1007:60"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
 		t.Errorf("journey = %v, want %v", got, want)
@@ -263,7 +263,7 @@ func TestACallerWhoGaveUpInTheSecondQueueAfterBeingAnswered(t *testing.T) {
 		chHangup("caller", "NORMAL_CLEARING", 112),
 	})
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
 	want := []string{"QUEUE:sales:7", "AGENT:1008:60", "QUEUE:support:BREAK_OUT", "AGENT:1007:did not answer"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
 		t.Errorf("journey = %v, want %v", got, want)
@@ -339,7 +339,7 @@ func TestACallerTimedOutOfOneQueueAndLeftTheNext(t *testing.T) {
 			evs = append(evs, chHangup("caller", "NORMAL_CLEARING", 140))
 			snap := throughTheRegistry(t, legs, evs)
 
-			cdr := newAssembler(&memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{"sales": sales, "support": support}).assemble(t.Context(), snap)
 			if cdr.Status != store.CDRStatusNoAnswer {
 				t.Errorf("status = %s, want NO_ANSWER", cdr.Status)
 			}
@@ -403,7 +403,7 @@ func TestARequeuedCallerHasTwoStaysInOneQueue(t *testing.T) {
 		t.Errorf("second stay = %+v", second)
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
 	want := []string{"QUEUE:support:14", "AGENT:1008:60", "QUEUE:support:28", "AGENT:1007:60"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
 		t.Errorf("journey = %v, want %v", got, want)
@@ -436,7 +436,7 @@ func TestASingleQueueCallReadsAsItAlwaysDid(t *testing.T) {
 		chHangup("wei", "NORMAL_CLEARING", 75),
 	})
 
-	asm := newAssembler(&memoryLedger{}, staticQueues{"support": support})
+	asm := newAssembler(t, &memoryLedger{}, staticQueues{"support": support})
 	cdr := asm.assemble(t.Context(), snap)
 	want := []string{"QUEUE:support:11", "AGENT:1008:60"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
@@ -563,7 +563,7 @@ func TestAReannouncedJoinIsOneStay(t *testing.T) {
 	if got := snap.QueueStays[0]; !got.JoinedAt.Equal(at(3).Add(joinLag)) {
 		t.Errorf("stay joined at %s, want the first announcement's %s", got.JoinedAt.Sub(base), joinLag+3*time.Second)
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
 	want := []string{"QUEUE:support:26", "AGENT:1008:45"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
 		t.Errorf("journey = %v, want %v", got, want)
@@ -612,7 +612,7 @@ func TestALateEndOfAnEarlierStayLeavesTheLaterOneAlone(t *testing.T) {
 		!second.BridgedAt.IsZero() {
 		t.Errorf("second stay = %+v; want the caller's own BREAK_OUT at 140, never bridged", second)
 	}
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"support": support}).assemble(t.Context(), snap)
 	want := []string{"QUEUE:support:14", "AGENT:1008:60", "QUEUE:support:BREAK_OUT"}
 	if got := journey(cdr.Legs); !slices.Equal(got, want) {
 		t.Errorf("journey = %v, want %v", got, want)
@@ -659,7 +659,7 @@ func TestTheLiveTwoQueueCallKeepsBothQueues(t *testing.T) {
 		t.Errorf("second stay = %+v; want wt_queue, abandoned, never bridged", got)
 	}
 
-	cdr := newAssembler(&memoryLedger{}, staticQueues{"support-en": supportEN, "wt_queue": wtQueue}).assemble(t.Context(), snap)
+	cdr := newAssembler(t, &memoryLedger{}, staticQueues{"support-en": supportEN, "wt_queue": wtQueue}).assemble(t.Context(), snap)
 	if cdr.QueueID == nil || *cdr.QueueID != supportEN || cdr.QueueWaitSec != 5 {
 		t.Errorf("row queue %v wait %d; want support-en (%s) and 5 s", cdr.QueueID, cdr.QueueWaitSec, supportEN)
 	}

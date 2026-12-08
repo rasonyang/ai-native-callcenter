@@ -103,7 +103,7 @@ func TestALegHandedToOurPhoneIsAnAgentsLegWhoeverIsSignedIn(t *testing.T) {
 			registry := NewRegistry(nullPublisher{})
 			t.Cleanup(registry.Shutdown)
 			ledger := &memoryLedger{}
-			assembler := newAssembler(ledger, staticQueues{})
+			assembler := newAssembler(t, ledger, staticQueues{})
 			finished := &finishedCollector{}
 			registry.OnCallFinished = func(s Snapshot) {
 				finished.add(s)
@@ -286,7 +286,7 @@ func TestACarrierCallerWhoseNumberLooksLikeAnExtensionIsAtNoPhone(t *testing.T) 
 			registry := NewRegistry(nullPublisher{})
 			t.Cleanup(registry.Shutdown)
 			ledger := &memoryLedger{}
-			assembler := newAssembler(ledger, staticQueues{})
+			assembler := newAssembler(t, ledger, staticQueues{})
 			registry.OnCallFinished = assembler.CallFinished
 			c := NewCoordinator(registry, nil, directory, nullPublisher{})
 			ctx := t.Context()

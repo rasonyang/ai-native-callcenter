@@ -418,37 +418,16 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	}
 
 	// The switch answering and a person answering are different facts and the
-	// ledger keeps them apart. answered_at is when the call became billable,
-	// which is a question about the leg facing whoever charges for it — so it
-	// is set whenever that leg was answered, including on a call the bot
-	// served and nobody took, which the carrier bills all the same.
+	// ledger keeps them apart. answered_at is cdrAnsweredAt, the one rule the
+	// CALL_CDR event shares; bill_sec runs from the billed leg's answer
+	// whenever that leg was answered, including on a call the bot served and
+	// nobody took, which the carrier bills all the same.
 	billed := billedLeg(snap, originator, dialled, placed)
-	switch {
-	case billed != nil && billed.AnsweredAt != nil:
-		cdr.AnsweredAt = *billed.AnsweredAt
+	if answeredAt, ok := cdrAnsweredAt(snap); ok {
+		cdr.AnsweredAt = answeredAt
+	}
+	if billed != nil && billed.AnsweredAt != nil {
 		cdr.BillSec = max(0, int(cdr.EndedAt.Sub(*billed.AnsweredAt).Seconds()))
-	case placed:
-		// On an agent-placed call with no billed leg, the originator's answer
-		// is only the phone's auto-answer in front of the agent. Use the
-		// earliest answer of a leg other than the originator (the callee extension
-		// or the bot); if nobody on the far side answered, leave answeredAt unset.
-		var earliest time.Time
-		for i := range snap.Parties {
-			p := &snap.Parties[i]
-			if p.Role == RoleOriginator || p.AnsweredAt == nil {
-				continue
-			}
-			if earliest.IsZero() || p.AnsweredAt.Before(earliest) {
-				earliest = *p.AnsweredAt
-			}
-		}
-		if !earliest.IsZero() {
-			cdr.AnsweredAt = earliest
-		}
-	case originator != nil && originator.AnsweredAt != nil:
-		// Nobody charges for two extensions talking, but the call was still
-		// answered and the row should say when.
-		cdr.AnsweredAt = *originator.AnsweredAt
 	}
 
 	// Whether a *person* was reached is a question the bridge answers and the
@@ -697,6 +676,45 @@ func (a *CDRAssembler) checkDurations(snap Snapshot, cdr *store.CDR) {
 		"botSec", cdr.BotSec, "queueWaitSec", cdr.QueueWaitSec,
 		"ringSec", cdr.RingSec, "talkSec", cdr.TalkSec,
 		"billSec", cdr.BillSec, "totalSec", cdr.TotalSec)
+}
+
+// cdrAnsweredAt is the CDR's answeredAt: when the call became billable, which
+// is a question about the leg facing whoever charges for it (billedLeg), so it
+// is that leg's answer whenever it was answered. ok is false when the call has
+// none, and then the field is absent wherever it is written.
+//
+// With no billed leg answered, an agent-placed call takes the earliest answer
+// of a leg other than the originator: the callee's extension, the bot. The
+// originator's own answer is only the placing phone's auto-answer in front of
+// the agent, nobody on the far side, so if nobody there answered there is no
+// answer at all (#330). Any other call takes the originator's answer: nobody
+// charges for two extensions talking, but the call was still answered and the
+// row should say when.
+//
+// It is the one rule for the field. assemble writes it into the row and the
+// call's actor sends it in CALL_CDR, both from the call's final snapshot, so
+// the event never names an answer the record denies.
+func cdrAnsweredAt(snap Snapshot) (time.Time, bool) {
+	originator, _ := split(snap)
+	placed := isAgentPlaced(originator)
+	var answeredAt time.Time
+	switch billed := billedLeg(snap, originator, dialledLegs(snap), placed); {
+	case billed != nil && billed.AnsweredAt != nil:
+		answeredAt = *billed.AnsweredAt
+	case placed:
+		for i := range snap.Parties {
+			p := &snap.Parties[i]
+			if p.Role == RoleOriginator || p.AnsweredAt == nil {
+				continue
+			}
+			if answeredAt.IsZero() || p.AnsweredAt.Before(answeredAt) {
+				answeredAt = *p.AnsweredAt
+			}
+		}
+	case originator != nil && originator.AnsweredAt != nil:
+		answeredAt = *originator.AnsweredAt
+	}
+	return answeredAt, !answeredAt.IsZero()
 }
 
 // billedLeg is the leg the money is on: the one facing whoever charges for the
