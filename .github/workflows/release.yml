@@ -258,7 +258,7 @@ jobs:
           file: freeswitch/Dockerfile
           platforms: ${{ matrix.platform }}
           build-args: |
-            FS_VERSION=v1.11.4
+            FS_VERSION=v1.11.5
             SOUNDS=8000
             GIT_REVISION=${{ github.sha }}
             VERSION=${{ github.ref_name }}
