@@ -16,13 +16,20 @@ preserving by construction, and every departure from it is enumerated by the
 self-check below.
 
     python3 docs/auth/scopemap.py     # prints the vocabulary, role -> scopes,
-                                      # and every widening and narrowing
+                                      # and every widening and narrowing; exits
+                                      # non-zero on a failed check, drift from
+                                      # docs/openapi.json included
 """
 
 import json
+import sys
 from pathlib import Path
 
 CONTRACT = Path(__file__).resolve().parents[1] / "openapi.json"
+
+# The methods a path item holds operations under, as scripts/gen-opsecurity.mjs
+# walks them: an operation it enforces is one this check must see.
+METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 
 # The vocabulary: name -> description, as it appears in the contract x-scopes.
 VOCAB = {
@@ -288,51 +295,101 @@ def narrowings():
 
 
 def contract_ops():
-    """Every operation the contract declares, as OPS records it: its scopes
-    (the union over the credential schemes, csrfHeader carries none), whether
-    an apiKeyBearer alternative exists, and whether it is anonymous."""
-    spec = json.loads(CONTRACT.read_text())
+    """Every operation the contract declares, read as the generated
+    enforcement reads it (scripts/gen-opsecurity.mjs, OperationSecurity).
+
+    `security` is an OR of alternatives, and a request is judged by the one
+    alternative its credential opens, so each credential's scopes are kept
+    apart: "cookie" and "bearer" are the scopes of the cookieSession and the
+    apiKeyBearer alternative, None where the operation has no such
+    alternative. A union over the alternatives would let a session
+    alternative that lost its scope pass behind the key's. csrfHeader rides
+    the cookie alternative and carries no scope; a scope on it, or on any
+    scheme but the credential's own, is a requirement nothing enforces, and is
+    listed in "problems" with every other shape enforcement does not read."""
+    spec = json.loads(CONTRACT.read_text(encoding="utf-8"))
     out = {}
-    for item in spec["paths"].values():
-        for method, op in item.items():
-            if method not in ("get", "put", "post", "delete", "patch"):
+    for path, item in spec["paths"].items():
+        for method in METHODS:
+            op = item.get(method)
+            if op is None:
                 continue
-            sec = op.get("security") or []
-            out[op["operationId"]] = {
-                "scopes": sorted({s for scheme in sec for name, ss in scheme.items()
-                                  if name != "csrfHeader" for s in ss}),
-                "bearer": any("apiKeyBearer" in scheme for scheme in sec),
-                "anonymous": not sec,
-            }
+            where = f"{method.upper()} {path}"
+            sec = op.get("security")
+            rec = {"where": where, "anonymous": sec == [], "cookie": None,
+                   "bearer": None, "problems": []}
+            if "operationId" not in op:
+                rec["problems"].append("has no operationId")
+            if sec is None:
+                rec["problems"].append("declares no security")
+                sec = []
+            for alt in sec:
+                if "cookieSession" in alt:
+                    kind, scheme = "cookie", "cookieSession"
+                elif "apiKeyBearer" in alt:
+                    kind, scheme = "bearer", "apiKeyBearer"
+                else:
+                    rec["problems"].append(f"has an alternative naming only {sorted(alt)}")
+                    continue
+                if rec[kind] is not None:
+                    rec["problems"].append(f"has two {scheme} alternatives")
+                rec[kind] = sorted(alt[scheme])
+                for name, scopes in alt.items():
+                    if name != scheme and scopes:
+                        rec["problems"].append(
+                            f"puts scopes {scopes} on {name}, which enforcement never checks")
+            out[op.get("operationId", where)] = rec
     return out
 
 
 def contract_drift():
     """Every way OPS and the contract disagree. An operation added to the
     contract without a line here is an operation no role was ever derived
-    for; the other direction is a map recording a route that does not exist."""
+    for; the other direction is a map recording a route that does not exist.
+
+    Each credential's alternative is held to OPS on its own: every operation
+    that is not anonymous has a cookieSession alternative carrying exactly
+    the OPS scopes, and an apiKeyBearer alternative carrying exactly them
+    when OPS records bearer=True, none when it records False."""
     contract, drift = contract_ops(), []
     for op in sorted(set(contract) - set(OPS)):
         drift.append(f"{op} is in the contract but not in OPS")
     for op in sorted(set(OPS) - set(contract)):
         drift.append(f"{op} is in OPS but not in the contract")
+    for op in sorted(contract):
+        for problem in contract[op]["problems"]:
+            drift.append(f"{op} ({contract[op]['where']}) {problem}")
     for op in sorted(set(contract) & set(OPS)):
         scopes, floor, bearer = OPS[op]
         c = contract[op]
-        if sorted(scopes) != c["scopes"]:
-            drift.append(f"{op}: OPS scopes {scopes} != the contract's {c['scopes']}")
-        if bearer != c["bearer"]:
-            drift.append(f"{op}: OPS records bearer={bearer} but the contract "
-                         f"{'has' if c['bearer'] else 'has no'} apiKeyBearer")
         if (floor == ANON) != c["anonymous"]:
             drift.append(f"{op}: OPS records floor={floor} but the contract "
                          f"{'is' if c['anonymous'] else 'is not'} anonymous")
+            continue
+        want = sorted(scopes)
+        for scheme, key, expected in (("cookieSession", "cookie", floor != ANON),
+                                      ("apiKeyBearer", "bearer", bearer)):
+            have = c[key]
+            if expected and have is None:
+                drift.append(f"{op}: OPS records an alternative for {scheme} and the contract has none")
+            elif not expected and have is not None:
+                drift.append(f"{op}: the contract has an alternative for {scheme} {have} "
+                             f"that OPS does not record")
+            elif have is not None and have != want:
+                drift.append(f"{op}: OPS scopes {want} != the contract's {scheme} alternative's {have}")
     return drift
+
+
+def fail(message):
+    """Ends the self-check with a non-zero exit. The gate never rests on
+    assert, which python3 -O (or PYTHONOPTIMIZE) strips."""
+    sys.exit(f"scopemap.py: {message}")
 
 
 if __name__ == "__main__":
     unknown = set(s for sc, _, _ in all_checks().values() for s in sc) - set(VOCAB)
-    assert not unknown, f"scopes outside the vocabulary: {unknown}"
+    if unknown:
+        fail(f"scopes outside the vocabulary: {unknown}")
     print(f"{len(VOCAB)} scopes, {len(OPS)} operations, "
           f"{len(HANDLER_CHECKS)} in-handler decisions\n")
     for role, sc in role_scopes().items():
@@ -341,11 +398,14 @@ if __name__ == "__main__":
     print("\nWidenings (ruled on: all of them, and only config:read — baseline ruling 8, revision 2):")
     for op, floor, role, sc in widenings():
         print(f"  {op:26} floor={floor:10} {role} holds {sc}")
-    assert all(sc == ["config:read"] for *_, sc in widenings()), "a widening nobody ruled on"
+    if not all(sc == ["config:read"] for *_, sc in widenings()):
+        fail("a widening nobody ruled on")
 
     print(f"\nNarrowings: {narrowings() or 'none'}")
-    assert not narrowings(), "a role lost something it could reach before"
+    if narrowings():
+        fail("a role lost something it could reach before")
 
     drift = contract_drift()
-    assert not drift, "the scope map and the contract differ:\n  " + "\n  ".join(drift)
+    if drift:
+        fail("the scope map and the contract differ:\n  " + "\n  ".join(drift))
     print("\nSelf-check passed.")

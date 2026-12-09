@@ -79,12 +79,13 @@ AICC_TEST_DATABASE_URL='postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable
 ```sh
 make api-lint                 # Redocly, zero errors or warnings (pinned exceptions: .redocly.lint-ignore.yaml)
 make api-generate             # regenerate internal/api/*.gen.go and web/src/generated/*; commit them with the spec
-make api-check                # the CI gate: lint + regenerate + empty git diff
+make api-check                # the CI gate: lint + scope map check (docs/auth/scopemap.py) + regenerate + empty git diff
 make api-breaking BASE=main   # oasdiff: no undeclared breaking change
 ```
 
 - Never introduce code-first OpenAPI tooling (swaggo or any annotation/reflection generator), and never sync the contract from code. Generated files (`DO NOT EDIT`) are committed and never edited by hand. `scripts/api-generate.sh` is the only generation entry point.
 - `httpapi.Server` must implement the generated `api.ServerInterface` (asserted in `internal/httpapi/api_server.go`), so a new operation breaks the build until the server has its method.
+- A new operation also needs its `OPS` line in `docs/auth/scopemap.py` (scopes, rank floor, bearer alternative): `make api-check` fails while the map and the contract's `security` blocks differ.
 - Go initialisms (`CallID`, `ListCDRs`) come from `name-normalizer` + `additional-initialisms` in `oapi-codegen.yaml`; extend that list rather than adding `x-go-name`, which is reserved for genuine one-offs (the `Last-Event-ID` header/query collision).
 - Frontend wire types come only from `web/src/generated/api.ts`, re-exported by `web/src/lib/*.ts`. No handwritten DTOs, except the flow spec types in `web/src/lib/flows.ts` (the contract keeps the spec opaque).
 - sqlc models and `internal/store` types are never API types; handlers map to `api.*` at the boundary. Groups that still write `store.*` or domain types straight out move onto `api.*` when they next change.
