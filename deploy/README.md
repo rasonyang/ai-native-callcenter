@@ -851,8 +851,26 @@ See [the provider notes](../docs/provider-extension.md).
 `POST /auth/login` with `{"username":"admin","password":"aicc@123"}` is
 `http://<host>:8080/api/v1/auth/login`.
 
-- API keys are not configured in `.env`. Issue them with `POST /api-keys`,
-  named and scoped; the first one with the administrator's session.
+- API keys are not configured in `.env`.
+- For a headless (API-only) deployment — including one started with `AICC_SEED=`
+  and no accounts — issue the first key from the host with `aicc apikey create`
+  (`-scopes` is required, no default; `-name` must not match an existing enabled
+  key). Because `-out <file>` writes inside the `aicc` container, pipe `-json`
+  on the host with `-T` into `python3` so the secret goes straight to a new
+  mode-0600 file on the host:
+
+  ```sh
+  docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' ./bootstrap.key
+  ```
+
+  (On a Linux one-line install in `/opt/aicc`, prefix `docker compose` with
+  `sudo`.) A bootstrap key with `keys:manage` can issue narrower keys through
+  `POST /api/v1/api-keys` and be revoked through
+  `POST /api/v1/api-keys/{keyId}/revoke`. When running the `aicc` binary
+  directly on a host, pass `-out <file>` to write only the secret to a new
+  mode-0600 file and omit it from stdout.
+- With a person's account, issue keys with `POST /api/v1/api-keys`, named and
+  scoped, using the administrator's session.
 - Requests that write with a session cookie must carry an `X-AICC-Csrf` header
   (any value). Bearer-key requests need not.
 

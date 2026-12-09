@@ -93,7 +93,8 @@ provider, the address or the demo data yourself.
 3. **Demo data** — default yes: the demo seed installs a team, two queues,
    published bilingual flows, a week of history and the `admin` account.
    `--no-demo` seeds nothing — the right answer for production, and it means
-   step 6 creates the first administrator with `aicc useradd`.
+   step 5 creates the first administrator with `aicc useradd` (or the first API
+   key with `aicc apikey create` for a headless deployment).
 4. **Docker (Linux only)** — if `command -v docker` failed in the preflight:
    may the agent install Docker Engine? `--install-docker` downloads
    get.docker.com and runs it as root; the downloaded script stays at
@@ -234,8 +235,8 @@ on Linux, `~/.aicc` on macOS) through compose. To re-check later:
 cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # macOS: cd ~/.aicc, no sudo
 ```
 
-The same form runs `aicc useradd`, `aicc passwd`, `aicc skill` and
-`aicc version`. `aicc flowsim` and `aicc flowadd` read their files by path
+The same form runs `aicc useradd`, `aicc apikey create`, `aicc passwd`,
+`aicc skill` and `aicc version`. `aicc flowsim` and `aicc flowadd` read their files by path
 *inside the container*, which cannot see the host's files, so copy them in
 first (the container's `/tmp` is writable by `docker compose cp`; the files
 must be world-readable):
@@ -265,12 +266,27 @@ AICC_SEED_PASSWORD ~/.aicc/.env` on macOS; point the person there and never
 repeat the password in your reply); the browser phone is the
 [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
 extension with the host's address in its Allow Sites; dial `95001` (English)
-or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts —
-create the first administrator:
+or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts — create the first administrator for a
+person:
 
 ```sh
 cd /opt/aicc && sudo docker compose exec aicc aicc useradd -username admin -password '<password>' -role ADMIN   # macOS: cd ~/.aicc, no sudo
 ```
+
+For a headless (API-only) deployment, no account is needed: issue the first API
+key with `aicc apikey create` (`-scopes` is required, with no default). Because
+`-out` writes inside the container, pipe `-json` on the host with `-T` into
+`python3` so the secret goes straight to a new mode-0600 file owned by the
+person and never appears in stdout or your transcript:
+
+```sh
+(cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json) | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' "$HOME/.aicc-bootstrap.key"   # macOS: cd ~/.aicc, no sudo
+```
+
+Load the secret from that file inside the command that uses it (never print it);
+a bootstrap key with `keys:manage` can issue narrower integration keys through
+`POST /api/v1/api-keys` and be revoked through
+`POST /api/v1/api-keys/{keyId}/revoke`.
 
 ## 6. Register the skill
 

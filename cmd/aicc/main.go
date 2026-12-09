@@ -53,6 +53,8 @@ func main() {
 		switch os.Args[1] {
 		case "useradd":
 			handler = runUserAdd
+		case "apikey":
+			handler = runAPIKey
 		case "passwd":
 			handler = runPasswd
 		case "flowadd":
