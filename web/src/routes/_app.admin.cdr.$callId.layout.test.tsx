@@ -52,11 +52,11 @@ function recording(overrides: Partial<RecordingRow> = {}): RecordingRow {
   return {
     id: '0199f3a2-7c41-7d22-9b1e-00000000aa01',
     callId: CALL_ID,
-    backend: 's3',
+    backend: 'S3',
     objectKey: 'recordings/2026/10/20/call.wav',
     sizeBytes: 5_242_880,
     durationSec: 300,
-    format: 'wav',
+    format: 'WAV',
     createdAt: at,
     ...overrides,
   }
@@ -279,8 +279,13 @@ describe('call detail with a hostile recording', () => {
   layoutTest('cdr/$callId recording', async (ctx) => {
     render({
       recordings: [
-        recording({ backend: asciiRun(6000, 51) }),
-        recording({ id: '0199f3a2-7c41-7d22-9b1e-00000000aa02', backend: chineseRun(3000, 52) }),
+        // Outside the contract's FS | S3 on purpose: the page must hold even
+        // a value no server should send.
+        recording({ backend: asciiRun(6000, 51) as RecordingRow['backend'] }),
+        recording({
+          id: '0199f3a2-7c41-7d22-9b1e-00000000aa02',
+          backend: chineseRun(3000, 52) as RecordingRow['backend'],
+        }),
       ],
     })
     await drawn()

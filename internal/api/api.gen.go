@@ -1003,6 +1003,39 @@ func (e RecordedChannel) Valid() bool {
 	}
 }
 
+// Defines values for RecordingBackend.
+const (
+	RecordingBackendFS RecordingBackend = "FS"
+	RecordingBackendS3 RecordingBackend = "S3"
+)
+
+// Valid indicates whether the value is a known member of the RecordingBackend enum.
+func (e RecordingBackend) Valid() bool {
+	switch e {
+	case RecordingBackendFS:
+		return true
+	case RecordingBackendS3:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecordingFormat.
+const (
+	RecordingFormatWAV RecordingFormat = "WAV"
+)
+
+// Valid indicates whether the value is a known member of the RecordingFormat enum.
+func (e RecordingFormat) Valid() bool {
+	switch e {
+	case RecordingFormatWAV:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleADMIN      Role = "ADMIN"
@@ -3049,19 +3082,25 @@ type RecordedChannel string
 
 // Recording One stored audio artifact of a call.
 type Recording struct {
-	// Backend Storage backend, e.g. fs or s3.
-	Backend     string             `json:"backend"`
+	// Backend Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+	Backend     RecordingBackend   `json:"backend"`
 	Bucket      *string            `json:"bucket,omitempty"`
 	CallID      openapi_types.UUID `json:"callId"`
 	CreatedAt   time.Time          `json:"createdAt"`
 	DurationSec int                `json:"durationSec"`
 
-	// Format Audio container, e.g. wav.
-	Format    string             `json:"format"`
+	// Format The recording's audio container. Every recording is a WAV file.
+	Format    RecordingFormat    `json:"format"`
 	ID        openapi_types.UUID `json:"id"`
 	ObjectKey string             `json:"objectKey"`
 	SizeBytes int64              `json:"sizeBytes"`
 }
+
+// RecordingBackend Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+type RecordingBackend string
+
+// RecordingFormat The recording's audio container. Every recording is a WAV file.
+type RecordingFormat string
 
 // RecordingList defines model for RecordingList.
 type RecordingList struct {

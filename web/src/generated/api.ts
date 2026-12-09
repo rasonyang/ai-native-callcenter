@@ -2917,21 +2917,29 @@ export interface components {
             provider?: string;
             utteranceId?: string;
         };
+        /**
+         * @description Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+         * @enum {string}
+         */
+        RecordingBackend: "FS" | "S3";
+        /**
+         * @description The recording's audio container. Every recording is a WAV file.
+         * @enum {string}
+         */
+        RecordingFormat: "WAV";
         /** @description One stored audio artifact of a call. */
         Recording: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
             callId: string;
-            /** @description Storage backend, e.g. fs or s3. */
-            backend: string;
+            backend: components["schemas"]["RecordingBackend"];
             bucket?: string;
             objectKey: string;
             /** Format: int64 */
             sizeBytes: number;
             durationSec: number;
-            /** @description Audio container, e.g. wav. */
-            format: string;
+            format: components["schemas"]["RecordingFormat"];
             /** Format: date-time */
             createdAt: string;
         };

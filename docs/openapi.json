@@ -11269,6 +11269,21 @@
           "source"
         ]
       },
+      "RecordingBackend": {
+        "type": "string",
+        "description": "Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).",
+        "enum": [
+          "FS",
+          "S3"
+        ]
+      },
+      "RecordingFormat": {
+        "type": "string",
+        "description": "The recording's audio container. Every recording is a WAV file.",
+        "enum": [
+          "WAV"
+        ]
+      },
       "Recording": {
         "type": "object",
         "description": "One stored audio artifact of a call.",
@@ -11282,8 +11297,7 @@
             "format": "uuid"
           },
           "backend": {
-            "type": "string",
-            "description": "Storage backend, e.g. fs or s3."
+            "$ref": "#/components/schemas/RecordingBackend"
           },
           "bucket": {
             "type": "string"
@@ -11299,8 +11313,7 @@
             "type": "integer"
           },
           "format": {
-            "type": "string",
-            "description": "Audio container, e.g. wav."
+            "$ref": "#/components/schemas/RecordingFormat"
           },
           "createdAt": {
             "type": "string",

@@ -61,11 +61,11 @@ function wav(): Response {
 const recording: RecordingRow = {
   id: id(900),
   callId: id(1),
-  backend: 's3',
+  backend: 'S3',
   objectKey: 'recordings/2026/10/20/call.wav',
   sizeBytes: 64_000,
   durationSec: 300,
-  format: 'wav',
+  format: 'WAV',
   createdAt: '2026-10-20T09:17:00Z',
 }
 
