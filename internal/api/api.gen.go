@@ -1656,7 +1656,7 @@ type CDR struct {
 
 	// MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 	//
-	// It describes one journey: an inbound caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+	// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 	MissedReason   *MissedReason       `json:"missedReason,omitempty"`
 	PrimaryAgentID *openapi_types.UUID `json:"primaryAgentId,omitempty"`
 
@@ -1672,7 +1672,7 @@ type CDR struct {
 	RingSec   int       `json:"ringSec"`
 	StartedAt time.Time `json:"startedAt"`
 
-	// Status How the call concluded. There is no MISSED status: abandonment is a missedReason on an ANSWERED row, because the bot answered first. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER.
+	// Status How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 	Status CDRStatus `json:"status"`
 
 	// TalkSec Seconds an agent had two-way media with the caller, measured from the bridges on the agent legs and unioned across them, so a call passed from one agent to another counts both stretches once. A leg that answered without a bridge — an auto-answer phone in front of nobody, a codec mismatch — contributes nothing. Hold counts as talk.
@@ -1721,7 +1721,7 @@ type CDRList struct {
 	Total int `json:"total"`
 }
 
-// CDRStatus How the call concluded. There is no MISSED status: abandonment is a missedReason on an ANSWERED row, because the bot answered first. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER.
+// CDRStatus How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 type CDRStatus string
 
 // CallList defines model for CallList.
@@ -2730,7 +2730,7 @@ type LoginRequest struct {
 
 // MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 //
-// It describes one journey: an inbound caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 type MissedReason string
 
 // MonitorMode LISTEN: the supervisor hears both sides and is heard by nobody. WHISPER: the agent also hears the supervisor. BARGE: both parties hear the supervisor.

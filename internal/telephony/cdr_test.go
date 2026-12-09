@@ -2666,3 +2666,123 @@ func TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney(t *testin
 		}
 	})
 }
+
+// A call the bot answered and handed to a queue that nobody took is NO_ANSWER
+// with its missedReason, whichever way it began, while its answeredAt and
+// botSec are still set; one that stayed with the bot, or that an agent took
+// from the queue, is ANSWERED (#809, owner decision A). The agent-placed shape
+// is the live click-to-dial of #809: an agent dialled the bot number 95001,
+// the bot handed them to support-en, and they hung up while waiting (legs
+// AGENT, BOT, QUEUE; the queue's cancel reason BREAK_OUT).
+func TestABotCallAbandonedInTheQueueIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	placer, taker := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	shapes := []struct {
+		name       string
+		callType   events.CallType
+		originator PartySnapshot
+	}{
+		{"inbound", events.CallTypeInbound, PartySnapshot{
+			Role: RoleOriginator, Number: "13800138000", ChannelID: "chan-caller", AnsweredAt: atPtr(0)}},
+		{"an agent's call to a bot number", events.CallTypeOutbound, PartySnapshot{
+			Role: RoleOriginator, Number: "1000", AgentID: &placer, ExtensionNumber: "1000",
+			ChannelID: "chan-caller", AnsweredAt: atPtr(0)}},
+		{"an AI outbound call", events.CallTypeOutbound, PartySnapshot{
+			Role: RoleOriginator, Number: "13800138000", ChannelID: "chan-caller", AnsweredAt: atPtr(0)}},
+	}
+	// The bot answers at 1 and the caller is with it until 19: 18 seconds.
+	botLeg := func(released int) PartySnapshot {
+		return PartySnapshot{Role: RoleTarget, Number: "95001", IsBotLeg: true, ChannelID: "chan-bot",
+			CreatedAt: at(0), AnsweredAt: atPtr(1), ReleasedAt: atPtr(released),
+			Bridges: []BridgeSpan{{OtherChannelID: "chan-caller", StartedAt: at(1), EndedAt: at(19)}}}
+	}
+	// handedOn is the call after the bot handed it to support-en at 19 and the
+	// caller waited there for wait seconds and hung up.
+	handedOn := func(callType events.CallType, originator PartySnapshot, wait int) Snapshot {
+		originator.ReleasedAt = atPtr(19 + wait)
+		return Snapshot{
+			CallID: uuid.Must(uuid.NewV7()), CallType: callType,
+			CreatedAt: at(0), EndedAt: atPtr(19 + wait),
+			Bot: BotShare{Sec: 18, DID: "95001", FlowSlug: "novanet_support", Queue: "support-en",
+				IsStamped: true, IsSessionStarted: true},
+			QueueStays: []QueueFacts{{Name: "support-en", JoinedAt: at(19), LeftAt: at(19 + wait),
+				Cause: "Cancel", CancelReason: "BREAK_OUT"}},
+			Parties: []PartySnapshot{originator, botLeg(19)},
+		}
+	}
+
+	for _, shape := range shapes {
+		for _, tc := range []struct {
+			wait int
+			want string
+		}{
+			{3, MissedShortAbandoned},
+			{6, MissedAbandonedWaiting},
+			{90, MissedAbandonedWaiting},
+		} {
+			t.Run(fmt.Sprintf("%s, abandoned after %d s in the queue", shape.name, tc.wait), func(t *testing.T) {
+				t.Parallel()
+				cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(),
+					handedOn(shape.callType, shape.originator, tc.wait))
+				if cdr.Status != store.CDRStatusNoAnswer || cdr.MissedReason != tc.want {
+					t.Errorf("status=%s missedReason=%q, want NO_ANSWER %s: the bot answered, "+
+						"but nobody the caller waited for did", cdr.Status, cdr.MissedReason, tc.want)
+				}
+				if cdr.AnsweredAt.IsZero() {
+					t.Error("answeredAt is not set; the bot answered the call")
+				}
+				if cdr.BotSec != 18 {
+					t.Errorf("botSec = %d, want the bot's 18", cdr.BotSec)
+				}
+				if cdr.TalkSec != 0 || cdr.QueueWaitSec != tc.wait {
+					t.Errorf("talkSec=%d queueWaitSec=%d, want 0 and %d", cdr.TalkSec, cdr.QueueWaitSec, tc.wait)
+				}
+				if cdr.CallType != string(shape.callType) {
+					t.Errorf("callType = %s, want %s", cdr.CallType, shape.callType)
+				}
+			})
+		}
+
+		t.Run(shape.name+", kept by the bot", func(t *testing.T) {
+			t.Parallel()
+			originator := shape.originator
+			originator.ReleasedAt = atPtr(19)
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{
+				CallID: uuid.Must(uuid.NewV7()), CallType: shape.callType,
+				CreatedAt: at(0), EndedAt: atPtr(19),
+				Bot:     BotShare{Sec: 18, DID: "95001", FlowSlug: "novanet_support", IsSessionStarted: true},
+				Parties: []PartySnapshot{originator, botLeg(19)},
+			})
+			if cdr.Status != store.CDRStatusAnswered || cdr.MissedReason != "" {
+				t.Errorf("status=%s missedReason=%q, want ANSWERED and no reason: nobody was sought",
+					cdr.Status, cdr.MissedReason)
+			}
+			if cdr.AnsweredAt.IsZero() || cdr.BotSec != 18 {
+				t.Errorf("answeredAt=%v botSec=%d, want both set", cdr.AnsweredAt, cdr.BotSec)
+			}
+		})
+
+		t.Run(shape.name+", taken from the queue by an agent", func(t *testing.T) {
+			t.Parallel()
+			snap := handedOn(shape.callType, shape.originator, 90)
+			// The agent picks up after 6 s in the queue and talks for 84.
+			snap.QueueStays = []QueueFacts{{Name: "support-en", JoinedAt: at(19), BridgedAt: at(25),
+				AgentID: &taker}}
+			snap.Parties = append(snap.Parties, PartySnapshot{
+				Role: RoleTarget, Number: "1007", AgentID: &taker, ChannelID: "chan-taker",
+				CreatedAt: at(22), AnsweredAt: atPtr(25), ReleasedAt: atPtr(109),
+				Bridges: []BridgeSpan{{OtherChannelID: "chan-caller", StartedAt: at(25), EndedAt: at(109)}}})
+			cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+			if cdr.Status != store.CDRStatusAnswered || cdr.MissedReason != "" {
+				t.Errorf("status=%s missedReason=%q, want ANSWERED and no reason: an agent took it",
+					cdr.Status, cdr.MissedReason)
+			}
+			if cdr.TalkSec <= 0 {
+				t.Errorf("talkSec = %d, want the agent's talk", cdr.TalkSec)
+			}
+			if cdr.BotSec != 18 {
+				t.Errorf("botSec = %d, want the bot's 18", cdr.BotSec)
+			}
+		})
+	}
+}

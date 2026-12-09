@@ -291,8 +291,10 @@ func oneCall(startedAt time.Time, agents []AgentRef, queues map[string]QueueRef,
 		cdr.QueueWaitSec = wait
 		cdr.TotalSec = bot + wait
 		cdr.QueueID = &queue.ID
-		// The bot answered before the queue did; abandonment is a reason on
-		// an answered call, not a status of its own.
+		// The bot answered, but nobody the caller waited for did: NO_ANSWER
+		// with the reason, answeredAt and botSec still set, as the assembler
+		// writes it (#809).
+		cdr.Status = store.CDRStatusNoAnswer
 		cdr.MissedReason = "ABANDONED_WAITING"
 		cdr.HangupCause = "ORIGINATOR_CANCEL"
 		cdr.Legs = []store.Leg{
@@ -308,12 +310,13 @@ func oneCall(startedAt time.Time, agents []AgentRef, queues map[string]QueueRef,
 		}
 
 	case roll < 90: // hangs up on the bot almost immediately
+		// Answered by the bot and never on its way to a person, so no missed
+		// reason and not contained: the row the bot writes for it (#809).
 		short := 2 + rng.Intn(3)
 		cdr.AnsweredAt = startedAt
 		cdr.BotSec = short
 		cdr.TotalSec = short
-		cdr.MissedReason = "SHORT_ABANDONED"
-		cdr.HangupCause = "ORIGINATOR_CANCEL"
+		cdr.HangupCause = "NORMAL_CLEARING"
 		cdr.Legs = []store.Leg{{Kind: "BOT", Label: "novanet_support", DurationSec: short}}
 		cdr.EndedAt = startedAt.Add(secs(short))
 		return cdr, nil
