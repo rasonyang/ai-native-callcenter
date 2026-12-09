@@ -60,12 +60,12 @@ This skill covers *using* a deployment. Installing one is
   with no default, and an existing enabled key of the same name is refused).
   Running the binary directly on a host, `-out <file>` writes only the secret to
   a new mode-0600 file and prints only the rest. On the compose stack, `-out`
-  writes inside the `aicc` container, so pipe `-json` on the host with `-T` and
-  `umask 077` so the secret lands in a host file and never appears in output or
-  a transcript:
+  writes inside the `aicc` container, so pipe `-json` on the host with `-T`
+  into `python3` so the secret lands directly in a new mode-0600 host file and
+  never appears in output or a transcript:
 
   ```sh
-  (umask 077; cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json | jq -r .secret > "$HOME/.aicc-bootstrap.key")
+  (cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json) | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' "$HOME/.aicc-bootstrap.key"
   # macOS: cd ~/.aicc, no sudo
   ```
 

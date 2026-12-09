@@ -275,12 +275,12 @@ cd /opt/aicc && sudo docker compose exec aicc aicc useradd -username admin -pass
 
 For a headless (API-only) deployment, no account is needed: issue the first API
 key with `aicc apikey create` (`-scopes` is required, with no default). Because
-`-out` writes inside the container, pipe `-json` on the host with `-T` and
-`umask 077` so the secret goes straight to a mode-0600 file and never appears in
-stdout or your transcript:
+`-out` writes inside the container, pipe `-json` on the host with `-T` into
+`python3` so the secret goes straight to a new mode-0600 file owned by the
+person and never appears in stdout or your transcript:
 
 ```sh
-(umask 077; cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json | jq -r .secret > "$HOME/.aicc-bootstrap.key")   # macOS: cd ~/.aicc, no sudo
+(cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json) | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' "$HOME/.aicc-bootstrap.key"   # macOS: cd ~/.aicc, no sudo
 ```
 
 Load the secret from that file inside the command that uses it (never print it);

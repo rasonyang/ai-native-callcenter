@@ -856,11 +856,11 @@ See [the provider notes](../docs/provider-extension.md).
   and no accounts — issue the first key from the host with `aicc apikey create`
   (`-scopes` is required, no default; `-name` must not match an existing enabled
   key). Because `-out <file>` writes inside the `aicc` container, pipe `-json`
-  on the host with `-T` and `umask 077` so the secret goes straight to a
+  on the host with `-T` into `python3` so the secret goes straight to a new
   mode-0600 file on the host:
 
   ```sh
-  (umask 077; docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json | jq -r .secret > ./bootstrap.key)
+  docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' ./bootstrap.key
   ```
 
   (On a Linux one-line install in `/opt/aicc`, prefix `docker compose` with
