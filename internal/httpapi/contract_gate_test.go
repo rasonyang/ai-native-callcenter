@@ -10,7 +10,7 @@ package httpapi
 // rule, every error code it can return is spelled the same in all four places
 // it appears, every operation a system could reasonably need is reachable by
 // an API key rather than only by a browser, and every status a call operation
-// can answer is one that operation declares.
+// or a campaign listing can answer is one that operation declares.
 //
 // They live in one file because they answer one question — is the contract
 // still the truth? — and because a reader chasing a failure in any of them
@@ -23,8 +23,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -38,6 +40,7 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -798,6 +801,301 @@ func TestABoundedParameterOutsideItsRangeIsRefused(t *testing.T) {
 						}
 					}
 				})
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// (f) Every status a campaign listing answers is one it declares (#621).
+// ---------------------------------------------------------------------------
+
+// campaignListings are the operations the gate below drives. Their paths and
+// parameters are read from the contract.
+var campaignListings = []string{"listCampaigns", "listCampaignContacts", "listCampaignAttempts"}
+
+// unreadableText is a value that cannot be read as the parameter, for a plain
+// string parameter that a listing reads as something narrower. Its schema has
+// no type, format or enum to break, so the gate has to be told.
+var unreadableText = map[string]string{
+	"phoneNumber": "abc",
+}
+
+// contractParam is one parameter of an operation, with its schema resolved.
+type contractParam struct {
+	name, in, typ, format string
+	enum                  []string
+}
+
+// contractOperation reads an operation's path and parameters out of the
+// contract, following a $ref to a component schema.
+func contractOperation(t *testing.T, operationID string) (path string, params []contractParam) {
+	t.Helper()
+	type schema struct {
+		Ref    string   `json:"$ref"`
+		Type   string   `json:"type"`
+		Format string   `json:"format"`
+		Enum   []string `json:"enum"`
+	}
+	var spec struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(readContract(t), &spec); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	for p, item := range spec.Paths {
+		for _, raw := range item {
+			var op struct {
+				OperationID string `json:"operationId"`
+				Parameters  []struct {
+					Name   string `json:"name"`
+					In     string `json:"in"`
+					Schema schema `json:"schema"`
+				} `json:"parameters"`
+			}
+			// A path item also holds `parameters`, which is not an operation.
+			if json.Unmarshal(raw, &op) != nil || op.OperationID != operationID {
+				continue
+			}
+			if _, ok := item["parameters"]; ok {
+				t.Fatalf("%s: path-level parameters are not read by this gate", operationID)
+			}
+			for _, prm := range op.Parameters {
+				if prm.Name == "" {
+					t.Fatalf("%s: a parameter with no name (a $ref?) is not read by this gate", operationID)
+				}
+				s := prm.Schema
+				if name, ok := strings.CutPrefix(s.Ref, "#/components/schemas/"); ok {
+					if err := json.Unmarshal(spec.Components.Schemas[name], &s); err != nil {
+						t.Fatalf("%s: parameter %s: schema %s: %v", operationID, prm.Name, name, err)
+					}
+				}
+				params = append(params, contractParam{
+					name: prm.Name, in: prm.In, typ: s.Type, format: s.Format, enum: s.Enum,
+				})
+			}
+			return p, params
+		}
+	}
+	t.Fatalf("%s is not an operation in the contract", operationID)
+	return "", nil
+}
+
+// unreadableValue is a value the parameter cannot be read as, chosen by its
+// schema: outside its enum, not a number, not a boolean, not a UUID.
+func unreadableValue(t *testing.T, operationID string, p contractParam) string {
+	t.Helper()
+	const outsideTheEnum = "NOT_A_VALUE"
+	switch {
+	case len(p.enum) > 0:
+		if slices.Contains(p.enum, outsideTheEnum) {
+			t.Fatalf("%s: %s's enum holds %s, the value this gate sends as outside it", operationID, p.name, outsideTheEnum)
+		}
+		return outsideTheEnum
+	case p.typ == "integer":
+		return "abc"
+	case p.typ == "boolean":
+		return "maybe"
+	case p.format == "uuid":
+		return "not-a-uuid"
+	}
+	if v, ok := unreadableText[p.name]; ok {
+		return v
+	}
+	t.Fatalf("%s: no value is known that %s (type %q, format %q) cannot be read as: name one in unreadableText",
+		operationID, p.name, p.typ, p.format)
+	return ""
+}
+
+// listingStore is the campaign store behind the listing gate. It holds one
+// campaign, and every read fails while it is down. The embedded Repository is
+// nil, so a call no listing makes panics; the router answers that with a 500,
+// which the served case reports.
+type listingStore struct {
+	campaign.Repository
+	known  uuid.UUID
+	isDown bool
+}
+
+var errListingStoreDown = errors.New("the store is down")
+
+func (s listingStore) Get(_ context.Context, id uuid.UUID) (campaign.Campaign, error) {
+	switch {
+	case s.isDown:
+		return campaign.Campaign{}, errListingStoreDown
+	case id != s.known:
+		return campaign.Campaign{}, campaign.NewNotFound()
+	}
+	return campaign.Campaign{ID: id, Status: campaign.StatusDraft}, nil
+}
+
+func (s listingStore) List(context.Context, campaign.ListFilter) ([]campaign.Campaign, int64, error) {
+	if s.isDown {
+		return nil, 0, errListingStoreDown
+	}
+	return nil, 0, nil
+}
+
+func (s listingStore) ListContacts(context.Context, uuid.UUID, campaign.ContactFilter) ([]campaign.Contact, int64, error) {
+	if s.isDown {
+		return nil, 0, errListingStoreDown
+	}
+	return nil, 0, nil
+}
+
+func (s listingStore) ListAttempts(context.Context, uuid.UUID, campaign.AttemptFilter) ([]campaign.Attempt, int64, error) {
+	if s.isDown {
+		return nil, 0, errListingStoreDown
+	}
+	return nil, 0, nil
+}
+
+// listingCredential is what a request to a listing presents.
+type listingCredential int
+
+const (
+	aReadingKey         listingCredential = iota // a key holding campaigns:read
+	noCredential                                 // neither a key nor a cookie
+	aWrongKey                                    // a key the deployment does not hold
+	aKeyWithoutTheScope                          // a key holding calls:read:own only
+)
+
+// listingCase is one path through a listing and the status it ends in.
+type listingCase struct {
+	name string
+	// campaignID is the {campaignId} segment; empty means the campaign the
+	// store holds.
+	campaignID  string
+	query       url.Values
+	as          listingCredential
+	agentHeader string
+	isStoreDown bool
+	want        int
+	// field is the parameter a 400 must name in error.params.field.
+	field string
+}
+
+// A value outside a listing's enum filter was refused with a 422 that no
+// listing declared (#621): the generated binding does not check an enum, the
+// campaign service did, and nothing held its answer to the contract. Each
+// listing is driven through the router, with the real campaign service over an
+// in-memory store, along every path that ends it: served; no credential, a
+// wrong key, a key without the scope; an unreadable X-AICC-Agent-ID; every
+// parameter with a value it cannot be read as (each filter outside its enum
+// among them) and every bound crossed; an unknown campaign; a store that
+// fails. Each status must be one the operation declares, and each status it
+// declares must be reached, so a path the harness stops driving fails too.
+//
+// The session path is not driven: authenticating a cookie needs the session
+// store, a database.
+func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
+	t.Parallel()
+	declared := contractResponses(t)
+	for _, operationID := range campaignListings {
+		path, params := contractOperation(t, operationID)
+		codes := declared[operationID]
+
+		cases := []listingCase{
+			{name: "served", want: http.StatusOK},
+			{name: "no credential", as: noCredential, want: http.StatusUnauthorized},
+			{name: "a wrong key", as: aWrongKey, want: http.StatusUnauthorized},
+			{name: "a key without campaigns:read", as: aKeyWithoutTheScope, want: http.StatusForbidden},
+			{name: "an unreadable " + actAsAgentHeader, agentHeader: "not-a-uuid",
+				want: http.StatusBadRequest, field: actAsAgentHeader},
+			{name: "the store fails", isStoreDown: true, want: http.StatusInternalServerError},
+		}
+		if strings.Contains(path, "{campaignId}") {
+			cases = append(cases, listingCase{name: "an unknown campaign", campaignID: uuid.NewString(),
+				want: http.StatusNotFound})
+		}
+		for _, p := range params {
+			value := unreadableValue(t, operationID, p)
+			c := listingCase{name: p.name + "=" + value, want: http.StatusBadRequest, field: p.name}
+			switch {
+			case p.in == "path" && p.name == "campaignId":
+				c.campaignID = value
+			case p.in == "query":
+				c.query = url.Values{p.name: {value}}
+			default:
+				t.Fatalf("%s: the %s parameter %s is not one this gate sends", operationID, p.in, p.name)
+			}
+			cases = append(cases, c)
+		}
+		bounds := api.QueryBoundsByRoute[http.MethodGet+" "+path]
+		for _, name := range slices.Sorted(maps.Keys(bounds)) {
+			bound := bounds[name]
+			if bound.HasMin {
+				cases = append(cases, listingCase{name: name + " below its minimum",
+					query: url.Values{name: {strconv.Itoa(bound.Min - 1)}}, want: http.StatusBadRequest, field: name})
+			}
+			if bound.HasMax {
+				cases = append(cases, listingCase{name: name + " above its maximum",
+					query: url.Values{name: {strconv.Itoa(bound.Max + 1)}}, want: http.StatusBadRequest, field: name})
+			}
+		}
+
+		known := uuid.Must(uuid.NewV7())
+		reached := map[string]bool{}
+		for _, c := range cases {
+			t.Run(operationID+"/"+c.name, func(t *testing.T) {
+				scope := api.ScopeCampaignsRead
+				if c.as == aKeyWithoutTheScope {
+					scope = api.ScopeCallsReadOwn
+				}
+				srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{
+					Campaigns: campaign.NewService(listingStore{known: known, isDown: c.isStoreDown}, nil, campaign.Env{}),
+					Keys:      aKey("s3cret", scope),
+				})
+				id := c.campaignID
+				if id == "" {
+					id = known.String()
+				}
+				target := apiPrefix + strings.ReplaceAll(path, "{campaignId}", id)
+				if len(c.query) > 0 {
+					target += "?" + c.query.Encode()
+				}
+				r := httptest.NewRequest(http.MethodGet, target, nil)
+				switch c.as {
+				case aReadingKey, aKeyWithoutTheScope:
+					r.Header.Set("Authorization", "Bearer s3cret")
+				case aWrongKey:
+					r.Header.Set("Authorization", "Bearer wrong")
+				}
+				if c.agentHeader != "" {
+					r.Header.Set(actAsAgentHeader, c.agentHeader)
+				}
+				w := httptest.NewRecorder()
+				srv.router().ServeHTTP(w, r)
+
+				status := strconv.Itoa(w.Code)
+				reached[status] = true
+				if !slices.Contains(codes, status) {
+					t.Fatalf("%s answers %d to %s, and the contract declares only %v: %s",
+						operationID, w.Code, c.name, codes, w.Body)
+				}
+				if w.Code != c.want {
+					t.Fatalf("%s answers %d to %s, not the %d this case is for: %s",
+						operationID, w.Code, c.name, c.want, w.Body)
+				}
+				if c.field != "" {
+					var reply struct {
+						Error struct {
+							Params map[string]any `json:"params"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Error.Params["field"] != c.field {
+						t.Errorf("the refusal does not name %s: %s", c.field, w.Body)
+					}
+				}
+			})
+		}
+		for _, code := range codes {
+			if !reached[code] {
+				t.Errorf("%s declares %s and no case reaches it: the gate no longer drives that answer",
+					operationID, code)
 			}
 		}
 	}

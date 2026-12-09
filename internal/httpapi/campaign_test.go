@@ -180,6 +180,15 @@ func wantReply(t *testing.T, what string, r reply, status int, code string) {
 	}
 }
 
+// wantFieldRule checks that a refusal names the parameter at fault and the
+// rule it broke (error.params.field and error.params.rule).
+func wantFieldRule(t *testing.T, what string, r reply, field, rule string) {
+	t.Helper()
+	if p := errOf(t, r).Error.Params; p["field"] != field || p["rule"] != rule {
+		t.Errorf("%s: params %v, want field %s and rule %s", what, p, field, rule)
+	}
+}
+
 func TestACampaignRunsItsLifecycleThroughTheAPI(t *testing.T) {
 	f := newFixture(t)
 	admin := f.seedAdmin()
@@ -223,6 +232,7 @@ func TestACampaignRunsItsLifecycleThroughTheAPI(t *testing.T) {
 	}
 	r = f.do(call{method: http.MethodGet, path: "/campaigns?status=BOGUS", cookie: admin})
 	wantReply(t, "unknown status filter", r, http.StatusBadRequest, "VALIDATION_FAILED")
+	wantFieldRule(t, "unknown status filter", r, "status", "UNKNOWN_STATUS")
 	r = f.do(call{method: http.MethodGet, path: "/campaigns?limit=1&offset=1", cookie: admin})
 	list.Items = nil
 	_ = json.Unmarshal(r.body, &list)
@@ -782,9 +792,13 @@ func TestCampaignContactsAreListedByStatusAndLead(t *testing.T) {
 	if p := get("?limit=7&offset=7"); len(p.Items) != 7 || p.Total != 30 || p.Items[0].Number != "+8613800130007" {
 		t.Errorf("page: %d items, first %s", len(p.Items), p.Items[0].Number)
 	}
-	for _, q := range []string{"?status=GONE", "?leadIntent=WARM"} {
-		r := f.do(call{method: http.MethodGet, path: "/campaigns/" + c.ID + "/contacts" + q, cookie: admin})
-		wantReply(t, q, r, http.StatusBadRequest, "VALIDATION_FAILED")
+	for _, tc := range []struct{ query, field, rule string }{
+		{"?status=GONE", "status", "UNKNOWN_STATUS"},
+		{"?leadIntent=WARM", "leadIntent", "UNKNOWN_INTENT"},
+	} {
+		r := f.do(call{method: http.MethodGet, path: "/campaigns/" + c.ID + "/contacts" + tc.query, cookie: admin})
+		wantReply(t, tc.query, r, http.StatusBadRequest, "VALIDATION_FAILED")
+		wantFieldRule(t, tc.query, r, tc.field, tc.rule)
 	}
 	// The campaign's counters agree.
 	v := decodeCampaign(t, f.do(call{method: http.MethodGet, path: "/campaigns/" + c.ID, cookie: admin}))
