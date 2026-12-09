@@ -5,6 +5,99 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.7 - 2026-12-09
+
+### Fixed
+
+- A campaign whose next contact is held by the cross-campaign frequency
+  window now reports the end of that hold as its `nextDialAt` from the first
+  report. When the contact's own retry time came before the hold ended, the
+  campaign reported `WAITING_FREQUENCY` with that retry time, at which the
+  dialer placed nothing and only moved the contact to the end of the hold.
+  The dialer now moves the contact there as soon as it sees the hold, marked
+  as held, as it already did for the daily dial cap. When the frequency
+  window and the daily dial cap hold the same contact, the one that ends
+  later now gives the activity, `nextDialAt` and the contact's
+  `nextAttemptAt`; before, a frequency hold ending after the cap's release
+  was reported with the cap's release time. Adding the number to the list of
+  test numbers makes such a contact due at once, as for any held contact
+  (#593; thanks @sanketpatel32).
+- An AI call whose opening response was only a tool call, with nothing said,
+  now says its opening line. Before, the tool ran (on a campaign call it could
+  record a lead before the callee had heard anything), and on qwen the turn
+  its result asked for was refused, so the callee heard silence until they
+  spoke, then a line the flow had not written. A tool call made by the
+  opening's own response is no longer run when nothing of that response was
+  heard, whatever the tool: the model is told so without being asked for a
+  reply, and the opening is said on the existing once-per-call replay, after
+  the call has stopped listening for the callee's greeting where it listens
+  first. The call's log has one line for each call not run, and one with a
+  `reason` whenever the opening is not said again. Tool calls of an opening
+  that was heard, and of later responses, run as before (#733).
+- The `answeredAt` of the `CALL_CDR` event is now the CDR's `answeredAt`
+  (#832). On a call an agent placed it was the agent's own phone picking up:
+  a call to a queue nobody answered carried an answer its CDR does not have, a
+  call to a bot number or to another extension carried the phone's answer
+  instead of the bot's or the callee's, and a call the placing phone refused
+  carried `0001-01-01T00:00:00Z`. When the CDR has no `answeredAt` the event
+  now leaves the key out. Inbound calls and AI outbound calls are unchanged.
+- `aicc doctor`'s `provider_session` check now judges the dial-and-upgrade
+  step and the provider confirmation step separately against
+  `AICC_PROVIDER_DIAL_TIMEOUT` instead of comparing their combined duration
+  to one step's budget: it warns `PROVIDER_SESSION_SLOW` when either step
+  takes more than half of its budget, naming the slow step and reporting both
+  durations, across the Realtime, doubao and gemini clients (#834).
+- On a call that listens for the callee before it opens
+  (`global.isCallerFirst`), an opening whose response produced nothing is now
+  said again once the call has stopped listening after the callee's greeting,
+  as on a call that does not listen first. It was never asked for again: the
+  callee heard silence until the no-input timeout, then the flow's goodbye or
+  an improvised line. Nothing is sent to the provider while the call listens.
+  Whenever such an opening is not said again, the call's log now has one line
+  saying why, with a `reason` field (#857).
+
+### Docs and CI
+
+- **The API contract shows request and response examples on the operations an
+  integration meets first**: `createAPIKey`, `createCall`, `listCalls`,
+  `transferCall`, `hangupCall`, `patchUserData`, `getCallTranscript`,
+  `listCDRs`, `getCDR`, `createWebhookSubscription` and `publishFlow`. They
+  follow one AI outbound call from the API key that places it to its finished
+  record, transcript and recording, and show the refusals an integration has
+  to handle, among them `NUMBER_ON_DNC`, `DID_CHANNELS_EXHAUSTED`,
+  `USER_DATA_TOO_LARGE` and the `CAMPAIGN_FLOW_HAS_TRANSFER` that a running
+  campaign answers to publishing a flow that can transfer. An error response
+  that carries an example is written out on its operation instead of pointing
+  at the shared response. `make api-lint` now also checks parameter schema
+  examples against their schemas; both example rules report a mismatch as a
+  warning. No operation, schema or status code changed (#430, #660; thanks
+  @sanketpatel32).
+- The callee simulator's record says when the first frame of its uplink was
+  actually sent (`uplinkFirstFrameSentAfterInviteMs`, on its monotonic clock),
+  beside when it began pacing the uplink (`uplinkStartedAfterInviteMs`). Two of
+  its tests that failed now and then under `make test-stress` no longer judge
+  from when the test's own caller received packets: the early-media test
+  compares that stamp with the 200's, so a 200 sent before any early-media
+  frame still fails it, and the first-audio test waits until the simulator has
+  counted most of the frames the caller sent (#566, #672; thanks
+  @sanketpatel32).
+- `deploy/README.md` and `deploy/carrier.md` now show `aicc doctor --wait`
+  with a duration (`--wait <duration>`, for example `--wait 60s`) and explain
+  that the value is how long it keeps asking (`0` asks once), instead of a
+  bare `--wait` that fails flag parsing (#835).
+- The API contract (`createTestNumber` and the `testnumbers` tag) and the
+  campaign design say once, plainly, what the list of test numbers is for and
+  what adding a number does. The list is there to verify a campaign on real
+  phones at once, typically at a go-live. A listed number is exempt from the
+  cross-campaign frequency window and the daily dial cap and from nothing
+  else: the do-not-call list, a number already being dialled, calling windows,
+  `AICC_OUTBOUND_HOURS` and `maxAttempts` still apply. Adding a number makes
+  every contact of a running campaign that one of those two holds had deferred
+  due at once, even before its retry time, and still inside an open calling
+  window; a contact waiting out an ordinary retry interval keeps its time. The
+  previous text said both that the retry policy was unchanged and that held
+  contacts were due again at once. No behaviour changed (#846).
+
 ## v0.9.6 - 2026-12-07
 
 ### Upgrade notes
