@@ -248,9 +248,10 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		return Presence{}, ErrExtensionInUse
 	}
 	p := s.presenceLocked(agentID)
+	before := *p
 	if err := p.Login(extensionNumber, s.now()); err != nil {
 		s.mu.Unlock()
-		return *p, err
+		return before, err
 	}
 	// The switch already told us about this phone, either through a live
 	// registration event or through the reconciliation on connect. Without
@@ -262,7 +263,10 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	s.mu.Unlock()
 
 	if err := s.persist(ctx, agentID, snapshot); err != nil {
-		return Presence{}, err
+		s.mu.Lock()
+		*s.presenceLocked(agentID) = before
+		s.mu.Unlock()
+		return before, err
 	}
 
 	// Registering with the switch is what makes the agent addressable at all,

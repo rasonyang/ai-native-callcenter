@@ -364,6 +364,47 @@ func TestStorageFailureRollsBackAndReportsError(t *testing.T) {
 	}
 }
 
+// A sign-in the store could not record never happened: the agent holds no
+// extension, nobody was told, and signing in again works once the store is
+// back. Kept in memory alone, it made every later sign-in answer "already
+// logged in" until the process restarted (#860).
+func TestASignInThatCouldNotBeRecordedLeavesTheAgentSignedOut(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	ctx := context.Background()
+
+	store.mu.Lock()
+	store.saveErr = errors.New("database is down")
+	store.mu.Unlock()
+
+	if _, err := svc.Login(ctx, agentID); !errors.Is(err, ErrStorage) {
+		t.Fatalf("Login() error = %v, want ErrStorage", err)
+	}
+	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+		t.Errorf("presence after the failed sign-in = %+v, want signed out with no extension", p)
+	}
+	if sw.seen("agent add agent-1001") {
+		t.Error("the switch was told about an agent whose sign-in was not recorded")
+	}
+	for _, typ := range pub.types() {
+		if typ == events.TypeAgentLoggedIn {
+			t.Error("AGENT_LOGGED_IN was published for a sign-in that was not recorded")
+		}
+	}
+
+	store.mu.Lock()
+	store.saveErr = nil
+	store.mu.Unlock()
+
+	p, err := svc.Login(ctx, agentID)
+	if err != nil {
+		t.Fatalf("Login() once the store is back = %v, want the agent signed in", err)
+	}
+	if p.State != StateNotReady || p.Reason != ReasonLogin || p.ExtensionNumber != "1001" {
+		t.Errorf("presence = %+v, want NOT_READY(LOGIN) at 1001", p)
+	}
+}
+
 func TestOneExtensionOneAgent(t *testing.T) {
 	t.Parallel()
 	svc, store, _, _, first := newTestService(t)
