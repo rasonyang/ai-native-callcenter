@@ -1003,6 +1003,39 @@ func (e RecordedChannel) Valid() bool {
 	}
 }
 
+// Defines values for RecordingBackend.
+const (
+	RecordingBackendFS RecordingBackend = "FS"
+	RecordingBackendS3 RecordingBackend = "S3"
+)
+
+// Valid indicates whether the value is a known member of the RecordingBackend enum.
+func (e RecordingBackend) Valid() bool {
+	switch e {
+	case RecordingBackendFS:
+		return true
+	case RecordingBackendS3:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecordingFormat.
+const (
+	RecordingFormatWAV RecordingFormat = "WAV"
+)
+
+// Valid indicates whether the value is a known member of the RecordingFormat enum.
+func (e RecordingFormat) Valid() bool {
+	switch e {
+	case RecordingFormatWAV:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleADMIN      Role = "ADMIN"
@@ -1656,7 +1689,7 @@ type CDR struct {
 
 	// MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 	//
-	// It describes one journey: an inbound caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+	// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 	MissedReason   *MissedReason       `json:"missedReason,omitempty"`
 	PrimaryAgentID *openapi_types.UUID `json:"primaryAgentId,omitempty"`
 
@@ -1672,7 +1705,7 @@ type CDR struct {
 	RingSec   int       `json:"ringSec"`
 	StartedAt time.Time `json:"startedAt"`
 
-	// Status How the call concluded. There is no MISSED status: abandonment is a missedReason on an ANSWERED row, because the bot answered first. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER.
+	// Status How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 	Status CDRStatus `json:"status"`
 
 	// TalkSec Seconds an agent had two-way media with the caller, measured from the bridges on the agent legs and unioned across them, so a call passed from one agent to another counts both stretches once. A leg that answered without a bridge — an auto-answer phone in front of nobody, a codec mismatch — contributes nothing. Hold counts as talk.
@@ -1721,7 +1754,7 @@ type CDRList struct {
 	Total int `json:"total"`
 }
 
-// CDRStatus How the call concluded. There is no MISSED status: abandonment is a missedReason on an ANSWERED row, because the bot answered first. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER.
+// CDRStatus How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 type CDRStatus string
 
 // CallList defines model for CallList.
@@ -2327,7 +2360,9 @@ type CreateCallRequest struct {
 	// CallbackID AGENT_OUTBOUND only: the callback this call is placed to keep. It must be CLAIMED by the caller — a dial for a callback somebody else holds, or nobody does, is refused with 409 before anything is dialled or written. The call id is noted on the callback (lastAttemptCallId, lastAttemptAt) once the call is placed (201) or its placement is unconfirmed (202), and its outcome is copied back when the call ends, or at once if the call has already ended by then. A request that places nothing leaves the callback's last attempt as it was: a refusal of any kind, and a retry answering isDuplicate, whose call was noted by the request that placed it. A claim lost while the call is being placed leaves the callback alone; the call is still answered as placed. The callback itself stays CLAIMED until the agent closes it.
 	CallbackID *openapi_types.UUID `json:"callbackId,omitempty"`
 
-	// DID AI_OUTBOUND only: the DID whose flow and caller id the call uses.
+	// DID AI_OUTBOUND only: the DID's number, the `number` field of the DID as `GET /dids` lists it, not its `id`. A DID's number is digits only and is matched exactly as sent, so an id, a leading `+` or a space matches no DID. Campaigns name their DID by id instead (`didId`). The DID must be enabled, allow outbound and have a published flow; the call presents the number as caller id and hands the customer to the bot running that flow. A value that is no DID's number is refused with 400 VALIDATION_FAILED, and so is the number of a disabled DID, with a message of its own; a DID that does not allow outbound is refused with 422 DID_NOT_OUTBOUND, and one bound to no flow with 409 CONFLICT.
+	//
+	// Examples: 95001
 	DID *string `json:"did,omitempty"`
 
 	// ExtensionNumber AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one.
@@ -2728,7 +2763,7 @@ type LoginRequest struct {
 
 // MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 //
-// It describes one journey: an inbound caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 type MissedReason string
 
 // MonitorMode LISTEN: the supervisor hears both sides and is heard by nobody. WHISPER: the agent also hears the supervisor. BARGE: both parties hear the supervisor.
@@ -3047,19 +3082,25 @@ type RecordedChannel string
 
 // Recording One stored audio artifact of a call.
 type Recording struct {
-	// Backend Storage backend, e.g. fs or s3.
-	Backend     string             `json:"backend"`
+	// Backend Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+	Backend     RecordingBackend   `json:"backend"`
 	Bucket      *string            `json:"bucket,omitempty"`
 	CallID      openapi_types.UUID `json:"callId"`
 	CreatedAt   time.Time          `json:"createdAt"`
 	DurationSec int                `json:"durationSec"`
 
-	// Format Audio container, e.g. wav.
-	Format    string             `json:"format"`
+	// Format The recording's audio container. Every recording is a WAV file.
+	Format    RecordingFormat    `json:"format"`
 	ID        openapi_types.UUID `json:"id"`
 	ObjectKey string             `json:"objectKey"`
 	SizeBytes int64              `json:"sizeBytes"`
 }
+
+// RecordingBackend Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+type RecordingBackend string
+
+// RecordingFormat The recording's audio container. Every recording is a WAV file.
+type RecordingFormat string
 
 // RecordingList defines model for RecordingList.
 type RecordingList struct {

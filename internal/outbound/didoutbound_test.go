@@ -20,6 +20,8 @@ import (
 func TestDialAIOnlyGoesOutFromANumberThatAllowsOutbound(t *testing.T) {
 	t.Parallel()
 	flowID := uuid.Must(uuid.NewV7())
+	// The id of a DID that is accepted by its number.
+	didID := uuid.Must(uuid.NewV7())
 	for _, tc := range []struct {
 		name string
 		did  catalog.DID
@@ -33,11 +35,15 @@ func TestDialAIOnlyGoesOutFromANumberThatAllowsOutbound(t *testing.T) {
 		{"both directions",
 			catalog.DID{Number: "95100", FlowID: &flowID, IsEnabled: true, AllowInbound: true, AllowOutbound: true}, "", nil},
 		{"both directions, disabled",
-			catalog.DID{Number: "95100", FlowID: &flowID, AllowInbound: true, AllowOutbound: true}, "", ErrUnknownDID},
+			catalog.DID{Number: "95100", FlowID: &flowID, AllowInbound: true, AllowOutbound: true}, "", ErrDIDDisabled},
 		{"outbound allowed, no flow",
 			catalog.DID{Number: "95100", IsEnabled: true, AllowOutbound: true}, "", ErrFlowless},
 		{"unknown number",
 			catalog.DID{Number: "95100", FlowID: &flowID, IsEnabled: true, AllowOutbound: true}, "95199", ErrUnknownDID},
+		{"a DID's id is not its number",
+			catalog.DID{ID: didID, Number: "95100", FlowID: &flowID, IsEnabled: true, AllowOutbound: true}, didID.String(), ErrUnknownDID},
+		{"surrounding spaces are not the stored number",
+			catalog.DID{Number: "95100", FlowID: &flowID, IsEnabled: true, AllowOutbound: true}, " 95100 ", ErrUnknownDID},
 		{"a leading plus is not the stored number",
 			catalog.DID{Number: "95100", FlowID: &flowID, IsEnabled: true, AllowOutbound: true}, "+95100", ErrUnknownDID},
 	} {

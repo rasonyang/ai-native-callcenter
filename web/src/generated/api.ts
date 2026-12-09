@@ -2424,7 +2424,10 @@ export interface components {
             kind?: "AI_OUTBOUND" | "AGENT_OUTBOUND";
             /** @description The number to dial: 3 to 20 digits, optionally with one leading "+" (canonical E.164, for example +8613800138000). A national number is accepted too. The number is dialled and recorded in the call ledger exactly as sent. Spaces, dashes, brackets and a second "+" are refused. */
             to: string;
-            /** @description AI_OUTBOUND only: the DID whose flow and caller id the call uses. */
+            /**
+             * @description AI_OUTBOUND only: the DID's number, the `number` field of the DID as `GET /dids` lists it, not its `id`. A DID's number is digits only and is matched exactly as sent, so an id, a leading `+` or a space matches no DID. Campaigns name their DID by id instead (`didId`). The DID must be enabled, allow outbound and have a published flow; the call presents the number as caller id and hands the customer to the bot running that flow. A value that is no DID's number is refused with 400 VALIDATION_FAILED, and so is the number of a disabled DID, with a message of its own; a DID that does not allow outbound is refused with 422 DID_NOT_OUTBOUND, and one bound to no flow with 409 CONFLICT.
+             * @example 95001
+             */
             did?: string;
             /** @description AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one. */
             extensionNumber?: string;
@@ -2735,14 +2738,14 @@ export interface components {
             deletedKeys: string[];
         };
         /**
-         * @description How the call concluded. There is no MISSED status: abandonment is a missedReason on an ANSWERED row, because the bot answered first. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER.
+         * @description How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
          * @enum {string}
          */
         CDRStatus: "ANSWERED" | "NO_ANSWER" | "BUSY" | "FAILED";
         /**
          * @description Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
          *
-         *     It describes one journey: an inbound caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+         *     It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
          * @enum {string}
          */
         MissedReason: "SHORT_ABANDONED" | "ABANDONED_RINGING" | "ABANDONED_WAITING" | "AGENTS_DID_NOT_ANSWER" | "NO_AVAILABLE_AGENT";
@@ -2914,21 +2917,29 @@ export interface components {
             provider?: string;
             utteranceId?: string;
         };
+        /**
+         * @description Where the recording is stored: FS, the application's recording directory (AICC_RECORDING_DIR), or S3, an S3-compatible object store (the recording's bucket names it). It is the backend the deployment had when the call was recorded (AICC_RECORDING_BACKEND, spelled the same way).
+         * @enum {string}
+         */
+        RecordingBackend: "FS" | "S3";
+        /**
+         * @description The recording's audio container. Every recording is a WAV file.
+         * @enum {string}
+         */
+        RecordingFormat: "WAV";
         /** @description One stored audio artifact of a call. */
         Recording: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
             callId: string;
-            /** @description Storage backend, e.g. fs or s3. */
-            backend: string;
+            backend: components["schemas"]["RecordingBackend"];
             bucket?: string;
             objectKey: string;
             /** Format: int64 */
             sizeBytes: number;
             durationSec: number;
-            /** @description Audio container, e.g. wav. */
-            format: string;
+            format: components["schemas"]["RecordingFormat"];
             /** Format: date-time */
             createdAt: string;
         };
@@ -4791,7 +4802,7 @@ export interface operations {
                     "application/json": components["schemas"]["CreateCallResponse"];
                 };
             };
-            /** @description The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE. */
+            /** @description The request is malformed: unparseable body or an invalid identifier. Codes VALIDATION_FAILED, USER_DATA_TOO_LARGE. For an AI_OUTBOUND request, VALIDATION_FAILED also answers a did that is not the number of an enabled DID: a value that is no DID's number (an id, an unknown number, a number written with `+` or spaces) and the number of a disabled DID each have their own message. */
             400: {
                 headers: {
                     [name: string]: unknown;

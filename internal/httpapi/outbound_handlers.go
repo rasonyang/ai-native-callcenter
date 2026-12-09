@@ -30,6 +30,10 @@ type OutboundService interface {
 // callIDMustBeV7 is the refusal's sentence for a client-minted callId.
 const callIDMustBeV7 = "callId must be a UUIDv7 (version 7, RFC 4122 variant); leave it out to have one minted"
 
+// didNamesNoDID is the refusal's sentence for an AI_OUTBOUND did that is no
+// DID's number. The contract's didIsNotANumber example quotes it.
+const didNamesNoDID = "did names no DID: it must be the DID's number (the number field of GET /dids), not its id"
+
 // isUUIDv7 reports whether id is a version 7 UUID of the RFC 4122 variant. The
 // nil UUID is neither.
 func isUUIDv7(id uuid.UUID) bool {
@@ -423,7 +427,13 @@ func writeOutboundError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusServiceUnavailable, CodeSwitchDown,
 			"the switch is still being reconciled; retry shortly", nil)
 	case errors.Is(err, outbound.ErrUnknownDID):
-		writeError(w, http.StatusBadRequest, CodeValidationFailed, "no such DID", nil)
+		// An id, an unknown number, a number with a + or spaces, or none:
+		// the message says what the field is, since the field's name alone
+		// let a client send the DID's id (#811).
+		writeError(w, http.StatusBadRequest, CodeValidationFailed, didNamesNoDID, nil)
+	case errors.Is(err, outbound.ErrDIDDisabled):
+		writeError(w, http.StatusBadRequest, CodeValidationFailed,
+			"the DID with that number is disabled; set isEnabled on it first", nil)
 	case errors.Is(err, outbound.ErrDIDNotOutbound):
 		writeError(w, http.StatusUnprocessableEntity, CodeDIDNotOutbound,
 			"the DID does not allow outbound calls; set allowOutbound on it first", nil)

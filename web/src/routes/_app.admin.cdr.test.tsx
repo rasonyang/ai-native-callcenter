@@ -41,11 +41,11 @@ const rowB = cdrFixture({
 const recording = (callId: string): RecordingRow => ({
   id: '019ac2e4-7b10-7c3e-9a51-00000000aa01',
   callId,
-  backend: 's3',
+  backend: 'S3',
   objectKey: 'recordings/2026/11/25/call.wav',
   sizeBytes: 5_242_880,
   durationSec: 300,
-  format: 'wav',
+  format: 'WAV',
   createdAt: '2026-11-25T02:15:00Z',
 })
 

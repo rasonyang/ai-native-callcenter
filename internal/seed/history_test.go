@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 func fixedPlan() Plan {
@@ -217,5 +219,31 @@ func TestTheHistoryHasAgentsWhoHandedTheirOwnCallsOn(t *testing.T) {
 		if shapes[shape] == 0 {
 			t.Errorf("no agent's call in the history was handed on this way: %s (%v)", shape, shapes)
 		}
+	}
+}
+
+// The history writes the rows the live assembler writes (#809): a caller the
+// bot answered who then gave up in a queue is NO_ANSWER with the reason, the
+// bot's answer and its seconds still on the row, and nothing is ANSWERED with
+// a missed reason.
+func TestASeededAbandonIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	abandoned := 0
+	for _, cdr := range fixedPlan().CDRs {
+		switch {
+		case cdr.MissedReason == "":
+			if cdr.Status == store.CDRStatusNoAnswer {
+				t.Errorf("call %s: NO_ANSWER with no missed reason", cdr.CallID)
+			}
+		case cdr.Status != store.CDRStatusNoAnswer:
+			t.Errorf("call %s: %s with missed reason %s, want NO_ANSWER", cdr.CallID, cdr.Status, cdr.MissedReason)
+		case cdr.AnsweredAt.IsZero() || cdr.BotSec == 0 || cdr.QueueID == nil:
+			t.Errorf("call %s: abandoned without the bot's answer, its seconds or the queue", cdr.CallID)
+		default:
+			abandoned++
+		}
+	}
+	if abandoned == 0 {
+		t.Error("the history has no caller who gave up in a queue")
 	}
 }
