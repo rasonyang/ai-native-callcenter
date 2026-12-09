@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # SPDX-License-Identifier: Apache-2.0
 #
-# The switch, built. FreeSWITCH v1.11.4 compiled from source, plus
+# The switch, built. FreeSWITCH v1.11.5 compiled from source, plus
 # mod_audio_stream, plus *this repository's* configuration and Lua scripts.
 #
 #   docker buildx build -f freeswitch/Dockerfile freeswitch/     # or: freeswitch/build.sh
@@ -28,17 +28,19 @@
 # labels, the fs_cli healthcheck, the multi-arch build and the entrypoint's
 # environment-variable contract. The FreeSWITCH tag and the sofia-sip pin it
 # carried (v1.11.3, sofia-sip v1.13.18) have since moved to v1.11.4 and
-# sofia-sip v1.13.19 (#709).
+# sofia-sip v1.13.19 (#709), then to v1.11.5 and sofia-sip v1.13.20 (#861).
+# From v1.11.5 SRTP comes from the distribution's libsrtp2: upstream removed
+# the copy its source tree used to build (libs/srtp).
 
 # --- pins ---------------------------------------------------------------------
 #
 # FROM-scope. A global ARG is not visible inside a stage; each stage that wants
 # one redeclares it by name, which is why the ARG lines repeat below.
-# sofia-sip is the commit of its v1.13.19 tag: FreeSWITCH v1.11.4's configure
-# requires sofia-sip-ua >= 1.13.19.
-ARG SOFIASIP_REF=6dce59d35535e6dd3945c7b0f76dbf1ba884202d
+# sofia-sip is the commit of its v1.13.20 tag: FreeSWITCH v1.11.5's configure
+# requires sofia-sip-ua >= 1.13.20.
+ARG SOFIASIP_REF=32d723dd1877f00ac8fa119b2544a97c460593e2
 ARG SPANDSP_REF=8f1e1646bdec99eac5fd2cd92c35563f736b9b89
-ARG FS_VERSION=v1.11.4
+ARG FS_VERSION=v1.11.5
 
 # mod_audio_stream comes from our fork, rasonyang/mod_audio_stream, at a pinned
 # commit. Changes to the module are made there and land here as a new pin.
@@ -128,18 +130,22 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # its source tree used to bundle, and its configure fails without
 # miniupnpc >= 2.1 and natpmp.h. libfreeswitch links both, so the runtime stage
 # installs their libraries (libminiupnpc17, libnatpmp1).
+#
+# libsrtp2-dev: v1.11.5 removed the in-tree libs/srtp, and its configure fails
+# without libsrtp2 >= 2.1.0 (pkg-config). libfreeswitch links it, so the
+# runtime stage installs libsrtp2-1.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential autoconf automake libtool libtool-bin pkg-config cmake git ca-certificates \
       libpq-dev libssl-dev libcurl4-openssl-dev libpcre2-dev libspeex-dev libspeexdsp-dev \
       libedit-dev libsqlite3-dev libtiff-dev libjpeg62-turbo-dev uuid-dev libldns-dev \
       libopus-dev liblua5.3-dev libsndfile1-dev libevent-dev zlib1g-dev libjbig-dev \
       libdb-dev libncurses-dev libogg-dev libvorbis-dev libflac-dev yasm \
-      libminiupnpc-dev libnatpmp-dev \
+      libminiupnpc-dev libnatpmp-dev libsrtp2-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src
 
-# sofia-sip, pinned (v1.13.19).
+# sofia-sip, pinned (v1.13.20).
 RUN git clone https://github.com/freeswitch/sofia-sip.git && cd sofia-sip \
     && git checkout "$SOFIASIP_REF" \
     && ./autogen.sh && ./configure --prefix=/usr/local --with-pic --with-glib=no --without-doxygen --disable-stun \
@@ -261,10 +267,13 @@ LABEL org.opencontainers.image.title="freeswitch-aicc" \
       sofia-sip.commit="${SOFIASIP_REF}" \
       spandsp.commit="${SPANDSP_REF}"
 
+# libsrtp2-1 is the SRTP every DTLS-SRTP leg (the browser phone) runs on since
+# v1.11.5. Debian builds it on NSS, so apt brings libnss3 and libnspr4 with it
+# as dependencies; they are not listed here because the package names them.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libpq5 libssl3 libcurl4 libpcre2-8-0 libspeex1 libspeexdsp1 libedit2 libsqlite3-0 libtiff6 \
       libjpeg62-turbo libuuid1 libldns3 libopus0 liblua5.3-0 libsndfile1 libevent-2.1-7 libevent-pthreads-2.1-7 zlib1g \
-      libjbig0 libdb5.3 libncurses6 libtinfo6 libminiupnpc17 libnatpmp1 ca-certificates procps openssl gosu \
+      libjbig0 libdb5.3 libncurses6 libtinfo6 libminiupnpc17 libnatpmp1 libsrtp2-1 ca-certificates procps openssl gosu \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -r freeswitch && useradd -r -g freeswitch -d /usr/local/freeswitch -s /usr/sbin/nologin freeswitch
 
