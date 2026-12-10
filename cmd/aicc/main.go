@@ -405,7 +405,7 @@ func run() error {
 		func(callID uuid.UUID) bool {
 			_, err := registry.Snapshot(callID)
 			return err == nil
-		}, slog.Default()).WithDNC(st.DNC())
+		}, slog.Default()).WithDNC(st.DNC()).WithFlows(st.Flows())
 
 	outboundSvc.SetCallStart(func(callID uuid.UUID) (time.Time, bool) {
 		createdAt, _, _, ok := registry.CallTimeline(callID)

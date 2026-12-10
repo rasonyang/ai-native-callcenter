@@ -210,3 +210,52 @@ func TestAskingForAFlowThatIsNotThereSaysSo(t *testing.T) {
 		t.Errorf("update error = %v, want ErrFlowNotFound", err)
 	}
 }
+
+// HasPublishedRevision checks only whether a published revision exists,
+// without loading or parsing the stored spec (#865).
+func TestHasPublishedRevision(t *testing.T) {
+	ctx := context.Background()
+	dsn := scratchDB(t)
+	db := openScratch(t, dsn)
+	gooseFor(t)
+	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	st, err := Open(ctx, dsn, 4)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	flows := st.Flows()
+
+	if ok, err := flows.HasPublishedRevision(ctx, uuid.Must(uuid.NewV7())); err != nil || ok {
+		t.Fatalf("absent flow: (%v, %v), want (false, nil)", ok, err)
+	}
+
+	id, err := flows.Create(ctx, "probe-exists", "Probe Exists", miniSpec("A helpful assistant."))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if ok, err := flows.HasPublishedRevision(ctx, id); err != nil || ok {
+		t.Fatalf("draft-only flow: (%v, %v), want (false, nil)", ok, err)
+	}
+
+	if err := flows.Publish(ctx, id, "v1"); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if ok, err := flows.HasPublishedRevision(ctx, id); err != nil || !ok {
+		t.Fatalf("published flow: (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Corrupt the stored revision spec so PublishedSpec would fail to load it;
+	// HasPublishedRevision must still answer true without parsing the spec.
+	if _, err := st.Pool.Exec(ctx, `UPDATE flow_revisions SET spec = '{}'::jsonb WHERE flow_id = $1`, id); err != nil {
+		t.Fatalf("corrupt stored revision: %v", err)
+	}
+	if _, err := flows.PublishedSpec(ctx, id); err == nil {
+		t.Fatalf("expected PublishedSpec to reject the corrupted revision")
+	}
+	if ok, err := flows.HasPublishedRevision(ctx, id); err != nil || !ok {
+		t.Fatalf("published flow with unloadable spec: (%v, %v), want (true, nil)", ok, err)
+	}
+}

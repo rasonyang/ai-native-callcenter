@@ -102,6 +102,17 @@ type FlowDetail struct {
 	Revisions []FlowRevisionSummary
 }
 
+// HasPublishedRevision reports whether a flow has a published revision without
+// loading or parsing its spec. Returns false for a flow that has never been
+// published or does not exist.
+func (f *FlowStore) HasPublishedRevision(ctx context.Context, flowID uuid.UUID) (bool, error) {
+	ok, err := f.q.HasPublishedFlowRevision(ctx, flowID)
+	if err != nil {
+		return false, fmt.Errorf("check published revision for flow %s: %w", flowID, err)
+	}
+	return ok, nil
+}
+
 // PublishedSpec loads and parses the published revision of a flow.
 //
 // Validation runs again here even though publishing validated: the parsed spec

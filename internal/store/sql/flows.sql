@@ -27,6 +27,13 @@ UPDATE flows
 SET published_revision_id = $2, published_at = now(), updated_at = now()
 WHERE id = $1;
 
+-- Existence check only: the outbound path needs to know whether a DID's flow
+-- has ever been published without reading or parsing its spec (#865).
+-- name: HasPublishedFlowRevision :one
+SELECT EXISTS (
+    SELECT 1 FROM flows WHERE id = $1 AND published_revision_id IS NOT NULL
+)::boolean;
+
 -- name: GetPublishedSpec :one
 SELECT r.spec
 FROM flows f
