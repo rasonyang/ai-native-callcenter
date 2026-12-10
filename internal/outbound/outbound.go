@@ -22,9 +22,11 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/recording"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/switchsyntax"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
@@ -87,6 +89,12 @@ type NumberPlan interface {
 // DNCList answers whether a canonical E.164 number is on the do-not-call list.
 type DNCList interface {
 	Contains(ctx context.Context, number string) (bool, error)
+}
+
+// FlowSource answers whether a flow has a published revision a call can run.
+// *store.FlowStore satisfies it directly.
+type FlowSource interface {
+	PublishedSpec(ctx context.Context, flowID uuid.UUID) (*flow.Spec, error)
 }
 
 // Config shapes how the outside world is dialed.
@@ -182,6 +190,7 @@ type Service struct {
 	queues  QueueSource
 	numbers NumberPlan
 	dnc     DNCList
+	flows   FlowSource
 	hasCDR  func(ctx context.Context, callID uuid.UUID) (bool, error)
 	isLive  func(callID uuid.UUID) bool
 	limiter *Limiter
@@ -353,6 +362,35 @@ func New(cfg Config, sw Switch, dids DIDSource, numbers NumberPlan,
 func (s *Service) WithDNC(dnc DNCList) *Service {
 	s.dnc = dnc
 	return s
+}
+
+// WithFlows installs the flow source checked before placing an AI outbound
+// call. Without one, a DID's flow is checked only for presence.
+func (s *Service) WithFlows(flows FlowSource) *Service {
+	s.flows = flows
+	return s
+}
+
+// checkPublishedFlow verifies that the DID's bound flow has a published
+// revision before anything is dialled or recorded (#865). A flow that has never
+// been published is refused as ErrFlowless (409 CONFLICT), matching the
+// contract and campaign.CheckForCampaign. A failing lookup refuses the call:
+// dialling a call whose flow could not be verified is the worse error.
+func (s *Service) checkPublishedFlow(ctx context.Context, flowID uuid.UUID) error {
+	if s.flows == nil {
+		return nil
+	}
+	spec, err := s.flows.PublishedSpec(ctx, flowID)
+	if errors.Is(err, store.ErrFlowNotPublished) {
+		return ErrFlowless
+	}
+	if err != nil {
+		return fmt.Errorf("outbound: published flow lookup: %w", err)
+	}
+	if spec == nil {
+		return ErrFlowless
+	}
+	return nil
 }
 
 // checkDNC is the one choke point for the do-not-call list: Dial (click-to-dial)
@@ -945,6 +983,13 @@ func (s *Service) PlaceAI(ctx context.Context, req AIDialRequest) (Placement, er
 	// whose flag was cleared after the call went out.
 	if !did.AllowOutbound {
 		return Placement{}, ErrDIDNotOutbound
+	}
+	// Also here rather than in findDID: botFallback and recovery only read the
+	// DID's routing metadata for a call already placed. A DID bound to a flow
+	// that has never been published cannot answer a call and is refused before
+	// anything is dialled or written (#865).
+	if err := s.checkPublishedFlow(ctx, *did.FlowID); err != nil {
+		return Placement{}, err
 	}
 	language := req.Language
 	if language == "" {
