@@ -6277,6 +6277,15 @@ export interface operations {
                     "application/json": components["schemas"]["Overview"];
                 };
             };
+            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -6301,6 +6310,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueueReportList"];
+                };
+            };
+            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6329,6 +6347,15 @@ export interface operations {
                     "application/json": components["schemas"]["DailyReportList"];
                 };
             };
+            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -6355,6 +6382,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentToday"];
+                };
+            };
+            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];

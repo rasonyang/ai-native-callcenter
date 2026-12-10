@@ -5497,6 +5497,16 @@
           }
         ],
         "responses": {
+          "400": {
+            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "200": {
             "description": "The aggregates.",
             "content": {
@@ -5558,6 +5568,16 @@
           }
         ],
         "responses": {
+          "400": {
+            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "200": {
             "description": "One row per queue, plus a null-queue row for calls that never queued.",
             "content": {
@@ -5619,6 +5639,16 @@
           }
         ],
         "responses": {
+          "400": {
+            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "200": {
             "description": "One row per day in the window.",
             "content": {
@@ -5682,6 +5712,16 @@
           }
         ],
         "responses": {
+          "400": {
+            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "200": {
             "description": "The agent's own numbers.",
             "content": {
