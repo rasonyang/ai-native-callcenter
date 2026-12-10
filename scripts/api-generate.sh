@@ -7,6 +7,8 @@
 #   internal/api/scopes.gen.go   Go scope constants        (scripts/gen-scopes.mjs)
 #   web/src/generated/scopes.ts  TS scope union + labels   (scripts/gen-scopes.mjs)
 #   internal/api/opsecurity.gen.go  per-operation security (scripts/gen-opsecurity.mjs)
+#   internal/api/pagebounds.gen.go  bounded integer query parameters (scripts/gen-pagebounds.mjs)
+#   internal/api/queryparams.gen.go enum and date-time query parameters (scripts/gen-queryparams.mjs)
 #
 # This script is the single generation entry point — `make api-generate` and
 # `go generate ./internal/api` both land here, so the committed output is
@@ -43,4 +45,10 @@ node scripts/gen-opsecurity.mjs
 # becoming the default page.
 node scripts/gen-pagebounds.mjs
 
-gofmt -w internal/api/scopes.gen.go internal/api/opsecurity.gen.go internal/api/pagebounds.gen.go
+# Every enum and date-time query parameter, as tables the same router enforces
+# (#845, #720): the binding reads an enum as any string and takes a bare date
+# for a date-time, so a value the contract does not allow is refused there
+# rather than becoming an empty page or a window shifted by the zone's offset.
+node scripts/gen-queryparams.mjs
+
+gofmt -w internal/api/scopes.gen.go internal/api/opsecurity.gen.go internal/api/pagebounds.gen.go internal/api/queryparams.gen.go
