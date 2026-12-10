@@ -6,17 +6,24 @@ AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需
 
 [English](README.md) · [部署文档](deploy/README.md) · [设计文档](docs/design/00-overview.md)（除本页外，文档目前只有英文）
 
-```
-                    ┌─────────── 一个 Go 可执行文件 ───────────┐
-  来电 ──▶ FreeSWITCH ──▶ SIP UAS ──▶ 语音厂商（Realtime，端到端语音）
-                 │           │
-                 │           └─ 流程引擎：阶段、工具、转接
-                 │
-                 ├─ mod_callcenter 队列 ──▶ 坐席（浏览器 + web-sip-phone）
-                 │
-                 └─ ESL ──▶ 通话注册表 ──▶ REST + SSE ──▶ Web 界面
-                                                 │
-                                            PostgreSQL
+```mermaid
+flowchart LR
+    Caller([来电]) --> FS[FreeSWITCH]
+
+    subgraph Binary ["一个 Go 可执行文件"]
+        direction TB
+        SIP["SIP UAS<br/><i>流程引擎：<br/>阶段、工具、转接</i>"]
+        Reg["通话注册表"]
+        API["REST + SSE"]
+        Web["Web 界面"]
+        Reg --> API --> Web
+    end
+
+    FS -->|SIP / RTP| SIP
+    SIP -->|Realtime S2S| Provider([语音厂商<br/><i>端到端语音</i>])
+    FS -->|mod_callcenter 队列| Agents([坐席<br/><i>浏览器 + web-sip-phone</i>])
+    FS -->|ESL| Reg
+    API <--> DB[(PostgreSQL)]
 ```
 
 <!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
