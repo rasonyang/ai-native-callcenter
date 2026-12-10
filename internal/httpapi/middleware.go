@@ -6,9 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -205,18 +209,43 @@ func (s *Server) authenticateKey(w http.ResponseWriter, r *http.Request, secret 
 	return ac, false
 }
 
-// enforceQueryBounds answers a bounded query parameter outside its declared
-// range as the binding answers an unreadable one: 400 VALIDATION_FAILED
-// naming the field. The generated binding never checks minimum and maximum,
-// so without this a limit above the contract's bound reached a store, which
-// silently served the default page — fewer rows for a larger limit (#622).
-// The bounds are the contract's, generated into api.QueryBoundsByRoute: one
-// bound per parameter, stated once, enforced here.
-func (s *Server) enforceQueryBounds(next http.Handler) http.Handler {
+// enforceQueryParams answers a query parameter value the contract does not
+// allow as the binding answers an unreadable one: 400 VALIDATION_FAILED naming
+// the field. It runs after the generated binding has accepted the request,
+// and refuses what that binding lets through:
+//
+//   - an integer outside its declared minimum or maximum: a limit above the
+//     bound reached a store, which silently served the default page (#622);
+//   - a value outside its enum: the binding reads an enum as any string, so
+//     status=ANSWERD reached a store and came back as an empty page (#845);
+//   - a date-time that is not RFC 3339 with an offset: the binding also takes
+//     a bare date, read as UTC midnight, which moved a window by the
+//     deployment's offset (#720); and a date-time given more than once, of
+//     which the binding silently kept the first.
+//
+// What each parameter allows is the contract's, generated into
+// api.QueryBoundsByRoute, api.QueryEnumsByRoute and api.QueryDateTimesByRoute:
+// stated once, enforced here, never per handler. An empty value (status=,
+// from=) is not checked, as it was not before: the binding and the handlers
+// read it as no filter and no bound, which is what the contract says of an
+// empty callback status. Each table is checked in name order, bounds first,
+// so a request with several wrong values is always refused for the same one.
+func (s *Server) enforceQueryParams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, path := contractRoute(r)
-		for name, bound := range api.QueryBoundsByRoute[method+" "+path] {
-			raw := r.URL.Query().Get(name)
+		route := method + " " + path
+		query := r.URL.Query()
+		refuse := func(name, message string, params map[string]any) {
+			if params == nil {
+				params = map[string]any{}
+			}
+			params["field"] = name
+			writeError(w, http.StatusBadRequest, CodeValidationFailed, message, params)
+		}
+
+		bounds := api.QueryBoundsByRoute[route]
+		for _, name := range slices.Sorted(maps.Keys(bounds)) {
+			raw := query.Get(name)
 			if raw == "" {
 				continue
 			}
@@ -224,15 +253,50 @@ func (s *Server) enforceQueryBounds(next http.Handler) http.Handler {
 			if err != nil {
 				continue // a non-integer is the binding's own 400
 			}
-			if (bound.HasMin && v < bound.Min) || (bound.HasMax && v > bound.Max) {
-				writeError(w, http.StatusBadRequest, CodeValidationFailed,
-					fmt.Sprintf("%s is outside the declared range", name),
-					map[string]any{"field": name})
+			if bound := bounds[name]; (bound.HasMin && v < bound.Min) || (bound.HasMax && v > bound.Max) {
+				refuse(name, fmt.Sprintf("%s is outside the declared range", name), nil)
+				return
+			}
+		}
+
+		enums := api.QueryEnumsByRoute[route]
+		for _, name := range slices.Sorted(maps.Keys(enums)) {
+			raw := query.Get(name)
+			if raw == "" || slices.Contains(enums[name], raw) {
+				continue
+			}
+			refuse(name, fmt.Sprintf("%s must be one of %s", name, strings.Join(enums[name], ", ")),
+				map[string]any{"rule": unknownValueRule(name)})
+			return
+		}
+
+		for _, name := range api.QueryDateTimesByRoute[route] {
+			values := query[name]
+			if len(values) > 1 {
+				refuse(name, fmt.Sprintf("%s takes one value, got %d", name, len(values)), nil)
+				return
+			}
+			if len(values) == 0 || values[0] == "" {
+				continue
+			}
+			if _, err := time.Parse(time.RFC3339, values[0]); err != nil {
+				refuse(name, name+" must be an RFC 3339 date-time with an offset, such as 2026-12-01T00:00:00+08:00", nil)
 				return
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// unknownValueRule is error.params.rule for a value outside a parameter's
+// enum: UNKNOWN_ and the last word of the parameter's name, the noun its
+// values are kinds of (status → UNKNOWN_STATUS, leadIntent → UNKNOWN_INTENT,
+// lastOutcome → UNKNOWN_OUTCOME, language → UNKNOWN_LANGUAGE). They are the
+// rules the campaign listings answered before this check existed (#621), so a
+// client keyed on them still is.
+func unknownValueRule(name string) string {
+	last := max(strings.LastIndexFunc(name, unicode.IsUpper), 0)
+	return "UNKNOWN_" + strings.ToUpper(name[last:])
 }
 
 // enforceContract is the authorization gate, and it reads the contract.

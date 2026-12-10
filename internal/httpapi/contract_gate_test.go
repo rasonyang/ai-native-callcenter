@@ -9,8 +9,9 @@ package httpapi
 // say: every route the server mounts is declared there with an authorization
 // rule, every error code it can return is spelled the same in all four places
 // it appears, every operation a system could reasonably need is reachable by
-// an API key rather than only by a browser, and every status a call operation
-// or a campaign listing can answer is one that operation declares.
+// an API key rather than only by a browser, every status a call operation
+// or a campaign listing can answer is one that operation declares, and every
+// query value the contract does not allow is refused before a handler sees it.
 //
 // They live in one file because they answer one question — is the contract
 // still the truth? — and because a reader chasing a failure in any of them
@@ -765,7 +766,7 @@ func TestABoundedParameterOutsideItsRangeIsRefused(t *testing.T) {
 				}
 				t.Run(route+"?"+name+"/"+tt.name, func(t *testing.T) {
 					reached := false
-					handler := (&Server{}).enforceQueryBounds(http.HandlerFunc(
+					handler := (&Server{}).enforceQueryParams(http.HandlerFunc(
 						func(w http.ResponseWriter, _ *http.Request) { reached = true; w.WriteHeader(http.StatusOK) }))
 					target := apiPrefix + pattern
 					q := "?"
@@ -1097,6 +1098,413 @@ func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 				t.Errorf("%s declares %s and no case reaches it: the gate no longer drives that answer",
 					operationID, code)
 			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// (g) A query value outside its enum, or a date-time that is not RFC 3339,
+//     is refused like a malformed one — and the values enforced are the
+//     contract's (#845, #720).
+// ---------------------------------------------------------------------------
+
+// queryGateParam is one parameter of an operation as the contract declares
+// it, its $ref (parameter and schema) resolved.
+type queryGateParam struct {
+	name, in    string
+	isRequired  bool
+	typ, format string
+	enum        []string
+	// itemsEnum and itemsDateTime say an array's items are an enum or a
+	// date-time: values enforceQueryParams would not check.
+	itemsEnum, itemsDateTime bool
+}
+
+// queryGateOperation is one operation: its route key ("METHOD /path", as the
+// generated tables key it), its id, the statuses it declares and its
+// parameters, path-level ones included.
+type queryGateOperation struct {
+	route, id string
+	responses []string
+	params    []queryGateParam
+}
+
+// contractQueryOperations reads every operation out of the contract itself,
+// independent of the generated tables, so a table that drifts from the
+// contract (or a generator that skips a parameter) is caught here.
+func contractQueryOperations(t *testing.T) []queryGateOperation {
+	t.Helper()
+	var spec map[string]any
+	if err := json.Unmarshal(readContract(t), &spec); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	resolve := func(v any) map[string]any {
+		m, _ := v.(map[string]any)
+		for i := 0; m != nil; i++ {
+			ref, ok := m["$ref"].(string)
+			if !ok {
+				return m
+			}
+			if i == 16 {
+				t.Fatalf("the contract has a $ref cycle at %s", ref)
+			}
+			var cur any = spec
+			for _, part := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+				node, _ := cur.(map[string]any)
+				cur = node[part]
+			}
+			if m, _ = cur.(map[string]any); m == nil {
+				t.Fatalf("the contract's %s names nothing", ref)
+			}
+		}
+		return m
+	}
+	strs := func(where string, v any) []string {
+		list, _ := v.([]any)
+		out := make([]string, 0, len(list))
+		for _, e := range list {
+			s, ok := e.(string)
+			if !ok {
+				t.Fatalf("%s: enum value %v is not a string", where, e)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	paths, _ := spec["paths"].(map[string]any)
+	var ops []queryGateOperation
+	for path, rawItem := range paths {
+		item, _ := rawItem.(map[string]any)
+		for _, method := range []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"} {
+			op, ok := item[method].(map[string]any)
+			if !ok {
+				continue
+			}
+			o := queryGateOperation{route: strings.ToUpper(method) + " " + path}
+			o.id, _ = op["operationId"].(string)
+			responses, _ := op["responses"].(map[string]any)
+			o.responses = slices.Sorted(maps.Keys(responses))
+			declared := map[string]int{} // in+name -> index, so an operation's own replaces a path-level one
+			pathLevel, _ := item["parameters"].([]any)
+			own, _ := op["parameters"].([]any)
+			for _, raw := range append(slices.Clone(pathLevel), own...) {
+				p := resolve(raw)
+				schema := resolve(p["schema"])
+				if schema == nil {
+					schema = map[string]any{}
+				}
+				qp := queryGateParam{}
+				qp.name, _ = p["name"].(string)
+				qp.in, _ = p["in"].(string)
+				qp.isRequired, _ = p["required"].(bool)
+				qp.typ, _ = schema["type"].(string)
+				qp.format, _ = schema["format"].(string)
+				where := o.route + " " + qp.name
+				if _, ok := schema["enum"]; ok {
+					qp.enum = strs(where, schema["enum"])
+				}
+				if items := resolve(schema["items"]); qp.typ == "array" && items != nil {
+					_, qp.itemsEnum = items["enum"]
+					qp.itemsDateTime = items["format"] == "date-time"
+				}
+				key := qp.in + " " + qp.name
+				if i, seen := declared[key]; seen {
+					o.params[i] = qp
+					continue
+				}
+				declared[key] = len(o.params)
+				o.params = append(o.params, qp)
+			}
+			ops = append(ops, o)
+		}
+	}
+	slices.SortFunc(ops, func(a, b queryGateOperation) int { return strings.Compare(a.route, b.route) })
+	return ops
+}
+
+// An enum filter that answered 200 with no rows for a misspelt value was a
+// 400 no listing declared (#845): every operation with an enum query
+// parameter declares the 400 it answers to a value outside it.
+func TestEveryOperationWithAnEnumQueryParameterDeclares400(t *testing.T) {
+	t.Parallel()
+	found := 0
+	for _, op := range contractQueryOperations(t) {
+		for _, p := range op.params {
+			if p.in != "query" || (len(p.enum) == 0 && !p.itemsEnum) {
+				continue
+			}
+			found++
+			if !slices.Contains(op.responses, "400") {
+				t.Errorf("%s (%s) takes the enum query parameter %s and does not declare 400, which a value outside it answers",
+					op.id, op.route, p.name)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("the contract declares no enum query parameter: this gate reads it wrongly")
+	}
+}
+
+// The generated tables are the contract, stated once: an enum or a date-time
+// query parameter added to the contract and not to the tables (the generator
+// skipped it, or nobody regenerated) would be accepted unchecked, and fails
+// here. So does one the middleware cannot check, an array of them.
+func TestTheQueryValuesEnforcedAreTheContracts(t *testing.T) {
+	t.Parallel()
+	enums := map[string]map[string][]string{}
+	dateTimes := map[string][]string{}
+	for _, op := range contractQueryOperations(t) {
+		for _, p := range op.params {
+			if p.in != "query" {
+				continue
+			}
+			if p.itemsEnum || p.itemsDateTime {
+				t.Errorf("%s: the query parameter %s is an array of enum or date-time values, which enforceQueryParams does not check",
+					op.route, p.name)
+			}
+			if len(p.enum) > 0 {
+				if enums[op.route] == nil {
+					enums[op.route] = map[string][]string{}
+				}
+				enums[op.route][p.name] = p.enum
+			}
+			if p.format == "date-time" {
+				dateTimes[op.route] = append(dateTimes[op.route], p.name)
+				slices.Sort(dateTimes[op.route])
+			}
+		}
+	}
+	if !reflect.DeepEqual(api.QueryEnumsByRoute, enums) {
+		t.Errorf("the enforced enum query parameters have drifted from the contract:\ngot:  %v\nwant: %v\n(run make api-generate)",
+			api.QueryEnumsByRoute, enums)
+	}
+	if !reflect.DeepEqual(api.QueryDateTimesByRoute, dateTimes) {
+		t.Errorf("the enforced date-time query parameters have drifted from the contract:\ngot:  %v\nwant: %v\n(run make api-generate)",
+			api.QueryDateTimesByRoute, dateTimes)
+	}
+}
+
+// outsideTheEnum is what a client gets wrong about an enum: a value nobody
+// declared, the right word in the wrong case, a misspelling, and a value that
+// only looks empty. None of them may be one of the values.
+func outsideTheEnum(t *testing.T, where string, values []string) []string {
+	t.Helper()
+	first := values[0]
+	flipped := strings.ToLower(first)
+	if flipped == first {
+		flipped = strings.ToUpper(first)
+	}
+	out := []string{"NOT_A_VALUE", flipped, first[:len(first)-1], " ", "null"}
+	for _, v := range out {
+		if slices.Contains(values, v) {
+			t.Fatalf("%s: %q is one of its values %v, and this gate sends it as outside them", where, v, values)
+		}
+	}
+	return out
+}
+
+// queryGateValue is a value the binding and the middleware both accept for a
+// parameter, chosen by its schema, for the required parameters a request
+// must carry to reach the check under test.
+func queryGateValue(t *testing.T, route string, p queryGateParam) string {
+	t.Helper()
+	switch {
+	case len(p.enum) > 0:
+		return p.enum[0]
+	case p.format == "date-time":
+		return "2026-12-01T00:00:00Z"
+	case p.format == "uuid":
+		return uuid.NewString()
+	case p.typ == "integer":
+		return "0"
+	case p.typ == "boolean":
+		return "true"
+	case p.typ == "string":
+		return "x"
+	}
+	t.Fatalf("%s: no value is known that %s (type %q, format %q) can be read as", route, p.name, p.typ, p.format)
+	return ""
+}
+
+// queryGateRequest is a request for an operation carrying every required
+// query parameter with an acceptable value, except the ones set, and a UUID
+// in each path parameter.
+func queryGateRequest(t *testing.T, op queryGateOperation, set url.Values) *http.Request {
+	t.Helper()
+	method, path, _ := strings.Cut(op.route, " ")
+	q := url.Values{}
+	for _, p := range op.params {
+		switch {
+		case p.in == "path":
+			if p.format != "uuid" {
+				t.Fatalf("%s: the path parameter %s is not a UUID, which this gate fills in", op.route, p.name)
+			}
+			path = strings.ReplaceAll(path, "{"+p.name+"}", uuid.NewString())
+		case p.in == "query" && p.isRequired && set[p.name] == nil:
+			q.Set(p.name, queryGateValue(t, op.route, p))
+		case p.isRequired && p.in != "query":
+			t.Fatalf("%s: the required %s parameter %s is not one this gate sends", op.route, p.in, p.name)
+		}
+	}
+	for k, v := range set {
+		q[k] = v
+	}
+	r := httptest.NewRequest(method, apiPrefix+path+"?"+q.Encode(), nil)
+	r.Header.Set("Authorization", "Bearer s3cret")
+	return r
+}
+
+// queryGateServer is the real router, with a key holding every scope and
+// stores that are never reached: every request it is sent is refused before
+// a handler runs.
+func queryGateServer(t *testing.T) http.Handler {
+	t.Helper()
+	return New(config.Config{SessionCookie: "aicc_session"}, Deps{
+		Catalog: stubCatalog{}, Ledger: stubLedger(t), Campaigns: stubCampaigns{},
+		Keys: aKey("s3cret", api.AllScopes...),
+	}).router()
+}
+
+// wantQueryRefusal asserts the 400 a refused query value gets: the error
+// envelope, VALIDATION_FAILED, the field named and, when given, the rule.
+func wantQueryRefusal(t *testing.T, w *httptest.ResponseRecorder, field, rule string) {
+	t.Helper()
+	var reply struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Params  map[string]any `json:"params"`
+		} `json:"error"`
+	}
+	if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &reply) != nil ||
+		reply.Error.Code != string(CodeValidationFailed) || reply.Error.Params["field"] != field {
+		t.Fatalf("want 400 VALIDATION_FAILED naming %s, got %d: %s", field, w.Code, w.Body)
+	}
+	if rule != "" && reply.Error.Params["rule"] != rule {
+		t.Errorf("params.rule = %v, want %s: %s", reply.Error.Params["rule"], rule, w.Body)
+	}
+	if reply.Error.Message == "" || strings.Contains(reply.Error.Message, "invalid identifier") {
+		t.Errorf("the refusal does not say what is wrong: %q", reply.Error.Message)
+	}
+}
+
+// Through the real router, on every operation: a value outside an enum query
+// parameter, and a date-time query parameter given a bare date, a time with
+// no offset or two values, is refused with 400 naming the parameter before
+// any handler runs. The campaign listings are in it: their own check (#621)
+// is still there, behind this one, and answers the same.
+func TestAQueryValueTheContractDoesNotAllowIsRefused(t *testing.T) {
+	t.Parallel()
+	router := queryGateServer(t)
+	ops := map[string]queryGateOperation{}
+	for _, op := range contractQueryOperations(t) {
+		ops[op.route] = op
+	}
+	enumRoutes := slices.Sorted(maps.Keys(api.QueryEnumsByRoute))
+	if len(enumRoutes) == 0 {
+		t.Fatal("no enum query parameter is enforced")
+	}
+	for _, route := range enumRoutes {
+		params := api.QueryEnumsByRoute[route]
+		for _, name := range slices.Sorted(maps.Keys(params)) {
+			for _, bad := range outsideTheEnum(t, route+" "+name, params[name]) {
+				t.Run(route+"?"+name+"="+bad, func(t *testing.T) {
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, queryGateRequest(t, ops[route], url.Values{name: {bad}}))
+					wantQueryRefusal(t, w, name, unknownValueRule(name))
+				})
+			}
+		}
+	}
+
+	dateTimes := 0
+	for _, op := range contractQueryOperations(t) {
+		for _, p := range op.params {
+			if p.in != "query" || p.format != "date-time" {
+				continue
+			}
+			dateTimes++
+			for _, bad := range [][]string{
+				{"2026-12-01"},          // a bare date: the binding reads it as UTC midnight
+				{"2026-12-01T00:00:00"}, // no offset: the binding's own refusal
+				{"2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"}, // the binding keeps the first
+			} {
+				t.Run(op.route+"?"+p.name+"="+strings.Join(bad, "&"), func(t *testing.T) {
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, queryGateRequest(t, op, url.Values{p.name: bad}))
+					wantQueryRefusal(t, w, p.name, "")
+				})
+			}
+		}
+	}
+	if dateTimes == 0 {
+		t.Fatal("the contract declares no date-time query parameter: this gate reads it wrongly")
+	}
+}
+
+// What the contract allows passes, so the refusal above is the check's doing
+// and not the route's: every declared value of every enum query parameter, an
+// empty value (no filter, as an omitted one), and RFC 3339 instants with an
+// offset, fractional seconds included.
+func TestAQueryValueTheContractAllowsReachesTheHandler(t *testing.T) {
+	t.Parallel()
+	pass := func(t *testing.T, route string, q url.Values) {
+		t.Helper()
+		method, pattern, _ := strings.Cut(route, " ")
+		reached := false
+		handler := (&Server{}).enforceQueryParams(http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { reached = true; w.WriteHeader(http.StatusOK) }))
+		r := httptest.NewRequest(method, apiPrefix+pattern+"?"+q.Encode(), nil)
+		rctx := chi.NewRouteContext()
+		rctx.RoutePatterns = []string{apiPrefix + pattern}
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if !reached {
+			t.Fatalf("%s?%s did not reach the handler: %d %s", route, q.Encode(), w.Code, w.Body)
+		}
+	}
+	for route, params := range api.QueryEnumsByRoute {
+		for name, values := range params {
+			for _, v := range append(slices.Clone(values), "") {
+				t.Run(route+"?"+name+"="+v, func(t *testing.T) { pass(t, route, url.Values{name: {v}}) })
+			}
+		}
+	}
+	for route, names := range api.QueryDateTimesByRoute {
+		for _, name := range names {
+			for _, v := range []string{"2026-11-30T16:00:00Z", "2026-12-01T00:00:00+08:00", "2026-12-01T00:00:00.123456+08:00", ""} {
+				t.Run(route+"?"+name+"="+v, func(t *testing.T) { pass(t, route, url.Values{name: {v}}) })
+			}
+		}
+	}
+}
+
+// A request with several wrong values is refused for the same one every
+// time: the bounds first, then the enums, then the date-times, each in name
+// order. A refusal that named a different field from one request to the next
+// is a client's retry loop.
+func TestARequestWithSeveralWrongValuesIsRefusedForTheSameOne(t *testing.T) {
+	t.Parallel()
+	router := queryGateServer(t)
+	var export queryGateOperation
+	for _, op := range contractQueryOperations(t) {
+		if op.route == "GET /cdrs/export" {
+			export = op
+		}
+	}
+	for _, tc := range []struct {
+		set   url.Values
+		field string
+	}{
+		{url.Values{"status": {"NOPE"}, "language": {"fr"}, "from": {"2026-12-01"}, "billSecMin": {"-1"}, "billSecMax": {"-1"}}, "billSecMax"},
+		{url.Values{"status": {"NOPE"}, "language": {"fr"}, "from": {"2026-12-01"}, "to": {"2026-12-02"}}, "language"},
+		{url.Values{"from": {"2026-12-01"}, "to": {"2026-12-02"}}, "from"},
+	} {
+		for range 20 {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, queryGateRequest(t, export, tc.set))
+			wantQueryRefusal(t, w, tc.field, "")
 		}
 	}
 }

@@ -994,7 +994,7 @@ export interface paths {
         };
         /**
          * Page the ledger
-         * @description Finished calls, newest first (ties by `callId`, newest first), with filters. Unparseable filter values are ignored rather than rejected. `total` and `billSecTotal` are over every call the filters select, not over the page.
+         * @description Finished calls, newest first (ties by `callId`, newest first), with filters. A filter value its schema does not allow is refused with 400, never ignored. `total` and `billSecTotal` are over every call the filters select, not over the page.
          */
         get: operations["listCDRs"];
         put?: never;
@@ -5981,6 +5981,15 @@ export interface operations {
                     "application/json": components["schemas"]["CDRList"];
                 };
             };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `status` outside its enum (params.rule UNKNOWN_STATUS), a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), a `limit`, `offset`, `billSecMin` or `billSecMax` outside its bounds, or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -6032,7 +6041,7 @@ export interface operations {
                     "text/csv": string;
                 };
             };
-            /** @description Answered before any of the file is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2. */
+            /** @description Answered before any of the file is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or is not an RFC 3339 date-time with an offset (a bare date is refused); params.field names `status` or `language`, with params.rule UNKNOWN_STATUS or UNKNOWN_LANGUAGE, for a value outside its enum, and any other filter its schema does not allow is named the same way; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6092,7 +6101,7 @@ export interface operations {
                     "application/zip": string;
                 };
             };
-            /** @description Answered before any of the archive is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or unparseable; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2; a filter that selects more than 150 recordings has params.rule EXPORT_TOO_MANY_RECORDINGS, params.maxRecordings 150 and params.recordingCount, the number it selects. */
+            /** @description Answered before any of the archive is sent. Code VALIDATION_FAILED: params.field names `from` or `to` when a bound is missing or is not an RFC 3339 date-time with an offset (a bare date is refused); params.field names `status` or `language`, with params.rule UNKNOWN_STATUS or UNKNOWN_LANGUAGE, for a value outside its enum, and any other filter its schema does not allow is named the same way; a window longer than two calendar months in the deployment's time zone has params.field `to`, params.rule EXPORT_WINDOW_TOO_LONG and params.maxMonths 2; a filter that selects more than 150 recordings has params.rule EXPORT_TOO_MANY_RECORDINGS, params.maxRecordings 150 and params.recordingCount, the number it selects. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6135,6 +6144,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CDRList"];
+                };
+            };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `status` outside its enum (params.rule UNKNOWN_STATUS), a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), a `limit` or `offset` outside its bounds, or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6368,6 +6386,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CallbackList"];
+                };
+            };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `status` outside its enum (params.rule UNKNOWN_STATUS), a `limit` or `offset` outside its bounds, or a value that cannot be read as its type (a `callId` that is not a UUID). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];

@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
@@ -30,14 +31,19 @@ func (s *Server) apiWrapper() *api.ServerInterfaceWrapper {
 		// route because it reads the route: this is the first moment chi has
 		// resolved which operation was matched, which is what lets the
 		// generated table answer instead of a hand-placed guard.
-		HandlerMiddlewares: []api.MiddlewareFunc{s.enforceQueryBounds, s.enforceContract},
+		//
+		// Middlewares wrap in order, so the last is outermost: authorization
+		// answers first, then enforceQueryParams holds each query value the
+		// binding accepted to what the contract allows.
+		HandlerMiddlewares: []api.MiddlewareFunc{s.enforceQueryParams, s.enforceContract},
 	}
 }
 
 // writeParamError translates generated binding failures into the standard
-// envelope: 400 VALIDATION_FAILED naming the parameter that was rejected.
-func writeParamError(w http.ResponseWriter, _ *http.Request, err error) {
-	field := ""
+// envelope: 400 VALIDATION_FAILED naming the parameter that was rejected, with
+// a message that says what was wrong with it, one per kind of failure.
+func writeParamError(w http.ResponseWriter, r *http.Request, err error) {
+	field, message := "", "a parameter cannot be read"
 	var invalidFormat *api.InvalidParamFormatError
 	var requiredParam *api.RequiredParamError
 	var requiredHeader *api.RequiredHeaderError
@@ -45,19 +51,24 @@ func writeParamError(w http.ResponseWriter, _ *http.Request, err error) {
 	var tooMany *api.TooManyValuesForParamError
 	switch {
 	case errors.As(err, &invalidFormat):
-		field = invalidFormat.ParamName
+		field, message = invalidFormat.ParamName, invalidFormat.ParamName+" cannot be read as its declared type"
+		// The binding refuses a repeated single-value query parameter with
+		// the same error as an unreadable one; the request tells them apart.
+		if n := len(r.URL.Query()[field]); n > 1 {
+			message = fmt.Sprintf("%s takes one value, got %d", field, n)
+		}
 	case errors.As(err, &requiredParam):
-		field = requiredParam.ParamName
+		field, message = requiredParam.ParamName, requiredParam.ParamName+" is required"
 	case errors.As(err, &requiredHeader):
-		field = requiredHeader.ParamName
+		field, message = requiredHeader.ParamName, "the "+requiredHeader.ParamName+" header is required"
 	case errors.As(err, &unmarshaling):
-		field = unmarshaling.ParamName
+		field, message = unmarshaling.ParamName, unmarshaling.ParamName+" cannot be read as JSON"
 	case errors.As(err, &tooMany):
-		field = tooMany.ParamName
+		field, message = tooMany.ParamName, fmt.Sprintf("%s takes one value, got %d", tooMany.ParamName, tooMany.Count)
 	}
 	var params map[string]any
 	if field != "" {
 		params = map[string]any{"field": field}
 	}
-	writeError(w, http.StatusBadRequest, CodeValidationFailed, "invalid identifier", params)
+	writeError(w, http.StatusBadRequest, CodeValidationFailed, message, params)
 }
