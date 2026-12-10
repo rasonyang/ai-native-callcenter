@@ -214,6 +214,21 @@ func (q *Queries) GetPublishedSpec(ctx context.Context, id uuid.UUID) ([]byte, e
 	return spec, err
 }
 
+const hasPublishedFlowRevision = `-- name: HasPublishedFlowRevision :one
+SELECT EXISTS (
+    SELECT 1 FROM flows WHERE id = $1 AND published_revision_id IS NOT NULL
+)::boolean
+`
+
+// Existence check only: the outbound path needs to know whether a DID's flow
+// has ever been published without reading or parsing its spec (#865).
+func (q *Queries) HasPublishedFlowRevision(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPublishedFlowRevision, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listFlowRevisions = `-- name: ListFlowRevisions :many
 SELECT r.id, r.note, r.created_at,
        (r.id = f.published_revision_id)::boolean AS is_published

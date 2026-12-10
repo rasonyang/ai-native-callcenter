@@ -15,36 +15,30 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
-	"github.com/rasonyang/ai-native-callcenter/internal/flow"
-	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 type fakeFlows struct {
 	mu        sync.Mutex
-	published map[uuid.UUID]*flow.Spec
+	published map[uuid.UUID]bool
 	err       error
 }
 
-func (f *fakeFlows) PublishedSpec(_ context.Context, id uuid.UUID) (*flow.Spec, error) {
+func (f *fakeFlows) HasPublishedRevision(_ context.Context, id uuid.UUID) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return nil, f.err
+		return false, f.err
 	}
-	spec, ok := f.published[id]
-	if !ok {
-		return nil, store.ErrFlowNotPublished
-	}
-	return spec, nil
+	return f.published[id], nil
 }
 
 func (f *fakeFlows) publish(id uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.published == nil {
-		f.published = map[uuid.UUID]*flow.Spec{}
+		f.published = map[uuid.UUID]bool{}
 	}
-	f.published[id] = &flow.Spec{ID: "published"}
+	f.published[id] = true
 }
 
 func TestDialAIRequiresAPublishedFlow(t *testing.T) {
@@ -52,8 +46,8 @@ func TestDialAIRequiresAPublishedFlow(t *testing.T) {
 	draftFlowID := uuid.Must(uuid.NewV7())
 	publishedFlowID := uuid.Must(uuid.NewV7())
 	flows := &fakeFlows{
-		published: map[uuid.UUID]*flow.Spec{
-			publishedFlowID: {ID: "published"},
+		published: map[uuid.UUID]bool{
+			publishedFlowID: true,
 		},
 	}
 

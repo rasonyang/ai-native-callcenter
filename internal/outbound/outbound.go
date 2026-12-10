@@ -22,11 +22,9 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
-	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/recording"
-	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/switchsyntax"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
@@ -94,7 +92,7 @@ type DNCList interface {
 // FlowSource answers whether a flow has a published revision a call can run.
 // *store.FlowStore satisfies it directly.
 type FlowSource interface {
-	PublishedSpec(ctx context.Context, flowID uuid.UUID) (*flow.Spec, error)
+	HasPublishedRevision(ctx context.Context, flowID uuid.UUID) (bool, error)
 }
 
 // Config shapes how the outside world is dialed.
@@ -380,14 +378,11 @@ func (s *Service) checkPublishedFlow(ctx context.Context, flowID uuid.UUID) erro
 	if s.flows == nil {
 		return nil
 	}
-	spec, err := s.flows.PublishedSpec(ctx, flowID)
-	if errors.Is(err, store.ErrFlowNotPublished) {
-		return ErrFlowless
-	}
+	ok, err := s.flows.HasPublishedRevision(ctx, flowID)
 	if err != nil {
 		return fmt.Errorf("outbound: published flow lookup: %w", err)
 	}
-	if spec == nil {
+	if !ok {
 		return ErrFlowless
 	}
 	return nil
