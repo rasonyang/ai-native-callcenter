@@ -11,17 +11,24 @@ gateway that speaks the OpenAI Realtime protocol.
 [简体中文](README.zh-CN.md) · [Deploying](deploy/README.md) ·
 [Design](docs/design/00-overview.md)
 
-```
-                    ┌──────────── one Go binary ────────────┐
-  caller ──▶ FreeSWITCH ──▶ SIP UAS ──▶ provider (Realtime, speech-to-speech)
-                 │            │
-                 │            └─ flow engine: phases, tools, transfers
-                 │
-                 ├─ mod_callcenter queues ──▶ agents (browser + web-sip-phone)
-                 │
-                 └─ ESL ──▶ call registry ──▶ REST + SSE ──▶ web interface
-                                                    │
-                                              PostgreSQL
+```mermaid
+flowchart LR
+    Caller([caller]) --> FS[FreeSWITCH]
+
+    subgraph Binary ["one Go binary"]
+        direction TB
+        SIP["SIP UAS<br/><i>flow engine: phases, tools, transfers</i>"]
+        Reg["call registry"]
+        API["REST + SSE"]
+        Web["web interface"]
+        Reg --> API --> Web
+    end
+
+    FS -->|SIP / RTP| SIP
+    SIP -->|Realtime S2S| Provider([provider<br/><i>speech-to-speech</i>])
+    FS -->|mod_callcenter queues| Agents([agents<br/><i>browser + web-sip-phone</i>])
+    FS -->|ESL| Reg
+    API <--> DB[(PostgreSQL)]
 ```
 
 <!-- Recorded from the agent desktop prototype (ui-test / CallDesk): an inbound
