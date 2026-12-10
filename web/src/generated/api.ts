@@ -6277,7 +6277,7 @@ export interface operations {
                     "application/json": components["schemas"]["Overview"];
                 };
             };
-            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `queueId` that cannot be read as its declared type, a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6312,7 +6312,7 @@ export interface operations {
                     "application/json": components["schemas"]["QueueReportList"];
                 };
             };
-            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6347,7 +6347,7 @@ export interface operations {
                     "application/json": components["schemas"]["DailyReportList"];
                 };
             };
-            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6384,7 +6384,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentToday"];
                 };
             };
-            /** @description Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset. */
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -5497,22 +5497,22 @@
           }
         ],
         "responses": {
-          "400": {
-            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "200": {
             "description": "The aggregates.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Overview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `queueId` that cannot be read as its declared type, a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5568,22 +5568,22 @@
           }
         ],
         "responses": {
-          "400": {
-            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "200": {
             "description": "One row per queue, plus a null-queue row for calls that never queued.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QueueReportList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5639,22 +5639,22 @@
           }
         ],
         "responses": {
-          "400": {
-            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "200": {
             "description": "One row per day in the window.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DailyReportList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5712,22 +5712,22 @@
           }
         ],
         "responses": {
-          "400": {
-            "description": "Answered before the report is computed. Code VALIDATION_FAILED, params.field naming `from` or `to` when a bound is not an RFC 3339 date-time with an offset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "200": {
             "description": "The agent's own numbers.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AgentToday"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
