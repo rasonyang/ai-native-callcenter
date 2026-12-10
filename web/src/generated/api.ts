@@ -6277,6 +6277,15 @@ export interface operations {
                     "application/json": components["schemas"]["Overview"];
                 };
             };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `queueId` that cannot be read as its declared type, a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -6301,6 +6310,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueueReportList"];
+                };
+            };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6329,6 +6347,15 @@ export interface operations {
                     "application/json": components["schemas"]["DailyReportList"];
                 };
             };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -6355,6 +6382,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentToday"];
+                };
+            };
+            /** @description A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];

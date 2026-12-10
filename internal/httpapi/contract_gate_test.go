@@ -1245,6 +1245,30 @@ func TestEveryOperationWithAnEnumQueryParameterDeclares400(t *testing.T) {
 	}
 }
 
+// A date-time filter that answered 400 without declaring it is a status an
+// integration cannot anticipate (#874): every operation with a date-time query
+// parameter declares the 400 it answers to a value that is not an RFC 3339
+// instant with an offset.
+func TestEveryOperationWithADateTimeQueryParameterDeclares400(t *testing.T) {
+	t.Parallel()
+	found := 0
+	for _, op := range contractQueryOperations(t) {
+		for _, p := range op.params {
+			if p.in != "query" || p.format != "date-time" {
+				continue
+			}
+			found++
+			if !slices.Contains(op.responses, "400") {
+				t.Errorf("%s (%s) takes the date-time query parameter %s and does not declare 400, which a value that is not an RFC 3339 instant with an offset answers",
+					op.id, op.route, p.name)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("the contract declares no date-time query parameter: this gate reads it wrongly")
+	}
+}
+
 // The generated tables are the contract, stated once: an enum or a date-time
 // query parameter added to the contract and not to the tables (the generator
 // skipped it, or nobody regenerated) would be accepted unchecked, and fails

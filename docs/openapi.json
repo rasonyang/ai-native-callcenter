@@ -5507,6 +5507,16 @@
               }
             }
           },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `queueId` that cannot be read as its declared type, a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5564,6 +5574,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QueueReportList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5629,6 +5649,16 @@
               }
             }
           },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5688,6 +5718,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AgentToday"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `from` or `to` that is not an RFC 3339 date-time with an offset (a bare date is refused), or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
