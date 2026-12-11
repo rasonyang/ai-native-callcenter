@@ -2174,7 +2174,7 @@ Every line turn was logged as the flow's own words and judged by neither watch (
 - The production rate of the line after the change: no run on the reporting deployment's flow or any call of it.
 - English.
 - The re-ask on openai, grok and gateway: the check runs there, but no live run drove it.
-- A quiet tool result followed by a caller message (W-Q1 measured only "quiet result plus override alone", 0 of 3). Answering the results of a batch whose last move owes a line without asking for a turn is not done; it would remove the cancelled result turn and its fragment.
+- A quiet tool result followed by a caller message (W-Q1 measured only "quiet result plus override alone", 0 of 3). Answering the results of a batch whose last move owes a line without asking for a turn is not done; it would remove the cancelled result turn and its fragment. *Update 2026-12-11:* done on qwen and measured, W-Q24.
 - What a leaked direction left in the history does to later turns.
 
 Long term, #382 (render the fixed line in the call's voice and play it) is the only path that does not depend on the model at all.
@@ -2190,3 +2190,38 @@ Long term, #382 (render the fixed line in the call's voice and play it) is the o
 - How often flash answers the opening's request with a call alone: one call in six is a count, not a rate.
 - The change on a live call: no live round was run. It cannot be provoked on demand.
 - Whether the quiet refusal in the conversation changes how the opening, said after it, is worded.
+
+## W-Q24: the results of a batch that owes a phase line go without a turn, then the line (#797, 2026-12-11)
+
+**W-Q24 — the results of a tool batch whose last move entered a phase the call goes on from, with an `announce`, were answered the ordinary way: the first asked for a turn, and the line, asked for when the response ended, cancelled that turn.** Whatever the result's turn made before the cancel landed could reach the caller ahead of the line. Among W-Q22's production misses, "a fragment of two words, or one word" fits that shape, and W-Q22 left answering such a batch without a turn open (#797, item 3). Two things were unknown: whether qwen accepts a line asked for right after `function_call_output` items sent with no `response.create`, and whether it then says the line. W-Q1 had measured only a quiet result followed by the override alone, said 0 of 3; W-Q22's delivery adds the direction as a caller message for the line's turn.
+
+**The change** (`aicall.Orchestrator.isHeldForLine`, `closeToolBatch`; design 02 section 6). On a profile with `NeedsDirectedLineInConversation` whose client can answer without a turn (`provider.QuietToolAnswerer`), the answers of such a batch are held from the move on, whatever the tool and its result. At the response's `TURN_DONE` they go with `SendToolResultQuietly`, in call order, and then the line is asked for with W-Q22's delivery, so no turn is made between the moving response and the line's. The batch keeps the ordinary way when an answer of it has already asked for a turn, an ending is armed, a later move takes the line back or goes into a terminal phase (whose line rides in the result), or the session is sealed or closed by the end of the response. The close counts as quiet: the line's turn and the caller's reply after it are counted (`maxTurnsWithoutTool`) and judged (the claim watch) as they were when the cancelled result turn took the same skip back. A hangup refused in such a batch (#484) goes quietly, with the text read with the caller's next words, and owes no anything-else cue (#555). A line whose request fails after the quiet answers leaves nothing owed; the dead-air watch the response's own end armed covers the silence (#798). Other engines are unchanged.
+
+**Limit.** A batch in which an answer asked for a turn before the move keeps the old path and its cancelled result turn: a call answered the ordinary way ahead of the moving one, such as an HTTP tool, a built-in, a refused call, or any slot tool in a flow that declares no `isCallerNext` phase.
+
+**Measured live, 2026-12-11** (`qwen-audio-3.1-realtime-flash`, zh, small samples; counts, not rates). `TestLiveQwenLineAfterMove/zh` (a one-sentence line) and `TestLiveQwenTwoSentenceLineAfterMove` take `AICC_LIVE_LINE_ARM`: `ordinary` sends the result at the call and lets the line cancel its turn (the path before the change), `quiet` holds it to the response's end and sends it without a turn ahead of the line (the path after it), `both` runs one and then the other. Run with `AICC_LIVE_LINE_ARM=both AICC_LIVE_RUNS=3`: 12 sessions.
+
+| Arm | One-sentence line said word for word | Two-sentence line said word for word | Turns between the move and the line | The caller's reply to the line drew `hangup` |
+|---|---|---|---|---|
+| quiet | 3 of 3 | 3 of 3, both sentences | none in 6 runs | 6 of 6 |
+| ordinary (control) | 3 of 3 | 3 of 3 | one per run, the result's, cancelled by the line in 6 of 6 | 6 of 6 |
+
+No run of either arm had a provider error after the move, a request not made or a line asked again. In the control every result turn had begun a function call rather than speech and played no audio and no words before it was cancelled, so this sample did not reproduce the fragment on the old path either. What it shows is that the result's turn no longer exists on the new path, and that qwen accepts a line asked for right after quiet `function_call_output` items and says it.
+
+**Owner-placed calls, 2026-12-11** (development stack, zh, qwen flash, inbound on a scratch DID with a probe flow kept outside the repository; branch head 8f0d04d7, whose later commits change only the path where the line cannot be asked for, which no call reached; counts, not rates). The probe flow: two slot tools in the entry phase record a city and a day (the city alone moves to a phase without a line where the caller speaks next); once both are set, a move into a non-terminal phase whose `announce` is two sentences carrying both slots. There a third slot tool moves to a terminal goodbye with an `announce`, and a `NO_INPUT` moves to a second non-terminal phase with a fixed `announce`; a later `NO_INPUT` ends at a terminal goodbye. Calls `01a262ff-c671-7fdd-92e4-85d4f216c362`, `01a26300-81fd-7f9e-bcc4-5a08b77f16eb`, `01a26301-184e-7be8-9dde-4aa67fdd6e28`, `01a26301-fa1a-7918-97f0-856df657ae6a`, `01a26302-7eb9-7dc0-87ef-60e70753792d`, `01a26303-1462-776b-be92-a069efe0660b`.
+
+| | Result |
+|---|---|
+| Results sent without a turn, then the line | 6 of 6 calls: 5 batches of two calls in one response, 1 of one call |
+| A response between the moving response and the line's | none in 6 |
+| Bot words before the line, a direction read aloud, a line taken back | none |
+| Line outcome (`aicc_bot_phase_line_total`) | `SAID` 5, the `NO_INPUT` line once among them; `CUT` 2, one by the provider on the caller's speech early in the line and one by the caller late in it; none asked again |
+| The turn after the line | ordinary in 6 of 6: an answer; a question answered and the line's question asked again; silence, then the `NO_INPUT` line |
+| The ending | every call by the flow's closing line |
+
+**NOT MEASURED.**
+
+- Caller speech between the batch's close and the line's request: the call scripted for it spoke after the line had begun.
+- The fallback when the line's request fails after the quiet answers: against the fake only (`TestALineThatCannotBeAskedForLeavesTheSilenceWatched`, `TestALineThatCannotBeAskedForAfterABareCallLeavesTheSilenceWatched`).
+- The production rate of the line, before or after this change.
+- English.
