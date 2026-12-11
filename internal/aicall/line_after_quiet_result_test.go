@@ -403,6 +403,23 @@ func TestALineThatCannotBeAskedForLeavesTheSilenceWatched(t *testing.T) {
 	}
 }
 
+// As above, for a moving response that was only the call: nothing of it was
+// queued for the caller, so the silence after it is watched although no audio
+// of the response is on its way, and the dead air is answered with a cue.
+func TestALineThatCannotBeAskedForAfterABareCallLeavesTheSilenceWatched(t *testing.T) {
+	h := newLineAfterQuietHarness(t, qwenLineProfile(), failingLineModel, lineAfterQuietFlow, "en",
+		Config{BargeGuard: -1, NoInput: 150 * time.Millisecond})
+
+	h.started()
+	h.toolCall("fc_name", "note_name", `{"value":"Ann"}`)
+	h.ended()
+	h.awaitSends(t, "SendToolResultQuietly,SpeakText,SendUserText")
+	h.awaitLog(t, lineNotAskedLog)
+	if got := h.model.recordedUserText(); len(got) != 1 || !strings.Contains(got[0], silentCueMarker) {
+		t.Errorf("user text = %q, want the dead-air cue", got)
+	}
+}
+
 // The line's turn is judged as the phase's line: a turn that said something
 // else is followed by the line once more, after the caller heard it, and the
 // second turn that says it counts SAID_AGAIN. Nothing more is asked.
