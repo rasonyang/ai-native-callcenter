@@ -519,6 +519,10 @@ func TestARefusedHangupInABatchOwingALineGoesQuietlyAheadOfTheLine(t *testing.T)
 		strings.Contains(got[0].output, "Ask whether they need anything else") {
 		t.Errorf("the refusal = %s, want the text for one read with the caller's next words", got[0].output)
 	}
+	// The guard learns of the batch's refusals on drive after the batch has
+	// closed, which is after the line was asked for: looked at at once, its
+	// log could not yet hold the cue it must not owe.
+	settle()
 	if strings.Contains(h.logs.String(), "gets the anything-else cue") {
 		t.Errorf("an anything-else cue is owed after the line:\n%s", h.logs.String())
 	}
