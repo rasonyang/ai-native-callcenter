@@ -44,6 +44,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
@@ -807,6 +808,81 @@ func TestABoundedParameterOutsideItsRangeIsRefused(t *testing.T) {
 	}
 }
 
+// On a real database, the four list operations whose bounded parameters gained
+// their 400 declaration in #874 refuse out-of-range limit and offset values
+// (and an unreadable subscriptionId) with 400 VALIDATION_FAILED naming the
+// parameter, and serve 200 at their declared bounds.
+func TestBoundedListOperationsRefuseOutOfRangeParameters(t *testing.T) {
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		d.Webhooks = st.Webhooks()
+	})
+	admin := f.seedAdmin()
+	sub, err := f.st.Webhooks().Create(t.Context(), store.WebhookSubscriptionWrite{
+		Name: "bounded-gate", URL: "https://example.invalid/hook", IsEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create webhook subscription: %v", err)
+	}
+
+	routes := []struct {
+		route string
+		path  string
+	}{
+		{route: "GET /contacts", path: "/contacts"},
+		{route: "GET /dnc-numbers", path: "/dnc-numbers"},
+		{route: "GET /test-numbers", path: "/test-numbers"},
+		{route: "GET /webhook-subscriptions/{subscriptionId}/deliveries",
+			path: "/webhook-subscriptions/" + sub.SubscriptionID.String() + "/deliveries"},
+	}
+
+	for _, rt := range routes {
+		bounds := api.QueryBoundsByRoute[rt.route]
+		if len(bounds) == 0 {
+			t.Fatalf("%s has no entry in api.QueryBoundsByRoute", rt.route)
+		}
+		for _, name := range slices.Sorted(maps.Keys(bounds)) {
+			bound := bounds[name]
+			t.Run(rt.route+"?"+name, func(t *testing.T) {
+				ask := func(val string) reply {
+					q := url.Values{name: {val}}
+					return f.in(t).do(call{method: http.MethodGet, path: rt.path + "?" + q.Encode(), cookie: admin})
+				}
+				assertRefused := func(val string) {
+					t.Helper()
+					r := ask(val)
+					var refusal paramRefusal
+					if r.status != http.StatusBadRequest || json.Unmarshal(r.body, &refusal) != nil ||
+						refusal.Error.Code != string(CodeValidationFailed) || refusal.Error.Params["field"] != name {
+						t.Errorf("%s=%s: %d %.200s; want 400 VALIDATION_FAILED naming %s", name, val, r.status, r.body, name)
+					}
+				}
+				if bound.HasMin {
+					assertRefused(strconv.Itoa(bound.Min - 1))
+					if r := ask(strconv.Itoa(bound.Min)); r.status != http.StatusOK {
+						t.Errorf("%s=%d (min): %d %.200s; want 200", name, bound.Min, r.status, r.body)
+					}
+				}
+				if bound.HasMax {
+					assertRefused(strconv.Itoa(bound.Max + 1))
+					if r := ask(strconv.Itoa(bound.Max)); r.status != http.StatusOK {
+						t.Errorf("%s=%d (max): %d %.200s; want 200", name, bound.Max, r.status, r.body)
+					}
+				}
+				assertRefused("abc")
+			})
+		}
+	}
+
+	t.Run("GET /webhook-subscriptions/{subscriptionId}/deliveries bad subscriptionId", func(t *testing.T) {
+		r := f.in(t).do(call{method: http.MethodGet, path: "/webhook-subscriptions/not-a-uuid/deliveries", cookie: admin})
+		var refusal paramRefusal
+		if r.status != http.StatusBadRequest || json.Unmarshal(r.body, &refusal) != nil ||
+			refusal.Error.Code != string(CodeValidationFailed) || refusal.Error.Params["field"] != "subscriptionId" {
+			t.Errorf("bad subscriptionId: %d %.200s; want 400 VALIDATION_FAILED naming subscriptionId", r.status, r.body)
+		}
+	})
+}
+
 // ---------------------------------------------------------------------------
 // (f) Every status a campaign listing answers is one it declares (#621).
 // ---------------------------------------------------------------------------
@@ -1115,6 +1191,7 @@ type queryGateParam struct {
 	isRequired  bool
 	typ, format string
 	enum        []string
+	hasBound    bool
 	// itemsEnum and itemsDateTime say an array's items are an enum or a
 	// date-time: values enforceQueryParams would not check.
 	itemsEnum, itemsDateTime bool
@@ -1203,6 +1280,9 @@ func contractQueryOperations(t *testing.T) []queryGateOperation {
 				if _, ok := schema["enum"]; ok {
 					qp.enum = strs(where, schema["enum"])
 				}
+				_, hasMin := schema["minimum"]
+				_, hasMax := schema["maximum"]
+				qp.hasBound = hasMin || hasMax
 				if items := resolve(schema["items"]); qp.typ == "array" && items != nil {
 					_, qp.itemsEnum = items["enum"]
 					qp.itemsDateTime = items["format"] == "date-time"
@@ -1266,6 +1346,30 @@ func TestEveryOperationWithADateTimeQueryParameterDeclares400(t *testing.T) {
 	}
 	if found == 0 {
 		t.Fatal("the contract declares no date-time query parameter: this gate reads it wrongly")
+	}
+}
+
+// A bounded query parameter that answered 400 outside its range without
+// declaring it is a status an integration cannot anticipate (#874): every
+// operation with a bounded query parameter (api.QueryBoundsByRoute) declares
+// the 400 enforceQueryParams answers.
+func TestEveryOperationWithABoundedQueryParameterDeclares400(t *testing.T) {
+	t.Parallel()
+	found := 0
+	for _, op := range contractQueryOperations(t) {
+		for _, p := range op.params {
+			if p.in != "query" || !p.hasBound {
+				continue
+			}
+			found++
+			if !slices.Contains(op.responses, "400") {
+				t.Errorf("%s (%s) takes the bounded query parameter %s and does not declare 400, which a value outside its range answers",
+					op.id, op.route, p.name)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("the contract declares no bounded query parameter: this gate reads it wrongly")
 	}
 }
 
