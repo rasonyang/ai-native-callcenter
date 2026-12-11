@@ -58,15 +58,19 @@ func simDialogEnd(d *calleesim.DialogRecord) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// switchEndAt returns the call's end on the switch's clock: the CDR's endedAt
-// when the attempt has a single CDR with one, else the attempt's finishedAt.
+// callEndAt returns the call's unclamped end timestamp: the CDR's endedAt when
+// the attempt has a single CDR with one, else the attempt's finishedAt.
 //
 // Since #704 the store clamps campaign_attempts.finished_at to at least
 // started_at (the application's clock), while the CDR's endedAt is never
-// clamped and is the timestamp campaign.Settle adds the retry interval to.
-// Falling back to finishedAt covers attempts with no CDR and fixtures that
-// omit EndedAt (#707, #708).
-func switchEndAt(cdrs []api.CDR, finishedAt *time.Time) (time.Time, bool) {
+// clamped and is the exact timestamp campaign.Settle adds the retry interval
+// to. For a switch-ended call cdr.EndedAt is the switch's event timestamp; for
+// a placement-failure CDR (tech.isPlacementFailure) or a dialer-only finish it
+// is the application's clock, which is still what settlement used (a placement
+// failure has no switch dialog, and every dialled attempt separately asserts
+// exactly one CDR). Falling back to finishedAt also covers fixtures that omit
+// EndedAt (#707, #708).
+func callEndAt(cdrs []api.CDR, finishedAt *time.Time) (time.Time, bool) {
 	if len(cdrs) == 1 && !cdrs[0].EndedAt.IsZero() {
 		return cdrs[0].EndedAt, true
 	}
@@ -77,12 +81,12 @@ func switchEndAt(cdrs []api.CDR, finishedAt *time.Time) (time.Time, bool) {
 }
 
 // assessRetryInterval checks that the contact's nextAttemptAt is the first
-// attempt's switch-stamped end plus the policy's retry interval.
+// attempt's unclamped end plus the policy's retry interval.
 func assessRetryInterval(col *Checks, af *api.CampaignContact, attempts []api.CampaignAttempt, cdrs map[string][]api.CDR) {
 	measured, ok := "none", false
 	if len(attempts) > 0 && af.NextAttemptAt != nil {
 		first := attempts[0]
-		if end, has := switchEndAt(cdrs[first.CallID.String()], first.FinishedAt); has {
+		if end, has := callEndAt(cdrs[first.CallID.String()], first.FinishedAt); has {
 			gap := af.NextAttemptAt.Sub(end)
 			measured = gap.String()
 			ok = absDuration(gap-RetryIntervalSec*time.Second) <= retryTolerance
@@ -92,13 +96,15 @@ func assessRetryInterval(col *Checks, af *api.CampaignContact, attempts []api.Ca
 }
 
 // setSwitchOffset records the attempt's measured switch-clock offset: the
-// call's switch-stamped end (its CDR's endedAt, else finishedAt) minus the end
-// of its dialog (simulator time). Reading the CDR's endedAt avoids the #704
-// clamp that holds finishedAt at startedAt on a call that ends sooner than the
-// switch's clock is behind (#707).
+// call's end (its CDR's endedAt, else finishedAt) minus the end of its dialog
+// (simulator time). Reading the CDR's endedAt avoids the #704 clamp that holds
+// finishedAt at startedAt on a call that ends sooner than the switch's clock is
+// behind (#707). Note: a placement-failure CDR stamps EndedAt on the
+// application's clock rather than the switch's, though such a failure normally
+// has no dialog.
 func setSwitchOffset(ar *AttemptResult, a api.CampaignAttempt, cdrs []api.CDR, d *calleesim.DialogRecord) {
 	end, hasSim := simDialogEnd(d)
-	swEnd, hasSw := switchEndAt(cdrs, a.FinishedAt)
+	swEnd, hasSw := callEndAt(cdrs, a.FinishedAt)
 	if hasSim && hasSw {
 		ms := float64(swEnd.Sub(end).Milliseconds())
 		ar.SwitchOffsetMs = &ms
@@ -832,7 +838,7 @@ func probeRows(results []ScenarioResult, cases []Case) []ProbeRow {
 					row.Budget = Budget(fmt.Sprintf("attempts %d, system %d", af.Attempts, af.SystemFailures))
 				}
 				if af.NextAttemptAt != nil {
-					if end, has := switchEndAt(a.CDRs, a.FinishedAt); has {
+					if end, has := callEndAt(a.CDRs, a.FinishedAt); has {
 						sec := af.NextAttemptAt.Sub(end).Seconds()
 						row.RetryIntervalSec = &sec
 					}

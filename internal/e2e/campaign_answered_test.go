@@ -710,7 +710,10 @@ func TestClampedFinishedAtUsesCDREndForRetryInterval(t *testing.T) {
 		if !res.Passed {
 			t.Fatalf("clamped C12 failed: %v", res.Failures)
 		}
-		if len(rows) != 1 || rows[0].RetryIntervalSec == nil || *rows[0].RetryIntervalSec != RetryIntervalSec {
+		if len(rows) != 1 {
+			t.Fatalf("got %d probe rows, want 1", len(rows))
+		}
+		if rows[0].RetryIntervalSec == nil || *rows[0].RetryIntervalSec != RetryIntervalSec {
 			t.Fatalf("probe row RetryIntervalSec = %v, want %d", rows[0].RetryIntervalSec, RetryIntervalSec)
 		}
 		// Clamped US and unclamped CN agree on the retry interval column.
