@@ -95,7 +95,7 @@ Every field of `provider.Profile` exists because a vendor forced it to
 | `CancelsResponseItself` | Whether it stops generating when it hears the caller, or has to be told |
 | `ControlsInterruption` | Whether the client can switch off the server's two reactions to speech (`create_response:false`, `interrupt_response:false` in `turn_detection`), so that a one-word acknowledgement neither cuts the response nor is answered, and the call decides from the transcript (`docs/design/11-backchannels.md`). True on openai only, measured. With it the client asks for the caller's turn itself (`provider.CallerTurnController`) and sends the cancel of an interruption (so openai's `CancelsResponseItself` is false). **No control** on qwen and grok (the fields are accepted and ignored), doubao (none) and gateway (honoured, but its own barge-in hold hides short speech during playback): they keep their own interruption, and the session limits the damage after the fact. |
 | `NeedsCueForFirstTurn` | Whether it refuses to speak into an empty conversation. Our bot greets first, so those providers need a synthetic cue. Where the flow names an opening line, the cue is its say-exactly direction, and the client deletes that caller message when the opening turn ends (`removeOpeningDirection`, qwen-findings W-Q11); the bare greeting cue of a flow with no opening line stays in the conversation. The refusal is not only the first turn's: a mid-call line asked for while the conversation holds no caller message (the callee has said nothing and the opening's direction is gone) carries its direction as a caller message for that one turn, deleted when the turn ends, and a line refused for the want of one is asked once more that way (qwen-findings W-Q21). |
-| `NeedsDirectedLineInConversation` | Whether a mid-call line (`SpeakText`) must also be put in the conversation as a caller message carrying the same `SayExactly` direction, ahead of the request that carries it as a per-response override. True on qwen, where the override alone lost to the conversation already there (qwen-findings W-Q1, W-Q22). A closing line (`isClosing`) keeps its message for good: the call is ending and has no later turn to spoil. Any other line's message is there for that one turn and is taken out when the turn ends (`removeAgainDirection`, W-Q10); a line asked while a tool call handed to the consumer still waits for its output (the wait line, #286) keeps the override alone (W-Q8). |
+| `NeedsDirectedLineInConversation` | Whether a mid-call line (`SpeakText`) must also be put in the conversation as a caller message carrying the same `SayExactly` direction, ahead of the request that carries it as a per-response override. True on qwen, where the override alone lost to the conversation already there (qwen-findings W-Q1, W-Q22). A closing line (`isClosing`) keeps its message for good: the call is ending and has no later turn to spoil. Any other line's message is there for that one turn and is taken out when the turn ends (`removeAgainDirection`, W-Q10); a line asked while a tool call handed to the consumer still waits for its output (the wait line, #286) keeps the override alone (W-Q8). On a client that can also answer without a turn (`QuietToolAnswerer`), the answers of a tool batch whose last move owes a non-terminal phase's line are held to the response's end, sent without a turn, and the line is the turn after them (#797, W-Q24). |
 | `IgnoresOverrideOnceTalking` | Whether a `response.create` carrying only a per-response `instructions` override is silently dropped once the conversation holds a turn: no `response.created`, no error. True on grok (0 of 5; grok-findings 5.2). Every mid-call line asked for with `SpeakText`, closing or not, then goes into the conversation as a caller message first and the override follows (3 of 3 verbatim) — the same message `NeedsDirectedLineInConversation` puts in, but kept in the history. The opening line is exempt: the override alone works on an empty conversation. |
 | `RequiresTerminalAnnounce` | Whether the engine speaks only words it is handed: *no* text will make it take a turn. Stronger than the row above: a cue is something a client can invent, and this says there is no cue at all, so a phase the call stops at must carry its own words or the caller hears silence, and a publish is refused otherwise (`flow.RequireTerminalAnnounce`, `TERMINAL_ANNOUNCE_REQUIRED`). The same capability decides how the closing line travels. Where it is true (doubao) a tool result that moves the call into a terminal phase carries the phase's instruction and the line is said with `SpeakText`, which is exact by construction; the session limit also has no cue to ask for a goodbye or handover with. Where it is false (openai, grok, qwen, gateway; grok measured in grok-findings 5.2, where a tool-result hint was verbatim 3 of 3) the tool result carries the line as its hint (`SayExactly`), so the turn the result produces is the line, because a line asked for on top of the result lost to it on qwen (qwen-findings W-Q1). |
 
@@ -217,7 +217,7 @@ qwen-findings W-Q10.
 |---|---|---|---|
 | openai, gateway | override alone | best effort | yes: once more if not said |
 | grok | direction as a caller message, kept, then the override (`IgnoresOverrideOnceTalking`) | best effort (3 of 3 verbatim, grok-findings 5.2) | yes |
-| qwen | direction as a caller message for that turn only, then the override (`NeedsDirectedLineInConversation`); the wait line keeps the override alone | best effort; production rate unmeasured since the change (qwen-findings W-Q22) | yes, and a direction read aloud is cut (`TranscriptLeadsAudio`) |
+| qwen | direction as a caller message for that turn only, then the override (`NeedsDirectedLineInConversation`); the wait line keeps the override alone; after a tool move, the response's results go first, without a turn (W-Q24) | best effort; production rate unmeasured since the change (qwen-findings W-Q22, W-Q24) | yes, and a direction read aloud is cut (`TranscriptLeadsAudio`) |
 | doubao | committed text | exact | passes |
 
 The check is `aicall`'s `phase_line.go`: the turn's end is judged against the
@@ -228,9 +228,17 @@ the caller cut or spoke over it, the flow left the phase, an ending is armed or
 under way, the session is sealed, or the provider is already asking for the line
 again (W-Q10). A second miss logs WARN `the phase line was not said`. Counter
 `aicc_bot_phase_line_total{outcome,provider}`: `SAID`, `SAID_AGAIN`,
-`ASKED_AGAIN`, `NOT_SAID`, `CUT`, `SKIPPED`. Not done: answering the results of
-a batch whose last move owes a line without asking for a turn, and rendering
-the line as audio (#382).
+`ASKED_AGAIN`, `NOT_SAID`, `CUT`, `SKIPPED`.
+
+Where `NeedsDirectedLineInConversation` meets a client that can answer without
+a turn (qwen), the answers of a tool batch whose last move owes the line are
+held to the response's `TURN_DONE` and sent with `SendToolResultQuietly`, in
+call order, and then the line is asked for (`closeToolBatch`, W-Q24): no turn
+of the model's own comes between the move and the line. Before, the first
+answer asked for a turn, which the line then pre-empted. A batch keeps that
+path when one of its answers asked for a turn before the move, an ending is
+armed, a later move takes the line back, or the session is sealed or closed by
+the response's end. Not done: rendering the line as audio (#382).
 
 ## Quota
 
@@ -583,14 +591,16 @@ every result asks for its turn as always.
 - **A new client** that can send a result without a turn implements the same
   interface. The orchestrator decides when to use it (`closeToolBatch`, and every
   answer once a move has entered a terminal phase without an `announce`,
-  `answerInSilence`, #739); the client only has to keep it from touching its
-  turn bookkeeping.
+  `answerInSilence`, #739; with `NeedsDirectedLineInConversation`, also the
+  answers of a batch that owes a phase's line, ahead of that line, #797); the
+  client only has to keep it from touching its turn bookkeeping.
 - **The answer guard's refusal of a hangup** (#484, above) rides the same path:
   held to the response's end, it is sent quietly whatever the response's words
   ended in (#555), and the ordinary way only when the batch cannot go quiet (the
   response queued no audio, or a later call of it asked for a turn, owes a line
-  or armed an ending). Its text differs between the two, and is chosen when it
-  is sent.
+  or armed an ending). A line owed where the answers go ahead of it without a
+  turn (#797, above) does not stop it: the refusal goes quietly before the
+  line. Its text differs between the two, and is chosen when it is sent.
 
 ## Attaching something that is not a vendor
 

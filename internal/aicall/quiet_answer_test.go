@@ -310,14 +310,17 @@ func TestABatchWithABuiltInAsksForOneTurnInEitherOrder(t *testing.T) {
 	}
 }
 
-// 5. A batch that enters a phase with a line of its own: the held results go out
-// the ordinary way, before the line.
-func TestABatchEnteringALineGoesTheOrdinaryWayBeforeTheLine(t *testing.T) {
+// 5. A batch that enters a phase with a line of its own. One the call goes on
+// from: on qwen, whose line carries its direction in the conversation, the
+// held results go without a turn, before the line, which is the turn that
+// follows them (#797; line_after_quiet_result_test.go has the rest). The
+// closing phase: its line rides in the result, which goes the ordinary way.
+func TestABatchEnteringALineAnswersItsResultsBeforeTheLine(t *testing.T) {
 	t.Run("a phase that is not the end", func(t *testing.T) {
 		h := newQuietHarness(t, quietFlow, true, quietConfig())
 
 		h.answered("Let me think.", [2]string{"note", `{"value":"n"}`}, [2]string{"classify", `{"value":"decline"}`})
-		h.awaitSends(t, "SendToolResult,SendToolResult,SpeakText")
+		h.awaitSends(t, "SendToolResultQuietly,SendToolResultQuietly,SpeakText")
 		if got := h.model.spokenLines(); len(got) != 1 || got[0] != "Let me recap the offer." {
 			t.Errorf("spoken lines = %v, want the recap once", got)
 		}
