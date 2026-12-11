@@ -626,3 +626,204 @@ func TestRetriedContactReadsTheSwitchClockOnlyWhereMarked(t *testing.T) {
 		return assessContact(rv, cv, key, []calleesim.DialogRecord{dlg(150, 1150), dlg(62350, 63350)}, cdrs, at(130000), &findings)
 	})
 }
+
+// c12Fixture builds a C12 contact (402 at 50 ms before any ring, LINE_REJECTED,
+// retried once after RetryIntervalSec) for the given region. When clamp is
+// true, the switch clock sits 3 s behind the host clock so the call's real end
+// (cdr.EndedAt) is before startedAt while finishedAt is held at startedAt
+// (#704); when clamp is false, the call's end is after startedAt and both
+// stamps match. nextShift moves nextAttemptAt away from cdr.EndedAt + interval.
+func c12Fixture(r Region, clamp bool, nextShift time.Duration) (ScenarioResult, []ProbeRow) {
+	cs := caseByID(AllCases, "C12")
+	base := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return base.Add(time.Duration(ms) * time.Millisecond) }
+	did := "95000001"
+	rv := RegionView{Region: r, DID: api.DID{Number: did}}
+	key := r.DialKey(cs, phonenum.FormE164)
+	outcome := api.CampaignOutcome("LINE_REJECTED")
+	cause := causeCallRejected
+	status402 := 402
+	tech := map[string]interface{}{"endedBy": "PEER", "sipStatus": float64(402)}
+
+	start1 := at(100)
+	simEnd1 := at(150) // 402 at 50 ms on the simulator / host clock
+	cdrEnd1 := simEnd1
+	fin1 := cdrEnd1
+	if clamp {
+		// Switch clock 3000 ms behind host clock: cdr.EndedAt is 2950 ms before
+		// startedAt, and the store clamps finishedAt to startedAt (#704).
+		cdrEnd1 = simEnd1.Add(-3 * time.Second)
+		fin1 = start1
+	}
+	next1 := cdrEnd1.Add(RetryIntervalSec*time.Second + nextShift)
+
+	start2 := at(60500)
+	simEnd2 := at(60550)
+	cdrEnd2 := simEnd2
+	fin2 := cdrEnd2
+	if clamp {
+		cdrEnd2 = simEnd2.Add(-3 * time.Second)
+		fin2 = start2
+	}
+
+	a1 := api.CampaignAttempt{
+		ID: uuid.Must(uuid.NewV7()), CallID: uuid.Must(uuid.NewV7()), Number: r.Number(cs),
+		State: attemptFinished, Outcome: &outcome, HangupCause: &cause, SIPStatus: &status402,
+		StartedAt: start1, FinishedAt: &fin1,
+	}
+	a2 := api.CampaignAttempt{
+		ID: uuid.Must(uuid.NewV7()), CallID: uuid.Must(uuid.NewV7()), Number: r.Number(cs),
+		State: attemptFinished, Outcome: &outcome, HangupCause: &cause, SIPStatus: &status402,
+		StartedAt: start2, FinishedAt: &fin2,
+	}
+	cdrOf := func(a api.CampaignAttempt, end time.Time) []api.CDR {
+		return []api.CDR{{CallID: a.CallID, HangupCause: &cause, ToNumber: key, DID: &did, CallType: "OUTBOUND", EndedAt: end, Tech: &tech}}
+	}
+	cdrs := map[string][]api.CDR{
+		a1.CallID.String(): cdrOf(a1, cdrEnd1),
+		a2.CallID.String(): cdrOf(a2, cdrEnd2),
+	}
+	af := api.CampaignContact{Number: r.Number(cs), Status: "ACTIVE", SystemFailures: 1, NextAttemptAt: &next1, LastOutcome: &outcome}
+	final := api.CampaignContact{Number: r.Number(cs), Status: "EXHAUSTED", SystemFailures: 2, LastOutcome: &outcome}
+	cv := ContactView{Case: cs, Number: r.Number(cs), Attempts: []api.CampaignAttempt{a1, a2}, AfterFirst: &af, Contact: &final}
+	from := map[string]string{"from": "<sip:" + did + "@10.0.0.11>"}
+	dialogs := []calleesim.DialogRecord{
+		{Number: key, InviteAt: start1.Add(10 * time.Millisecond), InviteHeaders: from, Final: &calleesim.FinalRecord{Status: 402, SentAt: simEnd1}},
+		{Number: key, InviteAt: start2.Add(10 * time.Millisecond), InviteHeaders: from, Final: &calleesim.FinalRecord{Status: 402, SentAt: simEnd2}},
+	}
+	var findings []string
+	res := assessContact(rv, cv, key, dialogs, cdrs, at(130000), &findings)
+	return res, probeRows([]ScenarioResult{res}, AllCases)
+}
+
+// Issue #708: nextAttemptAt is scheduled from the switch's unclamped call end
+// (cdr.EndedAt), while attempt.FinishedAt is clamped to at least startedAt
+// (#704). When the switch clock is behind by more than the call lasts (3 s,
+// larger than retryTolerance), the retry interval check and ProbeRow must read
+// cdr.EndedAt and pass with the policy's 60 s interval; an interval that is
+// actually off by 3 s must still fail whether the attempt was clamped or not.
+func TestClampedFinishedAtUsesCDREndForRetryInterval(t *testing.T) {
+	const key = "nextAttemptAt is its end + 60 s"
+
+	t.Run("assessContact clamped passes and reports policy interval", func(t *testing.T) {
+		res, rows := c12Fixture(Regions[0], true, 0)
+		if !res.Passed {
+			t.Fatalf("clamped C12 failed: %v", res.Failures)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("got %d probe rows, want 1", len(rows))
+		}
+		if rows[0].RetryIntervalSec == nil || *rows[0].RetryIntervalSec != RetryIntervalSec {
+			t.Fatalf("probe row RetryIntervalSec = %v, want %d", rows[0].RetryIntervalSec, RetryIntervalSec)
+		}
+		// Clamped US and unclamped CN agree on the retry interval column.
+		_, cnRows := c12Fixture(Regions[1], false, 0)
+		xr := crossRegion(append(rows, cnRows...))
+		if len(xr.Failures) != 0 {
+			t.Fatalf("crossRegion failed between clamped US and unclamped CN: %v", xr.Failures)
+		}
+	})
+
+	t.Run("assessContact clamped fails when nextAttemptAt is off by 3 s", func(t *testing.T) {
+		res, _ := c12Fixture(Regions[0], true, -3*time.Second)
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) == 0 {
+			t.Fatal("a 3 s short retry interval on a clamped attempt passed")
+		}
+	})
+
+	t.Run("assessContact unclamped fails when nextAttemptAt is off by 3 s", func(t *testing.T) {
+		res, _ := c12Fixture(Regions[0], false, -3*time.Second)
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) == 0 {
+			t.Fatal("a 3 s short retry interval on an unclamped attempt passed")
+		}
+	})
+
+	t.Run("assessSteppedContact clamped passes and unclamped off by 3 s fails", func(t *testing.T) {
+		// Clamped C04 attempt 1: finishedAt held at startedAt, cdr.EndedAt 3 s earlier.
+		f := c04Fixture(0)
+		start := f.cv.Attempts[0].StartedAt
+		cdrEnd := start.Add(-3 * time.Second)
+		f.cv.Attempts[0].FinishedAt = &start
+		f.cdrs[f.cv.Attempts[0].CallID.String()][0].EndedAt = cdrEnd
+		next := cdrEnd.Add(RetryIntervalSec * time.Second)
+		f.cv.AfterFirst.NextAttemptAt = &next
+		res := f.assess()
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) != 0 {
+			t.Fatalf("clamped C04 retry interval failed: %v", fs)
+		}
+
+		// Unclamped C04 attempt 1 with nextAttemptAt off by 3 s must fail.
+		bad := c04Fixture(0)
+		short := bad.cv.AfterFirst.NextAttemptAt.Add(-3 * time.Second)
+		bad.cv.AfterFirst.NextAttemptAt = &short
+		res = bad.assess()
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) == 0 {
+			t.Fatal("unclamped C04 with a 3 s short retry interval passed")
+		}
+	})
+
+	t.Run("assessListedMidRun clamped passes and unclamped off by 3 s fails", func(t *testing.T) {
+		// Clamped C10 attempt 1: finishedAt held at startedAt, cdr.EndedAt 3 s earlier.
+		f := c10Run2Fixture(0, false)
+		start := f.cv.Attempts[0].StartedAt
+		cdrEnd := start.Add(-3 * time.Second)
+		f.cv.Attempts[0].FinishedAt = &start
+		f.cdrs[f.cv.Attempts[0].CallID.String()][0].EndedAt = cdrEnd
+		next := cdrEnd.Add(RetryIntervalSec * time.Second)
+		f.cv.AfterFirst.NextAttemptAt = &next
+		f.cv.Listing.NextAttemptAt = next
+		res := f.assess()
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) != 0 {
+			t.Fatalf("clamped C10 retry interval failed: %v", fs)
+		}
+
+		// Unclamped C10 attempt 1 with nextAttemptAt off by 3 s must fail.
+		bad := c10Run2Fixture(0, false)
+		short := bad.cv.AfterFirst.NextAttemptAt.Add(-3 * time.Second)
+		bad.cv.AfterFirst.NextAttemptAt = &short
+		res = bad.assess()
+		if fs := verdictOf(t, res.Checks, res.Failures, key); len(fs) == 0 {
+			t.Fatal("unclamped C10 with a 3 s short retry interval passed")
+		}
+	})
+}
+
+// Issue #707: SwitchOffsetMs and SwitchClockTable measure the switch's offset
+// from the CDR's unclamped endedAt so an attempt whose finishedAt was held at
+// startedAt (#704) reports its real negative offset instead of understating it
+// toward zero.
+func TestSwitchOffsetReadsCDREndWhenFinishedAtIsClamped(t *testing.T) {
+	// C12 clamped: startedAt = t+100 ms, finishedAt = t+100 ms, dialog 402 at
+	// t+150 ms, cdr.EndedAt = t-2850 ms (switch 3000 ms behind simulator).
+	// Using finishedAt would report -50 ms instead of -3000 ms.
+	clamped, _ := c12Fixture(Regions[0], true, 0)
+	for i, a := range clamped.Attempts {
+		if a.SwitchOffsetMs == nil || *a.SwitchOffsetMs != -3000 {
+			t.Fatalf("clamped attempt %d SwitchOffsetMs = %v, want -3000", i+1, a.SwitchOffsetMs)
+		}
+	}
+	table := SwitchClockTable([]ScenarioResult{clamped})
+	if !strings.Contains(table, "| US | -3000 ms | -3000 ms | 2 |") {
+		t.Errorf("SwitchClockTable did not report the CDR-based -3000 ms span:\n%s", table)
+	}
+
+	// Stepped attempt (assessStep) with clamped finishedAt also reads cdr.EndedAt.
+	f := c04Fixture(0)
+	start := f.cv.Attempts[0].StartedAt
+	simEnd := f.dialogs[0].Final.SentAt
+	cdrEnd := simEnd.Add(-3 * time.Second)
+	f.cv.Attempts[0].FinishedAt = &start
+	f.cdrs[f.cv.Attempts[0].CallID.String()][0].EndedAt = cdrEnd
+	stepRes := f.assess()
+	if got := stepRes.Attempts[0].SwitchOffsetMs; got == nil || *got != -3000 {
+		t.Fatalf("clamped stepped attempt SwitchOffsetMs = %v, want -3000", got)
+	}
+
+	// Fallback when no CDR end is present: setSwitchOffset uses finishedAt.
+	fin := simEnd.Add(-1200 * time.Millisecond)
+	var ar AttemptResult
+	setSwitchOffset(&ar, api.CampaignAttempt{StartedAt: start, FinishedAt: &fin}, nil, &f.dialogs[0])
+	if ar.SwitchOffsetMs == nil || *ar.SwitchOffsetMs != -1200 {
+		t.Fatalf("fallback without CDR SwitchOffsetMs = %v, want -1200", ar.SwitchOffsetMs)
+	}
+}

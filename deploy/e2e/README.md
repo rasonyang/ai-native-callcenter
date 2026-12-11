@@ -344,15 +344,18 @@ sits at an offset that moves as the wall clock does: on one environment it ran
 0.25 s ahead right after `make e2e-up` and 6.5 s ahead five runs later. A check
 that ordered one clock against the other would pass or fail with the
 environment's age, so the suite anchors on the simulator, as above. The checks
-that must read switch time (that `nextAttemptAt` is the attempt's end plus the
+that must read switch time (that `nextAttemptAt` is the call's end plus the
 interval, that the retry did not start before `nextAttemptAt`, and the retry
 interval compared across countries and tabulated in `probes.md`) carry a
-`[switch time]` marker in their text. The report measures the offset for every
-attempt that has a dialog (`switchOffsetMs` in `report.json`, and the "Switch
-clock" table in `probes.md`: per country the smallest and largest offset; it
-includes the signalling latency). No tolerance is added for the offset or for
-a step of the wall clock: neither is bounded, so a fixed one would only move
-the failure later.
+`[switch time]` marker in their text. Because `finishedAt` is clamped to at
+least `startedAt` (#704), the campaign suite's retry-interval checks, `probes.md`
+retry interval column and switch-clock offset (`switchOffsetMs` in `report.json`,
+and the "Switch clock" table in `probes.md`: per country the smallest and
+largest offset over every attempt that has a dialog; it includes the signalling
+latency) read the call's unclamped `endedAt` from its CDR, falling back to
+`finishedAt` only when no CDR end is present (#707, #708). No tolerance is added
+for the offset or for a step of the wall clock: neither is bounded, so a fixed
+one would only move the failure later.
 
 ### Dial forms
 
@@ -743,9 +746,9 @@ What it asserts, and the clock each check reads (see "Clocks"):
 | --- | --- |
 | the attempt is `FINISHED`, outcome `NO_ANSWER`, hangup cause `RECOVERY_ON_TIMER_EXPIRE` | none (API fields) |
 | the contact, right after the attempt and at the end, has `attempts` 1, `systemFailures` 0, status `ACTIVE`, a `nextAttemptAt`, last outcome `NO_ANSWER`; the campaign is `RUNNING` and `WAITING_RETRY`; no second attempt | none |
-| `nextAttemptAt` minus the attempt's `finishedAt` is 7200 s, within 2 s (`retryTolerance`: both stamps come from the switch's event time and the dialer adds the interval exactly, so the slack covers the two being written apart; the same bound as every other interval check) | switch time (`[switch time]` in the check) |
+| `nextAttemptAt` minus the call's end (its CDR's unclamped `endedAt`, else `finishedAt`) is 7200 s, within 2 s (`retryTolerance`: both stamps come from the switch's event time and the dialer adds the interval exactly, so the slack covers the two being written apart; the same bound as every other interval check, #708) | switch time (`[switch time]` in the check) |
 | the CDR: one for the attempt, hangup cause `RECOVERY_ON_TIMER_EXPIRE`, no answer, no bill or bot time, the dialled string and the DID | none |
-| `tech.sipStatus` is 408; `tech.ringStartedAt` is present, an RFC 3339 UTC string with fractional seconds | none; `ringStartedAt`'s distance to `finishedAt` (both switch time) is printed, not asserted |
+| `tech.sipStatus` is 408; `tech.ringStartedAt` is present, an RFC 3339 UTC string with fractional seconds | none; `ringStartedAt`'s distance to the call's end (CDR `endedAt`, else `finishedAt`, both switch time) is printed, not asserted |
 | `ringSec` is within 1 s of the simulator's own reading of the ring, the final response's `afterInviteMs` minus the first provisional's (about 23 s; ringSec is truncated, so it may read up to a second under). Both numbers are printed, with the same interval as two wall-clock stamps | the simulator's monotonic clock for the reference; `ringSec` is the switch's own difference. Two processes' wall clocks are never compared (#565) |
 | the simulator saw exactly one INVITE for the number during the run, with the 180 and the 408 recorded, the 408 before the ring timeout, no CANCEL and no BYE, nothing unexpected | the simulator's record (`afterInviteMs`) |
 

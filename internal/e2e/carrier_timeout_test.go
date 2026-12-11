@@ -67,7 +67,7 @@ func carrierFixture() carrierTimeoutObservation {
 	tech := map[string]interface{}{"sipStatus": float64(408), "ringStartedAt": "2026-11-16T10:00:02.020Z"}
 	key := "+12025550191"
 	cdr := api.CDR{
-		CallID: callID, HangupCause: &cause, ToNumber: key, DID: &did, RingSec: 23, Status: api.CDRStatusNOANSWER, Tech: &tech,
+		CallID: callID, HangupCause: &cause, ToNumber: key, DID: &did, RingSec: 23, Status: api.CDRStatusNOANSWER, EndedAt: finished, Tech: &tech,
 	}
 	invite := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 	dlg := calleesim.DialogRecord{
@@ -143,7 +143,9 @@ func TestAssessCarrierTimeout(t *testing.T) {
 	}
 }
 
-// The interval is read on the switch's clock, so the check says so.
+// The interval is read on the switch's clock, so the check says so; when
+// finishedAt is clamped to startedAt (#704), the check reads the CDR's
+// unclamped endedAt (#708).
 func TestCarrierTimeoutIntervalIsMarkedSwitchTime(t *testing.T) {
 	o := carrierFixture()
 	n := o.Attempts[0].FinishedAt.Add(time.Minute)
@@ -156,6 +158,25 @@ func TestCarrierTimeoutIntervalIsMarkedSwitchTime(t *testing.T) {
 	}
 	if len(chk.Failures) == 0 {
 		t.Error("a 60 s interval passed")
+	}
+
+	// Clamped finishedAt: switch clock behind by more than the call lasts, so
+	// finishedAt is held at startedAt while cdr.EndedAt and nextAttemptAt keep
+	// the switch's unclamped end.
+	clamped := carrierFixture()
+	start := clamped.Attempts[0].StartedAt
+	cdrEnd := start.Add(-3 * time.Second)
+	clamped.Attempts[0].FinishedAt = &start
+	clamped.CampaignCDRs[0].EndedAt = cdrEnd
+	next := cdrEnd.Add(carrierTimeoutDefaultIntervalSec * time.Second)
+	clamped.AfterFirst.NextAttemptAt = &next
+	clamped.Contact.NextAttemptAt = &next
+	chk, m := assessCarrierTimeout(clamped)
+	if len(chk.Failures) != 0 {
+		t.Fatalf("clamped carrier-timeout fixture failed: %v", chk.Failures)
+	}
+	if m.IntervalSec != carrierTimeoutDefaultIntervalSec {
+		t.Errorf("IntervalSec = %v, want %d", m.IntervalSec, carrierTimeoutDefaultIntervalSec)
 	}
 }
 

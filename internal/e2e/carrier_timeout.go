@@ -125,13 +125,13 @@ type CarrierTimeoutMeasure struct {
 	RingSec       int     `json:"ringSec"`
 	SimRingMs     float64 `json:"simRingMs"`
 	SimRingWallMs float64 `json:"simRingWallMs"`
-	// IntervalSec is nextAttemptAt minus the attempt's finishedAt, both switch
-	// time.
+	// IntervalSec is nextAttemptAt minus the call's unclamped end (its CDR's
+	// endedAt, else finishedAt), both switch time.
 	IntervalSec float64 `json:"intervalSec"`
 	SIPStatus   *int    `json:"sipStatus,omitempty"`
 	// RingStartedAt is the CDR's tech.ringStartedAt as sent, and
-	// RingStartedToFinishedSec its distance to the attempt's finishedAt, both
-	// switch time. Reported, not asserted.
+	// RingStartedToFinishedSecs its distance to the call's end (CDR endedAt,
+	// else finishedAt), both switch time. Reported, not asserted.
 	RingStartedAt             string   `json:"ringStartedAt,omitempty"`
 	RingStartedToFinishedSecs *float64 `json:"ringStartedToFinishedSec,omitempty"`
 }
@@ -223,18 +223,25 @@ func assessCarrierTimeout(o carrierTimeoutObservation) (CheckList, CarrierTimeou
 		col.that(c.ct.NextAttemptAt != nil, "%s: nextAttemptAt is set", c.when)
 		col.that(deref(c.ct.LastOutcome) == "NO_ANSWER", "%s: the last outcome is NO_ANSWER (%s)", c.when, deref(c.ct.LastOutcome))
 	}
-	// nextAttemptAt and finishedAt are both stamped from the switch's event
-	// timestamps, so their difference reads one clock. The dialer adds the
-	// interval exactly; retryTolerance (2 s) covers the two stamps being
+	var mine []api.CDR
+	for _, c := range o.CampaignCDRs {
+		if c.CallID == att.CallID {
+			mine = append(mine, c)
+		}
+	}
+	// nextAttemptAt and the CDR's endedAt are both stamped from the switch's
+	// event timestamps (unlike finishedAt, which #704 clamps to at least
+	// startedAt), so their difference reads one clock (#708). The dialer adds
+	// the interval exactly; retryTolerance (2 s) covers the two stamps being
 	// written apart, as in every campaign check of the same kind.
-	if o.AfterFirst != nil && o.AfterFirst.NextAttemptAt != nil && att.FinishedAt != nil {
-		gap := o.AfterFirst.NextAttemptAt.Sub(*att.FinishedAt)
+	if end, has := callEndAt(mine, att.FinishedAt); o.AfterFirst != nil && o.AfterFirst.NextAttemptAt != nil && has {
+		gap := o.AfterFirst.NextAttemptAt.Sub(end)
 		m.IntervalSec = gap.Seconds()
 		want := carrierTimeoutDefaultIntervalSec * time.Second
 		col.that(absDuration(gap-want) <= retryTolerance,
-			"nextAttemptAt is the attempt's finishedAt + %d s, the NO_ANSWER interval (measured %s, tolerance %s)"+switchTime, carrierTimeoutDefaultIntervalSec, gap, retryTolerance)
+			"nextAttemptAt is the call's end + %d s, the NO_ANSWER interval (measured %s, tolerance %s)"+switchTime, carrierTimeoutDefaultIntervalSec, gap, retryTolerance)
 	} else {
-		col.that(false, "nextAttemptAt is the attempt's finishedAt + %d s, the NO_ANSWER interval (nextAttemptAt or finishedAt is missing)"+switchTime, carrierTimeoutDefaultIntervalSec)
+		col.that(false, "nextAttemptAt is the call's end + %d s, the NO_ANSWER interval (nextAttemptAt or call end is missing)"+switchTime, carrierTimeoutDefaultIntervalSec)
 	}
 	col.that(o.CampaignNow.Status == api.CampaignStatusRUNNING, "the campaign is still RUNNING (%s)", o.CampaignNow.Status)
 	col.that(o.CampaignNow.Activity != nil && *o.CampaignNow.Activity == api.CampaignActivityWAITINGRETRY,
@@ -268,12 +275,6 @@ func assessCarrierTimeout(o carrierTimeoutObservation) (CheckList, CarrierTimeou
 	}
 
 	// The CDR.
-	var mine []api.CDR
-	for _, c := range o.CampaignCDRs {
-		if c.CallID == att.CallID {
-			mine = append(mine, c)
-		}
-	}
 	col.that(len(o.CampaignCDRs) == 1 && len(mine) == 1, "the campaign has exactly one CDR, the attempt's (%d of %d)", len(mine), len(o.CampaignCDRs))
 	if len(mine) == 1 {
 		cdr := mine[0]
@@ -296,8 +297,8 @@ func assessCarrierTimeout(o carrierTimeoutObservation) (CheckList, CarrierTimeou
 			at, err := time.Parse(time.RFC3339Nano, raw)
 			col.that(err == nil && strings.HasSuffix(raw, "Z") && strings.Contains(raw, "."),
 				"tech.ringStartedAt is an RFC 3339 UTC timestamp with fractional seconds (%q)", raw)
-			if err == nil && att.FinishedAt != nil {
-				s := att.FinishedAt.Sub(at).Seconds()
+			if end, has := callEndAt(mine, att.FinishedAt); err == nil && has {
+				s := end.Sub(at).Seconds()
 				m.RingStartedToFinishedSecs = &s
 			}
 		}
@@ -432,7 +433,7 @@ func RunCarrierTimeout(ctx context.Context, cfg CampaignConfig) (*CarrierTimeout
 		var m CarrierTimeoutMeasure
 		chk, m = assessCarrierTimeout(obs)
 		run.rep.Measure = m
-		run.note("ringSec %d; simulator's ring (monotonic) %.0f ms, (wall) %.0f ms; nextAttemptAt - finishedAt %.1f s [switch time]; ringStartedAt %q",
+		run.note("ringSec %d; simulator's ring (monotonic) %.0f ms, (wall) %.0f ms; nextAttemptAt - end %.1f s [switch time]; ringStartedAt %q",
 			m.RingSec, m.SimRingMs, m.SimRingWallMs, m.IntervalSec, m.RingStartedAt)
 	}
 

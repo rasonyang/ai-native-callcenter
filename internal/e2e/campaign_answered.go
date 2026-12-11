@@ -97,13 +97,7 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 			col.That(af.NextAttemptAt == nil, "after the first attempt: no next attempt is scheduled")
 		} else {
 			col.That(af.Status == api.CampaignContactStatus("ACTIVE"), "after the first attempt: the contact is ACTIVE, due for a retry (%s)", af.Status)
-			measured, ok := "none", false
-			if len(cv.Attempts) > 0 && af.NextAttemptAt != nil && cv.Attempts[0].FinishedAt != nil {
-				gap := af.NextAttemptAt.Sub(*cv.Attempts[0].FinishedAt)
-				measured = gap.String()
-				ok = absDuration(gap-RetryIntervalSec*time.Second) <= retryTolerance
-			}
-			col.That(ok, "after the first attempt: nextAttemptAt is its end + %d s, the policy's interval (measured %s)"+switchTime, RetryIntervalSec, measured)
+			assessRetryInterval(&col, af, cv.Attempts, cdrs)
 		}
 	}
 
@@ -256,7 +250,7 @@ func assessStep(rv RegionView, cs Case, i int, a api.CampaignAttempt, key string
 
 	col.That(dlg != nil, "%sthe simulator recorded the attempt's INVITE", pre)
 	if dlg != nil {
-		setSwitchOffset(&ar, a, dlg)
+		setSwitchOffset(&ar, a, cdrs, dlg)
 		assessStepDialog(&col, pre, rv, st, a, dlg, next, &ar)
 	}
 	ar.Checks, ar.Failures = nonNil(col.checks), nonNil(col.failures)
@@ -469,13 +463,7 @@ func assessListedMidRun(rv RegionView, cv ContactView, key string, dialogs, cont
 		col.That(af.Attempts == 1 && af.SystemFailures == 0,
 			"after the first attempt: attempts = 1 and system_failures = 0 (%d, %d)", af.Attempts, af.SystemFailures)
 		col.That(af.Status == api.CampaignContactStatus("ACTIVE"), "after the first attempt: the contact is ACTIVE, due for a retry (%s)", af.Status)
-		measured, ok := "none", false
-		if len(cv.Attempts) > 0 && af.NextAttemptAt != nil && cv.Attempts[0].FinishedAt != nil {
-			gap := af.NextAttemptAt.Sub(*cv.Attempts[0].FinishedAt)
-			measured = gap.String()
-			ok = absDuration(gap-RetryIntervalSec*time.Second) <= retryTolerance
-		}
-		col.That(ok, "after the first attempt: nextAttemptAt is its end + %d s, the policy's interval (measured %s)"+switchTime, RetryIntervalSec, measured)
+		assessRetryInterval(&col, af, cv.Attempts, cdrs)
 	}
 	if ct := cv.Contact; ct != nil {
 		col.That(ct.Status == api.CampaignContactStatus("DNC"), "at the end: the contact is DNC (%s)", ct.Status)

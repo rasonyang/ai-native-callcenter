@@ -26,19 +26,21 @@ const retryTolerance = 2 * time.Second
 // slack, since a retry is at least a minute away: see inviteWindow.
 const inviteSlack = time.Second
 
-// switchTime marks a check that reads the switch's clock: an attempt's
-// finishedAt and the contact's nextAttemptAt are stamped from the switch's
-// event timestamps. That clock follows the kernel's monotonic clock and does
-// not step, while the host's wall clock does (on Colima the VM's is stepped
-// every 10 s), so the two part ways (issues #504, #506). Every other
-// check anchors on the simulator. A duration or an order between two of its
-// events (C07's ring, C04's INVITE gap, C10's control) is read on its
-// monotonic clock (clocks.go, issue #515); C10's listing is held to the
-// callee's response by what the driver had read, not by a clock; the rest
-// compare the simulator's wall clock with the driver's or the dialer's, which
-// it shares, with a margin of a second or more. No tolerance is added for the
-// offset: it is not bounded, so a fixed one would only make the failure come
-// later.
+// switchTime marks a check that reads the switch's clock: a call's CDR endedAt
+// and the contact's nextAttemptAt are stamped from the switch's event
+// timestamps (since #704 an attempt's finishedAt is clamped to at least
+// startedAt, the application's clock, so the checks read the CDR's unclamped
+// endedAt when one exists; issues #707, #708). That clock follows the kernel's
+// monotonic clock and does not step, while the host's wall clock does (on
+// Colima the VM's is stepped every 10 s), so the two part ways (issues #504,
+// #506). Every other check anchors on the simulator. A duration or an order
+// between two of its events (C07's ring, C04's INVITE gap, C10's control) is
+// read on its monotonic clock (clocks.go, issue #515); C10's listing is held
+// to the callee's response by what the driver had read, not by a clock; the
+// rest compare the simulator's wall clock with the driver's or the dialer's,
+// which it shares, with a margin of a second or more. No tolerance is added
+// for the offset: it is not bounded, so a fixed one would only make the
+// failure come later.
 const switchTime = " [switch time]"
 
 // simDialogEnd is the simulator's end of a dialog on the host clock: the end of
@@ -56,11 +58,55 @@ func simDialogEnd(d *calleesim.DialogRecord) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// setSwitchOffset records the attempt's measured switch-clock offset: its
-// finishedAt (switch time) minus the end of its dialog (simulator time).
-func setSwitchOffset(ar *AttemptResult, a api.CampaignAttempt, d *calleesim.DialogRecord) {
-	if end, ok := simDialogEnd(d); ok && a.FinishedAt != nil {
-		ms := float64(a.FinishedAt.Sub(end).Milliseconds())
+// callEndAt returns the call's unclamped end timestamp: the CDR's endedAt when
+// the attempt has a single CDR with one, else the attempt's finishedAt.
+//
+// Since #704 the store clamps campaign_attempts.finished_at to at least
+// started_at (the application's clock), while the CDR's endedAt is never
+// clamped and is the exact timestamp campaign.Settle adds the retry interval
+// to. For a switch-ended call cdr.EndedAt is the switch's event timestamp; for
+// a placement-failure CDR (tech.isPlacementFailure) or a dialer-only finish it
+// is the application's clock, which is still what settlement used (a placement
+// failure has no switch dialog, and every dialled attempt separately asserts
+// exactly one CDR). Falling back to finishedAt also covers fixtures that omit
+// EndedAt (#707, #708).
+func callEndAt(cdrs []api.CDR, finishedAt *time.Time) (time.Time, bool) {
+	if len(cdrs) == 1 && !cdrs[0].EndedAt.IsZero() {
+		return cdrs[0].EndedAt, true
+	}
+	if finishedAt != nil {
+		return *finishedAt, true
+	}
+	return time.Time{}, false
+}
+
+// assessRetryInterval checks that the contact's nextAttemptAt is the first
+// attempt's unclamped end plus the policy's retry interval.
+func assessRetryInterval(col *Checks, af *api.CampaignContact, attempts []api.CampaignAttempt, cdrs map[string][]api.CDR) {
+	measured, ok := "none", false
+	if len(attempts) > 0 && af.NextAttemptAt != nil {
+		first := attempts[0]
+		if end, has := callEndAt(cdrs[first.CallID.String()], first.FinishedAt); has {
+			gap := af.NextAttemptAt.Sub(end)
+			measured = gap.String()
+			ok = absDuration(gap-RetryIntervalSec*time.Second) <= retryTolerance
+		}
+	}
+	col.That(ok, "after the first attempt: nextAttemptAt is its end + %d s, the policy's interval (measured %s)"+switchTime, RetryIntervalSec, measured)
+}
+
+// setSwitchOffset records the attempt's measured switch-clock offset: the
+// call's end (its CDR's endedAt, else finishedAt) minus the end of its dialog
+// (simulator time). Reading the CDR's endedAt avoids the #704 clamp that holds
+// finishedAt at startedAt on a call that ends sooner than the switch's clock is
+// behind (#707). Note: a placement-failure CDR stamps EndedAt on the
+// application's clock rather than the switch's, though such a failure normally
+// has no dialog.
+func setSwitchOffset(ar *AttemptResult, a api.CampaignAttempt, cdrs []api.CDR, d *calleesim.DialogRecord) {
+	end, hasSim := simDialogEnd(d)
+	swEnd, hasSw := callEndAt(cdrs, a.FinishedAt)
+	if hasSim && hasSw {
+		ms := float64(swEnd.Sub(end).Milliseconds())
 		ar.SwitchOffsetMs = &ms
 	}
 }
@@ -192,7 +238,7 @@ type AttemptResult struct {
 	Outcome     string    `json:"outcome"`
 	HangupCause string    `json:"hangupCause"`
 	StartedAt   time.Time `json:"startedAt"`
-	// FinishedAt is switch time.
+	// FinishedAt is switch time, clamped to at least StartedAt (#704).
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Source     string     `json:"source"`
 	CDRs       []api.CDR  `json:"cdrs"`
@@ -216,11 +262,12 @@ type AttemptResult struct {
 	// attempt started. Reported, never asserted beyond "not early".
 	RetryLatenessMs *float64 `json:"retryLatenessMs,omitempty"`
 	// SwitchOffsetMs is the measured offset of the switch's clock from the
-	// host's: the attempt's finishedAt (switch time) minus the end of its
-	// dialog as the simulator saw it (host time). It includes the signalling
-	// latency between the two events, added when the callee ended the dialog
-	// and subtracted when the switch did (its BYE or CANCEL); it is set for an
-	// attempt that has a dialog and a finish.
+	// host's: the call's switch-stamped end (the CDR's endedAt, else the
+	// attempt's finishedAt) minus the end of its dialog as the simulator saw
+	// it (host time). It includes the signalling latency between the two
+	// events, added when the callee ended the dialog and subtracted when the
+	// switch did (its BYE or CANCEL); it is set for an attempt that has a
+	// dialog and an end.
 	SwitchOffsetMs *float64 `json:"switchOffsetMs,omitempty"`
 	// InviteGapMs is the time from the previous attempt's INVITE to this
 	// one's on the simulator's monotonic clock, asserted only to be not
@@ -538,15 +585,7 @@ func assessContact(rv RegionView, cv ContactView, key string, dialogs []calleesi
 			"after the first attempt: attempts = %d and system_failures = %d (%d, %d)", wa, ws, af.Attempts, af.SystemFailures)
 		if retried {
 			col.That(af.Status == api.CampaignContactStatus("ACTIVE"), "after the first attempt: the contact is ACTIVE, due for a retry (%s)", af.Status)
-			first := cv.Attempts[0]
-			measured := "none"
-			ok := false
-			if af.NextAttemptAt != nil && first.FinishedAt != nil {
-				gap := af.NextAttemptAt.Sub(*first.FinishedAt)
-				measured = gap.String()
-				ok = absDuration(gap-RetryIntervalSec*time.Second) <= retryTolerance
-			}
-			col.That(ok, "after the first attempt: nextAttemptAt is its end + %d s, the policy's interval (measured %s)"+switchTime, RetryIntervalSec, measured)
+			assessRetryInterval(&col, af, cv.Attempts, cdrs)
 		} else {
 			col.That(string(af.Status) == design.TerminalStatus, "after the first attempt: the contact is %s (%s)", design.TerminalStatus, af.Status)
 			col.That(af.NextAttemptAt == nil, "after the first attempt: no next attempt is scheduled")
@@ -645,7 +684,7 @@ func assessAttempt(rv RegionView, cs Case, i int, a api.CampaignAttempt, key, ex
 		col.That(dlg != nil, "%sthe simulator recorded the attempt's INVITE", pre)
 	}
 	if dlg != nil {
-		setSwitchOffset(&ar, a, dlg)
+		setSwitchOffset(&ar, a, cdrs, dlg)
 		assessDialog(&col, pre, rv, cs, a, dlg, next, &ar)
 	}
 	ar.Checks, ar.Failures = nonNil(col.checks), nonNil(col.failures)
@@ -798,9 +837,11 @@ func probeRows(results []ScenarioResult, cases []Case) []ProbeRow {
 				default:
 					row.Budget = Budget(fmt.Sprintf("attempts %d, system %d", af.Attempts, af.SystemFailures))
 				}
-				if af.NextAttemptAt != nil && a.FinishedAt != nil {
-					sec := af.NextAttemptAt.Sub(*a.FinishedAt).Seconds()
-					row.RetryIntervalSec = &sec
+				if af.NextAttemptAt != nil {
+					if end, has := callEndAt(a.CDRs, a.FinishedAt); has {
+						sec := af.NextAttemptAt.Sub(end).Seconds()
+						row.RetryIntervalSec = &sec
+					}
 				}
 			}
 		}
@@ -897,7 +938,7 @@ func SwitchClockTable(results []ScenarioResult) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("\n### Switch clock (an attempt's finishedAt minus the end of its dialog on the simulator; includes signalling latency)\n\n")
+	b.WriteString("\n### Switch clock (the CDR's endedAt minus the end of its dialog on the simulator; includes signalling latency)\n\n")
 	b.WriteString("Checks marked [switch time] read the switch's clock. C04's INVITE gap, C07's ring and C10's control read the simulator's monotonic clock, and C10's listing is held to the callee's response by what the driver had read; every other check reads the simulator's and the driver's wall clock, which they share.\n\n")
 	b.WriteString("| region | min offset | max offset | attempts |\n|---|---|---|---|\n")
 	for _, region := range order {
