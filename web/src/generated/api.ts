@@ -6548,6 +6548,15 @@ export interface operations {
                     "application/json": components["schemas"]["ContactList"];
                 };
             };
+            /** @description A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["InternalError"];
         };
@@ -6683,6 +6692,15 @@ export interface operations {
                     "application/json": components["schemas"]["DncNumberList"];
                 };
             };
+            /** @description A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             422: components["responses"]["UnprocessableEntity"];
@@ -6776,6 +6794,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestNumberList"];
+                };
+            };
+            /** @description A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -7587,6 +7614,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebhookDeliveryList"];
+                };
+            };
+            /** @description A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` outside its bounds, or a value that cannot be read as its type (a `subscriptionId` that is not a UUID). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];

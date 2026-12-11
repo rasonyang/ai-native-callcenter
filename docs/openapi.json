@@ -6099,6 +6099,16 @@
               }
             }
           },
+          "400": {
+            "description": "A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6391,6 +6401,16 @@
               }
             }
           },
+          "400": {
+            "description": "A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6589,6 +6609,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestNumberList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` or `offset` outside its bounds, or a value that cannot be read as its type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -8521,6 +8551,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WebhookDeliveryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter value its schema does not allow. Code VALIDATION_FAILED, params.field naming the parameter: a `limit` outside its bounds, or a value that cannot be read as its type (a `subscriptionId` that is not a UUID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
