@@ -919,7 +919,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 				wall.onTurnDone(event.Turn, event.IsInterrupted, runtime)
 				// After the claim watch and the wall: both note a tool-call turn
-				// as one whose reply is a tool's, which a quiet close undoes.
+				// as one whose reply is a tool's, which a quiet close undoes,
+				// one followed by the phase's line included (#797).
 				isCut := event.IsInterrupted || bargedTurn == event.Turn
 				spoke := event.HasAudio || isCut
 				isQuiet, refusals := o.closeToolBatch(&batch, spoke, event.soFar.text, session, runtime,
@@ -1168,6 +1169,16 @@ const hangupCauseMediaOrProvider = "MEDIA_OR_PROVIDER_FAILURE"
 // wait for every call's answer, it would go out while one was still owed.
 // closeToolBatch says it once the response is over and every call answered.
 //
+// On an engine that puts a mid-call line's direction in the conversation
+// (Profile.NeedsDirectedLineInConversation, qwen) and can answer without a
+// turn, the answers of such a batch wait for it too (#797, isHeldForLine):
+// the move's, and every later one while the line is still owed. Answered the
+// ordinary way, each asked for a turn that the line then cancelled, and a few
+// words of that turn could reach the caller ahead of the line. closeToolBatch
+// sends them without a turn and then asks for the line, which is the turn that
+// follows them. An answer that has already asked for a turn, or an armed
+// ending, keeps the batch on the ordinary way.
+//
 // The answer is the other thing that can wait for the batch. In a flow with a
 // phase where the caller speaks next (Node.IsCallerNext), a slot tool's answer
 // that succeeded is held on the batch (isAnswerHeld) rather than sent, because
@@ -1307,8 +1318,16 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		if isRefusalHeld {
 			batch.held = append(batch.held, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
 				output: output, isGuardRefusal: true})
+			batch.isHeldForLine = batch.isHeldForLine || batch.lineOwedIn != ""
 			log.Debug("a refused hangup's answer waits for the end of the response",
 				"node", runtime.Engine().NodeID())
+			return
+		}
+		if o.isHeldForLine(batch, session, actions) {
+			batch.held = append(batch.held, heldAnswer{id: event.ToolCallID, tool: event.ToolName, output: output})
+			batch.isHeldForLine = true
+			log.Debug("an answer of a batch that owes the phase's line waits for the end of the response",
+				"tool", event.ToolName, "node", runtime.Engine().NodeID(), "lineOwedIn", batch.lineOwedIn)
 			return
 		}
 		if o.isAnswerHeld(isSlotTool, output, batch, session, runtime, actions) {
@@ -1445,7 +1464,8 @@ func (o *Orchestrator) answerWithoutATurn(id, tool, output string, session *Sess
 //   - no answer of the batch has asked for a turn already: one that did covers
 //     the rest;
 //   - nothing is armed and no phase line is owed by this move: those need the
-//     turn the answer asks for.
+//     turn the answer asks for, or, where the line's own turn follows the
+//     answers, hold them for it (isHeldForLine, asked first).
 func (o *Orchestrator) isAnswerHeld(isSlotTool bool, output string, batch *toolBatch,
 	session *Session, runtime *flow.Runtime, actions *callActions) bool {
 
@@ -1458,15 +1478,48 @@ func (o *Orchestrator) isAnswerHeld(isSlotTool bool, output string, batch *toolB
 		!actions.isArmed()
 }
 
+// isHeldForLine reports whether a tool call's answer is held back until its
+// response ends because the batch owes a phase's line (#797): this call or an
+// earlier one of the batch moved the call into a phase it goes on from, with
+// a line of its own (toolBatch.lineOwedIn). Any answer, whatever the tool and
+// whatever its result: the line's turn is the one that follows them, as it
+// was when the turn an answer asked for was cancelled for the line.
+// closeToolBatch sends them without a turn, then asks for the line, if the
+// line is still owed then; otherwise the ordinary way.
+//
+// Only where the line is asked for with its direction in the conversation as a
+// caller message (answersAheadOfLine). Not when an answer of the batch has
+// already asked for a turn (the rest ride on it, and the line pre-empts it,
+// as before) or an ending is armed (an armed ending keeps its path).
+func (o *Orchestrator) isHeldForLine(batch *toolBatch, session *Session, actions *callActions) bool {
+	return batch.lineOwedIn != "" &&
+		!batch.isTurnAsked &&
+		!actions.isArmed() &&
+		o.answersAheadOfLine(session)
+}
+
+// answersAheadOfLine reports whether the answers of a batch that owes a
+// phase's line go without a turn ahead of the line (#797): on a model that can
+// answer without one, and a profile that puts a mid-call line's direction in
+// the conversation as a caller message (NeedsDirectedLineInConversation). The
+// line's turn is then made with the results in view and the direction as the
+// last caller message. With the per-response override alone a line after a
+// quiet result was said 0 of 3 (qwen-findings W-Q1), so a profile without the
+// trait keeps the result's own turn, which the line cancels.
+func (o *Orchestrator) answersAheadOfLine(session *Session) bool {
+	return o.cfg.Profile.NeedsDirectedLineInConversation && session.CanAnswerQuietly()
+}
+
 // isRefusalHeld reports whether the answer guard's refusal of a hangup (#484)
 // is held back until its response ends, to be sent without asking for a turn
 // if the batch can go quiet (closeToolBatch, #555). As for a slot tool's
 // answer (isAnswerHeld): only on a model that can answer quietly, with no
-// answer of the batch that asked for a turn already, no phase line owed and
-// nothing armed. Otherwise it goes out at once, the ordinary way.
+// answer of the batch that asked for a turn already and nothing armed, and no
+// phase line owed, unless the line's turn follows the batch's answers
+// (answersAheadOfLine, #797). Otherwise it goes out at once, the ordinary way.
 func (o *Orchestrator) isRefusalHeld(batch *toolBatch, session *Session, actions *callActions) bool {
 	return !batch.isTurnAsked &&
-		batch.lineOwedIn == "" &&
+		(batch.lineOwedIn == "" || o.answersAheadOfLine(session)) &&
 		session.CanAnswerQuietly() &&
 		!actions.isArmed()
 }
@@ -1693,8 +1746,14 @@ type toolBatch struct {
 	// (answerToolCall). Empty is no line owed.
 	lineOwedIn string
 	// held are the answers kept back so far, in the order the calls came
-	// (isAnswerHeld). Empty once an answer has asked for a turn.
+	// (isAnswerHeld, isRefusalHeld, isHeldForLine). Empty once an answer has
+	// asked for a turn.
 	held []heldAnswer
+	// isHeldForLine says an answer was held because the batch owed a phase's
+	// line (isHeldForLine, #797); before #797 it went out at once, asking for a
+	// turn. Such a batch goes without a turn only if the line follows it; when
+	// a later move took the line back, it goes the ordinary way, as it did then.
+	isHeldForLine bool
 	// isTurnAsked says an answer of this batch has gone out with a request for
 	// a turn (answerNow): the batch is answered the ordinary way.
 	isTurnAsked bool
@@ -1722,14 +1781,30 @@ type heldAnswer struct {
 // tool (the time limit), said its own phase's line on the way, and owes
 // nothing more.
 //
-// The held answers go out one of two ways, decided once for the batch. Quietly
-// (Session.AnswerToolQuietly) when the response spoke (spoke: audio queued, or
-// the caller cut it), the batch ended in a phase where the caller speaks next,
-// and nothing is owed to the caller: no line, no armed ending, no answer of
-// the batch that asked for a turn. The caller's reply, or their silence, is
-// the next turn. Otherwise the ordinary way, as if they had gone out at the
-// call: the first asks for the turn, the rest ride on it. Either way they go
-// before the phase's line, which pre-empts.
+// The held answers go out one of three ways, decided once for the batch.
+//
+//   - Quietly, then the line (#797), when answers were held for a phase's line
+//     (isHeldForLine) and the line is still owed in the phase the call is in,
+//     with no answer of the batch that asked for a turn, nothing armed, and a
+//     session that can still say a line (not sealed, not closed). The line's
+//     turn follows the results; whether the response spoke does not matter.
+//     The answers go first, so the line's turn is made with them in view.
+//   - Quietly (Session.AnswerToolQuietly) when the response spoke (spoke:
+//     audio queued, or the caller cut it), the batch ended in a phase where the
+//     caller speaks next, and nothing is owed to the caller: no line, no armed
+//     ending, no answer of the batch that asked for a turn or was held for a
+//     line a later move took back. The caller's reply, or their silence, is the
+//     next turn.
+//   - Otherwise the ordinary way, as if they had gone out at the call: the first
+//     asks for the turn, the rest ride on it, ahead of a line still owed, which
+//     pre-empts that turn.
+//
+// A line that cannot be asked for after the answers went quietly (its request
+// failed on the way to the provider: the pre-checks leave nothing else) leaves
+// no turn owed. The silence after the response is watched all the same: its
+// own end armed the dead-air watch, and the failure arms it again from now
+// (Session.watchAfterNothingPlayed, #798), so the caller is not left on a line
+// nobody watches.
 //
 // The answer guard's refusal of a hangup (#484) is held under the same rules
 // and goes quietly whenever they allow, whatever the response's words (words,
@@ -1746,6 +1821,17 @@ type heldAnswer struct {
 // accounted for as one that made a tool call), and how many of them were
 // refusals, so that it can tell the guard (answerGuard.
 // onRefusalAnsweredQuietly).
+//
+// A quiet close followed by the line reports isQuiet too, and no refusals.
+// isQuiet, because the turn that follows is the line's, not a reply to the
+// results: before #797 the result's own turn came first and was cancelled for
+// the line, which took the same skip back (an interrupted turn, flow.Engine.
+// OnBotTurnDone; the claim watch's turn after the tool call), so the line's turn
+// and the caller's reply after it are counted and judged as they were. No
+// refusals, because the anything-else cue is owed to a dead air after the
+// response's answer, and here the line is the last thing the caller hears (its
+// TURN_DONE drops the cue anyway, answerGuard.onTurnDone); a refusal held over
+// a line went the ordinary way before, and owed no cue either.
 func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string, session *Session,
 	runtime *flow.Runtime, actions *callActions, recorder *callRecorder,
 	log *slog.Logger) (isQuiet bool, refusals int) {
@@ -1763,44 +1849,68 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string
 		actions.endOnceHeard()
 		return true, 0
 	}
+	node := runtime.Engine().NodeID()
 	lineOwedIn := batch.lineOwedIn
+	isLineDue := lineOwedIn != "" && lineOwedIn == node
 	for _, answer := range batch.held {
 		if answer.isGuardRefusal {
 			refusals++
 		}
 	}
 	hasSlotAnswers := len(batch.held) > refusals
-	isQuiet = len(batch.held) > 0 && !batch.isTurnAsked && spoke &&
+	isLineNext := isLineDue && batch.isHeldForLine && !batch.isTurnAsked && !actions.isArmed() &&
+		!session.isSealedNow() && !session.isClosed()
+	isQuiet = isLineNext || (len(batch.held) > 0 && !batch.isTurnAsked && !batch.isHeldForLine && spoke &&
 		lineOwedIn == "" && !actions.isArmed() &&
-		(!hasSlotAnswers || runtime.Engine().IsCallerNext())
+		(!hasSlotAnswers || runtime.Engine().IsCallerNext()))
 	if refusals > 0 {
 		log.Info("the response whose hangup was refused has ended",
 			"endsInQuestion", endsInQuestion(words), "isQuiet", isQuiet,
-			"node", runtime.Engine().NodeID())
+			"node", node)
 	}
-	if isQuiet {
-		held := batch.held
+	switch {
+	case isLineNext:
+		log.Info("the batch's last move owes the phase's line; "+
+			"tool results sent without asking for a turn, then the phase's line",
+			"tools", len(batch.held), "refusals", refusals, "node", node)
+		o.answerHeldQuietly(batch.held, session, runtime, recorder, log)
+	case isQuiet:
 		log.Info("the response answered the caller and the caller speaks next; "+
 			"tool results sent without asking for a turn",
-			"tools", len(held), "refusals", refusals, "node", runtime.Engine().NodeID())
-		for _, answer := range held {
-			output := answer.output
-			if answer.isGuardRefusal {
-				output = runtime.RefuseWhileAnswering(answer.tool, false)
-				recorder.toolResult(answer.tool, output, "")
-			}
-			if err := session.AnswerToolQuietly(answer.id, output); err != nil {
-				log.Warn("could not answer a tool call quietly", "tool", answer.tool, "error", err)
-			}
-		}
-	} else {
+			"tools", len(batch.held), "refusals", refusals, "node", node)
+		o.answerHeldQuietly(batch.held, session, runtime, recorder, log)
+	default:
 		o.releaseHeld(batch, session, recorder, log)
 	}
 	*batch = toolBatch{}
-	if lineOwedIn != "" && lineOwedIn == runtime.Engine().NodeID() {
-		o.sayPhaseLine(session, runtime, actions, log)
+	if isLineDue && !o.sayPhaseLine(session, runtime, actions, log) && isLineNext {
+		log.Warn("the phase's line could not be asked for after the batch's results went without a turn; "+
+			"nothing is owed, and the silence after the response is watched", "node", node)
+		session.watchAfterNothingPlayed("phase line not asked")
+	}
+	if isLineNext {
+		return true, 0
 	}
 	return isQuiet, refusals
+}
+
+// answerHeldQuietly sends a batch's held answers without asking for a turn, in
+// the order the calls came. A held refusal of a hangup carries the text for a
+// refusal read with the caller's next words (flow.Runtime.
+// RefuseWhileAnswering), and its line is written to the transcript now.
+func (o *Orchestrator) answerHeldQuietly(held []heldAnswer, session *Session, runtime *flow.Runtime,
+	recorder *callRecorder, log *slog.Logger) {
+
+	for _, answer := range held {
+		output := answer.output
+		if answer.isGuardRefusal {
+			output = runtime.RefuseWhileAnswering(answer.tool, false)
+			recorder.toolResult(answer.tool, output, "")
+		}
+		if err := session.AnswerToolQuietly(answer.id, output); err != nil {
+			log.Warn("could not answer a tool call quietly", "tool", answer.tool, "error", err)
+		}
+	}
 }
 
 // enterPhase re-pins the standing instructions for the phase the call has just
