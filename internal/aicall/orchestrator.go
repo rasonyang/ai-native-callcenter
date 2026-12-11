@@ -1802,9 +1802,8 @@ type heldAnswer struct {
 // A line that cannot be asked for after the answers went quietly (its request
 // failed on the way to the provider: the pre-checks leave nothing else) leaves
 // no turn owed. The silence after the response is watched all the same: its
-// own end armed the dead-air watch, and the failure arms it again from now
-// (Session.watchAfterNothingPlayed, #798), so the caller is not left on a line
-// nobody watches.
+// own end armed the dead-air watch, audio or none, and nothing on this path
+// makes that watch stale, so the caller is not left on a line nobody watches.
 //
 // The answer guard's refusal of a hangup (#484) is held under the same rules
 // and goes quietly whenever they allow, whatever the response's words (words,
@@ -1886,7 +1885,6 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string
 	if isLineDue && !o.sayPhaseLine(session, runtime, actions, log) && isLineNext {
 		log.Warn("the phase's line could not be asked for after the batch's results went without a turn; "+
 			"nothing is owed, and the silence after the response is watched", "node", node)
-		session.watchAfterNothingPlayed("phase line not asked")
 	}
 	if isLineNext {
 		return true, 0
