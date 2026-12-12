@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -176,6 +177,27 @@ func TestSynchronousDialErrorsFinishTheAttemptAsTheDesignSays(t *testing.T) {
 	if forNotReady != 1 || r.placer.placedTo(cts[3].Number) != 1 {
 		t.Errorf("not-ready contact: %d attempt rows, %d placements; want 1 each (the void left no row)",
 			forNotReady, r.placer.placedTo(cts[3].Number))
+	}
+}
+
+// A dial error longer than the cause column keeps is cut on a character, not
+// a byte: half a multi-byte character is not UTF-8, the database refuses the
+// row, and the attempt is never finished.
+func TestALongNonASCIIDialErrorIsCutOnACharacter(t *testing.T) {
+	r := newRig(t, opts{})
+	c := r.newCampaign("Long error", func(s *camSpec) { s.max = 1 })
+	cts := r.importContacts(c, numbers("6", 1))
+	// 67 three-byte characters: the 200-byte cut lands inside the 67th.
+	r.placer.fail = func(outbound.AIDialRequest) error { return errors.New(strings.Repeat("线", 67)) }
+	r.start(c)
+
+	if ct := r.contactOf(c, cts[0].Number); ct.LastOutcome != campaign.OutcomeOriginateFailed {
+		t.Fatalf("outcome %s, want %s: the attempt was not finished", ct.LastOutcome, campaign.OutcomeOriginateFailed)
+	}
+	for _, a := range r.attempts(c) {
+		if a.HangupCause != strings.Repeat("线", 66) {
+			t.Errorf("cause = %q, want the error text cut to 66 whole characters", a.HangupCause)
+		}
 	}
 }
 
