@@ -36,9 +36,12 @@ func noteSubject(ctx context.Context, ac AuthContext) {
 // the method, the route pattern rather than the path (so ids and numbers stay
 // out of the log), the status, how long it took, the bytes written, the
 // request id and the credential. It never reads a body, a query string or a
-// header other than the request id, which is bounded (see loggedRequestID).
-// A 5xx or a request slower than AICC_HTTP_SLOW_REQUEST is INFO, everything
-// else DEBUG.
+// header other than the request id, which is bounded (see loggedRequestID),
+// and the method is bounded too (see loggedMethod). A 5xx, a handler that cut
+// the connection, or a request slower than AICC_HTTP_SLOW_REQUEST is INFO,
+// everything else DEBUG. A cut is INFO because the line is the only record of
+// it that names the route and the request id: the export that cut a download
+// logs its own error without them.
 //
 // /events is left out: it is a stream that lasts as long as the tab, and a
 // line written when it ends says nothing about when it was opened.
@@ -65,7 +68,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 				status = http.StatusOK // nothing was written: net/http answers 200
 			}
 			level := slog.LevelDebug
-			if status >= http.StatusInternalServerError || elapsed >= s.slowRequest() {
+			if status >= http.StatusInternalServerError || aborted || elapsed >= s.slowRequest() {
 				level = slog.LevelInfo
 			}
 			logger := s.requestLogger
@@ -77,7 +80,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 				return
 			}
 			attrs := []slog.Attr{
-				slog.String("method", r.Method),
+				slog.String("method", loggedMethod(r.Method)),
 				slog.String("route", matchedRoute(r)),
 				slog.Int("status", status),
 				slog.Int64("durationMs", elapsed.Milliseconds()),
@@ -119,6 +122,20 @@ func loggedRequestID(id string) string {
 		}
 	}
 	return id
+}
+
+// loggedMethod is the method as the line carries it. net/http takes any token
+// as a method, up to its header limit of about a megabyte, and chi answers one
+// it does not know with a 405 after this log has seen it, so only the standard
+// methods are written as sent; any other is replaced with a marker, like an
+// oversized request id.
+func loggedMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "(not logged: " + strconv.Itoa(len(method)) + " bytes)"
 }
 
 // slowRequest is the duration past which a request is logged at INFO.

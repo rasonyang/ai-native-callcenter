@@ -209,8 +209,10 @@ func (s *Server) router() chi.Router {
 	r.Use(middleware.RequestID)
 	// middleware.RealIP is deliberately not used: it trusts client-supplied
 	// forwarding headers. Deployments behind a proxy configure it there.
-	// The request log sits outside Recoverer, so a panic is logged as the 500
-	// it was answered with.
+	// The request log sits outside Recoverer, so it logs the status Recoverer
+	// leaves: the 500 it answers a panic with, unless the handler had already
+	// written a status before it panicked. A later 500 cannot replace that
+	// status, so the client got it and the line keeps it.
 	r.Use(s.requestLog)
 	r.Use(middleware.Recoverer)
 

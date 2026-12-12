@@ -584,6 +584,11 @@ func Load() (Config, error) {
 		agentMaxCall = DefaultAgentMaxCallDuration
 	}
 	slowRequest, isSlowRequestSet, slowRequestErr := envDurationIfSet("AICC_HTTP_SLOW_REQUEST")
+	if slowRequestErr != nil {
+		// envDurationIfSet's message suggests 0, which this setting refuses.
+		slowRequestErr = fmt.Errorf("AICC_HTTP_SLOW_REQUEST=%q is not a duration; use a Go duration from %s to %s, such as 1s",
+			os.Getenv("AICC_HTTP_SLOW_REQUEST"), MinHTTPSlowRequest, MaxHTTPSlowRequest)
+	}
 	if !isSlowRequestSet {
 		slowRequest = DefaultHTTPSlowRequest
 	}

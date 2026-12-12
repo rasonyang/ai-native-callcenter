@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -352,7 +353,8 @@ func TestARequestIDIsLoggedOnlyWhenShortAndPrintable(t *testing.T) {
 }
 
 // A handler that cuts the connection with http.ErrAbortHandler before writing
-// anything sent the client no status, so the line does not claim 200.
+// anything sent the client no status, so the line does not claim 200. The cut
+// is logged at INFO, like a 5xx, so the default level keeps its line.
 func TestAnAbortBeforeTheAnswerIsNotLoggedAs200(t *testing.T) {
 	t.Parallel()
 	srv := New(config.Config{HTTPSlowRequest: time.Minute}, Deps{})
@@ -373,8 +375,31 @@ func TestAnAbortBeforeTheAnswerIsNotLoggedAs200(t *testing.T) {
 	}()
 
 	line := onlyRequestLine(t, logged)
-	if line["status"] != float64(0) || line["aborted"] != true {
-		t.Errorf("status %v aborted %v, want 0 and true", line["status"], line["aborted"])
+	if line["status"] != float64(0) || line["aborted"] != true || line["level"] != "INFO" {
+		t.Errorf("status %v aborted %v level %v, want 0, true and INFO", line["status"], line["aborted"], line["level"])
+	}
+}
+
+// A method net/http accepts but the API does not use is answered with a 405
+// after the log has seen it. Like an oversized request id, it is logged as a
+// marker, never as sent: a method can be as long as a header.
+func TestANonStandardMethodIsLoggedAsAMarker(t *testing.T) {
+	t.Parallel()
+	srv := New(config.Config{SessionCookie: "aicc_session", HTTPSlowRequest: time.Minute}, Deps{})
+	logged := &requestLines{}
+	srv.requestLogger = logged.logger()
+
+	method := strings.Repeat("LONGMETHOD", 1<<12)
+	w := httptest.NewRecorder()
+	srv.router().ServeHTTP(w, httptest.NewRequest(method, "/api/v1/calls", nil))
+
+	line := onlyRequestLine(t, logged)
+	want := "(not logged: " + strconv.Itoa(len(method)) + " bytes)"
+	if line["method"] != want || line["status"] != float64(http.StatusMethodNotAllowed) {
+		t.Errorf("method %.80v status %v, want %s %d", line["method"], line["status"], want, http.StatusMethodNotAllowed)
+	}
+	if strings.Contains(logged.raw(), "LONGMETHOD") {
+		t.Errorf("the log carries the method:\n%.400s", logged.raw())
 	}
 }
 

@@ -404,7 +404,8 @@ func TestProviderDialTimeout(t *testing.T) {
 
 // AICC_HTTP_SLOW_REQUEST (#304): unset is 1s, the bounds are inclusive, and
 // a value outside them or not a duration stops the application at startup,
-// naming the setting.
+// naming the setting and its range. No refusal suggests 0, which is outside
+// the range and would only fail the next startup.
 func TestHTTPSlowRequest(t *testing.T) {
 	const key = "AICC_HTTP_SLOW_REQUEST"
 	tests := []struct {
@@ -435,6 +436,11 @@ func TestHTTPSlowRequest(t *testing.T) {
 			if tt.wantErr {
 				if err == nil || !strings.Contains(err.Error(), key) {
 					t.Fatalf("Load() error = %v, want one naming the setting", err)
+				}
+				if msg := err.Error(); strings.Contains(msg, "use 0") ||
+					!strings.Contains(msg, MinHTTPSlowRequest.String()) || !strings.Contains(msg, MaxHTTPSlowRequest.String()) {
+					t.Errorf("Load() error = %v, want one naming the range %s to %s and not suggesting 0",
+						err, MinHTTPSlowRequest, MaxHTTPSlowRequest)
 				}
 				return
 			}
