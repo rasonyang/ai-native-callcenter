@@ -203,7 +203,7 @@ func (s *Server) GetAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the wrap-up", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapUp)
+	writeJSON(w, http.StatusOK, currentWrapUpToAPI(wrapUp))
 }
 
 // AgentWrapUp confirms the after-call work for the call the agent just

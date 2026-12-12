@@ -56,14 +56,160 @@ func cdrFilterOf(params api.ListCDRsParams) store.CDRFilter {
 // cdrList is a page of the ledger as CDRList carries it: the totals over the
 // whole filter, and the deployment's zone, so a client dates calls and picks
 // a day's window as the export does.
-func (s *Server) cdrList(page store.CDRPage) map[string]any {
-	return map[string]any{
-		"items":          page.Items,
-		"total":          page.Total,
-		"billSecTotal":   page.BillSecTotal,
-		"recordingCount": page.RecordingCount,
-		"timeZone":       s.cfg.Location().String(),
+func (s *Server) cdrList(page store.CDRPage) api.CDRList {
+	items := make([]api.CDR, 0, len(page.Items))
+	for _, row := range page.Items {
+		items = append(items, cdrToAPI(row))
 	}
+	return api.CDRList{
+		Items:          items,
+		Total:          int(page.Total),
+		BillSecTotal:   int(page.BillSecTotal),
+		RecordingCount: int(page.RecordingCount),
+		TimeZone:       s.cfg.Location().String(),
+	}
+}
+
+func cdrToAPI(c store.CDR) api.CDR {
+	legs := make([]api.Leg, 0, len(c.Legs))
+	for _, leg := range c.Legs {
+		item := api.Leg{
+			Kind:        api.LegKind(leg.Kind),
+			Label:       leg.Label,
+			DurationSec: leg.DurationSec,
+		}
+		if leg.Note != "" {
+			note := leg.Note
+			item.Note = &note
+		}
+		legs = append(legs, item)
+	}
+	out := api.CDR{
+		CallID:         c.CallID,
+		StartedAt:      c.StartedAt,
+		EndedAt:        c.EndedAt,
+		CallType:       api.CallType(c.CallType),
+		FromNumber:     c.FromNumber,
+		ToNumber:       c.ToNumber,
+		FlowID:         c.FlowID,
+		QueueID:        c.QueueID,
+		CampaignID:     c.CampaignID,
+		PrimaryAgentID: c.PrimaryAgentID,
+		RingSec:        c.RingSec,
+		BotSec:         c.BotSec,
+		QueueWaitSec:   c.QueueWaitSec,
+		TalkSec:        c.TalkSec,
+		BillSec:        c.BillSec,
+		TotalSec:       c.TotalSec,
+		Status:         api.CDRStatus(c.Status),
+		IsContained:    c.IsContained,
+		HasRecording:   c.HasRecording,
+		Legs:           legs,
+	}
+	if !c.AnsweredAt.IsZero() {
+		t := c.AnsweredAt
+		out.AnsweredAt = &t
+	}
+	if c.Language != "" {
+		v := c.Language
+		out.Language = &v
+	}
+	if c.DID != "" {
+		v := c.DID
+		out.DID = &v
+	}
+	if c.LeadIntent != "" {
+		v := api.CampaignLeadIntent(c.LeadIntent)
+		out.LeadIntent = &v
+	}
+	if c.DeclaredLeadIntent != "" {
+		v := api.CampaignLeadIntent(c.DeclaredLeadIntent)
+		out.DeclaredLeadIntent = &v
+	}
+	if c.LeadVerdict != "" {
+		v := api.CampaignLeadVerdict(c.LeadVerdict)
+		out.LeadVerdict = &v
+	}
+	if c.LeadVerdictReason != "" {
+		v := c.LeadVerdictReason
+		out.LeadVerdictReason = &v
+	}
+	if c.LeadVerdictCause != "" {
+		v := api.CampaignLeadVerdictCause(c.LeadVerdictCause)
+		out.LeadVerdictCause = &v
+	}
+	if len(c.AgentIDs) > 0 {
+		ids := append([]uuid.UUID(nil), c.AgentIDs...)
+		out.AgentIDs = &ids
+	}
+	if c.HangupCause != "" {
+		v := c.HangupCause
+		out.HangupCause = &v
+	}
+	if c.MissedReason != "" {
+		v := api.MissedReason(c.MissedReason)
+		out.MissedReason = &v
+	}
+	if c.Disposition != "" {
+		v := c.Disposition
+		out.Disposition = &v
+	}
+	if len(c.UnbackedClaims) > 0 {
+		claims := make([]api.UnbackedClaim, len(c.UnbackedClaims))
+		for i, claim := range c.UnbackedClaims {
+			claims[i] = api.UnbackedClaim(claim)
+		}
+		out.UnbackedClaims = &claims
+	}
+	if len(c.UserData) > 0 {
+		ud := c.UserData
+		out.UserData = &ud
+	}
+	if len(c.Tech) > 0 {
+		tech := c.Tech
+		out.Tech = &tech
+	}
+	if c.WrapUp != nil {
+		w := wrapUpToAPI(*c.WrapUp)
+		out.WrapUp = &w
+	}
+	return out
+}
+
+func wrapUpToAPI(w store.WrapUp) api.WrapUp {
+	out := api.WrapUp{
+		AgentID:          w.AgentID,
+		DispositionCode:  w.DispositionCode,
+		DispositionLabel: w.DispositionLabel,
+		Note:             w.Note,
+		IsConfirmed:      w.IsConfirmed,
+		CreatedAt:        w.CreatedAt,
+		DraftNote:        w.DraftNote,
+		DraftGeneratedAt: w.DraftGeneratedAt,
+	}
+	if w.DraftDispositionCode != "" {
+		v := w.DraftDispositionCode
+		out.DraftDispositionCode = &v
+	}
+	return out
+}
+
+func currentWrapUpToAPI(w store.WrapUp) api.CurrentWrapUp {
+	out := api.CurrentWrapUp{
+		CallID:           w.CallID,
+		DispositionCode:  w.DispositionCode,
+		DispositionLabel: w.DispositionLabel,
+		Note:             w.Note,
+		IsConfirmed:      w.IsConfirmed,
+		CreatedAt:        w.CreatedAt,
+		DraftNote:        w.DraftNote,
+		DraftGeneratedAt: w.DraftGeneratedAt,
+	}
+	if w.DraftDispositionCode != "" {
+		v := w.DraftDispositionCode
+		out.DraftDispositionCode = &v
+	}
+	return out
 }
 
 // ExportCDRs writes every call the filters select as one CSV file.
@@ -209,10 +355,14 @@ func (s *Server) GetCDR(w http.ResponseWriter, r *http.Request, callID uuid.UUID
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot list recordings", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"cdr":        cdr,
-		"transcript": transcript,
-		"recordings": recordings,
+	lines := make([]api.TranscriptLine, 0, len(transcript))
+	for _, line := range transcript {
+		lines = append(lines, transcriptLineToAPI(line))
+	}
+	writeJSON(w, http.StatusOK, api.CDRDetail{
+		CDR:        cdrToAPI(cdr),
+		Transcript: lines,
+		Recordings: recordingsToAPI(recordings),
 	})
 }
 

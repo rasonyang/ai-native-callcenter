@@ -2177,6 +2177,11 @@ export interface components {
             extensionNumber?: string;
             /** Format: date-time */
             enteredAt: string;
+            /**
+             * Format: uuid
+             * @description The call the agent is doing after-call work for; absent while there is none.
+             */
+            wrapUpCallId?: string;
             isOnCall: boolean;
             /**
              * Format: uuid
@@ -2305,6 +2310,8 @@ export interface components {
             otherNumber?: string;
             /** Format: uuid */
             agentId?: string;
+            /** @description The managed extension this leg is at, when it is on one of this platform's phones. Set from the switch's own directory or originate variable rather than from caller id, so a trunk leg whose caller id resembles an extension never carries it, and a leg on a managed phone carries it even when no agent is signed in there. Absent on external and bot legs. */
+            extensionNumber?: string;
             /** @description True for the leg the switch dialled towards the AI gateway. A caller talking to the bot is on a call with two legs and only one person, and nothing else in this object distinguishes that leg from an agent it has no agentId for. */
             isBotLeg?: boolean;
             /** @description True while the switch is silencing this leg's microphone. */

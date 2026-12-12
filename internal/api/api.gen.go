@@ -2817,6 +2817,9 @@ type PartySnapshot struct {
 	ChannelID  string              `json:"channelId"`
 	CreatedAt  time.Time           `json:"createdAt"`
 
+	// ExtensionNumber The managed extension this leg is at, when it is on one of this platform's phones. Set from the switch's own directory or originate variable rather than from caller id, so a trunk leg whose caller id resembles an extension never carries it, and a leg on a managed phone carries it even when no agent is signed in there. Absent on external and bot legs.
+	ExtensionNumber *string `json:"extensionNumber,omitempty"`
+
 	// IsBotLeg True for the leg the switch dialled towards the AI gateway. A caller talking to the bot is on a call with two legs and only one person, and nothing else in this object distinguishes that leg from an agent it has no agentId for.
 	IsBotLeg *bool `json:"isBotLeg,omitempty"`
 
@@ -3146,6 +3149,9 @@ type RosterEntry struct {
 	State    AgentState         `json:"state"`
 	UserID   openapi_types.UUID `json:"userId"`
 	Username string             `json:"username"`
+
+	// WrapUpCallID The call the agent is doing after-call work for; absent while there is none.
+	WrapUpCallID *openapi_types.UUID `json:"wrapUpCallId,omitempty"`
 }
 
 // RosterList defines model for RosterList.
