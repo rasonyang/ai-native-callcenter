@@ -800,7 +800,7 @@ the decision below — one function tool). **MEASURED:**
 | `conversation.item.truncate` after the cancel | no acknowledgement and no error within 3 s |
 | `conversation.item.truncate` with `audio_end_ms` 0 or 300 after a completed response (2026-10-01, `TestLiveQwenTruncate`, 3 runs each) | no acknowledgement and no error; asked to repeat its last sentence, the model recites it in full every time, as it does with no truncate. The truncate does not trim the text the model reads back, so on qwen it cannot tell the model a line went unheard (#53) |
 | `response.cancel` with nothing open | `error invalid_value "Conversation has no active response."` — the text `isAnsweredCancel` matches |
-| `smart_turn` with `silence_duration_ms 500` | echoed back as 2000 — `SemanticTurnSilenceMs` true |
+| `smart_turn` with `silence_duration_ms 500` | echoed back as 2000 |
 | `voice longanqian_v3.1` / `beth_v3.1` | accepted |
 | `voice nosuchvoice` | `error "Unsupported voice"`, listing the accepted names |
 | `model qwen-audio-3.1-realtime-flash` | `session.created`, then `close 1007 "Model not found (qwen-audio-3.1-realtime-flash)!"` |

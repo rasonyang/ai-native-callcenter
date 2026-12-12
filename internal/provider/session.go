@@ -96,9 +96,8 @@ type VoiceSession interface {
 	// only when something was playing or queued; a negative value means "not
 	// known" and truncates nothing.
 	//
-	// This differs from the design's single-argument sketch: truncation cannot
-	// be expressed without the played duration, and the caller is the only
-	// party that knows it.
+	// Truncation cannot be expressed without the played duration, and the
+	// caller is the only party that knows it.
 	Interrupt(reason InterruptReason, playedMs int) error
 
 	// Events yields everything the model reports. The consumer must keep up;
