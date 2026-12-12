@@ -5,6 +5,191 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.8 - 2026-12-12
+
+### Security
+
+- Go 1.27.5, for six reported vulnerabilities in the standard library
+  (CVE-2026-97053, CVE-2026-97044, CVE-2026-97050, CVE-2026-97049,
+  CVE-2026-97048, CVE-2026-97047). `encoding/json` decodes every request body
+  of the API, every provider event and every HTTP tool answer; `net/http`
+  serves the API, the event stream and the web app and carries the provider,
+  webhook and HTTP-tool clients; `mime/multipart` and the media-type parser
+  sit behind the server's form parsing. `golang.org/x/net` moves to v0.64.0,
+  which carries the same fix for two of them. The fix reaches a deployment
+  through the rebuilt image. Building from source needs Go 1.27.5 or later
+  (#882).
+- OpenTelemetry v1.47.0, for two reported vulnerabilities (GO-2026-6975,
+  GO-2026-6974). The server reads the `baggage` header of every request,
+  before the request is authorized, and parsing a crafted one could allocate
+  far more memory than its size; a span attribute could exceed its configured
+  length limit. The fix reaches a deployment through the rebuilt image
+  (#884).
+
+### Upgrade notes
+
+- An integration that branches on 422 for an unknown filter value on a
+  campaign listing (`status`, `leadIntent`, `lastOutcome`, `outcome`) now gets
+  400 `VALIDATION_FAILED`, with the same `error.params.field` and
+  `error.params.rule`: branch on 400 (see Breaking (API), #621).
+- A bare date (`from=2026-12-01`) in a `format: date-time` query parameter now
+  answers 400 `VALIDATION_FAILED` naming it: `from` and `to` on `GET /cdrs`,
+  `GET /cdrs/mine`, `GET /cdrs/export`, `GET /cdrs/recordings/export`,
+  `GET /reports/overview`, `GET /reports/queues`, `GET /reports/daily`,
+  `GET /reports/me` and `GET /audit-logs` (#720). It was read as midnight UTC,
+  so on a deployment in another time zone the window moved by the zone's
+  offset: an export asked for `from=2026-12-01&to=2026-12-02` in Asia/Shanghai
+  missed the calls before 08:00 on the 1st and held those before 08:00 on the
+  2nd. Send an RFC 3339 instant with an offset: a calendar day starts at its
+  midnight in the deployment's time zone (`CDRList.timeZone`), for example
+  `2026-12-01T00:00:00+08:00`. The same parameter given twice now answers 400
+  too; the first value was used. The contract always declared `date-time`, so
+  this is not a contract change. The console always sends instants.
+- An integration that filters the call records or callbacks with a `status`
+  outside its enum, or an export with a `language` other than `en` or `zh`,
+  now gets 400 `VALIDATION_FAILED` instead of 200 OK with no rows (or, for
+  `language`, the English header row): send one of the values the contract
+  lists, or leave the parameter out (see Breaking (API), #845).
+
+### Breaking (API)
+
+- **A campaign listing's enum filter naming a value outside its enum answers
+  400, not 422** (#621, #693; thanks @sanketpatel32). `status`, `leadIntent`
+  and `lastOutcome` on `GET /campaigns/{campaignId}/contacts`, `status` on
+  `GET /campaigns`, and `outcome` on `GET /campaigns/{campaignId}/attempts`
+  answer 400 `VALIDATION_FAILED` for an unknown value, the same answer these
+  listings give to a `phoneNumber` or any other parameter that cannot be read;
+  none of them declared 422. A client branching on 422 for a bad filter value
+  sees 400 now; `error.params.field` and `error.params.rule` are unchanged.
+- **An unknown filter value on the call records and callbacks answers 400, not
+  an empty result** (#845). `status` on `GET /cdrs`, `GET /cdrs/mine`,
+  `GET /callbacks`, `GET /cdrs/export` and `GET /cdrs/recordings/export`, and
+  `language` on the two exports, answer 400 `VALIDATION_FAILED` for a value
+  outside their enum, with `error.params.field` naming the parameter and
+  `error.params.rule` `UNKNOWN_STATUS` or `UNKNOWN_LANGUAGE`, as the campaign
+  listings do (#621). Before, a misspelt `status` (`ANSWERD`, `answered`)
+  answered 200 OK: the three listings with no rows, the CSV export with a file
+  holding only its header row, and the recordings export with an archive whose
+  `calls.csv` held no call; an unknown `language` answered 200 OK with the
+  header row in English, or in the `Accept-Language` one. `GET /cdrs`,
+  `GET /cdrs/mine` and `GET /callbacks` now declare 400. An empty value
+  (`status=`) is still no filter. The check is generated from the contract and
+  applies to every enum query parameter of every operation; the campaign
+  listings answer as they did.
+
+### Added
+
+- `aicc apikey create -name … -scopes … [-out <file>] [-json]` issues the first
+  API key from the CLI without creating a person's account or opening a browser
+  session. Migrations run first so it works on an empty database, `-scopes` is
+  required against the contract's scope vocabulary, `-out` writes only the
+  secret to a new mode-0600 file while keeping it out of stdout, duplicate live
+  names are refused, and each creation is recorded in the audit log. (#851)
+
+### Changed
+
+- A parameter the API cannot read is refused with a message that says what is
+  wrong with it (`from is required`, `status takes one value, got 2`,
+  `limit cannot be read as its declared type`) instead of "invalid identifier"
+  for every kind of failure (#720). The status (400), the code
+  (`VALIDATION_FAILED`) and `error.params.field` are unchanged.
+- On qwen, when a tool call moves the call into a phase it goes on from whose
+  `announce` is its line, the results of that model response are now sent
+  without asking for a turn once the response has ended, and the line is the
+  next turn. Before, the first result asked for a turn of its own that the
+  line then cut, so a few words of a reply to the result could be heard ahead
+  of the line. A response in which a tool answered before the moving call
+  already asked for a turn (an HTTP tool, a built-in, a refused call, or a slot
+  tool in a flow with no `isCallerNext` phase) keeps the old order. Other
+  engines are unchanged, and on qwen the line is still best effort. (#797)
+- **The switch image builds FreeSWITCH v1.11.5, up from v1.11.4** (#861).
+  Upstream describes the release as critical security fixes and stability
+  improvements; among them, a bridged call's memory no longer grows with
+  every comfort-noise frame until hangup, and the RTP read path bounds the
+  redundant blocks of an RTT packet to its payload. sofia-sip moves to its
+  v1.13.20 tag, which v1.11.5 requires and which hardens SIP multipart
+  parsing and forked transaction handling. SRTP, which every browser-phone
+  call runs on, now comes from Debian's libsrtp2 package: v1.11.5 no longer
+  carries its own copy. The module set is unchanged. The configuration tree
+  takes upstream's one change, a comment and an `escape` attribute on the
+  example template of `autoload_configs/cdr_sqlite.conf.xml`, a module the
+  image does not load, so a switch installed natively needs no file copied in
+  for this.
+- `GET /reports/overview`, `GET /reports/queues`, `GET /reports/daily` and
+  `GET /reports/me` now declare the 400 they already answered when a filter
+  value cannot be read: `params.field` names the parameter, and a bare date, a
+  date-time without an offset or a repeated parameter is refused. The status,
+  the code (`VALIDATION_FAILED`) and the bodies are unchanged; only the
+  contract said nothing about them (#874, #875;
+  thanks @AmmarBasha2011).
+- `GET /contacts`, `GET /dnc-numbers`, `GET /test-numbers` and
+  `GET /webhook-subscriptions/{subscriptionId}/deliveries` now declare the 400
+  they already answered when a `limit` or `offset` is outside its bounds or a
+  parameter value cannot be read as its type: `params.field` names the
+  parameter. The status, the code (`VALIDATION_FAILED`) and the bodies are
+  unchanged; only the contract said nothing about them (#874).
+
+### Fixed
+
+- A tool call made by a turn that is being cancelled no longer acts before
+  the cancel lands (#699). When a phase's line, a barge-in or a keypress
+  cancelled a turn in the instant between the provider creating it and the
+  client recording it, the mark that holds back such a call was cleared
+  again: a hangup the turn finished in that window was handed out, and the
+  call ended before the phase's line was said. (#877; thanks @KainanP)
+- The contract's `CDRStatus` now says what the server writes: a call the bot
+  answered that nobody the caller waited for took is `NO_ANSWER` with its
+  `missedReason`, and its `answeredAt` and `botSec` are still set, whichever
+  way the call began. It said such a call was `ANSWERED`. `MissedReason` no
+  longer says that an outbound call never has one: an agent's call to a bot
+  number and an AI outbound call that the bot handed to a queue do. Count
+  missed calls by `missedReason`. The demo history now writes a caller who
+  gave up in a queue as `NO_ANSWER`, and one who hung up on the bot as
+  `ANSWERED` with no `missedReason`, as live calls are recorded. How live calls
+  are recorded did not change (#809).
+- The contract now says what `did` is on `POST /calls` with
+  `kind: AI_OUTBOUND`: the DID's number, the `number` field of `GET /dids`,
+  not its id (campaigns name their DID by id, `didId`). The 400
+  `VALIDATION_FAILED` for a value that is no DID's number now says so, and the
+  number of a disabled DID gets a message of its own; both said "no such DID"
+  before. The status and error codes did not change (#811).
+- The contract's `Recording` now declares `backend` and `format` as the enums
+  `RecordingBackend` (`FS`, `S3`) and `RecordingFormat` (`WAV`), on
+  `GET /cdrs/{callId}` and `GET /calls/{callId}/recordings`. Their
+  descriptions gave the examples "fs or s3" and "wav", which the server never
+  sent, so a client that compared with them never matched. The values
+  themselves did not change: the server sent `FS`, `S3` and `WAV` before and
+  sends them now. `make api-breaking BASE=main` reports no breaking change,
+  only 6 `response-property-enum-value-added` warnings for these values (#849).
+- An agent whose sign-in could not be written to the database is left signed
+  out. Before, the sign-in was kept in memory although the request had failed,
+  so every later attempt was refused with "agent is already logged in" until
+  the server restarted. (#860; thanks @jeranaias)
+- `POST /calls` with `kind: AI_OUTBOUND` now refuses a DID whose bound flow has
+  never been published with `409 CONFLICT` (`"the DID has no published flow"`)
+  before anything is dialled or recorded, matching the contract and campaign
+  checks (#865).
+
+### Docs and CI
+
+- `make api-check` also runs the scope map's self-check
+  (`docs/auth/scopemap.py`, `make scopemap-check`), which now reads
+  `docs/openapi.json` and fails when an operation is missing from the map, the
+  map names one the contract does not have, or the scopes of an operation's
+  session or API key alternative differ from the map's (#560, #693; thanks
+  @sanketpatel32). The map gains the five operations it had missed:
+  `listCampaignAttempts`, `getPostCallTranscription`,
+  `requestPostCallTranscription`, `exportCDRs` and `exportCDRRecordings`.
+- The e2e campaign and carrier-timeout suites now measure retry intervals
+  (`nextAttemptAt` minus call end, in the assessment checks and `probes.md`) and
+  the "Switch clock" offset (`switchOffsetMs`, `SwitchClockTable`) from the
+  call's unclamped CDR `endedAt` rather than `attempt.finishedAt`, falling back
+  to `finishedAt` only when no CDR end is present (#707, #708). Since #704
+  clamps `finishedAt` to at least `startedAt` (application time), an attempt
+  that ends faster than the switch clock is behind (such as C12) no longer
+  understates the switch-clock offset or shortens the measured retry interval.
+  `deploy/e2e/README.md` is updated to match.
+
 ## v0.9.7 - 2026-12-09
 
 ### Fixed
