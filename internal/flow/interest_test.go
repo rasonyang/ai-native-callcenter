@@ -299,3 +299,81 @@ func TestTheRefusalOfAnOpeningsOwnCallSendsTheModelBackToItsPhase(t *testing.T) 
 		}
 	}
 }
+
+// #635: the acknowledgement refusal must not name an answer word as an example
+// of a mere acknowledgement; it explains that the words cut the bot, asks the
+// model to put its question again when the opening is not replayed, and says
+// that the caller's reply once finished counts, including a short "okay"/"好的".
+func TestTheAcknowledgementRefusalNamesNoAnswerWordAsExampleAndInvitesAReply(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		lang        string
+		isSaidAgain bool
+		want        []string
+		forbid      []string
+	}{
+		{
+			lang:        LangEN,
+			isSaidAgain: false,
+			want:        []string{"cutting you off", "classify was not carried out", "Ask your question again", "counts as an answer"},
+			forbid:      []string{`a short "mm-hmm" or "okay"`, "The opening is said to them again"},
+		},
+		{
+			lang:        LangEN,
+			isSaidAgain: true,
+			want:        []string{"cutting you off", "classify was not carried out", "The opening is said to them again", "counts as an answer"},
+			forbid:      []string{`a short "mm-hmm" or "okay"`, "Ask your question again"},
+		},
+		{
+			lang:        LangZH,
+			isSaidAgain: false,
+			want:        []string{"只是应了一声", "打断了你", "没有执行 classify", "请重新把问题问一遍", "简短的“好的”或“好”也算数"},
+			forbid:      []string{"如“嗯”“好的”", "开场白会再对他说一遍"},
+		},
+		{
+			lang:        LangZH,
+			isSaidAgain: true,
+			want:        []string{"只是应了一声", "打断了你", "没有执行 classify", "开场白会再对他说一遍", "简短的“好的”或“好”也算数"},
+			forbid:      []string{"如“嗯”“好的”", "请重新把问题问一遍"},
+		},
+	}
+	for _, tc := range cases {
+		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, tc.lang, nil)
+		output := r.RefuseAsAcknowledgement("classify", tc.isSaidAgain)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || !strings.Contains(asString(got["hint"]), r.Engine().Instruction()) {
+			t.Fatalf("%s (saidAgain=%v): %s", tc.lang, tc.isSaidAgain, output)
+		}
+		errText := asString(got["error"])
+		for _, phrase := range tc.want {
+			if !strings.Contains(errText, phrase) {
+				t.Errorf("%s (saidAgain=%v): error %q lacks %q", tc.lang, tc.isSaidAgain, errText, phrase)
+			}
+		}
+		for _, bad := range tc.forbid {
+			if strings.Contains(errText, bad) {
+				t.Errorf("%s (saidAgain=%v): error %q must not contain %q", tc.lang, tc.isSaidAgain, errText, bad)
+			}
+		}
+		if r.Engine().NodeID() != "pitch" {
+			t.Errorf("%s: the refusal moved the call to %q", tc.lang, r.Engine().NodeID())
+		}
+	}
+}
+
+// #635: CloseAtAcknowledgementLoop moves a non-terminal phase to closingTarget,
+// and does nothing once terminal or without a closingTarget.
+func TestCloseAtAcknowledgementLoopMovesToClosingTargetOnce(t *testing.T) {
+	t.Parallel()
+	r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, LangZH, nil)
+	want := r.Engine().Spec().Global.ClosingTarget
+	if got := r.CloseAtAcknowledgementLoop(5); got != want {
+		t.Fatalf("first close moved to %q, want %q", got, want)
+	}
+	if !r.Engine().IsTerminal() {
+		t.Fatal("expected terminal phase after CloseAtAcknowledgementLoop")
+	}
+	if got := r.CloseAtAcknowledgementLoop(5); got != "" {
+		t.Errorf("second close moved to %q, want empty", got)
+	}
+}

@@ -154,13 +154,16 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    cut and that could move the phase (`Engine.CanMoveOnTool`: a transition on
    that tool's result leads elsewhere, judged on the rules alone, so it is an
    upper bound) is refused as a conversation: `ok:0`, a short reason that tells
-   the model the caller only acknowledged, and the phase's instruction; nothing
-   runs and no state changes. Read-only tools and tools with no move are
-   untouched. A call that arrives before the verdict waits for it, at most
-   1000 ms, and with no verdict runs as it always did, except after a cut of
-   the opening (#610, below). The window is the first response after the cut.
-   A "嗯" said when nothing was playing is never affected, because no cut is
-   recorded for it.
+   the model the caller only acknowledged while the bot was speaking, cutting it
+   off, asks it to put its question again (or wait for the replayed opening)
+   and says the caller's reply once finished counts — a short "okay"/"yes" or
+   "好的"/"好" included — without naming an answer word as an example of a mere
+   acknowledgement (#635), and the phase's instruction; nothing runs and no
+   state changes. Read-only tools and tools with no move are untouched. A call
+   that arrives before the verdict waits for it, at most 1000 ms, and with no
+   verdict runs as it always did, except after a cut of the opening (#610,
+   below). The window is the first response after the cut. A "嗯" said when
+   nothing was playing is never affected, because no cut is recorded for it.
    On a cut, a run of acknowledgements is `ack` too (`isAckRun`, #600): the
    whole final, punctuation and spaces dropped, is one to four phrases of the
    list and nothing else, different ones allowed, in any split (嗯，可以;
@@ -458,6 +461,67 @@ call has left its entry phase, the model is told to stop calling the tool and
 close the call politely, and the call ends by the flow's ordinary endings
 with no lead. Every other path keeps the budget of one. A flow without the
 field is judged exactly as before.
+
+### Repeated acknowledgement cuts without progress (#635)
+
+On a self-cutting engine, a caller who cuts every bot turn with only an
+acknowledgement ("好的。", "嗯", "mm-hmm", "okay", or a run of them,
+`isAckRun`) never trips `NO_INPUT` and never trips `maxTurnsWithoutTool`: a turn
+cut while it is made is interrupted, and one cut in its playing tail never
+reaches `PLAYBACK_DONE`.
+
+`ackLoopWatch` (`internal/aicall/ack_loop.go`) bounds that loop on every call
+whose flow declares `global.closingTarget`:
+
+- It counts the finals `judgeCut` found to be an acknowledgement that cut
+  audible playback (`Event.isAckCut`); one whose verdict says the opening again
+  does not count. A caller who waits for the bot to finish and answers "是的",
+  "对", "可以" or "好的" opens no cut and is never counted. An answer spoken
+  over the end of the bot's question cuts it and is counted, wherever in the
+  turn it falls: the loop this bounds was the bot's closing question cut in its
+  final clause, after generation had ended, again and again, so the cut's place
+  cannot tell a cooperating yes from that loop. Only five overlapping bare
+  acknowledgements in a row, with no progress between them, end a call.
+- A caller who cuts the next turn before the final of the last cut arrives
+  replaces that cut unjudged. When the wire named its utterance and it was not
+  a cut of the opening, the utterance is kept (`backchannelState.superseded`,
+  `supersededLimit` at most) and its late final counts, or starts the run over
+  as words, and judges nothing else: the open cut waits for its own final, and
+  the replaced cut stays `MISSING` in the turn-cut tally (#626). doubao and
+  gemini name no utterance: finals and cuts pair by position, and a final left
+  once every cut is judged is a non-cut final.
+- Progress starts the run over and gives up an ending that waits: any other
+  final with words (a cut judged as words, a "好的" said after the bot finished,
+  a cut that says the opening again), a keypress, an allowed tool call that
+  succeeds or moves the call (one refused, as a tool that could move the call
+  is when it answers an acknowledgement cut, or one that fails and moves
+  nothing, does not), a `NO_INPUT` silence. A blank final neither counts nor resets. A
+  phase change comes with one of these or is a move into a terminal phase, where
+  nothing is decided or taken.
+- The fifth acknowledgement cut (`ackLoopLimit`) decides to move the call to
+  `global.closingTarget` but does not move it yet: the reply to the last cut can
+  still run a tool, and the caller can still cut it with a question. The ending
+  waits for the floor: the bot not holding it, and no recent caller utterance
+  still under way, waiting for its final, or with a final the orchestrator has
+  not read yet (a cut's included), whose words may be a question. An utterance
+  whose final never comes (an engine does not report a failed transcription)
+  keeps the floor busy until later utterances push it out of the record
+  (`maxCallerTurns`), and an ending decided meanwhile is taken at the backstop.
+  It is taken
+  with the floor free at a `PLAYBACK_DONE` other than the application's own
+  aside, or at a final that is no progress (an acknowledgement cut, a blank);
+  at a `NO_INPUT`; or, over a busy floor, at the `ackLoopFloorWait`
+  (`actionGraceCap`) backstop, armed once when the ending is decided, so a
+  callee who cuts every reply cannot push it out
+  (`Runtime.CloseAtAcknowledgementLoop`).
+- Through a closing target with an `announce`, the session is sealed after the
+  closing line (`Session.sealAfterClosingLine`) and the ending is locked, so an
+  automatic reply the provider started for a late acknowledgement is muted, and
+  whatever the callee says over the closing line once it has started ends the
+  call at once, unanswered: another acknowledgement cannot hold it open, and a
+  question there is not answered either. A line forced at the backstop may
+  start while the callee is still speaking, and is then cut so. A target with
+  no `announce` ends in silence through `afterMove` (#739).
 
 ## Known limits
 

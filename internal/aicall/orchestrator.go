@@ -609,6 +609,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	budget sessionBudget, log *slog.Logger) {
 
 	wall := turnsWithoutToolWatch{toolCallTurn: -1}
+	var ackLoop ackLoopWatch
+	// finalsRead is how many final caller transcripts drive has read: the
+	// session may have taken in more (isAwaitingCallerWords).
+	var finalsRead int64
 	var claims claimWatch
 	// fw is the bot's own goodbyes (farewell.go).
 	var fw farewellWatch
@@ -737,6 +741,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			o.onAssistantFloorWaitDue(&assistant, session, runtime, actions, log)
 			continue
 
+		case <-ackLoop.due:
+			o.onAckLoopFloorWaitDue(&ackLoop, finalsRead, isLimitWaiting, assistant.isWaiting, session,
+				runtime, actions, log)
+			continue
+
 		case <-fw.due:
 			o.onOwnFarewellGraceDue(&fw, &claims, isLimitWaiting, session, runtime, actions, log)
 			continue
@@ -755,6 +764,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 			}
 			switch event.Type {
 			case EventTypeCustomerSaid:
+				if event.IsFinal {
+					finalsRead++
+				}
 				if event.IsFinal && strings.TrimSpace(event.Text) != "" {
 					o.onPhaseLineCallerActed(actions, log)
 				}
@@ -779,6 +791,20 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						actions, log)
 					if event.openingCut != nil {
 						o.sayOpeningAgain(event.openingCut, session, runtime, actions, log)
+					}
+					// A run of acknowledgement cuts (#635): an ending that
+					// waits is taken here once the last cut is judged, and
+					// given up at words.
+					isProgress, isDecided, isTakeable := ackLoop.onCallerFinal(event.Text, event.isAckCut)
+					switch {
+					case isProgress:
+						ackLoop.startOver("CALLER_WORDS", runtime, log)
+					case isDecided:
+						o.decideAckLoopEnding(&ackLoop, isLimitWaiting, assistant.isWaiting,
+							session, runtime, actions, log)
+					case isTakeable && !isAckLoopFloorBusy(session, finalsRead):
+						o.endForAckLoop(&ackLoop, false, session.currentTurn(), isLimitWaiting,
+							assistant.isWaiting, session, runtime, actions, log)
 					}
 				}
 
@@ -829,6 +855,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				o.onPhaseLineCallerActed(actions, log)
 				recorder.say(store.SpeakerCustomer, "[keypad] "+event.Text)
 				runtime.OnCallerKeyed()
+				ackLoop.startOver("DIGIT", runtime, log)
 				fw.onCallerSpoke()
 				guard.onCallerActed()
 
@@ -846,6 +873,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					opening.holdOpeningCall(event, log)
 				} else {
 					o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
+					if batch.hasToolProgress {
+						// Progress (#635), before anything queued while a
+						// slow tool ran: its wait line's playback included.
+						ackLoop.startOver("TOOL", runtime, log)
+					}
 				}
 
 			case EventTypeNoInput:
@@ -866,11 +898,18 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					o.endForAssistant(&assistant, false, event.Turn, session, runtime, actions, log) {
 					continue
 				}
+				if ackLoop.isWaiting &&
+					o.endForAckLoop(&ackLoop, false, event.Turn, isLimitWaiting, assistant.isWaiting,
+						session, runtime, actions, log) {
+					continue
+				}
 				// A caller turn the engine dropped, with words in it, is
 				// not silence (#448); without words it stays one.
 				callerWords := ""
 				if event.IsCallerUnanswered {
 					callerWords = event.Text
+				} else {
+					ackLoop.reset()
 				}
 				o.handleDeadAir(session, runtime, actions, claims.hasFarewellWithoutHangup(), &claims,
 					&guard, callerWords, event.Turn, log)
@@ -987,6 +1026,16 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// neither a closing line nor a reply (see TURN_DONE).
 				if isApplicationAside(event, &wall) {
 					continue
+				}
+				// An acknowledgement-loop ending waiting for the floor (#635).
+				// Busy, the playback is handled as any other.
+				if ackLoop.isWaiting {
+					if isAckLoopFloorBusy(session, finalsRead) {
+						log.Info("acknowledgement-cut loop ending is still waiting: the floor is busy")
+					} else if o.endForAckLoop(&ackLoop, false, event.Turn, isLimitWaiting, assistant.isWaiting,
+						session, runtime, actions, log) {
+						continue
+					}
 				}
 				// The wall's close, when this turn crossed it, wins over a
 				// re-ask: the call is ending, not being asked to act.
@@ -1217,9 +1266,10 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	// call is in as it arrives, which the count names.
 	isSlotTool := runtime.IsSlotTool(event.ToolName)
 	isWordless := isWordlessHangup(event, runtime, actions)
+	wasAllowed := runtime.IsToolAllowed(event.ToolName)
 	node := runtime.Engine().NodeID()
 	var output, moved string
-	isGuardRefusal, isReplayOwed := false, false
+	isGuardRefusal, isReplayOwed, didDispatch := false, false, false
 	var replay *openCut
 	switch {
 	case o.refusesHangup(event, guard, runtime, actions, log):
@@ -1251,6 +1301,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		var replays int
 		output, replay, replays, isRefused = o.refusesInterest(event, &guard.interest, session, runtime, actions, log)
 		if !isRefused {
+			didDispatch = true
 			output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
 			break
 		}
@@ -1258,11 +1309,15 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 			defer o.sayOpeningAgainWithin(replay, replays, session, runtime, actions, log)
 		}
 	default:
+		didDispatch = true
 		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
 		if isWordless && flow.IsToolOutputOK(output) {
 			// Counted, never acted on: the hangup runs as it would anyway.
 			guard.wordless.onHangupPassed(flow.ParseHangupReason(event.ToolArgs), event.Turn, node)
 		}
+	}
+	if didDispatch && wasAllowed && (flow.IsToolOutputOK(output) || moved != "") {
+		batch.hasToolProgress = true
 	}
 
 	// Into a closing phase that has a line of its own, the line is the only
@@ -1762,6 +1817,11 @@ type toolBatch struct {
 	// turn, and the batch's close starts the watch that ends the call once
 	// what is queued has played.
 	isSilent bool
+	// hasToolProgress says a tool call of this batch was allowed, dispatched,
+	// and succeeded or moved the call: progress, which starts ackLoopWatch's
+	// run over (#635). A call refused before it ran, or one that failed and
+	// moved nothing, is none.
+	hasToolProgress bool
 }
 
 // heldAnswer is a tool call's answer kept back until its response ends.

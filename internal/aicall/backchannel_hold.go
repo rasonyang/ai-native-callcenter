@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -197,7 +198,15 @@ type backchannelState struct {
 	owedAfterTurn int
 	// cuts is the call's tally of counted cuts (countCut).
 	cuts turnCutTally
+	// superseded are the utterances of cuts a later cut replaced before a final
+	// judged them, oldest first, supersededLimit at most. The final of one
+	// still tells the acknowledgement-loop watch what it was (judgeCut, #635),
+	// and leaves the list.
+	superseded []string
 }
+
+// supersededLimit is how many replaced cuts wait for their finals at most.
+const supersededLimit = 4
 
 // isHolding reports whether this session holds backchannels: the provider's
 // profile gives the client the control and its client implements it.
@@ -430,12 +439,13 @@ func (s *Session) onInputTranscript(event provider.Event) {
 		return
 	}
 
-	isBackchannel := false
+	s.callerFinals.Add(1)
+	isBackchannel, isAckCut := false, false
 	var openingCut *openCut
 	if s.isHolding() {
 		isBackchannel = s.holdFinal(event)
 	} else {
-		openingCut = s.noteCutVerdict(event)
+		openingCut, isAckCut = s.noteCutVerdict(event)
 	}
 	// A call assistant playing the customer recognised on this final (#743)
 	// rides on its event either way: an acknowledgement is a turn of the
@@ -452,7 +462,7 @@ func (s *Session) onInputTranscript(event provider.Event) {
 	s.timer.onCallerWords(event.Text)
 	s.mu.Unlock()
 	s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, openingCut: openingCut,
-		assistantShape: hit})
+		assistantShape: hit, isAckCut: isAckCut})
 }
 
 // holdPartial accumulates a partial transcript on its held utterance; words
@@ -602,6 +612,14 @@ func (s *Session) openCut(cut Event) {
 		next.isAdopting = true
 	}
 	prev := s.bc.cut
+	if prev != nil && prev.verdict == cutVerdictUnknown && prev.itemID != "" && !prev.isOpening {
+		// A caller who cuts every turn can cut the next one before the
+		// transcript of this cut arrives: kept, so it still counts (#635).
+		if len(s.bc.superseded) == supersededLimit {
+			s.bc.superseded = s.bc.superseded[1:]
+		}
+		s.bc.superseded = append(s.bc.superseded, prev.itemID)
+	}
 	s.bc.cut = next
 	s.bc.mu.Unlock()
 	if prev != nil {
@@ -639,12 +657,12 @@ func (s *Session) cutFor(turn int) *openCut {
 // be said again (#610). Either returns the cut, and so does an acknowledgement
 // that cut the opening before its final clause (#610, #598): the transcript's
 // event carries it and the orchestrator, which knows the phase and the ending,
-// can say the opening again (Session.SayOpeningAgain).
-func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut) {
-	replayCut = s.judgeCut(event)
+// can say the opening again (Session.SayOpeningAgain). isAckCut is judgeCut's.
+func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut, isAckCut bool) {
+	replayCut, isAckCut = s.judgeCut(event)
 	text := strings.TrimSpace(event.Text)
 	if text == "" {
-		return replayCut
+		return replayCut, isAckCut
 	}
 	isGreeting := classifyGreeting(s.cfg.Session.Language, text) == verdictGreeting
 	isStandIn := false
@@ -672,7 +690,7 @@ func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut) {
 		}
 		s.mu.Unlock()
 	}
-	return replayCut
+	return replayCut, isAckCut
 }
 
 // countCut records the cut in aicc_bot_turn_cuts_total and the call's tally,
@@ -724,10 +742,18 @@ func (s *Session) finishTurnCuts() {
 // (noteCutVerdict). It returns the cut when the verdict says the opening is to
 // be said again: a greeting over it, or, while it can still be said again,
 // words left unknown by a blank final or an acknowledgement before its final
-// clause (#610, #598).
-func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
+// clause (#610, #598). isAckCut says the words are an acknowledgement that
+// cut the bot, for the acknowledgement-loop watch (#635): the open cut's,
+// unless it is owed the opening again, or a replaced cut's (superseded), whose
+// final judges nothing else.
+func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, isAckCut bool) {
 	// Asked before bc.mu, and with no lock held (isOpeningReplayable).
 	isReplayable := s.isOpeningReplayable()
+	text := strings.TrimSpace(event.Text)
+	// A run of different acknowledgements ("嗯，好的") is one here too (#600);
+	// the hold keeps the classifier's single phrase.
+	isAck := text != "" && (classifyBackchannel(s.cfg.Session.Language, text) == verdictAck ||
+		isAckRun(s.cfg.Session.Language, text))
 	s.bc.mu.Lock()
 	if event.ItemID == s.bc.lastItem {
 		s.bc.isLastItemFinal = true
@@ -738,14 +764,10 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 	if cut == nil || cut.verdict != cutVerdictUnknown ||
 		(cut.isAdopting && event.ItemID != "") ||
 		(cut.itemID != "" && event.ItemID != "" && cut.itemID != event.ItemID) {
+		isSuperseded := s.bc.dropSuperseded(event.ItemID)
 		s.bc.mu.Unlock()
-		return nil
+		return nil, isSuperseded && isAck
 	}
-	text := strings.TrimSpace(event.Text)
-	// A run of different acknowledgements ("嗯，好的") is one here too (#600);
-	// the hold keeps the classifier's single phrase.
-	isAck := text != "" && (classifyBackchannel(s.cfg.Session.Language, text) == verdictAck ||
-		isAckRun(s.cfg.Session.Language, text))
 	isGreeting := !isAck && cut.isOpening && text != "" &&
 		classifyGreeting(s.cfg.Session.Language, text) == verdictGreeting
 	// A blank final over the opening says nothing of what the callee said, and
@@ -791,13 +813,13 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 	if isGreeting {
 		s.log.Info("the engine cut the opening for a greeting; limiting the damage",
 			"text", text, "turn", cut.event.Turn)
-		return cut
+		return cut, false
 	}
 	if isWordsUnknown {
-		return cut
+		return cut, false
 	}
 	if !isAck {
-		return nil
+		return nil, false
 	}
 	s.log.Info("the engine cut the bot for an acknowledgement; limiting the damage",
 		"text", text, "turn", cut.event.Turn)
@@ -815,9 +837,20 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 		s.cfg.OnCutAcknowledged(cut.event)
 	}
 	if isOpeningUnheard {
-		return cut
+		return cut, false
 	}
-	return nil
+	return nil, true
+}
+
+// dropSuperseded takes itemID out of the superseded cuts' utterances and
+// reports whether it was one.
+func (b *backchannelState) dropSuperseded(itemID string) bool {
+	i := slices.Index(b.superseded, itemID)
+	if i < 0 {
+		return false
+	}
+	b.superseded = slices.Delete(b.superseded, i, i+1)
+	return true
 }
 
 // openingHeardToItsEnd reports whether a cut of the opening fell in its final

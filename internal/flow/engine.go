@@ -575,6 +575,21 @@ func (e *Engine) CloseAtUnhungFarewell() string {
 	return e.enter(target)
 }
 
+// CloseAtAcknowledgementLoop moves the call to the flow's closing target
+// because the caller answered a run of turns with acknowledgements only and no
+// tool call succeeded or moved the call (#635). It returns the new phase, or an
+// empty string when there is nowhere to go: no closing target, or the call is
+// already in a terminal phase.
+func (e *Engine) CloseAtAcknowledgementLoop(count int) string {
+	target := e.spec.Global.ClosingTarget
+	if target == "" || e.current.IsTerminal {
+		return ""
+	}
+	e.log.Warn("caller answered a run of turns with acknowledgements only and no tool call succeeded; closing the call",
+		"node", e.current.id, "turns", count, "target", target)
+	return e.enter(target)
+}
+
 // ReturnTo puts the call back in a phase it moved out of, because the move
 // never happened on the line: a transfer to a person that the switch never
 // ran leaves the call in the terminal phase the transfer led to ("you are
