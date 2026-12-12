@@ -21,6 +21,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -530,7 +531,13 @@ func (s *Service) run(ctx context.Context, job store.CallTranscription) {
 
 	reason := err.Error()
 	if len(reason) > 500 {
-		reason = reason[:500]
+		// Cut on a character: half of a multi-byte one is not UTF-8, and the
+		// database refuses the row, so the run would be neither requeued nor failed.
+		end := 500
+		for end > 0 && !utf8.RuneStart(reason[end]) {
+			end--
+		}
+		reason = reason[:end]
 	}
 	if transcribe.IsRetryable(err) && job.Attempts < s.cfg.MaxAttempts {
 		at := s.now().Add(s.backoff(job.Attempts))
