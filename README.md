@@ -1,15 +1,18 @@
 # AI Native Call Center
 
+[简体中文](README.zh-CN.md)
+
 An open-source call center where a voice model answers inbound calls,
 transfers them to human agents when needed, and runs outbound campaigns.
+
+<!-- Recorded from the agent desktop prototype (ui-test / CallDesk): an inbound
+     call answered, the live transcript filling in, then after-call work. -->
+![Agent desktop: an inbound call is answered, the live transcript fills in, then after-call work](docs/assets/agent-desktop.gif)
 
 It runs as **one Go binary** (REST API, event stream and web interface)
 alongside PostgreSQL and FreeSWITCH. The voice model is a hosted
 speech-to-speech model (OpenAI, Grok, Gemini, Qwen or Doubao) or your own
 gateway that speaks the OpenAI Realtime protocol.
-
-[简体中文](README.zh-CN.md) · [Deploying](deploy/README.md) ·
-[Design](docs/design/00-overview.md)
 
 ```mermaid
 flowchart LR
@@ -30,10 +33,6 @@ flowchart LR
     FS -->|ESL| Reg
     API <--> DB[(PostgreSQL)]
 ```
-
-<!-- Recorded from the agent desktop prototype (ui-test / CallDesk): an inbound
-     call answered, the live transcript filling in, then after-call work. -->
-![Agent desktop: an inbound call is answered, the live transcript fills in, then after-call work](docs/assets/agent-desktop.gif)
 
 ## Install
 
@@ -60,6 +59,7 @@ curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/dow
 ```
 
 Details: [deploy/one-line-installer.md](deploy/one-line-installer.md).
+Full deployment guide: [deploy/README.md](deploy/README.md).
 
 ## API
 
