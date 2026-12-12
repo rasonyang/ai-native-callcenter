@@ -1,10 +1,13 @@
 # AI Native Call Center
 
+[English](README.md)（除本页外，文档目前只有英文）
+
 AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需要时再转人工，也支持 AI 批量外呼。
 
-部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。语音模型可以用 OpenAI、Grok、Gemini、通义千问（Qwen）或豆包（Doubao），也可以接自己搭的、兼容 OpenAI Realtime 协议的网关。
+<!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
+![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
 
-[English](README.md) · [部署文档](deploy/README.md) · [设计文档](docs/design/00-overview.md)（除本页外，文档目前只有英文）
+部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。语音模型可以用 OpenAI、Grok、Gemini、通义千问（Qwen）或豆包（Doubao），也可以接自己搭的、兼容 OpenAI Realtime 协议的网关。
 
 ```mermaid
 flowchart LR
@@ -25,9 +28,6 @@ flowchart LR
     FS -->|ESL| Reg
     API <--> DB[(PostgreSQL)]
 ```
-
-<!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
-![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
 
 ## 安装
 
@@ -53,7 +53,7 @@ macOS：
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/latest/download/install.sh | sh
 ```
 
-详细说明见 [deploy/one-line-installer.md](deploy/one-line-installer.md)。
+详细说明见 [deploy/one-line-installer.md](deploy/one-line-installer.md)，完整部署文档见 [deploy/README.md](deploy/README.md)。
 
 ## API
 
