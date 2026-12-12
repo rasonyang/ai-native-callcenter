@@ -68,7 +68,7 @@ each boundary is for and which package owns which subject. Do not restate that
 inventory here — it is the copy that drifts.
 
 Non-Go deliverables: `freeswitch/` (Lua scripts, config tree, install notes —
-see 01), `web/` (SPA — see 05 and `web/CLAUDE.md`), `deploy/` (compose stack,
+see 01), `web/` (SPA — see 05 and `web/AGENTS.md`), `deploy/` (compose stack,
 installer, seed).
 
 ## 4. Third-party dependencies (approval list — per "no undiscussed deps")

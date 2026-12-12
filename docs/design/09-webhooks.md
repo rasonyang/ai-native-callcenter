@@ -493,7 +493,7 @@ to add later.
 > proves awkward, the cheap answer is a CLI subcommand on the model of `aicc flowadd` rather
 > than rushing the editor.
 
-Design-system rules apply as written in `web/CLAUDE.md` — 13px base, borders not shadows,
+Design-system rules apply as written in `web/AGENTS.md` — 13px base, borders not shadows,
 tabular-nums for the attempt counts and status codes, `nav.webhooks` in both `en` and `zh`, no
 hardcoded user-facing strings.
 

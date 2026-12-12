@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * Colour appears only as a dot or a pill, never as a filled surface
- * (web/CLAUDE.md). The dot carries the state; the label names it.
+ * (web/AGENTS.md). The dot carries the state; the label names it.
  */
 export function StatusDot({
   availability,

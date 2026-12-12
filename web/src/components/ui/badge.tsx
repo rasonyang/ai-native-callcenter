@@ -8,7 +8,7 @@ export const pillClass = 'h-5 rounded-full border px-2 text-xs text-muted-foregr
 /**
  * A neutral outlined pill for short facts beside a heading or in a cell:
  * call type, queue name, a recorded marker. Colour never fills it — the
- * semantic palette belongs to call state alone (web/CLAUDE.md).
+ * semantic palette belongs to call state alone (web/AGENTS.md).
  */
 export function Badge({ className, ...props }: ComponentProps<'span'>) {
   return (

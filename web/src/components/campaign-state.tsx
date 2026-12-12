@@ -4,7 +4,7 @@ import {
   describeState, type Campaign, type CampaignContactCounts, type CampaignStatus,
 } from '@/lib/campaigns'
 
-/** One token per status; color appears only as a dot (web/CLAUDE.md). */
+/** One token per status; color appears only as a dot (web/AGENTS.md). */
 export const STATUS_COLOR: Record<CampaignStatus, string> = {
   DRAFT: 'var(--state-offline)',
   RUNNING: 'var(--state-available)',

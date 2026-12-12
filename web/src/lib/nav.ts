@@ -42,7 +42,7 @@ export function roleHomeFor(role: Role): string {
 /**
  * The sidebar, and the source the breadcrumb resolves against: every page must
  * be reachable from a nav item so "Role / Section" can be derived rather than
- * hand-written (web/CLAUDE.md).
+ * hand-written (web/AGENTS.md).
  */
 export const NAV: NavGroup[] = [
   {

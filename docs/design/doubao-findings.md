@@ -25,7 +25,7 @@ are one laptop against one region on one afternoon; §10's and §11's are an
 afternoon each of telephone calls on a developer's FreeSWITCH. They are the
 record of what was verified and what it did, not a statement about how fast or
 how large this product is, and the repository still publishes no performance
-claim before a benchmark that deserves the name (CLAUDE.md, owner directive
+claim before a benchmark that deserves the name (AGENTS.md, owner directive
 2026-08-16): no number from here goes into the README, the deployment guide, a
 release note or a commit message.
 

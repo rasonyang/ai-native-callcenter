@@ -15,7 +15,7 @@ calls against a profile that already existed, and nothing else.
 afternoon, one machine, one region, one network path. They are the record of
 what was verified and what it did, not a statement about how fast or how large
 this product is, and the repository still publishes no performance claim before
-a benchmark that deserves the name (CLAUDE.md, owner directive 2026-08-16): no
+a benchmark that deserves the name (AGENTS.md, owner directive 2026-08-16): no
 number from here goes into the README, the deployment guide, `.env.example`, a
 release note or a commit message.
 
@@ -191,8 +191,8 @@ because qwen is `NeedsCueForFirstTurn`. Single steering measured 4 of 7; double
 steering measured 8 of 8. The worst observed consequence is call 5: the closing
 line was replaced by a repeat of the previous check-in, and the caller was
 released **0.2 s** after being asked "您好，您还在吗？" — hung up on in the middle
-of a question. `CLAUDE.md` already calls this path best effort on the Realtime
-client; this is the first number attached to it. **The fix is not decided.**
+of a question. `docs/provider-extension.md` calls this path best effort on the
+Realtime client; this is the first number attached to it. **The fix is not decided.**
 Injecting the direction as a conversation item would buy the opening path's
 reliability at the cost the opening path already pays — the direction enters the
 history as caller speech — and whether that trade is worth making mid-call is
@@ -250,7 +250,7 @@ engine surfaced that belongs to the shared path.
 `wasGenerating=true` produced `invalid_value: Conversation has no active
 response` **74 ms** after the flush (12:48:59.868). The local `isResponseOpen`
 was still true when `Interrupt` ran; the provider's response had already ended.
-The invariant in `CLAUDE.md` anticipates this class — "never send the provider a
+The invariant in `AGENTS.md` anticipates this class — "never send the provider a
 cancel once generation ended; Qwen errors on it". What is new is that it is a
 **race**, which cannot be closed from this side, is recoverable, and cost
 nothing audible in this run.
@@ -800,7 +800,7 @@ the decision below — one function tool). **MEASURED:**
 | `conversation.item.truncate` after the cancel | no acknowledgement and no error within 3 s |
 | `conversation.item.truncate` with `audio_end_ms` 0 or 300 after a completed response (2026-10-01, `TestLiveQwenTruncate`, 3 runs each) | no acknowledgement and no error; asked to repeat its last sentence, the model recites it in full every time, as it does with no truncate. The truncate does not trim the text the model reads back, so on qwen it cannot tell the model a line went unheard (#53) |
 | `response.cancel` with nothing open | `error invalid_value "Conversation has no active response."` — the text `isAnsweredCancel` matches |
-| `smart_turn` with `silence_duration_ms 500` | echoed back as 2000 — `SemanticTurnSilenceMs` true |
+| `smart_turn` with `silence_duration_ms 500` | echoed back as 2000 |
 | `voice longanqian_v3.1` / `beth_v3.1` | accepted |
 | `voice nosuchvoice` | `error "Unsupported voice"`, listing the accepted names |
 | `model qwen-audio-3.1-realtime-flash` | `session.created`, then `close 1007 "Model not found (qwen-audio-3.1-realtime-flash)!"` |
