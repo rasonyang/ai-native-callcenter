@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,13 +146,12 @@ type Event struct {
 	// Only the orchestrator in this package reads it.
 	openingCut *openCut
 
-	// cutFinal and cutTurn, on a final CUSTOMER_SAID from a self-cutting
-	// engine, report what judgeCut made of the open cut these words judged and
-	// which bot turn that cut interrupted (ack_loop.go, #635). Zero when this
-	// final judged no cut (including any non-cut reply to a finished bot turn,
-	// or a cut that replays the opening). Only the orchestrator reads them.
-	cutFinal cutFinalKind
-	cutTurn  int
+	// isAckCut, on a final CUSTOMER_SAID from a self-cutting engine, says
+	// judgeCut found these words to be an acknowledgement that cut the bot: the
+	// open cut's, or that of a cut a later one replaced first. Not for a cut
+	// whose verdict says the opening again. Only the orchestrator reads it
+	// (ack_loop.go, #635).
+	isAckCut bool
 
 	// assistantShape, on a final CUSTOMER_SAID, is the hit of the rule that
 	// recognised a call assistant playing the customer (#743,
@@ -375,6 +375,10 @@ type Session struct {
 	bc        backchannelState
 	holdAfter func(d time.Duration, f func()) (stop func() bool)
 	cutWait   func(d time.Duration) <-chan time.Time
+	// callerFinals counts the caller's final transcripts taken in, each one
+	// a final CUSTOMER_SAID for drive, which may not have read it yet
+	// (isAwaitingCallerWords).
+	callerFinals atomic.Int64
 	// ct is the call's recent caller utterances, for the lead guard
 	// (caller_turns.go); finalWait is the clock of its wait for a final
 	// transcript, nil for the real one. A test sets it before Start.
@@ -2399,10 +2403,17 @@ func (s *Session) isHoldingTheFloor() bool {
 		(s.framesQueued > 0 && s.leg.Pending() > 0)
 }
 
-// hasOpenUtterance reports whether a caller utterance has started and not yet
-// stopped (callerTurns.hasOpenUtterance).
-func (s *Session) hasOpenUtterance() bool {
-	return s.ct.hasOpenUtterance()
+// isAwaitingCallerWords reports whether the caller is speaking or has said what
+// drive, which has read finalsRead final transcripts, does not know yet: a
+// recent utterance (callerTurns) with no final transcript, or a final still on
+// its way to drive.
+func (s *Session) isAwaitingCallerWords(finalsRead int64) bool {
+	s.ct.mu.Lock()
+	isUnfinished := slices.ContainsFunc(s.ct.list, func(t *callerTurn) bool { return !t.isFinal })
+	s.ct.mu.Unlock()
+	// Read after the utterances: a final is counted before its utterance is
+	// marked (onInputTranscript).
+	return isUnfinished || s.callerFinals.Load() > finalsRead
 }
 
 // isTurnGenerating reports whether a turn is being made or has been asked for

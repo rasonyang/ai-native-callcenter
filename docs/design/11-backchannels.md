@@ -464,41 +464,45 @@ field is judged exactly as before.
 
 ### Repeated acknowledgement cuts without progress (#635)
 
-On a self-cutting engine, a caller who keeps cutting every bot turn with only
-an acknowledgement ("好的。", "嗯", "mm-hmm", "okay", or a run of them via
-`isAckRun`, with no question mark) while the bot replies without running a tool
-never trips `NO_INPUT` and never trips `maxTurnsWithoutTool`: turns cut while
-generating are interrupted, and turns cut during their playing tail never reach
-`PLAYBACK_DONE`.
+On a self-cutting engine, a caller who cuts every bot turn with only an
+acknowledgement ("好的。", "嗯", "mm-hmm", "okay", or a run of them,
+`isAckRun`) never trips `NO_INPUT` and never trips `maxTurnsWithoutTool`: a turn
+cut while it is made is interrupted, and one cut in its playing tail never
+reaches `PLAYBACK_DONE`.
 
-`ackLoopWatch` (`internal/aicall/ack_loop.go`) bounds that tight cut loop on
-every call whose flow declares `global.closingTarget`:
+`ackLoopWatch` (`internal/aicall/ack_loop.go`) bounds that loop on every call
+whose flow declares `global.closingTarget`:
 
-- Only utterances that cut audible playback and whose final transcript
-  `judgeCut` classified as an acknowledgement (`cutFinalAck`, excluding cuts
-  that replay the opening) count. A cooperating caller who waits for the bot to
-  finish playing and answers yes/no questions with "是的", "对", "可以" or
-  "好的" never opens a cut and is never counted.
-- Five consecutive acknowledgement-cut caller turns in one phase answered by
-  the bot without an allowed tool running (`ackLoopLimit = 5`) decide to move
-  the call to `global.closingTarget` (`Engine.CloseAtAcknowledgementLoop`).
-- When the fifth reply finishes playing un-cut, the ending is decided at its
-  `PLAYBACK_DONE`. When the fifth reply is cut (at `TURN_DONE` or at
-  `BARGE_IN`), the watch never closes on unread words: it waits for the cutting
-  utterance's final transcript (`awaitingCutTurn`) and decides the ending only
-  when that final confirms an acknowledgement or blank cut; substantive words
-  reset the run so the caller is answered.
-- Substantive caller words (any non-cut reply with words or a cut judged as
-  words), a keypress, a genuine `NO_INPUT` silence, any bot turn that is not
-  answering an acknowledgement cut (a dead-air cue, a claim re-ask, etc.), an
-  allowed tool that actually runs (not one refused by a guard, allowlist or
-  hangup-reason check), or a phase change reset the run. Declined
-  `IsBackchannel` utterances on openai are ignored because the bot never
-  answers them; muted, dropped and phase-line turns do not count.
-- Once decided, the ending waits for the floor (`!session.isHoldingTheFloor()
-  && !session.hasOpenUtterance()`) via `PLAYBACK_DONE` or `NO_INPUT`, bounded
-  by a single non-rearming `ackLoopFloorWait` (`actionGraceCap`) backstop so a
-  callee who keeps cutting every reply cannot push the ending out forever.
+- It counts the finals `judgeCut` found to be an acknowledgement that cut
+  audible playback (`Event.isAckCut`); one whose verdict says the opening again
+  does not count. A caller who waits for the bot to finish and answers "是的",
+  "对", "可以" or "好的" opens no cut and is never counted.
+- A caller who cuts the next turn before the final of the last cut arrives
+  replaces that cut unjudged. When the wire named its utterance and it was not
+  a cut of the opening, the utterance is kept (`backchannelState.superseded`,
+  `supersededLimit` at most) and its late final counts, or starts the run over
+  as words, and judges nothing else: the open cut waits for its own final, and
+  the replaced cut stays `MISSING` in the turn-cut tally (#626). doubao and
+  gemini name no utterance: finals and cuts pair by position, and a final left
+  once every cut is judged is a non-cut final.
+- Progress starts the run over and gives up an ending that waits: any other
+  final with words (a cut judged as words, a "好的" said after the bot finished,
+  a cut that says the opening again), a keypress, an allowed tool that runs (a
+  refused one does not), a `NO_INPUT` silence. A blank final neither counts nor
+  resets. A phase change comes with one of these or is a move into a terminal
+  phase, where nothing is decided or taken.
+- The fifth acknowledgement cut (`ackLoopLimit`) decides to move the call to
+  `global.closingTarget` but does not move it yet: the reply to the last cut can
+  still run a tool, and the caller can still cut it with a question. The ending
+  waits for the floor: the bot not holding it, and no recent caller utterance
+  still under way, waiting for its final, or with a final the orchestrator has
+  not read yet (a cut's included), whose words may be a question. It is taken
+  with the floor free at a `PLAYBACK_DONE` other than the application's own
+  aside, or at a final that is no progress (an acknowledgement cut, a blank);
+  at a `NO_INPUT`; or, over a busy floor, at the `ackLoopFloorWait`
+  (`actionGraceCap`) backstop, armed once when the ending is decided, so a
+  callee who cuts every reply cannot push it out
+  (`Runtime.CloseAtAcknowledgementLoop`).
 - Through a closing target with an `announce`, the session is sealed after the
   closing line (`Session.sealAfterClosingLine`) and the ending is locked, so an
   automatic reply the provider started for a late acknowledgement is muted and
