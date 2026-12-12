@@ -142,9 +142,9 @@ A call's language never selects the provider.
 
 To use a cascaded ASR + LLM + TTS pipeline instead, run
 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway),
-which runs the pipeline and speaks the OpenAI Realtime protocol, and point
-the `gateway` provider at it. The pipeline itself is out of scope for this
-process, permanently.
+which runs the pipeline and speaks the OpenAI Realtime protocol. Then choose
+the `gateway` provider and give it that service's URL. The pipeline itself
+is out of scope for this process, permanently.
 
 ## Design notes
 
