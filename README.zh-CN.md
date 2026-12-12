@@ -99,9 +99,9 @@ AI 外呼以外呼活动的形式进行。一个活动选定一个中继号码�
 
 界面和机器人都支持中文和英文。
 
-一套部署只用一家语音厂商，启动时选定，不会按通话语言切换。中国大陆可以用 `qwen`（通义千问）或 `doubao`（豆包），其他地区可以用 `openai`、`grok` 或 `gemini`。也可以选 `gateway`，接自己搭的 Realtime 网关，例如 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)。
+一套部署只用一家语音厂商，启动时选定，不会按通话语言切换。中国大陆可以用 `qwen`（通义千问）或 `doubao`（豆包），其他地区可以用 `openai`、`grok` 或 `gemini`。
 
-ASR + LLM + TTS 级联应该放在这样的网关里做。本项目不在进程内做级联，以后也不会。
+想用 ASR + LLM + TTS 级联方案，就部署 [cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway)：它负责级联，对外兼容 OpenAI Realtime 协议。然后选 `gateway`，指向它即可。本项目不在进程内做级联，以后也不会。
 
 ## 设计要点
 

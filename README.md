@@ -136,14 +136,15 @@ S3-compatible store.
 
 The interface and the bot both support English and Chinese.
 
-A deployment uses one voice provider for every call, chosen at startup: `qwen`
-or `doubao` inside mainland China, `openai`, `grok` or `gemini` elsewhere, or
-`gateway` for a Realtime gateway of your own, such as
-[cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway).
+A deployment uses one voice provider for every call, chosen at startup:
+`openai`, `grok` or `gemini`, or `qwen` or `doubao` inside mainland China.
 A call's language never selects the provider.
 
-A cascaded ASR + LLM + TTS pipeline belongs in such a gateway. It is out of
-scope for this process, permanently.
+To use a cascaded ASR + LLM + TTS pipeline instead, run
+[cascade-realtime-gateway](https://github.com/rasonyang/cascade-realtime-gateway),
+which runs the pipeline and speaks the OpenAI Realtime protocol, and point
+the `gateway` provider at it. The pipeline itself is out of scope for this
+process, permanently.
 
 ## Design notes
 
