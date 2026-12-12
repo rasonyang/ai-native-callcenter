@@ -154,13 +154,16 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    cut and that could move the phase (`Engine.CanMoveOnTool`: a transition on
    that tool's result leads elsewhere, judged on the rules alone, so it is an
    upper bound) is refused as a conversation: `ok:0`, a short reason that tells
-   the model the caller only acknowledged, and the phase's instruction; nothing
-   runs and no state changes. Read-only tools and tools with no move are
-   untouched. A call that arrives before the verdict waits for it, at most
-   1000 ms, and with no verdict runs as it always did, except after a cut of
-   the opening (#610, below). The window is the first response after the cut.
-   A "嗯" said when nothing was playing is never affected, because no cut is
-   recorded for it.
+   the model the caller only acknowledged while the bot was speaking, cutting it
+   off, asks it to put its question again (or wait for the replayed opening)
+   and says the caller's reply once finished counts — a short "okay"/"yes" or
+   "好的"/"好" included — without naming an answer word as an example of a mere
+   acknowledgement (#635), and the phase's instruction; nothing runs and no
+   state changes. Read-only tools and tools with no move are untouched. A call
+   that arrives before the verdict waits for it, at most 1000 ms, and with no
+   verdict runs as it always did, except after a cut of the opening (#610,
+   below). The window is the first response after the cut. A "嗯" said when
+   nothing was playing is never affected, because no cut is recorded for it.
    On a cut, a run of acknowledgements is `ack` too (`isAckRun`, #600): the
    whole final, punctuation and spaces dropped, is one to four phrases of the
    list and nothing else, different ones allowed, in any split (嗯，可以;
@@ -458,6 +461,35 @@ call has left its entry phase, the model is told to stop calling the tool and
 close the call politely, and the call ends by the flow's ordinary endings
 with no lead. Every other path keeps the budget of one. A flow without the
 field is judged exactly as before.
+
+### Repeated acknowledgements without progress (#635)
+
+A caller who answers every bot turn with only an acknowledgement ("好的。",
+"嗯", "mm-hmm", "okay", or a run of them via `isAckRun`, with no question mark)
+while the bot replies without running a tool never trips `NO_INPUT`. On a
+self-cutting engine where each acknowledgement cuts the bot, `maxTurnsWithoutTool`
+does not trip either: turns cut while generating are interrupted, and turns cut
+during their playing tail never reach `PLAYBACK_DONE`.
+
+`ackLoopWatch` (`internal/aicall/ack_loop.go`) bounds that loop on every call
+whose flow declares `global.closingTarget`:
+
+- Five consecutive acknowledgement-only caller turns in one phase answered by
+  the bot without a tool running (`ackLoopLimit = 5`) move the call to
+  `global.closingTarget` (`Engine.CloseAtAcknowledgementLoop`).
+- Cut turns and turns with no audio close as soon as the fifth reply ends; a
+  completed turn with audio lets the bot finish playing and closes on its
+  `PLAYBACK_DONE`, or at once on a `BARGE_IN` that cuts its tail.
+- Substantive caller words, a keypress, an allowed tool that actually runs
+  (not one refused by a guard, allowlist or hangup-reason check), or a phase
+  change reset the run. Declined `IsBackchannel` utterances on openai are
+  ignored because the bot never answers them; muted, dropped and phase-line
+  turns do not count.
+- Through a closing target with an `announce`, the session is sealed after the
+  closing line (`Session.sealAfterClosingLine`) and the ending is locked, so an
+  automatic reply the provider started for the last acknowledgement is muted
+  and cutting the closing line with another acknowledgement ends the call at
+  once. A target with no `announce` ends in silence through `afterMove` (#739).
 
 ## Known limits
 
