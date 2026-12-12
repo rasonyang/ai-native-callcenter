@@ -136,10 +136,11 @@ func (o *Orchestrator) onAckLoopFloorWaitDue(w *ackLoopWatch, finalsRead int64,
 //
 // Through a closing target with an announce, the session is sealed after the
 // closing line (Session.sealAfterClosingLine) and the ending is locked, so any
-// automatic reply the provider started for a late acknowledgement is muted and
-// a callee who cuts the closing line with another acknowledgement ends the call
-// at once instead of restarting it. A closing target with no announce seals and
-// ends in silence through afterMove (#739).
+// automatic reply the provider started for a late acknowledgement is muted, and
+// whatever the callee says over the closing line once it has started ends the
+// call at once, unanswered (callActions.onBargeIn): another acknowledgement
+// cannot restart it, and a question there is not answered either. A closing
+// target with no announce seals and ends in silence through afterMove (#739).
 func (o *Orchestrator) endForAckLoop(w *ackLoopWatch, isForced bool, afterTurn int,
 	isLimitWaiting, isAssistantWaiting bool, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) bool {

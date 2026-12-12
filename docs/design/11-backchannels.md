@@ -493,8 +493,9 @@ whose flow declares `global.closingTarget`:
 - Progress starts the run over and gives up an ending that waits: any other
   final with words (a cut judged as words, a "好的" said after the bot finished,
   a cut that says the opening again), a keypress, an allowed tool call that
-  succeeds or moves the call (one refused, or one that fails and moves nothing,
-  does not), a `NO_INPUT` silence. A blank final neither counts nor resets. A
+  succeeds or moves the call (one refused, as a tool that could move the call
+  is when it answers an acknowledgement cut, or one that fails and moves
+  nothing, does not), a `NO_INPUT` silence. A blank final neither counts nor resets. A
   phase change comes with one of these or is a move into a terminal phase, where
   nothing is decided or taken.
 - The fifth acknowledgement cut (`ackLoopLimit`) decides to move the call to
@@ -502,7 +503,11 @@ whose flow declares `global.closingTarget`:
   still run a tool, and the caller can still cut it with a question. The ending
   waits for the floor: the bot not holding it, and no recent caller utterance
   still under way, waiting for its final, or with a final the orchestrator has
-  not read yet (a cut's included), whose words may be a question. It is taken
+  not read yet (a cut's included), whose words may be a question. An utterance
+  whose final never comes (an engine does not report a failed transcription)
+  keeps the floor busy until later utterances push it out of the record
+  (`maxCallerTurns`), and an ending decided meanwhile is taken at the backstop.
+  It is taken
   with the floor free at a `PLAYBACK_DONE` other than the application's own
   aside, or at a final that is no progress (an acknowledgement cut, a blank);
   at a `NO_INPUT`; or, over a busy floor, at the `ackLoopFloorWait`
@@ -511,9 +516,12 @@ whose flow declares `global.closingTarget`:
   (`Runtime.CloseAtAcknowledgementLoop`).
 - Through a closing target with an `announce`, the session is sealed after the
   closing line (`Session.sealAfterClosingLine`) and the ending is locked, so an
-  automatic reply the provider started for a late acknowledgement is muted and
-  cutting the closing line with another acknowledgement ends the call at once.
-  A target with no `announce` ends in silence through `afterMove` (#739).
+  automatic reply the provider started for a late acknowledgement is muted, and
+  whatever the callee says over the closing line once it has started ends the
+  call at once, unanswered: another acknowledgement cannot hold it open, and a
+  question there is not answered either. A line forced at the backstop may
+  start while the callee is still speaking, and is then cut so. A target with
+  no `announce` ends in silence through `afterMove` (#739).
 
 ## Known limits
 
