@@ -8,7 +8,7 @@
 // surface for Live. Frames are JSON objects keyed by their kind (setup,
 // realtimeInput, clientContent, toolResponse, contextUpdate upstream;
 // setupComplete, serverContent, toolCall and the rest downstream), audio is
-// base64 inside them, and a turn ends twice. CLAUDE.md ("Providers") says why a
+// base64 inside them, and a turn ends twice. AGENTS.md ("Providers") says why a
 // new protocol earns a client and what it may share with the other two:
 // transport and audio plumbing, never a protocol event, decoder or dispatch.
 //

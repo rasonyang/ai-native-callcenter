@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * Underlined tabs: a 40px strip with a bottom border, the active tab marked by
- * an accent underline and accent label. Borders, not surfaces (web/CLAUDE.md).
+ * an accent underline and accent label. Borders, not surfaces (web/AGENTS.md).
  */
 export function Tabs({ className, ...props }: ComponentProps<typeof TabsPrimitive.Root>) {
   return <TabsPrimitive.Root className={cn('flex flex-col', className)} {...props} />

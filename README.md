@@ -192,7 +192,7 @@ the contract, run `make api-generate`, then implement.
   and [`internal/seed/flows/`](internal/seed/flows/) has working bilingual
   ones.
 * A new screen must follow the design system in
-  [`web/CLAUDE.md`](web/CLAUDE.md).
+  [`web/AGENTS.md`](web/AGENTS.md).
 * An integration with another product is a separate service behind the flow's
   backend URL. Its code stays outside this repository:
   [`CONTRIBUTING.md`](CONTRIBUTING.md#integrations-live-outside-the-tree).

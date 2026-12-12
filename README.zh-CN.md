@@ -132,7 +132,7 @@ Go 服务端和 TypeScript 客户端的代码都由 [`docs/openapi.json`](docs/o
 
 - 接入新的语音厂商：`openai`、`grok`、`qwen` 和 `gateway` 共用一个 Realtime 客户端，区别只在 profile，所以协议兼容 OpenAI Realtime 的新厂商加一个 profile 就行。`doubao` 和 `gemini` 的协议不一样，各有各的客户端。见 [`docs/provider-extension.md`](docs/provider-extension.md)。
 - 编写对话流程：流程是 JSON 文件，加载时会校验。写法见 [`docs/flow-authoring.md`](docs/flow-authoring.md)，[`internal/seed/flows/`](internal/seed/flows/) 里有能直接运行的中英双语示例。
-- 新增前端页面：按 [`web/CLAUDE.md`](web/CLAUDE.md) 里的设计规范来，这份规范是强制的。
+- 新增前端页面：按 [`web/AGENTS.md`](web/AGENTS.md) 里的设计规范来，这份规范是强制的。
 - 对接业务系统：另写一个服务，让流程通过后端地址调用它，对接代码不放进本仓库。见 [`CONTRIBUTING.md`](CONTRIBUTING.md#integrations-live-outside-the-tree)。
 
 ## 项目状态

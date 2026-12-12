@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * A single number with its label above and context below: 12px secondary
- * label, 24px semibold value, 12px note (web/CLAUDE.md).
+ * label, 24px semibold value, 12px note (web/AGENTS.md).
  */
 export function KpiCard({
   label,

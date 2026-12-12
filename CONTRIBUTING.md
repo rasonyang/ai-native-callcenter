@@ -61,6 +61,20 @@ there are no fragments, when the section already exists, or when the check
 fails. `scripts/release-notes.sh` reads the section from `CHANGELOG.md` as
 before.
 
+## Instructions for coding agents
+
+A rule that every coding agent follows goes in `AGENTS.md` (`web/AGENTS.md` for
+the design system). `CLAUDE.md` and `web/CLAUDE.md` are an `@AGENTS.md` import,
+followed by a section of their own only when a setting applies to Claude Code
+alone. No other per-tool instruction file is added to the tree; an agent that
+does not read `AGENTS.md` is pointed at it by its user.
+
+Claude Code started in the repository root loads the import without asking.
+Started in a subdirectory (`cd web && claude`) it asks once per checkout whether
+to allow external imports, because the root `AGENTS.md` is then outside its
+working directory: answer yes. A no is remembered, and every later session
+started below the root runs without the root rules.
+
 ## Integrations live outside the tree
 
 This repository is a call center: telephony, queues, the AI leg, the product

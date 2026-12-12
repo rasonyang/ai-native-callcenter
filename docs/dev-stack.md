@@ -3,7 +3,7 @@
 What has to be up before a call can be placed, in the order it has to come up,
 and the two tools that make a bot walkthrough mean anything.
 
-`CLAUDE.md` lists the commands; this is the runbook that says which of them you
+`AGENTS.md` lists the commands; this is the runbook that says which of them you
 need, when, and what breaks if you skip one.
 
 ## What has to be running
@@ -211,7 +211,7 @@ to chase.
 `cmd/aicc-mockprovider` is a Realtime *server*, reached through the same
 endpoint override a real deployment would use, and `cmd/aicc-loadgen` places
 the calls. Both, and the plan they serve, are in `docs/load-tests.md`. Their
-numbers are not results — see the performance-claim directive in `CLAUDE.md`.
+numbers are not results — see the performance-claim directive in `AGENTS.md`.
 
 ## Pointing the AI leg at a Realtime gateway
 

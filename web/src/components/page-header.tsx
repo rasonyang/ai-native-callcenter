@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
  * The page heading every screen uses: title, optional one-line description,
  * and the actions that belong to the page on the right.
  *
- * Reused verbatim rather than re-implemented per page (web/CLAUDE.md).
+ * Reused verbatim rather than re-implemented per page (web/AGENTS.md).
  */
 export function PageHeader({
   title,
