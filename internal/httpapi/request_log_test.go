@@ -304,6 +304,80 @@ func TestServerErrorsAndSlowRequestsAreLoggedAtInfo(t *testing.T) {
 	}
 }
 
+// A client's X-Request-Id reaches the line only when it is short and printable
+// ASCII. Anything else is replaced with a marker: the login route reads a body
+// without a credential, so a slow one would otherwise put up to a megabyte of
+// whatever the client sent into an INFO line.
+func TestARequestIDIsLoggedOnlyWhenShortAndPrintable(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{name: "ordinary", header: "client-0001", want: "client-0001"},
+		{name: "at the limit", header: strings.Repeat("a", 128), want: strings.Repeat("a", 128)},
+		{name: "oversized", header: strings.Repeat("a", 1<<20), want: "(not logged: 1048576 bytes)"},
+		{name: "one past the limit", header: strings.Repeat("a", 129), want: "(not logged: 129 bytes)"},
+		{name: "control character", header: "id\x1b[31m\nlevel=ERROR", want: "(not logged: not printable ASCII)"},
+		{name: "tab", header: "id\tnext", want: "(not logged: not printable ASCII)"},
+		{name: "not ASCII", header: "id-\u00e9", want: "(not logged: not printable ASCII)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := New(config.Config{HTTPSlowRequest: time.Minute}, Deps{})
+			logged := &requestLines{}
+			srv.requestLogger = logged.logger()
+			r := chi.NewRouter()
+			r.Use(middleware.RequestID)
+			r.Use(srv.requestLog)
+			r.Get("/things", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+			req := httptest.NewRequest(http.MethodGet, "/things", nil)
+			req.Header.Set(middleware.RequestIDHeader, tt.header)
+			r.ServeHTTP(httptest.NewRecorder(), req)
+
+			line := onlyRequestLine(t, logged)
+			if line["requestId"] != tt.want {
+				got, _ := line["requestId"].(string)
+				size := len(got)
+				if size > 80 {
+					got = got[:80] + "..."
+				}
+				t.Errorf("requestId = %q (%d bytes), want %q", got, size, tt.want)
+			}
+		})
+	}
+}
+
+// A handler that cuts the connection with http.ErrAbortHandler before writing
+// anything sent the client no status, so the line does not claim 200.
+func TestAnAbortBeforeTheAnswerIsNotLoggedAs200(t *testing.T) {
+	t.Parallel()
+	srv := New(config.Config{HTTPSlowRequest: time.Minute}, Deps{})
+	logged := &requestLines{}
+	srv.requestLogger = logged.logger()
+	r := chi.NewRouter()
+	r.Use(srv.requestLog)
+	r.Use(middleware.Recoverer)
+	r.Get("/exports/{exportId}", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler {
+				t.Errorf("panic = %v, want http.ErrAbortHandler to reach net/http", p)
+			}
+		}()
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/exports/1", nil))
+	}()
+
+	line := onlyRequestLine(t, logged)
+	if line["status"] != float64(0) || line["aborted"] != true {
+		t.Errorf("status %v aborted %v, want 0 and true", line["status"], line["aborted"])
+	}
+}
+
 // The event stream is not a request that ends with an answer; it is left out.
 func TestTheEventStreamIsNotLoggedAsARequest(t *testing.T) {
 	t.Parallel()

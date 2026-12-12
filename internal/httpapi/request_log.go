@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -35,8 +36,9 @@ func noteSubject(ctx context.Context, ac AuthContext) {
 // the method, the route pattern rather than the path (so ids and numbers stay
 // out of the log), the status, how long it took, the bytes written, the
 // request id and the credential. It never reads a body, a query string or a
-// header. A 5xx or a request slower than AICC_HTTP_SLOW_REQUEST is INFO,
-// everything else DEBUG.
+// header other than the request id, which is bounded (see loggedRequestID).
+// A 5xx or a request slower than AICC_HTTP_SLOW_REQUEST is INFO, everything
+// else DEBUG.
 //
 // /events is left out: it is a stream that lasts as long as the tab, and a
 // line written when it ends says nothing about when it was opened.
@@ -49,10 +51,17 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		note := &requestNote{}
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		started := time.Now()
+		returned := false
 		defer func() {
 			elapsed := time.Since(started)
 			status := ww.Status()
-			if status == 0 {
+			// The handler did not return: Recoverer answers every panic with
+			// a 500 except http.ErrAbortHandler, which it panics on so that
+			// net/http cuts the connection. If nothing was written before
+			// that, the client got no status at all, and the line says 0
+			// rather than the 200 net/http would have sent.
+			aborted := !returned
+			if status == 0 && !aborted {
 				status = http.StatusOK // nothing was written: net/http answers 200
 			}
 			level := slog.LevelDebug
@@ -73,7 +82,10 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 				slog.Int("status", status),
 				slog.Int64("durationMs", elapsed.Milliseconds()),
 				slog.Int("bytes", ww.BytesWritten()),
-				slog.String("requestId", middleware.GetReqID(ctx)),
+				slog.String("requestId", loggedRequestID(middleware.GetReqID(ctx))),
+			}
+			if aborted {
+				attrs = append(attrs, slog.Bool("aborted", true))
 			}
 			if note.kind != "" {
 				attrs = append(attrs, slog.String("subjectKind", string(note.kind)))
@@ -84,7 +96,29 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			logger.LogAttrs(ctx, level, "http request", attrs...)
 		}()
 		next.ServeHTTP(ww, r.WithContext(context.WithValue(r.Context(), requestNoteKey, note)))
+		returned = true
 	})
+}
+
+// maxLoggedRequestID bounds the request id a line carries. The ids
+// middleware.RequestID makes are a host name, ten characters and a counter.
+const maxLoggedRequestID = 128
+
+// loggedRequestID is the request id as the line carries it.
+// middleware.RequestID keeps a client's X-Request-Id as sent, and a header
+// can be up to net/http's 1 MB, so a value longer than maxLoggedRequestID or
+// holding anything outside printable ASCII is replaced with a marker that
+// says why, and never written as sent.
+func loggedRequestID(id string) string {
+	if len(id) > maxLoggedRequestID {
+		return "(not logged: " + strconv.Itoa(len(id)) + " bytes)"
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] > 0x7e {
+			return "(not logged: not printable ASCII)"
+		}
+	}
+	return id
 }
 
 // slowRequest is the duration past which a request is logged at INFO.
