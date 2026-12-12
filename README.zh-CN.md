@@ -7,7 +7,7 @@ AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需
 <!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
 ![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
 
-部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。语音模型可以用 OpenAI、Grok、Gemini、通义千问（Qwen）或豆包（Doubao），也可以接自己搭的、兼容 OpenAI Realtime 协议的网关。
+部署起来只有三样东西：一个 Go 可执行文件（REST API、事件推送和 Web 界面都在里面）、PostgreSQL 和 FreeSWITCH。语音模型用的是厂商的云端端到端语音服务：OpenAI、Grok、Gemini、通义千问（Qwen）或豆包（Doubao）；也可以通过兼容 OpenAI Realtime 协议的网关，接入 ASR + LLM + TTS 级联方案。
 
 ```mermaid
 flowchart LR

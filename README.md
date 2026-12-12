@@ -10,9 +10,10 @@ transfers them to human agents when needed, and runs outbound campaigns.
 ![Agent desktop: an inbound call is answered, the live transcript fills in, then after-call work](docs/assets/agent-desktop.gif)
 
 It runs as **one Go binary** (REST API, event stream and web interface)
-alongside PostgreSQL and FreeSWITCH. The voice model is a hosted
-speech-to-speech model (OpenAI, Grok, Gemini, Qwen or Doubao) or your own
-gateway that speaks the OpenAI Realtime protocol.
+alongside PostgreSQL and FreeSWITCH. The voice model is a provider's cloud
+speech-to-speech service (OpenAI, Grok, Gemini, Qwen or Doubao), or a
+cascaded ASR + LLM + TTS pipeline behind a gateway that speaks the OpenAI
+Realtime protocol.
 
 ```mermaid
 flowchart LR
