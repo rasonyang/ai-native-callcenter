@@ -109,7 +109,11 @@ func (a AuthContext) Scopes() []string { return slices.Clone(a.scopes) }
 
 type contextKey int
 
-const authKey contextKey = iota
+const (
+	authKey contextKey = iota
+	// requestNoteKey carries the request log's note (request_log.go).
+	requestNoteKey
+)
 
 // authFrom returns the AuthContext carried by ctx.
 func authFrom(ctx context.Context) (AuthContext, bool) {
@@ -119,6 +123,7 @@ func authFrom(ctx context.Context) (AuthContext, bool) {
 
 // contextWithAuth attaches an AuthContext to ctx.
 func contextWithAuth(ctx context.Context, ac AuthContext) context.Context {
+	noteSubject(ctx, ac)
 	return context.WithValue(ctx, authKey, ac)
 }
 
