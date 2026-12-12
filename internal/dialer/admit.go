@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -646,7 +647,13 @@ func (d *Dialer) dialFailed(ctx context.Context, c campaign.Campaign, f *flight,
 		cause = "INVALID_NUMBER"
 	}
 	if len(cause) > 200 {
-		cause = cause[:200]
+		// Cut on a character: half of a multi-byte one is not UTF-8, and the
+		// database refuses the row, so the attempt would never be finished.
+		end := 200
+		for end > 0 && !utf8.RuneStart(cause[end]) {
+			end--
+		}
+		cause = cause[:end]
 	}
 	d.log.Warn("dialer: the call could not be placed", "campaignId", c.ID, "callId", f.callID,
 		"outcome", verdict.Outcome, "error", err)
