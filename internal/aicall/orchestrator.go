@@ -793,9 +793,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						o.sayOpeningAgain(event.openingCut, session, runtime, actions, log)
 					}
 					// A run of acknowledgement cuts (#635): an ending that
-					// waits is taken here once the last cut is judged.
-					isDecided, isTakeable := ackLoop.onCallerFinal(event.Text, event.isAckCut)
+					// waits is taken here once the last cut is judged, and
+					// given up at words.
+					isProgress, isDecided, isTakeable := ackLoop.onCallerFinal(event.Text, event.isAckCut)
 					switch {
+					case isProgress:
+						ackLoop.startOver("CALLER_WORDS", runtime, log)
 					case isDecided:
 						o.decideAckLoopEnding(&ackLoop, isLimitWaiting, assistant.isWaiting,
 							session, runtime, actions, log)
@@ -852,7 +855,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				o.onPhaseLineCallerActed(actions, log)
 				recorder.say(store.SpeakerCustomer, "[keypad] "+event.Text)
 				runtime.OnCallerKeyed()
-				ackLoop.reset()
+				ackLoop.startOver("DIGIT", runtime, log)
 				fw.onCallerSpoke()
 				guard.onCallerActed()
 
@@ -870,10 +873,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					opening.holdOpeningCall(event, log)
 				} else {
 					o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
-					if batch.hasToolRun {
+					if batch.hasToolProgress {
 						// Progress (#635), before anything queued while a
 						// slow tool ran: its wait line's playback included.
-						ackLoop.reset()
+						ackLoop.startOver("TOOL", runtime, log)
 					}
 				}
 
@@ -1313,10 +1316,8 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 			guard.wordless.onHangupPassed(flow.ParseHangupReason(event.ToolArgs), event.Turn, node)
 		}
 	}
-	if didDispatch && wasAllowed &&
-		!(event.ToolName == flow.ToolHangup && !flow.IsToolOutputOK(output) && moved == "") &&
-		!(event.ToolName == flow.ToolRecordLead && !flow.IsToolOutputOK(output)) {
-		batch.hasToolRun = true
+	if didDispatch && wasAllowed && (flow.IsToolOutputOK(output) || moved != "") {
+		batch.hasToolProgress = true
 	}
 
 	// Into a closing phase that has a line of its own, the line is the only
@@ -1816,10 +1817,11 @@ type toolBatch struct {
 	// turn, and the batch's close starts the watch that ends the call once
 	// what is queued has played.
 	isSilent bool
-	// hasToolRun says at least one allowed tool call in this batch actually
-	// executed (was not refused by any guard, allowlist or reason check),
-	// resetting ackLoopWatch (#635).
-	hasToolRun bool
+	// hasToolProgress says a tool call of this batch was allowed, dispatched,
+	// and succeeded or moved the call: progress, which starts ackLoopWatch's
+	// run over (#635). A call refused before it ran, or one that failed and
+	// moved nothing, is none.
+	hasToolProgress bool
 }
 
 // heldAnswer is a tool call's answer kept back until its response ends.

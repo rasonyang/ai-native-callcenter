@@ -476,7 +476,12 @@ whose flow declares `global.closingTarget`:
 - It counts the finals `judgeCut` found to be an acknowledgement that cut
   audible playback (`Event.isAckCut`); one whose verdict says the opening again
   does not count. A caller who waits for the bot to finish and answers "是的",
-  "对", "可以" or "好的" opens no cut and is never counted.
+  "对", "可以" or "好的" opens no cut and is never counted. An answer spoken
+  over the end of the bot's question cuts it and is counted, wherever in the
+  turn it falls: the loop this bounds was the bot's closing question cut in its
+  final clause, after generation had ended, again and again, so the cut's place
+  cannot tell a cooperating yes from that loop. Only five overlapping bare
+  acknowledgements in a row, with no progress between them, end a call.
 - A caller who cuts the next turn before the final of the last cut arrives
   replaces that cut unjudged. When the wire named its utterance and it was not
   a cut of the opening, the utterance is kept (`backchannelState.superseded`,
@@ -487,10 +492,11 @@ whose flow declares `global.closingTarget`:
   once every cut is judged is a non-cut final.
 - Progress starts the run over and gives up an ending that waits: any other
   final with words (a cut judged as words, a "好的" said after the bot finished,
-  a cut that says the opening again), a keypress, an allowed tool that runs (a
-  refused one does not), a `NO_INPUT` silence. A blank final neither counts nor
-  resets. A phase change comes with one of these or is a move into a terminal
-  phase, where nothing is decided or taken.
+  a cut that says the opening again), a keypress, an allowed tool call that
+  succeeds or moves the call (one refused, or one that fails and moves nothing,
+  does not), a `NO_INPUT` silence. A blank final neither counts nor resets. A
+  phase change comes with one of these or is a move into a terminal phase, where
+  nothing is decided or taken.
 - The fifth acknowledgement cut (`ackLoopLimit`) decides to move the call to
   `global.closingTarget` but does not move it yet: the reply to the last cut can
   still run a tool, and the caller can still cut it with a question. The ending

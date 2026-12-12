@@ -168,6 +168,9 @@ const ackLoopToolFlow = `{
 // ackQuestion is a caller's real question, said over the bot.
 const ackQuestion = "等一下，我想问下价格是多少？"
 
+// ackLoopGivenUpLog is the line that says a waiting ending was given up.
+const ackLoopGivenUpLog = "acknowledgement-cut loop ending given up; the run starts over"
+
 // ackFloorClock controls Orchestrator.budgetAfter in tests so floor-wait
 // backstops fire deterministically without sleeping. With gate set, arming
 // holds drive until the gate closes.
@@ -474,7 +477,7 @@ func (r *ackLoopRig) cutTailTurnOnly(t *testing.T, item string) *openCut {
 	r.leg.holdFrames(2)
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(2 * r.frameBytes())}
-	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "请问您还有别的事吗？", IsFinal: true}
+	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "好的，请问您还有别的事吗？", IsFinal: true}
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 	waitLong(t, "turn finished generating", func() bool {
 		r.session.mu.Lock()
@@ -726,7 +729,9 @@ func TestAcknowledgementCutLoopFloorBackstopForcesClose(t *testing.T) {
 // #635 case 2 (tail cuts): each bot turn finishes generating before the callee
 // cuts its playing tail with 「好的。」, so PLAYBACK_DONE never fires. The fifth
 // cut decides the ending; the next cut's 「好的。」, arriving with the floor
-// free, takes it, and cutting the closing line ends the call at once.
+// free, takes it, and cutting the closing line ends the call at once. Each cut
+// falls in the final clause of a finished turn that ends in a question, as
+// every cut of the loop in #635 did: they count, or that loop is unbounded.
 func TestAcknowledgementTailCutLoopReachesClosingTarget(t *testing.T) {
 	r := newAckLoopRig(t, ackLoopFlow, "zh", false)
 	r.botSpeaksAndPlaysOut(t, r.opening)
@@ -764,9 +769,9 @@ func TestAcknowledgementTailCutLoopReachesClosingTarget(t *testing.T) {
 }
 
 // What starts the run over: substantive words, a non-cut reply, a keypress, a
-// NO_INPUT silence, a tool that runs; a refused moving tool does not. Without
-// the reset, each case below reaches ackLoopLimit, and the reply that plays out
-// last would take the ending.
+// NO_INPUT silence, a tool call that succeeds; a refused moving tool, or a tool
+// that fails, does not. Without the reset, each case below reaches
+// ackLoopLimit, and the reply that plays out last would take the ending.
 func TestAcknowledgementLoopResetConditions(t *testing.T) {
 	t.Run("substantive words reset the run", func(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
@@ -776,6 +781,10 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 		r.ackCuts(t, "b", ackLoopLimit-1, "嗯，好的。")
 		r.botSpeaksAndPlaysOut(t, "优惠持续到本月底。")
 		r.requireOpen(t, "talk")
+		// No ending waited, so none was given up.
+		if n := r.logs.count(ackLoopGivenUpLog); n != 0 {
+			t.Errorf("%d given-up lines, want none:\n%s", n, r.logs.String())
+		}
 	})
 
 	t.Run("non-cut reply resets the run", func(t *testing.T) {
@@ -829,7 +838,7 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 		r.requireOpen(t, "talk")
 	})
 
-	t.Run("a tool that runs resets the run", func(t *testing.T) {
+	t.Run("a tool call that succeeds resets the run", func(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
 		r.botSpeaksAndPlaysOut(t, r.opening)
 		// The ending is decided and waits; a non-moving tool runs and gives it up.
@@ -844,31 +853,43 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 		r.requireOpen(t, "talk")
 	})
 
-	t.Run("a refused moving tool on an ack cut does not reset the run", func(t *testing.T) {
-		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
-		r.botSpeaksAndPlaysOut(t, r.opening)
+	for _, tc := range []struct {
+		name, flow, tool, args string
+	}{
+		// A bare customer_answer call, refused by RefuseAsAcknowledgement.
+		{"a refused moving tool", ackLoopFlow, "customer_answer", `{"value":"agree"}`},
+		// A lookup with no backend to reach: it runs, fails and moves nothing.
+		{"a tool that fails", ackLoopToolFlow, "lookup_price", `{"q":"price"}`},
+	} {
+		t.Run(tc.name+" on an ack cut does not reset the run", func(t *testing.T) {
+			// The wait line's clock is the test's, and never fires.
+			r := newAckLoopRigOn(t, tc.flow, "zh", false, "", &waitClock{})
+			r.botSpeaksAndPlaysOut(t, r.opening)
 
-		// Each cycle: callee cuts with 「好的。」 -> model makes a bare
-		// customer_answer call (refused by RefuseAsAcknowledgement) -> next
-		// iteration's cutGeneratingTurn is the spoken reply to the refusal,
-		// cut by the next 「好的。」.
-		for i := 1; i <= ackLoopLimit; i++ {
-			id := "c" + strconv.Itoa(i)
-			r.cutGeneratingTurn(t, id, "好的。")
-			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-			r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_" + id, ToolName: "customer_answer", ToolArgs: `{"value":"agree"}`}
-			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-			waitFor(t, "refusal answered", func() bool { return len(r.model.recordedToolResults()) >= i })
-			r.drainDrive(t)
-		}
-		// The fifth cut decided the ending; the reply to the last refusal plays
-		// out and takes it.
-		r.botSpeaksAndPlaysOut(t, "请问您要不要考虑这个续约优惠？")
-		waitFor(t, "closing line asked despite repeated refused calls", func() bool { return len(r.model.spokenLines()) == 1 })
-		if got := r.finalNode(t); got != "finish" {
-			t.Fatalf("node = %q, want finish", got)
-		}
-	})
+			// Each cycle: callee cuts with 「好的。」 -> model makes the tool call,
+			// answered with ok "0" -> next iteration's cutGeneratingTurn is the
+			// spoken reply to that answer, cut by the next 「好的。」.
+			for i := 1; i <= ackLoopLimit; i++ {
+				id := "c" + strconv.Itoa(i)
+				r.cutGeneratingTurn(t, id, "好的。")
+				r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+				r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_" + id, ToolName: tc.tool, ToolArgs: tc.args}
+				r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+				waitFor(t, "tool call answered", func() bool { return len(r.model.recordedToolResults()) >= i })
+				if out := r.model.recordedToolResults()[i-1].output; !strings.Contains(out, `"ok":"0"`) {
+					t.Fatalf("result %d = %s, want ok=0", i, out)
+				}
+				r.drainDrive(t)
+			}
+			// The fifth cut decided the ending, and the call in the reply to it
+			// did not give it up: the reply to its answer plays out and takes it.
+			r.botSpeaksAndPlaysOut(t, "请问您要不要考虑这个续约优惠？")
+			waitFor(t, "closing line asked despite repeated calls that did nothing", func() bool { return len(r.model.spokenLines()) == 1 })
+			if got := r.finalNode(t); got != "finish" {
+				t.Fatalf("node = %q, want finish", got)
+			}
+		})
+	}
 }
 
 // A silent closingTarget (no announce) ends the call without asking for a line
@@ -929,6 +950,10 @@ func TestAWaitingAckLoopEndingGivesWayToAQuestion(t *testing.T) {
 			r.cutGeneratingTurn(t, "after", "好的。")
 			r.botSpeaksAndPlaysOut(t, "请问您还有别的问题吗？")
 			r.requireOpen(t, "talk")
+			if n := r.logs.count(ackLoopGivenUpLog); n != 1 ||
+				r.logs.count(ackLoopGivenUpLog+`" reason=CALLER_WORDS `) != 1 {
+				t.Errorf("want one given-up line, for CALLER_WORDS:\n%s", r.logs.String())
+			}
 		})
 	}
 
@@ -1045,10 +1070,10 @@ func TestAWaitingAckLoopEndingIsTakenAtASilence(t *testing.T) {
 	}
 }
 
-// #635 review round 2, finding 2: while the ending waits, a tool that runs is
-// progress and gives it up. A reply that moves the call on, or a slow lookup
-// whose wait line plays out (and whose backstop comes due) while it runs, is
-// not closed over.
+// #635 review round 2, finding 2: while the ending waits, a tool call that
+// succeeds is progress and gives it up. A reply that moves the call on, or a
+// slow lookup whose wait line plays out (and whose backstop comes due) while it
+// runs, is not closed over.
 func TestAWaitingAckLoopEndingGivesWayToAToolThatRuns(t *testing.T) {
 	t.Run("a tool that moves the call on", func(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopToolFlow, "zh", false)
@@ -1073,6 +1098,9 @@ func TestAWaitingAckLoopEndingGivesWayToAToolThatRuns(t *testing.T) {
 		r.leg.holdFrames(0)
 		r.botSpeaksAndPlaysOut(t, "好的，已经为您办理，请问还有别的需要吗？")
 		r.requireOpen(t, "agreed")
+		if n := r.logs.count(ackLoopGivenUpLog); n != 1 || r.logs.count(ackLoopGivenUpLog+`" reason=TOOL `) != 1 {
+			t.Errorf("want one given-up line, for TOOL:\n%s", r.logs.String())
+		}
 	})
 
 	t.Run("a slow lookup with a wait line", func(t *testing.T) {
@@ -1105,6 +1133,9 @@ func TestAWaitingAckLoopEndingGivesWayToAToolThatRuns(t *testing.T) {
 		}
 		if lines := r.model.spokenLines(); len(lines) != 1 {
 			t.Errorf("lines = %v, want the wait line only", lines)
+		}
+		if n := r.logs.count(ackLoopGivenUpLog); n != 1 || r.logs.count(ackLoopGivenUpLog+`" reason=TOOL `) != 1 {
+			t.Errorf("want one given-up line, for TOOL:\n%s", r.logs.String())
 		}
 	})
 }

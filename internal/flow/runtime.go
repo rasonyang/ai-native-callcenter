@@ -287,8 +287,8 @@ func (r *Runtime) CloseAtAssistantAnswered() string {
 
 // CloseAtAcknowledgementLoop moves the call to the flow's closing target
 // because the caller answered a run of turns with acknowledgements only and no
-// tool ran (#635), returning the new phase or an empty string
-// (Engine.CloseAtAcknowledgementLoop).
+// tool call succeeded or moved the call (#635), returning the new phase or an
+// empty string (Engine.CloseAtAcknowledgementLoop).
 func (r *Runtime) CloseAtAcknowledgementLoop(count int) string {
 	return r.engine.CloseAtAcknowledgementLoop(count)
 }

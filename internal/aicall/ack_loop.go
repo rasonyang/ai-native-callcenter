@@ -15,9 +15,16 @@ import (
 //
 // A cut counts when it stopped the bot's audible playback on a self-cutting
 // engine and judgeCut found its final transcript to be a bare acknowledgement
-// or a run of them. A caller who waits for the bot to finish and answers
-// "是的", "对", "可以" or "好的" never cuts it and is never counted. Five leave
-// room for an occasional backchannel cut while ending a tight loop well before
+// or a run of them. An answer spoken over the end of the bot's question ("好的"
+// said as "请问您还有别的事吗？" finishes) cuts it and is counted: the loop this
+// bounds is made of exactly such cuts, the bot's closing question cut in its
+// final clause after generation had ended, again and again, so where a cut
+// falls in the turn cannot tell a cooperating yes from that loop. For a
+// cooperating caller the run starts over at an answer given after the bot has
+// finished, any other words, a keypress, or a tool call that succeeds or moves
+// the call (ackLoopWatch), so only five overlapping bare acknowledgements in a
+// row, with none of those between them, end a call. Five leave room for an
+// occasional backchannel cut while ending a tight loop well before
 // maxDurationSec.
 const ackLoopLimit = 5
 
@@ -30,12 +37,13 @@ const ackLoopFloorWait = actionGraceCap
 // ackLoopWatch counts the acknowledgement cuts of a run (#635); drive's
 // goroutine owns it.
 //
-// Progress starts the run over and gives up an ending that waits: caller words
-// (a cut judged as words, or any other final with words in it, a cooperating
-// "好的" said after the bot finished included), a keypress, an allowed tool
-// that ran, a NO_INPUT silence. A blank final neither counts nor resets. A
-// phase change comes with one of these, or is a move into a terminal phase,
-// where no ending is decided or taken.
+// Progress starts the run over and gives up an ending that waits (startOver):
+// caller words (a cut judged as words, or any other final with words in it, a
+// cooperating "好的" said after the bot finished included), a keypress, an
+// allowed tool call that succeeded or moved the call
+// (toolBatch.hasToolProgress), a NO_INPUT silence. A blank final neither counts
+// nor resets. A phase change comes with one of these, or is a move into a
+// terminal phase, where no ending is decided or taken.
 //
 // At ackLoopLimit the ending is decided but not taken: it waits (isWaiting), so
 // the reply to the last cut can still run a tool and the caller can still say
@@ -48,21 +56,35 @@ type ackLoopWatch struct {
 	due       <-chan time.Time
 }
 
-// reset starts the run over and gives up an ending that waits.
+// reset starts the run over, where no ending waits or the one that waited is
+// taken.
 func (w *ackLoopWatch) reset() { *w = ackLoopWatch{} }
 
+// startOver starts the run over for progress (CALLER_WORDS, DIGIT, TOOL), or
+// for an ending that cannot be taken (OTHER_ENDING: another ending is in
+// charge, or there is nowhere to go). An ending that waits is given up, and the
+// log says so and why.
+func (w *ackLoopWatch) startOver(reason string, runtime *flow.Runtime, log *slog.Logger) {
+	if w.isWaiting {
+		log.Info("acknowledgement-cut loop ending given up; the run starts over",
+			"reason", reason, "node", runtime.Engine().NodeID(), "turns", w.count)
+	}
+	w.reset()
+}
+
 // onCallerFinal records a final caller transcript; isAckCut says judgeCut found
-// it to be an acknowledgement that cut the bot. It reports whether the ending is
-// decided now and, while one waits, whether this final leaves it to be taken.
-func (w *ackLoopWatch) onCallerFinal(text string, isAckCut bool) (isDecided, isTakeable bool) {
+// it to be an acknowledgement that cut the bot. It reports whether the final is
+// words, progress drive starts the run over for (startOver), and otherwise
+// whether the ending is decided now and, while one waits, whether this final
+// leaves it to be taken.
+func (w *ackLoopWatch) onCallerFinal(text string, isAckCut bool) (isProgress, isDecided, isTakeable bool) {
 	switch {
 	case isAckCut:
 		w.count++
 	case strings.TrimSpace(text) != "":
-		w.reset()
-		return false, false
+		return true, false, false
 	}
-	return !w.isWaiting && w.count >= ackLoopLimit, w.isWaiting
+	return false, !w.isWaiting && w.count >= ackLoopLimit, w.isWaiting
 }
 
 // isAckLoopFloorBusy reports whether a waiting acknowledgement-loop ending goes
@@ -109,8 +131,8 @@ func (o *Orchestrator) onAckLoopFloorWaitDue(w *ackLoopWatch, finalsRead int64,
 }
 
 // endForAckLoop moves the call to global.closingTarget after a run of
-// acknowledgement cuts (#635), unless another ending is in charge; the run
-// starts over either way.
+// acknowledgement cuts (#635), unless another ending is in charge or there is
+// nowhere to go, which gives the ending up; the run starts over either way.
 //
 // Through a closing target with an announce, the session is sealed after the
 // closing line (Session.sealAfterClosingLine) and the ending is locked, so any
@@ -123,16 +145,17 @@ func (o *Orchestrator) endForAckLoop(w *ackLoopWatch, isForced bool, afterTurn i
 	actions *callActions, log *slog.Logger) bool {
 
 	count := w.count
-	w.reset()
-	if isLimitWaiting || isAssistantWaiting ||
+	moved := ""
+	if !(isLimitWaiting || isAssistantWaiting ||
 		actions.isArmed() || actions.isEndingDecided() || actions.isSettlingHandover() ||
-		session.isClosed() || runtime.Engine().IsTerminal() {
-		return false
+		session.isClosed() || runtime.Engine().IsTerminal()) {
+		moved = runtime.CloseAtAcknowledgementLoop(count)
 	}
-	moved := runtime.CloseAtAcknowledgementLoop(count)
 	if moved == "" {
+		w.startOver("OTHER_ENDING", runtime, log)
 		return false
 	}
+	w.reset()
 	log.Info("closing call after repeated acknowledgement cuts",
 		"node", moved, "turns", count, "isSilent", runtime.Engine().IsSilentTerminal(), "isForced", isForced)
 	if !runtime.Engine().IsSilentTerminal() {
