@@ -168,7 +168,7 @@ func (s *Server) ListMyCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.calls.CallsForAgent(agentID)})
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.CallsForAgent(agentID))})
 }
 
 // ListWaitingCalls lists the callers waiting in the queues this agent staffs,
@@ -199,9 +199,9 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 	// says which — the same capability GET /calls asks for, rather than a
 	// rank that happened to sit above the guard.
 	if ac.Has(api.ScopeCallsReadAll) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"items":  s.calls.AllWaitingCalls(),
-			"queues": staffedQueues(queues, nil),
+		writeJSON(w, http.StatusOK, api.WaitingCallList{
+			Items:  waitingCallsToAPI(s.calls.AllWaitingCalls()),
+			Queues: staffedQueues(queues, nil),
 		})
 		return
 	}
@@ -216,9 +216,9 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":  s.calls.WaitingCalls(queueIDs),
-		"queues": staffedQueues(queues, queueIDs),
+	writeJSON(w, http.StatusOK, api.WaitingCallList{
+		Items:  waitingCallsToAPI(s.calls.WaitingCalls(queueIDs)),
+		Queues: staffedQueues(queues, queueIDs),
 	})
 }
 
@@ -253,7 +253,135 @@ func staffedQueues(queues []catalog.Queue, only []uuid.UUID) []api.StaffedQueue 
 
 // ListCalls lists every live call, for supervision.
 func (s *Server) ListCalls(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.calls.AllCalls()})
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.AllCalls())})
+}
+
+func callSnapshotsToAPI(snaps []telephony.Snapshot) []api.CallSnapshot {
+	out := make([]api.CallSnapshot, 0, len(snaps))
+	for _, snap := range snaps {
+		out = append(out, callSnapshotToAPI(snap))
+	}
+	return out
+}
+
+func callSnapshotToAPI(snap telephony.Snapshot) api.CallSnapshot {
+	parties := make([]api.PartySnapshot, 0, len(snap.Parties))
+	for _, p := range snap.Parties {
+		parties = append(parties, partySnapshotToAPI(p))
+	}
+	out := api.CallSnapshot{
+		CallID:    snap.CallID,
+		CallType:  api.CallType(snap.CallType),
+		State:     api.CallState(snap.State),
+		QueueID:   snap.QueueID,
+		Parties:   parties,
+		CreatedAt: snap.CreatedAt,
+		EndedAt:   snap.EndedAt,
+	}
+	if snap.Language != "" {
+		lang := snap.Language
+		out.Language = &lang
+	}
+	if len(snap.UserData) > 0 {
+		ud := snap.UserData
+		out.UserData = &ud
+	}
+	if q := queueFactsToAPI(snap.Queue); q != nil {
+		out.Queue = q
+	}
+	return out
+}
+
+func partySnapshotToAPI(p telephony.PartySnapshot) api.PartySnapshot {
+	out := api.PartySnapshot{
+		PartyID:    p.PartyID,
+		ChannelID:  p.ChannelID,
+		Role:       api.PartyRole(p.Role),
+		State:      api.PartyState(p.State),
+		AgentID:    p.AgentID,
+		CreatedAt:  p.CreatedAt,
+		AnsweredAt: p.AnsweredAt,
+		ReleasedAt: p.ReleasedAt,
+	}
+	if p.Number != "" {
+		v := p.Number
+		out.Number = &v
+	}
+	if p.OtherNumber != "" {
+		v := p.OtherNumber
+		out.OtherNumber = &v
+	}
+	if p.ExtensionNumber != "" {
+		v := p.ExtensionNumber
+		out.ExtensionNumber = &v
+	}
+	if p.IsBotLeg {
+		v := true
+		out.IsBotLeg = &v
+	}
+	if p.IsMuted {
+		v := true
+		out.IsMuted = &v
+	}
+	return out
+}
+
+func queueFactsToAPI(q telephony.QueueFacts) *api.QueueFacts {
+	if q == (telephony.QueueFacts{}) {
+		return nil
+	}
+	out := &api.QueueFacts{AgentID: q.AgentID}
+	if q.Name != "" {
+		v := q.Name
+		out.Name = &v
+	}
+	if !q.JoinedAt.IsZero() {
+		t := q.JoinedAt
+		out.JoinedAt = &t
+	}
+	if !q.BridgedAt.IsZero() {
+		t := q.BridgedAt
+		out.BridgedAt = &t
+	}
+	if !q.LeftAt.IsZero() {
+		t := q.LeftAt
+		out.LeftAt = &t
+	}
+	if q.Cause != "" {
+		v := q.Cause
+		out.Cause = &v
+	}
+	if q.CancelReason != "" {
+		v := q.CancelReason
+		out.CancelReason = &v
+	}
+	return out
+}
+
+func waitingCallsToAPI(calls []telephony.WaitingCall) []api.WaitingCall {
+	out := make([]api.WaitingCall, 0, len(calls))
+	for _, c := range calls {
+		item := api.WaitingCall{
+			CallID:           c.CallID,
+			CallType:         api.CallType(c.CallType),
+			FromNumber:       c.FromNumber,
+			QueueID:          c.QueueID,
+			QueueName:        c.QueueName,
+			QueueDisplayName: c.QueueDisplayName,
+			SLAThresholdSec:  c.SLAThresholdSec,
+			JoinedAt:         c.JoinedAt,
+		}
+		if c.Language != "" {
+			v := c.Language
+			item.Language = &v
+		}
+		if len(c.UserData) > 0 {
+			ud := c.UserData
+			item.UserData = &ud
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 //

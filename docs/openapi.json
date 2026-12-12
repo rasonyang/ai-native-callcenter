@@ -1291,6 +1291,7 @@
                               "number": "1001",
                               "otherNumber": "+13125550167",
                               "agentId": "01a1c478-a228-7222-8000-222233334444",
+                              "extensionNumber": "1001",
                               "createdAt": "2026-11-10T14:33:05Z",
                               "answeredAt": "2026-11-10T14:33:16Z"
                             }
@@ -9530,6 +9531,11 @@
             "type": "string",
             "format": "date-time"
           },
+          "wrapUpCallId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The call the agent is doing after-call work for; absent while there is none."
+          },
           "isOnCall": {
             "type": "boolean"
           },
@@ -9856,6 +9862,10 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "extensionNumber": {
+            "type": "string",
+            "description": "The managed extension this leg is at, when it is on one of this platform's phones. Set from the switch's own directory or originate variable rather than from caller id, so a trunk leg whose caller id resembles an extension never carries it, and a leg on a managed phone carries it even when no agent is signed in there. Absent on external and bot legs."
           },
           "isBotLeg": {
             "type": "boolean",

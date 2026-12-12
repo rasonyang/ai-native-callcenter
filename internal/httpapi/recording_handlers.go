@@ -73,7 +73,29 @@ func (s *Server) ListCallRecordings(w http.ResponseWriter, r *http.Request, call
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot list recordings", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": recordings})
+	writeJSON(w, http.StatusOK, api.RecordingList{Items: recordingsToAPI(recordings)})
+}
+
+func recordingsToAPI(rows []store.Recording) []api.Recording {
+	out := make([]api.Recording, 0, len(rows))
+	for _, r := range rows {
+		item := api.Recording{
+			ID:          r.ID,
+			CallID:      r.CallID,
+			Backend:     api.RecordingBackend(r.Backend),
+			ObjectKey:   r.ObjectKey,
+			SizeBytes:   r.SizeBytes,
+			DurationSec: r.DurationSec,
+			Format:      api.RecordingFormat(r.Format),
+			CreatedAt:   r.CreatedAt,
+		}
+		if r.Bucket != "" {
+			v := r.Bucket
+			item.Bucket = &v
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // GetRecordingAudio streams one recording.

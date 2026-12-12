@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -35,15 +36,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
@@ -1634,5 +1639,607 @@ func TestARequestWithSeveralWrongValuesIsRefusedForTheSameOne(t *testing.T) {
 			router.ServeHTTP(w, queryGateRequest(t, export, tc.set))
 			wantQueryRefusal(t, w, tc.field, "")
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// (h) Every response body carries only properties its contract schema declares.
+// ---------------------------------------------------------------------------
+
+// openAPISpec is the subset of docs/openapi.json needed to check response
+// properties against their declared schemas.
+type openAPISpec struct {
+	Paths      map[string]map[string]json.RawMessage `json:"paths"`
+	Components struct {
+		Schemas map[string]openAPISchema `json:"schemas"`
+	} `json:"components"`
+}
+
+type openAPIOperation struct {
+	Responses map[string]struct {
+		Content map[string]struct {
+			Schema openAPISchema `json:"schema"`
+		} `json:"content"`
+	} `json:"responses"`
+}
+
+type openAPISchema struct {
+	Ref                  string                   `json:"$ref"`
+	Properties           map[string]openAPISchema `json:"properties"`
+	Items                *openAPISchema           `json:"items"`
+	AdditionalProperties json.RawMessage          `json:"additionalProperties"`
+}
+
+func loadOpenAPISpec(t *testing.T) openAPISpec {
+	t.Helper()
+	var spec openAPISpec
+	if err := json.Unmarshal(readContract(t), &spec); err != nil {
+		t.Fatalf("parse contract: %v", err)
+	}
+	return spec
+}
+
+// undeclaredProperties reports every JSON property in body that the contract
+// schema for (method, path, status) does not declare.
+func undeclaredProperties(t *testing.T, spec openAPISpec, method, path string, status int, body []byte) []string {
+	t.Helper()
+	methods, ok := spec.Paths[path]
+	if !ok {
+		t.Fatalf("contract has no path %s", path)
+	}
+	rawOp, ok := methods[strings.ToLower(method)]
+	if !ok {
+		t.Fatalf("contract has no %s %s", method, path)
+	}
+	var op openAPIOperation
+	if err := json.Unmarshal(rawOp, &op); err != nil {
+		t.Fatalf("parse %s %s operation: %v", method, path, err)
+	}
+	resp, ok := op.Responses[strconv.Itoa(status)]
+	if !ok {
+		t.Fatalf("contract has no %d response for %s %s", status, method, path)
+	}
+	content, ok := resp.Content["application/json"]
+	if !ok {
+		t.Fatalf("contract %s %s (%d) has no application/json schema", method, path, status)
+	}
+	var decoded any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s %s (%d) body: %v\nbody: %s", method, path, status, err, body)
+	}
+	var violations []string
+	checkSchemaValue(t, spec, decoded, content.Schema, "$", &violations)
+	return violations
+}
+
+func checkSchemaValue(t *testing.T, spec openAPISpec, value any, schema openAPISchema, path string, violations *[]string) {
+	t.Helper()
+	schemaName := path
+	for schema.Ref != "" {
+		name := strings.TrimPrefix(schema.Ref, "#/components/schemas/")
+		resolved, ok := spec.Components.Schemas[name]
+		if !ok {
+			t.Fatalf("unresolved schema ref %q at %s", schema.Ref, path)
+		}
+		schemaName = name
+		schema = resolved
+	}
+
+	switch v := value.(type) {
+	case map[string]any:
+		if len(schema.AdditionalProperties) > 0 {
+			trimmed := strings.TrimSpace(string(schema.AdditionalProperties))
+			if trimmed == "true" {
+				return
+			}
+			if trimmed != "false" {
+				var valueSchema openAPISchema
+				if err := json.Unmarshal(schema.AdditionalProperties, &valueSchema); err != nil {
+					t.Fatalf("parse additionalProperties at %s: %v", path, err)
+				}
+				for _, k := range slices.Sorted(maps.Keys(v)) {
+					checkSchemaValue(t, spec, v[k], valueSchema, path+"."+k, violations)
+				}
+				return
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			propSchema, declared := schema.Properties[k]
+			if !declared {
+				*violations = append(*violations, fmt.Sprintf("%s.%s is not declared in %s", path, k, schemaName))
+				continue
+			}
+			checkSchemaValue(t, spec, v[k], propSchema, path+"."+k, violations)
+		}
+	case []any:
+		if schema.Items == nil {
+			return
+		}
+		for i, elem := range v {
+			checkSchemaValue(t, spec, elem, *schema.Items, fmt.Sprintf("%s[%d]", path, i), violations)
+		}
+	}
+}
+
+func assertResponseMatchesContract(t *testing.T, spec openAPISpec, method, path string, status int, body []byte) {
+	t.Helper()
+	if violations := undeclaredProperties(t, spec, method, path, status, body); len(violations) > 0 {
+		t.Errorf("%s %s (%d) emitted undeclared properties:\n  %s\nbody: %s",
+			method, path, status, strings.Join(violations, "\n  "), body)
+	}
+}
+
+// fillAllFields populates every exported field of v with a deterministic
+// non-zero value so that omitempty cannot hide a newly added Go struct field
+// from the response-schema gate. Fields listed in skip ("TypeName.FieldName")
+// are left zero (used only for write-only fields never returned on read).
+func fillAllFields(v reflect.Value, skip map[string]bool) {
+	fillValue(v, skip, 0)
+}
+
+var (
+	uuidReflectType = reflect.TypeOf(uuid.UUID{})
+	timeReflectType = reflect.TypeOf(time.Time{})
+)
+
+func fillValue(v reflect.Value, skip map[string]bool, depth int) {
+	if depth > 6 || !v.CanSet() {
+		return
+	}
+	t := v.Type()
+	if t == uuidReflectType {
+		v.Set(reflect.ValueOf(uuid.MustParse("01a1c5df-9644-78a1-8000-123456789abc")))
+		return
+	}
+	if t == timeReflectType {
+		v.Set(reflect.ValueOf(time.Date(2026, 11, 10, 14, 32, 7, 0, time.UTC)))
+		return
+	}
+	switch t.Kind() {
+	case reflect.String:
+		v.SetString("filled")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(42)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(42)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(12.5)
+	case reflect.Ptr:
+		elem := reflect.New(t.Elem())
+		fillValue(elem.Elem(), skip, depth+1)
+		v.Set(elem)
+	case reflect.Slice:
+		s := reflect.MakeSlice(t, 1, 1)
+		fillValue(s.Index(0), skip, depth+1)
+		v.Set(s)
+	case reflect.Map:
+		m := reflect.MakeMapWithSize(t, 1)
+		k := reflect.New(t.Key()).Elem()
+		fillValue(k, skip, depth+1)
+		val := reflect.New(t.Elem()).Elem()
+		if t.Elem().Kind() == reflect.Interface {
+			val.Set(reflect.ValueOf("value"))
+		} else {
+			fillValue(val, skip, depth+1)
+		}
+		m.SetMapIndex(k, val)
+		v.Set(m)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			sf := t.Field(i)
+			if !sf.IsExported() || skip[t.Name()+"."+sf.Name] {
+				continue
+			}
+			fillValue(v.Field(i), skip, depth+1)
+		}
+	}
+}
+
+func filled[T any](skip ...string) T {
+	var out T
+	skipSet := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		skipSet[s] = true
+	}
+	fillAllFields(reflect.ValueOf(&out).Elem(), skipSet)
+	return out
+}
+
+// remainingDomainAgents, remainingDomainCatalog and remainingDomainTrunks feed
+// fully-populated domain structs through the real handlers of the groups that
+// still write domain/store types directly instead of api.*.
+type remainingDomainAgents struct {
+	stubAgents
+	roster []agents.RosterEntry
+}
+
+func (a remainingDomainAgents) Roster(context.Context) ([]agents.RosterEntry, error) {
+	return a.roster, nil
+}
+
+type remainingDomainCatalog struct {
+	stubCatalog
+	ext        catalog.Extension
+	queue      catalog.Queue
+	queueAgent catalog.QueueAgent
+	did        catalog.DID
+}
+
+func (c remainingDomainCatalog) Extensions(context.Context) ([]catalog.Extension, error) {
+	return []catalog.Extension{c.ext}, nil
+}
+func (c remainingDomainCatalog) CreateExtension(context.Context, catalog.Extension) (catalog.Extension, error) {
+	return c.ext, nil
+}
+func (c remainingDomainCatalog) UpdateExtension(context.Context, catalog.Extension) (catalog.Extension, error) {
+	return c.ext, nil
+}
+func (c remainingDomainCatalog) Queues(context.Context) ([]catalog.Queue, error) {
+	return []catalog.Queue{c.queue}, nil
+}
+func (c remainingDomainCatalog) CreateQueue(context.Context, catalog.Queue, int, int) (catalog.Queue, error) {
+	return c.queue, nil
+}
+func (c remainingDomainCatalog) UpdateQueue(context.Context, catalog.Queue) (catalog.Queue, error) {
+	return c.queue, nil
+}
+func (c remainingDomainCatalog) QueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
+	return []catalog.QueueAgent{c.queueAgent}, nil
+}
+func (c remainingDomainCatalog) DIDs(context.Context) ([]catalog.DID, error) {
+	return []catalog.DID{c.did}, nil
+}
+func (c remainingDomainCatalog) CreateDID(context.Context, catalog.DID) (catalog.DID, error) {
+	return c.did, nil
+}
+func (c remainingDomainCatalog) UpdateDID(context.Context, catalog.DID) (catalog.DID, error) {
+	return c.did, nil
+}
+
+type remainingDomainTrunks struct {
+	trunks []telephony.Trunk
+}
+
+func (t remainingDomainTrunks) Trunks() ([]telephony.Trunk, error) { return t.trunks, nil }
+
+// TestRemainingDomainResponsesMatchTheContract marshals real responses for
+// every handler group that still writes store.* or domain structs straight out
+// rather than mapping onto api.* (#848). Every field of each struct is filled
+// to a non-zero value so omitempty cannot hide a newly added field.
+//
+// As each named group moves onto api.*, remove it from this table so the list
+// shrinks toward zero. Calls, CDRs, wrap-up and recordings already moved onto
+// api.* and are verified separately (and end-to-end with PostgreSQL in
+// call_cdr_contract_test.go).
+func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
+	t.Parallel()
+	spec := loadOpenAPISpec(t)
+
+	// Extension.Password is write-only: accepted on create/update and always
+	// empty on every read returned by the catalog service.
+	ext := filled[catalog.Extension]("Extension.Password")
+	queue := filled[catalog.Queue]()
+	queueAgent := filled[catalog.QueueAgent]()
+	did := filled[catalog.DID]()
+	rosterEntry := filled[agents.RosterEntry]()
+	trunk := filled[telephony.Trunk]()
+	identity := filled[auth.Identity]()
+	deviceAccount := "1001"
+
+	srv := New(config.Config{Env: "dev"}, Deps{
+		Agents:  remainingDomainAgents{roster: []agents.RosterEntry{rosterEntry}},
+		Catalog: remainingDomainCatalog{ext: ext, queue: queue, queueAgent: queueAgent, did: did},
+		Trunks:  remainingDomainTrunks{trunks: []telephony.Trunk{trunk}},
+		Hub:     events.NewHub(events.NewSequence(&stubReserver{}, "events")),
+	})
+
+	runHandler := func(t *testing.T, fn func(w http.ResponseWriter, r *http.Request), r *http.Request) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		fn(w, r)
+		if w.Code < 200 || w.Code >= 300 {
+			t.Fatalf("unexpected status %d: %s", w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+
+	mustMarshal := func(t *testing.T, v any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", v, err)
+		}
+		return raw
+	}
+
+	authReq := func(method, target string) *http.Request {
+		r := httptest.NewRequest(method, target, nil)
+		return r.WithContext(contextWithIdentity(r.Context(), identity))
+	}
+
+	jsonReq := func(method, target, body string) *http.Request {
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		return r.WithContext(contextWithIdentity(r.Context(), identity))
+	}
+
+	someID := uuid.MustParse("01a1c5df-9644-78a1-8000-123456789abc")
+
+	// The remaining groups that still write store.* or domain types directly.
+	// Remove a group here once its handlers map onto api.*.
+	groups := []struct {
+		group  string
+		method string
+		path   string
+		status int
+		body   func(t *testing.T) []byte
+	}{
+		// Group: agents-roster (agents.RosterEntry)
+		{
+			group: "agents-roster", method: http.MethodGet, path: "/agents", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.ListAgents, authReq(http.MethodGet, "/api/v1/agents"))
+			},
+		},
+		// Group: auth (loginResponse / auth.Identity, telephony.Trunk)
+		{
+			group: "auth", method: http.MethodGet, path: "/auth/me", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.GetMe, authReq(http.MethodGet, "/api/v1/auth/me"))
+			},
+		},
+		{
+			group: "auth", method: http.MethodPost, path: "/auth/login", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, loginResponse{
+					User: identity, IsDeviceRegistered: true, DeviceAccount: &deviceAccount,
+				})
+			},
+		},
+		{
+			group: "auth", method: http.MethodGet, path: "/system/health", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.GetSystemHealth, authReq(http.MethodGet, "/api/v1/system/health"))
+			},
+		},
+		// Group: catalog (catalog.Extension, Queue, QueueAgent, DID)
+		{
+			group: "catalog", method: http.MethodGet, path: "/extensions", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.ListExtensions, authReq(http.MethodGet, "/api/v1/extensions"))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPost, path: "/extensions", status: http.StatusCreated,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.CreateExtension, jsonReq(http.MethodPost, "/api/v1/extensions", `{"number":"1001"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPut, path: "/extensions/{extensionId}", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, func(w http.ResponseWriter, r *http.Request) {
+					srv.UpdateExtension(w, r, someID)
+				}, jsonReq(http.MethodPut, "/api/v1/extensions/"+someID.String(), `{"number":"1001"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodGet, path: "/queues", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.ListQueues, authReq(http.MethodGet, "/api/v1/queues"))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPost, path: "/queues", status: http.StatusCreated,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.CreateQueue, jsonReq(http.MethodPost, "/api/v1/queues", `{"name":"support","extNumber":"7001"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPut, path: "/queues/{queueId}", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, func(w http.ResponseWriter, r *http.Request) {
+					srv.UpdateQueue(w, r, someID)
+				}, jsonReq(http.MethodPut, "/api/v1/queues/"+someID.String(), `{"name":"support","extNumber":"7001"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodGet, path: "/queues/{queueId}/agents", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, func(w http.ResponseWriter, r *http.Request) {
+					srv.ListQueueAgents(w, r, someID)
+				}, authReq(http.MethodGet, "/api/v1/queues/"+someID.String()+"/agents"))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodGet, path: "/dids", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.ListDIDs, authReq(http.MethodGet, "/api/v1/dids"))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPost, path: "/dids", status: http.StatusCreated,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.CreateDID, jsonReq(http.MethodPost, "/api/v1/dids", `{"number":"95001","language":"en"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPut, path: "/dids/{didId}", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, func(w http.ResponseWriter, r *http.Request) {
+					srv.UpdateDID(w, r, someID)
+				}, jsonReq(http.MethodPut, "/api/v1/dids/"+someID.String(), `{"number":"95001","language":"en"}`))
+			},
+		},
+		// Group: dispositions (store.Disposition)
+		{
+			group: "dispositions", method: http.MethodGet, path: "/dispositions", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, map[string]any{"items": []store.Disposition{filled[store.Disposition]()}})
+			},
+		},
+		// Group: reports (store.AgentDay, Overview, QueueReport, DailyReport)
+		{
+			group: "reports", method: http.MethodGet, path: "/reports/me", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, filled[store.AgentDay]())
+			},
+		},
+		{
+			group: "reports", method: http.MethodGet, path: "/reports/overview", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, filled[store.Overview]())
+			},
+		},
+		{
+			group: "reports", method: http.MethodGet, path: "/reports/queues", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, map[string]any{"items": []store.QueueReport{filled[store.QueueReport]()}})
+			},
+		},
+		{
+			group: "reports", method: http.MethodGet, path: "/reports/daily", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, map[string]any{"items": []store.DailyReport{filled[store.DailyReport]()}})
+			},
+		},
+		// Group: reviews (store.QualityReview)
+		{
+			group: "reviews", method: http.MethodPost, path: "/recordings/{recordingId}/reviews", status: http.StatusCreated,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, filled[store.QualityReview]())
+			},
+		},
+		{
+			group: "reviews", method: http.MethodGet, path: "/calls/{callId}/reviews", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return mustMarshal(t, map[string]any{"items": []store.QualityReview{filled[store.QualityReview]()}})
+			},
+		},
+	}
+
+	for _, tc := range groups {
+		t.Run(tc.group+"/"+tc.method+"_"+tc.path, func(t *testing.T) {
+			assertResponseMatchesContract(t, spec, tc.method, tc.path, tc.status, tc.body(t))
+		})
+	}
+}
+
+// TestCallsCDRsAndWrapUpBoundaryMappersMatchTheContract verifies the groups
+// migrated onto api.* in #848: even when every single field on the underlying
+// domain/store types is populated (including PartySnapshot's internal CDR
+// fields and WrapUp's both CallID and AgentID), the mapped API responses carry
+// only properties declared by their contract schemas.
+func TestCallsCDRsAndWrapUpBoundaryMappersMatchTheContract(t *testing.T) {
+	t.Parallel()
+	spec := loadOpenAPISpec(t)
+
+	snap := filled[telephony.Snapshot]()
+	waiting := filled[telephony.WaitingCall]()
+	cdr := filled[store.CDR]()
+	wrapUp := filled[store.WrapUp]()
+	line := filled[store.TranscriptLine]()
+	rec := filled[store.Recording]()
+
+	mustMarshal := func(t *testing.T, v any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", v, err)
+		}
+		return raw
+	}
+
+	srv := &Server{}
+	page := store.CDRPage{
+		Items:     []store.CDR{cdr},
+		CDRTotals: store.CDRTotals{Total: 1, BillSecTotal: 42, RecordingCount: 1},
+	}
+
+	cases := []struct {
+		method string
+		path   string
+		status int
+		body   []byte
+	}{
+		{http.MethodGet, "/calls", http.StatusOK, mustMarshal(t, api.CallList{Items: callSnapshotsToAPI([]telephony.Snapshot{snap})})},
+		{http.MethodGet, "/calls/mine", http.StatusOK, mustMarshal(t, api.CallList{Items: callSnapshotsToAPI([]telephony.Snapshot{snap})})},
+		{http.MethodGet, "/calls/waiting", http.StatusOK, mustMarshal(t, api.WaitingCallList{Items: waitingCallsToAPI([]telephony.WaitingCall{waiting}), Queues: []api.StaffedQueue{}})},
+		{http.MethodGet, "/cdrs", http.StatusOK, mustMarshal(t, srv.cdrList(page))},
+		{http.MethodGet, "/cdrs/mine", http.StatusOK, mustMarshal(t, srv.cdrList(page))},
+		{http.MethodGet, "/cdrs/{callId}", http.StatusOK, mustMarshal(t, api.CDRDetail{
+			CDR:        cdrToAPI(cdr),
+			Transcript: []api.TranscriptLine{transcriptLineToAPI(line)},
+			Recordings: recordingsToAPI([]store.Recording{rec}),
+		})},
+		{http.MethodGet, "/agent/wrap-up", http.StatusOK, mustMarshal(t, currentWrapUpToAPI(wrapUp))},
+		{http.MethodGet, "/calls/{callId}/recordings", http.StatusOK, mustMarshal(t, api.RecordingList{Items: recordingsToAPI([]store.Recording{rec})})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+"_"+tc.path, func(t *testing.T) {
+			assertResponseMatchesContract(t, spec, tc.method, tc.path, tc.status, tc.body)
+		})
+	}
+}
+
+// TestTheResponseSchemaGateCatchesUndeclaredProperties proves the gate is not
+// a rubber stamp: adding an undeclared property to a Go struct (whether nested
+// in a party, a wrap-up, or a domain struct) is caught and named.
+func TestTheResponseSchemaGateCatchesUndeclaredProperties(t *testing.T) {
+	t.Parallel()
+	spec := loadOpenAPISpec(t)
+
+	type driftedParty struct {
+		api.PartySnapshot
+		SecretSwitchToken string `json:"secretSwitchToken,omitempty"`
+	}
+	type driftedCall struct {
+		api.CallSnapshot
+		Parties []driftedParty `json:"parties"`
+	}
+	callBody, err := json.Marshal(map[string]any{
+		"items": []driftedCall{{
+			CallSnapshot: callSnapshotToAPI(filled[telephony.Snapshot]()),
+			Parties: []driftedParty{{
+				PartySnapshot:     partySnapshotToAPI(filled[telephony.PartySnapshot]()),
+				SecretSwitchToken: "leaked",
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCall := undeclaredProperties(t, spec, http.MethodGet, "/calls", http.StatusOK, callBody)
+	if len(gotCall) != 1 || !strings.Contains(gotCall[0], "secretSwitchToken") {
+		t.Errorf("GET /calls violations = %v, want one naming secretSwitchToken", gotCall)
+	}
+
+	// Raw store.CDR with store.WrapUp still leaks wrapUp.callId if written
+	// straight out without mapping onto api.CDR — this is the exact regression
+	// #848 fixed.
+	rawCDRBody, err := json.Marshal(map[string]any{
+		"items":          []store.CDR{filled[store.CDR]()},
+		"total":          1,
+		"billSecTotal":   42,
+		"recordingCount": 0,
+		"timeZone":       "UTC",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCDR := undeclaredProperties(t, spec, http.MethodGet, "/cdrs", http.StatusOK, rawCDRBody)
+	if len(gotCDR) != 1 || !strings.Contains(gotCDR[0], "wrapUp.callId") {
+		t.Errorf("raw store.CDR violations = %v, want one naming wrapUp.callId", gotCDR)
+	}
+
+	// Raw store.WrapUp written straight to GET /agent/wrap-up leaks agentId.
+	rawWrapUpBody, err := json.Marshal(filled[store.WrapUp]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWrapUp := undeclaredProperties(t, spec, http.MethodGet, "/agent/wrap-up", http.StatusOK, rawWrapUpBody)
+	if len(gotWrapUp) != 1 || !strings.Contains(gotWrapUp[0], "agentId") {
+		t.Errorf("raw store.WrapUp violations = %v, want one naming agentId", gotWrapUp)
 	}
 }

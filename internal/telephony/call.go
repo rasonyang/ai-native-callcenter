@@ -871,19 +871,18 @@ type PartySnapshot struct {
 	CreatedAt       time.Time  `json:"createdAt"`
 	AnsweredAt      *time.Time `json:"answeredAt,omitempty"`
 	ReleasedAt      *time.Time `json:"releasedAt,omitempty"`
-	// ReleaseCause is the switch's word for why the leg ended.
-	ReleaseCause string `json:"releaseCause,omitempty"`
-	IsBotLeg     bool   `json:"isBotLeg,omitempty"`
-	IsMuted      bool   `json:"isMuted,omitempty"`
-	// Bridges is this leg's two-way-media history; see BridgeSpan.
-	Bridges []BridgeSpan `json:"bridges,omitempty"`
-	// BilledSec is the switch's own count of this leg's answered seconds.
-	BilledSec int `json:"billedSec,omitempty"`
-	// SIPStatus, EndedBy and RingStartedAt feed the CDR's tech and ringSec.
-	// The contract does not declare them on a call, so they stay off the wire.
-	SIPStatus     int        `json:"-"`
-	EndedBy       EndedBy    `json:"-"`
-	RingStartedAt *time.Time `json:"-"`
+	IsBotLeg        bool       `json:"isBotLeg,omitempty"`
+	IsMuted         bool       `json:"isMuted,omitempty"`
+	// ReleaseCause, Bridges, BilledSec, SIPStatus, EndedBy and RingStartedAt
+	// feed the CDR (hangupCause, talkSec, ringSec, tech) and never go on the
+	// wire: the contract does not declare them on PartySnapshot, and the HTTP
+	// layer maps onto api.PartySnapshot.
+	ReleaseCause  string       `json:"-"`
+	Bridges       []BridgeSpan `json:"-"`
+	BilledSec     int          `json:"-"`
+	SIPStatus     int          `json:"-"`
+	EndedBy       EndedBy      `json:"-"`
+	RingStartedAt *time.Time   `json:"-"`
 }
 
 // IsActive reports whether this leg is still on the call.
