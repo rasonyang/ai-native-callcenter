@@ -390,27 +390,6 @@ and was judged against that one. So the opening is owed at call level:
   caller in full (`PLAYBACK_DONE`), or when the flow leaves the entry phase or an
   ending is under way.
 
-### The opening stays owed
-
-A cut of the opening line is not always followed by the greeting's final
-transcript on the cut that caused it. Live (qwen flash), "喂你好" was split by the
-engine: it cut the opening at the first word, created a reply, and cancelled that
-reply at the second. The final then arrived after a second cut, of the reply,
-and was judged against that one. So the opening is owed at call level:
-
-- A cut of the opening (turn 1 or its replay) marks it owed. While it is owed any
-  later cut is judged as over the opening, with or without queued audio, so a
-  cancelled reply in between is a cut of the opening's.
-- A final transcript that is a greeting while the opening is owed still replays
-  it when no cut judges those words (the cut was superseded, or another
-  utterance's final): the mark stands in for the cut. Once per call stays.
-- The mark clears when the opening has been asked for again, when a final
-  transcript has words (anything that is not a greeting; an acknowledgement
-  only when it does not owe the replay, #610), when a later turn with audio,
-  neither muted nor cut, has played to the
-  caller in full (`PLAYBACK_DONE`), or when the flow leaves the entry phase or an
-  ending is under way.
-
 ### The opening heard (#715)
 
 The owed mark says the opening is owed *now*, and it clears for reasons that

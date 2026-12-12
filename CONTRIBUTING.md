@@ -69,6 +69,10 @@ followed by a section of their own only when a setting applies to Claude Code
 alone. No other per-tool instruction file is added to the tree; an agent that
 does not read `AGENTS.md` is pointed at it by its user.
 
+`AGENTS.md` stays under 24 KB, because some agents read no more of it. It holds
+the rule and names the design document that holds the detail; the detail is
+written there, not here.
+
 Claude Code started in the repository root loads the import without asking.
 Started in a subdirectory (`cd web && claude`) it asks once per checkout whether
 to allow external imports, because the root `AGENTS.md` is then outside its

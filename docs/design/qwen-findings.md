@@ -191,8 +191,8 @@ because qwen is `NeedsCueForFirstTurn`. Single steering measured 4 of 7; double
 steering measured 8 of 8. The worst observed consequence is call 5: the closing
 line was replaced by a repeat of the previous check-in, and the caller was
 released **0.2 s** after being asked "您好，您还在吗？" — hung up on in the middle
-of a question. `AGENTS.md` already calls this path best effort on the Realtime
-client; this is the first number attached to it. **The fix is not decided.**
+of a question. `docs/provider-extension.md` calls this path best effort on the
+Realtime client; this is the first number attached to it. **The fix is not decided.**
 Injecting the direction as a conversation item would buy the opening path's
 reliability at the cost the opening path already pays — the direction enters the
 history as caller speech — and whether that trade is worth making mid-call is
