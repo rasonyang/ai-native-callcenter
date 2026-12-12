@@ -145,6 +145,14 @@ type Event struct {
 	// Only the orchestrator in this package reads it.
 	openingCut *openCut
 
+	// cutFinal and cutTurn, on a final CUSTOMER_SAID from a self-cutting
+	// engine, report what judgeCut made of the open cut these words judged and
+	// which bot turn that cut interrupted (ack_loop.go, #635). Zero when this
+	// final judged no cut (including any non-cut reply to a finished bot turn,
+	// or a cut that replays the opening). Only the orchestrator reads them.
+	cutFinal cutFinalKind
+	cutTurn  int
+
 	// assistantShape, on a final CUSTOMER_SAID, is the hit of the rule that
 	// recognised a call assistant playing the customer (#743,
 	// assistant_shape.go), when this final made it: the call is to be ended
@@ -2389,6 +2397,12 @@ func (s *Session) isHoldingTheFloor() bool {
 	return s.isResponding || s.isBotSpeaking ||
 		(!s.turnOwedUntil.IsZero() && time.Now().Before(s.turnOwedUntil)) ||
 		(s.framesQueued > 0 && s.leg.Pending() > 0)
+}
+
+// hasOpenUtterance reports whether a caller utterance has started and not yet
+// stopped (callerTurns.hasOpenUtterance).
+func (s *Session) hasOpenUtterance() bool {
+	return s.ct.hasOpenUtterance()
 }
 
 // isTurnGenerating reports whether a turn is being made or has been asked for

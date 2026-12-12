@@ -75,6 +75,25 @@ type utterance struct {
 // that cuts by itself.
 type cutVerdict int
 
+// cutFinalKind summarizes the cut verdict carried on a final CUSTOMER_SAID for
+// ackLoopWatch (#635): only cuts judged on a self-cutting engine that do not
+// replay the opening set a non-zero value.
+type cutFinalKind uint8
+
+const (
+	// cutFinalNone: this final judged no cut, or judged a cut that replays the
+	// opening (greeting, unheard opening, acknowledgement before final clause).
+	cutFinalNone cutFinalKind = iota
+	// cutFinalAck: this final judged an open cut as a bare acknowledgement
+	// (or a run of acknowledgements) without replaying the opening.
+	cutFinalAck
+	// cutFinalBlank: this final judged an open cut with empty text (non-opening
+	// or replay budget spent).
+	cutFinalBlank
+	// cutFinalWords: this final judged an open cut as substantive words.
+	cutFinalWords
+)
+
 const (
 	cutVerdictUnknown cutVerdict = iota
 	cutVerdictAck
@@ -432,10 +451,12 @@ func (s *Session) onInputTranscript(event provider.Event) {
 
 	isBackchannel := false
 	var openingCut *openCut
+	var cutKind cutFinalKind
+	var cutTurn int
 	if s.isHolding() {
 		isBackchannel = s.holdFinal(event)
 	} else {
-		openingCut = s.noteCutVerdict(event)
+		openingCut, cutKind, cutTurn = s.noteCutVerdict(event)
 	}
 	// A call assistant playing the customer recognised on this final (#743)
 	// rides on its event either way: an acknowledgement is a turn of the
@@ -452,7 +473,7 @@ func (s *Session) onInputTranscript(event provider.Event) {
 	s.timer.onCallerWords(event.Text)
 	s.mu.Unlock()
 	s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, openingCut: openingCut,
-		assistantShape: hit})
+		assistantShape: hit, cutFinal: cutKind, cutTurn: cutTurn})
 }
 
 // holdPartial accumulates a partial transcript on its held utterance; words
@@ -640,11 +661,11 @@ func (s *Session) cutFor(turn int) *openCut {
 // that cut the opening before its final clause (#610, #598): the transcript's
 // event carries it and the orchestrator, which knows the phase and the ending,
 // can say the opening again (Session.SayOpeningAgain).
-func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut) {
-	replayCut = s.judgeCut(event)
+func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut, cutKind cutFinalKind, cutTurn int) {
+	replayCut, cutKind, cutTurn = s.judgeCut(event)
 	text := strings.TrimSpace(event.Text)
 	if text == "" {
-		return replayCut
+		return replayCut, cutKind, cutTurn
 	}
 	isGreeting := classifyGreeting(s.cfg.Session.Language, text) == verdictGreeting
 	isStandIn := false
@@ -672,7 +693,7 @@ func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut) {
 		}
 		s.mu.Unlock()
 	}
-	return replayCut
+	return replayCut, cutKind, cutTurn
 }
 
 // countCut records the cut in aicc_bot_turn_cuts_total and the call's tally,
@@ -725,7 +746,7 @@ func (s *Session) finishTurnCuts() {
 // be said again: a greeting over it, or, while it can still be said again,
 // words left unknown by a blank final or an acknowledgement before its final
 // clause (#610, #598).
-func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
+func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, cutKind cutFinalKind, cutTurn int) {
 	// Asked before bc.mu, and with no lock held (isOpeningReplayable).
 	isReplayable := s.isOpeningReplayable()
 	s.bc.mu.Lock()
@@ -739,8 +760,9 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 		(cut.isAdopting && event.ItemID != "") ||
 		(cut.itemID != "" && event.ItemID != "" && cut.itemID != event.ItemID) {
 		s.bc.mu.Unlock()
-		return nil
+		return nil, cutFinalNone, 0
 	}
+	cutTurn = cut.event.Turn
 	text := strings.TrimSpace(event.Text)
 	// A run of different acknowledgements ("嗯，好的") is one here too (#600);
 	// the hold keeps the classifier's single phrase.
@@ -791,13 +813,16 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 	if isGreeting {
 		s.log.Info("the engine cut the opening for a greeting; limiting the damage",
 			"text", text, "turn", cut.event.Turn)
-		return cut
+		return cut, cutFinalNone, cutTurn
 	}
 	if isWordsUnknown {
-		return cut
+		return cut, cutFinalNone, cutTurn
 	}
 	if !isAck {
-		return nil
+		if text == "" {
+			return nil, cutFinalBlank, cutTurn
+		}
+		return nil, cutFinalWords, cutTurn
 	}
 	s.log.Info("the engine cut the bot for an acknowledgement; limiting the damage",
 		"text", text, "turn", cut.event.Turn)
@@ -815,9 +840,9 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut) {
 		s.cfg.OnCutAcknowledged(cut.event)
 	}
 	if isOpeningUnheard {
-		return cut
+		return cut, cutFinalNone, cutTurn
 	}
-	return nil
+	return nil, cutFinalAck, cutTurn
 }
 
 // openingHeardToItsEnd reports whether a cut of the opening fell in its final

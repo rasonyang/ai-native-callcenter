@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,6 +113,33 @@ const ackLoopNoTargetFlow = `{
 	}
 }`
 
+// ackFloorClock controls Orchestrator.budgetAfter in tests so floor-wait
+// backstops fire deterministically without sleeping.
+type ackFloorClock struct {
+	mu     sync.Mutex
+	armed  []time.Duration
+	fireCh chan time.Time
+}
+
+func newAckFloorClock() *ackFloorClock {
+	return &ackFloorClock{fireCh: make(chan time.Time, 4)}
+}
+
+func (c *ackFloorClock) after(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.armed = append(c.armed, d)
+	return c.fireCh
+}
+
+func (c *ackFloorClock) armedCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.armed)
+}
+
+func (c *ackFloorClock) fire() { c.fireCh <- time.Now() }
+
 type ackLoopRig struct {
 	session       *Session
 	leg           *fakeLeg
@@ -122,6 +150,7 @@ type ackLoopRig struct {
 	logs          *syncBuffer
 	wait          *verdictWait
 	replay        *holdClock
+	floorClock    *ackFloorClock
 	opening       string
 	driveDone     chan struct{}
 	playbackCount atomic.Int64
@@ -131,14 +160,16 @@ func newAckLoopRig(t *testing.T, flowJSON, language string, isCallerFirst bool) 
 	t.Helper()
 	profile := provider.QwenProfile()
 	sw := &orderedSwitch{}
+	clock := newAckFloorClock()
 	r := &ackLoopRig{
-		leg:       newFakeLeg(media.LawMu),
-		model:     newFakeModel(),
-		sw:        sw,
-		logs:      &syncBuffer{},
-		wait:      newVerdictWait(),
-		replay:    &holdClock{},
-		driveDone: make(chan struct{}),
+		leg:        newFakeLeg(media.LawMu),
+		model:      newFakeModel(),
+		sw:         sw,
+		logs:       &syncBuffer{},
+		wait:       newVerdictWait(),
+		replay:     &holdClock{},
+		floorClock: clock,
+		driveDone:  make(chan struct{}),
 	}
 	log := slog.New(slog.NewTextHandler(r.logs, nil))
 
@@ -154,6 +185,7 @@ func newAckLoopRig(t *testing.T, flowJSON, language string, isCallerFirst bool) 
 	if err != nil {
 		t.Fatalf("new orchestrator: %v", err)
 	}
+	o.budgetAfter = clock.after
 	spec, err := flow.Load([]byte(flowJSON))
 	if err != nil {
 		t.Fatalf("load flow: %v", err)
@@ -230,10 +262,10 @@ func (r *ackLoopRig) botSpeaksAndPlaysOut(t *testing.T, text string) int {
 	beforeTurn := r.session.currentTurn()
 	beforePlayed := r.playbackCount.Load()
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(2 * r.frameBytes())}
 	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: text, IsFinal: true}
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	waitFor(t, "turn to finish and play out", func() bool {
+	waitLong(t, "turn to finish and play out", func() bool {
 		return r.session.currentTurn() > beforeTurn && r.playbackCount.Load() > beforePlayed
 	})
 	r.drainDrive(t)
@@ -273,15 +305,16 @@ func (r *ackLoopRig) cutOpeningInFinalClause(t *testing.T, item string) {
 	waitFor(t, "reply turn started", func() bool { return r.session.currentTurn() == 2 })
 }
 
-// cutGeneratingTurn has the bot speak while generating and cuts it with item
-// (provider-cancelled turn: IsInterrupted=true).
-func (r *ackLoopRig) cutGeneratingTurn(t *testing.T, item, text string) {
+// cutGeneratingTurnOnly starts a bot turn, cuts it while generating
+// (IsInterrupted=true), stops speech, and leaves the final transcript to the
+// caller.
+func (r *ackLoopRig) cutGeneratingTurnOnly(t *testing.T, item string) *openCut {
 	t.Helper()
 	before := r.session.currentTurn()
-	r.leg.holdFrames(4)
+	r.leg.holdFrames(2)
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
-	waitFor(t, "turn started and queued audio", func() bool {
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(2 * r.frameBytes())}
+	waitLong(t, "turn started and queued audio", func() bool {
 		r.session.mu.Lock()
 		defer r.session.mu.Unlock()
 		return r.session.turnSeq > before && r.session.framesQueued > 0
@@ -291,18 +324,83 @@ func (r *ackLoopRig) cutGeneratingTurn(t *testing.T, item, text string) {
 	r.session.bc.mu.Unlock()
 	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: item}
 	r.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	var opened *openCut
 	waitFor(t, "cut opened", func() bool {
 		r.session.bc.mu.Lock()
 		defer r.session.bc.mu.Unlock()
-		return r.session.bc.cut != nil && r.session.bc.cut != prevCut
+		if r.session.bc.cut != nil && r.session.bc.cut != prevCut {
+			opened = r.session.bc.cut
+			return true
+		}
+		return false
 	})
 	r.leg.holdFrames(0)
 	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: item}
+	r.drainDrive(t)
+	return opened
+}
+
+// cutGeneratingTurn starts a bot turn, cuts it while generating, and delivers
+// the cutting utterance's final transcript.
+func (r *ackLoopRig) cutGeneratingTurn(t *testing.T, item, text string) {
+	t.Helper()
+	cut := r.cutGeneratingTurnOnly(t, item)
 	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
 	waitFor(t, "cut verdict settled", func() bool {
 		r.session.bc.mu.Lock()
 		defer r.session.bc.mu.Unlock()
-		return r.session.bc.cut != nil && r.session.bc.cut != prevCut && r.session.bc.cut.verdict != cutVerdictUnknown
+		return cut.verdict != cutVerdictUnknown
+	})
+	r.drainDrive(t)
+}
+
+// cutTailTurnOnly plays a bot turn through ResponseDone with audio still held,
+// cuts its tail with SpeechStarted, stops speech, and leaves the final
+// transcript to the caller.
+func (r *ackLoopRig) cutTailTurnOnly(t *testing.T, item string) *openCut {
+	t.Helper()
+	before := r.session.currentTurn()
+	r.leg.holdFrames(2)
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(2 * r.frameBytes())}
+	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "请问您还有别的事吗？", IsFinal: true}
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	waitLong(t, "turn finished generating", func() bool {
+		r.session.mu.Lock()
+		defer r.session.mu.Unlock()
+		return r.session.turnSeq > before && !r.session.isResponding
+	})
+	r.drainDrive(t)
+	r.session.bc.mu.Lock()
+	prevCut := r.session.bc.cut
+	r.session.bc.mu.Unlock()
+	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: item}
+	var opened *openCut
+	waitFor(t, "tail cut opened", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		if r.session.bc.cut != nil && r.session.bc.cut != prevCut {
+			opened = r.session.bc.cut
+			return true
+		}
+		return false
+	})
+	r.leg.holdFrames(0)
+	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: item}
+	r.drainDrive(t)
+	return opened
+}
+
+// cutTailTurn cuts a turn's playing tail and delivers the cutting utterance's
+// final transcript.
+func (r *ackLoopRig) cutTailTurn(t *testing.T, item, text string) {
+	t.Helper()
+	cut := r.cutTailTurnOnly(t, item)
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
+	waitFor(t, "tail cut verdict settled", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		return cut.verdict != cutVerdictUnknown
 	})
 	r.drainDrive(t)
 }
@@ -357,130 +455,250 @@ func TestAcknowledgementCutInFinalClauseRefusesAndLaterHaoDeRuns(t *testing.T) {
 	}
 }
 
-// #635 case 2 (cuts while generating): a callee who cuts every bot turn with
-// 「好的。」 while the bot answers with no tool call cannot hold the call open
-// even when maxTurnsWithoutTool is off: after ackLoopLimit consecutive
-// acknowledgement-only replies the call reaches closingTarget, says its
-// closing line and ends.
-func TestAcknowledgementCutLoopWhileGeneratingReachesClosingTarget(t *testing.T) {
+// PR #892 review finding 2: a cooperating caller who waits for each bot turn
+// to finish playing and answers a run of yes/no verification questions with
+// "是的", "对", "可以", "好的" is never counted against ackLoopLimit.
+func TestCooperatingYesNoVerificationAnswersAreNeverClosed(t *testing.T) {
 	r := newAckLoopRig(t, ackLoopFlow, "zh", false)
-	// Opening plays in full, so subsequent cuts are ordinary later-turn cuts.
 	r.botSpeaksAndPlaysOut(t, r.opening)
-	// First cut starts the acknowledgement-only run.
-	r.cutGeneratingTurn(t, "u0", "好的。")
 
-	// Replies 1..ackLoopLimit-1 do not arm an ending yet.
+	answers := []string{"是的。", "对。", "对。", "是的。", "可以。", "好的。"}
+	for i, ans := range answers {
+		id := "v" + string(rune('0'+i))
+		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: id}
+		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: id}
+		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: id, Text: ans, IsFinal: true}
+		r.drainDrive(t)
+		r.botSpeaksAndPlaysOut(t, "好的，请问下一个问题确认吗？")
+	}
+	if r.actions.isArmed() {
+		t.Fatal("cooperating yes/no answers armed an ending")
+	}
+	if got := r.finalNode(t); got != "talk" {
+		t.Fatalf("final node = %q, want talk", got)
+	}
+}
+
+// PR #892 review finding 1: when the ackLoopLimit-th reply is cut by
+// substantive words (while generating or during its playing tail), the watch
+// waits for the cutting utterance's transcript instead of closing on unread
+// words, resets the run, and lets the bot answer the caller.
+func TestFifthReplyCutBySubstantiveQuestionResetsAndAnswers(t *testing.T) {
+	t.Run("cut while generating", func(t *testing.T) {
+		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+		r.botSpeaksAndPlaysOut(t, r.opening)
+		// Start the run and answer ackLoopLimit-1 ack cuts (u0..u3).
+		r.cutGeneratingTurn(t, "u0", "好的。")
+		for i := 1; i < ackLoopLimit; i++ {
+			r.cutGeneratingTurn(t, "u"+string(rune('0'+i)), "好的。")
+		}
+		// Reply 5 is cut while generating by a real question; TURN_DONE must
+		// NOT close before the transcript arrives.
+		cut := r.cutGeneratingTurnOnly(t, "q1")
+		if r.actions.isArmed() || r.floorClock.armedCount() != 0 {
+			t.Fatal("closed or armed floor wait before reading the cutting utterance's transcript")
+		}
+		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "q1", Text: "那优惠持续多久？", IsFinal: true}
+		waitFor(t, "question cut verdict settled", func() bool {
+			r.session.bc.mu.Lock()
+			defer r.session.bc.mu.Unlock()
+			return cut.verdict == cutVerdictContent
+		})
+		r.drainDrive(t)
+		// Bot answers the question cleanly; no ending armed.
+		r.botSpeaksAndPlaysOut(t, "优惠持续到本月底。")
+		if r.actions.isArmed() || r.floorClock.armedCount() != 0 {
+			t.Fatal("substantive question over the fifth reply did not cancel the close")
+		}
+		if got := r.finalNode(t); got != "talk" {
+			t.Fatalf("final node = %q, want talk", got)
+		}
+	})
+
+	t.Run("tail cut at barge-in", func(t *testing.T) {
+		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+		r.botSpeaksAndPlaysOut(t, r.opening)
+		r.cutTailTurn(t, "u0", "好的。")
+		for i := 1; i < ackLoopLimit; i++ {
+			r.cutTailTurn(t, "u"+string(rune('0'+i)), "好的。")
+		}
+		// Reply 5 finishes generating (arms crossedInTurn), then its tail is
+		// cut by a real question. BARGE_IN must NOT close before the transcript.
+		cut := r.cutTailTurnOnly(t, "q2")
+		if r.actions.isArmed() || r.floorClock.armedCount() != 0 {
+			t.Fatal("closed or armed floor wait at BARGE_IN before reading transcript")
+		}
+		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "q2", Text: "那优惠持续多久？", IsFinal: true}
+		waitFor(t, "question tail cut verdict settled", func() bool {
+			r.session.bc.mu.Lock()
+			defer r.session.bc.mu.Unlock()
+			return cut.verdict == cutVerdictContent
+		})
+		r.drainDrive(t)
+		r.botSpeaksAndPlaysOut(t, "优惠持续到本月底。")
+		if r.actions.isArmed() || r.floorClock.armedCount() != 0 {
+			t.Fatal("substantive question on tail cut did not cancel the close")
+		}
+		if got := r.finalNode(t); got != "talk" {
+			t.Fatalf("final node = %q, want talk", got)
+		}
+	})
+}
+
+// #635 case 2 + PR #892 findings 1 & 4: a callee cuts every bot turn while
+// generating with 「好的。」. At ackLoopLimit the watch waits for the cutting
+// utterance's verdict; once confirmed as an acknowledgement (or blank) while
+// the provider holds the floor for its next reply, it waits for PLAYBACK_DONE
+// rather than sending SpeakText over an active turn, then moves to
+// closingTarget, seals uninvited turns, speaks the closing line and hangs up.
+func TestAcknowledgementCutLoopWhileGeneratingWaitsForVerdictAndFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		finalText string
+	}{
+		{"confirmed by acknowledgement", "好的。"},
+		{"confirmed by blank cut", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+			r.botSpeaksAndPlaysOut(t, r.opening)
+			r.cutGeneratingTurn(t, "u0", "好的。")
+			for i := 1; i < ackLoopLimit; i++ {
+				r.cutGeneratingTurn(t, "u"+string(rune('0'+i)), "好的。")
+				if r.actions.isArmed() {
+					t.Fatalf("ending armed after only %d ack-cut replies", i)
+				}
+			}
+
+			// Reply 5 is cut while generating, and the provider immediately
+			// starts turn N+1 to answer that cut before its final arrives.
+			cut := r.cutGeneratingTurnOnly(t, "uFinal")
+			r.leg.holdFrames(4)
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
+			waitFor(t, "provider reply to final cut holding floor", r.session.isHoldingTheFloor)
+
+			// Final arrives: confirms the cut, sees floor busy, arms floor wait
+			// without asking for the closing line yet.
+			r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "uFinal", Text: tc.finalText, IsFinal: true}
+			waitFor(t, "final cut verdict settled", func() bool {
+				r.session.bc.mu.Lock()
+				defer r.session.bc.mu.Unlock()
+				return cut.verdict != cutVerdictUnknown
+			})
+			waitFor(t, "floor wait armed", func() bool { return r.floorClock.armedCount() == 1 })
+			if len(r.model.spokenLines()) != 0 {
+				t.Fatalf("asked for closing line while floor was busy: %v", r.model.spokenLines())
+			}
+
+			// The in-flight reply finishes and drains -> PLAYBACK_DONE frees
+			// the floor and asks for the closing line cleanly.
+			r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "请问还有别的事吗？", IsFinal: true}
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			r.leg.holdFrames(0)
+
+			waitFor(t, "closing line asked after floor freed", func() bool { return len(r.model.spokenLines()) == 1 })
+			if got := r.model.spokenLines()[0]; got != "感谢您的时间，再见。" {
+				t.Errorf("closing line = %q, want finish announce", got)
+			}
+
+			// Any uninvited turn after the closing line is asked for is muted.
+			uninvitedTurn := r.session.currentTurn() + 1
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			waitFor(t, "uninvited turn muted", func() bool { return r.session.isMutedTurn(uninvitedTurn) })
+
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
+			r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
+			r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "感谢您的时间，再见。", IsFinal: true}
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+
+			waitFor(t, "call to hang up after closing line", r.session.isClosed)
+			if got := r.finalNode(t); got != "finish" {
+				t.Errorf("final node = %q, want finish", got)
+			}
+			if !strings.Contains(r.logs.String(), "caller answered a run of turns with acknowledgements only") {
+				t.Errorf("expected acknowledgement-loop close log:\n%s", r.logs.String())
+			}
+		})
+	}
+}
+
+// PR #892 review finding 4 (backstop): when a decided acknowledgement-cut
+// ending waits for the floor and the callee keeps cutting so PLAYBACK_DONE
+// never arrives, the bounded ackLoopFloorWait backstop forces the closing line
+// and ends the call.
+func TestAcknowledgementCutLoopFloorBackstopForcesClose(t *testing.T) {
+	r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+	r.botSpeaksAndPlaysOut(t, r.opening)
+	r.cutGeneratingTurn(t, "u0", "好的。")
 	for i := 1; i < ackLoopLimit; i++ {
 		r.cutGeneratingTurn(t, "u"+string(rune('0'+i)), "好的。")
-		if r.actions.isArmed() {
-			t.Fatalf("ending armed after only %d ack-only replies", i)
-		}
 	}
 
-	// Reply ackLoopLimit is cut too -> reaches closingTarget immediately.
-	r.cutGeneratingTurn(t, "uFinal", "好的。")
-	waitFor(t, "closing line asked", func() bool { return len(r.model.spokenLines()) == 1 })
-	if got := r.model.spokenLines()[0]; got != "感谢您的时间，再见。" {
-		t.Errorf("closing line = %q, want finish announce", got)
-	}
-
-	// Even if the provider starts an uninvited reply to the last 「好的。」
-	// before the closing line, the seal mutes it; the closing line plays and
-	// ends the call.
-	uninvitedTurn := r.session.currentTurn() + 1
+	cut := r.cutGeneratingTurnOnly(t, "uFinal")
+	r.leg.holdFrames(4)
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
-	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	waitFor(t, "uninvited turn muted", func() bool { return r.session.isMutedTurn(uninvitedTurn) })
+	waitFor(t, "reply holding floor", r.session.isHoldingTheFloor)
+
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "uFinal", Text: "好的。", IsFinal: true}
+	waitFor(t, "final cut settled", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		return cut.verdict == cutVerdictAck
+	})
+	waitFor(t, "floor wait armed", func() bool { return r.floorClock.armedCount() == 1 })
+
+	// Floor stays busy; firing the backstop forces the closing line.
+	r.floorClock.fire()
+	waitFor(t, "closing line forced by backstop", func() bool { return len(r.model.spokenLines()) == 1 })
+	r.leg.holdFrames(0)
 
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
 	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
 	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "感谢您的时间，再见。", IsFinal: true}
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 
-	waitFor(t, "call to hang up after closing line", r.session.isClosed)
+	waitFor(t, "call closed after forced closing line", r.session.isClosed)
 	if got := r.finalNode(t); got != "finish" {
 		t.Errorf("final node = %q, want finish", got)
-	}
-	if !strings.Contains(r.logs.String(), "caller answered a run of turns with acknowledgements only") {
-		t.Errorf("expected acknowledgement-loop close log:\n%s", r.logs.String())
 	}
 }
 
 // #635 case 2 (tail cuts): each bot turn finishes generating before the callee
 // cuts its playing tail with 「好的。」, so PLAYBACK_DONE never fires. On the
-// ackLoopLimit-th reply the bot is allowed to play until either it finishes or
-// the callee cuts its tail; the tail cut closes the call through closingTarget,
-// and cutting the closing line with another 「好的。」 ends the call at once.
+// ackLoopLimit-th reply a tail cut waits for the cutting utterance's verdict;
+// once 「好的。」 arrives with the floor free, the call moves to closingTarget,
+// and cutting the closing line ends the call at once.
 func TestAcknowledgementTailCutLoopReachesClosingTarget(t *testing.T) {
 	r := newAckLoopRig(t, ackLoopFlow, "zh", false)
-	// Opening plays in full so the loop runs on later turns.
 	r.botSpeaksAndPlaysOut(t, r.opening)
 
-	cutTail := func(item string) {
-		before := r.session.currentTurn()
-		r.leg.holdFrames(4)
-		r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-		r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
-		r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "请问您还有别的事吗？", IsFinal: true}
-		r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-		waitFor(t, "turn finished generating", func() bool {
-			r.session.mu.Lock()
-			defer r.session.mu.Unlock()
-			return r.session.turnSeq > before && !r.session.isResponding
-		})
-		r.drainDrive(t)
-		r.session.bc.mu.Lock()
-		prevCut := r.session.bc.cut
-		r.session.bc.mu.Unlock()
-		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: item}
-		waitFor(t, "tail cut opened", func() bool {
-			r.session.bc.mu.Lock()
-			defer r.session.bc.mu.Unlock()
-			return r.session.bc.cut != nil && r.session.bc.cut != prevCut
-		})
-		r.leg.holdFrames(0)
-		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: item}
-		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: "好的。", IsFinal: true}
-		waitFor(t, "tail cut verdict settled", func() bool {
-			r.session.bc.mu.Lock()
-			defer r.session.bc.mu.Unlock()
-			return r.session.bc.cut != nil && r.session.bc.cut != prevCut && r.session.bc.cut.verdict != cutVerdictUnknown
-		})
-		r.drainDrive(t)
-	}
-
-	// First cut starts the loop, then ackLoopLimit-1 replies cut in their tail.
-	cutTail("u0")
+	r.cutTailTurn(t, "u0", "好的。")
 	for i := 1; i < ackLoopLimit; i++ {
-		cutTail("u" + string(rune('0'+i)))
+		r.cutTailTurn(t, "u"+string(rune('0'+i)), "好的。")
 		if r.actions.isArmed() {
 			t.Fatalf("ending armed after only %d tail-cut replies", i)
 		}
 	}
 
-	// The ackLoopLimit-th reply finishes generating while playing; it waits for
-	// PLAYBACK_DONE or BARGE_IN rather than cutting the bot off mid-sentence.
-	before := r.session.currentTurn()
-	r.leg.holdFrames(4)
-	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
-	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "请问您还有别的事吗？", IsFinal: true}
-	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	waitFor(t, "crossing turn finished generating", func() bool {
-		r.session.mu.Lock()
-		defer r.session.mu.Unlock()
-		return r.session.turnSeq > before && !r.session.isResponding
-	})
-	r.drainDrive(t)
-	if r.actions.isArmed() {
-		t.Fatal("ending armed before playback or cut of crossing turn")
+	// Reply 5 finishes generating and its tail is cut; BARGE_IN waits for the
+	// cutting utterance's transcript before deciding.
+	cut := r.cutTailTurnOnly(t, "uCut")
+	if r.actions.isArmed() || len(r.model.spokenLines()) != 0 {
+		t.Fatal("ending armed before cutting utterance's transcript arrived")
 	}
 
-	// Callee cuts the crossing turn's tail -> moves to finish immediately.
-	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "uCut"}
+	// Final confirms 「好的。」 with the floor free -> asks for closing line.
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "uCut", Text: "好的。", IsFinal: true}
+	waitFor(t, "tail cut verdict settled", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		return cut.verdict == cutVerdictAck
+	})
 	waitFor(t, "closing line asked", func() bool { return len(r.model.spokenLines()) == 1 })
-	r.leg.holdFrames(0)
 
 	// Callee cuts the closing line itself with another 「好的。」 -> call ends
 	// immediately instead of restarting the closing line.
@@ -496,44 +714,19 @@ func TestAcknowledgementTailCutLoopReachesClosingTarget(t *testing.T) {
 	}
 }
 
-// Completed (non-cut) acknowledgement-only turns also reach closingTarget at
-// PLAYBACK_DONE of the ackLoopLimit-th reply.
-func TestAcknowledgementCompletedTurnsLoopReachesClosingTargetAtPlaybackDone(t *testing.T) {
-	r := newAckLoopRig(t, ackLoopFlow, "zh", false)
-	r.botSpeaksAndPlaysOut(t, r.opening)
-
-	for i := 1; i <= ackLoopLimit; i++ {
-		id := "u" + string(rune('0'+i))
-		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: id}
-		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: id}
-		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: id, Text: "好的。", IsFinal: true}
-		waitFor(t, "final drained", func() bool { return len(r.model.events) == 0 })
-		r.botSpeaksAndPlaysOut(t, "请问您还有别的事吗？")
-		if i < ackLoopLimit && r.actions.isArmed() {
-			t.Fatalf("ending armed after only %d replies", i)
-		}
-	}
-	waitFor(t, "closing line asked", func() bool { return len(r.model.spokenLines()) == 1 })
-	if got := r.finalNode(t); got != "finish" {
-		t.Errorf("final node = %q, want finish", got)
-	}
-}
-
-// A refused tool call does not reset the acknowledgement-only run, whereas
-// substantive caller words or a tool that runs do reset it.
+// Reset conditions (including PR #892 review finding 3): substantive words, a
+// non-cut reply, a NO_INPUT silence + dead-air cue, and a tool that runs all
+// reset the run; a refused moving tool on an ack cut does not reset it.
 func TestAcknowledgementLoopResetConditions(t *testing.T) {
 	t.Run("substantive words reset the run", func(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
 		r.botSpeaksAndPlaysOut(t, r.opening)
-		// ackLoopLimit-1 ack-only turns (u0, a1..a_{N-2}) answered by cuts,
-		// then substantive words cut the N-1th reply and reset the run.
 		r.cutGeneratingTurn(t, "u0", "好的。")
 		for i := 1; i < ackLoopLimit-1; i++ {
 			r.cutGeneratingTurn(t, "a"+string(rune('0'+i)), "好的。")
 		}
-		// Substantive words reset the count to 0 (after counting the 4th reply).
+		// Substantive words cut and reset the run.
 		r.cutGeneratingTurn(t, "words", "请问优惠持续多久？")
-		// Now ackLoopLimit-1 fresh ack-only replies still stay in talk.
 		r.cutGeneratingTurn(t, "b0", "嗯，好的。")
 		for i := 1; i < ackLoopLimit; i++ {
 			r.cutGeneratingTurn(t, "b"+string(rune('0'+i)), "嗯，好的。")
@@ -546,26 +739,81 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 		}
 	})
 
+	t.Run("non-cut reply resets the run", func(t *testing.T) {
+		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+		r.botSpeaksAndPlaysOut(t, r.opening)
+		// ackLoopLimit-1 ack cuts (u0, a1..a_{N-2}) answered by N-1 replies.
+		r.cutGeneratingTurn(t, "u0", "好的。")
+		for i := 1; i < ackLoopLimit-1; i++ {
+			r.cutGeneratingTurn(t, "a"+string(rune('0'+i)), "好的。")
+		}
+		// Reply N-1 plays out cleanly, then caller answers "好的。" (not a cut) -> resets.
+		r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "ok1"}
+		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: "ok1"}
+		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "ok1", Text: "好的。", IsFinal: true}
+		r.drainDrive(t)
+		r.botSpeaksAndPlaysOut(t, "好的，那我再确认一下。")
+
+		r.cutGeneratingTurn(t, "b0", "好的。")
+		for i := 1; i < ackLoopLimit; i++ {
+			r.cutGeneratingTurn(t, "b"+string(rune('0'+i)), "好的。")
+		}
+		if r.actions.isArmed() {
+			t.Fatal("ending armed despite reset by non-cut reply")
+		}
+		if got := r.finalNode(t); got != "talk" {
+			t.Fatalf("node = %q, want talk", got)
+		}
+	})
+
+	t.Run("NO_INPUT silence breaks the consecutive run", func(t *testing.T) {
+		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
+		r.botSpeaksAndPlaysOut(t, r.opening)
+		// 2 ack cuts, then a NO_INPUT silence and dead-air cue, then 1 ack cut,
+		// then NO_INPUT and cue, then 2 ack cuts: total 5 spread across
+		// silences, never 5 consecutive.
+		r.cutGeneratingTurn(t, "u0", "好的。")
+		r.cutGeneratingTurn(t, "u1", "好的。")
+		r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+		r.session.emit(Event{Type: EventTypeNoInput, Turn: r.session.currentTurn()})
+		r.drainDrive(t)
+		r.botSpeaksAndPlaysOut(t, "您好，您还在听吗？")
+
+		r.cutGeneratingTurn(t, "u2", "嗯。")
+		r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+		r.session.emit(Event{Type: EventTypeNoInput, Turn: r.session.currentTurn()})
+		r.drainDrive(t)
+		r.botSpeaksAndPlaysOut(t, "您好，您还在听吗？")
+
+		r.cutGeneratingTurn(t, "u3", "好的。")
+		r.cutGeneratingTurn(t, "u4", "好的。")
+		r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+		if r.actions.isArmed() {
+			t.Fatal("acknowledgements spread across silences closed the call")
+		}
+		if got := r.finalNode(t); got != "talk" {
+			t.Fatalf("node = %q, want talk", got)
+		}
+	})
+
 	t.Run("a tool that runs resets the run", func(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
 		r.botSpeaksAndPlaysOut(t, r.opening)
+		r.cutGeneratingTurn(t, "u0", "好的。")
 		for i := 1; i < ackLoopLimit; i++ {
-			id := "a" + string(rune('0'+i))
-			r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: id, Text: "好的。", IsFinal: true}
-			r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+			r.cutGeneratingTurn(t, "a"+string(rune('0'+i)), "好的。")
 		}
 		// A non-moving tool runs and resets the count.
-		r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "t1", Text: "好的。", IsFinal: true}
 		r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 		r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_note", ToolName: "note", ToolArgs: `{"value":"heard"}`}
 		r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 		waitFor(t, "note tool answered", func() bool { return len(r.model.recordedToolResults()) >= 1 })
 		r.botSpeaksAndPlaysOut(t, "好的，我记下了。")
 
+		r.cutGeneratingTurn(t, "b0", "好的。")
 		for i := 1; i < ackLoopLimit; i++ {
-			id := "b" + string(rune('0'+i))
-			r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: id, Text: "好的。", IsFinal: true}
-			r.botSpeaksAndPlaysOut(t, "请问您需要吗？")
+			r.cutGeneratingTurn(t, "b"+string(rune('0'+i)), "好的。")
 		}
 		if r.actions.isArmed() {
 			t.Fatal("ending armed despite tool reset")
@@ -579,16 +827,21 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 		r := newAckLoopRig(t, ackLoopFlow, "zh", false)
 		r.botSpeaksAndPlaysOut(t, r.opening)
 
+		// Each cycle: callee cuts with 「好的。」 -> model makes a bare
+		// customer_answer call (refused by RefuseAsAcknowledgement) -> next
+		// iteration's cutGeneratingTurn is the spoken reply to the refusal,
+		// cut by the next 「好的。」.
 		for i := 1; i <= ackLoopLimit; i++ {
 			id := "c" + string(rune('0'+i))
-			// Cut the bot with 「好的。」 and have the model try customer_answer
-			// (which is refused by RefuseAsAcknowledgement).
 			r.cutGeneratingTurn(t, id, "好的。")
 			r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 			r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_" + id, ToolName: "customer_answer", ToolArgs: `{"value":"agree"}`}
 			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 			waitFor(t, "refusal answered", func() bool { return len(r.model.recordedToolResults()) >= i })
+			r.drainDrive(t)
 		}
+		// The 5th spoken reply plays out cleanly -> closes on PLAYBACK_DONE.
+		r.botSpeaksAndPlaysOut(t, "请问您要不要考虑这个续约优惠？")
 		waitFor(t, "closing line asked despite repeated refused calls", func() bool { return len(r.model.spokenLines()) == 1 })
 		if got := r.finalNode(t); got != "finish" {
 			t.Fatalf("node = %q, want finish", got)
@@ -597,36 +850,22 @@ func TestAcknowledgementLoopResetConditions(t *testing.T) {
 }
 
 // A silent closingTarget (no announce) ends the call without asking for a line
-// or cue once the acknowledgement loop hits its limit.
+// or cue once the acknowledgement-cut loop is confirmed with the floor free.
 func TestAcknowledgementLoopWithSilentClosingTargetEndsWithoutLine(t *testing.T) {
 	r := newAckLoopRig(t, ackLoopSilentFlow, "zh", false)
 	r.cutGeneratingTurn(t, "u0", "好的。")
 	for i := 1; i < ackLoopLimit; i++ {
 		r.cutGeneratingTurn(t, "u"+string(rune('0'+i)), "好的。")
 	}
-	// The ackLoopLimit-th reply is cut while generating: the silent target
-	// closes the session as soon as that turn ends, so nothing further is sent
-	// to the model channel after Interrupted.
-	before := r.session.currentTurn()
-	r.leg.holdFrames(4)
-	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(5 * r.frameBytes())}
-	waitFor(t, "final turn started and queued audio", func() bool {
-		r.session.mu.Lock()
-		defer r.session.mu.Unlock()
-		return r.session.turnSeq > before && r.session.framesQueued > 0
-	})
-	r.session.bc.mu.Lock()
-	prevCut := r.session.bc.cut
-	r.session.bc.mu.Unlock()
-	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "uFinal"}
-	r.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
-	waitFor(t, "final cut opened", func() bool {
+	// Reply 5 is cut while generating, and the cutting utterance confirms
+	// 「好的。」 with the floor free -> silent target ends without a line.
+	cut := r.cutGeneratingTurnOnly(t, "uFinal")
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "uFinal", Text: "好的。", IsFinal: true}
+	waitFor(t, "final cut settled", func() bool {
 		r.session.bc.mu.Lock()
 		defer r.session.bc.mu.Unlock()
-		return r.session.bc.cut != nil && r.session.bc.cut != prevCut
+		return cut.verdict == cutVerdictAck
 	})
-	r.leg.holdFrames(0)
 	waitFor(t, "call to close", r.session.isClosed)
 	if got := r.finalNode(t); got != "finish" {
 		t.Fatalf("node = %q, want finish", got)
@@ -654,61 +893,78 @@ func TestAcknowledgementLoopDoesNothingWithoutClosingTarget(t *testing.T) {
 	}
 }
 
-// Pure unit check on isAcknowledgementOnly and ackLoopWatch edge cases:
-// questions are content, blank finals are ignored, and EN/ZH ack runs count.
-func TestIsAcknowledgementOnlyAndWatchEdges(t *testing.T) {
+// Pure unit check on ackLoopWatch edge cases: out-of-order cut final before
+// TURN_DONE, stale earlier cutTurn ignored, blank non-cut ignored, keypress
+// reset, non-ack bot turn reset, muted/phase-line turns.
+func TestAckLoopWatchEdges(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		lang, text string
-		want       bool
-	}{
-		{"zh", "好的。", true},
-		{"zh", "嗯", true},
-		{"zh", "嗯，好的。", true},
-		{"zh", "好的？", false},
-		{"zh", "好的，请问多少钱？", false},
-		{"zh", "喂", false},
-		{"zh", "   ", false},
-		{"en", "okay.", true},
-		{"en", "mm-hmm", true},
-		{"en", "yeah, okay", true},
-		{"en", "okay?", false},
-		{"en", "okay, tell me more", false},
-		{"en", "hello", false},
-	}
-	for _, tc := range cases {
-		if got := isAcknowledgementOnly(tc.lang, tc.text); got != tc.want {
-			t.Errorf("isAcknowledgementOnly(%q, %q) = %v, want %v", tc.lang, tc.text, got, tc.want)
-		}
-	}
-
 	spec, err := flow.Load([]byte(ackLoopFlow))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	engine := flow.NewEngine(spec, "zh", nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w := newAckLoopWatch("zh", engine.NodeID())
+	w := newAckLoopWatch(engine.NodeID())
 
-	// Blank final neither increments nor resets an in-progress run.
-	w.onCallerSpoke("talk", "好的。")
-	if w.onTurnDone(2, false, true, false, false, false, true, engine) {
-		t.Fatal("closed after 1 turn")
+	// Blank non-cut final neither increments nor resets an in-progress run.
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 1)
+	if w.onTurnDone(2, false, false, true, false, false, false, true, engine) {
+		t.Fatal("decided after 1 turn")
 	}
-	w.onCallerSpoke("talk", "   ")
+	w.onCallerSpoke("talk", "   ", cutFinalNone, 0)
 	if w.count != 1 {
-		t.Fatalf("count = %d after blank final, want 1", w.count)
+		t.Fatalf("count = %d after blank non-cut final, want 1", w.count)
+	}
+	// An ordinary bot turn that did not answer an ack cut resets the run.
+	w.onTurnDone(3, false, false, false, false, false, false, true, engine)
+	if w.count != 0 {
+		t.Fatalf("count = %d after non-ack bot turn, want 0", w.count)
 	}
 	// Keypress resets the run.
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 3)
+	w.onTurnDone(4, false, false, true, false, false, false, true, engine)
 	w.onCallerKeyed()
-	if w.count != 0 || w.isAckAwaitingReply {
+	if w.count != 0 || w.isAckCutAwaitingReply {
 		t.Fatalf("keypress did not reset watch: %+v", w)
 	}
-	// Muted turn and phase line do not count.
-	w.onCallerSpoke("talk", "好的。")
-	w.onTurnDone(3, false, false, false, true, false, true, engine)
-	w.onCallerSpoke("talk", "好的。")
-	w.onTurnDone(4, false, false, false, false, true, true, engine)
+	// Muted turn and phase line do not increment count.
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 4)
+	w.onTurnDone(5, false, false, false, false, true, false, true, engine)
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 5)
+	w.onTurnDone(6, false, false, false, false, false, true, true, engine)
 	if w.count != 0 {
 		t.Fatalf("muted/phase-line turns incremented count to %d", w.count)
+	}
+
+	// Out-of-order cut final: cutTurn 11 arrives BEFORE TurnDone(11, isCut=true)
+	// reaches ackLoopLimit -> settles immediately without stalling.
+	for i := 0; i < ackLoopLimit-1; i++ {
+		turn := 7 + i
+		w.onCallerSpoke("talk", "好的。", cutFinalAck, turn-1)
+		if w.onTurnDone(turn, false, false, true, false, false, false, true, engine) {
+			t.Fatalf("decided early at step %d", i)
+		}
+	}
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 10)
+	// Cut of turn 11 arrives ahead of TurnDone(11).
+	w.onCallerSpoke("talk", "好的。", cutFinalAck, 11)
+	if !w.onTurnDone(11, false, false, true, false, false, false, true, engine) {
+		t.Fatal("out-of-order confirmed ack cut did not decide at TurnDone(11)")
+	}
+
+	// Stale cutTurn (< awaitingCutTurn) must not confirm awaitingCutTurn.
+	w = newAckLoopWatch(engine.NodeID())
+	for i := 0; i < ackLoopLimit; i++ {
+		turn := 2 + i
+		w.onCallerSpoke("talk", "好的。", cutFinalAck, turn-1)
+		w.onTurnDone(turn, false, false, true, false, false, false, true, engine)
+	}
+	if w.awaitingCutTurn != 6 {
+		t.Fatalf("awaitingCutTurn = %d, want 6", w.awaitingCutTurn)
+	}
+	if w.onCallerSpoke("talk", "好的。", cutFinalAck, 5) {
+		t.Fatal("stale cutTurn 5 confirmed awaitingCutTurn 6")
+	}
+	if !w.onCallerSpoke("talk", "好的。", cutFinalAck, 6) {
+		t.Fatal("matching cutTurn 6 did not confirm awaitingCutTurn 6")
 	}
 }
