@@ -67,6 +67,8 @@ func main() {
 		"wait between deltas; 0 delivers a turn as fast as the socket takes it, as real providers do")
 	scenarioFile := flag.String("scenario", "",
 		"scenario file: sessions play scripted steps (speak, call a tool, await its result, end) instead of timed turns; see docs/load-tests.md")
+	vadFile := flag.String("vad", "",
+		"vad file: turns answer the uplink instead of a timer: speech (by level) cancels the turn being made, and its end earns a scripted transcript and reply; not with -scenario, -speech-before or -upstream; see docs/load-tests.md")
 	upstream := flag.String("upstream", "",
 		"relay mode: forward sessions to this real provider WebSocket URL (ws:// or wss://) instead of playing the mock")
 	faultName := flag.String("fault", "",
@@ -100,6 +102,10 @@ func main() {
 
 	if *upstream != "" && len(refusals) > 0 {
 		fmt.Fprintln(os.Stderr, "error: -refuse-close is not offered in relay mode")
+		os.Exit(2)
+	}
+	if *vadFile != "" && (*upstream != "" || *scenarioFile != "" || *speechBefore > 0) {
+		fmt.Fprintln(os.Stderr, "error: -vad is not offered in relay mode, with -scenario or with -speech-before")
 		os.Exit(2)
 	}
 	if *refuseSessions < 0 {
@@ -140,6 +146,14 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	var vad *mockprovider.VAD
+	if *vadFile != "" {
+		var err error
+		if vad, err = mockprovider.LoadVAD(*vadFile); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(2)
+		}
+	}
 
 	server := mockprovider.New(mockprovider.Config{
 		FirstAudio:     *firstAudio,
@@ -149,6 +163,7 @@ func main() {
 		DeltaAudio:     *deltaAudio,
 		DeltaPace:      *deltaPace,
 		Scenario:       scenario,
+		VAD:            vad,
 		Refusals:       refusals,
 		RefuseSessions: *refuseSessions,
 		Log:            log,

@@ -53,9 +53,10 @@ func TestTheRealClientCompletesASessionAgainstIt(t *testing.T) {
 		}
 	}
 
-	// 100ms of µ-law at 8 kHz is 800 bytes, and the client decodes base64 on
+	// The session declared linear output ("audio/pcm"), the vendor default of
+	// 24 kHz: 100ms of PCM16 is 4800 bytes, and the client decodes base64 on
 	// the way in, so anything else means the audio path disagrees.
-	if want := 100 * media.RateTelephone / 1000; audio != want {
+	if want := 100 * media.RateProviderOut * 2 / 1000; audio != want {
 		t.Errorf("received %d bytes of audio, want %d", audio, want)
 	}
 }
@@ -284,6 +285,42 @@ func waitFor(t *testing.T, condition func() bool, what string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// A response.create that finds a response in progress is refused the way
+// OpenAI refuses it, with the error the client recognises, never dropped
+// without a word: the client would wait for a turn that never comes.
+func TestACreateWhileAResponseIsInProgressIsRefused(t *testing.T) {
+	server := mockprovider.New(mockprovider.Config{
+		FirstAudio: 50 * time.Millisecond, TurnAudio: 2 * time.Second, TurnEvery: time.Hour,
+		DeltaPace: 100 * time.Millisecond, Log: quietLog(),
+	})
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+	conn := uplinkSession(t, ts.URL)
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	send(t, conn, map[string]any{"type": "response.create"})
+	for {
+		var event map[string]any
+		if err := conn.ReadJSON(&event); err != nil {
+			t.Fatalf("reading: %v", err)
+		}
+		switch event["type"] {
+		case "response.created":
+			// The second request, while the first response speaks.
+			send(t, conn, map[string]any{"type": "response.create"})
+		case "error":
+			refusal, _ := event["error"].(map[string]any)
+			if refusal["code"] != "conversation_already_has_active_response" {
+				t.Fatalf("error %v, want conversation_already_has_active_response", refusal)
+			}
+			return
+		case "response.done":
+			t.Fatalf("the response ended and the second request had no answer: %v", event)
+		}
+	}
 }
 
 func allSame(data []byte) bool {

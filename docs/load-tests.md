@@ -84,6 +84,24 @@ go run ./cmd/aicc-mockprovider -addr 127.0.0.1:9099 \
 AICC_PROVIDER=qwen AICC_PROVIDER_ENDPOINT=ws://127.0.0.1:9099/api-ws/v1/realtime ...
 ```
 
+**VAD mode** (`-vad file.json`) makes the default mode's turns answer the
+uplink instead of a timer, as a provider with server-side turn detection does,
+for an application on an engine that cuts by itself (`gateway`): a frame above
+silence cancels the response being made (`response.done` with status
+`cancelled`), and 300 ms of silence ends the utterance, which gets the file's
+next entry: a reply that calls `toolName` with `toolArgs` when the entry names
+one, then the entry's `text` as the transcript, then `speakSec` seconds of
+speech. The transcript follows the call, as from a transcriber slower than the
+model. The utterances are one queue for the whole server, the last repeating.
+Turns are paced in real time (`-delta-pace` defaults to `-delta-audio`), since
+speech cancels only a turn still being made. `make e2e-greeting-cut` runs it.
+
+```json
+{"utterances": [
+  {"text": "喂？", "speakSec": 1, "toolName": "set_intent", "toolArgs": {"value": "yes"}},
+  {"text": "不需要，谢谢", "toolName": "set_intent", "toolArgs": {"value": "no"}}]}
+```
+
 **Relay mode** (`-upstream wss://...`) is for fault injection on the dev stack,
 not for load. The command then serves no script: it accepts the application's
 WebSocket on any path, dials the real provider (the client's query string and its

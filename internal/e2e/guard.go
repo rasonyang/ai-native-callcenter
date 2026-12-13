@@ -111,24 +111,27 @@ func CheckComposeConfig(data []byte) error {
 		if got := env("AICC_OUTBOUND_ENDPOINT"); got != OutboundEndpoint {
 			add("AICC_OUTBOUND_ENDPOINT is %q, want %q", got, OutboundEndpoint)
 		}
-		if got := env("AICC_PROVIDER"); got != "openai" {
-			add("AICC_PROVIDER is %q, want openai pointed at the mock", got)
+		// The mock stands in for openai, and for gateway in the greeting-cut
+		// case (an engine that cuts by itself, #596). The profile's key is the
+		// placeholder, and no provider key holds anything else.
+		profileKeys := map[string]string{"openai": "OPENAI_API_KEY", "gateway": "REALTIME_API_KEY"}
+		if provider := env("AICC_PROVIDER"); profileKeys[provider] == "" {
+			add("AICC_PROVIDER is %q, want openai or gateway pointed at the mock", provider)
+		} else if env(profileKeys[provider]) != "not-a-key" {
+			add("%s is not the placeholder", profileKeys[provider])
 		}
 		if err := privateWebSocket(env("AICC_PROVIDER_ENDPOINT")); err != nil {
 			add("AICC_PROVIDER_ENDPOINT: %v", err)
 		}
-		if got := env("OPENAI_API_KEY"); got != "not-a-key" {
-			add("OPENAI_API_KEY is not the placeholder")
-		}
 		keys := make([]string, 0, len(app.Environment))
 		for key := range app.Environment {
-			if isProviderKey(key) && key != "OPENAI_API_KEY" {
+			if isProviderKey(key) {
 				keys = append(keys, key)
 			}
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			if env(key) != "" {
+			if got := env(key); got != "" && got != "not-a-key" {
 				add("%s is set; no real provider key may be present", key)
 			}
 		}

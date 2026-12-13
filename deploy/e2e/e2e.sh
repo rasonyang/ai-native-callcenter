@@ -13,6 +13,7 @@
 #   deploy/e2e/e2e.sh carrier-timeout  the carrier's 408 case: a campaign of its own (ring 45 s, the default 2 h NO_ANSWER interval) whose callee rings, then answers 408 after 25 s (#576)
 #   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on a flow with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late (#594)
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
+#   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -65,6 +66,11 @@ APP_DAILY_CAP=""
 # is the application's default. Only cmd_refusedrun sets it.
 APP_REFUSAL_BREAKER=""
 
+# The application's provider profile and the mock provider's mode for their
+# next start; empty is the environment's openai and scenario mode. Only
+# cmd_greeting_cut sets them.
+APP_PROVIDER=""; MOCK_MODE=""
+
 # Compose runs with a scrubbed environment: nothing from the caller's shell
 # (provider keys, AICC_* settings, a stray .env) can reach an interpolation.
 # Only the Docker client's own variables and the harness's are passed.
@@ -83,6 +89,7 @@ compose() {
     E2E_CAMPAIGN_FREQUENCY_WINDOW="$APP_FREQUENCY_WINDOW" \
     E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY="$APP_DAILY_CAP" \
     E2E_CARRIER_REFUSAL_BREAKER_COUNT="$APP_REFUSAL_BREAKER" \
+    E2E_PROVIDER="$APP_PROVIDER" E2E_MOCK_MODE="$MOCK_MODE" \
     docker compose -p "$PROJECT" --project-directory "$ROOT/deploy" \
     --env-file "$E2E/e2e.env" -f "$ROOT/deploy/docker-compose.yml" -f "$E2E/docker-compose.yml" "$@"
 }
@@ -256,11 +263,12 @@ cmd_campaign() {
 # restart_app recreates the application with the APP_* settings in effect, so
 # a scenario runs in an application start of its own. The configuration is
 # rendered (and refused by the guard) first: the driver checks the scenario's
-# settings in that same file.
+# settings in that same file. Every step's failure is returned: callers run it
+# under `if` or `||`, where `set -e` does not stop a function.
 restart_app() {
-  render
+  render || return 1
   local t=$SECONDS
-  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc >&2
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc >&2 || return 1
   say "application restarted for $1 in $((SECONDS - t)) s (AICC_BOT_MAX_CALLS='$APP_BOT_MAX_CALLS' AICC_BOT_INBOUND_RESERVE='$APP_BOT_INBOUND_RESERVE' AICC_OVERFLOW_HOLD='$APP_OVERFLOW_HOLD' AICC_BOT_RTP_PORT_LOW='$APP_BOT_RTP_PORT_LOW' AICC_BOT_RTP_PORT_HIGH='$APP_BOT_RTP_PORT_HIGH')"
 }
 
@@ -515,6 +523,39 @@ cmd_assistant() {
   fi
 }
 
+cmd_greeting_cut() {
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
+  local id rc=0 t0=$SECONDS
+  id="greeting-cut-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A fresh record: the driver reads the simulator's dialogs from its own
+  # start on. The application restarts as gateway, and the mock in VAD mode
+  # with its utterance queue from the first.
+  compose restart calleesim >&2
+  APP_PROVIDER=gateway; MOCK_MODE=-vad=/etc/e2e/provider-vad.json
+  if restart_app greeting-cut && compose up -d --no-deps --force-recreate --wait mockprovider >&2; then
+    compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+        -test.v -test.run '^TestGreetingCut$' -test.timeout 10m \
+        -e2e.api "http://$APP_IP:8080" -e2e.ready "http://$APP_IP:9090/readyz" \
+        -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+        -e2e.esl "$FS_IP:18021" -e2e.compose-config /run/e2e/compose.json \
+        -e2e.scenario /etc/e2e/scenario.json \
+        -e2e.flow /etc/e2e/flow.greetingcut.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2 || rc=1
+  else
+    rc=1
+  fi
+  # The logs now: the restarts below replace the containers that hold them.
+  [ "$rc" -eq 0 ] || collect_logs
+  # Back to openai and scenario mode, which every other case runs on.
+  APP_PROVIDER=""; MOCK_MODE=""
+  restart_app defaults || rc=1
+  compose up -d --no-deps --force-recreate --wait mockprovider >&2 || rc=1
+  if [ "$rc" -ne 0 ]; then
+    say "greeting-cut case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "greeting-cut case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
+}
+
 cmd_down() {
   if [ -n "$(compose ps -aq 2>/dev/null)" ]; then collect_logs; fi
   compose down -v --remove-orphans >&2
@@ -540,7 +581,8 @@ case "${1:-}" in
   carrier-timeout) cmd_carrier_timeout ;;
   callerfirst) cmd_callerfirst ;;
   assistant) cmd_assistant ;;
+  greeting-cut) cmd_greeting_cut ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|down|config" >&2; exit 2 ;;
 esac

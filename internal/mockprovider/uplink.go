@@ -3,6 +3,7 @@
 package mockprovider
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -48,6 +49,19 @@ type SessionStat struct {
 	// FirstResponseCreateAfterMs is when the application first asked for a
 	// response (the opening line).
 	FirstResponseCreateAfterMs *float64 `json:"firstResponseCreateAfterMs,omitempty"`
+	// ResponseInstructions is the instructions of each response.create, in
+	// order, "" for one without: a line the application asked to be said
+	// (the opening, its replay) carries its words.
+	ResponseInstructions []string `json:"responseInstructions,omitempty"`
+	// ToolOutputs is the output of each tool result the application returned
+	// (function_call_output), in order.
+	ToolOutputs []string `json:"toolOutputs,omitempty"`
+
+	// VAD mode only: the turns speech cancelled (each ends response.done
+	// cancelled; a turn the application had already cancelled is not
+	// counted), and the transcripts the utterances were answered with.
+	VADCancels int64    `json:"vadCancels,omitempty"`
+	VADTexts   []string `json:"vadTexts,omitempty"`
 }
 
 // uplinkMeter is a session's uplink counters.
@@ -55,6 +69,7 @@ type uplinkMeter struct {
 	mu      sync.Mutex
 	started time.Time // keeps its monotonic reading
 	format  string    // the input format the application declared
+	outRate int       // the PCM16 output rate it declared; 0 is µ-law
 	stat    SessionStat
 }
 
@@ -85,19 +100,48 @@ func (m *uplinkMeter) close() {
 	m.mu.Unlock()
 }
 
-// noteResponseCreate records the first response.create.
-func (m *uplinkMeter) noteResponseCreate() {
+// noteResponseCreate records when the first response.create came, and what
+// each one asked for.
+func (m *uplinkMeter) noteResponseCreate(data []byte) {
+	var create struct {
+		Response struct {
+			Instructions string `json:"instructions"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal(data, &create)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stat.FirstResponseCreateAfterMs == nil {
 		v := m.sinceMs()
 		m.stat.FirstResponseCreateAfterMs = &v
 	}
+	m.stat.ResponseInstructions = append(m.stat.ResponseInstructions, create.Response.Instructions)
 }
 
-// noteSessionUpdate reads the audio format the application declared for its
-// input, from a session.update: "audio/pcmu", "audio/pcma" or "audio/pcm" in
-// the GA dialect.
+// noteToolOutput records a tool result, from a conversation.item.create.
+func (m *uplinkMeter) noteToolOutput(data []byte) {
+	var create struct {
+		Item struct {
+			Type   string `json:"type"`
+			Output string `json:"output"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(data, &create) != nil || create.Item.Type != "function_call_output" {
+		return
+	}
+	m.record(func(st *SessionStat) { st.ToolOutputs = append(st.ToolOutputs, create.Item.Output) })
+}
+
+// record changes the session's record.
+func (m *uplinkMeter) record(change func(*SessionStat)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change(&m.stat)
+}
+
+// noteSessionUpdate reads the audio formats the application declared, from a
+// session.update: "audio/pcmu", "audio/pcma" or "audio/pcm" in the GA
+// dialect, the last with its rate (the vendors' 24 kHz when it names none).
 func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 	var update struct {
 		Session struct {
@@ -107,12 +151,23 @@ func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 						Type string `json:"type"`
 					} `json:"format"`
 				} `json:"input"`
+				Output struct {
+					Format struct {
+						Type string `json:"type"`
+						Rate int    `json:"rate"`
+					} `json:"format"`
+				} `json:"output"`
 			} `json:"audio"`
 			InputAudioFormat string `json:"input_audio_format"`
 		} `json:"session"`
 	}
 	if json.Unmarshal(data, &update) != nil {
 		return
+	}
+	if out := update.Session.Audio.Output.Format; out.Type == "audio/pcm" {
+		m.mu.Lock()
+		m.outRate = cmp.Or(out.Rate, media.RateProviderOut)
+		m.mu.Unlock()
 	}
 	format := update.Session.Audio.Input.Format.Type
 	if format == "" {
@@ -126,22 +181,24 @@ func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 	m.mu.Unlock()
 }
 
-// noteAppend measures one input_audio_buffer.append.
-func (m *uplinkMeter) noteAppend(data []byte) {
+// noteAppend measures one input_audio_buffer.append, and returns the level of
+// each of its frames.
+func (m *uplinkMeter) noteAppend(data []byte) []float64 {
 	var event struct {
 		Audio string `json:"audio"`
 	}
 	if json.Unmarshal(data, &event) != nil {
-		return
+		return nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(event.Audio)
 	if err != nil || len(raw) == 0 {
-		return
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	at := m.sinceMs()
-	for _, level := range frameLevels(m.format, raw) {
+	levels := frameLevels(m.format, raw)
+	for _, level := range levels {
 		m.stat.UplinkFrames++
 		if m.stat.FirstUplinkAfterMs == nil {
 			v := at
@@ -155,6 +212,7 @@ func (m *uplinkMeter) noteAppend(data []byte) {
 			}
 		}
 	}
+	return levels
 }
 
 // frameLevels is the RMS level of each 20 ms frame in an append. G.711 (the
@@ -191,4 +249,12 @@ func rms(samples []int16) float64 {
 		sum += float64(s) * float64(s)
 	}
 	return math.Sqrt(sum / float64(len(samples)))
+}
+
+// outputRate is the PCM16 rate the session declared for its output; 0 is
+// µ-law, also when it declared nothing.
+func (m *uplinkMeter) outputRate() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.outRate
 }

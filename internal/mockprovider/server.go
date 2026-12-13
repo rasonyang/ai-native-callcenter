@@ -16,6 +16,7 @@
 package mockprovider
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -58,6 +59,10 @@ type Config struct {
 	// Scenario switches the server to scripted sessions (scenario.go). Nil is
 	// the default mode: a turn on a timer, never a tool.
 	Scenario *Scenario
+	// VAD switches the default mode from turns on a timer to turns that answer
+	// the uplink (vad.go): speech cancels the turn being made, and its end
+	// earns a scripted transcript and reply.
+	VAD *VAD
 	// ResponseGrace is how long AWAIT_TOOL_RESULT waits for the
 	// response.create that follows a tool result before continuing without
 	// it. Default DefaultResponseGrace.
@@ -117,6 +122,11 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DeltaPace < 0 {
 		c.DeltaPace = 0
+	}
+	// Speech cancels only a turn still being made, so VAD mode makes its turns
+	// in real time.
+	if c.VAD != nil && c.DeltaPace == 0 {
+		c.DeltaPace = c.DeltaAudio
 	}
 	if c.Log == nil {
 		c.Log = slog.Default()
@@ -282,6 +292,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sess.meter = newUplinkMeter(seq)
 	s.addMeter(sess.meter)
 	defer sess.meter.close()
+	if s.cfg.VAD != nil {
+		sess.vad = &vadState{}
+	}
 	sess.run()
 }
 
@@ -313,7 +326,7 @@ type session struct {
 
 	mu        sync.Mutex
 	responded int
-	// cancelTurn stops the turn in flight, if any.
+	// cancelTurn stops the turn in flight, if any: it is the floor.
 	cancelTurn chan struct{}
 
 	done chan struct{}
@@ -323,6 +336,10 @@ type session struct {
 
 	// meter measures the application's uplink.
 	meter *uplinkMeter
+
+	// vad is the session's speech detection, set in VAD mode only and used
+	// by the read loop alone.
+	vad *vadState
 }
 
 func newSession(server *Server, conn *websocket.Conn) *session {
@@ -345,8 +362,9 @@ func (s *session) run() {
 	s.send(map[string]any{"type": "session.created", "session": map[string]any{"id": "mock"}})
 
 	// The caller drives the first turn; after that the provider drives them,
-	// the way server-side turn detection does.
-	if s.scn == nil {
+	// the way server-side turn detection does: on a timer, or in VAD mode on
+	// the speech it hears.
+	if s.scn == nil && s.vad == nil {
 		go s.converse()
 	}
 
@@ -363,11 +381,16 @@ func (s *session) run() {
 		}
 		switch event.Type {
 		case "input_audio_buffer.append":
-			s.meter.noteAppend(data)
+			levels := s.meter.noteAppend(data)
+			if s.vad != nil {
+				s.hearUplink(levels)
+			}
 		case "session.update":
 			s.meter.noteSessionUpdate(data)
 		case "response.create":
-			s.meter.noteResponseCreate()
+			s.meter.noteResponseCreate(data)
+		case "conversation.item.create":
+			s.meter.noteToolOutput(data)
 		}
 		if s.scn != nil && s.observe(event.Type, data) {
 			continue
@@ -376,7 +399,11 @@ func (s *session) run() {
 		case "session.update":
 			s.send(map[string]any{"type": "session.updated", "session": map[string]any{"id": "mock"}})
 		case "response.create":
-			go s.respond()
+			go func() {
+				if !s.respond() {
+					s.refuseCreate()
+				}
+			}()
 		case "response.cancel":
 			s.stopTurn()
 		default:
@@ -397,110 +424,174 @@ func (s *session) converse() {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			s.respond()
+			s.respond() // a turn in flight already answers the caller
 		}
 	}
 }
 
 // respond plays one turn: speech detected, a response created, audio, done.
-func (s *session) respond() {
+// It reports false, having done nothing, when another response holds the
+// floor.
+func (s *session) respond() bool {
 	cfg := s.server.cfg
-
-	s.mu.Lock()
-	if s.cancelTurn != nil {
-		s.mu.Unlock() // a turn is already in flight
-		return
+	cancel, id, ok := s.takeFloor()
+	if !ok {
+		return false
 	}
-	cancel := make(chan struct{})
-	s.cancelTurn = cancel
-	s.responded++
-	id := fmt.Sprintf("resp_%d", s.responded)
-	s.mu.Unlock()
-
-	defer func() {
-		s.mu.Lock()
-		if s.cancelTurn == cancel {
-			s.cancelTurn = nil
-		}
-		s.mu.Unlock()
-	}()
+	defer s.giveFloor(cancel)
 
 	if cfg.SpeechBefore > 0 {
 		s.send(map[string]any{"type": "input_audio_buffer.speech_started"})
 		if !s.wait(cfg.SpeechBefore, cancel) {
 			s.server.cut.Add(1)
-			return
+			return true
 		}
 		s.send(map[string]any{"type": "input_audio_buffer.speech_stopped"})
 	}
+	s.speak(cancel, id, cfg.TurnAudio, nil, nil)
+	return true
+}
 
+// refuseCreate answers a response.create that found another response holding
+// the floor the way OpenAI does: an error, and no response. In VAD mode the
+// mock's own reply to an utterance can hold it.
+func (s *session) refuseCreate() {
+	s.log.Info("mockprovider: a response.create found a response in progress; refused")
+	s.send(map[string]any{"type": "error", "error": map[string]any{
+		"type": "invalid_request_error", "code": "conversation_already_has_active_response",
+		"message": "Conversation already has an active response in progress. " +
+			"Wait until the response is finished before creating a new one.",
+	}})
+}
+
+// takeFloor starts a response when no other is being made, and names it.
+func (s *session) takeFloor() (cancel chan struct{}, id string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancelTurn != nil {
+		return nil, "", false
+	}
+	s.cancelTurn = make(chan struct{})
+	s.responded++
+	return s.cancelTurn, fmt.Sprintf("resp_%d", s.responded), true
+}
+
+// giveFloor ends the response's hold on the floor, if it still has it, and
+// reports whether the response was cancelled. Under the floor's lock, as
+// stopTurn's cancel is: a cancel either lands while the response holds the
+// floor, and the response ends cancelled, or finds the floor given back and
+// cancels nothing.
+func (s *session) giveFloor(cancel chan struct{}) (isCancelled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancelTurn == cancel {
+		s.cancelTurn = nil
+	}
+	select {
+	case <-cancel:
+		return true
+	default:
+		return false
+	}
+}
+
+// speak makes the response that holds the floor: created, the tool call if
+// there is one, then heard if set (VAD mode's transcript), speech of the
+// given length, and done. A cancel ends it with response.done cancelled,
+// whenever it lands before the floor is given back, also in a response that
+// is only a tool call. The floor is given back before the last response.done,
+// so a response.create the application sends on reading it finds the floor
+// free.
+func (s *session) speak(cancel chan struct{}, id string, speech time.Duration, call *scriptedCall, heard func()) {
+	cfg := s.server.cfg
 	s.send(map[string]any{"type": "response.created", "response": map[string]any{"id": id}})
-	s.send(map[string]any{
-		"type": "response.output_item.added",
-		"item": map[string]any{"id": "item_" + id, "type": "message"},
-	})
+	done := map[string]any{
+		"id": id, "status": "completed",
+		"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+	}
+	if call != nil {
+		done["output"] = []any{s.callTool("item_"+id+"_call", call)}
+	}
+	if heard != nil {
+		heard()
+	}
 
-	if !s.wait(cfg.FirstAudio, cancel) {
-		s.server.cut.Add(1)
-		s.log.Warn("mockprovider: turn cut before any audio", "response", id)
+	if speech > 0 {
+		s.send(map[string]any{
+			"type": "response.output_item.added",
+			"item": map[string]any{"id": "item_" + id, "type": "message"},
+		})
+		if !s.wait(cfg.FirstAudio, cancel) {
+			s.server.cut.Add(1)
+			s.log.Warn("mockprovider: turn cut before any audio", "response", id)
+			s.endCancelled(cancel, id)
+			return
+		}
+		encoded := base64.StdEncoding.EncodeToString(deltaFrame(cfg.DeltaAudio, s.meter.outputRate()))
+		for range max(1, int(speech/cfg.DeltaAudio)) {
+			if err := s.send(map[string]any{
+				"type": "response.output_audio.delta", "delta": encoded,
+			}); err != nil {
+				s.server.cut.Add(1)
+				s.log.Warn("mockprovider: write failed mid-turn", "response", id, "error", err)
+				return
+			}
+			s.server.audioSec.Add(cfg.DeltaAudio.Milliseconds())
+			if cfg.DeltaPace > 0 && !s.wait(cfg.DeltaPace, cancel) {
+				s.server.cut.Add(1)
+				s.endCancelled(cancel, id)
+				return
+			}
+			select {
+			case <-cancel:
+				s.endCancelled(cancel, id)
+				return
+			default:
+			}
+		}
+		s.send(map[string]any{
+			"type": "response.output_audio_transcript.done", "transcript": "mock turn",
+		})
+	}
+
+	if s.endCancelled(cancel, id) {
 		return
 	}
-
-	frame := deltaFrame(cfg.DeltaAudio)
-	encoded := base64.StdEncoding.EncodeToString(frame)
-	deltas := int(cfg.TurnAudio / cfg.DeltaAudio)
-	if deltas < 1 {
-		deltas = 1
-	}
-	for range deltas {
-		if err := s.send(map[string]any{
-			"type": "response.output_audio.delta", "delta": encoded,
-		}); err != nil {
-			s.server.cut.Add(1)
-			s.log.Warn("mockprovider: write failed mid-turn", "response", id, "error", err)
-			return
-		}
-		s.server.audioSec.Add(cfg.DeltaAudio.Milliseconds())
-		if cfg.DeltaPace > 0 && !s.wait(cfg.DeltaPace, cancel) {
-			s.server.cut.Add(1)
-			return
-		}
-		select {
-		case <-cancel:
-			s.send(map[string]any{
-				"type":     "response.done",
-				"response": map[string]any{"id": id, "status": "cancelled"},
-			})
-			return
-		default:
-		}
-	}
-
-	s.send(map[string]any{
-		"type": "response.output_audio_transcript.done", "transcript": "mock turn",
-	})
-	s.send(map[string]any{
-		"type": "response.done",
-		"response": map[string]any{
-			"id": id, "status": "completed",
-			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-		},
-	})
+	s.send(map[string]any{"type": "response.done", "response": done})
 	s.server.turns.Add(1)
 }
 
-// stopTurn ends the turn in flight. A provider that ignored a cancel would
-// leave the model talking over the caller, which is the bug this exercises.
-func (s *session) stopTurn() {
+// endCancelled gives the floor back and, when the response was cancelled,
+// settles it the way a provider does, with the response.done that names the
+// cancel; it reports whether it did. A wait the session's end cut short sends
+// nothing.
+func (s *session) endCancelled(cancel chan struct{}, id string) bool {
+	if !s.giveFloor(cancel) {
+		return false
+	}
+	s.send(map[string]any{
+		"type":     "response.done",
+		"response": map[string]any{"id": id, "status": "cancelled"},
+	})
+	return true
+}
+
+// stopTurn cancels the turn in flight, and reports whether it did: false when
+// there is none or its cancel has already been asked for. A provider that
+// ignored a cancel would leave the model talking over the caller, which is
+// the bug this exercises.
+func (s *session) stopTurn() bool {
 	s.mu.Lock()
-	cancel := s.cancelTurn
-	s.mu.Unlock()
-	if cancel != nil {
-		select {
-		case <-cancel:
-		default:
-			close(cancel)
-		}
+	defer s.mu.Unlock()
+	if s.cancelTurn == nil {
+		return false
+	}
+	select {
+	case <-s.cancelTurn:
+		return false
+	default:
+		close(s.cancelTurn)
+		return true
 	}
 }
 
@@ -531,26 +622,37 @@ func (s *session) send(payload any) error {
 	return s.conn.WriteMessage(websocket.TextMessage, data)
 }
 
-// deltaFrame is one delta's worth of µ-law audio: a 440 Hz tone, so anyone
+// deltaFrame is one delta's worth of audio: a 440 Hz tone, so anyone
 // listening to a load test hears something recognisable rather than silence
-// or noise. Built once per size and shared.
-var deltaFrames sync.Map // time.Duration -> []byte
+// or noise. rate 0 is µ-law; any other is PCM16 at that rate, for a session
+// that declared "audio/pcm" output (the gateway's 24 kHz). Built once per size
+// and shared.
+var deltaFrames sync.Map // deltaFrameKey -> []byte
 
-func deltaFrame(d time.Duration) []byte {
-	if cached, ok := deltaFrames.Load(d); ok {
+type deltaFrameKey struct {
+	d    time.Duration
+	rate int
+}
+
+func deltaFrame(d time.Duration, rate int) []byte {
+	key := deltaFrameKey{d, rate}
+	if cached, ok := deltaFrames.Load(key); ok {
 		return cached.([]byte)
 	}
-	samples := int(d.Seconds() * float64(media.RateTelephone))
-	pcm := make([]int16, samples)
+	toneRate := cmp.Or(rate, media.RateTelephone)
+	pcm := make([]int16, int(d.Seconds()*float64(toneRate)))
 	for i := range pcm {
-		pcm[i] = int16(8000 * math.Sin(2*math.Pi*440*float64(i)/float64(media.RateTelephone)))
+		pcm[i] = int16(8000 * math.Sin(2*math.Pi*440*float64(i)/float64(toneRate)))
 	}
-	converter, err := media.NewConverter(
-		media.PCM16Format(media.RateTelephone), media.G711Format(media.LawMu))
-	if err != nil {
-		panic(err) // both formats are constants; this cannot fail
+	frame := media.PCM16ToBytes(nil, pcm)
+	if rate == 0 {
+		converter, err := media.NewConverter(
+			media.PCM16Format(media.RateTelephone), media.G711Format(media.LawMu))
+		if err != nil {
+			panic(err) // both formats are constants; this cannot fail
+		}
+		frame = converter.Convert(make([]byte, 0, len(pcm)), frame)
 	}
-	frame := converter.Convert(make([]byte, 0, samples), media.PCM16ToBytes(nil, pcm))
-	deltaFrames.Store(d, frame)
+	deltaFrames.Store(key, frame)
 	return frame
 }
