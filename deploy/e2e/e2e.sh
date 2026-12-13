@@ -263,11 +263,12 @@ cmd_campaign() {
 # restart_app recreates the application with the APP_* settings in effect, so
 # a scenario runs in an application start of its own. The configuration is
 # rendered (and refused by the guard) first: the driver checks the scenario's
-# settings in that same file.
+# settings in that same file. Every step's failure is returned: callers run it
+# under `if` or `||`, where `set -e` does not stop a function.
 restart_app() {
-  render
+  render || return 1
   local t=$SECONDS
-  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc >&2
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc >&2 || return 1
   say "application restarted for $1 in $((SECONDS - t)) s (AICC_BOT_MAX_CALLS='$APP_BOT_MAX_CALLS' AICC_BOT_INBOUND_RESERVE='$APP_BOT_INBOUND_RESERVE' AICC_OVERFLOW_HOLD='$APP_OVERFLOW_HOLD' AICC_BOT_RTP_PORT_LOW='$APP_BOT_RTP_PORT_LOW' AICC_BOT_RTP_PORT_HIGH='$APP_BOT_RTP_PORT_HIGH')"
 }
 

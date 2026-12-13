@@ -104,12 +104,8 @@ func (s *session) hearUplink(levels []float64) {
 				v.isSpeaking = true
 				v.heard++
 				s.speechStarted(vadItemID(v.heard))
-				s.mu.Lock()
-				isTurn := s.cancelTurn != nil
-				s.mu.Unlock()
-				if isTurn {
+				if s.stopTurn() {
 					s.meter.record(func(st *SessionStat) { st.VADCancels++ })
-					s.stopTurn()
 				}
 			}
 			continue

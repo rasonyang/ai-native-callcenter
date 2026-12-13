@@ -399,7 +399,11 @@ func (s *session) run() {
 		case "session.update":
 			s.send(map[string]any{"type": "session.updated", "session": map[string]any{"id": "mock"}})
 		case "response.create":
-			go s.respond()
+			go func() {
+				if !s.respond() {
+					s.refuseCreate()
+				}
+			}()
 		case "response.cancel":
 			s.stopTurn()
 		default:
@@ -420,17 +424,19 @@ func (s *session) converse() {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			s.respond()
+			s.respond() // a turn in flight already answers the caller
 		}
 	}
 }
 
 // respond plays one turn: speech detected, a response created, audio, done.
-func (s *session) respond() {
+// It reports false, having done nothing, when another response holds the
+// floor.
+func (s *session) respond() bool {
 	cfg := s.server.cfg
 	cancel, id, ok := s.takeFloor()
 	if !ok {
-		return // a turn is already in flight
+		return false
 	}
 	defer s.giveFloor(cancel)
 
@@ -438,11 +444,24 @@ func (s *session) respond() {
 		s.send(map[string]any{"type": "input_audio_buffer.speech_started"})
 		if !s.wait(cfg.SpeechBefore, cancel) {
 			s.server.cut.Add(1)
-			return
+			return true
 		}
 		s.send(map[string]any{"type": "input_audio_buffer.speech_stopped"})
 	}
 	s.speak(cancel, id, cfg.TurnAudio, nil, nil)
+	return true
+}
+
+// refuseCreate answers a response.create that found another response holding
+// the floor the way OpenAI does: an error, and no response. In VAD mode the
+// mock's own reply to an utterance can hold it.
+func (s *session) refuseCreate() {
+	s.log.Info("mockprovider: a response.create found a response in progress; refused")
+	s.send(map[string]any{"type": "error", "error": map[string]any{
+		"type": "invalid_request_error", "code": "conversation_already_has_active_response",
+		"message": "Conversation already has an active response in progress. " +
+			"Wait until the response is finished before creating a new one.",
+	}})
 }
 
 // takeFloor starts a response when no other is being made, and names it.
@@ -457,20 +476,32 @@ func (s *session) takeFloor() (cancel chan struct{}, id string, ok bool) {
 	return s.cancelTurn, fmt.Sprintf("resp_%d", s.responded), true
 }
 
-// giveFloor ends the response's hold on the floor, if it still has it.
-func (s *session) giveFloor(cancel chan struct{}) {
+// giveFloor ends the response's hold on the floor, if it still has it, and
+// reports whether the response was cancelled. Under the floor's lock, as
+// stopTurn's cancel is: a cancel either lands while the response holds the
+// floor, and the response ends cancelled, or finds the floor given back and
+// cancels nothing.
+func (s *session) giveFloor(cancel chan struct{}) (isCancelled bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.cancelTurn == cancel {
 		s.cancelTurn = nil
 	}
-	s.mu.Unlock()
+	select {
+	case <-cancel:
+		return true
+	default:
+		return false
+	}
 }
 
 // speak makes the response that holds the floor: created, the tool call if
 // there is one, then heard if set (VAD mode's transcript), speech of the
-// given length, and done. A cancel ends it with response.done cancelled. The
-// floor is given back before the last response.done, so a response.create the
-// application sends on reading it finds the floor free.
+// given length, and done. A cancel ends it with response.done cancelled,
+// whenever it lands before the floor is given back, also in a response that
+// is only a tool call. The floor is given back before the last response.done,
+// so a response.create the application sends on reading it finds the floor
+// free.
 func (s *session) speak(cancel chan struct{}, id string, speech time.Duration, call *scriptedCall, heard func()) {
 	cfg := s.server.cfg
 	s.send(map[string]any{"type": "response.created", "response": map[string]any{"id": id}})
@@ -523,38 +554,44 @@ func (s *session) speak(cancel chan struct{}, id string, speech time.Duration, c
 		})
 	}
 
-	s.giveFloor(cancel)
+	if s.endCancelled(cancel, id) {
+		return
+	}
 	s.send(map[string]any{"type": "response.done", "response": done})
 	s.server.turns.Add(1)
 }
 
-// endCancelled gives the floor back and settles a cancelled response the way
-// a provider does, with the response.done that names the cancel. A wait the
-// session's end cut short sends nothing.
-func (s *session) endCancelled(cancel chan struct{}, id string) {
-	s.giveFloor(cancel)
-	select {
-	case <-cancel:
-		s.send(map[string]any{
-			"type":     "response.done",
-			"response": map[string]any{"id": id, "status": "cancelled"},
-		})
-	default:
+// endCancelled gives the floor back and, when the response was cancelled,
+// settles it the way a provider does, with the response.done that names the
+// cancel; it reports whether it did. A wait the session's end cut short sends
+// nothing.
+func (s *session) endCancelled(cancel chan struct{}, id string) bool {
+	if !s.giveFloor(cancel) {
+		return false
 	}
+	s.send(map[string]any{
+		"type":     "response.done",
+		"response": map[string]any{"id": id, "status": "cancelled"},
+	})
+	return true
 }
 
-// stopTurn ends the turn in flight. A provider that ignored a cancel would
-// leave the model talking over the caller, which is the bug this exercises.
-func (s *session) stopTurn() {
+// stopTurn cancels the turn in flight, and reports whether it did: false when
+// there is none or its cancel has already been asked for. A provider that
+// ignored a cancel would leave the model talking over the caller, which is
+// the bug this exercises.
+func (s *session) stopTurn() bool {
 	s.mu.Lock()
-	cancel := s.cancelTurn
-	s.mu.Unlock()
-	if cancel != nil {
-		select {
-		case <-cancel:
-		default:
-			close(cancel)
-		}
+	defer s.mu.Unlock()
+	if s.cancelTurn == nil {
+		return false
+	}
+	select {
+	case <-s.cancelTurn:
+		return false
+	default:
+		close(s.cancelTurn)
+		return true
 	}
 }
 

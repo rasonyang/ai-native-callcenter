@@ -57,8 +57,9 @@ type SessionStat struct {
 	// (function_call_output), in order.
 	ToolOutputs []string `json:"toolOutputs,omitempty"`
 
-	// VAD mode only: the speech that cancelled a turn being made, and the
-	// transcripts the utterances were answered with.
+	// VAD mode only: the turns speech cancelled (each ends response.done
+	// cancelled; a turn the application had already cancelled is not
+	// counted), and the transcripts the utterances were answered with.
 	VADCancels int64    `json:"vadCancels,omitempty"`
 	VADTexts   []string `json:"vadTexts,omitempty"`
 }
