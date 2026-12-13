@@ -1204,7 +1204,8 @@ func (r *Realtime) sendRetry(expired responseRequest) error {
 	return r.sendEvent(speakRequest(expired.direction, r.profile.AcceptsResponseToolChoice))
 }
 
-// onResponseCreated stops a turn that was superseded before it existed.
+// onResponseCreated records a response the provider has created, and stops a
+// turn that was superseded before it existed.
 //
 // A line asked for while the previous request was still in flight could not be
 // cancelled then, because the provider had created nothing. This is the first
@@ -1213,16 +1214,32 @@ func (r *Realtime) sendRetry(expired responseRequest) error {
 // It reports whether the response is the one a line asked for: the request in
 // flight when it was created was a line's; and whether that line is one asked
 // for again (askForLineAgain).
-func (r *Realtime) onResponseCreated() (isLine, isAskedAgain bool) {
+func (r *Realtime) onResponseCreated(response *wireResponse) (isLine, isAskedAgain bool) {
 	r.mu.Lock()
+	r.responseItemID = ""
+	r.callItems, r.finishedCalls = nil, nil
+	r.spokenItems, r.unheardItems = nil, nil
+	r.hasResponseAudio.Store(false)
+	r.openID = ""
+	if response != nil {
+		r.openID = response.ID
+	}
+	// The provider has moved on to a response of its own: an abandoned
+	// one is no longer held for, and nothing is pending for the caller's
+	// turn any more.
+	wasStalled, droppedDeltas := r.endStallLocked()
+	r.forgetStallCancelLocked()
+	r.disarmTurnWatchLocked()
 	isLine = r.isResponseRequested && r.request.kind == responseKindLine
 	r.isLineResponse = isLine
 	r.isCancelSentForResponse = false
 	// The response is open from here, under the lock that cleared its cancel
-	// flag. SpeakText and Interrupt cancel an open response and set that flag
-	// under this lock; seeing the response open before the flag was cleared,
-	// they set it only to have it cleared here, and a call the cancelled turn
-	// then finished was handed out (#699).
+	// flag and ended any hold for an abandoned response: one critical section
+	// from the previous response to this one. SpeakText and Interrupt cancel an
+	// open response and set that flag under this lock. Seeing a response open
+	// before the flag was cleared, the previous one (#699) or the abandoned one
+	// a hold kept open (#878), they set it only to have it cleared here, and a
+	// call the cancelled turn then finished was handed out.
 	r.isResponseOpen.Store(true)
 	r.lineTurn, r.lineCalls = responseRequest{}, nil
 	r.isOpeningResponse = r.isResponseRequested &&
@@ -1254,6 +1271,10 @@ func (r *Realtime) onResponseCreated() (isLine, isAskedAgain bool) {
 	}
 	r.mu.Unlock()
 
+	if wasStalled {
+		r.log.Debug("a new response was created; the abandoned one is let go",
+			"droppedAudioDeltas", droppedDeltas)
+	}
 	if wasTurnOwed {
 		r.log.Debug("a new response answers the tool result that was waiting for the floor")
 	}
@@ -1967,27 +1988,7 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.onBufferCommitted(event.ItemID)
 
 	case "response.created":
-		r.mu.Lock()
-		r.responseItemID = ""
-		r.callItems, r.finishedCalls = nil, nil
-		r.spokenItems, r.unheardItems = nil, nil
-		r.openID = ""
-		if event.Response != nil {
-			r.openID = event.Response.ID
-		}
-		// The provider has moved on to a response of its own: an abandoned
-		// one is no longer held for, and nothing is pending for the caller's
-		// turn any more.
-		wasStalled, droppedDeltas := r.endStallLocked()
-		r.forgetStallCancelLocked()
-		r.disarmTurnWatchLocked()
-		r.mu.Unlock()
-		if wasStalled {
-			r.log.Debug("a new response was created; the abandoned one is let go",
-				"droppedAudioDeltas", droppedDeltas)
-		}
-		r.hasResponseAudio.Store(false)
-		isLine, isAskedAgain := r.onResponseCreated()
+		isLine, isAskedAgain := r.onResponseCreated(event.Response)
 		r.signal(watchResponseStarted)
 		r.emit(Event{Type: EventTypeResponseStarted, IsSpokenLine: isLine,
 			IsLineAskedAgain: isAskedAgain})
