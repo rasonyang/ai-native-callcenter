@@ -4,18 +4,22 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/sipsession"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // orderedSignOut records the order a web sign-out touches presence and the
@@ -142,5 +146,139 @@ func TestWebSignOutOfANonAgentTouchesNeither(t *testing.T) {
 	}
 	if len(rec.calls) != 0 {
 		t.Errorf("a subject with no agent identity caused %v", rec.calls)
+	}
+}
+
+// logoutSwitchRecorder stands in for FreeSWITCH behind the real agents and
+// sipsession services, recording the queue status updates and registration
+// flushes that sign-out sends to the switch.
+type logoutSwitchRecorder struct {
+	noSwitch
+	mu       sync.Mutex
+	statuses []string
+	flushed  []string
+}
+
+func (s *logoutSwitchRecorder) IsUp() bool { return true }
+
+func (s *logoutSwitchRecorder) SetCallcenterAgentStatus(name, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statuses = append(s.statuses, name+":"+status)
+	return nil
+}
+
+func (s *logoutSwitchRecorder) FlushRegistration(profile, extensionNumber string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushed = append(s.flushed, profile+":"+extensionNumber)
+	return nil
+}
+
+func (s *logoutSwitchRecorder) lastStatus() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.statuses) == 0 {
+		return ""
+	}
+	return s.statuses[len(s.statuses)-1]
+}
+
+func (s *logoutSwitchRecorder) flushedExtensions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.flushed...)
+}
+
+// #547: signing out through any of an agent's web sessions signs the agent out
+// of presence (LOGGED_OUT, queues told) and revokes the phone's SIP session,
+// while revoking only the calling web session — the agent's other live session
+// stays valid for the API and reads the same LOGGED_OUT state.
+func TestSecondSessionLogoutSignsAgentOutWhileFirstSessionStaysValid(t *testing.T) {
+	sw := &logoutSwitchRecorder{}
+	var agentSvc *agents.Service
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		agentSvc = agents.NewService(st.Agents(), sw, d.Hub)
+		d.Agents = agentSvc
+		d.SIPSessions = sipsession.New(st.SIPSessions(), agentSvc, sw, sipsession.Config{
+			SIPDomain: "aicc.test",
+			WSSURL:    "wss://aicc.test:7443/",
+			Profile:   "internal",
+		}, nil, nil)
+	})
+
+	ctx := context.Background()
+	firstSession := f.agent.cookie
+	secondSession := f.signIn(f.agent.name)
+
+	// Mint the phone credential and sign the agent into READY on the first
+	// session, as a browser cockpit does.
+	if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: firstSession}); got.status != http.StatusOK {
+		t.Fatalf("issue sip session: status %d: %.200s", got.status, got.body)
+	}
+	if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: firstSession}); got.status != http.StatusOK {
+		t.Fatalf("agent login: status %d: %.200s", got.status, got.body)
+	}
+	ext := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
+	if ext == "" {
+		t.Fatal("seeded agent has no bound extension")
+	}
+	agentSvc.ObserveDevice(ctx, ext, agents.SignalRegistered)
+	if got := f.do(call{method: http.MethodPost, path: "/agent/ready", cookie: firstSession}); got.status != http.StatusOK {
+		t.Fatalf("agent ready: status %d: %.200s", got.status, got.body)
+	}
+
+	// Sign out of the second session.
+	if got := f.do(call{method: http.MethodPost, path: "/auth/logout", cookie: secondSession}); got.status != http.StatusNoContent {
+		t.Fatalf("logout second session: status %d, want 204: %.200s", got.status, got.body)
+	}
+
+	// The second session is revoked.
+	if got := f.do(call{method: http.MethodGet, path: "/auth/me", cookie: secondSession}); got.status != http.StatusUnauthorized {
+		t.Errorf("second session /auth/me = %d, want 401: %.200s", got.status, got.body)
+	}
+
+	// The first session is still valid for the API.
+	if got := f.do(call{method: http.MethodGet, path: "/auth/me", cookie: firstSession}); got.status != http.StatusOK {
+		t.Fatalf("first session /auth/me = %d, want 200: %.200s", got.status, got.body)
+	}
+
+	// Presence as seen through the first session is LOGGED_OUT.
+	presReply := f.do(call{method: http.MethodGet, path: "/agent/presence", cookie: firstSession})
+	if presReply.status != http.StatusOK {
+		t.Fatalf("first session /agent/presence = %d, want 200: %.200s", presReply.status, presReply.body)
+	}
+	var pres api.Presence
+	if err := json.Unmarshal(presReply.body, &pres); err != nil {
+		t.Fatalf("decode presence: %v: %.200s", err, presReply.body)
+	}
+	if pres.State != api.AgentStateLOGGEDOUT {
+		t.Errorf("first session presence state = %q, want LOGGED_OUT", pres.State)
+	}
+	if pres.ExtensionNumber != nil && *pres.ExtensionNumber != "" {
+		t.Errorf("first session presence extensionNumber = %q, want empty", *pres.ExtensionNumber)
+	}
+
+	// The durable presence row in PostgreSQL matches.
+	stored, err := f.st.Agents().LoadPresence(ctx, f.agent.agentID)
+	if err != nil {
+		t.Fatalf("load persisted presence: %v", err)
+	}
+	if stored.CurrentState() != agents.StateLoggedOut {
+		t.Errorf("persisted presence state = %q, want LOGGED_OUT", stored.CurrentState())
+	}
+
+	// The queues were told the agent is Logged Out.
+	if want := "agent-" + f.agent.name + ":Logged Out"; sw.lastStatus() != want {
+		t.Errorf("last callcenter status = %q, want %q", sw.lastStatus(), want)
+	}
+
+	// The phone's SIP session credential is revoked and its switch registration
+	// was flushed.
+	if _, err := f.st.SIPSessions().Get(ctx, f.agent.agentID); !errors.Is(err, store.ErrNoSIPSession) {
+		t.Errorf("sip session lookup after logout = %v, want ErrNoSIPSession", err)
+	}
+	if wantFlush := "internal:" + ext; !slices.Contains(sw.flushedExtensions(), wantFlush) {
+		t.Errorf("flushed registrations = %v, want %q", sw.flushedExtensions(), wantFlush)
 	}
 }
