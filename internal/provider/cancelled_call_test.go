@@ -5,6 +5,7 @@ package provider
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // #357: a response this client has decided to cancel is an ordinary response
@@ -379,5 +380,144 @@ func TestALateCallOfAStalledResponseIsStillHandedOut(t *testing.T) {
 	callInTurn(s.fakeProvider, "item_late", "fc_late", "lookup")
 	if call := awaitEvent(t, session, EventTypeToolCall); call.ToolCallID != "fc_late" {
 		t.Errorf("handed out %q, want fc_late", call.ToolCallID)
+	}
+}
+
+// #878: the watchdog gave response A up and the floor is held for it
+// (isResponseOpen stays true) until the provider creates B. A line or an
+// interruption that comes as B is recorded must cancel B and hold the call B
+// finishes before the cancel lands, as for any other response.
+
+// calmHold keeps the hold's cap out of the way of a test in which a new
+// response ends the hold.
+func calmHold(session *Realtime) {
+	session.stallHoldDeadline = time.Minute
+}
+
+// startTurnBOverAnAbandonedTurn plays a call to the point where A has been
+// abandoned and held for and the provider has created B, and returns once the
+// client has ended the hold. The end of the hold is the sync point: the client
+// must have recorded B by the time anyone can see the hold over.
+func startTurnBOverAnAbandonedTurn(t *testing.T) (*strictProvider, *Realtime) {
+	t.Helper()
+	s := newStrictProvider(t)
+	session, _ := startStallCall(t, s.fakeProvider, calmWatchdogs, calmHold)
+	s.createResponse("A")
+	awaitEvent(t, session, EventTypeResponseStarted)
+	stallDirectly(t, session)
+	s.createResponse("B")
+	awaitHoldEnded(t, session)
+	return s, session
+}
+
+// awaitHoldEnded waits until the floor is no longer held for an abandoned
+// response.
+func awaitHoldEnded(t *testing.T, session *Realtime) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		session.mu.Lock()
+		isHeld := session.isStallHeld
+		session.mu.Unlock()
+		if !isHeld {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the hold for the abandoned response never ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// endTurnBHoldingItsHangup has B finish a hangup call after this client's
+// cancel reached the provider and then end cancelled, and checks that the call
+// was held and taken out of the conversation.
+func endTurnBHoldingItsHangup(t *testing.T, s *strictProvider, session *Realtime) {
+	t.Helper()
+	// The abandon's cancel and this one.
+	s.awaitMessages("response.cancel", 2)
+	callInTurn(s.fakeProvider, "item_hangup", "fc_hangup", "hangup")
+	s.isRunning.Store(false)
+	events := endTurnAndCollect(t, s.fakeProvider, session, statusCancelled,
+		map[string]any{"id": "item_hangup", "type": "function_call", "call_id": "fc_hangup"})
+	refuteToolCalls(t, events)
+	if got := deletedItems(s.fakeProvider, 1); !got["item_hangup"] {
+		t.Errorf("deleted %v, want item_hangup", got)
+	}
+}
+
+func TestACallOfTheResponseThatEndsAHoldIsHeldForALine(t *testing.T) {
+	s, session := startTurnBOverAnAbandonedTurn(t)
+	if err := session.SpeakText(cancelledLine, false); err != nil {
+		t.Fatalf("speak: %v", err)
+	}
+	// The opening's request alone: the line waits for B to end.
+	s.awaitMessages("response.create", 1)
+	endTurnBHoldingItsHangup(t, s, session)
+	requests := s.awaitMessages("response.create", 2)
+	if direction, _ := nested(t, requests[1], "response", "instructions").(string); !strings.Contains(direction, cancelledLine) {
+		t.Errorf("the request after B is not the line: %q", direction)
+	}
+}
+
+func TestACallOfTheResponseThatEndsAHoldIsHeldForAnInterruption(t *testing.T) {
+	// qwen does not cancel on speech itself, so a barge-in is this client's
+	// cancel as a keypress is.
+	for _, tt := range []struct {
+		name   string
+		reason InterruptReason
+	}{
+		{"keypress", InterruptReasonDTMF},
+		{"speech", InterruptReasonSpeech},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, session := startTurnBOverAnAbandonedTurn(t)
+			if err := session.Interrupt(tt.reason, -1); err != nil {
+				t.Fatalf("interrupt: %v", err)
+			}
+			endTurnBHoldingItsHangup(t, s, session)
+		})
+	}
+}
+
+// The control: a line asked for during the hold, before any new response, is
+// one cancel, of the abandoned response, and waits for the floor, whether the
+// hold ends by that response's own done or by a new response.
+func TestALineDuringTheHoldCancelsOnceAndWaitsForTheFloor(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		endHold func(t *testing.T, s *strictProvider, session *Realtime)
+	}{
+		{"the abandoned response ends", func(t *testing.T, s *strictProvider, session *Realtime) {
+			s.finishResponse("A", statusCancelled)
+		}},
+		{"a new response is created", func(t *testing.T, s *strictProvider, session *Realtime) {
+			s.createResponse("B")
+			awaitEvent(t, session, EventTypeResponseStarted)
+			s.awaitMessages("response.cancel", 2)
+			s.awaitMessages("response.create", 1)
+			s.finishResponse("B", statusCompleted)
+			awaitEvent(t, session, EventTypeResponseDone)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newStrictProvider(t)
+			session, _ := startStallCall(t, s.fakeProvider, calmWatchdogs, calmHold)
+			s.createResponse("A")
+			awaitEvent(t, session, EventTypeResponseStarted)
+			stallDirectly(t, session)
+			if err := session.SpeakText(cancelledLine, false); err != nil {
+				t.Fatalf("speak: %v", err)
+			}
+			s.awaitMessages("response.cancel", 2)
+			s.awaitMessages("response.create", 1)
+
+			tt.endHold(t, s, session)
+			requests := s.awaitMessages("response.create", 2)
+			if direction, _ := nested(t, requests[1], "response", "instructions").(string); !strings.Contains(direction, cancelledLine) {
+				t.Errorf("the request after the hold is not the line: %q", direction)
+			}
+			s.awaitMessages("response.cancel", 2)
+		})
 	}
 }
