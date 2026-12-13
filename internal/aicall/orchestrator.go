@@ -2528,7 +2528,7 @@ func (o *Orchestrator) refusesOnCut(event Event, session *Session, runtime *flow
 	}
 	switch verdict {
 	case cutVerdictGreeting:
-		*output = runtime.RefuseAsGreeting(event.ToolName)
+		*output = runtime.RefuseAsGreeting(event.ToolName, isSaidAgain)
 	case cutVerdictWordsUnknown:
 		*output = runtime.RefuseAsUnheardOpening(event.ToolName)
 		*isReplayOwed = isExpired
