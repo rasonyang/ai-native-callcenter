@@ -35,7 +35,13 @@ export interface paths {
         put?: never;
         /**
          * Sign out
-         * @description Revokes the session and clears the cookie. Always succeeds for an authenticated caller.
+         * @description Revokes the calling session and clears the session cookie. Always succeeds for an authenticated caller: failures signing out presence, revoking the SIP session or deleting the web session are logged and do not fail the response.
+         *
+         *     For a caller with an agent identity, this operation also signs the agent out of their phone, in order: presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error), and then the agent's SIP session credential is revoked and its switch registration flushed.
+         *
+         *     This happens whichever of the agent's sessions asks. Only the calling session is revoked: the agent's other live web sessions stay valid for the API, while the agent's presence is LOGGED_OUT (off the queues) and their SIP session credential is revoked until they sign in at the phone again (POST /agent/login and, for a browser phone, POST /agent/sip-session).
+         *
+         *     POST /agent/logout is the operation that ends presence and keeps the web session.
          */
         post: operations["logout"];
         delete?: never;
