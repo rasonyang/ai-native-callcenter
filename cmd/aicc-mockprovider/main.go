@@ -68,7 +68,7 @@ func main() {
 	scenarioFile := flag.String("scenario", "",
 		"scenario file: sessions play scripted steps (speak, call a tool, await its result, end) instead of timed turns; see docs/load-tests.md")
 	vadFile := flag.String("vad", "",
-		"vad file: turns answer the uplink instead of a timer: speech (by level) cancels the turn being made, and its end earns a scripted transcript and reply; not with -scenario, -speech-before or -upstream; see docs/load-tests.md")
+		"vad file: turns answer the uplink instead of a timer: speech (by level) cancels the turn being made, and its end earns a scripted transcript and reply; not with -scenario or -upstream; see docs/load-tests.md")
 	upstream := flag.String("upstream", "",
 		"relay mode: forward sessions to this real provider WebSocket URL (ws:// or wss://) instead of playing the mock")
 	faultName := flag.String("fault", "",
@@ -104,8 +104,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: -refuse-close is not offered in relay mode")
 		os.Exit(2)
 	}
-	if *vadFile != "" && (*upstream != "" || *scenarioFile != "" || *speechBefore > 0) {
-		fmt.Fprintln(os.Stderr, "error: -vad is not offered in relay mode, with -scenario or with -speech-before")
+	if *vadFile != "" && (*upstream != "" || *scenarioFile != "") {
+		fmt.Fprintln(os.Stderr, "error: -vad is not offered in relay mode or with -scenario")
 		os.Exit(2)
 	}
 	if *refuseSessions < 0 {
