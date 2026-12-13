@@ -10,8 +10,9 @@ package httpapi
 // rule, every error code it can return is spelled the same in all four places
 // it appears, every operation a system could reasonably need is reachable by
 // an API key rather than only by a browser, every status a call operation
-// or a campaign listing can answer is one that operation declares, and every
-// query value the contract does not allow is refused before a handler sees it.
+// or a campaign listing can answer is one that operation declares, so is
+// every answer authentication gives any operation, and every query value the
+// contract does not allow is refused before a handler sees it.
 //
 // They live in one file because they answer one question — is the contract
 // still the truth? — and because a reader chasing a failure in any of them
@@ -40,6 +41,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
@@ -50,6 +52,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
@@ -1043,6 +1046,7 @@ const (
 	noCredential                                 // neither a key nor a cookie
 	aWrongKey                                    // a key the deployment does not hold
 	aKeyWithoutTheScope                          // a key holding calls:read:own only
+	aSessionNotVerified                          // a cookie the session store cannot verify
 )
 
 // listingCase is one path through a listing and the status it ends in.
@@ -1065,14 +1069,12 @@ type listingCase struct {
 // campaign service did, and nothing held its answer to the contract. Each
 // listing is driven through the router, with the real campaign service over an
 // in-memory store, along every path that ends it: served; no credential, a
-// wrong key, a key without the scope; an unreadable X-AICC-Agent-ID; every
-// parameter with a value it cannot be read as (each filter outside its enum
-// among them) and every bound crossed; an unknown campaign; a store that
-// fails. Each status must be one the operation declares, and each status it
-// declares must be reached, so a path the harness stops driving fails too.
-//
-// The session path is not driven: authenticating a cookie needs the session
-// store, a database.
+// wrong key, a key without the scope, a session the store cannot verify; an
+// unreadable X-AICC-Agent-ID; every parameter with a value it cannot be read
+// as (each filter outside its enum among them) and every bound crossed; an
+// unknown campaign; a store that fails. Each status must be one the operation
+// declares, and each status it declares must be reached, so a path the
+// harness stops driving fails too.
 func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 	t.Parallel()
 	declared := contractResponses(t)
@@ -1085,6 +1087,7 @@ func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 			{name: "no credential", as: noCredential, want: http.StatusUnauthorized},
 			{name: "a wrong key", as: aWrongKey, want: http.StatusUnauthorized},
 			{name: "a key without campaigns:read", as: aKeyWithoutTheScope, want: http.StatusForbidden},
+			{name: "a session the store cannot verify", as: aSessionNotVerified, want: http.StatusServiceUnavailable},
 			{name: "an unreadable " + actAsAgentHeader, agentHeader: "not-a-uuid",
 				want: http.StatusBadRequest, field: actAsAgentHeader},
 			{name: "the store fails", isStoreDown: true, want: http.StatusInternalServerError},
@@ -1128,6 +1131,7 @@ func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 					scope = api.ScopeCallsReadOwn
 				}
 				srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{
+					Auth:      auth.NewService(queries.New(sessionDB{err: errAuthStoreDown}), time.Hour),
 					Campaigns: campaign.NewService(listingStore{known: known, isDown: c.isStoreDown}, nil, campaign.Env{}),
 					Keys:      aKey("s3cret", scope),
 				})
@@ -1145,6 +1149,8 @@ func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 					r.Header.Set("Authorization", "Bearer s3cret")
 				case aWrongKey:
 					r.Header.Set("Authorization", "Bearer wrong")
+				case aSessionNotVerified:
+					r.AddCookie(&http.Cookie{Name: "aicc_session", Value: "a-session-token"})
 				}
 				if c.agentHeader != "" {
 					r.Header.Set(actAsAgentHeader, c.agentHeader)
@@ -1460,8 +1466,8 @@ func queryGateValue(t *testing.T, route string, p queryGateParam) string {
 }
 
 // queryGateRequest is a request for an operation carrying every required
-// query parameter with an acceptable value, except the ones set, and a UUID
-// in each path parameter.
+// query parameter with an acceptable value, except the ones set, and an
+// acceptable value in each path parameter.
 func queryGateRequest(t *testing.T, op queryGateOperation, set url.Values) *http.Request {
 	t.Helper()
 	method, path, _ := strings.Cut(op.route, " ")
@@ -1469,10 +1475,7 @@ func queryGateRequest(t *testing.T, op queryGateOperation, set url.Values) *http
 	for _, p := range op.params {
 		switch {
 		case p.in == "path":
-			if p.format != "uuid" {
-				t.Fatalf("%s: the path parameter %s is not a UUID, which this gate fills in", op.route, p.name)
-			}
-			path = strings.ReplaceAll(path, "{"+p.name+"}", uuid.NewString())
+			path = strings.ReplaceAll(path, "{"+p.name+"}", queryGateValue(t, op.route, p))
 		case p.in == "query" && p.isRequired && set[p.name] == nil:
 			q.Set(p.name, queryGateValue(t, op.route, p))
 		case p.isRequired && p.in != "query":
@@ -2241,5 +2244,165 @@ func TestTheResponseSchemaGateCatchesUndeclaredProperties(t *testing.T) {
 	gotWrapUp := undeclaredProperties(t, spec, http.MethodGet, "/agent/wrap-up", http.StatusOK, rawWrapUpBody)
 	if len(gotWrapUp) != 1 || !strings.Contains(gotWrapUp[0], "agentId") {
 		t.Errorf("raw store.WrapUp violations = %v, want one naming agentId", gotWrapUp)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// (i) Every answer authentication gives is one the operation declares (#866).
+// ---------------------------------------------------------------------------
+
+// sessionDB is the sessions table auth.Service reads, without a database:
+// every token is a live session of an account with role and status, or every
+// read fails with err. The embedded DBTX is nil, so a query the session check
+// does not make panics.
+type sessionDB struct {
+	queries.DBTX
+	role, status string
+	err          error
+}
+
+// QueryRow answers GetSessionByTokenHash, the one query the check makes.
+func (db sessionDB) QueryRow(context.Context, string, ...any) pgx.Row { return db }
+
+// Scan writes the two columns the check reads at their places in
+// GetSessionByTokenHash's column list: the session's seven, then the user's
+// id, username, password hash, display name, role and status.
+func (db sessionDB) Scan(dest ...any) error {
+	if db.err != nil {
+		return db.err
+	}
+	*dest[11].(*string) = db.role
+	*dest[12].(*string) = db.status
+	return nil
+}
+
+// downKeys is a key store that cannot be read.
+type downKeys struct{ stubKeys }
+
+var errAuthStoreDown = errors.New("the database is unreachable")
+
+func (downKeys) AuthenticateKey(context.Context, string) (KeySubject, error) {
+	return KeySubject{}, errAuthStoreDown
+}
+
+// authCase is one way authentication, or the contract's authorization, ends a
+// request before any handler runs, and the answer it gives today.
+type authCase struct {
+	name string
+	// isKey presents the key s3cret; otherwise the request presents a session
+	// cookie, which db verifies.
+	isKey bool
+	db    sessionDB
+	// keys is the key store; nil is one whose s3cret holds every scope.
+	keys    KeyService
+	header  map[string]string
+	status  int
+	code    ErrorCode
+	reaches func(api.OperationSecurity) bool
+}
+
+// A cookie whose session the store could not verify was answered 503
+// STORAGE_DOWN on every operation a session reaches, and 57 of them did not
+// declare it (#866): a client generated from the contract had no case for a
+// database outage. Every authenticated operation is driven through the router
+// along every path on which authentication or enforceContract ends it, and
+// each answer must be the one that path gives today and one the operation
+// declares. A key whose store fails stays 401 INVALID_CREDENTIALS.
+//
+// Not driven, because no request reaches them: a key without a scope on
+// getMe, which takes any key; a session without a scope on an operation an
+// agent reaches, because an agent holds the fewest scopes of any role.
+func TestEveryAuthenticatedOperationDeclaresWhatAuthenticationAnswers(t *testing.T) {
+	t.Parallel()
+	admin := sessionDB{role: string(auth.RoleAdmin), status: auth.StatusActive}
+	agentScopes := grantedScopes(auth.RoleAgent)
+	cases := []authCase{
+		{name: "a session the store cannot verify", db: sessionDB{err: errAuthStoreDown},
+			status: http.StatusServiceUnavailable, code: CodeStorageDown},
+		{name: "a key the store cannot verify", isKey: true, keys: downKeys{},
+			status: http.StatusUnauthorized, code: CodeInvalidCredentials},
+		{name: "a key without the scope", isKey: true, keys: aKey("s3cret"),
+			status: http.StatusForbidden, code: CodeInsufficientScope,
+			reaches: func(sec api.OperationSecurity) bool { return len(sec.KeyScopes) > 0 }},
+		{name: "a key where no key is taken", isKey: true,
+			status: http.StatusUnauthorized, code: CodeInvalidCredentials,
+			reaches: func(sec api.OperationSecurity) bool { return sec.KeyScopes == nil }},
+		{name: "a key with an unreadable " + actAsAgentHeader, isKey: true,
+			header: map[string]string{actAsAgentHeader: "not-a-uuid"},
+			status: http.StatusBadRequest, code: CodeValidationFailed},
+		{name: "a session write without its CSRF header", db: admin,
+			status: http.StatusForbidden, code: CodeForbidden,
+			reaches: func(sec api.OperationSecurity) bool { return sec.NeedsCSRF }},
+		{name: "a suspended account's session", db: sessionDB{role: admin.role, status: auth.StatusSuspended},
+			status: http.StatusForbidden, code: CodeUserSuspended},
+		{name: "a session that sends " + actAsAgentHeader, db: admin,
+			header: map[string]string{actAsAgentHeader: uuid.NewString()},
+			status: http.StatusForbidden, code: CodeAgentImpersonationNotAllowed},
+		{name: "an agent's session without the scope", db: sessionDB{role: string(auth.RoleAgent), status: auth.StatusActive},
+			header: map[string]string{csrfHeader: "1"},
+			status: http.StatusForbidden, code: CodeInsufficientScope,
+			reaches: func(sec api.OperationSecurity) bool {
+				return slices.ContainsFunc(sec.SessionScopes, func(s string) bool { return !slices.Contains(agentScopes, s) })
+			}},
+	}
+
+	declared := contractResponses(t)
+	ops := map[string]queryGateOperation{}
+	for _, op := range contractQueryOperations(t) {
+		ops[op.route] = op
+	}
+	routers := make([]http.Handler, len(cases))
+	for i, c := range cases {
+		keys := c.keys
+		if keys == nil {
+			keys = aKey("s3cret", api.AllScopes...)
+		}
+		// Every optional dependency, so that every operation is mounted. None
+		// of them is called: every request is refused before its handler.
+		routers[i] = New(config.Config{SessionCookie: "aicc_session"}, Deps{
+			Auth: auth.NewService(queries.New(c.db), time.Hour), Agents: stubAgents{}, Calls: stubCalls{},
+			Catalog: stubCatalog{}, Ledger: stubLedger(t), Contacts: stubContacts{}, DNC: stubDNC{},
+			TestNumbers: stubTestNumbers{}, Campaigns: stubCampaigns{}, Flows: &stubFlows{},
+			Webhooks: &stubWebhooks{}, Outbound: stubOutbound{}, Keys: keys,
+		}).router()
+	}
+
+	for _, route := range slices.Sorted(maps.Keys(api.OperationSecurityByRoute)) {
+		sec := api.OperationSecurityByRoute[route]
+		if sec.IsAnonymous {
+			continue
+		}
+		for i, c := range cases {
+			if c.reaches != nil && !c.reaches(sec) {
+				continue
+			}
+			t.Run(sec.OperationID+"/"+c.name, func(t *testing.T) {
+				r := queryGateRequest(t, ops[route], nil)
+				if !c.isKey {
+					r.Header.Del("Authorization")
+					r.AddCookie(&http.Cookie{Name: "aicc_session", Value: "a-session-token"})
+				}
+				for name, value := range c.header {
+					r.Header.Set(name, value)
+				}
+				w := httptest.NewRecorder()
+				routers[i].ServeHTTP(w, r)
+
+				var reply struct {
+					Error struct {
+						Code ErrorCode `json:"code"`
+					} `json:"error"`
+				}
+				_ = json.Unmarshal(w.Body.Bytes(), &reply)
+				if w.Code != c.status || reply.Error.Code != c.code {
+					t.Errorf("%s (%s) answers %d %s to %s, not the %d %s authentication gives it: %s",
+						sec.OperationID, route, w.Code, reply.Error.Code, c.name, c.status, c.code, w.Body)
+				}
+				if codes := declared[sec.OperationID]; !slices.Contains(codes, strconv.Itoa(w.Code)) {
+					t.Errorf("%s (%s) answers %d to %s, and the contract declares only %v",
+						sec.OperationID, route, w.Code, c.name, codes)
+				}
+			})
+		}
 	}
 }
