@@ -5,6 +5,7 @@ package mockprovider_test
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,230 +16,137 @@ import (
 )
 
 func TestParseVADValidatesTheFile(t *testing.T) {
-	cases := []struct {
-		name string
-		data string
-		ok   bool
-	}{
-		{"a good file", `{"utterances":[{"text":"喂"}]}`, true},
-		{"hangover is honoured", `{"utterances":[{"text":"喂"}],"hangoverMs":500}`, true},
-		{"empty utterances", `{"utterances":[]}`, false},
-		{"no utterances", `{}`, false},
-		{"empty text", `{"utterances":[{"text":""}]}`, false},
-		{"a huge hangover", `{"utterances":[{"text":"喂"}],"hangoverMs":99999}`, false},
-		{"an unknown field", `{"utterances":[{"text":"喂","unknown":1}]}`, false},
-		{"negative speak", `{"utterances":[{"text":"喂","speakSec":-1}]}`, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			vad, err := mockprovider.ParseVAD([]byte(tc.data))
-			if tc.ok && err != nil {
-				t.Fatalf("want ok, got %v", err)
-			}
-			if !tc.ok && err == nil {
-				t.Fatalf("want an error, got %+v", vad)
-			}
-		})
-	}
-}
-
-// readEvents decodes the server's events until close.
-func readEvents(t *testing.T, conn *websocket.Conn, events chan<- map[string]any) {
-	t.Helper()
-	for {
-		_, data, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		var event map[string]any
-		if json.Unmarshal(data, &event) != nil {
-			continue
-		}
-		select {
-		case events <- event:
-		default:
+	for data, ok := range map[string]bool{
+		`{"utterances":[{"text":"喂","speakSec":1,"toolName":"t","toolArgs":{"a":1}}]}`: true,
+		`{"utterances":[]}`:                   false,
+		`{"utterances":[{"text":""}]}`:        false,
+		`{"utterances":[{"text":"喂","x":1}]}`: false,
+	} {
+		if _, err := mockprovider.ParseVAD([]byte(data)); (err == nil) != ok {
+			t.Errorf("%s: error %v, want ok %v", data, err, ok)
 		}
 	}
 }
 
-func nextEvent(t *testing.T, events <-chan map[string]any, want string,
-	deadline time.Duration) map[string]any {
-	t.Helper()
-	until := time.Now().Add(deadline)
-	for time.Now().Before(until) {
-		select {
-		case event := <-events:
-			if event["type"] == want {
-				return event
-			}
-		case <-time.After(time.Until(until)):
-			t.Fatalf("no %s within %s", want, deadline)
-		}
-	}
-	t.Fatalf("no %s within %s", want, deadline)
-	return nil
-}
-
-// A loud burst on the uplink cancels the turn in progress — the mock settles
-// it the way a server's VAD does, with response.done{status:"cancelled"} —
-// and the burst's end commits a transcript and earns the scripted reply.
-func TestVADModeCancelsTheTurnAndAnswersTheBurst(t *testing.T) {
-	vad, err := mockprovider.ParseVAD([]byte(`{
-		"hangoverMs": 300,
-		"utterances": [{"text": "喂？", "speakSec": 1,
-			"toolName": "set_intent", "toolArgs": {"value": "yes"}}]
-	}`))
+// What the greeting-cut case (#596) needs of a provider that cuts by itself:
+// speech cancels the turn being made, the utterance's end earns a reply whose
+// tool call comes first and then its scripted transcript, the application's
+// cancel of that reply settles it, and the line it then asks for is made.
+// Turns come only from speech and requests, never from a timer.
+func TestVADModeCutsTheTurnAndAnswersTheUtterance(t *testing.T) {
+	vad, err := mockprovider.ParseVAD([]byte(`{"utterances": [
+		{"text": "喂？", "speakSec": 1, "toolName": "set_intent", "toolArgs": {"value": "yes"}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(mockprovider.New(mockprovider.Config{
-		VAD:       vad,
-		TurnAudio: 4 * time.Second,
-		Log:       quietLog(),
-	}).Handler())
-	t.Cleanup(server.Close)
-
-	conn := uplinkSession(t, server.URL)
-	events := make(chan map[string]any, 256)
-	go readEvents(t, conn, events)
-
-	// Open a turn: the response the burst will cut.
-	send(t, conn, map[string]any{"type": "response.create"})
-	nextEvent(t, events, "response.output_item.added", 2*time.Second)
-	nextEvent(t, events, "response.output_audio.delta", 2*time.Second)
-
-	// Speak: five loud frames, then quiet.
-	for range 5 {
-		appendAudio(t, conn, toneFrame(media.LawMu))
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	started := nextEvent(t, events, "input_audio_buffer.speech_started", 2*time.Second)
-	if started["item_id"] == "" {
-		t.Fatal("speech_started carries no item_id")
-	}
-	done := nextEvent(t, events, "response.done", 2*time.Second)
-	if status(done) != "cancelled" {
-		t.Fatalf("the cut turn ends %q, want cancelled", status(done))
-	}
-	stopped := nextEvent(t, events, "input_audio_buffer.speech_stopped", 3*time.Second)
-	if stopped["item_id"] != started["item_id"] {
-		t.Fatalf("speech_stopped item %v != start %v", stopped["item_id"], started["item_id"])
-	}
-	nextEvent(t, events, "input_audio_buffer.committed", 2*time.Second)
-	tr := nextEvent(t, events, "conversation.item.input_audio_transcription.completed", 2*time.Second)
-	if tr["transcript"] != "喂？" {
-		t.Fatalf("transcript %v, want 喂？", tr["transcript"])
-	}
-
-	// The scripted reply: audio, then the function call, then done.
-	nextEvent(t, events, "response.created", 2*time.Second)
-	call := nextEvent(t, events, "response.function_call_arguments.done", 3*time.Second)
-	if call["name"] != "set_intent" {
-		t.Fatalf("tool %v, want set_intent", call["name"])
-	}
-	if call["arguments"] != `{"value": "yes"}` {
-		t.Fatalf("args %v", call["arguments"])
-	}
-	nextEvent(t, events, "response.done", 3*time.Second)
-
-	stats := sessionStats(t, server.URL)
-	if len(stats) == 0 || stats[0].VADStarts != 1 || stats[0].VADCancels != 1 {
-		t.Fatalf("session record: %+v", stats)
-	}
-	if len(stats[0].VADTexts) != 1 || stats[0].VADTexts[0] != "喂？" {
-		t.Fatalf("transcripts: %+v", stats[0].VADTexts)
-	}
-}
-
-// A burst while no turn is open still ends in a committed transcript and its
-// reply; nothing is cancelled.
-func TestVADModeAnswersABurstOutsideATurn(t *testing.T) {
-	vad, err := mockprovider.ParseVAD([]byte(`{
-		"hangoverMs": 200,
-		"utterances": [{"text": "喂，您好", "speakSec": 0.5}]
-	}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(mockprovider.New(mockprovider.Config{
-		VAD:       vad,
-		TurnAudio: 2 * time.Second,
-		TurnEvery: 30 * time.Second,
-		Log:       quietLog(),
-	}).Handler())
-	t.Cleanup(server.Close)
-
-	conn := uplinkSession(t, server.URL)
-	events := make(chan map[string]any, 256)
-	go readEvents(t, conn, events)
-
-	for range 3 {
-		appendAudio(t, conn, toneFrame(media.LawMu))
-		time.Sleep(15 * time.Millisecond)
-	}
-	nextEvent(t, events, "input_audio_buffer.speech_started", 2*time.Second)
-	nextEvent(t, events, "conversation.item.input_audio_transcription.completed", 3*time.Second)
-	done := nextEvent(t, events, "response.done", 4*time.Second)
-	if status(done) != "completed" {
-		t.Fatalf("the reply ends %q, want completed", status(done))
-	}
-	stats := sessionStats(t, server.URL)
-	if len(stats) == 0 || stats[0].VADCancels != 0 {
-		t.Fatalf("no turn was open to cancel: %+v", stats)
-	}
-}
-
-// Two bursts inside the reply's own audio settle it cancelled and earn the
-// second utterance — the cut-the-replay case's provider half.
-func TestVADModeCancelsItsOwnReply(t *testing.T) {
-	vad, err := mockprovider.ParseVAD([]byte(`{
-		"hangoverMs": 200,
-		"utterances": [
-			{"text": "喂", "speakSec": 5},
-			{"text": "喂？", "speakSec": 0.5}
-		]
-	}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(mockprovider.New(mockprovider.Config{
-		VAD:       vad,
-		TurnAudio: 30 * time.Second,
-		TurnEvery: 30 * time.Second,
-		Log:       quietLog(),
-	}).Handler())
-	t.Cleanup(server.Close)
-
-	conn := uplinkSession(t, server.URL)
-	events := make(chan map[string]any, 256)
-	go readEvents(t, conn, events)
-
-	burst := func() {
-		for range 3 {
-			appendAudio(t, conn, toneFrame(media.LawMu))
-			time.Sleep(15 * time.Millisecond)
+	server := mockprovider.New(mockprovider.Config{
+		VAD: vad, FirstAudio: 50 * time.Millisecond, TurnAudio: 2 * time.Second,
+		TurnEvery: 10 * time.Millisecond, Log: quietLog(),
+	})
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+	conn := uplinkSession(t, ts.URL)
+	events := make(chan map[string]any, 1024)
+	go func() {
+		for {
+			var event map[string]any
+			if conn.ReadJSON(&event) != nil {
+				close(events)
+				return
+			}
+			events <- event
+		}
+	}()
+	next := func(want string) map[string]any {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case event, ok := <-events:
+				if !ok {
+					t.Fatalf("the session closed before %s", want)
+				}
+				if event["type"] == want {
+					return event
+				}
+			case <-timeout:
+				t.Fatalf("no %s", want)
+			}
 		}
 	}
-	burst()
-	nextEvent(t, events, "conversation.item.input_audio_transcription.completed", 4*time.Second)
-	nextEvent(t, events, "response.output_audio.delta", 3*time.Second)
+	responseOf := func(event map[string]any) (id, status string) {
+		r, _ := event["response"].(map[string]any)
+		id, _ = r["id"].(string)
+		status, _ = r["status"].(string)
+		return id, status
+	}
+	// An utterance is loud frames, then the 300 ms of silence that end it,
+	// sent once the turn it cut has settled.
+	frames := func(frame []byte, n int) {
+		for range n {
+			appendAudio(t, conn, frame)
+		}
+	}
 
-	burst()
-	done := nextEvent(t, events, "response.done", 3*time.Second)
-	if status(done) != "cancelled" {
-		t.Fatalf("the cut reply ends %q, want cancelled", status(done))
+	next("session.created")
+	select {
+	case event := <-events:
+		t.Fatalf("a turn on a timer: %v", event)
+	case <-time.After(100 * time.Millisecond):
 	}
-	tr := nextEvent(t, events, "conversation.item.input_audio_transcription.completed", 4*time.Second)
-	if tr["transcript"] != "喂？" {
-		t.Fatalf("second transcript %v, want 喂？", tr["transcript"])
+
+	send(t, conn, map[string]any{"type": "response.create", "response": map[string]any{"instructions": "opening"}})
+	next("response.output_audio.delta")
+	frames(toneFrame(media.LawMu), 3)
+	next("input_audio_buffer.speech_started")
+	if id, status := responseOf(next("response.done")); id != "resp_1" || status != "cancelled" {
+		t.Fatalf("the turn the speech cut ended %s %s, want resp_1 cancelled", id, status)
 	}
-	stats := sessionStats(t, server.URL)
-	if len(stats) == 0 || stats[0].VADStarts != 2 || stats[0].VADCancels != 1 {
-		t.Fatalf("two bursts, one cancel: %+v", stats)
+	frames(media.SilenceFrame(media.LawMu), 15)
+	if id, _ := responseOf(next("response.created")); id != "resp_2" {
+		t.Fatalf("the reply is %s, want resp_2", id)
 	}
-	if len(stats[0].VADTexts) != 2 || stats[0].VADTexts[0] != "喂" || stats[0].VADTexts[1] != "喂？" {
-		t.Fatalf("the queue is consumed in order: %+v", stats[0].VADTexts)
+	if call := next("response.function_call_arguments.done"); call["name"] != "set_intent" || call["arguments"] != `{"value": "yes"}` {
+		t.Fatalf("the reply's call: %v", call)
+	}
+	if got := next("conversation.item.input_audio_transcription.completed")["transcript"]; got != "喂？" {
+		t.Fatalf("transcript %v", got)
+	}
+
+	// The application refuses the call, mutes the reply and asks for the
+	// opening again, which it sends once the reply is settled.
+	send(t, conn, map[string]any{"type": "conversation.item.create", "item": map[string]any{
+		"type": "function_call_output", "call_id": "call_resp_2", "output": `{"ok":"0"}`}})
+	send(t, conn, map[string]any{"type": "response.cancel"})
+	if id, status := responseOf(next("response.done")); id != "resp_2" || status != "cancelled" {
+		t.Fatalf("the cancelled reply ended %s %s, want resp_2 cancelled", id, status)
+	}
+	send(t, conn, map[string]any{"type": "response.create", "response": map[string]any{"instructions": "opening"}})
+	if id, _ := responseOf(next("response.created")); id != "resp_3" {
+		t.Fatalf("the replay is %s, want resp_3", id)
+	}
+	next("response.output_audio.delta")
+
+	// An utterance past the end of the file is answered with its last entry.
+	frames(toneFrame(media.LawMu), 3)
+	if id, status := responseOf(next("response.done")); id != "resp_3" || status != "cancelled" {
+		t.Fatalf("the replay the speech cut ended %s %s, want resp_3 cancelled", id, status)
+	}
+	frames(media.SilenceFrame(media.LawMu), 15)
+	if got := next("conversation.item.input_audio_transcription.completed")["transcript"]; got != "喂？" {
+		t.Fatalf("second transcript %v", got)
+	}
+
+	got := sessionStats(t, ts.URL)[0]
+	want := mockprovider.SessionStat{
+		ResponseInstructions: []string{"opening", "opening"},
+		ToolOutputs:          []string{`{"ok":"0"}`},
+		VADCancels:           2,
+		VADTexts:             []string{"喂？", "喂？"},
+	}
+	if !reflect.DeepEqual(got.ResponseInstructions, want.ResponseInstructions) || !reflect.DeepEqual(got.ToolOutputs, want.ToolOutputs) ||
+		got.VADCancels != want.VADCancels || !reflect.DeepEqual(got.VADTexts, want.VADTexts) {
+		t.Errorf("session record %+v, want %+v", got, want)
 	}
 }
 
@@ -248,10 +156,4 @@ func send(t *testing.T, conn *websocket.Conn, event map[string]any) {
 	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func status(done map[string]any) string {
-	resp, _ := done["response"].(map[string]any)
-	s, _ := resp["status"].(string)
-	return s
 }

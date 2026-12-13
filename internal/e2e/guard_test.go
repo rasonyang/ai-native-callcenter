@@ -164,26 +164,25 @@ func TestOnlyANonEmptyProviderKeyByNameShapeIsRefused(t *testing.T) {
 	}
 }
 
-// The greeting-cut run puts the application on the gateway profile, whose
-// server cancels by itself; the mock stands in for it as for openai, with the
-// same placeholder-key rule (#596).
-func TestTheGatewayProfileIsAcceptedWithThePlaceholder(t *testing.T) {
-	err := check(t, func(c map[string]any) {
-		aiccEnv(c)["AICC_PROVIDER"] = "gateway"
-		aiccEnv(c)["REALTIME_API_KEY"] = "not-a-key"
-	})
-	if err != nil {
-		t.Fatalf("refused the gateway profile on the placeholder: %v", err)
+// The greeting-cut case runs the application as gateway (#596): the mock
+// stands in for it on its own placeholder key, as for openai.
+func TestTheGatewayProfileIsAcceptedOnItsPlaceholder(t *testing.T) {
+	gateway := func(key string) func(c map[string]any) {
+		return func(c map[string]any) {
+			aiccEnv(c)["AICC_PROVIDER"] = "gateway"
+			aiccEnv(c)["REALTIME_API_KEY"] = key
+		}
 	}
-	if err := check(t, func(c map[string]any) {
-		aiccEnv(c)["AICC_PROVIDER"] = "gateway"
-		aiccEnv(c)["REALTIME_API_KEY"] = "rt-live"
-	}); err == nil {
+	if err := check(t, gateway("not-a-key")); err != nil {
+		t.Fatalf("refused the gateway profile on its placeholder: %v", err)
+	}
+	if err := check(t, gateway("")); err == nil || !strings.Contains(err.Error(), "REALTIME_API_KEY is not the placeholder") {
+		t.Errorf("no gateway key: want a refusal, got %v", err)
+	}
+	if err := check(t, gateway("rt-live")); err == nil {
 		t.Error("a real gateway key: want a refusal")
 	}
-	if err := check(t, func(c map[string]any) {
-		aiccEnv(c)["AICC_PROVIDER"] = "qwen"
-	}); err == nil {
+	if err := check(t, func(c map[string]any) { aiccEnv(c)["AICC_PROVIDER"] = "qwen" }); err == nil {
 		t.Error("a profile the mock does not stand in for: want a refusal")
 	}
 }

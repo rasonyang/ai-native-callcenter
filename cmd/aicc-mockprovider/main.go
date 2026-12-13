@@ -68,7 +68,7 @@ func main() {
 	scenarioFile := flag.String("scenario", "",
 		"scenario file: sessions play scripted steps (speak, call a tool, await its result, end) instead of timed turns; see docs/load-tests.md")
 	vadFile := flag.String("vad", "",
-		"vad file: speech on the uplink (by level) cancels the turn in progress and earns a scripted transcript and reply, as a provider's server-side turn detection does")
+		"vad file: turns answer the uplink instead of a timer: speech (by level) cancels the turn being made, and its end earns a scripted transcript and reply; see docs/load-tests.md")
 	upstream := flag.String("upstream", "",
 		"relay mode: forward sessions to this real provider WebSocket URL (ws:// or wss://) instead of playing the mock")
 	faultName := flag.String("fault", "",

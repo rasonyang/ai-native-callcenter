@@ -17,45 +17,23 @@
         "zh": "你好，这是一通自动化测试电话。可以占用你一分钟吗？"
       },
       "instruction": {
-        "en": "Ask the caller whether they have a minute, then record their intent with set_intent.",
-        "zh": "询问对方是否方便，然后用 set_intent 记录其意向。"
+        "en": "Ask the caller whether they have a minute, then record their answer with set_intent.",
+        "zh": "询问对方是否方便，然后用 set_intent 记录其答复。"
       },
       "tools": ["set_intent"],
       "transitions": [
         {
           "on": "TOOL_RESULT",
           "tool": "set_intent",
-          "target": "pitched"
-        }
-      ]
-    },
-    "pitched": {
-      "announce": {
-        "en": "Thanks for your answer.",
-        "zh": "谢谢你的回答。"
-      },
-      "instruction": {
-        "en": "Thank the caller and end the call politely.",
-        "zh": "感谢对方并礼貌结束通话。"
-      },
-      "tools": ["hangup"],
-      "transitions": [
-        {
-          "on": "TOOL_RESULT",
-          "tool": "hangup",
           "target": "farewell"
         }
       ]
     },
     "farewell": {
       "isTerminal": true,
-      "announce": {
-        "en": "Goodbye.",
-        "zh": "再见。"
-      },
       "instruction": {
-        "en": "Say goodbye.",
-        "zh": "道别。"
+        "en": "The call is over.",
+        "zh": "通话已结束。"
       },
       "tools": []
     }
@@ -64,8 +42,8 @@
     "set_intent": {
       "kind": "slot",
       "description": {
-        "en": "Record the caller's intent, only once they have clearly said yes or no. yes=they have a minute, no=they do not.",
-        "zh": "记录来电者意向，仅在对方明确表示可否之后调用。yes=方便，no=不方便。"
+        "en": "Record the caller's answer, only once they have clearly said yes or no. yes=they have a minute, no=they do not.",
+        "zh": "记录对方的答复，仅在对方明确表示可否之后调用。yes=方便，no=不方便。"
       },
       "slot": "intent",
       "enum": ["yes", "no"]

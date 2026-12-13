@@ -10,9 +10,10 @@
 # scenarios of issue #247 (bot-slot overflow, the DID outbound line limit),
 # each in an application start of its own; then the cases that recreate the
 # application with their own setting and restore the defaults: the caller who
-# speaks first of issue #594, the carrier's 408 of issue #576, the test-number
-# frequency window of issue #578 and the day's dial cap of issue #577; and the
-# call assistant that plays the customer of issue #743.
+# speaks first of issue #594, the greeting over the opening of issue #596, the
+# carrier's 408 of issue #576, the test-number frequency window of issue #578
+# and the day's dial cap of issue #577; and the call assistant that plays the
+# customer of issue #743.
 #
 # The cases run in three jobs, each in an environment of its own on its own
 # runner (the jobs cannot collide: no port is published and the project name
@@ -105,9 +106,9 @@ jobs:
             # The harness is compiled the same way in every job: one of them
             # saves the build cache, so main does not save it three times.
             save_cache: true
-          - name: caller-first, assistant, carrier timeout, frequency
+          - name: caller-first, greeting cut, assistant, carrier timeout, frequency
             slug: other
-            targets: e2e-callerfirst e2e-assistant e2e-carrier-timeout e2e-frequency
+            targets: e2e-callerfirst e2e-greeting-cut e2e-assistant e2e-carrier-timeout e2e-frequency
     steps:
       - uses: actions/checkout@v7
 
@@ -213,15 +214,6 @@ jobs:
             echo "::error::failed:$failed"
             exit 1
           fi
-
-      # A callee who says "喂？" over the opening (#596): the mock provider's
-      # VAD mode cancels the turn and answers with a scripted transcript, and
-      # the application on the gateway profile refuses the reply's moving
-      # tool and says the opening again; five calls, about a minute and a
-      # half.
-      - name: Greeting-cut tests
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: make e2e-greeting-cut
 
       # The run directory holds the simulator's record, the CDRs, the smoke
       # summary, the campaign report with its failure bundles, the capacity

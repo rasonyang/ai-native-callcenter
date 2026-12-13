@@ -20,15 +20,14 @@ func TestGreetingCut(t *testing.T) {
 	cfg := GreetingCutConfig{
 		API: *flagAPI, ReadyURL: *flagReady, CalleeSim: *flagCalleeSim, MockProvider: *flagMockProvider,
 		ESLAddr: *flagESL, ESLPassword: os.Getenv("ESL_PASSWORD"),
-		ComposeConfig: *flagCompose, ScenarioFile: *flagScenario,
-		FlowFile: *flagFlow, VADFile: *flagProviderVAD,
+		ComposeConfig: *flagCompose, ScenarioFile: *flagScenario, FlowFile: *flagFlow,
 		Username: *flagUsername, Password: os.Getenv("E2E_PASSWORD"),
 		OutDir: *flagOut, Wait: *flagWait,
 	}
 	for name, v := range map[string]string{
 		"-e2e.api": cfg.API, "-e2e.ready": cfg.ReadyURL, "-e2e.calleesim": cfg.CalleeSim, "-e2e.mockprovider": cfg.MockProvider,
 		"-e2e.esl": cfg.ESLAddr, "-e2e.compose-config": cfg.ComposeConfig, "-e2e.scenario": cfg.ScenarioFile,
-		"-e2e.flow": cfg.FlowFile, "-e2e.provider-vad": cfg.VADFile, "-e2e.username": cfg.Username, "-e2e.out": cfg.OutDir,
+		"-e2e.flow": cfg.FlowFile, "-e2e.username": cfg.Username, "-e2e.out": cfg.OutDir,
 		"ESL_PASSWORD": cfg.ESLPassword, "E2E_PASSWORD": cfg.Password,
 	} {
 		if v == "" {

@@ -111,13 +111,14 @@ func CheckComposeConfig(data []byte) error {
 		if got := env("AICC_OUTBOUND_ENDPOINT"); got != OutboundEndpoint {
 			add("AICC_OUTBOUND_ENDPOINT is %q, want %q", got, OutboundEndpoint)
 		}
-		// The profiles the mock can stand in for: openai (the default) and,
-		// for the server-cancels runs (e2e.sh greeting-cut), gateway. Whichever
-		// runs, every provider key that is set must be the placeholder: nothing
-		// real may be present.
-		provider := env("AICC_PROVIDER")
-		if provider != "openai" && provider != "gateway" {
+		// The mock stands in for openai, and for gateway in the greeting-cut
+		// case (an engine that cuts by itself, #596). The profile's key is the
+		// placeholder, and no provider key holds anything else.
+		profileKeys := map[string]string{"openai": "OPENAI_API_KEY", "gateway": "REALTIME_API_KEY"}
+		if provider := env("AICC_PROVIDER"); profileKeys[provider] == "" {
 			add("AICC_PROVIDER is %q, want openai or gateway pointed at the mock", provider)
+		} else if env(profileKeys[provider]) != "not-a-key" {
+			add("%s is not the placeholder", profileKeys[provider])
 		}
 		if err := privateWebSocket(env("AICC_PROVIDER_ENDPOINT")); err != nil {
 			add("AICC_PROVIDER_ENDPOINT: %v", err)

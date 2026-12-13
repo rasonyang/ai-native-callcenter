@@ -3,6 +3,7 @@
 package mockprovider
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -48,17 +49,18 @@ type SessionStat struct {
 	// FirstResponseCreateAfterMs is when the application first asked for a
 	// response (the opening line).
 	FirstResponseCreateAfterMs *float64 `json:"firstResponseCreateAfterMs,omitempty"`
+	// ResponseInstructions is the instructions of each response.create, in
+	// order, "" for one without: a line the application asked to be said
+	// (the opening, its replay) carries its words.
+	ResponseInstructions []string `json:"responseInstructions,omitempty"`
+	// ToolOutputs is the output of each tool result the application returned
+	// (function_call_output), in order.
+	ToolOutputs []string `json:"toolOutputs,omitempty"`
 
-	// VAD mode only: bursts detected on this session, the turns they
-	// cancelled, and the transcripts they were answered with.
-	VADStarts  int64    `json:"vadStarts,omitempty"`
+	// VAD mode only: the speech that cancelled a turn being made, and the
+	// transcripts the utterances were answered with.
 	VADCancels int64    `json:"vadCancels,omitempty"`
 	VADTexts   []string `json:"vadTexts,omitempty"`
-
-	// ToolOutputs is the text of each tool result the application returned
-	// (function_call_output), in order: a refusal's reason reads differently
-	// from a result's, which is how a run tells them apart.
-	ToolOutputs []string `json:"toolOutputs,omitempty"`
 }
 
 // uplinkMeter is a session's uplink counters.
@@ -66,8 +68,7 @@ type uplinkMeter struct {
 	mu      sync.Mutex
 	started time.Time // keeps its monotonic reading
 	format  string    // the input format the application declared
-	outEnc  string    // the output encoding the application declared
-	outRate int       // and its rate
+	outRate int       // the PCM16 output rate it declared; 0 is µ-law
 	stat    SessionStat
 }
 
@@ -98,19 +99,48 @@ func (m *uplinkMeter) close() {
 	m.mu.Unlock()
 }
 
-// noteResponseCreate records the first response.create.
-func (m *uplinkMeter) noteResponseCreate() {
+// noteResponseCreate records when the first response.create came, and what
+// each one asked for.
+func (m *uplinkMeter) noteResponseCreate(data []byte) {
+	var create struct {
+		Response struct {
+			Instructions string `json:"instructions"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal(data, &create)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stat.FirstResponseCreateAfterMs == nil {
 		v := m.sinceMs()
 		m.stat.FirstResponseCreateAfterMs = &v
 	}
+	m.stat.ResponseInstructions = append(m.stat.ResponseInstructions, create.Response.Instructions)
 }
 
-// noteSessionUpdate reads the audio formats the application declared, from
-// a session.update: "audio/pcmu", "audio/pcma" or "audio/pcm" in the GA
-// dialect, with a rate on the linear form.
+// noteToolOutput records a tool result, from a conversation.item.create.
+func (m *uplinkMeter) noteToolOutput(data []byte) {
+	var create struct {
+		Item struct {
+			Type   string `json:"type"`
+			Output string `json:"output"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(data, &create) != nil || create.Item.Type != "function_call_output" {
+		return
+	}
+	m.record(func(st *SessionStat) { st.ToolOutputs = append(st.ToolOutputs, create.Item.Output) })
+}
+
+// record changes the session's record.
+func (m *uplinkMeter) record(change func(*SessionStat)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change(&m.stat)
+}
+
+// noteSessionUpdate reads the audio formats the application declared, from a
+// session.update: "audio/pcmu", "audio/pcma" or "audio/pcm" in the GA
+// dialect, the last with its rate (the vendors' 24 kHz when it names none).
 func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 	var update struct {
 		Session struct {
@@ -127,21 +157,15 @@ func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 					} `json:"format"`
 				} `json:"output"`
 			} `json:"audio"`
-			InputAudioFormat  string `json:"input_audio_format"`
-			OutputAudioFormat string `json:"output_audio_format"`
+			InputAudioFormat string `json:"input_audio_format"`
 		} `json:"session"`
 	}
 	if json.Unmarshal(data, &update) != nil {
 		return
 	}
-	outFormat, outRate := update.Session.Audio.Output.Format.Type,
-		update.Session.Audio.Output.Format.Rate
-	if outFormat == "" {
-		outFormat = update.Session.OutputAudioFormat
-	}
-	if outFormat != "" {
+	if out := update.Session.Audio.Output.Format; out.Type == "audio/pcm" {
 		m.mu.Lock()
-		m.outEnc, m.outRate = outputEncoding(outFormat, outRate)
+		m.outRate = cmp.Or(out.Rate, media.RateProviderOut)
 		m.mu.Unlock()
 	}
 	format := update.Session.Audio.Input.Format.Type
@@ -156,22 +180,24 @@ func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 	m.mu.Unlock()
 }
 
-// noteAppend measures one input_audio_buffer.append.
-func (m *uplinkMeter) noteAppend(data []byte) {
+// noteAppend measures one input_audio_buffer.append, and returns the level of
+// each of its frames.
+func (m *uplinkMeter) noteAppend(data []byte) []float64 {
 	var event struct {
 		Audio string `json:"audio"`
 	}
 	if json.Unmarshal(data, &event) != nil {
-		return
+		return nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(event.Audio)
 	if err != nil || len(raw) == 0 {
-		return
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	at := m.sinceMs()
-	for _, level := range frameLevels(m.format, raw) {
+	levels := frameLevels(m.format, raw)
+	for _, level := range levels {
 		m.stat.UplinkFrames++
 		if m.stat.FirstUplinkAfterMs == nil {
 			v := at
@@ -185,6 +211,7 @@ func (m *uplinkMeter) noteAppend(data []byte) {
 			}
 		}
 	}
+	return levels
 }
 
 // frameLevels is the RMS level of each 20 ms frame in an append. G.711 (the
@@ -223,69 +250,10 @@ func rms(samples []int16) float64 {
 	return math.Sqrt(sum / float64(len(samples)))
 }
 
-// outputFormatOf is the output audio the application declared, as the mock
-// must speak it: an encoding ("mu", "alaw", "pcm16") and its rate. Empty and
-// zero mean the declaration never came; the caller's default is the g711
-// mu-law of a telephone leg.
-func (m *uplinkMeter) outputFormatOf() (string, int) {
+// outputRate is the PCM16 rate the session declared for its output; 0 is
+// µ-law, also when it declared nothing.
+func (m *uplinkMeter) outputRate() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.outEnc, m.outRate
-}
-
-// outputEncoding maps a wire name to the mock's ("mu"|"alaw"|"pcm16", rate):
-// "audio/pcmu"/"g711_ulaw" and the alaw forms at 8 kHz, linear "audio/pcm"
-// (rate from the payload), "pcm24" and "pcm16" by their digits.
-func outputEncoding(name string, rate int) (string, int) {
-	switch n := strings.ToLower(name); {
-	case strings.Contains(n, "pcmu"), strings.Contains(n, "ulaw"):
-		return "mu", media.RateTelephone
-	case strings.Contains(n, "pcma"), strings.Contains(n, "alaw"):
-		return "alaw", media.RateTelephone
-	case strings.Contains(n, "pcm24"):
-		return "pcm16", 24000
-	case strings.Contains(n, "pcm16"):
-		return "pcm16", 16000
-	case strings.Contains(n, "pcm"):
-		if rate <= 0 {
-			rate = media.RateProviderOut // the vendors' linear default
-		}
-		return "pcm16", rate
-	default:
-		return "mu", media.RateTelephone
-	}
-}
-
-// formatOf is the input format the application declared, for code paths that
-// measure the uplink outside the meter (the VAD).
-func (m *uplinkMeter) formatOf() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.format
-}
-
-// noteVADStart counts a detected burst (and, when a turn was live, the cancel
-// it caused) on the session's record.
-func (m *uplinkMeter) noteVADStart(cancelled bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stat.VADStarts++
-	if cancelled {
-		m.stat.VADCancels++
-	}
-}
-
-// noteVADText records the transcript the session's burst was answered with.
-func (m *uplinkMeter) noteVADText(text string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stat.VADTexts = append(m.stat.VADTexts, text)
-}
-
-// noteToolOutput records the output text of a tool result the application
-// sent for one of the session's calls.
-func (m *uplinkMeter) noteToolOutput(output string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stat.ToolOutputs = append(m.stat.ToolOutputs, output)
+	return m.outRate
 }

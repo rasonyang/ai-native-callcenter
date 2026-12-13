@@ -136,7 +136,8 @@ type CallerFirstConfig struct {
 	ComposeConfig           string
 	// ScenarioFile is the simulator's scenario; every case must be in it.
 	ScenarioFile string
-	// FlowFile is the caller-first flow (deploy/e2e/flow.callerfirst.json).
+	// FlowFile is the case's flow (deploy/e2e/flow.callerfirst.json, or
+	// flow.greetingcut.json for the greeting-cut case).
 	FlowFile           string
 	Username, Password string
 	OutDir             string
@@ -180,37 +181,46 @@ type CallerFirstReport struct {
 func CheckCallerFirstScenario(s *calleesim.Scenario, cases []CallerFirstCase) error {
 	var problems []string
 	for _, cs := range cases {
-		list := s.Numbers[cs.Number]
-		if len(list) != 1 {
-			problems = append(problems, fmt.Sprintf("%s: the scenario has %d behaviours for %s, want 1", cs.ID, len(list), cs.Number))
-			continue
-		}
-		b := list[0]
-		if b.Final() != 200 {
-			problems = append(problems, fmt.Sprintf("%s: the callee answers %d, want 200", cs.ID, b.Final()))
-		}
-		if b.ByeAfterMs == nil || *b.ByeAfterMs != callerFirstByeAfterMs {
-			problems = append(problems, fmt.Sprintf("%s: byeAfterMs is %v, want %d", cs.ID, b.ByeAfterMs, callerFirstByeAfterMs))
-		}
-		for _, p := range b.Provisionals {
-			if p.EarlyMedia {
-				problems = append(problems, fmt.Sprintf("%s: the callee sends early media, which would start the uplink before the answer", cs.ID))
-			}
-		}
-		if len(cs.Bursts) == 0 {
-			if k := b.Uplink.Kind; k != "" && k != calleesim.UplinkSilence {
-				problems = append(problems, fmt.Sprintf("%s: the uplink is %s, want silence", cs.ID, k))
-			}
-			continue
-		}
-		if b.Uplink.Kind != calleesim.UplinkBursts || !reflect.DeepEqual(b.Uplink.Bursts, cs.Bursts) {
-			problems = append(problems, fmt.Sprintf("%s: the uplink is %s %+v, want BURSTS %+v", cs.ID, b.Uplink.Kind, b.Uplink.Bursts, cs.Bursts))
-		}
+		problems = append(problems, burstCalleeProblems(s, cs.ID, cs.Number, cs.Bursts, callerFirstByeAfterMs)...)
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("the simulator's scenario does not match the caller-first cases: %s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// burstCalleeProblems is what keeps the scenario's callee at number from being
+// the one a case of id expects: one behaviour, answered 200 after a ring with
+// no early media, bursts as its uplink (silence for none), and a hang-up of
+// its own at byeAfterMs.
+func burstCalleeProblems(s *calleesim.Scenario, id, number string, bursts []calleesim.Burst, byeAfterMs int) []string {
+	list := s.Numbers[number]
+	if len(list) != 1 {
+		return []string{fmt.Sprintf("%s: the scenario has %d behaviours for %s, want 1", id, len(list), number)}
+	}
+	var problems []string
+	b := list[0]
+	if b.Final() != 200 {
+		problems = append(problems, fmt.Sprintf("%s: the callee answers %d, want 200", id, b.Final()))
+	}
+	if b.ByeAfterMs == nil || *b.ByeAfterMs != byeAfterMs {
+		problems = append(problems, fmt.Sprintf("%s: byeAfterMs is %v, want %d", id, b.ByeAfterMs, byeAfterMs))
+	}
+	for _, p := range b.Provisionals {
+		if p.EarlyMedia {
+			problems = append(problems, fmt.Sprintf("%s: the callee sends early media, which would start the uplink before the answer", id))
+		}
+	}
+	if len(bursts) == 0 {
+		if k := b.Uplink.Kind; k != "" && k != calleesim.UplinkSilence {
+			problems = append(problems, fmt.Sprintf("%s: the uplink is %s, want silence", id, k))
+		}
+		return problems
+	}
+	if b.Uplink.Kind != calleesim.UplinkBursts || !reflect.DeepEqual(b.Uplink.Bursts, bursts) {
+		problems = append(problems, fmt.Sprintf("%s: the uplink is %s %+v, want BURSTS %+v", id, b.Uplink.Kind, b.Uplink.Bursts, bursts))
+	}
+	return problems
 }
 
 // assessCallerFirst makes every assertion about one call, from the
@@ -370,7 +380,7 @@ func (r *callerFirstRun) call(ctx context.Context, cs CallerFirstCase, did strin
 	}
 	r.note("%s: placed call %s to %s (%s)", cs.ID, callID, cs.Number, cs.Callee)
 
-	rep, err := r.waitDialogEnded(ctx, len(simBefore.Dialogs), cs.Number)
+	rep, err := waitCalleeDialog(ctx, r.c, r.cfg.CalleeSim, r.cfg.Wait, len(simBefore.Dialogs), cs.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +392,7 @@ func (r *callerFirstRun) call(ctx context.Context, cs CallerFirstCase, did strin
 	}
 	r.col.that(rep.UnexpectedCount == simBefore.UnexpectedCount, "%sno unexpected dialog at the callee (%d)", cs.ID+": ", rep.UnexpectedCount-simBefore.UnexpectedCount)
 
-	mockSession, err := r.waitMockSession(ctx, mockBefore.Total+1)
+	mockSession, err := waitMockSession(ctx, r.c, r.cfg.MockProvider, mockBefore.Total+1)
 	if err != nil {
 		return nil, err
 	}
@@ -407,13 +417,13 @@ func uplinkStr(m *mockprovider.SessionStat) string {
 	return fmt.Sprintf("%d loud of %d uplink frames", m.UplinkLoudFrames, m.UplinkFrames)
 }
 
-// waitDialogEnded waits for the simulator's dialog for number, past the first
+// waitCalleeDialog waits for the simulator's dialog for number, past the first
 // prior ones, to have ended.
-func (r *callerFirstRun) waitDialogEnded(ctx context.Context, prior int, number string) (calleesim.Report, error) {
+func waitCalleeDialog(ctx context.Context, c *httpc, calleeSim string, wait time.Duration, prior int, number string) (calleesim.Report, error) {
 	var rep calleesim.Report
-	deadline := time.Now().Add(r.cfg.Wait)
+	deadline := time.Now().Add(wait)
 	for {
-		if err := r.c.getJSON(ctx, r.cfg.CalleeSim+"/report", &rep); err == nil {
+		if err := c.getJSON(ctx, calleeSim+"/report", &rep); err == nil {
 			for i := prior; i < len(rep.Dialogs); i++ {
 				if rep.Dialogs[i].Number == number && rep.Dialogs[i].End != nil {
 					return rep, nil
@@ -421,7 +431,7 @@ func (r *callerFirstRun) waitDialogEnded(ctx context.Context, prior int, number 
 			}
 		}
 		if time.Now().After(deadline) {
-			return rep, fmt.Errorf("the simulator did not record a dialog for %s that ended within %s", number, r.cfg.Wait)
+			return rep, fmt.Errorf("the simulator did not record a dialog for %s that ended within %s", number, wait)
 		}
 		if err := sleep(ctx, 500*time.Millisecond); err != nil {
 			return rep, err
@@ -431,11 +441,11 @@ func (r *callerFirstRun) waitDialogEnded(ctx context.Context, prior int, number 
 
 // waitMockSession waits for the mock's session number seq to have closed (the
 // call is over) and returns its record.
-func (r *callerFirstRun) waitMockSession(ctx context.Context, seq int64) (*mockprovider.SessionStat, error) {
+func waitMockSession(ctx context.Context, c *httpc, mockProvider string, seq int64) (*mockprovider.SessionStat, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var st mockprovider.Stats
-		if err := r.c.getJSON(ctx, r.cfg.MockProvider+mockprovider.StatsPath+"?sessions=1", &st); err == nil {
+		if err := c.getJSON(ctx, mockProvider+mockprovider.StatsPath+"?sessions=1", &st); err == nil {
 			for i := range st.Sessions {
 				if s := st.Sessions[i]; s.Seq == seq && !s.IsLive {
 					return &s, nil

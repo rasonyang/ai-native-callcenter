@@ -18,7 +18,7 @@ make e2e-refusedrun # a carrier that refuses the first numbers with a 404: the c
 make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_ANSWER, ringSec, the retry interval (own campaign, 2 h interval)
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
-make e2e-greeting-cut # a callee who says "喂？" over the opening: the mock provider detects the speech by level, cancels the turn and answers with a scripted line; the app on the gateway profile refuses the reply's moving tool and says the opening again
+make e2e-greeting-cut # AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself: the opening said again, the reply's move refused
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -388,7 +388,7 @@ contact keep the canonical `+` number; only the dial string follows the form.
   three, before anything is built or started.
 - `up` fixes the form for the environment and records it in
   `bin/e2e/<project>/dial-form` (removed by `down`). Every other command
-  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `config`) runs in the recorded form, so
+  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `greeting-cut`, `config`) runs in the recorded form, so
   `e2e-capacity`'s application restarts keep it. An explicit
   `E2E_OUTBOUND_DIAL_FORM` that differs from the recorded one is refused ("the
   environment is up with X; run: make e2e-down"); `down` ignores it, since it
@@ -798,6 +798,43 @@ constants, and the greeting's release (1500 ms) is told from the timeout
 report is `callerfirst-<time>/report.json`: the timeline, every assertion, and
 per call the simulator's dialog, the audio runs and the mock's session.
 
+## A greeting over the opening
+
+`make e2e-greeting-cut` (issue #596, `internal/e2e/greetingcut*.go`) checks a
+callee who says 「喂」 as the bot's opening starts, on an engine that cuts by
+itself (design 11, "Greetings over the opening"). It restarts the application
+as `gateway` and the mock provider in VAD mode (`-vad provider-vad.json`,
+`docs/load-tests.md`), and puts both back to `openai` and scenario mode after
+the run. The mock hears the callee's bursts by level: speech cancels the turn
+being made (`response.done` cancelled) and 300 ms of silence ends the
+utterance, which gets a reply of the mock's own: a `set_intent` call, then the
+file's next transcript, then speech, as the case needs. The transcript comes
+after the call, so the application holds the call until it knows the words. On
+`flow.greetingcut.json` the call moves the conversation into `farewell`, a
+terminal phase with no line, which ends the call.
+
+Five AI outbound calls, one after the other, through `POST /calls` on a DID of
+language `zh`, to direct numbers (`+1 202 555 0210` to `0214`). The callee
+answers at 300 ms and hangs up 10 s later, before the no-input prompt.
+
+| call | the callee, and the mock's reply | the case asserts |
+| --- | --- | --- |
+| G1-A | 「喂？」 at 1500 ms for 400 ms; the reply speaks 1 s and calls `set_intent` | the opening cut by the burst, then one run of at least 3.8 s (the opening said again, whole) and nothing more; the opening asked for twice; one tool result, refused (`ok` `"0"`); the CDR not contained |
+| G1-B | 「喂，您好」 at 1200 ms for 900 ms; the reply speaks 1 s | as G1-A, with no tool result |
+| G1-C | 「不需要，谢谢」 at 1500 ms for 600 ms; the reply calls `set_intent` | the opening cut and nothing more heard; the opening asked for once; one tool result, carried out (`ok` `"1"`); the CDR contained: the move ended the call |
+| G1-D | 「喂」 at 1500 ms, and 「喂？」 at 6000 ms, over the replay; the first reply speaks 1 s, the second calls `set_intent` | the opening and its replay each cut by a burst; the opening asked for twice, not a third time; one tool result, refused; the CDR not contained. The model's answer to the refusal may follow |
+| G1-E | silence (control) | one run, the opening whole; asked for once; no tool result; the CDR not contained |
+
+In every call the mock heard the case's transcripts in order, and each burst
+cancelled a turn being made. A run is cut by a burst when it ends within
+600 ms of the burst's start, both read on the simulator's clock from the
+callee's media start. "Asked for" counts the `response.create` requests whose
+instructions carry the opening's words (the mock's `responseInstructions`),
+so a turn of the model's own is never taken for a telling. A CDR is contained
+when the bot ended the call, here only by the move. The report is
+`greeting-cut-<time>/report.json`: the timeline, every assertion, and per call
+the dialog, its audio runs, the mock's session and the CDR.
+
 ## A call assistant that plays the customer
 
 `make e2e-assistant` (issue #743, `internal/e2e/assistant*.go`) checks the
@@ -876,6 +913,7 @@ mock's counts moved, and, per call, its length and the leads read.
 | `refusedrun-<time>/report.json` | the carrier-refusal breaker case: the timeline, every assertion, the campaign, contacts and attempts at the pause and at the end, the simulator's dialogs |
 | `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and the attempts of the four campaigns |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
+| `greeting-cut-<time>/report.json` | the greeting-cut case: the timeline, every assertion, and per call the simulator's dialog, its audio runs, the mock provider's session and the CDR |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
 | `assistant-<time>/report.json` | the call-assistant case: the timeline, every assertion, the attempts, contacts, CDRs and dialogs, the counters' movement, and per call its length and the leads read during it |
 | `logs/<service>.log` | each container's output, written on a failed up, smoke, campaign or capacity run and by `e2e-down` |

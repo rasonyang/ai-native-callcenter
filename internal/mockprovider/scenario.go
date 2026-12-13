@@ -334,17 +334,26 @@ func (s *session) hear(itemID, text string, after time.Duration) bool {
 	if after > 0 && !s.wait(after, nil) {
 		return false
 	}
-	for _, event := range []map[string]any{
-		{"type": "input_audio_buffer.speech_started", "item_id": itemID},
-		{"type": "input_audio_buffer.speech_stopped", "item_id": itemID},
-		{"type": "input_audio_buffer.committed", "item_id": itemID},
-		{"type": "conversation.item.input_audio_transcription.completed", "item_id": itemID, "transcript": text},
-	} {
-		if s.send(event) != nil {
-			return false
-		}
-	}
-	return true
+	return s.speechStarted(itemID) && s.speechEnded(itemID) && s.transcribed(itemID, text)
+}
+
+// speechStarted is what the provider's turn detection sends as the callee
+// starts speaking.
+func (s *session) speechStarted(itemID string) bool {
+	return s.send(map[string]any{"type": "input_audio_buffer.speech_started", "item_id": itemID}) == nil
+}
+
+// speechEnded is what it sends as they stop: the utterance committed.
+func (s *session) speechEnded(itemID string) bool {
+	return s.send(map[string]any{"type": "input_audio_buffer.speech_stopped", "item_id": itemID}) == nil &&
+		s.send(map[string]any{"type": "input_audio_buffer.committed", "item_id": itemID}) == nil
+}
+
+// transcribed is the utterance's transcript, as the transcriber reports it.
+func (s *session) transcribed(itemID, text string) bool {
+	return s.send(map[string]any{
+		"type": "conversation.item.input_audio_transcription.completed", "item_id": itemID, "transcript": text,
+	}) == nil
 }
 
 // scriptedTurn plays one response: speech of the given length, or a tool call.
@@ -359,14 +368,7 @@ func (s *session) scriptedTurn(speech time.Duration, call *scriptedCall) bool {
 	s.send(map[string]any{"type": "response.created", "response": map[string]any{"id": id}})
 
 	if call != nil {
-		itemID := "item_" + id
-		item := map[string]any{"id": itemID, "type": "function_call", "call_id": call.id, "name": call.name}
-		s.send(map[string]any{"type": "response.output_item.added", "item": item})
-		s.send(map[string]any{
-			"type": "response.function_call_arguments.done", "item_id": itemID,
-			"call_id": call.id, "name": call.name, "arguments": call.args,
-		})
-		s.send(map[string]any{"type": "response.output_item.done", "item": item})
+		item := s.callTool("item_"+id, call)
 		return s.send(map[string]any{
 			"type": "response.done",
 			"response": map[string]any{
@@ -383,7 +385,7 @@ func (s *session) scriptedTurn(speech time.Duration, call *scriptedCall) bool {
 	if !s.wait(cfg.FirstAudio, nil) {
 		return false
 	}
-	encoded := base64.StdEncoding.EncodeToString(deltaFrame(cfg.DeltaAudio))
+	encoded := base64.StdEncoding.EncodeToString(deltaFrame(cfg.DeltaAudio, s.meter.outputRate()))
 	deltas := int(speech / cfg.DeltaAudio)
 	if deltas < 1 {
 		deltas = 1
@@ -407,6 +409,19 @@ func (s *session) scriptedTurn(speech time.Duration, call *scriptedCall) bool {
 	})
 	s.server.turns.Add(1)
 	return err == nil
+}
+
+// callTool sends a function call as the output item itemID, and returns the
+// item for the response.done.
+func (s *session) callTool(itemID string, call *scriptedCall) map[string]any {
+	item := map[string]any{"id": itemID, "type": "function_call", "call_id": call.id, "name": call.name}
+	s.send(map[string]any{"type": "response.output_item.added", "item": item})
+	s.send(map[string]any{
+		"type": "response.function_call_arguments.done", "item_id": itemID,
+		"call_id": call.id, "name": call.name, "arguments": call.args,
+	})
+	s.send(map[string]any{"type": "response.output_item.done", "item": item})
+	return item
 }
 
 // awaitResult waits for the application to finish answering callID: the

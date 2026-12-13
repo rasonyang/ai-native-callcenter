@@ -84,27 +84,23 @@ go run ./cmd/aicc-mockprovider -addr 127.0.0.1:9099 \
 AICC_PROVIDER=qwen AICC_PROVIDER_ENDPOINT=ws://127.0.0.1:9099/api-ws/v1/realtime ...
 ```
 
-**VAD mode** (`-vad file.json`, combinable with `-scenario`) detects caller
-speech on the uplink by level: at speech start it cancels the response in
-progress (`response.done` with status `cancelled`, as qwen's server VAD does),
-at speech end it sends the file's scripted caller transcript and starts its own
-reply, which may carry a scripted tool call. With the mode on, `-delta-pace`
-defaults to `-delta-audio` so bursts land inside a turn as the wire's real-time
-audio does. Built for end-to-end runs of an application on a self-cancelling
-profile (`gateway`); `make e2e-greeting-cut` exercises it.
+**VAD mode** (`-vad file.json`) makes the default mode's turns answer the
+uplink instead of a timer, as a provider with server-side turn detection does,
+for an application on an engine that cuts by itself (`gateway`): a frame above
+silence cancels the response being made (`response.done` with status
+`cancelled`), and 300 ms of silence ends the utterance, which gets the file's
+next entry: a reply that calls `toolName` with `toolArgs` when the entry names
+one, then the entry's `text` as the transcript, then `speakSec` seconds of
+speech. The transcript follows the call, as from a transcriber slower than the
+model. The utterances are one queue for the whole server, the last repeating.
+Turns are paced in real time (`-delta-pace` defaults to `-delta-audio`), since
+speech cancels only a turn still being made. `make e2e-greeting-cut` runs it.
 
 ```json
 {"utterances": [
-  {"text": "喂？", "speakSec": 0.5,
-   "toolName": "set_intent", "toolArgs": {"value": "yes"}},
-  {"text": "不需要，谢谢", "speakSec": 0}]}
+  {"text": "喂？", "speakSec": 1, "toolName": "set_intent", "toolArgs": {"value": "yes"}},
+  {"text": "不需要，谢谢", "toolName": "set_intent", "toolArgs": {"value": "no"}}]}
 ```
-
-One utterance answers one burst of uplink speech, in file order: `text` is the
-caller transcript sent at speech end, `speakSec` how long the reply's audio
-plays, and an optional `toolName`/`toolArgs` makes the reply a moving tool call
-as qwen would send one. What the mode saw is on `/_stats` (`vadStarts`,
-`vadCancels`, `vadTexts`, `vadReplies`, `toolOutputs`).
 
 **Relay mode** (`-upstream wss://...`) is for fault injection on the dev stack,
 not for load. The command then serves no script: it accepts the application's
