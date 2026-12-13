@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -563,6 +565,30 @@ func TestAPermanentFailureIsNotRetried(t *testing.T) {
 				t.Errorf("attempts = %d, want 1: retrying cannot help", r.Attempts)
 			}
 		})
+	}
+}
+
+// A failure longer than the stored reason keeps is cut on a character: half a
+// multi-byte character is not UTF-8, and the database refuses the row.
+func TestALongNonASCIIFailureReasonIsCutOnACharacter(t *testing.T) {
+	t.Parallel()
+	db := newFakeLedger()
+	rec := db.addRecording(30)
+	asr := &fakeRecognizer{reply: func(int, transcribe.BatchRequest) (transcribe.BatchResult, error) {
+		return transcribe.BatchResult{}, &transcribe.BatchError{Status: 400, Message: strings.Repeat("音", 200)}
+	}}
+	s := newService(db, fakeAudio{b: stereo(tone(8000, 1000), tone(8000, 1000), 8000)}, asr, defaultCfg)
+	db.EnqueueTranscription(context.Background(), rec.CallID, rec.ID, 30)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	waitFor(t, "the run to fail", func() bool { return db.status(rec.CallID) == store.TranscriptionFailed })
+	db.mu.Lock()
+	reason := db.runs[rec.CallID].Error
+	db.mu.Unlock()
+	if !utf8.ValidString(reason) || len(reason) > 500 || !strings.Contains(reason, "音") {
+		t.Errorf("reason = %q (%d bytes), want valid UTF-8 within 500 bytes", reason, len(reason))
 	}
 }
 
