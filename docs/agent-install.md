@@ -1,6 +1,6 @@
 # Install AICC — instructions for a coding agent
 
-This document tells a coding agent (Claude Code, OpenCode, pi) how to
+This document tells a coding agent (Claude Code, OpenCode, Pi) how to
 install the AI Native Call Center on the person's machine with its one-line
 installer, verify the result and hand over a working deployment. Work it top
 to bottom. Every choice the installer needs is a question for the person —
@@ -150,7 +150,7 @@ tool and say which you are using.
 
    Per tool:
 
-   - **Claude Code, pi:** your shell commands run as children of the tool and
+   - **Claude Code, Pi:** your shell commands run as children of the tool and
      inherit the environment it was started with. Start the tool after the
      export.
    - **OpenCode:** by default its sessions run their tools in a shared
@@ -300,13 +300,13 @@ person's `$HOME`, not root's under `sudo`:
 |---|---|---|
 | Claude Code | `~/.claude/skills/` | |
 | OpenCode | `~/.config/opencode/skills/` | `~/.claude/skills/`, `~/.agents/skills/` |
-| pi | `~/.pi/agent/skills/` | `~/.agents/skills/` |
+| Pi | `~/.pi/agent/skills/` | `~/.agents/skills/` |
 
-So `~/.agents/skills/aicc/SKILL.md` serves OpenCode and pi at once, and
+So `~/.agents/skills/aicc/SKILL.md` serves OpenCode and Pi at once, and
 `~/.claude/skills/aicc/SKILL.md` serves Claude Code and OpenCode; use the
 tool's own directory when only one tool is in play. Each tool's project-level
 directories (`.claude/skills/`, `.opencode/skills/`, `.pi/skills/`, and
-`.agents/skills/` for OpenCode and pi) register the skill for one checkout
+`.agents/skills/` for OpenCode and Pi) register the skill for one checkout
 instead of every project.
 
 ```sh
@@ -319,8 +319,8 @@ mkdir -p "$D/aicc"
 The redirect runs in the person's shell, so the file belongs to them, not to
 root. `-T` matters: over a PTY the output gains carriage returns, and the
 file must be the embedded one byte for byte. On a source checkout the binary
-is `bin/aicc skill` directly. A new session picks the skill up (pi: `/reload`
-in a running one); verify the tool lists `aicc` (pi: `/skill:aicc`; Claude
+is `bin/aicc skill` directly. A new session picks the skill up (Pi: `/reload`
+in a running one); verify the tool lists `aicc` (Pi: `/skill:aicc`; Claude
 Code and OpenCode list it among their skills).
 
 ## Host on the public network
