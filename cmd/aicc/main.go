@@ -771,8 +771,10 @@ func dispatchSwitchEvents(ctx context.Context, link *esl.Link, coordinator *tele
 			case telephony.KindSwitchRTPPortsExhausted:
 				coordinator.ReportRTPPortsExhausted(ctx, ev)
 			case telephony.KindBackgroundJob:
-				// A command's result belongs to whoever issued the command;
-				// outbound below is the one that issues originates.
+				// A command's result belongs to whoever issued the command:
+				// the coordinator for a supervisor's monitoring leg, outbound
+				// below for its placements. Each ignores the other's.
+				coordinator.HandleJob(ctx, ev)
 			default:
 				coordinator.Handle(ctx, ev)
 			}
