@@ -411,6 +411,7 @@ function renderPagedPanel(options: {
   const listeners = new Map<EventType | '*', Listener[]>()
   const requests: URL[] = []
   let failBefore = options.failNextBefore ?? false
+  let holdBefore: Promise<void> | null = null
 
   vi.stubGlobal(
     'fetch',
@@ -428,11 +429,17 @@ function renderPagedPanel(options: {
       const sinceSeq = Number(url.searchParams.get('sinceSeq') ?? 0)
       const limit = Number(url.searchParams.get('limit') ?? 500)
 
-      if (beforeParam !== null && failBefore) {
-        failBefore = false
-        return new Response('storage down', { status: 500 })
-      }
-      if (beforeParam === null && options.holdSnapshot) {
+      if (beforeParam !== null) {
+        if (holdBefore) {
+          const pending = holdBefore
+          holdBefore = null
+          await pending
+        }
+        if (failBefore) {
+          failBefore = false
+          return new Response('storage down', { status: 500 })
+        }
+      } else if (options.holdSnapshot) {
         await options.holdSnapshot
       }
 
@@ -471,7 +478,18 @@ function renderPagedPanel(options: {
     const event = { type, callId: CALL_ID, payload } as unknown as AiccEvent
     for (const listener of listeners.get(type) ?? []) listener(event)
   }
-  return { ...view, emit, requests, setFailNextBefore: (v: boolean) => { failBefore = v } }
+  const rowsIn = () => view.container.querySelectorAll('ol > li')
+  const loadEarlierButton = () =>
+    [...view.container.querySelectorAll('button')].find((b) => b.textContent === 'Load earlier') ?? null
+  return {
+    ...view,
+    emit,
+    requests,
+    rowsIn,
+    loadEarlierButton,
+    setFailNextBefore: (v: boolean) => { failBefore = v },
+    setHoldNextBefore: (p: Promise<void>) => { holdBefore = p },
+  }
 }
 
 describe('long-call pagination (#472)', () => {
@@ -480,7 +498,7 @@ describe('long-call pagination (#472)', () => {
     const holdSnapshot = new Promise<void>((resolve) => {
       releaseSnapshot = resolve
     })
-    const { emit } = renderPagedPanel({ total: 1200, holdSnapshot })
+    const { emit, loadEarlierButton } = renderPagedPanel({ total: 1200, holdSnapshot })
 
     // Deliver a line already in the snapshot (1200), two newer finals (1201, 1202),
     // and an in-flight partial while the snapshot request is still pending.
@@ -500,7 +518,7 @@ describe('long-call pagination (#472)', () => {
     expect(screen.getByText('still speaking')).toBeInTheDocument()
     // Must not have opened on the oldest 500 lines (no gap between 500 and 1200).
     expect(screen.queryByText('#500 好')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+    expect(loadEarlierButton()).not.toBeNull()
   })
 
   it('Load earlier adds lines three times back to seq 1 and disappears at seq 1', async () => {
@@ -509,54 +527,132 @@ describe('long-call pagination (#472)', () => {
     //   click 1: 451..1250 (800)
     //   click 2:  51..1250 (1,200)
     //   click 3:   1..1250 (1,250) -> button disappears at seq 1
-    renderPagedPanel({ total: 1250 })
+    const { rowsIn, loadEarlierButton } = renderPagedPanel({ total: 1250 })
 
     expect(await screen.findByText('#1250 好')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    expect(rowsIn()).toHaveLength(400)
     expect(screen.getByText('#851 Okay')).toBeInTheDocument()
     expect(screen.queryByText('#850 好')).toBeNull()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    await userEvent.click(loadEarlierButton()!)
     expect(await screen.findByText('#451 Okay')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(800)
-    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+    expect(rowsIn()).toHaveLength(800)
+    expect(loadEarlierButton()).not.toBeNull()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    await userEvent.click(loadEarlierButton()!)
     expect(await screen.findByText('#51 Okay')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(1200)
-    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+    expect(rowsIn()).toHaveLength(1200)
+    expect(loadEarlierButton()).not.toBeNull()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    await userEvent.click(loadEarlierButton()!)
     expect(await screen.findByText('#1 Okay')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(1250)
-    expect(screen.queryByRole('button', { name: 'Load earlier' })).toBeNull()
+    expect(rowsIn()).toHaveLength(1250)
+    expect(loadEarlierButton()).toBeNull()
   })
 
   it('keeps all held lines and the Load earlier button when a Load earlier request fails', async () => {
-    const { setFailNextBefore } = renderPagedPanel({ total: 1200, failNextBefore: true })
+    const { rowsIn, loadEarlierButton, setFailNextBefore } = renderPagedPanel({
+      total: 1200,
+      failNextBefore: true,
+    })
 
     expect(await screen.findByText('#1200 好')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    expect(rowsIn()).toHaveLength(400)
     expect(screen.getByText('#801 Okay')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    await userEvent.click(loadEarlierButton()!)
     // Wait for the failed fetch to settle.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument())
-    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    await waitFor(() => expect(loadEarlierButton()).not.toBeNull())
+    expect(rowsIn()).toHaveLength(400)
     expect(screen.getByText('#801 Okay')).toBeInTheDocument()
     expect(screen.getByText('#1200 好')).toBeInTheDocument()
 
     // Retrying after the failure succeeds and prepends the earlier page.
     setFailNextBefore(false)
-    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    await userEvent.click(loadEarlierButton()!)
     expect(await screen.findByText('#401 Okay')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(800)
+    expect(rowsIn()).toHaveLength(800)
   })
 
   it('does not offer Load earlier when seq 1 is already held', async () => {
-    renderPagedPanel({ total: 400 })
+    const { loadEarlierButton } = renderPagedPanel({ total: 400 })
     expect(await screen.findByText('#400 好')).toBeInTheDocument()
     expect(screen.getByText('#1 Okay')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load earlier' })).toBeNull()
+    expect(loadEarlierButton()).toBeNull()
+  })
+
+  it('does not lose a held line when a live final arrives while Load earlier is in flight', async () => {
+    const { emit, rowsIn, loadEarlierButton, setHoldNextBefore } = renderPagedPanel({ total: 1200 })
+    expect(await screen.findByText('#1200 好')).toBeInTheDocument()
+    expect(rowsIn()).toHaveLength(400)
+    expect(screen.getByText('#801 Okay')).toBeInTheDocument()
+
+    let releaseBefore!: () => void
+    setHoldNextBefore(new Promise<void>((resolve) => { releaseBefore = resolve }))
+
+    // jsdom does not scroll, so the panel stays in following mode while Load earlier runs.
+    await userEvent.click(loadEarlierButton()!)
+
+    // A live line arrives before the earlier page returns; seq 801 must not be trimmed away.
+    await act(async () => {
+      emit(final(1201, '#1201 arrived mid-load'))
+    })
+    expect(screen.getByText('#1201 arrived mid-load')).toBeInTheDocument()
+
+    await act(async () => {
+      releaseBefore()
+    })
+    expect(await screen.findByText('#401 Okay')).toBeInTheDocument()
+
+    // Every seq from 401 through 1201 must be rendered in order, with no gap at 801 and no duplicate.
+    const rendered = [...rowsIn()]
+    expect(rendered).toHaveLength(801)
+    for (let i = 0; i < rendered.length; i++) {
+      const seq = 401 + i
+      const text = rendered[i].textContent ?? ''
+      expect(text, `row ${i} should carry seq ${seq}`).toMatch(
+        new RegExp(`(?:#${seq}\\b|lookup_case_${seq}\\b)`),
+      )
+    }
+  })
+
+  it('bounds the live tail again after a held Load earlier request fails without losing lines', async () => {
+    const { emit, rowsIn, loadEarlierButton, setHoldNextBefore, setFailNextBefore } =
+      renderPagedPanel({ total: 1200 })
+    expect(await screen.findByText('#1200 好')).toBeInTheDocument()
+    expect(rowsIn()).toHaveLength(400)
+
+    let releaseBefore!: () => void
+    setHoldNextBefore(new Promise<void>((resolve) => { releaseBefore = resolve }))
+    setFailNextBefore(true)
+
+    await userEvent.click(loadEarlierButton()!)
+
+    await act(async () => {
+      emit(final(1201, '#1201 during failed load'))
+    })
+    expect(screen.getByText('#1201 during failed load')).toBeInTheDocument()
+    // While the request is still in flight, seq 801 is kept.
+    expect(rowsIn()).toHaveLength(401)
+    expect(screen.getByText('#801 Okay')).toBeInTheDocument()
+
+    await act(async () => {
+      releaseBefore()
+    })
+    // After the failure settles, nothing is lost and Load earlier remains offered.
+    expect(rowsIn()).toHaveLength(401)
+    expect(screen.getByText('#801 Okay')).toBeInTheDocument()
+    expect(screen.getByText('#1201 during failed load')).toBeInTheDocument()
+    expect(loadEarlierButton()).not.toBeNull()
+
+    // Once settled, a subsequent live line bounds the tail back to WINDOW (400).
+    await act(async () => {
+      emit(final(1202, '#1202 after failed load'))
+    })
+    const rendered = [...rowsIn()]
+    expect(rendered).toHaveLength(400)
+    expect(rendered[0].textContent).toContain('#803 ')
+    expect(rendered[399].textContent).toContain('#1202 ')
+    expect(loadEarlierButton()).not.toBeNull()
   })
 })

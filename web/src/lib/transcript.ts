@@ -237,6 +237,9 @@ export function useCallTranscript(
     builtFor.current = callId
   }, [callId])
 
+  const canTrimTail = () =>
+    !hasLoadedHistory.current && !isLoadingEarlier.current && followingRef.current
+
   useEventListener('CALL_TRANSCRIPT', (event) => {
     if (!callId || event.callId !== callId) return
     const line = lineFromEvent(event)
@@ -245,9 +248,10 @@ export function useCallTranscript(
       buffer.current.push(line)
       return
     }
+    const wasLoadingEarlier = isLoadingEarlier.current
     setLines((current) => {
       const next = mergeLine(current, line)
-      return !hasLoadedHistory.current && followingRef.current ? trimTail(next) : next
+      return !wasLoadingEarlier && canTrimTail() ? trimTail(next) : next
     })
   })
 
@@ -281,7 +285,7 @@ export function useCallTranscript(
     if (isSnapshotted.current) {
       setLines((current) => {
         const next = mergeLines(current, rows)
-        return !hasLoadedHistory.current && followingRef.current ? trimTail(next) : next
+        return canTrimTail() ? trimTail(next) : next
       })
       if (!isStateFromStream.current) setReported(snapshot.data.state)
       return
@@ -296,7 +300,7 @@ export function useCallTranscript(
     const merged = mergeLines(rows, afterSnapshot)
     buffer.current = []
     isSnapshotted.current = true
-    setLines(!hasLoadedHistory.current && followingRef.current ? trimTail(merged) : merged)
+    setLines(canTrimTail() ? trimTail(merged) : merged)
     // Only if the stream has not already said something newer.
     if (!isStateFromStream.current) setReported(snapshot.data.state)
   }, [snapshot.data])
@@ -306,6 +310,10 @@ export function useCallTranscript(
     const oldest = linesRef.current.find((l) => l.seq !== undefined)?.seq ?? 0
     if (oldest <= 1) return
     const targetCallId = callId
+    // Pause tail trimming for the duration of the fetch so a live line arriving
+    // while the request is in flight cannot drop `oldest` before `seq < oldest`
+    // merges in. Only this call resets the flag on settle, so a newer call's
+    // state is never overwritten.
     isLoadingEarlier.current = true
     try {
       const page = await fetchTranscript(targetCallId, { beforeSeq: oldest, limit: WINDOW })
@@ -315,7 +323,9 @@ export function useCallTranscript(
       const earlier = page.items.map(lineFromRow)
       setLines((current) => mergeLines(current, earlier))
     } finally {
-      isLoadingEarlier.current = false
+      if (builtFor.current === targetCallId) {
+        isLoadingEarlier.current = false
+      }
     }
   }, [callId])
 
