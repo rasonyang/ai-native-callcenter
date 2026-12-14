@@ -89,6 +89,12 @@ const MONITOR_BUTTONS = [LISTEN, 'Whisper — heard by the agent only', 'Barge �
 const NO_PHONE =
   'No phone is bound to your account, so you cannot listen, whisper or barge. An administrator can assign one.'
 const UNREGISTERED = 'Your phone is not registered, so you cannot listen, whisper or barge until it is.'
+/** The phone chip's words, the softphone bar's own. */
+const CHIP_SETUP = 'Set up phone'
+const CHIP_CONNECTING = 'Connecting…'
+const CHIP_FAILED = 'Phone could not register'
+const CHIP_READY = 'Phone ready'
+const CHIP_NO_EXTENSION = 'No extension is bound to your account'
 
 /** What the page posted towards the extension, of one type. */
 function posted(spy: ReturnType<typeof vi.spyOn>, type: string) {
@@ -225,7 +231,11 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
     expect(screen.getByRole('button', { name: LISTEN }).parentElement).toHaveAttribute('title', UNREGISTERED)
   })
 
-  it('says no phone is bound when the server refuses to mint one (no extension bound)', async () => {
+  // Presence says it, with no help from the phone: an identity with no
+  // extension bound has nothing for the supervisor to fix, so no chip follows
+  // the line. (The phone here holds nothing, so the page does ask for a
+  // session and is refused; a chip, had one been drawn, would say so.)
+  it('says no phone is bound when presence names no extension, and no chip follows', async () => {
     const { backend } = renderApp(
       '/supervisor/agents',
       { ...roster(), presence: supervisorPresence({ extensionNumber: undefined }), sipSession: null },
@@ -233,9 +243,51 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
     )
 
     await waitFor(() => expect(requested(backend, 'POST', '/agent/sip-session')).toHaveLength(1))
-    expect(await screen.findByText(NO_PHONE)).toBeVisible()
+    await presenceSettled(backend)
+    expect(screen.getByText(NO_PHONE)).toBeVisible()
     expect(screen.queryByText(UNREGISTERED)).not.toBeInTheDocument()
+    expect(screen.queryByText(CHIP_NO_EXTENSION)).not.toBeInTheDocument()
+    expect(screen.queryByText(CHIP_CONNECTING)).not.toBeInTheDocument()
     for (const name of MONITOR_BUTTONS) expect(screen.getByRole('button', { name })).toBeDisabled()
+  })
+
+  // The phone holds the supervisor's own account and could not register it.
+  // The credential is the right one, so nothing mints by itself; the chip
+  // offers what an agent's would, Retry, and Retry mints once and provisions.
+  it('follows the line with the chip: their own account failed to register, and Retry provisions it', async () => {
+    const { backend, extension, user } = renderApp(
+      '/supervisor/agents',
+      { ...roster(), presence: supervisorPresence() },
+      { role: 'SUPERVISOR', extension: { state: { account: '1001', registration: 'FAILED' } } },
+    )
+
+    expect(await screen.findByText(UNREGISTERED)).toBeVisible()
+    expect(await screen.findByText(CHIP_FAILED)).toBeInTheDocument()
+    await presenceSettled(backend)
+    expect(requested(backend, 'POST', '/agent/sip-session')).toEqual([])
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(extension!.messagesOfType('provision')).toHaveLength(1))
+    expect(requested(backend, 'POST', '/agent/sip-session')).toHaveLength(1)
+  })
+
+  // Their own account, not failed, just not registered yet: the chip says it
+  // is connecting and, as on an agent's bar, has nothing to press.
+  it('follows the line with the chip: their own account still unregistered, nothing to press', async () => {
+    const { backend, extension } = renderApp(
+      '/supervisor/agents',
+      { ...roster(), presence: supervisorPresence() },
+      { role: 'SUPERVISOR', extension: { state: { account: '1001', registration: 'UNREGISTERED' } } },
+    )
+
+    expect(await screen.findByText(UNREGISTERED)).toBeVisible()
+    await waitFor(() => expect(extension!.messagesOfType('hello')).not.toHaveLength(0))
+    await presenceSettled(backend)
+    expect(screen.getByText(CHIP_CONNECTING)).toBeInTheDocument()
+    for (const name of [CHIP_SETUP, 'Retry', 'Re-provision']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
+    expect(requested(backend, 'POST', '/agent/sip-session')).toEqual([])
   })
 
   it('offers the three modes on a registered phone, and Start rings it', async () => {
@@ -250,6 +302,8 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
     expect(screen.queryByText(UNREGISTERED)).not.toBeInTheDocument()
     expect(screen.queryByText(NO_PHONE)).not.toBeInTheDocument()
     for (const name of MONITOR_BUTTONS) expect(screen.getByRole('button', { name })).toBeEnabled()
+    // Nothing to fix, so no chip either.
+    expect(screen.queryByText(CHIP_READY)).not.toBeInTheDocument()
     expect(avatarDot()).toHaveAttribute('title', 'Phone registered')
 
     await user.click(screen.getByRole('button', { name: LISTEN }))
@@ -318,7 +372,7 @@ describe('the setup card', () => {
     },
   )
 
-  it('opens from Supervise / Agents when asked, and is dismissed with every step undone', async () => {
+  it('opens from the phone chip on Supervise / Agents, and is dismissed with every step undone', async () => {
     const { extension, user } = renderApp(
       '/supervisor/agents',
       { ...roster(), presence: supervisorPresence() },
@@ -327,7 +381,8 @@ describe('the setup card', () => {
     await absenceSettled(extension)
     expect(screen.getByText(UNREGISTERED)).toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: 'Set up your phone' }))
+    // No extension found: the chip after the line is the way into setting it up.
+    await user.click(screen.getByRole('button', { name: CHIP_SETUP }))
     const card = await screen.findByRole('dialog', { name: 'Set up your phone' })
     // All three undone, the page having settled on "absent" (an unsettled
     // reading would show the site step as still being checked).
@@ -337,7 +392,7 @@ describe('the setup card', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     // And again from outside it: a click on the overlay around the card.
-    await user.click(screen.getByRole('button', { name: 'Set up your phone' }))
+    await user.click(screen.getByRole('button', { name: CHIP_SETUP }))
     const reopened = await screen.findByRole('dialog', { name: 'Set up your phone' })
     await user.click(reopened.previousElementSibling!)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -346,7 +401,8 @@ describe('the setup card', () => {
   it('no action is offered for a phone nobody bound: that is an administrator’s', async () => {
     renderApp('/supervisor/agents', roster(), { role: 'SUPERVISOR' })
     expect(await screen.findByText(NO_PHONE)).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Set up your phone' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHIP_SETUP })).not.toBeInTheDocument()
+    expect(screen.queryByText(CHIP_CONNECTING)).not.toBeInTheDocument()
   })
 
   // The cockpit keeps its card as it was: the same reading blocks an agent.

@@ -6,6 +6,7 @@ import { Popover } from 'radix-ui'
 
 import { PageHeader } from '@/components/page-header'
 import { Select } from '@/components/record-dialog'
+import { PhoneChip, usePhoneChip } from '@/components/softphone-bar'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
 import { StatusPill } from '@/components/status-pill'
@@ -15,8 +16,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useElapsedSec, useForceLogout, useMonitorCall, usePresence, useRoster } from '@/lib/agent'
-import type { Availability, MonitorMode, RosterEntry } from '@/lib/api'
-import { usePhoneBridge } from '@/lib/phone-bridge'
+import type { Availability, MonitorMode, Presence, RosterEntry } from '@/lib/api'
 import { formatDuration } from '@/lib/utils'
 
 /** Filter options, in the order the wallboard stacks them. */
@@ -40,8 +40,9 @@ function AgentRoster() {
   const { data, isPending, isError, error } = useRoster(true)
   const [filter, setFilter] = useState('')
   const [availability, setAvailability] = useState('')
-  const monitorBlock = useMonitorBlock()
-  const { openOnboarding } = usePhoneBridge()
+  const { data: presence } = usePresence(true)
+  const monitorBlock = monitorBlockOf(presence)
+  const phoneChip = usePhoneChip(presence)
 
   const all = data?.items ?? []
   const needle = filter.trim().toLowerCase()
@@ -91,16 +92,16 @@ function AgentRoster() {
 
       {/* Said once, before anybody clicks: the switch refusing a monitor
           call was the first sign of a missing phone. A phone that is bound
-          but not registered is the supervisor's to set up, and the setup
-          card never opens by itself on their screens, so the way into it is
-          here. A phone nobody bound is an administrator's to fix. */}
+          but not registered is the supervisor's to fix, and the setup card
+          never opens by itself on their screens, so the softphone bar's phone
+          chip follows the line: what is wrong with the phone, and the one
+          thing to do about it. A phone nobody bound is an administrator's to
+          fix. */}
       {monitorBlock && (
         <div className="mb-3 flex items-center gap-2">
           <p className="text-xs text-muted-foreground">{t(`supervisor.monitor.${monitorBlock}`)}</p>
           {monitorBlock === 'phoneUnregistered' && (
-            <Button variant="ghost" size="sm" onClick={openOnboarding}>
-              {t('supervisor.monitor.setUpPhone')}
-            </Button>
+            <PhoneChip chip={phoneChip} extensionNumber={presence?.extensionNumber} />
           )}
         </div>
       )}
@@ -230,17 +231,16 @@ type MonitorBlock = 'noPhone' | 'phoneUnregistered'
  * flashes up and goes is a warning nobody trusts, and the server still has
  * the last word on the click.
  *
- * No agent identity (presence is null) is no phone. Neither is an identity
- * with no extension bound to it: the server refusing to mint the phone's
- * session says it (CONFLICT), and the bridge keeps that refusal.
+ * Presence alone says it. No agent identity (presence is null) is no phone,
+ * and neither is an identity with no extension bound to it: presence names
+ * the bound extension, signed in to the queues or not.
  */
-function useMonitorBlock(): MonitorBlock | undefined {
-  const { data: presence } = usePresence(true)
-  const { provisionErrorCode } = usePhoneBridge()
+function monitorBlockOf(presence: Presence | null | undefined): MonitorBlock | undefined {
   if (presence === undefined) return undefined
   if (presence === null) return 'noPhone'
   if (presence.isDeviceRegistered) return undefined
-  return provisionErrorCode === 'CONFLICT' ? 'noPhone' : 'phoneUnregistered'
+  if (!presence.extensionNumber) return 'noPhone'
+  return 'phoneUnregistered'
 }
 
 /**

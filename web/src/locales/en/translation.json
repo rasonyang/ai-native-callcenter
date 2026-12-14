@@ -264,8 +264,7 @@
       "yourPhoneHint": "It rings your own phone. Starting another mode ends the one running — you never hang up first.",
       "start": "Start",
       "noPhone": "No phone is bound to your account, so you cannot listen, whisper or barge. An administrator can assign one.",
-      "phoneUnregistered": "Your phone is not registered, so you cannot listen, whisper or barge until it is.",
-      "setUpPhone": "Set up your phone"
+      "phoneUnregistered": "Your phone is not registered, so you cannot listen, whisper or barge until it is."
     },
     "noAgents": "No agents configured yet.",
     "name": "Name",
