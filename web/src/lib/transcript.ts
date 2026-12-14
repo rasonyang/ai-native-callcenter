@@ -36,11 +36,24 @@ export interface Line {
 
 export const TRANSCRIPT_KEY = (callId: string) => ['transcript', callId] as const
 
-/** The newest rows kept in the DOM; older ones are fetched on demand (§12.10). */
+/** The newest final rows kept in the live tail; history loaded on demand is never trimmed (§12.10). */
 const WINDOW = 400
 
-export function fetchTranscript(callId: string, sinceSeq = 0, limit = 500) {
-  const query = new URLSearchParams({ sinceSeq: String(sinceSeq), limit: String(limit) })
+export type TranscriptPageQuery =
+  | { sinceSeq?: number; limit?: number }
+  | { beforeSeq: number; limit?: number }
+  | { isLatestPage: true; limit?: number }
+
+export function fetchTranscript(callId: string, options: TranscriptPageQuery = {}) {
+  const query = new URLSearchParams()
+  if ('isLatestPage' in options && options.isLatestPage) {
+    query.set('isLatestPage', 'true')
+  } else if ('beforeSeq' in options) {
+    query.set('beforeSeq', String(options.beforeSeq))
+  } else if ('sinceSeq' in options && options.sinceSeq !== undefined) {
+    query.set('sinceSeq', String(options.sinceSeq))
+  }
+  query.set('limit', String(options.limit ?? 500))
   return request<CallTranscript>(`/calls/${callId}/transcript?${query}`)
 }
 
@@ -75,6 +88,13 @@ function lineFromEvent(event: AiccEvent): Line | null {
   }
 }
 
+function compareLines(a: Line, b: Line): number {
+  if (a.seq === undefined && b.seq === undefined) return 0
+  if (a.seq === undefined) return 1
+  if (b.seq === undefined) return -1
+  return a.seq - b.seq
+}
+
 /**
  * Inserts a line into an ordered array, replacing any earlier version of the
  * same utterance.
@@ -84,16 +104,55 @@ function lineFromEvent(event: AiccEvent): Line | null {
  * everything numbered, which is where the speaker is currently talking.
  */
 export function mergeLine(lines: Line[], incoming: Line): Line[] {
-  const at = lines.findIndex((l) => l.utteranceId === incoming.utteranceId)
+  const at = lines.findIndex(
+    (l) =>
+      l.utteranceId === incoming.utteranceId ||
+      (incoming.seq !== undefined && l.seq === incoming.seq),
+  )
   const next = at === -1 ? [...lines, incoming] : lines.map((l, i) => (i === at ? incoming : l))
-
-  next.sort((a, b) => {
-    if (a.seq === undefined && b.seq === undefined) return 0
-    if (a.seq === undefined) return 1
-    if (b.seq === undefined) return -1
-    return a.seq - b.seq
-  })
+  next.sort(compareLines)
   return next
+}
+
+/** Batch form of `mergeLine`, sorting once instead of once per incoming row. */
+function mergeLines(lines: Line[], incoming: Line[]): Line[] {
+  if (incoming.length === 0) return lines
+  const byId = new Map<string, Line>()
+  const idBySeq = new Map<number, string>()
+  const put = (line: Line) => {
+    if (line.seq !== undefined) {
+      const prevId = idBySeq.get(line.seq)
+      if (prevId !== undefined && prevId !== line.utteranceId) {
+        byId.delete(prevId)
+      }
+      idBySeq.set(line.seq, line.utteranceId)
+    }
+    byId.set(line.utteranceId, line)
+  }
+  for (const line of lines) put(line)
+  for (const line of incoming) put(line)
+  return [...byId.values()].toSorted(compareLines)
+}
+
+/**
+ * Bounds the live tail to at most `WINDOW` final lines while keeping any
+ * in-flight partials. Called only while the reader is following the tail and
+ * has not fetched earlier history.
+ */
+function trimTail(lines: Line[]): Line[] {
+  let finals = 0
+  for (const l of lines) {
+    if (l.seq !== undefined) finals++
+  }
+  if (finals <= WINDOW) return lines
+  let drop = finals - WINDOW
+  return lines.filter((l) => {
+    if (l.seq !== undefined && drop > 0) {
+      drop--
+      return false
+    }
+    return true
+  })
 }
 
 /** The status the panel shows, from the call, the stream and the server. */
@@ -125,8 +184,14 @@ export function statusFor(
  * while snapshotting first loses whatever arrives between the read and the
  * subscribe, and loss is not removable.
  */
-export function useCallTranscript(callId: string | undefined, streamStatus: StreamStatus) {
+export function useCallTranscript(
+  callId: string | undefined,
+  streamStatus: StreamStatus,
+  isFollowing = true,
+) {
   const [lines, setLines] = useState<Line[]>([])
+  const linesRef = useRef<Line[]>(lines)
+  linesRef.current = lines
   // Seeded from the snapshot the server returns and then updated by the
   // stream, so the panel never has to invent a state of its own.
   const [reported, setReported] = useState<TranscriptionState>('IDLE')
@@ -145,6 +210,13 @@ export function useCallTranscript(callId: string | undefined, streamStatus: Stre
   // rendering, so the merge can drop the ones the snapshot also carries.
   const buffer = useRef<Line[]>([])
   const isSnapshotted = useRef(false)
+  // Once the reader asks for earlier history on this call, the window stops
+  // trimming from the top so fetched history stays rendered and arriving live
+  // lines never shift their reading position.
+  const hasLoadedHistory = useRef(false)
+  const isLoadingEarlier = useRef(false)
+  const followingRef = useRef(isFollowing)
+  followingRef.current = isFollowing
   // The callId this transcript was last built for. Ending a call clears it
   // from the roster and callId goes to undefined, but the agent still wants
   // to read what was just said — so that transition must not clear the
@@ -156,6 +228,9 @@ export function useCallTranscript(callId: string | undefined, streamStatus: Stre
     buffer.current = []
     isSnapshotted.current = false
     isStateFromStream.current = false
+    hasLoadedHistory.current = false
+    isLoadingEarlier.current = false
+    linesRef.current = []
     setLines([])
     setReported('IDLE')
     hadCall.current = true
@@ -170,7 +245,10 @@ export function useCallTranscript(callId: string | undefined, streamStatus: Stre
       buffer.current.push(line)
       return
     }
-    setLines((current) => mergeLine(current, line))
+    setLines((current) => {
+      const next = mergeLine(current, line)
+      return !hasLoadedHistory.current && followingRef.current ? trimTail(next) : next
+    })
   })
 
   useEventListener('CALL_TRANSCRIPTION_STATE', (event) => {
@@ -184,7 +262,7 @@ export function useCallTranscript(callId: string | undefined, streamStatus: Stre
   const snapshot = useQuery({
     queryKey: TRANSCRIPT_KEY(callId ?? ''),
     enabled: Boolean(callId),
-    queryFn: () => fetchTranscript(callId as string),
+    queryFn: () => fetchTranscript(callId as string, { isLatestPage: true, limit: WINDOW }),
     // The panel owns its failures: a transcript that cannot load must not
     // retry its way into looking like a broken call.
     retry: 1,
@@ -201,42 +279,52 @@ export function useCallTranscript(callId: string | undefined, streamStatus: Stre
     // invalidates every query on each stream reconnect — so this is the
     // ordinary path, not an edge case. Merge in, never overwrite.
     if (isSnapshotted.current) {
-      setLines((current) => rows.reduce((acc, line) => mergeLine(acc, line), current))
+      setLines((current) => {
+        const next = mergeLines(current, rows)
+        return !hasLoadedHistory.current && followingRef.current ? trimTail(next) : next
+      })
       if (!isStateFromStream.current) setReported(snapshot.data.state)
       return
     }
 
-    let merged = rows
-    const highest = merged.reduce((max, l) => Math.max(max, l.seq ?? 0), 0)
-    for (const line of buffer.current) {
+    const highest = rows.reduce((max, l) => Math.max(max, l.seq ?? 0), 0)
+    const afterSnapshot = buffer.current.filter(
       // Anything the snapshot already carries is dropped by seq; a partial has
       // no seq and is always newer than the snapshot, so it survives.
-      if (line.seq !== undefined && line.seq <= highest) continue
-      merged = mergeLine(merged, line)
-    }
+      (line) => line.seq === undefined || line.seq > highest,
+    )
+    const merged = mergeLines(rows, afterSnapshot)
     buffer.current = []
     isSnapshotted.current = true
-    setLines(merged)
+    setLines(!hasLoadedHistory.current && followingRef.current ? trimTail(merged) : merged)
     // Only if the stream has not already said something newer.
     if (!isStateFromStream.current) setReported(snapshot.data.state)
   }, [snapshot.data])
 
   const loadEarlier = useCallback(async () => {
-    if (!callId) return
-    const oldest = lines.find((l) => l.seq !== undefined)?.seq ?? 0
+    if (!callId || isLoadingEarlier.current) return
+    const oldest = linesRef.current.find((l) => l.seq !== undefined)?.seq ?? 0
     if (oldest <= 1) return
-    const page = await fetchTranscript(callId, Math.max(0, oldest - WINDOW - 1), WINDOW)
-    setLines((current) =>
-      page.items.map(lineFromRow).reduce((acc, line) => mergeLine(acc, line), current),
-    )
-  }, [callId, lines])
+    const targetCallId = callId
+    isLoadingEarlier.current = true
+    try {
+      const page = await fetchTranscript(targetCallId, { beforeSeq: oldest, limit: WINDOW })
+      if (builtFor.current !== targetCallId) return
+      if (page.items.length === 0) return
+      hasLoadedHistory.current = true
+      const earlier = page.items.map(lineFromRow)
+      setLines((current) => mergeLines(current, earlier))
+    } finally {
+      isLoadingEarlier.current = false
+    }
+  }, [callId])
 
   const state = statusFor(Boolean(callId), streamStatus, reported, hadCall.current)
-  const windowed = lines.length > WINDOW ? lines.slice(lines.length - WINDOW) : lines
+  const oldestSeq = lines.find((l) => l.seq !== undefined)?.seq
 
   return {
-    lines: windowed,
-    hasEarlier: lines.length > WINDOW || (lines.find((l) => l.seq !== undefined)?.seq ?? 1) > 1,
+    lines,
+    hasEarlier: oldestSeq !== undefined && oldestSeq > 1,
     loadEarlier,
     state,
     isLoading: snapshot.isLoading,

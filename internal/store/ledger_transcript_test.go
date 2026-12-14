@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package store
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ListTranscriptBefore returns the newest page (beforeSeq == nil) and earlier
+// pages (seq < *beforeSeq) in ascending seq order, while ListTranscriptSince
+// keeps its forward-cursor semantics. Needs AICC_TEST_DATABASE_URL.
+func TestTranscriptBackwardAndLatestPaging(t *testing.T) {
+	ledger, _, _ := workspaceStore(t)
+	ctx := context.Background()
+
+	longEN := "I have been trying to get this invoice corrected for three weeks and every time I call I have to repeat the whole timeline again, so please check the notes and confirm the resolution."
+	longZH := "我已经连续三个星期联系你们更正这张账单了，每次打电话都要把整个经过重新讲一遍，请你先核对备注并确认最终的处理方案。"
+
+	agentID := uuid.Must(uuid.NewV7())
+	seed := func(callID uuid.UUID, n int) {
+		t.Helper()
+		origin := time.Date(2026, time.May, 1, 9, 0, 0, 0, time.UTC)
+		for seq := 1; seq <= n; seq++ {
+			line := TranscriptLine{
+				Seq:         seq,
+				OccurredAt:  origin.Add(time.Duration(seq) * time.Second),
+				OffsetMs:    seq * 1000,
+				Source:      TranscriptSourceASR,
+				UtteranceID: fmt.Sprintf("u-%d", seq),
+			}
+			switch seq % 10 {
+			case 0:
+				line.Speaker, line.Kind, line.Language = SpeakerCustomer, TranscriptKindText, "zh"
+				line.Content = map[string]any{"text": "好"}
+			case 1:
+				line.Speaker, line.Kind, line.Language = SpeakerCustomer, TranscriptKindText, "en"
+				line.Content = map[string]any{"text": "Okay"}
+			case 2:
+				line.Speaker, line.Kind, line.Language = SpeakerCustomer, TranscriptKindText, "zh"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d 我在 home 查了 invoice 状态", seq)}
+			case 3:
+				line.Speaker, line.Kind, line.Language = SpeakerCustomer, TranscriptKindText, "en"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d %s %s", seq, longEN, longEN)}
+			case 4:
+				line.Speaker, line.Kind, line.Language = SpeakerCustomer, TranscriptKindText, "zh"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d %s%s", seq, longZH, longZH)}
+			case 5:
+				line.Speaker, line.Kind, line.Source = SpeakerBot, TranscriptKindToolCall, TranscriptSourceModel
+				line.Content = map[string]any{"name": fmt.Sprintf("lookup_case_%d", seq), "args": `{"id":"1"}`}
+			case 6:
+				line.Speaker, line.Kind, line.Source = SpeakerBot, TranscriptKindToolResult, TranscriptSourceModel
+				line.Content = map[string]any{"name": fmt.Sprintf("lookup_case_%d", seq), "output": `{"ok":true}`}
+			case 7:
+				line.Speaker, line.Kind, line.Source, line.Language = SpeakerBot, TranscriptKindText, TranscriptSourceModel, "en"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d Transferring you now.", seq)}
+			case 8:
+				line.Speaker, line.Kind, line.AgentID, line.Language = SpeakerHumanAgent, TranscriptKindText, &agentID, "zh"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d 您好，马上帮您核对。", seq)}
+			default:
+				line.Speaker, line.Kind, line.AgentID, line.Language = SpeakerHumanAgent, TranscriptKindText, &agentID, "en"
+				line.Content = map[string]any{"text": fmt.Sprintf("#%d Checking your ticket.", seq)}
+			}
+			if err := ledger.InsertTranscriptLine(ctx, callID, line); err != nil {
+				t.Fatalf("InsertTranscriptLine(%d): %v", seq, err)
+			}
+		}
+	}
+
+	longCall := uuid.Must(uuid.NewV7())
+	seed(longCall, 1200)
+	emptyCall := uuid.Must(uuid.NewV7())
+	exactCall := uuid.Must(uuid.NewV7())
+	seed(exactCall, 500)
+
+	assertRange := func(t *testing.T, lines []TranscriptLine, first, last int) {
+		t.Helper()
+		if first == 0 && last == 0 {
+			if len(lines) != 0 {
+				t.Fatalf("got %d lines (first %d), want empty", len(lines), lines[0].Seq)
+			}
+			return
+		}
+		want := last - first + 1
+		if len(lines) != want {
+			t.Fatalf("got %d lines, want %d (%d..%d)", len(lines), want, first, last)
+		}
+		for i, line := range lines {
+			if line.Seq != first+i {
+				t.Fatalf("lines[%d].Seq = %d, want %d (ascending)", i, line.Seq, first+i)
+			}
+		}
+	}
+	int64Ptr := func(v int64) *int64 { return &v }
+
+	t.Run("newest page of 1200-line call returns 701..1200 ascending", func(t *testing.T) {
+		lines, err := ledger.ListTranscriptBefore(ctx, longCall, nil, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, lines, 701, 1200)
+		if text, _ := lines[2].Content["text"].(string); !strings.Contains(text, longEN) {
+			t.Errorf("seq 703 missing long EN text")
+		}
+		if text, _ := lines[3].Content["text"].(string); !strings.Contains(text, longZH) {
+			t.Errorf("seq 704 missing long ZH text")
+		}
+		if lines[4].Kind != TranscriptKindToolCall || lines[5].Kind != TranscriptKindToolResult {
+			t.Errorf("tool kinds = (%s, %s)", lines[4].Kind, lines[5].Kind)
+		}
+	})
+
+	t.Run("backward pages walk 701 -> 201 -> 1 -> empty", func(t *testing.T) {
+		p1, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(701), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, p1, 201, 700)
+
+		p2, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(201), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, p2, 1, 200)
+
+		p3, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(1), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, p3, 0, 0)
+	})
+
+	t.Run("boundaries: limit 1, limit 1000, high beforeSeq, empty call, exact limit call", func(t *testing.T) {
+		oneLatest, err := ledger.ListTranscriptBefore(ctx, longCall, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, oneLatest, 1200, 1200)
+
+		oneBefore, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(701), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, oneBefore, 700, 700)
+
+		maxLatest, err := ledger.ListTranscriptBefore(ctx, longCall, nil, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, maxLatest, 201, 1200)
+
+		maxBefore, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(1101), 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, maxBefore, 101, 1100)
+
+		aboveHighest, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(999999), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, aboveHighest, 701, 1200)
+
+		aboveInt32, err := ledger.ListTranscriptBefore(ctx, longCall, int64Ptr(math.MaxInt32+10), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, aboveInt32, 701, 1200)
+
+		emptyLatest, err := ledger.ListTranscriptBefore(ctx, emptyCall, nil, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, emptyLatest, 0, 0)
+
+		emptyBefore, err := ledger.ListTranscriptBefore(ctx, emptyCall, int64Ptr(10), 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, emptyBefore, 0, 0)
+
+		exactLatest, err := ledger.ListTranscriptBefore(ctx, exactCall, nil, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, exactLatest, 1, 500)
+	})
+
+	t.Run("ListTranscriptSince keeps forward cursor behavior", func(t *testing.T) {
+		first, err := ledger.ListTranscriptSince(ctx, longCall, 0, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, first, 1, 500)
+
+		second, err := ledger.ListTranscriptSince(ctx, longCall, 500, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, second, 501, 1000)
+
+		tail, err := ledger.ListTranscriptSince(ctx, longCall, 1200, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRange(t, tail, 0, 0)
+	})
+}

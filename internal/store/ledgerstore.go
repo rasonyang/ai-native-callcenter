@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -832,6 +833,34 @@ func (l *LedgerStore) ListTranscriptSince(ctx context.Context, callID uuid.UUID,
 		return nil, err
 	}
 	return transcriptLines(rows), nil
+}
+
+// ListTranscriptBefore reads the newest limit lines of a call (when beforeSeq
+// is nil) or the newest limit lines strictly before *beforeSeq, returned in
+// ascending seq order.
+func (l *LedgerStore) ListTranscriptBefore(ctx context.Context, callID uuid.UUID, beforeSeq *int64, limit int) ([]TranscriptLine, error) {
+	var maxSeq *int32
+	if beforeSeq != nil {
+		if *beforeSeq <= math.MinInt32 {
+			v := int32(math.MinInt32)
+			maxSeq = &v
+		} else if *beforeSeq <= math.MaxInt32 {
+			v := int32(*beforeSeq - 1)
+			maxSeq = &v
+		}
+		// Values above math.MaxInt32 exceed every int4 seq; leave maxSeq nil.
+	}
+	rows, err := l.q.ListTranscriptBefore(ctx, queries.ListTranscriptBeforeParams{
+		CallID:    callID,
+		MaxSeq:    maxSeq,
+		PageLimit: int32(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	lines := transcriptLines(rows)
+	slices.Reverse(lines)
+	return lines, nil
 }
 
 func transcriptLines(rows []queries.Transcript) []TranscriptLine {

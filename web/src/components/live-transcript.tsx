@@ -50,10 +50,6 @@ export function LiveTranscript({
   className?: string
 }) {
   const { t } = useTranslation()
-  const { lines, hasEarlier, loadEarlier, state, isLoading, isUnavailable } = useCallTranscript(
-    callId,
-    streamStatus,
-  )
   const scroller = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const [isFollowing, setFollowingState] = useState(true)
@@ -64,6 +60,11 @@ export function LiveTranscript({
     following.current = value
     setFollowingState(value)
   }, [])
+  const { lines, hasEarlier, loadEarlier, state, isLoading, isUnavailable } = useCallTranscript(
+    callId,
+    streamStatus,
+    isFollowing,
+  )
 
   // Following is a mode the reader leaves and re-enters; it is never inferred
   // from how tall the content is. Several things scroll this element that are

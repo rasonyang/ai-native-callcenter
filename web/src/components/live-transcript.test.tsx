@@ -326,3 +326,237 @@ describe('a refetched snapshot', () => {
     expect(screen.getByText(/from the bot phase/i)).toBeInTheDocument()
   })
 })
+
+const LONG_EN =
+  'I have been calling about this invoice adjustment for three weeks and every transfer asks me to repeat the order history from the start, so please check the case log.'
+const LONG_ZH =
+  '我已经连续三个星期联系你们处理这张账单调整了，每次转接都要我把整个订单经过重新说一遍，请你核对一下工单记录。'
+
+/** Synthetic mixed-language transcript rows (seq 1..n). */
+function mixedRows(n: number) {
+  return Array.from({ length: n }, (_, i) => {
+    const seq = i + 1
+    let speaker = 'CUSTOMER'
+    let kind = 'TEXT'
+    let content: Record<string, unknown>
+    let source = 'ASR'
+    let agentId: string | undefined
+    switch (seq % 10) {
+      case 0:
+        content = { text: `#${seq} 好` }
+        break
+      case 1:
+        content = { text: `#${seq} Okay` }
+        break
+      case 2:
+        content = { text: `#${seq} 我在 home 查了 invoice 状态` }
+        break
+      case 3:
+        content = { text: `#${seq} ${LONG_EN}` }
+        break
+      case 4:
+        content = { text: `#${seq} ${LONG_ZH}` }
+        break
+      case 5:
+        speaker = 'BOT'
+        kind = 'TOOL_CALL'
+        source = 'MODEL'
+        content = { name: `lookup_case_${seq}`, args: '{}' }
+        break
+      case 6:
+        speaker = 'BOT'
+        kind = 'TOOL_RESULT'
+        source = 'MODEL'
+        content = { name: `lookup_case_${seq}`, output: '{}' }
+        break
+      case 7:
+        speaker = 'BOT'
+        source = 'MODEL'
+        content = { text: `#${seq} Connecting you to an agent now.` }
+        break
+      case 8:
+        speaker = 'HUMAN_AGENT'
+        agentId = AGENT_ID
+        content = { text: `#${seq} 您好，我来帮您核对。` }
+        break
+      default:
+        speaker = 'HUMAN_AGENT'
+        agentId = AGENT_ID
+        content = { text: `#${seq} Checking your account now.` }
+    }
+    return {
+      seq,
+      occurredAt: new Date(1_700_000_000_000 + seq * 1000).toISOString(),
+      speaker,
+      kind,
+      content,
+      offsetMs: seq * 1000,
+      source,
+      utteranceId: `u-${seq}`,
+      agentId,
+    }
+  })
+}
+
+/**
+ * Renders the panel against a fetch mock that implements the paginated
+ * transcript contract (`isLatestPage`, `beforeSeq`, `sinceSeq`, `limit`).
+ */
+function renderPagedPanel(options: {
+  total: number
+  holdSnapshot?: Promise<void>
+  failNextBefore?: boolean
+}) {
+  const all = mixedRows(options.total)
+  const listeners = new Map<EventType | '*', Listener[]>()
+  const requests: URL[] = []
+  let failBefore = options.failNextBefore ?? false
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (!url.pathname.includes('/transcript')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      requests.push(url)
+      const isLatest = url.searchParams.get('isLatestPage') === 'true'
+      const beforeParam = url.searchParams.get('beforeSeq')
+      const sinceSeq = Number(url.searchParams.get('sinceSeq') ?? 0)
+      const limit = Number(url.searchParams.get('limit') ?? 500)
+
+      if (beforeParam !== null && failBefore) {
+        failBefore = false
+        return new Response('storage down', { status: 500 })
+      }
+      if (beforeParam === null && options.holdSnapshot) {
+        await options.holdSnapshot
+      }
+
+      let items: typeof all
+      let nextSinceSeq = sinceSeq
+      if (isLatest) {
+        items = all.slice(-limit)
+        nextSinceSeq = items.at(-1)?.seq ?? 0
+      } else if (beforeParam !== null) {
+        const beforeSeq = Number(beforeParam)
+        items = all.filter((r) => r.seq < beforeSeq).slice(-limit)
+        nextSinceSeq = items.at(-1)?.seq ?? 0
+      } else {
+        items = all.filter((r) => r.seq > sinceSeq).slice(0, limit)
+        nextSinceSeq = items.at(-1)?.seq ?? sinceSeq
+      }
+      return new Response(
+        JSON.stringify({ items, nextSinceSeq, isLive: true, state: 'LIVE' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }),
+  )
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <I18nextProvider i18n={i18n}>
+        <EventStreamProvider value={{ status: 'connected', listeners }}>
+          <LiveTranscript callId={CALL_ID} myAgentId={AGENT_ID} streamStatus="connected" />
+        </EventStreamProvider>
+      </I18nextProvider>
+    </QueryClientProvider>,
+  )
+
+  const emit = (payload: Record<string, unknown>, type: EventType = 'CALL_TRANSCRIPT') => {
+    const event = { type, callId: CALL_ID, payload } as unknown as AiccEvent
+    for (const listener of listeners.get(type) ?? []) listener(event)
+  }
+  return { ...view, emit, requests, setFailNextBefore: (v: boolean) => { failBefore = v } }
+}
+
+describe('long-call pagination (#472)', () => {
+  it('opens on the newest page and merges stream lines that arrived during the read without gap or duplicate', async () => {
+    let releaseSnapshot!: () => void
+    const holdSnapshot = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve
+    })
+    const { emit } = renderPagedPanel({ total: 1200, holdSnapshot })
+
+    // Deliver a line already in the snapshot (1200), two newer finals (1201, 1202),
+    // and an in-flight partial while the snapshot request is still pending.
+    emit(final(1200, '#1200 好'))
+    emit(final(1201, '#1201 live after snapshot'))
+    emit(final(1202, '#1202 second live line'))
+    emit({ utteranceId: 'p-live', speaker: 'CUSTOMER', kind: 'TEXT', isFinal: false, text: 'still speaking' })
+
+    await act(async () => {
+      releaseSnapshot()
+    })
+
+    expect(await screen.findByText('#1202 second live line')).toBeInTheDocument()
+    expect(screen.getByText('#1201 live after snapshot')).toBeInTheDocument()
+    expect(screen.getAllByText('#1200 好')).toHaveLength(1)
+    expect(screen.getByText('#1199 Checking your account now.')).toBeInTheDocument()
+    expect(screen.getByText('still speaking')).toBeInTheDocument()
+    // Must not have opened on the oldest 500 lines (no gap between 500 and 1200).
+    expect(screen.queryByText('#500 好')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+  })
+
+  it('Load earlier adds lines three times back to seq 1 and disappears at seq 1', async () => {
+    // 1,250 lines with WINDOW=400:
+    //   open:    851..1250 (400)
+    //   click 1: 451..1250 (800)
+    //   click 2:  51..1250 (1,200)
+    //   click 3:   1..1250 (1,250) -> button disappears at seq 1
+    renderPagedPanel({ total: 1250 })
+
+    expect(await screen.findByText('#1250 好')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    expect(screen.getByText('#851 Okay')).toBeInTheDocument()
+    expect(screen.queryByText('#850 好')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    expect(await screen.findByText('#451 Okay')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(800)
+    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    expect(await screen.findByText('#51 Okay')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(1200)
+    expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    expect(await screen.findByText('#1 Okay')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(1250)
+    expect(screen.queryByRole('button', { name: 'Load earlier' })).toBeNull()
+  })
+
+  it('keeps all held lines and the Load earlier button when a Load earlier request fails', async () => {
+    const { setFailNextBefore } = renderPagedPanel({ total: 1200, failNextBefore: true })
+
+    expect(await screen.findByText('#1200 好')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    expect(screen.getByText('#801 Okay')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    // Wait for the failed fetch to settle.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load earlier' })).toBeInTheDocument())
+    expect(screen.getAllByRole('listitem')).toHaveLength(400)
+    expect(screen.getByText('#801 Okay')).toBeInTheDocument()
+    expect(screen.getByText('#1200 好')).toBeInTheDocument()
+
+    // Retrying after the failure succeeds and prepends the earlier page.
+    setFailNextBefore(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+    expect(await screen.findByText('#401 Okay')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem')).toHaveLength(800)
+  })
+
+  it('does not offer Load earlier when seq 1 is already held', async () => {
+    renderPagedPanel({ total: 400 })
+    expect(await screen.findByText('#400 好')).toBeInTheDocument()
+    expect(screen.getByText('#1 Okay')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load earlier' })).toBeNull()
+  })
+})
