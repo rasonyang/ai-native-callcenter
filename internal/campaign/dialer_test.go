@@ -23,20 +23,28 @@ func TestOnlyARunningCampaignIsAnnotatedWithWhatTheDialerSays(t *testing.T) {
 	f := newFixture(t, Env{})
 	running := Campaign{ID: uuid.Must(uuid.NewV7()), Status: StatusRunning}
 	paused := Campaign{ID: uuid.Must(uuid.NewV7()), Status: StatusPaused}
+	draft := Campaign{ID: uuid.Must(uuid.NewV7()), Status: StatusDraft}
 	f.repo.campaigns[running.ID] = running
 	f.repo.campaigns[paused.ID] = paused
+	f.repo.campaigns[draft.ID] = draft
 	f.svc.WithDialer(progressStub{
 		running.ID: {Activity: ActivityDialing, InFlight: 2},
 		paused.ID:  {Activity: ActivityDialing, InFlight: 9},
+		draft.ID:   {Activity: ActivityDialing, InFlight: 4},
 	}, nil)
 
 	got, err := f.svc.Get(context.Background(), running.ID)
 	if err != nil || got.Progress.Activity != ActivityDialing || got.Progress.InFlight != 2 {
 		t.Errorf("running = %+v, %v", got.Progress, err)
 	}
+	// A paused campaign carries only its calls still in progress (#919).
 	got, _ = f.svc.Get(context.Background(), paused.ID)
+	if got.Progress != (Progress{InFlight: 9}) {
+		t.Errorf("a paused campaign carries %+v, want only its 9 calls in progress", got.Progress)
+	}
+	got, _ = f.svc.Get(context.Background(), draft.ID)
 	if got.Progress != (Progress{}) {
-		t.Errorf("a paused campaign carries %+v", got.Progress)
+		t.Errorf("a draft carries %+v", got.Progress)
 	}
 }
 

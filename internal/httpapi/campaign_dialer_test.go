@@ -100,6 +100,23 @@ func TestARunningCampaignShowsWhatTheDialerSaysAboutIt(t *testing.T) {
 	if v := read(); v.Status != "PAUSED" || v.Activity != nil {
 		t.Errorf("a paused campaign shows %+v", v)
 	}
+
+	// Its calls placed before the pause are still counted, and only they
+	// (#919).
+	progress[id] = campaign.Progress{InFlight: 2}
+	if v := read(); v.Status != "PAUSED" || v.Activity != nil || v.NextDialAt != nil || v.InFlight == nil || *v.InFlight != 2 {
+		t.Errorf("a paused campaign with 2 calls in progress shows %+v, want inFlight 2", v)
+	}
+	r = f.do(call{method: http.MethodGet, path: "/campaigns", cookie: admin})
+	list.Items = nil
+	_ = json.Unmarshal(r.body, &list)
+	if len(list.Items) != 1 || list.Items[0].InFlight == nil || *list.Items[0].InFlight != 2 {
+		t.Errorf("list = %+v, want the paused campaign with inFlight 2", list)
+	}
+	delete(progress, id)
+	if v := read(); v.InFlight != nil {
+		t.Errorf("a paused campaign with no call in progress shows %+v, want no inFlight", v)
+	}
 }
 
 func TestACampaignsAttemptsAreListedNewestFirstAndFiltered(t *testing.T) {

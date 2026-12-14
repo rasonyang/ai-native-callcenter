@@ -278,17 +278,22 @@ func (s *Service) WithDialer(p ProgressSource, o Observer) *Service {
 	return s
 }
 
-// annotate fills in what the dialer says about each running campaign.
+// annotate fills in what the dialer says about each running campaign, and the
+// calls still in progress of one that no longer runs.
 func (s *Service) annotate(list []Campaign) {
 	if s.progress == nil {
 		return
 	}
 	for i := range list {
-		if list[i].Status != StatusRunning {
+		p, ok := s.progress.Progress(list[i].ID)
+		if !ok {
 			continue
 		}
-		if p, ok := s.progress.Progress(list[i].ID); ok {
+		switch {
+		case list[i].Status == StatusRunning:
 			list[i].Progress = p
+		case list[i].Status.IsStopped():
+			list[i].Progress = Progress{InFlight: p.InFlight}
 		}
 	}
 }

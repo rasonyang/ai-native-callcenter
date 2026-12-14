@@ -156,7 +156,85 @@ func TestOnlyARunningCampaignCarriesTheDialersAccount(t *testing.T) {
 	c := Campaign{ID: uuid.Must(uuid.NewV7()), Status: StatusPaused, PauseReason: PauseManual,
 		Progress: Progress{Activity: ActivityDialing, InFlight: 2}}
 	s := SnapshotOf(c)
-	if s.Activity != "" || s.InFlight != 0 || s.PauseReason != PauseManual {
+	// The calls placed before the pause are still counted (#919).
+	if s.Activity != "" || s.NextDialAt != nil || s.InFlight != 2 || !s.HasInFlight || s.PauseReason != PauseManual {
 		t.Errorf("snapshot = %+v", s)
+	}
+	c.Progress = Progress{}
+	if s := SnapshotOf(c); s.InFlight != 0 || s.HasInFlight {
+		t.Errorf("a paused campaign with no call in progress: snapshot = %+v, want no inFlight", s)
+	}
+}
+
+// A paused or cancelled campaign keeps reporting its calls in progress until
+// the last of them ends, then reports zero once and leaves the count out
+// (#919).
+func TestTheCallsOfAStoppedCampaignAreCountedDownToZero(t *testing.T) {
+	for _, status := range []Status{StatusPaused, StatusCancelled} {
+		t.Run(string(status), func(t *testing.T) {
+			r := newRig()
+			r.set(func(c *Campaign) { c.Progress.InFlight = 3 })
+			r.clock.advance(ReportInterval)
+			r.set(func(c *Campaign) {
+				c.Status = status
+				c.Progress = Progress{InFlight: 3}
+			})
+			r.clock.advance(ReportInterval)
+			for _, n := range []int{2, 1, 0} {
+				r.set(func(c *Campaign) { c.Progress.InFlight = n })
+				r.clock.advance(ReportInterval)
+			}
+			r.set(func(c *Campaign) { c.Contacts.Done = 1 })
+			r.clock.advance(ReportInterval)
+
+			type report struct {
+				inFlight    int
+				hasInFlight bool
+			}
+			want := []report{{3, true}, {3, true}, {2, true}, {1, true}, {0, true}, {0, false}}
+			got := r.events()
+			if len(got) != len(want) {
+				t.Fatalf("reports = %+v, want %d", got, len(want))
+			}
+			for i, s := range got {
+				if (report{s.InFlight, s.HasInFlight}) != want[i] {
+					t.Errorf("report %d = %+v, want inFlight %d reported %v", i, s, want[i].inFlight, want[i].hasInFlight)
+				}
+				if i > 0 && (s.Status != status || s.Activity != "" || s.NextDialAt != nil) {
+					t.Errorf("report %d = %+v, want %s and no dialer activity", i, s, status)
+				}
+			}
+		})
+	}
+}
+
+// A campaign paused with nothing in progress reports no count, as before.
+func TestAPauseWithNoCallInProgressCarriesNoCount(t *testing.T) {
+	r := newRig()
+	r.set(func(c *Campaign) { c.Progress.InFlight = 0 })
+	r.clock.advance(ReportInterval)
+	r.set(func(c *Campaign) { c.Status = StatusPaused; c.Progress = Progress{} })
+	r.clock.advance(ReportInterval)
+	got := r.events()
+	if len(got) != 2 || !got[0].HasInFlight || got[1].Status != StatusPaused || got[1].HasInFlight {
+		t.Fatalf("reports = %+v, want the paused one without inFlight", got)
+	}
+}
+
+// A campaign resumed while calls placed before the pause are still in progress
+// does not report them as zero: until the dialer has looked at it again, the
+// running campaign carries no count at all.
+func TestAResumeWithCallsInProgressIsNotReportedAsZero(t *testing.T) {
+	r := newRig()
+	r.set(func(c *Campaign) { c.Status = StatusPaused; c.Progress = Progress{InFlight: 2} })
+	r.clock.advance(ReportInterval)
+	r.set(func(c *Campaign) { c.Status = StatusRunning; c.Progress = Progress{InFlight: 2} })
+	r.clock.advance(ReportInterval)
+	got := r.events()
+	if len(got) != 2 || got[0].InFlight != 2 || !got[0].HasInFlight {
+		t.Fatalf("reports = %+v, want the paused one with inFlight 2 first", got)
+	}
+	if s := got[1]; s.Status != StatusRunning || s.HasInFlight {
+		t.Errorf("report after the resume = %+v, want RUNNING without inFlight", s)
 	}
 }

@@ -281,8 +281,81 @@ func TestACampaignThatIsNotRunningHasNoActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle()
-	if _, ok := r.dialer().Progress(c.ID); ok {
-		t.Error("a paused campaign has no activity")
+	// Its calls placed before the pause are still counted (#919), and only
+	// they.
+	if p, ok := r.dialer().Progress(c.ID); ok && (p.Activity != "" || p.NextDialAt != nil) {
+		t.Errorf("a paused campaign has no activity, got %+v", p)
+	}
+}
+
+// A pause or a cancel stops new dialing, and the calls already placed go on:
+// the dialer keeps listing their count, and drops the campaign when the last
+// one ends (#919).
+func TestAStoppedCampaignListsItsCallsInProgressUntilTheLastEnds(t *testing.T) {
+	for _, stop := range []string{"pause", "cancel"} {
+		t.Run(stop, func(t *testing.T) {
+			var mu sync.Mutex
+			var watched uuid.UUID
+			touches := 0
+			r := newRig(t, opts{onChange: func(id uuid.UUID) {
+				mu.Lock()
+				defer mu.Unlock()
+				if id == watched {
+					touches++
+				}
+			}})
+			c := r.newCampaign("Stopped", func(s *camSpec) { s.max = 2 })
+			mu.Lock()
+			watched = c.ID
+			mu.Unlock()
+			r.importContacts(c, numbers("6", 4))
+			r.start(c)
+			if p := r.progress(c); p.InFlight != 2 {
+				t.Fatalf("progress = %+v, want 2 in flight", p)
+			}
+
+			ctx := context.Background()
+			var err error
+			if stop == "pause" {
+				_, err = r.dialer().Pause(ctx, c.ID)
+			} else {
+				_, err = r.dialer().Cancel(ctx, c.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			live := r.placer.liveCalls()
+			if len(live) != 2 {
+				t.Fatalf("%d calls live after the %s, want the 2 placed before it", len(live), stop)
+			}
+			if p, ok := r.dialer().Progress(c.ID); !ok || p.Activity != "" || p.NextDialAt != nil || p.InFlight != 2 {
+				t.Errorf("after the %s: progress = %+v (listed: %v), want 2 in flight and no activity", stop, p, ok)
+			}
+
+			mu.Lock()
+			touches = 0
+			mu.Unlock()
+			r.end(live[0], endAnswered)
+			r.settle()
+			if p, ok := r.dialer().Progress(c.ID); !ok || p.InFlight != 1 {
+				t.Errorf("one call left: progress = %+v (listed: %v), want 1 in flight", p, ok)
+			}
+			r.end(live[1], endAnswered)
+			r.settle()
+			if p, ok := r.dialer().Progress(c.ID); ok {
+				t.Errorf("the last call ended: progress = %+v, want the campaign no longer listed", p)
+			}
+			mu.Lock()
+			n := touches
+			mu.Unlock()
+			if n < 2 {
+				t.Errorf("the change hook fired %d times while the calls ended, want once per call", n)
+			}
+			if got := r.placer.total(); got != 2 {
+				t.Errorf("%d calls placed, want only the 2 placed before the %s", got, stop)
+			}
+		})
 	}
 }
 

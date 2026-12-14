@@ -1867,7 +1867,7 @@ type Campaign struct {
 	FollowUpQueueID *openapi_types.UUID `json:"followUpQueueId,omitempty"`
 	ID              openapi_types.UUID  `json:"id"`
 
-	// InFlight Read-only. Calls this campaign has ringing or talking right now. Absent unless RUNNING.
+	// InFlight Read-only. Calls this campaign has ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as it is above zero: a pause or a cancel stops new dialing, and the calls already placed go on until they end.
 	InFlight *int `json:"inFlight,omitempty"`
 
 	// MaxConcurrent This campaign's share of the deployment's concurrent calls.
@@ -3237,7 +3237,7 @@ type SSECampaignUpdatedPayload struct {
 	// Contacts How many contacts the campaign has in each status.
 	Contacts CampaignContactCounts `json:"contacts"`
 
-	// InFlight Calls ringing or talking right now. Absent unless RUNNING.
+	// InFlight Calls ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as calls placed before the pause or the cancel are still in progress; the event in which the last of them ends carries 0, and later events leave it out.
 	InFlight *int `json:"inFlight,omitempty"`
 
 	// NextDialAt As on Campaign: absent unless RUNNING and a future dial time is known.

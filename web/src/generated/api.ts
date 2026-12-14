@@ -3231,7 +3231,7 @@ export interface components {
              * @description As on Campaign: absent unless RUNNING and a future dial time is known.
              */
             nextDialAt?: string;
-            /** @description Calls ringing or talking right now. Absent unless RUNNING. */
+            /** @description Calls ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as calls placed before the pause or the cancel are still in progress; the event in which the last of them ends carries 0, and later events leave it out. */
             inFlight?: number;
             contacts: components["schemas"]["CampaignContactCounts"];
         };
@@ -3827,7 +3827,7 @@ export interface components {
              * @description Read-only. When the dialer expects to place the next call: the earliest time a pending contact is due and inside its calling window. A contact that the cross-campaign frequency window or the daily dial cap holds is due when its hold ends: the dialer moves it there as soon as it sees the hold, also when the contact's own retry time would come first. Absent when it is not RUNNING, when contacts are due now, or when nothing is pending.
              */
             nextDialAt?: string;
-            /** @description Read-only. Calls this campaign has ringing or talking right now. Absent unless RUNNING. */
+            /** @description Read-only. Calls this campaign has ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as it is above zero: a pause or a cancel stops new dialing, and the calls already placed go on until they end. */
             inFlight?: number;
             /** @description Read-only. The business-data names the campaign's flow reads (userData.<name>): the vocabulary a contact's imported columns may map to. Sorted, without duplicates. Present on a single campaign (getCampaign and the responses of createCampaign, updateCampaign and every transition); absent from listCampaigns pages, and absent when the flow could not be read. An empty array means the DID has no published flow or the flow reads no userData. */
             flowFields?: string[];
