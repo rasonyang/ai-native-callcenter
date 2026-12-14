@@ -2406,3 +2406,70 @@ func TestEveryAuthenticatedOperationDeclaresWhatAuthenticationAnswers(t *testing
 		}
 	}
 }
+
+// The 403 that every authenticated operation declares named FORBIDDEN,
+// USER_SUSPENDED and NOT_CALL_PARTY, and not INSUFFICIENT_SCOPE or
+// AGENT_IMPERSONATION_NOT_ALLOWED (#902), although
+// TestEveryAuthenticatedOperationDeclaresWhatAuthenticationAnswers holds every
+// such operation to answering both with 403. A reader of the reference wrote
+// no branch for the code that names the missing scope. Every 403 an operation
+// declares, its own or the shared component, must name each code that
+// authentication or enforceContract answers with 403.
+func TestEveryDeclared403NamesTheCodesAuthenticationAnswers(t *testing.T) {
+	t.Parallel()
+	type response struct {
+		Ref         string `json:"$ref"`
+		Description string `json:"description"`
+	}
+	var spec struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Responses map[string]response `json:"responses"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(readContract(t), &spec); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	// Each description once, with the operations that declare it: all but
+	// one of them share the Forbidden component.
+	declaredBy := map[string][]string{}
+	for _, item := range spec.Paths {
+		for _, raw := range item {
+			var op struct {
+				OperationID string              `json:"operationId"`
+				Responses   map[string]response `json:"responses"`
+			}
+			if json.Unmarshal(raw, &op) != nil || op.OperationID == "" {
+				continue
+			}
+			declared, ok := op.Responses["403"]
+			if !ok {
+				continue
+			}
+			if name, isRef := strings.CutPrefix(declared.Ref, "#/components/responses/"); isRef {
+				if declared, ok = spec.Components.Responses[name]; !ok {
+					t.Fatalf("%s: its 403 refers to the response %s, which the contract does not define", op.OperationID, name)
+				}
+			}
+			declaredBy[declared.Description] = append(declaredBy[declared.Description], op.OperationID)
+		}
+	}
+	if len(declaredBy) == 0 {
+		t.Fatal("no operation declares a 403; the contract was not read as expected")
+	}
+
+	authentication := []ErrorCode{CodeForbidden, CodeInsufficientScope, CodeUserSuspended, CodeAgentImpersonationNotAllowed}
+	for _, description := range slices.Sorted(maps.Keys(declaredBy)) {
+		ops := declaredBy[description]
+		slices.Sort(ops)
+		named := strings.FieldsFunc(description, func(r rune) bool {
+			return (r < 'A' || r > 'Z') && r != '_'
+		})
+		for _, code := range authentication {
+			if !slices.Contains(named, string(code)) {
+				t.Errorf("the 403 of %d operations (%s, ...) does not name %s: %q",
+					len(ops), ops[0], code, description)
+			}
+		}
+	}
+}

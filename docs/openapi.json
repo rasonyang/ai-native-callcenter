@@ -1560,7 +1560,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "The identity lacks the role, the CSRF header is missing, the account is suspended, or the account is not an agent. Codes FORBIDDEN, USER_SUSPENDED, NOT_CALL_PARTY. An AI_OUTBOUND request from a credential holding calls:create but not calls:create:ai answers INSUFFICIENT_SCOPE, params.requiredScope naming what is missing.",
+            "description": "The credential may not do this; error.code says why. INSUFFICIENT_SCOPE: the credential does not hold a scope the operation needs, and params.requiredScope names it (a login's role only decides which scopes it is granted); an AI_OUTBOUND request needs calls:create:ai as well as calls:create. FORBIDDEN: a mutating request on a session cookie without the X-AICC-Csrf header, or a rule about this particular row, such as a recording of a call the agent was not on, an agent dialling from a phone that is not theirs, or an agent identity with no agent profile. USER_SUSPENDED: the account is suspended. AGENT_IMPERSONATION_NOT_ALLOWED: a session request sent X-AICC-Agent-ID, which only an API key may send. AGENT_REQUIRED: the operation acts through an agent identity and the credential has none, such as an account that is not an agent or an API key without X-AICC-Agent-ID. NOT_CALL_PARTY: the agent is not on this call.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9350,7 +9350,7 @@
         }
       },
       "Forbidden": {
-        "description": "The identity lacks the role, the CSRF header is missing, the account is suspended, or the account is not an agent. Codes FORBIDDEN, USER_SUSPENDED, NOT_CALL_PARTY.",
+        "description": "The credential may not do this; error.code says why. INSUFFICIENT_SCOPE: the credential does not hold a scope the operation needs, and params.requiredScope names it (a login's role only decides which scopes it is granted). FORBIDDEN: a mutating request on a session cookie without the X-AICC-Csrf header, or a rule about this particular row, such as a recording of a call the agent was not on, an agent dialling from a phone that is not theirs, or an agent identity with no agent profile. USER_SUSPENDED: the account is suspended. AGENT_IMPERSONATION_NOT_ALLOWED: a session request sent X-AICC-Agent-ID, which only an API key may send. AGENT_REQUIRED: the operation acts through an agent identity and the credential has none, such as an account that is not an agent or an API key without X-AICC-Agent-ID. NOT_CALL_PARTY: the agent is not on this call.",
         "content": {
           "application/json": {
             "schema": {
