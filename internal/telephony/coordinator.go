@@ -1630,6 +1630,18 @@ func (c *Coordinator) forgetObserver(channelID string) {
 	}
 }
 
+// EndMonitoring hangs up the monitoring leg at a supervisor's phone, if one is
+// up, and drops a retry still waiting to raise one there (endObserverAt). A
+// person signing out stops listening: the leg is an established dialog, which
+// neither the presence sign-out nor the revoked phone credential ends, and it
+// would otherwise carry the call to a signed-out phone until the call ended
+// (#203). Only the leg remembered for the phone is touched, never a call the
+// phone is a party to. Nothing to end sends nothing, and a kill the switch
+// refuses or does not confirm is logged by EndLeg.
+func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
+	c.endObserverAt(ctx, extension)
+}
+
 // endObserverAt hangs up the monitoring leg at a phone, if one is up. A leg
 // the supervisor already hung up is gone from the switch and its hangup event
 // has usually cleared the entry; the kill is sent anyway and its refusal
@@ -1652,12 +1664,12 @@ func (c *Coordinator) endObserverAt(ctx context.Context, extension string) (hasE
 	if channelID == "" {
 		return isPending
 	}
-	slog.InfoContext(ctx, "ending the supervisor's previous monitoring leg",
+	slog.InfoContext(ctx, "ending the supervisor's monitoring leg",
 		"extension", extension, "channelId", channelID)
 	EndLeg(c.adapter, c.after, LegEnding{
 		ChannelID: channelID,
 		Cause:     "NORMAL_CLEARING",
-		What:      "the previous monitoring leg",
+		What:      "the monitoring leg",
 		Attrs:     []any{"extension", extension},
 	}, slog.Default())
 	return true

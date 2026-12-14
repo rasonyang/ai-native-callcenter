@@ -425,3 +425,60 @@ func TestMonitorLogsARetryTheSwitchDidNotTakeOnce(t *testing.T) {
 	}
 	m.wantOneWarning()
 }
+
+// Signing out ends the monitoring leg at the supervisor's phone (#203): the
+// leg remembered there is killed and forgotten. A phone with no leg up gets
+// nothing and nothing is logged above INFO, which is every agent signing out;
+// and the agent's own leg on the call is not a monitoring leg, so ending
+// monitoring at their phone leaves their call alone.
+func TestEndMonitoringEndsTheLegAtThePhone(t *testing.T) {
+	m := newMonitorRig(t)
+	m.c.EndMonitoring(t.Context(), "1099")
+	if len(m.cmd.sent) != 0 {
+		t.Fatalf("sent %v with no leg up at the phone", m.cmd.sent)
+	}
+
+	m.monitor("LISTEN")
+	m.answer("+OK\n")
+	leg := observerIDOf(t, m.lastOriginate())
+	mark := len(m.cmd.sent)
+	m.c.EndMonitoring(t.Context(), "1099")
+	if want := []string{"uuid_kill " + leg + " NORMAL_CLEARING"}; !slices.Equal(m.cmd.sent[mark:], want) {
+		t.Fatalf("sent %v, want %v", m.cmd.sent[mark:], want)
+	}
+
+	mark = len(m.cmd.sent)
+	m.c.EndMonitoring(t.Context(), "1099")
+	m.c.EndMonitoring(t.Context(), "1001")
+	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
+		t.Errorf("sent %v: the leg was ended once, and the agent's own call is not the phone's monitoring leg", sent)
+	}
+	for _, line := range strings.Split(m.log.String(), "\n") {
+		if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+			t.Errorf("logged %q", line)
+		}
+	}
+}
+
+// A retry still waiting to raise a leg at the phone is dropped by the sign-out:
+// when its pause ends, nothing rings the signed-out phone.
+func TestEndMonitoringDropsARetryWaitingForThePhone(t *testing.T) {
+	m := newMonitorRig(t)
+	m.monitor("WHISPER")
+	m.answer("+OK\n")
+	m.monitor("BARGE")
+	refused := observerIDOf(t, m.lastOriginate())
+	m.answer("-ERR USER_BUSY\n")
+	m.c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", refused, "outbound",
+		map[string]string{"variable_aicc_observer": "BARGE"}))
+	mark := len(m.cmd.sent)
+
+	m.c.EndMonitoring(t.Context(), "1099")
+	m.endPause()
+	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
+		t.Errorf("sent %v after the sign-out: the retry still rang the phone", sent)
+	}
+	if w := m.warnings(); len(w) != 0 {
+		t.Errorf("warned %q for a retry the sign-out dropped", w)
+	}
+}

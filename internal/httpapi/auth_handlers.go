@@ -89,8 +89,8 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
-	// Signing out of the page signs the whole agent out: presence first, then
-	// the phone, then the web session.
+	// Signing out of the page signs the whole agent out: a monitoring leg at
+	// their phone, presence, then the phone, then the web session.
 	//
 	// The order is the point, and it was decided by a live run. Revoking the
 	// credential flushes the registration, the switch answers with
@@ -112,13 +112,24 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // signAgentOut ends everything a person's sign-out ends, in the order the
-// switch needs it: presence, then the phone credential.
+// switch needs it: a monitoring leg at their phone, presence, then the phone
+// credential.
 //
 // Every failure here is logged and continued past. The web session must end
 // even when the agent service or the credential store cannot be reached,
 // because the alternative is an account that cannot sign out — and both of the
 // states left behind expire by themselves.
 func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID) {
+	if s.agents != nil && s.calls != nil {
+		// A supervisor listening in hears the call over an established dialog,
+		// which neither the presence sign-out nor the revoked credential ends:
+		// it kept a signed-out phone on the call until the call ended (#203).
+		// The phone is the one they listen from, resolved before presence is
+		// signed out, because that forgets the seat they were signed in at.
+		if extension := s.monitoringPhoneOf(r.Context(), agentID); extension != "" {
+			s.calls.EndMonitoring(r.Context(), extension)
+		}
+	}
 	if s.agents != nil {
 		// Already signed out is the state this asks for, not a failure: a
 		// person who signed out of the cockpit and then out of the page is
