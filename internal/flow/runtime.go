@@ -721,16 +721,26 @@ func (r *Runtime) RefuseAsAcknowledgement(name string, isOpeningSaidAgain bool) 
 // RefuseAsGreeting is RefuseAsAcknowledgement for a caller whose last words
 // were only a greeting ("喂", "hello?") that cut the bot's opening line: a
 // refusal as a conversation, ok=0, with the phase's instruction as the way on.
-// The opening is said again to the caller, so the model is told to wait for
-// their answer to it.
-func (r *Runtime) RefuseAsGreeting(name string) string {
+// isOpeningSaidAgain says the opening is said to them again, so the model
+// waits for their answer to it; otherwise (a greeting over the replay, which
+// is not said a third time, #904) it is told to put its question again.
+func (r *Runtime) RefuseAsGreeting(name string, isOpeningSaidAgain bool) string {
 	r.log.Info("tool refused: the caller only greeted, it is not an answer",
-		"tool", name, "node", r.engine.NodeID())
+		"tool", name, "node", r.engine.NodeID(), "isOpeningSaidAgain", isOpeningSaidAgain)
 	reason := "the caller only said hello as they picked up (\"hello?\"); that is not an answer, " +
-		"so " + name + " was not carried out. The opening is said to them again; wait for their answer to it"
+		"so " + name + " was not carried out. "
+	if isOpeningSaidAgain {
+		reason += "The opening is said to them again; wait for their answer to it"
+	} else {
+		reason += "Ask your question again; once you have finished, their reply counts as an answer"
+	}
 	if r.engine.Lang() == LangZH {
-		reason = "来电者只是接起电话打了个招呼(如“喂”“你好”),并没有回答问题,所以没有执行 " + name +
-			"。开场白会再对他说一遍,等对方回答之后再继续"
+		reason = "来电者只是接起电话打了个招呼(如“喂”“你好”),并没有回答问题,所以没有执行 " + name + "。"
+		if isOpeningSaidAgain {
+			reason += "开场白会再对他说一遍,等对方回答之后再继续"
+		} else {
+			reason += "请重新把问题问一遍,等你说完后,对方的回复就算回答"
+		}
 	}
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }

@@ -361,6 +361,47 @@ func TestTheAcknowledgementRefusalNamesNoAnswerWordAsExampleAndInvitesAReply(t *
 	}
 }
 
+// #904: the greeting refusal says the opening is said to the caller again only
+// when it is; a greeting over the replay, which is not said a third time, is
+// told to put its question again instead.
+func TestTheGreetingRefusalPromisesTheOpeningOnlyWhenItIsSaidAgain(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		lang        string
+		isSaidAgain bool
+		want        []string
+		forbid      []string
+	}{
+		{LangEN, true, []string{"said hello", "classify was not carried out", "The opening is said to them again"},
+			[]string{"Ask your question again"}},
+		{LangEN, false, []string{"said hello", "classify was not carried out", "Ask your question again"},
+			[]string{"The opening is said to them again"}},
+		{LangZH, true, []string{"打了个招呼", "没有执行 classify", "开场白会再对他说一遍"},
+			[]string{"请重新把问题问一遍"}},
+		{LangZH, false, []string{"打了个招呼", "没有执行 classify", "请重新把问题问一遍"},
+			[]string{"开场白会再对他说一遍"}},
+	}
+	for _, tc := range cases {
+		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, tc.lang, nil)
+		output := r.RefuseAsGreeting("classify", tc.isSaidAgain)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || !strings.Contains(asString(got["hint"]), r.Engine().Instruction()) {
+			t.Fatalf("%s (saidAgain=%v): %s", tc.lang, tc.isSaidAgain, output)
+		}
+		errText := asString(got["error"])
+		for _, phrase := range tc.want {
+			if !strings.Contains(errText, phrase) {
+				t.Errorf("%s (saidAgain=%v): error %q lacks %q", tc.lang, tc.isSaidAgain, errText, phrase)
+			}
+		}
+		for _, bad := range tc.forbid {
+			if strings.Contains(errText, bad) {
+				t.Errorf("%s (saidAgain=%v): error %q must not contain %q", tc.lang, tc.isSaidAgain, errText, bad)
+			}
+		}
+	}
+}
+
 // #635: CloseAtAcknowledgementLoop moves a non-terminal phase to closingTarget,
 // and does nothing once terminal or without a closingTarget.
 func TestCloseAtAcknowledgementLoopMovesToClosingTargetOnce(t *testing.T) {

@@ -123,6 +123,9 @@ func TestAGreetingOverTheOpeningMutesTheReplyAndSaysTheOpeningAgain(t *testing.T
 	if !strings.Contains(out, `"ok":"0"`) || !strings.Contains(out, "hello") {
 		t.Errorf("tool result = %s, want a refusal that says the caller only greeted", out)
 	}
+	if !strings.Contains(out, "The opening is said to them again") {
+		t.Errorf("tool result = %s, want a refusal that says the opening is said again", out)
+	}
 	if r.node() != "offer" {
 		t.Errorf("the call moved to %q on a greeting", r.node())
 	}
@@ -172,7 +175,8 @@ func TestTheOpeningIsSaidAtTheBackstopWhenNoReplyStarts(t *testing.T) {
 }
 
 // Once per call: a greeting that cuts the replay still refuses a moving tool,
-// but the opening is not said a third time.
+// but the opening is not said a third time, and the refusal does not tell the
+// model it will be (#904).
 func TestAGreetingOverTheReplayIsNotAnsweredWithAThirdTelling(t *testing.T) {
 	r := newOpeningRig(t)
 	r.botSpeaksUntilCut(t, "u1")
@@ -199,8 +203,12 @@ func TestAGreetingOverTheReplayIsNotAnsweredWithAThirdTelling(t *testing.T) {
 	r.ended()
 	r.awaitResult(t)
 
-	if out := r.lastResult(t); !strings.Contains(out, `"ok":"0"`) {
-		t.Errorf("tool result = %s, want a refusal", out)
+	out := r.lastResult(t)
+	if !strings.Contains(out, `"ok":"0"`) || !strings.Contains(out, "hello") {
+		t.Errorf("tool result = %s, want a refusal that says the caller only greeted", out)
+	}
+	if strings.Contains(out, "The opening is said to them again") {
+		t.Errorf("tool result = %s, want no promise of an opening that is not said again", out)
 	}
 	if r.node() != "offer" {
 		t.Errorf("the call moved to %q", r.node())
