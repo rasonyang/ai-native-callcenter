@@ -53,24 +53,31 @@ func contractBoundedLists(t *testing.T) []boundedList {
 			OperationID string                `json:"operationId"`
 			Security    []map[string][]string `json:"security"`
 			Parameters  []struct {
-				Name   string `json:"name"`
-				In     string `json:"in"`
-				Schema struct {
-					Minimum *int `json:"minimum"`
-					Maximum *int `json:"maximum"`
-					Default *int `json:"default"`
-				} `json:"schema"`
+				Name   string          `json:"name"`
+				In     string          `json:"in"`
+				Schema json.RawMessage `json:"schema"`
 			} `json:"parameters"`
 		}
 		if err := json.Unmarshal(raw, &op); err != nil {
 			t.Fatalf("parse GET %s: %v", path, err)
 		}
 		for _, p := range op.Parameters {
-			if p.In != "query" || p.Name != "limit" || p.Schema.Maximum == nil {
+			if p.In != "query" || p.Name != "limit" {
 				continue
 			}
-			l := boundedList{operationID: op.OperationID, path: path, max: *p.Schema.Maximum,
-				min: orZero(p.Schema.Minimum), def: orZero(p.Schema.Default)}
+			var schema struct {
+				Minimum *int `json:"minimum"`
+				Maximum *int `json:"maximum"`
+				Default *int `json:"default"`
+			}
+			if err := json.Unmarshal(p.Schema, &schema); err != nil {
+				t.Fatalf("parse GET %s limit schema: %v", path, err)
+			}
+			if schema.Maximum == nil {
+				continue
+			}
+			l := boundedList{operationID: op.OperationID, path: path, max: *schema.Maximum,
+				min: orZero(schema.Minimum), def: orZero(schema.Default)}
 			for _, alt := range op.Security {
 				if scopes, ok := alt["apiKeyBearer"]; ok {
 					l.scopes = scopes

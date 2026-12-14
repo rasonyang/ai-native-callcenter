@@ -1215,6 +1215,59 @@ func (q *Queries) ListRecordingsByCalls(ctx context.Context, callIds []uuid.UUID
 	return items, nil
 }
 
+const listTranscriptBefore = `-- name: ListTranscriptBefore :many
+SELECT id, call_id, seq, occurred_at, speaker, kind, content, party_id, agent_id, offset_ms, language, source, provider, utterance_id FROM transcripts
+WHERE call_id = $1
+  AND seq <= coalesce($2::int, 2147483647)
+ORDER BY seq DESC
+LIMIT $3
+`
+
+type ListTranscriptBeforeParams struct {
+	CallID    uuid.UUID `json:"callId"`
+	MaxSeq    *int32    `json:"maxSeq"`
+	PageLimit int32     `json:"pageLimit"`
+}
+
+// ListTranscriptBefore serves the newest page (max_seq NULL) and backward
+// paging (max_seq = beforeSeq - 1). Coalescing an open upper bound to INT4_MAX
+// keeps the predicate an index condition on uq_transcripts_call_id_seq under a
+// generic plan; the caller reverses the page to ascending seq order.
+func (q *Queries) ListTranscriptBefore(ctx context.Context, arg ListTranscriptBeforeParams) ([]Transcript, error) {
+	rows, err := q.db.Query(ctx, listTranscriptBefore, arg.CallID, arg.MaxSeq, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Transcript{}
+	for rows.Next() {
+		var i Transcript
+		if err := rows.Scan(
+			&i.ID,
+			&i.CallID,
+			&i.Seq,
+			&i.OccurredAt,
+			&i.Speaker,
+			&i.Kind,
+			&i.Content,
+			&i.PartyID,
+			&i.AgentID,
+			&i.OffsetMs,
+			&i.Language,
+			&i.Source,
+			&i.Provider,
+			&i.UtteranceID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTranscriptSince = `-- name: ListTranscriptSince :many
 SELECT id, call_id, seq, occurred_at, speaker, kind, content, party_id, agent_id, offset_ms, language, source, provider, utterance_id FROM transcripts
 WHERE call_id = $1 AND seq > $2

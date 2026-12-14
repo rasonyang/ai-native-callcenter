@@ -647,6 +647,10 @@ export interface paths {
          *     history:read:own reaches the subject's own calls, including ones that have ended — a transcript is a record of a call, and which screen wanted it is not the contract's business. history:read:all reaches anybody's.
          *
          *     Subscribe to the event stream before calling this: subscribing first can only duplicate lines, and duplicates are removable because seq is dense, while snapshotting first can lose them.
+         *
+         *     At most one of `sinceSeq > 0`, `beforeSeq`, or `isLatestPage=true` may be set; combining more than one returns 400 `VALIDATION_FAILED`. Every mode returns `items` in ascending `seq` order. Because `seq` is dense from 1, earlier lines exist if and only if the lowest `seq` held is greater than 1.
+         *
+         *     `nextSinceSeq` holds the highest `seq` returned in `items`: on a forward (`sinceSeq`) page it stays at `sinceSeq` when `items` is empty; on an `isLatestPage=true` page it is the cursor from which to resume forward tailing with `sinceSeq` (or 0 if the call has no lines); on a `beforeSeq` page it is the highest `seq` in that earlier page (or 0 when `items` is empty).
          */
         get: operations["getCallTranscript"];
         put?: never;
@@ -5226,8 +5230,12 @@ export interface operations {
     getCallTranscript: {
         parameters: {
             query?: {
-                /** @description Return lines after this transcript seq. 0, the default, is the whole call. */
+                /** @description Return up to `limit` lines after this transcript seq, in ascending order. 0, the default, starts from seq 1. When greater than 0, cannot be combined with `beforeSeq` or `isLatestPage=true`. */
                 sinceSeq?: number;
+                /** @description Return the newest `limit` lines with `seq < beforeSeq`, in ascending order. Cannot be combined with `sinceSeq > 0` or `isLatestPage=true`. */
+                beforeSeq?: number;
+                /** @description When true, return the newest `limit` lines of the call, in ascending order. Cannot be combined with `sinceSeq > 0` or `beforeSeq`. */
+                isLatestPage?: boolean;
                 limit?: number;
             };
             header?: never;

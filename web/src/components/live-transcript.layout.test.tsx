@@ -208,6 +208,8 @@ interface Server {
   all: Record<string, ReturnType<typeof row>[]>
   /** How many of the newest rows the first read returns. */
   tail?: number
+  /** Return an empty page for beforeSeq reads, to test an empty Load earlier. */
+  emptyBefore?: boolean
   state: string
 }
 
@@ -220,12 +222,25 @@ function mount(server: Server, startWith: string | undefined = CALL_ID) {
       const m = url.pathname.match(/\/calls\/([^/]+)\/transcript/)
       if (!m) return json({ items: [] })
       const all = server.all[m[1]] ?? []
+      const isLatest = url.searchParams.get('isLatestPage') === 'true'
+      const beforeParam = url.searchParams.get('beforeSeq')
       const sinceSeq = Number(url.searchParams.get('sinceSeq') ?? 0)
       const limit = Number(url.searchParams.get('limit') ?? 500)
-      // The first read of a call is "what there is now"; a page the reader
-      // asked for is the rows after its sinceSeq.
-      const items = limit === 500 && server.tail ? all.slice(-server.tail) : all.filter((r) => r.seq > sinceSeq).slice(0, limit)
-      return json({ items, nextSinceSeq: 0, isLive: true, state: server.state })
+      let items: ReturnType<typeof row>[]
+      let nextSinceSeq = sinceSeq
+      if (isLatest) {
+        items = all.slice(-(server.tail ?? limit))
+        nextSinceSeq = items.at(-1)?.seq ?? 0
+      } else if (beforeParam !== null) {
+        items = server.emptyBefore ? [] : all.filter((r) => r.seq < Number(beforeParam)).slice(-limit)
+        nextSinceSeq = items.at(-1)?.seq ?? 0
+      } else {
+        items = server.tail && sinceSeq === 0
+          ? all.slice(-server.tail)
+          : all.filter((r) => r.seq > sinceSeq).slice(0, limit)
+        nextSinceSeq = items.at(-1)?.seq ?? sinceSeq
+      }
+      return json({ items, nextSinceSeq, isLive: true, state: server.state })
     }),
   )
 
@@ -532,9 +547,9 @@ describe('the reader uses the keyboard', () => {
 
 describe('Load earlier that prepends nothing', () => {
   panelTest('leaves no stale place behind: the window trimming the top does not unpin the end', async () => {
-    // 450 rows: the hook shows the newest 400 and offers Load earlier, which
-    // finds nothing older to fetch.
-    const { emit } = mount(server(450))
+    // 450 rows: the hook shows the newest 400 and offers Load earlier, and the
+    // server answers with nothing older to prepend.
+    const { emit } = mount(server(450, { emptyBefore: true }))
     await screen.findByText(/#449 /)
     await wheel(-100000)
     scrollerEl().scrollTop = 0
@@ -550,5 +565,74 @@ describe('Load earlier that prepends nothing', () => {
       await expectLastRowInView()
     }
     expect(jumpButton()).toBeNull()
+  })
+})
+
+describe('a 1,200-line call (#472)', () => {
+  panelTest('opens with seq 1200 in view on first paint', async () => {
+    const first = watchFirstAppearance('#1200 ')
+    mount(server(1200))
+    await screen.findByText(/#1200 /)
+    expect(await first, 'seq 1200 on first paint').toBeUndefined()
+    await expectLastRowInView()
+    expect(jumpButton()).toBeNull()
+    expect(screen.getByRole('button', { name: i18n.t('transcript.loadEarlier') })).toBeTruthy()
+  })
+
+  panelTest('Load earlier at 400+ held lines prepends and keeps the reader on their line', async () => {
+    mount(server(1200))
+    await screen.findByText(/#1200 /)
+    expect(rowsIn()).toHaveLength(400)
+
+    await wheel(-100000)
+    scrollerEl().scrollTop = 0
+    await frames(2)
+    const before1 = topRow()
+    ;(await screen.findByRole('button', { name: i18n.t('transcript.loadEarlier') })).click()
+    await screen.findByText(/#401 /)
+    await frames(3)
+    expect(rowsIn()).toHaveLength(800)
+    const kept1 = rowsIn().find((r) => (r.textContent ?? '').startsWith(before1.text))!
+    const delta1 = kept1.getBoundingClientRect().top - scrollerEl().getBoundingClientRect().top - before1.offset
+    expect(Math.abs(delta1), 'reader line moved after first Load earlier').toBeLessThanOrEqual(1)
+
+    // Scroll to the top again and load the remaining 400 lines back to seq 1.
+    await wheel(-100000)
+    scrollerEl().scrollTop = 0
+    await frames(2)
+    const before2 = topRow()
+    ;(await screen.findByRole('button', { name: i18n.t('transcript.loadEarlier') })).click()
+    await screen.findByText(/#1 /)
+    await frames(3)
+    expect(rowsIn()).toHaveLength(1200)
+    expect(screen.queryByRole('button', { name: i18n.t('transcript.loadEarlier') })).toBeNull()
+    const kept2 = rowsIn().find((r) => (r.textContent ?? '').startsWith(before2.text))!
+    const delta2 = kept2.getBoundingClientRect().top - scrollerEl().getBoundingClientRect().top - before2.offset
+    expect(Math.abs(delta2), 'reader line moved after second Load earlier').toBeLessThanOrEqual(1)
+  })
+
+  panelTest('new lines arriving while the reader reads history do not move the viewport', async () => {
+    const { emit } = mount(server(1200))
+    await screen.findByText(/#1200 /)
+
+    await wheel(-100000)
+    scrollerEl().scrollTop = 0
+    await frames(2)
+    ;(await screen.findByRole('button', { name: i18n.t('transcript.loadEarlier') })).click()
+    await screen.findByText(/#401 /)
+    await frames(3)
+    expect(rowsIn()).toHaveLength(800)
+
+    const before = topRow()
+    const top = scrollerEl().scrollTop
+    for (let seq = 1201; seq <= 1210; seq++) {
+      // oxlint-disable-next-line no-await-in-loop
+      await emit(finalEvent(seq, seq % 2 === 0 ? `#${seq} ${ZH_LONG}` : `#${seq} ${EN_LONG}`))
+    }
+    await frames(3)
+    expect(rowsIn()).toHaveLength(810)
+    expect(topRow()).toEqual(before)
+    expect(scrollerEl().scrollTop).toBe(top)
+    expect(jumpButton()).not.toBeNull()
   })
 })

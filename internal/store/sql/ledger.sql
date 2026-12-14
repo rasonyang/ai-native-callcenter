@@ -170,6 +170,17 @@ WHERE call_id = $1 AND seq > $2
 ORDER BY seq
 LIMIT $3;
 
+-- ListTranscriptBefore serves the newest page (max_seq NULL) and backward
+-- paging (max_seq = beforeSeq - 1). Coalescing an open upper bound to INT4_MAX
+-- keeps the predicate an index condition on uq_transcripts_call_id_seq under a
+-- generic plan; the caller reverses the page to ascending seq order.
+-- name: ListTranscriptBefore :many
+SELECT * FROM transcripts
+WHERE call_id = sqlc.arg('call_id')
+  AND seq <= coalesce(sqlc.narg('max_seq')::int, 2147483647)
+ORDER BY seq DESC
+LIMIT sqlc.arg('page_limit');
+
 -- name: InsertRecording :one
 INSERT INTO recordings (id, call_id, backend, bucket, object_key, size_bytes, duration_sec, format)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

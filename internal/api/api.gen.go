@@ -3777,9 +3777,15 @@ type ListCallbacksParams struct {
 
 // GetCallTranscriptParams defines parameters for GetCallTranscript.
 type GetCallTranscriptParams struct {
-	// SinceSeq Return lines after this transcript seq. 0, the default, is the whole call.
+	// SinceSeq Return up to `limit` lines after this transcript seq, in ascending order. 0, the default, starts from seq 1. When greater than 0, cannot be combined with `beforeSeq` or `isLatestPage=true`.
 	SinceSeq *int64 `form:"sinceSeq,omitempty" json:"sinceSeq,omitempty"`
-	Limit    *int   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// BeforeSeq Return the newest `limit` lines with `seq < beforeSeq`, in ascending order. Cannot be combined with `sinceSeq > 0` or `isLatestPage=true`.
+	BeforeSeq *int64 `form:"beforeSeq,omitempty" json:"beforeSeq,omitempty"`
+
+	// IsLatestPage When true, return the newest `limit` lines of the call, in ascending order. Cannot be combined with `sinceSeq > 0` or `beforeSeq`.
+	IsLatestPage *bool `form:"isLatestPage,omitempty" json:"isLatestPage,omitempty"`
+	Limit        *int  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // ListCampaignsParams defines parameters for ListCampaigns.
@@ -6220,6 +6226,32 @@ func (siw *ServerInterfaceWrapper) GetCallTranscript(w http.ResponseWriter, r *h
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sinceSeq"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sinceSeq", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "beforeSeq" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "beforeSeq", r.URL.Query(), &params.BeforeSeq, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "beforeSeq"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "beforeSeq", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "isLatestPage" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "isLatestPage", r.URL.Query(), &params.IsLatestPage, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "isLatestPage"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "isLatestPage", Err: err})
 		}
 		return
 	}

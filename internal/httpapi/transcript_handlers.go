@@ -34,8 +34,28 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 		return
 	}
 
+	hasSince := params.SinceSeq != nil && *params.SinceSeq > 0
+	hasBefore := params.BeforeSeq != nil
+	hasLatest := params.IsLatestPage != nil && *params.IsLatestPage
+
+	modes := 0
+	if hasSince {
+		modes++
+	}
+	if hasBefore {
+		modes++
+	}
+	if hasLatest {
+		modes++
+	}
+	if modes > 1 {
+		writeError(w, http.StatusBadRequest, CodeValidationFailed,
+			"at most one of sinceSeq (> 0), beforeSeq, and isLatestPage may be set", nil)
+		return
+	}
+
 	sinceSeq := 0
-	if params.SinceSeq != nil && *params.SinceSeq > 0 {
+	if hasSince {
 		sinceSeq = int(*params.SinceSeq)
 	}
 	limit := transcriptDefaultLimit
@@ -43,15 +63,26 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 		limit = min(*params.Limit, transcriptMaxLimit)
 	}
 
-	lines, err := s.ledger.ListTranscriptSince(r.Context(), callID, sinceSeq, limit)
+	var (
+		lines []store.TranscriptLine
+		err   error
+	)
+	switch {
+	case hasLatest:
+		lines, err = s.ledger.ListTranscriptBefore(r.Context(), callID, nil, limit)
+	case hasBefore:
+		lines, err = s.ledger.ListTranscriptBefore(r.Context(), callID, params.BeforeSeq, limit)
+	default:
+		lines, err = s.ledger.ListTranscriptSince(r.Context(), callID, sinceSeq, limit)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the transcript", nil)
 		return
 	}
 
-	// The cursor is the last seq actually returned, so a client that asks
-	// again gets what came after it and nothing twice. An empty page leaves
-	// the cursor where the caller had it.
+	// nextSinceSeq is the highest seq returned in items: on a forward (sinceSeq)
+	// page an empty page keeps sinceSeq; on an isLatestPage or beforeSeq page
+	// an empty page reports 0 (sinceSeq is 0 in both modes).
 	next := int64(sinceSeq)
 	items := make([]api.TranscriptLine, 0, len(lines))
 	for _, line := range lines {

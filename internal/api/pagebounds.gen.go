@@ -25,8 +25,9 @@ var QueryBoundsByRoute = map[string]map[string]QueryBound{
 		"offset": {Min: 0, Max: 1000000, HasMin: true, HasMax: true},
 	},
 	"GET /calls/{callId}/transcript": {
-		"limit":    {Min: 1, Max: 1000, HasMin: true, HasMax: true},
-		"sinceSeq": {Min: 0, Max: 0, HasMin: true, HasMax: false},
+		"beforeSeq": {Min: 1, Max: 0, HasMin: true, HasMax: false},
+		"limit":     {Min: 1, Max: 1000, HasMin: true, HasMax: true},
+		"sinceSeq":  {Min: 0, Max: 0, HasMin: true, HasMax: false},
 	},
 	"GET /campaigns": {
 		"limit":  {Min: 0, Max: 200, HasMin: true, HasMax: true},
