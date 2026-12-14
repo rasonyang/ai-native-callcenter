@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
@@ -367,4 +368,67 @@ func TestEverySurfaceAgreesOnWhetherThePhoneIsRegistered(t *testing.T) {
 	if got, _ := f.stream.lastFor(f.wei); got.Type != events.TypeDeviceRegistered {
 		t.Errorf("last event = %s, want DEVICE_REGISTERED", got.Type)
 	}
+}
+
+// A page holding a phone has to know whose phone it is before anybody signs
+// in, and a supervisor never signs in. So presence names the agent's extension
+// either way: the one signed in at, the bound one while nobody is, and none
+// when nothing is bound.
+func TestPresenceNamesTheAgentsExtensionWhetherOrNotTheyAreSignedIn(t *testing.T) {
+	t.Parallel()
+	f := newDeviceFloor(t)
+	drifter := uuid.Must(uuid.NewV7())
+	f.store.profiles[drifter] = agents.Profile{AgentID: drifter, DisplayName: "Dee"}
+
+	str := func(s *string) string {
+		if s == nil {
+			return "null"
+		}
+		return *s
+	}
+	check := func(step string, agentID uuid.UUID, wantState api.AgentState, wantExtension, wantAccount string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		f.srv.GetAgentPresence(w, f.as(agentID, http.MethodGet, "/api/v1/agent/presence", ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", step, w.Code, w.Body)
+		}
+		var got api.Presence
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if got.State != wantState {
+			t.Errorf("%s: state = %s, want %s", step, got.State, wantState)
+		}
+		if _, ok := raw["extensionNumber"]; ok != (wantExtension != "") {
+			t.Errorf("%s: extensionNumber present = %v in %s, want %v", step, ok, w.Body, wantExtension != "")
+		}
+		if wantExtension != "" && str(got.ExtensionNumber) != wantExtension {
+			t.Errorf("%s: extensionNumber = %s, want %s", step, str(got.ExtensionNumber), wantExtension)
+		}
+		if str(got.DeviceAccount) != wantAccount {
+			t.Errorf("%s: deviceAccount = %s, want %s", step, str(got.DeviceAccount), wantAccount)
+		}
+	}
+
+	check("signed out, phone not registered", f.wei, api.AgentStateLOGGEDOUT, "1001", "null")
+	f.svc.ObserveDevice(context.Background(), "1001", agents.SignalRegistered)
+	check("signed out, phone registered", f.wei, api.AgentStateLOGGEDOUT, "1001", "1001")
+	check("signed out, nothing bound", drifter, api.AgentStateLOGGEDOUT, "", "null")
+
+	if w := f.login(f.wei, ``); w.Code != http.StatusOK {
+		t.Fatalf("sign-in: %d %s", w.Code, w.Body)
+	}
+	check("signed in", f.wei, api.AgentStateNOTREADY, "1001", "1001")
+
+	// The API refuses to move a signed-in agent's binding, but a database
+	// edit does not ask it. Signed in, the seat is what presence names.
+	prof := f.store.profiles[f.wei]
+	prof.ExtensionNumber = "1009"
+	f.store.profiles[f.wei] = prof
+	check("signed in, binding moved underneath", f.wei, api.AgentStateNOTREADY, "1001", "1001")
 }

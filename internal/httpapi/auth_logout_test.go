@@ -255,17 +255,22 @@ func TestSecondSessionLogoutSignsAgentOutWhileFirstSessionStaysValid(t *testing.
 	if pres.State != api.AgentStateLOGGEDOUT {
 		t.Errorf("first session presence state = %q, want LOGGED_OUT", pres.State)
 	}
-	if pres.ExtensionNumber != nil && *pres.ExtensionNumber != "" {
-		t.Errorf("first session presence extensionNumber = %q, want empty", *pres.ExtensionNumber)
+	// Signed out, the agent's extension is the bound one: it names whose phone
+	// this is, not a seat.
+	if pres.ExtensionNumber == nil || *pres.ExtensionNumber != ext {
+		t.Errorf("first session presence extensionNumber = %v, want the bound %q", pres.ExtensionNumber, ext)
 	}
 
-	// The durable presence row in PostgreSQL matches.
+	// The durable presence row in PostgreSQL matches, and holds no seat.
 	stored, err := f.st.Agents().LoadPresence(ctx, f.agent.agentID)
 	if err != nil {
 		t.Fatalf("load persisted presence: %v", err)
 	}
 	if stored.CurrentState() != agents.StateLoggedOut {
 		t.Errorf("persisted presence state = %q, want LOGGED_OUT", stored.CurrentState())
+	}
+	if stored.ExtensionNumber != "" {
+		t.Errorf("persisted presence is still signed in at %q", stored.ExtensionNumber)
 	}
 
 	// The queues were told the agent is Logged Out.

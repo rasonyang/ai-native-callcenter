@@ -231,8 +231,7 @@ type MonitorBlock = 'noPhone' | 'phoneUnregistered'
  * the last word on the click.
  *
  * No agent identity (presence is null) is no phone. Neither is an identity
- * with no extension bound to it, which presence cannot tell from a phone
- * that is merely not registered: the server refusing to mint the phone's
+ * with no extension bound to it: the server refusing to mint the phone's
  * session says it (CONFLICT), and the bridge keeps that refusal.
  */
 function useMonitorBlock(): MonitorBlock | undefined {

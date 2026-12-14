@@ -72,13 +72,20 @@ func presenceOf(agentID uuid.UUID, p agents.Presence) api.Presence {
 	return out
 }
 
-// presenceView is presenceOf with the phone answered from the device table.
+// presenceView is presenceOf as the agent reads it: the extension is theirs
+// whether or not they have signed in, and the phone is answered from the
+// device table.
+//
+// The agent's extension is the one signed in at, or the bound one when nobody
+// is. extensionNumber names it either way, so a page knows whose phone it
+// holds before anybody signs in (a supervisor never does); it is absent only
+// when no extension is bound. Whether the agent is signed in is state's to
+// say, not extensionNumber's.
 //
 // The presence copy of IsRegistered is only maintained while the agent is
 // signed in at the extension: a signed-out presence neither learns of a
-// registration nor forgets one. The Presence schema names "this agent's
-// extension", which is the one signed in at, or the bound one when nobody is.
-// Only the signed-out case needs the bound-extension lookup.
+// registration nor forgets one. So the registration is read from the device
+// table, at that same extension.
 func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.Presence) api.Presence {
 	out := presenceOf(agentID, p)
 	if s.cfg.SIPDomain != "" {
@@ -88,6 +95,10 @@ func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.P
 	ext := p.ExtensionNumber
 	if p.IsLoggedOut() || ext == "" {
 		ext = s.agents.BoundExtensionFor(ctx, agentID)
+		out.ExtensionNumber = nil
+		if ext != "" {
+			out.ExtensionNumber = &ext
+		}
 	}
 	out.IsDeviceRegistered, out.DeviceAccount = false, nil
 	if ext == "" {

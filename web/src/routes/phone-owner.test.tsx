@@ -64,14 +64,15 @@ const roster = (): Partial<Backend> => ({
 
 /**
  * A supervisor with an agent identity, the way presence answers for one the
- * shell never signs in: signed out of the queues, no extension number (that
- * is only reported while signed in), and the registration the switch holds.
+ * shell never signs in: signed out of the queues, the extension bound to them
+ * (1001, which is what tells the page whose phone it holds), and the
+ * registration the switch holds for it.
  */
 function supervisorPresence(overrides: Partial<Presence> = {}): Presence {
   return presenceFixture({
     state: 'LOGGED_OUT',
     availability: 'LOGGED_OUT',
-    extensionNumber: undefined,
+    extensionNumber: '1001',
     isDeviceRegistered: false,
     deviceAccount: null,
     ...overrides,
@@ -150,6 +151,34 @@ describe('who has a phone', () => {
     expect(posted(postMessage, 'deprovision')).toHaveLength(0)
   })
 
+  // The extension still holds a provisioned account from whoever used this
+  // browser before. Nobody signs in to say whose phone it is now; presence
+  // names the supervisor's bound extension, and that is what decides it.
+  it('a supervisor whose phone holds somebody else’s account: re-provisioned, still signed out', async () => {
+    const { backend, extension } = renderApp(
+      '/supervisor/agents',
+      { ...roster(), presence: supervisorPresence() },
+      { role: 'SUPERVISOR', extension: { state: { credentialSource: 'PROVISIONED', account: '1002' } } },
+    )
+
+    await waitFor(() => expect(requested(backend, 'POST', '/agent/sip-session')).toHaveLength(1))
+    await waitFor(() => expect(extension!.messagesOfType('provision')).toHaveLength(1))
+    expect(backend.requests.filter((r) => r.path === '/agent/login' || r.path === '/agent/ready')).toEqual([])
+  })
+
+  it('a supervisor whose phone holds their own account: nothing is minted', async () => {
+    const { backend, extension } = renderApp(
+      '/supervisor/agents',
+      { ...roster(), presence: supervisorPresence() },
+      { role: 'SUPERVISOR', extension: { state: { credentialSource: 'PROVISIONED', account: '1001' } } },
+    )
+
+    await waitFor(() => expect(extension!.messagesOfType('hello')).not.toHaveLength(0))
+    await presenceSettled(backend)
+    expect(requested(backend, 'POST', '/agent/sip-session')).toEqual([])
+    expect(extension!.messagesOfType('provision')).toEqual([])
+  })
+
   it('a supervisor with no identity: no phone, and Supervise / Agents says why', async () => {
     ownExtension = installFakeExtension()
     const { backend } = renderApp('/supervisor/agents', roster(), { role: 'SUPERVISOR' })
@@ -199,7 +228,7 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
   it('says no phone is bound when the server refuses to mint one (no extension bound)', async () => {
     const { backend } = renderApp(
       '/supervisor/agents',
-      { ...roster(), presence: supervisorPresence(), sipSession: null },
+      { ...roster(), presence: supervisorPresence({ extensionNumber: undefined }), sipSession: null },
       { role: 'SUPERVISOR', extension: EMPTY_PHONE },
     )
 
