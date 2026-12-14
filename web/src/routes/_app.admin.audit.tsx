@@ -123,7 +123,7 @@ function AuditTrail() {
                 <CellText maxWidth="max-w-96">{row.action}</CellText>
               </Td>
               <Td className="text-muted-foreground">
-                <CellText maxWidth="max-w-48" minWidth="min-w-upto-32">
+                <CellText maxWidth="max-w-52" minWidth="min-w-upto-32 xl:min-w-upto-52">
                   {row.targetKind ? `${row.targetKind} ${shortId(row.targetId)}` : '—'}
                 </CellText>
               </Td>

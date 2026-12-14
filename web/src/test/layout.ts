@@ -200,12 +200,17 @@ export function expectOneLine(ctx: LayoutContext, columns: number[], options: La
 
 /**
  * A phone number reads in full when it is an ordinary one: every cell of the
- * given column whose value is at most 16 characters (E.164 is 16 with its `+`)
- * must show all of it, and a longer one (a hostile 40-digit value) must be the
- * one that is cut.
+ * given column whose value is at most `maxLength` characters (default 16:
+ * E.164 is 16 with its `+`) must show all of it, and a longer one (a hostile
+ * 40-digit value) must be the one that is cut.
  */
-export function expectNumbersRead(ctx: LayoutContext, column: number, options: LayoutOptions = {}) {
+export function expectNumbersRead(
+  ctx: LayoutContext,
+  column: number,
+  options: LayoutOptions & { maxLength?: number } = {},
+) {
   const root = options.within ?? document
+  const maxLength = options.maxLength ?? 16
   const problems: string[] = []
   let sawShort = false
   for (const tr of root.querySelectorAll('tbody tr')) {
@@ -214,7 +219,7 @@ export function expectNumbersRead(ctx: LayoutContext, column: number, options: L
     if (!cell || !span) continue
     const value = (span.textContent ?? '').trim()
     const cut = span.scrollWidth > span.clientWidth + SLOP
-    if (value.length <= 16) {
+    if (value.length <= maxLength) {
       sawShort = true
       if (cut) problems.push(`  "${value}" is cut: needs ${span.scrollWidth}px, has ${span.clientWidth}px`)
     } else {
