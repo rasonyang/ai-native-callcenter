@@ -75,7 +75,13 @@ func Fresh(ctx context.Context, st *store.Store, log *slog.Logger) error {
 		{"flows", `DELETE FROM flows WHERE slug = ANY($1)`, []any{flowSlugs}},
 		{"queues", `DELETE FROM queues WHERE name = ANY($1)`, []any{queueNames}},
 		{"accounts", `DELETE FROM users WHERE username = ANY($1)`, []any{usernames}},
-		{"extensions", `DELETE FROM extensions WHERE number = ANY($1)`, []any{extensions}},
+		// After the accounts, a demo number still bound to an agent is
+		// somebody else's phone: an account created later can be handed a
+		// number the seed leaves free (the pool gives out the lowest), and
+		// the seed then binds nobody to it. Kept, so that one phone in use
+		// does not refuse the whole statement and keep every demo phone.
+		{"extensions", `DELETE FROM extensions e WHERE e.number = ANY($1)
+			AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.default_extension_id = e.id)`, []any{extensions}},
 	}
 
 	var removed int64

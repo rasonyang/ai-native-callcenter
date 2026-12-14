@@ -241,20 +241,20 @@ Pass:
 
 ### 7. Supervisor monitor on the live call
 
-The demo's `supervisor` account has no phone, and monitoring rings the
-supervisor's own phone. Before this step, as `admin`, create an extension for
-the supervisor and give `supervisor` an agent identity bound to it (the
-administration screens, or `POST /api/v1/extensions` and
-`POST /api/v1/agents` with `userId`, `callcenterName` and
-`defaultExtensionId`). Sign in as `supervisor` in a separate Chrome profile
-with web-sip-phone installed and `<ip>` allowed, and press **Sign in** on the
-phone bar.
+Monitoring rings the supervisor's own phone, and the demo's `supervisor`
+account has one: extension `1003`, bound to the account and staffed in no
+queue. Sign in as `supervisor` in a separate Chrome profile with
+web-sip-phone installed and `<ip>` allowed, and allow the microphone. The page
+registers the phone by itself. The supervisor does not sign in to take calls,
+so no queue call is ever offered to that phone.
 
-Place the call of step 6 again. While wei and amy talk, the supervisor opens
-the live call and starts monitoring amy's leg in LISTEN mode, then WHISPER.
+Place the call of step 6 again. While wei and amy talk, the supervisor starts
+monitoring amy from **Supervise** / **Agents** in LISTEN mode, then WHISPER.
 
 Pass:
 
+- Before the call, `fs 'sofia status profile internal reg'` lists the
+  supervisor's extension (`1003`) as `Registered`.
 - LISTEN: the supervisor's phone rings and answers, the supervisor hears both
   wei and amy, and neither hears the supervisor.
 - WHISPER: amy hears the supervisor; wei does not.

@@ -150,8 +150,10 @@ func demoNumbers() []demoNumber {
 
 // demoPeople is the cast of the demo: one account per role that a visitor
 // needs, plus the agents who make the wallboard worth looking at. An account
-// with no extension is not an agent and gets no presence — the administrator
-// and the supervisor watch.
+// with an extension gets an agent identity bound to that phone; one with a
+// queue is also staffed on it. The administrator has neither. The supervisor
+// has a phone and no queue: the phone is what they listen in, whisper and
+// barge from, and with no tier no queue ever offers it a call.
 //
 // The usernames are the roles, because the first thing anybody does with this
 // dataset is sign in as each of them in turn (owner directive 2026-08-19).
@@ -159,7 +161,7 @@ var demoPeople = []struct {
 	username, display, role, ext, queue string
 }{
 	{"admin", "Ada Ops", "ADMIN", "", ""},
-	{"supervisor", "Sam Reyes", "SUPERVISOR", "", ""},
+	{"supervisor", "Sam Reyes", "SUPERVISOR", "1003", ""},
 	{"wei", "Wei Chen", "AGENT", "1001", "support-en"},
 	{"amy", "Amy Zhang", "AGENT", "1000", "support-en"},
 	{"ben", "Ben Liu", "AGENT", "1002", "support-zh"},
@@ -351,7 +353,9 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 		//
 		// Only a binding that is missing is filled in, and only with a phone
 		// nobody else holds: existing data wins here as everywhere in the
-		// seeder, and the database refuses two agents on one extension.
+		// seeder, and the database refuses two agents on one extension. An
+		// identity left without a phone that way is given one from the
+		// extension pool by the repair that runs after the seed at startup.
 		if _, err := st.Pool.Exec(ctx, `
 			UPDATE agents a
 			SET default_extension_id = e.id
@@ -388,7 +392,8 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 	// leaves an agent who cannot take a call".
 	//
 	// The switch learns of it when the agent signs in (presence reconciles
-	// tiers), so this is a database fact only.
+	// tiers), so this is a database fact only. The supervisor staffs nothing
+	// on purpose, so a phone with no queue is skipped here.
 	for i, p := range demoPeople {
 		if p.queue == "" {
 			continue
@@ -404,11 +409,16 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 		}
 	}
 
-	// The history references whatever actually exists, seeded or prior.
+	// The history references whatever actually exists, seeded or prior, but
+	// only agents who staff a queue: the history is queue calls, the calls
+	// those agents place and their shifts. An identity in no queue, like the
+	// supervisor's, would otherwise answer queue calls in the history that no
+	// queue could have offered it.
 	var agents []AgentRef
 	rows, err := st.Pool.Query(ctx, `
 		SELECT a.id, COALESCE(e.number, '') FROM agents a
 		LEFT JOIN extensions e ON e.id = a.default_extension_id
+		WHERE EXISTS (SELECT 1 FROM queue_agents qa WHERE qa.agent_id = a.id)
 		ORDER BY a.created_at LIMIT 8`)
 	if err != nil {
 		return nil, nil, err
