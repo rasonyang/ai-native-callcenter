@@ -3,7 +3,7 @@ import { describe } from 'vitest'
 import type { AuditEntry } from '@/lib/ledger'
 import { renderApp, waitForRows } from '@/test/app'
 import { asciiRun, chineseRun, digits, longUrl, mixedNote, nestedJson } from '@/test/hostile'
-import { expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
+import { expectLayout, expectNumbersRead, layoutTest, restoreLanguage } from '@/test/layout'
 
 /**
  * The audit trail. The contract bounds none of its text fields: the actor's
@@ -43,21 +43,40 @@ restoreLanguage()
 
 describe('audit trail with ordinary entries', () => {
   // The control: typical routes, a short request body, an IPv4 address, an
-  // account whose name was deleted (its id shows instead).
+  // account whose name was deleted (its id shows instead), a no-target row, and
+  // number-keyed targets that must read in full at the 1280px design width (#828).
   layoutTest('audit (ordinary data)', async (ctx) => {
     render([
       entry(1),
       entry(2, { actorUsername: undefined, action: 'POST /api/v1/users', targetKind: 'user', detail: { request: '{"username":"wei"}' } }),
       entry(3, { action: 'DELETE /api/v1/queues/{queueId}', detail: {} }),
+      entry(4, { action: 'POST /api/v1/auth/logout', targetKind: '', targetId: '', detail: {} }),
+      entry(5, {
+        action: 'POST /api/v1/dnc-numbers',
+        targetKind: 'dncNumber',
+        targetId: '+8613800138000',
+        detail: { request: '{"number":"138-0013-8000","reason":"Customer opt-out"}' },
+      }),
+      entry(6, {
+        action: 'POST /api/v1/test-numbers',
+        targetKind: 'testNumber',
+        targetId: '+862161234567',
+        detail: { request: '{"number":"021-6123-4567","note":"QA line"}' },
+      }),
     ], 130)
-    await waitForRows(3)
+    await waitForRows(6)
     await expectLayout(ctx)
+    if (ctx.viewport.width >= 1280) {
+      expectNumbersRead(ctx, 3, { maxLength: 27 })
+    }
   })
 })
 
 describe('audit trail with the longest real values', () => {
-  // The longest templated route the API has, an IPv6 address and an e-mail
-  // as the account name: nothing hostile, only the widest honest row.
+  // The longest templated route the API has, an IPv6 address, an e-mail as the
+  // account name and a number-keyed target: nothing hostile, only the widest
+  // honest rows. At 1024px the card still fits without scrolling; at 1280px
+  // the number target reads in full.
   layoutTest('audit (longest ordinary values)', async (ctx) => {
     render([
       entry(1, {
@@ -66,16 +85,25 @@ describe('audit trail with the longest real values', () => {
         targetKind: 'campaign',
         ip: '2001:0db8:85a3:0000:0000:8a2e:0370:7334',
       }),
-      entry(2, { action: 'PATCH /api/v1/campaigns/{campaignId}', targetKind: 'campaign' }),
+      entry(2, {
+        action: 'DELETE /api/v1/dnc-numbers/{number}',
+        targetKind: 'dncNumber',
+        targetId: '+8613800138000',
+        detail: {},
+      }),
     ])
     await waitForRows(2)
     await expectLayout(ctx)
+    if (ctx.viewport.width >= 1280) {
+      expectNumbersRead(ctx, 3, { maxLength: 27 })
+    }
   })
 })
 
 describe('audit trail with a long request body', () => {
   // A stored request is shown on one line and cut by the cell (CellText), so
-  // the cell is contained and gives way when the table has no room for it.
+  // the cell is contained and gives way when the table has no room for it,
+  // leaving a number-keyed target readable in full at 1280px (#828).
   layoutTest('audit (long request body)', async (ctx) => {
     render([
       entry(1, {
@@ -83,9 +111,24 @@ describe('audit trail with a long request body', () => {
           request: JSON.stringify({ contacts: Array.from({ length: 40 }, (_, i) => ({ number: `1380000${i}` })) }),
         },
       }),
+      entry(2, {
+        action: 'DELETE /api/v1/dnc-numbers/{number}',
+        targetKind: 'dncNumber',
+        targetId: '+8613800138000',
+        detail: {},
+      }),
+      entry(3, {
+        action: 'POST /api/v1/test-numbers',
+        targetKind: 'testNumber',
+        targetId: '+8613800138000',
+        detail: { request: '{"number":"138-0013-8000"}' },
+      }),
     ])
-    await waitForRows(1)
+    await waitForRows(3)
     await expectLayout(ctx)
+    if (ctx.viewport.width >= 1280) {
+      expectNumbersRead(ctx, 3, { maxLength: 27 })
+    }
   })
 })
 
