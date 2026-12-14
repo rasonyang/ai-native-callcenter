@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type auditRow struct {
 	targetKind string
 	targetID   string
 	detail     map[string]any
+	ip         string
 }
 
 type fakeAuditor struct {
@@ -41,10 +43,10 @@ type fakeAuditor struct {
 }
 
 func (f *fakeAuditor) Audit(_ context.Context, who store.AuditSubject,
-	action, targetKind, targetID string, detail map[string]any, _ string) error {
+	action, targetKind, targetID string, detail map[string]any, ip string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rows = append(f.rows, auditRow{who.ActorID, who, action, targetKind, targetID, detail})
+	f.rows = append(f.rows, auditRow{who.ActorID, who, action, targetKind, targetID, detail, ip})
 	return nil
 }
 
@@ -56,8 +58,8 @@ func (f *fakeAuditor) all() []auditRow {
 
 // trailServer builds a router shaped like the real one — auditTrail wrapping a
 // route tree — with a fixed identity standing in for the session.
-func trailServer(auditor *fakeAuditor, identity auth.Identity) http.Handler {
-	s := &Server{auditor: auditor}
+func trailServer(auditor *fakeAuditor, identity auth.Identity, trusted ...netip.Prefix) http.Handler {
+	s := &Server{auditor: auditor, trustedProxies: trusted}
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -110,6 +112,31 @@ func TestAuditTrail(t *testing.T) {
 		}
 		if request, _ := row.detail["request"].(string); !strings.Contains(request, "agentId") {
 			t.Errorf("detail lost the request body: %v", row.detail)
+		}
+	})
+
+	// The row says where the action came from, and behind a trusted proxy
+	// that is the client the proxy names, not the proxy (#918).
+	t.Run("the row carries the client address", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			trusted []netip.Prefix
+			want    string
+		}{
+			{"with no trusted proxy, the peer", nil, "127.0.0.1"},
+			{"behind a trusted proxy, the client it names",
+				[]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, "203.0.113.9"},
+		} {
+			auditor := &fakeAuditor{}
+			server := trailServer(auditor, identity, tt.trusted...)
+			req := httptest.NewRequest(http.MethodPost,
+				"/api/v1/queues/"+uuid.Must(uuid.NewV7()).String()+"/agents", strings.NewReader(`{}`))
+			req.RemoteAddr = "127.0.0.1:40000"
+			req.Header.Set("X-Forwarded-For", "203.0.113.9")
+			server.ServeHTTP(httptest.NewRecorder(), req)
+			if rows := auditor.all(); len(rows) != 1 || rows[0].ip != tt.want {
+				t.Errorf("%s: rows = %+v, want one with ip %s", tt.name, rows, tt.want)
+			}
 		}
 	})
 

@@ -214,6 +214,10 @@ phone all accept it:
 SIP_WSS_URL=wss://cc.example.com/sip
 ```
 
+Caddy's `X-Forwarded-For` reaches the application too. It records the
+browser's address in sign-ins and audit rows only from a peer named in
+`AICC_TRUSTED_PROXIES` ([production checklist](production-checklist.md)).
+
 (The installer's closing message hints `wss://<name>:<port>/`; a URL with a
 path is accepted as well.) To check the proxy, ask for the upgrade by hand; a
 `101 Switching Protocols` means it reached FreeSBC:

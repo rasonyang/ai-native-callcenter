@@ -587,6 +587,15 @@ func TestValidate(t *testing.T) {
 			wantErr: "AICC_BOT_ALLOWED_PEERS",
 		},
 		{
+			// The same rule for the proxies: one left out would record its
+			// own address for every sign-in through it.
+			name: "bad trusted proxies",
+			cfg: Config{Env: "dev", DatabaseURL: "x", DatabaseMaxConns: 1, SessionTTL: time.Hour,
+				ExtensionRange: "1000-1999", QueueRange: "7000-7999",
+				TrustedProxies: "127.0.0.1, proxy.local"},
+			wantErr: "AICC_TRUSTED_PROXIES",
+		},
+		{
 			// A bare "*" would open the whole public internet to every flow
 			// author, which is the opposite of an allowlist.
 			name: "tool allowed hosts with a bare wildcard",
@@ -840,5 +849,39 @@ func TestEchoSuppressionIsOffByDefault(t *testing.T) {
 	t.Setenv("AICC_BOT_ECHO_SUPPRESS", "maybe")
 	if c, err = Load(); err != nil || c.IsBotEchoSuppressionEnabled {
 		t.Fatalf("unparsable: on %v, err %v", c.IsBotEchoSuppressionEnabled, err)
+	}
+}
+
+// AICC_TRUSTED_PROXIES is off unless set, is listed in the registry with its
+// empty default, and reads the same list form as AICC_BOT_ALLOWED_PEERS.
+func TestTrustedProxies(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefixes, err := c.TrustedProxyPrefixes(); err != nil || len(prefixes) != 0 {
+		t.Errorf("default TrustedProxyPrefixes() = %v, %v, want none", prefixes, err)
+	}
+	raw, err := os.ReadFile("../../.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\n#AICC_TRUSTED_PROXIES=\n") {
+		t.Error(".env.example does not list AICC_TRUSTED_PROXIES= with its empty default")
+	}
+
+	t.Setenv("AICC_TRUSTED_PROXIES", "127.0.0.1, 10.130.0.0/24")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes, err := c.TrustedProxyPrefixes()
+	if err != nil || len(prefixes) != 2 || prefixes[0].String() != "127.0.0.1/32" || prefixes[1].String() != "10.130.0.0/24" {
+		t.Errorf("TrustedProxyPrefixes() = %v, %v, want [127.0.0.1/32 10.130.0.0/24]", prefixes, err)
+	}
+
+	t.Setenv("AICC_TRUSTED_PROXIES", "127.0.0.1, proxy.local")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AICC_TRUSTED_PROXIES") {
+		t.Errorf("a list that does not parse: %v", err)
 	}
 }

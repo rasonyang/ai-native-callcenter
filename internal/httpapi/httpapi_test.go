@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"testing"
 
@@ -170,18 +171,55 @@ func TestParseTypes(t *testing.T) {
 
 func TestClientIP(t *testing.T) {
 	t.Parallel()
+	trusted := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("10.130.0.0/24"),
+		netip.MustParsePrefix("fd00::/8"),
+	}
 	tests := []struct {
-		remote string
-		want   string
+		name    string
+		remote  string
+		xff     []string // X-Forwarded-For lines, in order; nil sends none
+		trusted []netip.Prefix
+		want    string
 	}{
-		{"192.168.1.5:51234", "192.168.1.5"},
-		{"[::1]:8080", "::1"},
+		{name: "v4 peer", remote: "192.168.1.5:51234", want: "192.168.1.5"},
+		{name: "v6 peer", remote: "[::1]:8080", want: "::1"},
+		{name: "no trusted proxies: the header is not read",
+			remote: "127.0.0.1:40000", xff: []string{"203.0.113.9"}, want: "127.0.0.1"},
+		{name: "a trusted peer names the client",
+			remote: "127.0.0.1:40000", xff: []string{"203.0.113.9"}, trusted: trusted, want: "203.0.113.9"},
+		{name: "trusted hops are skipped from the right",
+			remote: "127.0.0.1:40000", xff: []string{"203.0.113.9, 10.130.0.4"}, trusted: trusted, want: "203.0.113.9"},
+		{name: "what the client wrote left of its address is not read",
+			remote: "127.0.0.1:40000", xff: []string{"198.51.100.1, not-an-ip, 203.0.113.9"}, trusted: trusted,
+			want: "203.0.113.9"},
+		{name: "several header lines are one list",
+			remote: "127.0.0.1:40000", xff: []string{"198.51.100.1", "203.0.113.9, 10.130.0.4"}, trusted: trusted,
+			want: "203.0.113.9"},
+		{name: "a peer that is not trusted is recorded whatever the header says",
+			remote: "192.0.2.7:40000", xff: []string{"203.0.113.9"}, trusted: trusted, want: "192.0.2.7"},
+		{name: "a trusted peer with no header is the client",
+			remote: "127.0.0.1:40000", trusted: trusted, want: "127.0.0.1"},
+		{name: "a header that does not parse gives the peer",
+			remote: "127.0.0.1:40000", xff: []string{"203.0.113.9:4711"}, trusted: trusted, want: "127.0.0.1"},
+		{name: "an empty entry gives the peer",
+			remote: "127.0.0.1:40000", xff: []string{"203.0.113.9, "}, trusted: trusted, want: "127.0.0.1"},
+		{name: "every hop trusted: the left-most is the furthest known",
+			remote: "127.0.0.1:40000", xff: []string{"10.130.0.9, 10.130.0.4"}, trusted: trusted, want: "10.130.0.9"},
+		{name: "a v6 proxy naming a mapped v4 client",
+			remote: "[fd00::2]:40000", xff: []string{"::ffff:203.0.113.9"}, trusted: trusted, want: "203.0.113.9"},
+		{name: "a link-local client is recorded without its zone",
+			remote: "127.0.0.1:40000", xff: []string{"fe80::1%eth0"}, trusted: trusted, want: "fe80::1"},
 	}
 	for _, tt := range tests {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = tt.remote
-		if got := clientIP(r); got != tt.want {
-			t.Errorf("clientIP(%q) = %q, want %q", tt.remote, got, tt.want)
+		for _, v := range tt.xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		if got := clientIP(r, tt.trusted); got != tt.want {
+			t.Errorf("%s: clientIP(%q, X-Forwarded-For %q) = %q, want %q", tt.name, tt.remote, tt.xff, got, tt.want)
 		}
 	}
 }

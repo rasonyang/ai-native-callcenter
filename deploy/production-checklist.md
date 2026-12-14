@@ -18,6 +18,11 @@ faces anyone.
       Turn response buffering **off** and set a read timeout longer than a quiet
       stream: with buffering, Server-Sent Events arrive in batches; with a short
       timeout, browsers reconnect endlessly.
+- [ ] Set `AICC_TRUSTED_PROXIES` to the address the proxy reaches the
+      application from, and have the proxy send `X-Forwarded-For`. Without it,
+      every sign-in and audit row records the proxy's address instead of the
+      browser's. The address to name is the one those rows hold today: sign
+      in once through the proxy and read it in the audit log.
 - [ ] Set `SIP_WSS_URL` to a `wss://` endpoint once the interface is on TLS. An
       `https://` page cannot open a plain `ws://` socket, so the agent's phone
       would never register. The default is `ws://`.
