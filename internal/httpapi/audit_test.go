@@ -309,6 +309,7 @@ func (stubCalls) EndCall(context.Context, uuid.UUID) error             { return 
 func (stubCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, string, string) error {
 	return nil
 }
+func (stubCalls) EndMonitoring(context.Context, string) {}
 func (stubCalls) SendDTMF(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return nil
 }

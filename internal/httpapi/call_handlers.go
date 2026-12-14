@@ -35,6 +35,10 @@ type CallService interface {
 	// one of the api.MonitorMode modes. ErrNoAgentLeg when the agent is not
 	// on the call.
 	Monitor(ctx context.Context, callID, agentID uuid.UUID, supervisorExtension, mode string) error
+	// EndMonitoring hangs up the monitoring leg at a phone, if one is up: a
+	// person signing out stops listening. It touches no call the phone is a
+	// party to, and logs its own failures.
+	EndMonitoring(ctx context.Context, extension string)
 	SendDTMF(ctx context.Context, callID, agentID uuid.UUID, digits string) error
 	CallsForAgent(agentID uuid.UUID) []telephony.Snapshot
 	AllCalls() []telephony.Snapshot
@@ -507,12 +511,7 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		writeError(w, http.StatusConflict, CodeConflict, "you cannot monitor your own call", nil)
 		return
 	}
-	// Where they are signed in beats where they are configured: a supervisor
-	// who took a seat on the floor is at that seat.
-	extension := s.agents.Presence(supervisorID).ExtensionNumber
-	if extension == "" {
-		extension = s.agents.BoundExtensionFor(r.Context(), supervisorID)
-	}
+	extension := s.monitoringPhoneOf(r.Context(), supervisorID)
 	if extension == "" {
 		writeError(w, http.StatusConflict, CodeConflict,
 			"this account has no phone; bind one to it first", nil)
@@ -528,6 +527,18 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		return
 	}
 	s.callResult(w, r, callID, err)
+}
+
+// monitoringPhoneOf is the phone a person listens in from, and so the one
+// their sign-out ends a monitoring leg at: where they are signed in beats
+// where they are configured, because a supervisor who took a seat on the floor
+// is at that seat. Empty when they are signed in nowhere and no phone is bound
+// to them.
+func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) string {
+	if extension := s.agents.Presence(agentID).ExtensionNumber; extension != "" {
+		return extension
+	}
+	return s.agents.BoundExtensionFor(ctx, agentID)
 }
 
 // callOp runs one call operation on behalf of the calling agent. The call id

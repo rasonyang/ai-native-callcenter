@@ -48,15 +48,18 @@ export function renderApp(
      * screens. An AGENT gets what production draws around an agent's page: the
      * softphone bar in the top bar, the presence query, and a phone extension
      * that answers, so the setup card does not cover the screen.
+     *
+     * The phone goes with the agent identity, not the role: an AGENT has one
+     * by default, an ADMIN or a SUPERVISOR only when `backend.presence` gives
+     * them one, and then their page has the phone extension too.
      */
     role?: 'ADMIN' | 'AGENT' | 'SUPERVISOR'
-    /** What the agent's stand-in phone reports; the default is a phone that is registered. */
+    /** What the stand-in phone reports; the default is a phone that is registered. */
     extension?: Parameters<typeof installFakeExtension>[0]
   } = {},
 ) {
   const role = options.role ?? 'ADMIN'
   previousExtension?.uninstall()
-  previousExtension = role === 'AGENT' ? installFakeExtension(options.extension) : undefined
   const installed = installBackend({
     session:
       role === 'AGENT'
@@ -64,6 +67,7 @@ export function renderApp(
         : identityFixture({ role, displayName: role === 'ADMIN' ? 'Admin' : 'Supervisor' }),
     ...backend,
   })
+  previousExtension = installed.presence ? installFakeExtension(options.extension) : undefined
   vi.stubGlobal('EventSource', IdleEventSource)
 
   const queryClient = new QueryClient({
@@ -77,7 +81,7 @@ export function renderApp(
     <RouterProvider router={router as unknown as Parameters<typeof RouterProvider>[0]['router']} />,
     { queryClient },
   )
-  return { ...rendered, backend: installed, router }
+  return { ...rendered, backend: installed, router, extension: previousExtension }
 }
 
 /**

@@ -2,11 +2,12 @@ import { useEffect } from 'react'
 import { Outlet, createFileRoute, isRedirect, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
 
 import { InShellProvider, RouteError } from '@/components/route-error'
-import { AppShell } from '@/components/app-shell'
+import { AppShell, type DeviceState } from '@/components/app-shell'
 import { BreadcrumbDetailProvider } from '@/lib/breadcrumb'
 import { PhoneOnboarding } from '@/components/phone-onboarding'
 import { SoftphoneBar } from '@/components/softphone-bar'
 import { usePresence } from '@/lib/agent'
+import type { Presence } from '@/lib/api'
 import { cachedSession, loadSession, useSession } from '@/lib/session'
 import { PhoneBridgeProvider, usePhoneBridgeValue } from '@/lib/phone-bridge'
 import { EventStreamProvider, useEventStream } from '@/lib/use-event-stream'
@@ -16,9 +17,10 @@ import { EventStreamProvider, useEventStream } from '@/lib/use-event-stream'
  * It covers a hand-off, not a stay: the entry route and the sign-in form both
  * prove the session and then navigate straight here, and asking again would
  * put a second round trip in front of the layout and the phone's first hello
- * (#292, #324). A navigation that comes later than that asks, which is how a
- * session that expired or was revoked under an open tab is caught: there is no
- * other place that notices.
+ * (#292, #324). A navigation that comes later than that asks. It is one of
+ * three places a session that expired or was revoked under an open tab is
+ * caught: the layout also asks `/me` every `SESSION_POLL_MS`, and any request
+ * answered 401 `SESSION_EXPIRED` ends the session at once (#218).
  */
 const SESSION_HANDOFF_MS = 3_000
 
@@ -49,16 +51,33 @@ export const Route = createFileRoute('/_app')({
 
 function AppLayout() {
   const { sessionCheckFailure } = Route.useRouteContext()
-  const { data: user } = useSession({ isEnabled: sessionCheckFailure === undefined })
+  // Polled, so a session that ends under an open tab is noticed by a tab
+  // nobody is touching; see `SESSION_POLL_MS`.
+  const { data: user } = useSession({ isEnabled: sessionCheckFailure === undefined, isPolling: true })
   const navigate = useNavigate()
   const { status, listeners } = useEventStream(Boolean(user))
   const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const isAgent = user?.role === 'AGENT'
-  const { data: presence } = usePresence(Boolean(isAgent))
-  // Only an agent has a phone, so only an agent's page talks to the extension
-  // or mints a SIP session. The context is still provided to everyone below,
-  // because signing out goes through it whoever is doing it.
-  const phone = usePhoneBridgeValue(isAgent, presence?.extensionNumber, presence?.sipDomain)
+  // The agent cockpit, which is the agent's workspace on every page. Two
+  // things belong to it and to nothing else, so they share this one
+  // condition: the queues' controls (the softphone bar), and phone setup
+  // blocking the screen until it is done, since nothing in the cockpit works
+  // without a phone. The phone itself does not follow it but presence, below:
+  // a supervisor with an identity has a phone, never signed in to the queues
+  // and never blocked by its setup.
+  const hasCockpit = user?.role === 'AGENT'
+  // Whoever has an agent identity has a phone, whatever their role: presence
+  // answers for them (a supervisor's too, signed in to the queues or not),
+  // and a 403 resolves to null for an account with no identity. Only a phone
+  // owner's page talks to the extension or mints a SIP session. The context
+  // is still provided to everyone below, because signing out goes through it
+  // whoever is doing it.
+  //
+  // It must not flap under a live call. A refetch in flight, or one that
+  // failed, keeps the presence it had; only the session ending (which removes
+  // the query) or a 403 turns the phone off.
+  const { data: presence } = usePresence(Boolean(user))
+  const hasPhone = Boolean(presence)
+  const phone = usePhoneBridgeValue(hasPhone, presence?.extensionNumber, presence?.sipDomain)
 
   // A session that ends under an open page (it expired, it was revoked) is
   // the sign-in page's business; a blank tab tells nobody anything.
@@ -70,13 +89,7 @@ function AppLayout() {
 
   if (!user) return null
 
-  // Only an agent has a phone to be reachable on, and only once signed in.
-  const deviceState =
-    isAgent && presence && presence.state !== 'LOGGED_OUT'
-      ? presence.availability === 'DEVICE_UNREACHABLE'
-        ? ('unreachable' as const)
-        : ('reachable' as const)
-      : undefined
+  const deviceState = deviceStateOf(presence)
 
   return (
     // One EventSource feeds the whole application; this makes its tail and its
@@ -91,7 +104,7 @@ function AppLayout() {
             pathname={pathname}
             deviceState={deviceState}
             // An agent carries their call controls with them on every page.
-            softphone={isAgent ? <SoftphoneBar /> : undefined}
+            softphone={hasCockpit ? <SoftphoneBar /> : undefined}
           >
             <InShellProvider>
               {/* A page below would only fire requests the server is refusing. */}
@@ -103,10 +116,25 @@ function AppLayout() {
             </InShellProvider>
           </AppShell>
         </BreadcrumbDetailProvider>
-        {/* Setup an agent has not finished blocks the cockpit, on whichever
-            page they happen to have opened. */}
-        {isAgent && <PhoneOnboarding />}
+        {/* In the cockpit, phone setup not yet finished blocks the screen on
+            whichever page the agent happens to have opened. Anyone else with
+            a phone gets the card only when they ask for it. */}
+        {hasPhone && <PhoneOnboarding isBlocking={hasCockpit} />}
       </PhoneBridgeProvider>
     </EventStreamProvider>
   )
+}
+
+/**
+ * The avatar's dot: whether this account's phone can be reached, for anyone
+ * with a phone, and nothing for anyone without. Signed in to the queues, it
+ * is the availability the queues see; signed out, it is the registration the
+ * switch holds for the bound extension, which presence reports either way.
+ */
+function deviceStateOf(presence: Presence | null | undefined): DeviceState | undefined {
+  if (!presence) return undefined
+  if (presence.state === 'LOGGED_OUT') {
+    return presence.isDeviceRegistered ? 'reachable' : 'unreachable'
+  }
+  return presence.availability === 'DEVICE_UNREACHABLE' ? 'unreachable' : 'reachable'
 }

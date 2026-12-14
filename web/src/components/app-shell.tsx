@@ -32,7 +32,8 @@ export function AppShell({
   softphone?: ReactNode
   /**
    * Whether this account's phone is reachable, shown as a dot on the avatar.
-   * Only an agent has a phone, so it is absent for everyone else.
+   * Only an account with an agent identity has a phone, whatever its role, so
+   * it is absent for everyone else.
    */
   deviceState?: DeviceState
   children: ReactNode

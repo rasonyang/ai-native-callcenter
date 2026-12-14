@@ -30,7 +30,11 @@ export const AVAILABILITY_COLOR: Record<Availability, string> = {
  *  them, never by them, so they are not offered here. */
 export const SELECTABLE_REASONS: NotReadyReason[] = ['BREAK', 'LUNCH', 'TRAINING']
 
-/** The signed-in agent's own presence. Returns null for non-agent accounts. */
+/**
+ * The signed-in account's own presence, or null for an account with no agent
+ * identity. Whether it is null is what decides whether the account has a
+ * phone, whatever its role.
+ */
 export function usePresence(enabled: boolean) {
   return useQuery({
     queryKey: PRESENCE_KEY,
@@ -41,8 +45,8 @@ export function usePresence(enabled: boolean) {
       try {
         return await agentApi.presence()
       } catch (error) {
-        // A supervisor or administrator has no agent identity; that is not an
-        // error, it just means no softphone bar.
+        // An account with no agent identity (an administrator, a supervisor
+        // nobody gave one) is not an error: it just has no phone.
         if (error instanceof ApiError && error.status === 403) return null
         throw error
       }

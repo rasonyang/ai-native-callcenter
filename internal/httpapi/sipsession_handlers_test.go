@@ -199,8 +199,8 @@ func TestAStorageFailureIsReportedAsStorageDown(t *testing.T) {
 	}
 }
 
-// A supervisor is a subject with no agent identity. There is no phone that is
-// theirs to sign in, and the refusal says which fact is missing.
+// A supervisor with no agent identity has no phone that is theirs to
+// register, and the refusal says which fact is missing.
 func TestASupervisorWithNoAgentIdentityIsRefused(t *testing.T) {
 	t.Parallel()
 	phones := &fakeSIPSessions{issued: phoneCredential()}

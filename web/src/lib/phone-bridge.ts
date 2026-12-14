@@ -389,12 +389,14 @@ function readExtensionMessage(event: MessageEvent): ExtensionMessage | null {
 /**
  * The bridge itself, computed once below the session gate.
  *
- * `enabled` is the agent test: only an agent has a phone to provision, and
- * only an agent's session can mint one. `myExtension` is the number that
- * agent is bound to, which is what decides whether the account the phone
- * reports is theirs. `mySipDomain` is this deployment's SIP domain, which
- * decides whether a credential for that account was issued by *this*
- * deployment or by another one the same browser has visited.
+ * `enabled` is the phone test: only an account with an agent identity has a
+ * phone to provision, and only its session can mint one. That is decided by
+ * presence (an account without an identity gets a 403), never by role: a
+ * supervisor with an identity has a phone too, to listen in on. `myExtension`
+ * is the number that account is bound to, which is what decides whether the
+ * account the phone reports is theirs. `mySipDomain` is this deployment's SIP
+ * domain, which decides whether a credential for that account was issued by
+ * *this* deployment or by another one the same browser has visited.
  *
  * The bridge also deprovisions when it stops having a phone: when `enabled`
  * goes from true to false, and when the page that holds it unmounts while

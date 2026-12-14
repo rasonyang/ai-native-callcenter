@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Identity } from '@/lib/api'
 import i18n from '@/lib/i18n'
 import type * as ContactsModule_ from '@/lib/contacts'
+import { SESSION_POLL_MS } from '@/lib/session'
 import { createAppRouter } from '@/router'
 import {
-  cdrFixture, identityFixture, installBackend, presenceFixture, renderWithProviders,
+  CALLER, callFixture, cdrFixture, identityFixture, installBackend, installFakeExtension,
+  presenceFixture, refusal, renderWithProviders, unmountAndSettlePhone, type FakeExtension,
 } from '@/test/harness'
 
 /**
@@ -530,8 +532,9 @@ describe('a /me that fails without a 401', () => {
 
 describe('the layout between pages', () => {
   // The layout takes a user proved a moment ago (the hand-off from `/` or the
-  // sign-in form), and asks again on any navigation after that: it is the only
-  // place a session that ended under an open tab is noticed.
+  // sign-in form), and asks again on any navigation after that: one of the
+  // places a session that ended under an open tab is noticed (the others are
+  // below, in "a session that ends under an open tab").
   it('asks /me again once the hand-off is over', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const server = installServer(identityFixture())
@@ -564,6 +567,200 @@ describe('the layout between pages', () => {
     expect(await screen.findByLabelText('Password')).toBeVisible()
     expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
     expect(app.shown).not.toContain('/agent/calls')
+    app.stop()
+  })
+})
+
+/** A session that has ended is refused everywhere; `/me` answers from `backend.session`. */
+function revoke(server: ReturnType<typeof installServer>) {
+  server.backend.session = null
+  server.backend.handle = (request) => {
+    if (request.path === '/auth/login') return refusal(401, 'INVALID_CREDENTIALS')
+    if (request.path === '/auth/me') return undefined
+    return refusal(401, 'SESSION_EXPIRED')
+  }
+}
+
+/** How many times the session was set to nobody, from any source. */
+function countSessionEnds(queryClient: QueryClient) {
+  let ends = 0
+  queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === 'updated' &&
+      event.query.queryHash === JSON.stringify(SESSION_KEY) &&
+      event.action.type === 'success' &&
+      event.action.data === null
+    ) {
+      ends++
+    }
+  })
+  return () => ends
+}
+
+/** What the page has said to the phone so far, by kind. */
+const saidTo = (phone: FakeExtension) =>
+  ['hello', 'provision', 'deprovision'].map((type) => phone.messagesOfType(type).length)
+
+/**
+ * A session that ends under an open tab nobody is touching (#218): it expired,
+ * or an administrator revoked it. The tab finds out from the first request the
+ * server refuses with 401 SESSION_EXPIRED, whichever it is, or else from the
+ * layout's poll of `/me`; either way it leaves for the sign-in page and the
+ * phone is deprovisioned, once. A poll that fails any other way has signed
+ * nobody out, and a poll that finds the same user says nothing to the phone:
+ * an agent on a live call keeps it.
+ */
+describe('a session that ends under an open tab', () => {
+  let extension: FakeExtension | undefined
+
+  afterEach(async () => {
+    await unmountAndSettlePhone()
+    extension?.uninstall()
+    extension = undefined
+  })
+
+  /** Alice's cockpit, open on /agent with her phone answering. */
+  async function openCockpit(server: ReturnType<typeof installServer>) {
+    extension = installFakeExtension()
+    const app = renderApp('/')
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/agent'))
+    await app.settled()
+    await waitFor(() => expect(document.querySelector('[data-softphone-bar]')).not.toBeNull())
+    await waitFor(() => expect(extension!.messagesOfType('hello')).not.toHaveLength(0))
+    return { app, meBefore: server.meRequests, phone: extension }
+  }
+
+  it('ends it once on a 401 from any request, and leaves for the sign-in page without the phone', async () => {
+    const server = installServer(identityFixture())
+    const { app, meBefore, phone } = await openCockpit(server)
+    const sessionEnds = countSessionEnds(app.queryClient)
+
+    // Revoked: the server refuses everything this tab asks with the old cookie.
+    revoke(server)
+    // The stream reconnecting resyncs the page: several requests, none of them
+    // `/me`, all refused at once.
+    act(() => liveStream().emit('open'))
+
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+    expect(await screen.findByLabelText('Password')).toBeVisible()
+    await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
+    expect(sessionEnds()).toBe(1)
+    expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+    expect(app.queryClient.getQueryData(THEIR_PRESENCE_KEY)).toBeUndefined()
+
+    // And it stops there: no second end, no second trip to the sign-in page,
+    // no `/me` asked to confirm what the server already said.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+    expect(sessionEnds()).toBe(1)
+    expect(app.shown.filter((path) => path === '/login')).toHaveLength(1)
+    expect(server.meRequests).toBe(meBefore)
+    expect(phone.messagesOfType('deprovision')).toHaveLength(1)
+
+    // A wrong password is a 401 too, and it is the form's to show, not a
+    // session ending.
+    await app.user.type(screen.getByLabelText('Username'), 'alice')
+    await app.user.type(screen.getByLabelText('Password'), 'not-her-password')
+    await app.user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Incorrect username or password.')
+    expect(screen.getByLabelText('Username')).toHaveValue('alice')
+    expect(sessionEnds()).toBe(1)
+    expect(app.shown.filter((path) => path === '/login')).toHaveLength(1)
+    expect(server.meRequests).toBe(meBefore)
+    app.stop()
+  })
+
+  describe('the poll', () => {
+    beforeEach(() => {
+      // Only the intervals: the poll is one, and the clock moves with real
+      // time otherwise, so Testing Library's waits still run.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true })
+    })
+
+    it('notices a session that ended, with nobody touching the tab', async () => {
+      const server = installServer(identityFixture())
+      const { app, meBefore, phone } = await openCockpit(server)
+
+      revoke(server)
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+
+      await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+      expect(await screen.findByLabelText('Password')).toBeVisible()
+      expect(server.meRequests).toBe(meBefore + 1)
+      await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+      expect(app.queryClient.getQueryData(THEIR_PRESENCE_KEY)).toBeUndefined()
+      app.stop()
+    })
+
+    it.each([
+      ['a 503', 'UNAVAILABLE'],
+      ['a 502 with an HTML body', 'BAD_GATEWAY_HTML'],
+      ['a network error', 'UNREACHABLE'],
+    ] as const)('keeps the user, the shell and the phone when it fails with %s', async (_label, answer) => {
+      const server = installServer(identityFixture())
+      const { app, meBefore, phone } = await openCockpit(server)
+      const bar = document.querySelector('[data-softphone-bar]')
+      const said = saidTo(phone)
+
+      server.me = answer
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+      await waitFor(() => expect(server.meRequests).toBe(meBefore + 1))
+      // A failure does not stop the polling: the next one asks again.
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+      await waitFor(() => expect(server.meRequests).toBe(meBefore + 2))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+
+      expect(app.router.state.location.pathname).toBe('/agent')
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toMatchObject({ username: 'alice' })
+      expect(document.querySelector('[data-softphone-bar]')).toBe(bar)
+      expect(saidTo(phone)).toEqual(said)
+      expect(phone.messagesOfType('deprovision')).toEqual([])
+      expect(app.sawSignInForm()).toBe(false)
+      app.stop()
+    })
+
+    it('says nothing to the phone when it finds the same user, so a live call keeps it', async () => {
+      const server = installServer(identityFixture())
+      server.backend.calls = [callFixture('TALKING')]
+      const { app, meBefore, phone } = await openCockpit(server)
+      await waitFor(() => expect(screen.getAllByText(CALLER)).not.toHaveLength(0))
+      const said = saidTo(phone)
+
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+      await waitFor(() => expect(server.meRequests).toBe(meBefore + 1))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+
+      expect(saidTo(phone)).toEqual(said)
+      expect(app.router.state.location.pathname).toBe('/agent')
+      expect(screen.getAllByText(CALLER)).not.toHaveLength(0)
+      app.stop()
+    })
+  })
+
+  // The phone follows presence, so presence that cannot be read for a moment
+  // must not take it away from under a call.
+  it.each([
+    ['fails with a 500', () => refusal(500, 'INTERNAL')],
+    ['fails to reach the server', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['has not answered yet', () => new Promise<never>(() => {})],
+  ] as const)('keeps the phone when a presence refetch %s', async (_label, failure) => {
+    const server = installServer(identityFixture())
+    const { app, phone } = await openCockpit(server)
+    const bar = document.querySelector('[data-softphone-bar]')
+    const presenceReads = () =>
+      server.backend.requests.filter((request) => request.path === '/agent/presence').length
+    const readsBefore = presenceReads()
+    const said = saidTo(phone)
+
+    server.backend.handle = (request) => (request.path === '/agent/presence' ? failure() : undefined)
+    act(() => void app.queryClient.invalidateQueries({ queryKey: THEIR_PRESENCE_KEY }))
+    await waitFor(() => expect(presenceReads()).toBe(readsBefore + 1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+
+    expect(saidTo(phone)).toEqual(said)
+    expect(phone.messagesOfType('deprovision')).toEqual([])
+    expect(document.querySelector('[data-softphone-bar]')).toBe(bar)
+    expect(document.querySelector('[title="Phone registered"]')).not.toBeNull()
     app.stop()
   })
 })

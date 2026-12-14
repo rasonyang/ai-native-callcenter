@@ -92,7 +92,9 @@ func TestASeededAgentCanBeReachedByACall(t *testing.T) {
 	ctx := context.Background()
 
 	for _, p := range demoPeople {
-		if p.ext == "" {
+		// The supervisor has a phone and works no queue on purpose; their
+		// own test is below.
+		if p.ext == "" || p.queue == "" {
 			continue
 		}
 		t.Run(p.username, func(t *testing.T) {
@@ -142,6 +144,167 @@ func TestASeededAgentCanBeReachedByACall(t *testing.T) {
 				t.Errorf("%q staffs %v, want %s", p.username, names, p.queue)
 			}
 		})
+	}
+}
+
+// The supervisor listens in from a phone of their own, so the demo gives them
+// one: an agent identity bound to 1003. They staff no queue, so no queue call
+// is ever offered to that phone, and the history does not pretend otherwise:
+// it has them take no call, place none and work no shift.
+func TestTheSeededSupervisorHasAPhoneAndNoQueue(t *testing.T) {
+	st := seededStore(t)
+	seedDemo(t, st)
+	ctx := context.Background()
+
+	agentID := boundSupervisor(t, st)
+	queues, err := st.Queries.ListQueuesForAgent(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queues) != 0 {
+		t.Errorf("the supervisor staffs %d queue(s), want none: a tier is what makes a queue offer a call", len(queues))
+	}
+
+	for what, query := range map[string]string{
+		"calls":        `SELECT count(*) FROM cdrs WHERE primary_agent_id = $1 OR $1 = ANY(agent_ids)`,
+		"queue events": `SELECT count(*) FROM queue_events WHERE agent_id = $1`,
+		"shifts":       `SELECT count(*) FROM agent_state_logs WHERE agent_id = $1`,
+	} {
+		var n int
+		if err := st.Pool.QueryRow(ctx, query, agentID).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", what, err)
+		}
+		if n != 0 {
+			t.Errorf("the history gives the supervisor %d %s; they take no queue call and never sign in", n, what)
+		}
+	}
+}
+
+// boundSupervisor is the supervisor's agent identity, which must be bound to
+// extension 1003.
+func boundSupervisor(t *testing.T, st *store.Store) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	user, err := st.Queries.GetUserByUsername(ctx, "supervisor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Queries.GetAgentByUserID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("the supervisor has no agent identity, so no phone to listen in from: %v", err)
+	}
+	if agent.DefaultExtensionID == nil {
+		t.Fatal("the supervisor's identity is bound to no extension")
+	}
+	ext, err := st.Queries.GetExtension(ctx, *agent.DefaultExtensionID)
+	if err != nil {
+		t.Fatalf("the bound extension does not exist: %v", err)
+	}
+	if ext.Number != "1003" {
+		t.Errorf("the supervisor is bound to extension %s, want 1003", ext.Number)
+	}
+	return agent.ID
+}
+
+// A database seeded before the supervisor had a phone holds the account and
+// nothing else. Seeding it again adds the identity and the phone, and leaves
+// the account as the operator has it.
+func TestSeedingAnOlderDemoGivesTheSupervisorAPhone(t *testing.T) {
+	st := seededStore(t)
+	seedDemo(t, st)
+	ctx := context.Background()
+
+	// The older shape: the account, no identity, no extension 1003.
+	user, err := st.Queries.GetUserByUsername(ctx, "supervisor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `DELETE FROM agents WHERE user_id = $1`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `DELETE FROM extensions WHERE number = '1003'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.NewService(st.Queries, time.Hour).SetPassword(ctx, user.ID, "the-operators-own"); err != nil {
+		t.Fatal(err)
+	}
+
+	seedDemo(t, st)
+
+	boundSupervisor(t, st)
+	user, err = st.Queries.GetUserByUsername(ctx, "supervisor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := auth.VerifyPassword("the-operators-own", user.PasswordHash); err != nil || !ok {
+		t.Errorf("the seed replaced the supervisor's password (ok=%v err=%v)", ok, err)
+	}
+	if string(user.Role) != "SUPERVISOR" {
+		t.Errorf("role = %s, want SUPERVISOR", user.Role)
+	}
+}
+
+// 1003 is the lowest number an older demo left free, so it is the one the
+// extension pool hands the next account anybody creates. That phone stays its
+// owner's: the seed binds the supervisor to nothing rather than fail, and the
+// reset keeps it while removing every demo phone around it.
+func TestADemoNumberSomebodyElseHoldsStaysTheirs(t *testing.T) {
+	st := seededStore(t)
+	ctx := context.Background()
+
+	var carolExt uuid.UUID
+	if err := st.Pool.QueryRow(ctx, `
+		INSERT INTO extensions (id, number, password, display_name)
+		VALUES ($1, '1003', 'x', 'Carol') RETURNING id`, uuid.Must(uuid.NewV7())).
+		Scan(&carolExt); err != nil {
+		t.Fatal(err)
+	}
+	carol := uuid.Must(uuid.NewV7())
+	if _, err := st.Pool.Exec(ctx, `
+		INSERT INTO users (id, username, password_hash, display_name, role)
+		VALUES ($1, 'carol', 'x', 'Carol', 'AGENT')`, carol); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `
+		INSERT INTO agents (id, user_id, callcenter_name, default_extension_id)
+		VALUES ($1, $2, 'agent-carol', $3)`, uuid.Must(uuid.NewV7()), carol, carolExt); err != nil {
+		t.Fatal(err)
+	}
+
+	seedDemo(t, st)
+
+	user, err := st.Queries.GetUserByUsername(ctx, "supervisor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Queries.GetAgentByUserID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("the supervisor has no agent identity: %v", err)
+	}
+	if agent.DefaultExtensionID != nil {
+		t.Errorf("the supervisor was bound to %v, a phone somebody else holds", *agent.DefaultExtensionID)
+	}
+
+	if err := Fresh(ctx, st, quietLog()); err != nil {
+		t.Fatalf("Fresh() error = %v", err)
+	}
+
+	var demoPhones int
+	if err := st.Pool.QueryRow(ctx, `
+		SELECT count(*) FROM extensions WHERE number IN ('1000', '1001', '1002')`).Scan(&demoPhones); err != nil {
+		t.Fatal(err)
+	}
+	if demoPhones != 0 {
+		t.Errorf("%d demo phones survived the reset because one demo number is in use", demoPhones)
+	}
+	var stillCarols bool
+	if err := st.Pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agents a JOIN extensions e ON e.id = a.default_extension_id
+		               WHERE a.user_id = $1 AND e.number = '1003')`, carol).Scan(&stillCarols); err != nil {
+		t.Fatal(err)
+	}
+	if !stillCarols {
+		t.Error("the reset took carol's phone, which the seed never created")
 	}
 }
 
@@ -388,5 +551,43 @@ func TestFreshRemovesEverySeededFlowAndNumber(t *testing.T) {
 	}
 	if after["flows"] != 0 {
 		t.Errorf("%d flows survived the reset", after["flows"])
+	}
+}
+
+// The reset removes every demo account, the agent identities that hang off
+// them and every phone the seed created, the supervisor's included.
+func TestFreshRemovesTheDemoPeopleAndTheirPhones(t *testing.T) {
+	st := seededStore(t)
+	seedDemo(t, st)
+	ctx := context.Background()
+
+	var usernames, extensions []string
+	for _, p := range demoPeople {
+		usernames = append(usernames, p.username)
+		if p.ext != "" {
+			extensions = append(extensions, p.ext)
+		}
+	}
+
+	if err := Fresh(ctx, st, quietLog()); err != nil {
+		t.Fatalf("Fresh() error = %v", err)
+	}
+
+	var accounts, phones int
+	if err := st.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM users WHERE username = ANY($1)`, usernames).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM extensions WHERE number = ANY($1)`, extensions).Scan(&phones); err != nil {
+		t.Fatal(err)
+	}
+	if accounts != 0 || phones != 0 {
+		t.Errorf("%d demo accounts and %d demo phones survived the reset", accounts, phones)
+	}
+	// Nothing but the seed wrote to this database, so every identity is one
+	// the seed made.
+	if after := countRows(t, st); after["agents"] != 0 {
+		t.Errorf("%d agent identities survived the reset", after["agents"])
 	}
 }

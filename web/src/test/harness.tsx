@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter,
 } from '@tanstack/react-router'
-import { act, render, type RenderResult } from '@testing-library/react'
+import { act, cleanup, render, type RenderResult } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
 
@@ -11,9 +11,12 @@ import type { ComponentProps, ReactElement } from 'react'
 import { vi } from 'vitest'
 
 import i18n from '@/lib/i18n'
-import type {
-  CallSnapshot, CurrentWrapUp, Identity, Presence, SipSession, StaffedQueue, WaitingCall,
+import {
+  onSessionExpired,
+  type CallSnapshot, type CurrentWrapUp, type Identity, type Presence, type SipSession,
+  type StaffedQueue, type WaitingCall,
 } from '@/lib/api'
+import { endExpiredSession } from '@/lib/session'
 import type { ExtensionState } from '@/lib/phone-bridge'
 import type { Contact } from '@/lib/contacts'
 import type { CDR, RecordingRow } from '@/lib/ledger'
@@ -42,7 +45,14 @@ export interface Backend {
   session: Identity | null
   /** The credentials POST /agent/sip-session mints, or null to refuse. */
   sipSession: SipSession | null
-  presence: Presence
+  /**
+   * The account's own presence, or null for an account with no agent identity:
+   * then every `/agent/*` request, presence and the phone's session included,
+   * is refused 403 AGENT_REQUIRED, as the server refuses it. The default is the
+   * usual account of each kind: an agent has an identity, an administrator or
+   * a supervisor has none unless the test gives them one.
+   */
+  presence: Presence | null
   calls: CallSnapshot[]
   /** Callers queued in the agent's own queues. */
   waiting: WaitingCall[]
@@ -89,6 +99,13 @@ const BASE = '/api/v1'
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), {
     status: 200,
+    headers: { 'content-type': 'application/json' },
+  })
+
+/** The server's error envelope, with the status it is sent with. */
+export const refusal = (status: number, code: string) =>
+  new Response(JSON.stringify({ error: { code, message: code.toLowerCase() } }), {
+    status,
     headers: { 'content-type': 'application/json' },
   })
 
@@ -303,16 +320,23 @@ export function callFixture(state: CallSnapshot['parties'][number]['state']): Ca
  * that grows a new query does not fail with a network error.
  */
 export function installBackend(initial: Partial<Backend> = {}): Backend {
+  // `??` would read null as absent, and null is a test saying nobody is
+  // signed in — the difference between the fixture and a 401.
+  const session = initial.session === undefined ? identityFixture() : initial.session
   const backend: Backend = {
     requests: [],
     get commands() {
       return backend.requests.filter((r) => r.method !== 'GET')
     },
-    // `??` would read null as absent, and null is a test saying nobody is
-    // signed in — the difference between the fixture and a 401.
-    session: initial.session === undefined ? identityFixture() : initial.session,
+    session,
     sipSession: initial.sipSession === undefined ? sipSessionFixture() : initial.sipSession,
-    presence: initial.presence ?? presenceFixture(),
+    // Null here is an account with no agent identity, not "use the default".
+    presence:
+      initial.presence !== undefined
+        ? initial.presence
+        : !session || session.role === 'AGENT'
+          ? presenceFixture()
+          : null,
     calls: initial.calls ?? [],
     waiting: initial.waiting ?? [],
     staffedQueues: initial.staffedQueues ?? queuesBehind(initial.waiting ?? []),
@@ -359,12 +383,14 @@ export function installBackend(initial: Partial<Backend> = {}): Backend {
           state: backend.transcriptState ?? 'LIVE' })
       }
       if (path === '/auth/me') {
-        return backend.session
-          ? json({ user: backend.session })
-          : new Response(JSON.stringify({ error: { code: 'SESSION_EXPIRED', message: 'no' } }),
-              { status: 401, headers: { 'content-type': 'application/json' } })
+        return backend.session ? json({ user: backend.session }) : refusal(401, 'SESSION_EXPIRED')
       }
       if (path === '/auth/logout') return new Response(null, { status: 204 })
+      // No agent identity: everything an agent does is refused, the phone's
+      // session first among them.
+      if (path.startsWith('/agent/') && backend.presence === null) {
+        return refusal(403, 'AGENT_REQUIRED')
+      }
       if (path === '/agent/sip-session') {
         // A refusal here is the one that matters: no extension is bound to
         // this account, so there is nothing for a phone to register as.
@@ -403,7 +429,7 @@ export function installBackend(initial: Partial<Backend> = {}): Backend {
         }
         // Confirming ends after-call work, exactly as the server does.
         backend.presence = {
-          ...backend.presence,
+          ...backend.presence!,
           state: 'READY',
           availability: 'READY',
           reason: undefined,
@@ -525,6 +551,20 @@ export function installFakeExtension(
   }
 }
 
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/**
+ * Unmounts what is rendered and lets the phone it held hear the last of it
+ * now. The bridge deprovisions one task after its page unmounts (so a
+ * StrictMode remount can cancel it), and jsdom delivers the message one task
+ * after that: without this, a test's goodbye lands in the next test's count.
+ */
+export async function unmountAndSettlePhone() {
+  cleanup()
+  await nextTask()
+  await nextTask()
+}
+
 /** The listener registry the app shell would provide, exposed so a test can
  * push an event the way the EventSource does. */
 type EventStreamListeners = NonNullable<
@@ -590,6 +630,9 @@ export function renderWithProviders(
     new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
     })
+  // Wired as `main.tsx` wires it: a request refused 401 SESSION_EXPIRED ends
+  // the session this client holds.
+  onSessionExpired(() => endExpiredSession(queryClient))
   const result = render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
