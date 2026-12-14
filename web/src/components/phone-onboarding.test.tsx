@@ -61,7 +61,8 @@ function Card() {
   bridge = phone
   return (
     <PhoneBridgeProvider value={phone}>
-      <PhoneOnboarding />
+      {/* The agent cockpit's card, the one that blocks. */}
+      <PhoneOnboarding isBlocking />
     </PhoneBridgeProvider>
   )
 }

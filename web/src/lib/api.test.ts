@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, NetworkError, api, callApi, fileNameOf, requestFile } from './api'
+import {
+  ApiError, NetworkError, api, callApi, fileNameOf, onSessionExpired, requestFile,
+} from './api'
 
 const CALL_ID = '019a0000-0000-7000-8000-000000000221'
 
@@ -120,6 +122,40 @@ describe('a file the server makes', () => {
       code: 'VALIDATION_FAILED',
       params: { field: 'to', rule: 'EXPORT_WINDOW_TOO_LONG', maxMonths: 2 },
     })
+  })
+})
+
+// The session can end under any request (#218): it expired, or an
+// administrator revoked it. The client reports a 401 SESSION_EXPIRED from
+// wherever it comes, and nothing else: the sign-in form's wrong password is a
+// 401 too, and must not end anything.
+describe('a refusal that says the session is over', () => {
+  afterEach(() => onSessionExpired(null))
+
+  it('is reported once per request, a query, a command or a file alike', async () => {
+    const told = vi.fn()
+    onSessionExpired(told)
+    reply(401, { error: { code: 'SESSION_EXPIRED', message: 'session expired' } })
+
+    await expect(callApi.waiting()).rejects.toMatchObject({ status: 401, code: 'SESSION_EXPIRED' })
+    expect(told).toHaveBeenCalledTimes(1)
+    await expect(callApi.hangup(CALL_ID)).rejects.toBeInstanceOf(ApiError)
+    expect(told).toHaveBeenCalledTimes(2)
+    await expect(requestFile('/cdrs/export')).rejects.toBeInstanceOf(ApiError)
+    expect(told).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    [401, 'INVALID_CREDENTIALS'],
+    [403, 'AGENT_REQUIRED'],
+    [403, 'USER_SUSPENDED'],
+    [503, 'STORAGE_DOWN'],
+  ])('is not a %i %s', async (status, code) => {
+    const told = vi.fn()
+    onSessionExpired(told)
+    reply(status, { error: { code, message: 'refused' } })
+    await expect(api.login('alice', 'wrong')).rejects.toMatchObject({ status, code })
+    expect(told).not.toHaveBeenCalled()
   })
 })
 

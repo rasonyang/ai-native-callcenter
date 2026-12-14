@@ -7,13 +7,23 @@ import { Button } from '@/components/ui/button'
 import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '@/lib/phone-bridge'
 
 /**
- * The three things an agent does once, before their first call.
+ * The three things a phone's owner does once, before their first call. Anyone
+ * with a phone has it, whatever their role, so the copy says nothing about the
+ * queues: a supervisor's Listen, Whisper and Barge ring the same phone.
  *
- * It blocks the screen while any of them is undone, because none of the rest
- * of the cockpit works without a phone: a queue cannot offer a call to a
- * browser that cannot ring. There is nothing to dismiss and nothing to
- * remember — the rows read the extension's own state, so each one completes
- * itself as the agent does it and the card leaves when the last one does.
+ * Who it blocks is `isBlocking`, and only the agent cockpit blocks. There it
+ * opens by itself and covers the screen while any step is undone, because
+ * none of the rest of the cockpit works without a phone: a queue cannot offer
+ * a call to a browser that cannot ring. Nothing dismisses it and there is
+ * nothing to remember — the rows read the extension's own state, so each one
+ * completes itself as the agent does it and the card leaves when the last one
+ * does. The lost-contact card blocks the same way.
+ *
+ * Anyone else with a phone (a supervisor with an agent identity) needs it
+ * for listening in and nothing else, so neither card ever opens by itself on
+ * their screens: the wallboard, the queues and the ledger work without a
+ * phone. The setup card opens only when they ask for it (`openOnboarding`),
+ * and they can always put it away again, steps undone or not.
  *
  * It opens only on a settled reading. Before the first hello has been
  * answered, or has gone unanswered through a whole run (`UNKNOWN`), the page
@@ -42,7 +52,16 @@ import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '
  * content script returns. The Reload buttons are for extension builds that
  * only inject into pages loaded after the fact.
  */
-export function PhoneOnboarding() {
+export function PhoneOnboarding({
+  isBlocking,
+}: {
+  /**
+   * Setup unfinished blocks the screen: the cards open by themselves and
+   * cannot be dismissed. Otherwise the setup card opens only when asked for
+   * and can always be dismissed.
+   */
+  isBlocking: boolean
+}) {
   const { t } = useTranslation()
   const { presence, state, extensionId, isOnboardingForced, closeOnboarding } = usePhoneBridge()
 
@@ -52,8 +71,9 @@ export function PhoneOnboarding() {
   const isMicrophoneGranted = isPresent && state?.microphone === 'GRANTED'
   // UNKNOWN and LOST do not require the wizard: the first is not knowing yet,
   // the second has a card of its own (below), which blocks all the same.
-  const isRequired = presence === 'ABSENT' || (isPresent && !isMicrophoneGranted)
-  const open = isRequired || presence === 'LOST' || isOnboardingForced
+  // A screen that does not block requires nothing, whatever the reading.
+  const isRequired = isBlocking && (presence === 'ABSENT' || (isPresent && !isMicrophoneGranted))
+  const open = isRequired || (isBlocking && presence === 'LOST') || isOnboardingForced
   // Probed once as the bridge comes up, so a card that opens on the first
   // verdict opens with step 1 already right; after that only the open card
   // has a step 1 to keep current.
@@ -70,8 +90,9 @@ export function PhoneOnboarding() {
   if (presence === 'LOST' && !isOnboardingForced) return <LostContactCard />
 
   return (
-    // Nothing dismisses it while a step is undone. An agent who opened it
-    // themselves after finishing may put it away again.
+    // Blocking, nothing dismisses it while a step is undone; an agent who
+    // opened it themselves after finishing may put it away again. Not
+    // blocking, it is always theirs to put away.
     <Dialog.Root open onOpenChange={(next) => !next && !isRequired && closeOnboarding()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/20" />

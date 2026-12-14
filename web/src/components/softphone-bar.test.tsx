@@ -465,11 +465,13 @@ describe('the phone', () => {
   })
 })
 
-// The shell's own wiring: only an agent's page talks to a phone, and the
-// context is provided to everybody below either way.
+// The shell's own wiring: only the page of an account with an agent identity
+// (presence answers for it) talks to a phone, and the context is provided to
+// everybody below either way.
 function SignOutProbe() {
   const { data: user } = useSession()
-  const phone = usePhoneBridgeValue(user?.role === 'AGENT')
+  const { data: presence } = usePresence(Boolean(user))
+  const phone = usePhoneBridgeValue(Boolean(presence), presence?.extensionNumber, presence?.sipDomain)
   return (
     <PhoneBridgeProvider value={phone}>
       <LogoutButton />

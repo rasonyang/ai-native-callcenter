@@ -35,10 +35,29 @@ async function fetchSession(signal?: AbortSignal): Promise<Identity | null> {
 }
 
 /**
+ * How often the authenticated layout asks `/me` whether its session still
+ * stands. It is the bound within which an open tab notices that its session
+ * expired or was revoked: within this long the tab leaves for the sign-in page
+ * and its phone is deprovisioned, with nobody touching anything. A hidden tab
+ * is polled too, but the browser may throttle its timers and add up to a
+ * minute. Any other request answered 401 `SESSION_EXPIRED` notices sooner.
+ */
+export const SESSION_POLL_MS = 30_000
+
+/**
  * The current session. An expired or absent session resolves to null rather
  * than throwing, so the router can redirect instead of showing an error.
+ *
+ * `isPolling` asks again every `SESSION_POLL_MS`, in a background tab too: it
+ * is for the authenticated layout, which holds the phone and the live data,
+ * and no other caller. A poll that fails without a 401 (a 5xx, the network,
+ * an abort) keeps the user it had: a server that is restarting has not signed
+ * anyone out.
  */
-export function useSession({ isEnabled = true }: { isEnabled?: boolean } = {}) {
+export function useSession({
+  isEnabled = true,
+  isPolling = false,
+}: { isEnabled?: boolean; isPolling?: boolean } = {}) {
   return useQuery({
     queryKey: SESSION_KEY,
     queryFn: () => fetchSession(),
@@ -48,6 +67,8 @@ export function useSession({ isEnabled = true }: { isEnabled?: boolean } = {}) {
     // route has just asked and been refused, and the answer it is showing
     // would otherwise be asked for again the moment the layout mounted.
     enabled: isEnabled,
+    refetchInterval: isPolling ? SESSION_POLL_MS : false,
+    refetchIntervalInBackground: isPolling,
   })
 }
 
@@ -127,6 +148,21 @@ export function rememberSession(queryClient: QueryClient, user: Identity) {
 export function clearSession(queryClient: QueryClient) {
   queryClient.setQueryData(SESSION_KEY, null)
   queryClient.removeQueries(ALL_BUT_SESSION)
+}
+
+/**
+ * The server answered a request 401 `SESSION_EXPIRED` (`onSessionExpired` in
+ * the API client): the session is over, whichever request found out. Ending
+ * it is what sends a mounted layout to the sign-in page and deprovisions its
+ * phone.
+ *
+ * Once only. A session already ended is left alone: the requests still in
+ * flight when it ended are refused the same way, one after another, and the
+ * sign-in page has nothing more to clear.
+ */
+export function endExpiredSession(queryClient: QueryClient) {
+  if (queryClient.getQueryData(SESSION_KEY) === null) return
+  clearSession(queryClient)
 }
 
 export function useLogin() {

@@ -14,8 +14,9 @@ import {
 } from '@/components/table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useElapsedSec, useForceLogout, useMonitorCall, useRoster } from '@/lib/agent'
+import { useElapsedSec, useForceLogout, useMonitorCall, usePresence, useRoster } from '@/lib/agent'
 import type { Availability, MonitorMode, RosterEntry } from '@/lib/api'
+import { usePhoneBridge } from '@/lib/phone-bridge'
 import { formatDuration } from '@/lib/utils'
 
 /** Filter options, in the order the wallboard stacks them. */
@@ -39,6 +40,8 @@ function AgentRoster() {
   const { data, isPending, isError, error } = useRoster(true)
   const [filter, setFilter] = useState('')
   const [availability, setAvailability] = useState('')
+  const monitorBlock = useMonitorBlock()
+  const { openOnboarding } = usePhoneBridge()
 
   const all = data?.items ?? []
   const needle = filter.trim().toLowerCase()
@@ -86,6 +89,22 @@ function AgentRoster() {
         }
       />
 
+      {/* Said once, before anybody clicks: the switch refusing a monitor
+          call was the first sign of a missing phone. A phone that is bound
+          but not registered is the supervisor's to set up, and the setup
+          card never opens by itself on their screens, so the way into it is
+          here. A phone nobody bound is an administrator's to fix. */}
+      {monitorBlock && (
+        <div className="mb-3 flex items-center gap-2">
+          <p className="text-xs text-muted-foreground">{t(`supervisor.monitor.${monitorBlock}`)}</p>
+          {monitorBlock === 'phoneUnregistered' && (
+            <Button variant="ghost" size="sm" onClick={openOnboarding}>
+              {t('supervisor.monitor.setUpPhone')}
+            </Button>
+          )}
+        </div>
+      )}
+
       <DataTable>
         <THead>
           <Th>{t('supervisor.status')}</Th>
@@ -102,7 +121,7 @@ function AgentRoster() {
             <TableMessage colSpan={6}>{t('supervisor.noAgents')}</TableMessage>
           )}
           {rows.map((row) => (
-            <AgentRow key={row.agentId} row={row} />
+            <AgentRow key={row.agentId} row={row} monitorBlock={monitorBlock} />
           ))}
         </TBody>
       </DataTable>
@@ -119,7 +138,7 @@ function AgentRoster() {
   )
 }
 
-function AgentRow({ row }: { row: RosterEntry }) {
+function AgentRow({ row, monitorBlock }: { row: RosterEntry; monitorBlock?: MonitorBlock }) {
   const { t } = useTranslation()
   const elapsedSec = useElapsedSec(row.enteredAt)
   const forceLogout = useForceLogout()
@@ -149,7 +168,7 @@ function AgentRow({ row }: { row: RosterEntry }) {
         )}
       </Td>
       <Td align="right">
-        {row.isOnCall && row.currentCallId && <MonitorButtons row={row} />}
+        {row.isOnCall && row.currentCallId && <MonitorButtons row={row} block={monitorBlock} />}
         {row.state !== 'LOGGED_OUT' && (
           <Popover.Root>
             <Popover.Trigger asChild>
@@ -199,6 +218,33 @@ const MONITOR_MODES: { mode: MonitorMode; Icon: typeof Headphones }[] = [
 ]
 
 /**
+ * What stands between the supervisor and listening in, read from their own
+ * phone: no phone bound to the account at all, or a phone the switch holds no
+ * registration for. Either way the switch can only refuse a monitor call.
+ */
+type MonitorBlock = 'noPhone' | 'phoneUnregistered'
+
+/**
+ * The supervisor's own phone, judged before anything is clicked. Nothing is
+ * said while presence is still loading (or failed to load): a warning that
+ * flashes up and goes is a warning nobody trusts, and the server still has
+ * the last word on the click.
+ *
+ * No agent identity (presence is null) is no phone. Neither is an identity
+ * with no extension bound to it, which presence cannot tell from a phone
+ * that is merely not registered: the server refusing to mint the phone's
+ * session says it (CONFLICT), and the bridge keeps that refusal.
+ */
+function useMonitorBlock(): MonitorBlock | undefined {
+  const { data: presence } = usePresence(true)
+  const { provisionErrorCode } = usePhoneBridge()
+  if (presence === undefined) return undefined
+  if (presence === null) return 'noPhone'
+  if (presence.isDeviceRegistered) return undefined
+  return provisionErrorCode === 'CONFLICT' ? 'noPhone' : 'phoneUnregistered'
+}
+
+/**
  * Listen / whisper / barge. Rendered only while the agent is on a call: with
  * no leg to attach to there is nothing to offer, and a row of greyed icons
  * would only say so at length.
@@ -206,8 +252,10 @@ const MONITOR_MODES: { mode: MonitorMode; Icon: typeof Headphones }[] = [
  * One click is the whole gesture — the phone that rings is the supervisor's
  * own and the server knows which it is. The popover exists to say what the
  * mode does before it happens, and to carry a refusal when the switch has one.
+ * A supervisor whose phone cannot ring gets the buttons disabled, with the
+ * reason (`block`) said on the page and on hover.
  */
-function MonitorButtons({ row }: { row: RosterEntry }) {
+function MonitorButtons({ row, block }: { row: RosterEntry; block?: MonitorBlock }) {
   const { t } = useTranslation()
   const monitor = useMonitorCall()
   const [mode, setMode] = useState<MonitorMode | null>(null)
@@ -232,13 +280,18 @@ function MonitorButtons({ row }: { row: RosterEntry }) {
       }}
     >
       <Popover.Anchor asChild>
-        <span className="inline-flex">
+        {/* The reason sits on the group: a disabled button takes no pointer
+            events, so a title of its own would never show. */}
+        <span
+          className="inline-flex"
+          title={block ? t(`supervisor.monitor.${block}`) : undefined}
+        >
           {MONITOR_MODES.map(({ mode: m, Icon }) => (
             <Button
               key={m}
               size="icon-sm"
               variant="ghost"
-              disabled={!callId}
+              disabled={!callId || block !== undefined}
               aria-pressed={mode === m}
               title={t(`supervisor.monitor.${m}`)}
               onClick={() => setMode(m)}
