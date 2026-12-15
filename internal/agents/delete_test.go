@@ -5,12 +5,14 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // hookedStore lets a test pause inside a store write or after a roster read,
@@ -23,6 +25,22 @@ type hookedStore struct {
 	profileHook  func(call int, p Profile) (Profile, error)
 	profileMu    sync.Mutex
 	profileCalls int
+	saveHook     func(call int) error
+	saveMu       sync.Mutex
+	saveCalls    int
+}
+
+func (h *hookedStore) SavePresence(ctx context.Context, id uuid.UUID, p Presence) error {
+	if h.saveHook != nil {
+		h.saveMu.Lock()
+		h.saveCalls++
+		call := h.saveCalls
+		h.saveMu.Unlock()
+		if err := h.saveHook(call); err != nil {
+			return err
+		}
+	}
+	return h.fakeStore.SavePresence(ctx, id, p)
 }
 
 func (h *hookedStore) AgentProfile(ctx context.Context, id uuid.UUID) (Profile, error) {
@@ -647,17 +665,17 @@ func TestDeleteHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
 		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-renamed"})
 		renameErr <- err
 	}()
-	select {
-	case err := <-renameErr:
-		if !errors.Is(err, ErrAgentChanging) {
-			t.Errorf("UpdateAgent() during delete error = %v, want ErrAgentChanging", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("UpdateAgent did not return while DeleteAgent held the transition")
-	}
 	close(release)
 	if err := <-deleteDone; err != nil {
 		t.Fatalf("DeleteAgent() error = %v", err)
+	}
+	select {
+	case err := <-renameErr:
+		if err == nil {
+			t.Error("the rename racing with DeleteAgent succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("UpdateAgent did not finish after DeleteAgent released the config lock")
 	}
 	store.mu.Lock()
 	_, inStore := store.profiles[agentID]
@@ -673,8 +691,8 @@ func TestDeleteHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
 	}
 }
 
-// UpdateAgent holds the transition before reading the profile, so a rename
-// cannot replace the profile the update compares against and cleans up.
+// Configuration writes and the reconnect sweep share one mutex, so a rename
+// waits for the update in flight before reading the profile it changes.
 func TestUpdateHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, sw, agentID := newHookedService(t)
@@ -695,33 +713,248 @@ func TestUpdateHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
 		updateDone <- err
 	}()
 	<-profileRead
-	secondErr := make(chan error, 1)
+	secondDone := make(chan error, 1)
 	go func() {
 		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-other"})
-		secondErr <- err
+		secondDone <- err
 	}()
-	select {
-	case err := <-secondErr:
-		if !errors.Is(err, ErrAgentChanging) {
-			t.Errorf("second UpdateAgent() error = %v, want ErrAgentChanging", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("second UpdateAgent did not return while the first held the transition")
-	}
 	close(release)
 	if err := <-updateDone; err != nil {
-		t.Fatalf("UpdateAgent() error = %v", err)
+		t.Fatalf("first UpdateAgent() error = %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second UpdateAgent() error = %v", err)
 	}
 	store.mu.Lock()
 	name := store.profiles[agentID].CallcenterName
 	store.mu.Unlock()
-	if name != "agent-renamed" {
-		t.Errorf("stored name = %q, want agent-renamed", name)
+	if name != "agent-other" {
+		t.Errorf("stored name = %q, want agent-other", name)
 	}
-	if sw.seen("agent add agent-other") {
-		t.Errorf("the blocked second rename still mirrored its name: %v", sw.commandList())
+	sw.mu.Lock()
+	agents := append([]string(nil), sw.agents...)
+	sw.mu.Unlock()
+	if len(agents) != 1 || agents[0] != "agent-other" {
+		t.Errorf("switch agents = %v, want only the sequentially renamed agent-other", agents)
 	}
-	if !sw.seen("agent del agent-1001") {
-		t.Errorf("the old name was not removed: %v", sw.commandList())
+}
+
+func TestLoginDoesNotHoldThePresenceLockAcrossItsProfileReRead(t *testing.T) {
+	t.Parallel()
+	svc, hooked, _, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	reRead, release := make(chan struct{}), make(chan struct{})
+	hooked.profileHook = func(call int, p Profile) (Profile, error) {
+		if call == 2 {
+			close(reRead)
+			<-release
+		}
+		return p, nil
+	}
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	<-reRead
+	presenceRead := make(chan struct{})
+	go func() {
+		_ = svc.Presence(agentID)
+		close(presenceRead)
+	}()
+	select {
+	case <-presenceRead:
+	case <-time.After(2 * time.Second):
+		t.Error("Presence blocked behind Login's profile re-read")
+	}
+	close(release)
+	if err := <-loginDone; err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+}
+
+// A state rollback must not restore a transition marker that was active when
+// the change captured its before-snapshot.
+func TestAStateRollbackDoesNotRestoreAnUpdateTransitionMarker(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	ext := uuid.Must(uuid.NewV7())
+	store.mu.Lock()
+	prof := store.profiles[agentID]
+	prof.ExtensionID = &ext
+	store.profiles[agentID] = prof
+	store.mu.Unlock()
+	svc.ObserveDevice(ctx, "1001", SignalRegistered)
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatalf("Login() setup error = %v", err)
+	}
+
+	updateEntered, releaseUpdate := make(chan struct{}), make(chan struct{})
+	hooked.beforeUpdate = func(uuid.UUID) {
+		close(updateEntered)
+		<-releaseUpdate
+	}
+	updateDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{
+			AgentID: agentID, CallcenterName: "agent-1001", IsAutoAnswer: true,
+			DefaultExtensionID: &ext,
+		})
+		updateDone <- err
+	}()
+	<-updateEntered
+
+	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
+	hooked.saveHook = func(call int) error {
+		if call == 1 {
+			close(saveEntered)
+			<-releaseSave
+			return errors.New("database is down")
+		}
+		return nil
+	}
+	readyDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Ready(ctx, agentID)
+		readyDone <- err
+	}()
+	<-saveEntered
+	close(releaseUpdate)
+	if err := <-updateDone; err != nil {
+		t.Fatalf("UpdateAgent() error = %v", err)
+	}
+	close(releaseSave)
+	select {
+	case err := <-readyDone:
+		if !errors.Is(err, ErrStorage) {
+			t.Errorf("Ready() error = %v, want ErrStorage", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ready did not finish after the save hook released")
+	}
+
+	if _, err := svc.Logout(ctx, agentID); err != nil {
+		t.Fatalf("Logout() after ready rollback error = %v", err)
+	}
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatalf("Login() after ready rollback error = %v, want no stuck transition marker", err)
+	}
+}
+
+// A failed Login rollback must not clear the transition marker an UpdateAgent
+// is holding while it writes.
+func TestALoginRollbackDoesNotClearAnUpdateTransitionMarker(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	ext := uuid.Must(uuid.NewV7())
+	store.mu.Lock()
+	prof := store.profiles[agentID]
+	prof.ExtensionID = &ext
+	store.profiles[agentID] = prof
+	store.mu.Unlock()
+
+	loginSave, releaseLoginSave := make(chan struct{}), make(chan struct{})
+	hooked.saveHook = func(call int) error {
+		if call == 1 {
+			close(loginSave)
+			<-releaseLoginSave
+			return errors.New("database is down")
+		}
+		return nil
+	}
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	<-loginSave
+
+	updateEntered, releaseUpdate := make(chan struct{}), make(chan struct{})
+	hooked.beforeUpdate = func(uuid.UUID) {
+		close(updateEntered)
+		<-releaseUpdate
+	}
+	updateDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{
+			AgentID: agentID, CallcenterName: "agent-1001", IsAutoAnswer: true,
+			DefaultExtensionID: &ext,
+		})
+		updateDone <- err
+	}()
+	<-updateEntered
+
+	close(releaseLoginSave)
+	select {
+	case err := <-loginDone:
+		if !errors.Is(err, ErrStorage) {
+			t.Errorf("Login() error = %v, want ErrStorage", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not finish after the save hook released")
+	}
+
+	probeDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		probeDone <- err
+	}()
+	select {
+	case err := <-probeDone:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("Login() while UpdateAgent is in flight error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe Login did not return while UpdateAgent held the transition")
+	}
+	close(releaseUpdate)
+	if err := <-updateDone; err != nil {
+		t.Fatalf("UpdateAgent() error = %v", err)
+	}
+}
+
+func TestLoginReReadErrorsKeepTheirMeaning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"missing row", fmt.Errorf("get agent: %w", pgx.ErrNoRows), ErrUnknownAgent},
+		{"storage failure", errors.New("connection reset"), ErrStorage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, hooked, store, sw, agentID := newHookedService(t)
+			ctx := context.Background()
+			hooked.profileHook = func(call int, p Profile) (Profile, error) {
+				if call == 2 {
+					return Profile{}, tc.err
+				}
+				return p, nil
+			}
+			_, err := svc.Login(ctx, agentID)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("Login() error = %v, want %v", err, tc.want)
+			}
+			if errors.Is(err, ErrAgentChanging) {
+				t.Errorf("Login() error = %v, must not be reported as ErrAgentChanging", err)
+			}
+			if !svc.Presence(agentID).IsLoggedOut() {
+				t.Errorf("presence = %+v, want LOGGED_OUT after the failed re-read", svc.Presence(agentID))
+			}
+			store.mu.Lock()
+			_, saved := store.presence[agentID]
+			store.mu.Unlock()
+			if saved {
+				t.Error("the re-read failure persisted presence")
+			}
+			if sw.seen("agent add agent-1001") {
+				t.Errorf("the re-read failure mirrored the agent: %v", sw.commandList())
+			}
+		})
 	}
 }

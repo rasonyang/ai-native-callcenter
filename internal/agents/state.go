@@ -83,11 +83,6 @@ type Presence struct {
 	CurrentCallID     *uuid.UUID
 	IsRegistered      bool
 	IsDeviceInService bool
-
-	// isTransitioning refuses a sign-in while a delete or rename is holding
-	// this presence under Service.mu. It is internal to the service and hidden
-	// from Presence() copies.
-	isTransitioning bool
 }
 
 // Errors returned by presence transitions.
@@ -118,9 +113,6 @@ func (p Presence) IsLoggedOut() bool { return p.CurrentState() == StateLoggedOut
 // Login binds the agent to an extension and lands in NOT_READY(LOGIN): nobody
 // is handed a call the instant they sign in.
 func (p *Presence) Login(extensionNumber string, at time.Time) error {
-	if p.isTransitioning {
-		return ErrAgentChanging
-	}
 	if !p.IsLoggedOut() {
 		return ErrAlreadyLoggedIn
 	}

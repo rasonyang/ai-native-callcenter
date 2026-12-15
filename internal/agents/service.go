@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
@@ -164,9 +165,19 @@ type Service struct {
 	switchCtl SwitchControl
 	pub       Publisher
 
+	// configMu serialises configuration writes and the reconnect sweep: an
+	// agent's switch identity is addressed by callcenterName, so a name freed
+	// by one write must not be mirrored by another before its old entry is
+	// removed from the switch.
+	configMu sync.Mutex
+
 	mu sync.Mutex
 	// live is the in-memory presence, authoritative for reads between writes.
 	live map[uuid.UUID]*Presence
+	// transitioning holds the agents whose delete or configuration write is in
+	// flight. It is deliberately not a field of Presence: state rollbacks copy
+	// Presence wholesale and must never restore or clear this marker.
+	transitioning map[uuid.UUID]struct{}
 	// devices maps extension number to its observed reachability.
 	devices map[string]deviceState
 	// announced is, per extension, the device state the last DEVICE_* event
@@ -237,6 +248,7 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 		switchCtl:      switchCtl,
 		pub:            pub,
 		live:           make(map[uuid.UUID]*Presence),
+		transitioning:  make(map[uuid.UUID]struct{}),
 		devices:        make(map[string]deviceState),
 		announced:      make(map[string]deviceState),
 		lastWrapUpCall: make(map[uuid.UUID]uuid.UUID),
@@ -274,6 +286,10 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	}
 
 	s.mu.Lock()
+	if _, busy := s.transitioning[agentID]; busy {
+		s.mu.Unlock()
+		return Presence{}, ErrAgentChanging
+	}
 	if holder, busy := s.extensionHolderLocked(extensionNumber); busy && holder != agentID {
 		s.mu.Unlock()
 		return Presence{}, ErrExtensionInUse
@@ -284,23 +300,6 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		s.mu.Unlock()
 		return before, err
 	}
-	// Re-read while the lock is held: a rename or delete may have committed
-	// between the profile read above and taking the lock, and the old name
-	// would otherwise mirror the agent back onto the switch. No exclusive
-	// write can start now that the presence is signed in, so this read is the
-	// profile the sign-in will use.
-	fresh, err := s.store.AgentProfile(ctx, agentID)
-	if err != nil {
-		*p = before
-		s.mu.Unlock()
-		return before, fmt.Errorf("%w: %w", ErrAgentChanging, err)
-	}
-	if !sameLoginProfile(profile, fresh) {
-		*p = before
-		s.mu.Unlock()
-		return before, ErrAgentChanging
-	}
-	profile = fresh
 	// The switch already told us about this phone, either through a live
 	// registration event or through the reconciliation on connect. Without
 	// this an agent signing in at a perfectly good phone reads as
@@ -310,10 +309,23 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	dev := s.devices[profile.ExtensionNumber]
 	s.mu.Unlock()
 
+	// Re-read without holding the service lock: a rename or delete may have
+	// committed between the profile read above and taking the lock. The
+	// presence is signed in now, so no exclusive write can start; one already
+	// running held the transition and p.Login refused.
+	fresh, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		s.rollbackPresence(agentID, before)
+		return before, agentProfileError(err)
+	}
+	if !sameLoginProfile(profile, fresh) {
+		s.rollbackPresence(agentID, before)
+		return before, ErrAgentChanging
+	}
+	profile = fresh
+
 	if err := s.persist(ctx, agentID, snapshot); err != nil {
-		s.mu.Lock()
-		*s.presenceLocked(agentID) = before
-		s.mu.Unlock()
+		s.rollbackPresence(agentID, before)
 		return before, err
 	}
 
@@ -359,6 +371,22 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	s.mirrorRegistration(profile, snapshot)
 	s.publish(ctx, events.TypeAgentLoggedIn, profile, snapshot, dev)
 	return snapshot, nil
+}
+
+// agentProfileError keeps a missing row distinct from a store failure.
+func agentProfileError(err error) error {
+	if errors.Is(err, ErrUnknownAgent) || errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %w", ErrUnknownAgent, err)
+	}
+	return fmt.Errorf("%w: %w", ErrStorage, err)
+}
+
+// rollbackPresence restores one presence after a failed Login write or a
+// profile change; the transition marker lives on Service, not here.
+func (s *Service) rollbackPresence(agentID uuid.UUID, before Presence) {
+	s.mu.Lock()
+	*s.presenceLocked(agentID) = before
+	s.mu.Unlock()
 }
 
 // sameLoginProfile reports whether the profile a sign-in started with is
@@ -893,9 +921,7 @@ var errPresenceUnchanged = errors.New("presence already stands where this would 
 func (s *Service) Presence(agentID uuid.UUID) Presence {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := *s.presenceLocked(agentID)
-	p.isTransitioning = false
-	return p
+	return *s.presenceLocked(agentID)
 }
 
 // Roster returns every agent with presence and derived availability resolved.
@@ -906,6 +932,8 @@ func (s *Service) CreateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	if err != nil {
 		return AgentConfig{}, err
 	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	out, err := s.store.CreateAgent(ctx, cfg)
 	if err != nil {
 		return AgentConfig{}, err
@@ -920,6 +948,8 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	if err != nil {
 		return AgentConfig{}, err
 	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	if err := s.beginAgentTransition(cfg.AgentID); err != nil {
 		return AgentConfig{}, err
 	}
@@ -972,16 +1002,17 @@ func sameExtension(a, b *uuid.UUID) bool {
 // that is down or refuses is logged once and left to the next reconnect.
 func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	refusal := fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	if err := s.beginAgentWrite(agentID, refusal); err != nil {
 		return err
 	}
+	defer s.endAgentWrite(agentID)
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
-		s.endAgentWrite(agentID)
 		return err
 	}
 	if err := s.store.DeleteAgent(ctx, agentID); err != nil {
-		s.endAgentWrite(agentID)
 		return err
 	}
 	s.mu.Lock()
@@ -998,11 +1029,10 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 func (s *Service) beginAgentTransition(agentID uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.presenceLocked(agentID)
-	if p.isTransitioning {
+	if _, busy := s.transitioning[agentID]; busy {
 		return ErrAgentChanging
 	}
-	p.isTransitioning = true
+	s.transitioning[agentID] = struct{}{}
 	return nil
 }
 
@@ -1017,19 +1047,17 @@ func (s *Service) beginAgentWrite(agentID uuid.UUID, refusal error) error {
 	if !p.IsLoggedOut() {
 		return refusal
 	}
-	if p.isTransitioning {
+	if _, busy := s.transitioning[agentID]; busy {
 		return ErrAgentChanging
 	}
-	p.isTransitioning = true
+	s.transitioning[agentID] = struct{}{}
 	return nil
 }
 
 // endAgentWrite lifts the transition marker after the store work finishes.
 func (s *Service) endAgentWrite(agentID uuid.UUID) {
 	s.mu.Lock()
-	if p, ok := s.live[agentID]; ok {
-		p.isTransitioning = false
-	}
+	delete(s.transitioning, agentID)
 	s.mu.Unlock()
 }
 
@@ -1225,6 +1253,8 @@ func (s *Service) SyncSwitch(ctx context.Context) {
 // The switch is assumed to serve one database: every name it holds that this
 // database does not is treated as stale, as the issue specifies.
 func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
