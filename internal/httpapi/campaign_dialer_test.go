@@ -113,6 +113,15 @@ func TestARunningCampaignShowsWhatTheDialerSaysAboutIt(t *testing.T) {
 	if len(list.Items) != 1 || list.Items[0].InFlight == nil || *list.Items[0].InFlight != 2 {
 		t.Errorf("list = %+v, want the paused campaign with inFlight 2", list)
 	}
+	// Resumed, before the dialer has looked at it again: its calls in
+	// progress are still shown, without an activity (#924 review).
+	if r := f.post(admin, "/campaigns/"+c.ID+"/resume", nil); r.status != http.StatusOK {
+		t.Fatalf("resume: %d %s", r.status, r.body)
+	}
+	if v := read(); v.Status != "RUNNING" || v.Activity != nil || v.InFlight == nil || *v.InFlight != 2 {
+		t.Errorf("a resumed campaign with 2 calls in progress shows %+v, want inFlight 2", v)
+	}
+	f.post(admin, "/campaigns/"+c.ID+"/pause", nil)
 	delete(progress, id)
 	if v := read(); v.InFlight != nil {
 		t.Errorf("a paused campaign with no call in progress shows %+v, want no inFlight", v)

@@ -12559,7 +12559,7 @@
           "inFlight": {
             "type": "integer",
             "minimum": 0,
-            "description": "Calls ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as calls placed before the pause or the cancel are still in progress; the event in which the last of them ends carries 0, and later events leave it out."
+            "description": "Calls ringing or talking right now. Present while RUNNING once the dialer has looked at the campaign, and at once after a resume while calls placed before the pause are still in progress; present while PAUSED or CANCELLED as long as calls placed before the pause or the cancel are still in progress. Once a count above zero was sent, the event of the paused or cancelled campaign in which none is left carries 0, and later events leave it out."
           },
           "contacts": {
             "$ref": "#/components/schemas/CampaignContactCounts"
@@ -14059,7 +14059,7 @@
           "inFlight": {
             "type": "integer",
             "minimum": 0,
-            "description": "Read-only. Calls this campaign has ringing or talking right now. Present while RUNNING, and while PAUSED or CANCELLED as long as it is above zero: a pause or a cancel stops new dialing, and the calls already placed go on until they end."
+            "description": "Read-only. Calls this campaign has ringing or talking right now. Present while RUNNING once the dialer has looked at the campaign, and at once after a resume while calls placed before the pause are still in progress; present while PAUSED or CANCELLED as long as it is above zero: a pause or a cancel stops new dialing, and the calls already placed go on until they end."
           },
           "flowFields": {
             "type": "array",

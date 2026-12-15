@@ -616,9 +616,10 @@ func campaignOut(c campaign.Campaign) api.Campaign {
 		out.NextDialAt = c.Progress.NextDialAt
 		n := c.Progress.InFlight
 		out.InFlight = &n
-	case c.Status.IsStopped() && c.Progress.InFlight > 0:
+	case (c.Status == campaign.StatusRunning || c.Status.IsStopped()) && c.Progress.InFlight > 0:
 		// A pause or a cancel stops new dialing; the calls already placed go
-		// on until they end.
+		// on until they end. A campaign just resumed still has them before
+		// the dialer has looked at it again.
 		n := c.Progress.InFlight
 		out.InFlight = &n
 	}
