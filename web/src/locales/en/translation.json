@@ -6,6 +6,7 @@
   "common": {
     "signIn": "Sign in",
     "signOut": "Sign out",
+    "signOutError": "Could not sign out. Try again.",
     "language": "Language",
     "loading": "Loading",
     "cancel": "Cancel",
@@ -623,7 +624,6 @@
     "unreachable": "Phone unreachable"
   },
   "phone": {
-    "signOutError": "Could not sign out. Try again.",
     "timeInState": "Time in this state",
     "retry": "Retry",
     "reprovision": "Re-provision",

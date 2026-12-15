@@ -6,6 +6,7 @@
   "common": {
     "signIn": "登录",
     "signOut": "退出登录",
+    "signOutError": "无法退出登录，请重试。",
     "language": "语言",
     "loading": "加载中",
     "cancel": "取消",
@@ -618,7 +619,6 @@
     "unreachable": "话机不可达"
   },
   "phone": {
-    "signOutError": "无法退出登录，请重试。",
     "timeInState": "处于此状态的时长",
     "retry": "重试",
     "reprovision": "重新下发",

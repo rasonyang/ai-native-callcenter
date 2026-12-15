@@ -170,47 +170,58 @@ function UserMenu({ user, deviceState }: { user: Identity; deviceState?: DeviceS
     .toUpperCase()
 
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <Button variant="ghost" className="px-1.5">
-          <span className="relative">
-            <span className="flex size-6 items-center justify-center rounded-full bg-primary/8 text-xs font-medium text-primary">
-              {initials}
+    <div className="relative">
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button variant="ghost" className="px-1.5">
+            <span className="relative">
+              <span className="flex size-6 items-center justify-center rounded-full bg-primary/8 text-xs font-medium text-primary">
+                {initials}
+              </span>
+              {deviceState && (
+                <span
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-card"
+                  style={{ backgroundColor: DEVICE_DOT_COLOR[deviceState] }}
+                  title={t(`device.${deviceState}`)}
+                />
+              )}
             </span>
-            {deviceState && (
-              <span
-                className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-card"
-                style={{ backgroundColor: DEVICE_DOT_COLOR[deviceState] }}
-                title={t(`device.${deviceState}`)}
-              />
-            )}
-          </span>
-          <ChevronDown className="size-4 text-muted-foreground" />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={4}
-          className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm shadow-md"
-        >
-          <div className="px-2 py-1.5">
-            <div className="font-medium">{user.displayName}</div>
-            <div className="text-xs text-muted-foreground">{user.username}</div>
-          </div>
-          <div className="my-1 h-px bg-border" />
-          <DropdownMenu.Item
-            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted"
-            onSelect={() =>
-              logout.mutate(undefined, { onSuccess: () => void navigate({ to: '/login' }) })
-            }
+            <ChevronDown className="size-4 text-muted-foreground" />
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            align="end"
+            sideOffset={4}
+            className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm shadow-md"
           >
-            <LogOut className="size-4" />
-            {t('common.signOut')}
-          </DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+            <div className="px-2 py-1.5">
+              <div className="font-medium">{user.displayName}</div>
+              <div className="text-xs text-muted-foreground">{user.username}</div>
+            </div>
+            <div className="my-1 h-px bg-border" />
+            <DropdownMenu.Item
+              className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted"
+              onSelect={() =>
+                logout.mutate(undefined, { onSuccess: () => void navigate({ to: '/login' }) })
+              }
+            >
+              <LogOut className="size-4" />
+              {t('common.signOut')}
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      {logout.isError && (
+        <p
+          role="alert"
+          className="absolute right-0 top-full z-50 mt-1 w-52 rounded-md border bg-popover p-2 text-xs shadow-md"
+          style={{ color: 'var(--state-breach)' }}
+        >
+          {t('common.signOutError')}
+        </p>
+      )}
+    </div>
   )
 }
 

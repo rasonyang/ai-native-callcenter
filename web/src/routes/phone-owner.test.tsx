@@ -474,3 +474,34 @@ describe('the setup card', () => {
     },
   )
 })
+
+describe('the user menu sign out', () => {
+  it('shows the error, keeps the session, and can be retried when sign out fails', async () => {
+    let isFailing = true
+    const { backend, user, router } = renderApp(
+      '/agent',
+      {
+        handle: (request) =>
+          isFailing && request.path === '/auth/logout'
+            ? new Response(null, { status: 503 })
+            : undefined,
+      },
+      { role: 'AGENT' },
+    )
+
+    const avatar = await screen.findByRole('button', { name: 'AC' })
+    await user.click(avatar)
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(router.state.location.pathname).toBe('/agent')
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(1)
+
+    isFailing = false
+    await user.click(screen.getByRole('button', { name: 'AC' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(2)
+  })
+})

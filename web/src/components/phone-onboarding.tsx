@@ -228,7 +228,7 @@ function SignOutButton() {
       </Button>
       {logout.isError && (
         <p role="alert" className="text-xs" style={{ color: 'var(--state-breach)' }}>
-          {t('phone.signOutError')}
+          {t('common.signOutError')}
         </p>
       )}
     </div>
