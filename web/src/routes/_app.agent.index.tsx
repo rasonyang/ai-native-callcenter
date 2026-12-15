@@ -28,7 +28,7 @@ import {
 } from '@/lib/api'
 import { useContactFor } from '@/lib/contacts'
 import {
-  useCallbacks, useDispositions, useMyCDRs, useMyDay, type WrapUp,
+  useCallbacks, useDispositions, useMyCDRs, useMyDay, type CDR, type WrapUp,
 } from '@/lib/ledger'
 import { useEventListener, useStreamStatus } from '@/lib/use-event-stream'
 import { cn, formatDuration } from '@/lib/utils'
@@ -132,9 +132,24 @@ function useLastCall(signedIn: boolean, call?: CallSnapshot): LastCall {
   if (!finished) return {}
   return {
     callId: finished.callId,
-    number: finished.callType === 'OUTBOUND' ? finished.toNumber : finished.fromNumber,
+    number: ledgerNumber(finished, presence?.extensionNumber),
     wrapUp: finished.wrapUp,
   }
+}
+
+/**
+ * The other end of a finished call as the ledger names it. Its columns are
+ * the call's own sides, not the agent's: on a call between two extensions
+ * the agent can be either end, so compare its extension to name the other
+ * one rather than picking a column by call type alone.
+ */
+function ledgerNumber(cdr: CDR, agentExtension?: string): string {
+  if (cdr.callType === 'OUTBOUND') return cdr.toNumber
+  if (cdr.callType === 'INTERNAL' && agentExtension) {
+    if (cdr.fromNumber === agentExtension) return cdr.toNumber
+    if (cdr.toNumber === agentExtension) return cdr.fromNumber
+  }
+  return cdr.fromNumber
 }
 
 /** The call the cockpit falls back to, and whatever is known about it. */
