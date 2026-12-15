@@ -22,6 +22,9 @@ export type FlowDetail = components['schemas']['FlowDetail']
 export type FlowRevision = components['schemas']['FlowRevision']
 /** One revision with the spec it stored, served as stored. */
 export type FlowRevisionDetail = components['schemas']['FlowRevisionDetail']
+/** A problem a saved draft already has that will block publishing it. */
+export type FlowWarning = components['schemas']['FlowWarning']
+export type FlowWarningParams = components['schemas']['FlowWarningParams']
 
 /**
  * How a revision is named on screen: the last eight hex characters of its id.

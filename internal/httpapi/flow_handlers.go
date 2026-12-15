@@ -34,8 +34,8 @@ type FlowService interface {
 	Summary(ctx context.Context, flowID uuid.UUID) (store.FlowSummary, error)
 	Detail(ctx context.Context, flowID uuid.UUID) (store.FlowDetail, error)
 	Revision(ctx context.Context, flowID, revisionID uuid.UUID) (store.FlowRevision, error)
-	Create(ctx context.Context, slug, name string, draft []byte) (uuid.UUID, error)
-	UpdateDraft(ctx context.Context, flowID uuid.UUID, name string, draft []byte) error
+	CreateWithWarnings(ctx context.Context, slug, name string, draft []byte) (uuid.UUID, []flow.ToolSecretProblem, error)
+	UpdateDraftWithWarnings(ctx context.Context, flowID uuid.UUID, name string, draft []byte) ([]flow.ToolSecretProblem, error)
 	Publish(ctx context.Context, flowID uuid.UUID, note string) error
 }
 
@@ -164,12 +164,12 @@ func (s *Server) CreateFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := s.flows.Create(r.Context(), slug, name, spec)
+	id, warnings, err := s.flows.CreateWithWarnings(r.Context(), slug, name, spec)
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	s.writeFlowSummary(w, r, id, http.StatusCreated)
+	s.writeFlowDraftResult(w, r, id, http.StatusCreated, warnings)
 }
 
 // UpdateFlowDraft replaces the draft. The published revision keeps running:
@@ -192,11 +192,12 @@ func (s *Server) UpdateFlowDraft(w http.ResponseWriter, r *http.Request, flowID 
 		return
 	}
 
-	if err := s.flows.UpdateDraft(r.Context(), flowID, name, spec); err != nil {
+	warnings, err := s.flows.UpdateDraftWithWarnings(r.Context(), flowID, name, spec)
+	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	s.writeFlowSummary(w, r, flowID, http.StatusOK)
+	s.writeFlowDraftResult(w, r, flowID, http.StatusOK, warnings)
 }
 
 // PublishFlow snapshots the draft and points the flow at it. This is the only
@@ -243,6 +244,18 @@ func (s *Server) writeFlowSummary(w http.ResponseWriter, r *http.Request, flowID
 	writeJSON(w, status, flowOut(summary))
 }
 
+// writeFlowDraftResult answers a draft write with the flow as it now stands
+// and the warnings a successful save carries: the draft is stored either way,
+// and warnings name what will block its publish without changing the status.
+func (s *Server) writeFlowDraftResult(w http.ResponseWriter, r *http.Request, flowID uuid.UUID, status int, problems []flow.ToolSecretProblem) {
+	summary, err := s.flows.Summary(r.Context(), flowID)
+	if err != nil {
+		s.writeFlowError(w, r, err)
+		return
+	}
+	writeJSON(w, status, flowDraftOut(summary, problems))
+}
+
 func flowOut(row store.FlowSummary) api.Flow {
 	return api.Flow{
 		FlowID:                row.ID,
@@ -254,6 +267,29 @@ func flowOut(row store.FlowSummary) api.Flow {
 		CreatedAt:             row.CreatedAt,
 		UpdatedAt:             row.UpdatedAt,
 	}
+}
+
+func flowDraftOut(row store.FlowSummary, problems []flow.ToolSecretProblem) api.Flow {
+	out := flowOut(row)
+	out.Warnings = flowWarnings(problems)
+	return out
+}
+
+func flowWarnings(problems []flow.ToolSecretProblem) *[]api.FlowWarning {
+	if len(problems) == 0 {
+		return nil
+	}
+	warnings := make([]api.FlowWarning, 0, len(problems))
+	for _, p := range problems {
+		warnings = append(warnings, api.FlowWarning{
+			Code:    api.FlowWarningCode(p.Code()),
+			Message: p.Message(),
+			Params: api.FlowWarningParams{
+				Tool: p.Tool, Header: p.Header, Variable: p.Variable,
+			},
+		})
+	}
+	return &warnings
 }
 
 // flowName counts in characters (code points), as the contract's maxLength
@@ -291,6 +327,7 @@ func decodeFlowBody(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
 	var invalid *flow.ValidationError
+	var toolSecrets *flow.ToolSecretsError
 	var unspeakable *flow.MissingAnnounceError
 	if status, code, message, params, ok := campaignRefusal(err); ok {
 		writeError(w, status, code, message, params)
@@ -308,6 +345,20 @@ func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err erro
 		}
 		writeError(w, http.StatusUnprocessableEntity, CodeTerminalAnnounceRequired,
 			unspeakable.Error(), map[string]any{"nodes": nodes})
+	case errors.As(err, &toolSecrets):
+		// A publish refusal over unset tool secrets keeps VALIDATION_FAILED
+		// and its problems strings, and also carries the structured problems
+		// the draft writes return as warnings, built from the same values.
+		problems := make([]any, 0, len(toolSecrets.Problems))
+		for _, p := range toolSecrets.Problems {
+			problems = append(problems, p.Message())
+		}
+		params := map[string]any{"problems": problems}
+		if warnings := flowWarnings(toolSecrets.Problems); warnings != nil {
+			params["warnings"] = *warnings
+		}
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed,
+			toolSecrets.Error(), params)
 	case errors.As(err, &invalid):
 		// Every problem, not the first: an author fixing a spec should see
 		// the whole report rather than discover it one save at a time.
