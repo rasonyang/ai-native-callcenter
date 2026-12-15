@@ -362,6 +362,17 @@ describe('as the agent works through it', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
+  it('opens the lost-contact card with focus on Reload', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    renderCard()
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /reload the page/i })).toHaveFocus()
+  })
+
   it('signs out with the pointer from the lost-contact card', async () => {
     const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
     extension = fake

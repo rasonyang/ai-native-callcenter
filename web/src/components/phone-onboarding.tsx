@@ -1,7 +1,7 @@
 import { LogOut } from 'lucide-react'
 import { Dialog } from 'radix-ui'
+import { useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ReactNode } from 'react'
 
 import { StatusDot } from '@/components/status-pill'
 import { Button } from '@/components/ui/button'
@@ -172,6 +172,7 @@ export function PhoneOnboarding({
  */
 function LostContactCard() {
   const { t } = useTranslation()
+  const reloadButton = useRef<HTMLButtonElement>(null)
   return (
     <Dialog.Root open>
       <Dialog.Portal>
@@ -181,6 +182,12 @@ function LostContactCard() {
           onEscapeKeyDown={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
+          // Reload is the card's one action; Sign out is before it in the DOM
+          // for layout, so keep focus on Reload when the card opens.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            reloadButton.current?.focus()
+          }}
         >
           <Dialog.Title className="text-base font-medium">{t('phone.lost.title')}</Dialog.Title>
           <Dialog.Description className="mt-1 text-xs text-muted-foreground">
@@ -188,7 +195,7 @@ function LostContactCard() {
           </Dialog.Description>
           <div className="mt-4 flex justify-end gap-2">
             <SignOutButton />
-            <Button size="sm" onClick={() => window.location.reload()}>
+            <Button ref={reloadButton} size="sm" onClick={() => window.location.reload()}>
               {t('phone.lost.action')}
             </Button>
           </div>
