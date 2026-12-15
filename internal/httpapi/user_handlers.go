@@ -199,19 +199,6 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		displayName = username
 	}
 
-	// Read the prior status before suspending so only the transition into
-	// SUSPENDED revokes the phone credential, not a later edit of an
-	// already-suspended account.
-	var wasSuspended bool
-	if in.Status == api.UserStatusSUSPENDED {
-		before, err := s.accounts.Get(r.Context(), userID)
-		if err != nil {
-			s.writeAccountError(w, r, err)
-			return
-		}
-		wasSuspended = before.Status == string(api.UserStatusSUSPENDED)
-	}
-
 	account, err := s.accounts.Update(r.Context(), userID, store.Changes{
 		Username:    username,
 		DisplayName: displayName,
@@ -224,8 +211,13 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		return
 	}
 
-	if in.Status == api.UserStatusSUSPENDED && !wasSuspended {
-		s.revokePhoneSession(r, account.AgentID, "user suspension")
+	// Idempotent: saving a SUSPENDED account signs its agent identity out of
+	// any monitoring leg, presence and SIP session. Calling it on every save
+	// with status SUSPENDED (rather than only on a transition) also leaves a
+	// retry path when a previous suspension hit a transient store or switch
+	// failure.
+	if account.Status == string(api.UserStatusSUSPENDED) && account.AgentID != nil {
+		s.signAgentOut(r, *account.AgentID, "user suspension")
 	}
 
 	// A call-taking account without a phone gets one: a promotion out of
@@ -271,24 +263,10 @@ func (s *Server) ResetUserPassword(w http.ResponseWriter, r *http.Request, userI
 		s.writeAccountError(w, r, err)
 		return
 	}
-	s.revokePhoneSession(r, account.AgentID, "password reset")
+	if account.AgentID != nil {
+		s.signAgentOut(r, *account.AgentID, "password reset")
+	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// revokePhoneSession revokes an account's SIP session credential and flushes
-// its switch registration, leaving any established call up.
-//
-// Failures are logged and continued past, matching signAgentOut on logout: the
-// password change or suspension has already taken effect, and a credential left
-// behind expires with the session it was minted under.
-func (s *Server) revokePhoneSession(r *http.Request, agentID *uuid.UUID, reason string) {
-	if s.sipSessions == nil || agentID == nil {
-		return
-	}
-	if err := s.sipSessions.Revoke(r.Context(), *agentID); err != nil {
-		slog.ErrorContext(r.Context(), "could not revoke the sip session on "+reason,
-			"agentId", *agentID, "error", err)
-	}
 }
 
 // provisionPhoneFor gives a call-taking account the identity or phone it lacks.

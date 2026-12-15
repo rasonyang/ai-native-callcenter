@@ -1084,7 +1084,7 @@
           "system"
         ],
         "summary": "Edit an account",
-        "description": "Replaces the account's details. A call-taking account (AGENT or SUPERVISOR) without a phone is given one from the extension pool (AICC_EXTENSION_RANGE) on the same request, so saving such an account unchanged is how it gets one; the agent identity it already has keeps its id, and with it its state history and filed wrap-ups. An exhausted pool is refused with 409 EXTENSION_POOL_EXHAUSTED and allocates nothing. The last active administrator cannot be demoted or suspended — the alternative is a product nobody can administer. Transitioning an account with an agent identity to SUSPENDED revokes its SIP session credential and flushes its switch registration, leaving any established call up; a failure revoking the phone credential is logged and does not fail the response.",
+        "description": "Replaces the account's details. A call-taking account (AGENT or SUPERVISOR) without a phone is given one from the extension pool (AICC_EXTENSION_RANGE) on the same request, so saving such an account unchanged is how it gets one; the agent identity it already has keeps its id, and with it its state history and filed wrap-ups. An exhausted pool is refused with 409 EXTENSION_POOL_EXHAUSTED and allocates nothing. The last active administrator cannot be demoted or suspended — the alternative is a product nobody can administer. Saving an account with an agent identity as SUSPENDED also signs the agent out of their phone, in order: any monitoring leg at that phone is hung up, presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error), and then the SIP session credential is revoked and its switch registration flushed, leaving any established call the agent is a party to up; failures signing out presence or revoking the phone credential are logged and do not fail the response.",
         "security": [
           {
             "cookieSession": [
@@ -1161,7 +1161,7 @@
           "system"
         ],
         "summary": "Set an account's password",
-        "description": "An administrator gives somebody a new password, for the account they have been locked out of. Every web session opened with the old one is revoked. If the account has an agent identity, its SIP session credential is also revoked and its switch registration flushed, leaving any established call up; a failure revoking the phone credential is logged and does not fail the response.",
+        "description": "An administrator gives somebody a new password, for the account they have been locked out of. Every web session opened with the old one is revoked. If the account has an agent identity, this operation also signs the agent out of their phone, in order: any monitoring leg at that phone is hung up, presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error), and then the SIP session credential is revoked and its switch registration flushed, leaving any established call the agent is a party to up; failures signing out presence or revoking the phone credential are logged and do not fail the response.",
         "security": [
           {
             "cookieSession": [

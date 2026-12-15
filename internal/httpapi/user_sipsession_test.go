@@ -29,10 +29,11 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
-// #913: resetting an account's password or suspending an account revokes its
-// agent's SIP session credential and flushes its switch registration, leaving
-// any established call up and logging revocation failures without failing the
-// HTTP response.
+// #913: resetting an account's password or saving an account as SUSPENDED
+// signs its agent identity out of their phone in the same order as web logout
+// (monitoring leg -> presence -> SIP session revoke and flush), leaving any
+// established call the agent is a party to up and logging failures without
+// failing the HTTP response.
 
 // passwordResetDB implements queries.DBTX for auth.Service.SetPassword so
 // handler unit tests can verify the password update and web session deletion
@@ -140,8 +141,9 @@ func (m *memAccounts) Update(_ context.Context, userID uuid.UUID, in store.Chang
 
 // memSIPStore backs a real sipsession.Service in unit tests without a database.
 type memSIPStore struct {
-	mu   sync.Mutex
-	rows map[uuid.UUID]store.SIPSession
+	mu        sync.Mutex
+	rows      map[uuid.UUID]store.SIPSession
+	deleteErr error
 }
 
 func newMemSIPStore() *memSIPStore {
@@ -172,6 +174,9 @@ func (s *memSIPStore) Upsert(_ context.Context, agentID uuid.UUID, extension, a1
 func (s *memSIPStore) Delete(_ context.Context, agentID uuid.UUID) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.deleteErr != nil {
+		return "", s.deleteErr
+	}
 	row, ok := s.rows[agentID]
 	if !ok {
 		return "", store.ErrNoSIPSession
@@ -186,57 +191,54 @@ type staticSIPDirectory struct{ ext string }
 
 func (d staticSIPDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.ext }
 
-// callActionRecorder wraps stubCalls and records any call-control mutation, so
-// a test can verify an established call is left alone.
-type callActionRecorder struct {
-	stubCalls
-	mu      sync.Mutex
-	actions []string
-	live    []telephony.Snapshot
+// liveCallRecorder wraps orderedCalls so a test can verify both that
+// EndMonitoring runs in order and that no call-control mutation touches an
+// established call the agent is a party to.
+type liveCallRecorder struct {
+	orderedCalls
+	mu          sync.Mutex
+	callActions []string
+	live        []telephony.Snapshot
 }
 
-func (c *callActionRecorder) record(action string) {
+func (c *liveCallRecorder) recordCall(action string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.actions = append(c.actions, action)
+	c.callActions = append(c.callActions, action)
 }
 
-func (c *callActionRecorder) Hangup(_ context.Context, callID, _ uuid.UUID) error {
-	c.record("Hangup:" + callID.String())
+func (c *liveCallRecorder) Hangup(_ context.Context, callID, _ uuid.UUID) error {
+	c.recordCall("Hangup:" + callID.String())
 	return nil
 }
 
-func (c *callActionRecorder) EndCall(_ context.Context, callID uuid.UUID) error {
-	c.record("EndCall:" + callID.String())
+func (c *liveCallRecorder) EndCall(_ context.Context, callID uuid.UUID) error {
+	c.recordCall("EndCall:" + callID.String())
 	return nil
 }
 
-func (c *callActionRecorder) EndMonitoring(_ context.Context, extension string) {
-	c.record("EndMonitoring:" + extension)
-}
-
-func (c *callActionRecorder) Hold(_ context.Context, callID, _ uuid.UUID) error {
-	c.record("Hold:" + callID.String())
+func (c *liveCallRecorder) Hold(_ context.Context, callID, _ uuid.UUID) error {
+	c.recordCall("Hold:" + callID.String())
 	return nil
 }
 
-func (c *callActionRecorder) Transfer(_ context.Context, callID, _ uuid.UUID, dest string) error {
-	c.record("Transfer:" + callID.String() + ":" + dest)
+func (c *liveCallRecorder) Transfer(_ context.Context, callID, _ uuid.UUID, dest string) error {
+	c.recordCall("Transfer:" + callID.String() + ":" + dest)
 	return nil
 }
 
-func (c *callActionRecorder) CallsForAgent(uuid.UUID) []telephony.Snapshot { return c.live }
-func (c *callActionRecorder) AllCalls() []telephony.Snapshot               { return c.live }
+func (c *liveCallRecorder) CallsForAgent(uuid.UUID) []telephony.Snapshot { return c.live }
+func (c *liveCallRecorder) AllCalls() []telephony.Snapshot               { return c.live }
 
-func (c *callActionRecorder) recorded() []string {
+func (c *liveCallRecorder) recordedCallActions() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]string(nil), c.actions...)
+	return append([]string(nil), c.callActions...)
 }
 
 // revokeFailureLog captures slog error records whose agentId matches one
-// agent, for asserting a credential-store outage is logged without failing the
-// HTTP response.
+// agent, for asserting a presence or credential-store outage is logged without
+// failing the HTTP response.
 type revokeFailureLog struct {
 	agentID string
 	mu      sync.Mutex
@@ -360,14 +362,14 @@ func TestPasswordResetRevokesPhoneCredentialAndFlushesRegistration(t *testing.T)
 	}
 }
 
-// Case 2 (#913): suspending an active account revokes its SIP session
-// credential and flushes its registration. Editing an active account, editing
-// an already-suspended account, or a refused suspension (last admin) leaves
-// the phone credential alone.
+// Case 2 (#913): saving an account as SUSPENDED revokes its SIP session
+// credential and flushes its registration. Saving an already-suspended account
+// again retries a previously failed revoke and is idempotent once revoked.
+// Saving an active account or a refused suspension leaves the credential alone.
 func TestSuspendingAnAccountRevokesPhoneCredentialAndFlushesRegistration(t *testing.T) {
 	t.Parallel()
 
-	t.Run("transition to SUSPENDED revokes and flushes", func(t *testing.T) {
+	t.Run("saving as SUSPENDED revokes and flushes", func(t *testing.T) {
 		t.Parallel()
 		acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
 		sipStore := newMemSIPStore()
@@ -416,19 +418,45 @@ func TestSuspendingAnAccountRevokesPhoneCredentialAndFlushesRegistration(t *test
 		}
 	})
 
-	t.Run("editing an already-SUSPENDED account does not revoke again", func(t *testing.T) {
+	t.Run("re-saving a SUSPENDED account retries a failed revoke and is idempotent afterwards", func(t *testing.T) {
 		t.Parallel()
-		acct, _ := newTestAgentAccount("mina", auth.StatusSuspended)
-		phones := &fakeSIPSessions{}
-		s := &Server{accounts: newMemAccounts(acct), sipSessions: phones}
+		acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
+		sipStore := newMemSIPStore()
+		sw := &logoutSwitchRecorder{}
+		sipSvc := newTestSIPService(sipStore, sw, acct.ExtensionNumber)
 
-		acct.DisplayName = "Mina Still Suspended"
-		w := putAccount(t, s, acct, auth.StatusSuspended)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body)
+		if _, err := sipSvc.Issue(context.Background(), agentID, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("issue sip session: %v", err)
 		}
-		if len(phones.revokedFor) != 0 {
-			t.Errorf("editing an already-suspended account called Revoke for %v", phones.revokedFor)
+		// Credential store is down during the first suspension.
+		sipStore.deleteErr = errors.New("credential store down")
+		s := &Server{accounts: newMemAccounts(acct), sipSessions: sipSvc}
+
+		if w := putAccount(t, s, acct, auth.StatusSuspended); w.Code != http.StatusOK {
+			t.Fatalf("first suspend status = %d, want 200: %s", w.Code, w.Body)
+		}
+		if _, err := sipStore.Get(context.Background(), agentID); err != nil {
+			t.Fatalf("expected credential to remain while store was down: %v", err)
+		}
+
+		// Store recovers; saving the suspended account again retries the revoke.
+		sipStore.deleteErr = nil
+		if w := putAccount(t, s, acct, auth.StatusSuspended); w.Code != http.StatusOK {
+			t.Fatalf("retry suspend status = %d, want 200: %s", w.Code, w.Body)
+		}
+		if _, err := sipStore.Get(context.Background(), agentID); !errors.Is(err, store.ErrNoSIPSession) {
+			t.Errorf("sip session after retry = %v, want ErrNoSIPSession", err)
+		}
+		if want := []string{"internal:1001"}; !slices.Equal(sw.flushedExtensions(), want) {
+			t.Errorf("flushed registrations after retry = %v, want %v", sw.flushedExtensions(), want)
+		}
+
+		// A third save is idempotent and sends no extra flush.
+		if w := putAccount(t, s, acct, auth.StatusSuspended); w.Code != http.StatusOK {
+			t.Fatalf("third save status = %d, want 200: %s", w.Code, w.Body)
+		}
+		if len(sw.flushedExtensions()) != 1 {
+			t.Errorf("idempotent re-save flushed again: %v", sw.flushedExtensions())
 		}
 	})
 
@@ -438,78 +466,85 @@ func TestSuspendingAnAccountRevokesPhoneCredentialAndFlushesRegistration(t *test
 		acct.Role = string(auth.RoleAdmin)
 		accts := newMemAccounts(acct)
 		accts.updateErr = store.ErrLastAdmin
-		phones := &fakeSIPSessions{}
-		s := &Server{accounts: accts, sipSessions: phones}
+		rec := &orderedSignOut{signedInAt: "1001", bound: "1001"}
+		s := &Server{
+			accounts:    accts,
+			agents:      orderedAgents{rec: rec},
+			calls:       orderedCalls{rec: rec},
+			sipSessions: orderedPhones{rec: rec},
+		}
 
 		w := putAccount(t, s, acct, auth.StatusSuspended)
 		if w.Code != http.StatusConflict {
 			t.Fatalf("status = %d, want 409: %s", w.Code, w.Body)
 		}
-		if len(phones.revokedFor) != 0 {
-			t.Errorf("refused suspension called Revoke for %v", phones.revokedFor)
+		if len(rec.calls) != 0 {
+			t.Errorf("refused suspension ran %v, want nothing", rec.calls)
 		}
 	})
 }
 
-// Case 3 (#913): an agent on a live call when the password is reset (or the
-// account is suspended) keeps their established call; only the SIP session
-// credential is revoked and its registration flushed, matching logout's rule.
-func TestPasswordResetAndSuspensionLeaveAnEstablishedCallUp(t *testing.T) {
+// Case 3 (#913) + logout parity: password reset and suspension follow the exact
+// signAgentOut order — end any monitoring leg at the phone (signed-in seat or
+// bound phone), sign presence out before the flush (preventing a READY agent
+// from getting a false DEVICE_LOST), then revoke the SIP session — while
+// leaving any established call the agent is a party to untouched.
+func TestPasswordResetAndSuspensionSignAgentOutInOrderAndLeaveLiveCallsUp(t *testing.T) {
 	t.Parallel()
 
 	for _, action := range []string{"password reset", "suspension"} {
-		t.Run(action, func(t *testing.T) {
-			t.Parallel()
-			acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
-			authDB := &passwordResetDB{}
-			sipStore := newMemSIPStore()
-			sw := &logoutSwitchRecorder{}
-			sipSvc := newTestSIPService(sipStore, sw, acct.ExtensionNumber)
-
-			if _, err := sipSvc.Issue(context.Background(), agentID, time.Now().Add(time.Hour)); err != nil {
-				t.Fatalf("issue sip session: %v", err)
-			}
-
-			calls := &callActionRecorder{
-				live: []telephony.Snapshot{{CallID: uuid.Must(uuid.NewV7())}},
-			}
-			agentRec := &orderedSignOut{signedInAt: acct.ExtensionNumber, bound: acct.ExtensionNumber}
-			s := &Server{
-				auth:        auth.NewService(queries.New(authDB), time.Hour),
-				accounts:    newMemAccounts(acct),
-				agents:      orderedAgents{rec: agentRec},
-				calls:       calls,
-				sipSessions: sipSvc,
-			}
-
-			if action == "password reset" {
-				if w := postPasswordReset(t, s, acct.UserID, "new-secret-password"); w.Code != http.StatusNoContent {
-					t.Fatalf("status = %d, want 204: %s", w.Code, w.Body)
+		for _, phone := range []struct {
+			name, signedInAt, bound, wantExt string
+		}{
+			{"seated agent", "1008", "1009", "1008"},
+			{"monitoring supervisor never signed in", "", "1009", "1009"},
+		} {
+			t.Run(action+"/"+phone.name, func(t *testing.T) {
+				t.Parallel()
+				acct, _ := newTestAgentAccount("mina", auth.StatusActive)
+				authDB := &passwordResetDB{}
+				rec := &orderedSignOut{signedInAt: phone.signedInAt, bound: phone.bound}
+				calls := &liveCallRecorder{
+					orderedCalls: orderedCalls{rec: rec},
+					live:         []telephony.Snapshot{{CallID: uuid.Must(uuid.NewV7())}},
 				}
-			} else {
-				if w := putAccount(t, s, acct, auth.StatusSuspended); w.Code != http.StatusOK {
-					t.Fatalf("status = %d, want 200: %s", w.Code, w.Body)
+				s := &Server{
+					auth:        auth.NewService(queries.New(authDB), time.Hour),
+					accounts:    newMemAccounts(acct),
+					agents:      orderedAgents{rec: rec},
+					calls:       calls,
+					sipSessions: orderedPhones{rec: rec},
 				}
-			}
 
-			if _, err := sipStore.Get(context.Background(), agentID); !errors.Is(err, store.ErrNoSIPSession) {
-				t.Errorf("sip session after %s = %v, want ErrNoSIPSession", action, err)
-			}
-			if want := []string{"internal:1001"}; !slices.Equal(sw.flushedExtensions(), want) {
-				t.Errorf("flushed registrations = %v, want %v", sw.flushedExtensions(), want)
-			}
-			if got := calls.recorded(); len(got) != 0 {
-				t.Errorf("%s touched live call control: %v", action, got)
-			}
-			if len(agentRec.calls) != 0 {
-				t.Errorf("%s touched agent presence: %v", action, agentRec.calls)
-			}
-		})
+				if action == "password reset" {
+					if w := postPasswordReset(t, s, acct.UserID, "new-secret-password"); w.Code != http.StatusNoContent {
+						t.Fatalf("status = %d, want 204: %s", w.Code, w.Body)
+					}
+				} else {
+					if w := putAccount(t, s, acct, auth.StatusSuspended); w.Code != http.StatusOK {
+						t.Fatalf("status = %d, want 200: %s", w.Code, w.Body)
+					}
+				}
+
+				want := []string{
+					"calls.EndMonitoring:" + phone.wantExt,
+					"agents.Logout",
+					"sipSessions.Revoke",
+				}
+				if !slices.Equal(rec.calls, want) {
+					t.Errorf("%s did %v, want %v", action, rec.calls, want)
+				}
+				if got := calls.recordedCallActions(); len(got) != 0 {
+					t.Errorf("%s touched live call control: %v", action, got)
+				}
+			})
+		}
 	}
 }
 
 // Case 4 (#913): a user with no agent identity and an agent who never
-// registered answer as they do today on both password reset and suspension.
+// registered (and is already logged out of presence) answer as they do today
+// on both password reset and suspension.
 func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 	t.Parallel()
 
@@ -523,11 +558,13 @@ func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 			Status:      auth.StatusActive,
 		}
 		authDB := &passwordResetDB{}
-		phones := &fakeSIPSessions{}
+		rec := &orderedSignOut{bound: "1009"}
 		s := &Server{
 			auth:        auth.NewService(queries.New(authDB), time.Hour),
 			accounts:    newMemAccounts(admin),
-			sipSessions: phones,
+			agents:      orderedAgents{rec: rec},
+			calls:       orderedCalls{rec: rec},
+			sipSessions: orderedPhones{rec: rec},
 		}
 
 		if w := postPasswordReset(t, s, admin.UserID, "new-secret-password"); w.Code != http.StatusNoContent {
@@ -536,8 +573,8 @@ func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 		if w := putAccount(t, s, admin, auth.StatusSuspended); w.Code != http.StatusOK {
 			t.Fatalf("suspend status = %d, want 200: %s", w.Code, w.Body)
 		}
-		if len(phones.revokedFor) != 0 {
-			t.Errorf("user with no agent identity caused Revoke(%v)", phones.revokedFor)
+		if len(rec.calls) != 0 {
+			t.Errorf("user with no agent identity caused %v", rec.calls)
 		}
 	})
 
@@ -548,9 +585,11 @@ func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 		sipStore := newMemSIPStore()
 		sw := &logoutSwitchRecorder{}
 		sipSvc := newTestSIPService(sipStore, sw, acct.ExtensionNumber)
+		rec := &orderedSignOut{logoutErr: agents.ErrNotLoggedIn}
 		s := &Server{
 			auth:        auth.NewService(queries.New(authDB), time.Hour),
 			accounts:    newMemAccounts(acct),
+			agents:      orderedAgents{rec: rec},
 			sipSessions: sipSvc,
 		}
 
@@ -565,7 +604,7 @@ func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 		}
 	})
 
-	t.Run("deployment without sip sessions configured", func(t *testing.T) {
+	t.Run("deployment without sip sessions or agents configured", func(t *testing.T) {
 		t.Parallel()
 		acct, _ := newTestAgentAccount("tomas", auth.StatusActive)
 		authDB := &passwordResetDB{}
@@ -583,13 +622,15 @@ func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 	})
 }
 
-// Case 5 (#913): when the credential store is unreachable during a password
-// reset or suspension, the password change / suspension still succeeds, web
-// sessions still end, and the revocation failure is logged.
+// Case 5 (#913): when presence sign-out or the credential store is unreachable
+// during a password reset or suspension, the password change / suspension still
+// succeeds, web sessions still end, the remaining steps still run, and the
+// failures are logged.
 //
-// Not parallel: swaps slog.Default() to verify the error log line.
+// Not parallel: swaps slog.Default() to verify the error log lines.
 func TestUnreachableCredentialStoreStillCompletesResetAndLogsFailure(t *testing.T) {
 	storeDown := errors.New("credential store unreachable")
+	presenceDown := errors.New("presence store unreachable")
 
 	t.Run("password reset", func(t *testing.T) {
 		acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
@@ -599,10 +640,12 @@ func TestUnreachableCredentialStoreStillCompletesResetAndLogsFailure(t *testing.
 		defer slog.SetDefault(prev)
 
 		authDB := &passwordResetDB{}
+		rec := &orderedSignOut{logoutErr: presenceDown}
 		phones := &fakeSIPSessions{revokeErr: storeDown}
 		s := &Server{
 			auth:        auth.NewService(queries.New(authDB), time.Hour),
 			accounts:    newMemAccounts(acct),
+			agents:      orderedAgents{rec: rec},
 			sipSessions: phones,
 		}
 
@@ -614,19 +657,19 @@ func TestUnreachableCredentialStoreStillCompletesResetAndLogsFailure(t *testing.
 			t.Errorf("password reset did not finish auth writes: %v", authDB.execs)
 		}
 		if !slices.Equal(phones.revokedFor, []uuid.UUID{agentID}) {
-			t.Errorf("revoked %v, want [%s]", phones.revokedFor, agentID)
+			t.Errorf("revoked %v, want [%s] even after presence logout failed", phones.revokedFor, agentID)
 		}
 		lines := logged.records()
-		if len(lines) != 1 {
-			t.Fatalf("logged %d error lines, want 1", len(lines))
+		if len(lines) != 2 {
+			t.Fatalf("logged %d error lines, want 2 (presence + revoke)", len(lines))
 		}
-		attrs := map[string]string{}
-		lines[0].Attrs(func(a slog.Attr) bool {
-			attrs[a.Key] = a.Value.String()
-			return true
-		})
-		if !strings.Contains(attrs["error"], storeDown.Error()) {
-			t.Errorf("logged error attr = %q, want %q", attrs["error"], storeDown.Error())
+		var messages []string
+		for _, line := range lines {
+			messages = append(messages, line.Message)
+		}
+		if !slices.Contains(messages, "could not sign the agent out of presence on password reset") ||
+			!slices.Contains(messages, "could not revoke the sip session on password reset") {
+			t.Errorf("logged messages = %v", messages)
 		}
 	})
 
@@ -678,8 +721,9 @@ func directoryHashOf(t *testing.T, st *store.Store, ext string) *string {
 }
 
 // DB-backed end-to-end verification of #913 through the real router,
-// PostgreSQL, auth.Service, store.AccountStore, sipsession.Service, and
-// luacc.directory.
+// PostgreSQL, auth.Service, store.AccountStore, agents.Service,
+// sipsession.Service, and luacc.directory — including READY agents so a
+// subsequent sofia::unregister never produces a false DEVICE_LOST.
 func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 	sw := &logoutSwitchRecorder{}
 	var agentSvc *agents.Service
@@ -697,15 +741,53 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 	adminCookie := f.seedAdmin()
 	ctx := context.Background()
 
-	t.Run("password reset deletes sip_sessions, clears luacc.directory a1_hash and flushes", func(t *testing.T) {
-		f := f.in(t)
-		ext := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
-		if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: f.agent.cookie}); got.status != http.StatusOK {
+	makeReady := func(t *testing.T, f *fixture, ag seeded) string {
+		t.Helper()
+		ext := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+		if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusOK {
 			t.Fatalf("issue sip session: status %d: %.200s", got.status, got.body)
 		}
-		if h := directoryHashOf(t, f.st, ext); h == nil || *h == "" {
-			t.Fatalf("luacc.directory a1_hash = %v before reset, want non-empty", h)
+		if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: ag.cookie}); got.status != http.StatusOK {
+			t.Fatalf("agent login: status %d: %.200s", got.status, got.body)
 		}
+		agentSvc.ObserveDevice(ctx, ext, agents.SignalRegistered)
+		if got := f.do(call{method: http.MethodPost, path: "/agent/ready", cookie: ag.cookie}); got.status != http.StatusOK {
+			t.Fatalf("agent ready: status %d: %.200s", got.status, got.body)
+		}
+		if h := directoryHashOf(t, f.st, ext); h == nil || *h == "" {
+			t.Fatalf("luacc.directory a1_hash = %v before action, want non-empty", h)
+		}
+		return ext
+	}
+
+	assertLoggedOutWithoutDeviceLost := func(t *testing.T, st *store.Store, ag seeded, ext string) {
+		t.Helper()
+		// Simulate the switch's sofia::unregister arriving after FlushRegistration:
+		// because presence signed out first, the agent must stay LOGGED_OUT and
+		// never transition into NOT_READY(DEVICE_LOST).
+		agentSvc.ObserveDevice(ctx, ext, agents.SignalUnregistered)
+
+		stored, err := st.Agents().LoadPresence(ctx, ag.agentID)
+		if err != nil {
+			t.Fatalf("load persisted presence: %v", err)
+		}
+		if stored.CurrentState() != agents.StateLoggedOut {
+			t.Errorf("persisted presence state = %q, want LOGGED_OUT", stored.CurrentState())
+		}
+		if stored.Reason != "" {
+			t.Errorf("persisted presence reason = %q, want empty (must not record DEVICE_LOST)", stored.Reason)
+		}
+		if stored.ExtensionNumber != "" {
+			t.Errorf("persisted presence is still signed in at %q", stored.ExtensionNumber)
+		}
+		if want := "agent-" + ag.name + ":Logged Out"; sw.lastStatus() != want {
+			t.Errorf("last callcenter status = %q, want %q", sw.lastStatus(), want)
+		}
+	}
+
+	t.Run("password reset signs READY agent out, deletes sip_sessions, clears luacc.directory and flushes", func(t *testing.T) {
+		f := f.in(t)
+		ext := makeReady(t, f, f.agent)
 
 		const newPassword = "rotated-password-913"
 		got := f.do(call{
@@ -731,8 +813,10 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 			t.Errorf("login with new password = %d, want 200: %.200s", loginRes.status, loginRes.body)
 		}
 
-		// SIP session row is deleted, luacc.directory drops the session digest,
-		// and the switch registration is flushed.
+		// Presence is LOGGED_OUT (not NOT_READY/DEVICE_LOST), SIP session row
+		// is deleted, luacc.directory drops the session digest, and the switch
+		// registration is flushed.
+		assertLoggedOutWithoutDeviceLost(t, f.st, f.agent, ext)
 		if _, err := f.st.SIPSessions().Get(ctx, f.agent.agentID); !errors.Is(err, store.ErrNoSIPSession) {
 			t.Errorf("sip_sessions after reset = %v, want ErrNoSIPSession", err)
 		}
@@ -744,15 +828,9 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 		}
 	})
 
-	t.Run("suspension deletes sip_sessions, clears luacc.directory a1_hash and flushes once", func(t *testing.T) {
+	t.Run("suspension signs READY agent out, deletes sip_sessions, clears luacc.directory and flushes once", func(t *testing.T) {
 		f := f.in(t)
-		ext := agentSvc.BoundExtensionFor(ctx, f.other.agentID)
-		if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: f.other.cookie}); got.status != http.StatusOK {
-			t.Fatalf("issue sip session: status %d: %.200s", got.status, got.body)
-		}
-		if h := directoryHashOf(t, f.st, ext); h == nil || *h == "" {
-			t.Fatalf("luacc.directory a1_hash = %v before suspension, want non-empty", h)
-		}
+		ext := makeReady(t, f, f.other)
 
 		flushesBefore := len(sw.flushedExtensions())
 		got := f.do(call{
@@ -774,6 +852,7 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 		if me := f.do(call{method: http.MethodGet, path: "/auth/me", cookie: f.other.cookie}); me.status != http.StatusForbidden || me.code != string(CodeUserSuspended) {
 			t.Errorf("suspended user /auth/me = %d (%s), want 403 USER_SUSPENDED", me.status, me.code)
 		}
+		assertLoggedOutWithoutDeviceLost(t, f.st, f.other, ext)
 		if _, err := f.st.SIPSessions().Get(ctx, f.other.agentID); !errors.Is(err, store.ErrNoSIPSession) {
 			t.Errorf("sip_sessions after suspension = %v, want ErrNoSIPSession", err)
 		}
@@ -785,7 +864,7 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 			t.Errorf("flushed registrations on suspension = %v, want %v", flushesAfterSuspend, want)
 		}
 
-		// Saving the already-suspended account again does not flush again.
+		// Saving the already-suspended account again is idempotent: no extra flush.
 		got = f.do(call{
 			method: http.MethodPut,
 			path:   "/users/" + f.other.userID.String(),
