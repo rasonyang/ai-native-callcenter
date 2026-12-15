@@ -416,18 +416,24 @@ func TestASignedInAgentCannotBeRebound(t *testing.T) {
 		t.Errorf("a refused rebind published %d events", n-events0)
 	}
 
-	// An edit that keeps the extension is not a rebind.
-	cfg := AgentConfig{AgentID: f.a, CallcenterName: "agent-a2", IsAutoAnswer: true, DefaultExtensionID: prof.ExtensionID}
-	if _, err := f.svc.UpdateAgent(ctx, cfg); err != nil {
-		t.Errorf("an edit that leaves the extension alone: %v", err)
+	// A rename is refused while signed in too, and changes nothing.
+	rename := AgentConfig{AgentID: f.a, CallcenterName: "agent-a2", DefaultExtensionID: prof.ExtensionID}
+	if _, err := f.svc.UpdateAgent(ctx, rename); !errors.Is(err, ErrAgentSignedIn) {
+		t.Errorf("rename while signed in: error = %v, want ErrAgentSignedIn", err)
+	}
+	if got := f.store.profiles[f.a]; got.CallcenterName != "agent-a" {
+		t.Errorf("refused rename changed the name to %q", got.CallcenterName)
 	}
 
-	// Signed out, the same rebind goes through.
+	// Signed out, the rename and the same rebind go through.
 	if _, err := f.svc.Logout(ctx, f.a); err != nil {
 		t.Fatal(err)
 	}
-	cfg.DefaultExtensionID = &other
-	if _, err := f.svc.UpdateAgent(ctx, cfg); err != nil {
+	if _, err := f.svc.UpdateAgent(ctx, rename); err != nil {
+		t.Errorf("renaming a signed-out agent: %v", err)
+	}
+	rename.DefaultExtensionID = &other
+	if _, err := f.svc.UpdateAgent(ctx, rename); err != nil {
 		t.Errorf("rebinding a signed-out agent: %v", err)
 	}
 }

@@ -65,6 +65,23 @@ export const usersApi = {
     }),
 }
 
+/**
+ * Removes an agent identity and leaves the account: the switch forgets the
+ * agent and its tiers, and the person keeps their login. A signed-in agent is
+ * refused with 409 until they are signed out.
+ */
+export function useDeleteAgent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (agentId: string) =>
+      request<void>(`/agents/${agentId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: USERS_KEY })
+      void queryClient.invalidateQueries({ queryKey: ['agents'] })
+    },
+  })
+}
+
 export function useUsers() {
   return useQuery({ queryKey: USERS_KEY, queryFn: usersApi.list })
 }

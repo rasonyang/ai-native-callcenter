@@ -143,6 +143,11 @@ func TestCommandStrings(t *testing.T) {
 			want: "callcenter_config agent add agent-1001 callback",
 		},
 		{
+			name: "removing an agent names it exactly as mod_callcenter knows it",
+			act:  func(a *Adapter) error { return a.DeleteCallcenterAgent("agent-1001") },
+			want: "callcenter_config agent del agent-1001",
+		},
+		{
 			name: "contact is a registered endpoint",
 			act:  func(a *Adapter) error { return a.SetCallcenterAgentContact("agent-1001", "1001", false) },
 			// The ring is bounded on the agent's own dial string: the queue's

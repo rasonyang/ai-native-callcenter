@@ -68,7 +68,8 @@ func (s *deviceStore) Roster(context.Context) ([]agents.RosterEntry, error) {
 		p := s.presence[id]
 		out = append(out, agents.RosterEntry{
 			AgentID: id, DisplayName: prof.DisplayName, State: p.CurrentState(),
-			Extension: p.ExtensionNumber, DefaultExtensionNumber: prof.ExtensionNumber,
+			CallcenterName: prof.CallcenterName,
+			Extension:      p.ExtensionNumber, DefaultExtensionNumber: prof.ExtensionNumber,
 		})
 	}
 	return out, nil
@@ -89,7 +90,13 @@ func (s *deviceStore) UpdateAgent(_ context.Context, cfg agents.AgentConfig) (ag
 	s.profiles[cfg.AgentID] = prof
 	return cfg, nil
 }
-func (s *deviceStore) DeleteAgent(context.Context, uuid.UUID) error { return nil }
+func (s *deviceStore) DeleteAgent(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.profiles, id)
+	delete(s.presence, id)
+	return nil
+}
 
 type streamRecorder struct {
 	mu   sync.Mutex
@@ -135,6 +142,10 @@ type deviceFloor struct {
 type noSwitch struct{}
 
 func (noSwitch) AddCallcenterAgent(string) error                      { return nil }
+func (noSwitch) DeleteCallcenterAgent(string) error                   { return nil }
+func (noSwitch) DeleteCallcenterTier(string, string) error            { return nil }
+func (noSwitch) CallcenterTiers() (map[string][]string, error)        { return nil, nil }
+func (noSwitch) CallcenterAgents() ([]string, error)                  { return nil, nil }
 func (noSwitch) SetCallcenterAgentContact(string, string, bool) error { return nil }
 func (noSwitch) SetCallcenterAgentStatus(string, string) error        { return nil }
 func (noSwitch) SetCallcenterAgentWrapUp(string, int) error           { return nil }
@@ -327,9 +338,25 @@ func TestRebindingASignedInAgentIsAConflictThatChangesNothing(t *testing.T) {
 		t.Error("a refused rebind published an event")
 	}
 
-	// Renaming without moving the phone is not a rebind.
+	// Renaming while signed in is refused for the same reason: the switch entry
+	// under the old name belongs to a live session.
 	w := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"callcenterName":"wei2","defaultExtensionId":%q}`, f.weiExt)
+	f.srv.UpdateAgent(w, f.as(f.wei, http.MethodPut, "/api/v1/agents/"+f.wei.String(), body), f.wei)
+	if w.Code != http.StatusConflict {
+		t.Errorf("rename while signed in: status = %d, want 409: %s", w.Code, w.Body)
+	}
+	if got := f.store.profiles[f.wei]; got.CallcenterName != "wei" {
+		t.Errorf("refused rename changed the name to %q", got.CallcenterName)
+	}
+
+	// Signed out, the same rename goes through.
+	w = httptest.NewRecorder()
+	f.srv.AgentLogout(w, f.as(f.wei, http.MethodPost, "/api/v1/agent/logout", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("logout: %d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
 	f.srv.UpdateAgent(w, f.as(f.wei, http.MethodPut, "/api/v1/agents/"+f.wei.String(), body), f.wei)
 	if w.Code != http.StatusOK {
 		t.Errorf("rename: status = %d, want 200: %s", w.Code, w.Body)

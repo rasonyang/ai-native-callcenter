@@ -456,7 +456,9 @@
     "unstaff": "Take off the queue",
     "maxOutboundChannels": "Outbound lines",
     "maxOutboundChannelsHint": "How many outbound calls this number may carry at once, ringing and talking together. Leave empty for no limit.",
-    "noChannelLimit": "No limit"
+    "noChannelLimit": "No limit",
+    "deleteAgent": "Remove agent identity",
+    "deleteAgentSignedIn": "Sign the agent out first, then delete."
   },
   "cdr": {
     "hint": "Every finished call, newest first.",

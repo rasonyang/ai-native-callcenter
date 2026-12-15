@@ -1,16 +1,19 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
-import { KeyRound, Pencil, Phone, Plus } from 'lucide-react'
+import { KeyRound, Pencil, Phone, Plus, Trash2 } from 'lucide-react'
+import { Popover } from 'radix-ui'
 
 import { PageHeader } from '@/components/page-header'
 import { Field, Input, RecordDialog, Select, useRecordForm } from '@/components/record-dialog'
 import { CellText, DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
 import { Button } from '@/components/ui/button'
-import type { Role } from '@/lib/api'
+import { ApiError, type Role } from '@/lib/api'
 import { describeError, fieldErrorText } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
-import { needsPhone, useUserMutations, useUsers, type User, type UserDraft } from '@/lib/users'
+import {
+  needsPhone, useDeleteAgent, useUserMutations, useUsers, type User, type UserDraft,
+} from '@/lib/users'
 
 /**
  * The people who use this product, and what each of them was given.
@@ -179,6 +182,7 @@ function UsersAdmin() {
                   >
                     <Pencil />
                   </Button>
+                  {user.agentId && <DeleteAgentButton user={user} />}
                 </span>
               </Td>
             </Tr>
@@ -264,5 +268,76 @@ function UsersAdmin() {
         </Field>
       </RecordDialog>
     </>
+  )
+}
+
+/**
+ * Removes the agent identity from an account. The delete is refused while the
+ * agent is signed in, and that refusal (409) is rendered in the confirmation
+ * as the instruction it is — sign out first, then delete — rather than the
+ * generic conflict sentence.
+ */
+function DeleteAgentButton({ user }: { user: User }) {
+  const { t } = useTranslation()
+  const deleteAgent = useDeleteAgent()
+  const [open, setOpen] = useState(false)
+
+  const close = () => {
+    setOpen(false)
+    deleteAgent.reset()
+  }
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) close()
+        else setOpen(true)
+      }}
+    >
+      <Popover.Trigger asChild>
+        <Button size="icon-sm" variant="ghost" title={t('admin.deleteAgent')}>
+          <Trash2 />
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="end"
+          sideOffset={4}
+          className="z-50 w-72 rounded-md border bg-popover p-3 text-sm shadow-md"
+        >
+          <p className="mb-3 text-xs text-muted-foreground wrap-anywhere">
+            {t('admin.deleteAgentConfirm', { name: user.displayName })}
+          </p>
+          {deleteAgent.isError && (
+            <p
+              role="alert"
+              className="mb-3 text-xs"
+              style={{ color: 'var(--state-breach)' }}
+            >
+              {deleteAgent.error instanceof ApiError && deleteAgent.error.status === 409
+                ? t('admin.deleteAgentSignedIn')
+                : describeError(deleteAgent.error, t)}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={close}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={deleteAgent.isPending}
+              onClick={() => {
+                if (!user.agentId) return
+                deleteAgent.mutate(user.agentId, { onSuccess: () => setOpen(false) })
+              }}
+            >
+              {t('common.delete')}
+            </Button>
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

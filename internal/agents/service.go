@@ -38,6 +38,14 @@ type Store interface {
 // SwitchControl is the switch-side mirror of agent presence.
 type SwitchControl interface {
 	AddCallcenterAgent(name string) error
+	DeleteCallcenterAgent(name string) error
+	DeleteCallcenterTier(queue, agent string) error
+	// CallcenterTiers reports the queues each switch agent staffs, so a delete
+	// can remove the tiers before the agent itself.
+	CallcenterTiers() (map[string][]string, error)
+	// CallcenterAgents lists every agent the switch holds, so a reconnect can
+	// remove the ones the database no longer knows.
+	CallcenterAgents() ([]string, error)
 	SetCallcenterAgentContact(name, extensionNumber string, autoAnswer bool) error
 	SetCallcenterAgentStatus(name, status string) error
 	SetCallcenterAgentWrapUp(name string, sec int) error
@@ -123,10 +131,11 @@ var (
 	// ErrNoExtensionBound means configuration never gave this agent a phone,
 	// so there is nothing for them to sign in at.
 	ErrNoExtensionBound = errors.New("no extension bound to this agent")
-	// ErrAgentSignedIn refuses to rebind an agent who is signed in: the phone
-	// they are signed in at is the one they are bound to, and moving the
-	// binding under them would leave the two apart.
-	ErrAgentSignedIn = errors.New("the agent is signed in; sign out before changing their extension")
+	// ErrAgentSignedIn refuses an edit or delete that needs a signed-out agent:
+	// the phone they are signed in at is the one they are bound to, and moving
+	// the binding or removing the identity under them would leave the switch
+	// and the product apart. The caller signs them out first.
+	ErrAgentSignedIn = errors.New("the agent is signed in")
 	// ErrValidation is a rejected configuration change.
 	ErrValidation = errors.New("invalid agent configuration")
 )
@@ -881,8 +890,10 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	if err != nil {
 		return AgentConfig{}, err
 	}
-	if !sameExtension(before.ExtensionID, cfg.DefaultExtensionID) && !s.Presence(cfg.AgentID).IsLoggedOut() {
-		return AgentConfig{}, ErrAgentSignedIn
+	rebinds := !sameExtension(before.ExtensionID, cfg.DefaultExtensionID)
+	renames := before.CallcenterName != cfg.CallcenterName
+	if (rebinds || renames) && !s.Presence(cfg.AgentID).IsLoggedOut() {
+		return AgentConfig{}, fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
 	}
 	out, err := s.store.UpdateAgent(ctx, cfg)
 	if err != nil {
@@ -901,6 +912,11 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 		s.mu.Unlock()
 	}
 	s.mirrorConfig(ctx, out.AgentID)
+	if before.CallcenterName != out.CallcenterName {
+		// Once the new name is on the switch, the old one is just a leftover:
+		// its tiers go first and then the agent itself.
+		s.removeAgentFromSwitch(ctx, before.CallcenterName)
+	}
 	return out, nil
 }
 
@@ -911,9 +927,19 @@ func sameExtension(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
-// DeleteAgent removes the agent identity. Presence is dropped with it, so a
-// signed-in agent stops being addressable.
+// DeleteAgent removes the agent identity. A signed-in agent is refused with
+// ErrAgentSignedIn: the caller signs them out first, so nothing is changed in
+// the database, in presence or on the switch. Once the row and presence are
+// gone, the switch loses the agent's tiers and then the agent itself; a switch
+// that is down or refuses is logged once and left to the next reconnect.
 func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if !s.Presence(agentID).IsLoggedOut() {
+		return fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
+	}
 	if err := s.store.DeleteAgent(ctx, agentID); err != nil {
 		return err
 	}
@@ -921,7 +947,45 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	delete(s.live, agentID)
 	delete(s.lastWrapUpCall, agentID)
 	s.mu.Unlock()
+	s.removeAgentFromSwitch(ctx, profile.CallcenterName)
 	return nil
+}
+
+// removeAgentFromSwitch removes an agent's tiers and then the agent itself.
+// Every failure is logged once and swallowed: the database change is already
+// done, and whatever the switch still holds is removed by the next reconnect.
+func (s *Service) removeAgentFromSwitch(ctx context.Context, name string) {
+	if name == "" || s.switchCtl == nil {
+		return
+	}
+	if !s.switchCtl.IsUp() {
+		slog.WarnContext(ctx, "callcenter agent not removed: the switch is down; the next reconnect will remove it",
+			"agent", name)
+		return
+	}
+	if err := s.removeAgentOnSwitch(name); err != nil {
+		slog.WarnContext(ctx, "callcenter agent not removed; the next reconnect will remove it",
+			"agent", name, "error", err)
+	}
+}
+
+// removeAgentOnSwitch awaits each tier removal before sending the agent del.
+func (s *Service) removeAgentOnSwitch(name string) error {
+	var errs []error
+	tiers, err := s.switchCtl.CallcenterTiers()
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read switch tiers: %w", err))
+	} else {
+		for _, queue := range tiers[name] {
+			if err := s.switchCtl.DeleteCallcenterTier(queue, name); err != nil {
+				errs = append(errs, fmt.Errorf("remove tier on %s: %w", queue, err))
+			}
+		}
+	}
+	if err := s.switchCtl.DeleteCallcenterAgent(name); err != nil {
+		errs = append(errs, fmt.Errorf("remove agent: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 // normalizeAgentConfig applies the defaults and rejects what the switch cannot
@@ -1066,7 +1130,48 @@ func (s *Service) SyncSwitch(ctx context.Context) {
 		}
 		s.mirrorRegistration(profile, w.p)
 	}
+	s.removeAgentsOnlyOnSwitch(ctx)
 	slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", len(work))
+}
+
+// removeAgentsOnlyOnSwitch deletes agents the switch holds and the database
+// does not. It clears deletions made while the switch was down or whose
+// command failed, and leftovers from before deletes reached the switch. A read
+// that fails removes nothing, and names are compared exactly because the
+// switch itself keeps names case-sensitively (Step 0 probe on 2026-12-15).
+func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
+	if s.switchCtl == nil || !s.switchCtl.IsUp() {
+		return
+	}
+	rows, err := s.store.Roster(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read agents to remove stale switch entries", "error", err)
+		return
+	}
+	known := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		known[row.CallcenterName] = struct{}{}
+	}
+	onSwitch, err := s.switchCtl.CallcenterAgents()
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the switch's agents; stale entries left alone", "error", err)
+		return
+	}
+	removed := 0
+	for _, name := range onSwitch {
+		if _, ok := known[name]; ok {
+			continue
+		}
+		if err := s.removeAgentOnSwitch(name); err != nil {
+			slog.WarnContext(ctx, "stale callcenter agent not removed from the switch",
+				"agent", name, "error", err)
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		slog.InfoContext(ctx, "stale callcenter agents removed from the switch", "agents", removed)
+	}
 }
 
 // ReleaseAgentsWithoutPhones reconciles READY against registration.

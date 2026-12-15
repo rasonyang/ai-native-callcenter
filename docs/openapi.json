@@ -848,7 +848,7 @@
           "agents"
         ],
         "summary": "Rewrite an agent's configuration",
-        "description": "Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension of an agent who is signed in is refused with CONFLICT; the agent signs out first.",
+        "description": "Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension, or changing the callcenterName, of an agent who is signed in is refused with 409 CONFLICT; the agent signs out first. For a signed-out agent a rename mirrors the new name and then removes the old one from the switch.",
         "security": [
           {
             "cookieSession": [
@@ -923,7 +923,7 @@
           "agents"
         ],
         "summary": "Remove an agent identity",
-        "description": "The account remains; it simply stops being an agent, and any presence is dropped.",
+        "description": "The account remains; it simply stops being an agent. The agent must be signed out first: deleting one whose presence is not LOGGED_OUT is refused with 409 CONFLICT and changes nothing in the database, in presence or on the switch. Sign the agent out themselves (POST /agent/logout) or with POST /agents/{agentId}/force-logout, then delete. The agent's tiers and its switch entry are removed; if the switch is unreachable at that moment, the next reconnect removes them.",
         "security": [
           {
             "cookieSession": [
@@ -963,6 +963,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"

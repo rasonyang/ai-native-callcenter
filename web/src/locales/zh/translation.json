@@ -454,7 +454,9 @@
     "unstaff": "移出队列",
     "maxOutboundChannels": "外呼线路数",
     "maxOutboundChannelsHint": "该号码最多同时承载多少路外呼（振铃与通话合计）。留空表示不限制。",
-    "noChannelLimit": "不限制"
+    "noChannelLimit": "不限制",
+    "deleteAgent": "移除坐席身份",
+    "deleteAgentSignedIn": "请先签出该坐席，再删除。"
   },
   "cdr": {
     "hint": "所有已结束的通话，最新在前。",

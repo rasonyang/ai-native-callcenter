@@ -82,8 +82,57 @@ func (a *Adapter) AddCallcenterAgent(name string) error {
 }
 
 // DeleteCallcenterAgent removes an agent.
+//
+// Step 0 on the development switch (2026-12-15): `callcenter_config agent del`
+// removes the agent's tiers itself, and it answers +OK for a name the switch
+// does not hold:
+//
+//	callcenter_config agent del step0-probe          → +OK (its tier was gone afterwards)
+//	callcenter_config agent del step0-does-not-exist → +OK
+//
+// The switch keeps names case-sensitively: CaseProbe and caseprobe are two
+// different agents and deleting one leaves the other. The caller still removes
+// the known tiers first, awaited, because that ordering rule is the same for
+// every one of these writes and `agent del` alone would hide a failed tier
+// command.
 func (a *Adapter) DeleteCallcenterAgent(name string) error {
 	return a.exec("callcenter_config agent del %s", name)
+}
+
+// CallcenterAgents lists the agents mod_callcenter currently holds.
+//
+// The list is the switch's own runtime state; an agent in it that this system
+// has no row for is left over from a delete made while the switch was away or
+// whose command failed. Read whole because there is no way to ask for an agent
+// this system cannot name.
+func (a *Adapter) CallcenterAgents() ([]string, error) {
+	out, err := a.api("callcenter_config agent list")
+	if err != nil {
+		return nil, fmt.Errorf("list agents: %w", err)
+	}
+	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
+		return nil, fmt.Errorf("list agents: %s", trimmed)
+	}
+	return parseCallcenterAgents(out), nil
+}
+
+// parseCallcenterAgents reads mod_callcenter's pipe-separated agent listing.
+// The header and trailing +OK are not agents; a name is the first field, and a
+// line without one is skipped rather than guessed at.
+func parseCallcenterAgents(out string) []string {
+	var names []string
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "+OK") || strings.HasPrefix(line, "name|instance_id|") {
+			continue
+		}
+		name, _, ok := strings.Cut(line, "|")
+		if !ok || name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // SetCallcenterAgentContact points an agent at the phone they signed in on.
