@@ -20,10 +20,6 @@ Requirements and owner decisions (A1, A6, A7, …): `docs/phase1-decisions.md`. 
 
 Commit messages, code comments and documentation are in English (owner directive; the repository is public). Other languages appear only in product content: the `zh` half of bilingual flows, prompts and UI labels, `README.zh-CN.md`, and the `zh` i18n resources.
 
-## Browser
-
-OpenCode only: for any browser task in this project, prefer OpenCode Browse over Browser Harness. Other agents are not bound by this.
-
 ## Commands
 
 ```sh
