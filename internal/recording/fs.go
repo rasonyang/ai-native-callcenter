@@ -195,7 +195,15 @@ func (s *fsStorage) Delete(ctx context.Context, key string) error {
 	if s.releaser == nil {
 		return rmErr
 	}
-	if switchErr := s.releaser.ReleaseSpoolFile(key); switchErr != nil {
+	switchErr := s.releaser.ReleaseSpoolFile(key)
+	// Pace every switch-assisted attempt, whatever it answered: a switch that
+	// cannot clear the file leaves rows due, so every pass would otherwise
+	// send the whole batch back to back. A cancelled context ends the wait.
+	select {
+	case <-ctx.Done():
+	case <-time.After(switchReleasePace):
+	}
+	if switchErr != nil {
 		return fmt.Errorf("recording: delete %s: the application could not remove it (%w) and the switch could not either (%w)",
 			key, rmErr, switchErr)
 	}
@@ -203,12 +211,6 @@ func (s *fsStorage) Delete(ctx context.Context, key string) error {
 		return fmt.Errorf("recording: delete %s: the switch reported success, but the file is still at %s", key, full)
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return fmt.Errorf("recording: delete %s: the switch reported success, but the file cannot be checked: %w", key, statErr)
-	}
-	// Let another goroutine use the switch connection before the next
-	// deletion; a cancelled context ends the pass without undoing success.
-	select {
-	case <-ctx.Done():
-	case <-time.After(switchReleasePace):
 	}
 	return nil
 }

@@ -192,6 +192,32 @@ func TestDeleteFailsWhenTheSwitchSaysOKButTheFileRemains(t *testing.T) {
 	}
 }
 
+// A failed switch answer leaves every row due, so the next pass retries the
+// whole batch; those attempts must be paced too.
+func TestDeletePacesFailedSwitchAttempts(t *testing.T) {
+	t.Parallel()
+	// A literal floor, not a fraction of the production constant, so removing
+	// the pacing makes this test fail rather than making the assertion vacuous.
+	const wantPacing = 20 * time.Millisecond
+	for name, r := range map[string]*fakeReleaser{
+		"switch refuses":              {err: errors.New("REMOVE_FAILED Permission denied")},
+		"switch says +OK, file stays": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, key, _ := lockedStore(t)
+			s.SetSpoolReleaser(r)
+			start := time.Now()
+			if err := s.Delete(t.Context(), key); err == nil {
+				t.Fatal("a failed switch attempt reported success")
+			}
+			if elapsed := time.Since(start); elapsed < wantPacing/2 {
+				t.Errorf("failed switch attempt returned after %s, want pacing of %s", elapsed, wantPacing)
+			}
+		})
+	}
+}
+
 func TestDeleteNamesBothCausesWhenTheSwitchFailsToo(t *testing.T) {
 	t.Parallel()
 	s, key, _ := lockedStore(t)

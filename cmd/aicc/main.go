@@ -695,6 +695,8 @@ func run() error {
 		// by the switch when the application asks; wait for the first connect
 		// so the startup sweep does not fail with the link still down.
 		if recordings.Backend() == "FS" && sweeper.IsEnabled() {
+			slog.Info("recording retention waiting for the switch link",
+				"days", cfg.RecordingRetentionDays)
 			go func() {
 				select {
 				case <-switchConnected:
