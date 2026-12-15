@@ -50,6 +50,22 @@ type SwitchControl interface {
 	// ClearCallcenterAgentHoldOff ends the switch's pause after a refused
 	// offer; see Ready for when that is right.
 	ClearCallcenterAgentHoldOff(name string) error
+	// DeleteCallcenterAgent removes an agent. It is the other half of
+	// AddCallcenterAgent, and the only way an entry leaves the switch before
+	// the switch itself restarts: a database delete that never reaches the
+	// switch outlives every restart of both sides.
+	DeleteCallcenterAgent(name string) error
+	// CallcenterTiers and CallcenterAgents report what the switch holds, and
+	// DeleteCallcenterTier unstaffs one. The delete and rename paths remove a
+	// name from the switch entirely, which means learning which queues the
+	// switch staffs it on — there is no per-agent question to ask, so the
+	// whole picture is read and the one name filtered out.
+	CallcenterTiers() (map[string][]string, error)
+	DeleteCallcenterTier(queue, agent string) error
+	// CallcenterAgents reports the agent names the switch holds right now. The
+	// reconnect pass reads it against the database, so an agent the database
+	// no longer holds is removed; there is no way to learn of one otherwise.
+	CallcenterAgents() ([]string, error)
 	IsUp() bool
 }
 
@@ -119,10 +135,12 @@ var (
 	// ErrNoExtensionBound means configuration never gave this agent a phone,
 	// so there is nothing for them to sign in at.
 	ErrNoExtensionBound = errors.New("no extension bound to this agent")
-	// ErrAgentSignedIn refuses to rebind an agent who is signed in: the phone
-	// they are signed in at is the one they are bound to, and moving the
-	// binding under them would leave the two apart.
-	ErrAgentSignedIn = errors.New("the agent is signed in; sign out before changing their extension")
+	// ErrAgentSignedIn refuses to edit or delete an agent who is signed in:
+	// the phone they are signed in at is the one they are bound to, and moving
+	// the binding or the switch name under them, or removing the identity they
+	// are signed in as, would leave the two apart. Callers wrap it with what
+	// to do about it — sign the agent out first.
+	ErrAgentSignedIn = errors.New("the agent is signed in")
 	// ErrValidation is a rejected configuration change.
 	ErrValidation = errors.New("invalid agent configuration")
 )
@@ -815,7 +833,8 @@ func (s *Service) CreateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	return out, nil
 }
 
-// UpdateAgent rewrites one agent's configuration, rebinding their phone.
+// UpdateAgent rewrites one agent's configuration, rebinding their phone or
+// renaming them on the switch.
 func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig, error) {
 	cfg, err := normalizeAgentConfig(cfg)
 	if err != nil {
@@ -825,8 +844,9 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	if err != nil {
 		return AgentConfig{}, err
 	}
-	if !sameExtension(before.ExtensionID, cfg.DefaultExtensionID) && !s.Presence(cfg.AgentID).IsLoggedOut() {
-		return AgentConfig{}, ErrAgentSignedIn
+	renamed := before.CallcenterName != cfg.CallcenterName
+	if (!sameExtension(before.ExtensionID, cfg.DefaultExtensionID) || renamed) && !s.Presence(cfg.AgentID).IsLoggedOut() {
+		return AgentConfig{}, fmt.Errorf("%w; sign out before changing their extension or name", ErrAgentSignedIn)
 	}
 	out, err := s.store.UpdateAgent(ctx, cfg)
 	if err != nil {
@@ -845,6 +865,12 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 		s.mu.Unlock()
 	}
 	s.mirrorConfig(ctx, out.AgentID)
+	if renamed {
+		// The switch knows the agent under both names now: the new one was
+		// mirrored just above, and the old one is every tier and contact the
+		// switch still holds under a name nothing in the product answers to.
+		s.removeSwitchAgent(before.CallcenterName)
+	}
 	return out, nil
 }
 
@@ -855,9 +881,21 @@ func sameExtension(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
-// DeleteAgent removes the agent identity. Presence is dropped with it, so a
-// signed-in agent stops being addressable.
+// DeleteAgent removes the agent identity. The agent must be signed out: the
+// delete refuses rather than signs them out for the caller. Once the row is
+// gone the switch is told, so the name stops being offered calls and the
+// switch's agent list keeps saying what the product does.
 func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
+	// The name is read before the row goes: it is what the switch is told to
+	// forget, and it is also how an unknown agent is refused before anything
+	// is touched.
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if !s.Presence(agentID).IsLoggedOut() {
+		return fmt.Errorf("%w; sign the agent out, then delete", ErrAgentSignedIn)
+	}
 	if err := s.store.DeleteAgent(ctx, agentID); err != nil {
 		return err
 	}
@@ -865,7 +903,31 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	delete(s.live, agentID)
 	delete(s.lastWrapUpCall, agentID)
 	s.mu.Unlock()
+	s.removeSwitchAgent(profile.CallcenterName)
 	return nil
+}
+
+// removeSwitchAgent removes one name from the switch entirely: the tiers it
+// staffs awaited first — a tier for an agent that is already gone is one the
+// switch can no longer mean anything by — and then the agent itself. It is
+// best effort, like every other mirror write: the failure is logged and the
+// reconnect pass removes what is left.
+func (s *Service) removeSwitchAgent(name string) {
+	if s.switchCtl == nil || !s.switchCtl.IsUp() {
+		return
+	}
+	if tiers, err := s.switchCtl.CallcenterTiers(); err != nil {
+		slog.Warn("could not read the switch's staffing", "agent", name, "error", err)
+	} else {
+		for _, queue := range tiers[name] {
+			if err := s.switchCtl.DeleteCallcenterTier(queue, name); err != nil {
+				slog.Warn("callcenter tier delete failed", "queue", queue, "agent", name, "error", err)
+			}
+		}
+	}
+	if err := s.switchCtl.DeleteCallcenterAgent(name); err != nil {
+		slog.Warn("callcenter agent delete failed", "agent", name, "error", err)
+	}
 }
 
 // normalizeAgentConfig applies the defaults and rejects what the switch cannot
@@ -1011,6 +1073,50 @@ func (s *Service) SyncSwitch(ctx context.Context) {
 		s.mirrorRegistration(profile, w.p)
 	}
 	slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", len(work))
+}
+
+// RemoveSwitchOnlyAgents deletes the agents the switch holds that the database
+// does not. It runs on reconnect, after the mirror pass, and it is the only
+// cleanup a delete whose switch write failed — or that happened while the
+// switch was down — ever gets, as well as how installations shed the entries
+// they already carry.
+//
+// It is separate from SyncSwitch for the same reason ReleaseAgentsWithoutPhones
+// is: it is only truthful when the switch's answer was actually read. A read of
+// the list that fails removes nothing, and neither does a read of the database.
+func (s *Service) RemoveSwitchOnlyAgents(ctx context.Context) {
+	if s.switchCtl == nil || !s.switchCtl.IsUp() {
+		return
+	}
+	onSwitch, err := s.switchCtl.CallcenterAgents()
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the switch's agents", "error", err)
+		return
+	}
+	rows, err := s.store.Roster(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the agents to reconcile against", "error", err)
+		return
+	}
+	held := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		held[row.CallcenterName] = struct{}{}
+	}
+	removed := 0
+	for _, name := range onSwitch {
+		if _, ok := held[name]; ok {
+			continue
+		}
+		// The comparison is exact: a name the database holds in a different
+		// case is the same agent to an operator, but the switch stores and
+		// reports what it is told, and deleting on a fold would have the pass
+		// argue with itself about which spelling to remove.
+		s.removeSwitchAgent(name)
+		removed++
+	}
+	if removed > 0 {
+		slog.InfoContext(ctx, "agents only the switch held were removed", "agents", removed)
+	}
 }
 
 // ReleaseAgentsWithoutPhones reconciles READY against registration.

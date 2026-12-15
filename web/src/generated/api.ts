@@ -251,13 +251,13 @@ export interface paths {
         get?: never;
         /**
          * Rewrite an agent's configuration
-         * @description Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension of an agent who is signed in is refused with CONFLICT; the agent signs out first.
+         * @description Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension, or changing callcenterName, of an agent who is signed in is refused with CONFLICT; the agent signs out first. A rename of a signed-out agent removes the old name from the switch once the new one is mirrored.
          */
         put: operations["updateAgent"];
         post?: never;
         /**
          * Remove an agent identity
-         * @description The account remains; it simply stops being an agent, and any presence is dropped.
+         * @description The account remains; it simply stops being an agent. The agent must be signed out first, by themselves or through POST /agents/{agentId}/force-logout: deleting an agent who is signed in is refused with 409, and nothing changes. Once the delete answers 204, the switch holds no agent and no tier under the agent's callcenter name.
          */
         delete: operations["deleteAgent"];
         options?: never;
@@ -4626,6 +4626,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

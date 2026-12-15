@@ -63,6 +63,11 @@ type presenceWiring interface {
 	AttachWrapUps(agents.WrapUpLedger)
 	AttachDrafter(agents.WrapUpDrafter)
 	SyncSwitch(ctx context.Context)
+	// RemoveSwitchOnlyAgents deletes the agents the switch holds that the
+	// database does not. Like ReleaseAgentsWithoutPhones it is only truthful
+	// when the switch's answer was actually read; a failed read removes
+	// nothing until the next connect.
+	RemoveSwitchOnlyAgents(ctx context.Context)
 	// ReleaseAgentsWithoutPhones signs off every READY agent whose phone the
 	// switch does not have registered. It is separate from SyncSwitch because
 	// it is only truthful when the registrations were actually read.
@@ -298,6 +303,9 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 	}
 
 	c.Agents.SyncSwitch(ctx)
+	// The mirror pass runs first, so an agent the switch forgot comes back
+	// before this pass looks for ones it should not know at all.
+	c.Agents.RemoveSwitchOnlyAgents(ctx)
 	c.Catalog.SyncTiers(ctx)
 	c.Coordinator.ReconcileWaiting(ctx)
 

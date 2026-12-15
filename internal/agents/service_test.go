@@ -136,6 +136,7 @@ func (f *fakeStore) Roster(context.Context) ([]RosterEntry, error) {
 			AgentID: id, UserID: prof.UserID, DisplayName: prof.DisplayName,
 			State: p.CurrentState(), Reason: p.Reason, Extension: p.ExtensionNumber,
 			EnteredAt: p.EnteredAt, WrapUpCallID: p.WrapUpCallID,
+			CallcenterName:         prof.CallcenterName,
 			DefaultExtensionNumber: prof.ExtensionNumber,
 		}
 		out = append(out, entry)
@@ -147,6 +148,13 @@ type fakeSwitch struct {
 	mu       sync.Mutex
 	commands []string
 	up       bool
+	// agents is what CallcenterAgents answers, as the switch's agent list
+	// would; a read that fails is agentsErr.
+	agents    []string
+	agentsErr error
+	// tiers is what CallcenterTiers answers, as agent to the queues they staff.
+	tiers    map[string][]string
+	tiersErr error
 }
 
 func (f *fakeSwitch) record(format string, args ...any) error {
@@ -190,6 +198,36 @@ func (f *fakeSwitch) SetCallcenterAgentStatus(name, status string) error {
 
 func (f *fakeSwitch) SetCallcenterAgentWrapUp(name string, sec int) error {
 	return f.record("wrapup %s %d", name, sec)
+}
+
+func (f *fakeSwitch) DeleteCallcenterAgent(name string) error {
+	return f.record("agent del %s", name)
+}
+
+func (f *fakeSwitch) CallcenterTiers() (map[string][]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tiersErr != nil {
+		return nil, f.tiersErr
+	}
+	out := make(map[string][]string, len(f.tiers))
+	for agent, queues := range f.tiers {
+		out[agent] = append([]string(nil), queues...)
+	}
+	return out, nil
+}
+
+func (f *fakeSwitch) DeleteCallcenterTier(queue, agent string) error {
+	return f.record("tier del %s %s", queue, agent)
+}
+
+func (f *fakeSwitch) CallcenterAgents() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.agentsErr != nil {
+		return nil, f.agentsErr
+	}
+	return append([]string(nil), f.agents...), nil
 }
 
 func (f *fakeSwitch) IsUp() bool { return f.up }
@@ -1327,4 +1365,191 @@ func TestChoosingReadyEndsTheSwitchHoldOffFromAMissedCall(t *testing.T) {
 				"protects a phone that bounces", got-before)
 		}
 	})
+}
+
+// Deleting an agent the product no longer holds has to reach the switch: the
+// entry mod_callcenter keeps is runtime state that outlives every restart of
+// both sides, and nothing else ever sends `agent del`. (#916)
+func TestDeletingASignedOutAgentRemovesItFromTheSwitch(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, _, agentID := newTestService(t)
+	ctx := context.Background()
+
+	// The agent staffs a queue the switch still remembers, as a signed-out
+	// agent whose tiers were never reconciled away would.
+	sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
+
+	if err := svc.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatalf("DeleteAgent() error = %v", err)
+	}
+	if _, ok := store.profiles[agentID]; ok {
+		t.Error("the row outlived the delete")
+	}
+	if _, ok := store.presence[agentID]; ok {
+		t.Error("presence outlived the delete")
+	}
+	if got := sw.lastIndex("agent del agent-1001"); got < 0 {
+		t.Error("the switch was never told to forget the agent")
+	} else if tier := sw.lastIndex("tier del support-en agent-1001"); tier < 0 || tier > got {
+		t.Errorf("tier del at %d, agent del at %d: the tier removals are awaited before the agent's", tier, got)
+	}
+	if sw.seen("agent add agent-1001") {
+		t.Error("a deleted agent was mirrored back to the switch")
+	}
+}
+
+func TestDeletingASignedInAgentIsRefusedAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	ctx := context.Background()
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatal(err)
+	}
+	mirrored := len(sw.commands)
+
+	err := svc.DeleteAgent(ctx, agentID)
+	if !errors.Is(err, ErrAgentSignedIn) {
+		t.Fatalf("DeleteAgent() error = %v, want ErrAgentSignedIn", err)
+	}
+	if !strings.Contains(err.Error(), "sign the agent out, then delete") {
+		t.Errorf("refusal %q does not say what to do", err)
+	}
+	if _, ok := store.profiles[agentID]; !ok {
+		t.Error("the row did not outlive the refusal")
+	}
+	if svc.Presence(agentID).IsLoggedOut() {
+		t.Error("presence was signed out for the caller")
+	}
+	if len(sw.commands) != mirrored {
+		t.Errorf("the switch heard %d new command(s) for a refused delete: %v",
+			len(sw.commands)-mirrored, sw.commands[mirrored:])
+	}
+	if got := pub.types(); len(got) != 1 {
+		t.Errorf("published %d event(s) for a refused delete", len(got))
+	}
+}
+
+// The delete refuses an unknown agent before anything is touched, so the 404
+// the handler maps from it is not a lie about what changed.
+func TestDeletingAnUnknownAgentTouchesNothing(t *testing.T) {
+	t.Parallel()
+	svc, _, sw, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	if err := svc.DeleteAgent(ctx, uuid.Must(uuid.NewV7())); err == nil {
+		t.Fatal("DeleteAgent() of an unknown agent succeeded")
+	}
+	if len(sw.commands) != 0 {
+		t.Errorf("the switch heard %v for an unknown agent", sw.commands)
+	}
+}
+
+// A rename leaves nothing under the old name: the switch was told the new one
+// first, and the old one goes once the new one is mirrored.
+func TestRenamingASignedOutAgentRemovesTheOldNameFromTheSwitch(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, _, agentID := newTestService(t)
+	ctx := context.Background()
+	sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
+
+	profile, err := store.AgentProfile(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AgentConfig{AgentID: agentID, UserID: profile.UserID, CallcenterName: "agent-wei", IsAutoAnswer: profile.IsAutoAnswer, DefaultExtensionID: profile.ExtensionID}
+	if _, err := svc.UpdateAgent(ctx, cfg); err != nil {
+		t.Fatalf("UpdateAgent() error = %v", err)
+	}
+
+	if !sw.seen("agent add agent-wei") {
+		t.Error("the new name was not mirrored")
+	}
+	old, neu := sw.lastIndex("agent del agent-1001"), sw.lastIndex("agent add agent-wei")
+	if old < 0 {
+		t.Error("the old name was never removed from the switch")
+	} else if old < neu {
+		t.Errorf("old name removed at %d, new mirrored at %d: the new one is mirrored first", old, neu)
+	}
+	if got := sw.lastIndex("tier del support-en agent-1001"); got < 0 {
+		t.Error("the tiers under the old name were left on the switch")
+	}
+	if sw.seen("agent add agent-1001") && !sw.seen("agent del agent-1001") {
+		t.Error("the old name is still on the switch")
+	}
+}
+
+func TestRenamingASignedInAgentIsRefusedAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	ctx := context.Background()
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatal(err)
+	}
+	mirrored := len(sw.commands)
+
+	profile, err := store.AgentProfile(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AgentConfig{AgentID: agentID, UserID: profile.UserID, CallcenterName: "agent-wei"}
+	if _, err := svc.UpdateAgent(ctx, cfg); !errors.Is(err, ErrAgentSignedIn) {
+		t.Fatalf("UpdateAgent() error = %v, want ErrAgentSignedIn", err)
+	}
+	if got, _ := store.AgentProfile(ctx, agentID); got.CallcenterName != "agent-1001" {
+		t.Errorf("callcenterName = %q after a refused rename", got.CallcenterName)
+	}
+	if len(sw.commands) != mirrored {
+		t.Errorf("the switch heard %d new command(s) for a refused rename: %v",
+			len(sw.commands)-mirrored, sw.commands[mirrored:])
+	}
+	if got := pub.types(); len(got) != 1 {
+		t.Errorf("published %d event(s) for a refused rename", len(got))
+	}
+}
+
+// The reconnect pass sheds the entries only the switch holds: a delete made
+// while the switch was down, one whose command failed, and whatever an
+// installation already carries. A read that fails removes nothing. (#916)
+func TestRemoveSwitchOnlyAgentsDeletesWhatTheDatabaseDoesNotHold(t *testing.T) {
+	t.Parallel()
+	svc, _, sw, _, _ := newTestService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001", "agent-w11probe", "agent-w114probe"}
+	sw.tiers = map[string][]string{"agent-w11probe": {"support-en"}}
+
+	svc.RemoveSwitchOnlyAgents(ctx)
+
+	if !sw.seen("agent del agent-w11probe") || !sw.seen("agent del agent-w114probe") {
+		t.Errorf("the switch-only agents were not removed: %v", sw.commands)
+	}
+	if sw.seen("agent del agent-1001") {
+		t.Error("an agent the database holds was removed")
+	}
+	if got := sw.lastIndex("tier del support-en agent-w11probe"); got < 0 || got > sw.lastIndex("agent del agent-w11probe") {
+		t.Errorf("tier del at %d, agent del at %d: the tier removals are awaited before the agent's",
+			got, sw.lastIndex("agent del agent-w11probe"))
+	}
+}
+
+func TestRemoveSwitchOnlyAgentsRemovesNothingOnAFailedRead(t *testing.T) {
+	t.Parallel()
+	svc, _, sw, _, _ := newTestService(t)
+	ctx := context.Background()
+	sw.agentsErr = errors.New("esl link stalled")
+
+	svc.RemoveSwitchOnlyAgents(ctx)
+
+	if len(sw.commands) != 0 {
+		t.Errorf("a failed read removed %v", sw.commands)
+	}
+
+	// The mirror pass is safe to run either way; this one is not, so a
+	// switch that is down removes nothing at all.
+	sw.up = false
+	sw.agentsErr = nil
+	sw.agents = []string{"agent-ghost"}
+	svc.RemoveSwitchOnlyAgents(ctx)
+	if sw.seen("agent del agent-ghost") {
+		t.Error("a switch that is not up had agents removed")
+	}
 }

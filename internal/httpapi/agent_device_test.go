@@ -89,7 +89,13 @@ func (s *deviceStore) UpdateAgent(_ context.Context, cfg agents.AgentConfig) (ag
 	s.profiles[cfg.AgentID] = prof
 	return cfg, nil
 }
-func (s *deviceStore) DeleteAgent(context.Context, uuid.UUID) error { return nil }
+func (s *deviceStore) DeleteAgent(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.profiles, id)
+	delete(s.presence, id)
+	return nil
+}
 
 type streamRecorder struct {
 	mu   sync.Mutex
@@ -143,6 +149,10 @@ func (noSwitch) SetCallcenterAgentNoAnswerDelay(string, int) error    { return n
 func (noSwitch) SetCallcenterAgentRejectDelay(string, int) error      { return nil }
 func (noSwitch) SetCallcenterAgentBusyDelay(string, int) error        { return nil }
 func (noSwitch) ClearCallcenterAgentHoldOff(string) error             { return nil }
+func (noSwitch) DeleteCallcenterAgent(string) error                   { return nil }
+func (noSwitch) CallcenterTiers() (map[string][]string, error)        { return nil, nil }
+func (noSwitch) DeleteCallcenterTier(string, string) error            { return nil }
+func (noSwitch) CallcenterAgents() ([]string, error)                  { return nil, nil }
 func (noSwitch) IsUp() bool                                           { return false }
 
 func newDeviceFloor(t *testing.T) *deviceFloor {
@@ -327,12 +337,13 @@ func TestRebindingASignedInAgentIsAConflictThatChangesNothing(t *testing.T) {
 		t.Error("a refused rebind published an event")
 	}
 
-	// Renaming without moving the phone is not a rebind.
+	// A rename is an edit of a signed-in agent like any other: the switch
+	// would answer to the old name while their sign-in is live.
 	w := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"callcenterName":"wei2","defaultExtensionId":%q}`, f.weiExt)
 	f.srv.UpdateAgent(w, f.as(f.wei, http.MethodPut, "/api/v1/agents/"+f.wei.String(), body), f.wei)
-	if w.Code != http.StatusOK {
-		t.Errorf("rename: status = %d, want 200: %s", w.Code, w.Body)
+	if w.Code != http.StatusConflict {
+		t.Errorf("rename: status = %d, want 409: %s", w.Code, w.Body)
 	}
 }
 

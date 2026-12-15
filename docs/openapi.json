@@ -848,7 +848,7 @@
           "agents"
         ],
         "summary": "Rewrite an agent's configuration",
-        "description": "Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension of an agent who is signed in is refused with CONFLICT; the agent signs out first.",
+        "description": "Rebinds the phone, renames the switch identifier, or changes wrap-up. Changing or clearing the bound extension, or changing callcenterName, of an agent who is signed in is refused with CONFLICT; the agent signs out first. A rename of a signed-out agent removes the old name from the switch once the new one is mirrored.",
         "security": [
           {
             "cookieSession": [
@@ -923,7 +923,7 @@
           "agents"
         ],
         "summary": "Remove an agent identity",
-        "description": "The account remains; it simply stops being an agent, and any presence is dropped.",
+        "description": "The account remains; it simply stops being an agent. The agent must be signed out first, by themselves or through POST /agents/{agentId}/force-logout: deleting an agent who is signed in is refused with 409, and nothing changes. Once the delete answers 204, the switch holds no agent and no tier under the agent's callcenter name.",
         "security": [
           {
             "cookieSession": [
@@ -963,6 +963,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -11538,7 +11541,7 @@
           "leadVerdictReason": {
             "type": "string",
             "description": "The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none."
-},
+          },
           "leadVerdictCause": {
             "$ref": "#/components/schemas/CampaignLeadVerdictCause",
             "description": "Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded."
@@ -14540,7 +14543,7 @@
           "leadVerdictReason": {
             "type": "string",
             "description": "The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none."
-},
+          },
           "leadVerdictCause": {
             "$ref": "#/components/schemas/CampaignLeadVerdictCause",
             "description": "Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded."

@@ -106,6 +106,12 @@ func (f *fakeAgents) ReleaseAgentsWithoutPhones(context.Context) {
 	f.steps = append(f.steps, "release")
 }
 
+// RemoveSwitchOnlyAgents is the pass that sheds what only the switch holds.
+// It reads nothing in these tests: what they pin is where it runs.
+func (f *fakeAgents) RemoveSwitchOnlyAgents(context.Context) {
+	f.steps = append(f.steps, "prune")
+}
+
 func (f *fakeAgents) NoteDevice(ext string, _, _ bool) {
 	f.noted = append(f.noted, ext)
 	f.steps = append(f.steps, "note:"+ext)
@@ -500,9 +506,10 @@ func TestDeviceReleaseOnlyRunsWhenTheRegistrationsWereRead(t *testing.T) {
 		}
 		// And before the mirror, so each agent is mirrored with the presence
 		// the reconciliation already corrected rather than On Break a moment
-		// later.
-		if got := f.agents.steps; !slices.Equal(got, []string{"release", "sync"}) {
-			t.Errorf("steps = %v, want [release sync]", got)
+		// later. The prune follows the mirror: an agent the switch forgot is
+		// back before the pass looks for ones it should not know at all.
+		if got := f.agents.steps; !slices.Equal(got, []string{"release", "sync", "prune"}) {
+			t.Errorf("steps = %v, want [release sync prune]", got)
 		}
 	})
 }

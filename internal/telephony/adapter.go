@@ -82,6 +82,18 @@ func (a *Adapter) AddCallcenterAgent(name string) error {
 }
 
 // DeleteCallcenterAgent removes an agent.
+//
+// Step 0, read from mod_callcenter's source (cc_agent_del) rather than probed
+// on a live switch: the command runs
+// `DELETE FROM agents WHERE name = '%q'; DELETE FROM tiers WHERE agent = '%q';`
+// — so on the versions this statement describes, the agent's tier rows go with
+// it — and it checks no existence, answering success for a name it does not
+// hold, the way `tier del`'s probe showed +OK for a tier that was never there.
+// Callers do not lean on either answer: they remove the tiers first, awaited
+// before the agent's (AGENTS.md's ordering rule), which keeps the order right
+// on versions without the cascade, and nothing here decides anything from the
+// reply — a delete that failed on the switch is cleaned up by the reconnect
+// pass, which removes an agent the database does not hold.
 func (a *Adapter) DeleteCallcenterAgent(name string) error {
 	return a.exec("callcenter_config agent del %s", name)
 }

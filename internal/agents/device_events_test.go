@@ -416,19 +416,28 @@ func TestASignedInAgentCannotBeRebound(t *testing.T) {
 		t.Errorf("a refused rebind published %d events", n-events0)
 	}
 
-	// An edit that keeps the extension is not a rebind.
+	// A rename is an edit of a signed-in agent like any other: the switch
+	// would answer to the old name while their sign-in is live, so it waits
+	// for sign-out the same way a rebind does.
 	cfg := AgentConfig{AgentID: f.a, CallcenterName: "agent-a2", IsAutoAnswer: true, DefaultExtensionID: prof.ExtensionID}
-	if _, err := f.svc.UpdateAgent(ctx, cfg); err != nil {
-		t.Errorf("an edit that leaves the extension alone: %v", err)
+	if _, err := f.svc.UpdateAgent(ctx, cfg); !errors.Is(err, ErrAgentSignedIn) {
+		t.Errorf("a rename of a signed-in agent: %v, want ErrAgentSignedIn", err)
 	}
 
-	// Signed out, the same rebind goes through.
+	// Signed out, the same rebind goes through, and the switch is left
+	// holding nothing under the name the sign-in answered to.
 	if _, err := f.svc.Logout(ctx, f.a); err != nil {
 		t.Fatal(err)
 	}
 	cfg.DefaultExtensionID = &other
 	if _, err := f.svc.UpdateAgent(ctx, cfg); err != nil {
 		t.Errorf("rebinding a signed-out agent: %v", err)
+	}
+	if !f.sw.seen("agent add agent-a2") {
+		t.Error("the new name was not mirrored")
+	}
+	if !f.sw.seen("agent del agent-a") {
+		t.Error("the old name was left on the switch")
 	}
 }
 

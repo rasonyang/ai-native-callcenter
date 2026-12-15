@@ -404,6 +404,7 @@
     "addAgent": "Add agent",
     "editAgent": "Edit agent",
     "deleteAgentConfirm": "Remove {{name}} as an agent? The account remains; it simply stops taking calls.",
+    "deleteAgentSignedIn": "The agent is signed in. Sign them out (or force them out), then delete.",
     "account": "Account",
     "accountHint": "Only accounts without an agent identity are listed.",
     "chooseAccount": "Choose an account…",

@@ -402,6 +402,7 @@
     "addAgent": "新增坐席",
     "editAgent": "编辑坐席",
     "deleteAgentConfirm": "取消 {{name}} 的坐席身份？账号保留，只是不再接听来电。",
+    "deleteAgentSignedIn": "坐席已签入。请先让其签出（或强制签出），然后再删除。",
     "account": "账号",
     "accountHint": "仅列出尚未绑定坐席身份的账号。",
     "chooseAccount": "选择账号…",
