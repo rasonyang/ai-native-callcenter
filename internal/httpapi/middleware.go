@@ -217,20 +217,22 @@ func (s *Server) authenticateKey(w http.ResponseWriter, r *http.Request, secret 
 //
 //   - an integer outside its declared minimum or maximum: a limit above the
 //     bound reached a store, which silently served the default page (#622);
-//   - a value outside its enum: the binding reads an enum as any string, so
-//     status=ANSWERD reached a store and came back as an empty page (#845);
+//   - a value outside its enum, including every value of an array parameter:
+//     the binding reads an enum as any string, so status=ANSWERD reached a
+//     store and came back as an empty page (#845);
 //   - a date-time that is not RFC 3339 with an offset: the binding also takes
 //     a bare date, read as UTC midnight, which moved a window by the
 //     deployment's offset (#720); and a date-time given more than once, of
 //     which the binding silently kept the first.
 //
 // What each parameter allows is the contract's, generated into
-// api.QueryBoundsByRoute, api.QueryEnumsByRoute and api.QueryDateTimesByRoute:
-// stated once, enforced here, never per handler. An empty value (status=,
-// from=) is not checked, as it was not before: the binding and the handlers
-// read it as no filter and no bound, which is what the contract says of an
-// empty callback status. Each table is checked in name order, bounds first,
-// so a request with several wrong values is always refused for the same one.
+// api.QueryBoundsByRoute, api.QueryEnumsByRoute, api.QueryEnumArraysByRoute
+// and api.QueryDateTimesByRoute: stated once, enforced here, never per
+// handler. An empty value (status=, from=) is not checked, as it was not
+// before: the binding and the handlers read it as no filter and no bound,
+// which is what the contract says of an empty callback status. Each table is
+// checked in name order, bounds first, so a request with several wrong values
+// is always refused for the same one.
 func (s *Server) enforceQueryParams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, path := contractRoute(r)
@@ -269,6 +271,19 @@ func (s *Server) enforceQueryParams(next http.Handler) http.Handler {
 			refuse(name, fmt.Sprintf("%s must be one of %s", name, strings.Join(enums[name], ", ")),
 				map[string]any{"rule": unknownValueRule(name)})
 			return
+		}
+
+		enumArrays := api.QueryEnumArraysByRoute[route]
+		for _, name := range slices.Sorted(maps.Keys(enumArrays)) {
+			allowed := enumArrays[name]
+			for _, raw := range query[name] {
+				if raw == "" || slices.Contains(allowed, raw) {
+					continue
+				}
+				refuse(name, fmt.Sprintf("%s must be one of %s", name, strings.Join(allowed, ", ")),
+					map[string]any{"rule": unknownValueRule(name)})
+				return
+			}
 		}
 
 		for _, name := range api.QueryDateTimesByRoute[route] {

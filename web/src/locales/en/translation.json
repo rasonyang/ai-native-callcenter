@@ -482,6 +482,15 @@
       "NO_ANSWER": "No answer",
       "BUSY": "Busy"
     },
+    "leadIntent": "Lead intent",
+    "allIntents": "All intents",
+    "intents": {
+      "HIGH": "High",
+      "MEDIUM": "Medium",
+      "LOW": "Low",
+      "NONE": "None",
+      "DO_NOT_CALL": "Do not call"
+    },
     "startedAt": "Started",
     "from": "From",
     "to": "To",

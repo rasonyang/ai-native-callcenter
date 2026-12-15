@@ -89,6 +89,11 @@ END;
 SELECT * FROM cdrs WHERE call_id = $1;
 
 -- name: ListCDRs :many
+-- The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
+-- same effective lead attachLeads reads into CDR.LeadIntent and the CSV column
+-- carries, so a filter and the column cannot disagree. A call with no attempt
+-- or a NULL lead matches only when no lead_intents filter is given.
+--
 -- An open time bound is coalesced to ±infinity rather than OR-ed with IS NULL,
 -- so it stays an Index Cond under a generic plan as well as a custom one.
 -- CountCDRs and the two audit-log queries bound their time the same way.
@@ -104,6 +109,10 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
   AND started_at <  coalesce(sqlc.narg('to_at')::timestamptz,   'infinity'::timestamptz)
   AND (sqlc.narg('queue_id')::uuid IS NULL OR queue_id = sqlc.narg('queue_id'))
   AND (sqlc.narg('campaign_id')::uuid IS NULL OR campaign_id = sqlc.narg('campaign_id'))
+  AND (sqlc.narg('lead_intents')::text[] IS NULL
+       OR EXISTS (SELECT 1 FROM campaign_attempts a
+                  WHERE a.call_id = cdrs.call_id
+                    AND a.lead_intent = ANY (sqlc.narg('lead_intents')::text[])))
   AND (sqlc.narg('agent_id')::uuid IS NULL OR primary_agent_id = sqlc.narg('agent_id')
        OR sqlc.narg('agent_id') = ANY (agent_ids))
   AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))
@@ -139,6 +148,10 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
   AND started_at <  coalesce(sqlc.narg('to_at')::timestamptz,   'infinity'::timestamptz)
   AND (sqlc.narg('queue_id')::uuid IS NULL OR queue_id = sqlc.narg('queue_id'))
   AND (sqlc.narg('campaign_id')::uuid IS NULL OR campaign_id = sqlc.narg('campaign_id'))
+  AND (sqlc.narg('lead_intents')::text[] IS NULL
+       OR EXISTS (SELECT 1 FROM campaign_attempts a
+                  WHERE a.call_id = cdrs.call_id
+                    AND a.lead_intent = ANY (sqlc.narg('lead_intents')::text[])))
   AND (sqlc.narg('agent_id')::uuid IS NULL OR primary_agent_id = sqlc.narg('agent_id')
        OR sqlc.narg('agent_id') = ANY (agent_ids))
   AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))

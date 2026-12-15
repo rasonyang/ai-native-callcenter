@@ -3841,7 +3841,10 @@ type GetCampaignOutcomeSummaryParams struct {
 // ListCDRsParams defines parameters for ListCDRs.
 type ListCDRsParams struct {
 	Status *CDRStatus `form:"status,omitempty" json:"status,omitempty"`
-	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
+
+	// LeadIntent Only calls whose recorded lead is one of these values: the lead `CDR.leadIntent` (and the CSV `leadIntent` column) carries, read from the call's campaign attempt after any verdict. Repeat the parameter to select several values, such as `leadIntent=HIGH&leadIntent=MEDIUM`. A call with no lead intent matches only when the filter is absent; `NONE` matches a call whose recorded lead is `NONE`, not one with no lead. A value outside the enum is refused with 400, params.field `leadIntent`, params.rule `UNKNOWN_INTENT`.
+	LeadIntent *[]CampaignLeadIntent `form:"leadIntent,omitempty" json:"leadIntent,omitempty"`
+	DID        *string               `form:"did,omitempty" json:"did,omitempty"`
 
 	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
 	Number *string `form:"number,omitempty" json:"number,omitempty"`
@@ -3877,7 +3880,10 @@ type ListCDRsParams struct {
 // ExportCDRsParams defines parameters for ExportCDRs.
 type ExportCDRsParams struct {
 	Status *CDRStatus `form:"status,omitempty" json:"status,omitempty"`
-	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
+
+	// LeadIntent Only calls whose recorded lead is one of these values: the lead `CDR.leadIntent` (and the CSV `leadIntent` column) carries, read from the call's campaign attempt after any verdict. Repeat the parameter to select several values, such as `leadIntent=HIGH&leadIntent=MEDIUM`. A call with no lead intent matches only when the filter is absent; `NONE` matches a call whose recorded lead is `NONE`, not one with no lead. A value outside the enum is refused with 400, params.field `leadIntent`, params.rule `UNKNOWN_INTENT`.
+	LeadIntent *[]CampaignLeadIntent `form:"leadIntent,omitempty" json:"leadIntent,omitempty"`
+	DID        *string               `form:"did,omitempty" json:"did,omitempty"`
 
 	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
 	Number *string `form:"number,omitempty" json:"number,omitempty"`
@@ -3939,7 +3945,10 @@ type ListMyCDRsParams struct {
 // ExportCDRRecordingsParams defines parameters for ExportCDRRecordings.
 type ExportCDRRecordingsParams struct {
 	Status *CDRStatus `form:"status,omitempty" json:"status,omitempty"`
-	DID    *string    `form:"did,omitempty" json:"did,omitempty"`
+
+	// LeadIntent Only calls whose recorded lead is one of these values: the lead `CDR.leadIntent` (and the CSV `leadIntent` column) carries, read from the call's campaign attempt after any verdict. Repeat the parameter to select several values, such as `leadIntent=HIGH&leadIntent=MEDIUM`. A call with no lead intent matches only when the filter is absent; `NONE` matches a call whose recorded lead is `NONE`, not one with no lead. A value outside the enum is refused with 400, params.field `leadIntent`, params.rule `UNKNOWN_INTENT`.
+	LeadIntent *[]CampaignLeadIntent `form:"leadIntent,omitempty" json:"leadIntent,omitempty"`
+	DID        *string               `form:"did,omitempty" json:"did,omitempty"`
 
 	// Number Substring of either end's number: a call matches when `fromNumber` or `toNumber` contains it, whichever way it went.
 	Number *string `form:"number,omitempty" json:"number,omitempty"`
@@ -6996,6 +7005,19 @@ func (siw *ServerInterfaceWrapper) ListCDRs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// ------------- Optional query parameter "leadIntent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "leadIntent", r.URL.Query(), &params.LeadIntent, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "leadIntent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "leadIntent", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "did" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "did", r.URL.Query(), &params.DID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -7194,6 +7216,19 @@ func (siw *ServerInterfaceWrapper) ExportCDRs(w http.ResponseWriter, r *http.Req
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "leadIntent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "leadIntent", r.URL.Query(), &params.LeadIntent, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "leadIntent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "leadIntent", Err: err})
 		}
 		return
 	}
@@ -7515,6 +7550,19 @@ func (siw *ServerInterfaceWrapper) ExportCDRRecordings(w http.ResponseWriter, r 
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "leadIntent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "leadIntent", r.URL.Query(), &params.LeadIntent, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "leadIntent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "leadIntent", Err: err})
 		}
 		return
 	}

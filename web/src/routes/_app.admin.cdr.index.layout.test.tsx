@@ -20,8 +20,8 @@ import {
  * deployment's zone, beside two durations (the whole call and the billed
  * part); the filter bar above the table carries a date range, the number box
  * of either end (which also takes a pasted call id), the caller's and the
- * called number, the status and a billed range, and wraps rather than
- * widening the page.
+ * called number, the status, the lead intent and a billed range, and wraps
+ * rather than widening the page.
  */
 
 
@@ -177,8 +177,8 @@ describe('CDR explorer with ordinary calls', () => {
 
 describe('CDR explorer with every filter in use', () => {
   // A date range (which enables the export and hides its hint), a number of
-  // either end, the caller's and the called number, a status and both billed
-  // bounds: the filter bar at its fullest.
+  // either end, the caller's and the called number, a status, a lead intent
+  // and both billed bounds: the filter bar at its fullest.
   layoutTest('cdr (filters in use)', async (ctx) => {
     render(enumRows(), 500)
     await waitForRows(5)
@@ -189,6 +189,7 @@ describe('CDR explorer with every filter in use', () => {
     fill('cdr.filterNumber', '13800000000')
     fill('cdr.filterFrom', '02155550101')
     fill('cdr.filterTo', '13800000001')
+    fill('cdr.leadIntent', 'HIGH')
     fill('cdr.billedMin', '60')
     fill('cdr.billedMax', '3600')
     // The campaign's choice is there once its list has answered.

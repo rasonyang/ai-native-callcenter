@@ -14,7 +14,7 @@ import { copyText } from '@/lib/clipboard'
 import { downloadBlob } from '@/lib/download'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
-import { useAllCampaigns } from '@/lib/campaigns'
+import { LEAD_INTENTS, useAllCampaigns, type CampaignLeadIntent } from '@/lib/campaigns'
 import {
   MAX_EXPORT_RECORDINGS, cdrQuery, formatDuration, ledgerApi, recordingAudioUrl, recordingsExportUrl, useCDRs,
   type CDRStatus, type MissedReason,
@@ -60,6 +60,8 @@ interface Filters {
   fromNumber: string
   toNumber: string
   status: string
+  /** A recorded lead, or '' for every call. */
+  leadIntent: CampaignLeadIntent | ''
   /** A campaign's id, or '' for every call. */
   campaignId: string
   billSecMin: string
@@ -73,6 +75,7 @@ const NO_FILTERS: Filters = {
   fromNumber: '',
   toNumber: '',
   status: '',
+  leadIntent: '',
   campaignId: '',
   billSecMin: '',
   billSecMax: '',
@@ -108,6 +111,7 @@ function CDRExplorer() {
   // The list, the totals and the export all read this one selection.
   const selection = {
     status: filters.status || undefined,
+    leadIntent: filters.leadIntent ? [filters.leadIntent] : undefined,
     campaignId: filters.campaignId || undefined,
     number: filters.number.trim() || undefined,
     fromNumber: filters.fromNumber.trim() || undefined,
@@ -286,6 +290,17 @@ function CDRExplorer() {
               value: s,
               label: s === '' ? t('cdr.allStatuses') : t(`cdr.statuses.${s}`),
             }))}
+          />
+        </div>
+        <div className="w-36">
+          <Select
+            value={filters.leadIntent}
+            ariaLabel={t('cdr.leadIntent')}
+            onChange={(next) => update({ leadIntent: next as CampaignLeadIntent | '' })}
+            options={[
+              { value: '', label: t('cdr.allIntents') },
+              ...LEAD_INTENTS.map((s) => ({ value: s, label: t(`cdr.intents.${s}`) })),
+            ]}
           />
         </div>
         {campaigns.data && campaigns.data.items.length > 0 && (

@@ -40,6 +40,23 @@ var QueryEnumsByRoute = map[string]map[string][]string{
 	},
 }
 
+// QueryEnumArraysByRoute is every query parameter whose schema is an array of
+// an enum, keyed "METHOD /path" then parameter name — the same route key
+// OperationSecurityByRoute uses — with the allowed values of its items in
+// contract order. The parameter may be repeated once per value; every value
+// not listed here is not one the operation takes.
+var QueryEnumArraysByRoute = map[string]map[string][]string{
+	"GET /cdrs": {
+		"leadIntent": {"HIGH", "MEDIUM", "LOW", "NONE", "DO_NOT_CALL"},
+	},
+	"GET /cdrs/export": {
+		"leadIntent": {"HIGH", "MEDIUM", "LOW", "NONE", "DO_NOT_CALL"},
+	},
+	"GET /cdrs/recordings/export": {
+		"leadIntent": {"HIGH", "MEDIUM", "LOW", "NONE", "DO_NOT_CALL"},
+	},
+}
+
 // QueryDateTimesByRoute is every query parameter declared `format: date-time`,
 // keyed "METHOD /path", names sorted. The generated binding also accepts a
 // bare date there and reads it as UTC midnight; the contract does not.

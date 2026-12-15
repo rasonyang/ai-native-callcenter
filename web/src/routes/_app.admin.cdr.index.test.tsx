@@ -450,6 +450,53 @@ describe('the campaign filter', () => {
   })
 })
 
+describe('the lead-intent filter', () => {
+  it('offers every intent, defaults to all, and narrows the list and both exports', async () => {
+    const files = captureDownloads()
+    const { api, user } = render({
+      answer: (query) =>
+        query.get('leadIntent') === 'HIGH'
+          ? list([CALLS[2]], { recordingCount: 3 })
+          : list(Object.values(CALLS)),
+    })
+    const select = await screen.findByLabelText('Lead intent')
+    expect(select).toHaveValue('')
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'All intents', 'High', 'Medium', 'Low', 'None', 'Do not call',
+    ])
+    expect(listings(api).at(-1)?.has('leadIntent')).toBe(false)
+
+    await pickDays('2026-12-01', '2026-12-01')
+    fireEvent.change(select, { target: { value: 'HIGH' } })
+    await waitFor(() => expect(listings(api).at(-1)?.getAll('leadIntent')).toEqual(['HIGH']))
+    expect(listings(api).at(-1)?.get('offset')).toBe('0')
+
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    await waitFor(() => expect(files).toHaveLength(1))
+    expect(exports(api)[0].getAll('leadIntent')).toEqual(['HIGH'])
+
+    await user.click(screen.getByRole('button', { name: 'Export recordings' }))
+    expect(new URL(downloadFrame().src).searchParams.getAll('leadIntent')).toEqual(['HIGH'])
+
+    fireEvent.change(select, { target: { value: '' } })
+    await waitFor(() => expect(listings(api).at(-1)?.has('leadIntent')).toBe(false))
+  })
+
+  it('is labelled in Chinese', async () => {
+    await i18n.changeLanguage('zh')
+    const { unmount } = render()
+    try {
+      const select = await screen.findByLabelText('意向')
+      expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+        '全部意向', '高', '中', '低', '无', '免打扰',
+      ])
+    } finally {
+      unmount()
+      await i18n.changeLanguage('en')
+    }
+  })
+})
+
 /** The hidden frame the recordings export loads its url into. */
 function downloadFrame(): HTMLIFrameElement {
   const frames = document.querySelectorAll('iframe')

@@ -480,6 +480,15 @@
       "NO_ANSWER": "无应答",
       "BUSY": "忙"
     },
+    "leadIntent": "意向",
+    "allIntents": "全部意向",
+    "intents": {
+      "HIGH": "高",
+      "MEDIUM": "中",
+      "LOW": "低",
+      "NONE": "无",
+      "DO_NOT_CALL": "免打扰"
+    },
     "startedAt": "开始时间",
     "from": "主叫",
     "to": "被叫",
