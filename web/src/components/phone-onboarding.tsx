@@ -1,3 +1,4 @@
+import { LogOut } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import type { ReactNode } from 'react'
@@ -5,6 +6,7 @@ import type { ReactNode } from 'react'
 import { StatusDot } from '@/components/status-pill'
 import { Button } from '@/components/ui/button'
 import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '@/lib/phone-bridge'
+import { useLogout } from '@/lib/session'
 
 /**
  * The three things a phone's owner does once, before their first call. Anyone
@@ -17,7 +19,9 @@ import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '
  * a call to a browser that cannot ring. Nothing dismisses it and there is
  * nothing to remember — the rows read the extension's own state, so each one
  * completes itself as the agent does it and the card leaves when the last one
- * does. The lost-contact card blocks the same way.
+ * does. The lost-contact card blocks the same way. Both blocking cards offer
+ * Sign out, though, so an agent in a browser they do not want to set up can
+ * leave instead of clearing its cookies by hand.
  *
  * Anyone else with a phone (a supervisor with an agent identity) needs it
  * for listening in and nothing else, so neither card ever opens by itself on
@@ -147,6 +151,11 @@ export function PhoneOnboarding({
               </ExternalLink>
             </Step>
           </ol>
+          {isRequired && (
+            <div className="mt-4 flex justify-end border-t pt-3">
+              <SignOutButton />
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -158,7 +167,8 @@ export function PhoneOnboarding({
  *
  * It blocks like the setup card does — a page that cannot reach the extension
  * cannot ring, answer or hang up, so there is nothing behind it to work with
- * — and it says the one true thing and offers the one action that fixes it.
+ * — and it says the one true thing and offers the one action that fixes it,
+ * plus Sign out for a browser its owner does not want to reload into service.
  */
 function LostContactCard() {
   const { t } = useTranslation()
@@ -176,7 +186,8 @@ function LostContactCard() {
           <Dialog.Description className="mt-1 text-xs text-muted-foreground">
             {t('phone.lost.text')}
           </Dialog.Description>
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex justify-end gap-2">
+            <SignOutButton />
             <Button size="sm" onClick={() => window.location.reload()}>
               {t('phone.lost.action')}
             </Button>
@@ -184,6 +195,29 @@ function LostContactCard() {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  )
+}
+
+/**
+ * The way out of a blocking card: an account whose phone is not set up here
+ * can leave instead of clearing this browser's cookies by hand. It is the same
+ * sign-out as the user menu's, so an agent is also signed out of their phone
+ * in whichever browser that phone is in.
+ */
+function SignOutButton() {
+  const { t } = useTranslation()
+  const logout = useLogout()
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={logout.isPending}
+      onClick={() => logout.mutate()}
+    >
+      <LogOut />
+      {t('common.signOut')}
+    </Button>
   )
 }
 
