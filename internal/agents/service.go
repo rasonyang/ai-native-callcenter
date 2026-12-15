@@ -1120,6 +1120,8 @@ func normalizeAgentConfig(cfg AgentConfig) (AgentConfig, error) {
 // exists in the product and not in mod_callcenter, and nothing says so until
 // a queue fails to offer them a call.
 func (s *Service) MirrorAgent(ctx context.Context, agentID uuid.UUID) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	s.mirrorConfig(ctx, agentID)
 }
 

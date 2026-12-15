@@ -641,6 +641,63 @@ func TestLoginRacingWithARenameIsRefused(t *testing.T) {
 	}
 }
 
+// A delete that commits after Login's first profile read but before Login
+// takes the lock is caught by the foreign key when presence is persisted, and
+// the sign-in answers ErrStorage without mirroring the deleted agent.
+func TestLoginRacingWithACommittedDeleteAnswersStorageFailure(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	profileRead, deleteDone := make(chan struct{}), make(chan struct{})
+	hooked.profileHook = func(call int, p Profile) (Profile, error) {
+		if call == 1 {
+			close(profileRead)
+			<-deleteDone
+		}
+		return p, nil
+	}
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	<-profileRead
+	if err := svc.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatalf("DeleteAgent() error = %v", err)
+	}
+	close(deleteDone)
+
+	select {
+	case err := <-loginDone:
+		if !errors.Is(err, ErrStorage) {
+			t.Errorf("Login() racing with a committed delete error = %v, want ErrStorage", err)
+		}
+		if errors.Is(err, ErrAgentChanging) {
+			t.Errorf("Login() racing with a committed delete error = %v, must not be ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not finish after the delete committed")
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT after the failed sign-in", svc.Presence(agentID))
+	}
+	store.mu.Lock()
+	_, inStore := store.profiles[agentID]
+	_, saved := store.presence[agentID]
+	store.mu.Unlock()
+	if inStore || saved {
+		t.Errorf("profile in store=%v, presence in store=%v; want the deleted agent left absent", inStore, saved)
+	}
+	if sw.seen("agent add agent-1001") {
+		t.Errorf("the failed sign-in mirrored the deleted agent: %v", sw.commandList())
+	}
+	if !sw.seen("agent del agent-1001") {
+		t.Errorf("the delete did not remove the switch entry: %v", sw.commandList())
+	}
+}
+
 // DeleteAgent marks the transition before reading the profile, so a rename
 // cannot slip in between the read and the delete.
 func TestDeleteHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
@@ -897,7 +954,8 @@ func TestALoginRollbackReleasesItsTransitionMarker(t *testing.T) {
 
 // A roster poll between Login's unlock and persist overwrites live presence
 // from the still-LOGGED_OUT row; the sign-in's transition must still keep a
-// delete out until the sign-in finishes.
+// delete out until the sign-in finishes. This covers the sign-in window only:
+// the broader roster-overwrite issue is tracked in #946.
 func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, sw, agentID := newHookedService(t)

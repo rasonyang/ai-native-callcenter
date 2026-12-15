@@ -52,13 +52,19 @@ func (f *fakeStore) SavePresence(_ context.Context, id uuid.UUID, p Presence) er
 	if f.saveErr != nil {
 		return f.saveErr
 	}
+	if _, ok := f.profiles[id]; !ok {
+		return fmt.Errorf("upsert agent state: foreign key violation: agent %s does not exist", id)
+	}
 	f.presence[id] = p
 	return nil
 }
 
-func (f *fakeStore) LogStateChange(_ context.Context, _ uuid.UUID, p Presence) error {
+func (f *fakeStore) LogStateChange(_ context.Context, id uuid.UUID, p Presence) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.profiles[id]; !ok {
+		return fmt.Errorf("open agent state log: foreign key violation: agent %s does not exist", id)
+	}
 	f.logs++
 	f.stateChanges = append(f.stateChanges, p)
 	return nil
@@ -490,6 +496,7 @@ func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
 			}
 			suspended := active
 			suspended.UserStatus = auth.StatusSuspended
+			base.profiles[agentID] = active
 
 			second := profileReply{profile: active, err: tc.err}
 			if errors.Is(tc.err, auth.ErrUserSuspended) {
@@ -559,13 +566,15 @@ func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	agentID := uuid.Must(uuid.NewV7())
+	profile := Profile{
+		AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+		CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+	}
+	base.profiles[agentID] = profile
 	st := &cancelMidLoginStore{
 		fakeStore: base,
-		profile: Profile{
-			AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
-			CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
-		},
-		cancel: cancel,
+		profile:   profile,
+		cancel:    cancel,
 	}
 	sw := &fakeSwitch{up: true}
 	pub := &fakePublisher{}
@@ -608,6 +617,7 @@ func TestLoginRollbackStampsStateHistoryAtRollbackTime(t *testing.T) {
 	}
 	suspended := active
 	suspended.UserStatus = auth.StatusSuspended
+	base.profiles[agentID] = active
 	st := &sequencedProfileStore{
 		fakeStore: base,
 		replies: []profileReply{
