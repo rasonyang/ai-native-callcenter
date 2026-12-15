@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
@@ -67,7 +68,7 @@ func (f *fakeStore) AgentProfile(_ context.Context, id uuid.UUID) (Profile, erro
 	}
 	p, ok := f.profiles[id]
 	if !ok {
-		return Profile{}, errors.New("no such agent")
+		return Profile{}, fmt.Errorf("%w: no such agent", ErrUnknownAgent)
 	}
 	return p, nil
 }
@@ -309,6 +310,126 @@ func TestLoginPersistsMirrorsAndPublishes(t *testing.T) {
 	}
 	if got := pub.types(); len(got) != 1 || got[0] != events.TypeAgentLoggedIn {
 		t.Errorf("published %v, want one AGENT_LOGGED_IN", got)
+	}
+}
+
+type profileReply struct {
+	profile Profile
+	err     error
+}
+
+type sequencedProfileStore struct {
+	*fakeStore
+	replies []profileReply
+}
+
+func (f *sequencedProfileStore) AgentProfile(_ context.Context, _ uuid.UUID) (Profile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.replies) == 0 {
+		return Profile{}, errors.New("no such agent")
+	}
+	r := f.replies[0]
+	f.replies = f.replies[1:]
+	return r.profile, r.err
+}
+
+func TestLoginRefusesASuspendedAccountWithoutChangingPresence(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	profile := store.profiles[agentID]
+	profile.UserStatus = auth.StatusSuspended
+	store.profiles[agentID] = profile
+
+	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("Login() error = %v, want ErrUserSuspended", err)
+	}
+	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+		t.Errorf("presence = %+v, want logged out with no extension", p)
+	}
+	if got := sw.commands; len(got) != 0 {
+		t.Errorf("switch commands = %v, want none", got)
+	}
+	if got := pub.types(); len(got) != 0 {
+		t.Errorf("published %v, want nothing", got)
+	}
+
+	// Setting the account back to ACTIVE lets the next sign-in through.
+	profile.UserStatus = auth.StatusActive
+	store.profiles[agentID] = profile
+	if _, err := svc.Login(context.Background(), agentID); err != nil {
+		t.Fatalf("Login() after reactivation = %v", err)
+	}
+}
+
+func TestLoginRefusesWhenAccountStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	store.profErr = fmt.Errorf("%w: database is down", ErrStorage)
+
+	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, ErrStorage) {
+		t.Fatalf("Login() error = %v, want ErrStorage", err)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Error("presence changed when the account could not be read")
+	}
+	if len(sw.commands) != 0 || len(pub.events) != 0 {
+		t.Errorf("switch commands=%v events=%v, want none", sw.commands, pub.types())
+	}
+}
+
+// A suspension that commits after the pre-sign-in read but before presence is
+// written must not leave the agent signed in. The post-write read sees it and
+// rolls presence back without mirroring or publishing.
+func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"suspended", auth.ErrUserSuspended},
+		{"store failure", fmt.Errorf("%w: database is down", ErrStorage)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := newFakeStore()
+			sw := &fakeSwitch{up: true}
+			pub := &fakePublisher{}
+			agentID := uuid.Must(uuid.NewV7())
+			active := Profile{
+				AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+				CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+			}
+			suspended := active
+			suspended.UserStatus = auth.StatusSuspended
+
+			second := profileReply{profile: active, err: tc.err}
+			if errors.Is(tc.err, auth.ErrUserSuspended) {
+				second = profileReply{profile: suspended}
+			}
+			store := &sequencedProfileStore{
+				fakeStore: base,
+				replies:   []profileReply{{profile: active}, second},
+			}
+
+			svc := NewService(store, sw, pub)
+			if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, tc.err) {
+				t.Fatalf("Login() error = %v, want %v", err, tc.err)
+			}
+			if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+				t.Errorf("presence = %+v, want logged out", p)
+			}
+			saved, _ := base.LoadPresence(context.Background(), agentID)
+			if !saved.IsLoggedOut() || saved.ExtensionNumber != "" {
+				t.Errorf("persisted presence = %+v, want logged out", saved)
+			}
+			if len(sw.commands) != 0 {
+				t.Errorf("switch commands = %v, want none", sw.commands)
+			}
+			if got := pub.types(); len(got) != 0 {
+				t.Errorf("published %v, want nothing", got)
+			}
+		})
 	}
 }
 

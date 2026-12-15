@@ -290,7 +290,7 @@
           "agents"
         ],
         "summary": "Sign in to a phone",
-        "description": "Signs the agent in at the extension bound to them and enters NOT_READY (reason LOGIN). The request names no extension: a body carrying any property is refused with VALIDATION_FAILED before presence is touched. An agent with no bound extension is refused with CONFLICT. Requires the AGENT role.",
+        "description": "Signs the agent in at the extension bound to them and enters NOT_READY (reason LOGIN). The request names no extension: a body carrying any property is refused with VALIDATION_FAILED before presence is touched. An agent with no bound extension is refused with CONFLICT. An agent whose account is suspended is refused with USER_SUSPENDED, including through an API key. Requires the AGENT role.",
         "security": [
           {
             "cookieSession": [
@@ -641,7 +641,7 @@
           "agents"
         ],
         "summary": "Issue the phone credentials for this agent",
-        "description": "Requires the AGENT role. Mints a SIP session for the extension bound to this agent and answers with everything the phone needs to register: realm, WebSocket URL, account and the digest a1-hash. The password behind that hash is generated here, hashed and discarded — there is no way to read it back.\n\nOne active session per agent: a second call replaces the first, and the registration the first was holding is flushed from the switch. 409 when the agent has no extension bound, because there is nothing to register as.",
+        "description": "Requires the AGENT role. Mints a SIP session for the extension bound to this agent and answers with everything the phone needs to register: realm, WebSocket URL, account and the digest a1-hash. The password behind that hash is generated here, hashed and discarded — there is no way to read it back.\n\nOne active session per agent: a second call replaces the first, and the registration the first was holding is flushed from the switch. 409 when the agent has no extension bound, because there is nothing to register as. An agent whose account is suspended is refused with USER_SUSPENDED, including through an API key.",
         "security": [
           {
             "cookieSession": [
@@ -9350,7 +9350,7 @@
         }
       },
       "Forbidden": {
-        "description": "The credential may not do this; error.code says why. INSUFFICIENT_SCOPE: the credential does not hold a scope the operation needs, and params.requiredScope names it (a login's role only decides which scopes it is granted). FORBIDDEN: a mutating request on a session cookie without the X-AICC-Csrf header, or a rule about this particular row, such as a recording of a call the agent was not on, an agent dialling from a phone that is not theirs, or an agent identity with no agent profile. USER_SUSPENDED: the account is suspended. AGENT_IMPERSONATION_NOT_ALLOWED: a session request sent X-AICC-Agent-ID, which only an API key may send. AGENT_REQUIRED: the operation acts through an agent identity and the credential has none, such as an account that is not an agent or an API key without X-AICC-Agent-ID. NOT_CALL_PARTY: the agent is not on this call.",
+        "description": "The credential may not do this; error.code says why. INSUFFICIENT_SCOPE: the credential does not hold a scope the operation needs, and params.requiredScope names it (a login's role only decides which scopes it is granted). FORBIDDEN: a mutating request on a session cookie without the X-AICC-Csrf header, or a rule about this particular row, such as a recording of a call the agent was not on, an agent dialling from a phone that is not theirs, or an agent identity with no agent profile. USER_SUSPENDED: the account is suspended, or the account behind the agent an API key acts for is suspended; signing that agent in (POST /agent/login) or issuing a phone credential (POST /agent/sip-session) is refused with USER_SUSPENDED, while logout, credential revocation and reads remain allowed. AGENT_IMPERSONATION_NOT_ALLOWED: a session request sent X-AICC-Agent-ID, which only an API key may send. AGENT_REQUIRED: the operation acts through an agent identity and the credential has none, such as an account that is not an agent or an API key without X-AICC-Agent-ID. NOT_CALL_PARTY: the agent is not on this call.",
         "content": {
           "application/json": {
             "schema": {
