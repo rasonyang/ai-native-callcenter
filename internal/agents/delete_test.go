@@ -843,9 +843,9 @@ func TestAStateRollbackDoesNotRestoreAnUpdateTransitionMarker(t *testing.T) {
 	}
 }
 
-// A failed Login rollback must not clear the transition marker an UpdateAgent
-// is holding while it writes.
-func TestALoginRollbackDoesNotClearAnUpdateTransitionMarker(t *testing.T) {
+// A failed Login releases its own transition marker, while a config write
+// started during the sign-in is refused rather than overlapping it.
+func TestALoginRollbackReleasesItsTransitionMarker(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, _, agentID := newHookedService(t)
 	ctx := context.Background()
@@ -872,20 +872,13 @@ func TestALoginRollbackDoesNotClearAnUpdateTransitionMarker(t *testing.T) {
 	}()
 	<-loginSave
 
-	updateEntered, releaseUpdate := make(chan struct{}), make(chan struct{})
-	hooked.beforeUpdate = func(uuid.UUID) {
-		close(updateEntered)
-		<-releaseUpdate
+	cfg := AgentConfig{
+		AgentID: agentID, CallcenterName: "agent-1001", IsAutoAnswer: true,
+		DefaultExtensionID: &ext,
 	}
-	updateDone := make(chan error, 1)
-	go func() {
-		_, err := svc.UpdateAgent(ctx, AgentConfig{
-			AgentID: agentID, CallcenterName: "agent-1001", IsAutoAnswer: true,
-			DefaultExtensionID: &ext,
-		})
-		updateDone <- err
-	}()
-	<-updateEntered
+	if _, err := svc.UpdateAgent(ctx, cfg); !errors.Is(err, ErrAgentChanging) {
+		t.Errorf("UpdateAgent() during Login error = %v, want ErrAgentChanging", err)
+	}
 
 	close(releaseLoginSave)
 	select {
@@ -897,26 +890,127 @@ func TestALoginRollbackDoesNotClearAnUpdateTransitionMarker(t *testing.T) {
 		t.Fatal("Login did not finish after the save hook released")
 	}
 
-	probeDone := make(chan error, 1)
-	go func() {
-		_, err := svc.Login(ctx, agentID)
-		probeDone <- err
-	}()
-	select {
-	case err := <-probeDone:
-		if !errors.Is(err, ErrAgentChanging) {
-			t.Errorf("Login() while UpdateAgent is in flight error = %v, want ErrAgentChanging", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("probe Login did not return while UpdateAgent held the transition")
-	}
-	close(releaseUpdate)
-	if err := <-updateDone; err != nil {
-		t.Fatalf("UpdateAgent() error = %v", err)
+	if _, err := svc.UpdateAgent(ctx, cfg); err != nil {
+		t.Errorf("UpdateAgent() after Login rollback error = %v, want the marker released", err)
 	}
 }
 
-func TestLoginReReadErrorsKeepTheirMeaning(t *testing.T) {
+// A roster poll between Login's unlock and persist overwrites live presence
+// from the still-LOGGED_OUT row; the sign-in's transition must still keep a
+// delete out until the sign-in finishes.
+func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
+	hooked.saveHook = func(call int) error {
+		if call == 1 {
+			close(saveEntered)
+			<-releaseSave
+		}
+		return nil
+	}
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	<-saveEntered
+	if _, err := svc.Roster(ctx); err != nil {
+		t.Fatalf("Roster() error = %v", err)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Fatalf("setup: Roster did not overwrite the in-flight sign-in: %+v", svc.Presence(agentID))
+	}
+	if err := svc.DeleteAgent(ctx, agentID); !errors.Is(err, ErrAgentChanging) {
+		t.Errorf("DeleteAgent() during Login error = %v, want ErrAgentChanging", err)
+	}
+	store.mu.Lock()
+	_, inStore := store.profiles[agentID]
+	store.mu.Unlock()
+	if !inStore {
+		t.Error("the row was deleted while Login was in flight")
+	}
+	if sw.seen("agent del agent-1001") {
+		t.Errorf("the in-flight sign-in's agent was deleted from the switch: %v", sw.commandList())
+	}
+
+	close(releaseSave)
+	select {
+	case err := <-loginDone:
+		if err != nil {
+			t.Fatalf("Login() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not finish after the save hook released")
+	}
+	if !sw.seen("agent add agent-1001") {
+		t.Errorf("the completed sign-in was not mirrored: %v", sw.commandList())
+	}
+}
+
+// A slow sign-in's switch mirror is still protected by its transition: a
+// logout and delete during the mirror must not let a delayed agent add land
+// after the delete.
+func TestADeleteDuringASlowSignInMirrorIsRefused(t *testing.T) {
+	t.Parallel()
+	svc, _, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	addEntered, releaseAdd := make(chan struct{}), make(chan struct{})
+	sw.beforeAddAgent = func(name string) {
+		if name == "agent-1001" {
+			close(addEntered)
+			<-releaseAdd
+		}
+	}
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	select {
+	case <-addEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not reach the switch mirror")
+	}
+	if _, err := svc.Logout(ctx, agentID); err != nil {
+		t.Fatalf("Logout() during Login's mirror error = %v", err)
+	}
+	if err := svc.DeleteAgent(ctx, agentID); !errors.Is(err, ErrAgentChanging) {
+		t.Errorf("DeleteAgent() while Login mirrored error = %v, want ErrAgentChanging", err)
+	}
+	store.mu.Lock()
+	_, inStore := store.profiles[agentID]
+	store.mu.Unlock()
+	if !inStore {
+		t.Error("the row was deleted while Login was mirroring")
+	}
+	close(releaseAdd)
+	select {
+	case err := <-loginDone:
+		if err != nil {
+			t.Fatalf("Login() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not finish after the mirror released")
+	}
+
+	if err := svc.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatalf("DeleteAgent() after Login returned error = %v", err)
+	}
+	sw.mu.Lock()
+	agents := append([]string(nil), sw.agents...)
+	sw.mu.Unlock()
+	for _, name := range agents {
+		if name == "agent-1001" {
+			t.Errorf("the deleted agent is still on the switch: %v", agents)
+		}
+	}
+}
+
+func TestLoginPostWriteReadErrorsKeepTheirMeaning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -947,10 +1041,10 @@ func TestLoginReReadErrorsKeepTheirMeaning(t *testing.T) {
 				t.Errorf("presence = %+v, want LOGGED_OUT after the failed re-read", svc.Presence(agentID))
 			}
 			store.mu.Lock()
-			_, saved := store.presence[agentID]
+			saved := store.presence[agentID]
 			store.mu.Unlock()
-			if saved {
-				t.Error("the re-read failure persisted presence")
+			if !saved.IsLoggedOut() {
+				t.Errorf("persisted presence = %+v, want the sign-in rolled back", saved)
 			}
 			if sw.seen("agent add agent-1001") {
 				t.Errorf("the re-read failure mirrored the agent: %v", sw.commandList())

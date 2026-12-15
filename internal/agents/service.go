@@ -300,6 +300,12 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		s.mu.Unlock()
 		return before, err
 	}
+	// Hold this agent's transition from the locked sign-in through the mirror:
+	// a concurrent Roster may overwrite live presence from the still-LOGGED_OUT
+	// database row, and a delete or rename must still see the sign-in in flight;
+	// once the mirror returns, clearing it lets a later logout and delete remove
+	// the agent without a delayed add landing afterwards.
+	s.transitioning[agentID] = struct{}{}
 	// The switch already told us about this phone, either through a live
 	// registration event or through the reconciliation on connect. Without
 	// this an agent signing in at a perfectly good phone reads as
@@ -308,21 +314,7 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	snapshot := *p
 	dev := s.devices[profile.ExtensionNumber]
 	s.mu.Unlock()
-
-	// Re-read without holding the service lock: a rename or delete may have
-	// committed between the profile read above and taking the lock. The
-	// presence is signed in now, so no exclusive write can start; one already
-	// running held the transition and p.Login refused.
-	fresh, err := s.store.AgentProfile(ctx, agentID)
-	if err != nil {
-		s.rollbackPresence(agentID, before)
-		return before, agentProfileError(err)
-	}
-	if !sameLoginProfile(profile, fresh) {
-		s.rollbackPresence(agentID, before)
-		return before, ErrAgentChanging
-	}
-	profile = fresh
+	defer s.endAgentWrite(agentID)
 
 	if err := s.persist(ctx, agentID, snapshot); err != nil {
 		s.rollbackPresence(agentID, before)
@@ -333,9 +325,15 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	// read above and the write, and the suspension path signs the agent out
 	// after committing. Seeing SUSPENDED here removes what we just wrote;
 	// seeing ACTIVE here means that sign-out follows and overwrites it.
+	// The same read catches a rename or delete that committed between the
+	// first profile read and taking the lock below the transition marker.
 	after, err := s.store.AgentProfile(ctx, agentID)
-	if err == nil && after.UserStatus == auth.StatusSuspended {
+	if err != nil {
+		err = agentProfileError(err)
+	} else if after.UserStatus == auth.StatusSuspended {
 		err = auth.ErrUserSuspended
+	} else if !sameLoginProfile(profile, after) {
+		err = ErrAgentChanging
 	}
 	if err != nil {
 		reverted := before
@@ -360,7 +358,7 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		if errors.Is(err, auth.ErrUserSuspended) {
 			return reverted, auth.ErrUserSuspended
 		}
-		if errors.Is(err, ErrStorage) {
+		if errors.Is(err, ErrAgentChanging) || errors.Is(err, ErrUnknownAgent) || errors.Is(err, ErrStorage) {
 			return reverted, err
 		}
 		return reverted, fmt.Errorf("%w: %w", ErrStorage, err)
@@ -1043,12 +1041,12 @@ func (s *Service) beginAgentTransition(agentID uuid.UUID) error {
 func (s *Service) beginAgentWrite(agentID uuid.UUID, refusal error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, busy := s.transitioning[agentID]; busy {
+		return ErrAgentChanging
+	}
 	p := s.presenceLocked(agentID)
 	if !p.IsLoggedOut() {
 		return refusal
-	}
-	if _, busy := s.transitioning[agentID]; busy {
-		return ErrAgentChanging
 	}
 	s.transitioning[agentID] = struct{}{}
 	return nil

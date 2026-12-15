@@ -160,6 +160,7 @@ type fakeSwitch struct {
 	tiersErr       error
 	agentsErr      error
 	deleteAgentErr error
+	beforeAddAgent func(name string)
 }
 
 func (f *fakeSwitch) record(format string, args ...any) error {
@@ -170,6 +171,9 @@ func (f *fakeSwitch) record(format string, args ...any) error {
 }
 
 func (f *fakeSwitch) AddCallcenterAgent(name string) error {
+	if f.beforeAddAgent != nil {
+		f.beforeAddAgent(name)
+	}
 	if err := f.record("agent add %s", name); err != nil {
 		return err
 	}
