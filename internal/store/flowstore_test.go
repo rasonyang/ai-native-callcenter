@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -124,11 +125,29 @@ func TestAFlowKnowsWhetherItsDraftIsWhatCallersHear(t *testing.T) {
 	if len(detail.Revisions) != 2 {
 		t.Fatalf("revisions = %d, want 2", len(detail.Revisions))
 	}
-	if detail.Revisions[0].Note != "second" {
-		t.Errorf("revisions[0].note = %q, want the newest first", detail.Revisions[0].Note)
+	// The history is newest first by the stored timestamps and ids, not by the
+	// order the publishes were sent: the database clock can step back.
+	expected := slices.Clone(detail.Revisions)
+	slices.SortFunc(expected, func(a, b FlowRevisionSummary) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return slices.Compare(b.ID[:], a.ID[:])
+	})
+	if !slices.Equal(detail.Revisions, expected) {
+		t.Errorf("revisions = %v, want %v newest first", detail.Revisions, expected)
 	}
-	if !detail.Revisions[0].IsPublished || detail.Revisions[1].IsPublished {
-		t.Error("the wrong revision is marked live")
+	var published []string
+	for _, rev := range detail.Revisions {
+		if rev.IsPublished {
+			published = append(published, rev.Note)
+		}
+	}
+	if !slices.Equal(published, []string{"second"}) {
+		t.Errorf("published revisions = %v, want only second", published)
 	}
 }
 

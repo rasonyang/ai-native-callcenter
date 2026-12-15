@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -111,8 +112,9 @@ type campaignView struct {
 			CapSec  int `json:"capSec"`
 		} `json:"transientBackoff"`
 	} `json:"retryPolicy"`
-	StartedAt  *string `json:"startedAt"`
-	FinishedAt *string `json:"finishedAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+	StartedAt  *string   `json:"startedAt"`
+	FinishedAt *string   `json:"finishedAt"`
 	Contacts   struct {
 		Total, Active, Done, Exhausted, InvalidNumber, DNC int
 	} `json:"contacts"`
@@ -215,19 +217,46 @@ func TestACampaignRunsItsLifecycleThroughTheAPI(t *testing.T) {
 	// Listing, filtered by status.
 	second := f.createCampaign(admin, didID, func(b map[string]any) { b["name"] = "Second" })
 	f.post(admin, "/campaigns/"+second.ID+"/start", nil)
+	// The list is newest first by the timestamps and ids the server stored,
+	// not by the order the creates were sent: the database clock can step back
+	// between them.
+	read := func(id string) campaignView {
+		t.Helper()
+		r := f.do(call{method: http.MethodGet, path: "/campaigns/" + id, cookie: admin})
+		if r.status != http.StatusOK {
+			t.Fatalf("get %s: %d %s", id, r.status, r.body)
+		}
+		return decodeCampaign(t, r)
+	}
+	expected := []campaignView{read(c.ID), read(second.ID)}
+	slices.SortFunc(expected, func(a, b campaignView) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	wantIDs := []string{expected[0].ID, expected[1].ID}
+
 	var list struct {
 		Items []campaignView `json:"items"`
 		Total int            `json:"total"`
 	}
 	r := f.do(call{method: http.MethodGet, path: "/campaigns", cookie: admin})
 	_ = json.Unmarshal(r.body, &list)
-	if list.Total != 2 || len(list.Items) != 2 || list.Items[0].Name != "Second" {
-		t.Errorf("list = %d items, total %d, first %q — newest first", len(list.Items), list.Total, list.Items[0].Name)
+	var listedIDs []string
+	for _, item := range list.Items {
+		listedIDs = append(listedIDs, item.ID)
+	}
+	if list.Total != 2 || len(list.Items) != 2 || !slices.Equal(listedIDs, wantIDs) {
+		t.Errorf("list = %d items, total %d, ids %v — want %v newest first", len(list.Items), list.Total, listedIDs, wantIDs)
 	}
 	r = f.do(call{method: http.MethodGet, path: "/campaigns?status=RUNNING", cookie: admin})
 	list.Items = nil
 	_ = json.Unmarshal(r.body, &list)
-	if list.Total != 1 || list.Items[0].ID != second.ID {
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].ID != second.ID {
 		t.Errorf("status filter: %+v", list)
 	}
 	r = f.do(call{method: http.MethodGet, path: "/campaigns?status=BOGUS", cookie: admin})
@@ -236,8 +265,8 @@ func TestACampaignRunsItsLifecycleThroughTheAPI(t *testing.T) {
 	r = f.do(call{method: http.MethodGet, path: "/campaigns?limit=1&offset=1", cookie: admin})
 	list.Items = nil
 	_ = json.Unmarshal(r.body, &list)
-	if len(list.Items) != 1 || list.Total != 2 || list.Items[0].ID != c.ID {
-		t.Errorf("paging: %d items total %d", len(list.Items), list.Total)
+	if len(list.Items) != 1 || list.Total != 2 || list.Items[0].ID != expected[1].ID {
+		t.Errorf("paging: %d items total %d, want offset=1 to be %s", len(list.Items), list.Total, expected[1].ID)
 	}
 
 	// The full path of one campaign.
