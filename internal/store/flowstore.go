@@ -37,22 +37,32 @@ func (s *Store) Flows() *FlowStore {
 	return &FlowStore{q: s.Queries, publishRules: s.FlowPublishRules, draftChecks: s.FlowDraftChecks}
 }
 
-// warnAboutDraft logs what the draft checks find in a saved draft and returns
-// the structured problems for the caller. Only rule problems are logged, which
-// name tools, headers and variables and never a value.
-func (f *FlowStore) warnAboutDraft(ctx context.Context, flowID uuid.UUID, slug string, spec *flow.Spec) []flow.ToolSecretProblem {
+// draftProblems runs the draft checks over a spec and returns the structured
+// warnings and the rule failures. Nothing is logged here: only a draft that was
+// actually stored gets the "flow draft saved" line.
+func (f *FlowStore) draftProblems(spec *flow.Spec) ([]flow.ToolSecretProblem, []error) {
 	var warnings []flow.ToolSecretProblem
+	var failures []error
 	for _, check := range f.draftChecks {
 		if err := check(spec); err != nil {
-			slog.WarnContext(ctx, "flow draft saved with a problem that will block its publish",
-				"flow", slug, "flowId", flowID, "specId", spec.ID, "problem", err.Error())
+			failures = append(failures, err)
 			var secrets *flow.ToolSecretsError
 			if errors.As(err, &secrets) {
 				warnings = append(warnings, secrets.Problems...)
 			}
 		}
 	}
-	return warnings
+	return warnings, failures
+}
+
+// logDraftProblems logs what the draft checks found in a saved draft. Only
+// rule problems are logged, which name tools, headers and variables and never
+// a value.
+func logDraftProblems(ctx context.Context, flowID uuid.UUID, slug string, spec *flow.Spec, failures []error) {
+	for _, err := range failures {
+		slog.WarnContext(ctx, "flow draft saved with a problem that will block its publish",
+			"flow", slug, "flowId", flowID, "specId", spec.ID, "problem", err.Error())
+	}
 }
 
 // ErrFlowNotPublished distinguishes a flow that exists but has never been
@@ -176,13 +186,14 @@ func (f *FlowStore) CreateWithWarnings(ctx context.Context, slug, name string, d
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
-	warnings := f.warnAboutDraft(ctx, id, slug, spec)
+	warnings, failures := f.draftProblems(spec)
 	_, err = f.q.CreateFlow(ctx, queries.CreateFlowParams{
 		ID: id, Slug: slug, Name: name, DraftSpec: draft,
 	})
 	if err != nil {
 		return uuid.Nil, nil, fmt.Errorf("create flow %s: %w", slug, err)
 	}
+	logDraftProblems(ctx, id, slug, spec, failures)
 	return id, warnings, nil
 }
 
@@ -255,7 +266,7 @@ func (f *FlowStore) UpdateDraftWithWarnings(ctx context.Context, flowID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	warnings := f.warnAboutDraft(ctx, flowID, flowID.String(), spec)
+	warnings, failures := f.draftProblems(spec)
 	if _, err := f.q.UpdateFlowDraft(ctx, queries.UpdateFlowDraftParams{
 		ID: flowID, Name: name, DraftSpec: draft,
 	}); err != nil {
@@ -264,6 +275,7 @@ func (f *FlowStore) UpdateDraftWithWarnings(ctx context.Context, flowID uuid.UUI
 		}
 		return nil, fmt.Errorf("update flow %s: %w", flowID, err)
 	}
+	logDraftProblems(ctx, flowID, flowID.String(), spec, failures)
 	return warnings, nil
 }
 

@@ -175,6 +175,15 @@ func TestAnUnsetToolSecretWarnsOnADraftUpdate(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
+	// A create that fails (the slug is taken) saved nothing, so it must not
+	// log the "flow draft saved" warning or a flowId that never existed.
+	if _, _, err := flows.CreateWithWarnings(ctx, "kb", "Duplicate", []byte(secretFlow)); err == nil {
+		t.Fatal("creating with the same slug succeeded")
+	}
+	if text := logs.String(); strings.Contains(text, "will block its publish") {
+		t.Errorf("a failed create logged a saved-draft warning:\n%s", text)
+	}
+
 	warnings, err := flows.UpdateDraftWithWarnings(ctx, id, "Knowledge", []byte(secretFlow))
 	if err != nil {
 		t.Fatalf("update draft: %v", err)
