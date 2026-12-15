@@ -214,46 +214,17 @@ describe('editing an account', () => {
 })
 
 /**
- * The delete of an agent identity is refused while the agent is signed in.
- * The confirmation is where the delete was asked for, so the instruction to
- * sign out first is shown there, not as the generic conflict sentence.
+ * An agent identity is not a removable extra on an account that takes calls:
+ * saving the account recreates the identity and phone, and deleting the row
+ * destroys its state history. The account screen therefore offers no delete
+ * for it; changing the role is the way to stop somebody taking calls.
  */
-describe('removing an agent identity', () => {
-  it('shows the sign-out-first instruction when the delete is refused with 409', async () => {
-    const requests: Recorded[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-        const path = String(input).replace('/api/v1', '')
-        const method = init.method ?? 'GET'
-        const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
-        requests.push({ method, path, body })
-        if (path === '/users' && method === 'GET') return json({ items: ACCOUNTS })
-        if (path === `/agents/${id(11)}` && method === 'DELETE') {
-          return json(
-            {
-              error: {
-                code: 'CONFLICT',
-                message: 'the agent is signed in; sign the agent out first, then delete',
-              },
-            },
-            409,
-          )
-        }
-        return json({ items: [] })
-      }),
-    )
-    const { user } = renderWithProviders(<Users />)
+describe('agent identities on accounts', () => {
+  it('offers no delete for an agent identity', async () => {
+    stubUsers(ACCOUNTS)
+    renderWithProviders(<Users />)
     await screen.findByText('amy')
 
-    await user.click(within(rowOf('amy')).getByTitle('Remove agent identity'))
-    expect(await screen.findByText(/Remove Amy Lin as an agent/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Delete' }))
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Sign the agent out first, then delete.',
-    )
-    expect(requests).toContainEqual({ method: 'DELETE', path: `/agents/${id(11)}`, body: undefined })
-    expect(screen.getByText('amy')).toBeInTheDocument()
+    expect(screen.queryByTitle('Remove agent identity')).not.toBeInTheDocument()
   })
 })

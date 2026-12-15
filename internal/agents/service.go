@@ -136,6 +136,9 @@ var (
 	// the binding or removing the identity under them would leave the switch
 	// and the product apart. The caller signs them out first.
 	ErrAgentSignedIn = errors.New("the agent is signed in")
+	// ErrAgentChanging refuses a sign-in or another exclusive edit while a
+	// delete or rename is in flight for the same agent.
+	ErrAgentChanging = errors.New("the agent is being changed; try again")
 	// ErrValidation is a rejected configuration change.
 	ErrValidation = errors.New("invalid agent configuration")
 )
@@ -861,7 +864,9 @@ var errPresenceUnchanged = errors.New("presence already stands where this would 
 func (s *Service) Presence(agentID uuid.UUID) Presence {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return *s.presenceLocked(agentID)
+	p := *s.presenceLocked(agentID)
+	p.isTransitioning = false
+	return p
 }
 
 // Roster returns every agent with presence and derived availability resolved.
@@ -892,8 +897,12 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	}
 	rebinds := !sameExtension(before.ExtensionID, cfg.DefaultExtensionID)
 	renames := before.CallcenterName != cfg.CallcenterName
-	if (rebinds || renames) && !s.Presence(cfg.AgentID).IsLoggedOut() {
-		return AgentConfig{}, fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
+	if rebinds || renames {
+		refusal := fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
+		if err := s.beginAgentWrite(cfg.AgentID, refusal); err != nil {
+			return AgentConfig{}, err
+		}
+		defer s.endAgentWrite(cfg.AgentID)
 	}
 	out, err := s.store.UpdateAgent(ctx, cfg)
 	if err != nil {
@@ -937,10 +946,12 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !s.Presence(agentID).IsLoggedOut() {
-		return fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
+	refusal := fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
+	if err := s.beginAgentWrite(agentID, refusal); err != nil {
+		return err
 	}
 	if err := s.store.DeleteAgent(ctx, agentID); err != nil {
+		s.endAgentWrite(agentID)
 		return err
 	}
 	s.mu.Lock()
@@ -949,6 +960,33 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	s.mu.Unlock()
 	s.removeAgentFromSwitch(ctx, profile.CallcenterName)
 	return nil
+}
+
+// beginAgentWrite checks that the agent is signed out and marks the presence
+// as transitioning in one critical section, so a Login cannot land between
+// the check and the store write. It returns refusal when the caller's rule
+// requires a signed-out agent.
+func (s *Service) beginAgentWrite(agentID uuid.UUID, refusal error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.presenceLocked(agentID)
+	if !p.IsLoggedOut() {
+		return refusal
+	}
+	if p.isTransitioning {
+		return ErrAgentChanging
+	}
+	p.isTransitioning = true
+	return nil
+}
+
+// endAgentWrite lifts the transition marker after the store work finishes.
+func (s *Service) endAgentWrite(agentID uuid.UUID) {
+	s.mu.Lock()
+	if p, ok := s.live[agentID]; ok {
+		p.isTransitioning = false
+	}
+	s.mu.Unlock()
 }
 
 // removeAgentFromSwitch removes an agent's tiers and then the agent itself.
@@ -1143,6 +1181,15 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
+	// Read the switch first and the database second. A name created or
+	// renamed after the switch list was read is therefore not in that list
+	// and stays, while a name deleted after the list was read is still in it
+	// and is missing from the roster, so it is removed.
+	onSwitch, err := s.switchCtl.CallcenterAgents()
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the switch's agents; stale entries left alone", "error", err)
+		return
+	}
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read agents to remove stale switch entries", "error", err)
@@ -1151,11 +1198,6 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 	known := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
 		known[row.CallcenterName] = struct{}{}
-	}
-	onSwitch, err := s.switchCtl.CallcenterAgents()
-	if err != nil {
-		slog.WarnContext(ctx, "could not read the switch's agents; stale entries left alone", "error", err)
-		return
 	}
 	removed := 0
 	for _, name := range onSwitch {

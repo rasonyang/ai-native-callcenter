@@ -7,9 +7,53 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+// hookedStore lets a test pause inside a store write or after a roster read,
+// which is how the sign-in and reconnect races are made deterministic.
+type hookedStore struct {
+	*fakeStore
+	beforeDelete func(uuid.UUID)
+	beforeUpdate func(uuid.UUID)
+	onRoster     func()
+}
+
+func (h *hookedStore) DeleteAgent(ctx context.Context, id uuid.UUID) error {
+	if h.beforeDelete != nil {
+		h.beforeDelete(id)
+	}
+	return h.fakeStore.DeleteAgent(ctx, id)
+}
+
+func (h *hookedStore) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig, error) {
+	if h.beforeUpdate != nil {
+		h.beforeUpdate(cfg.AgentID)
+	}
+	return h.fakeStore.UpdateAgent(ctx, cfg)
+}
+
+func (h *hookedStore) Roster(ctx context.Context) ([]RosterEntry, error) {
+	if h.onRoster != nil {
+		h.onRoster()
+	}
+	return h.fakeStore.Roster(ctx)
+}
+
+func newHookedService(t *testing.T) (*Service, *hookedStore, *fakeStore, *fakeSwitch, uuid.UUID) {
+	t.Helper()
+	store := newFakeStore()
+	sw := &fakeSwitch{up: true}
+	agentID := uuid.Must(uuid.NewV7())
+	store.profiles[agentID] = Profile{
+		AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), CallcenterName: "agent-1001",
+		DisplayName: "Wei", ExtensionNumber: "1001",
+	}
+	hooked := &hookedStore{fakeStore: store}
+	return NewService(hooked, sw, &fakePublisher{}), hooked, store, sw, agentID
+}
 
 func (f *fakeSwitch) commandList() []string {
 	f.mu.Lock()
@@ -379,5 +423,134 @@ func TestSyncSwitchDistinguishesAgentNamesByCase(t *testing.T) {
 		if command == "agent del Agent-Case" {
 			t.Errorf("the database's own name was removed: %v", commands)
 		}
+	}
+}
+
+// A name that reaches the switch after the reconnect list was read must not be
+// mistaken for a leftover: the switch is read before the database.
+func TestSyncSwitchReadsTheSwitchBeforeTheDatabase(t *testing.T) {
+	t.Parallel()
+	svc, hooked, _, sw, _ := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	hooked.onRoster = func() {
+		sw.mu.Lock()
+		sw.agents = append(sw.agents, "agent-created-during-sweep")
+		sw.mu.Unlock()
+	}
+
+	svc.SyncSwitch(ctx)
+
+	if sw.seen("agent del agent-created-during-sweep") {
+		t.Errorf("the agent created after the switch list was read was deleted: %v", sw.commandList())
+	}
+	sw.mu.Lock()
+	found := false
+	for _, name := range sw.agents {
+		if name == "agent-created-during-sweep" {
+			found = true
+		}
+	}
+	sw.mu.Unlock()
+	if !found {
+		t.Errorf("switch agents = %v, want the concurrently created agent kept", sw.agents)
+	}
+}
+
+func TestALoginCannotLandWhileADeleteIsInFlight(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	hooked.beforeDelete = func(uuid.UUID) {
+		close(entered)
+		<-release
+	}
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- svc.DeleteAgent(ctx, agentID) }()
+	<-entered
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	select {
+	case err := <-loginDone:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("Login() during delete error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login was not refused while DeleteAgent was in flight")
+	}
+	close(release)
+	if err := <-deleteDone; err != nil {
+		t.Fatalf("DeleteAgent() error = %v", err)
+	}
+
+	store.mu.Lock()
+	_, inStore := store.profiles[agentID]
+	store.mu.Unlock()
+	if inStore {
+		t.Error("the row survived the delete")
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the delete", svc.Presence(agentID))
+	}
+	if !sw.seen("agent del agent-1001") {
+		t.Errorf("switch commands = %v, want agent del", sw.commandList())
+	}
+}
+
+func TestALoginCannotLandWhileARenameIsInFlight(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	hooked.beforeUpdate = func(uuid.UUID) {
+		close(entered)
+		<-release
+	}
+
+	updateDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-renamed"})
+		updateDone <- err
+	}()
+	<-entered
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	select {
+	case err := <-loginDone:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("Login() during rename error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login was not refused while UpdateAgent was in flight")
+	}
+	close(release)
+	if err := <-updateDone; err != nil {
+		t.Fatalf("UpdateAgent() error = %v", err)
+	}
+
+	store.mu.Lock()
+	name := store.profiles[agentID].CallcenterName
+	store.mu.Unlock()
+	if name != "agent-renamed" {
+		t.Errorf("stored name = %q, want agent-renamed", name)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the rename", svc.Presence(agentID))
+	}
+	if !sw.seen("agent del agent-1001") {
+		t.Errorf("old name was not removed: %v", sw.commandList())
 	}
 }

@@ -923,7 +923,7 @@
           "agents"
         ],
         "summary": "Remove an agent identity",
-        "description": "The account remains; it simply stops being an agent. The agent must be signed out first: deleting one whose presence is not LOGGED_OUT is refused with 409 CONFLICT and changes nothing in the database, in presence or on the switch. Sign the agent out themselves (POST /agent/logout) or with POST /agents/{agentId}/force-logout, then delete. The agent's tiers and its switch entry are removed; if the switch is unreachable at that moment, the next reconnect removes them.",
+        "description": "The account remains; it simply stops being an agent. The agent must be signed out first: deleting one whose presence is not LOGGED_OUT is refused with 409 CONFLICT and changes nothing in the database, in presence or on the switch. Sign the agent out themselves (POST /agent/logout) or with POST /agents/{agentId}/force-logout, then delete. Removing the identity also deletes its state history, queue staffing and SIP sessions. The agent's tiers and its switch entry are removed; if the switch is unreachable at that moment, the next reconnect removes them.",
         "security": [
           {
             "cookieSession": [

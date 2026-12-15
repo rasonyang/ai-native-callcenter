@@ -402,7 +402,7 @@
     "agentsHint": "谁是坐席，以及绑定了哪部话机。坐席只能在该分机签入。",
     "addAgent": "新增坐席",
     "editAgent": "编辑坐席",
-    "deleteAgentConfirm": "取消 {{name}} 的坐席身份？账号保留，只是不再接听来电。",
+    "deleteAgentConfirm": "取消 {{name}} 的坐席身份？账号保留，但该坐席的状态历史、队列排班、话机会话和交换机条目都会被删除。可接听电话的账号下次保存时会重新生成坐席身份和话机。",
     "account": "账号",
     "accountHint": "仅列出尚未绑定坐席身份的账号。",
     "chooseAccount": "选择账号…",
