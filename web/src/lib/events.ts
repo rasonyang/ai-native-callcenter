@@ -28,11 +28,21 @@ export function connectEvents(handlers: {
   onReset?: () => void
   onOpen?: () => void
   onError?: () => void
+  /** The browser stopped retrying because the server refused the stream. */
+  onClosed?: () => void
 }): () => void {
   const source = new EventSource('/api/v1/events', { withCredentials: true })
 
   if (handlers.onOpen) source.addEventListener('open', handlers.onOpen)
-  if (handlers.onError) source.addEventListener('error', handlers.onError)
+  if (handlers.onError || handlers.onClosed) {
+    source.addEventListener('error', () => {
+      handlers.onError?.()
+      // EventSource.CLOSED (2): the server answered with a non-200 response
+      // (401 SESSION_EXPIRED, 403 USER_SUSPENDED) and the browser will not
+      // retry. A dropped stream is CONNECTING (0) and reconnects on its own.
+      if (source.readyState === 2) handlers.onClosed?.()
+    })
+  }
 
   source.addEventListener('message', (message) => {
     // Named events arrive with their own listener; this is the fallback.

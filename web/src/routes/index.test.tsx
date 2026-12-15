@@ -144,6 +144,7 @@ class FakeEventSource {
   static opened: FakeEventSource[] = []
   private listeners = new Map<string, ((event: MessageEvent) => void)[]>()
   isClosed = false
+  readyState = 1
 
   constructor() {
     FakeEventSource.opened.push(this)
@@ -155,11 +156,17 @@ class FakeEventSource {
 
   close() {
     this.isClosed = true
+    this.readyState = 2
   }
 
   emit(type: string, data?: unknown) {
     const event = new MessageEvent(type, { data: data === undefined ? undefined : JSON.stringify(data) })
     for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+
+  emitError(readyState: number) {
+    this.readyState = readyState
+    this.emit('error')
   }
 }
 
@@ -669,6 +676,51 @@ describe('a session that ends under an open tab', () => {
     app.stop()
   })
 
+  it('leaves for the sign-in page when the server ends the stream and refuses its reconnect', async () => {
+    const server = installServer(identityFixture())
+    const { app, meBefore, phone } = await openCockpit(server)
+    const sessionEnds = countSessionEnds(app.queryClient)
+    const stream = liveStream()
+
+    // The server ended the stream (session revoked): the browser reports
+    // CONNECTING and retries on its own.
+    revoke(server)
+    act(() => stream.emitError(0))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(app.router.state.location.pathname).toBe('/agent')
+
+    // The reconnect meets 401: EventSource is CLOSED and stops retrying.
+    act(() => stream.emitError(2))
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+    expect(await screen.findByLabelText('Password')).toBeVisible()
+    await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
+    expect(sessionEnds()).toBe(1)
+    expect(server.meRequests).toBe(meBefore + 1)
+
+    // No loop: no second stream, no second end, no second trip.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
+    expect(FakeEventSource.opened).toHaveLength(1)
+    expect(sessionEnds()).toBe(1)
+    expect(app.shown.filter((path) => path === '/login')).toHaveLength(1)
+    expect(server.meRequests).toBe(meBefore + 1)
+    app.stop()
+  })
+
+  it('leaves for the sign-in page when the stream reconnect meets a suspended account', async () => {
+    const server = installServer(identityFixture())
+    const { app } = await openCockpit(server)
+    const stream = liveStream()
+
+    server.backend.handle = (request) =>
+      request.path === '/auth/me' ? refusal(403, 'USER_SUSPENDED') : undefined
+    act(() => stream.emitError(2))
+
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+    expect(await screen.findByLabelText('Password')).toBeVisible()
+    expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+    app.stop()
+  })
+
   describe('the poll', () => {
     beforeEach(() => {
       // Only the intervals: the poll is one, and the clock moves with real
@@ -689,6 +741,36 @@ describe('a session that ends under an open tab', () => {
       await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
       expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
       expect(app.queryClient.getQueryData(THEIR_PRESENCE_KEY)).toBeUndefined()
+      app.stop()
+    })
+
+    it('clears the previous user caches when the poll meets a suspension before the stream closes', async () => {
+      const server = installServer(identityFixture())
+      const { app, phone } = await openCockpit(server)
+      const stream = liveStream()
+
+      // The account is suspended: the stream is dropped but its reconnect has
+      // not been refused yet. The poll lands in that gap and sees 403.
+      act(() => stream.emitError(0))
+      server.backend.handle = (request) =>
+        request.path === '/auth/me' ? refusal(403, 'USER_SUSPENDED') : undefined
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+
+      await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+      expect(await screen.findByLabelText('Password')).toBeVisible()
+      await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+      expect(app.queryClient.getQueryData(THEIR_PRESENCE_KEY)).toBeUndefined()
+      expect(app.queryClient.getQueryCache().getAll()
+        .filter((query) => query.queryKey[0] !== 'session')).toHaveLength(0)
+
+      // The refused reconnect that follows does not end anything twice or
+      // bring the caches back.
+      act(() => stream.emitError(2))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+      expect(app.queryClient.getQueryCache().getAll()
+        .filter((query) => query.queryKey[0] !== 'session')).toHaveLength(0)
       app.stop()
     })
 

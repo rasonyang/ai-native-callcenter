@@ -51,6 +51,12 @@ type AuthContext struct {
 	// a username, or a key's name.
 	SubjectName string
 
+	// SessionID identifies the browser session row that authenticated this
+	// request; zero for an API key. A stream is keyed by it so signing out of
+	// one session ends that session's stream and leaves the account's other
+	// sessions streaming.
+	SessionID uuid.UUID
+
 	// SessionExpiresAt is when a browser session stops being accepted. Zero
 	// for a key, which does not expire on a clock — it is revoked, or it is
 	// not.

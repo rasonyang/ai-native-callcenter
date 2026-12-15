@@ -5,7 +5,7 @@ import { CALLS_KEY, PRESENCE_KEY, ROSTER_KEY, WAITING_KEY, WRAP_UP_KEY } from '.
 import { applyCampaignUpdated, campaignPayloadOf } from './campaigns'
 import { CALLBACKS_KEY, CDRS_KEY, REPORTS_KEY } from './ledger'
 import { connectEvents, type AiccEvent, type EventType } from './events'
-import { ALL_BUT_SESSION } from './session'
+import { ALL_BUT_SESSION, checkSessionAfterStreamClosed } from './session'
 
 /**
  * Refreshes the caches an event invalidates.
@@ -96,6 +96,7 @@ export function useEventStream(enabled: boolean) {
         void queryClient.invalidateQueries(ALL_BUT_SESSION)
       },
       onError: () => setStatus('reconnecting'),
+      onClosed: () => void checkSessionAfterStreamClosed(queryClient),
       onReset: () => void queryClient.invalidateQueries(ALL_BUT_SESSION),
       onEvent: (event) => {
         applyToCache(queryClient, event)

@@ -173,6 +173,11 @@ func (s *Server) RevokeAPIKey(w http.ResponseWriter, r *http.Request, keyID uuid
 		writeKeyLookupError(w, r, err)
 		return
 	}
+	// Revocation is the key's ending: its open streams must stop now, not
+	// when each one next reconnects.
+	if s.hub != nil {
+		s.hub.EndKey(keyID)
+	}
 	writeJSON(w, http.StatusOK, apiKeyResponse(key))
 }
 

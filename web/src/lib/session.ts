@@ -19,17 +19,20 @@ export const ALL_BUT_SESSION = {
 } satisfies QueryFilters
 
 /**
- * Asks the server who is signed in. Only a 401 means nobody is: it resolves to
- * null so the caller can send the reader to the sign-in page. Anything else (a
- * 5xx, a network error) is thrown, because a server that is restarting has not
- * signed anyone out.
+ * Asks the server who is signed in. A 401 or a suspended account means nobody
+ * is signed in: it resolves to null so the caller can send the reader to the
+ * sign-in page. Anything else (a 5xx, a network error) is thrown, because a
+ * server that is restarting has not signed anyone out.
  */
 async function fetchSession(signal?: AbortSignal): Promise<Identity | null> {
   try {
     const { user } = await api.me(signal)
     return user
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return null
+    if (
+      error instanceof ApiError &&
+      (error.status === 401 || (error.status === 403 && error.code === 'USER_SUSPENDED'))
+    ) return null
     throw error
   }
 }
@@ -40,7 +43,8 @@ async function fetchSession(signal?: AbortSignal): Promise<Identity | null> {
  * expired or was revoked: within this long the tab leaves for the sign-in page
  * and its phone is deprovisioned, with nobody touching anything. A hidden tab
  * is polled too, but the browser may throttle its timers and add up to a
- * minute. Any other request answered 401 `SESSION_EXPIRED` notices sooner.
+ * minute. Any other request answered 401 `SESSION_EXPIRED` or 403
+ * `USER_SUSPENDED` notices sooner.
  */
 export const SESSION_POLL_MS = 30_000
 
@@ -50,9 +54,9 @@ export const SESSION_POLL_MS = 30_000
  *
  * `isPolling` asks again every `SESSION_POLL_MS`, in a background tab too: it
  * is for the authenticated layout, which holds the phone and the live data,
- * and no other caller. A poll that fails without a 401 (a 5xx, the network,
- * an abort) keeps the user it had: a server that is restarting has not signed
- * anyone out.
+ * and no other caller. A poll that fails without a session-ending refusal (a
+ * 5xx, the network, an abort) keeps the user it had: a server that is
+ * restarting has not signed anyone out.
  */
 export function useSession({
   isEnabled = true,
@@ -82,8 +86,9 @@ const SESSION_CHECK_TIMEOUT_MS = 10_000
 
 /**
  * The user this tab has proved signed in, if any, whatever its age. It lets
- * the layout keep its shell when a later check fails without a 401: the user
- * is still who the server last said, and nothing has said otherwise.
+ * the layout keep its shell when a later check fails without a session-ending
+ * refusal: the user is still who the server last said, and nothing has said
+ * otherwise.
  */
 export function cachedSession(queryClient: QueryClient): Identity | null {
   return queryClient.getQueryData<Identity | null>(SESSION_KEY) ?? null
@@ -93,9 +98,9 @@ export function cachedSession(queryClient: QueryClient): Identity | null {
  * The session check a route makes before it loads, shared by the entry route
  * and the authenticated layout so the two cannot drift apart again (#324).
  *
- * A user the server confirms is kept as the session; a 401 ends the session,
- * the previous user's caches with it, and resolves to null; any other failure
- * is thrown, with the session left as it was.
+ * A user the server confirms is kept as the session; a 401 or a suspended
+ * account ends the session, the previous user's caches with it, and resolves
+ * to null; any other failure is thrown, with the session left as it was.
  *
  * `reuseProvedWithinMs` lets a caller take a user proved that recently instead
  * of asking again. It is a hand-off, not a cache: past the window the server
@@ -142,19 +147,26 @@ export function rememberSession(queryClient: QueryClient, user: Identity) {
  * user's presence, calls and callbacks until the refetch landed (#324). Nor is
  * it reset: `resetQueries` refetches every query still observed, and when the
  * session ends under an open page (signing out, a 401 on navigation) that is
- * a burst of requests the server can only refuse. A removed query is fetched
- * again only by a component that mounts after it, by then the next user's.
+ * a burst of requests the server can only refuse. Removal happens on the next
+ * tick so the layout unmounts its observers first; otherwise an observer still
+ * subscribed would rebuild and refetch the query, putting the old user's data
+ * back before the sign-in page mounts. A removed query is fetched again only
+ * by a component that mounts after it, by then the next user's.
  */
 export function clearSession(queryClient: QueryClient) {
   queryClient.setQueryData(SESSION_KEY, null)
-  queryClient.removeQueries(ALL_BUT_SESSION)
+  // Let the layout stand down and unmount its observers before their queries
+  // are removed. Removing a query an observer is still subscribed to makes
+  // that observer's next render build and fetch it again, putting the old
+  // user's data back before the sign-in page mounts.
+  setTimeout(() => queryClient.removeQueries(ALL_BUT_SESSION), 0)
 }
 
 /**
- * The server answered a request 401 `SESSION_EXPIRED` (`onSessionExpired` in
- * the API client): the session is over, whichever request found out. Ending
- * it is what sends a mounted layout to the sign-in page and deprovisions its
- * phone.
+ * The server answered a request 401 `SESSION_EXPIRED` or 403
+ * `USER_SUSPENDED` (`onSessionExpired` in the API client): the session is
+ * over, whichever request found out. Ending it is what sends a mounted layout
+ * to the sign-in page and deprovisions its phone.
  *
  * Once only. A session already ended is left alone: the requests still in
  * flight when it ended are refused the same way, one after another, and the
@@ -163,6 +175,22 @@ export function clearSession(queryClient: QueryClient) {
 export function endExpiredSession(queryClient: QueryClient) {
   if (queryClient.getQueryData(SESSION_KEY) === null) return
   clearSession(queryClient)
+}
+
+/**
+ * The event stream was closed by the server and the browser has stopped
+ * retrying: ask `/auth/me` whether the session still stands. A 401 or a
+ * suspended account ends the session, which sends the layout to the sign-in
+ * page; a check that cannot reach the server (or gets a 5xx) ends nothing.
+ */
+export async function checkSessionAfterStreamClosed(queryClient: QueryClient): Promise<void> {
+  try {
+    const user = await fetchSession()
+    if (user) rememberSession(queryClient, user)
+    else endExpiredSession(queryClient)
+  } catch {
+    // A failed check is not a sign-out.
+  }
 }
 
 export function useLogin() {

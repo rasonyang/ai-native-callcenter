@@ -3,7 +3,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,13 +13,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // heartbeatInterval keeps proxies and load balancers from closing an idle
 // stream, and lets the browser notice a dead connection.
 const heartbeatInterval = 15 * time.Second
+
+// credentialRecheckTimeout bounds one credential lookup on an open stream. A
+// slow or saturated database must not hold up event delivery or disconnect
+// streams as slow consumers: a timeout is a lookup error and fails open.
+const credentialRecheckTimeout = 2 * time.Second
 
 // StreamEvents serves the ordered event stream for one browser session.
 //
@@ -51,6 +62,13 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		UserID:        ac.SubjectID,
 		SeesEveryCall: ac.Has(api.ScopeCallsReadAll),
 		Types:         parseTypes(r.URL.Query().Get("types")),
+		Credential:    events.Credential{Kind: events.CredentialKey, ID: ac.SubjectID},
+	}
+	if ac.Kind == SubjectUser {
+		who.Credential = events.Credential{Kind: events.CredentialSession, ID: ac.SessionID}
+		// A key has no expiry in the key model today; when it gains one, the
+		// same expiry path applies by setting ExpiresAt here.
+		who.ExpiresAt = ac.SessionExpiresAt
 	}
 	// A subject's own call and queue events are scoped to their agent
 	// identity; without it the cockpit would receive nothing at all. Somebody
@@ -72,6 +90,14 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	sub, replay, resetNeeded := s.hub.Subscribe(who, parseLastEventID(r))
 	defer sub.Close()
 
+	// The credential's own expiry, if any, is the second bound on delivery:
+	// the hub's timer closes the subscription, and this check keeps a frame
+	// the timer has not caught up with from going out after the deadline.
+	expired := func() bool {
+		return !who.ExpiresAt.IsZero() && !time.Now().Before(who.ExpiresAt)
+	}
+	ended := func() bool { return sub.Stopped() || expired() }
+
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache, no-transform")
@@ -79,32 +105,77 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	h.Set("X-Accel-Buffering", "no") // disable proxy buffering
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-
-	if resetNeeded {
-		// The resume point aged out of the ring: tell the client to resync
-		// from collection snapshots before tailing again.
-		writeEvent(w, events.Event{
-			Version:    events.Version,
-			Type:       events.TypeSystemReset,
-			OccurredAt: time.Now().UTC(),
-			Payload:    map[string]any{"oldestSeq": s.hub.OldestSeq()},
-		})
-		flusher.Flush()
+	if ended() {
+		return
 	}
-	for _, ev := range replay {
-		writeEvent(w, ev)
-	}
-	flusher.Flush()
-
-	ticker := time.NewTicker(heartbeatInterval)
-	defer ticker.Stop()
 
 	ctx := r.Context()
+	// Recheck after subscribing: an ending that committed between the
+	// middleware's authentication and the hub registration found no
+	// subscription to close, so it is caught here before any frame is
+	// written. The lookup runs off the select loop with its own deadline.
+	check := s.startCredentialRecheck(ctx, r, ac)
+	verified := false
+	var queued []events.Event
+
+	writeInitial := func() bool {
+		if resetNeeded {
+			if ended() {
+				return false
+			}
+			// The resume point aged out of the ring: tell the client to resync
+			// from collection snapshots before tailing again.
+			writeEvent(w, events.Event{
+				Version:    events.Version,
+				Type:       events.TypeSystemReset,
+				OccurredAt: time.Now().UTC(),
+				Payload:    map[string]any{"oldestSeq": s.hub.OldestSeq()},
+			})
+			resetNeeded = false
+		}
+		for _, ev := range replay {
+			if ended() {
+				return false
+			}
+			writeEvent(w, ev)
+		}
+		replay = nil
+		for _, ev := range queued {
+			if ended() {
+				return false
+			}
+			writeEvent(w, ev)
+		}
+		queued = nil
+		flusher.Flush()
+		return true
+	}
+
+	ticker := time.NewTicker(s.heartbeatEvery())
+	defer ticker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case gone := <-check:
+			check = nil
+			if gone {
+				return
+			}
+			if !verified {
+				verified = true
+				if !writeInitial() {
+					return
+				}
+			}
 		case ev, open := <-sub.C:
+			// Check after receiving, before writing: a subscription ended by
+			// revocation, suspension or expiry may still have buffered frames
+			// in its channel, and none of them may be delivered.
+			if ended() {
+				return
+			}
 			if !open {
 				// Dropped for lagging: end the response so the browser
 				// reconnects and resyncs.
@@ -113,13 +184,121 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 				}
 				return
 			}
+			if !verified {
+				queued = append(queued, ev)
+				continue
+			}
 			writeEvent(w, ev)
 			flusher.Flush()
 		case <-ticker.C:
+			if !verified {
+				continue
+			}
+			if ended() {
+				return
+			}
 			fmt.Fprint(w, ": hb\n\n")
 			flusher.Flush()
+			// The heartbeat doubles as the credential recheck, so an ending
+			// performed outside this process (such as `aicc passwd`) closes
+			// the stream within one heartbeat. One lookup may be in flight at
+			// a time; a blocked lookup does not stop events being delivered.
+			if check == nil {
+				check = s.startCredentialRecheck(ctx, r, ac)
+			}
 		}
 	}
+}
+
+// startCredentialRecheck runs one credential lookup in the background with
+// its own deadline, reporting true only when the credential is known gone. A
+// timeout or lookup error is treated like any other error: it fails open and
+// the next heartbeat tries again.
+func (s *Server) startCredentialRecheck(parent context.Context, r *http.Request, ac AuthContext) <-chan bool {
+	result := make(chan bool, 1)
+	timeout := s.recheckTimeout()
+	go func() {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		done := make(chan bool, 1)
+		go func() { done <- s.streamCredentialGone(ctx, r, ac) }()
+		select {
+		case gone := <-done:
+			if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
+				slog.WarnContext(parent, "event stream credential recheck timed out",
+					"subjectId", ac.SubjectID, "subjectKind", ac.Kind, "timeout", timeout)
+			}
+			result <- gone
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+				slog.WarnContext(parent, "event stream credential recheck timed out",
+					"subjectId", ac.SubjectID, "subjectKind", ac.Kind, "timeout", timeout)
+			}
+			result <- false
+		}
+	}()
+	return result
+}
+
+// streamCredentialGone reports that the credential behind r has stopped being
+// accepted. The database is the authority: every ending commits before the
+// hub is told, so a lookup after Subscribe catches an ending that raced the
+// registration, and the heartbeat catches one another process performed.
+func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac AuthContext) bool {
+	switch ac.Kind {
+	case SubjectUser:
+		if s.auth == nil {
+			return false // tests that build a Server without the auth service
+		}
+		cookie, err := r.Cookie(s.cfg.SessionCookie)
+		if err != nil || cookie.Value == "" {
+			return true
+		}
+		_, err = s.auth.AuthenticateSessionInfo(ctx, cookie.Value)
+		switch {
+		case err == nil:
+			return false
+		case errors.Is(err, auth.ErrSessionExpired), errors.Is(err, auth.ErrUserSuspended):
+			return true
+		default:
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				slog.WarnContext(ctx, "cannot recheck event stream session", "error", err)
+			}
+			return false
+		}
+	case SubjectKey:
+		if s.keys == nil {
+			return false // tests that build a Server without the key service
+		}
+		key, err := s.keys.Get(ctx, ac.SubjectID)
+		switch {
+		case err == nil:
+			return key.Status != store.APIKeyEnabled
+		case errors.Is(err, pgx.ErrNoRows):
+			return true
+		default:
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				slog.WarnContext(ctx, "cannot recheck event stream key", "error", err)
+			}
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func (s *Server) heartbeatEvery() time.Duration {
+	if s.streamHeartbeat > 0 {
+		return s.streamHeartbeat
+	}
+	return heartbeatInterval
+}
+
+func (s *Server) recheckTimeout() time.Duration {
+	if s.streamRecheckTimeout > 0 {
+		return s.streamRecheckTimeout
+	}
+	return credentialRecheckTimeout
 }
 
 // writeEvent renders one envelope in SSE framing. The id: line carries the
