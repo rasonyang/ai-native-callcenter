@@ -901,8 +901,11 @@ See [the provider notes](../docs/provider-extension.md).
   recording (S3 with a spool), or when retention deletes an expired recording
   (FS), it tries its own removal first and on refusal asks the switch to remove
   the file and the empty dated directories (the switch's `aicc_spool.lua`, run
-  as the switch's user); nothing in the stack needs to be made writable. A
-  same-user native install deletes locally and needs no switch for this. This
+  as the switch's user); after a successful switch reply it checks its own path
+  is gone before stamping the row, and spaces switch-assisted deletions so one
+  sweep pass does not keep the switch's ESL connection busy back to back.
+  Nothing in the stack needs to be made writable. A same-user native install
+  deletes locally and needs no switch for this. This
   needs a switch image that carries the script, so upgrade both images
   together. A natively installed switch needs the same script in its script
   directory (`freeswitch/scripts/aicc_spool.lua`), and its recordings directory

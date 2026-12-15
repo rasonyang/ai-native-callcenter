@@ -229,16 +229,6 @@ func run() error {
 	// CRIT and worse: the switch raises no event when it runs out of RTP ports,
 	// only a CRIT log line (telephony.KindSwitchRTPPortsExhausted).
 	link.SubscribeLogs("2")
-	// The filesystem retention sweep asks the switch to remove expired files
-	// when the application may not; wait for the first successful connect
-	// before its startup pass so it does not race the link.
-	var firstConnect atomic.Bool
-	switchConnected := make(chan struct{})
-	link.OnConnect(func(context.Context) {
-		if firstConnect.CompareAndSwap(false, true) {
-			close(switchConnected)
-		}
-	})
 	adapter := telephony.NewAdapter(link, cfg.SwitchDomain)
 	registry := telephony.NewRegistry(hub)
 	defer registry.Shutdown()
@@ -540,6 +530,18 @@ func run() error {
 
 	// After connect(), so the reconnect pass has run before these are added.
 	link.OnConnect(mirrorOnFirstConnect(repairedAgents, agentSvc.MirrorAgent))
+
+	// The filesystem retention sweep asks the switch to remove expired files
+	// when the application may not. Close this only after every connect hook
+	// (including the spool probe and reconciliation) has run, so the startup
+	// pass adds no switch commands to a connection that is still settling.
+	var firstConnect atomic.Bool
+	switchConnected := make(chan struct{})
+	link.OnConnect(func(context.Context) {
+		if firstConnect.CompareAndSwap(false, true) {
+			close(switchConnected)
+		}
+	})
 
 	go link.Run(ctx)
 	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc)

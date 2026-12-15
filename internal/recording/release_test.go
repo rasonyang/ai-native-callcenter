@@ -15,12 +15,16 @@ import (
 )
 
 type fakeReleaser struct {
-	keys []string
-	err  error
+	keys    []string
+	err     error
+	release func(key string) error
 }
 
 func (f *fakeReleaser) ReleaseSpoolFile(key string) error {
 	f.keys = append(f.keys, key)
+	if f.release != nil {
+		return f.release(key)
+	}
 	return f.err
 }
 
@@ -156,14 +160,35 @@ func lockedStore(t *testing.T) (s *fsStorage, key, local string) {
 // mount refuses the application's own remove (#536).
 func TestDeleteAsksTheSwitchWhenTheMountRefuses(t *testing.T) {
 	t.Parallel()
-	s, key, _ := lockedStore(t)
-	r := &fakeReleaser{}
+	s, key, local := lockedStore(t)
+	r := &fakeReleaser{release: func(string) error {
+		// Play the switch: its own user can unlink in the dated directory.
+		if err := os.Chmod(filepath.Dir(local), 0o755); err != nil {
+			return err
+		}
+		return os.Remove(local)
+	}}
 	s.SetSpoolReleaser(r)
 	if err := s.Delete(t.Context(), key); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if len(r.keys) != 1 || r.keys[0] != key {
 		t.Errorf("the switch was asked for %v, want [%s]", r.keys, key)
+	}
+}
+
+// A switch rooted at a different directory answers +OK for a key it never
+// had. The row must stay live because the file is still visible here.
+func TestDeleteFailsWhenTheSwitchSaysOKButTheFileRemains(t *testing.T) {
+	t.Parallel()
+	s, key, local := lockedStore(t)
+	s.SetSpoolReleaser(&fakeReleaser{})
+	err := s.Delete(t.Context(), key)
+	if err == nil || !strings.Contains(err.Error(), "still") {
+		t.Fatalf("err = %v, want the local file still present to fail the delete", err)
+	}
+	if _, statErr := os.Stat(local); statErr != nil {
+		t.Errorf("the file was removed behind the test's back: %v", statErr)
 	}
 }
 

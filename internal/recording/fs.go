@@ -167,12 +167,22 @@ func (s *fsStorage) Open(_ context.Context, key string) (io.ReadSeekCloser, int6
 	return file, info.Size(), nil
 }
 
+// switchReleasePace separates switch-assisted deletions. Each one is a
+// blocking api command on the switch's one ESL connection, so a retention pass
+// leaves room for calls and other commands between them instead of sending a
+// whole batch back to back.
+const switchReleasePace = 20 * time.Millisecond
+
 // Delete removes the recording itself first — all a deployment needs where
 // the application runs as the switch's user — and, when the operating system
 // refuses and a releaser is configured, asks the switch that owns the file
 // (the compose stack mounts the volume read-only, and the switch's dated
 // directories are 0750 besides). A refusal from both returns both causes.
-func (s *fsStorage) Delete(_ context.Context, key string) error {
+//
+// The switch answers +OK for a key already gone under its own root, so after
+// +OK the application checks its own path: a volume the two do not share must
+// not let the sweep stamp deleted_at while the audio is still visible here.
+func (s *fsStorage) Delete(ctx context.Context, key string) error {
 	full, err := s.resolve(key)
 	if err != nil {
 		return err
@@ -188,6 +198,17 @@ func (s *fsStorage) Delete(_ context.Context, key string) error {
 	if switchErr := s.releaser.ReleaseSpoolFile(key); switchErr != nil {
 		return fmt.Errorf("recording: delete %s: the application could not remove it (%w) and the switch could not either (%w)",
 			key, rmErr, switchErr)
+	}
+	if _, statErr := os.Stat(full); statErr == nil {
+		return fmt.Errorf("recording: delete %s: the switch reported success, but the file is still at %s", key, full)
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("recording: delete %s: the switch reported success, but the file cannot be checked: %w", key, statErr)
+	}
+	// Let another goroutine use the switch connection before the next
+	// deletion; a cancelled context ends the pass without undoing success.
+	select {
+	case <-ctx.Done():
+	case <-time.After(switchReleasePace):
 	}
 	return nil
 }
