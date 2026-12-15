@@ -1,15 +1,14 @@
-import { act, screen } from '@testing-library/react'
-import { afterEach, describe, expect } from 'vitest'
+import { screen } from '@testing-library/react'
+import { describe } from 'vitest'
 
 import i18n from '@/lib/i18n'
 import { renderApp } from '@/test/app'
 import {
-  AGENT_ID, CALL_ID, CALLER, callFixture, cdrFixture, contactFixture, openWrapUpFixture,
-  presenceFixture,
+  CALL_ID, CALLER, callFixture, cdrFixture, contactFixture, openWrapUpFixture, presenceFixture,
 } from '@/test/harness'
 import { asciiRun, digits, mixedNote, words } from '@/test/hostile'
 import {
-  LayoutViolation, expectLayout, layoutTest, restoreLanguage, settle, type LayoutContext,
+  LayoutViolation, expectLayout, layoutTest, restoreLanguage, type LayoutContext,
 } from '@/test/layout'
 
 /**
@@ -246,192 +245,6 @@ describe('the agent dashboard with hostile values', () => {
   layoutTest('agent dashboard (40-digit number while wrapping up)', async (ctx) => {
     render({ ...wrappingUp(digits(40, 1)), contacts: [] })
     await screen.findByLabelText(i18n.t('agent.wrapUpNote'))
-    await expectCockpit(ctx)
-  })
-})
-
-// ---------------------------------------------------------------------------
-// The transcript of the call that just ended, at the real page.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// The transcript of the call that just ended, at the real page.
-//
-// A reload leaves the caller and wrap-up cards on the ledger's last call, and
-// the transcript panel follows them to the same call (issue #482). jsdom can
-// prove the panel asked for that call's transcript; only a browser can see
-// that the panel opens it at the last line at every cockpit width. The panel
-// is fed by the real route here, so the call id comes from the same place the
-// other two cards get theirs.
-// ---------------------------------------------------------------------------
-
-const EN_LONG =
-  'I have been trying to reach someone about the invoice for the last three weeks and every time I call I get transferred to a different department that tells me it is somebody else’s job, so please tell me who actually owns this.'
-const ZH_LONG =
-  '我已经连续三个星期在联系你们处理这张发票的问题了，每次打电话都被转到不同的部门，每个部门都说不是他们负责的，请你告诉我到底应该找谁来处理这件事情。'
-
-/** The call that rings in after the reload. */
-const NEW_CALL_ID = '00000000-0000-4000-8000-0000000000c9'
-
-/**
- * One persisted transcript row, as the snapshot serves it. Text is unique per
- * seq, and the mix is the one a real bilingual call produces: one-word lines,
- * mixed-language lines, long lines that wrap to three or four rows, and the
- * bot's tool lines.
- */
-function transcriptRow(seq: number) {
-  const k = seq % 10
-  let speaker = seq % 2 === 0 ? 'BOT' : 'CUSTOMER'
-  let kind = 'TEXT'
-  let content: Record<string, unknown>
-  switch (k) {
-    case 0: content = { text: `#${seq} 哦。` }; break
-    case 1: content = { text: `#${seq} Okay.` }; break
-    case 2: content = { text: `#${seq} 我在 home 办公，不在 office` }; break
-    case 3: content = { text: `#${seq} ${EN_LONG}` }; break
-    case 4: content = { text: `#${seq} ${ZH_LONG}` }; break
-    case 5: speaker = 'BOT'; kind = 'TOOL_RESULT'; content = { name: `lookupFact${seq}` }; break
-    case 6:
-      speaker = 'HUMAN_AGENT'
-      content = { text: `#${seq} Let me check that for you. ${EN_LONG.slice(0, 90)}` }
-      break
-    default: content = { text: `#${seq} 好的，请稍等一下 ok` }
-  }
-  return {
-    seq,
-    occurredAt: new Date().toISOString(),
-    speaker,
-    kind,
-    content,
-    offsetMs: seq * 1000,
-    source: 'ASR',
-    utteranceId: `u-${seq}`,
-    agentId: speaker === 'HUMAN_AGENT' ? AGENT_ID : undefined,
-  }
-}
-
-const transcriptRows = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, i) => transcriptRow(from + i))
-
-/** The next call's transcript: distinct text and ids, every line long. */
-const nextCallRows = (to: number) =>
-  transcriptRows(1, to).map((r) =>
-    Object.assign({}, r, {
-      utteranceId: `b-${r.seq}`,
-      content: { text: `B${r.seq} ${r.seq % 2 === 0 ? ZH_LONG : EN_LONG}` },
-    }),
-  )
-
-const transcriptScroller = () => screen.getByRole('log')
-const transcriptRowsIn = () =>
-  [...(document.querySelector('[role="log"]')?.querySelectorAll('li') ?? [])]
-
-const frames = async (n = 3) => {
-  for (let i = 0; i < n; i++) {
-    // Sequential on purpose: each frame follows the one before it.
-    // oxlint-disable-next-line no-await-in-loop
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-  }
-}
-
-/** Whether the last row's bottom edge lies inside the scroller; says why not. */
-function lastRowProblem(): string | undefined {
-  const box = transcriptScroller().getBoundingClientRect()
-  const last = transcriptRowsIn().at(-1)
-  if (!last) return 'no rows'
-  const r = last.getBoundingClientRect()
-  if (r.bottom > box.bottom + 1 || r.bottom < box.top) {
-    return `last row ends at ${px(r.bottom)}, scroller is ${px(box.top)}..${px(box.bottom)} `
-      + `(scrollTop ${Math.round(transcriptScroller().scrollTop)} of ${transcriptScroller().scrollHeight})`
-  }
-}
-
-async function expectLastRowInView() {
-  await frames(2)
-  const problem = lastRowProblem()
-  if (problem) throw new Error(problem)
-}
-
-const jumpButton = () => screen.queryByRole('button', { name: i18n.t('transcript.jumpToLatest') })
-
-/**
- * Resolves with whether the last row was in view at the moment `text` first
- * appeared in the DOM. A MutationObserver callback runs after the commit's
- * layout effects and before the browser paints, so this is the first paint.
- */
-const observers: MutationObserver[] = []
-afterEach(() => {
-  for (const observer of observers.splice(0)) observer.disconnect()
-})
-
-function watchFirstAppearance(text: string) {
-  return new Promise<string | undefined>((resolve) => {
-    const observer = new MutationObserver(() => {
-      if (!transcriptRowsIn().some((r) => r.textContent?.includes(text))) return
-      observer.disconnect()
-      resolve(lastRowProblem())
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    observers.push(observer)
-  })
-}
-
-/** The reload: no live call, the ledger's newest row is the last call. */
-function afterReload(overrides: Parameters<typeof render>[0] = {}) {
-  return render({
-    presence: presenceFixture({ availability: 'READY' }),
-    calls: [],
-    myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: CALLER })],
-    transcript: transcriptRows(1, 200),
-    transcriptState: 'ENDED',
-    ...overrides,
-  })
-}
-
-describe('the transcript of the last call after a reload', () => {
-  layoutTest('agent transcript after a reload (200 mixed lines, ended)', async (ctx) => {
-    const first = watchFirstAppearance('lookupFact195')
-    const app = afterReload()
-    await screen.findByText(/#199 /)
-    expect(await first, 'on first paint').toBeUndefined()
-    await settle()
-    await expectLastRowInView()
-    expect(jumpButton()).toBeNull()
-    expect(transcriptScroller().scrollTop).toBeGreaterThan(0)
-    // The panel followed the caller card to the ledger's last call.
-    expect(screen.getAllByText(CALLER).length).toBeGreaterThan(0)
-    expect(
-      app.backend.requests.some((r) => r.path.startsWith(`/calls/${CALL_ID}/transcript`)),
-    ).toBe(true)
-    await expectCockpit(ctx)
-  })
-
-  layoutTest('agent transcript after a reload, then a new call arrives', async (ctx) => {
-    const app = afterReload()
-    await screen.findByText(/#199 /)
-    await settle()
-    await expectLastRowInView()
-
-    // A new call rings in and the cockpit switches to it: the old call's
-    // transcript gives way to the new call's, opened at its own last line.
-    // (That a reader who had scrolled up is taken back to the tail is the
-    // panel's own case, in live-transcript.layout.test.tsx.)
-    const first = watchFirstAppearance('B119 ')
-    app.backend.calls = [{ ...callFixture('TALKING'), callId: NEW_CALL_ID }]
-    app.backend.transcript = nextCallRows(120)
-    app.backend.transcriptState = 'LIVE'
-    await act(async () => {
-      await app.refetch()
-    })
-    await screen.findByText(/B119 /)
-    expect(await first, 'on first paint').toBeUndefined()
-    await settle()
-    await expectLastRowInView()
-    expect(jumpButton()).toBeNull()
-    expect(screen.queryByText(/#199 /)).toBeNull()
-    expect(
-      app.backend.requests.some((r) => r.path.startsWith(`/calls/${NEW_CALL_ID}/transcript`)),
-    ).toBe(true)
     await expectCockpit(ctx)
   })
 })

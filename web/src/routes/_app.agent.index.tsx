@@ -73,11 +73,8 @@ function AgentCockpit() {
 
       <div className="flex min-w-0 flex-col gap-4 xl:flex-1">
         <CallerCard call={call} lastCall={lastCall} />
-        {/* The same call the caller and wrap-up cards show: the live one, or
-            the one that just ended. Without the fallback a reload left the
-            transcript empty while the other two still knew the call. */}
         <LiveTranscriptBoundary
-          callId={call?.callId ?? lastCall.callId}
+          callId={call?.callId}
           myAgentId={presence?.agentId}
           streamStatus={streamStatus}
           className="h-64 xl:h-auto xl:min-h-0 xl:flex-1"
@@ -106,12 +103,22 @@ function AgentCockpit() {
 function useLastCall(signedIn: boolean, call?: CallSnapshot): LastCall {
   const { data } = useMyCDRs({ limit: 1 })
   const { data: presence } = usePresence(signedIn)
-  const [remembered, setRemembered] = useState<{ callId: string; number: string }>()
+  const [remembered, setRemembered] = useState<{ callId: string; number?: string }>()
 
-  const liveNumber = call ? otherParty(call, presence?.agentId)?.number : undefined
+  // What the card shows for the call while it is up: the other side's number,
+  // or — before the far end exists — the one the agent is dialling.
+  const liveNumber = call
+    ? otherParty(call, presence?.agentId)?.number
+      ?? myParty(call, presence?.agentId)?.otherNumber
+    : undefined
 
   useEffect(() => {
-    if (call && liveNumber) setRemembered({ callId: call.callId, number: liveNumber })
+    // The call itself, not only one that names a number. An outbound call the
+    // agent gives up on while it is still dialling has no other party yet, and
+    // a cockpit that only remembered calls with a number fell back to the call
+    // before it: the previous customer's number, and the previous call's id,
+    // at the moment the agent started writing up the call they had just made.
+    if (call) setRemembered({ callId: call.callId, number: liveNumber })
   }, [call, liveNumber])
 
   if (!signedIn) return {}

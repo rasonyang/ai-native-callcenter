@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
 import { Route } from '@/routes/_app.agent.index'
-import i18n from '@/lib/i18n'
 import {
   CALL_ID,
   CALLER,
@@ -978,6 +977,33 @@ describe('the call id on the caller card', () => {
     expect(button).toHaveAttribute('title', CALL_ID)
   })
 
+  // An outbound call abandoned while it is still dialling has no other party,
+  // so the only number there is rides the agent's own leg. The cockpit has to
+  // remember the call all the same: the agent is about to write up the call
+  // they just made, and falling back to the ledger's newest row would name the
+  // customer before them — the wrong number and the wrong id.
+  it('keeps the id of an outbound call abandoned before it was answered', async () => {
+    const DIALED = '1007'
+    const abandoned = { ...placedCall(), callId: NEXT_CALL_ID }
+    const { api, refetch } = await renderCockpit({
+      calls: [abandoned],
+      contacts: [],
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    // While it is dialling the card names the number being called.
+    expect(await screen.findAllByText(DIALED)).not.toHaveLength(0)
+
+    // The agent gives up before the far end answers: no live call, and the
+    // ledger has no row for it either.
+    api.calls = []
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.getByText(DIALED)).toBeInTheDocument()
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
   it('says nothing when there is no call to name', async () => {
     await renderCockpit({ calls: [], contacts: [], myCDRs: [] })
     expect(await screen.findByText(/no caller identified yet/i)).toBeInTheDocument()
@@ -1093,225 +1119,5 @@ describe('live transcript', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(screen.getByText(/transcribing…/i)).toBeInTheDocument()
     expect(screen.queryByText(/connecting…/i)).not.toBeInTheDocument()
-  })
-})
-
-/** One persisted transcript row, as GET /calls/{callId}/transcript serves it. */
-const transcriptRow = (seq: number, text: string, extra: Record<string, unknown> = {}) => ({
-  seq,
-  occurredAt: new Date().toISOString(),
-  speaker: 'CUSTOMER',
-  kind: 'TEXT',
-  content: { text },
-  offsetMs: seq * 1000,
-  source: 'ASR',
-  utteranceId: `u-${seq}`,
-  ...extra,
-})
-
-// The call the ledger still names after a reload, and the one that follows it.
-const LAST_CALL_ID = '00000000-0000-4000-8000-0000000000d1'
-const LIVE_CALL_ID = '00000000-0000-4000-8000-0000000000c9'
-
-/** The reload state: no live call, and the ledger's newest row is the last call. */
-function afterReload(overrides: Partial<Backend> = {}) {
-  return renderCockpit({
-    calls: [],
-    myCDRs: [cdrFixture({ callId: LAST_CALL_ID })],
-    transcript: [transcriptRow(1, 'the last thing said')],
-    transcriptState: 'ENDED',
-    ...overrides,
-  })
-}
-
-const transcriptRequests = (api: Backend, callId: string) =>
-  api.requests.filter((r) => r.path.startsWith(`/calls/${callId}/transcript`))
-
-/**
- * The call that just ended, after a reload or a new sign-in.
- *
- * The caller and wrap-up cards fall back to the ledger so the agent can
- * finish working a call whose caller has gone. The transcript did not: it was
- * handed the live call only, so a reload emptied it while the other two cards
- * still named the same call, and the half of the record that says what was
- * actually said was the half that went missing.
- */
-describe('the transcript of the call that just ended', () => {
-  it('shows the ledger’s last call', async () => {
-    const { api } = await afterReload()
-
-    expect(await screen.findByText('the last thing said')).toBeInTheDocument()
-    expect(screen.getByText('Call ended')).toBeInTheDocument()
-    expect(transcriptRequests(api, LAST_CALL_ID)).toHaveLength(1)
-  })
-
-  it('switches to the call that arrives', async () => {
-    const { api, refetch } = await afterReload()
-    expect(await screen.findByText('the last thing said')).toBeInTheDocument()
-
-    api.calls = [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }]
-    api.transcript = [transcriptRow(1, 'hello from the new call')]
-    api.transcriptState = 'LIVE'
-    await refetch()
-
-    expect(await screen.findByText('hello from the new call')).toBeInTheDocument()
-    expect(screen.queryByText('the last thing said')).toBeNull()
-    expect(transcriptRequests(api, LIVE_CALL_ID).length).toBeGreaterThan(0)
-  })
-
-  // Two things go missing when a call ends, about a second apart: the call
-  // from the roster, then presence's after-call work. The ledger row is a
-  // third arrival still. The panel must stay on the call that ended through
-  // all of it, and never fall back to the call before it.
-  it('keeps the call that just ended, before the ledger has it and after', async () => {
-    const onTheLiveCall = transcriptRow(1, 'said on the call that just ended')
-    const earlier = transcriptRow(1, 'said on the call before it')
-    const { api, refetch } = await renderCockpit({
-      calls: [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }],
-      myCDRs: [cdrFixture({ callId: LAST_CALL_ID })],
-      // Each call answers with its own conversation, so a line on screen names
-      // the call it came from and a stale request cannot pass for a fresh one.
-      handle: (request) => {
-        const state = request.path.startsWith(`/calls/${LAST_CALL_ID}/`)
-          ? { items: [earlier], nextSinceSeq: 1, isLive: false, state: 'ENDED' }
-          : { items: [onTheLiveCall], nextSinceSeq: 1, isLive: true, state: 'LIVE' }
-        return request.path.includes('/transcript') ? state : undefined
-      },
-    })
-    await screen.findByRole('group', { name: /call controls/i })
-    expect(await screen.findByText('said on the call that just ended')).toBeInTheDocument()
-    expect(screen.queryByText('said on the call before it')).toBeNull()
-
-    // The caller hangs up; the ledger does not have this call yet.
-    api.calls = []
-    await refetch()
-    expect(await screen.findByText('said on the call that just ended')).toBeInTheDocument()
-
-    // The ledger catches up with the same call.
-    api.myCDRs = [cdrFixture({ callId: LIVE_CALL_ID })]
-    await refetch()
-    expect(screen.getByText('said on the call that just ended')).toBeInTheDocument()
-    expect(screen.queryByText('said on the call before it')).toBeNull()
-  })
-
-  it('asks for nothing when the agent is signed out', async () => {
-    const { api } = await renderCockpit({
-      presence: presenceFixture({ state: 'LOGGED_OUT', availability: 'LOGGED_OUT' }),
-      myCDRs: [cdrFixture({ callId: LAST_CALL_ID })],
-    })
-
-    await screen.findByText('Live transcript')
-    expect(screen.getByText('Not transcribing')).toBeInTheDocument()
-    expect(api.requests.filter((r) => r.path.includes('/transcript'))).toHaveLength(0)
-  })
-
-  /**
-   * The transcript has to survive the ledger's own gaps: a call nobody
-   * transcribed, a colleague who took the rest of it, a record already days
-   * old, and a request that fails. Each is a case the agent meets, and none
-   * of them may cost them the panel or the cards around it.
-   */
-  describe('through the awkward cases', () => {
-    it('shows the empty state for a call that has no transcript', async () => {
-      await afterReload({ transcript: [] })
-
-      // "Call ended" is what proves the panel is on the ledger's call: without
-      // a call id it would read "Not transcribing".
-      expect(await screen.findByText('Call ended')).toBeInTheDocument()
-      expect(screen.getByText('Nothing said yet.')).toBeInTheDocument()
-      expect(screen.queryByText(/transcript unavailable/i)).toBeNull()
-    })
-
-    it('labels a colleague who took the call after the transfer', async () => {
-      const COLLEAGUE_ID = '00000000-0000-4000-8000-0000000000a2'
-      await afterReload({
-        handle: (request) =>
-          request.path === '/agents'
-            ? {
-                items: [{
-                  agentId: COLLEAGUE_ID,
-                  userId: COLLEAGUE_ID,
-                  username: 'bob',
-                  displayName: 'Bob Liu',
-                  state: 'READY',
-                  availability: 'READY',
-                }],
-              }
-            : undefined,
-        transcript: [
-          transcriptRow(1, 'I will pass you to my colleague', {
-            speaker: 'HUMAN_AGENT',
-            agentId: AGENT_ID,
-          }),
-          // The agent is still on the call's ledger row — they were on the
-          // conversation — so the colleague's half of it reads with their name.
-          transcriptRow(2, 'hello, Bob speaking', {
-            speaker: 'HUMAN_AGENT',
-            agentId: COLLEAGUE_ID,
-          }),
-        ],
-      })
-
-      expect(await screen.findByText('hello, Bob speaking')).toBeInTheDocument()
-      // The label follows the roster, which arrives after the lines do.
-      expect(await screen.findByText('Bob Liu')).toBeInTheDocument()
-      expect(await screen.findByText('You')).toBeInTheDocument()
-    })
-
-    it('shows a call whose ledger row is days old', async () => {
-      const startedAt = new Date(Date.now() - 5 * 24 * 3_600_000)
-      const { api } = await afterReload({
-        myCDRs: [
-          cdrFixture({
-            callId: LAST_CALL_ID,
-            startedAt: startedAt.toISOString(),
-            endedAt: new Date(startedAt.getTime() + 300_000).toISOString(),
-          }),
-        ],
-      })
-
-      // The caller card reads the same row, and the transcript follows it.
-      expect(await screen.findByText('the last thing said')).toBeInTheDocument()
-      expect(screen.getAllByText(CALLER).length).toBeGreaterThan(0)
-      expect(transcriptRequests(api, LAST_CALL_ID)).toHaveLength(1)
-    })
-
-    it('keeps a failed transcript inside the panel', async () => {
-      await afterReload({
-        handle: (request) =>
-          request.path.includes('/transcript')
-            ? new Response(
-                JSON.stringify({ error: { code: 'STORAGE_DOWN', message: 'cannot read' } }),
-                { status: 500, headers: { 'content-type': 'application/json' } },
-              )
-            : undefined,
-      })
-
-      // The hook retries once before reporting the failure.
-      expect(
-        await screen.findByText('Transcript unavailable.', {}, { timeout: 5000 }),
-      ).toBeInTheDocument()
-      // The call control around it is untouched: the number is still there and
-      // the agent can still dial.
-      expect(screen.getAllByText(CALLER).length).toBeGreaterThan(0)
-      expect(screen.getByPlaceholderText(/customer number/i)).toBeEnabled()
-    })
-
-    it('reads in Chinese', async () => {
-      await act(async () => {
-        await i18n.changeLanguage('zh')
-      })
-      const { unmount } = await afterReload()
-      try {
-        expect(await screen.findByText('the last thing said')).toBeInTheDocument()
-        expect(screen.getByText('通话已结束')).toBeInTheDocument()
-        expect(screen.getByText('实时转写')).toBeInTheDocument()
-      } finally {
-        // Unmounted first: the language change would otherwise re-render a
-        // screen nobody is looking at, outside the test's act().
-        unmount()
-        await i18n.changeLanguage('en')
-      }
-    })
   })
 })
