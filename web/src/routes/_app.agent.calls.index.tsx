@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute } from '@tanstack/react-router'
 import { Headphones } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Fragment, useEffect, useState } from 'react'
@@ -21,11 +21,11 @@ import {
  * they filed about it.
  *
  * The agent is the session, never a filter — there is no way to ask this page
- * for somebody else's calls. It is deliberately not the CDR explorer: no
- * transcripts, no other people's work. Recordings appear exactly as far as
- * the calls do — the agent replays their own, nobody else's.
+ * for somebody else's calls. Opening one (`/agent/calls/{callId}`) applies the
+ * same rule on the server: the call's journey, facts, business data, recordings
+ * and transcript open to an agent who was on it, and no other does.
  */
-export const Route = createFileRoute('/_app/agent/calls')({
+export const Route = createFileRoute('/_app/agent/calls/')({
   beforeLoad: ({ context }) => requireRole(context.user, 'AGENT'),
   component: MyCallsPage,
 })
@@ -108,7 +108,15 @@ function MyCallsPage() {
           {rows.map((row) => (
             <Fragment key={row.callId}>
             <Tr>
-              <Td className="tabular">{timeFormat.format(new Date(row.startedAt))}</Td>
+              <Td className="tabular">
+                <Link
+                  to="/agent/calls/$callId"
+                  params={{ callId: row.callId }}
+                  className="block text-foreground hover:text-primary"
+                >
+                  {timeFormat.format(new Date(row.startedAt))}
+                </Link>
+              </Td>
               <Td className="tabular">
                 <CellText maxWidth="max-w-40" minWidth="min-w-upto-29 xl:min-w-upto-32">{customerOf(row) || '—'}</CellText>
               </Td>

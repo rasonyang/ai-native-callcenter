@@ -244,9 +244,11 @@ export function cdrQuery(callId: string) {
   return queryOptions({
     queryKey: [...CDRS_KEY, callId],
     queryFn: () => ledgerApi.cdr(callId),
-    // A call with no record answers 404 at once and will go on doing so; the
-    // default retry would hold the page on "Loading" for seconds first.
-    retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 1,
+    // A call with no record or not one of the reader's answers 404 or 403 at
+    // once and will go on doing so; the default retry would hold the page on
+    // "Loading" for seconds first.
+    retry: (count, error) =>
+      !(error instanceof ApiError && (error.status === 403 || error.status === 404)) && count < 1,
   })
 }
 

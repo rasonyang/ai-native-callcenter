@@ -8,7 +8,7 @@ import { cdrFixture, AGENT_ID, type Backend } from '@/test/harness'
 import {
   asciiRun, chineseRun, digits, longUrl, maxLengthOf, mixedNote, words,
 } from '@/test/hostile'
-import { expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
+import { LayoutViolation, expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
 
 /**
  * My Calls, as an agent sees it: inside the cockpit shell, with the softphone
@@ -103,6 +103,31 @@ describe('my calls with ordinary calls', () => {
   layoutTest('agent/calls (ordinary data)', async (ctx) => {
     render(ordinary())
     await waitForRows(4)
+    await expectLayout(ctx)
+  })
+
+  layoutTest('agent/calls (each row links to its call)', async (ctx) => {
+    render(ordinary())
+    await waitForRows(4)
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('tbody a[href^="/agent/calls/"]')]
+    if (links.length !== 4) {
+      throw new LayoutViolation(`${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: ${links.length} row links, want 4`)
+    }
+    const table = document.querySelector('table')!.getBoundingClientRect()
+    for (const link of links) {
+      const rect = link.getBoundingClientRect()
+      const href = link.getAttribute('href') ?? ''
+      if (
+        rect.width <= 0 || rect.height <= 0 ||
+        rect.left < table.left - 1 || rect.right > table.right + 1 ||
+        !/^\/agent\/calls\/[0-9a-f-]{36}$/.test(href)
+      ) {
+        throw new LayoutViolation(
+          `${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: row link "${link.textContent}" (${href}) `
+          + `lies at ${Math.round(rect.left)}..${Math.round(rect.right)}, outside the table ${Math.round(table.left)}..${Math.round(table.right)}`,
+        )
+      }
+    }
     await expectLayout(ctx)
   })
 

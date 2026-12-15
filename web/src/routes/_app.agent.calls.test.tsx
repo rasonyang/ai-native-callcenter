@@ -1,9 +1,8 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ReactElement } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { Route } from '@/routes/_app.agent.calls'
-import { cdrFixture, installBackend, renderWithProviders, type Backend } from '@/test/harness'
+import { cdrFixture, type Backend } from '@/test/harness'
+import { renderApp } from '@/test/app'
 
 /**
  * My Calls. The agent is the session, never a parameter: there is no way to
@@ -11,15 +10,18 @@ import { cdrFixture, installBackend, renderWithProviders, type Backend } from '@
  * agent's own filing rather than a colleague's.
  */
 
-const MyCalls = Route.options.component as () => ReactElement
+beforeEach(() => {
+  // The router restores the scroll position on every navigation; jsdom has none.
+  vi.stubGlobal('scrollTo', () => {})
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 async function renderMyCalls(backend: Partial<Backend> = {}) {
-  const api = installBackend(backend)
-  return { api, ...renderWithProviders(<MyCalls />) }
+  const rendered = renderApp('/agent/calls', backend, { role: 'AGENT' })
+  return { api: rendered.backend, ...rendered }
 }
 
 it('asks for the caller’s own calls and names no agent', async () => {

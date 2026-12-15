@@ -250,8 +250,8 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 	},
 	"GET /cdrs/{callId}": {
 		OperationID:   "getCDR",
-		SessionScopes: []string{"history:read:all"},
-		KeyScopes:     []string{"history:read:all"},
+		SessionScopes: []string{"history:read:own"},
+		KeyScopes:     []string{"history:read:own"},
 	},
 	"GET /contacts": {
 		OperationID:   "listContacts",
