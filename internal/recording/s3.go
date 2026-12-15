@@ -237,13 +237,13 @@ func (s *s3Storage) statUploaded(ctx context.Context, key string) (int64, error)
 	return 0, fmt.Errorf("recording: not in the store: %w", classify(lastErr))
 }
 
-// SpoolReleaser removes a spool file on the application's behalf. The switch
-// that wrote the file owns it and the directories around it; those are created
-// with a mode the application cannot unlink in, so the application asks the
-// switch to do the removal. telephony.Adapter implements it.
+// SpoolReleaser removes a recording file on the application's behalf. The
+// switch that wrote the file owns it and the directories around it; those are
+// created with a mode the application cannot unlink in, so the application
+// asks the switch to do the removal. telephony.Adapter implements it.
 type SpoolReleaser interface {
-	// ReleaseSpoolFile removes the spool copy of the recording at key and the
-	// empty dated directories it leaves. A copy already gone is success.
+	// ReleaseSpoolFile removes the recording at key and the empty dated
+	// directories it leaves. A file already gone is success.
 	ReleaseSpoolFile(key string) error
 }
 
@@ -251,14 +251,22 @@ type SpoolReleaser interface {
 // application itself may not. Set once at start-up, before the first Release.
 func (s *s3Storage) SetSpoolReleaser(r SpoolReleaser) { s.releaser = r }
 
-// AttachSpoolReleaser gives st a SpoolReleaser if it keeps a spool that
-// needs one, and reports whether it did.
+// AttachSpoolReleaser gives st a SpoolReleaser if it keeps files the
+// application may not always remove itself — an S3 spool, or the filesystem
+// backend's store under the switch-owned directories — and reports whether it
+// did.
 func AttachSpoolReleaser(st Storage, r SpoolReleaser) bool {
-	s3, ok := st.(*s3Storage)
-	if !ok || s3.spool == nil {
+	switch s := st.(type) {
+	case *s3Storage:
+		if s.spool == nil {
+			return false
+		}
+		s.SetSpoolReleaser(r)
+	case *fsStorage:
+		s.SetSpoolReleaser(r)
+	default:
 		return false
 	}
-	s3.SetSpoolReleaser(r)
 	return true
 }
 

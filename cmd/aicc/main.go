@@ -306,12 +306,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// An S3 spool is cleared by the switch that wrote it, on the
+	// An S3 spool — and the FS backend's store when retention asks for
+	// removals — is cleared by the switch that wrote it, on the
 	// application's request; the switch's directories are not the
 	// application's to unlink in.
 	var spoolProbe *spoolCheck
 	if recordings != nil && recording.AttachSpoolReleaser(recordings, adapter) {
-		spoolProbe = newSpoolCheck(adapter, cfg.RecordingDir, slog.Default())
+		if recordings.Backend() == "S3" || cfg.RecordingRetentionDays > 0 {
+			spoolProbe = newSpoolCheck(adapter, cfg.RecordingDir, slog.Default())
+		}
 	}
 	if recordings != nil {
 		if s3, ok := recordings.(interface{ EnsureBucket(context.Context) error }); ok {
@@ -528,6 +531,18 @@ func run() error {
 	// After connect(), so the reconnect pass has run before these are added.
 	link.OnConnect(mirrorOnFirstConnect(repairedAgents, agentSvc.MirrorAgent))
 
+	// The filesystem retention sweep asks the switch to remove expired files
+	// when the application may not. Close this only after every connect hook
+	// (including the spool probe and reconciliation) has run, so the startup
+	// pass adds no switch commands to a connection that is still settling.
+	var firstConnect atomic.Bool
+	switchConnected := make(chan struct{})
+	link.OnConnect(func(context.Context) {
+		if firstConnect.CompareAndSwap(false, true) {
+			close(switchConnected)
+		}
+	})
+
 	go link.Run(ctx)
 	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc)
 
@@ -674,8 +689,24 @@ func run() error {
 	if recordings != nil {
 		// Recordings whose booking failed at hangup are retried from the spool.
 		go cdrAssembler.RunSpoolSweep(ctx)
-		go recording.NewSweeper(st.Ledger(), recordings, cfg.RecordingRetentionDays,
-			slog.Default()).Run(ctx)
+		sweeper := recording.NewSweeper(st.Ledger(), recordings,
+			cfg.RecordingRetentionDays, slog.Default())
+		// An expired FS file under the switch's 0750 directories is removed
+		// by the switch when the application asks; wait for the first connect
+		// so the startup sweep does not fail with the link still down.
+		if recordings.Backend() == "FS" && sweeper.IsEnabled() {
+			slog.Info("recording retention waiting for the switch link",
+				"days", cfg.RecordingRetentionDays)
+			go func() {
+				select {
+				case <-switchConnected:
+					sweeper.Run(ctx)
+				case <-ctx.Done():
+				}
+			}()
+		} else {
+			go sweeper.Run(ctx)
+		}
 	}
 
 	<-ctx.Done()

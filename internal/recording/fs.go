@@ -15,9 +15,20 @@ import (
 )
 
 // fsStorage keeps recordings where the switch wrote them.
-type fsStorage struct{ root string }
+type fsStorage struct {
+	root string
+	// releaser removes a file as the switch's user. The directory is the
+	// store, but on the shipped compose stack it is mounted read-only — and
+	// even mounted writable, the switch's dated directories are 0750 — so
+	// deleting a recording needs the switch that owns it (#536).
+	releaser SpoolReleaser
+}
 
 func newFSStorage(root string) *fsStorage { return &fsStorage{root: root} }
+
+// SetSpoolReleaser gives the storage a way to remove a file the operating
+// system refuses it. Set once at start-up, before the first Delete.
+func (s *fsStorage) SetSpoolReleaser(r SpoolReleaser) { s.releaser = r }
 
 func (s *fsStorage) Backend() string { return "FS" }
 func (s *fsStorage) Bucket() string  { return "" }
@@ -156,14 +167,50 @@ func (s *fsStorage) Open(_ context.Context, key string) (io.ReadSeekCloser, int6
 	return file, info.Size(), nil
 }
 
-func (s *fsStorage) Delete(_ context.Context, key string) error {
+// switchReleasePace separates switch-assisted deletions. Each one is a
+// blocking api command on the switch's one ESL connection, so a retention pass
+// leaves room for calls and other commands between them instead of sending a
+// whole batch back to back.
+const switchReleasePace = 20 * time.Millisecond
+
+// Delete removes the recording itself first — all a deployment needs where
+// the application runs as the switch's user — and, when the operating system
+// refuses and a releaser is configured, asks the switch that owns the file
+// (the compose stack mounts the volume read-only, and the switch's dated
+// directories are 0750 besides). A refusal from both returns both causes.
+//
+// The switch answers +OK for a key already gone under its own root, so after
+// +OK the application checks its own path: a volume the two do not share must
+// not let the sweep stamp deleted_at while the audio is still visible here.
+func (s *fsStorage) Delete(ctx context.Context, key string) error {
 	full, err := s.resolve(key)
 	if err != nil {
 		return err
 	}
-	err = os.Remove(full)
-	if os.IsNotExist(err) {
-		return nil // already gone is the outcome deletion wanted
+	rmErr := os.Remove(full)
+	if rmErr == nil || errors.Is(rmErr, fs.ErrNotExist) {
+		_ = removeEmptyParents(full, s.root)
+		return nil
 	}
-	return err
+	if s.releaser == nil {
+		return rmErr
+	}
+	switchErr := s.releaser.ReleaseSpoolFile(key)
+	// Pace every switch-assisted attempt, whatever it answered: a switch that
+	// cannot clear the file leaves rows due, so every pass would otherwise
+	// send the whole batch back to back. A cancelled context ends the wait.
+	select {
+	case <-ctx.Done():
+	case <-time.After(switchReleasePace):
+	}
+	if switchErr != nil {
+		return fmt.Errorf("recording: delete %s: the application could not remove it (%w) and the switch could not either (%w)",
+			key, rmErr, switchErr)
+	}
+	if _, statErr := os.Stat(full); statErr == nil {
+		return fmt.Errorf("recording: delete %s: the switch reported success, but the file is still at %s", key, full)
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("recording: delete %s: the switch reported success, but the file cannot be checked: %w", key, statErr)
+	}
+	return nil
 }

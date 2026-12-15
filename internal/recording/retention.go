@@ -56,11 +56,12 @@ func NewSweeper(ledger Ledger, storage Storage, retentionDays int, log *slog.Log
 // IsEnabled reports whether anything is deleted at all.
 func (s *Sweeper) IsEnabled() bool { return s.retentionDays > 0 }
 
-// Run sweeps hourly until the context ends.
+// Run sweeps at startup and then hourly until the context ends.
 //
 // Hourly rather than daily: the period is measured in days, so the hour a
-// sweep happens changes nothing about what it deletes, and an hourly loop
-// means a process restarted at noon does not skip the day.
+// sweep happens changes nothing about what it deletes. Sweeping immediately at
+// startup means a process restarted frequently still makes progress instead of
+// resetting its first hour on every restart.
 func (s *Sweeper) Run(ctx context.Context) {
 	if !s.IsEnabled() {
 		s.log.Info("recording retention is off", "reason", "AICC_RECORDING_RETENTION_DAYS is 0")
@@ -70,17 +71,22 @@ func (s *Sweeper) Run(ctx context.Context) {
 
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
+	s.sweep(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if n, err := s.Sweep(ctx); err != nil {
-				s.log.Error("recording retention sweep", "error", err)
-			} else if n > 0 {
-				s.log.Info("recordings deleted by retention", "count", n, "days", s.retentionDays)
-			}
+			s.sweep(ctx)
 		}
+	}
+}
+
+func (s *Sweeper) sweep(ctx context.Context) {
+	if n, err := s.Sweep(ctx); err != nil {
+		s.log.Error("recording retention sweep", "error", err)
+	} else if n > 0 {
+		s.log.Info("recordings deleted by retention", "count", n, "days", s.retentionDays)
 	}
 }
 

@@ -3,11 +3,13 @@
 package recording
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +97,39 @@ func TestRetentionOfZeroDeletesNothing(t *testing.T) {
 		t.Errorf("deleted %v and marked %v with retention off",
 			storage.deleted, ledger.marked)
 	}
+}
+
+// A process restarted more often than the sweep period must still make
+// progress: Run sweeps before its first hour passes, and logs the count.
+func TestRunSweepsImmediatelyAtStartup(t *testing.T) {
+	t.Parallel()
+	rows, ids := due(2)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	ledger := &cancelLedger{fakeLedger: fakeLedger{due: rows}, cancel: cancel}
+	storage := &fakeStorage{}
+
+	NewSweeper(ledger, storage, 30, log).Run(ctx)
+
+	if len(storage.deleted) != 2 || len(ledger.marked) != 2 || ledger.marked[0] != ids[0] {
+		t.Errorf("deleted %v marked %v at startup", storage.deleted, ledger.marked)
+	}
+	if got := logs.String(); !strings.Contains(got, "recordings deleted by retention") ||
+		!strings.Contains(got, "count=2") {
+		t.Errorf("log = %q", got)
+	}
+}
+
+type cancelLedger struct {
+	fakeLedger
+	cancel context.CancelFunc
+}
+
+func (l *cancelLedger) ExpiredRecordings(ctx context.Context, days, limit int) ([]Expired, error) {
+	l.cancel()
+	return l.fakeLedger.ExpiredRecordings(ctx, days, limit)
 }
 
 // An object that is already gone is not a failure: it is the state the sweep

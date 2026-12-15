@@ -261,17 +261,21 @@ for the filesystem backend, for no recording storage and for S3 without a spool
 check that writes anywhere, and it removes what it wrote. See
 [Recordings](#recordings) for what the store must accept.
 
-`recording_spool` applies to the same mode and is a `SKIP` in the same cases.
-With an S3 spool the switch removes its own copy of a booked recording when the
-application asks, so the check has the switch write a small probe file in its
-recordings directory, looks for it under `AICC_RECORDING_DIR`, has the switch
-remove it and looks again. It fails with `RECORDING_SPOOL_NOT_CLEARABLE` when
-the switch cannot write or remove there, or when the switch image predates the
-script that does it (update the switch image), and with
-`RECORDING_SPOOL_NOT_SHARED` when the switch wrote the probe and the application
-does not see it (the volume the switch records into is not mounted at
-`AICC_RECORDING_DIR`). The probe file is named `.aicc-spool-probe-` and a token,
-and is removed on every path the check controls.
+`recording_spool` applies to the S3 recording backend with a spool directory
+and to the filesystem backend when `AICC_RECORDING_RETENTION_DAYS` is greater
+than zero; it is a `SKIP` for no recording storage, for S3 without a spool and
+for the filesystem backend with retention off. With an S3 spool the switch
+removes its own copy of a booked recording when the application asks; on the
+filesystem backend retention makes the same ask for an expired recording the
+application cannot unlink. The check has the switch write a small probe file in
+its recordings directory, looks for it under `AICC_RECORDING_DIR`, has the
+switch remove it and looks again. It fails with
+`RECORDING_SPOOL_NOT_CLEARABLE` when the switch cannot write or remove there, or
+when the switch image predates the script that does it (update the switch
+image), and with `RECORDING_SPOOL_NOT_SHARED` when the switch wrote the probe
+and the application does not see it (the volume the switch records into is not
+mounted at `AICC_RECORDING_DIR`). The probe file is named `.aicc-spool-probe-`
+and a token, and is removed on every path the check controls.
 
 `switch_uuid` asks the switch to mint a UUID and requires version 7: the
 switch mints the call id of every inbound DID call, and the database refuses
@@ -880,7 +884,8 @@ See [the provider notes](../docs/provider-extension.md).
   `recordings` volume and the application serves from it.
 - Files are `recordings/YYYY/MM/DD/<call_id>.wav`, stereo: caller left, bot or
   agent right.
-- Retention is a product setting, applied by a daily job.
+- Retention is a product setting, applied by an hourly job that sweeps at
+  startup and then hourly.
 - S3-compatible storage: set `AICC_RECORDING_BACKEND=S3` and the `AICC_S3_*`
   lines in `.env`. With a spool directory (`AICC_RECORDING_DIR`) the switch
   records locally and the application uploads each recording on hangup, books
@@ -893,17 +898,23 @@ See [the provider notes](../docs/provider-extension.md).
   dated directories with a mode only its own user can write in, so the
   application, which reads the `recordings` volume through the switch's group
   and mounts it read-only, can never unlink a file there. After it has booked a
-  recording it therefore asks the switch to remove its copy and the empty
-  dated directories (the switch's `aicc_spool.lua`, run as the switch's user);
-  nothing in the stack needs to be made writable. This needs a switch image
-  that carries the script, so upgrade both images together. A natively
-  installed switch needs the same script in its script directory
-  (`freeswitch/scripts/aicc_spool.lua`), and its recordings directory must be
-  an absolute local path. At every connect to the switch the application runs
-  the same probe as `recording_spool` and logs one ERROR, "recording spool
-  check failed: spool copies of booked recordings will stay on disk", with
+  recording (S3 with a spool), or when retention deletes an expired recording
+  (FS), it tries its own removal first and on refusal asks the switch to remove
+  the file and the empty dated directories (the switch's `aicc_spool.lua`, run
+  as the switch's user); after a successful switch reply it checks its own path
+  is gone before stamping the row, and spaces switch-assisted deletions so one
+  sweep pass does not keep the switch's ESL connection busy back to back.
+  Nothing in the stack needs to be made writable. A same-user native install
+  deletes locally and needs no switch for this. This
+  needs a switch image that carries the script, so upgrade both images
+  together. A natively installed switch needs the same script in its script
+  directory (`freeswitch/scripts/aicc_spool.lua`), and its recordings directory
+  must be an absolute local path. At every connect to the switch the
+  application runs the same probe as `recording_spool` (with an S3 spool, or
+  with FS when retention is on) and logs one ERROR, "recording spool check
+  failed: spool copies of booked recordings will stay on disk", with
   `cause=NOT_CLEARABLE` or `cause=NOT_SHARED` if it fails; calls still work and
-  recordings are still stored, only the spool copy stays.
+  recordings are still stored, only the spool copy or expired files stay.
 - What the store must accept. The upload is a single PUT, at any size, signed
   with the file's SHA-256 in `X-Amz-Content-Sha256`. It is the same request on
   HTTP and HTTPS: the client library would otherwise stream the body as
@@ -977,6 +988,16 @@ hand instead of pulling it.
   `RECORDING_SPOOL_NOT_SHARED` means the switch and the application are not
   looking at the same directory. Files already left behind are removed by the
   same sweep once it works, and by hand otherwise.
+- **Retention leaves expired recordings on disk (`cannot delete a recording's
+  audio`).** On the filesystem backend the application removes the file itself
+  first and, when the compose stack's read-only mount or the switch's 0750
+  directories refuse it, asks the switch through `aicc_spool.lua`; a failure
+  names both the application's and the switch's cause. The row stays live and
+  the next sweep retries it. Run `aicc doctor`: `RECORDING_SPOOL_NOT_CLEARABLE`
+  means the switch image has no `aicc_spool.lua` (pull the switch image of the
+  application's tag) or the switch cannot remove in its recordings directory;
+  `RECORDING_SPOOL_NOT_SHARED` means the switch and the application are not
+  looking at the same directory.
 - **A call to a bot number only plays hold music.** The bot session did not
   start, and the caller went to the number's fallback queue with nobody
   staffed. Find the reason with
