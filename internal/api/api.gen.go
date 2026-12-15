@@ -2651,7 +2651,7 @@ type Flow struct {
 	Slug      string    `json:"slug"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// Warnings Problems this deployment already knows about in a saved draft, which will block publishing it until resolved. Carried by the flow draft writes (createFlow, updateFlowDraft), where the draft is stored either way and the status is unchanged; absent or empty when there are none, and absent from reads and publishes.
+	// Warnings HTTP tool headers in the saved draft that reference a tool secret this deployment has not set (TOOL_SECRET_UNSET), which will block publishing until the variable is set. Carried by the flow draft writes (createFlow, updateFlowDraft), where the draft is stored either way and the status is unchanged; absent or empty when there are none, and absent from reads and publishes. Other publish rules are not reported here.
 	Warnings *[]FlowWarning `json:"warnings,omitempty"`
 }
 
@@ -2745,7 +2745,7 @@ type FlowRevisionDetail struct {
 // The document is deliberately opaque to this contract. Its dialect is defined and validated by the server's loader, which is the same code a live call parses the published revision with; restating that shape here would be a second definition, free to drift from the one that actually runs. A spec the loader rejects is refused with 422 and every problem it found, so what can be stored is exactly what could run.
 type FlowSpec map[string]interface{}
 
-// FlowWarning A problem this deployment already knows about in a saved draft, which will block publishing it until resolved. A warning never changes the response status: the draft is stored either way. Warnings name tools, headers and variables, never a secret's value.
+// FlowWarning A saved draft's HTTP tool header references a tool secret this deployment has not set (TOOL_SECRET_UNSET), which will block publishing until the variable is set. A warning never changes the response status: the draft is stored either way. Warnings name tools, headers and variables, never a secret's value.
 type FlowWarning struct {
 	// Code Stable SCREAMING_SNAKE identifier for the warning: TOOL_SECRET_UNSET means an HTTP tool header references {secrets.NAME} whose deployment variable is not set.
 	Code FlowWarningCode `json:"code"`
@@ -2753,23 +2753,23 @@ type FlowWarning struct {
 	// Message Diagnostic English naming what is wrong and never a secret value.
 	Message string `json:"message"`
 
-	// Params Structured facts about a TOOL_SECRET_UNSET warning; the variable's value never appears.
+	// Params Structured facts for the warning. Which properties are present depends on `code`: TOOL_SECRET_UNSET carries `tool`, `header` and `variable`. Fields belonging to another code are absent, and a variable's value never appears.
 	Params FlowWarningParams `json:"params"`
 }
 
 // FlowWarningCode Stable SCREAMING_SNAKE identifier for the warning: TOOL_SECRET_UNSET means an HTTP tool header references {secrets.NAME} whose deployment variable is not set.
 type FlowWarningCode string
 
-// FlowWarningParams Structured facts about a TOOL_SECRET_UNSET warning; the variable's value never appears.
+// FlowWarningParams Structured facts for the warning. Which properties are present depends on `code`: TOOL_SECRET_UNSET carries `tool`, `header` and `variable`. Fields belonging to another code are absent, and a variable's value never appears.
 type FlowWarningParams struct {
 	// Header The header carrying the secret reference.
-	Header string `json:"header"`
+	Header *string `json:"header,omitempty"`
 
 	// Tool The HTTP tool whose header carries the secret reference.
-	Tool string `json:"tool"`
+	Tool *string `json:"tool,omitempty"`
 
 	// Variable The environment variable that is not set, for example AICC_TOOL_SECRET_KB_KEY.
-	Variable string `json:"variable"`
+	Variable *string `json:"variable,omitempty"`
 }
 
 // Identity The authenticated user.

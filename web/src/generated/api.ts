@@ -915,7 +915,7 @@ export interface paths {
         put?: never;
         /**
          * Create a flow
-         * @description Stores a new draft. The spec must already be one the loader accepts — there is no point keeping what could never publish — so a rejected spec comes back as 422 with params.problems listing everything wrong with it. A draft the loader accepts is stored even when this deployment already knows it cannot publish it yet (for example a tool header referencing a tool secret that is not set); the response then carries `warnings` naming what to fix, and the status stays 201.
+         * @description Stores a new draft. The spec must already be one the loader accepts — there is no point keeping what could never publish — so a rejected spec comes back as 422 with params.problems listing everything wrong with it. A draft the loader accepts is stored even when an HTTP tool header references a tool secret that is not set on this deployment; the response then carries `warnings` (code TOOL_SECRET_UNSET) naming the tool, header and variable, and the status stays 201.
          */
         post: operations["createFlow"];
         delete?: never;
@@ -935,7 +935,7 @@ export interface paths {
         get: operations["getFlow"];
         /**
          * Replace the draft
-         * @description Edits the draft, not what answers the phone: the published revision keeps running until the draft is published. Validation is the loader's, so a rejected spec comes back as 422 with params.problems. A draft the loader accepts is stored even when this deployment already knows it cannot publish it yet (for example a tool header referencing a tool secret that is not set); the response then carries `warnings` naming what to fix, and the status stays 200.
+         * @description Edits the draft, not what answers the phone: the published revision keeps running until the draft is published. Validation is the loader's, so a rejected spec comes back as 422 with params.problems. A draft the loader accepts is stored even when an HTTP tool header references a tool secret that is not set on this deployment; the response then carries `warnings` (code TOOL_SECRET_UNSET) naming the tool, header and variable, and the status stays 200.
          *
          *     This is also the second half of restoring an earlier revision: send the `spec` `getFlowRevision` served. A revision the loader no longer accepts is refused like any other spec, and the draft is unchanged.
          */
@@ -2695,13 +2695,13 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
-            /** @description Problems this deployment already knows about in a saved draft, which will block publishing it until resolved. Carried by the flow draft writes (createFlow, updateFlowDraft), where the draft is stored either way and the status is unchanged; absent or empty when there are none, and absent from reads and publishes. */
+            /** @description HTTP tool headers in the saved draft that reference a tool secret this deployment has not set (TOOL_SECRET_UNSET), which will block publishing until the variable is set. Carried by the flow draft writes (createFlow, updateFlowDraft), where the draft is stored either way and the status is unchanged; absent or empty when there are none, and absent from reads and publishes. Other publish rules are not reported here. */
             warnings?: components["schemas"]["FlowWarning"][];
         };
         FlowList: {
             items: components["schemas"]["Flow"][];
         };
-        /** @description A problem this deployment already knows about in a saved draft, which will block publishing it until resolved. A warning never changes the response status: the draft is stored either way. Warnings name tools, headers and variables, never a secret's value. */
+        /** @description A saved draft's HTTP tool header references a tool secret this deployment has not set (TOOL_SECRET_UNSET), which will block publishing until the variable is set. A warning never changes the response status: the draft is stored either way. Warnings name tools, headers and variables, never a secret's value. */
         FlowWarning: {
             /**
              * @description Stable SCREAMING_SNAKE identifier for the warning: TOOL_SECRET_UNSET means an HTTP tool header references {secrets.NAME} whose deployment variable is not set.
@@ -2712,14 +2712,14 @@ export interface components {
             message: string;
             params: components["schemas"]["FlowWarningParams"];
         };
-        /** @description Structured facts about a TOOL_SECRET_UNSET warning; the variable's value never appears. */
+        /** @description Structured facts for the warning. Which properties are present depends on `code`: TOOL_SECRET_UNSET carries `tool`, `header` and `variable`. Fields belonging to another code are absent, and a variable's value never appears. */
         FlowWarningParams: {
             /** @description The HTTP tool whose header carries the secret reference. */
-            tool: string;
+            tool?: string;
             /** @description The header carrying the secret reference. */
-            header: string;
+            header?: string;
             /** @description The environment variable that is not set, for example AICC_TOOL_SECRET_KB_KEY. */
-            variable: string;
+            variable?: string;
         };
         /** @description A publish that happened: which snapshot, when, and why. A revision is immutable and is never deleted or rewritten; publishing again appends one. Its spec is not in this listing, so a flow with a long history does not ship every document it ever was: `getFlowRevision` serves one revision with its spec, which is also the first step of restoring it to the draft. */
         FlowRevision: {
@@ -5866,7 +5866,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The stored flow, unpublished, with any warnings that will block publishing it. */
+            /** @description The stored flow, unpublished, with any TOOL_SECRET_UNSET warnings for unset tool secrets that will block publishing it. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -5925,7 +5925,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The flow after the edit, with any warnings that will block publishing it. */
+            /** @description The flow after the edit, with any TOOL_SECRET_UNSET warnings for unset tool secrets that will block publishing it. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5979,7 +5979,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The body parsed but a field is missing or invalid, or the draft cannot go live. For publishFlow: VALIDATION_FAILED, with params.field and params.rule for a note over 200 characters (NOTE_TOO_LONG) or params.problems listing every problem the draft has; when a problem is structured (TOOL_SECRET_UNSET), params.warnings carries the same items the draft write returns as `warnings`, each with code, message and params (tool, header, variable). TERMINAL_ANNOUNCE_REQUIRED names the phases an announce would have to cover on this deployment's speech provider, in params.nodes. */
+            /** @description The body parsed but a field is missing or invalid, or the draft cannot go live. For publishFlow: VALIDATION_FAILED, with params.field and params.rule for a note over 200 characters (NOTE_TOO_LONG) or params.problems listing every problem the draft has; for an unset tool secret refusal (TOOL_SECRET_UNSET), params.warnings carries the same items the draft write returns as `warnings`, each with code, message and params (tool, header, variable). TERMINAL_ANNOUNCE_REQUIRED names the phases an announce would have to cover on this deployment's speech provider, in params.nodes. */
             422: {
                 headers: {
                     [name: string]: unknown;

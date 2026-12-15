@@ -281,11 +281,12 @@ func flowWarnings(problems []flow.ToolSecretProblem) *[]api.FlowWarning {
 	}
 	warnings := make([]api.FlowWarning, 0, len(problems))
 	for _, p := range problems {
+		tool, header, variable := p.Tool, p.Header, p.Variable
 		warnings = append(warnings, api.FlowWarning{
 			Code:    api.FlowWarningCode(p.Code()),
 			Message: p.Message(),
 			Params: api.FlowWarningParams{
-				Tool: p.Tool, Header: p.Header, Variable: p.Variable,
+				Tool: &tool, Header: &header, Variable: &variable,
 			},
 		})
 	}
