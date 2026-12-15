@@ -125,10 +125,10 @@ describe('a file the server makes', () => {
   })
 })
 
-// The session can end under any request (#218): it expired, or an
-// administrator revoked it. The client reports a 401 SESSION_EXPIRED from
-// wherever it comes, and nothing else: the sign-in form's wrong password is a
-// 401 too, and must not end anything.
+// The session can end under any request (#218): it expired, was revoked, or
+// the account was suspended. The client reports 401 SESSION_EXPIRED and 403
+// USER_SUSPENDED from wherever they come, and nothing else: the sign-in form's
+// wrong password is a 401 too, and must not end anything.
 describe('a refusal that says the session is over', () => {
   afterEach(() => onSessionExpired(null))
 
@@ -145,10 +145,20 @@ describe('a refusal that says the session is over', () => {
     expect(told).toHaveBeenCalledTimes(3)
   })
 
+  it('reports a suspended account from any request as a session ending too', async () => {
+    const told = vi.fn()
+    onSessionExpired(told)
+    reply(403, { error: { code: 'USER_SUSPENDED', message: 'user suspended' } })
+
+    await expect(callApi.waiting()).rejects.toMatchObject({ status: 403, code: 'USER_SUSPENDED' })
+    expect(told).toHaveBeenCalledTimes(1)
+    await expect(requestFile('/cdrs/export')).rejects.toMatchObject({ status: 403, code: 'USER_SUSPENDED' })
+    expect(told).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     [401, 'INVALID_CREDENTIALS'],
     [403, 'AGENT_REQUIRED'],
-    [403, 'USER_SUSPENDED'],
     [503, 'STORAGE_DOWN'],
   ])('is not a %i %s', async (status, code) => {
     const told = vi.fn()

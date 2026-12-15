@@ -744,6 +744,36 @@ describe('a session that ends under an open tab', () => {
       app.stop()
     })
 
+    it('clears the previous user caches when the poll meets a suspension before the stream closes', async () => {
+      const server = installServer(identityFixture())
+      const { app, phone } = await openCockpit(server)
+      const stream = liveStream()
+
+      // The account is suspended: the stream is dropped but its reconnect has
+      // not been refused yet. The poll lands in that gap and sees 403.
+      act(() => stream.emitError(0))
+      server.backend.handle = (request) =>
+        request.path === '/auth/me' ? refusal(403, 'USER_SUSPENDED') : undefined
+      await act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS))
+
+      await waitFor(() => expect(app.router.state.location.pathname).toBe('/login'))
+      expect(await screen.findByLabelText('Password')).toBeVisible()
+      await waitFor(() => expect(phone.messagesOfType('deprovision')).toHaveLength(1))
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+      expect(app.queryClient.getQueryData(THEIR_PRESENCE_KEY)).toBeUndefined()
+      expect(app.queryClient.getQueryCache().getAll()
+        .filter((query) => query.queryKey[0] !== 'session')).toHaveLength(0)
+
+      // The refused reconnect that follows does not end anything twice or
+      // bring the caches back.
+      act(() => stream.emitError(2))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+      expect(app.queryClient.getQueryData(SESSION_KEY)).toBeNull()
+      expect(app.queryClient.getQueryCache().getAll()
+        .filter((query) => query.queryKey[0] !== 'session')).toHaveLength(0)
+      app.stop()
+    })
+
     it.each([
       ['a 503', 'UNAVAILABLE'],
       ['a 502 with an HTML body', 'BAD_GATEWAY_HTML'],

@@ -73,12 +73,13 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 let sessionExpired: (() => void) | null = null
 
 /**
- * Names what happens when any request is answered 401 `SESSION_EXPIRED`: the
- * session expired or was revoked, and whatever the request was, the person
- * behind it is no longer signed in. Every request passes through this module,
- * queries, mutations and direct calls alike, so this is the one place that
- * sees them all. `INVALID_CREDENTIALS`, the sign-in form's wrong password, is
- * not a session ending and is not reported.
+ * Names what happens when any request is answered 401 `SESSION_EXPIRED` or
+ * 403 `USER_SUSPENDED`: the session expired, was revoked or the account was
+ * suspended, and whatever the request was, the person behind it is no longer
+ * signed in. Every request passes through this module, queries, mutations and
+ * direct calls alike, so this is the one place that sees them all.
+ * `INVALID_CREDENTIALS`, the sign-in form's wrong password, is not a session
+ * ending and is not reported.
  *
  * The application wires it to ending the session (`endExpiredSession`); one
  * handler at a time, the latest wins.
@@ -94,7 +95,10 @@ export function onSessionExpired(handler: (() => void) | null) {
 function refusalOf(response: Response, payload: unknown): ApiError {
   const body = (payload as { error?: ApiErrorBody } | null)?.error
   const error = new ApiError(response.status, body ?? { code: 'INTERNAL', message: response.statusText })
-  if (error.status === 401 && error.code === 'SESSION_EXPIRED') sessionExpired?.()
+  if (
+    (error.status === 401 && error.code === 'SESSION_EXPIRED') ||
+    (error.status === 403 && error.code === 'USER_SUSPENDED')
+  ) sessionExpired?.()
   return error
 }
 
