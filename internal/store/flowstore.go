@@ -37,15 +37,31 @@ func (s *Store) Flows() *FlowStore {
 	return &FlowStore{q: s.Queries, publishRules: s.FlowPublishRules, draftChecks: s.FlowDraftChecks}
 }
 
-// warnAboutDraft logs what the draft checks find in a saved draft. Only rule
-// problems are logged, which name tools, headers and variables and never a
-// value.
-func (f *FlowStore) warnAboutDraft(ctx context.Context, slug string, spec *flow.Spec) {
+// draftProblems runs the draft checks over a spec and returns the structured
+// warnings and the rule failures. Nothing is logged here: only a draft that was
+// actually stored gets the "flow draft saved" line.
+func (f *FlowStore) draftProblems(spec *flow.Spec) ([]flow.ToolSecretProblem, []error) {
+	var warnings []flow.ToolSecretProblem
+	var failures []error
 	for _, check := range f.draftChecks {
 		if err := check(spec); err != nil {
-			slog.WarnContext(ctx, "flow draft saved with a problem that will block its publish",
-				"flow", slug, "specId", spec.ID, "problem", err.Error())
+			failures = append(failures, err)
+			var secrets *flow.ToolSecretsError
+			if errors.As(err, &secrets) {
+				warnings = append(warnings, secrets.Problems...)
+			}
 		}
+	}
+	return warnings, failures
+}
+
+// logDraftProblems logs what the draft checks found in a saved draft. Only
+// rule problems are logged, which name tools, headers and variables and never
+// a value.
+func logDraftProblems(ctx context.Context, flowID uuid.UUID, slug string, spec *flow.Spec, failures []error) {
+	for _, err := range failures {
+		slog.WarnContext(ctx, "flow draft saved with a problem that will block its publish",
+			"flow", slug, "flowId", flowID, "specId", spec.ID, "problem", err.Error())
 	}
 }
 
@@ -154,22 +170,31 @@ func loadStoredRevision(ctx context.Context, flowID uuid.UUID, raw []byte) (*flo
 // Create stores a new flow with a draft. The draft must already be a valid
 // spec: there is no point storing what could never publish.
 func (f *FlowStore) Create(ctx context.Context, slug, name string, draft []byte) (uuid.UUID, error) {
+	id, _, err := f.CreateWithWarnings(ctx, slug, name, draft)
+	return id, err
+}
+
+// CreateWithWarnings is Create, also returning the draft-check problems the
+// API reports as warnings. The draft is stored either way: a warning names
+// what will block publishing, not what blocks saving.
+func (f *FlowStore) CreateWithWarnings(ctx context.Context, slug, name string, draft []byte) (uuid.UUID, []flow.ToolSecretProblem, error) {
 	spec, err := flow.Load(draft)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, nil, err
 	}
-	f.warnAboutDraft(ctx, slug, spec)
 	id, err := uuid.NewV7()
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, nil, err
 	}
+	warnings, failures := f.draftProblems(spec)
 	_, err = f.q.CreateFlow(ctx, queries.CreateFlowParams{
 		ID: id, Slug: slug, Name: name, DraftSpec: draft,
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("create flow %s: %w", slug, err)
+		return uuid.Nil, nil, fmt.Errorf("create flow %s: %w", slug, err)
 	}
-	return id, nil
+	logDraftProblems(ctx, id, slug, spec, failures)
+	return id, warnings, nil
 }
 
 // Publish snapshots the current draft as an immutable revision and points the
@@ -230,20 +255,28 @@ func (f *FlowStore) Publish(ctx context.Context, flowID uuid.UUID, note string) 
 // presses Publish. The name travels with it because both are what an author
 // edits; the slug does not, being the identity automation updates the flow by.
 func (f *FlowStore) UpdateDraft(ctx context.Context, flowID uuid.UUID, name string, draft []byte) error {
+	_, err := f.UpdateDraftWithWarnings(ctx, flowID, name, draft)
+	return err
+}
+
+// UpdateDraftWithWarnings is UpdateDraft, also returning the draft-check
+// problems the API reports as warnings.
+func (f *FlowStore) UpdateDraftWithWarnings(ctx context.Context, flowID uuid.UUID, name string, draft []byte) ([]flow.ToolSecretProblem, error) {
 	spec, err := flow.Load(draft)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	f.warnAboutDraft(ctx, flowID.String(), spec)
+	warnings, failures := f.draftProblems(spec)
 	if _, err := f.q.UpdateFlowDraft(ctx, queries.UpdateFlowDraftParams{
 		ID: flowID, Name: name, DraftSpec: draft,
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrFlowNotFound
+			return nil, ErrFlowNotFound
 		}
-		return fmt.Errorf("update flow %s: %w", flowID, err)
+		return nil, fmt.Errorf("update flow %s: %w", flowID, err)
 	}
-	return nil
+	logDraftProblems(ctx, flowID, flowID.String(), spec, failures)
+	return warnings, nil
 }
 
 // List returns every flow's identity and publication state.

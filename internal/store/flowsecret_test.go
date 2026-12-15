@@ -89,18 +89,30 @@ func TestAnUnsetToolSecretWarnsOnADraftAndBlocksThePublish(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	id, err := flows.Create(ctx, "kb", "Knowledge", []byte(secretFlow))
+	id, warnings, err := flows.CreateWithWarnings(ctx, "kb", "Knowledge", []byte(secretFlow))
 	if err != nil {
 		t.Fatalf("a draft with an unset secret was refused: %v", err)
 	}
-	if text := logs.String(); !strings.Contains(text, "will block its publish") || !strings.Contains(text, "AICC_TOOL_SECRET_KB_KEY") {
-		t.Errorf("no draft warning naming the variable:\n%s", text)
+	if len(warnings) != 1 || warnings[0].Tool != "kb_search" ||
+		warnings[0].Header != "Authorization" || warnings[0].Variable != "AICC_TOOL_SECRET_KB_KEY" {
+		t.Errorf("warnings = %+v, want one structured KB_KEY warning", warnings)
+	}
+	text := logs.String()
+	if !strings.Contains(text, "will block its publish") ||
+		!strings.Contains(text, "AICC_TOOL_SECRET_KB_KEY") ||
+		!strings.Contains(text, "flowId="+id.String()) {
+		t.Errorf("no draft warning naming the variable and flowId:\n%s", text)
 	}
 
 	err = flows.Publish(ctx, id, "")
 	var invalid *flow.ValidationError
 	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "AICC_TOOL_SECRET_KB_KEY") {
 		t.Fatalf("publish error = %v, want a ValidationError naming the variable", err)
+	}
+	var secrets *flow.ToolSecretsError
+	if !errors.As(err, &secrets) || len(secrets.Problems) != 1 ||
+		secrets.Problems[0].Code() != flow.ToolSecretUnsetCode {
+		t.Fatalf("publish error = %v, want a structured ToolSecretsError", err)
 	}
 
 	mu.Lock()
@@ -124,6 +136,74 @@ func TestAnUnsetToolSecretWarnsOnADraftAndBlocksThePublish(t *testing.T) {
 		t.Errorf("published header = %q, want the reference", got)
 	}
 	if strings.Contains(logs.String(), value) {
+		t.Errorf("the log carries the secret value:\n%s", logs.String())
+	}
+}
+
+// The update path reports the same structured warnings and also names flowId
+// in its log line.
+func TestAnUnsetToolSecretWarnsOnADraftUpdate(t *testing.T) {
+	ctx := context.Background()
+	dsn := scratchDB(t)
+	db := openScratch(t, dsn)
+	gooseFor(t)
+	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	st, err := Open(ctx, dsn, 4)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(st.Close)
+
+	env := map[string]string{}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	st.FlowDraftChecks = []flow.Rule{flow.RequireToolSecrets(lookup)}
+	flows := st.Flows()
+
+	id, err := flows.Create(ctx, "kb", "Knowledge", []byte(`{
+	  "id": "kb", "specVersion": "v2", "initialNode": "main",
+	  "global": {"persona": "You answer questions."},
+	  "nodes": {"main": {"instruction": "Help the caller."}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	// A create that fails (the slug is taken) saved nothing, so it must not
+	// log the "flow draft saved" warning or a flowId that never existed.
+	if _, _, err := flows.CreateWithWarnings(ctx, "kb", "Duplicate", []byte(secretFlow)); err == nil {
+		t.Fatal("creating with the same slug succeeded")
+	}
+	if text := logs.String(); strings.Contains(text, "will block its publish") {
+		t.Errorf("a failed create logged a saved-draft warning:\n%s", text)
+	}
+
+	warnings, err := flows.UpdateDraftWithWarnings(ctx, id, "Knowledge", []byte(secretFlow))
+	if err != nil {
+		t.Fatalf("update draft: %v", err)
+	}
+	if len(warnings) != 1 || warnings[0].Variable != "AICC_TOOL_SECRET_KB_KEY" {
+		t.Errorf("warnings = %+v, want the KB_KEY warning", warnings)
+	}
+	if text := logs.String(); !strings.Contains(text, "flowId="+id.String()) {
+		t.Errorf("the draft warning lacks flowId:\n%s", text)
+	}
+
+	env["AICC_TOOL_SECRET_KB_KEY"] = "live-7c1d2e3f"
+	warnings, err = flows.UpdateDraftWithWarnings(ctx, id, "Knowledge", []byte(secretFlow))
+	if err != nil {
+		t.Fatalf("update draft with secret set: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %+v, want none once the variable is set", warnings)
+	}
+	if strings.Contains(logs.String(), "live-7c1d2e3f") {
 		t.Errorf("the log carries the secret value:\n%s", logs.String())
 	}
 }

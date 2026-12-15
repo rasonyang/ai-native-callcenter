@@ -33,6 +33,7 @@ type stubFlows struct {
 	draft       []byte
 	publishNote string
 	published   bool
+	warnings    []flow.ToolSecretProblem
 }
 
 func (f *stubFlows) List(context.Context) ([]store.FlowSummary, error) {
@@ -51,24 +52,24 @@ func (f *stubFlows) Revision(context.Context, uuid.UUID, uuid.UUID) (store.FlowR
 	return f.revision, f.err
 }
 
-func (f *stubFlows) Create(_ context.Context, slug, name string, draft []byte) (uuid.UUID, error) {
+func (f *stubFlows) CreateWithWarnings(_ context.Context, slug, name string, draft []byte) (uuid.UUID, []flow.ToolSecretProblem, error) {
 	if f.load {
 		if _, err := flow.Load(draft); err != nil {
-			return uuid.Nil, err
+			return uuid.Nil, nil, err
 		}
 	}
 	f.createdSlug, f.createdName, f.draft = slug, name, draft
-	return f.summary.ID, f.err
+	return f.summary.ID, f.warnings, f.err
 }
 
-func (f *stubFlows) UpdateDraft(_ context.Context, _ uuid.UUID, name string, draft []byte) error {
+func (f *stubFlows) UpdateDraftWithWarnings(_ context.Context, _ uuid.UUID, name string, draft []byte) ([]flow.ToolSecretProblem, error) {
 	if f.load {
 		if _, err := flow.Load(draft); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	f.createdName, f.draft = name, draft
-	return f.err
+	return f.warnings, f.err
 }
 
 func (f *stubFlows) Publish(_ context.Context, _ uuid.UUID, note string) error {

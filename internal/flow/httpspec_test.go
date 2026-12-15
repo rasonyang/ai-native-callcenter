@@ -134,14 +134,29 @@ func TestAnUnsetSecretBlocksPublishNotLoad(t *testing.T) {
 
 	rule := RequireToolSecrets(secretsFrom(map[string]string{"AICC_TOOL_SECRET_KB_API_KEY": "set", "AICC_TOOL_SECRET_KB_KEY": ""}))
 	err = rule(spec)
-	var invalid *ValidationError
-	if !errors.As(err, &invalid) || len(invalid.Problems) != 1 {
-		t.Fatalf("err = %v, want one problem", err)
+	var secrets *ToolSecretsError
+	if !errors.As(err, &secrets) || len(secrets.Problems) != 1 {
+		t.Fatalf("err = %v, want one structured tool-secret problem", err)
+	}
+	problem := secrets.Problems[0]
+	if problem.Code() != ToolSecretUnsetCode || problem.Tool != "lookup" ||
+		problem.Header != "Authorization" || problem.Variable != "AICC_TOOL_SECRET_KB_KEY" {
+		t.Errorf("problem = %+v, want TOOL_SECRET_UNSET for lookup/Authorization/AICC_TOOL_SECRET_KB_KEY", problem)
+	}
+	if got := problem.Params(); len(got) != 3 || got["tool"] != "lookup" ||
+		got["header"] != "Authorization" || got["variable"] != "AICC_TOOL_SECRET_KB_KEY" {
+		t.Errorf("params = %v", got)
 	}
 	for _, want := range []string{`tool "lookup"`, "header Authorization", "AICC_TOOL_SECRET_KB_KEY"} {
-		if !strings.Contains(invalid.Problems[0], want) {
-			t.Errorf("problem %q does not name %s", invalid.Problems[0], want)
+		if !strings.Contains(problem.Message(), want) {
+			t.Errorf("message %q does not name %s", problem.Message(), want)
 		}
+	}
+	// Existing callers treating a publish refusal as a ValidationError keep
+	// matching, with the same wording.
+	var invalid *ValidationError
+	if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0] != problem.Message() {
+		t.Errorf("ValidationError = %+v, want the same one problem", invalid)
 	}
 
 	all := RequireToolSecrets(secretsFrom(map[string]string{
@@ -149,6 +164,43 @@ func TestAnUnsetSecretBlocksPublishNotLoad(t *testing.T) {
 	}))
 	if err := all(spec); err != nil {
 		t.Errorf("every secret set: %v", err)
+	}
+}
+
+// One structured problem per (tool, header, variable), sorted, with a repeat
+// inside a header value and across tools folded together, and a slot tool's
+// http block still ignored.
+func TestMissingSecretProblemsAreStructuredSortedAndDeduplicated(t *testing.T) {
+	t.Parallel()
+	spec := &Spec{ID: "probe", Tools: map[string]Tool{
+		"zeta": {HTTP: &HTTPCall{Path: "/z", Headers: map[string]string{
+			"Authorization": "Bearer {secrets.Z_KEY}",
+		}}},
+		"alpha": {HTTP: &HTTPCall{Path: "/a", Headers: map[string]string{
+			"X-Pair":  "{secrets.A}:{secrets.A}",
+			"X-Other": "{secrets.B}",
+		}}},
+		"beta": {HTTP: &HTTPCall{Path: "/b", Headers: map[string]string{
+			"X-Pair": "{secrets.A}",
+		}}},
+		"slot": {Kind: ToolKindSlot, Slot: "budget", HTTP: &HTTPCall{
+			Path: "/never", Headers: map[string]string{"Authorization": "Bearer {secrets.A}"},
+		}},
+	}}
+	problems := MissingSecretProblems(spec, secretsFrom(nil))
+	want := []ToolSecretProblem{
+		{Tool: "alpha", Header: "X-Other", Variable: "AICC_TOOL_SECRET_B"},
+		{Tool: "alpha", Header: "X-Pair", Variable: "AICC_TOOL_SECRET_A"},
+		{Tool: "beta", Header: "X-Pair", Variable: "AICC_TOOL_SECRET_A"},
+		{Tool: "zeta", Header: "Authorization", Variable: "AICC_TOOL_SECRET_Z_KEY"},
+	}
+	if len(problems) != len(want) {
+		t.Fatalf("problems = %v, want %v", problems, want)
+	}
+	for i := range want {
+		if problems[i] != want[i] {
+			t.Errorf("problems[%d] = %+v, want %+v", i, problems[i], want[i])
+		}
 	}
 }
 

@@ -95,10 +95,64 @@ func resolveSecrets(header, value string, lookup func(string) (string, bool)) (s
 	return out, nil
 }
 
-// MissingSecrets lists every secret reference in the flow whose variable is
-// unset (empty counts as unset), one problem per reference, sorted.
-func MissingSecrets(spec *Spec, lookup func(string) (string, bool)) []string {
-	var problems []string
+// ToolSecretUnsetCode is the stable machine-readable code for a header that
+// references a secret whose deployment variable is not set.
+const ToolSecretUnsetCode = "TOOL_SECRET_UNSET"
+
+// ToolSecretProblem is one HTTP tool header that references a secret this
+// deployment does not have, in structured form: the API maps it to a warning
+// or a publish refusal without parsing a message, and it never holds a value.
+type ToolSecretProblem struct {
+	Tool     string
+	Header   string
+	Variable string
+}
+
+// Code is the stable identifier for this problem.
+func (ToolSecretProblem) Code() string { return ToolSecretUnsetCode }
+
+// Message is the human wording naming the tool, header, reference and
+// variable, never a value.
+func (p ToolSecretProblem) Message() string {
+	return fmt.Sprintf(
+		"tool %q header %s references {secrets.%s}, but %s is not set on this deployment",
+		p.Tool, p.Header, strings.TrimPrefix(p.Variable, SecretEnvPrefix), p.Variable)
+}
+
+// Params returns the structured facts of the problem.
+func (p ToolSecretProblem) Params() map[string]string {
+	return map[string]string{"tool": p.Tool, "header": p.Header, "variable": p.Variable}
+}
+
+// ToolSecretsError is the structured refusal for unset tool secrets. It still
+// unwraps to a ValidationError with the same wording, so callers that treated
+// it as a validation failure keep doing so.
+type ToolSecretsError struct {
+	FlowID   string
+	Problems []ToolSecretProblem
+}
+
+func (e *ToolSecretsError) messages() []string {
+	out := make([]string, 0, len(e.Problems))
+	for _, problem := range e.Problems {
+		out = append(out, problem.Message())
+	}
+	return out
+}
+
+func (e *ToolSecretsError) Error() string {
+	return (&ValidationError{FlowID: e.FlowID, Problems: e.messages()}).Error()
+}
+
+func (e *ToolSecretsError) Unwrap() error {
+	return &ValidationError{FlowID: e.FlowID, Problems: e.messages()}
+}
+
+// MissingSecretProblems lists every secret reference in the flow whose
+// variable is unset (empty counts as unset), one structured problem per
+// (tool, header, variable), sorted and without duplicates.
+func MissingSecretProblems(spec *Spec, lookup func(string) (string, bool)) []ToolSecretProblem {
+	var problems []ToolSecretProblem
 	for toolName, tool := range spec.Tools {
 		// A slot tool's http block is never sent, so it needs no secret.
 		if tool.HTTP == nil || tool.Kind == ToolKindSlot {
@@ -107,15 +161,34 @@ func MissingSecrets(spec *Spec, lookup func(string) (string, bool)) []string {
 		for header, value := range tool.HTTP.Headers {
 			for _, name := range secretNames(value) {
 				if v, ok := lookup(SecretEnv(name)); !ok || v == "" {
-					problems = append(problems, fmt.Sprintf(
-						"tool %q header %s references {secrets.%s}, but %s is not set on this deployment",
-						toolName, header, name, SecretEnv(name)))
+					problems = append(problems, ToolSecretProblem{
+						Tool: toolName, Header: header, Variable: SecretEnv(name),
+					})
 				}
 			}
 		}
 	}
-	slices.Sort(problems)
+	slices.SortFunc(problems, func(a, b ToolSecretProblem) int {
+		if c := strings.Compare(a.Tool, b.Tool); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Header, b.Header); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Variable, b.Variable)
+	})
 	return slices.Compact(problems)
+}
+
+// MissingSecrets lists the messages of MissingSecretProblems, sorted.
+func MissingSecrets(spec *Spec, lookup func(string) (string, bool)) []string {
+	problems := MissingSecretProblems(spec, lookup)
+	out := make([]string, 0, len(problems))
+	for _, problem := range problems {
+		out = append(out, problem.Message())
+	}
+	slices.Sort(out)
+	return out
 }
 
 // RequireToolSecrets refuses a flow that references a secret this deployment
@@ -125,10 +198,10 @@ func MissingSecrets(spec *Spec, lookup func(string) (string, bool)) []string {
 // would hear fail.
 func RequireToolSecrets(lookup func(string) (string, bool)) Rule {
 	return func(spec *Spec) error {
-		problems := MissingSecrets(spec, lookup)
+		problems := MissingSecretProblems(spec, lookup)
 		if len(problems) == 0 {
 			return nil
 		}
-		return &ValidationError{FlowID: spec.ID, Problems: problems}
+		return &ToolSecretsError{FlowID: spec.ID, Problems: problems}
 	}
 }
