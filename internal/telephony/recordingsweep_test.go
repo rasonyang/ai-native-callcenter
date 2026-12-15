@@ -172,8 +172,25 @@ type bookLedger struct {
 	memoryLedger
 	rmu       sync.Mutex
 	rows      map[uuid.UUID]store.Recording
+	cdrs      map[uuid.UUID]store.CDR
 	insertErr error
 	marked    []uuid.UUID
+}
+
+func (l *bookLedger) setCDR(callID uuid.UUID, cdr store.CDR) {
+	l.rmu.Lock()
+	defer l.rmu.Unlock()
+	if l.cdrs == nil {
+		l.cdrs = map[uuid.UUID]store.CDR{}
+	}
+	l.cdrs[callID] = cdr
+}
+
+func (l *bookLedger) cdrFor(callID uuid.UUID) (store.CDR, bool) {
+	l.rmu.Lock()
+	defer l.rmu.Unlock()
+	cdr, ok := l.cdrs[callID]
+	return cdr, ok
 }
 
 func (l *bookLedger) InsertRecording(_ context.Context, r store.Recording) (store.Recording, error) {
@@ -255,6 +272,50 @@ func (o *countingOffer) OfferRecording(store.Recording, bool, bool) {
 	o.mu.Unlock()
 }
 
+type sweepOfferCall struct {
+	rec        store.Recording
+	bot, human bool
+}
+
+// spoolOffer is the post-call offer as the sweep sees it: it takes a booked
+// recording and reads who answered from the CDR in the ledger. The production
+// derivation and its agreement with Plan are tested in internal/postcall.
+type spoolOffer struct {
+	mu       sync.Mutex
+	cdr      func(uuid.UUID) (store.CDR, bool)
+	snapshot []sweepOfferCall
+	booked   []sweepOfferCall
+}
+
+func (o *spoolOffer) OfferRecording(rec store.Recording, hadBot, hadHuman bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.snapshot = append(o.snapshot, sweepOfferCall{rec, hadBot, hadHuman})
+}
+
+func (o *spoolOffer) OfferRecordingFromCDR(rec store.Recording) {
+	hadBot, hadHuman := false, false
+	if cdr, ok := o.cdr(rec.CallID); ok {
+		hadBot = cdr.BotSec > 0
+		hadHuman = len(cdr.AgentIDs) > 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.booked = append(o.booked, sweepOfferCall{rec, hadBot, hadHuman})
+}
+
+func (o *spoolOffer) fromCDR() []sweepOfferCall {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]sweepOfferCall(nil), o.booked...)
+}
+
+func (o *spoolOffer) snapshotOffers() []sweepOfferCall {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]sweepOfferCall(nil), o.snapshot...)
+}
+
 type sweepRig struct {
 	a       *CDRAssembler
 	storage *spoolStorage
@@ -299,6 +360,12 @@ func (r *sweepRig) spoolFile(t *testing.T, callID uuid.UUID, age time.Duration) 
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func (r *sweepRig) attachOffer() *spoolOffer {
+	o := &spoolOffer{cdr: r.ledger.cdrFor}
+	r.a.SetRecordingOffer(o)
+	return o
+}
 
 func finishedSnap(callID uuid.UUID, recordingStarted bool) Snapshot {
 	return Snapshot{CallID: callID, CallType: events.CallTypeInbound, CreatedAt: time.Now(),
@@ -460,6 +527,7 @@ func TestTheHangupAndTheSweepNeverBookTheSameKeyTogether(t *testing.T) {
 func TestABookedFileInTheSpoolIsOnlyReleased(t *testing.T) {
 	t.Parallel()
 	r := newSweepRig(t)
+	offer := r.attachOffer()
 	callID := uuid.Must(uuid.NewV7())
 	key, full := r.spoolFile(t, callID, 10*time.Minute)
 	r.ledger.rows = map[uuid.UUID]store.Recording{callID: {CallID: callID}}
@@ -471,6 +539,127 @@ func TestABookedFileInTheSpoolIsOnlyReleased(t *testing.T) {
 	}
 	if len(r.storage.released) != 1 || r.storage.released[0] != key || exists(full) {
 		t.Errorf("released = %v", r.storage.released)
+	}
+	if offers := offer.fromCDR(); len(offers) != 0 {
+		t.Errorf("a release-only pass offered the recording: %+v", offers)
+	}
+}
+
+func TestTheSweepOffersABookedRecordingWithTheSidesItsCDRNamed(t *testing.T) {
+	t.Parallel()
+	agent := uuid.Must(uuid.NewV7())
+	cases := []struct {
+		name               string
+		cdr                *store.CDR
+		wantBot, wantHuman bool
+	}{
+		{"bot only", &store.CDR{BotSec: 30}, true, false},
+		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}}, false, true},
+		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, true},
+		{"no CDR row", nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSweepRig(t)
+			offer := r.attachOffer()
+			callID := uuid.Must(uuid.NewV7())
+			r.spoolFile(t, callID, 10*time.Minute)
+			if tc.cdr != nil {
+				r.ledger.setCDR(callID, *tc.cdr)
+			}
+
+			r.a.SweepSpool(t.Context())
+
+			got := offer.fromCDR()
+			if len(got) != 1 {
+				t.Fatalf("offers = %+v, want one", got)
+			}
+			if got[0].rec.CallID != callID || got[0].bot != tc.wantBot || got[0].human != tc.wantHuman {
+				t.Errorf("offer = %+v, want call %s bot=%v human=%v",
+					got[0], callID, tc.wantBot, tc.wantHuman)
+			}
+			if snapshots := offer.snapshotOffers(); len(snapshots) != 0 {
+				t.Errorf("the sweep used the snapshot offer: %+v", snapshots)
+			}
+		})
+	}
+}
+
+func TestTheSweepDoesNotOfferARecordingItDidNotBook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fail func(r *sweepRig)
+	}{
+		{"ingest fails", func(r *sweepRig) { r.storage.ingestErr = errors.New("upload failed") }},
+		{"ledger insert fails", func(r *sweepRig) { r.ledger.insertErr = errors.New("database is down") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSweepRig(t)
+			offer := r.attachOffer()
+			callID := uuid.Must(uuid.NewV7())
+			r.spoolFile(t, callID, 10*time.Minute)
+			r.ledger.setCDR(callID, store.CDR{BotSec: 10})
+			tc.fail(r)
+
+			r.a.SweepSpool(t.Context())
+
+			if offers := offer.fromCDR(); len(offers) != 0 {
+				t.Errorf("offered a recording whose booking failed: %+v", offers)
+			}
+			if r.ledger.rowCount() != 0 {
+				t.Errorf("rows = %d, want none", r.ledger.rowCount())
+			}
+		})
+	}
+}
+
+func TestTheSweepOffersOnceWhenABookingFailsThenSucceedsLater(t *testing.T) {
+	t.Parallel()
+	r := newSweepRig(t)
+	offer := r.attachOffer()
+	callID := uuid.Must(uuid.NewV7())
+	_, full := r.spoolFile(t, callID, 10*time.Minute)
+	agent := uuid.Must(uuid.NewV7())
+	r.ledger.setCDR(callID, store.CDR{BotSec: 20, AgentIDs: []uuid.UUID{agent}})
+	r.ledger.insertErr = errors.New("database is down")
+
+	r.a.SweepSpool(t.Context())
+	if got := offer.fromCDR(); len(got) != 0 {
+		t.Fatalf("offered while the booking failed: %+v", got)
+	}
+	if !exists(full) {
+		t.Fatal("the spool copy was removed by the failed booking")
+	}
+
+	r.ledger.insertErr = nil
+	r.now = r.now.Add(2 * time.Minute)
+	old := r.now.Add(-time.Hour)
+	if err := os.Chtimes(full, old, old); err != nil {
+		t.Fatal(err)
+	}
+	r.a.SweepSpool(t.Context())
+
+	got := offer.fromCDR()
+	if len(got) != 1 {
+		t.Fatalf("offers after the successful retry = %d, want 1: %+v", len(got), got)
+	}
+	if got[0].rec.CallID != callID || !got[0].bot || !got[0].human {
+		t.Errorf("offer = %+v, want call %s with bot and human", got[0], callID)
+	}
+	if r.ledger.rowCount() != 1 {
+		t.Fatalf("rows = %d, want the booked one", r.ledger.rowCount())
+	}
+	if exists(full) {
+		t.Error("the spool copy survived the successful retry")
+	}
+
+	r.now = r.now.Add(2 * time.Minute)
+	r.a.SweepSpool(t.Context())
+	if got := offer.fromCDR(); len(got) != 1 {
+		t.Errorf("offers after a further pass = %d, want still 1: %+v", len(got), got)
 	}
 }
 

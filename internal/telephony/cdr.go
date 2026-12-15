@@ -238,7 +238,7 @@ func (a *CDRAssembler) ingestRecording(snap Snapshot) {
 		return
 	}
 	if outcome == alreadyBooked {
-		return // the sweep booked it first; it was offered nowhere and is not again
+		return // the sweep booked and offered it first; the hangup path must not offer it again
 	}
 	a.log.Info("recording booked", "callId", snap.CallID, "key", key, "sizeBytes", booked.SizeBytes)
 	if a.offer != nil {
