@@ -46,7 +46,7 @@ func (s *deviceStore) AgentProfile(_ context.Context, id uuid.UUID) (agents.Prof
 	defer s.mu.Unlock()
 	p, ok := s.profiles[id]
 	if !ok {
-		return agents.Profile{}, errors.New("no such agent")
+		return agents.Profile{}, fmt.Errorf("%w: no such agent", agents.ErrUnknownAgent)
 	}
 	return p, nil
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -398,6 +399,8 @@ func (s *Server) writePresence(w http.ResponseWriter, r *http.Request, agentID u
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, s.presenceView(r.Context(), agentID, p))
+	case errors.Is(err, auth.ErrUserSuspended):
+		writeError(w, http.StatusForbidden, CodeUserSuspended, "user suspended", nil)
 	case errors.Is(err, agents.ErrUnknownAgent):
 		writeError(w, http.StatusForbidden, CodeForbidden, "this account is not an agent", nil)
 	case errors.Is(err, agents.ErrExtensionInUse):

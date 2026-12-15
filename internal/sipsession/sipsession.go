@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -44,9 +45,11 @@ type Store interface {
 	PurgeExpired(ctx context.Context) (int64, error)
 }
 
-// Directory answers which phone belongs to an agent. *agents.Service is it.
+// Directory answers which phone belongs to an agent, and whether the account
+// behind that agent may still use it. *agents.Service is it.
 type Directory interface {
 	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) string
+	UserStatusForAgent(ctx context.Context, agentID uuid.UUID) (string, error)
 }
 
 // Switch is the two things this package asks of FreeSWITCH: end a binding, and
@@ -113,6 +116,9 @@ const passwordBytes = 24
 // only its A1 digest leaves this function, which is exactly what a SIP digest
 // challenge is answered with and nothing more.
 func (s *Service) Issue(ctx context.Context, agentID uuid.UUID, expiresAt time.Time) (Issued, error) {
+	if err := s.requireActiveAccount(ctx, agentID); err != nil {
+		return Issued{}, err
+	}
 	extension := s.dir.BoundExtensionFor(ctx, agentID)
 	if extension == "" {
 		return Issued{}, ErrNoExtensionBound
@@ -142,6 +148,16 @@ func (s *Service) Issue(ctx context.Context, agentID uuid.UUID, expiresAt time.T
 		return Issued{}, fmt.Errorf("store sip session: %w", err)
 	}
 
+	// Check the account again after the write. A suspension can commit between
+	// authentication (or the read above) and this write, and the suspension
+	// path revokes the row after committing its status. Reading SUSPENDED here
+	// removes the row we just wrote; reading ACTIVE here means that revocation
+	// follows and removes it. Either way a suspended account leaves no row.
+	if err := s.requireActiveAccount(ctx, agentID); err != nil {
+		s.discardIssued(ctx, agentID, previous, extension)
+		return Issued{}, err
+	}
+
 	// The credential the previous row carried is gone, but the binding it
 	// already established is not: the switch keeps ringing that browser until
 	// the registration expires by itself, which is minutes of an agent's calls
@@ -160,6 +176,46 @@ func (s *Service) Issue(ctx context.Context, agentID uuid.UUID, expiresAt time.T
 		A1Hash:    hash,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+// requireActiveAccount refuses an issuance when the account behind the agent
+// is suspended, and refuses when its status cannot be read rather than
+// assuming it is active.
+func (s *Service) requireActiveAccount(ctx context.Context, agentID uuid.UUID) error {
+	status, err := s.dir.UserStatusForAgent(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("read account status: %w", err)
+	}
+	if status == auth.StatusSuspended {
+		return auth.ErrUserSuspended
+	}
+	return nil
+}
+
+// credentialDiscardTimeout bounds the delete that removes a credential whose
+// post-write account check refused it.
+const credentialDiscardTimeout = 5 * time.Second
+
+// discardIssued removes a row written by an Issue whose post-write status
+// check failed, and flushes the registrations it could have left behind.
+func (s *Service) discardIssued(ctx context.Context, agentID uuid.UUID, previous, extension string) {
+	// The delete outlives the client: a request cancelled after the write must
+	// still remove the row it wrote. WithoutCancel keeps the trace values; the
+	// timeout bounds a dead database.
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialDiscardTimeout)
+	defer cancel()
+	revoked, err := s.store.Delete(undoCtx, agentID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNoSIPSession) {
+			s.logger.WarnContext(undoCtx, "could not remove a credential after account status changed",
+				"agentId", agentID, "error", err)
+		}
+	} else if revoked != "" {
+		s.flush(revoked, agentID)
+	}
+	if previous != "" && previous != revoked && previous != extension {
+		s.flush(previous, agentID)
+	}
 }
 
 // Revoke ends an agent's session and the registration it was holding.

@@ -93,15 +93,22 @@ func (a *AgentStore) LogStateChange(ctx context.Context, agentID uuid.UUID, p ag
 func (a *AgentStore) AgentProfile(ctx context.Context, agentID uuid.UUID) (agents.Profile, error) {
 	row, err := a.q.GetAgent(ctx, agentID)
 	if err != nil {
-		return agents.Profile{}, fmt.Errorf("get agent: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return agents.Profile{}, fmt.Errorf("%w: get agent: %w", agents.ErrUnknownAgent, err)
+		}
+		return agents.Profile{}, fmt.Errorf("%w: get agent: %w", agents.ErrStorage, err)
 	}
 	user, err := a.q.GetUserByID(ctx, row.UserID)
 	if err != nil {
-		return agents.Profile{}, fmt.Errorf("get agent user: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return agents.Profile{}, fmt.Errorf("%w: get agent user: %w", agents.ErrUnknownAgent, err)
+		}
+		return agents.Profile{}, fmt.Errorf("%w: get agent user: %w", agents.ErrStorage, err)
 	}
 	profile := agents.Profile{
 		AgentID:        row.ID,
 		UserID:         row.UserID,
+		UserStatus:     user.Status,
 		CallcenterName: row.CallcenterName,
 		DisplayName:    user.DisplayName,
 		IsAutoAnswer:   row.IsAutoAnswer,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/sipsession"
 )
 
@@ -46,6 +47,9 @@ func (s *Server) CreateAgentSIPSession(w http.ResponseWriter, r *http.Request) {
 
 	issued, err := s.sipSessions.Issue(r.Context(), agentID, expiresAt)
 	switch {
+	case errors.Is(err, auth.ErrUserSuspended):
+		writeError(w, http.StatusForbidden, CodeUserSuspended, "user suspended", nil)
+		return
 	case errors.Is(err, sipsession.ErrNoExtensionBound):
 		// CONFLICT, not VALIDATION_FAILED: the request was well formed and
 		// there is nothing the caller can put in it to fix this. What is not

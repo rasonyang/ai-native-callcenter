@@ -13,17 +13,21 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 type fakeStore struct {
-	mu        sync.Mutex
-	presence  map[uuid.UUID]Presence
-	profiles  map[uuid.UUID]Profile
-	logs      int
-	saveErr   error
-	profErr   error
-	rosterErr error
+	mu       sync.Mutex
+	presence map[uuid.UUID]Presence
+	profiles map[uuid.UUID]Profile
+	logs     int
+	// stateChanges records the presence persisted through each LogStateChange,
+	// in order, so a test can inspect the history rows a transition writes.
+	stateChanges []Presence
+	saveErr      error
+	profErr      error
+	rosterErr    error
 	// extNumbers maps an extension id to its number, for the bindings a test
 	// edits through UpdateAgent.
 	extNumbers map[uuid.UUID]string
@@ -52,10 +56,11 @@ func (f *fakeStore) SavePresence(_ context.Context, id uuid.UUID, p Presence) er
 	return nil
 }
 
-func (f *fakeStore) LogStateChange(context.Context, uuid.UUID, Presence) error {
+func (f *fakeStore) LogStateChange(_ context.Context, _ uuid.UUID, p Presence) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.logs++
+	f.stateChanges = append(f.stateChanges, p)
 	return nil
 }
 
@@ -67,7 +72,7 @@ func (f *fakeStore) AgentProfile(_ context.Context, id uuid.UUID) (Profile, erro
 	}
 	p, ok := f.profiles[id]
 	if !ok {
-		return Profile{}, errors.New("no such agent")
+		return Profile{}, fmt.Errorf("%w: no such agent", ErrUnknownAgent)
 	}
 	return p, nil
 }
@@ -309,6 +314,265 @@ func TestLoginPersistsMirrorsAndPublishes(t *testing.T) {
 	}
 	if got := pub.types(); len(got) != 1 || got[0] != events.TypeAgentLoggedIn {
 		t.Errorf("published %v, want one AGENT_LOGGED_IN", got)
+	}
+}
+
+type profileReply struct {
+	profile Profile
+	err     error
+}
+
+type sequencedProfileStore struct {
+	*fakeStore
+	replies []profileReply
+}
+
+func (f *sequencedProfileStore) AgentProfile(_ context.Context, _ uuid.UUID) (Profile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.replies) == 0 {
+		return Profile{}, errors.New("no such agent")
+	}
+	r := f.replies[0]
+	f.replies = f.replies[1:]
+	return r.profile, r.err
+}
+
+func TestLoginRefusesASuspendedAccountWithoutChangingPresence(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	profile := store.profiles[agentID]
+	profile.UserStatus = auth.StatusSuspended
+	store.profiles[agentID] = profile
+
+	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("Login() error = %v, want ErrUserSuspended", err)
+	}
+	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+		t.Errorf("presence = %+v, want logged out with no extension", p)
+	}
+	if got := sw.commands; len(got) != 0 {
+		t.Errorf("switch commands = %v, want none", got)
+	}
+	if got := pub.types(); len(got) != 0 {
+		t.Errorf("published %v, want nothing", got)
+	}
+
+	// Setting the account back to ACTIVE lets the next sign-in through.
+	profile.UserStatus = auth.StatusActive
+	store.profiles[agentID] = profile
+	if _, err := svc.Login(context.Background(), agentID); err != nil {
+		t.Fatalf("Login() after reactivation = %v", err)
+	}
+}
+
+func TestLoginRefusesWhenAccountStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	svc, store, sw, pub, agentID := newTestService(t)
+	store.profErr = fmt.Errorf("%w: database is down", ErrStorage)
+
+	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, ErrStorage) {
+		t.Fatalf("Login() error = %v, want ErrStorage", err)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Error("presence changed when the account could not be read")
+	}
+	if len(sw.commands) != 0 || len(pub.events) != 0 {
+		t.Errorf("switch commands=%v events=%v, want none", sw.commands, pub.types())
+	}
+}
+
+// A suspension that commits after the pre-sign-in read but before presence is
+// written must not leave the agent signed in. The post-write read sees it and
+// rolls presence back without mirroring or publishing.
+func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"suspended", auth.ErrUserSuspended},
+		{"store failure", fmt.Errorf("%w: database is down", ErrStorage)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := newFakeStore()
+			sw := &fakeSwitch{up: true}
+			pub := &fakePublisher{}
+			agentID := uuid.Must(uuid.NewV7())
+			active := Profile{
+				AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+				CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+			}
+			suspended := active
+			suspended.UserStatus = auth.StatusSuspended
+
+			second := profileReply{profile: active, err: tc.err}
+			if errors.Is(tc.err, auth.ErrUserSuspended) {
+				second = profileReply{profile: suspended}
+			}
+			store := &sequencedProfileStore{
+				fakeStore: base,
+				replies:   []profileReply{{profile: active}, second},
+			}
+
+			svc := NewService(store, sw, pub)
+			if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, tc.err) {
+				t.Fatalf("Login() error = %v, want %v", err, tc.err)
+			}
+			if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+				t.Errorf("presence = %+v, want logged out", p)
+			}
+			saved, _ := base.LoadPresence(context.Background(), agentID)
+			if !saved.IsLoggedOut() || saved.ExtensionNumber != "" {
+				t.Errorf("persisted presence = %+v, want logged out", saved)
+			}
+			if len(sw.commands) != 0 {
+				t.Errorf("switch commands = %v, want none", sw.commands)
+			}
+			if got := pub.types(); len(got) != 0 {
+				t.Errorf("published %v, want nothing", got)
+			}
+		})
+	}
+}
+
+type cancelMidLoginStore struct {
+	*fakeStore
+	profile Profile
+	cancel  context.CancelFunc
+	saves   int
+}
+
+func (s *cancelMidLoginStore) AgentProfile(ctx context.Context, _ uuid.UUID) (Profile, error) {
+	if err := ctx.Err(); err != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	return s.profile, nil
+}
+
+func (s *cancelMidLoginStore) SavePresence(ctx context.Context, id uuid.UUID, p Presence) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.fakeStore.SavePresence(ctx, id, p); err != nil {
+		return err
+	}
+	s.saves++
+	if s.saves == 1 {
+		s.cancel()
+	}
+	return nil
+}
+
+// A client that disconnects after the sign-in write still gets its rollback
+// persisted: the post-write read fails on the cancelled request context, and
+// history must be reverted on its own uncancelled context so memory and the
+// database agree.
+func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
+	t.Parallel()
+	base := newFakeStore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agentID := uuid.Must(uuid.NewV7())
+	st := &cancelMidLoginStore{
+		fakeStore: base,
+		profile: Profile{
+			AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+			CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+		},
+		cancel: cancel,
+	}
+	sw := &fakeSwitch{up: true}
+	pub := &fakePublisher{}
+	svc := NewService(st, sw, pub)
+
+	if _, err := svc.Login(ctx, agentID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Login() error = %v, want context.Canceled", err)
+	}
+	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+		t.Errorf("presence = %+v, want logged out", p)
+	}
+	saved, err := base.LoadPresence(context.Background(), agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.IsLoggedOut() || saved.ExtensionNumber != "" {
+		t.Errorf("persisted presence = %+v, want logged out after rollback", saved)
+	}
+	if st.saves != 2 {
+		t.Errorf("presence saves = %d, want sign-in plus rollback", st.saves)
+	}
+	if len(sw.commands) != 0 {
+		t.Errorf("switch commands = %v, want none", sw.commands)
+	}
+	if got := pub.types(); len(got) != 0 {
+		t.Errorf("published %v, want nothing", got)
+	}
+}
+
+// A refused sign-in for an agent who signed out earlier must not write the
+// rollback at the old sign-out timestamp: the history row would close the
+// refused NOT_READY interval before it began and overlap the previous one.
+func TestLoginRollbackStampsStateHistoryAtRollbackTime(t *testing.T) {
+	t.Parallel()
+	base := newFakeStore()
+	agentID := uuid.Must(uuid.NewV7())
+	active := Profile{
+		AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+		CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+	}
+	suspended := active
+	suspended.UserStatus = auth.StatusSuspended
+	st := &sequencedProfileStore{
+		fakeStore: base,
+		replies: []profileReply{
+			{profile: active},    // first sign-in, pre-write read
+			{profile: active},    // first sign-in, post-write read
+			{profile: active},    // sign-out
+			{profile: active},    // refused sign-in, pre-write read
+			{profile: suspended}, // refused sign-in, post-write read
+		},
+	}
+	svc := NewService(st, &fakeSwitch{up: true}, &fakePublisher{})
+	ctx := context.Background()
+
+	signedOutAt := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	recoveryAt := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	clock := signedOutAt
+	svc.now = func() time.Time { return clock }
+
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatalf("first Login() = %v", err)
+	}
+	if _, err := svc.Logout(ctx, agentID); err != nil {
+		t.Fatalf("Logout() = %v", err)
+	}
+	clock = recoveryAt
+
+	if _, err := svc.Login(ctx, agentID); !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("refused Login() error = %v, want ErrUserSuspended", err)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Error("presence is not logged out after the refused sign-in")
+	}
+	base.mu.Lock()
+	changes := append([]Presence(nil), base.stateChanges...)
+	base.mu.Unlock()
+	if len(changes) != 4 {
+		t.Fatalf("state history rows = %d, want 4: %+v", len(changes), changes)
+	}
+	refused, rolledBack := changes[2], changes[3]
+	if refused.CurrentState() != StateNotReady || !refused.EnteredAt.Equal(recoveryAt) {
+		t.Errorf("refused sign-in row = %+v, want NOT_READY entered at %v", refused, recoveryAt)
+	}
+	if rolledBack.CurrentState() != StateLoggedOut || !rolledBack.EnteredAt.Equal(recoveryAt) {
+		t.Errorf("rollback row = %+v, want LOGGED_OUT entered at %v, not backdated to %v",
+			rolledBack, recoveryAt, signedOutAt)
+	}
+	if rolledBack.EnteredAt.Before(refused.EnteredAt) {
+		t.Errorf("rollback row starts at %v, before the refused sign-in row at %v",
+			rolledBack.EnteredAt, refused.EnteredAt)
 	}
 }
 

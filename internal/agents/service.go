@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
@@ -60,8 +61,11 @@ type Publisher interface {
 
 // Profile is the configuration behind one agent.
 type Profile struct {
-	AgentID        uuid.UUID
-	UserID         uuid.UUID
+	AgentID uuid.UUID
+	UserID  uuid.UUID
+	// UserStatus is the status of the account behind this agent. Signing in
+	// and issuing a phone credential both refuse a suspended account.
+	UserStatus     string
 	CallcenterName string
 	DisplayName    string
 	IsAutoAnswer   bool
@@ -228,13 +232,28 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 	}
 }
 
+// loginRollbackTimeout bounds the presence revert that undoes a sign-in when
+// the post-write account read refuses it.
+const loginRollbackTimeout = 5 * time.Second
+
 // Login signs an agent in at the extension bound to them. There is no other
 // phone to sign in at: the binding is configuration, and the phone side only
 // ever issues a credential for it.
 func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error) {
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
-		return Presence{}, fmt.Errorf("%w: %w", ErrUnknownAgent, err)
+		if errors.Is(err, ErrUnknownAgent) {
+			return Presence{}, fmt.Errorf("%w: %w", ErrUnknownAgent, err)
+		}
+		if errors.Is(err, ErrStorage) {
+			return Presence{}, err
+		}
+		// Anything else is a failure to read the profile, not proof that the
+		// agent does not exist: refuse rather than guessing the agent away.
+		return Presence{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	if profile.UserStatus == auth.StatusSuspended {
+		return Presence{}, auth.ErrUserSuspended
 	}
 
 	extensionNumber := profile.ExtensionNumber
@@ -267,6 +286,43 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		*s.presenceLocked(agentID) = before
 		s.mu.Unlock()
 		return before, err
+	}
+
+	// Re-read after presence is written: a suspension can commit between the
+	// read above and the write, and the suspension path signs the agent out
+	// after committing. Seeing SUSPENDED here removes what we just wrote;
+	// seeing ACTIVE here means that sign-out follows and overwrites it.
+	after, err := s.store.AgentProfile(ctx, agentID)
+	if err == nil && after.UserStatus == auth.StatusSuspended {
+		err = auth.ErrUserSuspended
+	}
+	if err != nil {
+		reverted := before
+		// The reverted row is a new history interval beginning now. Keeping
+		// the old EnteredAt would close the refused sign-in before it started
+		// and open an overlapping LOGGED_OUT interval in the past.
+		reverted.EnteredAt = s.now()
+		s.mu.Lock()
+		*s.presenceLocked(agentID) = reverted
+		s.mu.Unlock()
+		// The undo outlives the client: if the request context was cancelled
+		// after the write, reverting on it would fail and leave the database
+		// saying NOT_READY while memory says LOGGED_OUT. WithoutCancel keeps
+		// the trace values; the timeout bounds a dead database.
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loginRollbackTimeout)
+		persistErr := s.persist(undoCtx, agentID, reverted)
+		cancel()
+		if persistErr != nil {
+			slog.WarnContext(ctx, "could not roll back sign-in after account status changed",
+				"agentId", agentID, "error", persistErr)
+		}
+		if errors.Is(err, auth.ErrUserSuspended) {
+			return reverted, auth.ErrUserSuspended
+		}
+		if errors.Is(err, ErrStorage) {
+			return reverted, err
+		}
+		return reverted, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
 
 	// Registering with the switch is what makes the agent addressable at all,

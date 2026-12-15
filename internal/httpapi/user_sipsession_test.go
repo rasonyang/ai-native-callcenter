@@ -187,9 +187,26 @@ func (s *memSIPStore) Delete(_ context.Context, agentID uuid.UUID) (string, erro
 
 func (s *memSIPStore) PurgeExpired(context.Context) (int64, error) { return 0, nil }
 
-type staticSIPDirectory struct{ ext string }
+type staticSIPDirectory struct {
+	ext       string
+	status    string
+	statusErr error
+	statuses  []string
+}
 
-func (d staticSIPDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.ext }
+func (d *staticSIPDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.ext }
+
+func (d *staticSIPDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
+	if len(d.statuses) > 0 {
+		status := d.statuses[0]
+		d.statuses = d.statuses[1:]
+		return status, nil
+	}
+	if d.statusErr != nil {
+		return "", d.statusErr
+	}
+	return d.status, nil
+}
 
 // liveCallRecorder wraps orderedCalls so a test can verify both that
 // EndMonitoring runs in order and that no call-control mutation touches an
@@ -288,7 +305,7 @@ func newTestAgentAccount(username, status string) (store.Account, uuid.UUID) {
 }
 
 func newTestSIPService(sipStore *memSIPStore, sw *logoutSwitchRecorder, ext string) *sipsession.Service {
-	return sipsession.New(sipStore, staticSIPDirectory{ext: ext}, sw, sipsession.Config{
+	return sipsession.New(sipStore, &staticSIPDirectory{ext: ext}, sw, sipsession.Config{
 		SIPDomain: "aicc.test",
 		WSSURL:    "wss://aicc.test:7443/",
 		Profile:   "internal",
@@ -884,4 +901,140 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 			t.Errorf("re-saving already-suspended user flushed again: %v", sw.flushedExtensions())
 		}
 	})
+}
+
+// #929 end to end through the real router, PostgreSQL, auth.Service,
+// store.AgentStore, agents.Service, sipsession.Service and luacc.directory:
+// suspending an account stops a key from issuing a phone credential or
+// signing that agent in, while reads and cleanup stay available; setting the
+// account back to ACTIVE lets the same key through without a new key.
+func TestASuspendedAccountRefusesKeyPhoneAndSignInInStore(t *testing.T) {
+	sw := &logoutSwitchRecorder{}
+	var agentSvc *agents.Service
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		agentSvc = agents.NewService(st.Agents(), sw, d.Hub)
+		d.Agents = agentSvc
+		d.Catalog = catalog.NewService(st.Catalog(), nil, st.Catalog())
+		d.SIPSessions = sipsession.New(st.SIPSessions(), agentSvc, sw, sipsession.Config{
+			SIPDomain: "aicc.test",
+			WSSURL:    "wss://aicc.test:7443/",
+			Profile:   "internal",
+		}, nil, nil)
+	})
+	adminCookie := f.seedAdmin()
+	_, secret := f.issueKey(adminCookie, "agent:act", "agent:read")
+	ctx := context.Background()
+
+	// The same key works for an active agent.
+	for _, path := range []string{"/agent/sip-session", "/agent/login"} {
+		got := f.do(call{method: http.MethodPost, path: path, bearer: secret, actAs: f.agent.agentID.String()})
+		if got.status != http.StatusOK {
+			t.Fatalf("active agent %s: status %d (%s): %.200s", path, got.status, got.code, got.body)
+		}
+	}
+
+	// Give the agent a live credential and sign-in, then suspend the account.
+	for _, path := range []string{"/agent/sip-session", "/agent/login"} {
+		got := f.do(call{method: http.MethodPost, path: path, bearer: secret, actAs: f.other.agentID.String()})
+		if got.status != http.StatusOK {
+			t.Fatalf("active other %s: status %d (%s): %.200s", path, got.status, got.code, got.body)
+		}
+	}
+	ext := agentSvc.BoundExtensionFor(ctx, f.other.agentID)
+	got := f.do(call{
+		method: http.MethodPut,
+		path:   "/users/" + f.other.userID.String(),
+		cookie: adminCookie,
+		body: map[string]any{
+			"username":    f.other.name,
+			"displayName": f.other.name,
+			"role":        "AGENT",
+			"status":      "SUSPENDED",
+			"locale":      "en",
+		},
+	})
+	if got.status != http.StatusOK {
+		t.Fatalf("suspend user: status %d (%s): %.200s", got.status, got.code, got.body)
+	}
+	if h := directoryHashOf(t, f.st, ext); h != nil {
+		t.Fatalf("luacc.directory after suspension = %q, want NULL", *h)
+	}
+	flushesBefore := len(sw.flushedExtensions())
+	presenceBefore, err := f.st.Agents().LoadPresence(ctx, f.other.agentID)
+	if err != nil {
+		t.Fatalf("load presence before refusal: %v", err)
+	}
+
+	got = f.do(call{method: http.MethodPost, path: "/agent/sip-session", bearer: secret, actAs: f.other.agentID.String()})
+	if got.status != http.StatusForbidden || got.code != string(CodeUserSuspended) {
+		t.Errorf("key POST /agent/sip-session for suspended agent = %d (%s), want 403 USER_SUSPENDED: %.200s",
+			got.status, got.code, got.body)
+	}
+	if _, err := f.st.SIPSessions().Get(ctx, f.other.agentID); !errors.Is(err, store.ErrNoSIPSession) {
+		t.Errorf("sip_sessions after refused issuance = %v, want ErrNoSIPSession", err)
+	}
+	if h := directoryHashOf(t, f.st, ext); h != nil {
+		t.Errorf("luacc.directory after refused issuance = %q, want NULL", *h)
+	}
+	if len(sw.flushedExtensions()) != flushesBefore {
+		t.Errorf("refused issuance flushed registrations: %v", sw.flushedExtensions()[flushesBefore:])
+	}
+
+	got = f.do(call{method: http.MethodPost, path: "/agent/login", bearer: secret, actAs: f.other.agentID.String()})
+	if got.status != http.StatusForbidden || got.code != string(CodeUserSuspended) {
+		t.Errorf("key POST /agent/login for suspended agent = %d (%s), want 403 USER_SUSPENDED: %.200s",
+			got.status, got.code, got.body)
+	}
+	presenceAfter, err := f.st.Agents().LoadPresence(ctx, f.other.agentID)
+	if err != nil {
+		t.Fatalf("load presence after refusal: %v", err)
+	}
+	if presenceAfter.CurrentState() != presenceBefore.CurrentState() ||
+		presenceAfter.ExtensionNumber != presenceBefore.ExtensionNumber {
+		t.Errorf("presence changed on refused sign-in: %+v -> %+v", presenceBefore, presenceAfter)
+	}
+
+	// Reads and cleanup remain available to the key.
+	if got := f.do(call{method: http.MethodGet, path: "/agent/presence", bearer: secret, actAs: f.other.agentID.String()}); got.status != http.StatusOK {
+		t.Errorf("key GET /agent/presence for suspended agent = %d (%s), want 200", got.status, got.code)
+	}
+	if got := f.do(call{method: http.MethodDelete, path: "/agent/sip-session", bearer: secret, actAs: f.other.agentID.String()}); got.status != http.StatusNoContent {
+		t.Errorf("key DELETE /agent/sip-session for suspended agent = %d (%s), want 204", got.status, got.code)
+	}
+	if got := f.do(call{method: http.MethodPost, path: "/agent/logout", bearer: secret, actAs: f.other.agentID.String()}); got.status == http.StatusForbidden {
+		t.Errorf("key POST /agent/logout for suspended agent was refused: %d (%s)", got.status, got.code)
+	}
+
+	// Reactivating lets the same key through, with no restart and no new key.
+	got = f.do(call{
+		method: http.MethodPut,
+		path:   "/users/" + f.other.userID.String(),
+		cookie: adminCookie,
+		body: map[string]any{
+			"username":    f.other.name,
+			"displayName": f.other.name,
+			"role":        "AGENT",
+			"status":      "ACTIVE",
+			"locale":      "en",
+		},
+	})
+	if got.status != http.StatusOK {
+		t.Fatalf("reactivate user: status %d (%s): %.200s", got.status, got.code, got.body)
+	}
+	got = f.do(call{method: http.MethodPost, path: "/agent/sip-session", bearer: secret, actAs: f.other.agentID.String()})
+	if got.status != http.StatusOK {
+		t.Fatalf("key POST /agent/sip-session after reactivation = %d (%s), want 200: %.200s",
+			got.status, got.code, got.body)
+	}
+	if _, err := f.st.SIPSessions().Get(ctx, f.other.agentID); err != nil {
+		t.Errorf("sip_sessions after reactivation = %v, want a row", err)
+	}
+	if h := directoryHashOf(t, f.st, ext); h == nil || *h == "" {
+		t.Errorf("luacc.directory after reactivation = %v, want non-empty", h)
+	}
+	got = f.do(call{method: http.MethodPost, path: "/agent/login", bearer: secret, actAs: f.other.agentID.String()})
+	if got.status != http.StatusOK {
+		t.Fatalf("key POST /agent/login after reactivation = %d (%s), want 200: %.200s",
+			got.status, got.code, got.body)
+	}
 }

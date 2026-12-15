@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -66,9 +67,17 @@ func (f *fakeStore) Delete(_ context.Context, agentID uuid.UUID) (string, error)
 
 func (f *fakeStore) PurgeExpired(context.Context) (int64, error) { return 0, nil }
 
-type fakeDirectory struct{ extension string }
+type fakeDirectory struct {
+	extension string
+	status    string
+	statusErr error
+}
 
 func (d fakeDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.extension }
+
+func (d fakeDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
+	return d.status, d.statusErr
+}
 
 // fakeSwitch records the commands it was asked for, in the shape the telephony
 // adapter would have sent them.
@@ -206,9 +215,168 @@ func TestASecondIssueReplacesTheFirstAndFlushesIt(t *testing.T) {
 	}
 }
 
-type mutableDirectory struct{ extension string }
+type mutableDirectory struct {
+	extension string
+	status    string
+	statuses  []string
+	errs      []error
+}
 
 func (d *mutableDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.extension }
+
+func (d *mutableDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
+	if len(d.errs) > 0 {
+		err := d.errs[0]
+		d.errs = d.errs[1:]
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(d.statuses) > 0 {
+		status := d.statuses[0]
+		d.statuses = d.statuses[1:]
+		return status, nil
+	}
+	return d.status, nil
+}
+
+func TestIssueRefusesASuspendedAccountWithoutWritingACredential(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	sw := &fakeSwitch{up: true}
+	svc, _ := newService(t, st, fakeDirectory{extension: "1001", status: auth.StatusSuspended}, sw)
+
+	agentID := uuid.Must(uuid.NewV7())
+	_, err := svc.Issue(context.Background(), agentID, time.Now().Add(time.Hour))
+	if !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("Issue() error = %v, want ErrUserSuspended", err)
+	}
+	if st.upserts != 0 || len(st.rows) != 0 {
+		t.Errorf("upserts=%d rows=%d, want no credential written", st.upserts, len(st.rows))
+	}
+	if got := sw.sent(); len(got) != 0 {
+		t.Errorf("flushed %v, want none", got)
+	}
+}
+
+func TestIssueRefusesWhenAccountStatusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	svc, _ := newService(t, st, fakeDirectory{
+		extension: "1001",
+		statusErr: errors.New("database is down"),
+	}, &fakeSwitch{up: true})
+
+	if _, err := svc.Issue(context.Background(), uuid.Must(uuid.NewV7()), time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("Issue() succeeded on an unreadable account status")
+	}
+	if st.upserts != 0 || len(st.rows) != 0 {
+		t.Errorf("upserts=%d rows=%d, want no credential written", st.upserts, len(st.rows))
+	}
+}
+
+// The cookie path can authenticate while the account is active and reach
+// Issue after a suspension has committed. The post-write status read sees the
+// suspension and leaves no credential behind.
+func TestIssueLeavesNoCredentialWhenSuspensionCommitsDuringIssuance(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	sw := &fakeSwitch{up: true}
+	dir := &mutableDirectory{
+		extension: "1001",
+		statuses:  []string{auth.StatusActive, auth.StatusSuspended},
+	}
+	svc, _ := newService(t, st, dir, sw)
+
+	agentID := uuid.Must(uuid.NewV7())
+	_, err := svc.Issue(context.Background(), agentID, time.Now().Add(time.Hour))
+	if !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("Issue() error = %v, want ErrUserSuspended", err)
+	}
+	if _, err := st.Get(context.Background(), agentID); !errors.Is(err, store.ErrNoSIPSession) {
+		t.Errorf("stored session = %v, want ErrNoSIPSession", err)
+	}
+	if len(st.rows) != 0 {
+		t.Errorf("rows left for a suspended account: %d", len(st.rows))
+	}
+}
+
+func TestIssueRemovesTheRowWhenThePostWriteStatusReadFails(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	dir := &mutableDirectory{
+		extension: "1001",
+		statuses:  []string{auth.StatusActive},
+		errs:      []error{nil, errors.New("database is down")},
+	}
+	svc, _ := newService(t, st, dir, &fakeSwitch{up: true})
+
+	agentID := uuid.Must(uuid.NewV7())
+	if _, err := svc.Issue(context.Background(), agentID, time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("Issue() succeeded when the post-write status read failed")
+	}
+	if len(st.rows) != 0 {
+		t.Errorf("rows left after an unreadable post-write status: %d", len(st.rows))
+	}
+}
+
+type cancelAfterUpsertStore struct {
+	*fakeStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelAfterUpsertStore) Upsert(ctx context.Context, agentID uuid.UUID, extension, a1Hash string, expiresAt time.Time) (store.SIPSession, error) {
+	if err := ctx.Err(); err != nil {
+		return store.SIPSession{}, err
+	}
+	row, err := s.fakeStore.Upsert(ctx, agentID, extension, a1Hash, expiresAt)
+	if err != nil {
+		return store.SIPSession{}, err
+	}
+	s.cancel()
+	return row, nil
+}
+
+func (s *cancelAfterUpsertStore) Delete(ctx context.Context, agentID uuid.UUID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.fakeStore.Delete(ctx, agentID)
+}
+
+type cancelAwareDirectory struct{ extension string }
+
+func (d cancelAwareDirectory) BoundExtensionFor(context.Context, uuid.UUID) string {
+	return d.extension
+}
+
+func (d cancelAwareDirectory) UserStatusForAgent(ctx context.Context, _ uuid.UUID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return auth.StatusActive, nil
+}
+
+// A client that disconnects after the credential write still gets the row
+// removed: the post-write status read fails on the cancelled request context,
+// and the discard must run on an uncancelled context.
+func TestIssueDiscardsRowWhenContextCancelledAfterWrite(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := newFakeStore()
+	st := &cancelAfterUpsertStore{fakeStore: base, cancel: cancel}
+	sw := &fakeSwitch{up: true}
+	svc, _ := newService(t, st, cancelAwareDirectory{extension: "1001"}, sw)
+
+	agentID := uuid.Must(uuid.NewV7())
+	if _, err := svc.Issue(ctx, agentID, time.Now().Add(time.Hour)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Issue() error = %v, want context.Canceled", err)
+	}
+	if len(base.rows) != 0 {
+		t.Errorf("rows left after a cancelled post-write check: %d", len(base.rows))
+	}
+}
 
 func TestIssueRefusesAnAgentWithNoPhone(t *testing.T) {
 	t.Parallel()
