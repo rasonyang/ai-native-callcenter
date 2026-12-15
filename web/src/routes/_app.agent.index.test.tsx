@@ -1004,6 +1004,31 @@ describe('the call id on the caller card', () => {
     expect(screen.queryByText('+8613700990011')).toBeNull()
   })
 
+  // A call from a number the network withheld has no number on either leg, so
+  // the id is all the card can name. It still has to name it: the card is
+  // where the agent reads the id to quote into the ticket for the call they
+  // have just finished.
+  it('keeps the id of a call that never had a number', async () => {
+    const withheld = callFixture('TALKING')
+    withheld.parties[0].number = undefined
+    withheld.parties[1].otherNumber = undefined
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...withheld, callId: NEXT_CALL_ID }],
+      contacts: [],
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    await screen.findByRole('group', { name: /call controls/i })
+
+    // The caller hangs up. The ledger's newest row is still the call before.
+    api.calls = []
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.queryByText(/no caller identified yet/i)).toBeNull()
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
   it('says nothing when there is no call to name', async () => {
     await renderCockpit({ calls: [], contacts: [], myCDRs: [] })
     expect(await screen.findByText(/no caller identified yet/i)).toBeInTheDocument()

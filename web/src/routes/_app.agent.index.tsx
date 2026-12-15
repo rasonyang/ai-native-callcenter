@@ -649,7 +649,10 @@ function CallerCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // exactly when it should stop being the one on screen.
   const callID = call?.callId ?? lastCall.callId
 
-  if (!call && !number) {
+  // The id keeps the card up on its own: a call from a number the network
+  // withheld has nothing else to show, and the agent is still writing it up —
+  // and the id is what goes into the ticket.
+  if (!call && !number && !callID) {
     return (
       <Card title={t('agent.contact')}>
         <Empty text={t('agent.noContact')} />
