@@ -208,6 +208,34 @@ func TestTheCallsOfAStoppedCampaignAreCountedDownToZero(t *testing.T) {
 	}
 }
 
+// The pause (or cancel) and the end of the last call can fall inside one
+// window: the report before it is RUNNING with calls, the next one already has
+// none. That next one still says zero, or a client keeps the last count it was
+// given.
+func TestCallsEndingInTheWindowOfTheStopAreCountedDownToZero(t *testing.T) {
+	for _, status := range []Status{StatusPaused, StatusCancelled} {
+		t.Run(string(status), func(t *testing.T) {
+			r := newRig()
+			r.set(func(c *Campaign) { c.Progress.InFlight = 3 })
+			r.clock.advance(ReportInterval)
+			r.set(func(c *Campaign) { c.Status = status; c.Progress = Progress{} })
+			r.clock.advance(ReportInterval)
+			r.set(func(c *Campaign) { c.Contacts.Done = 1 })
+			r.clock.advance(ReportInterval)
+			got := r.events()
+			if len(got) != 3 || got[0].InFlight != 3 || !got[0].HasInFlight {
+				t.Fatalf("reports = %+v, want RUNNING with inFlight 3 first", got)
+			}
+			if s := got[1]; s.Status != status || !s.HasInFlight || s.InFlight != 0 {
+				t.Errorf("report of the stop = %+v, want %s with inFlight 0", s, status)
+			}
+			if s := got[2]; s.HasInFlight {
+				t.Errorf("report after it = %+v, want no inFlight", s)
+			}
+		})
+	}
+}
+
 // A campaign paused with nothing in progress reports no count, as before.
 func TestAPauseWithNoCallInProgressCarriesNoCount(t *testing.T) {
 	r := newRig()

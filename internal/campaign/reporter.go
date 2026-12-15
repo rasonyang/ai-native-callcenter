@@ -192,11 +192,13 @@ func (r *Reporter) fire(id uuid.UUID, st *reportState) {
 	if st.last != nil && st.last.Equal(snap) {
 		return
 	}
-	if st.last != nil && st.last.Status.IsStopped() && st.last.InFlight > 0 &&
+	if st.last != nil && st.last.HasInFlight && st.last.InFlight > 0 &&
 		snap.Status.IsStopped() && !snap.HasInFlight {
 		// The last call of a campaign that no longer dials has ended: say so,
-		// as zero, once. A resumed campaign is not told zero: its calls may
-		// still be in progress, and the dialer reports them once it looks.
+		// as zero, once. The report before may still be RUNNING, when the
+		// pause or the cancel and the end of the last call fall in one
+		// window. A resumed campaign is not told zero: its calls may still be
+		// in progress, and the dialer reports them once it looks.
 		snap.HasInFlight = true
 	}
 	st.last = &snap
