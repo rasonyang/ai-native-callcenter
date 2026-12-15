@@ -116,6 +116,9 @@ type Server struct {
 	auditTimeout time.Duration
 	// requestLogger receives the per-request lines; nil means slog.Default().
 	requestLogger *slog.Logger
+	// streamHeartbeat overrides heartbeatInterval in tests; zero uses the
+	// production 15 seconds.
+	streamHeartbeat time.Duration
 }
 
 // Deps are the services the API exposes.
@@ -203,8 +206,9 @@ func New(cfg config.Config, deps Deps) *Server {
 	// Load has already refused a list that does not parse.
 	s.trustedProxies, _ = cfg.TrustedProxyPrefixes()
 	// A session that ends in the auth service (sign-out, password reset)
-	// takes its open event streams with it. A CLI command has a service with
-	// no listener, which is right: it has no streams to end.
+	// takes its open event streams with it. A CLI command builds its own
+	// service with no listener; the running server's streams recheck their
+	// credential on the heartbeat, so those end within one heartbeat.
 	if s.auth != nil && s.hub != nil {
 		s.auth.OnSessionEnded(func(end auth.SessionEnd) {
 			if end.SessionID != uuid.Nil {

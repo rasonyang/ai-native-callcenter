@@ -3,7 +3,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,8 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // heartbeatInterval keeps proxies and load balancers from closing an idle
@@ -94,7 +100,10 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	h.Set("X-Accel-Buffering", "no") // disable proxy buffering
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-	if ended() {
+	// Recheck after subscribing: an ending that committed between the
+	// middleware's authentication and the hub registration found no
+	// subscription to close, and this sees it before any frame is written.
+	if ended() || s.streamCredentialGone(r.Context(), r, ac) {
 		return
 	}
 
@@ -120,7 +129,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	}
 	flusher.Flush()
 
-	ticker := time.NewTicker(heartbeatInterval)
+	ticker := time.NewTicker(s.heartbeatEvery())
 	defer ticker.Stop()
 
 	ctx := r.Context()
@@ -146,13 +155,66 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			writeEvent(w, ev)
 			flusher.Flush()
 		case <-ticker.C:
-			if ended() {
+			// The heartbeat doubles as the credential recheck, so an ending
+			// performed outside this process (such as `aicc passwd`) closes
+			// the stream within one heartbeat.
+			if ended() || s.streamCredentialGone(ctx, r, ac) {
 				return
 			}
 			fmt.Fprint(w, ": hb\n\n")
 			flusher.Flush()
 		}
 	}
+}
+
+// streamCredentialGone reports that the credential behind r has stopped being
+// accepted. The database is the authority: every ending commits before the
+// hub is told, so a lookup after Subscribe catches an ending that raced the
+// registration, and the heartbeat catches one another process performed.
+func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac AuthContext) bool {
+	switch ac.Kind {
+	case SubjectUser:
+		if s.auth == nil {
+			return false // tests that build a Server without the auth service
+		}
+		cookie, err := r.Cookie(s.cfg.SessionCookie)
+		if err != nil || cookie.Value == "" {
+			return true
+		}
+		_, err = s.auth.AuthenticateSessionInfo(ctx, cookie.Value)
+		switch {
+		case err == nil:
+			return false
+		case errors.Is(err, auth.ErrSessionExpired), errors.Is(err, auth.ErrUserSuspended):
+			return true
+		default:
+			slog.WarnContext(ctx, "cannot recheck event stream session", "error", err)
+			return false
+		}
+	case SubjectKey:
+		if s.keys == nil {
+			return false // tests that build a Server without the key service
+		}
+		key, err := s.keys.Get(ctx, ac.SubjectID)
+		switch {
+		case err == nil:
+			return key.Status != store.APIKeyEnabled
+		case errors.Is(err, pgx.ErrNoRows):
+			return true
+		default:
+			slog.WarnContext(ctx, "cannot recheck event stream key", "error", err)
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func (s *Server) heartbeatEvery() time.Duration {
+	if s.streamHeartbeat > 0 {
+		return s.streamHeartbeat
+	}
+	return heartbeatInterval
 }
 
 // writeEvent renders one envelope in SSE framing. The id: line carries the

@@ -39,6 +39,7 @@ import (
 type fixture struct {
 	t      *testing.T
 	server *httptest.Server
+	srv    *Server
 	st     *store.Store
 	// agent and other are two agent accounts, so a test can ask "is this call
 	// yours?" and mean it.
@@ -130,7 +131,7 @@ func newFixtureWithConfig(t *testing.T, configure func(*config.Config),
 		opt(st, &deps)
 	}
 	srv := New(cfg, deps)
-	f := &fixture{t: t, server: httptest.NewServer(srv.router()), st: st}
+	f := &fixture{t: t, server: httptest.NewServer(srv.router()), srv: srv, st: st}
 	t.Cleanup(f.server.Close)
 
 	f.agent = f.seedAgent("mina", 1000)
