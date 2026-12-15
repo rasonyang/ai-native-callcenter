@@ -179,12 +179,18 @@ export function useLogin() {
 /**
  * Signing out, phone included.
  *
- * The extension is told to drop the credentials, and then the session ends.
- * The bridge latches on that: from here it sends no hello and mints nothing,
- * since the bridge stays enabled until the session is cleared and a hello in
- * that window would bring the widget back onto the sign-in page. (A session
- * that ends any other way is deprovisioned by the bridge itself when it stops
- * being enabled or unmounts.)
+ * The server ends the session first, and only once it has answered does the
+ * extension get told to drop the credentials and the session clear here. A
+ * failed sign-out therefore leaves the phone and the page as they were, so a
+ * retry can still reach the extension; the bridge latches on `deprovision()`,
+ * so doing it before the request would leave a blocking card unable to clear
+ * itself after a failure.
+ *
+ * Once the extension is told, the bridge latches: from there it sends no
+ * hello and mints nothing, since the bridge stays enabled until the session
+ * is cleared and a hello in that window would bring the widget back onto the
+ * sign-in page. (A session that ends any other way is deprovisioned by the
+ * bridge itself when it stops being enabled or unmounts.)
  * Revoking the SIP session is the server's part of signing out: it signs the
  * agent out of presence first and only then revokes the session and flushes
  * the registration, so the phone disappearing is no longer news — an agent
@@ -199,11 +205,9 @@ export function useLogout() {
   const queryClient = useQueryClient()
   const phone = usePhoneBridge()
   return useMutation({
-    mutationFn: async () => {
-      phone.deprovision()
-      await api.logout()
-    },
+    mutationFn: () => api.logout(),
     onSuccess: () => {
+      phone.deprovision()
       clearSession(queryClient)
     },
   })

@@ -45,8 +45,10 @@ function letTheHellosRunOut() {
   })
 }
 
+type CardOptions = { isExtensionInstalled?: boolean; isLogoutFailing?: boolean }
+
 /** A card for an agent whose hellos have gone unanswered with no marker. */
-function renderAbsent(options: { isExtensionInstalled?: boolean } = {}) {
+function renderAbsent(options: CardOptions = {}) {
   fakeTheIntervals()
   const view = renderCard(options)
   letTheHellosRunOut()
@@ -77,8 +79,16 @@ function Card() {
   )
 }
 
-function renderCard(options: { isExtensionInstalled?: boolean } = {}) {
-  const backend = installBackend(options)
+function renderCard(options: CardOptions = {}) {
+  const backend = installBackend({
+    isExtensionInstalled: options.isExtensionInstalled,
+    handle: options.isLogoutFailing
+      ? (request) =>
+          request.path === '/auth/logout'
+            ? new Response(null, { status: 503 })
+            : undefined
+      : undefined,
+  })
   return { ...renderWithProviders(<Card />), backend }
 }
 
@@ -206,6 +216,28 @@ describe('an agent with no extension', () => {
         expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
       ),
     )
+  })
+
+  it('shows the error and leaves the bridge working when sign out fails', async () => {
+    const { user } = renderAbsent({ isLogoutFailing: true })
+    await screen.findByText(/set up your phone/i)
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(screen.getByRole('button', { name: /sign out/i })).toBeEnabled()
+
+    // No latch was set: an extension that appears now can still answer, and
+    // the card clears itself as usual.
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    try {
+      await act(async () => {
+        fake.mark()
+      })
+      await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    } finally {
+      fake.uninstall()
+    }
   })
 })
 
@@ -408,6 +440,23 @@ describe('as the agent works through it', () => {
         expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
       ),
     )
+  })
+
+  it('shows the error on the lost-contact card when sign out fails', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    const { user } = renderCard({ isLogoutFailing: true })
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(screen.getByText(/lost contact with this page/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /sign out/i })).toBeEnabled()
   })
 
   it('cannot dismiss the lost-contact card with Escape or an outside click', async () => {

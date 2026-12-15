@@ -30,7 +30,7 @@ import {
 
 /** When a spied call happened, relative to every other spied call. */
 function orderOf(spy: MockInstance, matches: (call: unknown[]) => boolean): number | null {
-  const index = spy.mock.calls.findIndex((call) => matches(call as unknown[]))
+  const index = spy.mock.calls.findLastIndex((call) => matches(call as unknown[]))
   return index === -1 ? null : spy.mock.invocationCallOrder[index]
 }
 
@@ -502,7 +502,7 @@ function LogoutButton() {
 describe('signing out of everything', () => {
   // Revoking the registration is the server's, after it has signed the agent
   // out; a DELETE from here reported a phone lost by an agent still READY.
-  it('deprovisions the phone before it ends the web session, and revokes nothing itself', async () => {
+  it('deprovisions the phone after the web session ends, and revokes nothing itself', async () => {
     const api = installBackend()
     extension = installFakeExtension()
     const postMessage = vi.spyOn(window, 'postMessage')
@@ -510,20 +510,20 @@ describe('signing out of everything', () => {
     await waitFor(() => expect(screen.getByRole('button')).toBeEnabled())
 
     await user.click(screen.getByRole('button'))
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.requests).toContainEqual(
         expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
-      ),
-    )
-
-    const deprovisionAt = orderOf(postMessage, (call) =>
-      (call[0] as { type?: string }).type === 'deprovision',
-    )
-    expect(deprovisionAt).not.toBeNull()
-    const logoutAt = orderOf(globalThis.fetch as unknown as MockInstance, (call) =>
-      String(call[0]).endsWith('/auth/logout'),
-    )
-    expect(deprovisionAt!).toBeLessThan(logoutAt!)
+      )
+      const logoutAt = orderOf(globalThis.fetch as unknown as MockInstance, (call) =>
+        String(call[0]).endsWith('/auth/logout'),
+      )
+      const deprovisionAt = orderOf(postMessage, (call) =>
+        (call[0] as { type?: string }).type === 'deprovision',
+      )
+      expect(logoutAt).not.toBeNull()
+      expect(deprovisionAt).not.toBeNull()
+      expect(logoutAt!).toBeLessThan(deprovisionAt!)
+    })
     expect(api.requests.some((r) => r.method === 'DELETE')).toBe(false)
   })
 

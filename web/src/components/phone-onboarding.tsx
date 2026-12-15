@@ -215,16 +215,23 @@ function SignOutButton() {
   const { t } = useTranslation()
   const logout = useLogout()
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={logout.isPending}
-      onClick={() => logout.mutate()}
-    >
-      <LogOut />
-      {t('common.signOut')}
-    </Button>
+    <div className="flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={logout.isPending}
+        onClick={() => logout.mutate()}
+      >
+        <LogOut />
+        {t('common.signOut')}
+      </Button>
+      {logout.isError && (
+        <p role="alert" className="text-xs" style={{ color: 'var(--state-breach)' }}>
+          {t('phone.signOutError')}
+        </p>
+      )}
+    </div>
   )
 }
 

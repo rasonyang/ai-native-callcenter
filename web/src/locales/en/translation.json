@@ -623,6 +623,7 @@
     "unreachable": "Phone unreachable"
   },
   "phone": {
+    "signOutError": "Could not sign out. Try again.",
     "timeInState": "Time in this state",
     "retry": "Retry",
     "reprovision": "Re-provision",
