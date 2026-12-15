@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -70,8 +72,23 @@ func TestTheDNCListAddsOnceAndForgetsOnRequest(t *testing.T) {
 	}
 
 	items, total, err := list.List(ctx, DNCFilter{})
-	if err != nil || total != 2 || len(items) != 2 || items[0].Number != "+442071838750" {
-		t.Errorf("list = %+v total=%d err=%v, want both, newest first", items, total, err)
+	expected := []DNCNumber{conv, first}
+	slices.SortFunc(expected, func(a, b DNCNumber) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Number, b.Number)
+	})
+	var listed []string
+	for _, item := range items {
+		listed = append(listed, item.Number)
+	}
+	want := []string{expected[0].Number, expected[1].Number}
+	if err != nil || total != 2 || len(items) != 2 || !slices.Equal(listed, want) {
+		t.Errorf("list = %+v total=%d err=%v, want %v newest first", items, total, err, want)
 	}
 	items, total, _ = list.List(ctx, DNCFilter{Prefix: "+86"})
 	if total != 1 || len(items) != 1 || items[0].Number != "+8613800138000" {

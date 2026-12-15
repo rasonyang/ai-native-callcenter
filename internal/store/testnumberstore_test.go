@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -47,7 +49,8 @@ func TestTheTestNumberListAddsOnceAndForgetsOnRequest(t *testing.T) {
 	if again.Note != "QA desk phone" || again.CreatedBy == nil || *again.CreatedBy != author || !again.CreatedAt.Equal(first.CreatedAt) {
 		t.Errorf("the repeat rewrote the entry: %+v vs %+v", again, first)
 	}
-	if _, _, err := list.Add(ctx, "+442071838750", "", nil); err != nil {
+	second, _, err := list.Add(ctx, "+442071838750", "", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if told != 2 {
@@ -58,8 +61,25 @@ func TestTheTestNumberListAddsOnceAndForgetsOnRequest(t *testing.T) {
 	}
 
 	items, total, err := list.List(ctx, TestNumberFilter{})
-	if err != nil || total != 2 || len(items) != 2 || items[0].Number != "+442071838750" || items[0].Note != "" {
-		t.Fatalf("list = %+v total %d (%v), want newest first and the second without a note", items, total, err)
+	expected := []TestNumber{second, first}
+	slices.SortFunc(expected, func(a, b TestNumber) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Number, b.Number)
+	})
+	var listed []string
+	notes := map[string]string{}
+	for _, item := range items {
+		listed = append(listed, item.Number)
+		notes[item.Number] = item.Note
+	}
+	want := []string{expected[0].Number, expected[1].Number}
+	if err != nil || total != 2 || len(items) != 2 || !slices.Equal(listed, want) || notes["+442071838750"] != "" {
+		t.Fatalf("list = %+v total %d (%v), want %v newest first and the second without a note", items, total, err, want)
 	}
 	items, total, _ = list.List(ctx, TestNumberFilter{Prefix: "+86"})
 	if total != 1 || len(items) != 1 || items[0].Number != "+8613800138000" {
