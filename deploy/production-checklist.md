@@ -22,7 +22,20 @@ faces anyone.
       application from, and have the proxy send `X-Forwarded-For`. Without it,
       every sign-in and audit row records the proxy's address instead of the
       browser's. The address to name is the one those rows hold today: sign
-      in once through the proxy and read it in the audit log.
+      in once through the proxy and read it in the audit log. Name the
+      proxies only, never a range that also holds clients: a client inside a
+      trusted range is read as a proxy, and the address it writes into its
+      own header is recorded. Then make the application's port reachable from
+      the proxy alone. In the compose stack the address those rows hold is
+      usually the Docker bridge gateway, which is also where every other
+      connection Docker's port forwarding carries comes from (a client of the
+      host's IPv6 address on the published port, every client under Docker
+      Desktop on macOS): trusting it trusts all of them, and a client that
+      skips the proxy writes its own `X-Forwarded-For`. `HTTP_BIND=127.0.0.1`,
+      as in [the single-host guide](single-host-sbc.md), leaves only processes
+      on the host itself behind that address. A firewall rule works too, but
+      in Docker's `DOCKER-USER` chain: ufw and `INPUT` rules do not apply to
+      published ports.
 - [ ] Set `SIP_WSS_URL` to a `wss://` endpoint once the interface is on TLS. An
       `https://` page cannot open a plain `ws://` socket, so the agent's phone
       would never register. The default is `ws://`.

@@ -398,6 +398,9 @@ func credentialName(kind SubjectKind) string {
 // whatever is to its left came from further away. Entries that are themselves
 // trusted proxies are skipped, and the first one that is not is the client.
 // What stands to the left of it was sent by the client, so it is never read.
+// That holds only while the list names proxies alone: an address inside a
+// trusted prefix is taken for a proxy, so a client there has the entry it
+// wrote itself read as the next hop (.env.example says so).
 // An entry reached on the way that is not an IP address makes the whole header
 // untrustworthy, and the peer is recorded instead. When every entry is a
 // trusted proxy, the left-most one is the furthest hop known.
