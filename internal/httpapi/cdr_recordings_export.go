@@ -302,6 +302,17 @@ func cdrExportAuditFilter(p api.ExportCDRRecordingsParams) map[string]any {
 	if p.Status != nil {
 		f["status"] = string(*p.Status)
 	}
+	if p.LeadIntent != nil {
+		intents := make([]string, 0, len(*p.LeadIntent))
+		for _, intent := range *p.LeadIntent {
+			if intent != "" {
+				intents = append(intents, string(intent))
+			}
+		}
+		if len(intents) > 0 {
+			f["leadIntent"] = intents
+		}
+	}
 	for name, v := range map[string]*string{"did": p.DID, "number": p.Number,
 		"fromNumber": p.FromNumber, "toNumber": p.ToNumber} {
 		if v != nil {

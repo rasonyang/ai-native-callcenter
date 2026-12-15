@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
@@ -31,18 +32,19 @@ func (s *Server) ListCDRs(w http.ResponseWriter, r *http.Request, params api.Lis
 // select different calls.
 func cdrFilterOf(params api.ListCDRsParams) store.CDRFilter {
 	filter := store.CDRFilter{
-		Status:     stringOr(params.Status),
-		DID:        stringOr(params.DID),
-		FromNumber: stringOr(params.FromNumber),
-		ToNumber:   stringOr(params.ToNumber),
-		Number:     stringOr(params.Number),
-		QueueID:    params.QueueID,
-		CampaignID: params.CampaignID,
-		AgentID:    params.AgentID,
-		BillSecMin: params.BillSecMin,
-		BillSecMax: params.BillSecMax,
-		Limit:      intOr(params.Limit, 50),
-		Offset:     intOr(params.Offset, 0),
+		Status:      stringOr(params.Status),
+		DID:         stringOr(params.DID),
+		FromNumber:  stringOr(params.FromNumber),
+		ToNumber:    stringOr(params.ToNumber),
+		Number:      stringOr(params.Number),
+		QueueID:     params.QueueID,
+		CampaignID:  params.CampaignID,
+		LeadIntents: leadIntentsOf(params.LeadIntent),
+		AgentID:     params.AgentID,
+		BillSecMin:  params.BillSecMin,
+		BillSecMax:  params.BillSecMax,
+		Limit:       intOr(params.Limit, 50),
+		Offset:      intOr(params.Offset, 0),
 	}
 	if params.From != nil {
 		filter.From = *params.From
@@ -51,6 +53,21 @@ func cdrFilterOf(params api.ListCDRsParams) store.CDRFilter {
 		filter.To = *params.To
 	}
 	return filter
+}
+
+// leadIntentsOf reads the repeatable leadIntent filter; an empty value is no
+// filter, as an empty scalar filter is.
+func leadIntentsOf(values *[]api.CampaignLeadIntent) []campaign.LeadIntent {
+	if values == nil {
+		return nil
+	}
+	out := make([]campaign.LeadIntent, 0, len(*values))
+	for _, v := range *values {
+		if v != "" {
+			out = append(out, campaign.LeadIntent(v))
+		}
+	}
+	return out
 }
 
 // cdrList is a page of the ledger as CDRList carries it: the totals over the

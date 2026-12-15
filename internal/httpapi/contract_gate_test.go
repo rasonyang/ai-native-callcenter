@@ -1204,7 +1204,8 @@ type queryGateParam struct {
 	enum        []string
 	hasBound    bool
 	// itemsEnum and itemsDateTime say an array's items are an enum or a
-	// date-time: values enforceQueryParams would not check.
+	// date-time. Array enums are checked value by value; array date-times
+	// are still refused as unsupported.
 	itemsEnum, itemsDateTime bool
 }
 
@@ -1295,7 +1296,10 @@ func contractQueryOperations(t *testing.T) []queryGateOperation {
 				_, hasMax := schema["maximum"]
 				qp.hasBound = hasMin || hasMax
 				if items := resolve(schema["items"]); qp.typ == "array" && items != nil {
-					_, qp.itemsEnum = items["enum"]
+					if _, ok := items["enum"]; ok {
+						qp.itemsEnum = true
+						qp.enum = strs(where, items["enum"])
+					}
 					qp.itemsDateTime = items["format"] == "date-time"
 				}
 				key := qp.in + " " + qp.name
@@ -1387,25 +1391,30 @@ func TestEveryOperationWithABoundedQueryParameterDeclares400(t *testing.T) {
 // The generated tables are the contract, stated once: an enum or a date-time
 // query parameter added to the contract and not to the tables (the generator
 // skipped it, or nobody regenerated) would be accepted unchecked, and fails
-// here. So does one the middleware cannot check, an array of them.
+// here. So does one the middleware still cannot check, an array of date-times.
 func TestTheQueryValuesEnforcedAreTheContracts(t *testing.T) {
 	t.Parallel()
 	enums := map[string]map[string][]string{}
+	enumArrays := map[string]map[string][]string{}
 	dateTimes := map[string][]string{}
 	for _, op := range contractQueryOperations(t) {
 		for _, p := range op.params {
 			if p.in != "query" {
 				continue
 			}
-			if p.itemsEnum || p.itemsDateTime {
-				t.Errorf("%s: the query parameter %s is an array of enum or date-time values, which enforceQueryParams does not check",
+			if p.itemsDateTime {
+				t.Errorf("%s: the query parameter %s is an array of date-time values, which enforceQueryParams does not check",
 					op.route, p.name)
 			}
 			if len(p.enum) > 0 {
-				if enums[op.route] == nil {
-					enums[op.route] = map[string][]string{}
+				table := enums
+				if p.itemsEnum {
+					table = enumArrays
 				}
-				enums[op.route][p.name] = p.enum
+				if table[op.route] == nil {
+					table[op.route] = map[string][]string{}
+				}
+				table[op.route][p.name] = p.enum
 			}
 			if p.format == "date-time" {
 				dateTimes[op.route] = append(dateTimes[op.route], p.name)
@@ -1416,6 +1425,10 @@ func TestTheQueryValuesEnforcedAreTheContracts(t *testing.T) {
 	if !reflect.DeepEqual(api.QueryEnumsByRoute, enums) {
 		t.Errorf("the enforced enum query parameters have drifted from the contract:\ngot:  %v\nwant: %v\n(run make api-generate)",
 			api.QueryEnumsByRoute, enums)
+	}
+	if !reflect.DeepEqual(api.QueryEnumArraysByRoute, enumArrays) {
+		t.Errorf("the enforced array enum query parameters have drifted from the contract:\ngot:  %v\nwant: %v\n(run make api-generate)",
+			api.QueryEnumArraysByRoute, enumArrays)
 	}
 	if !reflect.DeepEqual(api.QueryDateTimesByRoute, dateTimes) {
 		t.Errorf("the enforced date-time query parameters have drifted from the contract:\ngot:  %v\nwant: %v\n(run make api-generate)",
@@ -1553,6 +1566,26 @@ func TestAQueryValueTheContractDoesNotAllowIsRefused(t *testing.T) {
 		}
 	}
 
+	enumArrayRoutes := slices.Sorted(maps.Keys(api.QueryEnumArraysByRoute))
+	if len(enumArrayRoutes) == 0 {
+		t.Fatal("no array enum query parameter is enforced")
+	}
+	for _, route := range enumArrayRoutes {
+		params := api.QueryEnumArraysByRoute[route]
+		for _, name := range slices.Sorted(maps.Keys(params)) {
+			values := params[name]
+			for _, bad := range outsideTheEnum(t, route+" "+name, values) {
+				for _, set := range [][]string{{bad}, {values[0], bad}} {
+					t.Run(route+"?"+name+"="+strings.Join(set, "&"+name+"="), func(t *testing.T) {
+						w := httptest.NewRecorder()
+						router.ServeHTTP(w, queryGateRequest(t, ops[route], url.Values{name: set}))
+						wantQueryRefusal(t, w, name, unknownValueRule(name))
+					})
+				}
+			}
+		}
+	}
+
 	dateTimes := 0
 	for _, op := range contractQueryOperations(t) {
 		for _, p := range op.params {
@@ -1605,6 +1638,16 @@ func TestAQueryValueTheContractAllowsReachesTheHandler(t *testing.T) {
 			for _, v := range append(slices.Clone(values), "") {
 				t.Run(route+"?"+name+"="+v, func(t *testing.T) { pass(t, route, url.Values{name: {v}}) })
 			}
+		}
+	}
+	for route, params := range api.QueryEnumArraysByRoute {
+		for name, values := range params {
+			for _, v := range append(slices.Clone(values), "") {
+				t.Run(route+"?"+name+"="+v, func(t *testing.T) { pass(t, route, url.Values{name: {v}}) })
+			}
+			t.Run(route+"?"+name+"=all", func(t *testing.T) {
+				pass(t, route, url.Values{name: append(slices.Clone(values), "")})
+			})
 		}
 	}
 	for route, names := range api.QueryDateTimesByRoute {

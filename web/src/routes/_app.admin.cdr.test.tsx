@@ -226,7 +226,7 @@ describe('the filter box', () => {
   it('says a well-formed id names no call, and leaves the list and its filters alone', async () => {
     const { user, router, backend } = render('/admin/cdr')
     await waitForRows(2)
-    await user.selectOptions(screen.getByRole('combobox'), 'ANSWERED')
+    await user.selectOptions(screen.getByRole('combobox', { name: i18n.t('cdr.status') }), 'ANSWERED')
     await waitFor(() => expect(listQueries(backend.requests).at(-1)?.get('status')).toBe('ANSWERED'))
     await waitForRows(2)
     const listed = backend.requests.length
@@ -236,7 +236,7 @@ describe('the filter box', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('cdr.callNotFound', { callId: MISSING }))
     expect(router.state.location.pathname).toBe('/admin/cdr')
-    expect(screen.getByRole('combobox')).toHaveValue('ANSWERED')
+    expect(screen.getByRole('combobox', { name: i18n.t('cdr.status') })).toHaveValue('ANSWERED')
     // The same two rows, and no list request since: not an empty table.
     expect(await rowOf('13800000001')).toBeInTheDocument()
     expect(await rowOf('13900000002')).toBeInTheDocument()

@@ -429,6 +429,11 @@ type CDRFilter struct {
 	QueueID *uuid.UUID
 	// CampaignID keeps the calls placed for one campaign.
 	CampaignID *uuid.UUID
+	// LeadIntents keeps the calls whose campaign attempt holds one of these
+	// effective leads (campaign_attempts.lead_intent, the lead the CDR and the
+	// CSV export carry after any verdict). Empty means any; a call with no
+	// lead matches only when it is empty.
+	LeadIntents []campaign.LeadIntent
 	// AgentID keeps the calls this agent was a party to. It also decides
 	// whose wrap-up rides on each row: an agent's own listing shows what
 	// they filed, everyone else's shows the primary agent's.
@@ -454,19 +459,32 @@ type CDRFilter struct {
 // and no cursor. The page, the count and the export all start from it, so
 // what one of them selects the others select too.
 func (f CDRFilter) listParams() queries.ListCDRsParams {
+	var leadIntents []string
+	if len(f.LeadIntents) > 0 {
+		leadIntents = make([]string, 0, len(f.LeadIntents))
+		for _, intent := range f.LeadIntents {
+			if intent != "" {
+				leadIntents = append(leadIntents, string(intent))
+			}
+		}
+		if len(leadIntents) == 0 {
+			leadIntents = nil
+		}
+	}
 	return queries.ListCDRsParams{
-		FromAt:     stamp(f.From),
-		ToAt:       stamp(f.To),
-		QueueID:    f.QueueID,
-		CampaignID: f.CampaignID,
-		AgentID:    f.AgentID,
-		Status:     f.Status,
-		Did:        f.DID,
-		FromNumber: f.FromNumber,
-		ToNumber:   f.ToNumber,
-		Number:     f.Number,
-		BillSecMin: seconds32(f.BillSecMin),
-		BillSecMax: seconds32(f.BillSecMax),
+		FromAt:      stamp(f.From),
+		ToAt:        stamp(f.To),
+		QueueID:     f.QueueID,
+		CampaignID:  f.CampaignID,
+		LeadIntents: leadIntents,
+		AgentID:     f.AgentID,
+		Status:      f.Status,
+		Did:         f.DID,
+		FromNumber:  f.FromNumber,
+		ToNumber:    f.ToNumber,
+		Number:      f.Number,
+		BillSecMin:  seconds32(f.BillSecMin),
+		BillSecMax:  seconds32(f.BillSecMax),
 	}
 }
 
@@ -505,18 +523,19 @@ type CDRPage struct {
 func (l *LedgerStore) CountCDRs(ctx context.Context, filter CDRFilter) (CDRTotals, error) {
 	params := filter.listParams()
 	totals, err := l.q.CountCDRs(ctx, queries.CountCDRsParams{
-		FromAt:     params.FromAt,
-		ToAt:       params.ToAt,
-		QueueID:    params.QueueID,
-		CampaignID: params.CampaignID,
-		AgentID:    params.AgentID,
-		Status:     params.Status,
-		Did:        params.Did,
-		FromNumber: params.FromNumber,
-		ToNumber:   params.ToNumber,
-		Number:     params.Number,
-		BillSecMin: params.BillSecMin,
-		BillSecMax: params.BillSecMax,
+		FromAt:      params.FromAt,
+		ToAt:        params.ToAt,
+		QueueID:     params.QueueID,
+		CampaignID:  params.CampaignID,
+		LeadIntents: params.LeadIntents,
+		AgentID:     params.AgentID,
+		Status:      params.Status,
+		Did:         params.Did,
+		FromNumber:  params.FromNumber,
+		ToNumber:    params.ToNumber,
+		Number:      params.Number,
+		BillSecMin:  params.BillSecMin,
+		BillSecMax:  params.BillSecMax,
 	})
 	if err != nil {
 		return CDRTotals{}, err

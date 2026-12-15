@@ -45,7 +45,8 @@ var cdrExportHeaders = map[string][]string{
 // the CSV does through the one conversion.
 func cdrExportParamsOf(p api.ExportCDRRecordingsParams) api.ExportCDRsParams {
 	out := api.ExportCDRsParams{
-		Status: p.Status, DID: p.DID, Number: p.Number, FromNumber: p.FromNumber, ToNumber: p.ToNumber,
+		Status: p.Status, LeadIntent: p.LeadIntent, DID: p.DID, Number: p.Number,
+		FromNumber: p.FromNumber, ToNumber: p.ToNumber,
 		From: p.From, To: p.To, QueueID: p.QueueID, CampaignID: p.CampaignID, AgentID: p.AgentID,
 		BillSecMin: p.BillSecMin, BillSecMax: p.BillSecMax, AcceptLanguage: p.AcceptLanguage,
 	}
@@ -60,6 +61,7 @@ func cdrExportParamsOf(p api.ExportCDRRecordingsParams) api.ExportCDRsParams {
 func cdrExportFilterOf(params api.ExportCDRsParams) store.CDRFilter {
 	return cdrFilterOf(api.ListCDRsParams{
 		Status:     params.Status,
+		LeadIntent: params.LeadIntent,
 		DID:        params.DID,
 		Number:     params.Number,
 		FromNumber: params.FromNumber,

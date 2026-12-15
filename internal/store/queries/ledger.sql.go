@@ -116,31 +116,36 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce($2::timestamptz,   'infinity'::timestamptz)
   AND ($3::uuid IS NULL OR queue_id = $3)
   AND ($4::uuid IS NULL OR campaign_id = $4)
-  AND ($5::uuid IS NULL OR primary_agent_id = $5
-       OR $5 = ANY (agent_ids))
-  AND ($6::text = '' OR status = $6)
-  AND ($7::text = '' OR did = $7)
-  AND ($8::text = '' OR from_number LIKE '%' || $8 || '%')
-  AND ($9::text = '' OR to_number LIKE '%' || $9 || '%')
-  AND ($10::text = '' OR from_number LIKE '%' || $10 || '%'
-       OR to_number LIKE '%' || $10 || '%')
-  AND ($11::int IS NULL OR bill_sec >= $11)
-  AND ($12::int IS NULL OR bill_sec <= $12)
+  AND ($5::text[] IS NULL
+       OR EXISTS (SELECT 1 FROM campaign_attempts a
+                  WHERE a.call_id = cdrs.call_id
+                    AND a.lead_intent = ANY ($5::text[])))
+  AND ($6::uuid IS NULL OR primary_agent_id = $6
+       OR $6 = ANY (agent_ids))
+  AND ($7::text = '' OR status = $7)
+  AND ($8::text = '' OR did = $8)
+  AND ($9::text = '' OR from_number LIKE '%' || $9 || '%')
+  AND ($10::text = '' OR to_number LIKE '%' || $10 || '%')
+  AND ($11::text = '' OR from_number LIKE '%' || $11 || '%'
+       OR to_number LIKE '%' || $11 || '%')
+  AND ($12::int IS NULL OR bill_sec >= $12)
+  AND ($13::int IS NULL OR bill_sec <= $13)
 `
 
 type CountCDRsParams struct {
-	FromAt     pgtype.Timestamptz `json:"fromAt"`
-	ToAt       pgtype.Timestamptz `json:"toAt"`
-	QueueID    *uuid.UUID         `json:"queueId"`
-	CampaignID *uuid.UUID         `json:"campaignId"`
-	AgentID    *uuid.UUID         `json:"agentId"`
-	Status     string             `json:"status"`
-	Did        string             `json:"did"`
-	FromNumber string             `json:"fromNumber"`
-	ToNumber   string             `json:"toNumber"`
-	Number     string             `json:"number"`
-	BillSecMin *int32             `json:"billSecMin"`
-	BillSecMax *int32             `json:"billSecMax"`
+	FromAt      pgtype.Timestamptz `json:"fromAt"`
+	ToAt        pgtype.Timestamptz `json:"toAt"`
+	QueueID     *uuid.UUID         `json:"queueId"`
+	CampaignID  *uuid.UUID         `json:"campaignId"`
+	LeadIntents []string           `json:"leadIntents"`
+	AgentID     *uuid.UUID         `json:"agentId"`
+	Status      string             `json:"status"`
+	Did         string             `json:"did"`
+	FromNumber  string             `json:"fromNumber"`
+	ToNumber    string             `json:"toNumber"`
+	Number      string             `json:"number"`
+	BillSecMin  *int32             `json:"billSecMin"`
+	BillSecMax  *int32             `json:"billSecMax"`
 }
 
 type CountCDRsRow struct {
@@ -162,6 +167,7 @@ func (q *Queries) CountCDRs(ctx context.Context, arg CountCDRsParams) (CountCDRs
 		arg.ToAt,
 		arg.QueueID,
 		arg.CampaignID,
+		arg.LeadIntents,
 		arg.AgentID,
 		arg.Status,
 		arg.Did,
@@ -902,20 +908,24 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce($2::timestamptz,   'infinity'::timestamptz)
   AND ($3::uuid IS NULL OR queue_id = $3)
   AND ($4::uuid IS NULL OR campaign_id = $4)
-  AND ($5::uuid IS NULL OR primary_agent_id = $5
-       OR $5 = ANY (agent_ids))
-  AND ($6::text = '' OR status = $6)
-  AND ($7::text = '' OR did = $7)
-  AND ($8::text = '' OR from_number LIKE '%' || $8 || '%')
-  AND ($9::text = '' OR to_number LIKE '%' || $9 || '%')
-  AND ($10::text = '' OR from_number LIKE '%' || $10 || '%'
-       OR to_number LIKE '%' || $10 || '%')
-  AND ($11::int IS NULL OR bill_sec >= $11)
-  AND ($12::int IS NULL OR bill_sec <= $12)
-  AND ($13::uuid IS NULL
-       OR (started_at, call_id) < ($14::timestamptz, $13))
+  AND ($5::text[] IS NULL
+       OR EXISTS (SELECT 1 FROM campaign_attempts a
+                  WHERE a.call_id = cdrs.call_id
+                    AND a.lead_intent = ANY ($5::text[])))
+  AND ($6::uuid IS NULL OR primary_agent_id = $6
+       OR $6 = ANY (agent_ids))
+  AND ($7::text = '' OR status = $7)
+  AND ($8::text = '' OR did = $8)
+  AND ($9::text = '' OR from_number LIKE '%' || $9 || '%')
+  AND ($10::text = '' OR to_number LIKE '%' || $10 || '%')
+  AND ($11::text = '' OR from_number LIKE '%' || $11 || '%'
+       OR to_number LIKE '%' || $11 || '%')
+  AND ($12::int IS NULL OR bill_sec >= $12)
+  AND ($13::int IS NULL OR bill_sec <= $13)
+  AND ($14::uuid IS NULL
+       OR (started_at, call_id) < ($15::timestamptz, $14))
 ORDER BY started_at DESC, call_id DESC
-LIMIT $16 OFFSET $15
+LIMIT $17 OFFSET $16
 `
 
 type ListCDRsParams struct {
@@ -923,6 +933,7 @@ type ListCDRsParams struct {
 	ToAt            pgtype.Timestamptz `json:"toAt"`
 	QueueID         *uuid.UUID         `json:"queueId"`
 	CampaignID      *uuid.UUID         `json:"campaignId"`
+	LeadIntents     []string           `json:"leadIntents"`
 	AgentID         *uuid.UUID         `json:"agentId"`
 	Status          string             `json:"status"`
 	Did             string             `json:"did"`
@@ -937,6 +948,11 @@ type ListCDRsParams struct {
 	PageLimit       int32              `json:"pageLimit"`
 }
 
+// The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
+// same effective lead attachLeads reads into CDR.LeadIntent and the CSV column
+// carries, so a filter and the column cannot disagree. A call with no attempt
+// or a NULL lead matches only when no lead_intents filter is given.
+//
 // An open time bound is coalesced to ±infinity rather than OR-ed with IS NULL,
 // so it stays an Index Cond under a generic plan as well as a custom one.
 // CountCDRs and the two audit-log queries bound their time the same way.
@@ -953,6 +969,7 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 		arg.ToAt,
 		arg.QueueID,
 		arg.CampaignID,
+		arg.LeadIntents,
 		arg.AgentID,
 		arg.Status,
 		arg.Did,

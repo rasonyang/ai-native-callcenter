@@ -47,7 +47,21 @@ function queryParameters(item, op, where) {
   return [...byKey.values()].filter((p) => p.in === 'query' && p.name)
 }
 
+// enumValues validates a string enum schema and returns its values.
+function enumValues(where, name, raw) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${CONTRACT}: ${where} parameter "${name}" has an enum that is not a non-empty list`)
+  }
+  for (const v of raw) {
+    if (typeof v !== 'string') {
+      throw new Error(`${CONTRACT}: ${where} parameter "${name}" enum value ${JSON.stringify(v)} is not a string — only string enums are enforced`)
+    }
+  }
+  return raw
+}
+
 const enumRows = []
+const enumArrayRows = []
 const dateTimeRows = []
 for (const [path, item] of Object.entries(spec.paths ?? {})) {
   for (const method of METHODS) {
@@ -55,32 +69,28 @@ for (const [path, item] of Object.entries(spec.paths ?? {})) {
     if (!op) continue
     const where = `${method.toUpperCase()} ${path}`
     const enums = []
+    const enumArrays = []
     const dateTimes = []
     for (const p of queryParameters(item, op, where)) {
       const schema = resolveRef(p.schema) ?? {}
       if (schema.type === 'array') {
-        // The middleware checks one value per parameter. An array whose items
-        // are an enum or a date-time would pass unchecked, so it is refused
-        // here until the check learns to read each value.
         const items = resolveRef(schema.items) ?? {}
-        if (items.enum !== undefined || items.format === 'date-time') {
-          throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" is an array of ${items.enum !== undefined ? 'enum' : 'date-time'} values — enforceQueryParams checks one value per parameter; teach it and scripts/gen-queryparams.mjs to check each value before declaring one`)
+        if (items.format === 'date-time') {
+          throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" is an array of date-time values — enforceQueryParams checks one value per parameter; teach it and scripts/gen-queryparams.mjs to check each value before declaring one`)
+        }
+        if (items.enum !== undefined) {
+          if (items.type !== undefined && items.type !== 'string') {
+            throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" has an array of enums of type ${items.type} — only string enums are enforced`)
+          }
+          enumArrays.push({ name: p.name, values: enumValues(where, p.name, items.enum) })
         }
         continue
       }
       if (schema.enum !== undefined) {
-        if (!Array.isArray(schema.enum) || schema.enum.length === 0) {
-          throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" has an enum that is not a non-empty list`)
-        }
-        for (const v of schema.enum) {
-          if (typeof v !== 'string') {
-            throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" enum value ${JSON.stringify(v)} is not a string — only string enums are enforced`)
-          }
-        }
         if (schema.type !== undefined && schema.type !== 'string') {
           throw new Error(`${CONTRACT}: ${where} parameter "${p.name}" is an enum of type ${schema.type} — only string enums are enforced`)
         }
-        enums.push({ name: p.name, values: schema.enum })
+        enums.push({ name: p.name, values: enumValues(where, p.name, schema.enum) })
       }
       if (schema.format === 'date-time') {
         if (schema.type !== 'string') {
@@ -90,6 +100,7 @@ for (const [path, item] of Object.entries(spec.paths ?? {})) {
       }
     }
     if (enums.length) enumRows.push({ key: where, params: enums.sort((a, b) => (a.name < b.name ? -1 : 1)) })
+    if (enumArrays.length) enumArrayRows.push({ key: where, params: enumArrays.sort((a, b) => (a.name < b.name ? -1 : 1)) })
     if (dateTimes.length) dateTimeRows.push({ key: where, names: dateTimes.sort() })
   }
 }
@@ -97,6 +108,7 @@ if (enumRows.length === 0) throw new Error(`${CONTRACT}: no enum query parameter
 if (dateTimeRows.length === 0) throw new Error(`${CONTRACT}: no date-time query parameters found`)
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
 enumRows.sort(byKey)
+enumArrayRows.sort(byKey)
 dateTimeRows.sort(byKey)
 
 const q = (s) => JSON.stringify(s)
@@ -118,6 +130,17 @@ ${r.params.map((p) => `\t\t${q(p.name)}: {${p.values.map(q).join(', ')}},`).join
 \t},`).join('\n')}
 }
 
+// QueryEnumArraysByRoute is every query parameter whose schema is an array of
+// an enum, keyed "METHOD /path" then parameter name — the same route key
+// OperationSecurityByRoute uses — with the allowed values of its items in
+// contract order. The parameter may be repeated once per value; every value
+// not listed here is not one the operation takes.
+var QueryEnumArraysByRoute = map[string]map[string][]string{
+${enumArrayRows.map((r) => `\t${q(r.key)}: {
+${r.params.map((p) => `\t\t${q(p.name)}: {${p.values.map(q).join(', ')}},`).join('\n')}
+\t},`).join('\n')}
+}
+
 // QueryDateTimesByRoute is every query parameter declared ${'`'}format: date-time${'`'},
 // keyed "METHOD /path", names sorted. The generated binding also accepts a
 // bare date there and reads it as UTC midnight; the contract does not.
@@ -127,4 +150,4 @@ ${dateTimeRows.map((r) => `\t${q(r.key)}: {${r.names.map(q).join(', ')}},`).join
 `
 
 writeFileSync(GO_OUT, go)
-process.stderr.write(`gen-queryparams: ${enumRows.length} operations with enums, ${dateTimeRows.length} with date-times -> ${GO_OUT}\n`)
+process.stderr.write(`gen-queryparams: ${enumRows.length} operations with enums, ${enumArrayRows.length} with enum arrays, ${dateTimeRows.length} with date-times -> ${GO_OUT}\n`)
