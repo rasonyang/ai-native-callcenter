@@ -433,6 +433,80 @@ func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
 	}
 }
 
+type cancelMidLoginStore struct {
+	*fakeStore
+	profile Profile
+	cancel  context.CancelFunc
+	saves   int
+}
+
+func (s *cancelMidLoginStore) AgentProfile(ctx context.Context, _ uuid.UUID) (Profile, error) {
+	if err := ctx.Err(); err != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	return s.profile, nil
+}
+
+func (s *cancelMidLoginStore) SavePresence(ctx context.Context, id uuid.UUID, p Presence) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.fakeStore.SavePresence(ctx, id, p); err != nil {
+		return err
+	}
+	s.saves++
+	if s.saves == 1 {
+		s.cancel()
+	}
+	return nil
+}
+
+// A client that disconnects after the sign-in write still gets its rollback
+// persisted: the post-write read fails on the cancelled request context, and
+// history must be reverted on its own uncancelled context so memory and the
+// database agree.
+func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
+	t.Parallel()
+	base := newFakeStore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agentID := uuid.Must(uuid.NewV7())
+	st := &cancelMidLoginStore{
+		fakeStore: base,
+		profile: Profile{
+			AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+			CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+		},
+		cancel: cancel,
+	}
+	sw := &fakeSwitch{up: true}
+	pub := &fakePublisher{}
+	svc := NewService(st, sw, pub)
+
+	if _, err := svc.Login(ctx, agentID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Login() error = %v, want context.Canceled", err)
+	}
+	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+		t.Errorf("presence = %+v, want logged out", p)
+	}
+	saved, err := base.LoadPresence(context.Background(), agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.IsLoggedOut() || saved.ExtensionNumber != "" {
+		t.Errorf("persisted presence = %+v, want logged out after rollback", saved)
+	}
+	if st.saves != 2 {
+		t.Errorf("presence saves = %d, want sign-in plus rollback", st.saves)
+	}
+	if len(sw.commands) != 0 {
+		t.Errorf("switch commands = %v, want none", sw.commands)
+	}
+	if got := pub.types(); len(got) != 0 {
+		t.Errorf("published %v, want nothing", got)
+	}
+}
+
 func TestReadyMirrorsAvailableToTheSwitch(t *testing.T) {
 	t.Parallel()
 	svc, _, sw, pub, agentID := newTestService(t)

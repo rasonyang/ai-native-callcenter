@@ -232,6 +232,10 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 	}
 }
 
+// loginRollbackTimeout bounds the presence revert that undoes a sign-in when
+// the post-write account read refuses it.
+const loginRollbackTimeout = 5 * time.Second
+
 // Login signs an agent in at the extension bound to them. There is no other
 // phone to sign in at: the binding is configuration, and the phone side only
 // ever issues a credential for it.
@@ -300,7 +304,14 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		s.mu.Lock()
 		*s.presenceLocked(agentID) = reverted
 		s.mu.Unlock()
-		if persistErr := s.persist(ctx, agentID, reverted); persistErr != nil {
+		// The undo outlives the client: if the request context was cancelled
+		// after the write, reverting on it would fail and leave the database
+		// saying NOT_READY while memory says LOGGED_OUT. WithoutCancel keeps
+		// the trace values; the timeout bounds a dead database.
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loginRollbackTimeout)
+		persistErr := s.persist(undoCtx, agentID, reverted)
+		cancel()
+		if persistErr != nil {
 			slog.WarnContext(ctx, "could not roll back sign-in after account status changed",
 				"agentId", agentID, "error", persistErr)
 		}

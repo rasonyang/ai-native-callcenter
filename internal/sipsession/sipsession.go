@@ -192,13 +192,22 @@ func (s *Service) requireActiveAccount(ctx context.Context, agentID uuid.UUID) e
 	return nil
 }
 
+// credentialDiscardTimeout bounds the delete that removes a credential whose
+// post-write account check refused it.
+const credentialDiscardTimeout = 5 * time.Second
+
 // discardIssued removes a row written by an Issue whose post-write status
 // check failed, and flushes the registrations it could have left behind.
 func (s *Service) discardIssued(ctx context.Context, agentID uuid.UUID, previous, extension string) {
-	revoked, err := s.store.Delete(ctx, agentID)
+	// The delete outlives the client: a request cancelled after the write must
+	// still remove the row it wrote. WithoutCancel keeps the trace values; the
+	// timeout bounds a dead database.
+	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialDiscardTimeout)
+	defer cancel()
+	revoked, err := s.store.Delete(undoCtx, agentID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNoSIPSession) {
-			s.logger.WarnContext(ctx, "could not remove a credential after account status changed",
+			s.logger.WarnContext(undoCtx, "could not remove a credential after account status changed",
 				"agentId", agentID, "error", err)
 		}
 	} else if revoked != "" {

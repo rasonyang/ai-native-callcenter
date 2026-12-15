@@ -320,6 +320,64 @@ func TestIssueRemovesTheRowWhenThePostWriteStatusReadFails(t *testing.T) {
 	}
 }
 
+type cancelAfterUpsertStore struct {
+	*fakeStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelAfterUpsertStore) Upsert(ctx context.Context, agentID uuid.UUID, extension, a1Hash string, expiresAt time.Time) (store.SIPSession, error) {
+	if err := ctx.Err(); err != nil {
+		return store.SIPSession{}, err
+	}
+	row, err := s.fakeStore.Upsert(ctx, agentID, extension, a1Hash, expiresAt)
+	if err != nil {
+		return store.SIPSession{}, err
+	}
+	s.cancel()
+	return row, nil
+}
+
+func (s *cancelAfterUpsertStore) Delete(ctx context.Context, agentID uuid.UUID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.fakeStore.Delete(ctx, agentID)
+}
+
+type cancelAwareDirectory struct{ extension string }
+
+func (d cancelAwareDirectory) BoundExtensionFor(context.Context, uuid.UUID) string {
+	return d.extension
+}
+
+func (d cancelAwareDirectory) UserStatusForAgent(ctx context.Context, _ uuid.UUID) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return auth.StatusActive, nil
+}
+
+// A client that disconnects after the credential write still gets the row
+// removed: the post-write status read fails on the cancelled request context,
+// and the discard must run on an uncancelled context.
+func TestIssueDiscardsRowWhenContextCancelledAfterWrite(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := newFakeStore()
+	st := &cancelAfterUpsertStore{fakeStore: base, cancel: cancel}
+	sw := &fakeSwitch{up: true}
+	svc, _ := newService(t, st, cancelAwareDirectory{extension: "1001"}, sw)
+
+	agentID := uuid.Must(uuid.NewV7())
+	if _, err := svc.Issue(ctx, agentID, time.Now().Add(time.Hour)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Issue() error = %v, want context.Canceled", err)
+	}
+	if len(base.rows) != 0 {
+		t.Errorf("rows left after a cancelled post-write check: %d", len(base.rows))
+	}
+}
+
 func TestIssueRefusesAnAgentWithNoPhone(t *testing.T) {
 	t.Parallel()
 	svc, _ := newService(t, newFakeStore(), fakeDirectory{extension: ""}, &fakeSwitch{up: true})
