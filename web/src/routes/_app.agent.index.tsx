@@ -28,7 +28,7 @@ import {
 } from '@/lib/api'
 import { useContactFor } from '@/lib/contacts'
 import {
-  useCallbacks, useDispositions, useMyCDRs, useMyDay, type WrapUp,
+  useCallbacks, useDispositions, useMyCDRs, useMyDay, type CDR, type WrapUp,
 } from '@/lib/ledger'
 import { useEventListener, useStreamStatus } from '@/lib/use-event-stream'
 import { cn, formatDuration } from '@/lib/utils'
@@ -103,12 +103,22 @@ function AgentCockpit() {
 function useLastCall(signedIn: boolean, call?: CallSnapshot): LastCall {
   const { data } = useMyCDRs({ limit: 1 })
   const { data: presence } = usePresence(signedIn)
-  const [remembered, setRemembered] = useState<{ callId: string; number: string }>()
+  const [remembered, setRemembered] = useState<{ callId: string; number?: string }>()
 
-  const liveNumber = call ? otherParty(call, presence?.agentId)?.number : undefined
+  // What the card shows for the call while it is up: the other side's number,
+  // or — before the far end exists — the one the agent is dialling.
+  const liveNumber = call
+    ? otherParty(call, presence?.agentId)?.number
+      ?? myParty(call, presence?.agentId)?.otherNumber
+    : undefined
 
   useEffect(() => {
-    if (call && liveNumber) setRemembered({ callId: call.callId, number: liveNumber })
+    // The call itself, not only one that names a number. An outbound call the
+    // agent gives up on while it is still dialling has no other party yet, and
+    // a cockpit that only remembered calls with a number fell back to the call
+    // before it: the previous customer's number, and the previous call's id,
+    // at the moment the agent started writing up the call they had just made.
+    if (call) setRemembered({ callId: call.callId, number: liveNumber })
   }, [call, liveNumber])
 
   if (!signedIn) return {}
@@ -122,9 +132,24 @@ function useLastCall(signedIn: boolean, call?: CallSnapshot): LastCall {
   if (!finished) return {}
   return {
     callId: finished.callId,
-    number: finished.callType === 'OUTBOUND' ? finished.toNumber : finished.fromNumber,
+    number: ledgerNumber(finished, presence?.extensionNumber),
     wrapUp: finished.wrapUp,
   }
+}
+
+/**
+ * The other end of a finished call as the ledger names it. Its columns are
+ * the call's own sides, not the agent's: on a call between two extensions
+ * the agent can be either end, so compare its extension to name the other
+ * one rather than picking a column by call type alone.
+ */
+function ledgerNumber(cdr: CDR, agentExtension?: string): string {
+  if (cdr.callType === 'OUTBOUND') return cdr.toNumber
+  if (cdr.callType === 'INTERNAL' && agentExtension) {
+    if (cdr.fromNumber === agentExtension) return cdr.toNumber
+    if (cdr.toNumber === agentExtension) return cdr.fromNumber
+  }
+  return cdr.fromNumber
 }
 
 /** The call the cockpit falls back to, and whatever is known about it. */
@@ -639,7 +664,10 @@ function CallerCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // exactly when it should stop being the one on screen.
   const callID = call?.callId ?? lastCall.callId
 
-  if (!call && !number) {
+  // The id keeps the card up on its own: a call from a number the network
+  // withheld has nothing else to show, and the agent is still writing it up —
+  // and the id is what goes into the ticket.
+  if (!call && !number && !callID) {
     return (
       <Card title={t('agent.contact')}>
         <Empty text={t('agent.noContact')} />

@@ -977,6 +977,128 @@ describe('the call id on the caller card', () => {
     expect(button).toHaveAttribute('title', CALL_ID)
   })
 
+  // An outbound call abandoned while it is still dialling has no other party,
+  // so the only number there is rides the agent's own leg. The cockpit has to
+  // remember the call all the same: the agent is about to write up the call
+  // they just made, and falling back to the ledger's newest row would name the
+  // customer before them — the wrong number and the wrong id.
+  it('keeps the id of an outbound call abandoned before it was answered', async () => {
+    const DIALED = '1007'
+    const abandoned = { ...placedCall(), callId: NEXT_CALL_ID }
+    const { api, refetch } = await renderCockpit({
+      calls: [abandoned],
+      contacts: [],
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    // While it is dialling the card names the number being called.
+    expect(await screen.findAllByText(DIALED)).not.toHaveLength(0)
+
+    // The agent gives up before the far end answers: no live call, and the
+    // ledger has no row for it either.
+    api.calls = []
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.getByText(DIALED)).toBeInTheDocument()
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
+  // On a call between two extensions the ledger's from/to are the call's own
+  // sides, not the agent's: when the agent placed the call fromNumber is their
+  // own extension and the dialled one is toNumber. Once the CDR lands, the
+  // card must keep naming the dialled extension rather than flipping to the
+  // agent's own number.
+  it('keeps naming the dialled extension after an internal call\'s CDR lands', async () => {
+    const DIALED = '1007'
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...placedCall(), callId: NEXT_CALL_ID }],
+      contacts: [],
+      presence: presenceFixture({
+        agentId: AGENT_ID, extensionNumber: '1008', deviceAccount: '1008',
+      }),
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    expect(await screen.findAllByText(DIALED)).not.toHaveLength(0)
+
+    api.calls = []
+    api.myCDRs = [
+      cdrFixture({
+        callId: NEXT_CALL_ID,
+        callType: 'INTERNAL',
+        fromNumber: '1008',
+        toNumber: DIALED,
+      }),
+    ]
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.getByText(DIALED)).toBeInTheDocument()
+    expect(document.querySelector('[data-caller-card]')).not.toHaveTextContent('1008')
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
+  // The other direction: the agent answered an internal call, so the caller's
+  // extension is fromNumber and the agent's own extension is toNumber. The
+  // card names the other end, the same extension it named while ringing.
+  it('names the calling extension after an internal call the agent answered ends', async () => {
+    const CALLER_EXT = '1002'
+    const incoming = { ...agentToAgentCall(), callId: NEXT_CALL_ID }
+    const { api, refetch } = await renderCockpit({
+      calls: [incoming],
+      contacts: [],
+      presence: presenceFixture({
+        agentId: AGENT_ID, availability: 'ON_CALL',
+        extensionNumber: '1008', deviceAccount: '1008',
+      }),
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    expect(await screen.findAllByText(CALLER_EXT)).not.toHaveLength(0)
+
+    api.calls = []
+    api.myCDRs = [
+      cdrFixture({
+        callId: NEXT_CALL_ID,
+        callType: 'INTERNAL',
+        fromNumber: CALLER_EXT,
+        toNumber: '1008',
+      }),
+    ]
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.getByText(CALLER_EXT)).toBeInTheDocument()
+    expect(document.querySelector('[data-caller-card]')).not.toHaveTextContent('1008')
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
+  // A call from a number the network withheld has no number on either leg, so
+  // the id is all the card can name. It still has to name it: the card is
+  // where the agent reads the id to quote into the ticket for the call they
+  // have just finished.
+  it('keeps the id of a call that never had a number', async () => {
+    const withheld = callFixture('TALKING')
+    withheld.parties[0].number = undefined
+    withheld.parties[1].otherNumber = undefined
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...withheld, callId: NEXT_CALL_ID }],
+      contacts: [],
+      myCDRs: [cdrFixture({ callId: CALL_ID, fromNumber: '+8613700990011' })],
+    })
+    await screen.findByRole('group', { name: /call controls/i })
+
+    // The caller hangs up. The ledger's newest row is still the call before.
+    api.calls = []
+    await refetch()
+
+    const button = await screen.findByRole('button', { name: /copy the call id/i })
+    expect(button).toHaveAttribute('title', NEXT_CALL_ID)
+    expect(screen.queryByText(/no caller identified yet/i)).toBeNull()
+    expect(screen.queryByText('+8613700990011')).toBeNull()
+  })
+
   it('says nothing when there is no call to name', async () => {
     await renderCockpit({ calls: [], contacts: [], myCDRs: [] })
     expect(await screen.findByText(/no caller identified yet/i)).toBeInTheDocument()
