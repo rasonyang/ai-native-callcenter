@@ -298,9 +298,10 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	}
 	if err != nil {
 		reverted := before
-		if reverted.EnteredAt.IsZero() {
-			reverted.EnteredAt = s.now()
-		}
+		// The reverted row is a new history interval beginning now. Keeping
+		// the old EnteredAt would close the refused sign-in before it started
+		// and open an overlapping LOGGED_OUT interval in the past.
+		reverted.EnteredAt = s.now()
 		s.mu.Lock()
 		*s.presenceLocked(agentID) = reverted
 		s.mu.Unlock()

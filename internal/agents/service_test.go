@@ -18,13 +18,16 @@ import (
 )
 
 type fakeStore struct {
-	mu        sync.Mutex
-	presence  map[uuid.UUID]Presence
-	profiles  map[uuid.UUID]Profile
-	logs      int
-	saveErr   error
-	profErr   error
-	rosterErr error
+	mu       sync.Mutex
+	presence map[uuid.UUID]Presence
+	profiles map[uuid.UUID]Profile
+	logs     int
+	// stateChanges records the presence persisted through each LogStateChange,
+	// in order, so a test can inspect the history rows a transition writes.
+	stateChanges []Presence
+	saveErr      error
+	profErr      error
+	rosterErr    error
 	// extNumbers maps an extension id to its number, for the bindings a test
 	// edits through UpdateAgent.
 	extNumbers map[uuid.UUID]string
@@ -53,10 +56,11 @@ func (f *fakeStore) SavePresence(_ context.Context, id uuid.UUID, p Presence) er
 	return nil
 }
 
-func (f *fakeStore) LogStateChange(context.Context, uuid.UUID, Presence) error {
+func (f *fakeStore) LogStateChange(_ context.Context, _ uuid.UUID, p Presence) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.logs++
+	f.stateChanges = append(f.stateChanges, p)
 	return nil
 }
 
@@ -504,6 +508,71 @@ func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
 	}
 	if got := pub.types(); len(got) != 0 {
 		t.Errorf("published %v, want nothing", got)
+	}
+}
+
+// A refused sign-in for an agent who signed out earlier must not write the
+// rollback at the old sign-out timestamp: the history row would close the
+// refused NOT_READY interval before it began and overlap the previous one.
+func TestLoginRollbackStampsStateHistoryAtRollbackTime(t *testing.T) {
+	t.Parallel()
+	base := newFakeStore()
+	agentID := uuid.Must(uuid.NewV7())
+	active := Profile{
+		AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+		CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+	}
+	suspended := active
+	suspended.UserStatus = auth.StatusSuspended
+	st := &sequencedProfileStore{
+		fakeStore: base,
+		replies: []profileReply{
+			{profile: active},    // first sign-in, pre-write read
+			{profile: active},    // first sign-in, post-write read
+			{profile: active},    // sign-out
+			{profile: active},    // refused sign-in, pre-write read
+			{profile: suspended}, // refused sign-in, post-write read
+		},
+	}
+	svc := NewService(st, &fakeSwitch{up: true}, &fakePublisher{})
+	ctx := context.Background()
+
+	signedOutAt := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	recoveryAt := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	clock := signedOutAt
+	svc.now = func() time.Time { return clock }
+
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatalf("first Login() = %v", err)
+	}
+	if _, err := svc.Logout(ctx, agentID); err != nil {
+		t.Fatalf("Logout() = %v", err)
+	}
+	clock = recoveryAt
+
+	if _, err := svc.Login(ctx, agentID); !errors.Is(err, auth.ErrUserSuspended) {
+		t.Fatalf("refused Login() error = %v, want ErrUserSuspended", err)
+	}
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Error("presence is not logged out after the refused sign-in")
+	}
+	base.mu.Lock()
+	changes := append([]Presence(nil), base.stateChanges...)
+	base.mu.Unlock()
+	if len(changes) != 4 {
+		t.Fatalf("state history rows = %d, want 4: %+v", len(changes), changes)
+	}
+	refused, rolledBack := changes[2], changes[3]
+	if refused.CurrentState() != StateNotReady || !refused.EnteredAt.Equal(recoveryAt) {
+		t.Errorf("refused sign-in row = %+v, want NOT_READY entered at %v", refused, recoveryAt)
+	}
+	if rolledBack.CurrentState() != StateLoggedOut || !rolledBack.EnteredAt.Equal(recoveryAt) {
+		t.Errorf("rollback row = %+v, want LOGGED_OUT entered at %v, not backdated to %v",
+			rolledBack, recoveryAt, signedOutAt)
+	}
+	if rolledBack.EnteredAt.Before(refused.EnteredAt) {
+		t.Errorf("rollback row starts at %v, before the refused sign-in row at %v",
+			rolledBack.EnteredAt, refused.EnteredAt)
 	}
 }
 
