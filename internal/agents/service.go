@@ -284,6 +284,23 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		s.mu.Unlock()
 		return before, err
 	}
+	// Re-read while the lock is held: a rename or delete may have committed
+	// between the profile read above and taking the lock, and the old name
+	// would otherwise mirror the agent back onto the switch. No exclusive
+	// write can start now that the presence is signed in, so this read is the
+	// profile the sign-in will use.
+	fresh, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		*p = before
+		s.mu.Unlock()
+		return before, fmt.Errorf("%w: %w", ErrAgentChanging, err)
+	}
+	if !sameLoginProfile(profile, fresh) {
+		*p = before
+		s.mu.Unlock()
+		return before, ErrAgentChanging
+	}
+	profile = fresh
 	// The switch already told us about this phone, either through a live
 	// registration event or through the reconciliation on connect. Without
 	// this an agent signing in at a perfectly good phone reads as
@@ -342,6 +359,18 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 	s.mirrorRegistration(profile, snapshot)
 	s.publish(ctx, events.TypeAgentLoggedIn, profile, snapshot, dev)
 	return snapshot, nil
+}
+
+// sameLoginProfile reports whether the profile a sign-in started with is
+// still the one configuration holds after it checked in.
+func sameLoginProfile(a, b Profile) bool {
+	return a.AgentID == b.AgentID &&
+		a.UserID == b.UserID &&
+		a.CallcenterName == b.CallcenterName &&
+		a.DisplayName == b.DisplayName &&
+		a.IsAutoAnswer == b.IsAutoAnswer &&
+		a.ExtensionNumber == b.ExtensionNumber &&
+		sameExtension(a.ExtensionID, b.ExtensionID)
 }
 
 // Logout signs an agent out. Whatever call they last wrapped up is forgotten
@@ -891,18 +920,18 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	if err != nil {
 		return AgentConfig{}, err
 	}
+	if err := s.beginAgentTransition(cfg.AgentID); err != nil {
+		return AgentConfig{}, err
+	}
+	defer s.endAgentWrite(cfg.AgentID)
 	before, err := s.store.AgentProfile(ctx, cfg.AgentID)
 	if err != nil {
 		return AgentConfig{}, err
 	}
 	rebinds := !sameExtension(before.ExtensionID, cfg.DefaultExtensionID)
 	renames := before.CallcenterName != cfg.CallcenterName
-	if rebinds || renames {
-		refusal := fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
-		if err := s.beginAgentWrite(cfg.AgentID, refusal); err != nil {
-			return AgentConfig{}, err
-		}
-		defer s.endAgentWrite(cfg.AgentID)
+	if (rebinds || renames) && !s.Presence(cfg.AgentID).IsLoggedOut() {
+		return AgentConfig{}, fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
 	}
 	out, err := s.store.UpdateAgent(ctx, cfg)
 	if err != nil {
@@ -942,12 +971,13 @@ func sameExtension(a, b *uuid.UUID) bool {
 // gone, the switch loses the agent's tiers and then the agent itself; a switch
 // that is down or refuses is logged once and left to the next reconnect.
 func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
-	profile, err := s.store.AgentProfile(ctx, agentID)
-	if err != nil {
-		return err
-	}
 	refusal := fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
 	if err := s.beginAgentWrite(agentID, refusal); err != nil {
+		return err
+	}
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		s.endAgentWrite(agentID)
 		return err
 	}
 	if err := s.store.DeleteAgent(ctx, agentID); err != nil {
@@ -959,6 +989,20 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	delete(s.lastWrapUpCall, agentID)
 	s.mu.Unlock()
 	s.removeAgentFromSwitch(ctx, profile.CallcenterName)
+	return nil
+}
+
+// beginAgentTransition marks the agent as being changed without requiring it
+// to be signed out, for the update path that only decides that after reading
+// the profile inside the section.
+func (s *Service) beginAgentTransition(agentID uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.presenceLocked(agentID)
+	if p.isTransitioning {
+		return ErrAgentChanging
+	}
+	p.isTransitioning = true
 	return nil
 }
 
@@ -1177,6 +1221,9 @@ func (s *Service) SyncSwitch(ctx context.Context) {
 // command failed, and leftovers from before deletes reached the switch. A read
 // that fails removes nothing, and names are compared exactly because the
 // switch itself keeps names case-sensitively (Step 0 probe on 2026-12-15).
+//
+// The switch is assumed to serve one database: every name it holds that this
+// database does not is treated as stale, as the issue specifies.
 func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return

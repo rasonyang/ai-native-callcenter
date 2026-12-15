@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,21 @@ type hookedStore struct {
 	beforeDelete func(uuid.UUID)
 	beforeUpdate func(uuid.UUID)
 	onRoster     func()
+	profileHook  func(call int, p Profile) (Profile, error)
+	profileMu    sync.Mutex
+	profileCalls int
+}
+
+func (h *hookedStore) AgentProfile(ctx context.Context, id uuid.UUID) (Profile, error) {
+	p, err := h.fakeStore.AgentProfile(ctx, id)
+	if err != nil || h.profileHook == nil {
+		return p, err
+	}
+	h.profileMu.Lock()
+	h.profileCalls++
+	call := h.profileCalls
+	h.profileMu.Unlock()
+	return h.profileHook(call, p)
 }
 
 func (h *hookedStore) DeleteAgent(ctx context.Context, id uuid.UUID) error {
@@ -552,5 +568,160 @@ func TestALoginCannotLandWhileARenameIsInFlight(t *testing.T) {
 	}
 	if !sw.seen("agent del agent-1001") {
 		t.Errorf("old name was not removed: %v", sw.commandList())
+	}
+}
+
+// Login reads the profile before taking s.mu. A rename that finishes in that
+// gap must not let the agent sign in under the replaced name.
+func TestLoginRacingWithARenameIsRefused(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	profileRead, renameDone := make(chan struct{}), make(chan struct{})
+	hooked.profileHook = func(call int, p Profile) (Profile, error) {
+		if call == 1 {
+			close(profileRead)
+			<-renameDone
+		}
+		return p, nil
+	}
+
+	loginDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Login(ctx, agentID)
+		loginDone <- err
+	}()
+	<-profileRead
+	if _, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-renamed"}); err != nil {
+		t.Fatalf("UpdateAgent() rename error = %v", err)
+	}
+	close(renameDone)
+	select {
+	case err := <-loginDone:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("Login() racing with rename error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Login did not finish after the rename")
+	}
+
+	if !svc.Presence(agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — the racing sign-in survived", svc.Presence(agentID))
+	}
+	store.mu.Lock()
+	name := store.profiles[agentID].CallcenterName
+	store.mu.Unlock()
+	if name != "agent-renamed" {
+		t.Errorf("stored name = %q, want agent-renamed", name)
+	}
+	if sw.seen("agent add agent-1001") {
+		t.Errorf("the old name was mirrored onto the switch: %v", sw.commandList())
+	}
+	if !sw.seen("agent add agent-renamed") {
+		t.Errorf("the new name was not mirrored: %v", sw.commandList())
+	}
+}
+
+// DeleteAgent marks the transition before reading the profile, so a rename
+// cannot slip in between the read and the delete.
+func TestDeleteHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	profileRead, release := make(chan struct{}), make(chan struct{})
+	hooked.profileHook = func(call int, p Profile) (Profile, error) {
+		if call == 1 {
+			close(profileRead)
+			<-release
+		}
+		return p, nil
+	}
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- svc.DeleteAgent(ctx, agentID) }()
+	<-profileRead
+	renameErr := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-renamed"})
+		renameErr <- err
+	}()
+	select {
+	case err := <-renameErr:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("UpdateAgent() during delete error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("UpdateAgent did not return while DeleteAgent held the transition")
+	}
+	close(release)
+	if err := <-deleteDone; err != nil {
+		t.Fatalf("DeleteAgent() error = %v", err)
+	}
+	store.mu.Lock()
+	_, inStore := store.profiles[agentID]
+	store.mu.Unlock()
+	if inStore {
+		t.Error("the row survived the delete")
+	}
+	if sw.seen("agent add agent-renamed") {
+		t.Errorf("the blocked rename still mirrored its name: %v", sw.commandList())
+	}
+	if !sw.seen("agent del agent-1001") {
+		t.Errorf("the delete did not remove the old name: %v", sw.commandList())
+	}
+}
+
+// UpdateAgent holds the transition before reading the profile, so a rename
+// cannot replace the profile the update compares against and cleans up.
+func TestUpdateHoldsTheTransitionWhileReadingTheProfile(t *testing.T) {
+	t.Parallel()
+	svc, hooked, store, sw, agentID := newHookedService(t)
+	ctx := context.Background()
+	sw.agents = []string{"agent-1001"}
+	profileRead, release := make(chan struct{}), make(chan struct{})
+	hooked.profileHook = func(call int, p Profile) (Profile, error) {
+		if call == 1 {
+			close(profileRead)
+			<-release
+		}
+		return p, nil
+	}
+
+	updateDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-renamed"})
+		updateDone <- err
+	}()
+	<-profileRead
+	secondErr := make(chan error, 1)
+	go func() {
+		_, err := svc.UpdateAgent(ctx, AgentConfig{AgentID: agentID, CallcenterName: "agent-other"})
+		secondErr <- err
+	}()
+	select {
+	case err := <-secondErr:
+		if !errors.Is(err, ErrAgentChanging) {
+			t.Errorf("second UpdateAgent() error = %v, want ErrAgentChanging", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second UpdateAgent did not return while the first held the transition")
+	}
+	close(release)
+	if err := <-updateDone; err != nil {
+		t.Fatalf("UpdateAgent() error = %v", err)
+	}
+	store.mu.Lock()
+	name := store.profiles[agentID].CallcenterName
+	store.mu.Unlock()
+	if name != "agent-renamed" {
+		t.Errorf("stored name = %q, want agent-renamed", name)
+	}
+	if sw.seen("agent add agent-other") {
+		t.Errorf("the blocked second rename still mirrored its name: %v", sw.commandList())
+	}
+	if !sw.seen("agent del agent-1001") {
+		t.Errorf("the old name was not removed: %v", sw.commandList())
 	}
 }
