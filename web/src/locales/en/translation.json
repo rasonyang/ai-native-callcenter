@@ -404,7 +404,7 @@
     "agentsHint": "Who is an agent, and which phone they are bound to. An agent signs in at that extension and nowhere else.",
     "addAgent": "Add agent",
     "editAgent": "Edit agent",
-    "deleteAgentConfirm": "Remove {{name}} as an agent? The account remains; it simply stops taking calls.",
+    "deleteAgentConfirm": "Remove {{name}} as an agent? The account remains, but the agent's state history, queue staffing, phone sessions and switch entry are deleted. A call-taking account gets a new identity and phone the next time it is saved.",
     "account": "Account",
     "accountHint": "Only accounts without an agent identity are listed.",
     "chooseAccount": "Choose an account…",
@@ -456,7 +456,9 @@
     "unstaff": "Take off the queue",
     "maxOutboundChannels": "Outbound lines",
     "maxOutboundChannelsHint": "How many outbound calls this number may carry at once, ringing and talking together. Leave empty for no limit.",
-    "noChannelLimit": "No limit"
+    "noChannelLimit": "No limit",
+    "deleteAgent": "Remove agent identity",
+    "deleteAgentSignedIn": "Sign the agent out first, then delete."
   },
   "cdr": {
     "hint": "Every finished call, newest first.",

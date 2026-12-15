@@ -52,13 +52,19 @@ func (f *fakeStore) SavePresence(_ context.Context, id uuid.UUID, p Presence) er
 	if f.saveErr != nil {
 		return f.saveErr
 	}
+	if _, ok := f.profiles[id]; !ok {
+		return fmt.Errorf("upsert agent state: foreign key violation: agent %s does not exist", id)
+	}
 	f.presence[id] = p
 	return nil
 }
 
-func (f *fakeStore) LogStateChange(_ context.Context, _ uuid.UUID, p Presence) error {
+func (f *fakeStore) LogStateChange(_ context.Context, id uuid.UUID, p Presence) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.profiles[id]; !ok {
+		return fmt.Errorf("open agent state log: foreign key violation: agent %s does not exist", id)
+	}
 	f.logs++
 	f.stateChanges = append(f.stateChanges, p)
 	return nil
@@ -141,6 +147,7 @@ func (f *fakeStore) Roster(context.Context) ([]RosterEntry, error) {
 			AgentID: id, UserID: prof.UserID, DisplayName: prof.DisplayName,
 			State: p.CurrentState(), Reason: p.Reason, Extension: p.ExtensionNumber,
 			EnteredAt: p.EnteredAt, WrapUpCallID: p.WrapUpCallID,
+			CallcenterName:         prof.CallcenterName,
 			DefaultExtensionNumber: prof.ExtensionNumber,
 		}
 		out = append(out, entry)
@@ -152,6 +159,14 @@ type fakeSwitch struct {
 	mu       sync.Mutex
 	commands []string
 	up       bool
+	// tiers and agents are the switch's runtime state; a successful tier del
+	// or agent del removes the entry, and a failed agent del leaves it.
+	tiers          map[string][]string
+	agents         []string
+	tiersErr       error
+	agentsErr      error
+	deleteAgentErr error
+	beforeAddAgent func(name string)
 }
 
 func (f *fakeSwitch) record(format string, args ...any) error {
@@ -162,7 +177,82 @@ func (f *fakeSwitch) record(format string, args ...any) error {
 }
 
 func (f *fakeSwitch) AddCallcenterAgent(name string) error {
-	return f.record("agent add %s", name)
+	if f.beforeAddAgent != nil {
+		f.beforeAddAgent(name)
+	}
+	if err := f.record("agent add %s", name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, existing := range f.agents {
+		if existing == name {
+			return nil
+		}
+	}
+	f.agents = append(f.agents, name)
+	return nil
+}
+
+func (f *fakeSwitch) DeleteCallcenterAgent(name string) error {
+	if err := f.record("agent del %s", name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteAgentErr != nil {
+		return f.deleteAgentErr
+	}
+	kept := f.agents[:0]
+	for _, existing := range f.agents {
+		if existing != name {
+			kept = append(kept, existing)
+		}
+	}
+	f.agents = kept
+	delete(f.tiers, name)
+	return nil
+}
+
+func (f *fakeSwitch) DeleteCallcenterTier(queue, agent string) error {
+	if err := f.record("tier del %s %s", queue, agent); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tiers == nil {
+		return nil
+	}
+	kept := f.tiers[agent][:0]
+	for _, q := range f.tiers[agent] {
+		if q != queue {
+			kept = append(kept, q)
+		}
+	}
+	f.tiers[agent] = kept
+	return nil
+}
+
+func (f *fakeSwitch) CallcenterTiers() (map[string][]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tiersErr != nil {
+		return nil, f.tiersErr
+	}
+	out := make(map[string][]string, len(f.tiers))
+	for agent, queues := range f.tiers {
+		out[agent] = append([]string(nil), queues...)
+	}
+	return out, nil
+}
+
+func (f *fakeSwitch) CallcenterAgents() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.agentsErr != nil {
+		return nil, f.agentsErr
+	}
+	return append([]string(nil), f.agents...), nil
 }
 
 func (f *fakeSwitch) SetCallcenterAgentMaxNoAnswer(name string, count int) error {
@@ -406,6 +496,7 @@ func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
 			}
 			suspended := active
 			suspended.UserStatus = auth.StatusSuspended
+			base.profiles[agentID] = active
 
 			second := profileReply{profile: active, err: tc.err}
 			if errors.Is(tc.err, auth.ErrUserSuspended) {
@@ -475,13 +566,15 @@ func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	agentID := uuid.Must(uuid.NewV7())
+	profile := Profile{
+		AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
+		CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
+	}
+	base.profiles[agentID] = profile
 	st := &cancelMidLoginStore{
 		fakeStore: base,
-		profile: Profile{
-			AgentID: agentID, UserID: uuid.Must(uuid.NewV7()), UserStatus: auth.StatusActive,
-			CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
-		},
-		cancel: cancel,
+		profile:   profile,
+		cancel:    cancel,
 	}
 	sw := &fakeSwitch{up: true}
 	pub := &fakePublisher{}
@@ -524,6 +617,7 @@ func TestLoginRollbackStampsStateHistoryAtRollbackTime(t *testing.T) {
 	}
 	suspended := active
 	suspended.UserStatus = auth.StatusSuspended
+	base.profiles[agentID] = active
 	st := &sequencedProfileStore{
 		fakeStore: base,
 		replies: []profileReply{

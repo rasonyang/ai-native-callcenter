@@ -212,3 +212,19 @@ describe('editing an account', () => {
     })
   })
 })
+
+/**
+ * An agent identity is not a removable extra on an account that takes calls:
+ * saving the account recreates the identity and phone, and deleting the row
+ * destroys its state history. The account screen therefore offers no delete
+ * for it; changing the role is the way to stop somebody taking calls.
+ */
+describe('agent identities on accounts', () => {
+  it('offers no delete for an agent identity', async () => {
+    stubUsers(ACCOUNTS)
+    renderWithProviders(<Users />)
+    await screen.findByText('amy')
+
+    expect(screen.queryByTitle('Remove agent identity')).not.toBeInTheDocument()
+  })
+})

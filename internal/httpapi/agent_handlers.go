@@ -383,6 +383,8 @@ func (s *Server) writeAgentConfigError(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, err.Error(), nil)
 	case errors.Is(err, agents.ErrAgentSignedIn):
 		writeError(w, http.StatusConflict, CodeConflict, err.Error(), nil)
+	case errors.Is(err, agents.ErrAgentChanging):
+		writeError(w, http.StatusConflict, CodeConflict, err.Error(), nil)
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, CodeNotFound, "no such agent", nil)
 	case isUniqueViolation(err):
@@ -411,6 +413,8 @@ func (s *Server) writePresence(w http.ResponseWriter, r *http.Request, agentID u
 			"no extension is bound to this agent", nil)
 	case errors.Is(err, agents.ErrAlreadyLoggedIn):
 		writeError(w, http.StatusConflict, CodeAgentAlreadyLoggedIn, "already signed in", nil)
+	case errors.Is(err, agents.ErrAgentChanging):
+		writeError(w, http.StatusConflict, CodeConflict, err.Error(), nil)
 	case errors.Is(err, agents.ErrNotLoggedIn):
 		writeError(w, http.StatusConflict, CodeAgentNotLoggedIn, "not signed in", nil)
 	case errors.Is(err, agents.ErrDeviceNotRegistered):
