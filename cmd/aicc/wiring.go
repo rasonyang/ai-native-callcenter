@@ -127,7 +127,7 @@ type composition struct {
 	// switch's share no port. Nil in tests that do not care.
 	BotRTPRange *botRTPRangeCheck
 	// Spool probes the recording spool on every connect (S3 backend with a
-	// spool). Nil otherwise.
+	// spool, or the FS backend when retention is on). Nil otherwise.
 	Spool *spoolCheck
 	// CallCaps gives the switch the deployment's maximum call durations on
 	// every connect (#637). Nil in tests that do not care.

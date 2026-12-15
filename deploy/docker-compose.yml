@@ -120,7 +120,8 @@ services:
       AICC_DEFAULT_COUNTRY_CODE: ${AICC_DEFAULT_COUNTRY_CODE-86}
 
       # The switch records into the shared volume; the application serves what
-      # it finds there. FS keeps the files in the volume. S3 (set
+      # it finds there. FS keeps the files in the volume; with retention on,
+      # the switch removes expired ones when the application asks. S3 (set
       # AICC_RECORDING_BACKEND=S3 and the AICC_S3_* lines in .env) uploads each
       # one and then clears the volume: the spool stays /recordings, and the
       # switch removes its own copy when the application asks. S3 without a
@@ -137,10 +138,11 @@ services:
     # 0750, so reading them takes membership of its group rather than a mode
     # change on every new day's folder. 999 is the freeswitch group in the
     # pinned image below. The application only reads the volume and never
-    # writes into it, hence the read-only mount: with an S3 spool the switch
-    # removes its own copy when the application asks (aicc_spool.lua), because
-    # group membership could never give the application the right to unlink
-    # in a 0750 directory.
+    # writes into it, hence the read-only mount: with an S3 spool, or when FS
+    # retention deletes an expired recording, the switch removes its own copy
+    # when the application asks (aicc_spool.lua), because group membership
+    # could never give the application the right to unlink in a 0750
+    # directory.
     group_add:
       - "999"
     volumes:

@@ -40,11 +40,12 @@ type spoolProbeError struct {
 func (e *spoolProbeError) Error() string { return e.Err.Error() }
 func (e *spoolProbeError) Unwrap() error { return e.Err }
 
-// probeSpool proves the arrangement S3 with a spool relies on: the switch
-// writes a probe file where it records, the application sees it under its own
-// dir (so the two share the volume), the switch removes it, and it is gone.
-// It leaves nothing behind on any path it can control. Shared by the connect
-// check and `aicc doctor`.
+// probeSpool proves the arrangement the switch-owned recordings directory
+// relies on (S3 with a spool, or FS with retention on): the switch writes a
+// probe file where it records, the application sees it under its own dir (so
+// the two share the volume), the switch removes it, and it is gone. It leaves
+// nothing behind on any path it can control. Shared by the connect check and
+// `aicc doctor`.
 func probeSpool(sw spoolProber, dir string, stat func(string) (os.FileInfo, error)) error {
 	token, err := telephony.NewSpoolProbeToken()
 	if err != nil {
@@ -80,9 +81,10 @@ func switchSpoolError(what string, err error) error {
 	return fmt.Errorf("%s: %w", what, err)
 }
 
-// spoolCheck probes the spool at every connect when the recording backend is
-// S3 with a spool. A failure is one loud ERROR and nothing more: calls work
-// and recordings are stored; only the spool copy stays.
+// spoolCheck probes the switch-owned recordings directory at every connect
+// when the recording backend is S3 with a spool, or FS with retention on. A
+// failure is one loud ERROR and nothing more: calls work and recordings are
+// stored; only the spool copy or expired files stay.
 type spoolCheck struct {
 	probe func() error
 	dir   string
