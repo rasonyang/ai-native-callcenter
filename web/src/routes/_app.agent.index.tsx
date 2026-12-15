@@ -73,8 +73,11 @@ function AgentCockpit() {
 
       <div className="flex min-w-0 flex-col gap-4 xl:flex-1">
         <CallerCard call={call} lastCall={lastCall} />
+        {/* The same call the caller and wrap-up cards show: the live one, or
+            the one that just ended. Without the fallback a reload left the
+            transcript empty while the other two still knew the call. */}
         <LiveTranscriptBoundary
-          callId={call?.callId}
+          callId={call?.callId ?? lastCall.callId}
           myAgentId={presence?.agentId}
           streamStatus={streamStatus}
           className="h-64 xl:h-auto xl:min-h-0 xl:flex-1"
