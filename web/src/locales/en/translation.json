@@ -560,6 +560,8 @@
     },
     "noRecord": "No call record",
     "noRecordHint": "This call has no record in the ledger. Calls that never reached the switch, such as a skipped number, leave none.",
+    "notYours": "This call is not one of yours",
+    "notYoursHint": "Only calls you took part in can be opened here.",
     "callIdCopyFailed": "Call ID not copied: open the call to copy it",
     "callNotFound": "No call has the ID {{callId}}. The list below is not filtered by it.",
     "callLookupFailed": "Could not look up call {{callId}}: {{reason}}"

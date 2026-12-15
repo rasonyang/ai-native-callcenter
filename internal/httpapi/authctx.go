@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 )
 
@@ -96,8 +97,19 @@ type AuthContext struct {
 	scopes []string
 }
 
-// Has reports whether the subject holds a scope.
-func (a AuthContext) Has(scope string) bool { return slices.Contains(a.scopes, scope) }
+// Has reports whether the subject holds a scope. history:read:all widens
+// history:read:own rather than replacing it, as its description says, so a
+// credential granted only history:read:all reaches an operation that names
+// history:read:own.
+func (a AuthContext) Has(scope string) bool {
+	if slices.Contains(a.scopes, scope) {
+		return true
+	}
+	if scope == api.ScopeHistoryReadOwn {
+		return slices.Contains(a.scopes, api.ScopeHistoryReadAll)
+	}
+	return false
+}
 
 // IsAgent reports whether this request acts as an agent identity.
 func (a AuthContext) IsAgent() bool { return a.AgentID != uuid.Nil }

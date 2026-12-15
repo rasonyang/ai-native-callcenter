@@ -21,37 +21,52 @@ type RecordingStreamer interface {
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)
 }
 
-// mayHearCall authorizes access to a call's audio, writing the refusal
-// itself. history:read:all hears anyone's call; without it a subject replays
-// only the calls their agent identity was on, which is the same line
-// /cdrs/mine draws.
+// mayReadCall authorizes reading a call's record or recordings, writing the
+// refusal itself. history:read:all reads any call; without it the subject
+// reads only a call their agent identity was on (agentWasOnCall), the same
+// line /cdrs/mine draws.
 //
-// The contract asks for history:read:own to reach the operation at all, so
-// this is the widening rather than the whole rule.
-func (s *Server) mayHearCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
+// Every refusal for a subject without history:read:all — a colleague's call or
+// one the ledger does not hold — is the same 403, so an agent cannot tell one
+// from the other. A storage error is not a verdict about ownership and stays
+// 500 STORAGE_DOWN, as it is when history:read:all reads the call. The CDR and
+// whether it was loaded are returned because deciding for an agent already
+// read it; history:read:all needs no read to be authorized, so a caller that
+// only needs the decision pays for none.
+func (s *Server) mayReadCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) (store.CDR, bool, bool) {
 	ac, ok := mustAuth(w, r)
 	if !ok {
-		return false
+		return store.CDR{}, false, false
 	}
 	if ac.Has(api.ScopeHistoryReadAll) {
-		return true
+		return store.CDR{}, false, true
 	}
 	agentID, ok := requireAgent(w, r)
 	if !ok {
-		return false
+		return store.CDR{}, false, false
 	}
 	cdr, err := s.ledger.GetCDR(r.Context(), callID)
 	if err != nil {
-		// A call the ledger has not written is nobody's yet; the reason makes
-		// no difference to the caller.
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A call the ledger has not written is nobody's yet; same refusal
+			// as a colleague's call.
+			writeError(w, http.StatusForbidden, CodeForbidden, "not one of your calls", nil)
+			return store.CDR{}, false, false
+		}
+		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
+		return store.CDR{}, false, false
+	}
+	if !agentWasOnCall(cdr, agentID) {
 		writeError(w, http.StatusForbidden, CodeForbidden, "not one of your calls", nil)
-		return false
+		return store.CDR{}, false, false
 	}
-	if agentWasOnCall(cdr, agentID) {
-		return true
-	}
-	writeError(w, http.StatusForbidden, CodeForbidden, "not one of your calls", nil)
-	return false
+	return cdr, true, true
+}
+
+// mayHearCall authorizes access to a call's audio.
+func (s *Server) mayHearCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
+	_, _, ok := s.mayReadCall(w, r, callID)
+	return ok
 }
 
 // agentWasOnCall is the ownership rule itself: the same line /cdrs/mine

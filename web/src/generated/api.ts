@@ -1099,6 +1099,8 @@ export interface paths {
         /**
          * One finished call, with everything it left behind
          * @description CDR, transcript and recordings in one round trip.
+         *
+         *     Who reads what: a subject holding `history:read:all` reads any call, and gets 404 when the ledger holds no call with this id. Without it, the subject reads only a call their agent identity was on, and any other id — including one the ledger does not hold — answers 403, so an agent cannot tell a colleague's call from one that does not exist.
          */
         get: operations["getCDR"];
         put?: never;

@@ -351,14 +351,21 @@ func (s *Server) GetMyDay(w http.ResponseWriter, r *http.Request, params api.Get
 
 // GetCDR returns one finished call with everything it left behind.
 func (s *Server) GetCDR(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
-	cdr, err := s.ledger.GetCDR(r.Context(), callID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, CodeNotFound, "no such call", nil)
+	cdr, loaded, ok := s.mayReadCall(w, r, callID)
+	if !ok {
+		return
+	}
+	if !loaded {
+		var err error
+		cdr, err = s.ledger.GetCDR(r.Context(), callID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, http.StatusNotFound, CodeNotFound, "no such call", nil)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
-		return
 	}
 
 	// The detail view wants the whole story in one round trip.
