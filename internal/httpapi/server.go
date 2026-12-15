@@ -202,6 +202,18 @@ func New(cfg config.Config, deps Deps) *Server {
 	}
 	// Load has already refused a list that does not parse.
 	s.trustedProxies, _ = cfg.TrustedProxyPrefixes()
+	// A session that ends in the auth service (sign-out, password reset)
+	// takes its open event streams with it. A CLI command has a service with
+	// no listener, which is right: it has no streams to end.
+	if s.auth != nil && s.hub != nil {
+		s.auth.OnSessionEnded(func(end auth.SessionEnd) {
+			if end.SessionID != uuid.Nil {
+				s.hub.EndSession(end.SessionID)
+			} else {
+				s.hub.EndSessionsForUser(end.UserID)
+			}
+		})
+	}
 	return s
 }
 

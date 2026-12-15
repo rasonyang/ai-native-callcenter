@@ -211,13 +211,18 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		return
 	}
 
-	// Idempotent: saving a SUSPENDED account signs its agent identity out of
-	// any monitoring leg, presence and SIP session. Calling it on every save
-	// with status SUSPENDED (rather than only on a transition) also leaves a
-	// retry path when a previous suspension hit a transient store or switch
-	// failure.
-	if account.Status == string(api.UserStatusSUSPENDED) && account.AgentID != nil {
-		s.signAgentOut(r, *account.AgentID, "user suspension")
+	// Idempotent: saving a SUSPENDED account ends its open event streams and
+	// signs its agent identity out of any monitoring leg, presence and SIP
+	// session. Calling it on every save with status SUSPENDED (rather than
+	// only on a transition) also leaves a retry path when a previous
+	// suspension hit a transient store or switch failure.
+	if account.Status == string(api.UserStatusSUSPENDED) {
+		if s.hub != nil {
+			s.hub.EndSessionsForUser(userID)
+		}
+		if account.AgentID != nil {
+			s.signAgentOut(r, *account.AgentID, "user suspension")
+		}
 	}
 
 	// A call-taking account without a phone gets one: a promotion out of

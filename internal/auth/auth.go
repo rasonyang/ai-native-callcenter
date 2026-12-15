@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,15 +71,44 @@ var (
 	ErrUserSuspended      = errors.New("user suspended")
 )
 
+// SessionEnd reports sessions that stopped being accepted. A non-nil
+// SessionID names one browser session (a sign-out); a zero SessionID means
+// every session of UserID ended (a password change).
+type SessionEnd struct {
+	UserID    uuid.UUID
+	SessionID uuid.UUID
+}
+
 // Service issues and validates sessions.
 type Service struct {
 	q          *queries.Queries
 	sessionTTL time.Duration
+
+	mu           sync.RWMutex
+	onSessionEnd func(SessionEnd)
 }
 
 // NewService builds a Service.
 func NewService(q *queries.Queries, sessionTTL time.Duration) *Service {
 	return &Service{q: q, sessionTTL: sessionTTL}
+}
+
+// OnSessionEnded registers the listener told when sessions stop being
+// accepted. It is set once at composition; nil means nobody is listening
+// (a CLI command changing a password needs no live stream ended).
+func (s *Service) OnSessionEnded(fn func(SessionEnd)) {
+	s.mu.Lock()
+	s.onSessionEnd = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) sessionEnded(end SessionEnd) {
+	s.mu.RLock()
+	fn := s.onSessionEnd
+	s.mu.RUnlock()
+	if fn != nil && end.UserID != uuid.Nil {
+		fn(end)
+	}
 }
 
 // Login verifies credentials and issues a session token.
@@ -143,6 +173,35 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Identity, err
 	return id, err
 }
 
+// AuthenticatedSession is what a valid session token resolves to: who the
+// account is, which session row it is, and when that session expires.
+type AuthenticatedSession struct {
+	Identity  Identity
+	SessionID uuid.UUID
+	ExpiresAt time.Time
+}
+
+// AuthenticateSessionInfo resolves a session token to its identity, row and
+// expiry. The row id is what lets a stream end with *this* session's sign-out
+// while another session of the same account keeps streaming.
+func (s *Service) AuthenticateSessionInfo(ctx context.Context, token string) (AuthenticatedSession, error) {
+	row, err := s.q.GetSessionByTokenHash(ctx, hashToken(token))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AuthenticatedSession{}, ErrSessionExpired
+		}
+		return AuthenticatedSession{}, fmt.Errorf("get session: %w", err)
+	}
+	if row.User.Status == StatusSuspended {
+		return AuthenticatedSession{}, ErrUserSuspended
+	}
+	return AuthenticatedSession{
+		Identity:  identityOf(row.User),
+		SessionID: row.Session.ID,
+		ExpiresAt: row.Session.ExpiresAt.Time,
+	}, nil
+}
+
 // AuthenticateSession is Authenticate plus when the session stops being
 // accepted.
 //
@@ -153,22 +212,28 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Identity, err
 // reads. Deriving it from "now plus the TTL" at the point of issue would hand
 // a phone a fresh twelve hours in the eleventh hour of a session.
 func (s *Service) AuthenticateSession(ctx context.Context, token string) (Identity, time.Time, error) {
-	row, err := s.q.GetSessionByTokenHash(ctx, hashToken(token))
+	info, err := s.AuthenticateSessionInfo(ctx, token)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Identity{}, time.Time{}, ErrSessionExpired
-		}
-		return Identity{}, time.Time{}, fmt.Errorf("get session: %w", err)
+		return Identity{}, time.Time{}, err
 	}
-	if row.User.Status == StatusSuspended {
-		return Identity{}, time.Time{}, ErrUserSuspended
-	}
-	return identityOf(row.User), row.Session.ExpiresAt.Time, nil
+	return info.Identity, info.ExpiresAt, nil
 }
 
-// Logout revokes a single session.
+// Logout revokes a single session and tells the listener which one ended.
+// Other sessions of the same account are untouched.
 func (s *Service) Logout(ctx context.Context, token string) error {
-	return s.q.DeleteSession(ctx, hashToken(token))
+	hash := hashToken(token)
+	// Read the row before deleting it so the notification can name the one
+	// session that ended. A missing or unreadable row still gets deleted: the
+	// delete is the revocation and must not depend on the lookup.
+	row, _ := s.q.GetSessionByTokenHash(ctx, hash)
+	if err := s.q.DeleteSession(ctx, hash); err != nil {
+		return err
+	}
+	if row.Session.ID != uuid.Nil {
+		s.sessionEnded(SessionEnd{UserID: row.User.ID, SessionID: row.Session.ID})
+	}
+	return nil
 }
 
 // PurgeExpiredSessions deletes sessions past their expiry and reports how many

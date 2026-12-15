@@ -6,6 +6,8 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -17,6 +19,24 @@ const (
 	// disconnected. The publisher must never block on a subscriber.
 	subscriberBuffer = 64
 )
+
+// CredentialKind tells the two things that can open a stream apart.
+type CredentialKind string
+
+const (
+	// CredentialSession is a browser session cookie; ID is the session row.
+	CredentialSession CredentialKind = "SESSION"
+	// CredentialKey is an API key; ID is the key row.
+	CredentialKey CredentialKind = "API_KEY"
+)
+
+// Credential is the one session or API key a stream was opened with. Ending
+// that credential ends its streams and no others — in particular, one
+// session's sign-out leaves another session of the same account streaming.
+type Credential struct {
+	Kind CredentialKind
+	ID   uuid.UUID
+}
 
 // Subscriber describes who is listening, so the hub can scope delivery from
 // the authenticated identity rather than from client-supplied filters.
@@ -37,6 +57,14 @@ type Subscriber struct {
 	QueueIDs []uuid.UUID
 	// Types, when non-empty, narrows delivery further at client request.
 	Types []Type
+	// Credential is the session or API key that opened this stream. The hub
+	// closes subscriptions by it when that credential ends: sign-out,
+	// password reset, suspension, revocation or expiry.
+	Credential Credential
+	// ExpiresAt is when that credential stops being accepted; zero means it
+	// has no expiry (an API key today). The hub closes the subscription at
+	// that time, known here when the stream opens.
+	ExpiresAt time.Time
 }
 
 // Subscription is an active stream. C yields envelopes until Close.
@@ -46,6 +74,12 @@ type Subscription struct {
 	hub    *Hub
 	who    Subscriber
 	closed bool
+	timer  timer
+	// stopped is set when the credential behind the stream ended (revoked,
+	// expired or its sessions ended). Unlike Dropped, the handler must not
+	// drain buffered frames after it: nothing may be delivered once the
+	// credential no longer holds.
+	stopped atomic.Bool
 	// Dropped reports that the subscriber fell too far behind and the
 	// stream was truncated; the handler ends the response so the browser
 	// reconnects and resyncs.
@@ -57,7 +91,8 @@ type Subscription struct {
 // Delivery is non-blocking: a subscriber whose buffer is full is dropped
 // rather than allowed to stall publication.
 type Hub struct {
-	seq *Sequence
+	seq   *Sequence
+	clock clock
 
 	mu   sync.RWMutex
 	subs map[*Subscription]struct{}
@@ -76,9 +111,10 @@ type Hub struct {
 // NewHub builds a Hub that stamps events with seq.
 func NewHub(seq *Sequence) *Hub {
 	return &Hub{
-		seq:  seq,
-		subs: make(map[*Subscription]struct{}),
-		ring: make([]ringEntry, 0, ringCapacity),
+		seq:   seq,
+		clock: systemClock{},
+		subs:  make(map[*Subscription]struct{}),
+		ring:  make([]ringEntry, 0, ringCapacity),
 	}
 }
 
@@ -94,8 +130,16 @@ func (h *Hub) Publish(ctx context.Context, ev Event, scope Scope) Event {
 
 	h.mu.Lock()
 	h.appendRing(ev, scope)
+	now := h.clock.Now()
 	var dropped []*Subscription
 	for sub := range h.subs {
+		// A timer may be late under load; an event published at or after the
+		// credential's expiry must not be delivered either way.
+		if !sub.who.ExpiresAt.IsZero() && !now.Before(sub.who.ExpiresAt) {
+			sub.stopped.Store(true)
+			h.removeLocked(sub)
+			continue
+		}
 		if !sub.who.wants(ev, scope) {
 			continue
 		}
@@ -131,6 +175,19 @@ func (h *Hub) Subscribe(who Subscriber, lastEventID int64) (sub *Subscription, r
 
 	sub = &Subscription{ch: make(chan Event, subscriberBuffer), hub: h, who: who}
 	sub.C = sub.ch
+
+	if !who.ExpiresAt.IsZero() {
+		remaining := who.ExpiresAt.Sub(h.clock.Now())
+		if remaining <= 0 {
+			// Already expired: hand back a closed subscription so the handler
+			// ends at once and never writes a frame.
+			sub.stopped.Store(true)
+			sub.closed = true
+			close(sub.ch)
+			return sub, nil, false
+		}
+		sub.timer = h.clock.AfterFunc(remaining, func() { h.expire(sub) })
+	}
 	h.subs[sub] = struct{}{}
 
 	if lastEventID <= 0 {
@@ -161,6 +218,66 @@ func (s *Subscription) Close() {
 	s.hub.removeLocked(s)
 }
 
+// Stopped reports that the credential behind this stream ended, so the
+// handler must not write any frame — including one already buffered.
+func (s *Subscription) Stopped() bool { return s != nil && s.stopped.Load() }
+
+// EndSession closes every stream opened with the given browser session. Other
+// sessions of the same account are untouched.
+func (h *Hub) EndSession(sessionID uuid.UUID) {
+	if h == nil || sessionID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialSession &&
+			sub.who.Credential.ID == sessionID
+	})
+}
+
+// EndSessionsForUser closes every stream opened with a browser session of the
+// given account — a password reset or a suspension. API-key streams are not
+// sessions and are not reached by it.
+func (h *Hub) EndSessionsForUser(userID uuid.UUID) {
+	if h == nil || userID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialSession && sub.who.UserID == userID
+	})
+}
+
+// EndKey closes every stream opened with the given API key.
+func (h *Hub) EndKey(keyID uuid.UUID) {
+	if h == nil || keyID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialKey && sub.who.Credential.ID == keyID
+	})
+}
+
+func (h *Hub) endMatching(match func(*Subscription) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if match(sub) {
+			sub.stopped.Store(true)
+			h.removeLocked(sub)
+		}
+	}
+}
+
+// expire closes a subscription whose credential reached its expiry time.
+func (h *Hub) expire(sub *Subscription) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if sub.closed {
+		return
+	}
+	sub.stopped.Store(true)
+	h.removeLocked(sub)
+}
+
 // OldestSeq reports the oldest replayable sequence number, 0 when empty.
 func (h *Hub) OldestSeq() int64 {
 	h.mu.RLock()
@@ -181,6 +298,10 @@ func (h *Hub) removeLocked(sub *Subscription) {
 	}
 	sub.closed = true
 	delete(h.subs, sub)
+	if sub.timer != nil {
+		sub.timer.Stop()
+		sub.timer = nil
+	}
 	close(sub.ch)
 }
 

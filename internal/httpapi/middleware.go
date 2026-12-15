@@ -119,7 +119,8 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) (ac
 		return AuthContext{}, true
 	}
 
-	id, expiresAt, err := s.auth.AuthenticateSession(r.Context(), cookie.Value)
+	info, err := s.auth.AuthenticateSessionInfo(r.Context(), cookie.Value)
+	id, expiresAt := info.Identity, info.ExpiresAt
 	switch {
 	case errors.Is(err, auth.ErrSessionExpired):
 		s.clearSessionCookie(w)
@@ -150,6 +151,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) (ac
 		SubjectID:        id.UserID,
 		SubjectName:      id.Username,
 		User:             id,
+		SessionID:        info.SessionID,
 		SessionExpiresAt: expiresAt,
 		ActorUserID:      id.UserID,
 		scopes:           grantedScopes(id.Role),

@@ -19,17 +19,20 @@ export const ALL_BUT_SESSION = {
 } satisfies QueryFilters
 
 /**
- * Asks the server who is signed in. Only a 401 means nobody is: it resolves to
- * null so the caller can send the reader to the sign-in page. Anything else (a
- * 5xx, a network error) is thrown, because a server that is restarting has not
- * signed anyone out.
+ * Asks the server who is signed in. A 401 or a suspended account means nobody
+ * is signed in: it resolves to null so the caller can send the reader to the
+ * sign-in page. Anything else (a 5xx, a network error) is thrown, because a
+ * server that is restarting has not signed anyone out.
  */
 async function fetchSession(signal?: AbortSignal): Promise<Identity | null> {
   try {
     const { user } = await api.me(signal)
     return user
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return null
+    if (
+      error instanceof ApiError &&
+      (error.status === 401 || (error.status === 403 && error.code === 'USER_SUSPENDED'))
+    ) return null
     throw error
   }
 }
@@ -163,6 +166,22 @@ export function clearSession(queryClient: QueryClient) {
 export function endExpiredSession(queryClient: QueryClient) {
   if (queryClient.getQueryData(SESSION_KEY) === null) return
   clearSession(queryClient)
+}
+
+/**
+ * The event stream was closed by the server and the browser has stopped
+ * retrying: ask `/auth/me` whether the session still stands. A 401 or a
+ * suspended account ends the session, which sends the layout to the sign-in
+ * page; a check that cannot reach the server (or gets a 5xx) ends nothing.
+ */
+export async function checkSessionAfterStreamClosed(queryClient: QueryClient): Promise<void> {
+  try {
+    const user = await fetchSession()
+    if (user) rememberSession(queryClient, user)
+    else endExpiredSession(queryClient)
+  } catch {
+    // A failed check is not a sign-out.
+  }
 }
 
 export function useLogin() {

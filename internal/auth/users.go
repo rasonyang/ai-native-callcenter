@@ -86,7 +86,11 @@ func (s *Service) SetPassword(ctx context.Context, userID uuid.UUID, password st
 	}); err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
-	return s.q.DeleteSessionsForUser(ctx, userID)
+	if err := s.q.DeleteSessionsForUser(ctx, userID); err != nil {
+		return fmt.Errorf("delete sessions: %w", err)
+	}
+	s.sessionEnded(SessionEnd{UserID: userID})
+	return nil
 }
 
 // ListUsers returns all accounts.

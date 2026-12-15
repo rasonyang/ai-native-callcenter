@@ -16,8 +16,13 @@ scratch.
 ## Connecting
 
 The stream is a long-lived `GET` that never times out on its own and ends when
-the client goes away (or when the server drops a slow client, see
-[Slow consumers](#slow-consumers)).
+the client goes away, when the server drops a slow client (see
+[Slow consumers](#slow-consumers)), or when the credential it was opened with
+stops being valid: sign-out, a password reset, suspension, API-key revocation,
+or the session's expiry (API keys have no expiry today). The server closes the
+response cleanly; a browser's `EventSource` reconnects once, is answered `401`
+or `403`, and then stops. The SPA rechecks `/auth/me` when the stream reaches
+`CLOSED` and sends a refused session to the sign-in screen.
 
 ### With an API key
 

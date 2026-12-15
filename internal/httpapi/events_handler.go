@@ -51,6 +51,13 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		UserID:        ac.SubjectID,
 		SeesEveryCall: ac.Has(api.ScopeCallsReadAll),
 		Types:         parseTypes(r.URL.Query().Get("types")),
+		Credential:    events.Credential{Kind: events.CredentialKey, ID: ac.SubjectID},
+	}
+	if ac.Kind == SubjectUser {
+		who.Credential = events.Credential{Kind: events.CredentialSession, ID: ac.SessionID}
+		// A key has no expiry in the key model today; when it gains one, the
+		// same expiry path applies by setting ExpiresAt here.
+		who.ExpiresAt = ac.SessionExpiresAt
 	}
 	// A subject's own call and queue events are scoped to their agent
 	// identity; without it the cockpit would receive nothing at all. Somebody
@@ -72,6 +79,14 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	sub, replay, resetNeeded := s.hub.Subscribe(who, parseLastEventID(r))
 	defer sub.Close()
 
+	// The credential's own expiry, if any, is the second bound on delivery:
+	// the hub's timer closes the subscription, and this check keeps a frame
+	// the timer has not caught up with from going out after the deadline.
+	expired := func() bool {
+		return !who.ExpiresAt.IsZero() && !time.Now().Before(who.ExpiresAt)
+	}
+	ended := func() bool { return sub.Stopped() || expired() }
+
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache, no-transform")
@@ -79,10 +94,16 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	h.Set("X-Accel-Buffering", "no") // disable proxy buffering
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+	if ended() {
+		return
+	}
 
 	if resetNeeded {
 		// The resume point aged out of the ring: tell the client to resync
 		// from collection snapshots before tailing again.
+		if ended() {
+			return
+		}
 		writeEvent(w, events.Event{
 			Version:    events.Version,
 			Type:       events.TypeSystemReset,
@@ -92,6 +113,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		flusher.Flush()
 	}
 	for _, ev := range replay {
+		if ended() {
+			return
+		}
 		writeEvent(w, ev)
 	}
 	flusher.Flush()
@@ -105,6 +129,12 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		case <-ctx.Done():
 			return
 		case ev, open := <-sub.C:
+			// Check after receiving, before writing: a subscription ended by
+			// revocation, suspension or expiry may still have buffered frames
+			// in its channel, and none of them may be delivered.
+			if ended() {
+				return
+			}
 			if !open {
 				// Dropped for lagging: end the response so the browser
 				// reconnects and resyncs.
@@ -116,6 +146,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			writeEvent(w, ev)
 			flusher.Flush()
 		case <-ticker.C:
+			if ended() {
+				return
+			}
 			fmt.Fprint(w, ": hb\n\n")
 			flusher.Flush()
 		}
