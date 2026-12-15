@@ -6,6 +6,7 @@
   "common": {
     "signIn": "Sign in",
     "signOut": "Sign out",
+    "signOutError": "Could not sign out. Try again.",
     "language": "Language",
     "loading": "Loading",
     "cancel": "Cancel",

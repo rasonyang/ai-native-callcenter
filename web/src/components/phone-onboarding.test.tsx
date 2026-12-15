@@ -45,12 +45,24 @@ function letTheHellosRunOut() {
   })
 }
 
+type CardOptions = { isExtensionInstalled?: boolean; isLogoutFailing?: boolean }
+
 /** A card for an agent whose hellos have gone unanswered with no marker. */
-function renderAbsent(options: { isExtensionInstalled?: boolean } = {}) {
+function renderAbsent(options: CardOptions = {}) {
   fakeTheIntervals()
   const view = renderCard(options)
   letTheHellosRunOut()
   return view
+}
+
+/** Tabs through the dialog's focus order until `target` holds focus. */
+function tabTo(
+  user: ReturnType<typeof userEvent.setup>,
+  target: HTMLElement,
+  remainingTabs = 12,
+): Promise<void> {
+  if (document.activeElement === target || remainingTabs === 0) return Promise.resolve()
+  return user.keyboard('{Tab}').then(() => tabTo(user, target, remainingTabs - 1))
 }
 
 /** The bridge behind the card, so a test can ask for the card itself. */
@@ -67,9 +79,17 @@ function Card() {
   )
 }
 
-function renderCard(options: { isExtensionInstalled?: boolean } = {}) {
-  installBackend(options)
-  return renderWithProviders(<Card />)
+function renderCard(options: CardOptions = {}) {
+  const backend = installBackend({
+    isExtensionInstalled: options.isExtensionInstalled,
+    handle: options.isLogoutFailing
+      ? (request) =>
+          request.path === '/auth/logout'
+            ? new Response(null, { status: 503 })
+            : undefined
+      : undefined,
+  })
+  return { ...renderWithProviders(<Card />), backend }
 }
 
 /**
@@ -163,11 +183,61 @@ describe('an agent with no extension', () => {
     )
   })
 
-  it('cannot dismiss it with Escape', async () => {
-    renderAbsent()
+  it('cannot dismiss it with Escape or an outside click', async () => {
+    const { user } = renderAbsent()
     await screen.findByText(/set up your phone/i)
-    await userEvent.keyboard('{Escape}')
+    await user.keyboard('{Escape}')
     expect(screen.getByText(/set up your phone/i)).toBeInTheDocument()
+    const card = screen.getByRole('dialog', { name: /set up your phone/i })
+    await user.click(card.previousElementSibling!)
+    expect(screen.getByText(/set up your phone/i)).toBeInTheDocument()
+  })
+
+  it('signs out with the pointer from the blocking card', async () => {
+    const { backend, user } = renderAbsent()
+    await screen.findByText(/set up your phone/i)
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    await waitFor(() =>
+      expect(backend.requests).toContainEqual(
+        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
+      ),
+    )
+  })
+
+  it('reaches Sign out with the keyboard and activates it', async () => {
+    const { backend, user } = renderAbsent()
+    await screen.findByText(/set up your phone/i)
+    const signOut = screen.getByRole('button', { name: /sign out/i })
+    await tabTo(user, signOut)
+    expect(signOut).toHaveFocus()
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(backend.requests).toContainEqual(
+        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
+      ),
+    )
+  })
+
+  it('shows the error and leaves the bridge working when sign out fails', async () => {
+    const { user } = renderAbsent({ isLogoutFailing: true })
+    await screen.findByText(/set up your phone/i)
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(screen.getByRole('button', { name: /sign out/i })).toBeEnabled()
+
+    // No latch was set: an extension that appears now can still answer, and
+    // the card clears itself as usual.
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    try {
+      await act(async () => {
+        fake.mark()
+      })
+      await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    } finally {
+      fake.uninstall()
+    }
   })
 })
 
@@ -322,6 +392,87 @@ describe('as the agent works through it', () => {
     vi.stubGlobal('location', { ...window.location, reload })
     await userEvent.click(screen.getByRole('button', { name: /reload the page/i }))
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the lost-contact card with focus on Reload', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    renderCard()
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /reload the page/i })).toHaveFocus()
+  })
+
+  it('signs out with the pointer from the lost-contact card', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    const { backend, user } = renderCard()
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    await waitFor(() =>
+      expect(backend.requests).toContainEqual(
+        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
+      ),
+    )
+  })
+
+  it('reaches Sign out with the keyboard from the lost-contact card', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    const { backend, user } = renderCard()
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+
+    const signOut = screen.getByRole('button', { name: /sign out/i })
+    await tabTo(user, signOut)
+    expect(signOut).toHaveFocus()
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(backend.requests).toContainEqual(
+        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
+      ),
+    )
+  })
+
+  it('shows the error on the lost-contact card when sign out fails', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    const { user } = renderCard({ isLogoutFailing: true })
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(screen.getByText(/lost contact with this page/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /sign out/i })).toBeEnabled()
+  })
+
+  it('cannot dismiss the lost-contact card with Escape or an outside click', async () => {
+    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
+    extension = fake
+    fake.mark()
+    const { user } = renderCard()
+    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
+    await goSilent(fake)
+    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(screen.getByText(/lost contact with this page/i)).toBeInTheDocument()
+    const card = screen.getByRole('dialog', { name: /lost contact/i })
+    await user.click(card.previousElementSibling!)
+    expect(screen.getByText(/lost contact with this page/i)).toBeInTheDocument()
   })
 
   // Asking for the card is asking for the steps: an agent who opens it

@@ -1,10 +1,12 @@
+import { LogOut } from 'lucide-react'
 import { Dialog } from 'radix-ui'
+import { useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ReactNode } from 'react'
 
 import { StatusDot } from '@/components/status-pill'
 import { Button } from '@/components/ui/button'
 import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '@/lib/phone-bridge'
+import { useLogout } from '@/lib/session'
 
 /**
  * The three things a phone's owner does once, before their first call. Anyone
@@ -17,7 +19,9 @@ import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '
  * a call to a browser that cannot ring. Nothing dismisses it and there is
  * nothing to remember — the rows read the extension's own state, so each one
  * completes itself as the agent does it and the card leaves when the last one
- * does. The lost-contact card blocks the same way.
+ * does. The lost-contact card blocks the same way. Both blocking cards offer
+ * Sign out, though, so an agent in a browser they do not want to set up can
+ * leave instead of clearing its cookies by hand.
  *
  * Anyone else with a phone (a supervisor with an agent identity) needs it
  * for listening in and nothing else, so neither card ever opens by itself on
@@ -147,6 +151,11 @@ export function PhoneOnboarding({
               </ExternalLink>
             </Step>
           </ol>
+          {isRequired && (
+            <div className="mt-4 flex justify-end border-t pt-3">
+              <SignOutButton />
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -158,10 +167,12 @@ export function PhoneOnboarding({
  *
  * It blocks like the setup card does — a page that cannot reach the extension
  * cannot ring, answer or hang up, so there is nothing behind it to work with
- * — and it says the one true thing and offers the one action that fixes it.
+ * — and it says the one true thing and offers the one action that fixes it,
+ * plus Sign out for a browser its owner does not want to reload into service.
  */
 function LostContactCard() {
   const { t } = useTranslation()
+  const reloadButton = useRef<HTMLButtonElement>(null)
   return (
     <Dialog.Root open>
       <Dialog.Portal>
@@ -171,19 +182,56 @@ function LostContactCard() {
           onEscapeKeyDown={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
+          // Reload is the card's one action; Sign out is before it in the DOM
+          // for layout, so keep focus on Reload when the card opens.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            reloadButton.current?.focus()
+          }}
         >
           <Dialog.Title className="text-base font-medium">{t('phone.lost.title')}</Dialog.Title>
           <Dialog.Description className="mt-1 text-xs text-muted-foreground">
             {t('phone.lost.text')}
           </Dialog.Description>
-          <div className="mt-4 flex justify-end">
-            <Button size="sm" onClick={() => window.location.reload()}>
+          <div className="mt-4 flex justify-end gap-2">
+            <SignOutButton />
+            <Button ref={reloadButton} size="sm" onClick={() => window.location.reload()}>
               {t('phone.lost.action')}
             </Button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  )
+}
+
+/**
+ * The way out of a blocking card: an account whose phone is not set up here
+ * can leave instead of clearing this browser's cookies by hand. It is the same
+ * sign-out as the user menu's, so an agent is also signed out of their phone
+ * in whichever browser that phone is in.
+ */
+function SignOutButton() {
+  const { t } = useTranslation()
+  const logout = useLogout()
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={logout.isPending}
+        onClick={() => logout.mutate()}
+      >
+        <LogOut />
+        {t('common.signOut')}
+      </Button>
+      {logout.isError && (
+        <p role="alert" className="text-xs" style={{ color: 'var(--state-breach)' }}>
+          {t('common.signOutError')}
+        </p>
+      )}
+    </div>
   )
 }
 

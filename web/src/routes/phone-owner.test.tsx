@@ -122,6 +122,16 @@ function avatarDot() {
   return document.querySelector('[title="Phone registered"], [title="Phone unreachable"]')
 }
 
+/** Tabs through the dialog's focus order until `target` holds focus. */
+function tabTo(
+  user: { keyboard: (keys: string) => Promise<void> },
+  target: HTMLElement,
+  remainingTabs = 12,
+): Promise<void> {
+  if (document.activeElement === target || remainingTabs === 0) return Promise.resolve()
+  return user.keyboard('{Tab}').then(() => tabTo(user, target, remainingTabs - 1))
+}
+
 describe('who has a phone', () => {
   it('an agent: the bridge, the softphone bar and the dot', async () => {
     const postMessage = vi.spyOn(window, 'postMessage')
@@ -415,5 +425,83 @@ describe('the setup card', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(card).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Set up your phone' })).toBeVisible()
+  })
+
+  it('signs out an agent whose extension is absent, with the pointer', async () => {
+    const { backend, extension, user, router } = renderApp(
+      '/agent', {}, { role: 'AGENT', extension: NO_EXTENSION },
+    )
+    await absenceSettled(extension)
+
+    const card = await screen.findByRole('dialog', { name: 'Set up your phone' })
+    await user.click(within(card).getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(1)
+  })
+
+  it('signs out an agent whose extension is absent, with the keyboard', async () => {
+    const { backend, extension, user, router } = renderApp(
+      '/agent', {}, { role: 'AGENT', extension: NO_EXTENSION },
+    )
+    await absenceSettled(extension)
+
+    const card = await screen.findByRole('dialog', { name: 'Set up your phone' })
+    const signOut = within(card).getByRole('button', { name: 'Sign out' })
+    await tabTo(user, signOut)
+    expect(signOut).toHaveFocus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(1)
+  })
+
+  it.each(['ADMIN', 'SUPERVISOR'] as const)(
+    'keeps %s with a bound phone and no extension unblocked, with the user menu reachable',
+    async (role) => {
+      const { extension, user } = renderApp(
+        role === 'ADMIN' ? '/admin' : '/supervisor',
+        { presence: supervisorPresence() },
+        { role, extension: NO_EXTENSION },
+      )
+      await absenceSettled(extension)
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      const menuButton = document.querySelector<HTMLButtonElement>(
+        'header button[aria-haspopup="menu"]',
+      )
+      expect(menuButton).not.toBeNull()
+      await user.click(menuButton!)
+      expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeVisible()
+    },
+  )
+})
+
+describe('the user menu sign out', () => {
+  it('shows the error, keeps the session, and can be retried when sign out fails', async () => {
+    let isFailing = true
+    const { backend, user, router } = renderApp(
+      '/agent',
+      {
+        handle: (request) =>
+          isFailing && request.path === '/auth/logout'
+            ? new Response(null, { status: 503 })
+            : undefined,
+      },
+      { role: 'AGENT' },
+    )
+
+    const avatar = await screen.findByRole('button', { name: 'AC' })
+    await user.click(avatar)
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not sign out. Try again.',
+    )
+    expect(router.state.location.pathname).toBe('/agent')
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(1)
+
+    isFailing = false
+    await user.click(screen.getByRole('button', { name: 'AC' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+    expect(requested(backend, 'POST', '/auth/logout')).toHaveLength(2)
   })
 })
