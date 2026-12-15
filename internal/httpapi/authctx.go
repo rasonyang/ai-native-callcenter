@@ -97,22 +97,18 @@ type AuthContext struct {
 	scopes []string
 }
 
-// Has reports whether the subject holds a scope. A read-all scope widens its
-// read-own counterpart rather than replacing it, so a credential granted
-// history:read:all reaches an operation that asks for history:read:own (and
-// calls:read:all reaches calls:read:own).
+// Has reports whether the subject holds a scope. history:read:all widens
+// history:read:own rather than replacing it, as its description says, so a
+// credential granted only history:read:all reaches an operation that names
+// history:read:own.
 func (a AuthContext) Has(scope string) bool {
 	if slices.Contains(a.scopes, scope) {
 		return true
 	}
-	switch scope {
-	case api.ScopeHistoryReadOwn:
+	if scope == api.ScopeHistoryReadOwn {
 		return slices.Contains(a.scopes, api.ScopeHistoryReadAll)
-	case api.ScopeCallsReadOwn:
-		return slices.Contains(a.scopes, api.ScopeCallsReadAll)
-	default:
-		return false
 	}
+	return false
 }
 
 // IsAgent reports whether this request acts as an agent identity.

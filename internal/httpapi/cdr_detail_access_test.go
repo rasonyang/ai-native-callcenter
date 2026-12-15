@@ -282,7 +282,8 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 	}
 
 	// A key with history:read:all reads any call, as a supervisor or an
-	// administrator does.
+	// administrator does, and also reaches another operation whose contract
+	// names history:read:own: the all scope widens the own scope.
 	for _, who := range []struct {
 		name string
 		req  call
@@ -293,6 +294,18 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 	} {
 		if got := get(who.req); got.status != http.StatusOK {
 			t.Errorf("%s GET any call = %d (%s), want 200: %.300s", who.name, got.status, got.code, got.body)
+		}
+	}
+	recordingsByAll := get(call{path: "/calls/" + mineAnswered.String() + "/recordings", bearer: allKey})
+	if recordingsByAll.status != http.StatusOK {
+		t.Errorf("all-scoped key GET recordings = %d (%s), want 200: %.300s",
+			recordingsByAll.status, recordingsByAll.code, recordingsByAll.body)
+	} else {
+		var page struct {
+			Items []api.Recording `json:"items"`
+		}
+		if err := json.Unmarshal(recordingsByAll.body, &page); err != nil || len(page.Items) != 2 {
+			t.Errorf("all-scoped key GET recordings: %d items, err %v; want 2", len(page.Items), err)
 		}
 	}
 	for _, who := range []struct {
@@ -316,6 +329,24 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 	} {
 		if got := get(who.req); got.status != http.StatusBadRequest {
 			t.Errorf("%s GET malformed id = %d (%s), want 400: %.300s", who.name, got.status, got.code, got.body)
+		}
+	}
+
+	// A storage failure is not an ownership verdict: the agent's session and
+	// an own-scoped key get 500 STORAGE_DOWN, never the 403 that says "not
+	// one of your calls".
+	f.exec("ALTER TABLE cdrs RENAME TO cdrs_unavailable")
+	for _, who := range []struct {
+		name string
+		req  call
+	}{
+		{"agent session", call{path: path(mineAnswered), cookie: f.agent.cookie}},
+		{"own-scoped key as agent", call{path: path(mineAnswered), bearer: ownKey, actAs: f.agent.agentID.String()}},
+	} {
+		got := get(who.req)
+		if got.status != http.StatusInternalServerError || got.code != string(CodeStorageDown) {
+			t.Errorf("%s GET call during storage failure = %d (%s), want 500 STORAGE_DOWN: %.300s",
+				who.name, got.status, got.code, got.body)
 		}
 	}
 }

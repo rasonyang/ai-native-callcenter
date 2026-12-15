@@ -21,16 +21,18 @@ type RecordingStreamer interface {
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)
 }
 
-// mayReadCall authorizes reading a call's record, recordings or transcript,
-// writing the refusal itself. history:read:all reads any call; without it the
-// subject reads only a call their agent identity was on (agentWasOnCall), the
-// same line /cdrs/mine draws.
+// mayReadCall authorizes reading a call's record or recordings, writing the
+// refusal itself. history:read:all reads any call; without it the subject
+// reads only a call their agent identity was on (agentWasOnCall), the same
+// line /cdrs/mine draws.
 //
 // Every refusal for a subject without history:read:all — a colleague's call or
 // one the ledger does not hold — is the same 403, so an agent cannot tell one
-// from the other. The CDR and whether it was loaded are returned because
-// deciding for an agent already read it; history:read:all needs no read to be
-// authorized, so a caller that only needs the decision pays for none.
+// from the other. A storage error is not a verdict about ownership and stays
+// 500 STORAGE_DOWN, as it is when history:read:all reads the call. The CDR and
+// whether it was loaded are returned because deciding for an agent already
+// read it; history:read:all needs no read to be authorized, so a caller that
+// only needs the decision pays for none.
 func (s *Server) mayReadCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) (store.CDR, bool, bool) {
 	ac, ok := mustAuth(w, r)
 	if !ok {
@@ -45,9 +47,13 @@ func (s *Server) mayReadCall(w http.ResponseWriter, r *http.Request, callID uuid
 	}
 	cdr, err := s.ledger.GetCDR(r.Context(), callID)
 	if err != nil {
-		// A call the ledger has not written is nobody's yet; the reason makes
-		// no difference to the caller.
-		writeError(w, http.StatusForbidden, CodeForbidden, "not one of your calls", nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A call the ledger has not written is nobody's yet; same refusal
+			// as a colleague's call.
+			writeError(w, http.StatusForbidden, CodeForbidden, "not one of your calls", nil)
+			return store.CDR{}, false, false
+		}
+		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
 		return store.CDR{}, false, false
 	}
 	if !agentWasOnCall(cdr, agentID) {
