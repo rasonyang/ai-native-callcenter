@@ -50,7 +50,9 @@ func TestABookedRecordingIsOfferedWithWhoAnswered(t *testing.T) {
 	agent := uuid.Must(uuid.NewV7())
 	caller := PartySnapshot{Role: RoleOriginator, Number: "13800138000", AnsweredAt: atPtr(0)}
 	bot := PartySnapshot{Role: RoleTarget, IsBotLeg: true, AnsweredAt: atPtr(0)}
-	human := PartySnapshot{Role: RoleTarget, AgentID: &agent, AnsweredAt: atPtr(30)}
+	human := PartySnapshot{Role: RoleTarget, AgentID: &agent, AnsweredAt: atPtr(30),
+		Bridges: []BridgeSpan{{OtherChannelID: "caller", StartedAt: at(30), EndedAt: at(60)}}}
+	unbridged := PartySnapshot{Role: RoleTarget, AgentID: &agent, AnsweredAt: atPtr(30)}
 	ringingAgent := PartySnapshot{Role: RoleTarget, AgentID: &agent} // never answered
 
 	cases := []struct {
@@ -62,6 +64,8 @@ func TestABookedRecordingIsOfferedWithWhoAnswered(t *testing.T) {
 		{"agent only", recordedCall(caller, human), false, true},
 		{"bot then agent", recordedCall(caller, bot, human), true, true},
 		{"an agent who never answered is not a speaker", recordedCall(caller, bot, ringingAgent), true, false},
+		{"an agent who answered without a bridge is not a speaker", recordedCall(caller, bot, unbridged), true, false},
+		{"agent only, answered without a bridge", recordedCall(caller, unbridged), false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

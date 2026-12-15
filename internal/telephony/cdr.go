@@ -249,19 +249,44 @@ func (a *CDRAssembler) ingestRecording(snap Snapshot) {
 
 // answeredSides reports who answered on the call's far end: a bot, a person,
 // or both. It is what lets post-call transcription tell whether the live
-// transcript covers everybody who spoke.
+// transcript covers everybody who spoke. The person side follows the CDR's
+// primary-agent rule, so an agent whose phone answered without a bridge is not
+// counted, and the hangup and sweep offers judge the same call alike.
 func answeredSides(snap Snapshot) (bot, human bool) {
 	for _, p := range snap.Parties {
-		if p.AnsweredAt == nil {
-			continue
-		}
-		if p.IsBotLeg {
+		if p.AnsweredAt != nil && p.IsBotLeg {
 			bot = true
-		} else if p.AgentID != nil {
-			human = true
 		}
 	}
-	return bot, human
+	return bot, primaryAgentFromSnapshot(snap, snap.Bot.Sec) != nil
+}
+
+// primaryAgentFromSnapshot is the rule for cdrs.primary_agent_id: an agent leg
+// bridged to the caller is a person who answered; on a call an agent placed,
+// the placing agent stands in when the bridged leg is the one dialled out; and
+// when the placing agent's call reached only the bot, the placing agent is
+// still the primary. An agent leg that answered without a bridge reached
+// nobody — an auto-answer phone in front of nobody, or a caller gone before
+// the bridge — and is neither a primary nor a person on the call.
+func primaryAgentFromSnapshot(snap Snapshot, botSec int) *uuid.UUID {
+	originator, agentLegs := split(snap)
+	placed := isAgentPlaced(originator)
+	talking := talkingLegs(snap, agentLegs, placed, dialledLegs(snap))
+	if !FirstBridgeAt(talking).IsZero() {
+		if reached := firstBridgedLeg(talking); reached != nil && reached.AgentID != nil {
+			return reached.AgentID
+		}
+		if placed && originator != nil {
+			return originator.AgentID
+		}
+		return nil
+	}
+	if placed && originator != nil &&
+		len(agentLegs) == 0 && len(queueStays(snap)) == 0 &&
+		botJoined(snap, botSec) {
+		return originator.AgentID
+	}
+	return nil
 }
 
 // recordingKeyFor is the switch's naming contract: UTC date of call start,
@@ -449,17 +474,14 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	// for a person from then on.
 	soughtAPerson := len(agentLegs) > 0 || len(stays) > 0
 	metBot := botJoined(snap, cdr.BotSec)
+	cdr.PrimaryAgentID = primaryAgentFromSnapshot(snap, cdr.BotSec)
 
 	switch {
 	case !firstBridge.IsZero():
 		cdr.Status = store.CDRStatusAnswered
 		cdr.TalkSec = agentTalkSec
 		if reached := firstBridgedLeg(talking); reached != nil {
-			cdr.PrimaryAgentID = reached.AgentID
 			cdr.RingSec = int(firstBridge.Sub(reached.CreatedAt).Seconds())
-		}
-		if cdr.PrimaryAgentID == nil && placed {
-			cdr.PrimaryAgentID = originator.AgentID
 		}
 		if cdr.RingSec < 0 {
 			cdr.RingSec = 0
@@ -472,7 +494,6 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		// is not contained, because containment counts customers the bot
 		// resolved.
 		cdr.Status = store.CDRStatusAnswered
-		cdr.PrimaryAgentID = originator.AgentID
 
 	case !placed && !soughtAPerson &&
 		(snap.Bot.Sec > 0 || (originator != nil && originator.AnsweredAt != nil)):
