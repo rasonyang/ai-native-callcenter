@@ -380,8 +380,9 @@ func TestAnOfferedRecordingIsQueuedOnceAndASkippedOneIsNot(t *testing.T) {
 }
 
 // The spool sweep's offer derives who answered from the CDR row exactly as
-// Plan does, row shape by row shape: including no row at all, and a present
-// row whose agent_ids is empty but not null.
+// Plan does, row shape by row shape: including no row at all, a present row
+// whose agent_ids is empty but not null, and an agent who was rung but never
+// answered.
 func TestTheOfferFromTheCDRAndPlanDeriveTheSameSides(t *testing.T) {
 	t.Parallel()
 	agent := uuid.Must(uuid.NewV7())
@@ -391,10 +392,11 @@ func TestTheOfferFromTheCDRAndPlanDeriveTheSameSides(t *testing.T) {
 		wantBot, wantHuman bool
 	}{
 		{"bot only", &store.CDR{BotSec: 30}, true, false},
-		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}}, false, true},
-		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, true},
+		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, false, true},
+		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, true, true},
 		{"no CDR row", nil, false, false},
 		{"empty agent ids, not null", &store.CDR{AgentIDs: []uuid.UUID{}}, false, false},
+		{"agent rung but never answered", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, false},
 	}
 	// These three sets tell the four side pairs apart: the customer alone is
 	// covered only when nobody answered; customer plus bot is covered unless

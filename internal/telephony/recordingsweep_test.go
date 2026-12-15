@@ -297,7 +297,7 @@ func (o *spoolOffer) OfferRecordingFromCDR(rec store.Recording) {
 	hadBot, hadHuman := false, false
 	if cdr, ok := o.cdr(rec.CallID); ok {
 		hadBot = cdr.BotSec > 0
-		hadHuman = len(cdr.AgentIDs) > 0
+		hadHuman = cdr.PrimaryAgentID != nil
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -554,9 +554,10 @@ func TestTheSweepOffersABookedRecordingWithTheSidesItsCDRNamed(t *testing.T) {
 		wantBot, wantHuman bool
 	}{
 		{"bot only", &store.CDR{BotSec: 30}, true, false},
-		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}}, false, true},
-		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, true},
+		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, false, true},
+		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, true, true},
 		{"no CDR row", nil, false, false},
+		{"agent rung but never answered", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -623,7 +624,7 @@ func TestTheSweepOffersOnceWhenABookingFailsThenSucceedsLater(t *testing.T) {
 	callID := uuid.Must(uuid.NewV7())
 	_, full := r.spoolFile(t, callID, 10*time.Minute)
 	agent := uuid.Must(uuid.NewV7())
-	r.ledger.setCDR(callID, store.CDR{BotSec: 20, AgentIDs: []uuid.UUID{agent}})
+	r.ledger.setCDR(callID, store.CDR{BotSec: 20, AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent})
 	r.ledger.insertErr = errors.New("database is down")
 
 	r.a.SweepSpool(t.Context())

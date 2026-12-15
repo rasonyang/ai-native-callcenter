@@ -242,10 +242,12 @@ func liveCovers(speakers []string, hadBot, hadHuman bool) bool {
 }
 
 // answeredSides reports who answered on a call's far end from its CDR row: a
-// bot when it held the call for any time, a person when an agent was on the
-// call. A missing or unreadable row means neither, which is how Plan has
-// always treated it. Plan and OfferRecordingFromCDR share this so the offer
-// and the backfill cannot disagree about the live-transcript rule.
+// bot when it held the call for any time, a person when an agent answered.
+// AgentIDs also lists agents who were only rung and never picked up, so the
+// person side is PrimaryAgentID. A missing or unreadable row means neither,
+// which is how Plan has always treated it. Plan and OfferRecordingFromCDR
+// share this so the offer and the backfill cannot disagree about the
+// live-transcript rule.
 func (s *Service) answeredSides(ctx context.Context, callID uuid.UUID) (hadBot, hadHuman bool) {
 	cdr, err := s.db.GetCDR(ctx, callID)
 	if err != nil {
@@ -257,7 +259,7 @@ func (s *Service) answeredSides(ctx context.Context, callID uuid.UUID) (hadBot, 
 // answeredSidesFromCDR is the derivation itself, free of I/O so both callers
 // read the row the same way.
 func answeredSidesFromCDR(cdr store.CDR) (hadBot, hadHuman bool) {
-	return cdr.BotSec > 0, len(cdr.AgentIDs) > 0
+	return cdr.BotSec > 0, cdr.PrimaryAgentID != nil
 }
 
 func (s *Service) overCap(ctx context.Context, extraSec int) (bool, error) {
