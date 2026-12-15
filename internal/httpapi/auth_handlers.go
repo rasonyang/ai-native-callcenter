@@ -69,7 +69,7 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip, _ := netip.ParseAddr(clientIP(r))
+	ip, _ := netip.ParseAddr(clientIP(r, s.trustedProxies))
 	token, id, err := s.auth.Login(r.Context(), req.Username, req.Password, r.UserAgent(), ip)
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):

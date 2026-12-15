@@ -393,6 +393,13 @@ type Config struct {
 	SessionTTL    time.Duration
 	SessionCookie string
 	SecureCookies bool
+	// TrustedProxies is AICC_TRUSTED_PROXIES: comma-separated IPs or CIDRs
+	// of the reverse proxies in front of the HTTP listener. A request from
+	// one of them is recorded, in its session and its audit row, with the
+	// client address its X-Forwarded-For names; from any other peer the
+	// header is ignored. Empty (the default) reads no forwarding header.
+	// Parsed by TrustedProxyPrefixes.
+	TrustedProxies string
 
 	LogLevel string
 	// LogDir receives one log file per process start, named by start time,
@@ -456,6 +463,12 @@ func (c Config) QueuePool() (low, high int, err error) {
 // peer is allowed.
 func (c Config) BotAllowedPeerPrefixes() ([]netip.Prefix, error) {
 	return parsePeers(c.BotAllowedPeers)
+}
+
+// TrustedProxyPrefixes is AICC_TRUSTED_PROXIES parsed. Empty means no proxy
+// is trusted.
+func (c Config) TrustedProxyPrefixes() ([]netip.Prefix, error) {
+	return parsePeers(c.TrustedProxies)
 }
 
 // parsePeers reads a comma-separated list of IP addresses and CIDR prefixes. A
@@ -725,6 +738,7 @@ func Load() (Config, error) {
 		SessionTTL:                    envDuration("AICC_SESSION_TTL", 12*time.Hour),
 		SessionCookie:                 env("AICC_SESSION_COOKIE", "aicc_session"),
 		SecureCookies:                 envBool("AICC_SECURE_COOKIES", false),
+		TrustedProxies:                env("AICC_TRUSTED_PROXIES", ""),
 		LogLevel:                      env("AICC_LOG_LEVEL", "info"),
 		LogDir:                        env("AICC_LOG_DIR", "logs"),
 		OTLPEndpoint:                  env("AICC_OTLP_ENDPOINT", ""),
@@ -873,6 +887,12 @@ func (c Config) validate() error {
 	// call would fail with nothing on the switch's side to say why.
 	if _, err := c.BotAllowedPeerPrefixes(); err != nil {
 		errs = append(errs, fmt.Errorf("AICC_BOT_ALLOWED_PEERS: %w", err))
+	}
+	// Refused for the same reason: a proxy left out of the list records its
+	// own address for every sign-in, which is the fault the setting exists
+	// to fix, and nothing would say why.
+	if _, err := c.TrustedProxyPrefixes(); err != nil {
+		errs = append(errs, fmt.Errorf("AICC_TRUSTED_PROXIES: %w", err))
 	}
 	if c.BotMaxCalls < 1 {
 		errs = append(errs, fmt.Errorf("AICC_BOT_MAX_CALLS must be at least 1, got %d", c.BotMaxCalls))

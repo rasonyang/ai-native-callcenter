@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -107,6 +108,10 @@ type Server struct {
 	sipSessions SIPSessionService
 	spa         http.Handler
 
+	// trustedProxies are the peers whose X-Forwarded-For names the client
+	// (AICC_TRUSTED_PROXIES); empty reads no header. See clientIP.
+	trustedProxies []netip.Prefix
+
 	// auditTimeout bounds one audit write; zero means auditWriteTimeout.
 	auditTimeout time.Duration
 	// requestLogger receives the per-request lines; nil means slog.Default().
@@ -169,7 +174,7 @@ type Deps struct {
 
 // New builds the server.
 func New(cfg config.Config, deps Deps) *Server {
-	return &Server{
+	s := &Server{
 		cfg:         cfg,
 		auth:        deps.Auth,
 		hub:         deps.Hub,
@@ -195,6 +200,9 @@ func New(cfg config.Config, deps Deps) *Server {
 		sipSessions: deps.SIPSessions,
 		spa:         deps.SPA,
 	}
+	// Load has already refused a list that does not parse.
+	s.trustedProxies, _ = cfg.TrustedProxyPrefixes()
+	return s
 }
 
 // Handler builds the router.
@@ -208,7 +216,8 @@ func (s *Server) router() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	// middleware.RealIP is deliberately not used: it trusts client-supplied
-	// forwarding headers. Deployments behind a proxy configure it there.
+	// forwarding headers. A deployment behind a proxy names it in
+	// AICC_TRUSTED_PROXIES, and clientIP reads the header from that peer only.
 	// The request log sits outside Recoverer, so it logs the status Recoverer
 	// leaves: the 500 it answers a panic with, unless the handler had already
 	// written a status before it panicked. A later 500 cannot replace that

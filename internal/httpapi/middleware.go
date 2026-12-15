@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -388,14 +389,66 @@ func credentialName(kind SubjectKind) string {
 	return "a browser session"
 }
 
-// clientIP extracts the peer address, preferring the proxy header only when
-// the deployment is configured to trust one.
-func clientIP(r *http.Request) string {
+// clientIP is the address a sign-in and an audit row record for r: the peer
+// of the connection, or, when that peer is one of the trusted proxies
+// (AICC_TRUSTED_PROXIES), the client the proxy names in X-Forwarded-For.
+//
+// The header is read from the right, because each proxy appends the address it
+// was reached from: the right-most entry is the one the trusted peer wrote, and
+// whatever is to its left came from further away. Entries that are themselves
+// trusted proxies are skipped, and the first one that is not is the client.
+// What stands to the left of it was sent by the client, so it is never read.
+// That holds only while the list names proxies alone: an address inside a
+// trusted prefix is taken for a proxy, so a client there has the entry it
+// wrote itself read as the next hop (.env.example says so).
+// An entry reached on the way that is not an IP address makes the whole header
+// untrustworthy, and the peer is recorded instead. When every entry is a
+// trusted proxy, the left-most one is the furthest hop known.
+//
+// With no trusted proxies (the default) no header is read: anyone can send
+// one, which is why middleware.RealIP is not used.
+func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	host := r.RemoteAddr
 	if i := strings.LastIndex(host, ":"); i > 0 {
 		host = host[:i]
 	}
-	return strings.Trim(host, "[]")
+	host = strings.Trim(host, "[]")
+	if len(trusted) == 0 {
+		return host
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil || !isTrustedProxy(peer, trusted) {
+		return host
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	client := peer
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := strings.TrimSpace(hops[i])
+		if hop == "" && len(hops) == 1 {
+			break // no header at all
+		}
+		addr, err := netip.ParseAddr(hop)
+		if err != nil {
+			return host
+		}
+		// A link-local client of the proxy carries its zone (fe80::1%eth0),
+		// which neither a trusted prefix nor an inet column takes.
+		client = addr.Unmap().WithZone("")
+		if !isTrustedProxy(client, trusted) {
+			break
+		}
+	}
+	return client.String()
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // requireAgent resolves the agent identity a request acts as, writing the

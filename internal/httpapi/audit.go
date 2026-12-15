@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,7 +120,7 @@ func (s *Server) auditTrail(next http.Handler) http.Handler {
 func (s *Server) writeAudit(r *http.Request, action, targetKind, targetID string, detail map[string]any) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.auditWriteTimeout())
 	defer cancel()
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := clientIP(r, s.trustedProxies)
 	who := auditSubject(r)
 	if err := s.auditor.Audit(ctx, who, action, targetKind, targetID, detail, ip); err != nil {
 		s.logAuditFailure(r, who, err)
