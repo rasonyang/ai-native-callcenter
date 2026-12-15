@@ -211,6 +211,15 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		return
 	}
 
+	// Idempotent: saving a SUSPENDED account signs its agent identity out of
+	// any monitoring leg, presence and SIP session. Calling it on every save
+	// with status SUSPENDED (rather than only on a transition) also leaves a
+	// retry path when a previous suspension hit a transient store or switch
+	// failure.
+	if account.Status == string(api.UserStatusSUSPENDED) && account.AgentID != nil {
+		s.signAgentOut(r, *account.AgentID, "user suspension")
+	}
+
 	// A call-taking account without a phone gets one: a promotion out of
 	// ADMIN, which never had an identity, and an identity that never had a
 	// phone (accounts from before a phone came with every account). Saving
@@ -245,13 +254,17 @@ func (s *Server) ResetUserPassword(w http.ResponseWriter, r *http.Request, userI
 	}
 	// Asked for first, so resetting an account that is not there is a 404
 	// rather than a success nobody can see the effect of.
-	if _, err := s.accounts.Get(r.Context(), userID); err != nil {
+	account, err := s.accounts.Get(r.Context(), userID)
+	if err != nil {
 		s.writeAccountError(w, r, err)
 		return
 	}
 	if err := s.auth.SetPassword(r.Context(), userID, in.Password); err != nil {
 		s.writeAccountError(w, r, err)
 		return
+	}
+	if account.AgentID != nil {
+		s.signAgentOut(r, *account.AgentID, "password reset")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

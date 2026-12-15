@@ -100,7 +100,7 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	// out first means the DEVICE_UNREGISTERED that follows finds nobody READY
 	// and has nothing to report.
 	if ac, ok := authFrom(r.Context()); ok && ac.IsAgent() {
-		s.signAgentOut(r, ac.AgentID)
+		s.signAgentOut(r, ac.AgentID, "logout")
 	}
 	if cookie, err := r.Cookie(s.cfg.SessionCookie); err == nil {
 		if err := s.auth.Logout(r.Context(), cookie.Value); err != nil {
@@ -111,15 +111,16 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// signAgentOut ends everything a person's sign-out ends, in the order the
+// signAgentOut ends everything an agent's sign-out ends, in the order the
 // switch needs it: a monitoring leg at their phone, presence, then the phone
 // credential.
 //
-// Every failure here is logged and continued past. The web session must end
-// even when the agent service or the credential store cannot be reached,
-// because the alternative is an account that cannot sign out — and both of the
-// states left behind expire by themselves.
-func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID) {
+// Shared by web logout, password reset and user suspension. Every failure here
+// is logged and continued past: the web session, password change or suspension
+// must still take effect when the agent service or the credential store cannot
+// be reached, and the states left behind expire by themselves (or, for a
+// suspended account, can be retried by saving it again).
+func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string) {
 	if s.agents != nil && s.calls != nil {
 		// A supervisor listening in hears the call over an established dialog,
 		// which neither the presence sign-out nor the revoked credential ends:
@@ -136,7 +137,7 @@ func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID) {
 		// the ordinary way this happens.
 		if _, err := s.agents.Logout(r.Context(), agentID); err != nil &&
 			!errors.Is(err, agents.ErrNotLoggedIn) {
-			slog.ErrorContext(r.Context(), "could not sign the agent out of presence on logout",
+			slog.ErrorContext(r.Context(), "could not sign the agent out of presence on "+reason,
 				"agentId", agentID, "error", err)
 		}
 	}
@@ -145,7 +146,7 @@ func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID) {
 		// and ringing for whatever is left of the session's lifetime, which
 		// is the exact thing one-session-per-agent exists to prevent.
 		if err := s.sipSessions.Revoke(r.Context(), agentID); err != nil {
-			slog.ErrorContext(r.Context(), "could not revoke the sip session on logout",
+			slog.ErrorContext(r.Context(), "could not revoke the sip session on "+reason,
 				"agentId", agentID, "error", err)
 		}
 	}
