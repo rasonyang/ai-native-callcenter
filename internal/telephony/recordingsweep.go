@@ -49,6 +49,14 @@ const (
 	spoolAttemptTimeout = 30 * time.Second
 )
 
+// CDRRecordingOffer is a RecordingOffer that can also take a recording booked
+// without a call snapshot at hand: the spool sweep. It reads who answered from
+// the CDR row itself. *postcall.Service implements it alongside
+// RecordingOffer.
+type CDRRecordingOffer interface {
+	OfferRecordingFromCDR(rec store.Recording)
+}
+
 // RecordingMetrics is where the assembler reports what it could not book.
 type RecordingMetrics interface {
 	// IngestFailed counts one failed attempt, by reason class.
@@ -216,10 +224,11 @@ func (a *CDRAssembler) RunSpoolSweep(ctx context.Context) {
 // spoolMinAge and has no row is booked, and every one that has a row is only
 // released.
 //
-// A recording booked here is not offered to post-call transcription: no
-// snapshot is left to say who answered. It is not lost to it, though: the
-// backfill command (CallsAwaitingTranscription) lists recorded calls with no
-// run by the recording row's creation time, which is the booking.
+// A recording booked here is offered to post-call transcription when the
+// offer can read the CDR itself (CDRRecordingOffer, as the post-call service
+// does): no snapshot is left to say who answered, so the offer derives the
+// sides from the CDR row. A key that was already booked is only released and
+// is not offered again, and a booking that fails is not offered.
 //
 // A call adopted after a restart mid-call never saw its RECORD_START, so the
 // hangup path treats its missing file as unremarkable; this pass is what
@@ -326,6 +335,9 @@ func (a *CDRAssembler) sweepOne(ctx context.Context, callID uuid.UUID, key strin
 		if outcome == bookedNow {
 			a.log.Info("recording booked from the spool", "callId", callID, "key", key,
 				"sizeBytes", booked.SizeBytes)
+			if offer, ok := a.offer.(CDRRecordingOffer); ok {
+				offer.OfferRecordingFromCDR(booked)
+			}
 		}
 		a.mu.Lock()
 		delete(a.attempts, key)

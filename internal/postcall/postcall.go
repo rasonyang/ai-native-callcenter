@@ -241,6 +241,27 @@ func liveCovers(speakers []string, hadBot, hadHuman bool) bool {
 	return true
 }
 
+// answeredSides reports who answered on a call's far end from its CDR row: a
+// bot when it held the call for any time, a person when an agent answered.
+// AgentIDs also lists agents who were only rung and never picked up, so the
+// person side is PrimaryAgentID. A missing or unreadable row means neither,
+// which is how Plan has always treated it. Plan and OfferRecordingFromCDR
+// share this so the offer and the backfill cannot disagree about the
+// live-transcript rule.
+func (s *Service) answeredSides(ctx context.Context, callID uuid.UUID) (hadBot, hadHuman bool) {
+	cdr, err := s.db.GetCDR(ctx, callID)
+	if err != nil {
+		return false, false
+	}
+	return answeredSidesFromCDR(cdr)
+}
+
+// answeredSidesFromCDR is the derivation itself, free of I/O so both callers
+// read the row the same way.
+func answeredSidesFromCDR(cdr store.CDR) (hadBot, hadHuman bool) {
+	return cdr.BotSec > 0, cdr.PrimaryAgentID != nil
+}
+
 func (s *Service) overCap(ctx context.Context, extraSec int) (bool, error) {
 	if s.cfg.DailyMaxAudioSec <= 0 {
 		return false, nil
@@ -258,6 +279,30 @@ func (s *Service) overCap(ctx context.Context, extraSec int) (bool, error) {
 // rule reads it. An offer lost to a restart is not lost for good; the backfill
 // finds the call. Safe on a nil service.
 func (s *Service) OfferRecording(rec store.Recording, hadBot, hadHuman bool) {
+	s.scheduleOffer(func(ctx context.Context) {
+		s.offer(ctx, rec.CallID, rec.ID, rec.DurationSec, hadBot, hadHuman)
+	})
+}
+
+// OfferRecordingFromCDR is called by the spool sweep once it books a
+// recording, where no call snapshot is left to say who answered. It derives
+// who answered from the CDR row through the same helper Plan uses, and is
+// otherwise the same as OfferRecording: it returns at once and is safe on a
+// nil service.
+func (s *Service) OfferRecordingFromCDR(rec store.Recording) {
+	s.scheduleOffer(func(ctx context.Context) {
+		s.offerFromCDR(ctx, rec)
+	})
+}
+
+// offerFromCDR is OfferRecordingFromCDR after its wait, separated so the
+// derivation and judgement can be tested without a worker.
+func (s *Service) offerFromCDR(ctx context.Context, rec store.Recording) string {
+	hadBot, hadHuman := s.answeredSides(ctx, rec.CallID)
+	return s.offer(ctx, rec.CallID, rec.ID, rec.DurationSec, hadBot, hadHuman)
+}
+
+func (s *Service) scheduleOffer(run func(context.Context)) {
 	if s == nil {
 		return
 	}
@@ -275,7 +320,7 @@ func (s *Service) OfferRecording(rec store.Recording, hadBot, hadHuman bool) {
 			return
 		case <-time.After(s.settle):
 		}
-		s.offer(ctx, rec.CallID, rec.ID, rec.DurationSec, hadBot, hadHuman)
+		run(ctx)
 	}()
 }
 
@@ -366,11 +411,7 @@ func (s *Service) Plan(ctx context.Context, since time.Time, limit int) ([]Candi
 		if len(out) >= limit {
 			break
 		}
-		hadBot, hadHuman := false, false
-		if cdr, err := s.db.GetCDR(ctx, r.CallID); err == nil {
-			hadBot = cdr.BotSec > 0
-			hadHuman = len(cdr.AgentIDs) > 0
-		}
+		hadBot, hadHuman := s.answeredSides(ctx, r.CallID)
 		if r.DurationSec < s.cfg.MinDurationSec || (s.cfg.MaxDurationSec > 0 && r.DurationSec > s.cfg.MaxDurationSec) {
 			continue
 		}

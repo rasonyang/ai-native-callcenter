@@ -18,8 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/transcribe"
 )
+
+var _ telephony.CDRRecordingOffer = (*Service)(nil)
 
 // fakeLedger is the queue's store in memory. It keeps the semantics the real
 // queries have: enqueue is idempotent, requeue only touches finished runs,
@@ -376,10 +379,103 @@ func TestAnOfferedRecordingIsQueuedOnceAndASkippedOneIsNot(t *testing.T) {
 	}
 }
 
+// The spool sweep's offer derives who answered from the CDR row exactly as
+// Plan does, row shape by row shape: including no row at all, a present row
+// whose agent_ids is empty but not null, and an agent who was rung but never
+// answered.
+func TestTheOfferFromTheCDRAndPlanDeriveTheSameSides(t *testing.T) {
+	t.Parallel()
+	agent := uuid.Must(uuid.NewV7())
+	cases := []struct {
+		name               string
+		cdr                *store.CDR
+		wantBot, wantHuman bool
+	}{
+		{"bot only", &store.CDR{BotSec: 30}, true, false},
+		{"agent only", &store.CDR{AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, false, true},
+		{"handover", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}, PrimaryAgentID: &agent}, true, true},
+		{"no CDR row", nil, false, false},
+		{"empty agent ids, not null", &store.CDR{AgentIDs: []uuid.UUID{}}, false, false},
+		{"agent rung but never answered", &store.CDR{BotSec: 30, AgentIDs: []uuid.UUID{agent}}, true, false},
+	}
+	// These three sets tell the four side pairs apart: the customer alone is
+	// covered only when nobody answered; customer plus bot is covered unless
+	// an agent answered; customer plus agent is covered unless a bot answered.
+	speakerSets := []struct {
+		name string
+		list []string
+	}{
+		{"customer only", []string{"CUSTOMER"}},
+		{"customer and bot", []string{"CUSTOMER", "BOT"}},
+		{"customer and agent", []string{"CUSTOMER", "HUMAN_AGENT"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, sp := range speakerSets {
+				t.Run(sp.name, func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					db := newFakeLedger()
+					rec := db.addRecording(120)
+					if tc.cdr != nil {
+						db.cdrs[rec.CallID] = *tc.cdr
+					}
+					db.speakers[rec.CallID] = sp.list
+					s := newService(db, fakeAudio{}, &fakeRecognizer{}, defaultCfg)
+
+					gotBot, gotHuman := s.answeredSides(ctx, rec.CallID)
+					if gotBot != tc.wantBot || gotHuman != tc.wantHuman {
+						t.Fatalf("answeredSides = (%v, %v), want (%v, %v)", gotBot, gotHuman, tc.wantBot, tc.wantHuman)
+					}
+
+					wantQueued := !liveCovers(sp.list, tc.wantBot, tc.wantHuman)
+					plan, err := s.Plan(ctx, time.Now().Add(-time.Hour), 10)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if planQueued := len(plan) == 1; planQueued != wantQueued {
+						t.Errorf("Plan included the call = %v, want %v (plan %+v)", planQueued, wantQueued, plan)
+					}
+
+					skip := s.offerFromCDR(ctx, rec)
+					if offerQueued := skip == ""; offerQueued != wantQueued {
+						t.Errorf("offer queued = %v (skip %q), want %v", offerQueued, skip, wantQueued)
+					}
+					if _, has := db.runs[rec.CallID]; has != wantQueued {
+						t.Errorf("a run exists = %v, want %v", has, wantQueued)
+					}
+				})
+			}
+		})
+	}
+}
+
+// The public spool-sweep offer goes through the same scheduling and queue as
+// the hangup path, deriving its sides from the CDR row.
+func TestAnOfferFromTheCDRQueuesTheRecording(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newFakeLedger()
+	rec := db.addRecording(90)
+	db.cdrs[rec.CallID] = store.CDR{BotSec: 20}
+	s := newService(db, fakeAudio{}, &fakeRecognizer{}, defaultCfg)
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+
+	s.OfferRecordingFromCDR(rec)
+	waitFor(t, "the offer from the CDR to queue the recording", func() bool {
+		return db.status(rec.CallID) != ""
+	})
+}
+
 func TestANilServiceIsInert(t *testing.T) {
 	t.Parallel()
 	var s *Service
 	s.OfferRecording(store.Recording{}, true, true)
+	s.OfferRecordingFromCDR(store.Recording{})
 	if err := s.Start(context.Background()); err != nil {
 		t.Error(err)
 	}
