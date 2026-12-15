@@ -119,6 +119,9 @@ type Server struct {
 	// streamHeartbeat overrides heartbeatInterval in tests; zero uses the
 	// production 15 seconds.
 	streamHeartbeat time.Duration
+	// streamRecheckTimeout overrides credentialRecheckTimeout in tests; zero
+	// uses the production 2 seconds.
+	streamRecheckTimeout time.Duration
 }
 
 // Deps are the services the API exposes.
