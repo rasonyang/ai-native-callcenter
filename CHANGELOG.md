@@ -5,6 +5,283 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.9 - 2026-12-16
+
+### Upgrade notes
+
+- Settings, release-wide: two added, both optional. `AICC_HTTP_SLOW_REQUEST`
+  (default `1s`, 100ms to 1m) is how long an API request may take before it is
+  logged at INFO (#304). `AICC_TRUSTED_PROXIES` (empty by default) names the
+  reverse proxies whose `X-Forwarded-For` is believed; a deployment behind a
+  proxy keeps recording the proxy's address in its sign-ins and audit rows
+  until it is set (#918). A value that does not parse refuses to start. None
+  removed, and no default changed.
+- A deployment on the filesystem recording backend with
+  `AICC_RECORDING_RETENTION_DAYS` above 0: where the application could not
+  remove the files itself, as in the compose stack, retention deleted nothing
+  until now. From this release it deletes the recordings that are already past
+  the period, up to 500 at startup and up to 500 every hour after that (#536).
+  Check the value before upgrading; 0, the default, keeps everything.
+- An integration that reads `releaseCause`, `bridges` or `billedSec` on a party
+  of `GET /calls` or `GET /calls/mine`, `wrapUp.callId` on a call record, or
+  `agentId` on `GET /agent/wrap-up` no longer finds them. The contract never
+  declared these fields (#848).
+- An integration that manages agents: deleting or renaming an agent who is
+  signed in now answers 409 `CONFLICT`; sign them out first with
+  `POST /agents/{agentId}/force-logout` (#916). An API key acting for a
+  suspended agent gets 403 `USER_SUSPENDED` on `POST /agent/login` and
+  `POST /agent/sip-session` (#929).
+- No migration. Upgrade both images together, as always. The switch image has
+  the same content as v0.9.8's (FreeSWITCH v1.11.5), so a native switch needs
+  nothing copied in.
+
+### Added
+
+- A supervisor with a phone bound to their account now gets a registered
+  browser phone and can listen to, whisper into and join an agent's call from
+  **Supervise** / **Agents** without signing in to the ACD. A registration is
+  all monitoring needs: the supervisor stays signed out, so no queue call is
+  ever offered to that phone. Signing out of the page hangs up a monitoring
+  call still at that phone. A signed-out agent's presence
+  (`GET /agent/presence`) now names the extension bound to them
+  (`extensionNumber`), which is how a page knows whose phone it is before
+  anyone signs in. The demo seed gives `supervisor` extension 1003,
+  staffed in no queue, and adds it to a demo database seeded before.
+  `AICC_SEED=fresh` keeps a demo extension number that another account's
+  phone is bound to, where it used to keep every demo extension because of
+  it. (#203)
+- Flow draft writes (`POST /flows`, `PUT /flows/{flowId}`) now return `warnings`
+  for HTTP tool headers that reference an unset tool secret (`TOOL_SECRET_UNSET`),
+  naming the tool, header and unset variable. The draft is still stored and the
+  status is unchanged; publish refusals carry the same structured problems in
+  `params.warnings`. Secret values never appear in responses or logs. (#300)
+- Every API request is logged once it is answered, as an `http request` line:
+  method, route pattern (never the path), status, `durationMs`, `bytes`,
+  `requestId`, and the credential's `subjectKind` and `subjectId`. Bodies,
+  query strings and headers other than `X-Request-Id` are never read; a
+  client's `X-Request-Id` longer than 128 characters or outside printable
+  ASCII, and a method other than the nine standard ones, are logged as a
+  marker, not as sent. A handler that cuts the connection is marked `aborted`,
+  with status 0 if nothing was sent. A 5xx, a cut connection or a request that
+  takes at least `AICC_HTTP_SLOW_REQUEST` (default 1s, 100ms to 1m) is logged
+  at INFO, the rest at DEBUG. The event stream (`/events`) is not logged this
+  way yet. (#879; thanks @KainanP)
+- Call records can now be filtered by lead intent: `GET /cdrs`,
+  `GET /cdrs/export` and `GET /cdrs/recordings/export` accept a repeatable
+  `leadIntent` query parameter with the contract's `CampaignLeadIntent` values
+  (for example `leadIntent=HIGH&leadIntent=MEDIUM`), and the Call records
+  screen has a lead-intent select beside the status filter in English and
+  Chinese. The filter reads the same effective lead the CSV `leadIntent`
+  column carries; a call with no lead matches only when the filter is absent,
+  and an unknown value is refused with 400 `VALIDATION_FAILED` naming
+  `leadIntent` (`UNKNOWN_INTENT`). `GET /cdrs/mine` is unchanged (#785).
+- `AICC_TRUSTED_PROXIES` names the reverse proxies in front of the HTTP
+  listener. A request from one of them records the client address its
+  `X-Forwarded-For` names, in the session it signs in and in its audit row,
+  where both used to hold the proxy's address. From any other peer the header
+  is ignored, and unset (the default) no forwarding header is read, as before
+  (#918; thanks @KainanP).
+- An agent can now open any finished call on **My Calls** at
+  `/agent/calls/{callId}` and see what a supervisor sees for that call: its
+  journey, facts, business data, recordings and transcript. Each My Calls row
+  links to the call's page and keeps its inline recording replay. `GET
+  /cdrs/{callId}` (`getCDR`) now requires `history:read:own`: without
+  `history:read:all` it answers only for a call the subject's agent identity
+  was on, and answers 403 for every other id, including one the ledger does
+  not hold, so an agent cannot tell a colleague's call from a missing one; a
+  storage failure stays 500 `STORAGE_DOWN`. A supervisor or administrator
+  keeps 200 for any call and 404 for an unknown id; a key with
+  `history:read:own` acts for the agent named in `X-AICC-Agent-ID`. A
+  credential holding only `history:read:all` also satisfies
+  `history:read:own` in the scope check — the widening its scope description
+  names — so it reaches `getCDR` and the other operations that name
+  `history:read:own`, and reads any of them (#933).
+
+### Changed
+
+- Every operation that takes a credential now declares the answers
+  authentication already gave it, where it did not: `503 STORAGE_DOWN` when
+  the database cannot verify a session cookie (`GET /campaigns`, `GET /cdrs`,
+  `GET /auth/me` and `GET /events` among the 57 that did not declare it);
+  `403` (`INSUFFICIENT_SCOPE`, `FORBIDDEN` for a missing CSRF header,
+  `USER_SUSPENDED`, `AGENT_IMPERSONATION_NOT_ALLOWED`) on `GET /contacts`,
+  `POST /contacts`, `PUT /contacts/{contactId}`,
+  `DELETE /contacts/{contactId}` and `GET /dispositions`; and
+  `400 VALIDATION_FAILED` for an `X-AICC-Agent-ID` that is not an identifier.
+  No status code changed: the statuses, the codes and the bodies are
+  unchanged, and an API key presented while the database cannot be read
+  still gets `401 INVALID_CREDENTIALS`. Only the contract said nothing about
+  them (#866).
+
+### Fixed
+
+- An open tab now notices within 30 seconds that its session expired or was
+  revoked, even when nobody touches it, and leaves for the sign-in page with
+  the browser phone deprovisioned; any request the server refuses because the
+  session ended does the same at once. A background tab can take longer, as
+  the browser slows its timers. A transient server or network error does not
+  sign anyone out (#218).
+- The agent's live transcript panel now opens on the newest lines of a long
+  call and loads earlier pages back to seq 1 on demand instead of opening on
+  the oldest 500 lines and cutting earlier pages back off at 400 lines (#472).
+  `GET /calls/{callId}/transcript` (`getCallTranscript`) adds optional
+  `isLatestPage` (boolean, default `false`) and `beforeSeq` (int64, minimum 1)
+  query parameters, both returning lines in ascending `seq` order while
+  `sinceSeq` keeps its existing meaning; combining more than one of
+  `sinceSeq > 0`, `beforeSeq`, and `isLatestPage=true` returns 400
+  `VALIDATION_FAILED`. The live window now bounds only the live tail while
+  keeping history fetched via "Load earlier", and "Load earlier" is offered
+  only while the oldest held `seq` is above 1.
+- The agent cockpit now remembers the call that just ended even when it never
+  named a number, such as an outbound call abandoned while it was still
+  dialling or a call whose number the network withheld: the caller card stays
+  on that call instead of falling back to the call before it, with the number
+  it was showing where there is one — on a call between two extensions, the
+  other extension rather than the agent's own — and the call id in every case
+  (#482).
+- A recording the spool sweep books late is now offered to post-call
+  transcription under the same policy as one booked at hangup: duration bounds,
+  daily cap, and live-transcript coverage. The offer reads who answered from
+  the CDR row — a bot when `bot_sec` is positive, a person only when an agent
+  leg was actually bridged to the caller rather than merely rung or answered
+  without a bridge — through the same derivation the transcription backfill
+  plan uses, so calls whose upload failed earlier or that were adopted after a
+  restart are transcribed without running `aicc transcribe-recordings`. The
+  backfill plan now uses that same rule and no longer queues a call whose agent
+  never answered, and the hangup path likewise no longer counts an agent whose
+  phone answered without a bridge (#523).
+- **Recording retention deletes recordings on the filesystem backend in the
+  compose stack** (#536). The `recordings` volume is mounted read-only and the
+  switch's dated directories are 0750, so `fsStorage.Delete` failed with EROFS
+  or EACCES, left the rows unstamped and retried the same batch for ever.
+  `Delete` now removes locally first and on refusal asks the switch through
+  `aicc_spool.lua release`, which removes the file and its empty dated
+  directories, then checks that the file is gone from the application's own
+  path before the row is stamped. The retention sweep also runs once at startup
+  instead of waiting an hour, waits for the switch link and all connect hooks
+  on FS (logging while it waits), and paces every switch-assisted deletion
+  attempt, including refusals, so one pass does not keep the switch's one ESL
+  connection busy back to back. The connect-time spool probe
+  and `aicc doctor`'s `recording_spool` now apply to the filesystem backend
+  when retention is on.
+- The contract description of `logout` (`POST /auth/logout`) now states what
+  the handler does for a caller with an agent identity: signing out first ends
+  a monitoring leg still up at the agent's phone, then moves presence to
+  `LOGGED_OUT` (telling the queues and publishing `AGENT_LOGGED_OUT`) and then
+  revokes the agent's SIP session credential and flushes its switch
+  registration, whichever of the agent's sessions asks. Only the calling
+  session is revoked, so other live web sessions stay valid for the API while
+  the agent remains off the queues until they sign in at the phone again;
+  `POST /agent/logout` ends presence while keeping the web session. Handler
+  behaviour is unchanged (#547).
+- Fixed AI calls getting stuck after an acknowledgement cut refusal: `Runtime.RefuseAsAcknowledgement` no longer names an answer word ("好的" / "okay") as an example of a mere acknowledgement, tells the model that those words cut it while speaking, asks it to put its question again (or wait for the replayed opening), and clarifies that a short "好的"/"好" ("okay"/"yes") reply once it finishes counts as an answer (#635).
+- Bounded acknowledgement-cut loops in AI calls: a caller who cuts the bot five times in a row with nothing but acknowledgements, with no other words, keypress, silence or tool call that succeeds or moves the call between them, is moved to `global.closingTarget` once the bot's reply to the last cut has been heard, and whatever the caller says over that closing line ends the call at once (#635).
+- On the audit log page, number-keyed targets (`dncNumber` and `testNumber`)
+  now read in full at 1280 px and above without hovering, in both English and
+  Chinese, while the Request column absorbs the width and the 1024 px floor
+  still fits without horizontal scrolling (#828).
+- Call snapshots, call records, and the current wrap-up now map onto generated
+  `api.*` response types at the HTTP boundary and match `docs/openapi.json`
+  (#848). `PartySnapshot` declares `extensionNumber` (and the `listCalls`
+  example carries it) and `RosterEntry` declares `wrapUpCallId` (matching
+  `Presence` and `SseAgentPresencePayload`). Undeclared internal fields that
+  previously leaked onto the wire are no longer sent: `releaseCause`, `bridges`
+  and `billedSec` on `PartySnapshot` (`GET /calls`, `GET /calls/mine`),
+  `wrapUp.callId` on `CDR` (`GET /cdrs`, `GET /cdrs/mine`, `GET /cdrs/{callId}`),
+  and `agentId` on `CurrentWrapUp` (`GET /agent/wrap-up`). A contract gate test
+  now validates the remaining domain/store response groups against their
+  OpenAPI schemas so undeclared fields cannot drift back onto the wire.
+- A hangup made by a turn that a phase's line, a barge-in or a keypress
+  cancelled no longer ends the call when that turn began while the floor was
+  still held for a turn given up as stalled (#878). A cancel sent in the
+  instant before the new turn was recorded lost the mark that holds the turn's
+  tool calls back, so a call the turn finished before the cancel landed was
+  handed out, and the call ended before the phase's line was said.
+- A dial that failed with an error longer than 200 bytes is finished again when
+  the cut of its cause landed inside a multi-byte character: the cause is cut
+  on a character, so the database no longer refuses it and the attempt no
+  longer stays in flight. (#888; thanks @sarankumar1325)
+- A post-call transcription that failed with an error longer than 500 bytes is
+  requeued or failed again when the cut of its reason landed inside a
+  multi-byte character: the reason is cut on a character, so the database no
+  longer refuses it. (#889; thanks @sarankumar1325)
+- The contract description of a `403` (the shared `Forbidden` response that
+  every authenticated operation refers to, and `createCall`'s own) now names
+  every code the server answers with it and what each means:
+  `INSUFFICIENT_SCOPE` (with `params.requiredScope`), `FORBIDDEN`,
+  `USER_SUSPENDED`, `AGENT_IMPERSONATION_NOT_ALLOWED`, `AGENT_REQUIRED` and
+  `NOT_CALL_PARTY`. It no longer says a role is missing: authorization is
+  scopes. Statuses, codes and bodies are unchanged (#902; thanks @KainanP).
+- A greeting that cuts the opening's replay still refuses a moving tool, but
+  the refusal no longer tells the model the opening will be said again: the
+  replay is said once per call, so the refusal now asks the model to put its
+  question again (#904; thanks @KainanP).
+- Resetting a user's password (`POST /users/{userId}/password`) or saving a
+  user as `SUSPENDED` (`PUT /users/{userId}`) now signs an account with an
+  agent identity out of their phone in the same order as `POST /auth/logout`:
+  ending any monitoring leg at that phone, signing presence out to `LOGGED_OUT`
+  (so flushing the registration of a `READY` agent does not record a false
+  `DEVICE_LOST`), and revoking the SIP session credential while flushing its
+  switch registration (#913). Established calls the agent is a party to stay
+  up, presence or credential-store failures are logged without failing the
+  response, and saving a `SUSPENDED` account again retries any failed cleanup.
+- An open event stream now ends when the credential that opened it stops being
+  valid: sign-out, password reset, suspension, API-key revocation, or the
+  session's expiry. It also rechecks its credential after subscribing and on
+  each heartbeat, so a reset made by `aicc passwd` in another process ends the
+  stream within one heartbeat. Signing out of one session leaves that
+  account's other sessions streaming, and the SPA leaves for the sign-in page
+  when a closed stream's reconnect is refused instead of looping (#914).
+- Deleting an agent identity (`DELETE /agents/{agentId}`) now removes the
+  agent's tiers and then the agent from mod_callcenter instead of leaving its
+  switch entry behind forever; the next reconnect also removes switch agents
+  the database no longer holds. Deleting or renaming an agent who is signed in
+  is refused with `409 CONFLICT`, says to sign the agent out first, and changes
+  nothing until they are signed out (by themselves or through
+  `POST /agents/{agentId}/force-logout`) (#916).
+- An agent stopped by the blocking "Set up your phone" card or the "Phone lost
+  contact with this page" card can sign out from the card instead of clearing
+  the browser's cookies by hand. A failed sign-out now leaves the phone and
+  session as they were and says so both on the card and from the user menu,
+  instead of closing silently or latching the phone bridge; it can be retried.
+  The cards still cannot be dismissed with Escape or an outside click, and the
+  lost-contact card opens with focus on Reload so Enter reconnects rather than
+  signing out (#927).
+- An API key acting for an agent whose account is `SUSPENDED` can no longer
+  issue that agent a phone credential (`POST /agent/sip-session`) or sign them
+  in (`POST /agent/login`); both answer 403 `USER_SUSPENDED` and write nothing.
+  The refusal is in the issuing services, so it also closes the browser-session
+  race where a suspension commits between authentication and issuance. Reading
+  state, `POST /agent/logout` and `DELETE /agent/sip-session` remain available
+  to the key for cleanup, setting the account back to `ACTIVE` lets the same
+  key through again, and an unreadable account status is answered 503
+  `STORAGE_DOWN` rather than treated as active (#929).
+
+### Docs and CI
+
+- The end-to-end suite has a case for a callee who says 「喂」 over the opening
+  on an engine that cuts by itself (`make e2e-greeting-cut`, run in CI): five
+  AI outbound calls with the application on `gateway` and `aicc-mockprovider`
+  in its new VAD mode (`-vad`), which hears the uplink by level, cancels the
+  turn being made and answers each utterance with a scripted transcript and
+  reply. The mock now speaks PCM16 at the rate a session declares for
+  `audio/pcm` output, and ends a cancelled turn with `response.done`
+  `cancelled`. A `response.create` that finds a turn in flight, also in the
+  default timer mode the load harness runs, is now answered with the error
+  `conversation_already_has_active_response` instead of being dropped, so
+  load runs from before this change are not fully comparable with later ones
+  (#596; thanks @sanketpatel32).
+- Agent instructions have one home: `AGENTS.md` and `web/AGENTS.md` hold the
+  rules every coding agent follows, and `CLAUDE.md` and `web/CLAUDE.md` import
+  them and keep only what applies to Claude Code alone. `AGENTS.md` is under
+  24 KB, so an agent that reads only the start of the file gets all of it: the
+  flow and live-debugging rules are a line each that names the design document
+  holding the detail. `CONTRIBUTING.md` says where a rule goes (#891).
+- Design documents 01 and 02 no longer carry statements the code had left
+  behind: a command list called complete, the `default` dialplan context, PCM16
+  frames from the RTP session, "two clients", the `VoiceSession` sketch and the
+  first plan of the long-call policy (#891).
+
 ## v0.9.8 - 2026-12-12
 
 ### Security
