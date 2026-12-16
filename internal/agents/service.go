@@ -301,10 +301,9 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		return before, err
 	}
 	// Hold this agent's transition from the locked sign-in through the mirror:
-	// a concurrent Roster may overwrite live presence from the still-LOGGED_OUT
-	// database row, and a delete or rename must still see the sign-in in flight;
-	// once the mirror returns, clearing it lets a later logout and delete remove
-	// the agent without a delayed add landing afterwards.
+	// a delete or rename must still see the sign-in in flight; once the mirror
+	// returns, clearing it lets a later logout and delete remove the agent
+	// without a delayed add landing afterwards.
 	s.transitioning[agentID] = struct{}{}
 	// The switch already told us about this phone, either through a live
 	// registration event or through the reconciliation on connect. Without
@@ -922,7 +921,6 @@ func (s *Service) Presence(agentID uuid.UUID) Presence {
 	return *s.presenceLocked(agentID)
 }
 
-// Roster returns every agent with presence and derived availability resolved.
 // CreateAgent gives a user an agent identity: a callcenter name the switch
 // knows them by, and the phone they are bound to.
 func (s *Service) CreateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig, error) {
@@ -1141,6 +1139,14 @@ func (s *Service) mirrorConfig(ctx context.Context, agentID uuid.UUID) {
 	s.mirrorRegistration(profile, p)
 }
 
+// Roster returns every agent with presence and derived availability resolved.
+//
+// Live presence is authoritative between writes, like every other read: a
+// transition applies in memory before it persists, so copying a stored row
+// back over memory would undo a sign-in or a READY still being written. The
+// row therefore supplies only agents whose presence memory does not hold, and
+// the read never inserts into memory: a roster overlapping a delete must not
+// resurrect the deleted agent.
 func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
@@ -1150,25 +1156,56 @@ func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range rows {
-		p := s.presenceLocked(rows[i].AgentID)
-		// The database row is the durable truth; live memory carries the
-		// observed facts the database never stores.
-		p.State, p.Reason, p.ExtensionNumber = rows[i].State, rows[i].Reason, rows[i].Extension
+		row := &rows[i]
+		// presenceLocked creates a zero-value placeholder on reads, so an
+		// entry being present does not mean memory knows the agent's state.
+		live, inMemory := s.live[row.AgentID]
+		var p Presence
+		if inMemory && live.State != "" {
+			p = *live
+			row.State = p.CurrentState()
+			row.Reason = p.Reason
+			row.Extension = p.ExtensionNumber
+			row.EnteredAt = p.EnteredAt
+			row.WrapUpCallID = copyUUID(p.WrapUpCallID)
+		} else {
+			p = Presence{
+				State: row.State, Reason: row.Reason,
+				ExtensionNumber: row.Extension, EnteredAt: row.EnteredAt,
+				WrapUpCallID: copyUUID(row.WrapUpCallID),
+			}
+			p.State = p.CurrentState()
+			row.State = p.State
+			row.WrapUpCallID = p.WrapUpCallID
+			if inMemory {
+				// A placeholder may still carry observed call facts.
+				p.IsOnCall, p.CurrentCallID = live.IsOnCall, live.CurrentCallID
+			}
+		}
 		if dev, ok := s.devices[p.ExtensionNumber]; ok {
 			p.IsRegistered, p.IsDeviceInService = dev.isRegistered, dev.isInService
 		}
-		rows[i].Availability = p.Availability()
-		rows[i].IsOnCall = p.IsOnCall
+		row.Availability = p.Availability()
+		row.IsOnCall = p.IsOnCall
 		if p.IsOnCall && p.CurrentCallID != nil {
 			id := *p.CurrentCallID
-			rows[i].CurrentCallID = &id
+			row.CurrentCallID = &id
 		}
 		// The phone is the one bound to the agent, signed in or not: the row
 		// answers the same question as every other surface, and the stream
 		// tells a supervisor about a signed-out agent's phone too.
-		rows[i].IsRegistered = s.devices[rows[i].DefaultExtensionNumber].isRegistered
+		row.IsRegistered = s.devices[row.DefaultExtensionNumber].isRegistered
 	}
 	return rows, nil
+}
+
+// copyUUID copies a UUID pointer so a returned row cannot alias presence memory.
+func copyUUID(id *uuid.UUID) *uuid.UUID {
+	if id == nil {
+		return nil
+	}
+	v := *id
+	return &v
 }
 
 // Restore loads persisted presence at startup so a restart does not sign

@@ -15,13 +15,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// hookedStore lets a test pause inside a store write or after a roster read,
-// which is how the sign-in and reconnect races are made deterministic.
+// hookedStore lets a test pause inside a store write or before or after a
+// roster read, which is how the sign-in and reconnect races are made
+// deterministic.
 type hookedStore struct {
 	*fakeStore
 	beforeDelete func(uuid.UUID)
 	beforeUpdate func(uuid.UUID)
 	onRoster     func()
+	afterRoster  func()
 	profileHook  func(call int, p Profile) (Profile, error)
 	profileMu    sync.Mutex
 	profileCalls int
@@ -73,7 +75,11 @@ func (h *hookedStore) Roster(ctx context.Context) ([]RosterEntry, error) {
 	if h.onRoster != nil {
 		h.onRoster()
 	}
-	return h.fakeStore.Roster(ctx)
+	rows, err := h.fakeStore.Roster(ctx)
+	if h.afterRoster != nil {
+		h.afterRoster()
+	}
+	return rows, err
 }
 
 func newHookedService(t *testing.T) (*Service, *hookedStore, *fakeStore, *fakeSwitch, uuid.UUID) {
@@ -952,10 +958,9 @@ func TestALoginRollbackReleasesItsTransitionMarker(t *testing.T) {
 	}
 }
 
-// A roster poll between Login's unlock and persist overwrites live presence
-// from the still-LOGGED_OUT row; the sign-in's transition must still keep a
-// delete out until the sign-in finishes. This covers the sign-in window only:
-// the broader roster-overwrite issue is tracked in #946.
+// A roster poll between Login's unlock and persist must leave the in-flight
+// sign-in standing, and the sign-in's transition must still keep a delete out
+// until the sign-in finishes.
 func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, sw, agentID := newHookedService(t)
@@ -978,8 +983,8 @@ func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	if _, err := svc.Roster(ctx); err != nil {
 		t.Fatalf("Roster() error = %v", err)
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
-		t.Fatalf("setup: Roster did not overwrite the in-flight sign-in: %+v", svc.Presence(agentID))
+	if p := svc.Presence(agentID); p.CurrentState() != StateNotReady {
+		t.Fatalf("setup: Roster overwrote the in-flight sign-in: %+v", p)
 	}
 	if err := svc.DeleteAgent(ctx, agentID); !errors.Is(err, ErrAgentChanging) {
 		t.Errorf("DeleteAgent() during Login error = %v, want ErrAgentChanging", err)
