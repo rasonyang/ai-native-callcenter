@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 // Channels that predate this process.
@@ -441,7 +442,20 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	// Creation, then answer, for every channel; a bridge needs both of its
 	// legs on the books, so those come last.
 	for _, d := range adopted {
-		c.replay(ctx, d.event("CHANNEL_CREATE", d.createdAt(), nil))
+		extra := map[string]string{}
+		if d.variable(VarPlacedBy) == PlacedByDialAI {
+			// The AI outbound leg carries no call-type stamp (the dialplan
+			// forwards that to the bot as an agent's own call), and after its
+			// transfer to a queue the switch's destination names the queue
+			// extension. Rebuild the create the platform saw: outbound, typed
+			// OUTBOUND, with the number DialAI dialled.
+			extra["Call-Direction"] = "outbound"
+			extra["variable_aicc_call_type"] = string(events.CallTypeOutbound)
+			if to := d.variable(VarPlacedTo); to != "" {
+				extra["Caller-Destination-Number"] = to
+			}
+		}
+		c.replay(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
 		if d.isAnswered() {
 			at := d.micros("Caller-Channel-Answered-Time")
 			if at.IsZero() {

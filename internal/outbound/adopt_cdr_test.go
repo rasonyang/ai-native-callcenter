@@ -5,9 +5,11 @@ package outbound
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,6 +113,135 @@ func TestAReapedBotCallStillGetsItsCDR(t *testing.T) {
 			}
 			if len(cdr.Legs) != 1 || cdr.Legs[0].Kind != "BOT" || cdr.Legs[0].DurationSec <= 0 {
 				t.Errorf("legs = %+v, want the bot's leg with its duration", cdr.Legs)
+			}
+		})
+	}
+}
+
+// cdrQueues serves one queue to the waiting-line reconcile.
+type cdrQueues struct{ q telephony.QueueSummary }
+
+func (c cdrQueues) QueueByName(_ context.Context, name string) (telephony.QueueSummary, bool) {
+	if name == c.q.Name {
+		return c.q, true
+	}
+	return telephony.QueueSummary{}, false
+}
+
+func (c cdrQueues) Queues(context.Context) ([]telephony.QueueSummary, error) {
+	return []telephony.QueueSummary{c.q}, nil
+}
+
+// cdrQueueCommander answers the queue-member listing and uuid_getvar for a
+// queued caller, and everything else from the switch.
+type cdrQueueCommander struct {
+	sw      *liveSwitch
+	members string
+	vars    map[string]string
+}
+
+func (c *cdrQueueCommander) API(cmd string) (string, error) {
+	if strings.HasPrefix(cmd, "callcenter_config queue list members ") {
+		return c.members, nil
+	}
+	if after, ok := strings.CutPrefix(cmd, "uuid_getvar "); ok {
+		fields := strings.Fields(after)
+		if len(fields) == 2 {
+			if v, ok := c.vars[fields[1]]; ok {
+				return v, nil
+			}
+		}
+		return "_undef_", nil
+	}
+	return c.sw.API(cmd)
+}
+
+func (c *cdrQueueCommander) BgAPI(cmd string) (string, error) { return c.sw.BgAPI(cmd) }
+func (c *cdrQueueCommander) IsUp() bool                       { return c.sw.IsUp() }
+
+// An AI outbound call handed to a queue and adopted after a restart must keep
+// the type and the two numbers its live call recorded: OUTBOUND, from the DID
+// to the dialled customer number. A transfer to the queue rewrote the leg's
+// destination to the queue extension, and a customer still queued had no call
+// type stamped on the channel to read.
+func TestAnAdoptedHandedOverAICallKeepsItsCDRTypeAndNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		queued bool
+	}{
+		{name: "bridged to an agent"},
+		{name: "waiting in the queue", queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRecoveryRig(t)
+			book := &cdrBook{}
+			assembler := telephony.NewCDRAssembler(book, nil, nil,
+				slog.New(slog.NewTextHandler(io.Discard, nil)))
+			call := uuid.Must(uuid.NewV7())
+			cust := uuid.Must(uuid.NewV7())
+			agent := uuid.Must(uuid.NewV7())
+			vars := aiVars(call, "95099", "en", "13800000014")
+			vars["aicc_dest"] = "7000"
+			vars["aicc_bot_sec"] = "10"
+
+			if tc.queued {
+				queueID := uuid.Must(uuid.NewV7())
+				joined := t0.Add(-90 * time.Second)
+				started := joined.Add(-19 * time.Second)
+				members := "queue|instance_id|uuid|session_uuid|cid_number|cid_name|system_epoch|joined_epoch|rejoined_epoch|bridge_epoch|abandoned_epoch|base_score|skill_score|serving_agent|serving_system|state|score\n" +
+					fmt.Sprintf("support-en|single_box|%s|%s|%s|caller|%d|%d|0|0|0|0|0|agent-wei|single_box|Waiting|50\n+OK\n",
+						uuid.Must(uuid.NewV7()), cust.String(), "18688886669", started.Unix(), joined.Unix())
+				wcmd := &cdrQueueCommander{sw: rig.sw, members: members, vars: map[string]string{
+					"aicc_call_id":   call.String(),
+					"aicc_language":  "en",
+					"aicc_did":       "95099",
+					"aicc_placed_by": telephony.PlacedByDialAI,
+					"aicc_placed_to": "13800000014",
+					"aicc_bot_sec":   "10",
+				}}
+				coord := telephony.NewCoordinator(rig.registry, telephony.NewAdapter(wcmd, "aicc.test"), noAgentsAtAll{}, rig.pub)
+				coord.AttachQueues(cdrQueues{q: telephony.QueueSummary{
+					ID: queueID, Name: "support-en", DisplayName: "Support", SLAThresholdSec: 20,
+				}})
+				coord.AttachCDR(assembler)
+				rig.coord = coord
+				rig.sw.add(t0, chanSpec{id: cust, callState: "ACTIVE", answered: true,
+					application: "callcenter", age: 100 * time.Second, vars: vars})
+				coord.ReconcileWaiting(context.Background())
+				rig.reconcile(t)
+			} else {
+				rig.coord.AttachCDR(assembler)
+				rig.sw.add(t0, chanSpec{id: cust, callState: "ACTIVE", answered: true,
+					application: "bridge", age: 90 * time.Second, peer: agent.String(), vars: vars})
+				rig.sw.add(t0, chanSpec{id: agent, callState: "ACTIVE", answered: true,
+					application: "bridge", age: 85 * time.Second, peer: cust.String(),
+					vars: map[string]string{
+						"aicc_call_id": call.String(), "aicc_extension": "1007", "aicc_dest": "1007",
+					}})
+				rig.reconcile(t)
+			}
+
+			end := t0.Add(95 * time.Second)
+			if tc.queued {
+				rig.hangup(t, cust.String(), "NORMAL_CLEARING", end)
+			} else {
+				rig.hangup(t, agent.String(), "NORMAL_CLEARING", end)
+				rig.hangup(t, cust.String(), "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+			}
+
+			deadline := time.Now().Add(2 * time.Second)
+			for len(book.all()) == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(30 * time.Millisecond) // a second row would show up by now
+			got := book.all()
+			if len(got) != 1 {
+				t.Fatalf("%d CDRs written, want exactly 1", len(got))
+			}
+			cdr := got[0]
+			if cdr.CallType != "OUTBOUND" || cdr.FromNumber != "95099" || cdr.ToNumber != "13800000014" {
+				t.Errorf("cdr = callType %q from %q to %q, want OUTBOUND from 95099 to 13800000014",
+					cdr.CallType, cdr.FromNumber, cdr.ToNumber)
 			}
 		})
 	}

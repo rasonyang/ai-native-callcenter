@@ -380,10 +380,22 @@ func (c *Coordinator) adoptQueuedCaller(ctx context.Context, member QueueMember)
 
 	// Stamped at creation and immutable ever after, so it is read rather than
 	// assumed. Only a call that says otherwise is anything but inbound: a
-	// number reaching a queue arrived from outside.
+	// number reaching a queue arrived from outside. The AI outbound leg is
+	// never stamped with aicc_call_type — the dialplan forwards that to the bot
+	// as an agent's own call — but its place stamp says DialAI placed it.
+	hint, _ := c.adapter.ChannelVariable(member.ChannelID, "aicc_call_type")
+	placedBy, _ := c.adapter.ChannelVariable(member.ChannelID, VarPlacedBy)
 	callType := events.CallTypeInbound
-	if hint, _ := c.adapter.ChannelVariable(member.ChannelID, "aicc_call_type"); hint != "" {
+	if hint != "" {
 		callType = events.CallType(hint)
+	} else if placedBy == PlacedByDialAI {
+		callType = events.CallTypeOutbound
+	}
+	number := member.Number
+	if placedBy == PlacedByDialAI {
+		if to, _ := c.adapter.ChannelVariable(member.ChannelID, VarPlacedTo); to != "" {
+			number = to
+		}
 	}
 	language, _ := c.adapter.ChannelVariable(member.ChannelID, "aicc_language")
 
@@ -425,7 +437,7 @@ func (c *Coordinator) adoptQueuedCaller(ctx context.Context, member QueueMember)
 
 	_ = c.registry.Do(parsed, func(call *Call) {
 		call.Bot.Merge(bot)
-		party := call.AddParty(member.ChannelID, member.Number, startedAt)
+		party := call.AddParty(member.ChannelID, number, startedAt)
 		// They answered long before this: a caller cannot be held in a queue
 		// without having been. That is a billing fact and it is all this
 		// restores — a caller waiting in a queue is talking to nobody, so the

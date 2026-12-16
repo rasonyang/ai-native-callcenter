@@ -372,3 +372,77 @@ func TestAdoptingIsIdempotent(t *testing.T) {
 		t.Errorf("the caller's leg was added %d times", len(snap.Parties))
 	}
 }
+
+// A queued caller adopted after a restart is typed from what the channel was
+// stamped with when the platform placed it. The AI outbound leg is never given
+// aicc_call_type — the dialplan forwards that to the bot as an agent's own call
+// — but its place stamp says DialAI: it is OUTBOUND, its originator number is
+// the dialled number, and the call's DID is the number it went out from. A
+// caller with no stamp stays INBOUND as before.
+func TestAQueuedCallerAdoptedAfterARestartKeepsItsOutboundType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		vars     map[string]string
+		wantType events.CallType
+		wantFrom string
+	}{
+		{
+			name: "an AI outbound customer",
+			vars: map[string]string{
+				"aicc_placed_by": PlacedByDialAI,
+				"aicc_placed_to": "13800000014",
+				"aicc_did":       "95099",
+			},
+			wantType: events.CallTypeOutbound,
+			wantFrom: "13800000014",
+		},
+		{
+			name:     "an inbound caller",
+			vars:     map[string]string{"aicc_did": "95001"},
+			wantType: events.CallTypeInbound,
+			wantFrom: "18688886669",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			joined := time.Now().Add(-90 * time.Second).Truncate(time.Second).UTC()
+			callID := uuid.Must(uuid.NewV7())
+			channelVars := map[string]string{
+				"aicc_call_id":  callID.String(),
+				"aicc_language": "en",
+			}
+			for k, v := range tc.vars {
+				channelVars[k] = v
+			}
+			c, _ := reconcileFixture(t, channelSaying(channelVars, map[string][]string{
+				// The queue member's own number is the switch's view, not the
+				// number the platform stamped as dialled.
+				"support-en": {memberRow("support-en", "caller-1", "18688886669", joined, "Waiting")},
+			}))
+
+			c.ReconcileWaiting(context.Background())
+
+			snap, err := c.registry.Snapshot(callID)
+			if err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			if snap.CallType != tc.wantType {
+				t.Errorf("callType = %q, want %s", snap.CallType, tc.wantType)
+			}
+			if snap.Bot.DID != tc.vars["aicc_did"] {
+				t.Errorf("bot DID = %q, want %q", snap.Bot.DID, tc.vars["aicc_did"])
+			}
+			if len(snap.Parties) != 1 {
+				t.Fatalf("adopted %d parties, want 1: %+v", len(snap.Parties), snap.Parties)
+			}
+			if got := snap.Parties[0].Number; got != tc.wantFrom {
+				t.Errorf("originator number = %q, want %q", got, tc.wantFrom)
+			}
+			waiting := c.AllWaitingCalls()
+			if len(waiting) != 1 || waiting[0].CallType != tc.wantType || waiting[0].FromNumber != tc.wantFrom {
+				t.Errorf("waiting entry = %+v, want callType %s from %q", waiting, tc.wantType, tc.wantFrom)
+			}
+		})
+	}
+}
