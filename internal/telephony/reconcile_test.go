@@ -4,12 +4,15 @@ package telephony
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -89,5 +92,238 @@ func TestAYoungLegListedAsDownIsStillRead(t *testing.T) {
 	}
 	if len(live) != 1 || live[0].CallID != callID || live[0].PlacedBy != PlacedByDialAI {
 		t.Fatalf("live = %+v, want the DOWN leg read and reported", live)
+	}
+}
+
+// adoptDumps runs one adoption pass over the channels the switch holds, with
+// every row in the given application state and every dump returned by id.
+func adoptDumps(t *testing.T, application string, dumps ...map[string]string) (*Registry, []LiveChannel) {
+	t.Helper()
+	var rows []string
+	byID := make(map[string]string, len(dumps))
+	for _, d := range dumps {
+		id := d["Unique-ID"]
+		rows = append(rows, `{"uuid":"`+id+`","callstate":"ACTIVE","application":"`+application+`","created_epoch":"1760000000"}`)
+		byID[id] = jsonOf(t, d)
+	}
+	listing := fmt.Sprintf(`{"row_count":%d,"rows":[%s]}`, len(rows), strings.Join(rows, ","))
+	cmd := &fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+		switch {
+		case cmd == "show channels as json":
+			return listing, nil
+		case strings.HasPrefix(cmd, "uuid_dump "):
+			if payload, ok := byID[strings.Fields(cmd)[1]]; ok {
+				return payload, nil
+			}
+			return "-ERR No such channel!", nil
+		}
+		return "", nil
+	}}
+	registry := NewRegistry(nullPublisher{})
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{})
+	live, err := c.AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registry, live
+}
+
+func originatorOf(t *testing.T, snap Snapshot) *PartySnapshot {
+	t.Helper()
+	for i := range snap.Parties {
+		if snap.Parties[i].Role == RoleOriginator {
+			return &snap.Parties[i]
+		}
+	}
+	t.Fatalf("snapshot has no originator: %+v", snap.Parties)
+	return nil
+}
+
+// An AI outbound leg that has been transferred to a queue still says what
+// placed it and what it dialled, but its current destination is the queue
+// extension. Replaying it after a restart must produce the call the live path
+// recorded: OUTBOUND, with the dialled number as the customer party's number.
+func TestAnAdoptedAILegAfterTransferKeepsItsTypeAndCustomerNumber(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		withAgent bool
+	}{
+		{"bridged to an agent", true},
+		{"waiting in the queue", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			callID := uuid.Must(uuid.NewV7())
+			custID := uuid.Must(uuid.NewV7()).String()
+			cust := map[string]string{
+				"Unique-ID":                 custID,
+				"Call-Direction":            "outbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                "95099",
+				"Caller-Caller-ID-Number":   "13800000014",
+				"Caller-Destination-Number": "7000",
+				"Answer-State":              "answered",
+				"variable_aicc_call_id":     callID.String(),
+				"variable_aicc_did":         "95099",
+				"variable_aicc_language":    "en",
+				"variable_aicc_placed_by":   PlacedByDialAI,
+				"variable_aicc_placed_to":   "13800000014",
+			}
+			dumps := []map[string]string{cust}
+			application := "callcenter"
+			if tc.withAgent {
+				application = "bridge"
+				agentID := uuid.Must(uuid.NewV7()).String()
+				cust["Other-Leg-Unique-ID"] = agentID
+				dumps = append(dumps, map[string]string{
+					"Unique-ID":                 agentID,
+					"Call-Direction":            "outbound",
+					"Caller-Context":            "aicc",
+					"Caller-ANI":                "13800000014",
+					"Caller-Destination-Number": "1007",
+					"Answer-State":              "answered",
+					"Other-Leg-Unique-ID":       custID,
+					"variable_aicc_call_id":     callID.String(),
+					"variable_dialed_user":      "1007",
+				})
+			}
+
+			registry, live := adoptDumps(t, application, dumps...)
+			if len(live) != len(dumps) {
+				t.Fatalf("adopted %d channels, want %d", len(live), len(dumps))
+			}
+			snap, err := registry.Snapshot(callID)
+			if err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			if snap.CallType != events.CallTypeOutbound {
+				t.Errorf("callType = %q, want OUTBOUND", snap.CallType)
+			}
+			if got := originatorOf(t, snap).Number; got != "13800000014" {
+				t.Errorf("customer party number = %q, want the dialled number 13800000014", got)
+			}
+		})
+	}
+}
+
+// The adoption override is scoped to an AI outbound leg: the same leg before
+// its transfer and an agent's click-to-dial are adopted unchanged.
+func TestAdoptionLeavesOtherLegsAsTheyWere(t *testing.T) {
+	t.Parallel()
+	t.Run("an AI leg before its transfer", func(t *testing.T) {
+		t.Parallel()
+		callID := uuid.Must(uuid.NewV7())
+		registry, _ := adoptDumps(t, "bridge", map[string]string{
+			"Unique-ID":                 uuid.Must(uuid.NewV7()).String(),
+			"Call-Direction":            "outbound",
+			"Caller-Context":            "default",
+			"Caller-ANI":                "95099",
+			"Caller-Caller-ID-Number":   "95099",
+			"Caller-Destination-Number": "13800000014",
+			"Answer-State":              "answered",
+			"variable_aicc_call_id":     callID.String(),
+			"variable_aicc_did":         "95099",
+			"variable_aicc_language":    "en",
+			"variable_aicc_placed_by":   PlacedByDialAI,
+			"variable_aicc_placed_to":   "13800000014",
+		})
+		snap, err := registry.Snapshot(callID)
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		if snap.CallType != events.CallTypeOutbound {
+			t.Errorf("callType = %q, want OUTBOUND", snap.CallType)
+		}
+		if got := originatorOf(t, snap).Number; got != "13800000014" {
+			t.Errorf("customer party number = %q, want 13800000014", got)
+		}
+	})
+
+	t.Run("an agent's click-to-dial", func(t *testing.T) {
+		t.Parallel()
+		callID := uuid.Must(uuid.NewV7())
+		registry, _ := adoptDumps(t, "bridge", map[string]string{
+			"Unique-ID":                 uuid.Must(uuid.NewV7()).String(),
+			"Call-Direction":            "outbound",
+			"Caller-Context":            "aicc",
+			"Caller-ANI":                "13800000014",
+			"Caller-Destination-Number": "6p2g7hjk",
+			"Answer-State":              "answered",
+			"variable_dialed_user":      "1007",
+			"variable_aicc_extension":   "1007",
+			"variable_aicc_call_id":     callID.String(),
+			"variable_aicc_call_type":   string(events.CallTypeInternal),
+			"variable_aicc_placed_by":   PlacedByDial,
+		})
+		snap, err := registry.Snapshot(callID)
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		if snap.CallType != events.CallTypeInternal {
+			t.Errorf("callType = %q, want INTERNAL as stamped by click-to-dial", snap.CallType)
+		}
+		if got := originatorOf(t, snap).Number; got != "1007" {
+			t.Errorf("agent party number = %q, want 1007", got)
+		}
+	})
+}
+
+// The number adoption records must be the number a live call records. A live
+// AI outbound create carries the dialled number as its destination; after the
+// transfer the dump has the queue extension there instead.
+func TestAnAdoptedAILegRecordsTheSameNumberAsALiveCall(t *testing.T) {
+	t.Parallel()
+	callID := uuid.Must(uuid.NewV7())
+	const dialled = "13800000014"
+
+	liveRegistry := NewRegistry(nullPublisher{})
+	t.Cleanup(liveRegistry.Shutdown)
+	live := NewCoordinator(liveRegistry, nil, noAgents{}, nullPublisher{})
+	live.Handle(t.Context(), raw("CHANNEL_CREATE", "live-ai-leg", "outbound", map[string]string{
+		"Caller-ANI":                "95099",
+		"Caller-Caller-ID-Number":   "95099",
+		"Caller-Destination-Number": dialled,
+		"Caller-Context":            "default",
+		"variable_aicc_call_id":     callID.String(),
+		"variable_aicc_did":         "95099",
+		"variable_aicc_language":    "en",
+		"variable_aicc_placed_by":   PlacedByDialAI,
+		"variable_aicc_placed_to":   dialled,
+	}))
+
+	adoptedRegistry, _ := adoptDumps(t, "bridge", map[string]string{
+		"Unique-ID":                 uuid.Must(uuid.NewV7()).String(),
+		"Call-Direction":            "outbound",
+		"Caller-Context":            "aicc",
+		"Caller-ANI":                "95099",
+		"Caller-Destination-Number": "7000",
+		"Answer-State":              "answered",
+		"variable_aicc_call_id":     callID.String(),
+		"variable_aicc_did":         "95099",
+		"variable_aicc_language":    "en",
+		"variable_aicc_placed_by":   PlacedByDialAI,
+		"variable_aicc_placed_to":   dialled,
+	})
+
+	liveSnap, err := liveRegistry.Snapshot(callID)
+	if err != nil {
+		t.Fatalf("live snapshot: %v", err)
+	}
+	adoptedSnap, err := adoptedRegistry.Snapshot(callID)
+	if err != nil {
+		t.Fatalf("adopted snapshot: %v", err)
+	}
+	liveNumber := originatorOf(t, liveSnap).Number
+	adoptedNumber := originatorOf(t, adoptedSnap).Number
+	if liveNumber != dialled {
+		t.Fatalf("the live call recorded %q, want %q", liveNumber, dialled)
+	}
+	if adoptedNumber != liveNumber {
+		t.Errorf("adopted number = %q, live recorded %q", adoptedNumber, liveNumber)
+	}
+	if adoptedSnap.CallType != liveSnap.CallType {
+		t.Errorf("adopted callType = %q, live recorded %q", adoptedSnap.CallType, liveSnap.CallType)
 	}
 }
