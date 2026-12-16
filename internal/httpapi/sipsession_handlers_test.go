@@ -279,7 +279,7 @@ func TestGetMeReportsTheDeviceTheSwitchHolds(t *testing.T) {
 	ac := agentWithSession(time.Now().Add(time.Hour))
 
 	t.Run("registered", func(t *testing.T) {
-		s := &Server{agents: registeredAgentPhone{}}
+		s := &Server{agents: registeredAgentPhone{}, agentDir: staffedAgent{}}
 		got := getMe(t, s, ac)
 		if !got.IsDeviceRegistered {
 			t.Error("isDeviceRegistered = false for a phone the switch holds")
@@ -290,7 +290,7 @@ func TestGetMeReportsTheDeviceTheSwitchHolds(t *testing.T) {
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		s := &Server{agents: stubAgents{}}
+		s := &Server{agents: stubAgents{}, agentDir: staffedAgent{}}
 		got := getMe(t, s, ac)
 		if got.IsDeviceRegistered {
 			t.Error("isDeviceRegistered = true for a phone the switch has never seen")
@@ -301,7 +301,7 @@ func TestGetMeReportsTheDeviceTheSwitchHolds(t *testing.T) {
 	})
 
 	t.Run("not an agent", func(t *testing.T) {
-		s := &Server{agents: registeredAgentPhone{}}
+		s := &Server{agents: registeredAgentPhone{}, agentDir: staffedAgent{}}
 		supervisor := AuthContext{
 			Kind: SubjectUser, SubjectID: uuid.Must(uuid.NewV7()), SubjectName: "priya",
 			scopes: grantedScopes(auth.RoleSupervisor),
@@ -368,7 +368,7 @@ func TestGetMeReportsThePhoneBeforeTheAgentSignsIn(t *testing.T) {
 	t.Parallel()
 	ac := agentWithSession(time.Now().Add(time.Hour))
 	book := &phoneBook{registered: map[string]bool{"1001": true}}
-	s := &Server{agents: book}
+	s := &Server{agents: book, agentDir: staffedAgent{}}
 
 	got := getMe(t, s, ac)
 	if !got.IsDeviceRegistered || got.DeviceAccount == nil || *got.DeviceAccount != "1001" {

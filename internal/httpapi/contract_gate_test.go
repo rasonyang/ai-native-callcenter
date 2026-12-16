@@ -1711,8 +1711,10 @@ type openAPIOperation struct {
 
 type openAPISchema struct {
 	Ref                  string                   `json:"$ref"`
+	Type                 json.RawMessage          `json:"type"`
 	Properties           map[string]openAPISchema `json:"properties"`
 	Items                *openAPISchema           `json:"items"`
+	OneOf                []openAPISchema          `json:"oneOf"`
 	AdditionalProperties json.RawMessage          `json:"additionalProperties"`
 }
 
@@ -1773,6 +1775,16 @@ func checkSchemaValue(t *testing.T, spec openAPISpec, value any, schema openAPIS
 
 	switch v := value.(type) {
 	case map[string]any:
+		if len(schema.OneOf) > 0 {
+			for _, branch := range schema.OneOf {
+				// A null branch is a type declaration, not a schema with properties.
+				if strings.TrimSpace(string(branch.Type)) == `"null"` {
+					continue
+				}
+				checkSchemaValue(t, spec, v, branch, path, violations)
+			}
+			return
+		}
 		if len(schema.AdditionalProperties) > 0 {
 			trimmed := strings.TrimSpace(string(schema.AdditionalProperties))
 			if trimmed == "true" {

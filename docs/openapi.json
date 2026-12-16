@@ -205,11 +205,11 @@
         "summary": "The signed-in identity",
         "responses": {
           "200": {
-            "description": "The current identity.",
+            "description": "Who is asking, what it may do, and the agent it acts as.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CurrentUser"
+                  "$ref": "#/components/schemas/MeResponse"
                 }
               }
             }
@@ -222,6 +222,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -9650,6 +9653,97 @@
         },
         "required": [
           "user",
+          "isDeviceRegistered",
+          "deviceAccount"
+        ]
+      },
+      "AuthSubject": {
+        "type": "object",
+        "description": "What authenticated the request: a person signed in with a browser session, or a system holding an API key.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "USER",
+              "API_KEY"
+            ],
+            "description": "USER for a browser session, API_KEY for a bearer API key."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The user id for a session, or the key id for an API key."
+          },
+          "name": {
+            "type": "string",
+            "description": "The username for a session, or the key's name for an API key."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ]
+      },
+      "MeResponse": {
+        "type": "object",
+        "description": "Who is asking, what it may do, and the agent it acts as.",
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/AuthSubject"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Identity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The signed-in account for a browser session; null for an API key, which is not a person."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The effective scopes of this request, sorted: what the account's role grants for a session, or what the key was issued with."
+          },
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The agent identity this request acts as, or null when it acts as none. A session acts as the agent bound to its account; an API key acts as the agent named in X-AICC-Agent-ID."
+          },
+          "queueIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null."
+          },
+          "isDeviceRegistered": {
+            "type": "boolean",
+            "description": "Whether the switch currently holds a registration for this subject's agent extension. False for a subject with no agent identity."
+          },
+          "deviceAccount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The extension number the switch holds a registration for, or null when it holds none."
+          }
+        },
+        "required": [
+          "subject",
+          "user",
+          "scopes",
+          "agentId",
+          "queueIds",
           "isDeviceRegistered",
           "deviceAccount"
         ]

@@ -175,6 +175,12 @@ export function fileNameOf(header: string | null): string | undefined {
   return base || undefined
 }
 
+/**
+ * The SPA signs in with a session cookie, so `/auth/me` always answers a
+ * person: an API key's answer has `user: null` and never reaches this app.
+ */
+type SessionMe = Omit<components['schemas']['MeResponse'], 'user'> & { user: Identity }
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ user: Identity }>('/auth/login', {
@@ -184,7 +190,7 @@ export const api = {
 
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
 
-  me: (signal?: AbortSignal) => request<{ user: Identity }>('/auth/me', { signal }),
+  me: (signal?: AbortSignal) => request<SessionMe>('/auth/me', { signal }),
 
   /** Stream counters and the trunks the switch holds, read never written. */
   health: () => request<components['schemas']['SystemHealth']>('/system/health'),

@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
@@ -158,11 +160,46 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isRegistered, account := s.deviceOf(r, ac)
-	writeJSON(w, http.StatusOK, loginResponse{
-		User:               ac.User,
+	scopes := ac.Scopes()
+	if scopes == nil {
+		scopes = []string{}
+	}
+	slices.Sort(scopes)
+	me := api.MeResponse{
+		Subject: api.AuthSubject{
+			Kind: api.AuthSubjectKind(ac.Kind),
+			ID:   ac.SubjectID,
+			Name: ac.SubjectName,
+		},
+		Scopes:             scopes,
+		QueueIDs:           []uuid.UUID{},
 		IsDeviceRegistered: isRegistered,
 		DeviceAccount:      account,
-	})
+	}
+	if ac.Kind == SubjectUser {
+		id := ac.User
+		me.User = &api.Identity{
+			UserID:      id.UserID,
+			Username:    id.Username,
+			DisplayName: id.DisplayName,
+			Role:        api.Role(id.Role),
+			Locale:      id.Locale,
+		}
+	}
+	if ac.IsAgent() {
+		agentID := ac.AgentID
+		me.AgentID = &agentID
+		queueIDs, err := s.agentDir.QueuesForAgent(r, agentID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "cannot resolve staffed queues", "error", err, "agentId", agentID)
+			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
+			return
+		}
+		if queueIDs != nil {
+			me.QueueIDs = queueIDs
+		}
+	}
+	writeJSON(w, http.StatusOK, me)
 }
 
 func (s *Server) GetSystemHealth(w http.ResponseWriter, _ *http.Request) {
