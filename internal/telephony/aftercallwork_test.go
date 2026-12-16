@@ -298,6 +298,7 @@ func directDial(t *testing.T, c *Coordinator) (callerChan, calleeChan string) {
 	ctx := t.Context()
 	callerChan, calleeChan = "caller-chan", "callee-chan"
 	callerVars := map[string]string{
+		"variable_aicc_extension":   otherExtension,
 		"Caller-Caller-ID-Number":   otherExtension,
 		"Caller-Destination-Number": agentExtension,
 		"Caller-Context":            "aicc",
@@ -503,6 +504,7 @@ func TestAnAdoptedCallOwesAfterCallWorkByItsType(t *testing.T) {
 				"Call-Direction": "inbound", "Answer-State": "answered",
 				"Caller-Caller-ID-Number": otherExtension, "Caller-Destination-Number": agentExtension,
 				"Caller-Context":               "aicc",
+				"variable_aicc_extension":      otherExtension,
 				"variable_aicc_parent_channel": callerID,
 				"variable_aicc_call_type":      string(events.CallTypeInternal),
 				"Other-Leg-Unique-ID":          calleeID,
