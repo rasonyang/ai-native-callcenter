@@ -1898,7 +1898,7 @@ type Campaign struct {
 	// RetryPolicy What happens to a contact after an attempt ends without settling it. Two budgets are counted separately: maxAttempts is how many times the customer's phone may be rung; maxSystemRetries is how many times our own or the network's failures are retried, and those never use up maxAttempts.
 	RetryPolicy CampaignRetryPolicy `json:"retryPolicy"`
 
-	// RingTimeoutSec How long each attempt rings before giving up. Every call of the campaign is placed with this value, whatever AICC_OUTBOUND_RING_TIMEOUT says: that setting is only the default of a call placed without a ring timeout of its own. Always below the originator's 60-second answer window.
+	// RingTimeoutSec How long each attempt rings before giving up. Every call of the campaign is placed with this value, whatever AICC_OUTBOUND_RING_TIMEOUT says: that setting is only the default of a call placed without a ring timeout of its own. Always below the originator's 60-second answer window. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier.
 	RingTimeoutSec int `json:"ringTimeoutSec"`
 
 	// StartedAt Absent while DRAFT.
@@ -2225,7 +2225,7 @@ type CampaignPatch struct {
 	// RetryPolicy A retry policy as a client writes it. The object sent is the whole policy: a field left out takes its default (never the stored value), and an interval left out of intervalSec takes its default. The default retries every retryable outcome but MACHINE_ANSWERED: a call the platform marked as answered by a machine is dialled again only when retryOutcomes names it, because that call was billed and a redial is billed again (CampaignRetryOutcome).
 	RetryPolicy *CampaignRetryPolicyWrite `json:"retryPolicy,omitempty"`
 
-	// RingTimeoutSec At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value.
+	// RingTimeoutSec At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier.
 	RingTimeoutSec *int `json:"ringTimeoutSec,omitempty"`
 
 	// TimeZone IANA name, for example Asia/Shanghai or America/New_York.
@@ -2317,7 +2317,7 @@ type CampaignWrite struct {
 	// RetryPolicy Omitted: the default policy, which GET /campaigns/settings states.
 	RetryPolicy *CampaignRetryPolicyWrite `json:"retryPolicy,omitempty"`
 
-	// RingTimeoutSec Defaults to 30 when omitted. At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. GET /campaigns/settings states the limits. Every call of the campaign rings for this value; AICC_OUTBOUND_RING_TIMEOUT does not apply to it.
+	// RingTimeoutSec Defaults to 30 when omitted. At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. GET /campaigns/settings states the limits. Every call of the campaign rings for this value; AICC_OUTBOUND_RING_TIMEOUT does not apply to it. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier.
 	RingTimeoutSec *int `json:"ringTimeoutSec,omitempty"`
 
 	// TimeZone IANA name, for example Asia/Shanghai or America/New_York.

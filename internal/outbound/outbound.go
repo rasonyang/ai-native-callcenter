@@ -285,7 +285,9 @@ func (s *Service) ringTimeout(requested time.Duration) (time.Duration, error) {
 }
 
 // ringTimeoutSec is the ring timeout in whole seconds, rounded up: the
-// originate_timeout the leg is sent with, and what the placement logs.
+// originate_timeout the leg is sent with, and what the placement logs. The
+// value is an upper bound: originate_timeout is checked once a second, so the
+// leg may stop ringing up to one second earlier.
 func ringTimeoutSec(d time.Duration) int {
 	return int((d + time.Second - 1) / time.Second)
 }

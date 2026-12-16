@@ -158,6 +158,8 @@ Rules:
    The campaign's value always applies: `AICC_OUTBOUND_RING_TIMEOUT` is only the default of a call
    placed without a ring timeout of its own (a single AI call, a click-to-dial), and the dialer
    always sends one. The `ai outbound placed` log line carries the value sent (`ringTimeoutSec`).
+   The timeout is an upper bound: `originate_timeout` is evaluated on a one-second tick, so a leg
+   may stop ringing up to one second earlier.
 3. **The bridge carries the campaign.** `X-AICC-Campaign-ID` and `X-AICC-Attempt-ID` go alongside
    the existing `X-AICC-*` headers, so the orchestrator knows it is a campaign call (§10) and the
    CDR carries the campaign.

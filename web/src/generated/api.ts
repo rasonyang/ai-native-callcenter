@@ -3824,7 +3824,7 @@ export interface components {
             defaultCountryCode?: string;
             /** @description This campaign's share of the deployment's concurrent calls. */
             maxConcurrent: number;
-            /** @description How long each attempt rings before giving up. Every call of the campaign is placed with this value, whatever AICC_OUTBOUND_RING_TIMEOUT says: that setting is only the default of a call placed without a ring timeout of its own. Always below the originator's 60-second answer window. */
+            /** @description How long each attempt rings before giving up. Every call of the campaign is placed with this value, whatever AICC_OUTBOUND_RING_TIMEOUT says: that setting is only the default of a call placed without a ring timeout of its own. Always below the originator's 60-second answer window. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier. */
             ringTimeoutSec: number;
             retryPolicy: components["schemas"]["CampaignRetryPolicy"];
             /**
@@ -3873,7 +3873,7 @@ export interface components {
              */
             maxConcurrent?: number;
             /**
-             * @description Defaults to 30 when omitted. At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. GET /campaigns/settings states the limits. Every call of the campaign rings for this value; AICC_OUTBOUND_RING_TIMEOUT does not apply to it.
+             * @description Defaults to 30 when omitted. At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. GET /campaigns/settings states the limits. Every call of the campaign rings for this value; AICC_OUTBOUND_RING_TIMEOUT does not apply to it. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier.
              * @default 30
              */
             ringTimeoutSec?: number;
@@ -3896,7 +3896,7 @@ export interface components {
             timeZone?: string;
             callingWindow?: components["schemas"]["CampaignCallingWindow"];
             maxConcurrent?: number;
-            /** @description At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value. */
+            /** @description At least 5 and strictly below the 60-second answer window, else CAMPAIGN_RING_TIMEOUT_TOO_LONG. Absent keeps the stored value. The value is an upper bound: the switch checks it once a second, so a call may stop ringing up to one second earlier. */
             ringTimeoutSec?: number;
             retryPolicy?: components["schemas"]["CampaignRetryPolicyWrite"];
             defaultCountryCode?: string | null;
