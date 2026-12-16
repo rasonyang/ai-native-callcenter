@@ -282,14 +282,17 @@ func apiFilter(in store.WebhookFilter) api.WebhookFilter {
 // reach its endpoint with any credential at all — and is all it gets.
 func apiWebhookSubscription(sub store.WebhookSubscription) api.WebhookSubscription {
 	return api.WebhookSubscription{
-		SubscriptionID: sub.SubscriptionID,
-		Name:           sub.Name,
-		URL:            sub.URL,
-		Filter:         apiFilter(sub.Filter),
-		IsEnabled:      sub.IsEnabled,
-		HasAuthToken:   sub.AuthToken != "",
-		CreatedAt:      sub.CreatedAt,
-		UpdatedAt:      sub.UpdatedAt,
+		SubscriptionID:      sub.SubscriptionID,
+		Name:                sub.Name,
+		URL:                 sub.URL,
+		Filter:              apiFilter(sub.Filter),
+		IsEnabled:           sub.IsEnabled,
+		HasAuthToken:        sub.AuthToken != "",
+		CreatedAt:           sub.CreatedAt,
+		UpdatedAt:           sub.UpdatedAt,
+		LastDeliveredAt:     sub.LastDeliveredAt,
+		FailedDeliveryCount: sub.FailedDeliveryCount,
+		LastError:           sub.LastError,
 	}
 }
 

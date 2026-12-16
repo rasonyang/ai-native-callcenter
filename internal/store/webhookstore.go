@@ -115,6 +115,11 @@ type WebhookSubscription struct {
 	IsEnabled      bool          `json:"isEnabled"`
 	CreatedAt      time.Time     `json:"createdAt"`
 	UpdatedAt      time.Time     `json:"updatedAt"`
+	// Delivery state is derived from the kept deliveries when read (design 09
+	// §15), never stored on the subscription.
+	LastDeliveredAt     *time.Time `json:"lastDeliveredAt"`
+	FailedDeliveryCount int        `json:"failedDeliveryCount"`
+	LastError           string     `json:"lastError"`
 }
 
 // WebhookDelivery is one attempt-set at telling one subscription about one
@@ -187,18 +192,17 @@ func (w *WebhookStore) Update(ctx context.Context, id uuid.UUID, in WebhookSubsc
 	if err != nil {
 		return WebhookSubscription{}, fmt.Errorf("encode filter: %w", err)
 	}
-	row, err := w.q.UpdateWebhookSubscription(ctx, queries.UpdateWebhookSubscriptionParams{
+	if _, err := w.q.UpdateWebhookSubscription(ctx, queries.UpdateWebhookSubscriptionParams{
 		SubscriptionID: id,
 		Name:           in.Name,
 		URL:            in.URL,
 		Filter:         filter,
 		IsEnabled:      in.IsEnabled,
 		AuthToken:      in.AuthToken,
-	})
-	if err != nil {
+	}); err != nil {
 		return WebhookSubscription{}, err
 	}
-	return webhookSubscriptionFrom(row)
+	return w.Get(ctx, id)
 }
 
 func (w *WebhookStore) Delete(ctx context.Context, id uuid.UUID) (bool, error) {
@@ -211,7 +215,16 @@ func (w *WebhookStore) Get(ctx context.Context, id uuid.UUID) (WebhookSubscripti
 	if err != nil {
 		return WebhookSubscription{}, err
 	}
-	return webhookSubscriptionFrom(row)
+	return webhookSubscriptionWithState(queries.WebhookSubscription{
+		SubscriptionID: row.SubscriptionID,
+		Name:           row.Name,
+		URL:            row.URL,
+		Filter:         row.Filter,
+		AuthToken:      row.AuthToken,
+		IsEnabled:      row.IsEnabled,
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
+	}, row.LastDeliveredAt, row.FailedDeliveryCount, row.LastError)
 }
 
 func (w *WebhookStore) List(ctx context.Context) ([]WebhookSubscription, error) {
@@ -221,7 +234,16 @@ func (w *WebhookStore) List(ctx context.Context) ([]WebhookSubscription, error) 
 	}
 	out := make([]WebhookSubscription, 0, len(rows))
 	for _, row := range rows {
-		sub, err := webhookSubscriptionFrom(row)
+		sub, err := webhookSubscriptionWithState(queries.WebhookSubscription{
+			SubscriptionID: row.SubscriptionID,
+			Name:           row.Name,
+			URL:            row.URL,
+			Filter:         row.Filter,
+			AuthToken:      row.AuthToken,
+			IsEnabled:      row.IsEnabled,
+			CreatedAt:      row.CreatedAt,
+			UpdatedAt:      row.UpdatedAt,
+		}, row.LastDeliveredAt, row.FailedDeliveryCount, row.LastError)
 		if err != nil {
 			return nil, err
 		}
@@ -411,22 +433,33 @@ func enqueueFor(ctx context.Context, q *queries.Queries, cdr CDR, hold *time.Tim
 }
 
 func webhookSubscriptionFrom(row queries.WebhookSubscription) (WebhookSubscription, error) {
+	return webhookSubscriptionWithState(row, pgtype.Timestamptz{}, 0, "")
+}
+
+func webhookSubscriptionWithState(row queries.WebhookSubscription, lastDeliveredAt pgtype.Timestamptz, failedDeliveryCount int64, lastError string) (WebhookSubscription, error) {
 	var filter WebhookFilter
 	if len(row.Filter) > 0 {
 		if err := json.Unmarshal(row.Filter, &filter); err != nil {
 			return WebhookSubscription{}, fmt.Errorf("decode filter: %w", err)
 		}
 	}
-	return WebhookSubscription{
-		SubscriptionID: row.SubscriptionID,
-		Name:           row.Name,
-		URL:            row.URL,
-		Filter:         filter,
-		AuthToken:      row.AuthToken,
-		IsEnabled:      row.IsEnabled,
-		CreatedAt:      row.CreatedAt.Time,
-		UpdatedAt:      row.UpdatedAt.Time,
-	}, nil
+	sub := WebhookSubscription{
+		SubscriptionID:      row.SubscriptionID,
+		Name:                row.Name,
+		URL:                 row.URL,
+		Filter:              filter,
+		AuthToken:           row.AuthToken,
+		IsEnabled:           row.IsEnabled,
+		CreatedAt:           row.CreatedAt.Time,
+		UpdatedAt:           row.UpdatedAt.Time,
+		FailedDeliveryCount: int(failedDeliveryCount),
+		LastError:           lastError,
+	}
+	if lastDeliveredAt.Valid {
+		at := lastDeliveredAt.Time
+		sub.LastDeliveredAt = &at
+	}
+	return sub, nil
 }
 
 func webhookDeliveryFrom(row queries.WebhookDelivery) WebhookDelivery {

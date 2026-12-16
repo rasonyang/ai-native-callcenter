@@ -63,13 +63,14 @@ function Webhooks() {
           <Th>{t('webhooks.url')}</Th>
           <Th>{t('webhooks.filter')}</Th>
           <Th>{t('webhooks.token')}</Th>
+          <Th>{t('webhooks.health')}</Th>
           <Th align="right">{t('webhooks.state')}</Th>
         </THead>
         <TBody>
-          {isPending && <TableMessage colSpan={5}>{t('common.loading')}</TableMessage>}
-          {isError && <TableMessage colSpan={5}>{describeError(error, t)}</TableMessage>}
+          {isPending && <TableMessage colSpan={6}>{t('common.loading')}</TableMessage>}
+          {isError && <TableMessage colSpan={6}>{describeError(error, t)}</TableMessage>}
           {!isPending && !isError && subscriptions.length === 0 && (
-            <TableMessage colSpan={5}>{t('webhooks.none')}</TableMessage>
+            <TableMessage colSpan={6}>{t('webhooks.none')}</TableMessage>
           )}
           {subscriptions.map((sub) => (
             <Tr
@@ -92,6 +93,9 @@ function Webhooks() {
               </Td>
               <Td className="text-xs text-muted-foreground">
                 {sub.hasAuthToken ? t('webhooks.tokenSet') : t('webhooks.tokenNone')}
+              </Td>
+              <Td className="tabular text-xs">
+                <DeliveryHealth sub={sub} formatTime={(at) => timeFormat.format(new Date(at))} />
               </Td>
               <Td align="right">
                 <StateBadge sub={sub} enabled={t('webhooks.enabled')} paused={t('webhooks.paused')} />
@@ -187,6 +191,29 @@ const DELIVERY_COLOR: Record<string, string> = {
 
 function Dot({ color }: { color: string }) {
   return <span className="size-2 rounded-full" style={{ backgroundColor: color }} />
+}
+
+/** A failing subscription at a glance, without opening its deliveries list. */
+function DeliveryHealth({
+  sub,
+  formatTime,
+}: {
+  sub: WebhookSubscription
+  formatTime: (at: string) => string
+}) {
+  const { t } = useTranslation()
+  if (sub.failedDeliveryCount === 0) return <span className="text-muted-foreground">—</span>
+  const text = sub.lastDeliveredAt
+    ? t('webhooks.failingDeliveries', {
+        failures: sub.failedDeliveryCount,
+        at: formatTime(sub.lastDeliveredAt),
+      })
+    : t('webhooks.failingNeverDelivered', { failures: sub.failedDeliveryCount })
+  return (
+    <CellText maxWidth="max-w-72" title={text}>
+      {text}
+    </CellText>
+  )
 }
 
 function StateBadge({

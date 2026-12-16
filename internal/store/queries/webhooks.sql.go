@@ -160,12 +160,73 @@ func (q *Queries) EnqueueWebhookDelivery(ctx context.Context, arg EnqueueWebhook
 }
 
 const getWebhookSubscription = `-- name: GetWebhookSubscription :one
-SELECT subscription_id, name, url, filter, auth_token, is_enabled, created_at, updated_at FROM webhook_subscriptions WHERE subscription_id = $1
+SELECT
+    s.subscription_id,
+    s.name,
+    s.url,
+    s.filter,
+    s.auth_token,
+    s.is_enabled,
+    s.created_at,
+    s.updated_at,
+    (
+        SELECT max(d.delivered_at)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+    )::timestamptz AS last_delivered_at,
+    (
+        SELECT count(*)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+          AND d.status = 'FAILED'
+          AND d.created_at > coalesce(
+              (
+                  SELECT d2.created_at
+                  FROM webhook_deliveries d2
+                  WHERE d2.subscription_id = s.subscription_id
+                    AND d2.status = 'DELIVERED'
+                  ORDER BY d2.created_at DESC, d2.delivery_id DESC
+                  LIMIT 1
+              ),
+              '-infinity'::timestamptz
+          )
+    ) AS failed_delivery_count,
+    coalesce(
+        (
+            SELECT CASE WHEN d.status = 'DELIVERED' THEN '' ELSE d.last_error END
+            FROM webhook_deliveries d
+            WHERE d.subscription_id = s.subscription_id
+              AND d.attempt_count > 0
+            ORDER BY d.created_at DESC, d.delivery_id DESC
+            LIMIT 1
+        ),
+        ''
+    )::text AS last_error
+FROM webhook_subscriptions s
+WHERE s.subscription_id = $1
 `
 
-func (q *Queries) GetWebhookSubscription(ctx context.Context, subscriptionID uuid.UUID) (WebhookSubscription, error) {
+type GetWebhookSubscriptionRow struct {
+	SubscriptionID      uuid.UUID          `json:"subscriptionId"`
+	Name                string             `json:"name"`
+	URL                 string             `json:"url"`
+	Filter              []byte             `json:"filter"`
+	AuthToken           string             `json:"authToken"`
+	IsEnabled           bool               `json:"isEnabled"`
+	CreatedAt           pgtype.Timestamptz `json:"createdAt"`
+	UpdatedAt           pgtype.Timestamptz `json:"updatedAt"`
+	LastDeliveredAt     pgtype.Timestamptz `json:"lastDeliveredAt"`
+	FailedDeliveryCount int64              `json:"failedDeliveryCount"`
+	LastError           string             `json:"lastError"`
+}
+
+// The delivery state on a subscription is derived when it is read, not
+// stored (design 09 §15). Each subquery uses the (subscription_id,
+// created_at DESC) index and one statement serves the whole list, so listing
+// subscriptions never costs a query per subscription.
+func (q *Queries) GetWebhookSubscription(ctx context.Context, subscriptionID uuid.UUID) (GetWebhookSubscriptionRow, error) {
 	row := q.db.QueryRow(ctx, getWebhookSubscription, subscriptionID)
-	var i WebhookSubscription
+	var i GetWebhookSubscriptionRow
 	err := row.Scan(
 		&i.SubscriptionID,
 		&i.Name,
@@ -175,6 +236,9 @@ func (q *Queries) GetWebhookSubscription(ctx context.Context, subscriptionID uui
 		&i.IsEnabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LastDeliveredAt,
+		&i.FailedDeliveryCount,
+		&i.LastError,
 	)
 	return i, err
 }
@@ -268,18 +332,75 @@ func (q *Queries) ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeli
 }
 
 const listWebhookSubscriptions = `-- name: ListWebhookSubscriptions :many
-SELECT subscription_id, name, url, filter, auth_token, is_enabled, created_at, updated_at FROM webhook_subscriptions ORDER BY created_at
+SELECT
+    s.subscription_id,
+    s.name,
+    s.url,
+    s.filter,
+    s.auth_token,
+    s.is_enabled,
+    s.created_at,
+    s.updated_at,
+    (
+        SELECT max(d.delivered_at)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+    )::timestamptz AS last_delivered_at,
+    (
+        SELECT count(*)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+          AND d.status = 'FAILED'
+          AND d.created_at > coalesce(
+              (
+                  SELECT d2.created_at
+                  FROM webhook_deliveries d2
+                  WHERE d2.subscription_id = s.subscription_id
+                    AND d2.status = 'DELIVERED'
+                  ORDER BY d2.created_at DESC, d2.delivery_id DESC
+                  LIMIT 1
+              ),
+              '-infinity'::timestamptz
+          )
+    ) AS failed_delivery_count,
+    coalesce(
+        (
+            SELECT CASE WHEN d.status = 'DELIVERED' THEN '' ELSE d.last_error END
+            FROM webhook_deliveries d
+            WHERE d.subscription_id = s.subscription_id
+              AND d.attempt_count > 0
+            ORDER BY d.created_at DESC, d.delivery_id DESC
+            LIMIT 1
+        ),
+        ''
+    )::text AS last_error
+FROM webhook_subscriptions s
+ORDER BY s.created_at
 `
 
-func (q *Queries) ListWebhookSubscriptions(ctx context.Context) ([]WebhookSubscription, error) {
+type ListWebhookSubscriptionsRow struct {
+	SubscriptionID      uuid.UUID          `json:"subscriptionId"`
+	Name                string             `json:"name"`
+	URL                 string             `json:"url"`
+	Filter              []byte             `json:"filter"`
+	AuthToken           string             `json:"authToken"`
+	IsEnabled           bool               `json:"isEnabled"`
+	CreatedAt           pgtype.Timestamptz `json:"createdAt"`
+	UpdatedAt           pgtype.Timestamptz `json:"updatedAt"`
+	LastDeliveredAt     pgtype.Timestamptz `json:"lastDeliveredAt"`
+	FailedDeliveryCount int64              `json:"failedDeliveryCount"`
+	LastError           string             `json:"lastError"`
+}
+
+func (q *Queries) ListWebhookSubscriptions(ctx context.Context) ([]ListWebhookSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listWebhookSubscriptions)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []WebhookSubscription{}
+	items := []ListWebhookSubscriptionsRow{}
 	for rows.Next() {
-		var i WebhookSubscription
+		var i ListWebhookSubscriptionsRow
 		if err := rows.Scan(
 			&i.SubscriptionID,
 			&i.Name,
@@ -289,6 +410,9 @@ func (q *Queries) ListWebhookSubscriptions(ctx context.Context) ([]WebhookSubscr
 			&i.IsEnabled,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LastDeliveredAt,
+			&i.FailedDeliveryCount,
+			&i.LastError,
 		); err != nil {
 			return nil, err
 		}

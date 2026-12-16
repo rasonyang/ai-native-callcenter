@@ -8656,7 +8656,10 @@
                       "isEnabled": true,
                       "hasAuthToken": true,
                       "createdAt": "2026-11-10T14:40:22Z",
-                      "updatedAt": "2026-11-10T14:40:22Z"
+                      "updatedAt": "2026-11-10T14:40:22Z",
+                      "lastDeliveredAt": null,
+                      "failedDeliveryCount": 0,
+                      "lastError": ""
                     }
                   }
                 }
@@ -13149,6 +13152,23 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "lastDeliveredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The newest delivered_at among this subscription's deliveries still kept. Null when none of the kept deliveries was delivered, which can mean either that this subscription has never delivered anything or that its last delivery is older than the retention window and has been swept; delivered and failed deliveries have different retention windows. Read-only: derived when read, not stored."
+          },
+          "failedDeliveryCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many FAILED deliveries still kept were created after the newest DELIVERED delivery still kept, or all FAILED deliveries still kept when none is DELIVERED. Covers only the deliveries still kept, because delivered and failed rows are swept after different retention windows. A PENDING delivery that has been attempted is not a failure yet and does not count. Read-only: derived when read, not stored."
+          },
+          "lastError": {
+            "type": "string",
+            "description": "The last_error of the newest delivery that has been attempted (attemptCount greater than zero), among the deliveries still kept. Empty when that delivery was delivered or when no kept delivery has been attempted. Covers only the deliveries still kept. Read-only: derived when read, not stored."
           }
         },
         "required": [
@@ -13159,7 +13179,10 @@
           "isEnabled",
           "hasAuthToken",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "lastDeliveredAt",
+          "failedDeliveryCount",
+          "lastError"
         ]
       },
       "WebhookFilter": {

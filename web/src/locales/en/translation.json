@@ -915,7 +915,10 @@
       "PENDING": "Pending",
       "DELIVERED": "Delivered",
       "FAILED": "Failed"
-    }
+    },
+    "health": "Health",
+    "failingDeliveries": "{{failures}} failed · Last delivered {{at}}",
+    "failingNeverDelivered": "{{failures}} failed · Never delivered"
   },
   "keys": {
     "title": "API Keys",

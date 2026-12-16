@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -49,6 +51,149 @@ func (s *stubWebhooks) Delete(context.Context, uuid.UUID) (bool, error) { return
 
 func (s *stubWebhooks) Deliveries(context.Context, uuid.UUID, int) ([]store.WebhookDelivery, error) {
 	return nil, nil
+}
+
+// statefulWebhooks answers every subscription operation with one stored
+// subscription, so the read-only delivery state on the wire type can be
+// checked on every operation that returns a WebhookSubscription.
+type statefulWebhooks struct {
+	sub store.WebhookSubscription
+}
+
+func (s *statefulWebhooks) List(context.Context) ([]store.WebhookSubscription, error) {
+	return []store.WebhookSubscription{s.sub}, nil
+}
+
+func (s *statefulWebhooks) Get(context.Context, uuid.UUID) (store.WebhookSubscription, error) {
+	return s.sub, nil
+}
+
+func (s *statefulWebhooks) Create(context.Context, store.WebhookSubscriptionWrite) (store.WebhookSubscription, error) {
+	return s.sub, nil
+}
+
+func (s *statefulWebhooks) Update(context.Context, uuid.UUID, store.WebhookSubscriptionWrite) (store.WebhookSubscription, error) {
+	return s.sub, nil
+}
+
+func (s *statefulWebhooks) Delete(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func (s *statefulWebhooks) Deliveries(context.Context, uuid.UUID, int) ([]store.WebhookDelivery, error) {
+	return nil, nil
+}
+
+// Every operation that answers a WebhookSubscription returns the delivery
+// state derived from its kept deliveries, including create and update.
+func TestEverySubscriptionAnswerCarriesItsDeliveryState(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	delivered := at.Add(2 * time.Minute)
+	sub := store.WebhookSubscription{
+		SubscriptionID:      uuid.Must(uuid.NewV7()),
+		Name:                "crm",
+		URL:                 "https://hooks.example.com/cdr",
+		Filter:              store.WebhookFilter{},
+		IsEnabled:           true,
+		CreatedAt:           at,
+		UpdatedAt:           at,
+		LastDeliveredAt:     &delivered,
+		FailedDeliveryCount: 7,
+		LastError:           "dial tcp 127.0.0.1:9111: connect: connection refused",
+	}
+	s := &Server{webhooks: &statefulWebhooks{sub: sub}}
+	body := `{"name":"crm","url":"https://hooks.example.com/cdr"}`
+	operations := []struct {
+		name string
+		call func(*httptest.ResponseRecorder)
+		want int
+	}{
+		{"create", func(w *httptest.ResponseRecorder) { s.CreateWebhookSubscription(w, post(body)) }, http.StatusCreated},
+		{"get", func(w *httptest.ResponseRecorder) {
+			s.GetWebhookSubscription(w, httptest.NewRequest(http.MethodGet, "/", nil), sub.SubscriptionID)
+		}, http.StatusOK},
+		{"update", func(w *httptest.ResponseRecorder) { s.UpdateWebhookSubscription(w, post(body), sub.SubscriptionID) }, http.StatusOK},
+		{"list", func(w *httptest.ResponseRecorder) {
+			s.ListWebhookSubscriptions(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		}, http.StatusOK},
+	}
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			op.call(w)
+			if w.Code != op.want {
+				t.Fatalf("status = %d, want %d: %s", w.Code, op.want, w.Body)
+			}
+			raw := w.Body.Bytes()
+			if op.name == "list" {
+				var list struct {
+					Items []json.RawMessage `json:"items"`
+				}
+				if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+					t.Fatalf("list body: %v (%s)", err, raw)
+				}
+				raw = list.Items[0]
+			}
+			var answer map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &answer); err != nil {
+				t.Fatalf("answer: %v (%s)", err, raw)
+			}
+			for _, field := range []string{"lastDeliveredAt", "failedDeliveryCount", "lastError"} {
+				if _, ok := answer[field]; !ok {
+					t.Errorf("answer is missing %s: %s", field, raw)
+				}
+			}
+			var parsed api.WebhookSubscription
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatalf("parse answer: %v", err)
+			}
+			if parsed.LastDeliveredAt == nil || !parsed.LastDeliveredAt.Equal(delivered) {
+				t.Errorf("lastDeliveredAt = %v, want %v", parsed.LastDeliveredAt, delivered)
+			}
+			if parsed.FailedDeliveryCount != 7 || parsed.LastError != sub.LastError {
+				t.Errorf("state = %d failures, %q; want 7 and %q", parsed.FailedDeliveryCount, parsed.LastError, sub.LastError)
+			}
+		})
+	}
+}
+
+// The delivery state is read-only: WebhookSubscription declares and requires
+// all three fields, and WebhookSubscriptionWrite declares none of them, so a
+// client cannot set them and only reads them back.
+func TestTheDeliveryStateIsReadOnlyAndRequired(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "openapi.json"))
+	if err != nil {
+		t.Fatalf("read the contract: %v", err)
+	}
+	var spec struct {
+		Components struct {
+			Schemas struct {
+				WebhookSubscription struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+					Required   []string                   `json:"required"`
+				} `json:"WebhookSubscription"`
+				WebhookSubscriptionWrite struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"WebhookSubscriptionWrite"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	for _, field := range []string{"lastDeliveredAt", "failedDeliveryCount", "lastError"} {
+		if _, ok := spec.Components.Schemas.WebhookSubscription.Properties[field]; !ok {
+			t.Errorf("WebhookSubscription does not declare %s", field)
+		}
+		if !slices.Contains(spec.Components.Schemas.WebhookSubscription.Required, field) {
+			t.Errorf("WebhookSubscription does not require %s", field)
+		}
+		if _, ok := spec.Components.Schemas.WebhookSubscriptionWrite.Properties[field]; ok {
+			t.Errorf("WebhookSubscriptionWrite declares read-only field %s", field)
+		}
+	}
 }
 
 // A filter key the schema does not declare is a filter that can never be

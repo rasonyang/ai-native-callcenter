@@ -478,6 +478,8 @@ what the platform is doing and whether it is working.
 What it shows:
 
 - the subscriptions, with `isEnabled`, the URL, and the filter as configured;
+- per subscription, its delivery health — `failedDeliveryCount` and `lastDeliveredAt` show in the
+  list when the count is above zero, so a failing endpoint is visible without opening deliveries;
 - per subscription, its recent deliveries — status, attempt count, last status code, last error;
 - `authToken` **never**, on any screen. It is write-only at the contract (§8) and the UI cannot
   display what it is not served.
@@ -557,6 +559,19 @@ the next reader will otherwise take this document for the whole story.
   read-only screen unable to say whether a subscription would reach its endpoint with any
   credential at all. A boolean answers that without serving the secret; the API type has no
   field for the token itself, so it cannot leak by accident.
+- **Delivery state on `WebhookSubscription`.** `lastDeliveredAt`,
+  `failedDeliveryCount` and `lastError` are read-only fields derived on every read from the
+  kept deliveries (no column and no migration; #705 chose showing the state only, and nothing
+  disables a subscription). `lastDeliveredAt` is the newest `delivered_at`;
+  `failedDeliveryCount` counts `FAILED` deliveries created after the newest `DELIVERED` one,
+  or all `FAILED` deliveries when none was delivered, so a delivery after failures restarts the
+  count; `lastError` is the `last_error` of the newest attempted delivery, empty when that one
+  was delivered. A `PENDING` row with attempts is not a failure yet and does not count.
+  Because delivered and failed rows are swept after different retention windows, the fields
+  cover only the deliveries still kept, and a null `lastDeliveredAt` can mean either never
+  delivered or older than the retention window. Get and List derive them in one query each,
+  never one query per subscription; Update re-reads the row, and Create has no deliveries yet.
+  `WebhookSubscriptionWrite` does not carry the three fields.
 - **`limit` on `listWebhookDeliveries`** — integer, 1–200, default 50. A subscription accumulates
   a delivery per finished call forever, and a diagnosis screen wants the recent ones; a client
   that says nothing gets a page rather than the whole history.

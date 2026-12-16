@@ -27,6 +27,9 @@ function subscription(n: number, over: Partial<WebhookSubscription> = {}): Webho
     hasAuthToken: true,
     createdAt: at,
     updatedAt: at,
+    lastDeliveredAt: null,
+    failedDeliveryCount: 0,
+    lastError: '',
     ...over,
   }
 }
@@ -49,7 +52,12 @@ function delivery(n: number, over: Partial<WebhookDelivery> = {}): WebhookDelive
 const ordinarySubscriptions = [
   subscription(1, { filter: { callType: ['INBOUND'], did: ['95001'] } }),
   subscription(2, { name: 'Billing warehouse', isEnabled: false, hasAuthToken: false }),
-  subscription(3, { name: '呼叫中心数据同步' }),
+  subscription(3, {
+    name: '呼叫中心数据同步',
+    failedDeliveryCount: 3,
+    lastDeliveredAt: at,
+    lastError: 'dial tcp 127.0.0.1:9111: connect: connection refused',
+  }),
 ]
 
 /** One hostile field per subscription, the rest ordinary, so a failure names its cause. */
