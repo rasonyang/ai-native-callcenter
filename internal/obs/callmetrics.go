@@ -1064,6 +1064,100 @@ func RecordPhaseLine(outcome, provider string) {
 		attribute.String("outcome", outcome), attribute.String("provider", provider)))
 }
 
+// Mid-call phase announces (#758, step 0): how often a non-terminal phase's
+// announce is started, heard to its end, and cut by caller speech on engines
+// that cut by themselves, per flow slug and phase node. Kept in one block beside
+// aicc_bot_phase_line_total without changing its labels or meaning.
+var (
+	botPhaseLineStarted metric.Int64Counter
+	botPhaseLineHeard   metric.Int64Counter
+	botPhaseLineCuts    metric.Int64Counter
+)
+
+func init() {
+	meter := otel.Meter("aicc")
+	botPhaseLineStarted, _ = meter.Int64Counter("aicc_bot_phase_line_started_total",
+		metric.WithDescription("Mid-call announces of non-terminal phases asked for through "+
+			"sayPhaseLine, by flow slug, phase node and provider. A re-ask of the same line "+
+			"(#797) does not count as a second start; opening and closing lines are excluded. "+
+			"Counted on every engine (openai included), so started minus heard and cuts shows "+
+			"lines lost without an audible speech cut (the flow moved on before the line spoke, "+
+			"the call ended mid-line, the line was not said, or a held floor take on openai)."))
+	botPhaseLineHeard, _ = meter.Int64Counter("aicc_bot_phase_line_heard_total",
+		metric.WithDescription("Mid-call announces of non-terminal phases the caller heard to "+
+			"their end (PLAYBACK_DONE with audio, not muted, and words judged as the line or "+
+			"absent), at most once per start, by flow slug, phase node and provider. Counted on "+
+			"every engine, openai included (a held acknowledgement declined over the line lets "+
+			"it finish and count here)."))
+	botPhaseLineCuts, _ = meter.Int64Counter("aicc_bot_phase_line_cuts_total",
+		metric.WithDescription("Real cuts of a non-terminal phase's mid-call announce on "+
+			"engines that detect turns by themselves and cut on them (qwen, grok, gateway, "+
+			"doubao), once per cut, by flow slug, phase node, position, utterance and provider. "+
+			"Nothing is counted on openai, whose client holds caller speech until the words are "+
+			"known (the same boundary as aicc_bot_turn_cuts_total), nor for speech ignored inside "+
+			"the barge-in guard, a keypress, or the application's own pre-emption. position is "+
+			"IN_FINAL_CLAUSE when the line had finished generating and cutInFinalClause places "+
+			"the cut in its final clause, else BEFORE_FINAL_CLAUSE (cuts while still generating "+
+			"always count BEFORE_FINAL_CLAUSE). utterance is what the cut's final transcript "+
+			"made of it: ACKNOWLEDGEMENT, GREETING, OTHER, BLANK, or MISSING (superseded by a "+
+			"later cut or the call ended before a final judged it)."))
+}
+
+// Where a cut fell in a mid-call phase announce (RecordPhaseLineCut, #758).
+const (
+	PhaseLineCutBeforeFinalClause = "BEFORE_FINAL_CLAUSE"
+	PhaseLineCutInFinalClause     = "IN_FINAL_CLAUSE"
+)
+
+// What the cutting utterance of a mid-call phase announce was
+// (RecordPhaseLineCut, #758).
+const (
+	PhaseLineCutAck      = "ACKNOWLEDGEMENT"
+	PhaseLineCutGreeting = "GREETING"
+	PhaseLineCutOther    = "OTHER"
+	PhaseLineCutBlank    = "BLANK"
+	PhaseLineCutMissing  = "MISSING"
+)
+
+// RecordPhaseLineStarted counts one mid-call announce of a non-terminal phase
+// started through sayPhaseLine (#758, step 0).
+func RecordPhaseLineStarted(flow, node, provider string) {
+	if botPhaseLineStarted == nil {
+		return
+	}
+	botPhaseLineStarted.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("flow", flow),
+		attribute.String("node", node),
+		attribute.String("provider", provider)))
+}
+
+// RecordPhaseLineHeard counts one mid-call announce of a non-terminal phase
+// heard by the caller to its end (#758, step 0).
+func RecordPhaseLineHeard(flow, node, provider string) {
+	if botPhaseLineHeard == nil {
+		return
+	}
+	botPhaseLineHeard.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("flow", flow),
+		attribute.String("node", node),
+		attribute.String("provider", provider)))
+}
+
+// RecordPhaseLineCut counts one real cut of a non-terminal phase's mid-call
+// announce on an engine that cuts by itself (#758, step 0), by played position
+// (PhaseLineCut*FinalClause) and cutting utterance kind (PhaseLineCut*).
+func RecordPhaseLineCut(flow, node, position, utterance, provider string) {
+	if botPhaseLineCuts == nil {
+		return
+	}
+	botPhaseLineCuts.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("flow", flow),
+		attribute.String("node", node),
+		attribute.String("position", position),
+		attribute.String("utterance", utterance),
+		attribute.String("provider", provider)))
+}
+
 // Outcome values of a claim cue (RecordClaimCue).
 const (
 	ClaimCueBacked    = "BACKED"
