@@ -259,3 +259,39 @@ func TestARosterReportsStoredStateForAgentsMemoryDoesNotKnow(t *testing.T) {
 		})
 	}
 }
+
+// A zero-value placeholder can still hold observed call facts, which the
+// database row never carries; using the row for state must keep them.
+func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
+	t.Parallel()
+	svc, store, _, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	svc.NoteDevice("1001", true, true)
+	enteredAt := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	store.mu.Lock()
+	store.presence[agentID] = Presence{
+		State: StateNotReady, Reason: ReasonBreak,
+		ExtensionNumber: "1001", EnteredAt: enteredAt,
+	}
+	store.mu.Unlock()
+	_ = svc.Presence(agentID)
+	callID := uuid.Must(uuid.NewV7())
+	svc.SetOnCall(ctx, agentID, true, callID)
+
+	rows, err := svc.Roster(ctx)
+	if err != nil {
+		t.Fatalf("Roster() error = %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("roster has %d rows, want 1", len(rows))
+	}
+	row := rows[0]
+	if row.State != StateNotReady || row.Reason != ReasonBreak ||
+		row.Extension != "1001" || !row.EnteredAt.Equal(enteredAt) {
+		t.Errorf("roster row state fields = %+v, want the stored NOT_READY(BREAK) row", row)
+	}
+	if !row.IsOnCall || row.CurrentCallID == nil || *row.CurrentCallID != callID ||
+		row.Availability != AvailOnCall {
+		t.Errorf("roster row call facts = %+v, want the observed on-call facts", row)
+	}
+}

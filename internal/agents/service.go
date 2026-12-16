@@ -1144,9 +1144,9 @@ func (s *Service) mirrorConfig(ctx context.Context, agentID uuid.UUID) {
 // Live presence is authoritative between writes, like every other read: a
 // transition applies in memory before it persists, so copying a stored row
 // back over memory would undo a sign-in or a READY still being written. The
-// row therefore supplies only agents whose presence memory does not hold, and
-// the read never inserts into memory: a roster overlapping a delete must not
-// resurrect the deleted agent.
+// row therefore supplies only agents whose presence memory has no state for,
+// and the read never inserts into memory: a roster overlapping a delete must
+// not resurrect the deleted agent.
 func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
@@ -1163,20 +1163,17 @@ func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 		var p Presence
 		if inMemory && live.State != "" {
 			p = *live
-			row.State = p.CurrentState()
+			row.State = p.State
 			row.Reason = p.Reason
 			row.Extension = p.ExtensionNumber
 			row.EnteredAt = p.EnteredAt
-			row.WrapUpCallID = copyUUID(p.WrapUpCallID)
+			row.WrapUpCallID = p.WrapUpCallID
 		} else {
 			p = Presence{
 				State: row.State, Reason: row.Reason,
 				ExtensionNumber: row.Extension, EnteredAt: row.EnteredAt,
-				WrapUpCallID: copyUUID(row.WrapUpCallID),
+				WrapUpCallID: row.WrapUpCallID,
 			}
-			p.State = p.CurrentState()
-			row.State = p.State
-			row.WrapUpCallID = p.WrapUpCallID
 			if inMemory {
 				// A placeholder may still carry observed call facts.
 				p.IsOnCall, p.CurrentCallID = live.IsOnCall, live.CurrentCallID
@@ -1197,15 +1194,6 @@ func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 		row.IsRegistered = s.devices[row.DefaultExtensionNumber].isRegistered
 	}
 	return rows, nil
-}
-
-// copyUUID copies a UUID pointer so a returned row cannot alias presence memory.
-func copyUUID(id *uuid.UUID) *uuid.UUID {
-	if id == nil {
-		return nil
-	}
-	v := *id
-	return &v
 }
 
 // Restore loads persisted presence at startup so a restart does not sign
