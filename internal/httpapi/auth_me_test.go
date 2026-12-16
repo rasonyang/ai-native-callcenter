@@ -26,12 +26,8 @@ import (
 
 func (f *fixture) accountAndSession(username string, role auth.Role, poolLow int) (string, store.Account) {
 	f.t.Helper()
-	hash, err := auth.HashPassword(seedPassword)
-	if err != nil {
-		f.t.Fatalf("hash password: %v", err)
-	}
 	in := store.NewAccount{
-		Username: username, PasswordHash: hash, DisplayName: username, Role: string(role),
+		Username: username, PasswordHash: fixturePasswordHash(), DisplayName: username, Role: string(role),
 	}
 	if role == auth.RoleAgent || role == auth.RoleSupervisor {
 		in.CallcenterName = "agent-" + username

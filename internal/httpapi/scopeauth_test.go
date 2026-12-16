@@ -14,6 +14,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,10 +22,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/argon2"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
@@ -141,14 +144,24 @@ func newFixtureWithConfig(t *testing.T, configure func(*config.Config),
 
 const seedPassword = "correct-horse-battery"
 
+// fixturePasswordHash is a valid argon2id PHC string for seedPassword with
+// parameters far below production's, so the fixture's own sign-in does not
+// dominate a stress run. It is computed once; auth.VerifyPassword still reads
+// m, t and p from the stored hash, and production hashes keep their cost.
+var fixturePasswordHash = sync.OnceValue(func() string {
+	const memoryKiB, passes, threads, keyLen = 64, 1, 1, 32
+	salt := []byte("0123456789abcdef")
+	key := argon2.IDKey([]byte(seedPassword), salt, passes, memoryKiB, threads, keyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, memoryKiB, passes, threads,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(key))
+})
+
 func (f *fixture) seedAgent(username string, poolLow int) seeded {
 	f.t.Helper()
-	hash, err := auth.HashPassword(seedPassword)
-	if err != nil {
-		f.t.Fatalf("hash password: %v", err)
-	}
 	acct, err := f.st.Accounts().Provision(context.Background(), store.NewAccount{
-		Username: username, PasswordHash: hash, DisplayName: username,
+		Username: username, PasswordHash: fixturePasswordHash(), DisplayName: username,
 		Role: string(auth.RoleAgent), CallcenterName: "agent-" + username,
 		SIPPassword: "sip-" + username, ExtensionLow: poolLow, ExtensionHigh: poolLow + 9,
 	})
@@ -266,9 +279,8 @@ func (f *fixture) issueKey(admin string, scopes ...string) (id, secret string) {
 
 func (f *fixture) seedAdmin() string {
 	f.t.Helper()
-	hash, _ := auth.HashPassword(seedPassword)
 	if _, err := f.st.Accounts().Provision(context.Background(), store.NewAccount{
-		Username: "root", PasswordHash: hash, DisplayName: "root",
+		Username: "root", PasswordHash: fixturePasswordHash(), DisplayName: "root",
 		Role: string(auth.RoleAdmin),
 	}); err != nil {
 		f.t.Fatalf("provision admin: %v", err)

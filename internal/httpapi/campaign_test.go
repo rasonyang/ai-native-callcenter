@@ -69,12 +69,8 @@ func campaignDID(t *testing.T, st *store.Store, number string, transfer bool) (d
 
 func (f *fixture) seedSupervisor(username string, poolLow int) string {
 	f.t.Helper()
-	hash, err := auth.HashPassword(seedPassword)
-	if err != nil {
-		f.t.Fatal(err)
-	}
 	if _, err := f.st.Accounts().Provision(context.Background(), store.NewAccount{
-		Username: username, PasswordHash: hash, DisplayName: username,
+		Username: username, PasswordHash: fixturePasswordHash(), DisplayName: username,
 		Role: string(auth.RoleSupervisor), CallcenterName: "sup-" + username,
 		SIPPassword: "sip-" + username, ExtensionLow: poolLow, ExtensionHigh: poolLow + 9,
 	}); err != nil {
