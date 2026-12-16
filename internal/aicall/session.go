@@ -897,8 +897,9 @@ func (s *Session) watchFirstMedia(ctx context.Context, gate *openingGate) {
 }
 
 // recordFirstAudio measures the call's first speech frame against the answer,
-// and says whether it was queued before any inbound media. Called from
-// queueFrame under mu, once per call; every later frame costs one bool test.
+// and says whether it was queued before any inbound packet had arrived. Called
+// from queueFrame under mu, once per call; every later frame costs one bool
+// test.
 func (s *Session) recordFirstAudio() {
 	s.isFirstAudioRecorded = true
 	obs.OutboundFirstAudio(s.ledgerCallID, time.Now())
@@ -915,7 +916,7 @@ func (s *Session) recordFirstAudio() {
 	ms := time.Since(answered).Milliseconds()
 	obs.RecordBotFirstAudio(s.providerName, ms, isBeforeMedia)
 	if isBeforeMedia {
-		s.log.Warn("first bot audio queued before any inbound media: the caller cannot have heard it",
+		s.log.Info("first bot audio queued before the first inbound packet",
 			"answerToFirstAudioMs", ms, "isBeforeMedia", true)
 		return
 	}
