@@ -3691,6 +3691,9 @@ type WebhookFilter struct {
 type WebhookSubscription struct {
 	CreatedAt time.Time `json:"createdAt"`
 
+	// FailedDeliveryCount How many FAILED deliveries still kept were created after the newest DELIVERED delivery still kept, or all FAILED deliveries still kept when none is DELIVERED. Covers only the deliveries still kept, because delivered and failed rows are swept after different retention windows. A PENDING delivery that has been attempted is not a failure yet and does not count. Read-only: derived when read, not stored.
+	FailedDeliveryCount int `json:"failedDeliveryCount"`
+
 	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
 	Filter WebhookFilter `json:"filter"`
 
@@ -3699,6 +3702,12 @@ type WebhookSubscription struct {
 
 	// IsEnabled False stops deliveries without losing the subscription or its history, which is what an operator wants when a customer's endpoint is down.
 	IsEnabled bool `json:"isEnabled"`
+
+	// LastDeliveredAt The newest delivered_at among this subscription's deliveries still kept. Null when none of the kept deliveries was delivered, which can mean either that this subscription has never delivered anything or that its last delivery is older than the retention window and has been swept; delivered and failed deliveries have different retention windows. Read-only: derived when read, not stored.
+	LastDeliveredAt *time.Time `json:"lastDeliveredAt"`
+
+	// LastError The last_error of the newest delivery that has been attempted (attemptCount greater than zero), among the deliveries still kept. Empty when that delivery was delivered or when no kept delivery has been attempted. Covers only the deliveries still kept. Read-only: derived when read, not stored.
+	LastError string `json:"lastError"`
 
 	// Name Operator-facing label. A list of URLs is unreadable.
 	Name           string             `json:"name"`

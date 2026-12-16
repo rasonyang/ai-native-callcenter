@@ -24,11 +24,101 @@ RETURNING *;
 -- name: DeleteWebhookSubscription :execrows
 DELETE FROM webhook_subscriptions WHERE subscription_id = $1;
 
+-- The delivery state on a subscription is derived when it is read, not
+-- stored (design 09 §15). Each subquery uses the (subscription_id,
+-- created_at DESC) index and one statement serves the whole list, so listing
+-- subscriptions never costs a query per subscription.
 -- name: GetWebhookSubscription :one
-SELECT * FROM webhook_subscriptions WHERE subscription_id = $1;
+SELECT
+    s.subscription_id,
+    s.name,
+    s.url,
+    s.filter,
+    s.auth_token,
+    s.is_enabled,
+    s.created_at,
+    s.updated_at,
+    (
+        SELECT max(d.delivered_at)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+    )::timestamptz AS last_delivered_at,
+    (
+        SELECT count(*)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+          AND d.status = 'FAILED'
+          AND d.created_at > coalesce(
+              (
+                  SELECT d2.created_at
+                  FROM webhook_deliveries d2
+                  WHERE d2.subscription_id = s.subscription_id
+                    AND d2.status = 'DELIVERED'
+                  ORDER BY d2.created_at DESC, d2.delivery_id DESC
+                  LIMIT 1
+              ),
+              '-infinity'::timestamptz
+          )
+    ) AS failed_delivery_count,
+    coalesce(
+        (
+            SELECT CASE WHEN d.status = 'DELIVERED' THEN '' ELSE d.last_error END
+            FROM webhook_deliveries d
+            WHERE d.subscription_id = s.subscription_id
+              AND d.attempt_count > 0
+            ORDER BY d.created_at DESC, d.delivery_id DESC
+            LIMIT 1
+        ),
+        ''
+    )::text AS last_error
+FROM webhook_subscriptions s
+WHERE s.subscription_id = $1;
 
 -- name: ListWebhookSubscriptions :many
-SELECT * FROM webhook_subscriptions ORDER BY created_at;
+SELECT
+    s.subscription_id,
+    s.name,
+    s.url,
+    s.filter,
+    s.auth_token,
+    s.is_enabled,
+    s.created_at,
+    s.updated_at,
+    (
+        SELECT max(d.delivered_at)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+    )::timestamptz AS last_delivered_at,
+    (
+        SELECT count(*)
+        FROM webhook_deliveries d
+        WHERE d.subscription_id = s.subscription_id
+          AND d.status = 'FAILED'
+          AND d.created_at > coalesce(
+              (
+                  SELECT d2.created_at
+                  FROM webhook_deliveries d2
+                  WHERE d2.subscription_id = s.subscription_id
+                    AND d2.status = 'DELIVERED'
+                  ORDER BY d2.created_at DESC, d2.delivery_id DESC
+                  LIMIT 1
+              ),
+              '-infinity'::timestamptz
+          )
+    ) AS failed_delivery_count,
+    coalesce(
+        (
+            SELECT CASE WHEN d.status = 'DELIVERED' THEN '' ELSE d.last_error END
+            FROM webhook_deliveries d
+            WHERE d.subscription_id = s.subscription_id
+              AND d.attempt_count > 0
+            ORDER BY d.created_at DESC, d.delivery_id DESC
+            LIMIT 1
+        ),
+        ''
+    )::text AS last_error
+FROM webhook_subscriptions s
+ORDER BY s.created_at;
 
 -- EnabledWebhookSubscriptions is what the enqueue consults on every finished
 -- call, so it asks for exactly what matching needs and nothing else.
