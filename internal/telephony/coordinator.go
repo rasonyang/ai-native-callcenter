@@ -566,7 +566,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 
 	// A leg dialed towards a signed-in agent belongs to that agent's call, not
 	// to a new one: it is the delivery of a call already in a queue.
-	agentID, agentExtension, isAgentLeg, isMatchedByCaller := c.agentForLeg(ev)
+	agentID, agentExtension, isAgentLeg := c.agentForLeg(ev)
 	// Either pointer answers the same question: which call is this leg the
 	// second half of. mod_callcenter supplies one for a queue delivery; our
 	// own dialplan supplies the other for one extension calling another.
@@ -590,7 +590,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 					"channelId", ev.ChannelID, "callId", member, "error", err)
 				return
 			}
-			c.addParty(ctx, member, ev, agentID, agentExtension, isAgentLeg, isMatchedByCaller)
+			c.addParty(ctx, member, ev, agentID, agentExtension, isAgentLeg)
 			return
 		}
 		// The caller's own leg is not on the books yet. The bridge will still
@@ -611,7 +611,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 		if err := c.registry.BindChannel(ev.ChannelID, callID); err != nil {
 			slog.WarnContext(ctx, "cannot bind channel", "channelId", ev.ChannelID, "error", err)
 		}
-		c.addParty(ctx, callID, ev, agentID, agentExtension, isAgentLeg, isMatchedByCaller)
+		c.addParty(ctx, callID, ev, agentID, agentExtension, isAgentLeg)
 		return
 	}
 
@@ -627,11 +627,11 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 		slog.WarnContext(ctx, "cannot bind channel", "channelId", ev.ChannelID, "error", err)
 		return
 	}
-	c.addParty(ctx, callID, ev, agentID, agentExtension, isAgentLeg, isMatchedByCaller)
+	c.addParty(ctx, callID, ev, agentID, agentExtension, isAgentLeg)
 }
 
 // addParty appends a leg to a call and announces it.
-func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchEvent, agentID uuid.UUID, agentExtension string, isAgentLeg, isMatchedByCaller bool) {
+func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchEvent, agentID uuid.UUID, agentExtension string, isAgentLeg bool) {
 	var (
 		partyID      uuid.UUID
 		callType     events.CallType
@@ -664,14 +664,8 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		p.ExtensionNumber = managedExtensionOf(ev)
 		if isAgentLeg {
 			p.AgentID = &agentID
-			// Not when the only link between this leg and the agent is that
-			// the caller's number looks like their extension. A carrier call
-			// whose caller id happens to be 1008 is a customer's leg that
-			// presence has matched to an agent for the screen pop; it is not
-			// at 1008, and writing 1008 on it made the trunk call read as a
-			// call that phone placed (#105). The extension stays what the
-			// leg says, or where the switch delivered it.
-			if p.ExtensionNumber == "" && !isMatchedByCaller {
+			if p.ExtensionNumber == "" {
+				// The extension the match named, when the leg does not say itself.
 				p.ExtensionNumber = agentExtension
 			}
 		}
@@ -1756,52 +1750,57 @@ func managedExtensionOf(ev SwitchEvent) string {
 	return ""
 }
 
-// agentForLeg reports whether a new leg is being delivered to a signed-in
-// agent, and to which one.
+// agentForLeg reports whether a new leg belongs to a signed-in agent, and to
+// which one.
 //
-// The dialled number is not a reliable key. A browser softphone registers with
-// a random contact user, so a leg dialled at user/1001 arrives with a
-// destination like "hbp99nv8" and only the directory's own dialed_user still
-// carries the extension.
-// It also returns the extension it matched on. A browser softphone registers
-// under a random contact user, so the switch's destination for a leg dialled
-// at it is a token like "g7bih4lv" — which is what the agent's own screen was
-// being told they were being rung at.
-func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension string, ok, isMatchedByCaller bool) {
+// An inbound leg belongs to an agent only through what our own switch stamped
+// on it: dialed_user (the user endpoint wrote the managed extension it
+// resolved on a leg raised towards one) or aicc_extension (an authenticated
+// phone's own INVITE, stamped by the directory, or a click-to-dial leg our
+// originate raised). Its ANI never decides. A carrier chooses the caller id,
+// and a caller whose number matches a signed-in extension is a customer at no
+// phone of ours, not the agent at that extension (#110). This holds in every
+// dialplan context, not only public.
+//
+// An agent owns one extension, so a leg belongs to whoever is sitting at the
+// end the leg is at — and which end that is depends on who raised it. The
+// switch dialled an outbound leg *to* somebody; an inbound leg came *from*
+// somebody. Reading the destination either way hands a caller's own leg to
+// the person they dialled: both legs of an internal call then carry the same
+// agent id, the cockpit takes whichever party comes first, and the one being
+// rung is shown their caller's leg — "Calling out", dialling, on the screen of
+// somebody whose phone is ringing (owner-reported 2026-08-22, live). So an
+// outbound leg also matches on its destination; an inbound leg does not.
+// Inbound calls never showed it because a caller off the carrier arrives with
+// a number that is nobody's extension — a rule that no longer relies on that
+// number not matching one.
+//
+// The dialled number is not a reliable key either. A browser softphone
+// registers with a random contact user, so a leg dialled at user/1001 arrives
+// with a destination like "hbp99nv8" and only the directory's own dialed_user
+// still carries the extension. The extension returned is the one it matched
+// on, which is what the agent's screen is told it is being rung at — never
+// the registration token.
+func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension string, ok bool) {
 	if c.agents == nil {
-		return uuid.Nil, "", false, false
+		return uuid.Nil, "", false
 	}
 	candidates := []string{
 		ev.Raw.Variable("dialed_user"),
 		ev.Raw.Variable("aicc_extension"),
 	}
-	// An agent owns one extension, so a leg belongs to whoever is sitting at
-	// the end the leg is at — and which end that is depends on who raised it.
-	// The switch dialled an outbound leg *to* somebody; an inbound leg came
-	// *from* somebody. Reading the destination either way hands a caller's own
-	// leg to the person they dialled: both legs of an internal call then carry
-	// the same agent id, the cockpit takes whichever party comes first, and the
-	// one being rung is shown their caller's leg — "Calling out", dialling, on
-	// the screen of somebody whose phone is ringing (owner-reported
-	// 2026-08-22, live). Inbound calls never showed it because a caller off the
-	// carrier arrives with a number that is nobody's extension.
 	if ev.Direction == DirectionOutbound {
 		candidates = append(candidates, ev.DestinationNumber)
-	} else {
-		candidates = append(candidates, ev.ANI)
 	}
 	for _, candidate := range candidates {
 		if candidate == "" {
 			continue
 		}
 		if agentID, ok := c.agents.AgentAtExtension(candidate); ok {
-			isByCaller := ev.Direction != DirectionOutbound && candidate == ev.ANI &&
-				candidate != ev.Raw.Variable("dialed_user") &&
-				candidate != ev.Raw.Variable("aicc_extension")
-			return agentID, candidate, true, isByCaller
+			return agentID, candidate, true
 		}
 	}
-	return uuid.Nil, "", false, false
+	return uuid.Nil, "", false
 }
 
 // isMintedID reports whether a call's identity was minted by the dialplan.

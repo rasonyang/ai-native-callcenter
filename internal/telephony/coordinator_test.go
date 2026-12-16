@@ -1448,7 +1448,10 @@ func TestACallersOwnLegIsNotAttributedToWhoTheyDialled(t *testing.T) {
 
 	// One agent dials the other. The caller's leg is inbound: they raised it,
 	// it sits at their own extension, and its destination is the colleague.
+	// The directory stamps the authenticated phone's own INVITE with its
+	// extension.
 	c.Handle(ctx, raw("CHANNEL_CREATE", callerChan, "inbound", map[string]string{
+		"variable_aicc_extension":   otherExtension,
 		"Caller-Destination-Number": agentExtension,
 		"Caller-Caller-ID-Number":   otherExtension,
 		"Caller-Context":            "aicc",
@@ -2354,6 +2357,7 @@ func TestALegKnowsWhoItFacesBeforeAnythingHasBridged(t *testing.T) {
 			name: "the leg an agent's own phone raises faces where it is headed",
 			dir:  "inbound",
 			vars: map[string]string{
+				"variable_aicc_extension":   otherExtension,
 				"Caller-Caller-ID-Number":   otherExtension,
 				"Caller-Destination-Number": agentExtension,
 				"Caller-Context":            "aicc",
