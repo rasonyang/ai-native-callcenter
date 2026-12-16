@@ -59,6 +59,22 @@ func auditSubject(r *http.Request) store.AuditSubject {
 // auditBodyLimit bounds how much of a request lands in the audit detail.
 const auditBodyLimit = 4 << 10
 
+// mutatingRequestContext detaches a mutating request from the client's
+// cancellation, so a write the client started finishes and its status and
+// audit row match what happened even when the client walks away mid-request.
+// It runs before middleware.Timeout so the 30-second bound still applies, and
+// WithoutCancel keeps the context's values (trace ids, the auth context, the
+// request log's note). Reads keep the client's cancellation so an abandoned
+// query stops.
+func mutatingRequestContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isMutating(r.Method) {
+			r = r.WithContext(context.WithoutCancel(r.Context()))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // auditTrail records every mutating request that succeeded.
 //
 // It is a middleware rather than a call in each handler so that coverage is

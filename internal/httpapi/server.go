@@ -275,6 +275,7 @@ func (s *Server) router() chi.Router {
 
 		// Request-scoped routes carry a timeout; the event stream must not.
 		v1.Group(func(short chi.Router) {
+			short.Use(mutatingRequestContext)
 			short.Use(middleware.Timeout(30 * time.Second))
 
 			// Signing in is the one operation with nothing to authenticate.
