@@ -918,7 +918,7 @@
     },
     "health": "Health",
     "failingDeliveries": "{{failures}} failed · Last delivered {{at}}",
-    "failingNeverDelivered": "{{failures}} failed · Never delivered"
+    "failingNeverDelivered": "{{failures}} failed · No delivery record"
   },
   "keys": {
     "title": "API Keys",

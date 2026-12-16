@@ -911,7 +911,7 @@
     },
     "health": "投递状况",
     "failingDeliveries": "{{failures}} 次失败 · 上次送达 {{at}}",
-    "failingNeverDelivered": "{{failures}} 次失败 · 从未送达"
+    "failingNeverDelivered": "{{failures}} 次失败 · 无送达记录"
   },
   "keys": {
     "title": "API Key",

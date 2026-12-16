@@ -56,7 +56,7 @@ describe('webhooks delivery health', () => {
         lastError: 'dial tcp 127.0.0.1:9111: connect: connection refused',
       })
       const healthy = subscription(2, { name: 'Healthy CRM', lastDeliveredAt: at, lastError: '' })
-      const never = subscription(3, { name: 'Never delivered CRM', failedDeliveryCount: 2 })
+      const never = subscription(3, { name: 'No record CRM', failedDeliveryCount: 2 })
       renderWebhooks([healthy, failing, never])
 
       const formatted = new Intl.DateTimeFormat(lang, {
@@ -77,8 +77,8 @@ describe('webhooks delivery health', () => {
       expect(within(healthyRow).queryByText(/failed|失败/)).toBeNull()
       expect(within(healthyRow).getByText('—')).toBeInTheDocument()
 
-      const neverRow = await rowOf('Never delivered CRM')
-      const neverText = lang === 'zh' ? '2 次失败 · 从未送达' : '2 failed · Never delivered'
+      const neverRow = await rowOf('No record CRM')
+      const neverText = lang === 'zh' ? '2 次失败 · 无送达记录' : '2 failed · No delivery record'
       expect(within(neverRow).getByText(neverText)).toBeInTheDocument()
     })
   }
