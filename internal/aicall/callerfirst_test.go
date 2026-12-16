@@ -14,9 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
 
 //
@@ -50,10 +54,16 @@ func scenario(parts ...string) string { return strings.Join(parts, "") }
 
 func slots(kind byte, ms int) string { return strings.Repeat(string(kind), ms/frameDurationMs) }
 
-// run feeds the scenario to a listener and reports the slot (as the time it
-// ends, from the answer) at which it decided, and what it decided.
+// run feeds the scenario to a listener with the default wait and reports the
+// slot (as the time it ends, from the answer) at which it decided, and what it
+// decided.
 func run(law media.Law, line string) (decidedAt time.Duration, verdict listenVerdict, l *greetingListener) {
-	l = newGreetingListener(law)
+	return runWait(law, 0, line)
+}
+
+// runWait is run with a flow's wait; zero is the default (the field absent).
+func runWait(law media.Law, wait time.Duration, line string) (decidedAt time.Duration, verdict listenVerdict, l *greetingListener) {
+	l = newGreetingListener(law, wait)
 	for i := 0; i < len(line); i++ {
 		var frame []byte
 		switch line[i] {
@@ -163,6 +173,81 @@ func TestTheListenerDecidesWhereTheCalleesGreetingEnds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// global.callerFirstWaitMs (#603) moves only the timeout for a callee who
+// says nothing: the greeting's end and the 4000 ms hard cap stay platform
+// constants. Each case asserts the verdict and the exact slot.
+func TestTheListenerUsesTheFlowsWait(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []time.Duration{500 * time.Millisecond, 1200 * time.Millisecond, 2000 * time.Millisecond, 4000 * time.Millisecond} {
+		t.Run(wait.String(), func(t *testing.T) {
+			t.Parallel()
+			waitMs := int(wait / time.Millisecond)
+			// A silent callee times out at the flow's wait, not at 2000 ms.
+			at, got, _ := runWait(media.LawMu, wait, slots('n', waitMs+1000))
+			if got != listenTimeout || at != wait {
+				t.Errorf("silent callee decided %v at %v, want TIMEOUT at %v", got, at, wait)
+			}
+			// No packet until 300 ms past the wait: the timeout does not wait
+			// for a late media path (the issue's 1500 ms case for 1200 ms).
+			at, got, _ = runWait(media.LawMu, wait, slots('.', waitMs+300))
+			if got != listenTimeout || at != wait {
+				t.Errorf("no packets decided %v at %v, want TIMEOUT at %v", got, at, wait)
+			}
+			// Speech that starts one slot after the wait is too late.
+			at, got, _ = runWait(media.LawMu, wait, scenario(slots('n', waitMs), slots('v', 400), slots('n', 500)))
+			if got != listenTimeout || at != wait {
+				t.Errorf("speech after the wait decided %v at %v, want TIMEOUT at %v", got, at, wait)
+			}
+			// A callee still speaking at 4000 ms ends as HARD_CAP for every
+			// wait, including 4000 ms where the wait and the cap meet.
+			at, got, _ = runWait(media.LawMu, wait, slots('v', 4500))
+			if got != listenHardCap || at != callerFirstHardCap {
+				t.Errorf("a callee still speaking decided %v at %v, want HARD_CAP at %v", got, at, callerFirstHardCap)
+			}
+			if wait < callerFirstHardCap {
+				// A greeting that begins 200 ms before the wait and ends 200 ms
+				// after it is a greeting at its end plus 300 ms, not a timeout.
+				line := scenario(slots('n', waitMs-200), slots('v', 400), slots('n', 1000))
+				at, got, l := runWait(media.LawMu, wait, line)
+				wantAt := wait + 500*time.Millisecond
+				if got != listenGreeting || at != wantAt {
+					t.Errorf("greeting across the wait decided %v at %v, want GREETING at %v", got, at, wantAt)
+				}
+				if l.speechStart != wait-200*time.Millisecond || l.speechEnd != wait+200*time.Millisecond {
+					t.Errorf("speech from %v to %v, want %v to %v", l.speechStart, l.speechEnd, wait-200*time.Millisecond, wait+200*time.Millisecond)
+				}
+			} else {
+				// At 4000 ms the wait and the cap meet: a greeting whose 300 ms
+				// silence ends at the cap is GREETING (the switch order), while
+				// one still speaking is HARD_CAP (above).
+				line := scenario(slots('n', waitMs-700), slots('v', 400), slots('n', 500))
+				at, got, _ := runWait(media.LawMu, wait, line)
+				if got != listenGreeting || at != callerFirstHardCap {
+					t.Errorf("greeting ended at the cap decided %v at %v, want GREETING at %v", got, at, callerFirstHardCap)
+				}
+			}
+		})
+	}
+}
+
+// A noisy line with a 1000 ms wait keeps the verdict it has on the default,
+// and a greeting that starts before the short wait is still a greeting.
+func TestANoisyLineWithAShortWaitKeepsTheVerdict(t *testing.T) {
+	t.Parallel()
+	noiseOnly := slots('n', 3000)
+	_, defaultVerdict, _ := runWait(media.LawMu, 0, noiseOnly)
+	at, got, _ := runWait(media.LawMu, 1000*time.Millisecond, noiseOnly)
+	if got != defaultVerdict || got != listenTimeout || at != 1000*time.Millisecond {
+		t.Errorf("noise only decided %v at %v, want the default verdict %v at 1000 ms", got, at, defaultVerdict)
+	}
+	greeting := scenario(slots('n', 800), slots('v', 400), slots('n', 1000))
+	defaultAt, defaultVerdict, _ := run(media.LawMu, greeting)
+	at, got, _ = runWait(media.LawMu, 1000*time.Millisecond, greeting)
+	if got != defaultVerdict || got != listenGreeting || at != defaultAt {
+		t.Errorf("a greeting across the short wait decided %v at %v, want the default verdict %v at %v", got, at, defaultVerdict, defaultAt)
 	}
 }
 
@@ -623,6 +708,49 @@ func TestACallThatListensFirstReleasesTheOpeningAtTheTimeoutWhenNothingIsSaid(t 
 	}
 }
 
+// The flow's wait reaches the session, ends the silent wait at its exact slot
+// and is on the log line, with the default when the flow leaves it out.
+func TestTheSessionsWaitIsTheFlowsAndIsLogged(t *testing.T) {
+	// newListenRig starts the session and its clock on a fake leg.
+	for _, tc := range []struct {
+		name string
+		cfg  time.Duration
+		want time.Duration
+	}{
+		{"field absent", 0, callerFirstWait},
+		{"500 ms", 500 * time.Millisecond, 500 * time.Millisecond},
+		{"1200 ms", 1200 * time.Millisecond, 1200 * time.Millisecond},
+		{"2000 ms", 2000 * time.Millisecond, 2000 * time.Millisecond},
+		{"4000 ms", 4000 * time.Millisecond, 4000 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leg := newFakeLeg(media.LawMu)
+			r := newListenRig(t, Config{CallerFirstWait: tc.cfg}, newGatedModel(), leg)
+			r.awaitStart()
+			r.play(slots('.', int(tc.want/time.Millisecond)-20))
+			if r.isReleased() {
+				t.Fatalf("the wait ended before %v", tc.want)
+			}
+			r.play(".")
+			waitFor(t, "the wait to end at the configured slot", r.isReleased)
+			var line map[string]any
+			for _, rec := range logRecords(t, r.logs) {
+				if rec["msg"] == "caller-first wait ended" {
+					line = rec
+				}
+			}
+			if line == nil {
+				t.Fatal("no caller-first wait ended log line")
+			}
+			if line["reason"] != "TIMEOUT" || line["waitedMs"] != float64(tc.want/time.Millisecond-frameDurationMs) ||
+				line["waitLimitMs"] != float64(tc.want/time.Millisecond) {
+				t.Errorf("wait line = %v, want TIMEOUT with waitedMs %d and waitLimitMs %d",
+					line, tc.want/time.Millisecond-frameDurationMs, tc.want/time.Millisecond)
+			}
+		})
+	}
+}
+
 // The media hold is the one thing that still holds the request.
 func TestTheMediaHoldStillHoldsTheOpeningRequest(t *testing.T) {
 	leg := newFakeLeg(media.LawMu)
@@ -741,6 +869,82 @@ func TestOnlyACallPlacedToACustomerListensFirst(t *testing.T) {
 	}
 }
 
+// The orchestrator hands the flow's resolved wait to the session on a call
+// placed to a customer, and an inbound call ignores both fields (#603).
+func TestTheFlowWaitReachesTheSessionAndInboundIgnoresBoth(t *testing.T) {
+	const flowJSON = `{
+		"id": "caller_first_wait", "specVersion": "v2", "initialNode": "open",
+		"global": {"persona": "p", "isCallerFirst": true, "callerFirstWaitMs": 1200, "closingTarget": "bye"},
+		"nodes": {
+			"open": {"instruction": "Greet.", "announce": "Hello.", "tools": []},
+			"bye": {"instruction": "Say goodbye.", "announce": "Bye.", "isTerminal": true}
+		}
+	}`
+	spec, err := flow.Load([]byte(flowJSON))
+	if err != nil {
+		t.Fatalf("load flow: %v", err)
+	}
+	for _, tc := range []struct {
+		name       string
+		headers    string
+		wantListen bool
+		wantWait   time.Duration
+	}{
+		{"placed to a customer", "X-Aicc-Placed-To-Customer: true\r\nX-Aicc-Call-Type: OUTBOUND\r\n", true, 1200 * time.Millisecond},
+		{"inbound", "", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flowID := uuid.Must(uuid.NewV7())
+			logs := &syncBuffer{}
+			uasCfg := voice.DefaultConfig()
+			uasCfg.SIPHost, uasCfg.SIPPort = "127.0.0.1", 0
+			o, err := NewOrchestrator(OrchestratorConfig{
+				Catalog: &fakeCatalog{dids: []catalog.DID{{
+					ID: uuid.Must(uuid.NewV7()), Number: "95001", Language: "en",
+					FlowID: &flowID, IsEnabled: true,
+				}}},
+				Flows:   claimsFlows{spec},
+				Switch:  &fakeSwitch{},
+				Profile: provider.OpenAIProfile(),
+				UAS:     uasCfg,
+				Sessions: func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) {
+					return newFakeModel(), nil
+				},
+				Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			})
+			if err != nil {
+				t.Fatalf("new orchestrator: %v", err)
+			}
+			if err := o.Start(); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			t.Cleanup(o.Stop)
+			sipID := "caller-first-wait-" + tc.name
+			sendInviteWith(t, o.uas.LocalPort(), sipID,
+				"X-Aicc-Did: 95001\r\nX-Aicc-Channel-Id: chan-1\r\nX-Aicc-Language: en\r\n"+tc.headers)
+			awaitLogLine(t, logs, "ai conversation started")
+			o.mu.Lock()
+			call := o.calls[sipID]
+			var session *Session
+			if call != nil {
+				session = call.session
+			}
+			o.mu.Unlock()
+			if session == nil {
+				t.Fatal("the call has no session")
+			}
+			if got := session.cfg.IsCallerFirst; got != tc.wantListen {
+				t.Errorf("IsCallerFirst = %v, want %v", got, tc.wantListen)
+			}
+			if got := session.cfg.CallerFirstWait; got != tc.wantWait {
+				t.Errorf("CallerFirstWait = %v, want %v", got, tc.wantWait)
+			}
+			o.Stop()
+			awaitLogLine(t, logs, "sip bye sent")
+		})
+	}
+}
+
 func TestACallThatDoesNotListenFirstBehavesAsBefore(t *testing.T) {
 	leg := newFakeLeg(media.LawMu)
 	model := newGatedModel()
@@ -769,7 +973,7 @@ func TestACallThatDoesNotListenFirstBehavesAsBefore(t *testing.T) {
 func BenchmarkGreetingListener(b *testing.B) {
 	law := media.LawMu
 	speech, noise := squareFrame(law, speechAmp), squareFrame(law, noiseAmp)
-	l := newGreetingListener(law)
+	l := newGreetingListener(law, 0)
 	since := time.Duration(0)
 	b.ReportAllocs()
 	var i int
@@ -784,7 +988,7 @@ func BenchmarkGreetingListener(b *testing.B) {
 		}
 		i++
 		if l.feed(since, frame) != listenPending {
-			*l = *newGreetingListener(law)
+			*l = *newGreetingListener(law, 0)
 			since = 0
 		}
 	}
@@ -797,7 +1001,7 @@ func BenchmarkUplinkClockListening(b *testing.B) {
 			b.Fatal(err)
 		}
 		session.isListening.Store(true)
-		session.listener = newGreetingListener(media.LawMu)
+		session.listener = newGreetingListener(media.LawMu, 0)
 		epoch := time.Unix(1_000_000, 0)
 		// The answer is far in the future, so the listener never decides.
 		session.listenAnsweredAt = epoch.Add(24 * time.Hour)

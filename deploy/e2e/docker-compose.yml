@@ -160,6 +160,7 @@ services:
     volumes:
       - ./e2e/flow.json:/etc/e2e/flow.json:ro
       - ./e2e/flow.callerfirst.json:/etc/e2e/flow.callerfirst.json:ro
+      - ./e2e/flow.callerfirstwait.json:/etc/e2e/flow.callerfirstwait.json:ro
       - ./e2e/flow.greetingcut.json:/etc/e2e/flow.greetingcut.json:ro
       # The campaign driver checks its cases against the simulator's scenario
       # and the mock provider's.

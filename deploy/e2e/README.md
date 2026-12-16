@@ -761,15 +761,17 @@ the dialog and the measurements.
 
 ## The opening that listens first
 
-`make e2e-callerfirst` (issue #594, `internal/e2e/callerfirst*.go`) places four
-AI outbound calls, one after the other, through `POST /calls` on a DID that runs
-`flow.callerfirst.json`: a flow with `global.isCallerFirst: true` whose opening
-ends in a question. The application requests the opening at once and generates
-it during the wait, but holds its audio until the callee's greeting has ended
-(300 ms of silence after the voice), at 2000 ms after the answer when nothing
-was said, or at the 4000 ms cap; nothing the callee says reaches the provider
-during the wait or the grace after it (800 ms, extended while voice is heard,
-at most 1500 ms after the release).
+`make e2e-callerfirst` (issues #594 and #603, `internal/e2e/callerfirst*.go`)
+places six AI outbound calls, one after the other, through `POST /calls` on two
+DIDs: four run `flow.callerfirst.json`, a flow with `global.isCallerFirst: true`
+whose opening ends in a question and leaves `global.callerFirstWaitMs` out (2000
+ms), and two run `flow.callerfirstwait.json`, the same flow with
+`global.callerFirstWaitMs: 1000`. The application requests the opening at once
+and generates it during the wait, but holds its audio until the callee's
+greeting has ended (300 ms of silence after the voice), at the flow's wait after
+the answer when nothing was said, or at the 4000 ms cap; nothing the callee says
+reaches the provider during the wait or the grace after it (800 ms, extended
+while voice is heard, at most 1500 ms after the release).
 
 The callee is the simulator's `BURSTS` uplink: silence with bursts of a tone at
 set times (`atMs`, `durationMs`), timed from the moment its media starts
@@ -780,7 +782,8 @@ while the next such frame arrives within 100 ms. The mock provider counts, per
 session, the uplink frames it received and those above silence
 (`GET /_stats?sessions=1`), so the case can prove that the greeting never
 reached the provider. Direct numbers, so every dial form uses them as they are
-(`+1 202 555 0201` to `0204` in `scenario.json` and the two generated files).
+(`+1 202 555 0201` to `0204` and `0205` to `0206` in `scenario.json` and the
+two generated files).
 
 | call | the callee | the case asserts |
 | --- | --- | --- |
@@ -788,13 +791,17 @@ reached the provider. Direct numbers, so every dial form uses them as they are
 | F1-B | silence, then 400 ms of voice at 2600 ms | the opening started at the timeout (1900-2600 ms), before the burst, as one run; the burst fell in the grace, so the mock saw no frame above silence |
 | F1-C | silence | the first audio comes 1900-3000 ms after the callee's media start, as one run; the mock saw no frame above silence |
 | F1-D | silence, then 400 ms of voice at 7000 ms (control) | the first audio as in F1-C; the mock saw at least 5 frames above silence, so a mock that was blind to voice would fail here |
+| F1-E | silence on the 1000 ms flow | the first audio comes 900-1350 ms after the callee's media start (the short wait, not the 2000 ms default), as one run; the mock saw no frame above silence |
+| F1-F | a greeting at 800-1200 ms on the 1000 ms flow | the first audio comes 1400-1800 ms after the callee's media start (after the greeting's end, not at the 1000 ms wait), as one run; the mock saw no frame above silence |
 
 Every interval is read on the simulator's monotonic clock, from the callee's
 media start to the first downlink run (see "Clocks"); the mock's counters are
 counts, and its times, which are on its own clock, are only reported. The
 bounds leave a few hundred milliseconds of path latency over the application's
 constants, and the greeting's release (1500 ms) is told from the timeout
-(2000 ms) by a bound of 1800 ms. The callee hangs up 10 s after answering. The
+(2000 ms) by a bound of 1800 ms; on the 1000 ms flow the silent timeout is told
+from that same greeting release by its own bounds (900-1350 ms) against the
+greeting's (1400-1800 ms). The callee hangs up 10 s after answering. The
 report is `callerfirst-<time>/report.json`: the timeline, every assertion, and
 per call the simulator's dialog, the audio runs and the mock's session.
 

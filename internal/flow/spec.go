@@ -551,13 +551,23 @@ type Global struct {
 	MaxDurationSec *int `json:"maxDurationSec,omitempty"`
 	// IsCallerFirst makes a call this platform placed to a customer listen
 	// before it speaks (#594): the opening line waits until the callee's own
-	// greeting ("hello?") has ended, or a fixed wait has passed, so the bot
-	// never talks over it. It is the call-level counterpart of a phase's
-	// isCallerNext. It applies only to a call placed to a customer; on an
-	// inbound or internal call it is ignored, so a flow that also serves an
-	// inbound DID stays valid. The wait itself is a platform constant, not a
-	// flow setting.
+	// greeting ("hello?") has ended, or the wait in CallerFirstWaitMs has
+	// passed, so the bot never talks over it. It is the call-level counterpart
+	// of a phase's isCallerNext. It applies only to a call placed to a
+	// customer; on an inbound or internal call it is ignored, so a flow that
+	// also serves an inbound DID stays valid.
 	IsCallerFirst bool `json:"isCallerFirst,omitempty"`
+	// CallerFirstWaitMs is how long after the answer the opening waits for a
+	// callee who says nothing when IsCallerFirst is true (#603). It is a
+	// number of milliseconds from MinCallerFirstWaitMs to
+	// MaxCallerFirstWaitMs, or left out for DefaultCallerFirstWaitMs. A
+	// pointer, so an explicit 0 is refused rather than read as absent. It
+	// only moves the timeout for a silent callee: a greeting that has begun
+	// is still waited for until its end, and the hard cap on a callee still
+	// speaking stays a platform constant. Load refuses it outside the range
+	// and when IsCallerFirst is not true, and an inbound or internal call
+	// ignores both fields.
+	CallerFirstWaitMs *int `json:"callerFirstWaitMs,omitempty"`
 	// IsOfferInOpening says the entry phase's announce, the call's opening
 	// line, carries what the caller must hear before an interest can be
 	// recorded: the offer itself, not only a greeting (#715). On a flow that
@@ -611,6 +621,24 @@ const (
 	MinDurationLimitSec = 60
 	MaxDurationLimitSec = 3600
 )
+
+// The bounds and default of Global.CallerFirstWaitMs (#603).
+const (
+	// DefaultCallerFirstWaitMs is the wait of a flow that sets none.
+	DefaultCallerFirstWaitMs = 2000
+	MinCallerFirstWaitMs     = 500
+	MaxCallerFirstWaitMs     = 4000
+)
+
+// CallerFirstWait is the wait in Global.CallerFirstWaitMs with its default:
+// DefaultCallerFirstWaitMs when the field is left out. The hard cap for a
+// callee who is still speaking is separate and stays a platform constant.
+func (g Global) CallerFirstWait() time.Duration {
+	if g.CallerFirstWaitMs == nil {
+		return DefaultCallerFirstWaitMs * time.Millisecond
+	}
+	return time.Duration(*g.CallerFirstWaitMs) * time.Millisecond
+}
 
 // EffectiveMaxDuration is the time budget a call on this flow runs with under
 // the deployment's cap (AICC_BOT_MAX_CALL_DURATION, #637):

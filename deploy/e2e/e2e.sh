@@ -11,7 +11,7 @@
 #   deploy/e2e/e2e.sh refusedrun  the carrier-refusal breaker case: a list whose first three numbers the callee refuses with a 404 pauses its campaign as CARRIER_REFUSED_NUMBERS, in an application start with the breaker at 3; a resume dials them again (#804)
 #   deploy/e2e/e2e.sh frequency  the test-number case: two campaigns in a row on a listed number, then a hold's release reported from the first read, in an application start with a 24 h frequency window (#578, #593)
 #   deploy/e2e/e2e.sh carrier-timeout  the carrier's 408 case: a campaign of its own (ring 45 s, the default 2 h NO_ANSWER interval) whose callee rings, then answers 408 after 25 s (#576)
-#   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on a flow with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late (#594)
+#   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on flows with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late, plus a flow with callerFirstWaitMs 1000 (#594, #603)
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
 #   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
@@ -482,7 +482,8 @@ cmd_callerfirst() {
       -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
       -e2e.esl "$FS_IP:18021" -e2e.compose-config /run/e2e/compose.json \
       -e2e.scenario /etc/e2e/scenario.json \
-      -e2e.flow /etc/e2e/flow.callerfirst.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2; then
+      -e2e.flow /etc/e2e/flow.callerfirst.json -e2e.flow-wait /etc/e2e/flow.callerfirstwait.json \
+      -e2e.username admin -e2e.out "/run/e2e/$id" >&2; then
     say "caller-first case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
   else
     local rc=$?
