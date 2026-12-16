@@ -147,6 +147,12 @@ type openCut struct {
 	// was counted MISSING does not count it again.
 	line      string
 	isCounted bool
+	// phaseLineNode and phaseLinePos record that this cut fell on a
+	// non-terminal phase's announce (#758, step 0): fixed when the cut was
+	// made (openCut), empty on any other turn. Counted once alongside
+	// aicc_bot_turn_cuts_total under isCounted.
+	phaseLineNode string
+	phaseLinePos  string
 }
 
 // turnCutTally is a call's cuts as aicc_bot_turn_cuts_total counts them, by
@@ -198,6 +204,9 @@ type backchannelState struct {
 	owedAfterTurn int
 	// cuts is the call's tally of counted cuts (countCut).
 	cuts turnCutTally
+	// phaseLines is the call's tally of mid-call phase announces and their
+	// cuts (#758, step 0), logged once as "ai phase lines" when the call ends.
+	phaseLines phaseLineTally
 	// superseded are the utterances of cuts a later cut replaced before a final
 	// judged them, oldest first, supersededLimit at most. The final of one
 	// still tells the acknowledgement-loop watch what it was (judgeCut, #635),
@@ -582,6 +591,13 @@ func (s *Session) openCut(cut Event) {
 	// Where the cut fell is fixed now, not when it is counted (#626). Asked
 	// with no lock held: the actions take their own (Config.IsClosingLine).
 	isClosingLine := s.cfg.IsClosingLine != nil && s.cfg.IsClosingLine(cut.Turn)
+	// Non-terminal phase announce identity (#758, step 0): read before bc.mu
+	// (s.mu is always taken before bc.mu).
+	phaseLineNode, phaseLineText := s.phaseLineOfTurn(cut.Turn)
+	phaseLinePos := ""
+	if phaseLineNode != "" {
+		phaseLinePos = phaseLineCutPosition(phaseLineText, cut)
+	}
 	s.bc.mu.Lock()
 	if s.bc.isOpeningOwed {
 		isOpening = true
@@ -598,7 +614,7 @@ func (s *Session) openCut(cut Event) {
 		line = obs.TurnCutLineClosing
 	}
 	next := &openCut{event: cut, isOpening: isOpening, isOpeningLine: isOpeningLine, words: words, line: line,
-		done: make(chan struct{})}
+		phaseLineNode: phaseLineNode, phaseLinePos: phaseLinePos, done: make(chan struct{})}
 	if isOpening {
 		// The lead guard's record of who spoke over the opening (#612).
 		s.noteOpeningCut(next)
@@ -624,8 +640,8 @@ func (s *Session) openCut(cut Event) {
 	s.bc.mu.Unlock()
 	if prev != nil {
 		// No final can judge the cut this one replaces any more: unless one
-		// already has, it counts as missing (#626).
-		s.countCut(prev, obs.TurnCutWordsMissing)
+		// already has, it counts as missing (#626, #758).
+		s.countCut(prev, obs.TurnCutWordsMissing, obs.PhaseLineCutMissing)
 	}
 }
 
@@ -694,11 +710,15 @@ func (s *Session) noteCutVerdict(event provider.Event) (replayCut *openCut, isAc
 }
 
 // countCut records the cut in aicc_bot_turn_cuts_total and the call's tally,
-// once (#626): words is what its final transcript made of it, obs.TurnCutWords,
-// TurnCutWordsBlank or TurnCutWordsMissing; the line it fell on was fixed when
-// it was made (openCut). The first count of a cut is the one kept. It calls
-// nothing with bc.mu held and takes no other lock.
-func (s *Session) countCut(cut *openCut, words string) {
+// once (#626), and — when the cut fell on a non-terminal phase's announce — in
+// aicc_bot_phase_line_cuts_total and the call's phase-line tally (#758, step
+// 0). words is obs.TurnCutWords, TurnCutWordsBlank or TurnCutWordsMissing;
+// phaseUtterance is obs.PhaseLineCutAck, PhaseLineCutGreeting,
+// PhaseLineCutOther, PhaseLineCutBlank or PhaseLineCutMissing. The line and
+// clause position were fixed when the cut was made (openCut). The first count
+// of a cut is the one kept. It calls nothing with bc.mu held and takes no
+// other lock.
+func (s *Session) countCut(cut *openCut, words, phaseUtterance string) {
 	s.bc.mu.Lock()
 	if cut.isCounted {
 		s.bc.mu.Unlock()
@@ -706,22 +726,31 @@ func (s *Session) countCut(cut *openCut, words string) {
 	}
 	cut.isCounted = true
 	s.bc.cuts.add(words, cut.line)
+	node, pos := cut.phaseLineNode, cut.phaseLinePos
+	if node != "" {
+		s.bc.phaseLines.addCut(pos, phaseUtterance)
+	}
 	s.bc.mu.Unlock()
 	obs.RecordBotTurnCut(s.providerName, words, cut.line)
+	if node != "" {
+		obs.RecordPhaseLineCut(s.cfg.FlowSlug, node, pos, phaseUtterance, s.providerName)
+	}
 }
 
 // finishTurnCuts counts the cut the call ended on as MISSING, unless a final
-// judged it, and logs the call's cuts in one line when it had any (#626). It
-// runs once every pump has returned, so no final can judge a cut any more and
-// no cut can open; a tool call still waiting on a cut (cutVerdictOf) can only
+// judged it, and logs the call's cuts in one line when it had any (#626) and
+// its mid-call phase announces in one line when it had any (#758). It runs
+// once every pump has returned, so no final can judge a cut any more and no
+// cut can open; a tool call still waiting on a cut (cutVerdictOf) can only
 // count that same cut, once.
 func (s *Session) finishTurnCuts() {
 	s.bc.mu.Lock()
 	cut := s.bc.cut
 	s.bc.mu.Unlock()
 	if cut != nil {
-		s.countCut(cut, obs.TurnCutWordsMissing)
+		s.countCut(cut, obs.TurnCutWordsMissing, obs.PhaseLineCutMissing)
 	}
+	s.finishPhaseLines()
 	s.bc.mu.Lock()
 	t := s.bc.cuts
 	s.bc.mu.Unlock()
@@ -803,7 +832,7 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, isAckCut b
 	if text == "" {
 		words = obs.TurnCutWordsBlank
 	}
-	s.countCut(cut, words)
+	s.countCut(cut, words, classifyPhaseLineCutUtterance(s.cfg.Session.Language, text, isAck))
 	if text == "" {
 		// The engine heard speech and its transcriber wrote nothing: the one
 		// trace of words the call's transcript leaves out.
@@ -915,7 +944,7 @@ func (s *Session) cutVerdictOf(cut *openCut) (verdict cutVerdict, waited time.Du
 				// nothing, so the cut is MISSING (#626). Any other cut stays
 				// open to its final and is counted by it, by the cut that
 				// replaces it or at the call's end.
-				s.countCut(cut, obs.TurnCutWordsMissing)
+				s.countCut(cut, obs.TurnCutWordsMissing, obs.PhaseLineCutMissing)
 				return cutVerdictWordsUnknown, waited, true
 			}
 			s.bc.mu.Lock()

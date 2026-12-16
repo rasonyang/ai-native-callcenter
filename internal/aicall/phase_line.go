@@ -4,6 +4,8 @@ package aicall
 
 import (
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
@@ -351,4 +353,143 @@ func (o *Orchestrator) isFlowLineWords(event Event, w *phaseLineWatch, log *slog
 	log.Info("the words of the phase's line turn are the flow's line; not judged as the model's own claim or goodbye",
 		"turn", event.Turn)
 	return true
+}
+
+// phaseLineTally is a call's mid-call announces of non-terminal phases as
+// step 0 of #758 counts them, for the call's one "ai phase lines" log line.
+// Guarded by backchannelState.mu.
+type phaseLineTally struct {
+	started           int
+	heard             int
+	cuts              int
+	beforeFinalClause int
+	inFinalClause     int
+	ack               int
+	greeting          int
+	other             int
+	blank             int
+	missing           int
+	// lastHeardSeq is the highest phaseLineSeq counted as heard in full, so
+	// one started announce counts as heard at most once.
+	lastHeardSeq int
+	// nodes lists the distinct nodes that started a mid-call announce on this
+	// call, in the order they were first started.
+	nodes []string
+}
+
+func (t *phaseLineTally) addStarted(node string) {
+	t.started++
+	if node != "" && !slices.Contains(t.nodes, node) {
+		t.nodes = append(t.nodes, node)
+	}
+}
+
+func (t *phaseLineTally) addHeard(seq int) bool {
+	if seq <= 0 || seq <= t.lastHeardSeq {
+		return false
+	}
+	t.lastHeardSeq = seq
+	t.heard++
+	return true
+}
+
+func (t *phaseLineTally) addCut(position, utterance string) {
+	t.cuts++
+	switch position {
+	case obs.PhaseLineCutInFinalClause:
+		t.inFinalClause++
+	default:
+		t.beforeFinalClause++
+	}
+	switch utterance {
+	case obs.PhaseLineCutAck:
+		t.ack++
+	case obs.PhaseLineCutGreeting:
+		t.greeting++
+	case obs.PhaseLineCutOther:
+		t.other++
+	case obs.PhaseLineCutBlank:
+		t.blank++
+	case obs.PhaseLineCutMissing:
+		t.missing++
+	}
+}
+
+// notePhaseLineStarted records one mid-call announce started through
+// sayPhaseLine (#758, step 0).
+func (s *Session) notePhaseLineStarted(node string) {
+	s.bc.mu.Lock()
+	s.bc.phaseLines.addStarted(node)
+	s.bc.mu.Unlock()
+	obs.RecordPhaseLineStarted(s.cfg.FlowSlug, node, s.providerName)
+}
+
+// notePhaseLineHeard records one mid-call announce heard by the caller to its
+// end (PLAYBACK_DONE with audio, not muted, words judged as the line or
+// absent), at most once per start (#758, step 0).
+func (s *Session) notePhaseLineHeard(node string, seq int) {
+	s.bc.mu.Lock()
+	ok := s.bc.phaseLines.addHeard(seq)
+	s.bc.mu.Unlock()
+	if !ok {
+		return
+	}
+	obs.RecordPhaseLineHeard(s.cfg.FlowSlug, node, s.providerName)
+}
+
+// phaseLineCutPosition reports whether cut fell before or inside the final
+// clause of line (#758, step 0), by the same rule as openingHeardToItsEnd:
+// only a cut after generation finished is dated by cutInFinalClause; a cut
+// while still generating is always BEFORE_FINAL_CLAUSE.
+func phaseLineCutPosition(line string, cut Event) string {
+	if !cut.IsGenerating {
+		if _, ok := cutInFinalClause(line, cut.Played, cut.Unplayed); ok {
+			return obs.PhaseLineCutInFinalClause
+		}
+	}
+	return obs.PhaseLineCutBeforeFinalClause
+}
+
+// classifyPhaseLineCutUtterance classifies the final transcript of an
+// utterance that cut a mid-call phase announce, for counting only (#758, step
+// 0). It does not change cut.verdict: outside the opening, a greeting still
+// carries cutVerdictContent so tool-refusal behaviour is untouched.
+func classifyPhaseLineCutUtterance(language, text string, isAck bool) string {
+	if text == "" {
+		return obs.PhaseLineCutBlank
+	}
+	if isAck {
+		return obs.PhaseLineCutAck
+	}
+	if classifyGreeting(language, text) == verdictGreeting {
+		return obs.PhaseLineCutGreeting
+	}
+	return obs.PhaseLineCutOther
+}
+
+// finishPhaseLines logs the call's mid-call phase announces in one "ai phase
+// lines" line when the call had any (#758, step 0), after finishTurnCuts has
+// settled any open cut as MISSING.
+func (s *Session) finishPhaseLines() {
+	s.bc.mu.Lock()
+	t := s.bc.phaseLines
+	nodes := slices.Clone(t.nodes)
+	s.bc.mu.Unlock()
+	if t.started+t.heard+t.cuts == 0 {
+		return
+	}
+	args := []any{
+		"started", t.started, "heard", t.heard, "cuts", t.cuts,
+		"cutsBeforeFinalClause", t.beforeFinalClause, "cutsInFinalClause", t.inFinalClause,
+		"cutsAck", t.ack, "cutsGreeting", t.greeting, "cutsOther", t.other,
+		"cutsBlank", t.blank, "cutsMissing", t.missing,
+		"nodes", strings.Join(nodes, ","),
+	}
+	if s.cfg.FlowSlug != "" {
+		args = append(args, "flow", s.cfg.FlowSlug)
+	}
+	if s.cfg.CampaignID != "" {
+		args = append(args, "campaignId", s.cfg.CampaignID)
+	}
+	s.log.Info("ai phase lines", args...)
 }

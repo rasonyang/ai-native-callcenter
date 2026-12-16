@@ -372,6 +372,60 @@ A call that had a cut logs one line when its session ends, "ai turn cuts", with
 `cutsClosing` and, on a campaign call, `campaignId`; its `callId` joins it to
 the CDR. Grouped by `campaignId` the lines give the counts per campaign.
 
+### Mid-call phase announces (#758, step 0)
+
+Non-terminal phase `announce` lines asked for through `sayPhaseLine` (excluding
+the opening line and terminal closing lines, which keep their own rules) are
+counted per flow slug (`flow`), phase node (`node`) and `provider`, without
+changing call behaviour:
+
+- `aicc_bot_phase_line_started_total{flow,node,provider}` counts each successful
+  `sayPhaseLine` ask on every engine. A re-ask of the same line (#797,
+  `askPhaseLineAgain` or the provider's `IsLineAskedAgain`) does not count as a
+  second start. A line overwritten by a later `sayPhaseLine` or left unfinished
+  when the call ends still counts here, so `started` cannot be reconstructed by
+  summing `aicc_bot_phase_line_total`.
+- `aicc_bot_phase_line_heard_total{flow,node,provider}` counts each started
+  announce that reached `PLAYBACK_DONE` with audio, unmuted, not dropped, with
+  no tool call or provider re-ask (`IsLineAskedAgain`) on that turn, and whose
+  words were judged as the line or absent (`judgeLineWords`), at most once per
+  start, on every engine. A turn that also called a tool or was re-asked by the
+  provider is excluded here (so if it played out without a speech cut and no
+  re-ask finishes as `heard`, it sits in `started - heard - cuts`). On openai,
+  a held acknowledgement declined over the line leaves audio un-flushed, so the
+  line finishes and counts here; speech ignored inside the barge-in guard
+  likewise counts here rather than as a cut.
+- `aicc_bot_phase_line_cuts_total{flow,node,position,utterance,provider}` counts
+  real speech cuts of a non-terminal phase line's turn (`openCut`, once per cut
+  under the same `isCounted` guard as `aicc_bot_turn_cuts_total`), on engines
+  that detect turns by themselves (qwen, grok, gateway, doubao, gemini):
+  - `position` is fixed when the cut opens, using `cutInFinalClause` against
+    the rendered `announce` text with the same rule as `openingHeardToItsEnd`:
+    `IN_FINAL_CLAUSE` when generation had finished and the unplayed tail falls
+    within the final clause plus slack, otherwise `BEFORE_FINAL_CLAUSE` (cuts
+    while `IsGenerating` is true always count `BEFORE_FINAL_CLAUSE`).
+  - `utterance` is what the cut's final transcript made of it, classified for
+    counting only (without changing `cut.verdict` or tool-refusal behaviour):
+    `ACKNOWLEDGEMENT` (`classifyBackchannel` or `isAckRun`), `GREETING`
+    (`classifyGreeting`), `OTHER` (any other words, including short questions
+    such as "听得到吗"), `BLANK` (empty/whitespace final), or `MISSING` (no
+    final judged the cut before another cut superseded it or the call ended).
+  - **OpenAI boundary:** nothing is counted in `aicc_bot_phase_line_cuts_total`
+    on openai, whose client holds caller speech until the words are known
+    (matching `aicc_bot_turn_cuts_total`). On openai, `started` and `heard`
+    still count, so an announce whose held words take the floor shows in
+    `started - heard` with zero cut-counter increments. Keypresses (DTMF),
+    speech ignored inside the barge-in guard, application pre-emption
+    (`SYSTEM`), and turns cancelled before any audio was queued are likewise
+    not counted in `aicc_bot_phase_line_cuts_total`.
+
+A call that started at least one mid-call phase announce logs one line when its
+session ends, `"ai phase lines"`, with `started`, `heard`, `cuts`,
+`cutsBeforeFinalClause`, `cutsInFinalClause`, `cutsAck`, `cutsGreeting`,
+`cutsOther`, `cutsBlank`, `cutsMissing`, `nodes`, `flow` and, on a campaign
+call, `campaignId`; its bound `callId` joins it to the CDR. Existing labels on
+`aicc_bot_phase_line_total` and `aicc_bot_turn_cuts_total` are unchanged.
+
 ### The opening stays owed
 
 A cut of the opening line is not always followed by the greeting's final
