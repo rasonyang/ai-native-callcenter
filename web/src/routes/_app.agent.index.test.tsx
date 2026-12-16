@@ -1319,6 +1319,47 @@ describe('the transcript of the last call', () => {
     expect(screen.getByText('Call ended')).toBeInTheDocument()
   })
 
+  it('stops following when the call leaves the roster while the server still reports LIVE', async () => {
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }],
+      myCDRs: [oldCDR()],
+      transcriptState: 'LIVE',
+      transcript: [transcriptRow(1, 'said on my own leg')],
+    })
+    await screen.findByRole('group', { name: /call controls/i })
+    expect(await screen.findByText('said on my own leg')).toBeInTheDocument()
+    expect(await screen.findByText('Transcribing…')).toBeInTheDocument()
+
+    // A transfer releases this agent's leg while the call stays live for the
+    // colleague. The call leaves /calls/mine, but the server still reports
+    // the transcript LIVE.
+    api.calls = []
+    await refetch()
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+    expect(screen.queryByText('Transcribing…')).toBeNull()
+    expect(screen.getByText('said on my own leg')).toBeInTheDocument()
+
+    act(() => {
+      emitEvent('CALL_TRANSCRIPT', {
+        type: 'CALL_TRANSCRIPT',
+        callId: LIVE_CALL_ID,
+        payload: {
+          utteranceId: 'u-colleague',
+          speaker: 'CUSTOMER',
+          kind: 'TEXT',
+          isFinal: true,
+          seq: 2,
+          text: 'the colleague hears this',
+          source: 'ASR',
+        },
+      })
+    })
+    expect(screen.queryByText('the colleague hears this')).toBeNull()
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+    expect(screen.getByText('said on my own leg')).toBeInTheDocument()
+    expect(api.requests.some((r) => r.path.startsWith(`/calls/${LIVE_CALL_ID}/transcript`))).toBe(true)
+  })
+
   it('asks for no transcript while signed out', async () => {
     const { api } = await renderCockpit({
       presence: presenceFixture({ state: 'LOGGED_OUT', availability: 'LOGGED_OUT' }),
@@ -1340,7 +1381,7 @@ describe('the transcript of the last call', () => {
     })
 
     expect(await screen.findByText('Call ended')).toBeInTheDocument()
-    expect(screen.getByText('Nothing said yet.')).toBeInTheDocument()
+    expect(await screen.findByText('Nothing said yet.')).toBeInTheDocument()
     expect(screen.queryByText('Transcript unavailable.')).toBeNull()
   })
 

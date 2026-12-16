@@ -42,11 +42,14 @@ export function LiveTranscript({
   callId,
   myAgentId,
   streamStatus,
+  isLive = true,
   className,
 }: {
   callId?: string
   myAgentId?: string
   streamStatus: StreamStatus
+  /** Whether this agent is still on the live call; false when it left their roster. */
+  isLive?: boolean
   className?: string
 }) {
   const { t } = useTranslation()
@@ -64,6 +67,7 @@ export function LiveTranscript({
     callId,
     streamStatus,
     isFollowing,
+    isLive,
   )
 
   // Following is a mode the reader leaves and re-enters; it is never inferred
@@ -343,7 +347,7 @@ function ToolLine({ line }: { line: Line }) {
  * the agent their transcript and nothing else — not the mute button.
  */
 export class LiveTranscriptBoundary extends Component<
-  { callId?: string; myAgentId?: string; streamStatus: StreamStatus; className?: string },
+  { callId?: string; myAgentId?: string; streamStatus: StreamStatus; isLive?: boolean; className?: string },
   { hasFailed: boolean }
 > {
   state = { hasFailed: false }

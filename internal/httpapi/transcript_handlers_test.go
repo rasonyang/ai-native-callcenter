@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
@@ -494,14 +496,24 @@ func TestTransferredCallStaysReadableWhileLiveAndAfter(t *testing.T) {
 
 	live := uuid.Must(uuid.NewV7())
 	seedMixedTranscript(t, f.st.Ledger(), live, f.agent.agentID, 4)
-	f.srv.calls = transcriptCallList{all: []telephony.Snapshot{{
-		CallID: live,
-		State:  telephony.CallRunning,
-		Parties: []telephony.PartySnapshot{
-			{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyReleased, AgentID: &f.agent.agentID},
-			{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyTalking, AgentID: &f.other.agentID},
+	colleagueLive := uuid.Must(uuid.NewV7())
+	f.srv.calls = transcriptCallList{all: []telephony.Snapshot{
+		{
+			CallID: live,
+			State:  telephony.CallRunning,
+			Parties: []telephony.PartySnapshot{
+				{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyReleased, AgentID: &f.agent.agentID},
+				{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyTalking, AgentID: &f.other.agentID},
+			},
 		},
-	}}}
+		{
+			CallID: colleagueLive,
+			State:  telephony.CallRunning,
+			Parties: []telephony.PartySnapshot{
+				{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyTalking, AgentID: &f.other.agentID},
+			},
+		},
+	}}
 
 	liveReply := f.do(call{
 		method: http.MethodGet,
@@ -516,6 +528,18 @@ func TestTransferredCallStaysReadableWhileLiveAndAfter(t *testing.T) {
 	assertSeqRange(t, livePage.Items, 1, 4)
 	if !livePage.IsLive {
 		t.Error("transferred live call reported isLive=false")
+	}
+
+	// A live call the agent has no party on is refused from the registry
+	// without waiting for a ledger row.
+	notOnIt := f.do(call{
+		method: http.MethodGet,
+		path:   "/calls/" + colleagueLive.String() + "/transcript?isLatestPage=true",
+		cookie: f.agent.cookie,
+	})
+	if notOnIt.status != http.StatusForbidden || notOnIt.code != string(CodeNotCallParty) {
+		t.Errorf("agent GET live colleague's transcript = %d (%s), want 403 NOT_CALL_PARTY: %.300s",
+			notOnIt.status, notOnIt.code, notOnIt.body)
 	}
 
 	ended := seedReadableCDR(t, f, store.CDR{
@@ -540,43 +564,54 @@ func TestTransferredCallStaysReadableWhileLiveAndAfter(t *testing.T) {
 }
 
 // The CDR is written off the call actor after the call leaves the registry,
-// leaving a short gap where neither holds it. A refetch in that gap waits long
-// enough for the row instead of answering 403 for a call the agent was on.
-func TestTranscriptReadRightAfterHangupWaitsForTheCDR(t *testing.T) {
-	f := newFixture(t)
+// leaving a short gap where neither holds it. A refetch in that gap waits for
+// the row instead of answering 403 for a call the agent was on.
+func TestTranscriptCDRWaitsForALateRow(t *testing.T) {
 	callID := uuid.Must(uuid.NewV7())
-	seedMixedTranscript(t, f.st.Ledger(), callID, f.agent.agentID, 3)
+	reads, waits := 0, 0
+	got, err := retryMissingCDR(
+		context.Background(),
+		func(context.Context) (store.CDR, error) {
+			reads++
+			if reads < 3 {
+				return store.CDR{}, pgx.ErrNoRows
+			}
+			return store.CDR{CallID: callID}, nil
+		},
+		func(context.Context, time.Duration) error {
+			waits++
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("retryMissingCDR = %v, want the late row", err)
+	}
+	if got.CallID != callID || reads != 3 || waits != 2 {
+		t.Errorf("retryMissingCDR = (call %s, %d reads, %d waits), want (%s, 3, 2)",
+			got.CallID, reads, waits, callID)
+	}
+}
 
-	started := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
-	cdr := store.CDR{
-		CallID:         callID,
-		StartedAt:      started,
-		EndedAt:        started.Add(time.Minute),
-		CallType:       "INBOUND",
-		FromNumber:     "18600000000",
-		ToNumber:       "95001",
-		Status:         store.CDRStatusAnswered,
-		PrimaryAgentID: &f.agent.agentID,
-		AgentIDs:       []uuid.UUID{f.agent.agentID},
+// A storage error is a verdict about the database, not a row still to come:
+// it goes back at once and is not retried.
+func TestTranscriptCDRDoesNotRetryAStorageError(t *testing.T) {
+	storageDown := errors.New("storage down")
+	reads, waits := 0, 0
+	_, err := retryMissingCDR(
+		context.Background(),
+		func(context.Context) (store.CDR, error) {
+			reads++
+			return store.CDR{}, storageDown
+		},
+		func(context.Context, time.Duration) error {
+			waits++
+			return nil
+		},
+	)
+	if !errors.Is(err, storageDown) {
+		t.Errorf("retryMissingCDR error = %v, want storageDown", err)
 	}
-	inserted := make(chan error, 1)
-	go func() {
-		time.Sleep(80 * time.Millisecond)
-		inserted <- f.st.Ledger().InsertCDR(context.Background(), cdr)
-	}()
-
-	got := f.do(call{
-		method: http.MethodGet,
-		path:   "/calls/" + callID.String() + "/transcript?isLatestPage=true",
-		cookie: f.agent.cookie,
-	})
-	if err := <-inserted; err != nil {
-		t.Fatalf("insert the delayed CDR: %v", err)
+	if reads != 1 || waits != 0 {
+		t.Errorf("reads=%d waits=%d, want 1 read and no wait", reads, waits)
 	}
-	if got.status != http.StatusOK {
-		t.Fatalf("agent GET transcript while CDR was landing = %d (%s), want 200: %.300s",
-			got.status, got.code, got.body)
-	}
-	page := decodeTranscriptPage(t, got.body)
-	assertSeqRange(t, page.Items, 1, 3)
 }

@@ -144,8 +144,13 @@ func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callI
 	// transfer hands the caller to a colleague while the call is up and no
 	// CDR exists yet. Every party counts, including released ones, which is
 	// how a call the agent has just transferred away stays theirs to read.
-	if s.agentWasOnLiveCall(callID, agentID) {
-		return true
+	// A call the registry holds without this agent is refused at once.
+	if onCall, found := s.agentOnLiveCall(callID, agentID); found {
+		if onCall {
+			return true
+		}
+		writeError(w, http.StatusForbidden, CodeNotCallParty, "you are not on this call", nil)
+		return false
 	}
 
 	// Otherwise the call is finished and the ledger is the record of who was
@@ -170,13 +175,13 @@ func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callI
 	return false
 }
 
-// agentWasOnLiveCall reports whether the agent had any party on a call that
-// is still in the registry, active or released. Unlike CallsForAgent this is
-// not limited to agents whose leg is still up: a transfer releases the leg
+// agentOnLiveCall reports whether the registry holds the call, and whether
+// the agent had any party on it, active or released. Unlike CallsForAgent this
+// is not limited to agents whose leg is still up: a transfer releases the leg
 // while the conversation continues.
-func (s *Server) agentWasOnLiveCall(callID, agentID uuid.UUID) bool {
+func (s *Server) agentOnLiveCall(callID, agentID uuid.UUID) (onCall, found bool) {
 	if s.calls == nil {
-		return false
+		return false, false
 	}
 	for _, snap := range s.calls.AllCalls() {
 		if snap.CallID != callID {
@@ -184,19 +189,29 @@ func (s *Server) agentWasOnLiveCall(callID, agentID uuid.UUID) bool {
 		}
 		for _, p := range snap.Parties {
 			if p.AgentID != nil && *p.AgentID == agentID {
-				return true
+				return true, true
 			}
 		}
-		return false
+		return false, true
 	}
-	return false
+	return false, false
 }
 
 // transcriptCDR reads a finished call's row, waiting briefly while the row
 // CallFinished writes is still in flight. Only a missing row is retried: a
 // storage error is a verdict about the database and goes back at once.
 func (s *Server) transcriptCDR(ctx context.Context, callID uuid.UUID) (store.CDR, error) {
-	cdr, err := s.ledger.GetCDR(ctx, callID)
+	return retryMissingCDR(ctx, func(ctx context.Context) (store.CDR, error) {
+		return s.ledger.GetCDR(ctx, callID)
+	}, waitCDRRetry)
+}
+
+func retryMissingCDR(
+	ctx context.Context,
+	read func(context.Context) (store.CDR, error),
+	wait func(context.Context, time.Duration) error,
+) (store.CDR, error) {
+	cdr, err := read(ctx)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return cdr, err
 	}
@@ -212,19 +227,25 @@ func (s *Server) transcriptCDR(ctx context.Context, callID uuid.UUID) (store.CDR
 		if remaining <= 0 {
 			return store.CDR{}, err
 		}
-		delay := min(step, remaining)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return store.CDR{}, ctx.Err()
-		case <-timer.C:
+		if waitErr := wait(ctx, min(step, remaining)); waitErr != nil {
+			return store.CDR{}, waitErr
 		}
-		cdr, err = s.ledger.GetCDR(ctx, callID)
+		cdr, err = read(ctx)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return cdr, err
 		}
 		step = min(step*2, maxWait)
+	}
+}
+
+func waitCDRRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 

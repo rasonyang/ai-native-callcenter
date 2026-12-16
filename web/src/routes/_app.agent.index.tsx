@@ -75,6 +75,7 @@ function AgentCockpit() {
         <CallerCard call={call} lastCall={lastCall} />
         <LiveTranscriptBoundary
           callId={call?.callId ?? lastCall.callId}
+          isLive={Boolean(call)}
           myAgentId={presence?.agentId}
           streamStatus={streamStatus}
           className="h-64 xl:h-auto xl:min-h-0 xl:flex-1"

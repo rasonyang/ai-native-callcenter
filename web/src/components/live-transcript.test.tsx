@@ -329,6 +329,20 @@ describe('a call ending', () => {
       expect(screen.getByText('still readable')).toBeInTheDocument()
     },
   )
+
+  it('keeps Call ended when a worker closes and publishes STOPPED after CALL_CDR', async () => {
+    const { emit } = renderPanel({ state: 'LIVE', items: [row(1, 'still readable')] })
+    expect(await screen.findByText('still readable')).toBeInTheDocument()
+
+    emit({ endedAt: new Date().toISOString() }, 'CALL_CDR')
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+
+    act(() => emit({ state: 'STOPPED' }, 'CALL_TRANSCRIPTION_STATE'))
+
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+    expect(screen.queryByText('Transcription ended')).toBeNull()
+    expect(screen.getByText('still readable')).toBeInTheDocument()
+  })
 })
 
 // The snapshot may seed and may never overwrite. It is a past answer, and the
