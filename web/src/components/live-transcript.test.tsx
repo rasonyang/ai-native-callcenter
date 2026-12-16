@@ -19,7 +19,7 @@ type Listener = (event: AiccEvent) => void
  * lines in the order the design says must be tolerated rather than the order
  * a happy path would produce.
  */
-function renderPanel(options: { items?: unknown[]; failSnapshot?: boolean } = {}) {
+function renderPanel(options: { items?: unknown[]; failSnapshot?: boolean; state?: string } = {}) {
   const listeners = new Map<EventType | '*', Listener[]>()
 
   vi.stubGlobal(
@@ -33,7 +33,7 @@ function renderPanel(options: { items?: unknown[]; failSnapshot?: boolean } = {}
             items: options.items ?? [],
             nextSinceSeq: 0,
             isLive: true,
-            state: 'LIVE',
+            state: options.state ?? 'LIVE',
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
@@ -146,6 +146,12 @@ describe('statusFor', () => {
     expect(statusFor(false, 'connected', 'LIVE', true)).toBe('ENDED')
     expect(statusFor(false, 'connected', 'IDLE', false)).toBe('IDLE')
   })
+
+  it('shows ENDED from the reported state while the call id stays on screen', () => {
+    expect(statusFor(true, 'connected', 'ENDED', true)).toBe('ENDED')
+    // An ended call has nothing left to be offline for.
+    expect(statusFor(true, 'offline', 'ENDED', true)).toBe('ENDED')
+  })
 })
 
 describe('LiveTranscript', () => {
@@ -228,6 +234,19 @@ describe('LiveTranscript', () => {
     ).toBeInTheDocument()
   })
 
+  it('keeps the lines already on screen when a refetch fails', async () => {
+    const { options, client } = renderPanel({ items: [row(1, 'already on screen')] })
+    expect(await screen.findByText('already on screen')).toBeInTheDocument()
+
+    options.failSnapshot = true
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+
+    expect(screen.queryByText('Transcript unavailable.')).toBeNull()
+    expect(screen.getByText('already on screen')).toBeInTheDocument()
+  })
+
   it('offers a way back to the tail once the reader scrolls away', async () => {
     const { emit } = renderPanel()
     for (let seq = 1; seq <= 5; seq++) emit(final(seq, `line ${seq}`))
@@ -296,6 +315,34 @@ describe('a call ending', () => {
     showCall(SECOND_CALL_ID)
     await waitFor(() => expect(screen.queryByText('the last thing said')).toBeNull())
   })
+
+  it.each(['IDLE', 'LIVE', 'STOPPED'])(
+    'shows Call ended when the call finishes while its id stays on screen (%s)',
+    async (state) => {
+      const { emit } = renderPanel({ state, items: [row(1, 'still readable')] })
+      expect(await screen.findByText('still readable')).toBeInTheDocument()
+      expect(screen.queryByText('Call ended')).not.toBeInTheDocument()
+
+      emit({ endedAt: new Date().toISOString() }, 'CALL_CDR')
+
+      expect(await screen.findByText('Call ended')).toBeInTheDocument()
+      expect(screen.getByText('still readable')).toBeInTheDocument()
+    },
+  )
+
+  it('keeps Call ended when a worker closes and publishes STOPPED after CALL_CDR', async () => {
+    const { emit } = renderPanel({ state: 'LIVE', items: [row(1, 'still readable')] })
+    expect(await screen.findByText('still readable')).toBeInTheDocument()
+
+    emit({ endedAt: new Date().toISOString() }, 'CALL_CDR')
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+
+    act(() => emit({ state: 'STOPPED' }, 'CALL_TRANSCRIPTION_STATE'))
+
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+    expect(screen.queryByText('Transcription ended')).toBeNull()
+    expect(screen.getByText('still readable')).toBeInTheDocument()
+  })
 })
 
 // The snapshot may seed and may never overwrite. It is a past answer, and the
@@ -324,6 +371,21 @@ describe('a refetched snapshot', () => {
 
     expect(screen.getByText(/said live on the stream/i)).toBeInTheDocument()
     expect(screen.getByText(/from the bot phase/i)).toBeInTheDocument()
+  })
+
+  it('shows Call ended when a refetched snapshot reports ENDED after the stream said LIVE', async () => {
+    const { emit, options, client } = renderPanel({ items: [row(1, 'still readable')] })
+    expect(await screen.findByText('still readable')).toBeInTheDocument()
+    emit({ state: 'LIVE' }, 'CALL_TRANSCRIPTION_STATE')
+    expect(await screen.findByText('Transcribing…')).toBeInTheDocument()
+
+    options.state = 'ENDED'
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+    expect(screen.getByText('still readable')).toBeInTheDocument()
   })
 })
 

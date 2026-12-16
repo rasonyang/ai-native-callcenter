@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { components } from '@/generated/api'
@@ -163,6 +163,9 @@ export function statusFor(
   hadCall: boolean,
 ): TranscriptionState {
   if (!hasCall) return hadCall ? 'ENDED' : 'IDLE'
+  // A finished call stays ended whatever the stream is doing; there is no
+  // more transcription to be offline for.
+  if (reported === 'ENDED') return 'ENDED'
   // A stream we cannot hear is indistinguishable from transcription that has
   // stopped, and saying "transcribing" while offline would be a lie.
   if (streamStatus !== 'connected') return 'ERROR'
@@ -188,6 +191,7 @@ export function useCallTranscript(
   callId: string | undefined,
   streamStatus: StreamStatus,
   isFollowing = true,
+  isLive = true,
 ) {
   const [lines, setLines] = useState<Line[]>([])
   const linesRef = useRef<Line[]>(lines)
@@ -205,6 +209,14 @@ export function useCallTranscript(
   // transcript ran normally underneath it.
   const isStateFromStream = useRef(false)
   const hadCall = useRef(false)
+  // Whether the built call is over (the server said ENDED or the agent's own
+  // leg ended), and whether the panel was following it live and then stopped
+  // when it left the roster. Once stopped, nothing else is appended: the
+  // panel keeps the lines the agent was reading.
+  const isEnded = useRef(false)
+  const sawLive = useRef(false)
+  const stoppedFollowing = useRef(false)
+  const queryClient = useQueryClient()
 
   // Lines that arrive before the snapshot resolves wait here rather than
   // rendering, so the merge can drop the ones the snapshot also carries.
@@ -217,10 +229,10 @@ export function useCallTranscript(
   const isLoadingEarlier = useRef(false)
   const followingRef = useRef(isFollowing)
   followingRef.current = isFollowing
-  // The callId this transcript was last built for. Ending a call clears it
-  // from the roster and callId goes to undefined, but the agent still wants
-  // to read what was just said — so that transition must not clear the
-  // panel. Only a new call, with a callId of its own, replaces it.
+  // The callId this transcript was last built for. The cockpit keeps showing
+  // the last call after it ends, so its id stays (or goes to undefined when
+  // there is no call at all); neither may clear the panel. Only a new call,
+  // with a callId of its own, replaces it.
   const builtFor = useRef<string | undefined>(undefined)
 
   useEffect(() => {
@@ -230,18 +242,58 @@ export function useCallTranscript(
     isStateFromStream.current = false
     hasLoadedHistory.current = false
     isLoadingEarlier.current = false
+    isEnded.current = !isLive
+    sawLive.current = isLive
+    stoppedFollowing.current = false
     linesRef.current = []
     setLines([])
-    setReported('IDLE')
+    if (isLive) {
+      setReported('IDLE')
+    } else {
+      // Opened on a call that is already over (a reload): the snapshot is
+      // still read, but no later stream state may change ENDED.
+      isStateFromStream.current = true
+      setReported('ENDED')
+    }
     hadCall.current = true
     builtFor.current = callId
-  }, [callId])
+  }, [callId, isLive])
+
+  // The agent's own leg ended (a hang-up or a transfer to a colleague) and
+  // the call left their roster while the server may still be reporting it
+  // live. Stop following it here: keep the lines already on screen, show
+  // Call ended, and append nothing from whoever has the call now.
+  useEffect(() => {
+    if (!callId || callId !== builtFor.current) return
+    if (isLive) {
+      sawLive.current = true
+      if (stoppedFollowing.current) {
+        // The same call came back to this agent (a transfer returned, or a
+        // missed delivery was offered again). Resume following it and refetch
+        // the snapshot to fill whatever was said while the panel had let go.
+        stoppedFollowing.current = false
+        isEnded.current = false
+        isStateFromStream.current = false
+        buffer.current = []
+        setReported('IDLE')
+        void queryClient.invalidateQueries({ queryKey: TRANSCRIPT_KEY(callId), exact: true })
+      }
+      return
+    }
+    if (!sawLive.current || stoppedFollowing.current) return
+    stoppedFollowing.current = true
+    isEnded.current = true
+    isStateFromStream.current = true
+    buffer.current = []
+    setReported('ENDED')
+  }, [callId, isLive, queryClient])
 
   const canTrimTail = () =>
     !hasLoadedHistory.current && !isLoadingEarlier.current && followingRef.current
 
   useEventListener('CALL_TRANSCRIPT', (event) => {
     if (!callId || event.callId !== callId) return
+    if (isEnded.current) return
     const line = lineFromEvent(event)
     if (!line) return
     if (!isSnapshotted.current) {
@@ -257,10 +309,21 @@ export function useCallTranscript(
 
   useEventListener('CALL_TRANSCRIPTION_STATE', (event) => {
     if (!callId || event.callId !== callId) return
+    if (isEnded.current) return
     const state = (event.payload as Record<string, unknown> | undefined)?.state
     if (typeof state !== 'string') return
     isStateFromStream.current = true
     setReported(state as TranscriptionState)
+  })
+
+  // The call finished. This is the event that says so while the call keeps
+  // the same callId on screen; no transcription state is published for it.
+  // Once ENDED, a later STOPPED from a recogniser closing cannot move it.
+  useEventListener('CALL_CDR', (event) => {
+    if (!callId || event.callId !== callId) return
+    isEnded.current = true
+    isStateFromStream.current = true
+    setReported('ENDED')
   })
 
   const snapshot = useQuery({
@@ -274,7 +337,12 @@ export function useCallTranscript(
 
   useEffect(() => {
     if (!snapshot.data) return
+    // After the agent's leg ended, keep what is on screen: a refetch must not
+    // append the colleague's side of a transferred call. A first snapshot is
+    // accepted only when the server reports the call ENDED.
+    if (stoppedFollowing.current && (isSnapshotted.current || snapshot.data.state !== 'ENDED')) return
     const rows = snapshot.data.items.map(lineFromRow)
+    if (snapshot.data.state === 'ENDED') isEnded.current = true
 
     // A refetch, not the first read. The stream has been delivering into this
     // store ever since, and the snapshot is a *past* answer: replacing the
@@ -287,7 +355,9 @@ export function useCallTranscript(
         const next = mergeLines(current, rows)
         return canTrimTail() ? trimTail(next) : next
       })
-      if (!isStateFromStream.current) setReported(snapshot.data.state)
+      if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
+        setReported(snapshot.data.state)
+      }
       return
     }
 
@@ -301,9 +371,12 @@ export function useCallTranscript(
     buffer.current = []
     isSnapshotted.current = true
     setLines(canTrimTail() ? trimTail(merged) : merged)
-    // Only if the stream has not already said something newer.
-    if (!isStateFromStream.current) setReported(snapshot.data.state)
-  }, [snapshot.data])
+    // Only if the stream has not already said something newer; a finished
+    // call is always ENDED, even if an older stream state arrived earlier.
+    if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
+      setReported(snapshot.data.state)
+    }
+  }, [snapshot.data, isLive])
 
   const loadEarlier = useCallback(async () => {
     if (!callId || isLoadingEarlier.current) return

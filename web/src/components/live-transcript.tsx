@@ -42,11 +42,14 @@ export function LiveTranscript({
   callId,
   myAgentId,
   streamStatus,
+  isLive = true,
   className,
 }: {
   callId?: string
   myAgentId?: string
   streamStatus: StreamStatus
+  /** Whether this agent is still on the live call; false when it left their roster. */
+  isLive?: boolean
   className?: string
 }) {
   const { t } = useTranslation()
@@ -64,6 +67,7 @@ export function LiveTranscript({
     callId,
     streamStatus,
     isFollowing,
+    isLive,
   )
 
   // Following is a mode the reader leaves and re-enters; it is never inferred
@@ -99,9 +103,10 @@ export function LiveTranscript({
   // place. A load that prepends nothing leaves it unspent and harmless.
   const anchor = useRef<{ row: Element; offset: number; firstSeq: number } | null>(null)
 
-  // A new call starts in following mode, whatever the previous reader did. Only
-  // a defined callId counts: the cockpit passes undefined when a call ends and
-  // the panel keeps showing that transcript until the next call replaces it.
+  // A new call starts in following mode, whatever the previous reader did. The
+  // cockpit keeps passing the last call's id after it ends, so the id changes
+  // only when a different call replaces it; an absent id has no call to switch
+  // to.
   const lastCallId = useRef(callId)
   useLayoutEffect(() => {
     if (callId && lastCallId.current && callId !== lastCallId.current) setFollowing(true)
@@ -203,7 +208,9 @@ export function LiveTranscript({
   }, [loadEarlier, lines])
 
   let body: ReactNode
-  if (isUnavailable) {
+  if (isUnavailable && lines.length === 0) {
+    // A failed refetch must not erase lines the agent is reading: only an
+    // empty panel reports the failure. With content, the lines stay.
     body = <p className="text-xs text-muted-foreground">{t('transcript.unavailable')}</p>
   } else if (isLoading && lines.length === 0) {
     body = <p className="text-xs text-muted-foreground">{t('transcript.loading')}</p>
@@ -340,7 +347,7 @@ function ToolLine({ line }: { line: Line }) {
  * the agent their transcript and nothing else — not the mute button.
  */
 export class LiveTranscriptBoundary extends Component<
-  { callId?: string; myAgentId?: string; streamStatus: StreamStatus; className?: string },
+  { callId?: string; myAgentId?: string; streamStatus: StreamStatus; isLive?: boolean; className?: string },
   { hasFailed: boolean }
 > {
   state = { hasFailed: false }

@@ -9,7 +9,7 @@ import i18n from '@/lib/i18n'
 import type { AiccEvent, EventType } from '@/lib/events'
 import { EventStreamProvider } from '@/lib/use-event-stream'
 import { renderApp } from '@/test/app'
-import { AGENT_ID, CALL_ID, callFixture, presenceFixture } from '@/test/harness'
+import { AGENT_ID, CALL_ID, callFixture, cdrFixture, presenceFixture } from '@/test/harness'
 import { LANGUAGES, layoutTest, restoreLanguage, settle } from '@/test/layout'
 
 /**
@@ -185,6 +185,26 @@ describe('the agent page opens a long call at its latest line', () => {
     await settle()
     await expectLastRowInView()
     expect(jumpButton()).toBeNull()
+  })
+
+  // A reload after the call ended: no live call, and the ledger is the only
+  // source for the id. The panel opens on that call's last line, still showing
+  // Call ended, at every viewport.
+  layoutTest('agent transcript (reload of a 200-line ended call from the ledger)', async () => {
+    const first = watchFirstAppearance('lookupFact195')
+    renderApp('/agent', {
+      presence: presenceFixture({ state: 'READY', availability: 'WRAP_UP' }),
+      calls: [],
+      myCDRs: [cdrFixture({ callId: CALL_ID })],
+      transcript: rows(1, 200),
+      transcriptState: 'ENDED',
+    }, { role: 'AGENT' })
+    await screen.findByText(/#199 /)
+    expect(await first, 'on first paint').toBeUndefined()
+    await settle()
+    await expectLastRowInView()
+    expect(jumpButton()).toBeNull()
+    expect(screen.getByText(i18n.t('transcript.status.ENDED'))).toBeTruthy()
   })
 })
 
@@ -501,6 +521,19 @@ describe('the next call', () => {
     expect(jumpButton()).toBeNull()
     await emit({ ...finalEvent(121, 'B121 live'), utteranceId: 'b-121' }, 'CALL_TRANSCRIPT', CALL_B)
     await expectLastRowInView()
+  })
+
+  panelTest('a new call opens at its own latest line after an ended call was on screen', async () => {
+    const s = server(200, { state: 'ENDED' })
+    s.all[CALL_B] = callBRows()
+    const { show } = mount(s)
+    await screen.findByText(/#199 /)
+    expect(screen.getByText(i18n.t('transcript.status.ENDED'))).toBeTruthy()
+
+    await show(CALL_B)
+    await screen.findByText(/B119 /)
+    await expectLastRowInView()
+    expect(jumpButton()).toBeNull()
   })
 })
 
