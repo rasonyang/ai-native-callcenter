@@ -24,15 +24,18 @@ import (
 // with global.isCallerFirst listens to the callee before it opens: the opening
 // is requested at once and generated during the wait, but its audio is held
 // until the callee's greeting has ended (300 ms of silence after the voice), at
-// 2000 ms after the answer when nothing was said, or at the 4000 ms cap. And
+// the flow's global.callerFirstWaitMs after the answer when nothing was said
+// (#603, 2000 ms when the field is absent), or at the 4000 ms cap. And
 // nothing the callee says reaches the provider during the wait or the grace
 // after it.
 //
-// Four calls, one after the other, each to a number of its own that the
-// simulator answers with a different uplink (deploy/e2e/scenario.json). Every
-// interval is measured on the simulator's monotonic clock (clocks.go: an order
-// between two processes' wall clocks is never read), counted from the callee's
-// media start: the moment the simulator began pacing its uplink
+// Six calls, one after the other, each to a number of its own that the
+// simulator answers with a different uplink (deploy/e2e/scenario.json): four
+// on the default flow (deploy/e2e/flow.callerfirst.json) and two on a flow
+// that sets callerFirstWaitMs to 1000 (deploy/e2e/flow.callerfirstwait.json).
+// Every interval is measured on the simulator's monotonic clock (clocks.go: an
+// order between two processes' wall clocks is never read), counted from the
+// callee's media start: the moment the simulator began pacing its uplink
 // (uplinkStartedAfterInviteMs in its record). What the mock
 // provider saw of the uplink is read as counts, never ordered against the
 // simulator's events.
@@ -61,6 +64,13 @@ const (
 	// adds latency; the bound sits 300 ms above it and 100 ms under the
 	// earliest a timeout can come, so the two are told apart.
 	callerFirstGreetingMaxMs = 1800
+	// callerFirstShortEarliestMs and callerFirstShortTimeoutMaxMs bound the
+	// first audio of the 1000 ms wait's silent callee (#603): its release is
+	// at 1000 ms and the path adds latency, and the upper bound stays under
+	// the short flow's greeting release bound so the timeout and the greeting
+	// are told apart.
+	callerFirstShortEarliestMs   = 900
+	callerFirstShortTimeoutMaxMs = 1350
 	// callerFirstMinLoudFrames is how many loud frames the mock must have
 	// seen from a burst of 400 ms (20 frames) that came after the wait.
 	callerFirstMinLoudFrames = 5
@@ -88,6 +98,11 @@ type CallerFirstCase struct {
 	// after the wait, which proves the mock's measure is not blind); false says
 	// it must have seen none at all.
 	IsUplinkHeard bool
+	// WaitMs is the flow's global.callerFirstWaitMs; zero puts the call on the
+	// default flow (deploy/e2e/flow.callerfirst.json, field absent), and a
+	// non-zero value on the configured-wait flow (flow.callerfirstwait.json,
+	// 1000 ms).
+	WaitMs int
 }
 
 // CallerFirstCases are the calls, in the order they are placed.
@@ -121,6 +136,21 @@ var CallerFirstCases = []CallerFirstCase{
 		// reaches the provider, so a mock that could not see voice would show.
 		FirstAudioMinMs: callerFirstEarliestMs, FirstAudioMaxMs: callerFirstTimeoutMaxMs, IsUplinkHeard: true,
 	},
+	{
+		ID: "F1-E", Number: "+12025550205",
+		Callee:          "says nothing at all, on a flow whose global.callerFirstWaitMs is 1000",
+		FirstAudioMinMs: callerFirstShortEarliestMs, FirstAudioMaxMs: callerFirstShortTimeoutMaxMs, IsRunWhole: true,
+		WaitMs: 1000,
+	},
+	{
+		ID: "F1-F", Number: "+12025550206",
+		Callee: "says a greeting at 800-1200 ms, then is silent, on a flow whose global.callerFirstWaitMs is 1000",
+		Bursts: []calleesim.Burst{{AtMs: 800, DurationMs: 400}},
+		// The greeting's onset falls inside the short wait; it is still a
+		// greeting, released after the greeting's end rather than at 1000 ms.
+		FirstAudioMinMs: 1400, FirstAudioMaxMs: callerFirstGreetingMaxMs, IsRunWhole: true,
+		WaitMs: 1000,
+	},
 }
 
 // CallerFirstFlowSlug names the flow the case publishes.
@@ -136,9 +166,11 @@ type CallerFirstConfig struct {
 	ComposeConfig           string
 	// ScenarioFile is the simulator's scenario; every case must be in it.
 	ScenarioFile string
-	// FlowFile is the case's flow (deploy/e2e/flow.callerfirst.json, or
-	// flow.greetingcut.json for the greeting-cut case).
-	FlowFile           string
+	// FlowFile is the default flow (deploy/e2e/flow.callerfirst.json).
+	FlowFile string
+	// WaitFlowFile is the flow with global.callerFirstWaitMs 1000 for the
+	// configured-wait calls (deploy/e2e/flow.callerfirstwait.json).
+	WaitFlowFile       string
 	Username, Password string
 	OutDir             string
 	Wait               time.Duration
@@ -345,9 +377,23 @@ func (r *callerFirstRun) run(ctx context.Context) error {
 		return err
 	}
 	r.note("published the caller-first flow on DID %s", did.Number)
+	waitNumber := number
+	for waitNumber == number {
+		waitNumber = fmt.Sprintf("95%06d", rand.IntN(1_000_000))
+	}
+	waitDID, err := r.c.publishFlowAndDID(ctx, r.cfg.WaitFlowFile, CallerFirstFlowSlug+"-wait-"+waitNumber,
+		"e2e caller first wait "+waitNumber, waitNumber, nil)
+	if err != nil {
+		return err
+	}
+	r.note("published the caller-first flow with callerFirstWaitMs 1000 on DID %s", waitDID.Number)
 
 	for _, cs := range CallerFirstCases {
-		res, err := r.call(ctx, cs, did.Number)
+		didNumber := did.Number
+		if cs.WaitMs != 0 {
+			didNumber = waitDID.Number
+		}
+		res, err := r.call(ctx, cs, didNumber)
 		if res != nil {
 			r.rep.Results = append(r.rep.Results, *res)
 		}

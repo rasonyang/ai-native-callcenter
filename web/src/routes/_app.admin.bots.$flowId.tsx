@@ -1527,6 +1527,15 @@ function Persona({ spec, lang }: { spec: FlowSpec; lang: SpecLang }) {
           <Fact label={t('bots.isCallerFirst')}>
             {spec.global?.isCallerFirst ? t('bots.on') : t('bots.off')}
           </Fact>
+          {spec.global?.isCallerFirst ? (
+            <Fact label={t('bots.callerFirstWaitMs')}>
+              <span className="tabular">
+                {spec.global.callerFirstWaitMs == null
+                  ? t('bots.callerFirstWaitDefault', { ms: 2000 })
+                  : t('bots.callerFirstWaitValue', { ms: spec.global.callerFirstWaitMs })}
+              </span>
+            </Fact>
+          ) : null}
           <Fact label={t('bots.isOfferInOpening')}>
             {spec.global?.isOfferInOpening ? t('bots.on') : t('bots.off')}
           </Fact>

@@ -198,10 +198,17 @@ export interface FlowGlobal {
   maxDurationSec?: number
   /**
    * Makes a call the platform placed to a customer listen first: the opening
-   * line waits until the callee's own greeting has ended, or a fixed wait has
-   * passed. Ignored on inbound and internal calls. Unset is off.
+   * line waits until the callee's own greeting has ended, or callerFirstWaitMs
+   * has passed (2000 ms when absent). Ignored on inbound and internal calls.
+   * Unset is off.
    */
   isCallerFirst?: boolean
+  /**
+   * How long after the answer the opening waits for a callee who says nothing,
+   * in milliseconds, 500 to 4000. Unset is 2000. It only applies when
+   * isCallerFirst is true, and moves only the timeout for a silent callee.
+   */
+  callerFirstWaitMs?: number
   /**
    * Says the entry phase's announce, the opening line, carries what the caller
    * must hear before an interest can be recorded: the offer itself, not only a

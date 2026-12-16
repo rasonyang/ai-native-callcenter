@@ -870,4 +870,47 @@ describe('the runtime panel', () => {
     const label = await screen.findByText('Lead only after the opening is heard')
     expect(label.nextElementSibling).toHaveTextContent('Off')
   })
+
+  for (const copy of [
+    {
+      lang: 'en', label: 'Wait when the callee is silent',
+      set: '1200 ms', dflt: 'Default (2000 ms)',
+    },
+    {
+      lang: 'zh', label: '对方不说话时的等待时长',
+      set: '1200 毫秒', dflt: '默认（2000 毫秒）',
+    },
+  ] as const) {
+    describe(`the caller-first wait (${copy.lang})`, () => {
+      it('shows the value the flow sets', async () => {
+        await i18n.changeLanguage(copy.lang)
+        historyServer({
+          ...SPEC,
+          global: { ...SPEC.global, isCallerFirst: true, callerFirstWaitMs: 1200 },
+        })
+        const { user } = renderEditor()
+        await openTab(user, copy.lang === 'en' ? 'Persona & rules' : '人设与规则')
+        const label = await screen.findByText(copy.label)
+        expect(label.nextElementSibling).toHaveTextContent(copy.set)
+      })
+
+      it('shows the default when the field is absent', async () => {
+        await i18n.changeLanguage(copy.lang)
+        historyServer({ ...SPEC, global: { ...SPEC.global, isCallerFirst: true } })
+        const { user } = renderEditor()
+        await openTab(user, copy.lang === 'en' ? 'Persona & rules' : '人设与规则')
+        const label = await screen.findByText(copy.label)
+        expect(label.nextElementSibling).toHaveTextContent(copy.dflt)
+      })
+
+      it('is absent when the flow does not listen first', async () => {
+        await i18n.changeLanguage(copy.lang)
+        historyServer(SPEC)
+        const { user } = renderEditor()
+        await openTab(user, copy.lang === 'en' ? 'Persona & rules' : '人设与规则')
+        await screen.findByText(copy.lang === 'en' ? 'Listen before opening (outbound)' : '先听后说（外呼）')
+        expect(screen.queryByText(copy.label)).not.toBeInTheDocument()
+      })
+    })
+  }
 })

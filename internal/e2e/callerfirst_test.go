@@ -71,6 +71,26 @@ func TestCallerFirstBoundsSeparateTheOutcomes(t *testing.T) {
 			}
 		}
 	}
+	// The 1000 ms flow's silent timeout and its greeting release are apart,
+	// and its greeting bound is after the short wait: a release at 1000 ms
+	// cannot pass for the greeting.
+	e, f := CallerFirstCases[4], CallerFirstCases[5]
+	if e.WaitMs != 1000 || f.WaitMs != 1000 {
+		t.Fatalf("the configured-wait cases are %d and %d ms, want 1000", e.WaitMs, f.WaitMs)
+	}
+	if e.FirstAudioMaxMs >= f.FirstAudioMinMs {
+		t.Errorf("the short timeout's bound (up to %.0f ms) is not apart from the greeting's (from %.0f ms)", e.FirstAudioMaxMs, f.FirstAudioMinMs)
+	}
+	if f.FirstAudioMinMs <= 1000 {
+		t.Errorf("the short greeting's bound starts at %.0f ms, not past the 1000 ms timeout", f.FirstAudioMinMs)
+	}
+	if e.FirstAudioMaxMs >= 2000 {
+		t.Errorf("the short timeout's bound (up to %.0f ms) does not tell it from the default 2000 ms wait", e.FirstAudioMaxMs)
+	}
+	shortEnd := f.Bursts[0].AtMs + f.Bursts[0].DurationMs
+	if f.FirstAudioMinMs < float64(shortEnd) {
+		t.Errorf("the short greeting's first audio may come at %.0f ms, before the greeting ended at %d ms", f.FirstAudioMinMs, shortEnd)
+	}
 }
 
 func callerFirstRuns(spans ...[2]float64) []calleesim.AudioRun {
@@ -112,6 +132,8 @@ func TestCallerFirstAssessmentAcceptsTheRightCalls(t *testing.T) {
 		{CallerFirstCases[1], 2150, quiet},
 		{CallerFirstCases[2], 2100, quiet},
 		{CallerFirstCases[3], 2100, heard},
+		{CallerFirstCases[4], 1050, quiet},
+		{CallerFirstCases[5], 1600, quiet},
 	} {
 		// The media start is 400 ms after the INVITE; the opening runs 4 s.
 		d := callerFirstDialog(c.cs, 400, callerFirstRuns([2]float64{400 + c.first, 400 + c.first + 3980}))
@@ -133,10 +155,14 @@ func TestCallerFirstAssessmentCatchesTheRegressions(t *testing.T) {
 		m    *mockprovider.SessionStat
 		want string
 	}{
-		"the opening ignored the wait":        {a, callerFirstDialog(a, 400, whole(150)), quiet, "first audio"},
-		"a greeting was not detected":         {a, callerFirstDialog(a, 400, whole(2100)), quiet, "first audio"},
-		"the opening waited for a late burst": {b, callerFirstDialog(b, 400, whole(3100)), quiet, "first audio"},
-		"the opening was split":               {a, callerFirstDialog(a, 400, callerFirstRuns([2]float64{1950, 3000}, [2]float64{3300, 5900})), quiet, "run"},
+		"the opening ignored the wait":               {a, callerFirstDialog(a, 400, whole(150)), quiet, "first audio"},
+		"a greeting was not detected":                {a, callerFirstDialog(a, 400, whole(2100)), quiet, "first audio"},
+		"the opening waited for a late burst":        {b, callerFirstDialog(b, 400, whole(3100)), quiet, "first audio"},
+		"the short wait stayed at the default":       {CallerFirstCases[4], callerFirstDialog(CallerFirstCases[4], 400, whole(2100)), quiet, "first audio"},
+		"the short wait cut the greeting at 1000 ms": {CallerFirstCases[5], callerFirstDialog(CallerFirstCases[5], 400, whole(1050)), quiet, "first audio"},
+		"the short flow's greeting reached the provider": {CallerFirstCases[5], callerFirstDialog(CallerFirstCases[5], 400, whole(1600)),
+			&mockprovider.SessionStat{UplinkFrames: 300, UplinkLoudFrames: 20}, "no frame of the callee's voice"},
+		"the opening was split": {a, callerFirstDialog(a, 400, callerFirstRuns([2]float64{1950, 3000}, [2]float64{3300, 5900})), quiet, "run"},
 		"the greeting reached the provider": {a, callerFirstDialog(a, 400, whole(1550)),
 			&mockprovider.SessionStat{UplinkFrames: 300, UplinkLoudFrames: 20}, "no frame of the callee's voice"},
 		"the mock saw no uplink at all": {a, callerFirstDialog(a, 400, whole(1550)), &mockprovider.SessionStat{}, "uplink"},
@@ -183,5 +209,27 @@ func TestCallerFirstFlowIsCallerFirstWithAQuestionOpening(t *testing.T) {
 		if !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "？") {
 			t.Errorf("the %s opening does not end in a question: %q", lang, text)
 		}
+	}
+}
+
+func TestCallerFirstWaitFlowSetsTheConfiguredWait(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(scenarioDir, "flow.callerfirstwait.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Global struct {
+			IsCallerFirst     bool `json:"isCallerFirst"`
+			CallerFirstWaitMs *int `json:"callerFirstWaitMs"`
+		} `json:"global"`
+	}
+	if err := json.Unmarshal(data, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if !spec.Global.IsCallerFirst {
+		t.Error("the wait flow is not caller first")
+	}
+	if spec.Global.CallerFirstWaitMs == nil || *spec.Global.CallerFirstWaitMs != 1000 {
+		t.Errorf("callerFirstWaitMs = %v, want 1000", spec.Global.CallerFirstWaitMs)
 	}
 }

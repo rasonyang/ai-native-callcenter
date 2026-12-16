@@ -30,6 +30,7 @@ var (
 	flagCompose      = flag.String("e2e.compose-config", "", "resolved compose configuration (JSON)")
 	flagScenario     = flag.String("e2e.scenario", "", "the simulator's scenario file")
 	flagFlow         = flag.String("e2e.flow", "", "flow spec file")
+	flagFlowWait     = flag.String("e2e.flow-wait", "", "flow spec file for the configured caller-first wait")
 	flagUsername     = flag.String("e2e.username", "", "administrator login")
 	flagOut          = flag.String("e2e.out", "", "run directory for report.json, probes.md and bundles/")
 	flagWait         = flag.Duration("e2e.wait", 4*time.Minute, "bound for each phase of the run")

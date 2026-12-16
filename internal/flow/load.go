@@ -156,6 +156,14 @@ func (s *Spec) validate() error {
 	if d := s.Global.MaxDurationSec; d != nil && *d != 0 && (*d < MinDurationLimitSec || *d > MaxDurationLimitSec) {
 		report("global.maxDurationSec is %d; it is a number of seconds from %d to %d, or left out for the default", *d, MinDurationLimitSec, MaxDurationLimitSec)
 	}
+	if w := s.Global.CallerFirstWaitMs; w != nil {
+		if *w < MinCallerFirstWaitMs || *w > MaxCallerFirstWaitMs {
+			report("global.callerFirstWaitMs is %d; it is a number of milliseconds from %d to %d, or left out for the default", *w, MinCallerFirstWaitMs, MaxCallerFirstWaitMs)
+		}
+		if !s.Global.IsCallerFirst {
+			report("global.callerFirstWaitMs is set but global.isCallerFirst is not true; it is a number of milliseconds from %d to %d and only applies when the call listens before it opens", MinCallerFirstWaitMs, MaxCallerFirstWaitMs)
+		}
+	}
 
 	for _, line := range []string{s.Global.ToolWaitLine.ZH, s.Global.ToolWaitLine.EN} {
 		if strings.ContainsAny(line, "?？") {

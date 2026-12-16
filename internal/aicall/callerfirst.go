@@ -13,15 +13,17 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 )
 
-// The constants of a call that listens before it opens (#594). The wait is a
-// platform constant, not a flow setting. The levels are the starting values
-// and are tuned on a live stack: docs/design/02-ai-voice.md section 4.
+// The constants of a call that listens before it opens (#594). The wait for
+// a callee who says nothing is per flow (global.callerFirstWaitMs, #603) with
+// this default; the hard cap and the greeting's end are platform constants.
+// The levels are the starting values and are tuned on a live stack:
+// docs/design/02-ai-voice.md section 4.
 const (
-	// callerFirstWait is how long after the answer the opening waits for a
-	// callee who says nothing.
+	// callerFirstWait is the default wait after the answer for a callee who
+	// says nothing, when the flow leaves global.callerFirstWaitMs out.
 	callerFirstWait = 2000 * time.Millisecond
 	// callerFirstHardCap is how long the opening waits for a callee who is
-	// still speaking at callerFirstWait. Past it the bot starts anyway.
+	// still speaking, whatever the flow's wait. Past it the bot starts anyway.
 	callerFirstHardCap = 4000 * time.Millisecond
 
 	// listenFloorMeanSquare is -40 dBFS: a slot quieter than this is never
@@ -68,7 +70,7 @@ const (
 	listenPending listenVerdict = iota
 	// listenGreeting: the callee spoke and fell silent.
 	listenGreeting
-	// listenTimeout: nothing was said within callerFirstWait.
+	// listenTimeout: nothing was said within the flow's wait.
 	listenTimeout
 	// listenHardCap: the callee was still speaking at callerFirstHardCap.
 	listenHardCap
@@ -99,6 +101,9 @@ func (v listenVerdict) String() string {
 // end is waited for until the hard cap; one who has not begun is not.
 type greetingListener struct {
 	law media.Law
+	// wait is how long after the answer the opening waits for a callee who
+	// says nothing (global.callerFirstWaitMs, #603).
+	wait time.Duration
 
 	// firstSince is the time the first slot was judged; the wait is measured
 	// from it for the log.
@@ -123,8 +128,13 @@ type greetingListener struct {
 	speechEnd   time.Duration
 }
 
-func newGreetingListener(law media.Law) *greetingListener {
-	return &greetingListener{law: law, speechStart: -1, speechEnd: -1}
+// newGreetingListener makes a listener for a flow's wait; zero uses the
+// default (global.callerFirstWaitMs absent).
+func newGreetingListener(law media.Law, wait time.Duration) *greetingListener {
+	if wait <= 0 {
+		wait = callerFirstWait
+	}
+	return &greetingListener{law: law, wait: wait, speechStart: -1, speechEnd: -1}
 }
 
 // feed judges one slot. since is where the slot ends, from the answer; frame
@@ -161,7 +171,7 @@ func (l *greetingListener) feed(since time.Duration, frame []byte) listenVerdict
 		return listenGreeting
 	case l.isOnset && since >= callerFirstHardCap:
 		return listenHardCap
-	case !l.isOnset && since >= callerFirstWait:
+	case !l.isOnset && since >= l.wait:
 		return listenTimeout
 	}
 	return listenPending
@@ -321,6 +331,7 @@ func (s *Session) endListening(reason string, waited time.Duration, out listenOu
 		s.log.Info("caller-first wait ended",
 			"reason", reason,
 			"waitedMs", ms,
+			"waitLimitMs", s.listener.wait.Milliseconds(),
 			"speechStartMs", out.speechStart.Milliseconds(),
 			"speechEndMs", out.speechEnd.Milliseconds(),
 			"voicedMs", out.voiced.Milliseconds(),
