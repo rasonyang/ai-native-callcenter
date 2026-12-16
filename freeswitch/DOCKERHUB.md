@@ -138,12 +138,23 @@ These variables only feed the gateway file a deployment mounts into `conf/sip_pr
 
 ### Databases the switch keeps for itself
 
-Both optional. Unset, each uses the SQLite database inside the container, which works and does not survive the container.
+All optional. Unset, each uses the SQLite database inside the container, which works and does not survive the container.
 
 | Variable | Injected into | Description |
 |---|---|---|
 | `FS_CORE_DB_DSN` | switch.conf.xml `core-db-dsn` | The core database. It must be reachable at startup or FreeSWITCH exits with `Cannot Initialize`. |
 | `FS_CALLCENTER_DSN` | callcenter.conf.xml `odbc-dsn` | `mod_callcenter`'s own tables. Unreachable, the module fails to load; the rest of the switch is unaffected. Its tables are unqualified in `public`, which is why aicc gives it a database of its own. |
+| `FS_SOFIA_INTERNAL_DSN` | sip_profiles/internal.xml `odbc-dsn` | The `internal` SIP profile's own tables, including `sip_registrations`. Point it at `aicc_fs`, whose unqualified `public` tables match mod_callcenter's. Unreachable at startup, the `internal` profile fails to load and is absent from `sofia status`; FreeSWITCH still starts healthy, with the `external` profile running, and phones cannot register until the profile loads. The `external` profile is left alone: it carries gateways, not phone registrations. |
+
+### Call center identity
+
+Optional. The table is in `vars.xml` as `aicc_cc_instance_id`, and `aicc_xml.lua` renders it into `callcenter.conf` beside `odbc-dsn`; the entrypoint also writes the same parameter into the static `callcenter.conf.xml` fallback.
+
+| Variable | Injected into | Description |
+|---|---|---|
+| `FS_CALLCENTER_INSTANCE_ID` | vars.xml `aicc_cc_instance_id`, rendered as `cc-instance-id` in `callcenter.conf` | The name `mod_callcenter` writes on callers waiting at this switch. With several switches sharing one `aicc_fs` database, give each switch its own value; giving every switch the same value means a switch starting abandons callers waiting on the others and its dispatcher picks up their members. Unset, the parameter is not rendered and the module uses `single_box`. Must match `[a-z0-9_-]{1,64}`; any other value stops the entrypoint with an error naming the variable. Do not change it while callers are waiting: rows written under the old name are no longer served or cleaned by this switch. |
+
+Neither `FS_SOFIA_INTERNAL_DSN` nor `FS_CALLCENTER_INSTANCE_ID` makes several aicc instances on one database work (#464).
 
 ### RTP
 
