@@ -1360,6 +1360,125 @@ describe('the transcript of the last call', () => {
     expect(api.requests.some((r) => r.path.startsWith(`/calls/${LIVE_CALL_ID}/transcript`))).toBe(true)
   })
 
+  it.each(['TALKING', 'RINGING'] as const)(
+    'resumes following the same call when it returns to the agent (%s)',
+    async (state) => {
+      const call = { ...callFixture(state), callId: LIVE_CALL_ID }
+      const { api, refetch } = await renderCockpit({
+        calls: [call],
+        myCDRs: [oldCDR()],
+        transcriptState: 'LIVE',
+        transcript: [transcriptRow(1, 'before I left the call')],
+      })
+      if (state === 'RINGING') {
+        await screen.findByRole('button', { name: /accept/i })
+      } else {
+        await screen.findByRole('group', { name: /call controls/i })
+      }
+      expect(await screen.findByText('before I left the call')).toBeInTheDocument()
+
+      // The call leaves this agent's roster while the caller is still going.
+      api.calls = []
+      await refetch()
+      expect(await screen.findByText('Call ended')).toBeInTheDocument()
+      expect(screen.getByText('before I left the call')).toBeInTheDocument()
+
+      // The same call is delivered back (a transfer returned or a missed
+      // delivery was offered again), with lines said while the panel let go.
+      api.transcript = [
+        transcriptRow(1, 'before I left the call'),
+        transcriptRow(2, 'said while I was away'),
+      ]
+      api.calls = [call]
+      await refetch()
+
+      expect(await screen.findByText('said while I was away')).toBeInTheDocument()
+      expect(screen.getByText('before I left the call')).toBeInTheDocument()
+      expect(screen.queryByText('Call ended')).toBeNull()
+      expect(await screen.findByText('Transcribing…')).toBeInTheDocument()
+
+      act(() => {
+        emitEvent('CALL_TRANSCRIPT', {
+          type: 'CALL_TRANSCRIPT',
+          callId: LIVE_CALL_ID,
+          payload: {
+            utteranceId: 'u-returned',
+            speaker: 'CUSTOMER',
+            kind: 'TEXT',
+            isFinal: true,
+            seq: 3,
+            text: 'said after it came back',
+            source: 'ASR',
+          },
+        })
+      })
+      expect(await screen.findByText('said after it came back')).toBeInTheDocument()
+    },
+  )
+
+  it('does not append what a snapshot refetch shows after the call left the roster', async () => {
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }],
+      myCDRs: [oldCDR()],
+      transcriptState: 'LIVE',
+      transcript: [transcriptRow(1, 'said on my own leg')],
+    })
+    await screen.findByRole('group', { name: /call controls/i })
+    expect(await screen.findByText('said on my own leg')).toBeInTheDocument()
+
+    api.calls = []
+    await refetch()
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+
+    // A refetch (the shell invalidates every query on a stream reconnect)
+    // carries the colleague's side of the transferred call. It must not be
+    // appended to the panel that stopped following.
+    const before = api.requests.filter((r) =>
+      r.path.startsWith(`/calls/${LIVE_CALL_ID}/transcript`)).length
+    api.transcript = [
+      transcriptRow(1, 'said on my own leg'),
+      transcriptRow(2, 'said by the colleague during a refetch'),
+    ]
+    await refetch()
+    await waitFor(() =>
+      expect(
+        api.requests.filter((r) => r.path.startsWith(`/calls/${LIVE_CALL_ID}/transcript`)).length,
+      ).toBeGreaterThan(before))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+
+    expect(screen.queryByText('said by the colleague during a refetch')).toBeNull()
+    expect(screen.getByText('said on my own leg')).toBeInTheDocument()
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+  })
+
+  it('shows the transcript when the first snapshot failed during the call and one succeeds after hang-up', async () => {
+    let failSnapshot = true
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }],
+      myCDRs: [oldCDR()],
+      transcriptState: 'ENDED',
+      transcript: [transcriptRow(1, 'recovered after hang-up')],
+      handle: (request) =>
+        failSnapshot && request.path.includes('/transcript')
+          ? new Response('nope', { status: 500 })
+          : undefined,
+    })
+    expect(
+      await screen.findByText('Transcript unavailable.', {}, { timeout: 5000 }),
+    ).toBeInTheDocument()
+
+    failSnapshot = false
+    api.calls = []
+    await refetch()
+
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+    expect(await screen.findByText('recovered after hang-up')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing said yet.')).toBeNull()
+    expect(screen.queryByText('Transcript unavailable.')).toBeNull()
+  })
+
   it('asks for no transcript while signed out', async () => {
     const { api } = await renderCockpit({
       presence: presenceFixture({ state: 'LOGGED_OUT', availability: 'LOGGED_OUT' }),

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { components } from '@/generated/api'
@@ -216,6 +216,7 @@ export function useCallTranscript(
   const isEnded = useRef(false)
   const sawLive = useRef(false)
   const stoppedFollowing = useRef(false)
+  const queryClient = useQueryClient()
 
   // Lines that arrive before the snapshot resolves wait here rather than
   // rendering, so the merge can drop the ones the snapshot also carries.
@@ -266,6 +267,17 @@ export function useCallTranscript(
     if (!callId || callId !== builtFor.current) return
     if (isLive) {
       sawLive.current = true
+      if (stoppedFollowing.current) {
+        // The same call came back to this agent (a transfer returned, or a
+        // missed delivery was offered again). Resume following it and refetch
+        // the snapshot to fill whatever was said while the panel had let go.
+        stoppedFollowing.current = false
+        isEnded.current = false
+        isStateFromStream.current = false
+        buffer.current = []
+        setReported('IDLE')
+        void queryClient.invalidateQueries({ queryKey: TRANSCRIPT_KEY(callId), exact: true })
+      }
       return
     }
     if (!sawLive.current || stoppedFollowing.current) return
@@ -274,14 +286,14 @@ export function useCallTranscript(
     isStateFromStream.current = true
     buffer.current = []
     setReported('ENDED')
-  }, [callId, isLive])
+  }, [callId, isLive, queryClient])
 
   const canTrimTail = () =>
     !hasLoadedHistory.current && !isLoadingEarlier.current && followingRef.current
 
   useEventListener('CALL_TRANSCRIPT', (event) => {
     if (!callId || event.callId !== callId) return
-    if (isEnded.current || stoppedFollowing.current) return
+    if (isEnded.current) return
     const line = lineFromEvent(event)
     if (!line) return
     if (!isSnapshotted.current) {
@@ -297,7 +309,7 @@ export function useCallTranscript(
 
   useEventListener('CALL_TRANSCRIPTION_STATE', (event) => {
     if (!callId || event.callId !== callId) return
-    if (isEnded.current || stoppedFollowing.current) return
+    if (isEnded.current) return
     const state = (event.payload as Record<string, unknown> | undefined)?.state
     if (typeof state !== 'string') return
     isStateFromStream.current = true
@@ -326,8 +338,9 @@ export function useCallTranscript(
   useEffect(() => {
     if (!snapshot.data) return
     // After the agent's leg ended, keep what is on screen: a refetch must not
-    // append the colleague's side of a transferred call.
-    if (stoppedFollowing.current) return
+    // append the colleague's side of a transferred call. A snapshot that has
+    // never succeeded yet is still allowed to fill the empty panel.
+    if (stoppedFollowing.current && isSnapshotted.current) return
     const rows = snapshot.data.items.map(lineFromRow)
     if (snapshot.data.state === 'ENDED') isEnded.current = true
 
@@ -363,7 +376,7 @@ export function useCallTranscript(
     if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
       setReported(snapshot.data.state)
     }
-  }, [snapshot.data])
+  }, [snapshot.data, isLive])
 
   const loadEarlier = useCallback(async () => {
     if (!callId || isLoadingEarlier.current) return
