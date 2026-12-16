@@ -16,6 +16,8 @@
 -- committed to this repository:
 --   aicc_lua_dsn - read-only role, the luacc views
 --   aicc_cc_dsn  - mod_callcenter's own database, rendered into callcenter.conf
+--   aicc_cc_instance_id - mod_callcenter's cc-instance-id for this switch,
+--                         rendered into callcenter.conf when set
 
 local NOT_FOUND = [[<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <document type="freeswitch/xml">
@@ -232,6 +234,7 @@ local function handle_callcenter()
   if dbh == nil then return nil end
 
   local cc_dsn = freeswitch.getGlobalVariable("aicc_cc_dsn") or ""
+  local cc_instance_id = freeswitch.getGlobalVariable("aicc_cc_instance_id") or ""
 
   local parts = {}
   table.insert(parts, [[<?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -241,6 +244,10 @@ local function handle_callcenter()
       <settings>]])
   if cc_dsn ~= "" then
     table.insert(parts, string.format('        <param name="odbc-dsn" value="%s"/>', escape(cc_dsn)))
+  end
+  if cc_instance_id ~= "" then
+    table.insert(parts, string.format('        <param name="cc-instance-id" value="%s"/>',
+      escape(cc_instance_id)))
   end
   -- How long a delivered call rings an agent before the queue gives up on
   -- them. Unset it is sixty seconds, and sixty seconds is what one missed

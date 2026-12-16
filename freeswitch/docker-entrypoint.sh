@@ -27,8 +27,9 @@
 # are not changed here: FS_LOCAL_IP, FS_EXTERNAL_IP, FS_DOMAIN,
 # FS_DEFAULT_PASSWORD, FS_ESL_LISTEN_IP, FS_ESL_PORT, FS_ESL_PASSWORD,
 # FS_ESL_ACL, FS_CORE_DB_DSN, FS_RTP_START_PORT, FS_RTP_END_PORT,
-# FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN, AICC_LUA_DSN, AICC_CC_DSN,
-# AICC_BOT_HOST, AICC_BOT_PORT, AICC_RECORDINGS_DIR, PSTN_GATEWAY_*, FS_S3_*.
+# FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN, FS_CALLCENTER_INSTANCE_ID,
+# AICC_LUA_DSN, AICC_CC_DSN, AICC_BOT_HOST, AICC_BOT_PORT,
+# AICC_RECORDINGS_DIR, PSTN_GATEWAY_*, FS_S3_*.
 set -euo pipefail
 
 FS_HOME=/usr/local/freeswitch
@@ -302,6 +303,21 @@ fi
 # points it at the aicc_fs database — the module's tables are unqualified in
 # public and would collide with the application's.
 if [ -n "${FS_CALLCENTER_DSN:-}" ]; then put_param "$CC" odbc-dsn "$FS_CALLCENTER_DSN"; note FS_CALLCENTER_DSN; fi
+
+# Optional. The name mod_callcenter writes on members waiting at this switch
+# and selects its own work by when several switches share the call-centre
+# database. Unset leaves the parameter unrendered and the module uses
+# single_box, as before. Restricted to what is safe in a SQL string and an XML
+# attribute; one value per switch, never changed while callers are waiting.
+if [ -n "${FS_CALLCENTER_INSTANCE_ID:-}" ]; then
+  if ! [[ "$FS_CALLCENTER_INSTANCE_ID" =~ ^[a-z0-9_-]{1,64}$ ]]; then
+    echo "[entrypoint] refusing to start: FS_CALLCENTER_INSTANCE_ID must match [a-z0-9_-]{1,64}" >&2
+    exit 1
+  fi
+  set_var aicc_cc_instance_id "$FS_CALLCENTER_INSTANCE_ID"
+  put_param "$CC" cc-instance-id "$FS_CALLCENTER_INSTANCE_ID"
+  note FS_CALLCENTER_INSTANCE_ID
+fi
 
 # ---- http_cache S3 profile -------------------------------------------------
 #

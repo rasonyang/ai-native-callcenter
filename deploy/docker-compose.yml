@@ -205,6 +205,9 @@ services:
       # sip_registrations) in PostgreSQL instead of the container's SQLite file;
       # unset leaves the profile alone.
       # FS_SOFIA_INTERNAL_DSN: "pgsql://host=postgres dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
+      # Optional. One value per switch when several switches share aicc_fs;
+      # unset leaves mod_callcenter's default instance id (single_box).
+      # FS_CALLCENTER_INSTANCE_ID: sw1
       # Must equal the application's AICC_SWITCH_DOMAIN above.
       FS_DOMAIN: ${SWITCH_DOMAIN:-${FS_EXTERNAL_IP}}
       # The gateway dials the application by IP, not by its compose name. With
