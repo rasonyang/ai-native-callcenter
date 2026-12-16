@@ -4,9 +4,11 @@ package aicall
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,6 +214,9 @@ type phaseLineCutRig struct {
 	meter   *phaseLineMeter
 	callID  uuid.UUID
 	ended   chan struct{}
+
+	evMu      sync.Mutex
+	turnDones []Event
 }
 
 func startPhaseLineCutRig(t *testing.T, base provider.Profile, wrap func(*fakeModel) provider.VoiceSession,
@@ -260,10 +265,32 @@ func startPhaseLineCutRig(t *testing.T, base provider.Profile, wrap func(*fakeMo
 	t.Cleanup(func() { session.Close(context.Background()) })
 	go func() {
 		defer close(r.ended)
-		for range session.Events() {
+		for ev := range session.Events() {
+			if ev.Type == EventTypeTurnDone {
+				r.evMu.Lock()
+				r.turnDones = append(r.turnDones, ev)
+				r.evMu.Unlock()
+			}
 		}
 	}()
 	return r
+}
+
+func (r *phaseLineCutRig) awaitTurnDone(t *testing.T, turn int) Event {
+	t.Helper()
+	var got Event
+	waitLong(t, fmt.Sprintf("TURN_DONE for turn %d", turn), func() bool {
+		r.evMu.Lock()
+		defer r.evMu.Unlock()
+		for _, ev := range r.turnDones {
+			if ev.Turn == turn {
+				got = ev
+				return true
+			}
+		}
+		return false
+	})
+	return got
 }
 
 func (r *phaseLineCutRig) send(e provider.Event) { r.model.events <- e }
@@ -611,6 +638,137 @@ func TestPhaseLineWhenFlowMovesBeforeLineSpeaks(t *testing.T) {
 		)
 		r.assertPhaseLinesLog(t, "nodes=offer", "started=1", "heard=0", "cuts=0")
 	})
+}
+
+// Asking for line B while line A is still generating must NOT reset
+// phaseLineTurn (preserving main's isPhaseLine=true on A's cancelled turn),
+// and #758's node/text stay bound to each turn so a cut on A counts on A, not B.
+func TestPhaseLineNewAskKeepsInFlightTurnIdentityAndPhaseLineFlag(t *testing.T) {
+	t.Parallel()
+	const confirmLine = "请确认您的联系电话。"
+
+	t.Run("cancelled turn A keeps isPhaseLine=true as on main", func(t *testing.T) {
+		t.Parallel()
+		r := startPhaseLineCutRig(t, provider.QwenProfile(), nil, nil)
+		if err := r.session.SpeakPhaseLineFor("offer", probePhaseLineZh); err != nil {
+			t.Fatal(err)
+		}
+		turnA := r.startLineTurn(t, probePhaseLineZh, 60, 50, false, false)
+
+		// Flow moves and asks for line B while turn A is still generating.
+		if err := r.session.SpeakPhaseLineFor("confirm", confirmLine); err != nil {
+			t.Fatal(err)
+		}
+		r.send(provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSystem})
+		doneA := r.awaitTurnDone(t, turnA)
+		if !doneA.isPhaseLine {
+			t.Errorf("turn %d TURN_DONE.isPhaseLine = false, want true (main behaviour)", turnA)
+		}
+
+		// Line B's turn starts and plays out.
+		r.startLineTurn(t, confirmLine, 20, 0, true, false)
+		r.awaitPhaseHeard(t, 1)
+		r.end(t)
+
+		r.meter.assert(t,
+			map[string]int64{
+				phaseKey(probeFlowSlug, "offer"):   1,
+				phaseKey(probeFlowSlug, "confirm"): 1,
+			},
+			map[string]int64{
+				phaseKey(probeFlowSlug, "confirm"): 1,
+			},
+			map[string]int64{},
+		)
+	})
+
+	t.Run("speech cut on in-flight turn A after B is asked counts on A", func(t *testing.T) {
+		t.Parallel()
+		r := startPhaseLineCutRig(t, provider.QwenProfile(), nil, nil)
+		if err := r.session.SpeakPhaseLineFor("offer", probePhaseLineZh); err != nil {
+			t.Fatal(err)
+		}
+		turnA := r.startLineTurn(t, probePhaseLineZh, 60, 50, false, false)
+
+		// Line B is asked while turn A is still generating; caller speech cuts A
+		// before B's turn starts.
+		if err := r.session.SpeakPhaseLineFor("confirm", confirmLine); err != nil {
+			t.Fatal(err)
+		}
+		r.cutBySpeech(t, turnA, "u1", true)
+		r.final("u1", "嗯")
+		r.awaitPhaseCuts(t, 1)
+
+		// Line B's turn starts and plays out.
+		r.startLineTurn(t, confirmLine, 20, 0, true, false)
+		r.awaitPhaseHeard(t, 1)
+		r.end(t)
+
+		r.meter.assert(t,
+			map[string]int64{
+				phaseKey(probeFlowSlug, "offer"):   1,
+				phaseKey(probeFlowSlug, "confirm"): 1,
+			},
+			map[string]int64{
+				phaseKey(probeFlowSlug, "confirm"): 1,
+			},
+			map[string]int64{
+				phaseCutKey(probeFlowSlug, "offer", obs.PhaseLineCutBeforeFinalClause, obs.PhaseLineCutAck): 1,
+			},
+		)
+	})
+}
+
+type failSpeakModel struct {
+	*fakeModel
+	fail atomic.Bool
+}
+
+func (m *failSpeakModel) SpeakText(text string, isClosing bool) error {
+	if m.fail.Load() {
+		return errors.New("speak failed")
+	}
+	return m.fakeModel.SpeakText(text, isClosing)
+}
+
+// A failed SpeakText clears isPhaseLineOwed to false (matching main) and does
+// not count a start for the failed ask.
+func TestPhaseLineSpeakFailureClearsOwedAndCountsNoStart(t *testing.T) {
+	t.Parallel()
+	var fm *failSpeakModel
+	r := startPhaseLineCutRig(t, provider.QwenProfile(), func(m *fakeModel) provider.VoiceSession {
+		fm = &failSpeakModel{fakeModel: m}
+		return fm
+	}, nil)
+
+	if err := r.session.SpeakPhaseLineFor("offer", probePhaseLineZh); err != nil {
+		t.Fatal(err)
+	}
+	fm.fail.Store(true)
+	if err := r.session.SpeakPhaseLineFor("confirm", "请确认您的联系电话。"); err == nil {
+		t.Fatal("expected SpeakPhaseLineFor to fail")
+	}
+	r.session.mu.Lock()
+	isOwed := r.session.isPhaseLineOwed
+	r.session.mu.Unlock()
+	if isOwed {
+		t.Error("isPhaseLineOwed = true after failed SpeakText, want false (main behaviour)")
+	}
+
+	// A spoken-line turn arriving afterwards must not be marked isPhaseLine or
+	// counted as heard.
+	turn := r.startLineTurn(t, probePhaseLineZh, 20, 0, true, false)
+	done := r.awaitTurnDone(t, turn)
+	if done.isPhaseLine {
+		t.Error("turn after failed SpeakText had isPhaseLine = true, want false")
+	}
+	r.end(t)
+
+	r.meter.assert(t,
+		map[string]int64{phaseKey(probeFlowSlug, "offer"): 1},
+		map[string]int64{},
+		map[string]int64{},
+	)
 }
 
 // One mid-call announce cut twice (e.g. provider re-asks with IsLineAskedAgain

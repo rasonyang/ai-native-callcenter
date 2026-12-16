@@ -600,14 +600,21 @@ type Session struct {
 	// isPhaseLineOwed says SpeakPhaseLine asked for a non-terminal phase's line
 	// and no spoken-line turn has started since; phaseLineTurn is the turn the
 	// session took for that line, or for the line asked for again by the
-	// provider, zero for none (phase_line.go). phaseLineNode, phaseLineText and
-	// phaseLineSeq identify the latest announce started through sayPhaseLine
-	// (#758, step 0); a #797 re-ask keeps them unchanged.
-	isPhaseLineOwed bool
-	phaseLineTurn   int
-	phaseLineNode   string
-	phaseLineText   string
-	phaseLineSeq    int
+	// provider, zero for none (phase_line.go).
+	//
+	// #758 step 0 binds each announce's node, text and sequence to the turn
+	// that takes it: owedPhaseLine* holds the pending ask until beginTurn
+	// binds it to phaseLineTurn*, leaving phaseLineTurn and any in-flight
+	// turn's identity untouched when a new line is asked for.
+	isPhaseLineOwed   bool
+	phaseLineTurn     int
+	owedPhaseLineNode string
+	owedPhaseLineText string
+	owedPhaseLineSeq  int
+	phaseLineTurnNode string
+	phaseLineTurnText string
+	phaseLineTurnSeq  int
+	phaseLineNextSeq  int
 	// isLineReasked is the provider's flag on the response end being handled,
 	// read and cleared by endResponse.
 	isLineReasked bool
@@ -1103,21 +1110,25 @@ func (s *Session) speak(text string, isClosing bool) error {
 }
 
 // speakPhaseLine sends a non-terminal phase's announce, or its #797 re-ask
-// (isRetry). A new start (!isRetry) records the node, text and sequence ahead
-// of SpeakText so a turn starting synchronously inherits them, rolls them back
-// on send failure, and counts one start once the send succeeds.
+// (isRetry). A new start (!isRetry) records the owed node, text and sequence
+// ahead of SpeakText so a turn starting synchronously binds them in beginTurn
+// without altering phaseLineTurn or an in-flight turn's identity; on send
+// failure isPhaseLineOwed is cleared to false as on main, and no start is
+// counted.
 func (s *Session) speakPhaseLine(node, text string, isRetry bool) error {
 	s.mu.Lock()
 	isRefused := s.isSealed || s.isLineSealed
-	prevOwed := s.isPhaseLineOwed
-	prevNode, prevText, prevSeq, prevTurn := s.phaseLineNode, s.phaseLineText, s.phaseLineSeq, s.phaseLineTurn
 	if !isRefused {
 		s.isPhaseLineOwed = true
-		if !isRetry {
-			s.phaseLineNode = node
-			s.phaseLineText = text
-			s.phaseLineSeq++
-			s.phaseLineTurn = 0
+		if isRetry {
+			s.owedPhaseLineNode = s.phaseLineTurnNode
+			s.owedPhaseLineText = s.phaseLineTurnText
+			s.owedPhaseLineSeq = s.phaseLineTurnSeq
+		} else {
+			s.phaseLineNextSeq++
+			s.owedPhaseLineNode = node
+			s.owedPhaseLineText = text
+			s.owedPhaseLineSeq = s.phaseLineNextSeq
 		}
 	}
 	s.mu.Unlock()
@@ -1128,10 +1139,8 @@ func (s *Session) speakPhaseLine(node, text string, isRetry bool) error {
 	err := s.model.SpeakText(text, false)
 	if err != nil {
 		s.mu.Lock()
-		s.isPhaseLineOwed = prevOwed
-		if !isRetry {
-			s.phaseLineNode, s.phaseLineText, s.phaseLineSeq, s.phaseLineTurn = prevNode, prevText, prevSeq, prevTurn
-		}
+		s.isPhaseLineOwed = false
+		s.owedPhaseLineNode, s.owedPhaseLineText, s.owedPhaseLineSeq = "", "", 0
 		s.mu.Unlock()
 		return err
 	}
@@ -1203,7 +1212,7 @@ func (s *Session) phaseLineOfTurn(turn int) (node, line string) {
 	if turn == 0 || turn != s.phaseLineTurn {
 		return "", ""
 	}
-	return s.phaseLineNode, s.phaseLineText
+	return s.phaseLineTurnNode, s.phaseLineTurnText
 }
 
 // turnState is the turn in progress and whether it is an aside.
@@ -2268,6 +2277,10 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	case s.isPhaseLineOwed && isSpokenLine && s.asideTurn != s.turnSeq && s.replayTurn != s.turnSeq:
 		s.isPhaseLineOwed = false
 		s.phaseLineTurn = s.turnSeq
+		s.phaseLineTurnNode = s.owedPhaseLineNode
+		s.phaseLineTurnText = s.owedPhaseLineText
+		s.phaseLineTurnSeq = s.owedPhaseLineSeq
+		s.owedPhaseLineNode, s.owedPhaseLineText, s.owedPhaseLineSeq = "", "", 0
 	case isSpokenLine && isLineAskedAgain && s.phaseLineTurn != 0 && s.phaseLineTurn == s.turnSeq-1:
 		s.phaseLineTurn = s.turnSeq
 	}
@@ -2646,9 +2659,9 @@ func (s *Session) finishTurn(isAbandoned bool) (marker playbackMarker, phaseLine
 		isAside:     s.asideTurn != 0 && s.turnSeq == s.asideTurn,
 		isPhaseLine: isPhaseLine}
 	if isPhaseLine {
-		marker.phaseLineNode = s.phaseLineNode
-		marker.phaseLineSeq = s.phaseLineSeq
-		phaseLineText = s.phaseLineText
+		marker.phaseLineNode = s.phaseLineTurnNode
+		marker.phaseLineSeq = s.phaseLineTurnSeq
+		phaseLineText = s.phaseLineTurnText
 	}
 	toolCalls = s.turnToolCalls
 	s.mu.Unlock()

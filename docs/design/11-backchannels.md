@@ -394,7 +394,7 @@ changing call behaviour:
 - `aicc_bot_phase_line_cuts_total{flow,node,position,utterance,provider}` counts
   real speech cuts of a non-terminal phase line's turn (`openCut`, once per cut
   under the same `isCounted` guard as `aicc_bot_turn_cuts_total`), on engines
-  that detect turns by themselves (qwen, grok, gateway, doubao):
+  that detect turns by themselves (qwen, grok, gateway, doubao, gemini):
   - `position` is fixed when the cut opens, using `cutInFinalClause` against
     the rendered `announce` text with the same rule as `openingHeardToItsEnd`:
     `IN_FINAL_CLAUSE` when generation had finished and the unplayed tail falls

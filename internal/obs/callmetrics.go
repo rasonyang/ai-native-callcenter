@@ -1092,7 +1092,7 @@ func init() {
 	botPhaseLineCuts, _ = meter.Int64Counter("aicc_bot_phase_line_cuts_total",
 		metric.WithDescription("Real cuts of a non-terminal phase's mid-call announce on "+
 			"engines that detect turns by themselves and cut on them (qwen, grok, gateway, "+
-			"doubao), once per cut, by flow slug, phase node, position, utterance and provider. "+
+			"doubao, gemini), once per cut, by flow slug, phase node, position, utterance and provider. "+
 			"Nothing is counted on openai, whose client holds caller speech until the words are "+
 			"known (the same boundary as aicc_bot_turn_cuts_total), nor for speech ignored inside "+
 			"the barge-in guard, a keypress, or the application's own pre-emption. position is "+
