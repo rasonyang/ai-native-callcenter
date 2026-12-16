@@ -1081,18 +1081,23 @@ func init() {
 			"sayPhaseLine, by flow slug, phase node and provider. A re-ask of the same line "+
 			"(#797) does not count as a second start; opening and closing lines are excluded. "+
 			"Counted on every engine (openai included), so started minus heard and cuts shows "+
-			"lines lost without an audible speech cut (the flow moved on before the line spoke, "+
-			"the call ended mid-line, the line was not said, or a held floor take on openai)."))
+			"lines that did not finish as a heard announce without an audible speech cut (the "+
+			"flow moved on before the line spoke, the call ended mid-line, the line was not "+
+			"said, its turn called a tool or was re-asked by the provider, or a held floor "+
+			"take on openai)."))
 	botPhaseLineHeard, _ = meter.Int64Counter("aicc_bot_phase_line_heard_total",
 		metric.WithDescription("Mid-call announces of non-terminal phases the caller heard to "+
-			"their end (PLAYBACK_DONE with audio, not muted, and words judged as the line or "+
-			"absent), at most once per start, by flow slug, phase node and provider. Counted on "+
-			"every engine, openai included (a held acknowledgement declined over the line lets "+
-			"it finish and count here)."))
+			"their end (PLAYBACK_DONE with audio, not muted, not dropped, no tool call or "+
+			"provider re-ask on that turn, and words judged as the line or absent), at most "+
+			"once per start, by flow slug, phase node and provider. A line turn that also "+
+			"called a tool or was re-asked by the provider (IsLineAskedAgain) is excluded "+
+			"here and sits in started minus heard and cuts. Counted on every engine, openai "+
+			"included (a held acknowledgement declined over the line lets it finish and count "+
+			"here)."))
 	botPhaseLineCuts, _ = meter.Int64Counter("aicc_bot_phase_line_cuts_total",
 		metric.WithDescription("Real cuts of a non-terminal phase's mid-call announce on "+
-			"engines that detect turns by themselves and cut on them (qwen, grok, gateway, "+
-			"doubao, gemini), once per cut, by flow slug, phase node, position, utterance and provider. "+
+			"engines that detect the caller's turns by themselves and cut on them, once per "+
+			"cut, by flow slug, phase node, position, utterance and provider. "+
 			"Nothing is counted on openai, whose client holds caller speech until the words are "+
 			"known (the same boundary as aicc_bot_turn_cuts_total), nor for speech ignored inside "+
 			"the barge-in guard, a keypress, or the application's own pre-emption. position is "+

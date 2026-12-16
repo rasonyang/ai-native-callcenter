@@ -1121,9 +1121,11 @@ func (s *Session) speakPhaseLine(node, text string, isRetry bool) error {
 	if !isRefused {
 		s.isPhaseLineOwed = true
 		if isRetry {
-			s.owedPhaseLineNode = s.phaseLineTurnNode
-			s.owedPhaseLineText = s.phaseLineTurnText
-			s.owedPhaseLineSeq = s.phaseLineTurnSeq
+			if s.owedPhaseLineNode == "" {
+				s.owedPhaseLineNode = s.phaseLineTurnNode
+				s.owedPhaseLineText = s.phaseLineTurnText
+				s.owedPhaseLineSeq = s.phaseLineTurnSeq
+			}
 		} else {
 			s.phaseLineNextSeq++
 			s.owedPhaseLineNode = node

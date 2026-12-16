@@ -18,10 +18,12 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
 
 // #758 step 0: per flow slug and phase node, count non-terminal mid-call
@@ -1236,4 +1238,133 @@ func (h *toolPath) playOpening(t *testing.T) {
 	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: audio}
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 	waitLong(t, "opening turn heard", func() bool { return h.session.isOpeningHeard() })
+}
+
+// End-to-end Orchestrator.handleCall check: verifies that production wiring
+// sets sessionCfg.FlowSlug = spec.ID (orchestrator.go) so both the metrics'
+// flow label and the "ai phase lines" summary log line carry the flow slug.
+func TestOrchestratorWiresFlowSlugIntoPhaseLineMetrics(t *testing.T) {
+	spec, err := flow.Load([]byte(probePhaseLineFlow))
+	if err != nil {
+		t.Fatalf("load probe flow: %v", err)
+	}
+	profile, meter := newPhaseLineMeter(t, withoutToolTalkHold(provider.QwenProfile()))
+	flowID := uuid.Must(uuid.NewV7())
+	callID := uuid.Must(uuid.NewV7())
+	logs := &syncBuffer{}
+	model := newFakeModel()
+
+	uasCfg := voice.DefaultConfig()
+	uasCfg.SIPHost, uasCfg.SIPPort = "127.0.0.1", 0
+	o, err := NewOrchestrator(OrchestratorConfig{
+		Catalog: &fakeCatalog{dids: []catalog.DID{{
+			ID: uuid.Must(uuid.NewV7()), Number: "95001", Language: "zh",
+			FlowID: &flowID, IsEnabled: true,
+		}}},
+		Flows:   claimsFlows{spec},
+		Switch:  &fakeSwitch{},
+		Profile: profile,
+		UAS:     uasCfg,
+		Sessions: func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) {
+			return model, nil
+		},
+		Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(o.Stop)
+
+	sendInvite(t, o.uas.LocalPort(), "phase-line-flowslug-sip-id",
+		[]string{"X-AICC-Call-ID: " + callID.String()})
+	awaitLogLine(t, logs, "ai conversation started")
+
+	// Play out the entry phase's opening turn (audible non-zero PCM16).
+	openingAudio := make([]byte, qwenFrameBytes*4)
+	for i := 1; i < len(openingAudio); i += 2 {
+		openingAudio[i] = 0x10
+	}
+	model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
+	model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: probeOpeningZh, IsFinal: true}
+	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: openingAudio}
+	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	waitLong(t, "opening turn audio queued", func() bool {
+		return strings.Contains(logs.String(), "answerToFirstAudioMs")
+	})
+
+	// Move welcome -> offer via confirm_offer tool so sayPhaseLine asks for
+	// offer's mid-call announce.
+	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_1",
+		ToolName: "confirm_offer", ToolArgs: `{"value":"yes"}`}
+	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	waitLong(t, "offer announce started with flow slug", func() bool {
+		return meter.since(t).started[phaseKey(spec.ID, "offer")] == 1
+	})
+
+	o.Stop()
+	awaitLogLine(t, logs, "ai phase lines")
+
+	meter.assert(t,
+		map[string]int64{phaseKey(spec.ID, "offer"): 1},
+		map[string]int64{},
+		map[string]int64{},
+	)
+	found := false
+	for _, l := range parseLogLines(t, logs) {
+		if l.msg() != "ai phase lines" {
+			continue
+		}
+		found = true
+		if got, _ := l.attrs["flow"].(string); got != spec.ID {
+			t.Errorf("ai phase lines flow = %q, want %q", got, spec.ID)
+		}
+		if got, _ := l.attrs["callId"].(string); got != callID.String() {
+			t.Errorf("ai phase lines callId = %q, want %q", got, callID.String())
+		}
+	}
+	if !found {
+		t.Fatalf("no \"ai phase lines\" log line found:\n%s", logs.String())
+	}
+}
+
+// Re-asking a pending line before its first ask gets a turn preserves the
+// pending line's node/text rather than copying the previous turn's identity.
+func TestPhaseLineRetryWhileOwedKeepsPendingNode(t *testing.T) {
+	t.Parallel()
+	const confirmLine = "请确认您的联系电话。"
+	r := startPhaseLineCutRig(t, provider.QwenProfile(), nil, nil)
+
+	// Line A starts and plays out.
+	if err := r.session.SpeakPhaseLineFor("offer", probePhaseLineZh); err != nil {
+		t.Fatal(err)
+	}
+	r.startLineTurn(t, probePhaseLineZh, 20, 0, true, false)
+	r.awaitPhaseHeard(t, 1)
+
+	// Line B is asked, then re-asked before B's first turn has started.
+	if err := r.session.SpeakPhaseLineFor("confirm", confirmLine); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.session.SpeakPhaseLine(confirmLine); err != nil {
+		t.Fatal(err)
+	}
+	r.startLineTurn(t, confirmLine, 20, 0, true, false)
+	r.awaitPhaseHeard(t, 2)
+	r.end(t)
+
+	r.meter.assert(t,
+		map[string]int64{
+			phaseKey(probeFlowSlug, "offer"):   1,
+			phaseKey(probeFlowSlug, "confirm"): 1,
+		},
+		map[string]int64{
+			phaseKey(probeFlowSlug, "offer"):   1,
+			phaseKey(probeFlowSlug, "confirm"): 1,
+		},
+		map[string]int64{},
+	)
 }

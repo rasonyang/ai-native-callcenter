@@ -386,11 +386,15 @@ changing call behaviour:
   when the call ends still counts here, so `started` cannot be reconstructed by
   summing `aicc_bot_phase_line_total`.
 - `aicc_bot_phase_line_heard_total{flow,node,provider}` counts each started
-  announce that reached `PLAYBACK_DONE` with audio, unmuted, and whose words
-  were judged as the line or absent (`judgeLineWords`), at most once per start,
-  on every engine. On openai, a held acknowledgement declined over the line
-  leaves audio un-flushed, so the line finishes and counts here; speech ignored
-  inside the barge-in guard likewise counts here rather than as a cut.
+  announce that reached `PLAYBACK_DONE` with audio, unmuted, not dropped, with
+  no tool call or provider re-ask (`IsLineAskedAgain`) on that turn, and whose
+  words were judged as the line or absent (`judgeLineWords`), at most once per
+  start, on every engine. A turn that also called a tool or was re-asked by the
+  provider is excluded here (so if it played out without a speech cut and no
+  re-ask finishes as `heard`, it sits in `started - heard - cuts`). On openai,
+  a held acknowledgement declined over the line leaves audio un-flushed, so the
+  line finishes and counts here; speech ignored inside the barge-in guard
+  likewise counts here rather than as a cut.
 - `aicc_bot_phase_line_cuts_total{flow,node,position,utterance,provider}` counts
   real speech cuts of a non-terminal phase line's turn (`openCut`, once per cut
   under the same `isCounted` guard as `aicc_bot_turn_cuts_total`), on engines
