@@ -364,8 +364,8 @@ func init() {
 	botFirstAudio, _ = meter.Int64Histogram("aicc_bot_first_audio_ms",
 		metric.WithDescription("Per bot call: the answer to the first speech frame queued "+
 			"for the caller, in milliseconds, by provider. before_media=true says it was "+
-			"queued while no inbound media had arrived, so the caller could not "+
-			"have heard it: the greeting went into a path that did not exist yet."),
+			"queued before any inbound packet had arrived; this alone does not mean "+
+			"the caller did not hear it."),
 		metric.WithUnit("ms"),
 		metric.WithExplicitBucketBoundaries(250, 500, 750, 1000, 1500, 2000, 3000, 5000, 9000, 15000, 30000))
 	botSlots, _ = meter.Int64UpDownCounter("aicc_bot_slots",
@@ -578,7 +578,8 @@ func RecordBotCallerFirstWait(outcome string, ms int64) {
 }
 
 // RecordBotFirstAudio publishes how long after the answer the bot's first
-// speech frame was queued, and whether that was before any inbound media.
+// speech frame was queued, and whether that was before any inbound packet had
+// arrived.
 func RecordBotFirstAudio(provider string, ms int64, isBeforeMedia bool) {
 	if botFirstAudio == nil {
 		return

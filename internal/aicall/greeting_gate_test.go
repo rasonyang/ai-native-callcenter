@@ -4,10 +4,15 @@ package aicall
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
@@ -212,6 +217,97 @@ func TestFirstBotAudioAfterMediaIsRecordedAsHeard(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, "first bot audio") || !strings.Contains(out, "isBeforeMedia=false") {
 		t.Errorf("first audio after media was not recorded as heard:\n%s", out)
+	}
+}
+
+func TestRecordFirstAudioLogsObservedLineAndMetricAttribute(t *testing.T) {
+	setTurnReaders.Do(func() {
+		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(turnReader)))
+	})
+	metricCounts := func(t *testing.T, providerName string) map[bool]int64 {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := turnReader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		out := map[bool]int64{}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != "aicc_bot_first_audio_ms" {
+					continue
+				}
+				for _, dp := range m.Data.(metricdata.Histogram[int64]).DataPoints {
+					p, _ := dp.Attributes.Value("provider")
+					if p.AsString() != providerName {
+						continue
+					}
+					before, ok := dp.Attributes.Value("before_media")
+					if !ok {
+						t.Fatalf("aicc_bot_first_audio_ms has no before_media attribute: %v", dp.Attributes)
+					}
+					out[before.AsBool()] = int64(dp.Count)
+				}
+			}
+		}
+		return out
+	}
+
+	cases := []struct {
+		name       string
+		provider   string
+		isHeld     bool
+		wantLevel  string
+		wantMsg    string
+		wantBefore bool
+	}{
+		{"media started before the frame", "first-audio-started", false, "INFO", "first bot audio", false},
+		{"media not yet started", "first-audio-held", true, "INFO", "first bot audio queued before the first inbound packet", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			leg := newFakeLeg(media.LawMu)
+			if tc.isHeld {
+				leg.holdMedia()
+			}
+			leg.answeredAt = time.Now().Add(-200 * time.Millisecond)
+			logs := &syncBuffer{}
+			s := &Session{
+				leg:          leg,
+				log:          slog.New(slog.NewJSONHandler(logs, nil)),
+				providerName: tc.provider,
+			}
+			before := metricCounts(t, tc.provider)
+			s.recordFirstAudio()
+			after := metricCounts(t, tc.provider)
+
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 1 {
+				t.Fatalf("recordFirstAudio logged %d lines, want 1:\n%s", len(lines), logs.String())
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
+				t.Fatalf("decode log line: %v\n%s", err, lines[0])
+			}
+			if entry["level"] != tc.wantLevel {
+				t.Errorf("level = %v, want %s", entry["level"], tc.wantLevel)
+			}
+			if entry["msg"] != tc.wantMsg {
+				t.Errorf("msg = %v, want %q", entry["msg"], tc.wantMsg)
+			}
+			if entry["isBeforeMedia"] != tc.wantBefore {
+				t.Errorf("isBeforeMedia = %v, want %v", entry["isBeforeMedia"], tc.wantBefore)
+			}
+			if _, ok := entry["answerToFirstAudioMs"]; !ok {
+				t.Errorf("answerToFirstAudioMs is missing from the line: %s", lines[0])
+			}
+
+			if got := after[tc.wantBefore] - before[tc.wantBefore]; got != 1 {
+				t.Errorf("aicc_bot_first_audio_ms{before_media=%v} gained %d, want 1", tc.wantBefore, got)
+			}
+			if got := after[!tc.wantBefore] - before[!tc.wantBefore]; got != 0 {
+				t.Errorf("aicc_bot_first_audio_ms{before_media=%v} gained %d, want 0", !tc.wantBefore, got)
+			}
+		})
 	}
 }
 

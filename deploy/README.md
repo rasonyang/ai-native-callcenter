@@ -1004,12 +1004,15 @@ hand instead of pulling it.
   `docker compose logs aicc | grep -E 'could not run|conversation failed'`.
 - **The bot answers but the caller never hears the greeting.** The carrier's
   media path opened after the greeting was spoken. The application logs
-  `first bot audio queued before any inbound media` with `answerToFirstAudioMs`,
-  and `first media` with `answerToFirstMediaMs` once media arrives
-  (`aicc_bot_first_media_ms`, `aicc_bot_first_audio_ms{before_media}`). Set
-  `AICC_BOT_GREETING_MEDIA_WAIT` (`0` waits for the first inbound RTP however
-  long, `3s` waits for it or 3 s) so the greeting is asked for only after media
-  has started; unset keeps the greeting immediate.
+  `first bot audio queued before the first inbound packet` with
+  `answerToFirstAudioMs`, and `first media` with `answerToFirstMediaMs` once
+  media arrives (`aicc_bot_first_media_ms`, `aicc_bot_first_audio_ms{before_media}`).
+  Compare `answerToFirstAudioMs` with `answerToFirstMediaMs` from the `first
+  media` line: a short gap is normal, and media that opens after the greeting
+  has played is the fault described here. Set `AICC_BOT_GREETING_MEDIA_WAIT`
+  (`0` waits for the first inbound RTP however long, `3s` waits for it or
+  3 s) so the greeting is asked for only after media has started; unset keeps
+  the greeting immediate.
 - **Every AI call fails with `i/o timeout` or `context deadline exceeded`
   while `aicc doctor` passes now and then.** The session with the provider
   opens in two steps (the dial and upgrade, then the provider confirming it),
