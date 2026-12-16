@@ -295,3 +295,60 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 		t.Errorf("roster row call facts = %+v, want the observed on-call facts", row)
 	}
 }
+
+// A roster read while after-call work is being persisted must report the live
+// NOT_READY(AFTER_CALL_WORK) with its call id, not the stored READY row.
+func TestARosterDuringWrapUpReportsTheLiveWrapUpCallID(t *testing.T) {
+	t.Parallel()
+	svc, hooked, _, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	svc.NoteDevice("1001", true, true)
+
+	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
+	hooked.saveHook = func(call int) error {
+		if call == 3 {
+			close(saveEntered)
+			<-releaseSave
+		}
+		return nil
+	}
+	if _, err := svc.Login(ctx, agentID); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	if _, err := svc.Ready(ctx, agentID); err != nil {
+		t.Fatalf("Ready() error = %v", err)
+	}
+
+	callID := uuid.Must(uuid.NewV7())
+	wrapUpDone := make(chan error, 1)
+	go func() {
+		_, err := svc.StartWrapUp(ctx, agentID, callID)
+		wrapUpDone <- err
+	}()
+	<-saveEntered
+
+	rows, err := svc.Roster(ctx)
+	if err != nil {
+		t.Fatalf("Roster() error = %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("roster has %d rows, want 1", len(rows))
+	}
+	row := rows[0]
+	if row.State != StateNotReady || row.Reason != ReasonAfterCallWork {
+		t.Errorf("roster during wrap-up = %+v, want NOT_READY(AFTER_CALL_WORK)", row)
+	}
+	if row.WrapUpCallID == nil || *row.WrapUpCallID != callID {
+		t.Errorf("roster wrapUpCallId = %v, want %s", row.WrapUpCallID, callID)
+	}
+
+	close(releaseSave)
+	select {
+	case err := <-wrapUpDone:
+		if err != nil {
+			t.Fatalf("StartWrapUp() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartWrapUp did not finish after the save hook released")
+	}
+}
