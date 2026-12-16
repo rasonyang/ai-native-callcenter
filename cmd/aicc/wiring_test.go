@@ -572,3 +572,29 @@ func TestARemovedSettingStillSetIsWarnedAboutOnce(t *testing.T) {
 		t.Errorf("warned with the setting unset:\n%s", buf.String())
 	}
 }
+
+// The CAMPAIGN_UPDATED payload carries inFlight whenever the snapshot reports
+// it, also without the dialer's activity (#919).
+func TestTheCampaignUpdatedPayloadCarriesTheCallsOfAStoppedCampaign(t *testing.T) {
+	id := uuid.Must(uuid.NewV7())
+	running := campaignUpdatedPayload(campaign.Snapshot{CampaignID: id, Status: campaign.StatusRunning,
+		Activity: campaign.ActivityDialing, InFlight: 2, HasInFlight: true})
+	if running["activity"] != campaign.ActivityDialing || running["inFlight"] != 2 {
+		t.Errorf("running payload = %v", running)
+	}
+	paused := campaignUpdatedPayload(campaign.Snapshot{CampaignID: id, Status: campaign.StatusPaused,
+		PauseReason: campaign.PauseManual, InFlight: 2, HasInFlight: true})
+	if _, ok := paused["activity"]; ok || paused["inFlight"] != 2 {
+		t.Errorf("paused payload with calls in progress = %v, want inFlight 2 and no activity", paused)
+	}
+	last := campaignUpdatedPayload(campaign.Snapshot{CampaignID: id, Status: campaign.StatusPaused,
+		PauseReason: campaign.PauseManual, HasInFlight: true})
+	if v, ok := last["inFlight"]; !ok || v != 0 {
+		t.Errorf("payload when the last call ended = %v, want inFlight 0", last)
+	}
+	quiet := campaignUpdatedPayload(campaign.Snapshot{CampaignID: id, Status: campaign.StatusPaused,
+		PauseReason: campaign.PauseManual})
+	if _, ok := quiet["inFlight"]; ok {
+		t.Errorf("payload of a quiet paused campaign = %v, want no inFlight", quiet)
+	}
+}

@@ -22,27 +22,48 @@ type Snapshot struct {
 	CampaignID  uuid.UUID
 	Status      Status
 	PauseReason PauseReason
-	// Activity, NextDialAt and InFlight are the dialer's account and exist
-	// only while the campaign is RUNNING.
+	// Activity and NextDialAt are the dialer's account and exist only while
+	// the campaign is RUNNING.
 	Activity   Activity
 	NextDialAt *time.Time
-	InFlight   int
-	Contacts   ContactCounts
+	// InFlight is the number of the campaign's calls in progress. It is
+	// reported (HasInFlight) with the dialer's account while the campaign is
+	// RUNNING, and otherwise as long as it is above zero: while PAUSED or
+	// CANCELLED (a pause or a cancel stops new dialing, and the calls already
+	// placed go on until they end) and while RUNNING before the dialer has
+	// looked at a resumed campaign. Once a count above zero was reported, the
+	// report of a stopped campaign in which none is left carries it once
+	// more, as zero (Reporter sets HasInFlight on it).
+	InFlight    int
+	HasInFlight bool
+	Contacts    ContactCounts
 }
 
 // SnapshotOf reads the watched part of a campaign. Progress is ignored unless
-// the campaign is RUNNING, as in the campaign resource.
+// the campaign is RUNNING, except for the calls still in progress, as in the
+// campaign resource (campaignOut in internal/httpapi).
 func SnapshotOf(c Campaign) Snapshot {
 	s := Snapshot{CampaignID: c.ID, Status: c.Status, PauseReason: c.PauseReason, Contacts: c.Contacts}
-	if c.Status == StatusRunning && c.Progress.Activity != "" {
+	switch {
+	case c.Status == StatusRunning && c.Progress.Activity != "":
 		s.Activity = c.Progress.Activity
 		s.NextDialAt = c.Progress.NextDialAt
 		s.InFlight = c.Progress.InFlight
+		s.HasInFlight = true
+	case (c.Status == StatusRunning || c.Status.IsStopped()) && c.Progress.InFlight > 0:
+		// Calls in progress with no account from the dialer: those of a
+		// stopped campaign, or those placed before the pause of a campaign
+		// just resumed, before the dialer has looked at it again.
+		s.InFlight = c.Progress.InFlight
+		s.HasInFlight = true
 	}
 	return s
 }
 
-// Equal reports whether nothing the snapshot carries differs.
+// Equal reports whether nothing the snapshot carries differs. HasInFlight is
+// left out: it follows from the rest, except on the one report that says the
+// last call of a campaign that no longer dials has ended, and that report must
+// not make the next one differ.
 func (s Snapshot) Equal(o Snapshot) bool {
 	if s.CampaignID != o.CampaignID || s.Status != o.Status || s.PauseReason != o.PauseReason ||
 		s.Activity != o.Activity || s.InFlight != o.InFlight || s.Contacts != o.Contacts {
@@ -95,6 +116,9 @@ type reportState struct {
 	armed bool
 	stop  func() bool
 	last  *Snapshot
+	// owesZero: the last count reported was above zero, and no report has
+	// said zero since. A stopped campaign with no call left then says it.
+	owesZero bool
 }
 
 // NewReporter builds a reporter. load reads a campaign with the dialer's
@@ -175,6 +199,20 @@ func (r *Reporter) fire(id uuid.UUID, st *reportState) {
 	snap := SnapshotOf(c)
 	if st.last != nil && st.last.Equal(snap) {
 		return
+	}
+	if st.owesZero && snap.Status.IsStopped() && !snap.HasInFlight {
+		// The last call of a campaign that no longer dials has ended: say so,
+		// as zero, once. Whatever was reported since the last count above
+		// zero, a client still holds that count: the report before may be
+		// RUNNING, when the pause or the cancel and the end of the last call
+		// fall in one window, or a RUNNING one without a count, when a resume
+		// was read before the dialer had any account of the campaign. A
+		// resumed campaign is not told zero: its calls may still be in
+		// progress, and the dialer reports them once it looks.
+		snap.HasInFlight = true
+	}
+	if snap.HasInFlight {
+		st.owesZero = snap.InFlight > 0
 	}
 	st.last = &snap
 	r.emit(snap)

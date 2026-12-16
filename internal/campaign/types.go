@@ -35,6 +35,10 @@ const (
 // any more: its contacts and leads stay readable and that is all.
 func (s Status) IsTerminal() bool { return s == StatusCompleted || s == StatusCancelled }
 
+// IsStopped reports whether a pause or a cancel stopped the campaign's dialing.
+// The calls it placed before go on until they end.
+func (s Status) IsStopped() bool { return s == StatusPaused || s == StatusCancelled }
+
 // IsValid reports whether s is one of the five statuses.
 func (s Status) IsValid() bool {
 	switch s {

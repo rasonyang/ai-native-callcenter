@@ -1121,13 +1121,20 @@ func (d *Dialer) waitingActivity(ctx context.Context, c campaign.Campaign, first
 }
 
 // publish replaces the read side with the account of each running campaign,
-// the in-flight counts as they are now.
+// the in-flight counts as they are now. A campaign the dialer no longer
+// accounts for (paused, cancelled) is listed with its in-flight count alone
+// while it still has calls in progress.
 func (d *Dialer) publish() {
 	prev := *d.view.Load()
 	view := make(map[uuid.UUID]campaign.Progress, len(d.progress))
 	for id, p := range d.progress {
 		p.InFlight = d.inflight[id]
 		view[id] = p
+	}
+	for id, n := range d.inflight {
+		if _, ok := view[id]; !ok {
+			view[id] = campaign.Progress{InFlight: n}
+		}
 	}
 	d.view.Store(&view)
 	// What the dialer says about a campaign moved: tell the change hook.

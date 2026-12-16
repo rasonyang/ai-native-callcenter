@@ -46,7 +46,8 @@ func (a Activity) IsValid() bool {
 }
 
 // Progress is the dialer's account of one campaign. Empty Activity: the
-// campaign is not RUNNING or the dialer has not looked yet.
+// campaign is not RUNNING or the dialer has not looked yet. InFlight is also
+// counted for a campaign that no longer runs, until its last call ends.
 type Progress struct {
 	Activity   Activity
 	NextDialAt *time.Time

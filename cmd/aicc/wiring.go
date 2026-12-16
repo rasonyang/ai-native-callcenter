@@ -877,6 +877,8 @@ func campaignUpdatedPayload(s campaign.Snapshot) map[string]any {
 	}
 	if s.Activity != "" {
 		p["activity"] = s.Activity
+	}
+	if s.Activity != "" || s.HasInFlight {
 		p["inFlight"] = s.InFlight
 	}
 	if s.NextDialAt != nil {
