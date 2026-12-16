@@ -3,12 +3,17 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/transcript"
 )
 
@@ -93,15 +98,16 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 	// The state comes from the thing that publishes it, so a snapshot and the
 	// stream cannot disagree. Deriving it from call liveness — as this did —
 	// reported LIVE for any call that was up, transcribing or not, which is the
-	// one moment a health indicator must not be reassuring.
+	// one moment a health indicator must not be reassuring. A call that is no
+	// longer live is ENDED, even if its actor is still draining.
 	isLive := s.isCallLive(callID)
 	state := api.TranscriptionStateENDED
 	if isLive {
 		state = api.TranscriptionStateIDLE
-	}
-	if s.transcripts != nil {
-		if actor, ok := s.transcripts.Lookup(callID); ok {
-			state = api.TranscriptionState(actor.CurrentState())
+		if s.transcripts != nil {
+			if actor, ok := s.transcripts.Lookup(callID); ok {
+				state = api.TranscriptionState(actor.CurrentState())
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, api.CallTranscript{
@@ -118,8 +124,9 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 // any of them" — which is a sentence about who sits where, not about what a
 // credential may do, and it had no answer at all for a system holding a key.
 // The rule is a capability now: history:read:all reads any conversation, and
-// without it a subject reads the calls their own agent identity is on,
-// because a call id in the path is never authority on its own.
+// without it a subject reads a call their own agent identity was on, live or
+// finished, by the same ownership rule /cdrs/mine and the recording download
+// use. A call id in the path is never authority on its own.
 func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
 	ac, ok := mustAuth(w, r)
 	if !ok {
@@ -132,19 +139,93 @@ func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callI
 	if !ok {
 		return false
 	}
-	if s.calls == nil {
-		writeError(w, http.StatusForbidden, CodeNotCallParty, "you are not on this call", nil)
-		return false
+
+	// A live call still belongs to an agent after their leg is released: a
+	// transfer hands the caller to a colleague while the call is up and no
+	// CDR exists yet. Every party counts, including released ones, which is
+	// how a call the agent has just transferred away stays theirs to read.
+	if s.agentWasOnLiveCall(callID, agentID) {
+		return true
 	}
-	for _, snap := range s.calls.CallsForAgent(agentID) {
-		if snap.CallID == callID {
+
+	// Otherwise the call is finished and the ledger is the record of who was
+	// on it. It can be a moment behind the registry: CallFinished writes the
+	// CDR on its own goroutine, so a call that has just left the registry is
+	// briefly in neither. Retry the missing row for a short window so a
+	// refetch in that gap does not answer 403 for the call the agent was on.
+	cdr, err := s.transcriptCDR(r.Context(), callID)
+	switch {
+	case err == nil:
+		if agentWasOnCall(cdr, agentID) {
 			return true
 		}
+	case errors.Is(err, pgx.ErrNoRows):
+		// A call the ledger does not hold is nobody's: the same refusal as a
+		// colleague's call.
+	default:
+		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
+		return false
 	}
-	// A finished call is not an agent's to re-read: the transcript panel exists
-	// for the call in front of them, and history is supervision.
 	writeError(w, http.StatusForbidden, CodeNotCallParty, "you are not on this call", nil)
 	return false
+}
+
+// agentWasOnLiveCall reports whether the agent had any party on a call that
+// is still in the registry, active or released. Unlike CallsForAgent this is
+// not limited to agents whose leg is still up: a transfer releases the leg
+// while the conversation continues.
+func (s *Server) agentWasOnLiveCall(callID, agentID uuid.UUID) bool {
+	if s.calls == nil {
+		return false
+	}
+	for _, snap := range s.calls.AllCalls() {
+		if snap.CallID != callID {
+			continue
+		}
+		for _, p := range snap.Parties {
+			if p.AgentID != nil && *p.AgentID == agentID {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// transcriptCDR reads a finished call's row, waiting briefly while the row
+// CallFinished writes is still in flight. Only a missing row is retried: a
+// storage error is a verdict about the database and goes back at once.
+func (s *Server) transcriptCDR(ctx context.Context, callID uuid.UUID) (store.CDR, error) {
+	cdr, err := s.ledger.GetCDR(ctx, callID)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return cdr, err
+	}
+	const (
+		waitStep = 10 * time.Millisecond
+		maxWait  = 100 * time.Millisecond
+		window   = time.Second
+	)
+	deadline := time.Now().Add(window)
+	step := waitStep
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return store.CDR{}, err
+		}
+		delay := min(step, remaining)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return store.CDR{}, ctx.Err()
+		case <-timer.C:
+		}
+		cdr, err = s.ledger.GetCDR(ctx, callID)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return cdr, err
+		}
+		step = min(step*2, maxWait)
+	}
 }
 
 // isCallLive reports whether more of this transcript is still coming, so a
@@ -154,7 +235,7 @@ func (s *Server) isCallLive(callID uuid.UUID) bool {
 		return false
 	}
 	for _, snap := range s.calls.AllCalls() {
-		if snap.CallID == callID {
+		if snap.CallID == callID && snap.State != telephony.CallEnded {
 			return true
 		}
 	}

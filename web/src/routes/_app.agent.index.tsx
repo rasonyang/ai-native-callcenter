@@ -74,7 +74,7 @@ function AgentCockpit() {
       <div className="flex min-w-0 flex-col gap-4 xl:flex-1">
         <CallerCard call={call} lastCall={lastCall} />
         <LiveTranscriptBoundary
-          callId={call?.callId}
+          callId={call?.callId ?? lastCall.callId}
           myAgentId={presence?.agentId}
           streamStatus={streamStatus}
           className="h-64 xl:h-auto xl:min-h-0 xl:flex-1"

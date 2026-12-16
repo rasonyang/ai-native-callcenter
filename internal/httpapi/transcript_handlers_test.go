@@ -15,6 +15,7 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
 const (
@@ -401,4 +402,181 @@ func TestGetCallTranscriptPaginationAndBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// transcriptCallList is a CallService whose live registry holds the snapshots
+// a test places in it. CallsForAgent still returns nothing, so the live call
+// cases prove the transcript ownership rule reads every party, not only an
+// active leg.
+type transcriptCallList struct {
+	stubCalls
+	all []telephony.Snapshot
+}
+
+func (c transcriptCallList) AllCalls() []telephony.Snapshot { return c.all }
+
+// TestAgentReadsFinishedTranscripts is the ownership rule for the transcript
+// after the owner decision of 2026-12-15: history:read:own reaches a call the
+// agent's identity was on, live or finished, and a colleague's call or one the
+// ledger does not hold is 403 NOT_CALL_PARTY. A key acting for the agent gets
+// the same two answers.
+func TestAgentReadsFinishedTranscripts(t *testing.T) {
+	f := newFixture(t)
+	admin := f.seedAdmin()
+	_, ownKey := f.issueKey(admin, string(api.ScopeHistoryReadOwn))
+
+	own := seedReadableCDR(t, f, store.CDR{
+		PrimaryAgentID: &f.agent.agentID,
+		AgentIDs:       []uuid.UUID{f.agent.agentID},
+	})
+	seedMixedTranscript(t, f.st.Ledger(), own, f.agent.agentID, 12)
+	colleague := seedReadableCDR(t, f, store.CDR{
+		PrimaryAgentID: &f.other.agentID,
+		AgentIDs:       []uuid.UUID{f.other.agentID},
+	})
+	seedMixedTranscript(t, f.st.Ledger(), colleague, f.other.agentID, 4)
+	missing := uuid.Must(uuid.NewV7())
+
+	path := func(id uuid.UUID) string {
+		return "/calls/" + id.String() + "/transcript?isLatestPage=true"
+	}
+	get := func(who call) reply {
+		t.Helper()
+		who.method = http.MethodGet
+		return f.do(who)
+	}
+
+	ownReply := get(call{path: path(own), cookie: f.agent.cookie})
+	if ownReply.status != http.StatusOK {
+		t.Fatalf("agent GET own finished transcript = %d (%s), want 200: %.300s",
+			ownReply.status, ownReply.code, ownReply.body)
+	}
+	ownPage := decodeTranscriptPage(t, ownReply.body)
+	assertSeqRange(t, ownPage.Items, 1, 12)
+	if ownPage.State != api.TranscriptionStateENDED {
+		t.Errorf("own finished call state = %s, want ENDED", ownPage.State)
+	}
+	if ownPage.IsLive {
+		t.Error("own finished call reported isLive=true")
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  call
+	}{
+		{"colleague's finished call", call{path: path(colleague), cookie: f.agent.cookie}},
+		{"missing call", call{path: path(missing), cookie: f.agent.cookie}},
+		{"key acting for agent on colleague's call",
+			call{path: path(colleague), bearer: ownKey, actAs: f.agent.agentID.String()}},
+	} {
+		got := get(tc.req)
+		if got.status != http.StatusForbidden || got.code != string(CodeNotCallParty) {
+			t.Errorf("agent GET %s = %d (%s), want 403 NOT_CALL_PARTY: %.300s",
+				tc.name, got.status, got.code, got.body)
+		}
+	}
+
+	byKey := get(call{path: path(own), bearer: ownKey, actAs: f.agent.agentID.String()})
+	if byKey.status != http.StatusOK {
+		t.Fatalf("key acting for agent GET own finished transcript = %d (%s), want 200: %.300s",
+			byKey.status, byKey.code, byKey.body)
+	}
+	if string(byKey.body) != string(ownReply.body) {
+		t.Error("key acting for the agent and the agent's session got different transcript bodies")
+	}
+}
+
+// A call transferred away from the agent is still readable to them: while it
+// is live the agent's party is released and no CDR exists yet, and after it
+// ends the ledger lists both agents.
+func TestTransferredCallStaysReadableWhileLiveAndAfter(t *testing.T) {
+	f := newFixture(t)
+
+	live := uuid.Must(uuid.NewV7())
+	seedMixedTranscript(t, f.st.Ledger(), live, f.agent.agentID, 4)
+	f.srv.calls = transcriptCallList{all: []telephony.Snapshot{{
+		CallID: live,
+		State:  telephony.CallRunning,
+		Parties: []telephony.PartySnapshot{
+			{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyReleased, AgentID: &f.agent.agentID},
+			{PartyID: uuid.Must(uuid.NewV7()), State: telephony.PartyTalking, AgentID: &f.other.agentID},
+		},
+	}}}
+
+	liveReply := f.do(call{
+		method: http.MethodGet,
+		path:   "/calls/" + live.String() + "/transcript?isLatestPage=true",
+		cookie: f.agent.cookie,
+	})
+	if liveReply.status != http.StatusOK {
+		t.Fatalf("agent GET transferred live transcript = %d (%s), want 200: %.300s",
+			liveReply.status, liveReply.code, liveReply.body)
+	}
+	livePage := decodeTranscriptPage(t, liveReply.body)
+	assertSeqRange(t, livePage.Items, 1, 4)
+	if !livePage.IsLive {
+		t.Error("transferred live call reported isLive=false")
+	}
+
+	ended := seedReadableCDR(t, f, store.CDR{
+		PrimaryAgentID: &f.other.agentID,
+		AgentIDs:       []uuid.UUID{f.agent.agentID, f.other.agentID},
+	})
+	seedMixedTranscript(t, f.st.Ledger(), ended, f.other.agentID, 5)
+	endedReply := f.do(call{
+		method: http.MethodGet,
+		path:   "/calls/" + ended.String() + "/transcript?isLatestPage=true",
+		cookie: f.agent.cookie,
+	})
+	if endedReply.status != http.StatusOK {
+		t.Fatalf("agent GET transferred finished transcript = %d (%s), want 200: %.300s",
+			endedReply.status, endedReply.code, endedReply.body)
+	}
+	endedPage := decodeTranscriptPage(t, endedReply.body)
+	assertSeqRange(t, endedPage.Items, 1, 5)
+	if endedPage.State != api.TranscriptionStateENDED {
+		t.Errorf("transferred finished call state = %s, want ENDED", endedPage.State)
+	}
+}
+
+// The CDR is written off the call actor after the call leaves the registry,
+// leaving a short gap where neither holds it. A refetch in that gap waits long
+// enough for the row instead of answering 403 for a call the agent was on.
+func TestTranscriptReadRightAfterHangupWaitsForTheCDR(t *testing.T) {
+	f := newFixture(t)
+	callID := uuid.Must(uuid.NewV7())
+	seedMixedTranscript(t, f.st.Ledger(), callID, f.agent.agentID, 3)
+
+	started := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	cdr := store.CDR{
+		CallID:         callID,
+		StartedAt:      started,
+		EndedAt:        started.Add(time.Minute),
+		CallType:       "INBOUND",
+		FromNumber:     "18600000000",
+		ToNumber:       "95001",
+		Status:         store.CDRStatusAnswered,
+		PrimaryAgentID: &f.agent.agentID,
+		AgentIDs:       []uuid.UUID{f.agent.agentID},
+	}
+	inserted := make(chan error, 1)
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		inserted <- f.st.Ledger().InsertCDR(context.Background(), cdr)
+	}()
+
+	got := f.do(call{
+		method: http.MethodGet,
+		path:   "/calls/" + callID.String() + "/transcript?isLatestPage=true",
+		cookie: f.agent.cookie,
+	})
+	if err := <-inserted; err != nil {
+		t.Fatalf("insert the delayed CDR: %v", err)
+	}
+	if got.status != http.StatusOK {
+		t.Fatalf("agent GET transcript while CDR was landing = %d (%s), want 200: %.300s",
+			got.status, got.code, got.body)
+	}
+	page := decodeTranscriptPage(t, got.body)
+	assertSeqRange(t, page.Items, 1, 3)
 }

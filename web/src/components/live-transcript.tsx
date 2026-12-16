@@ -99,9 +99,10 @@ export function LiveTranscript({
   // place. A load that prepends nothing leaves it unspent and harmless.
   const anchor = useRef<{ row: Element; offset: number; firstSeq: number } | null>(null)
 
-  // A new call starts in following mode, whatever the previous reader did. Only
-  // a defined callId counts: the cockpit passes undefined when a call ends and
-  // the panel keeps showing that transcript until the next call replaces it.
+  // A new call starts in following mode, whatever the previous reader did. The
+  // cockpit keeps passing the last call's id after it ends, so the id changes
+  // only when a different call replaces it; an absent id has no call to switch
+  // to.
   const lastCallId = useRef(callId)
   useLayoutEffect(() => {
     if (callId && lastCallId.current && callId !== lastCallId.current) setFollowing(true)
@@ -203,7 +204,9 @@ export function LiveTranscript({
   }, [loadEarlier, lines])
 
   let body: ReactNode
-  if (isUnavailable) {
+  if (isUnavailable && lines.length === 0) {
+    // A failed refetch must not erase lines the agent is reading: only an
+    // empty panel reports the failure. With content, the lines stay.
     body = <p className="text-xs text-muted-foreground">{t('transcript.unavailable')}</p>
   } else if (isLoading && lines.length === 0) {
     body = <p className="text-xs text-muted-foreground">{t('transcript.loading')}</p>

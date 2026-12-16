@@ -52,6 +52,23 @@ async function renderCockpit(backend: Partial<Backend> = {}) {
 const NEXT_CALL_ID = '019a0b7c-3e21-7d4f-8a9b-2c3d4e5f6a7b'
 const THIRD_CALL_ID = '019a0b7d-0f10-7a2b-9c3d-4e5f6a7b8c9d'
 
+/** One persisted transcript row as the snapshot serves it. */
+const transcriptRow = (
+  seq: number,
+  text: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  seq,
+  occurredAt: new Date().toISOString(),
+  speaker: 'CUSTOMER',
+  kind: 'TEXT',
+  content: { text },
+  offsetMs: seq * 1000,
+  source: 'ASR',
+  utteranceId: `u-${seq}`,
+  ...extra,
+})
+
 const onCall = { calls: [callFixture('TALKING')], presence: presenceFixture({ availability: 'ON_CALL' }) }
 
 function mutedCall() {
@@ -1214,5 +1231,162 @@ describe('live transcript', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(screen.getByText(/transcribing…/i)).toBeInTheDocument()
     expect(screen.queryByText(/connecting…/i)).not.toBeInTheDocument()
+  })
+})
+
+
+/**
+ * #482: after a reload, or on signing in again, the transcript panel shows the
+ * same last call as the caller and wrap-up cards. The call it asks for is the
+ * one the ledger names, even though the agent is on no live call.
+ */
+describe('the transcript of the last call', () => {
+  const LAST_CALL_ID = NEXT_CALL_ID
+  const LIVE_CALL_ID = THIRD_CALL_ID
+  const TRANSFERRED_AGENT_ID = '00000000-0000-4000-8000-0000000000b7'
+
+  const oldCDR = () => {
+    const started = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+    return cdrFixture({
+      callId: LAST_CALL_ID,
+      fromNumber: CALLER,
+      startedAt: started.toISOString(),
+      endedAt: new Date(started.getTime() + 300_000).toISOString(),
+    })
+  }
+
+  it('shows the last call from the ledger with Call ended after a reload', async () => {
+    const { api } = await renderCockpit({
+      calls: [],
+      myCDRs: [oldCDR()],
+      transcriptState: 'ENDED',
+      transcript: [transcriptRow(1, 'the customer asked for a callback')],
+    })
+
+    expect(await screen.findByText('the customer asked for a callback')).toBeInTheDocument()
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+    expect(api.requests.some((r) => r.path.startsWith(`/calls/${LAST_CALL_ID}/transcript`))).toBe(true)
+  })
+
+  it('switches to a live call when it arrives', async () => {
+    const { api, refetch } = await renderCockpit({
+      calls: [],
+      myCDRs: [oldCDR()],
+      transcriptState: 'ENDED',
+      transcript: [transcriptRow(1, 'the previous call')],
+    })
+    expect(await screen.findByText('the previous call')).toBeInTheDocument()
+
+    api.calls = [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }]
+    api.transcript = [transcriptRow(1, 'the live call')]
+    api.transcriptState = 'LIVE'
+    await refetch()
+
+    expect(await screen.findByText('the live call')).toBeInTheDocument()
+    expect(screen.queryByText('the previous call')).toBeNull()
+    expect(api.requests.some((r) => r.path.startsWith(`/calls/${LIVE_CALL_ID}/transcript`))).toBe(true)
+  })
+
+  it('keeps the ended call before and after the ledger catches up', async () => {
+    const { api, refetch } = await renderCockpit({
+      calls: [{ ...callFixture('TALKING'), callId: LIVE_CALL_ID }],
+      myCDRs: [oldCDR()],
+      transcriptState: 'LIVE',
+      transcript: [transcriptRow(1, 'said on the call that just ended')],
+    })
+    await screen.findByRole('group', { name: /call controls/i })
+    expect(await screen.findByText('said on the call that just ended')).toBeInTheDocument()
+
+    // The call ends: the roster drops it while the ledger still names the
+    // previous call. The remembered id keeps the panel on the call just ended.
+    api.calls = []
+    act(() => {
+      emitEvent('CALL_CDR', {
+        type: 'CALL_CDR',
+        callId: LIVE_CALL_ID,
+        payload: { callId: LIVE_CALL_ID, endedAt: new Date().toISOString() },
+      })
+    })
+    await refetch()
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+    expect(screen.getByText('said on the call that just ended')).toBeInTheDocument()
+    expect(api.requests.filter((r) => r.path.startsWith(`/calls/${CALL_ID}/transcript`))).toHaveLength(0)
+
+    // Then the ledger catches up to the same call: nothing changes.
+    api.myCDRs = [cdrFixture({ callId: LIVE_CALL_ID, fromNumber: CALLER })]
+    await refetch()
+    expect(screen.getByText('said on the call that just ended')).toBeInTheDocument()
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+  })
+
+  it('asks for no transcript while signed out', async () => {
+    const { api } = await renderCockpit({
+      presence: presenceFixture({ state: 'LOGGED_OUT', availability: 'LOGGED_OUT' }),
+      calls: [],
+      myCDRs: [oldCDR()],
+    })
+    await screen.findByText('Live transcript')
+    await waitFor(() =>
+      expect(api.requests.some((r) => r.path.startsWith('/cdrs/mine'))).toBe(true))
+    expect(api.requests.filter((r) => r.path.includes('/transcript'))).toHaveLength(0)
+  })
+
+  it('shows the empty state, not an error, for a finished call with no transcript', async () => {
+    await renderCockpit({
+      calls: [],
+      myCDRs: [oldCDR()],
+      transcript: [],
+      transcriptState: 'ENDED',
+    })
+
+    expect(await screen.findByText('Call ended')).toBeInTheDocument()
+    expect(screen.getByText('Nothing said yet.')).toBeInTheDocument()
+    expect(screen.queryByText('Transcript unavailable.')).toBeNull()
+  })
+
+  it('labels a colleague’s lines on a transferred call by name', async () => {
+    const rosterEntry = {
+      agentId: TRANSFERRED_AGENT_ID,
+      userId: '00000000-0000-4000-8000-0000000000b8',
+      username: 'tomas',
+      displayName: 'Tomas',
+      state: 'READY',
+      availability: 'READY',
+      enteredAt: new Date().toISOString(),
+      isOnCall: false,
+      isRegistered: true,
+      callcenterName: '1010@default',
+      isAutoAnswer: true,
+    }
+    await renderCockpit({
+      calls: [],
+      myCDRs: [oldCDR()],
+      transcriptState: 'ENDED',
+      transcript: [
+        transcriptRow(1, 'I will pass you to my colleague', {
+          speaker: 'HUMAN_AGENT',
+          agentId: TRANSFERRED_AGENT_ID,
+        }),
+      ],
+      handle: (request) => request.path === '/agents' ? { items: [rosterEntry] } : undefined,
+    })
+
+    expect(await screen.findByText('Tomas')).toBeInTheDocument()
+    expect(screen.getByText('I will pass you to my colleague')).toBeInTheDocument()
+  })
+
+  it('shows Transcript unavailable when the request fails, with the other cards intact', async () => {
+    await renderCockpit({
+      calls: [],
+      myCDRs: [oldCDR()],
+      transcriptState: 'ENDED',
+      handle: (request) =>
+        request.path.includes('/transcript') ? new Response('nope', { status: 500 }) : undefined,
+    })
+
+    expect(
+      await screen.findByText('Transcript unavailable.', {}, { timeout: 5000 }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText(CALLER)).toBeInTheDocument()
   })
 })

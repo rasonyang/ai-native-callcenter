@@ -163,6 +163,9 @@ export function statusFor(
   hadCall: boolean,
 ): TranscriptionState {
   if (!hasCall) return hadCall ? 'ENDED' : 'IDLE'
+  // A finished call stays ended whatever the stream is doing; there is no
+  // more transcription to be offline for.
+  if (reported === 'ENDED') return 'ENDED'
   // A stream we cannot hear is indistinguishable from transcription that has
   // stopped, and saying "transcribing" while offline would be a lie.
   if (streamStatus !== 'connected') return 'ERROR'
@@ -217,10 +220,10 @@ export function useCallTranscript(
   const isLoadingEarlier = useRef(false)
   const followingRef = useRef(isFollowing)
   followingRef.current = isFollowing
-  // The callId this transcript was last built for. Ending a call clears it
-  // from the roster and callId goes to undefined, but the agent still wants
-  // to read what was just said — so that transition must not clear the
-  // panel. Only a new call, with a callId of its own, replaces it.
+  // The callId this transcript was last built for. The cockpit keeps showing
+  // the last call after it ends, so its id stays (or goes to undefined when
+  // there is no call at all); neither may clear the panel. Only a new call,
+  // with a callId of its own, replaces it.
   const builtFor = useRef<string | undefined>(undefined)
 
   useEffect(() => {
@@ -263,6 +266,14 @@ export function useCallTranscript(
     setReported(state as TranscriptionState)
   })
 
+  // The call finished. This is the event that says so while the call keeps
+  // the same callId on screen; no transcription state is published for it.
+  useEventListener('CALL_CDR', (event) => {
+    if (!callId || event.callId !== callId) return
+    isStateFromStream.current = true
+    setReported('ENDED')
+  })
+
   const snapshot = useQuery({
     queryKey: TRANSCRIPT_KEY(callId ?? ''),
     enabled: Boolean(callId),
@@ -287,7 +298,9 @@ export function useCallTranscript(
         const next = mergeLines(current, rows)
         return canTrimTail() ? trimTail(next) : next
       })
-      if (!isStateFromStream.current) setReported(snapshot.data.state)
+      if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
+        setReported(snapshot.data.state)
+      }
       return
     }
 
@@ -301,8 +314,11 @@ export function useCallTranscript(
     buffer.current = []
     isSnapshotted.current = true
     setLines(canTrimTail() ? trimTail(merged) : merged)
-    // Only if the stream has not already said something newer.
-    if (!isStateFromStream.current) setReported(snapshot.data.state)
+    // Only if the stream has not already said something newer; a finished
+    // call is always ENDED, even if an older stream state arrived earlier.
+    if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
+      setReported(snapshot.data.state)
+    }
   }, [snapshot.data])
 
   const loadEarlier = useCallback(async () => {
