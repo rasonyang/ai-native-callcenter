@@ -313,7 +313,7 @@ export function useCallTranscript(
     const state = (event.payload as Record<string, unknown> | undefined)?.state
     if (typeof state !== 'string') return
     isStateFromStream.current = true
-    setReported((current) => (current === 'ENDED' ? current : (state as TranscriptionState)))
+    setReported(state as TranscriptionState)
   })
 
   // The call finished. This is the event that says so while the call keeps
@@ -338,9 +338,9 @@ export function useCallTranscript(
   useEffect(() => {
     if (!snapshot.data) return
     // After the agent's leg ended, keep what is on screen: a refetch must not
-    // append the colleague's side of a transferred call. A snapshot that has
-    // never succeeded yet is still allowed to fill the empty panel.
-    if (stoppedFollowing.current && isSnapshotted.current) return
+    // append the colleague's side of a transferred call. A first snapshot is
+    // accepted only when the server reports the call ENDED.
+    if (stoppedFollowing.current && (isSnapshotted.current || snapshot.data.state !== 'ENDED')) return
     const rows = snapshot.data.items.map(lineFromRow)
     if (snapshot.data.state === 'ENDED') isEnded.current = true
 
