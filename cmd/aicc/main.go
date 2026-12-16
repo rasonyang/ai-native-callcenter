@@ -243,7 +243,7 @@ func run() error {
 		Profile:   cfg.SIPProfile,
 	}, slog.Default(), time.Now)
 	if err := agentSvc.Restore(ctx); err != nil {
-		slog.Warn("could not restore agent presence", "error", err)
+		return fmt.Errorf("restore agent presence: %w", err)
 	}
 
 	coordinator := telephony.NewCoordinator(registry, adapter, agentSvc, hub)
