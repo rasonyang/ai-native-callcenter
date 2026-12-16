@@ -73,6 +73,24 @@ func (e AuditEntrySubjectKind) Valid() bool {
 	}
 }
 
+// Defines values for AuthSubjectKind.
+const (
+	AuthSubjectKindAPIKEY AuthSubjectKind = "API_KEY"
+	AuthSubjectKindUSER   AuthSubjectKind = "USER"
+)
+
+// Valid indicates whether the value is a known member of the AuthSubjectKind enum.
+func (e AuthSubjectKind) Valid() bool {
+	switch e {
+	case AuthSubjectKindAPIKEY:
+		return true
+	case AuthSubjectKindUSER:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Availability.
 const (
 	AvailabilityDEVICEUNREACHABLE Availability = "DEVICE_UNREACHABLE"
@@ -1632,6 +1650,21 @@ type AuditEntryList struct {
 	Total int `json:"total"`
 }
 
+// AuthSubject What authenticated the request: a person signed in with a browser session, or a system holding an API key.
+type AuthSubject struct {
+	// ID The user id for a session, or the key id for an API key.
+	ID openapi_types.UUID `json:"id"`
+
+	// Kind USER for a browser session, API_KEY for a bearer API key.
+	Kind AuthSubjectKind `json:"kind"`
+
+	// Name The username for a session, or the key's name for an API key.
+	Name string `json:"name"`
+}
+
+// AuthSubjectKind USER for a browser session, API_KEY for a bearer API key.
+type AuthSubjectKind string
+
 // Availability The single word that answers: could this agent take a call, and if not, why.
 type Availability string
 
@@ -2804,6 +2837,30 @@ type LegKind string
 type LoginRequest struct {
 	Password string `json:"password"`
 	Username string `json:"username"`
+}
+
+// MeResponse Who is asking, what it may do, and the agent it acts as.
+type MeResponse struct {
+	// AgentID The agent identity this request acts as, or null when it acts as none. A session acts as the agent bound to its account; an API key acts as the agent named in X-AICC-Agent-ID.
+	AgentID *openapi_types.UUID `json:"agentId"`
+
+	// DeviceAccount The extension number the switch holds a registration for, or null when it holds none.
+	DeviceAccount *string `json:"deviceAccount"`
+
+	// IsDeviceRegistered Whether the switch currently holds a registration for this subject's agent extension. False for a subject with no agent identity.
+	IsDeviceRegistered bool `json:"isDeviceRegistered"`
+
+	// QueueIDs The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null.
+	QueueIDs []openapi_types.UUID `json:"queueIds"`
+
+	// Scopes The effective scopes of this request, sorted: what the account's role grants for a session, or what the key was issued with.
+	Scopes []string `json:"scopes"`
+
+	// Subject What authenticated the request: a person signed in with a browser session, or a system holding an API key.
+	Subject AuthSubject `json:"subject"`
+
+	// User The signed-in account for a browser session; null for an API key, which is not a person.
+	User *Identity `json:"user"`
 }
 
 // MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.

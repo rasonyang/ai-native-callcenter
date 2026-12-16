@@ -54,3 +54,10 @@ api GET /cdrs/mine request-parameter-max-decreased for the `query` request param
 api GET /contacts request-parameter-max-decreased for the `query` request parameter `limit`, the max was decreased from `1000000.00` to `200.00`
 api GET /dnc-numbers request-parameter-max-decreased for the `query` request parameter `limit`, the max was decreased from `1000000.00` to `200.00`
 api GET /test-numbers request-parameter-max-decreased for the `query` request parameter `limit`, the max was decreased from `1000000.00` to `200.00`
+#
+# 2026-12-16 — GET /auth/me's `user` becomes null for an API key (#920). A key
+# is a system, not a person, so an empty user object is replaced by null; the
+# request's SPA is always a browser session and never reads a null user. The
+# same answer adds `subject`, `scopes`, `agentId` and `queueIds` for both kinds
+# of credential.
+api GET /auth/me response-property-became-nullable the response property `user` became nullable for the status `200`

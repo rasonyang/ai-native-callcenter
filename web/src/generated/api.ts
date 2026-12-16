@@ -2078,6 +2078,40 @@ export interface components {
             /** @description The extension number the switch holds a registration for, or null when it holds none. */
             deviceAccount: string | null;
         };
+        /** @description What authenticated the request: a person signed in with a browser session, or a system holding an API key. */
+        AuthSubject: {
+            /**
+             * @description USER for a browser session, API_KEY for a bearer API key.
+             * @enum {string}
+             */
+            kind: "USER" | "API_KEY";
+            /**
+             * Format: uuid
+             * @description The user id for a session, or the key id for an API key.
+             */
+            id: string;
+            /** @description The username for a session, or the key's name for an API key. */
+            name: string;
+        };
+        /** @description Who is asking, what it may do, and the agent it acts as. */
+        MeResponse: {
+            subject: components["schemas"]["AuthSubject"];
+            /** @description The signed-in account for a browser session; null for an API key, which is not a person. */
+            user: components["schemas"]["Identity"] | null;
+            /** @description The effective scopes of this request, sorted: what the account's role grants for a session, or what the key was issued with. */
+            scopes: string[];
+            /**
+             * Format: uuid
+             * @description The agent identity this request acts as, or null when it acts as none. A session acts as the agent bound to its account; an API key acts as the agent named in X-AICC-Agent-ID.
+             */
+            agentId: string | null;
+            /** @description The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null. */
+            queueIds: string[];
+            /** @description Whether the switch currently holds a registration for this subject's agent extension. False for a subject with no agent identity. */
+            isDeviceRegistered: boolean;
+            /** @description The extension number the switch holds a registration for, or null when it holds none. */
+            deviceAccount: string | null;
+        };
         /**
          * @description Presence FSM state.
          * @enum {string}
@@ -4284,18 +4318,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The current identity. */
+            /** @description Who is asking, what it may do, and the agent it acts as. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CurrentUser"];
+                    "application/json": components["schemas"]["MeResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
