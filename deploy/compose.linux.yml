@@ -60,6 +60,10 @@ services:
       AICC_LUA_DSN: "pgsql://host=127.0.0.1 port=${PG_HOST_PORT:-15432} dbname=aicc user=aicc_lua password='${LUA_PASSWORD:-aicc@123}'"
       AICC_CC_DSN: "pgsql://host=127.0.0.1 port=${PG_HOST_PORT:-15432} dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
       FS_CALLCENTER_DSN: "pgsql://host=127.0.0.1 port=${PG_HOST_PORT:-15432} dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
+      # Optional. Keeps the internal SIP profile's tables (including
+      # sip_registrations) in PostgreSQL instead of the container's SQLite file;
+      # unset leaves the profile alone.
+      # FS_SOFIA_INTERNAL_DSN: "pgsql://host=127.0.0.1 port=${PG_HOST_PORT:-15432} dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
       FS_LOCAL_IP: ${FS_LOCAL_IP:?set FS_LOCAL_IP in .env to this host's LAN address}
       # The bot runs on this host's network too. Its LAN address, never
       # loopback: sofia binds FS_LOCAL_IP and cannot send to 127.0.0.1 from it.

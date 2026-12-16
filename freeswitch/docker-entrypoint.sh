@@ -27,8 +27,8 @@
 # are not changed here: FS_LOCAL_IP, FS_EXTERNAL_IP, FS_DOMAIN,
 # FS_DEFAULT_PASSWORD, FS_ESL_LISTEN_IP, FS_ESL_PORT, FS_ESL_PASSWORD,
 # FS_ESL_ACL, FS_CORE_DB_DSN, FS_RTP_START_PORT, FS_RTP_END_PORT,
-# FS_CALLCENTER_DSN, AICC_LUA_DSN, AICC_CC_DSN, AICC_BOT_HOST, AICC_BOT_PORT,
-# AICC_RECORDINGS_DIR, PSTN_GATEWAY_*, FS_S3_*.
+# FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN, AICC_LUA_DSN, AICC_CC_DSN,
+# AICC_BOT_HOST, AICC_BOT_PORT, AICC_RECORDINGS_DIR, PSTN_GATEWAY_*, FS_S3_*.
 set -euo pipefail
 
 FS_HOME=/usr/local/freeswitch
@@ -37,6 +37,7 @@ VARS="$CONF/vars.xml"
 ESL="$CONF/autoload_configs/event_socket.conf.xml"
 SWITCH="$CONF/autoload_configs/switch.conf.xml"
 CC="$CONF/autoload_configs/callcenter.conf.xml"
+INTERNAL="$CONF/sip_profiles/internal.xml"
 MODULES="$CONF/autoload_configs/modules.conf.xml"
 HC="$CONF/autoload_configs/http_cache.conf.xml"
 INJECTED=()
@@ -91,8 +92,8 @@ unset_var() {
   sed -i "/<X-PRE-PROCESS cmd=\"set\" data=\"$1=/d" "$VARS"
 }
 
-# put_param FILE NAME VALUE — make FILE carry exactly one <param name="NAME"/>
-# with this value.
+# put_param FILE NAME VALUE [keep-commented] — make FILE carry exactly one
+# <param name="NAME"/> with this value.
 #
 # Rewriting in place is not enough: vanilla ships several of these parameters
 # commented out, and a sed that edits the value inside the comment leaves the
@@ -100,13 +101,14 @@ unset_var() {
 # line and a self-contained commented-out one are removed first, then one line
 # is inserted after the opening <settings>. A commented line is only removed
 # when the whole comment is on it, so a parameter mentioned inside a multi-line
-# explanation is left alone.
+# explanation is left alone. With keep-commented non-empty the commented-out
+# examples stay: the internal profile keeps its two odbc-dsn examples.
 put_param() {
   local file="$1" name="$2" val; val="$(esc "$(xml "$3")")"
-  sed -i \
-    -e "/^[[:space:]]*<param name=\"$name\"/d" \
-    -e "/^[[:space:]]*<!--[[:space:]]*<param name=\"$name\"[^>]*\/>[[:space:]]*-->[[:space:]]*$/d" \
-    "$file"
+  sed -i -e "/^[[:space:]]*<param name=\"$name\"/d" "$file"
+  if [ -z "${4:-}" ]; then
+    sed -i -e "/^[[:space:]]*<!--[[:space:]]*<param name=\"$name\"[^>]*\/>[[:space:]]*-->[[:space:]]*$/d" "$file"
+  fi
   sed -i "0,/<settings>/s|<settings>|<settings>\n    <param name=\"$name\" value=\"$val\"/>|" "$file"
 }
 
@@ -115,7 +117,7 @@ note() { INJECTED+=("$1"); }
 # Every file this script edits has to be there. A sed against a missing path
 # under `set -e` aborts with a message about a file, which is a poor way to
 # learn that the configuration tree in the image is not the one expected.
-for f in "$VARS" "$ESL" "$SWITCH" "$CC" "$MODULES" "$HC"; do
+for f in "$VARS" "$ESL" "$SWITCH" "$CC" "$INTERNAL" "$MODULES" "$HC"; do
   [ -f "$f" ] || { echo "[entrypoint] $f is missing; this is not an aicc configuration tree" >&2; exit 1; }
 done
 
@@ -280,6 +282,18 @@ fi
 if [ -n "${FS_CORE_DB_DSN:-}" ];    then put_param "$SWITCH" core-db-dsn "$FS_CORE_DB_DSN"; note FS_CORE_DB_DSN; fi
 if [ -n "${FS_RTP_START_PORT:-}" ]; then put_param "$SWITCH" rtp-start-port "$FS_RTP_START_PORT"; note FS_RTP_START_PORT; fi
 if [ -n "${FS_RTP_END_PORT:-}" ];   then put_param "$SWITCH" rtp-end-port "$FS_RTP_END_PORT"; note FS_RTP_END_PORT; fi
+
+# ---- sofia internal profile -------------------------------------------------
+#
+# Optional. The internal profile keeps sip_registrations and its other tables
+# in its own database: the profile's odbc-dsn when set, else the SQLite file
+# inside the container. mod_sofia creates its tables unqualified in public, as
+# mod_callcenter does, so the documented target is the aicc_fs database. The
+# external profile is left alone: it carries gateways, not phone registrations.
+if [ -n "${FS_SOFIA_INTERNAL_DSN:-}" ]; then
+  put_param "$INTERNAL" odbc-dsn "$FS_SOFIA_INTERNAL_DSN" keep-commented
+  note FS_SOFIA_INTERNAL_DSN
+fi
 
 # ---- callcenter ------------------------------------------------------------
 #

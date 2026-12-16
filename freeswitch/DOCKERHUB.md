@@ -138,12 +138,13 @@ These variables only feed the gateway file a deployment mounts into `conf/sip_pr
 
 ### Databases the switch keeps for itself
 
-Both optional. Unset, each uses the SQLite database inside the container, which works and does not survive the container.
+All optional. Unset, each uses the SQLite database inside the container, which works and does not survive the container.
 
 | Variable | Injected into | Description |
 |---|---|---|
 | `FS_CORE_DB_DSN` | switch.conf.xml `core-db-dsn` | The core database. It must be reachable at startup or FreeSWITCH exits with `Cannot Initialize`. |
 | `FS_CALLCENTER_DSN` | callcenter.conf.xml `odbc-dsn` | `mod_callcenter`'s own tables. Unreachable, the module fails to load; the rest of the switch is unaffected. Its tables are unqualified in `public`, which is why aicc gives it a database of its own. |
+| `FS_SOFIA_INTERNAL_DSN` | sip_profiles/internal.xml `odbc-dsn` | The `internal` SIP profile's own tables, including `sip_registrations`. Point it at `aicc_fs`, whose unqualified `public` tables match mod_callcenter's. Unreachable at startup, the `internal` profile fails to load and is absent from `sofia status`; FreeSWITCH still starts healthy, with the `external` profile running, and phones cannot register until the profile loads. The `external` profile is left alone: it carries gateways, not phone registrations. |
 
 ### RTP
 
