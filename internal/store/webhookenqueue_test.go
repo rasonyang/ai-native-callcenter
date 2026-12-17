@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -225,6 +226,111 @@ func TestAFullerCDRBeforeDeliveryReplacesWhatIsQueued(t *testing.T) {
 	// And it carries the fuller story, not the one the restart wrote.
 	if !containsTalkSec(got[0].Payload, 270) {
 		t.Errorf("the queued payload is the short row: %s", got[0].Payload)
+	}
+}
+
+// The bot's row and the human path's row for a call whose session was cut and
+// fell back to a queue: InsertCDR keeps the one that saw the call end later,
+// with its unbackedClaims, whichever order they arrive. In either order the
+// customer gets one queued delivery, revision 1, carrying the human path's row.
+func TestTheHumanRowReplacesTheBotsRowInEitherOrder(t *testing.T) {
+	flowID, queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for _, tc := range []struct {
+		name       string
+		humanFirst bool
+	}{
+		{"the bot's row first", false},
+		{"the human path's row first", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, ctx := liveStore(t)
+			hooks := st.Webhooks()
+			sub, err := hooks.Create(ctx, WebhookSubscriptionWrite{
+				Name: "crm", URL: "https://crm.example.com/cdr", IsEnabled: true,
+			})
+			if err != nil {
+				t.Fatalf("create subscription: %v", err)
+			}
+
+			callID := uuid.Must(uuid.NewV7())
+			start := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Second)
+			botEnd := start.Add(30 * time.Second)
+			humanEnd := botEnd.Add(4 * time.Minute)
+			base := CDR{
+				CallID: callID, StartedAt: start, AnsweredAt: start,
+				CallType: "INBOUND", Language: "en", FromNumber: "13800138000", ToNumber: "95001",
+				DID: "95001", Status: CDRStatusAnswered, FlowID: &flowID,
+				Legs: []Leg{{Kind: "BOT", Label: "novanet_support", DurationSec: 30}},
+			}
+			botRow := base
+			botRow.EndedAt = botEnd
+			botRow.BotSec, botRow.BillSec, botRow.TotalSec = 30, 30, 30
+			botRow.UnbackedClaims = []string{UnbackedClaimLookup}
+
+			humanRow := base
+			humanRow.EndedAt = humanEnd
+			humanRow.BotSec, humanRow.QueueWaitSec, humanRow.TalkSec = 30, 5, 240
+			humanRow.BillSec, humanRow.TotalSec = 247, 247
+			humanRow.QueueID = &queueID
+			humanRow.AgentIDs = []uuid.UUID{agentID}
+			humanRow.PrimaryAgentID = &agentID
+			humanRow.UnbackedClaims = []string{UnbackedClaimLookup, UnbackedClaimTransfer}
+			humanRow.Legs = []Leg{
+				{Kind: "BOT", Label: "novanet_support", DurationSec: 30},
+				{Kind: "QUEUE", Label: "support", DurationSec: 5},
+				{Kind: "AGENT", Label: "1001", DurationSec: 240},
+			}
+
+			write := func(row CDR) {
+				t.Helper()
+				if err := st.Ledger().InsertCDR(ctx, row); err != nil {
+					t.Fatalf("InsertCDR(%s): %v", row.EndedAt, err)
+				}
+			}
+			if tc.humanFirst {
+				write(humanRow)
+				write(botRow)
+			} else {
+				write(botRow)
+				write(humanRow)
+			}
+
+			got, err := st.Ledger().GetCDR(ctx, callID)
+			if err != nil {
+				t.Fatalf("GetCDR: %v", err)
+			}
+			if !got.EndedAt.UTC().Equal(humanEnd) || got.TalkSec != 240 || got.QueueWaitSec != 5 {
+				t.Errorf("stored row endedAt=%s talkSec=%d queueWaitSec=%d, want the human row %s/240/5",
+					got.EndedAt, got.TalkSec, got.QueueWaitSec, humanEnd)
+			}
+			if got.PrimaryAgentID == nil || *got.PrimaryAgentID != agentID {
+				t.Errorf("primaryAgentId = %v, want %s", got.PrimaryAgentID, agentID)
+			}
+			if !slices.Equal(got.UnbackedClaims, humanRow.UnbackedClaims) {
+				t.Errorf("unbackedClaims = %v, want %v", got.UnbackedClaims, humanRow.UnbackedClaims)
+			}
+
+			deliveries, err := hooks.Deliveries(ctx, sub.SubscriptionID, 10)
+			if err != nil {
+				t.Fatalf("deliveries: %v", err)
+			}
+			if len(deliveries) != 1 {
+				t.Fatalf("queued %d deliveries, want 1: the customer hears only the human row", len(deliveries))
+			}
+			d := deliveries[0]
+			if d.Revision != 1 || d.Status != DeliveryPending {
+				t.Errorf("delivery = revision %d status %s, want revision 1 pending", d.Revision, d.Status)
+			}
+			var payload CDR
+			if err := json.Unmarshal(d.Payload, &payload); err != nil {
+				t.Fatalf("decode queued payload: %v", err)
+			}
+			if !payload.EndedAt.UTC().Equal(humanEnd) || payload.TalkSec != 240 ||
+				!slices.Equal(payload.UnbackedClaims, humanRow.UnbackedClaims) {
+				t.Errorf("queued payload endedAt=%s talkSec=%d unbackedClaims=%v, want the human row",
+					payload.EndedAt, payload.TalkSec, payload.UnbackedClaims)
+			}
+		})
 	}
 }
 

@@ -153,6 +153,13 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 		//     answered never started, so one test covers both;
 		//   - the bot handed the call to a person (aicc_bot_sec), the call a
 		//     person finished;
+		//   - the bot's session started, its leg answered, and the caller later
+		//     joined a queue after that answer: the session was cut and the
+		//     caller went on to the fallback queue, so the row needs the queue,
+		//     the agent and the call's real end. Compared with the bot leg's
+		//     answer, not its release: the two events arrive close together in
+		//     either order, and a stay joined before the bot answered does not
+		//     count;
 		//   - an agent's phone placed the call, which is the agent's whoever
 		//     ended it: that is the leg saying so (isAgentPlaced), never a
 		//     caller id that resembles an extension, so a carrier call from
@@ -170,7 +177,17 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 		// stamp is lost (an ESL error) on a call the bot kept, both write and
 		// InsertCDR's rule, the row that saw the call end later wins, picks one.
 		originator, _ := split(snap)
-		if !snap.Bot.IsSessionStarted || snap.Bot.HandedOver() || isAgentPlaced(originator) || snap.IsBotAbandoned {
+		joinedQueueAfterBot := false
+		if bot := botLeg(snap); bot != nil && bot.AnsweredAt != nil {
+			for _, stay := range queueStays(snap) {
+				if stay.JoinedAt.After(*bot.AnsweredAt) {
+					joinedQueueAfterBot = true
+					break
+				}
+			}
+		}
+		if !snap.Bot.IsSessionStarted || snap.Bot.HandedOver() || isAgentPlaced(originator) ||
+			snap.IsBotAbandoned || joinedQueueAfterBot {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if err := a.ledger.InsertCDR(ctx, a.assemble(ctx, snap)); err != nil {
 				a.log.Error("could not write the cdr", "callId", snap.CallID, "error", err)
