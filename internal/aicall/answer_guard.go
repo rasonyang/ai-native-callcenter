@@ -253,14 +253,17 @@ func isSubstantiveAnswer(text string) bool {
 // hasAnswerFarewell reports whether the text says goodbye in a sentence the
 // guard treats as clearing it. A conditional sentence whose only goodbye is an
 // ending announcement ("如果没事，我就挂断电话。") does not clear the text: its
-// announcement words are not subtracted either, so it counts as an answer.
+// announcement words are not subtracted either, so it counts as an answer. A
+// goodbye left once the announcement is taken out ("如果没有其他问题，我就挂断
+// 电话了，再见。") still clears it.
 func hasAnswerFarewell(text string) bool {
 	for _, sentence := range sentences(text) {
 		if !hasFarewell(detectClaims(sentence)) {
 			continue
 		}
 		normalized := strings.ToLower(strings.ReplaceAll(sentence, "’", "'"))
-		if notAClaim.MatchString(normalized) && endingAnnouncement.MatchString(normalized) {
+		if notAClaim.MatchString(normalized) &&
+			!hasFarewell(detectClaims(endingAnnouncement.ReplaceAllString(normalized, ""))) {
 			continue
 		}
 		return true
@@ -275,14 +278,16 @@ func hasAnswerFarewell(text string) bool {
 // "您可以先挂断再打。"). The text is lowercased and typographic apostrophes
 // are straightened before it is matched, as claims.go does.
 var endingAnnouncement = regexp.MustCompile(`(?i)` +
-	`\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
-	`|\bi(?:'ll| will)\s+(?:now\s+|just\s+)?hang\s+up\b` +
+	`\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:go\s+ahead\s+and\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:go\s+ahead\s+and\s+)?hang\s+up\b` +
+	`|\blet\s+me\s+(?:now\s+|just\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\blet\s+me\s+(?:now\s+|just\s+)?hang\s+up\b` +
 	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?(?:ending|closing|terminating|disconnecting)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
 	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?hanging\s+up\b` +
 	`|\bi(?:'m| am)\s+going\s+to\s+(?:end\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)|hang\s+up)\b` +
-	`|(?:我|我们)(?:这就|现在|马上|立即|立刻|先|就|来|会|要)?(?:为|给|帮|替)?(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)` +
-	`|(?:这就|现在|马上|立即|立刻)(?:为|给|帮|替)(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)` +
-	`|(?:为|给|帮|替)(?:您|你)(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)`)
+	`|(?:我|我们)(?:这就|现在|马上|立即|立刻|先|就|也|来|会|要|那)*(?:为|给|帮|替)?(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?` +
+	`|(?:这就|现在|马上|立即|立刻)(?:就)?(?:为|给|帮|替)(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?` +
+	`|(?:为|给|帮|替)(?:您|你)(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?`)
 
 // announcementHalfWords counts the words of the text that announce the ending.
 // Nothing is subtracted from a turn that ends in a question, nor from a
