@@ -583,7 +583,7 @@ func TestAGoodbyeHangupStillEndsWithTheClosingLineHeard(t *testing.T) {
 
 // A hangup whose response only announces the ending is let through (#561):
 // the words are not an answer, the call moves to the closing phase, and the
-// closing line says the goodbye the caller hears.
+// closing line says the goodbye the caller hears and the call ends.
 func TestAHangupThatOnlyAnnouncesTheEndingPasses(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
 		t.Run(lang, func(t *testing.T) {
@@ -592,19 +592,73 @@ func TestAHangupThatOnlyAnnouncesTheEndingPasses(t *testing.T) {
 				"en": "Okay, I'll end the call now.",
 				"zh": "好的，我这就结束通话。",
 			}[lang]
+			line := map[string]string{
+				"en": "Thank you for calling NovaNet. Goodbye.",
+				"zh": "感谢致电，再见。",
+			}[lang]
 			h.started()
 			h.delta(announce)
 			h.audio()
 			h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
 			h.said(announce)
 			h.ended()
-			h.awaitResults(t, 1)
-			settle()
+			results := h.awaitResults(t, 1)
 			if h.node() != "farewell" {
 				t.Errorf("node = %q, want farewell: the hangup was refused", h.node())
 			}
 			if strings.Contains(h.logs.String(), guardRefusedLog) {
 				t.Error("the guard refused a hangup that only announced the ending")
+			}
+			if got, want := hintOf(t, results[0].output), provider.SayExactly(line, lang); got != want {
+				t.Errorf("hint = %q, want the closing line %q", got, want)
+			}
+			frames := len(h.leg.sentFrames())
+			h.started()
+			h.audio()
+			h.said(line)
+			h.ended()
+			h.awaitEnd(t)
+			if got := len(h.leg.sentFrames()); got != frames+1 {
+				t.Errorf("played %d frames for the closing line, want 1", got-frames)
+			}
+		})
+	}
+}
+
+// An answer followed by an announcement of the ending is still an answer: the
+// announcement is subtracted, the answer's words remain, and the hangup is
+// refused while the answer plays on (#561).
+func TestAnAnswerFollowedByAnEndingAnnouncementIsStillRefused(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		t.Run(lang, func(t *testing.T) {
+			h := newGuardHarness(t, provider.OpenAIProfile(), lang, true)
+			answer := map[string]string{
+				"en": "NovaNet is a telecommunications company. I'll end the call now.",
+				"zh": "诺瓦网络是一家电信公司，我现在为您结束通话。",
+			}[lang]
+			h.started()
+			h.delta(answer)
+			h.audio()
+			h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+			h.said(answer)
+			h.audio()
+			h.ended()
+			h.awaitSends(t, "SendToolResultQuietly")
+			out := h.quiet.quietResults()[0].output
+			if !strings.Contains(out, `"ok":"0"`) {
+				t.Errorf("result = %s, want the hangup refused", out)
+			}
+			if h.node() != "welcome" || h.actions.isArmed() {
+				t.Errorf("node %q, armed %v: the refused hangup moved or armed something", h.node(), h.actions.isArmed())
+			}
+			if h.session.isMutedTurn(1) || strings.Contains(h.logs.String(), "muted the turn") {
+				t.Error("the answer was muted")
+			}
+			if n := len(h.leg.sentFrames()); n != 2 {
+				t.Errorf("%d frames played, want both of the answer's", n)
+			}
+			if strings.Contains(h.logs.String(), "tool ran") {
+				t.Errorf("the refused hangup ran:\n%s", h.logs.String())
 			}
 		})
 	}
@@ -681,13 +735,20 @@ func TestWhatCountsAsAnAnswer(t *testing.T) {
 		"诺瓦网络是一家电信公司":                                                                    true,
 		"我们提供宽带、手机和固话服务":                                                                 true,
 		"请问还有什么可以帮您？":                                                                    true,
-		// #561: words that only announce the ending are not an answer, so a
-		// hangup that rides on them is allowed; an answer that ends in the
+		// #561: words in which the bot itself ends the call are not an answer,
+		// so a hangup that rides on them is allowed; an answer followed by the
 		// same words is still an answer and its hangup is still refused.
 		"好的，我这就结束通话。":                                         false,
+		"好的，我现在为您结束通话。":                                       false,
 		"好的，那我先挂了。":                                           false,
 		"Okay, I'll end the call now.":                        false,
 		"Okay, I'm hanging up now.":                           false,
+		"Okay, I'm ending the call now.":                      false,
+		"Okay, I’ll end the call now.":                        false,
+		"您可以先挂断再打。":                                           true,
+		"You can hang up now.":                                true,
+		"我现在结束通话可以吗？":                                         true,
+		"如果没事，我就挂断电话。":                                        true,
 		"我们提供宽带和电视服务，现在为您结束通话。":                               true,
 		"We offer broadband and TV, I will end the call now.": true,
 	} {

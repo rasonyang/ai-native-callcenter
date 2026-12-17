@@ -236,33 +236,73 @@ func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *f
 // isSubstantiveAnswer reports whether a response's words so far are an answer
 // a hangup must not ride on: no goodbye (a turn that ends by asking is no
 // goodbye, as claims.go has it), and at least answerGuardMinHalfWords of them.
-// Words that only announce the ending ("好的，我这就结束通话。", "Okay, I'll end
-// the call now.") are not an answer (#561): they are subtracted before the
-// count, so an answer that ends in "…then I will end the call" still counts as
-// the answer it is.
+// Words in which the bot itself ends the call ("好的，我这就结束通话。", "Okay,
+// I'll end the call now.") are not an answer (#561): they are subtracted before
+// the count, so an answer followed by such an announcement still counts as the
+// answer it is.
 func isSubstantiveAnswer(text string) bool {
 	if text == "" {
 		return false
 	}
-	if hasFarewell(detectClaims(text)) && !endsInQuestion(text) {
+	if hasAnswerFarewell(text) && !endsInQuestion(text) {
 		return false
 	}
 	return answerHalfWords(text)-announcementHalfWords(text) >= answerGuardMinHalfWords
 }
 
-// endingAnnouncement is the part of a line that says the call is being ended:
-// "end the call", "hang up", "结束通话", "挂断". It matches the phrase alone —
-// what surrounds it decides whether the line is an announcement or an answer.
+// hasAnswerFarewell reports whether the text says goodbye in a sentence the
+// guard treats as clearing it. A conditional sentence whose only goodbye is an
+// ending announcement ("如果没事，我就挂断电话。") does not clear the text: its
+// announcement words are not subtracted either, so it counts as an answer.
+func hasAnswerFarewell(text string) bool {
+	for _, sentence := range sentences(text) {
+		if !hasFarewell(detectClaims(sentence)) {
+			continue
+		}
+		normalized := strings.ToLower(strings.ReplaceAll(sentence, "’", "'"))
+		if notAClaim.MatchString(normalized) && endingAnnouncement.MatchString(normalized) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// endingAnnouncement is a phrase in which the bot itself ends the call: the
+// lead-in and the act together ("I'll end the call", "I'm hanging up",
+// "我这就结束通话", "现在为您结束通话"). A bare "hang up" or "挂断" is not
+// enough, because it may be advice to the caller ("You can hang up now.",
+// "您可以先挂断再打。"). The text is lowercased and typographic apostrophes
+// are straightened before it is matched, as claims.go does.
 var endingAnnouncement = regexp.MustCompile(`(?i)` +
-	`\b(?:end|disconnect|close|terminate)\s+(?:the\s+|this\s+|our\s+)?(?:call|line|conversation|phone call)\b` +
-	`|\bhang(?:ing)?\s+up\b` +
-	`|结束通话|结束对话|挂断|挂机|先挂了|挂了`)
+	`\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\bi(?:'ll| will)\s+(?:now\s+|just\s+)?hang\s+up\b` +
+	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?(?:ending|closing|terminating|disconnecting)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?hanging\s+up\b` +
+	`|\bi(?:'m| am)\s+going\s+to\s+(?:end\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)|hang\s+up)\b` +
+	`|(?:我|我们)(?:这就|现在|马上|立即|立刻|先|就|来|会|要)?(?:为|给|帮|替)?(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)` +
+	`|(?:这就|现在|马上|立即|立刻)(?:为|给|帮|替)(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)` +
+	`|(?:为|给|帮|替)(?:您|你)(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)`)
 
 // announcementHalfWords counts the words of the text that announce the ending.
+// Nothing is subtracted from a turn that ends in a question, nor from a
+// sentence that is conditional or asks.
 func announcementHalfWords(text string) int {
+	if endsInQuestion(text) {
+		return 0
+	}
 	n := 0
-	for _, phrase := range endingAnnouncement.FindAllString(text, -1) {
-		n += answerHalfWords(phrase)
+	for _, sentence := range sentences(text) {
+		if strings.HasSuffix(sentence, "?") || strings.HasSuffix(sentence, "？") {
+			continue
+		}
+		normalized := strings.ToLower(strings.ReplaceAll(sentence, "’", "'"))
+		if notAClaim.MatchString(normalized) {
+			continue
+		}
+		for _, phrase := range endingAnnouncement.FindAllString(normalized, -1) {
+			n += answerHalfWords(phrase)
+		}
 	}
 	return n
 }
