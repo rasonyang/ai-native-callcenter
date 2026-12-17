@@ -256,6 +256,31 @@ func (h *Hub) EndKey(keyID uuid.UUID) {
 	})
 }
 
+// EndSessionsForUserSeeingEveryCall closes the streams opened with a browser
+// session of the given account that were granted every call. Narrower streams
+// of the same account are untouched.
+func (h *Hub) EndSessionsForUserSeeingEveryCall(userID uuid.UUID) {
+	if h == nil || userID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialSession &&
+			sub.who.UserID == userID && sub.who.SeesEveryCall
+	})
+}
+
+// EndKeySeeingEveryCall closes the streams opened with the given API key that
+// were granted every call. Streams of the same key that were not are untouched.
+func (h *Hub) EndKeySeeingEveryCall(keyID uuid.UUID) {
+	if h == nil || keyID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialKey &&
+			sub.who.Credential.ID == keyID && sub.who.SeesEveryCall
+	})
+}
+
 func (h *Hub) endMatching(match func(*Subscription) bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -209,6 +210,14 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	if err != nil {
 		s.writeAccountError(w, r, err)
 		return
+	}
+
+	// A role change keeps the account's sessions, but a stream opened while
+	// the role granted calls:read:all must not keep carrying every call once
+	// it no longer does. End those streams; the client reconnects under the
+	// new role and is scoped again.
+	if s.hub != nil && !slices.Contains(grantedScopes(auth.Role(account.Role)), api.ScopeCallsReadAll) {
+		s.hub.EndSessionsForUserSeeingEveryCall(userID)
 	}
 
 	// Idempotent: saving a SUSPENDED account ends its open event streams and

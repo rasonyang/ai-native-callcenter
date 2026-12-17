@@ -17,17 +17,24 @@ scratch.
 
 The stream is a long-lived `GET` that never times out on its own and ends when
 the client goes away, when the server drops a slow client (see
-[Slow consumers](#slow-consumers)), or when the credential it was opened with
-stops being valid: sign-out, a password reset, suspension, API-key revocation,
-or the session's expiry (API keys have no expiry today). The stream rechecks
-its credential right after subscribing and on every 15-second heartbeat, so an
-ending performed outside the server process (such as `aicc passwd`) closes the
-stream within one heartbeat. The lookup has its own short deadline and fails
-open (logs and retries on the next heartbeat), so a slow database does not hold
-up event delivery. The server closes the response cleanly; a
-browser's `EventSource` reconnects once, is answered `401` or `403`, and then
-stops. The SPA rechecks `/auth/me` when the stream reaches `CLOSED` and sends a
-refused session to the sign-in screen.
+[Slow consumers](#slow-consumers)), when the credential it was opened with
+stops being valid (sign-out, a password reset, suspension, API-key revocation,
+or the session's expiry; API keys have no expiry today), or when that
+credential loses access it was opened with: a role change that removes
+`calls:read:all` from a session, or an API-key update that removes
+`calls:read:own` or `calls:read:all`. Ending rather than re-scoping in place
+means the client reconnects and is scoped again; a change that takes nothing
+away leaves the stream open. The stream rechecks its credential and the scopes
+it was opened with right after subscribing and on every 15-second heartbeat, so
+an ending or narrowing performed outside the server process (such as
+`aicc passwd`, or a role or key change applied directly in the database)
+closes the stream within one heartbeat. The lookup has its own short deadline
+and fails open (logs and retries on the next heartbeat), so a slow database
+does not hold up event delivery. The server closes the response cleanly; a
+browser's `EventSource` reconnects once: after an ending it is answered `401`
+or `403` and stops, while after a narrowing it is accepted under the new scope
+and continues streaming. The SPA rechecks `/auth/me` when the stream reaches
+`CLOSED` and sends a refused session to the sign-in screen.
 
 ### With an API key
 

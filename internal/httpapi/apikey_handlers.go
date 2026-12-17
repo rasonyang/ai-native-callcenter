@@ -156,6 +156,16 @@ func (s *Server) UpdateAPIKey(w http.ResponseWriter, r *http.Request, keyID uuid
 		writeKeyLookupError(w, r, err)
 		return
 	}
+	// The update has committed: end the streams whose held scopes the key no
+	// longer grants, and leave streams the new scopes still cover alone.
+	if s.hub != nil {
+		switch {
+		case !slices.Contains(key.Scopes, api.ScopeCallsReadOwn):
+			s.hub.EndKey(keyID)
+		case !slices.Contains(key.Scopes, api.ScopeCallsReadAll):
+			s.hub.EndKeySeeingEveryCall(keyID)
+		}
+	}
 	writeJSON(w, http.StatusOK, apiKeyResponse(key))
 }
 
