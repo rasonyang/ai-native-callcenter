@@ -4,6 +4,7 @@ package aicall
 
 import (
 	"log/slog"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -235,14 +236,80 @@ func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *f
 // isSubstantiveAnswer reports whether a response's words so far are an answer
 // a hangup must not ride on: no goodbye (a turn that ends by asking is no
 // goodbye, as claims.go has it), and at least answerGuardMinHalfWords of them.
+// Words in which the bot itself ends the call ("好的，我这就结束通话。", "Okay,
+// I'll end the call now.") are not an answer (#561): they are subtracted before
+// the count, so an answer followed by such an announcement still counts as the
+// answer it is.
 func isSubstantiveAnswer(text string) bool {
 	if text == "" {
 		return false
 	}
-	if hasFarewell(detectClaims(text)) && !endsInQuestion(text) {
+	if hasAnswerFarewell(text) && !endsInQuestion(text) {
 		return false
 	}
-	return answerHalfWords(text) >= answerGuardMinHalfWords
+	return answerHalfWords(text)-announcementHalfWords(text) >= answerGuardMinHalfWords
+}
+
+// hasAnswerFarewell reports whether the text says goodbye in a sentence the
+// guard treats as clearing it. A conditional sentence whose only goodbye is an
+// ending announcement ("如果没事，我就挂断电话。") does not clear the text: its
+// announcement words are not subtracted either, so it counts as an answer. A
+// goodbye left once the announcement is taken out ("如果没有其他问题，我就挂断
+// 电话了，再见。") still clears it.
+func hasAnswerFarewell(text string) bool {
+	for _, sentence := range sentences(text) {
+		if !hasFarewell(detectClaims(sentence)) {
+			continue
+		}
+		normalized := strings.ToLower(strings.ReplaceAll(sentence, "’", "'"))
+		if notAClaim.MatchString(normalized) &&
+			!hasFarewell(detectClaims(endingAnnouncement.ReplaceAllString(normalized, ""))) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// endingAnnouncement is a phrase in which the bot itself ends the call: the
+// lead-in and the act together ("I'll end the call", "I'm hanging up",
+// "我这就结束通话", "现在为您结束通话"). A bare "hang up" or "挂断" is not
+// enough, because it may be advice to the caller ("You can hang up now.",
+// "您可以先挂断再打。"). The text is lowercased and typographic apostrophes
+// are straightened before it is matched, as claims.go does.
+var endingAnnouncement = regexp.MustCompile(`(?i)` +
+	`\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:go\s+ahead\s+and\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\bi(?:'ll| will)\s+(?:now\s+|just\s+)?(?:go\s+ahead\s+and\s+)?hang\s+up\b` +
+	`|\blet\s+me\s+(?:now\s+|just\s+)?(?:end|close|terminate|disconnect)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\blet\s+me\s+(?:now\s+|just\s+)?hang\s+up\b` +
+	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?(?:ending|closing|terminating|disconnecting)\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)\b` +
+	`|\bi(?:'m| am)\s+(?:now\s+|just\s+)?hanging\s+up\b` +
+	`|\bi(?:'m| am)\s+going\s+to\s+(?:end\s+(?:the\s+|this\s+|our\s+|your\s+)?(?:call|phone call|line|conversation)|hang\s+up)\b` +
+	`|(?:我|我们)(?:这就|现在|马上|立即|立刻|先|就|也|来|会|要|那)*(?:为|给|帮|替)?(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?` +
+	`|(?:这就|现在|马上|立即|立刻)(?:就)?(?:为|给|帮|替)(?:您|你)?(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?` +
+	`|(?:为|给|帮|替)(?:您|你)(?:结束通话|结束对话|挂断电话|挂断|挂了|挂机)了?`)
+
+// announcementHalfWords counts the words of the text that announce the ending.
+// Nothing is subtracted from a turn that ends in a question, nor from a
+// sentence that is conditional or asks.
+func announcementHalfWords(text string) int {
+	if endsInQuestion(text) {
+		return 0
+	}
+	n := 0
+	for _, sentence := range sentences(text) {
+		if strings.HasSuffix(sentence, "?") || strings.HasSuffix(sentence, "？") {
+			continue
+		}
+		normalized := strings.ToLower(strings.ReplaceAll(sentence, "’", "'"))
+		if notAClaim.MatchString(normalized) {
+			continue
+		}
+		for _, phrase := range endingAnnouncement.FindAllString(normalized, -1) {
+			n += answerHalfWords(phrase)
+		}
+	}
+	return n
 }
 
 // answerHalfWords is how much a text says, in half words: two for each word of
