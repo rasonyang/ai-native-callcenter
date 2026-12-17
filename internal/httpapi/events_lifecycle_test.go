@@ -221,7 +221,7 @@ func (k *gatedKeyService) Get(ctx context.Context, id uuid.UUID) (store.APIKey, 
 		case <-k.release:
 		}
 	}
-	return store.APIKey{ID: id, Status: store.APIKeyEnabled}, nil
+	return store.APIKey{ID: id, Status: store.APIKeyEnabled, Scopes: []string{api.ScopeCallsReadOwn}}, nil
 }
 
 func directEventServer(t *testing.T, srv *Server, ac AuthContext) *httptest.Server {

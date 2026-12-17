@@ -254,10 +254,10 @@ func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac A
 		if err != nil || cookie.Value == "" {
 			return true
 		}
-		_, err = s.auth.AuthenticateSessionInfo(ctx, cookie.Value)
+		info, err := s.auth.AuthenticateSessionInfo(ctx, cookie.Value)
 		switch {
 		case err == nil:
-			return false
+			return streamScopeLost(ac, AuthContext{scopes: grantedScopes(info.Identity.Role)})
 		case errors.Is(err, auth.ErrSessionExpired), errors.Is(err, auth.ErrUserSuspended):
 			return true
 		default:
@@ -273,7 +273,10 @@ func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac A
 		key, err := s.keys.Get(ctx, ac.SubjectID)
 		switch {
 		case err == nil:
-			return key.Status != store.APIKeyEnabled
+			if key.Status != store.APIKeyEnabled {
+				return true
+			}
+			return streamScopeLost(ac, AuthContext{scopes: key.Scopes})
 		case errors.Is(err, pgx.ErrNoRows):
 			return true
 		default:
@@ -285,6 +288,18 @@ func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac A
 	default:
 		return false
 	}
+}
+
+// streamScopeLost reports that a scope the stream holds — one of the two that
+// decide whether it may be open and whether it sees every call — is no longer
+// granted to the credential by a fresh lookup.
+func streamScopeLost(opened, fresh AuthContext) bool {
+	for _, scope := range []string{api.ScopeCallsReadOwn, api.ScopeCallsReadAll} {
+		if opened.Has(scope) && !fresh.Has(scope) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) heartbeatEvery() time.Duration {

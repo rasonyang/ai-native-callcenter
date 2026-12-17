@@ -241,6 +241,126 @@ func TestEndKeyClosesOnlyThatKeysStream(t *testing.T) {
 	}
 }
 
+// Narrowing a user's role ends only the account's session streams that see
+// every call: narrower streams of the same account, another account's streams
+// and API-key streams stay.
+func TestEndSessionsForUserSeeingEveryCallClosesOnlyThose(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHub()
+	user := uuid.Must(uuid.NewV7())
+	otherUser := uuid.Must(uuid.NewV7())
+	keyID := uuid.Must(uuid.NewV7())
+
+	subA, _, _ := h.Subscribe(sessionSub(user, uuid.Must(uuid.NewV7())), 0)
+	defer subA.Close()
+	subB, _, _ := h.Subscribe(sessionSub(user, uuid.Must(uuid.NewV7())), 0)
+	defer subB.Close()
+	narrow := sessionSub(user, uuid.Must(uuid.NewV7()))
+	narrow.SeesEveryCall = false
+	subNarrow, _, _ := h.Subscribe(narrow, 0)
+	defer subNarrow.Close()
+	subOther, _, _ := h.Subscribe(sessionSub(otherUser, uuid.Must(uuid.NewV7())), 0)
+	defer subOther.Close()
+	subKey, _, _ := h.Subscribe(keySub(keyID), 0)
+	defer subKey.Close()
+
+	h.EndSessionsForUserSeeingEveryCall(user)
+
+	for name, sub := range map[string]*Subscription{"first broad session": subA, "second broad session": subB} {
+		if !sub.Stopped() {
+			t.Errorf("%s was not stopped", name)
+		}
+		if _, open := <-sub.C; open {
+			t.Errorf("%s channel was not closed", name)
+		}
+	}
+	for name, sub := range map[string]*Subscription{
+		"the narrower session":      subNarrow,
+		"another account's session": subOther,
+		"an API key":                subKey,
+	} {
+		if sub.Stopped() {
+			t.Errorf("%s was stopped", name)
+		}
+	}
+	if got := h.SubscriberCount(); got != 3 {
+		t.Errorf("SubscriberCount = %d, want 3", got)
+	}
+
+	ev := h.Publish(context.Background(), Event{Type: TypeSystemLink}, Scope{IsBroadcast: true})
+	for name, sub := range map[string]*Subscription{
+		"the narrower session":      subNarrow,
+		"another account's session": subOther,
+		"an API key":                subKey,
+	} {
+		select {
+		case got := <-sub.C:
+			if got.Seq != ev.Seq {
+				t.Errorf("%s received seq %d, want %d", name, got.Seq, ev.Seq)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s did not receive the event", name)
+		}
+	}
+}
+
+// Narrowing a key's scopes ends only that key's streams that see every call:
+// its narrower streams, another key's streams and session streams stay.
+func TestEndKeySeeingEveryCallClosesOnlyThose(t *testing.T) {
+	t.Parallel()
+	h, _ := newTestHub()
+	keyA, keyB := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	user := uuid.Must(uuid.NewV7())
+
+	subBroad, _, _ := h.Subscribe(keySub(keyA), 0)
+	defer subBroad.Close()
+	narrow := keySub(keyA)
+	narrow.SeesEveryCall = false
+	subNarrow, _, _ := h.Subscribe(narrow, 0)
+	defer subNarrow.Close()
+	subOther, _, _ := h.Subscribe(keySub(keyB), 0)
+	defer subOther.Close()
+	subSession, _, _ := h.Subscribe(sessionSub(user, uuid.Must(uuid.NewV7())), 0)
+	defer subSession.Close()
+
+	h.EndKeySeeingEveryCall(keyA)
+
+	if !subBroad.Stopped() {
+		t.Error("the narrowed key's broad stream was not stopped")
+	}
+	if _, open := <-subBroad.C; open {
+		t.Error("the narrowed key's broad channel was not closed")
+	}
+	for name, sub := range map[string]*Subscription{
+		"the same key's narrower stream": subNarrow,
+		"another key's stream":           subOther,
+		"a session stream":               subSession,
+	} {
+		if sub.Stopped() {
+			t.Errorf("%s was stopped", name)
+		}
+	}
+	if got := h.SubscriberCount(); got != 3 {
+		t.Errorf("SubscriberCount = %d, want 3", got)
+	}
+
+	ev := h.Publish(context.Background(), Event{Type: TypeSystemLink}, Scope{IsBroadcast: true})
+	for name, sub := range map[string]*Subscription{
+		"the same key's narrower stream": subNarrow,
+		"another key's stream":           subOther,
+		"a session stream":               subSession,
+	} {
+		select {
+		case got := <-sub.C:
+			if got.Seq != ev.Seq {
+				t.Errorf("%s received seq %d, want %d", name, got.Seq, ev.Seq)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s did not receive the event", name)
+		}
+	}
+}
+
 // The expiry time is known when the stream opens, and the hub ends the stream
 // at that deadline without any request having to ask again.
 func TestSubscriptionEndsAtItsExpiry(t *testing.T) {
