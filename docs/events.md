@@ -33,8 +33,11 @@ and fails open (logs and retries on the next heartbeat), so a slow database
 does not hold up event delivery. The server closes the response cleanly; a
 browser's `EventSource` reconnects once: after an ending it is answered `401`
 or `403` and stops, while after a narrowing it is accepted under the new scope
-and continues streaming. The SPA rechecks `/auth/me` when the stream reaches
-`CLOSED` and sends a refused session to the sign-in screen.
+and continues streaming. An API key that lost `calls:read:own` can no longer
+open the stream at all: its next connection is answered
+`403 INSUFFICIENT_SCOPE`, whatever other scopes it keeps. The SPA rechecks
+`/auth/me` when the stream reaches `CLOSED` and sends a refused session to the
+sign-in screen.
 
 ### With an API key
 
