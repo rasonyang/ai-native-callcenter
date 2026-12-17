@@ -623,7 +623,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	var fw farewellWatch
 	reportClaims := func(turn int, found []claim) {
 		for _, c := range found {
-			o.reportUnbackedClaim(turn, c, recorder, log)
+			o.reportUnbackedClaim(turn, c, recorder, actions, log)
 		}
 	}
 	// deadline is when the limit falls due, fixed once: the wrap-up steer
@@ -1113,12 +1113,19 @@ func (o *Orchestrator) after(d time.Duration) <-chan time.Time {
 // a lookup, transfer or message claim is reAskClaim's and handleDeadAir's
 // (#438). The log carries the words that matched and not the line, which is
 // the transcript's to keep.
+//
+// The claim is also stamped on the caller's channel as soon as it is recorded,
+// not only at a handover: a session cut mid-call falls back to a queue without
+// one, and the human path's row has to carry what the bot claimed.
 func (o *Orchestrator) reportUnbackedClaim(turn int, c claim, recorder *callRecorder,
-	log *slog.Logger) {
+	actions *callActions, log *slog.Logger) {
 	log.Warn("the bot claimed an action no tool call backs",
 		"claim", c.kind, "turn", turn, "phrase", c.phrase)
 	obs.RecordUnbackedClaim(c.kind, o.cfg.Profile.Name)
 	recorder.markUnbackedClaim(c.kind)
+	if actions.callerChannel != "" {
+		actions.stampUnbackedClaims(recorder)
+	}
 }
 
 // reAskClaim asks the model once, at the end of the turn that made it, to do

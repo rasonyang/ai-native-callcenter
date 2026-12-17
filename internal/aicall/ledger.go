@@ -630,9 +630,10 @@ func (a *callActions) stampBotSec(recorder *callRecorder) {
 }
 
 // stampUnbackedClaims writes the claims the bot made with no tool call behind
-// them onto the caller's channel, so the row the human path writes after the
-// handover carries them as the bot's own row would have. At the handover, for
-// the reason stampBotSec gives: the closing line is still the bot's to say.
+// them onto the caller's channel, so the row the human path writes carries
+// them as the bot's own row would have. It runs as each claim is recorded and
+// again at the handover, for the reason stampBotSec gives: the closing line is
+// still the bot's to say.
 func (a *callActions) stampUnbackedClaims(recorder *callRecorder) {
 	a.stampChannel("aicc_bot_unbacked_claims", strings.Join(recorder.unbackedClaimList(), ","))
 }

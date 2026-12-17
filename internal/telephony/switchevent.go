@@ -79,9 +79,8 @@ const (
 	KindQueueMembersCount SwitchEventKind = "QUEUE_MEMBERS_COUNT"
 )
 
-// BotShare is what the AI leg stamped onto the caller's channel before
-// handing the call to a person: its part of the eventual CDR. The channel
-// variable names stop at this boundary.
+// BotShare is what the AI leg stamped onto the caller's channel: its part of
+// the eventual CDR. The channel variable names stop at this boundary.
 type BotShare struct {
 	Sec int
 	// FlowID is the conversation this call was for: the DID's flow, stamped on
@@ -99,13 +98,16 @@ type BotShare struct {
 	Summary  string
 	Reason   string
 	// UnbackedClaims is each kind of claim the bot made with no tool call
-	// behind it, stamped at the handover.
+	// behind it, stamped as soon as the claim is recorded and again at the
+	// handover: a session cut mid-call falls back to a queue without a
+	// handover, and the human path's row carries them there too.
 	UnbackedClaims []string
 	// IsStamped records that the bot wrote its duration (aicc_bot_sec) onto
 	// the caller's channel, which it does when it hands the call to a person
 	// and at no other time: the bot handed the call over. It is no longer the
-	// only thing that decides who writes the row (IsSessionStarted is the
-	// other). It is not the same as any field being set: the dialplan
+	// only thing that decides who writes the row (IsSessionStarted, and a
+	// queue stay joined after the bot leg answered while the session started,
+	// are the others). It is not the same as any field being set: the dialplan
 	// exports the DID and the language to the leg it dials towards the bot, so
 	// every bot call carries those whether or not a person was ever asked for
 	// — and a transfer decided inside the first second stamps a duration of 0.
@@ -115,18 +117,20 @@ type BotShare struct {
 	// up). A bot that has started owns the row of a call it keeps: its
 	// session holds the transcript and the containment. A bot leg that
 	// answered but never started has no session to write anything, so the
-	// human path writes the row.
+	// human path writes the row; so does a started session that was cut when
+	// the caller joined a queue after the bot leg answered.
 	IsSessionStarted bool
 }
 
 // HandedOver reports whether the bot passed this call to a person (IsStamped).
 // It is one of the reasons the human path writes the row, not the only one:
-// the other is a bot that never started its session (IsSessionStarted), and
-// a call an agent's phone placed to a bot number is written here whoever ended
-// it (isAgentPlaced, which reads the originating leg's own extension and never
-// its caller id). The bot stamps aicc_bot_sec on an agent-placed call too, as
-// the tally the row needs, and that stamp changes nothing about who owns the
-// row.
+// the others are a bot that never started its session (IsSessionStarted), a
+// started session that was cut and whose caller joined a queue after the bot
+// leg answered, and a call an agent's phone placed to a bot number, which is
+// written here whoever ended it (isAgentPlaced, which reads the originating
+// leg's own extension and never its caller id). The bot stamps aicc_bot_sec on
+// an agent-placed call too, as the tally the row needs, and that stamp changes
+// nothing about who owns the row.
 func (b BotShare) HandedOver() bool { return b.IsStamped }
 
 // IsZero reports whether the call knows nothing about a bot: no time with one,

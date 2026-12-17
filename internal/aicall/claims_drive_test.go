@@ -320,12 +320,14 @@ func TestDriveRecordsAClaimedTransferAndCarriesItToTheHandover(t *testing.T) {
 }
 
 // A lookup promised and never made, on a call the caller then leaves: the row
-// the bot writes says so, and names no queue.
+// the bot writes says so, and names no queue. The claim is stamped on the
+// caller's channel as soon as it is recorded, without a handover, so a row the
+// human path later writes carries it too.
 func TestDriveRecordsAnUnbackedLookupOnACallTheBotKeeps(t *testing.T) {
 	h := newClaimsHarness(t)
 
 	h.turn("好的，维修单号是 RMA1002，我帮您查询一下。", "", "")
-	time.Sleep(50 * time.Millisecond) // let drive judge the turn before the leg goes
+	h.awaitLog(t, unbackedClaimLog)
 	h.leg.Stop()
 
 	cdr := h.awaitEnd(t)
@@ -339,8 +341,34 @@ func TestDriveRecordsAnUnbackedLookupOnACallTheBotKeeps(t *testing.T) {
 	if cdr.IsContained {
 		t.Error("a caller who left was marked contained")
 	}
-	if h.sw.indexOf("set chan-9 aicc_bot_unbacked_claims") >= 0 {
-		t.Errorf("claims were stamped on a call never handed over: %v", h.sw.recorded())
+	if h.sw.indexOf("set chan-9 aicc_bot_unbacked_claims=LOOKUP") < 0 {
+		t.Errorf("the claim was not stamped on the caller's channel when recorded: %v", h.sw.recorded())
+	}
+	if h.sw.indexOf("set chan-9 aicc_bot_sec") >= 0 {
+		t.Errorf("a mid-call claim stamped the bot's tally: %v", h.sw.recorded())
+	}
+}
+
+// A call with no caller channel has nowhere to stamp the claim, and nothing is
+// sent to the switch.
+func TestAClaimOnACallWithNoCallerChannelStampsNothing(t *testing.T) {
+	h := newClaimsHarnessSetup(t, provider.OpenAIProfile(), claimsFlow, "zh", "",
+		Config{BargeGuard: -1, NoInput: -1}, func(h *claimsHarness) {
+			h.actions.callerChannel = ""
+		})
+
+	h.turn("好的，维修单号是 RMA1002，我帮您查询一下。", "", "")
+	h.awaitLog(t, unbackedClaimLog)
+	h.leg.Stop()
+	cdr := h.awaitEnd(t)
+
+	if !slices.Equal(cdr.UnbackedClaims, []string{store.UnbackedClaimLookup}) {
+		t.Errorf("unbackedClaims = %v, want [LOOKUP]", cdr.UnbackedClaims)
+	}
+	for _, op := range h.sw.recorded() {
+		if strings.Contains(op, "aicc_bot_unbacked_claims") {
+			t.Errorf("a claim was stamped with no caller channel: %q", op)
+		}
 	}
 }
 
