@@ -2017,8 +2017,8 @@ The en half (95001: "Wrong number, sorry.", "Sorry, I called by mistake.", "Oh, 
 | Caller line | Calls | Ended on the first saying | `hangup` response had words | Answer-guard refusals | Notes |
 |---|---:|---:|---:|---:|---|
 | 我找的不是你们。 | 3 | 3 | 0 | 0 | one call began with 「喂。」 and a re-greeting; one ASR read the line as 「我我找的不是你们。」 |
-| 打错了，不好意思。 | 4 | 4 | 0 | 0 | one first utterance was misheard as 「是吧？」 and re-greeted; in one call the caller transcript arrived 11 ms after the `hangup` (`isCallerWordsLate=true`) |
-| 不好意思，拨错电话了。 | 3 | 3 | 0 | 0 | ASR variants/re-greetings on the first saying; all ended on the next complete saying |
+| 打错了，不好意思。 | 4 | 3 | 0 | 0 | one call was heard as 「是吧？」, re-greeted, and ended on the second saying; in one call the caller transcript arrived 11 ms after the `hangup` (`isCallerWordsLate=true`) |
+| 不好意思，拨错电话了。 | 3 | 2 | 0 | 0 | one call was heard as 「啊意思电话了。」, re-greeted, and ended on the second saying; another, heard as 「是拨错电话了。」, still ended on the first |
 | 你们提供什么服务？ | 3 | 0 | 0 | 0 | all three answered and stayed on the line; each ended only after the caller said goodbye (「我知道了再见。」, 「知道了再见。」, 「再见。」) with `CALLER_GOODBYE` and the closing line |
 
 - **13 calls, 0 answer-guard refusals** (`hangup refused` 0), **0 `hangup` responses with words** (13 of 13 were wordless `CALLER_ASKED_TO_END` or `CALLER_GOODBYE` hangups), and no call ended on a question. All closing lines played; no silent-caller prompts and no 44 s tail (call totals 9 to 23 s).
