@@ -3709,7 +3709,9 @@ type WebhookDelivery struct {
 
 	// DeliveryID Travels to the customer as X-AICC-Webhook-Id; their deduplication key.
 	DeliveryID openapi_types.UUID `json:"deliveryId"`
-	LastError  *string            `json:"lastError,omitempty"`
+
+	// LastError The server's own words for the failure of the last attempt: a policy refusal, timeout, unresolvable host name, refused connection, failed TLS handshake or certificate check, or a fixed sentence for anything else. It never contains bytes the receiver sent or the subscription URL. Empty until an attempt fails.
+	LastError *string `json:"lastError,omitempty"`
 
 	// LastStatusCode Absent until an attempt has been made.
 	LastStatusCode *int      `json:"lastStatusCode,omitempty"`
@@ -3790,7 +3792,7 @@ type WebhookSubscriptionWrite struct {
 	IsEnabled *bool          `json:"isEnabled,omitempty"`
 	Name      string         `json:"name"`
 
-	// URL Where deliveries are POSTed: an absolute `http` or `https` URL with a host. Any other scheme, or an address with no host, is refused with 422. HTTPS is recommended; `http` is accepted so that a receiver can be integrated against before it has a certificate, such as a staging endpoint or one on the deployment's own host. A redirect is not followed: a 3xx answer is a failed attempt, retried like any other non-2xx, so the URL must be the endpoint itself rather than one that redirects to it.
+	// URL Where deliveries are POSTed: an absolute `http` or `https` URL with a host. Any other scheme, or an address with no host, is refused with 422. HTTPS is recommended; `http` is accepted so that a receiver can be integrated against before it has a certificate, such as a staging endpoint or one on the deployment's own host. A redirect is not followed: a 3xx answer is a failed attempt, retried like any other non-2xx, so the URL must be the endpoint itself rather than one that redirects to it. Loopback, private and public destinations are allowed. A delivery is never sent to a link-local, cloud-metadata, unspecified, multicast or broadcast address, or to a host written as a non-canonical IP address (for example `2130706433` or `0x7f.1`); the check happens when the delivery connects, on the resolved address, so a name that resolves to one of those is refused too.
 	URL string `json:"url"`
 }
 

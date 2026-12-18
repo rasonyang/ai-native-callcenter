@@ -102,6 +102,53 @@ func TestPolicyDecidesOnTheResolvedAddress(t *testing.T) {
 	}
 }
 
+// The open mode allows every public address and still refuses every class the
+// default policy refuses.
+func TestOpenPolicyAllowsPublicAndRefusesWhatIsAlwaysRefused(t *testing.T) {
+	policy := NewOpenPolicy()
+	for _, tc := range []struct {
+		name, host, port, addr string
+		want                   Rule
+		isAllowed              bool
+	}{
+		{"IPv4 link-local", "169.254.169.254", "80", "169.254.169.254", RuleLinkLocal, false},
+		{"IPv6 link-local", "fe80::1", "80", "fe80::1", RuleLinkLocal, false},
+		{"IPv4-mapped metadata", "::ffff:169.254.169.254", "80", "::ffff:169.254.169.254", RuleLinkLocal, false},
+		{"NAT64 metadata", "64:ff9b::a9fe:a9fe", "80", "64:ff9b::a9fe:a9fe", RuleLinkLocal, false},
+		{"cloud metadata", "fd00:ec2::254", "80", "fd00:ec2::254", RuleCloudMetadata, false},
+		{"unspecified", "0.0.0.0", "80", "0.0.0.0", RuleUnspecified, false},
+		{"IPv6 unspecified", "::", "80", "::", RuleUnspecified, false},
+		{"multicast", "224.0.0.1", "80", "224.0.0.1", RuleMulticast, false},
+		{"broadcast", "255.255.255.255", "80", "255.255.255.255", RuleMulticast, false},
+		{"loopback", "127.0.0.1", "80", "127.0.0.1", RuleLoopback, true},
+		{"IPv6 loopback", "::1", "80", "::1", RuleLoopback, true},
+		{"private", "10.0.0.1", "80", "10.0.0.1", RulePrivate, true},
+		{"public IP", "203.0.113.9", "443", "203.0.113.9", RulePublic, true},
+		{"public name", "kb.example.biz", "443", "203.0.113.9", RulePublic, true},
+		{"public IPv6", "2001:db8::7", "443", "2001:db8::7", RulePublic, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, err := policy.Check(tc.host, tc.port, netip.MustParseAddr(tc.addr))
+			if rule != tc.want {
+				t.Errorf("rule = %s, want %s", rule, tc.want)
+			}
+			if (err == nil) != tc.isAllowed {
+				t.Fatalf("err = %v, want allowed=%v", err, tc.isAllowed)
+			}
+			if err != nil {
+				refusal, ok := IsRefusal(err)
+				if !ok {
+					t.Fatalf("err %T is not a *Refusal", err)
+				}
+				if refusal.Host != tc.host || refusal.Rule != tc.want ||
+					!strings.Contains(refusal.Address, strings.Trim(netip.MustParseAddr(tc.addr).String(), "[]")) {
+					t.Errorf("refusal = %+v, want host %s, address %s, rule %s", refusal, tc.host, tc.addr, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestParseAllowListRefusesWhatItCannotMean(t *testing.T) {
 	for _, raw := range []string{
 		"*",
