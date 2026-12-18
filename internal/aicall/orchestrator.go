@@ -966,9 +966,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// as one whose reply is a tool's, which a quiet close undoes,
 				// one followed by the phase's line included (#797).
 				isCut := event.IsInterrupted || bargedTurn == event.Turn
-				spoke := event.HasAudio || isCut
-				isQuiet, refusals := o.closeToolBatch(&batch, spoke, event.soFar.text, session, runtime,
-					actions, recorder, log)
+				spoke := (event.HasAudio || isCut) && (!event.isUnheard || event.isUnheardByCallerSpeech)
+				isQuiet, refusals := o.closeToolBatch(&batch, spoke, event.isUnheard, event.Turn,
+					event.soFar.text, session, runtime, actions, recorder, log)
 				if isQuiet {
 					claims.onToolReplyNotComing()
 					runtime.OnToolReplyNotComing()
@@ -1862,11 +1862,14 @@ type heldAnswer struct {
 //     turn follows the results; whether the response spoke does not matter.
 //     The answers go first, so the line's turn is made with them in view.
 //   - Quietly (Session.AnswerToolQuietly) when the response spoke (spoke:
-//     audio queued, or the caller cut it), the batch ended in a phase where the
-//     caller speaks next, and nothing is owed to the caller: no line, no armed
-//     ending, no answer of the batch that asked for a turn or was held for a
-//     line a later move took back. The caller's reply, or their silence, is the
-//     next turn.
+//     audio queued, or the caller cut it; an unheard turn counts as speaking
+//     only when the caller's speech cut it, because the caller is speaking
+//     and the provider answers that speech itself, while an abandoned or
+//     otherwise cancelled unheard turn does not, #789), the batch ended in a
+//     phase where the caller speaks next, and nothing is owed to the caller:
+//     no line, no armed ending, no answer of the batch that asked for a turn
+//     or was held for a line a later move took back. The caller's reply, or
+//     their silence, is the next turn.
 //   - Otherwise the ordinary way, as if they had gone out at the call: the first
 //     asks for the turn, the rest ride on it, ahead of a line still owed, which
 //     pre-empts that turn.
@@ -1903,9 +1906,14 @@ type heldAnswer struct {
 // response's answer, and here the line is the last thing the caller hears (its
 // TURN_DONE drops the cue anyway, answerGuard.onTurnDone); a refusal held over
 // a line went the ordinary way before, and owed no cue either.
-func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string, session *Session,
-	runtime *flow.Runtime, actions *callActions, recorder *callRecorder,
-	log *slog.Logger) (isQuiet bool, refusals int) {
+//
+// A batch that held answers and was closed on an unheard turn, when the line
+// rule is not the one deciding it, logs one INFO line with its turn, how many
+// answers were held and its decision (isQuiet), so that live calls can count
+// it (#789).
+func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard bool, turn int,
+	words string, session *Session, runtime *flow.Runtime, actions *callActions,
+	recorder *callRecorder, log *slog.Logger) (isQuiet bool, refusals int) {
 
 	if !batch.isOpen {
 		return false, 0
@@ -1934,6 +1942,10 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke bool, words string
 	isQuiet = isLineNext || (len(batch.held) > 0 && !batch.isTurnAsked && !batch.isHeldForLine && spoke &&
 		lineOwedIn == "" && !actions.isArmed() &&
 		(!hasSlotAnswers || runtime.Engine().IsCallerNext()))
+	if isUnheard && len(batch.held) > 0 && !isLineNext {
+		log.Info("a tool batch was closed on an unheard turn",
+			"turn", turn, "held", len(batch.held), "isQuiet", isQuiet)
+	}
 	if refusals > 0 {
 		log.Info("the response whose hangup was refused has ended",
 			"endsInQuestion", endsInQuestion(words), "isQuiet", isQuiet,
