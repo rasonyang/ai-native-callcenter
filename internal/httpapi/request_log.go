@@ -22,6 +22,8 @@ import (
 type requestNote struct {
 	kind      SubjectKind
 	subjectID uuid.UUID
+	callID    uuid.UUID
+	isStream  bool
 }
 
 // noteSubject records who a request authenticated as, for the request log.
@@ -32,30 +34,48 @@ func noteSubject(ctx context.Context, ac AuthContext) {
 	}
 }
 
+// noteCallID records the call a request concerns, for the request log.
+func noteCallID(ctx context.Context, id uuid.UUID) {
+	if id == uuid.Nil {
+		return
+	}
+	if note, ok := ctx.Value(requestNoteKey).(*requestNote); ok {
+		note.callID = id
+	}
+}
+
+// noteStream marks the request as an accepted event stream: the request log
+// then leaves the line to the stream's own open and close lines.
+func noteStream(ctx context.Context) {
+	if note, ok := ctx.Value(requestNoteKey).(*requestNote); ok {
+		note.isStream = true
+	}
+}
+
 // requestLog writes one line per request once it has been answered (#304):
 // the method, the route pattern rather than the path (so ids and numbers stay
 // out of the log), the status, how long it took, the bytes written, the
-// request id and the credential. It never reads a body, a query string or a
-// header other than the request id, which is bounded (see loggedRequestID),
-// and the method is bounded too (see loggedMethod). A 5xx, a handler that cut
-// the connection, or a request slower than AICC_HTTP_SLOW_REQUEST is INFO,
-// everything else DEBUG. A cut is INFO because the line is the only record of
-// it that names the route and the request id: the export that cut a download
-// logs its own error without them.
+// request id, the credential and the callId when one is known. It never reads
+// a body, a query string or a header other than the request id, which is
+// bounded (see loggedRequestID), and the method is bounded too (see
+// loggedMethod). A 5xx, a handler that cut the connection, or a request slower
+// than AICC_HTTP_SLOW_REQUEST is INFO, everything else DEBUG. A cut is INFO
+// because the line is the only record of it that names the route and the
+// request id: the export that cut a download logs its own error without them.
 //
-// /events is left out: it is a stream that lasts as long as the tab, and a
-// line written when it ends says nothing about when it was opened.
+// An accepted event stream marks itself in the note and writes its own open
+// (DEBUG) and close (INFO) lines instead of an http request line; a request to
+// /events refused before the handler gets the ordinary line.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == apiPrefix+"/events" {
-			next.ServeHTTP(w, r)
-			return
-		}
 		note := &requestNote{}
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		started := time.Now()
 		returned := false
 		defer func() {
+			if note.isStream {
+				return
+			}
 			elapsed := time.Since(started)
 			status := ww.Status()
 			// The handler did not return: Recoverer answers every panic with
@@ -89,6 +109,13 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			}
 			if aborted {
 				attrs = append(attrs, slog.Bool("aborted", true))
+			}
+			callID := note.callID
+			if callID == uuid.Nil {
+				callID = matchedCallID(r)
+			}
+			if callID != uuid.Nil {
+				attrs = append(attrs, slog.String("callId", callID.String()))
 			}
 			if note.kind != "" {
 				attrs = append(attrs, slog.String("subjectKind", string(note.kind)))
@@ -157,4 +184,25 @@ func matchedRoute(r *http.Request) string {
 		}
 	}
 	return "-"
+}
+
+// matchedCallID is the {callId} path segment when it is a UUID in canonical
+// 36-character form, and the zero UUID otherwise. The raw segment never
+// reaches the log: uuid.Parse also accepts urn:uuid:, braces and 32 hex
+// digits, and the canonical form restored from the parsed id is what is
+// logged.
+func matchedCallID(r *http.Request) uuid.UUID {
+	ctx := chi.RouteContext(r.Context())
+	if ctx == nil {
+		return uuid.Nil
+	}
+	raw := ctx.URLParam("callId")
+	if len(raw) != 36 {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil
+	}
+	return id
 }

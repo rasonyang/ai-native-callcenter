@@ -23,6 +23,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 // requestLines captures what the request log writes, one JSON object a line.
@@ -49,6 +50,25 @@ func (l *requestLines) raw() string {
 
 func (l *requestLines) lines(t *testing.T) []map[string]any {
 	t.Helper()
+	return l.messages(t, "http request")
+}
+
+// streamLines returns the event stream open and close lines, in the order
+// they were written.
+func (l *requestLines) streamLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range l.allLines(t) {
+		switch line["msg"] {
+		case "event stream opened", "event stream closed":
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (l *requestLines) allLines(t *testing.T) []map[string]any {
+	t.Helper()
 	var out []map[string]any
 	for _, raw := range strings.Split(strings.TrimSpace(l.raw()), "\n") {
 		if raw == "" {
@@ -58,11 +78,37 @@ func (l *requestLines) lines(t *testing.T) []map[string]any {
 		if err := json.Unmarshal([]byte(raw), &line); err != nil {
 			t.Fatalf("not JSON: %q: %v", raw, err)
 		}
-		if line["msg"] == "http request" {
+		out = append(out, line)
+	}
+	return out
+}
+
+func (l *requestLines) messages(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range l.allLines(t) {
+		if line["msg"] == msg {
 			out = append(out, line)
 		}
 	}
 	return out
+}
+
+// waitForStreamLines waits until at least want stream lines have been written
+// and returns all of them.
+func (l *requestLines) waitForStreamLines(t *testing.T, want int) []map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := l.streamLines(t)
+		if len(got) >= want {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d stream lines, want at least %d:\n%s", len(got), want, l.raw())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func onlyRequestLine(t *testing.T, l *requestLines) map[string]any {
@@ -195,17 +241,19 @@ func TestEveryOperationIsLoggedOnceUnderItsRoutePattern(t *testing.T) {
 	query := "?q=" + strings.Repeat(filler, 1024)
 
 	for route, sec := range api.OperationSecurityByRoute {
-		if sec.OperationID == "streamEvents" {
-			continue // left out for now: TestTheEventStreamIsNotLoggedAsARequest
-		}
 		method, pattern, _ := strings.Cut(route, " ")
 		values := []string{filler}
+		callIDValue := ""
 		path := pathParam.ReplaceAllStringFunc(pattern, func(param string) string {
 			value := uuid.Must(uuid.NewV7()).String()
 			if param == "{number}" {
 				value = "+8613912345678"
 			}
-			values = append(values, value)
+			if param == "{callId}" {
+				callIDValue = value
+			} else {
+				values = append(values, value)
+			}
 			return value
 		})
 		for _, bearer := range []string{"", secret} {
@@ -237,6 +285,16 @@ func TestEveryOperationIsLoggedOnceUnderItsRoutePattern(t *testing.T) {
 					}
 				} else if _, ok := line["subjectKind"]; ok {
 					t.Errorf("a request nothing authenticated names a subject: %v", line)
+				}
+				if callIDValue != "" {
+					if line["callId"] != callIDValue {
+						t.Errorf("callId = %v, want %s", line["callId"], callIDValue)
+					}
+					if n := strings.Count(logged.raw(), callIDValue); n != 1 {
+						t.Errorf("the callId appears %d times, want only as callId:\n%s", n, logged.raw())
+					}
+				} else if _, ok := line["callId"]; ok {
+					t.Errorf("a route with no callId carries callId: %v", line)
 				}
 				for _, leak := range append(values, secret) {
 					if strings.Contains(logged.raw(), leak) {
@@ -403,19 +461,66 @@ func TestANonStandardMethodIsLoggedAsAMarker(t *testing.T) {
 	}
 }
 
-// The event stream is not a request that ends with an answer; it is left out.
+// An accepted event stream writes no http request line, only its own open and
+// close lines; a refused one writes exactly one http request line and no
+// stream line.
 func TestTheEventStreamIsNotLoggedAsARequest(t *testing.T) {
 	t.Parallel()
-	srv := New(config.Config{}, Deps{})
+	const secret = "s3cret-key-value"
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := New(config.Config{SessionCookie: "aicc_session", HTTPSlowRequest: time.Minute}, Deps{
+		Hub: hub, Keys: aKey(secret, api.ScopeCallsReadOwn),
+		Agents: dialerPresence{}, AgentDir: dialerDirectory{},
+	})
 	logged := &requestLines{}
 	srv.requestLogger = logged.logger()
-	r := chi.NewRouter()
-	r.Use(srv.requestLog)
-	r.Get(apiPrefix+"/events", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	ts := httptest.NewServer(srv.router())
+	t.Cleanup(ts.Close)
 
-	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, apiPrefix+"/events", nil))
+	stream := openHTTPStream(t, ts.URL, call{bearer: secret})
+	opened := logged.waitForStreamLines(t, 1)
+	if len(opened) != 1 || opened[0]["msg"] != "event stream opened" ||
+		opened[0]["level"] != "DEBUG" {
+		t.Fatalf("stream lines before close = %v, want one event stream opened at DEBUG", opened)
+	}
 	if got := logged.lines(t); len(got) != 0 {
-		t.Errorf("the stream was logged: %v", got)
+		t.Errorf("an accepted stream wrote an http request line: %v", got)
+	}
+
+	stream.cancel()
+	stream.waitClosed(t)
+	lines := logged.waitForStreamLines(t, 2)
+	if len(lines) != 2 {
+		t.Fatalf("%d stream lines, want an open and a close:\n%s", len(lines), logged.raw())
+	}
+	closeLine := lines[1]
+	if closeLine["msg"] != "event stream closed" || closeLine["level"] != "INFO" ||
+		closeLine["reason"] != "CLIENT_GONE" {
+		t.Errorf("close line = %v, want event stream closed at INFO with CLIENT_GONE", closeLine)
+	}
+	if closeLine["requestId"] != opened[0]["requestId"] {
+		t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], opened[0]["requestId"])
+	}
+	if got := logged.lines(t); len(got) != 0 {
+		t.Errorf("an accepted stream wrote an http request line: %v", got)
+	}
+
+	refusedLog := &requestLines{}
+	srv.requestLogger = refusedLog.logger()
+	res, err := http.Get(ts.URL + apiPrefix + "/events")
+	if err != nil {
+		t.Fatalf("refused stream request: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", res.StatusCode)
+	}
+	line := onlyRequestLine(t, refusedLog)
+	if line["status"] != float64(http.StatusUnauthorized) {
+		t.Errorf("status = %v, want 401", line["status"])
+	}
+	if got := refusedLog.streamLines(t); len(got) != 0 {
+		t.Errorf("a refused request wrote stream lines: %v", got)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
@@ -87,7 +88,8 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		}
 	}
 
-	sub, replay, resetNeeded := s.hub.Subscribe(who, parseLastEventID(r))
+	lastEventID := parseLastEventID(r)
+	sub, replay, resetNeeded := s.hub.Subscribe(who, lastEventID)
 	defer sub.Close()
 
 	// The credential's own expiry, if any, is the second bound on delivery:
@@ -105,11 +107,44 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	h.Set("X-Accel-Buffering", "no") // disable proxy buffering
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+
+	ctx := r.Context()
+	shutdown := s.shutdownSignal()
+	noteStream(ctx)
+	openedAt := time.Now()
+	logger := s.requestLogger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	isReset := resetNeeded
+	streamAttrs := []slog.Attr{
+		slog.String("requestId", loggedRequestID(middleware.GetReqID(ctx))),
+		slog.String("subjectKind", string(ac.Kind)),
+		slog.String("subjectId", ac.SubjectID.String()),
+	}
+	if lastEventID > 0 {
+		streamAttrs = append(streamAttrs, slog.Int64("lastEventId", lastEventID))
+	}
+	streamAttrs = append(streamAttrs, slog.Bool("isReset", isReset))
+	reason := ""
+	stop := func(why string) {
+		if reason == "" {
+			reason = why
+		}
+	}
+	defer func() {
+		attrs := append(streamAttrs[:len(streamAttrs):len(streamAttrs)],
+			slog.Int64("durationMs", time.Since(openedAt).Milliseconds()),
+			slog.String("reason", reason))
+		logger.LogAttrs(ctx, slog.LevelInfo, "event stream closed", attrs...)
+	}()
+	logger.LogAttrs(ctx, slog.LevelDebug, "event stream opened", streamAttrs...)
+
 	if ended() {
+		stop("CREDENTIAL_ENDED")
 		return
 	}
 
-	ctx := r.Context()
 	// Recheck after subscribing: an ending that committed between the
 	// middleware's authentication and the hub registration found no
 	// subscription to close, so it is caught here before any frame is
@@ -156,16 +191,27 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 
 	for {
 		select {
+		case <-shutdown:
+			stop("SERVER_SHUTDOWN")
+			return
 		case <-ctx.Done():
+			select {
+			case <-shutdown:
+				stop("SERVER_SHUTDOWN")
+			default:
+				stop("CLIENT_GONE")
+			}
 			return
 		case gone := <-check:
 			check = nil
 			if gone {
+				stop("CREDENTIAL_ENDED")
 				return
 			}
 			if !verified {
 				verified = true
 				if !writeInitial() {
+					stop("CREDENTIAL_ENDED")
 					return
 				}
 			}
@@ -174,6 +220,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			// revocation, suspension or expiry may still have buffered frames
 			// in its channel, and none of them may be delivered.
 			if ended() {
+				stop("CREDENTIAL_ENDED")
 				return
 			}
 			if !open {
@@ -181,6 +228,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 				// reconnects and resyncs.
 				if sub.Dropped {
 					slog.WarnContext(ctx, "sse subscriber dropped for lagging", "subjectId", ac.SubjectID, "subjectKind", ac.Kind)
+					stop("SLOW_CONSUMER")
+				} else {
+					stop("CREDENTIAL_ENDED")
 				}
 				return
 			}
@@ -195,6 +245,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 				continue
 			}
 			if ended() {
+				stop("CREDENTIAL_ENDED")
 				return
 			}
 			fmt.Fprint(w, ": hb\n\n")
@@ -332,8 +383,9 @@ func writeEvent(w http.ResponseWriter, ev events.Event) {
 
 // parseLastEventID is where the client wants the stream to continue. The
 // browser echoes the id: line back in the Last-Event-ID header; the query
-// parameter exists for clients that cannot set one. Anything unreadable means
-// "from now" rather than an error, for the reason StreamEvents gives.
+// parameter exists for clients that cannot set one. Anything unreadable or
+// non-positive means "from now" rather than an error, for the reason
+// StreamEvents gives.
 func parseLastEventID(r *http.Request) int64 {
 	raw := r.Header.Get("Last-Event-ID")
 	if raw == "" {
