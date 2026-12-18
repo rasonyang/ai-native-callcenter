@@ -208,10 +208,11 @@ type Event struct {
 	isOpeningCallRefused bool
 	isOpeningDropped     bool
 
-	// isUnheard, on a final BOT_SAID, says the caller heard none of the turn: it
-	// was cancelled before a frame of its audio was queued (unheard_turn.go,
-	// #754). The words stay in the transcript and are judged for nothing. Only
-	// the orchestrator in this package reads it.
+	// isUnheard, on a final BOT_SAID and on a TURN_DONE, says the caller heard
+	// none of the turn: no audible frame of it was played (unheard_turn.go,
+	// #754). The words stay in the transcript and are judged for nothing, and
+	// a tool batch closed at an unheard TURN_DONE is not counted as one whose
+	// response spoke (#789). Only the orchestrator in this package reads it.
 	isUnheard bool
 
 	// IsAside marks the BOT_SAID, TURN_DONE and PLAYBACK_DONE of a turn that
@@ -1685,7 +1686,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
 			isPhaseLine:       s.isPhaseLineTurn(turn),
 			isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
-			soFar: responseSoFar{text: words}})
+			isUnheard: isUnheard, soFar: responseSoFar{text: words}})
 		if isCurrent && isSilentCancel(event.InterruptedBy, hadQueued) {
 			// A cut turn has no PLAYBACK_DONE; the silence after it is
 			// watched all the same (nothing_played.go).
@@ -2614,7 +2615,8 @@ func (s *Session) endResponse(isAbandoned bool) {
 		isPhaseLine: marker.isPhaseLine, isCallerActed: isCallerActed, isTextCut: isTextCut,
 		isLineReasked:     isLineReasked,
 		isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
-		isOpeningDropped: isOpeningDropped, soFar: responseSoFar{text: words}})
+		isOpeningDropped: isOpeningDropped, isUnheard: isUnheard,
+		soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:
 	default:
