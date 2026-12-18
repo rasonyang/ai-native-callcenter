@@ -17,6 +17,7 @@ import (
 	"sync"
 	syncatomic "sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 
@@ -295,6 +296,16 @@ type Realtime struct {
 	spokenItems      []string
 	unheardItems     []string
 	hasResponseAudio syncatomic.Bool
+
+	// The output transcript of the response now open while it could still be
+	// the provider's own error text (#788): heldTranscript is the text held
+	// back, transcriptDecided says it can no longer be that marker so deltas
+	// pass straight through, and hasErrorTranscript says it was the marker
+	// (for the log line at response.done). They belong to one response:
+	// response.created clears them.
+	heldTranscript     string
+	transcriptDecided  bool
+	hasErrorTranscript bool
 
 	// The fields that tell the model a tool's answer went unheard. See
 	// noteUnheardResult.
@@ -1220,6 +1231,7 @@ func (r *Realtime) onResponseCreated(response *wireResponse) (isLine, isAskedAga
 	r.callItems, r.finishedCalls = nil, nil
 	r.spokenItems, r.unheardItems = nil, nil
 	r.hasResponseAudio.Store(false)
+	r.heldTranscript, r.transcriptDecided, r.hasErrorTranscript = "", false, false
 	r.openID = ""
 	if response != nil {
 		r.openID = response.ID
@@ -2046,9 +2058,38 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.emit(Event{Type: EventTypeAudioDelta, Audio: audio})
 
 	case "response.audio_transcript.delta", "response.output_audio_transcript.delta":
-		r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Delta})
+		if r.transcriptDecided {
+			r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Delta})
+			return
+		}
+		r.heldTranscript += event.Delta
+		trimmed := strings.TrimLeftFunc(r.heldTranscript, unicode.IsSpace)
+		if strings.HasPrefix("[ERROR:", trimmed) || strings.HasPrefix(trimmed, "[ERROR:") {
+			return
+		}
+		r.transcriptDecided = true
+		r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript})
+		r.heldTranscript = ""
 
 	case "response.audio_transcript.done", "response.output_audio_transcript.done":
+		if isProviderErrorTranscript(event.Transcript) {
+			r.heldTranscript, r.transcriptDecided, r.hasErrorTranscript = "", false, true
+			obs.RecordProviderErrorTranscript(r.profile.Name)
+			text := event.Transcript
+			if runes := []rune(text); len(runes) > 200 {
+				text = string(runes[:200])
+			}
+			r.mu.Lock()
+			responseID := r.openID
+			r.mu.Unlock()
+			r.log.Warn("the provider's error text arrived as the output transcript; dropping it",
+				"responseId", responseID, "hasResponseAudio", r.hasResponseAudio.Load(), "text", text)
+			return
+		}
+		if r.heldTranscript != "" {
+			r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript})
+		}
+		r.heldTranscript, r.transcriptDecided = "", false
 		r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Transcript, IsFinal: true})
 
 	case "conversation.item.input_audio_transcription.delta":
@@ -2145,12 +2186,19 @@ func (r *Realtime) handleResponseDone(event *wireEvent) {
 	// turn is still running, so once a turn has ended there is none left to
 	// expect: the same words after this are someone else's, and are reported.
 	r.recoverySentAt, r.recoveryLine = time.Time{}, nil
+	hadErrorTranscript := r.hasErrorTranscript
+	r.hasErrorTranscript = false
+	responseID := r.openID
 	r.mu.Unlock()
 	cancelledFor := r.takeCancelReason()
 	r.signal(watchResponseEnded)
 	status := ""
 	if event.Response != nil {
 		status = event.Response.Status
+	}
+	if hadErrorTranscript {
+		r.log.Info("the response whose output transcript was the provider's error text ended",
+			"responseId", responseID, "status", status, "hasResponseAudio", r.hasResponseAudio.Load())
 	}
 	// Read before removeUnfinishedCalls forgets that this was a line's turn.
 	line, lineCalls := r.takeLineTurn()
@@ -2809,6 +2857,16 @@ func (r *Realtime) isAnsweredDelete(err *wireError) bool {
 		}
 	}
 	return false
+}
+
+// isProviderErrorTranscript reports whether an output transcript is the
+// provider's own error text rather than the model's words (#788). One seen on
+// qwen was "[ERROR: Failed to create agent for this step]". The marker is the
+// whole transcript, trimmed, from "[ERROR:" to the closing "]"; ordinary speech
+// that merely mentions ERROR or starts with "[ERROR:" and goes on is left alone.
+func isProviderErrorTranscript(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "[ERROR:") && strings.HasSuffix(text, "]")
 }
 
 // isVADTurnRefused reports whether an error is qwen saying that server VAD

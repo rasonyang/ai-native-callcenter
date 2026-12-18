@@ -1303,6 +1303,30 @@ const (
 	ResponseUnansweredDropped    = "DROPPED"
 )
 
+// The provider's own error text as a response's output transcript (#788): the
+// client drops it rather than passing it on as the bot's words.
+var providerErrorTranscript metric.Int64Counter
+
+func init() {
+	providerErrorTranscript, _ = otel.Meter("aicc").Int64Counter("aicc_provider_error_transcript_total",
+		metric.WithDescription("Response output transcripts that were the provider's own error "+
+			"text (\"[ERROR: ...]\"), by provider. The client drops the transcript, so no "+
+			"BOT_SAID, BOT transcript row or judgement saw it; each is logged at WARN with "+
+			"the response id and whether audio of the response had arrived, and its "+
+			"response.done is logged with its status."))
+}
+
+// RecordProviderErrorTranscript counts one response whose output transcript was
+// the provider's own error text rather than the model's words (#788), by
+// provider. The transcript is dropped, not passed on to the call.
+func RecordProviderErrorTranscript(provider string) {
+	if providerErrorTranscript == nil {
+		return
+	}
+	providerErrorTranscript.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("provider", provider)))
+}
+
 // RecordResponseUnanswered counts one request for a response the provider
 // never created, by what asked for it and what was done instead
 // (ResponseUnanswered*).
