@@ -5,6 +5,7 @@ package webhook
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1009,6 +1011,54 @@ func TestWebhookDeliveryDeliversToLoopbackPrivateAndPublicDestinations(t *testin
 	}
 }
 
+// When a name resolves to several addresses, a silent first address gets only
+// its share of the request budget so the next address is still tried.
+func TestWebhookDeliveryTriesTheNextAddressAfterTheFirstBlocks(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	f := newFakeWebhookNet(receiver.Listener.Addr().String())
+	f.answer("multi.internal", "2001:db8::7", "203.0.113.10")
+	d := pending(1)
+	st := newFakeStore("http://multi.internal/hook", "t", d)
+	w := newWorker(t, st, nil)
+	w.dialer.Timeout = 2 * time.Second
+	w.dialer.Resolver = f.resolve
+	var attempts atomic.Int32
+	w.dialer.Connect = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		if attempts.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, receiver.Listener.Addr().String())
+	}
+
+	budget, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	w.drain(budget)
+	elapsed := time.Since(started)
+
+	if _, ok := st.delivered[d.DeliveryID]; !ok {
+		t.Fatalf("not delivered to the second address: %s", st.whyNot(d.DeliveryID))
+	}
+	if elapsed >= RequestTimeout {
+		t.Errorf("delivery took %v, want less than RequestTimeout %v", elapsed, RequestTimeout)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("connection attempts = %d, want 2: the first blocked, the second delivered", got)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("receiver hit %d times, want 1", got)
+	}
+}
+
 // A proxy from the environment is not used: a proxy would be the address
 // dialled, so the policy would judge the proxy rather than the receiver.
 func TestWebhookDeliveryIgnoresHTTPProxyFromTheEnvironment(t *testing.T) {
@@ -1029,6 +1079,13 @@ func TestWebhookDeliveryIgnoresHTTPProxyFromTheEnvironment(t *testing.T) {
 	// already the worker's, and this test is about what New picks.
 	w := New(st, nil, discard())
 	t.Cleanup(w.client.CloseIdleConnections)
+	tr, ok := w.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client transport is %T, want *http.Transport", w.client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Error("client transport has a Proxy; webhook deliveries must dial the receiver directly")
+	}
 	w.dialer.Resolver = f.resolve
 	w.dialer.Connect = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address != "203.0.113.10:80" {
@@ -1140,6 +1197,34 @@ func TestWebhookLastErrorNeverHoldsReceiverBytesOrTheSubscriptionURL(t *testing.
 			},
 		},
 		{
+			name:      "unknown host name",
+			url:       "http://typo.invalid/hook",
+			want:      reasonDNS,
+			forbidden: []string{"typo.invalid", "no such host"},
+			setup: func(w *Worker) {
+				w.dialer.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+					return nil, &net.DNSError{Err: "no such host", Name: "typo.invalid", IsNotFound: true}
+				}
+			},
+		},
+		{
+			name:      "refused address does not mask allowed address failure",
+			url:       "http://mixed.internal/hook",
+			want:      reasonConnectionRefused,
+			forbidden: []string{"169.254.169.254", "outbound host policy"},
+			setup: func(w *Worker) {
+				w.dialer.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("169.254.169.254"),
+						netip.MustParseAddr("203.0.113.10"),
+					}, nil
+				}
+				w.dialer.Connect = func(context.Context, string, string) (net.Conn, error) {
+					return nil, syscall.ECONNREFUSED
+				}
+			},
+		},
+		{
 			name:      "subscription URL with token",
 			url:       "http://127.0.0.1:1/hook?token=secret-value",
 			want:      reasonConnectionRefused,
@@ -1238,5 +1323,25 @@ func TestWebhookLastErrorClassifiesANonTLSHandshakeAsTLS(t *testing.T) {
 	}
 	if strings.Contains(reason, banner) || strings.Contains(logs, banner) {
 		t.Errorf("the receiver's banner reached the stored reason or log: %q\n%s", reason, logs)
+	}
+}
+
+// A TLS alert from the receiver is a failed handshake too, not the generic
+// sentence.
+func TestWebhookLastErrorClassifiesATLSHandshakeAlertAsTLS(t *testing.T) {
+	t.Parallel()
+	receiver := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	receiver.TLS = &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}
+	receiver.StartTLS()
+	defer receiver.Close()
+
+	reason, logs := runGivingUpDelivery(t, receiver.URL+"/hook", nil)
+	if reason != reasonTLS {
+		t.Errorf("stored reason = %q, want %q", reason, reasonTLS)
+	}
+	if !strings.Contains(logs, reasonTLS) {
+		t.Errorf("the give-up log does not contain %q:\n%s", reasonTLS, logs)
 	}
 }

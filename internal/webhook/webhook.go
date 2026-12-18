@@ -280,6 +280,7 @@ func (w *Worker) deliver(ctx context.Context, d store.WebhookDelivery) {
 // string included) and the first line the receiver sent.
 const (
 	reasonTimeout           = "the delivery timed out"
+	reasonDNS               = "the receiver's host name could not be resolved"
 	reasonConnectionRefused = "the connection was refused"
 	reasonTLS               = "the TLS handshake or certificate check failed"
 	reasonOther             = "the delivery failed before the receiver answered"
@@ -300,6 +301,10 @@ func transportFailure(err error) string {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return reasonTimeout
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return reasonDNS
+	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return reasonConnectionRefused
 	}
@@ -315,7 +320,13 @@ func isTLSError(err error) bool {
 		return true
 	}
 	var recordHeaderErr tls.RecordHeaderError
-	return errors.As(err, &recordHeaderErr)
+	if errors.As(err, &recordHeaderErr) {
+		return true
+	}
+	// A TLS alert from the receiver (handshake_failure, protocol_version,
+	// certificate_required, ...) is a net.OpError with Op "remote error".
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "remote error"
 }
 
 // settle reschedules a failed attempt or gives up on it.

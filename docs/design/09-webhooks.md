@@ -314,12 +314,12 @@ receiver. A policy refusal is a failed attempt like any other and is retried on 
 nothing checks the address when the subscription is written.
 
 **`last_error` holds the server's own sentence, never the receiver's.** A failed transport attempt
-is recorded as one of five sentences chosen by error type: a policy refusal's own `Error()` text,
-a timeout, a refused connection, a failed TLS handshake or certificate check, or one fixed
-sentence for anything else. A non-2xx response records only `HTTP <status>`, with the redirect
-note for 3xx. Neither bytes the receiver sent — a malformed-HTTP banner, a 4 KB line, a
-certificate name — nor the subscription URL, whose query string may carry a token, can enter
-`last_error` or the give-up log line.
+is recorded as one of these sentences chosen by error type: a policy refusal's own `Error()` text,
+a timeout, an unresolvable host name, a refused connection, a failed TLS handshake or certificate
+check, or one fixed sentence for anything else. A non-2xx response records only `HTTP <status>`,
+with the redirect note for 3xx. Neither bytes the receiver sent — a malformed-HTTP banner, a 4 KB
+line, a certificate name — nor the subscription URL, whose query string may carry a token, can
+enter `last_error` or the give-up log line.
 
 **Failure is announced (Q3):** a counter in `internal/obs/callmetrics.go` — the one place every
 instrument name lives — **and** a WARN naming the subscription, the call and the last status.

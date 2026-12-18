@@ -30,8 +30,9 @@ type Dialer struct {
 	// a net.Dialer whose Control hook re-checks the address. Tests replace it
 	// to route an allowed public address to a local listener.
 	Connect func(ctx context.Context, network, address string) (net.Conn, error)
-	// Timeout bounds one connection attempt; the request's context bounds the
-	// whole dial. Zero means 10 s.
+	// Timeout bounds the whole dial across the resolved addresses, divided
+	// between them; the request's context deadline also bounds it. Zero means
+	// 10 s.
 	Timeout time.Duration
 }
 
@@ -51,33 +52,77 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 		return nil, &Refusal{Host: host, Rule: RuleNonCanonical}
 	}
 
+	timeout := d.Timeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	ctx, cancelDial := context.WithDeadline(ctx, deadline)
+	defer cancelDial()
+
 	addrs, err := d.resolve(ctx, host)
 	if err != nil {
 		return nil, err
 	}
 
 	ctx = context.WithValue(ctx, targetKey{}, target{host: host, port: port})
-	var errs []error
+	var allowed []netip.Addr
+	var refusals []error
 	for _, addr := range addrs {
 		if _, err := d.Policy.Check(host, port, addr); err != nil {
-			errs = append(errs, err)
+			refusals = append(refusals, err)
 			continue
 		}
-		conn, err := d.connect(ctx, network, netip.AddrPortFrom(addr.WithZone(""), portNumber(port)).String())
+		allowed = append(allowed, addr)
+	}
+	if len(allowed) == 0 {
+		switch len(refusals) {
+		case 0:
+			return nil, fmt.Errorf("%s resolved to no address", host)
+		case 1:
+			return nil, refusals[0]
+		default:
+			return nil, errors.Join(refusals...)
+		}
+	}
+	var errs []error
+	for i, addr := range allowed {
+		attemptCtx, cancelAttempt := shareDeadline(ctx, len(allowed)-i)
+		conn, err := d.connect(attemptCtx, network, netip.AddrPortFrom(addr.WithZone(""), portNumber(port)).String())
+		cancelAttempt()
 		if err == nil {
 			return conn, nil
 		}
 		errs = append(errs, err)
 	}
-	if len(errs) == 0 {
-		return nil, fmt.Errorf("%s resolved to no address", host)
-	}
-	// The first error is the one worth reading: for a name that resolved to
-	// one address, it is the only one.
+	// Only failures from the addresses the policy allowed are why the dial
+	// failed: a refused address alongside them was skipped, not the reason.
 	if len(errs) == 1 {
 		return nil, errs[0]
 	}
 	return nil, errors.Join(errs...)
+}
+
+// shareDeadline gives one address its share of what is left of the context's
+// deadline, so a silent address cannot spend the whole request budget and
+// leave no time for the addresses after it.
+func shareDeadline(ctx context.Context, remaining int) (context.Context, context.CancelFunc) {
+	if remaining <= 1 {
+		return ctx, func() {}
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	now := time.Now()
+	left := deadline.Sub(now)
+	if left <= 0 {
+		return context.WithDeadline(ctx, now)
+	}
+	return context.WithDeadline(ctx, now.Add(left/time.Duration(remaining)))
 }
 
 // resolve turns host into the addresses to try. An IP literal is itself.

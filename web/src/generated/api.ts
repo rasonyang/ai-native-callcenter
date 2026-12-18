@@ -3558,7 +3558,7 @@ export interface components {
             nextAttemptAt: string;
             /** @description Absent until an attempt has been made. */
             lastStatusCode?: number;
-            /** @description The server's own words for the failure of the last attempt: a policy refusal, timeout, refused connection, failed TLS handshake or certificate check, or a fixed sentence for anything else. It never contains bytes the receiver sent or the subscription URL. Empty until an attempt fails. */
+            /** @description The server's own words for the failure of the last attempt: a policy refusal, timeout, unresolvable host name, refused connection, failed TLS handshake or certificate check, or a fixed sentence for anything else. It never contains bytes the receiver sent or the subscription URL. Empty until an attempt fails. */
             lastError?: string;
             /** Format: date-time */
             createdAt: string;

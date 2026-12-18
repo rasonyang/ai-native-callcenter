@@ -3710,7 +3710,7 @@ type WebhookDelivery struct {
 	// DeliveryID Travels to the customer as X-AICC-Webhook-Id; their deduplication key.
 	DeliveryID openapi_types.UUID `json:"deliveryId"`
 
-	// LastError The server's own words for the failure of the last attempt: a policy refusal, timeout, refused connection, failed TLS handshake or certificate check, or a fixed sentence for anything else. It never contains bytes the receiver sent or the subscription URL. Empty until an attempt fails.
+	// LastError The server's own words for the failure of the last attempt: a policy refusal, timeout, unresolvable host name, refused connection, failed TLS handshake or certificate check, or a fixed sentence for anything else. It never contains bytes the receiver sent or the subscription URL. Empty until an attempt fails.
 	LastError *string `json:"lastError,omitempty"`
 
 	// LastStatusCode Absent until an attempt has been made.
