@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -122,6 +123,11 @@ type Server struct {
 	// streamRecheckTimeout overrides credentialRecheckTimeout in tests; zero
 	// uses the production 2 seconds.
 	streamRecheckTimeout time.Duration
+	// shutdown is closed once by ShutdownStreams when the HTTP server starts
+	// shutting down, so open event streams return instead of holding
+	// srv.Shutdown until its deadline.
+	shutdown     chan struct{}
+	shutdownOnce sync.Once
 }
 
 // Deps are the services the API exposes.
@@ -205,6 +211,7 @@ func New(cfg config.Config, deps Deps) *Server {
 		keys:        deps.Keys,
 		sipSessions: deps.SIPSessions,
 		spa:         deps.SPA,
+		shutdown:    make(chan struct{}),
 	}
 	// Load has already refused a list that does not parse.
 	s.trustedProxies, _ = cfg.TrustedProxyPrefixes()
@@ -222,6 +229,15 @@ func New(cfg config.Config, deps Deps) *Server {
 		})
 	}
 	return s
+}
+
+// ShutdownStreams closes the shutdown signal every open event stream selects
+// on. cmd registers it with http.Server.RegisterOnShutdown so streams end when
+// shutdown starts instead of holding srv.Shutdown until its deadline.
+func (s *Server) ShutdownStreams() {
+	s.shutdownOnce.Do(func() {
+		close(s.shutdown)
+	})
 }
 
 // Handler builds the router.

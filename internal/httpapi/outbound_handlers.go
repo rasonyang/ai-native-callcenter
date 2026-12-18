@@ -86,10 +86,13 @@ func (s *Server) CreateCall(w http.ResponseWriter, r *http.Request) {
 	// A client-minted id is a UUIDv7 or nothing (#400): call ids are
 	// time-ordered. Checked before any path can dial or write, the callback's
 	// attempt mark included. Omitted, the server mints one.
-	if req.CallID != nil && !isUUIDv7(*req.CallID) {
-		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, callIDMustBeV7,
-			map[string]any{"field": "callId", "rule": "UUID_V7"})
-		return
+	if req.CallID != nil {
+		if !isUUIDv7(*req.CallID) {
+			writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, callIDMustBeV7,
+				map[string]any{"field": "callId", "rule": "UUID_V7"})
+			return
+		}
+		noteCallID(r.Context(), *req.CallID)
 	}
 
 	switch kind {
@@ -148,6 +151,7 @@ func (s *Server) createAICall(w http.ResponseWriter, r *http.Request, req api.Cr
 	}
 
 	callID, err := s.outbound.DialAI(r.Context(), dial)
+	noteCallID(r.Context(), callID)
 	if err != nil {
 		if errors.Is(err, outbound.ErrAlreadyPlaced) {
 			// The retry did its job: the call exists. Point at it.
@@ -256,6 +260,7 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 		if dial.CallID == uuid.Nil {
 			dial.CallID = uuid.Must(uuid.NewV7())
 		}
+		noteCallID(r.Context(), dial.CallID)
 		isHeld, err := s.ledger.IsCallbackHeldBy(r.Context(), *req.CallbackID, ac.ActorUserID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the callback", nil)
@@ -268,6 +273,7 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 	}
 
 	callID, err := s.outbound.Dial(r.Context(), dial)
+	noteCallID(r.Context(), callID)
 	if err != nil {
 		if errors.Is(err, outbound.ErrAlreadyPlaced) {
 			// Nothing was placed by this request: the call it names was, by an
