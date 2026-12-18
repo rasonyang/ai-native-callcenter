@@ -88,7 +88,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		}
 	}
 
-	lastEventID, hasLastEventID := parsedLastEventID(r)
+	lastEventID := parseLastEventID(r)
 	sub, replay, resetNeeded := s.hub.Subscribe(who, lastEventID)
 	defer sub.Close()
 
@@ -109,6 +109,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	flusher.Flush()
 
 	ctx := r.Context()
+	shutdown := s.shutdownSignal()
 	noteStream(ctx)
 	openedAt := time.Now()
 	logger := s.requestLogger
@@ -121,7 +122,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		slog.String("subjectKind", string(ac.Kind)),
 		slog.String("subjectId", ac.SubjectID.String()),
 	}
-	if hasLastEventID {
+	if lastEventID > 0 {
 		streamAttrs = append(streamAttrs, slog.Int64("lastEventId", lastEventID))
 	}
 	streamAttrs = append(streamAttrs, slog.Bool("isReset", isReset))
@@ -190,12 +191,12 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 
 	for {
 		select {
-		case <-s.shutdown:
+		case <-shutdown:
 			stop("SERVER_SHUTDOWN")
 			return
 		case <-ctx.Done():
 			select {
-			case <-s.shutdown:
+			case <-shutdown:
 				stop("SERVER_SHUTDOWN")
 			default:
 				stop("CLIENT_GONE")
@@ -382,25 +383,19 @@ func writeEvent(w http.ResponseWriter, ev events.Event) {
 
 // parseLastEventID is where the client wants the stream to continue. The
 // browser echoes the id: line back in the Last-Event-ID header; the query
-// parameter exists for clients that cannot set one. Anything unreadable means
-// "from now" rather than an error, for the reason StreamEvents gives.
+// parameter exists for clients that cannot set one. Anything unreadable or
+// non-positive means "from now" rather than an error, for the reason
+// StreamEvents gives.
 func parseLastEventID(r *http.Request) int64 {
-	id, _ := parsedLastEventID(r)
-	return id
-}
-
-// parsedLastEventID also reports whether a resume point was parsed, so the
-// stream log can name it only then and never log the raw header value.
-func parsedLastEventID(r *http.Request) (int64, bool) {
 	raw := r.Header.Get("Last-Event-ID")
 	if raw == "" {
 		raw = r.URL.Query().Get("lastEventId")
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err != nil {
-		return 0, false
+		return 0
 	}
-	return id, true
+	return id
 }
 
 func parseTypes(raw string) []events.Type {

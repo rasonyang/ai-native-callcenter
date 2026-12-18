@@ -385,3 +385,101 @@ func TestEventStreamAndCreateCallLogsCarryNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A callback dial whose id was minted by the server carries no callId in the
+// log when it is refused before a call exists; a client's own callId is still
+// carried on the refusal.
+func TestCreateCallCallbackRefusalCarriesOnlyTheClientsCallID(t *testing.T) {
+	f := newFixture(t, func(d *Deps) {
+		d.Agents = dialerPresence{}
+		d.Outbound = requestLogOutbound{err: outbound.ErrNumberOnDNC}
+	})
+	ctx := context.Background()
+	callback, err := f.st.Ledger().InsertCallback(ctx, nil, nil, "13700137000", "call me back")
+	if err != nil {
+		t.Fatalf("insert callback: %v", err)
+	}
+	callback, err = f.st.Ledger().ClaimCallback(ctx, callback.ID, f.agent.userID)
+	if err != nil {
+		t.Fatalf("claim callback: %v", err)
+	}
+	cases := []struct {
+		name       string
+		callbackID uuid.UUID
+		wantStatus int
+		wantCode   string
+	}{
+		{"callback not held", uuid.Must(uuid.NewV7()), http.StatusConflict, string(CodeConflict)},
+		{"DNC refusal", callback.ID, http.StatusUnprocessableEntity, string(CodeNumberOnDNC)},
+	}
+	for _, tc := range cases {
+		for _, client := range []struct {
+			name string
+			id   uuid.UUID
+		}{
+			{"with a client callId", uuid.Must(uuid.NewV7())},
+			{"with none", uuid.Nil},
+		} {
+			t.Run(tc.name+"/"+client.name, func(t *testing.T) {
+				f := f.in(t)
+				logged := &requestLines{}
+				f.srv.requestLogger = logged.logger()
+				body := map[string]any{
+					"kind":       "AGENT_OUTBOUND",
+					"to":         "13700137000",
+					"callbackId": tc.callbackID.String(),
+				}
+				if client.id != uuid.Nil {
+					body["callId"] = client.id.String()
+				}
+				raw, _ := json.Marshal(body)
+				r := httptest.NewRequest(http.MethodPost, apiPrefix+"/calls", strings.NewReader(string(raw)))
+				r.AddCookie(&http.Cookie{Name: "aicc_session", Value: f.agent.cookie})
+				r.Header.Set(csrfHeader, "1")
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				f.srv.router().ServeHTTP(w, r)
+				if w.Code != tc.wantStatus {
+					t.Fatalf("http = %d, want %d: %s", w.Code, tc.wantStatus, w.Body)
+				}
+				if code := errorCodeOf(t, w); code != tc.wantCode {
+					t.Errorf("code = %q, want %s", code, tc.wantCode)
+				}
+				line := onlyRequestLine(t, logged)
+				if client.id != uuid.Nil {
+					if line["callId"] != client.id.String() {
+						t.Errorf("callId = %v, want the client's %s", line["callId"], client.id)
+					}
+				} else if got, ok := line["callId"]; ok {
+					t.Errorf("refused callback dial logged a server-minted callId = %v", got)
+				}
+			})
+		}
+	}
+}
+
+// A Server built as a literal rather than by New still has a usable shutdown
+// signal, and closing it more than once does not panic.
+func TestShutdownStreamsOnALiteralServerEndsItsStream(t *testing.T) {
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := &Server{hub: hub}
+	logged := &requestLines{}
+	srv.requestLogger = logged.logger()
+	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
+	stream := openHTTPStream(t, ts.URL, call{})
+	waitForStreamOpenLine(t, logged)
+	srv.ShutdownStreams()
+	srv.ShutdownStreams()
+	stream.waitClosed(t)
+	openLine, closeLine := waitForStreamOpenAndClose(t, logged)
+	if openLine["msg"] != "event stream opened" || openLine["level"] != "DEBUG" {
+		t.Errorf("open line = %v, want event stream opened at DEBUG", openLine)
+	}
+	if closeLine["msg"] != "event stream closed" || closeLine["level"] != "INFO" ||
+		closeLine["reason"] != "SERVER_SHUTDOWN" {
+		t.Errorf("close line = %v, want event stream closed at INFO with SERVER_SHUTDOWN", closeLine)
+	}
+	if closeLine["requestId"] != openLine["requestId"] {
+		t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], openLine["requestId"])
+	}
+}

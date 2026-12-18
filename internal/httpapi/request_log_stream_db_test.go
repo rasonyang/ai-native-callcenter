@@ -179,6 +179,22 @@ func TestEventStreamOpenAndCloseLinesCarryResumePoint(t *testing.T) {
 		waitForSubscribers(t, hub, 0)
 	})
 
+	t.Run("non-positive resume point is ignored", func(t *testing.T) {
+		f := f.in(t)
+		waitForSubscribers(t, hub, 0)
+		logged := &requestLines{}
+		f.srv.requestLogger = logged.logger()
+		stream := openHTTPStreamAfter(t, f.server.URL, call{cookie: f.agent.cookie}, "-5")
+		open := waitForStreamOpenLine(t, logged)
+		checkStreamOpenedLine(t, open, string(SubjectUser), f.agent.userID.String(), nil, false)
+		stream.cancel()
+		stream.waitClosed(t)
+		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
+		checkStreamOpenedLine(t, openLine, string(SubjectUser), f.agent.userID.String(), nil, false)
+		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), f.agent.userID.String(), nil, false, "CLIENT_GONE")
+		waitForSubscribers(t, hub, 0)
+	})
+
 	t.Run("resume point left the ring", func(t *testing.T) {
 		f := f.in(t)
 		waitForSubscribers(t, hub, 0)
@@ -344,16 +360,18 @@ func TestEventStreamCloseLineNamesWhyItEnded(t *testing.T) {
 
 	t.Run("session expires", func(t *testing.T) {
 		f := f.in(t)
-		hash := sha256.Sum256([]byte(f.other.cookie))
-		if _, err := f.st.Pool.Exec(context.Background(),
-			`UPDATE sessions SET expires_at = now() + interval '1 second' WHERE token_hash = $1`,
-			hash[:]); err != nil {
-			t.Fatalf("shorten session: %v", err)
-		}
+		f.srv.streamHeartbeat = 50 * time.Millisecond
 		logged := &requestLines{}
 		f.srv.requestLogger = logged.logger()
 		stream := openHTTPStream(t, f.server.URL, call{cookie: f.other.cookie})
 		open := waitForStreamOpenLine(t, logged)
+		hash := sha256.Sum256([]byte(f.other.cookie))
+		if _, err := f.st.Pool.Exec(context.Background(),
+			`UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1`,
+			hash[:]); err != nil {
+			t.Fatalf("expire session: %v", err)
+		}
+		logged.waitForStreamLines(t, 2)
 		stream.waitClosed(t)
 		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
 		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), f.other.userID.String(), nil, false, "CREDENTIAL_ENDED")

@@ -260,7 +260,6 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 		if dial.CallID == uuid.Nil {
 			dial.CallID = uuid.Must(uuid.NewV7())
 		}
-		noteCallID(r.Context(), dial.CallID)
 		isHeld, err := s.ledger.IsCallbackHeldBy(r.Context(), *req.CallbackID, ac.ActorUserID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the callback", nil)

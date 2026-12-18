@@ -125,9 +125,11 @@ type Server struct {
 	streamRecheckTimeout time.Duration
 	// shutdown is closed once by ShutdownStreams when the HTTP server starts
 	// shutting down, so open event streams return instead of holding
-	// srv.Shutdown until its deadline.
-	shutdown     chan struct{}
-	shutdownOnce sync.Once
+	// srv.Shutdown until its deadline. The mutex lets a zero-value Server
+	// create the channel lazily.
+	shutdownMu     sync.Mutex
+	shutdown       chan struct{}
+	shutdownClosed bool
 }
 
 // Deps are the services the API exposes.
@@ -231,13 +233,30 @@ func New(cfg config.Config, deps Deps) *Server {
 	return s
 }
 
+// shutdownSignal returns the channel open event streams select on, creating
+// it if the Server was built as a literal rather than by New.
+func (s *Server) shutdownSignal() <-chan struct{} {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.shutdown == nil {
+		s.shutdown = make(chan struct{})
+	}
+	return s.shutdown
+}
+
 // ShutdownStreams closes the shutdown signal every open event stream selects
 // on. cmd registers it with http.Server.RegisterOnShutdown so streams end when
 // shutdown starts instead of holding srv.Shutdown until its deadline.
 func (s *Server) ShutdownStreams() {
-	s.shutdownOnce.Do(func() {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.shutdown == nil {
+		s.shutdown = make(chan struct{})
+	}
+	if !s.shutdownClosed {
 		close(s.shutdown)
-	})
+		s.shutdownClosed = true
+	}
 }
 
 // Handler builds the router.
