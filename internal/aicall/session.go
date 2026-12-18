@@ -215,6 +215,13 @@ type Event struct {
 	// response spoke (#789). Only the orchestrator in this package reads it.
 	isUnheard bool
 
+	// isUnheardByCallerSpeech, beside isUnheard on a TURN_DONE, says the turn
+	// was cancelled because the caller spoke: the caller is speaking and the
+	// provider answers that speech itself, so an unheard batch still closes
+	// quietly (#789). An abandoned turn, or one cancelled for another reason,
+	// leaves it false and its batch goes the ordinary way.
+	isUnheardByCallerSpeech bool
+
 	// IsAside marks the BOT_SAID, TURN_DONE and PLAYBACK_DONE of a turn that
 	// said an aside (SpeakAside): words the application put in while it
 	// worked, not a reply of the model's. It is no closing line and no reply
@@ -1678,15 +1685,19 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		if isUnheard {
 			words = ""
 		}
+		isUnheardByCallerSpeech := isUnheard && event.InterruptedBy == provider.InterruptReasonSpeech
 		s.mu.Lock()
 		isOpeningUnplayed := isCurrent && isUnheard && event.InterruptedBy == provider.InterruptReasonSystem &&
 			s.isOpeningUnplayedLocked()
 		isOpeningCallRefused := isCurrent && s.isOpeningCallRefusedLocked()
 		s.mu.Unlock()
 		s.emit(Event{Type: EventTypeTurnDone, Turn: turn, IsInterrupted: true, IsAside: isAside,
-			isPhaseLine:       s.isPhaseLineTurn(turn),
-			isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
-			isUnheard: isUnheard, soFar: responseSoFar{text: words}})
+			isPhaseLine:             s.isPhaseLineTurn(turn),
+			isOpeningUnplayed:       isOpeningUnplayed,
+			isOpeningCallRefused:    isOpeningCallRefused,
+			isUnheard:               isUnheard,
+			isUnheardByCallerSpeech: isUnheardByCallerSpeech,
+			soFar:                   responseSoFar{text: words}})
 		if isCurrent && isSilentCancel(event.InterruptedBy, hadQueued) {
 			// A cut turn has no PLAYBACK_DONE; the silence after it is
 			// watched all the same (nothing_played.go).

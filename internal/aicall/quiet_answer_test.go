@@ -364,7 +364,7 @@ func TestABargeInAfterTheCallLeavesTheNextTurnToTheProvider(t *testing.T) {
 
 		h.started()
 		h.said("It costs fifty")
-		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(100)}
+		h.audio()
 		h.toolCall("fc_1", "ask", `{"value":"how much is it"}`)
 		h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
 		h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
