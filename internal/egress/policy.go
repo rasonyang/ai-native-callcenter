@@ -35,6 +35,9 @@ const (
 	RuleLoopback Rule = "LOOPBACK"
 	// RuleAllowedHost allows a public destination whose host is listed.
 	RuleAllowedHost Rule = "ALLOWED_HOST"
+	// RulePublic allows a public destination because the policy is open to the
+	// public internet (NewOpenPolicy).
+	RulePublic Rule = "PUBLIC"
 	// RuleLinkLocal refuses 169.254.0.0/16 and fe80::/10, the cloud metadata
 	// address among them, whether listed or not.
 	RuleLinkLocal Rule = "LINK_LOCAL"
@@ -289,6 +292,7 @@ func isNonCanonicalNumeric(host string) bool {
 // Policy is the deployment's outbound host policy.
 type Policy struct {
 	allowed []Entry
+	open    bool
 }
 
 // NewPolicy builds the policy from the allowlist. alwaysAllowed are hosts that
@@ -307,6 +311,14 @@ func NewPolicy(allowed []Entry, alwaysAllowed ...string) *Policy {
 		}
 	}
 	return p
+}
+
+// NewOpenPolicy builds a policy that allows every public address while still
+// refusing link-local, cloud-metadata, unspecified and multicast addresses.
+// It is for connections whose destination a customer chose, such as webhook
+// deliveries, where a public receiver needs no allowlist entry.
+func NewOpenPolicy() *Policy {
+	return &Policy{open: true}
 }
 
 // Refusal is a connection the policy did not allow. It names the host the tool
@@ -372,6 +384,9 @@ func (p *Policy) Check(host, port string, addr netip.Addr) (Rule, error) {
 		return RuleLoopback, nil
 	case ClassPrivate:
 		return RulePrivate, nil
+	}
+	if p.open {
+		return RulePublic, nil
 	}
 	if p.isListed(host, port) {
 		return RuleAllowedHost, nil

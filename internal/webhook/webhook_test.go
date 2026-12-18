@@ -3,12 +3,16 @@
 package webhook
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/egress"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -36,12 +41,15 @@ func newWorker(t *testing.T, st Store, m Metrics) *Worker {
 }
 
 // newWorkerLogging is newWorker with a logger, for the tests that assert what
-// an operator is told.
+// an operator is told. Its transport is the worker's own, cloned and dialling
+// through the worker's dialer, so a test that replaces the dialer's Resolver
+// or Connect still has the policy applied.
 func newWorkerLogging(t *testing.T, st Store, m Metrics, log *slog.Logger) *Worker {
 	t.Helper()
-	tr := &http.Transport{}
-	t.Cleanup(tr.CloseIdleConnections)
 	w := New(st, m, log)
+	tr := w.client.Transport.(*http.Transport).Clone()
+	tr.DialContext = w.dialer.DialContext
+	t.Cleanup(tr.CloseIdleConnections)
 	w.client.Transport = tr
 	return w
 }
@@ -794,5 +802,441 @@ func TestTheScheduleHasOneWaitFewerThanTheAttempts(t *testing.T) {
 	t.Parallel()
 	if len(Backoff) != MaxAttempts-1 {
 		t.Errorf("len(Backoff) = %d, want MaxAttempts-1 = %d", len(Backoff), MaxAttempts-1)
+	}
+}
+
+// fakeWebhookNet is a resolver and connector with no DNS or remote network
+// behind them: names resolve to scripted addresses and every connection is
+// routed to one local receiver listener.
+type fakeWebhookNet struct {
+	mu       sync.Mutex
+	answers  map[string][][]netip.Addr
+	lookups  map[string]int
+	connects atomic.Int32
+	receiver string
+}
+
+func newFakeWebhookNet(receiver string) *fakeWebhookNet {
+	return &fakeWebhookNet{
+		answers:  map[string][][]netip.Addr{},
+		lookups:  map[string]int{},
+		receiver: receiver,
+	}
+}
+
+func (f *fakeWebhookNet) answer(host string, addrs ...string) {
+	var parsed []netip.Addr
+	for _, a := range addrs {
+		parsed = append(parsed, netip.MustParseAddr(a))
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[host] = append(f.answers[host], parsed)
+}
+
+func (f *fakeWebhookNet) resolve(_ context.Context, host string) ([]netip.Addr, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	answers := f.answers[host]
+	if len(answers) == 0 {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	i := min(f.lookups[host], len(answers)-1)
+	f.lookups[host]++
+	return answers[i], nil
+}
+
+func (f *fakeWebhookNet) connect(ctx context.Context, network, _ string) (net.Conn, error) {
+	f.connects.Add(1)
+	var d net.Dialer
+	return d.DialContext(ctx, network, f.receiver)
+}
+
+func (f *fakeWebhookNet) attach(w *Worker) {
+	w.dialer.Resolver = f.resolve
+	w.dialer.Connect = f.connect
+}
+
+// A delivery never connects to an address the outbound host policy always
+// refuses, including a name that resolves to one and a non-canonical IP
+// literal. No connection is opened, and the stored reason is the policy's own
+// sentence.
+func TestWebhookDeliveryRefusesForbiddenDestinationsWithoutConnecting(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	for _, tc := range []struct {
+		name, url, host, addr string
+		rule                  egress.Rule
+	}{
+		{"IPv4 link-local", "http://169.254.169.254/hook", "169.254.169.254", "169.254.169.254", egress.RuleLinkLocal},
+		{"IPv6 link-local", "http://[fe80::1]/hook", "fe80::1", "fe80::1", egress.RuleLinkLocal},
+		{"cloud metadata", "http://[fd00:ec2::254]/hook", "fd00:ec2::254", "fd00:ec2::254", egress.RuleCloudMetadata},
+		{"unspecified", "http://0.0.0.0/hook", "0.0.0.0", "0.0.0.0", egress.RuleUnspecified},
+		{"multicast", "http://224.0.0.1/hook", "224.0.0.1", "224.0.0.1", egress.RuleMulticast},
+		{"broadcast", "http://255.255.255.255/hook", "255.255.255.255", "255.255.255.255", egress.RuleMulticast},
+		{"IPv4-mapped metadata", "http://[::ffff:169.254.169.254]/hook", "::ffff:169.254.169.254", "::ffff:169.254.169.254", egress.RuleLinkLocal},
+		{"decimal IPv4", "http://2130706433/hook", "2130706433", "", egress.RuleNonCanonical},
+		{"hex IPv4", "http://0x7f.1/hook", "0x7f.1", "", egress.RuleNonCanonical},
+		{"name resolving to link-local", "http://metadata.internal/hook", "metadata.internal", "169.254.169.254", egress.RuleLinkLocal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeWebhookNet(receiver.Listener.Addr().String())
+			if tc.addr != "" && tc.host != tc.addr {
+				f.answer(tc.host, tc.addr)
+			}
+			d := pending(1)
+			st := newFakeStore(tc.url, "t", d)
+			w := newWorker(t, st, nil)
+			f.attach(w)
+			w.drain(t.Context())
+
+			if got := f.connects.Load(); got != 0 {
+				t.Errorf("connections opened = %d, want 0", got)
+			}
+			if got := hits.Load(); got != 0 {
+				t.Errorf("receiver hit %d times, want 0", got)
+			}
+			wantRefusal := &egress.Refusal{Host: tc.host, Rule: tc.rule}
+			if tc.addr != "" {
+				wantRefusal.Address = netip.AddrPortFrom(netip.MustParseAddr(tc.addr), 80).String()
+			}
+			if got := st.whyNot(d.DeliveryID); got != wantRefusal.Error() {
+				t.Errorf("stored reason = %q, want %q", got, wantRefusal.Error())
+			}
+			if _, ok := st.rescheduled[d.DeliveryID]; !ok {
+				t.Error("a refused delivery was not retried like any other failure")
+			}
+		})
+	}
+}
+
+// A name that resolves to an allowed address first and to a link-local address
+// on the next lookup is refused on the attempt that gets the link-local answer,
+// before any connection is opened.
+func TestWebhookDeliveryRefusesARebindingNameOnItsNextLookup(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	f := newFakeWebhookNet(receiver.Listener.Addr().String())
+	f.answer("rebind.internal", "203.0.113.10")
+	f.answer("rebind.internal", "169.254.169.254")
+	d1 := pending(1)
+	st := newFakeStore("http://rebind.internal/hook", "t", d1)
+	w := newWorker(t, st, nil)
+	f.attach(w)
+	w.drain(t.Context())
+	if _, ok := st.delivered[d1.DeliveryID]; !ok {
+		t.Fatalf("the first delivery through the public answer was not delivered: %s", st.whyNot(d1.DeliveryID))
+	}
+	if got := f.connects.Load(); got != 1 {
+		t.Fatalf("connections after the first delivery = %d, want 1", got)
+	}
+
+	// Do not let the first delivery's idle connection reuse the pool: the
+	// second attempt must look the name up again.
+	w.client.CloseIdleConnections()
+	d2 := pending(1)
+	st.mu.Lock()
+	st.due = []store.WebhookDelivery{d2}
+	st.mu.Unlock()
+	w.drain(t.Context())
+
+	if _, ok := st.delivered[d2.DeliveryID]; ok {
+		t.Fatal("the rebinding delivery was marked delivered")
+	}
+	if got := f.connects.Load(); got != 1 {
+		t.Errorf("connections after the refusal = %d, want still 1", got)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("receiver hit %d times, want 1", got)
+	}
+	want := (&egress.Refusal{Host: "rebind.internal", Address: "169.254.169.254:80", Rule: egress.RuleLinkLocal}).Error()
+	if got := st.whyNot(d2.DeliveryID); got != want {
+		t.Errorf("stored reason = %q, want %q", got, want)
+	}
+}
+
+// Loopback, private and public receivers are still delivered to through the
+// policy.
+func TestWebhookDeliveryDeliversToLoopbackPrivateAndPublicDestinations(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	f := newFakeWebhookNet(receiver.Listener.Addr().String())
+	f.answer("loopback.internal", "127.0.0.1")
+	f.answer("private.internal", "192.168.31.55")
+	f.answer("public.example.com", "203.0.113.10")
+
+	for _, tc := range []struct {
+		name, url string
+	}{
+		{"loopback literal", "http://127.0.0.1/hook"},
+		{"loopback name", "http://loopback.internal/hook"},
+		{"private literal", "http://10.1.2.3/hook"},
+		{"private name", "http://private.internal/hook"},
+		{"public literal", "http://203.0.113.10/hook"},
+		{"public name", "http://public.example.com/hook"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := pending(1)
+			st := newFakeStore(tc.url, "t", d)
+			w := newWorker(t, st, nil)
+			f.attach(w)
+			w.drain(t.Context())
+			if _, ok := st.delivered[d.DeliveryID]; !ok {
+				t.Fatalf("not delivered: %s", st.whyNot(d.DeliveryID))
+			}
+		})
+	}
+	if got := hits.Load(); got != 6 {
+		t.Errorf("receiver hit %d times, want 6", got)
+	}
+}
+
+// A proxy from the environment is not used: a proxy would be the address
+// dialled, so the policy would judge the proxy rather than the receiver.
+func TestWebhookDeliveryIgnoresHTTPProxyFromTheEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+	var hits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	f := newFakeWebhookNet(receiver.Listener.Addr().String())
+	f.answer("receiver.example.com", "203.0.113.10")
+	d := pending(1)
+	st := newFakeStore("http://receiver.example.com/hook", "t", d)
+	// New directly rather than the test helper: the helper's transport is
+	// already the worker's, and this test is about what New picks.
+	w := New(st, nil, discard())
+	t.Cleanup(w.client.CloseIdleConnections)
+	w.dialer.Resolver = f.resolve
+	w.dialer.Connect = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "203.0.113.10:80" {
+			return nil, fmt.Errorf("dialled %s instead of the receiver", address)
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, receiver.Listener.Addr().String())
+	}
+	w.drain(t.Context())
+
+	if _, ok := st.delivered[d.DeliveryID]; !ok {
+		t.Fatalf("not delivered through a set HTTP_PROXY: %s", st.whyNot(d.DeliveryID))
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("receiver hit %d times, want 1", got)
+	}
+}
+
+// runGivingUpDelivery runs one delivery on its last attempt and returns the
+// stored failure reason and the worker's log.
+func runGivingUpDelivery(t *testing.T, url string, setup func(*Worker)) (reason, logs string) {
+	t.Helper()
+	d := pending(MaxAttempts)
+	st := newFakeStore(url, "t", d)
+	buf := &lockedBuffer{}
+	log := slog.New(slog.NewTextHandler(buf, nil))
+	w := newWorkerLogging(t, st, nil, log)
+	if setup != nil {
+		setup(w)
+	}
+	w.drain(t.Context())
+	reason, ok := st.failed[d.DeliveryID]
+	if !ok {
+		t.Fatalf("the delivery was not failed: %s", st.whyNot(d.DeliveryID))
+	}
+	return reason, buf.String()
+}
+
+// rawPeer listens on loopback and answers each connection with payload.
+func rawPeer(t *testing.T, payload string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				_, _ = io.WriteString(conn, payload)
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String() + "/hook"
+}
+
+// lastError holds only the server's own sentence for a transport failure, never
+// bytes the receiver sent and never the subscription URL.
+func TestWebhookLastErrorNeverHoldsReceiverBytesOrTheSubscriptionURL(t *testing.T) {
+	t.Parallel()
+	const banner = "SSH-2.0-banner"
+	const line4KStart = "LANE947-4K-START"
+	const line4KEnd = "LANE947-4K-END"
+	line4K := line4KStart + strings.Repeat("x", 4096-len(line4KStart)-len(line4KEnd)) + line4KEnd
+
+	for _, tc := range []struct {
+		name, url string
+		want      string
+		forbidden []string
+		setup     func(*Worker)
+	}{
+		{
+			name:      "banner",
+			url:       func() string { return rawPeer(t, banner+"\r\n") }(),
+			want:      reasonOther,
+			forbidden: []string{banner},
+		},
+		{
+			name:      "4 KB line",
+			url:       func() string { return rawPeer(t, line4K+"\r\n") }(),
+			want:      reasonOther,
+			forbidden: []string{line4KStart, line4KEnd},
+		},
+		{
+			name:      "refused connection",
+			url:       "http://127.0.0.1:1/hook",
+			want:      reasonConnectionRefused,
+			forbidden: []string{"127.0.0.1:1", "dial tcp"},
+		},
+		{
+			name:      "timeout",
+			url:       "http://127.0.0.1:1/hook",
+			want:      reasonTimeout,
+			forbidden: []string{"Client.Timeout", "context deadline"},
+			setup: func(w *Worker) {
+				w.client.Transport = &timingOutOnce{next: w.client.Transport, at: 1}
+			},
+		},
+		{
+			name:      "subscription URL with token",
+			url:       "http://127.0.0.1:1/hook?token=secret-value",
+			want:      reasonConnectionRefused,
+			forbidden: []string{"secret-value", "127.0.0.1:1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, logs := runGivingUpDelivery(t, tc.url, tc.setup)
+			if reason != tc.want {
+				t.Errorf("stored reason = %q, want %q", reason, tc.want)
+			}
+			if !strings.Contains(logs, tc.want) {
+				t.Errorf("the give-up log does not contain %q:\n%s", tc.want, logs)
+			}
+			for _, secret := range tc.forbidden {
+				if strings.Contains(reason, secret) {
+					t.Errorf("stored reason %q contains receiver bytes %q", reason, secret)
+				}
+				if strings.Contains(logs, secret) {
+					t.Errorf("log contains receiver bytes %q:\n%s", secret, logs)
+				}
+			}
+		})
+	}
+}
+
+// A certificate error is made from the receiver's certificate, so its text
+// counts as bytes the receiver sent and must not be stored or logged.
+func TestWebhookLastErrorHidesCertificateNames(t *testing.T) {
+	t.Parallel()
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	reason, logs := runGivingUpDelivery(t, receiver.URL+"/hook", nil)
+	if reason != reasonTLS {
+		t.Errorf("stored reason = %q, want %q", reason, reasonTLS)
+	}
+	if !strings.Contains(logs, reasonTLS) {
+		t.Errorf("the give-up log does not contain %q:\n%s", reasonTLS, logs)
+	}
+	cert := receiver.Certificate()
+	names := append([]string{cert.Subject.CommonName}, cert.DNSNames...)
+	for _, ip := range cert.IPAddresses {
+		names = append(names, ip.String())
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if strings.Contains(reason, name) {
+			t.Errorf("stored reason %q contains certificate name %q", reason, name)
+		}
+		if strings.Contains(logs, name) {
+			t.Errorf("log contains certificate name %q:\n%s", name, logs)
+		}
+	}
+}
+
+// rawTLSPeer listens on loopback, reads the client's first bytes and answers
+// them with payload, for a TLS client that sends a ClientHello rather than an
+// HTTP request.
+func rawTLSPeer(t *testing.T, payload string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _ = conn.Read(make([]byte, 4096))
+				_, _ = io.WriteString(conn, payload)
+			}(conn)
+		}
+	}()
+	return "https://" + ln.Addr().String() + "/hook"
+}
+
+// A receiver that answers a TLS client with something other than TLS is a
+// failed handshake, still without storing what it sent.
+func TestWebhookLastErrorClassifiesANonTLSHandshakeAsTLS(t *testing.T) {
+	t.Parallel()
+	const banner = "SSH-2.0-tls-banner"
+	reason, logs := runGivingUpDelivery(t, rawTLSPeer(t, banner+"\r\n"), nil)
+	if reason != reasonTLS {
+		t.Errorf("stored reason = %q, want %q", reason, reasonTLS)
+	}
+	if strings.Contains(reason, banner) || strings.Contains(logs, banner) {
+		t.Errorf("the receiver's banner reached the stored reason or log: %q\n%s", reason, logs)
 	}
 }

@@ -178,6 +178,15 @@ with 422 when the subscription is written (`decodeSubscription`,
 `internal/httpapi/webhook_handlers.go`), on the same rule the filter follows: an endpoint that can
 never be reached is a write to refuse, not a silence to diagnose.
 
+Loopback, private and public destinations are allowed; a receiver is often a CRM on the same LAN,
+a service on the same host or a public endpoint, and no allowlist setting is needed. A delivery is
+never sent to a link-local address (`169.254.0.0/16`, `fe80::/10`, including cloud metadata at
+`169.254.169.254` directly, IPv4-mapped or through NAT64), cloud metadata at `fd00:ec2::/32`, an
+unspecified address (`0.0.0.0/8`, `::`), a multicast or broadcast address, or a host written as a
+non-canonical IP (`2130706433`, `0x7f.1`). The check happens when the delivery connects, on the
+resolved address (issue #947), so a name that resolves to a refused address — including one that
+changes what it resolves to between attempts — is refused too.
+
 No `event_types` column. There is one event and it is the CDR; a column offering a choice that
 does not exist would be a promise the platform cannot keep.
 
@@ -295,6 +304,22 @@ ends it. Redirects are not followed (`CheckRedirect` returns `http.ErrUseLastRes
 client turns a redirected POST into a body-less GET, and the redirected page's 2xx would read as
 delivered. A 3xx is a failed attempt like any other, so the subscription URL must be the final
 one (#412).
+
+**Deliveries go through the outbound host policy (§4.1).** The worker's HTTP client is a clone
+of `http.DefaultTransport` with `Proxy = nil` and a `DialContext` from an `egress.Dialer` using
+`egress.NewOpenPolicy()` (`internal/webhook/webhook.go`), so the decision is made at connect time
+on the resolved address. A proxy from the environment (`HTTP_PROXY` / `HTTPS_PROXY`) is not used:
+a proxy would be the address dialled, and the policy would judge the proxy rather than the
+receiver. A policy refusal is a failed attempt like any other and is retried on the same schedule;
+nothing checks the address when the subscription is written.
+
+**`last_error` holds the server's own sentence, never the receiver's.** A failed transport attempt
+is recorded as one of five sentences chosen by error type: a policy refusal's own `Error()` text,
+a timeout, a refused connection, a failed TLS handshake or certificate check, or one fixed
+sentence for anything else. A non-2xx response records only `HTTP <status>`, with the redirect
+note for 3xx. Neither bytes the receiver sent — a malformed-HTTP banner, a 4 KB line, a
+certificate name — nor the subscription URL, whose query string may carry a token, can enter
+`last_error` or the give-up log line.
 
 **Failure is announced (Q3):** a counter in `internal/obs/callmetrics.go` — the one place every
 instrument name lives — **and** a WARN naming the subscription, the call and the last status.

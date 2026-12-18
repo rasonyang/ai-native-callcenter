@@ -10,16 +10,20 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/egress"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -98,6 +102,7 @@ type body struct {
 type Worker struct {
 	store   Store
 	client  *http.Client
+	dialer  *egress.Dialer
 	metrics Metrics
 	log     *slog.Logger
 	// batch bounds one pass so a backlog is worked steadily rather than in one
@@ -113,16 +118,25 @@ func New(st Store, metrics Metrics, log *slog.Logger) *Worker {
 	if log == nil {
 		log = slog.Default()
 	}
+	dialer := &egress.Dialer{Policy: egress.NewOpenPolicy()}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// No proxy: a proxy would be the address dialled, and the policy would
+	// judge the proxy rather than the receiver.
+	transport.Proxy = nil
+	transport.DialContext = dialer.DialContext
+	transport.DialTLSContext = nil
 	return &Worker{
 		store: st,
 		client: &http.Client{
-			Timeout: RequestTimeout,
+			Timeout:   RequestTimeout,
+			Transport: transport,
 			// A followed 301/302/303 turns the POST into a body-less GET, and
 			// the redirected page answering 2xx would mark a delivery the
 			// subscriber never received as DELIVERED. A 3xx is a failed
 			// attempt; the subscription URL must be the final one (#412).
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		dialer:  dialer,
 		metrics: metrics,
 		log:     log,
 		batch:   20,
@@ -233,7 +247,7 @@ func (w *Worker) deliver(ctx context.Context, d store.WebhookDelivery) {
 
 	resp, err := w.client.Do(req)
 	if err != nil {
-		w.settle(ctx, d, 0, err.Error())
+		w.settle(ctx, d, 0, transportFailure(err))
 		return
 	}
 	// The body is read and discarded so the connection can be reused; a
@@ -259,6 +273,49 @@ func (w *Worker) deliver(ctx context.Context, d store.WebhookDelivery) {
 		reason += ": a redirect, which is not followed; the subscription URL must be the endpoint itself"
 	}
 	w.settle(ctx, d, resp.StatusCode, reason)
+}
+
+// The fixed sentences stored in last_error for transport failures. They are
+// ours, not Go's: a transport error can carry the subscription URL (query
+// string included) and the first line the receiver sent.
+const (
+	reasonTimeout           = "the delivery timed out"
+	reasonConnectionRefused = "the connection was refused"
+	reasonTLS               = "the TLS handshake or certificate check failed"
+	reasonOther             = "the delivery failed before the receiver answered"
+)
+
+// transportFailure turns a transport error into the sentence stored in
+// last_error and logged when the delivery gives up. The classification uses
+// error types, never the error text: text may be made from bytes the receiver
+// sent or the subscription URL.
+func transportFailure(err error) string {
+	if refusal, ok := egress.IsRefusal(err); ok {
+		return refusal.Error()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return reasonTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return reasonTimeout
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return reasonConnectionRefused
+	}
+	if isTLSError(err) {
+		return reasonTLS
+	}
+	return reasonOther
+}
+
+func isTLSError(err error) bool {
+	var certVerificationErr *tls.CertificateVerificationError
+	if errors.As(err, &certVerificationErr) {
+		return true
+	}
+	var recordHeaderErr tls.RecordHeaderError
+	return errors.As(err, &recordHeaderErr)
 }
 
 // settle reschedules a failed attempt or gives up on it.
