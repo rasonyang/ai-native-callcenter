@@ -81,7 +81,7 @@ func startTranscriptCall(t *testing.T, profile Profile) (*fakeProvider, *Realtim
 	return f, session, logs
 }
 
-// eventsUntil returns every event before one of type end.
+// eventsBeforeEnd returns every event before one of type end.
 func eventsBeforeEnd(t *testing.T, session *Realtime, end EventType) []Event {
 	t.Helper()
 	var out []Event
@@ -104,8 +104,8 @@ func outputTranscripts(events []Event) []Event {
 	return out
 }
 
-// transcriptEventNames covers both wire names for the output transcript: the
-// older response.audio_transcript.* qwen sends and the newer
+// transcriptProfile names a profile and both wire names for its output
+// transcript: the older response.audio_transcript.* qwen sends and the newer
 // response.output_audio_transcript.* OpenAI sends.
 type transcriptProfile struct {
 	name       string
@@ -266,6 +266,59 @@ func TestAnOrdinaryResponseAfterAnErrorTranscriptIsUnchanged(t *testing.T) {
 			}
 			if got := countWarnings(logs, ""); got != 1 {
 				t.Errorf("%d WARN lines after marker and ordinary response, want 1:\n%s", got, logs.String())
+			}
+			if got := errorTranscriptCount(t, tp.profile.Name) - before; got != 1 {
+				t.Errorf("aicc_provider_error_transcript_total rose by %d, want 1", got)
+			}
+		})
+	}
+}
+
+// #788 review: the marker check belongs to one transcript item, not one
+// response. A response that speaks two items resets the hold at the first
+// item's done, so the second item's deltas are held and its marker is dropped
+// while the first item's words pass unchanged.
+func TestOneResponseWithTwoSpokenItemsResetsTheTranscriptHold(t *testing.T) {
+	for _, tp := range transcriptProfiles {
+		t.Run(tp.name, func(t *testing.T) {
+			f, session, logs := startTranscriptCall(t, tp.profile)
+			before := errorTranscriptCount(t, tp.profile.Name)
+			f.send(map[string]any{"type": "response.created",
+				"response": map[string]any{"id": "resp_two_items"}})
+			awaitEvent(t, session, EventTypeResponseStarted)
+
+			f.send(map[string]any{"type": "response.output_item.added",
+				"item": map[string]any{"id": "item_1", "type": "message"}})
+			firstDeltas := []string{"您好，", "请问有什么可以帮您？"}
+			firstFinal := strings.Join(firstDeltas, "")
+			for _, delta := range firstDeltas {
+				f.send(map[string]any{"type": tp.deltaEvent, "item_id": "item_1", "delta": delta})
+				event := nextEvent(t, session)
+				if event.Type != EventTypeOutputTranscript || event.Text != delta || event.IsFinal {
+					t.Errorf("first item delta event = %+v, want %q non-final", event, delta)
+				}
+			}
+			f.send(map[string]any{"type": tp.doneEvent, "item_id": "item_1", "transcript": firstFinal})
+			if final := nextEvent(t, session); final.Type != EventTypeOutputTranscript ||
+				final.Text != firstFinal || !final.IsFinal {
+				t.Errorf("first item final event = %+v, want %q final", final, firstFinal)
+			}
+
+			f.send(map[string]any{"type": "response.output_item.added",
+				"item": map[string]any{"id": "item_2", "type": "message"}})
+			for _, part := range []string{"[", "ERROR: Fai", "led to create agent for this step]"} {
+				f.send(map[string]any{"type": tp.deltaEvent, "item_id": "item_2", "delta": part})
+			}
+			f.send(map[string]any{"type": tp.doneEvent,
+				"item_id": "item_2", "transcript": errorTranscriptText})
+			f.send(map[string]any{"type": "response.done",
+				"response": map[string]any{"id": "resp_two_items", "status": statusCompleted}})
+			seen := eventsBeforeEnd(t, session, EventTypeResponseDone)
+			if outputs := outputTranscripts(seen); len(outputs) != 0 {
+				t.Errorf("the marker item emitted OUTPUT_TRANSCRIPT: %+v", outputs)
+			}
+			if got := countWarnings(logs, ""); got != 1 {
+				t.Errorf("%d WARN lines, want 1:\n%s", got, logs.String())
 			}
 			if got := errorTranscriptCount(t, tp.profile.Name) - before; got != 1 {
 				t.Errorf("aicc_provider_error_transcript_total rose by %d, want 1", got)

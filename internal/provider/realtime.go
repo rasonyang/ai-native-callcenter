@@ -2073,7 +2073,7 @@ func (r *Realtime) handle(event *wireEvent) {
 
 	case "response.audio_transcript.done", "response.output_audio_transcript.done":
 		if isProviderErrorTranscript(event.Transcript) {
-			r.heldTranscript, r.transcriptDecided, r.hasErrorTranscript = "", true, true
+			r.heldTranscript, r.transcriptDecided, r.hasErrorTranscript = "", false, true
 			obs.RecordProviderErrorTranscript(r.profile.Name)
 			text := event.Transcript
 			if runes := []rune(text); len(runes) > 200 {
@@ -2088,9 +2088,8 @@ func (r *Realtime) handle(event *wireEvent) {
 		}
 		if r.heldTranscript != "" {
 			r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript})
-			r.heldTranscript = ""
 		}
-		r.transcriptDecided = true
+		r.heldTranscript, r.transcriptDecided = "", false
 		r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Transcript, IsFinal: true})
 
 	case "conversation.item.input_audio_transcription.delta":
