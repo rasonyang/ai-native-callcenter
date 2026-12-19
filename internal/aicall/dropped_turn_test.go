@@ -147,12 +147,14 @@ func TestAnUnansweredTurnWithWordsDuringASettlingHandoverSendsNothing(t *testing
 }
 
 func TestAnUnansweredTurnWithWordsDoesNotStopATimeLimitWaitingForTheFloor(t *testing.T) {
-	h, _ := driveHarness(t, sessionBudget{limitAfter: 20 * time.Millisecond, floorWait: time.Minute})
+	clock := &manualClock{}
+	h, _ := driveHarness(t, sessionBudget{limitAfter: 20 * time.Millisecond, floorWait: time.Minute}, clock)
 	// The bot holds the floor past the limit, so the limit waits.
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 320)}
 	waitFor(t, "the bot to hold the floor", h.session.isHoldingTheFloor)
-	settle()
+	clock.fire(t, 20*time.Millisecond)
+	clock.awaitWait(t, time.Minute) // drive has handled the limit and is waiting for the floor
 
 	h.session.emit(droppedTurn(rma1003Words))
 	waitFor(t, "the limit to be enforced", func() bool { return h.sw.variable("aicc_bot_reason") == "SESSION_LIMIT" })
