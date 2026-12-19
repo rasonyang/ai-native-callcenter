@@ -277,13 +277,14 @@ func remoteRTP(t *testing.T, r uacResponse) *net.UDPAddr {
 	return addr
 }
 
-// sendDownlink plays the caller's audio: silent frames for lead, then a tone
-// for toneFor. It returns when the last frame is sent or ctx ends, with the
-// number of frames the socket accepted: under load the pacing lags, so a
-// receiver-side check measures against what was sent, not what the durations
-// asked for. A frame whose write failed is not counted; its sequence number
-// is still used, as a lost packet's would be.
-func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent int) {
+// sendDownlink plays the caller's audio: lead/20 ms silent frames, then
+// toneFor/20 ms tone frames, one per tick it receives. Frame number n leaves
+// no earlier than n*20 ms after sendDownlink was called: time.Ticker never
+// fires early, and a late tick delays a frame without losing one. It returns
+// after the last frame or when ctx ends, with the number of frames the socket
+// accepted and how many of them were tone. A frame whose write failed is not
+// counted; its sequence number is still used, as a lost packet's would be.
+func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent, toneSent int) {
 	tone := newToneSource(media.LawMu, 440)
 	silence := media.SilenceFrame(media.LawMu)
 	packet := make([]byte, 12+media.FrameSamples)
@@ -292,14 +293,17 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	var ts uint32 = 16000
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	start := time.Now()
-	for now := range ticker.C {
-		elapsed := now.Sub(start)
-		if elapsed >= lead+toneFor || ctx.Err() != nil {
-			return sent
+	silentFrames := int(lead / (20 * time.Millisecond))
+	toneFrames := int(toneFor / (20 * time.Millisecond))
+	for n := 1; n <= silentFrames+toneFrames; n++ {
+		select {
+		case <-ctx.Done():
+			return sent, toneSent
+		case <-ticker.C:
 		}
 		frame := silence
-		if elapsed >= lead {
+		loud := n > silentFrames
+		if loud {
 			frame = tone.next()
 		}
 		packet[2], packet[3] = byte(seq>>8), byte(seq)
@@ -308,16 +312,20 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 		copy(packet[12:], frame)
 		if _, err := u.rtp.WriteToUDP(packet, remote); err == nil {
 			sent++
+			if loud {
+				toneSent++
+			}
 		}
 		seq++
 		ts += media.FrameSamples
 	}
-	return sent
+	return sent, toneSent
 }
 
-// within polls cond every 5 ms until it holds or d has passed, and says
-// whether it held. A test that needs to report what it saw on a timeout uses
-// it directly; eventually is the common case.
+// within polls cond every 5 ms until it holds or d has passed, checks it once
+// more after the deadline, and says whether it held. A test that needs to
+// report what it saw on a timeout uses it directly; eventually is the common
+// case.
 func within(d time.Duration, cond func() bool) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
@@ -326,7 +334,7 @@ func within(d time.Duration, cond func() bool) bool {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	return false
+	return cond()
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {

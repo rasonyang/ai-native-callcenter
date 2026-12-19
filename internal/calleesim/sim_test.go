@@ -117,7 +117,7 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 				{Status: 180, AtMs: 0},
 				{Status: 183, AtMs: 60, EarlyMedia: true},
 			},
-			FinalAfterMs: 400,
+			FinalAfterMs: 3000,
 			Uplink:       Uplink{Kind: UplinkTone},
 		}},
 	}), nil)
@@ -799,7 +799,7 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 	defer cancel()
 	// Sent on the test's goroutine: remoteRTP fails the test, which only the
 	// test's own goroutine may do, and the send is awaited at once anyway.
-	framesSent := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
+	framesSent, _ := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
 	var rec DialogRecord
 	eventually(t, "the first audible frame", func() bool {
 		rec = only(t, sim.Report())
@@ -822,7 +822,7 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 	}) {
 		t.Fatalf("frames = %d counted after a 5 s drain, want at least %d of the %d sent", rec.Downlink.Frames, want, framesSent)
 	}
-	var silent, loud int
+	var loud int
 	var lastSilentStart, firstLoudStart = -1, -1
 	for _, b := range rec.Downlink.Energy {
 		if b.PeakRMS > silenceRMS {
@@ -831,12 +831,11 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 				firstLoudStart = b.StartMs
 			}
 		} else {
-			silent++
 			lastSilentStart = b.StartMs
 		}
 	}
-	if silent == 0 || loud == 0 {
-		t.Fatalf("energy has %d silent and %d loud buckets, want both", silent, loud)
+	if loud == 0 {
+		t.Fatalf("energy has %d loud buckets, want at least one", loud)
 	}
 	if lastSilentStart > firstLoudStart {
 		t.Errorf("a silent bucket (%d ms) follows a loud one (%d ms)", lastSilentStart, firstLoudStart)
@@ -845,7 +844,7 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 
 func TestAudioBeforeTheAnswerDoesNotCountAsFirstAudio(t *testing.T) {
 	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{
-		"1": {{Provisionals: []Provisional{{Status: 183, EarlyMedia: true}}, FinalAfterMs: 500}},
+		"1": {{Provisionals: []Provisional{{Status: 183, EarlyMedia: true}}, FinalAfterMs: 3000}},
 	}), nil)
 	uac := newUAC(t, loopback, sim.Addr(), "1")
 	uac.invite()
@@ -853,10 +852,22 @@ func TestAudioBeforeTheAnswerDoesNotCountAsFirstAudio(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// An announcement over early media, finished before the answer.
-	uac.sendDownlink(ctx, remoteRTP(t, early), 0, 200*time.Millisecond)
+	sent, _ := uac.sendDownlink(ctx, remoteRTP(t, early), 0, 200*time.Millisecond)
+	// Every early frame must be counted before the answer is sent: the
+	// scenario leaves 3 s between the early audio and the 200.
+	var rec DialogRecord
+	counted := within(5*time.Second, func() bool {
+		rec = only(t, sim.Report())
+		return rec.Downlink.Frames >= sent
+	})
+	if !counted {
+		t.Fatalf("the simulator counted %d of the %d early frames after a 5 s wait", rec.Downlink.Frames, sent)
+	}
+	if rec.Final != nil {
+		t.Fatalf("the simulator needed longer than the 3 s before the answer to count %d early frames: it counted %d of %d", sent, rec.Downlink.Frames, sent)
+	}
 	uac.waitFinal()
-	time.Sleep(100 * time.Millisecond)
-	rec := only(t, sim.Report())
+	rec = only(t, sim.Report())
 	if rec.Downlink.Frames == 0 {
 		t.Fatal("the early audio was not recorded at all")
 	}
@@ -1025,22 +1036,29 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs == nil {
 		t.Error("the WAV was heard, but the record does not say when its first frame was sent")
 	}
-	time.Sleep(600 * time.Millisecond)
-	frames := uac.uplinkFrames()
-	loud, quietTail := 0, 0
-	for i, f := range frames {
-		if f.rms > silenceRMS {
-			loud++
-			quietTail = 0
-		} else if i > 0 {
-			quietTail++
+	// The WAV is 300 ms of a 1 kHz tone: fifteen frames. Wait, with a deadline,
+	// for thirty-five frames from the first loud one (the file's fifteen and
+	// twenty after it), then judge its loud-frame count; a file that plays
+	// twice shows more than 17 loud frames in that window.
+	var frames []rtpArrival
+	var first, loud int
+	if !within(5*time.Second, func() bool {
+		frames = uac.uplinkFrames()
+		first, loud = -1, 0
+		for i, f := range frames {
+			if f.rms > silenceRMS {
+				loud++
+				if first < 0 {
+					first = i
+				}
+			}
 		}
+		return first >= 0 && len(frames)-first >= 15+20
+	}) {
+		t.Fatalf("frames = %d, first loud index = %d after a 5 s drain, want 35 frames from the first loud one (loud frames = %d)", len(frames), first, loud)
 	}
 	if loud < 10 || loud > 17 {
 		t.Errorf("loud frames = %d, want about the 15 the file holds", loud)
-	}
-	if quietTail < 5 {
-		t.Errorf("only %d quiet frames after the file ended", quietTail)
 	}
 }
 

@@ -778,7 +778,9 @@ set times (`atMs`, `durationMs`), timed from the moment its media starts
 (recorded as `uplinkStartedAfterInviteMs`; the first burst's first frame
 leaves later, at `uplinkFirstFrameSentAfterInviteMs`). Its record also holds the
 downlink's `audioRuns`: the stretches of frames above silence, a run going on
-while the next such frame arrives within 100 ms. The mock provider counts, per
+while the next such frame arrives within 100 ms. Each downlink frame is
+stamped when the simulator handles it, which on a starved simulator is later
+than the frame arrived. The mock provider counts, per
 session, the uplink frames it received and those above silence
 (`GET /_stats?sessions=1`), so the case can prove that the greeting never
 reached the provider. Direct numbers, so every dial form uses them as they are
