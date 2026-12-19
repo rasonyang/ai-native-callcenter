@@ -1037,27 +1037,26 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs == nil {
 		t.Error("the WAV was heard, but the record does not say when its first frame was sent")
 	}
-	// The WAV is 300 ms of a 1 kHz tone: fifteen frames. Wait for twenty quiet
-	// frames after the last loud one (about what a 600 ms sleep showed on an
-	// idle machine) before judging the file's shape, so a loaded sender is not
-	// mistaken for a file that played twice.
-	var loud, quietTail int
-	count := func() {
-		loud, quietTail = 0, 0
-		for i, f := range uac.uplinkFrames() {
+	// The WAV is 300 ms of a 1 kHz tone: fifteen frames. Wait, with a deadline,
+	// for thirty-five frames from the first loud one (the file's fifteen and
+	// twenty after it), then judge its loud-frame count; a file that plays
+	// twice shows more than 17 loud frames in that window.
+	var frames []rtpArrival
+	var first, loud int
+	if !within(5*time.Second, func() bool {
+		frames = uac.uplinkFrames()
+		first, loud = -1, 0
+		for i, f := range frames {
 			if f.rms > silenceRMS {
 				loud++
-				quietTail = 0
-			} else if i > 0 {
-				quietTail++
+				if first < 0 {
+					first = i
+				}
 			}
 		}
-	}
-	if !within(5*time.Second, func() bool {
-		count()
-		return quietTail >= 20
+		return first >= 0 && len(frames)-first >= 15+20
 	}) {
-		t.Fatalf("only %d quiet frames after the file ended, want at least 20 (loud frames = %d)", quietTail, loud)
+		t.Fatalf("frames = %d, first loud index = %d after a 5 s drain, want 35 frames from the first loud one (loud frames = %d)", len(frames), first, loud)
 	}
 	if loud < 10 || loud > 17 {
 		t.Errorf("loud frames = %d, want about the 15 the file holds", loud)
