@@ -146,6 +146,8 @@ export function extensionStateFixture(overrides: Partial<ExtensionState> = {}): 
     credentialSource: 'PROVISIONED',
     microphone: 'GRANTED',
     error: null,
+    registrationFailure: null,
+    sipStatus: null,
     ...overrides,
   }
 }

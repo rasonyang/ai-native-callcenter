@@ -75,6 +75,10 @@ func (p orderedPhones) Revoke(context.Context, uuid.UUID) error {
 	return p.rec.revokeErr
 }
 
+func (p orderedPhones) Live(context.Context, uuid.UUID) (sipsession.LiveSession, error) {
+	return sipsession.LiveSession{}, store.ErrNoSIPSession
+}
+
 // webLogout signs the given subject out through the real handler.
 func webLogout(t *testing.T, ac AuthContext, rec *orderedSignOut) *httptest.ResponseRecorder {
 	t.Helper()

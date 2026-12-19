@@ -198,7 +198,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Whether the server holds a live phone session for this agent
+         * @description Requires the AGENT role and an agent profile; a supervisor or administrator without one receives 403. Answers 200 with the extension and expiry of the agent's live phone session, and never carries its a1Hash or any other secret.
+         *
+         *     404 NOT_FOUND when the agent holds no live phone session: none was issued, it was revoked, it has expired (an expired row counts as none, before the sweeper has removed it), or this deployment issues no phone credentials. A live session is one whose expiry is still in the future, by the same rule the switch's directory uses.
+         */
+        get: operations["getAgentSipSession"];
         put?: never;
         /**
          * Issue the phone credentials for this agent
@@ -2151,6 +2157,16 @@ export interface components {
              * @description The call the agent is doing after-call work for. Set while availability is WRAP_UP and kept until the next call is wrapped, so a filing made after the agent has moved on still lands on the right call.
              */
             wrapUpCallId?: string;
+        };
+        /** @description What the server knows about an agent's live phone session, without the credential: the extension it is for and when it stops being accepted. It never carries a1Hash or any other secret. */
+        SipSessionInfo: {
+            /** @description The extension number the session is for. */
+            account: string;
+            /**
+             * Format: date-time
+             * @description When the session stops being accepted. A row past this instant counts as no session, whether or not the sweeper has removed it.
+             */
+            expiresAt: string;
         };
         /**
          * @description The credentials one agent's phone registers with. The platform mints them; nobody types them into a handset. The plaintext password is generated server-side, hashed into a1Hash and discarded, so it appears in no response, no log and no table.
@@ -4531,6 +4547,32 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getAgentSipSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agent's live phone session, with no credential in it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SipSessionInfo"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };

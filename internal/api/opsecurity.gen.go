@@ -123,6 +123,11 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 		SessionScopes: []string{"agent:read"},
 		KeyScopes:     []string{"agent:read"},
 	},
+	"GET /agent/sip-session": {
+		OperationID:   "getAgentSipSession",
+		SessionScopes: []string{"agent:read"},
+		KeyScopes:     []string{"agent:read"},
+	},
 	"GET /agent/wrap-up": {
 		OperationID:   "getAgentWrapUp",
 		SessionScopes: []string{"agent:read"},

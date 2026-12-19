@@ -214,6 +214,12 @@ export type Presence = components['schemas']['Presence']
  */
 export type SipSession = components['schemas']['SipSession']
 
+/**
+ * What the server knows about an agent's live phone session, without the
+ * credential: the extension it is for and when it stops being accepted.
+ */
+export type SipSessionInfo = components['schemas']['SipSessionInfo']
+
 export type RosterEntry = components['schemas']['RosterEntry']
 export type MonitorMode = components['schemas']['MonitorMode']
 export type MonitorRequest = components['schemas']['MonitorRequest']
@@ -278,6 +284,14 @@ export const agentApi = {
    * an agent who was still READY.
    */
   createSipSession: () => request<SipSession>('/agent/sip-session', { method: 'POST' }),
+
+  /**
+   * The agent's live phone session, or a 404 NOT_FOUND refusal when the
+   * server holds none (its answer carries no credential). A session the
+   * server dropped or an administrator's password reset revoked reads as
+   * none; so does a deployment that issues no phone credentials.
+   */
+  getSipSession: () => request<SipSessionInfo>('/agent/sip-session'),
 
   roster: () => request<{ items: RosterEntry[] }>('/agents'),
 

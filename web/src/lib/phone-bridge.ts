@@ -260,6 +260,34 @@ function readProvisionStatus(value: unknown): ProvisionStatus | undefined {
   return PROVISION_STATUSES.find((status) => status === value)
 }
 
+/**
+ * Why the phone's last REGISTER failed, when it says the cause: the server
+ * refused the credential, the server refused for some other reason, or the
+ * request never left. `null` is no failure, and absent on an older build.
+ */
+export type RegistrationFailure = 'CREDENTIAL_REJECTED' | 'SERVER_REFUSED' | 'NOT_SENT'
+
+const REGISTRATION_FAILURES: RegistrationFailure[] = [
+  'CREDENTIAL_REJECTED',
+  'SERVER_REFUSED',
+  'NOT_SENT',
+]
+
+/** The failure cause as reported, `null` when there is none, or undefined
+ *  for an older build or a value we do not know. An unreadable value is the
+ *  same as no value. */
+function readRegistrationFailure(value: unknown): RegistrationFailure | null | undefined {
+  if (value === null) return null
+  return REGISTRATION_FAILURES.find((failure) => failure === value)
+}
+
+/** The SIP status of a rejected REGISTER, `null` when none arrived, or
+ *  undefined for an older build or a value we do not know. */
+function readSipStatus(value: unknown): number | null | undefined {
+  if (value === null) return null
+  return typeof value === 'number' ? value : undefined
+}
+
 /** Everything the extension reports about itself, in one message. */
 export interface ExtensionState {
   registration: PhoneRegistration
@@ -270,6 +298,14 @@ export interface ExtensionState {
   error: PhoneErrorCode | null
   /** Absent on an extension older than the field; see `ProvisionStatus`. */
   provisionStatus?: ProvisionStatus
+  /**
+   * Why the phone's registration failed, or null when there is none. Absent
+   * on builds older than web-sip-phone 1.2.1; only CREDENTIAL_REJECTED says
+   * the server refused the credential.
+   */
+  registrationFailure?: RegistrationFailure | null
+  /** The SIP status of a rejected REGISTER; absent on an older extension. */
+  sipStatus?: number | null
 }
 
 /**
@@ -643,6 +679,8 @@ export function usePhoneBridgeValue(
         microphone: message.microphone,
         error: message.error,
         provisionStatus: readProvisionStatus(message.provisionStatus),
+        registrationFailure: readRegistrationFailure(message.registrationFailure),
+        sipStatus: readSipStatus(message.sipStatus),
       })
     }
     window.addEventListener('message', onMessage)
@@ -764,23 +802,29 @@ export function usePhoneBridgeValue(
 }
 
 /**
- * What a phone that holds nothing usable looks like, named so it can be
+ * What a phone that needs the page to act looks like, named so it can be
  * compared with the last one that was acted on.
  *
- * Three readings are the page's to fix. A phone with no credentials at all
- * has just been installed or emptied. A manually configured one is the thing
- * this feature retires — an agent typing an extension and a password into a
- * handset is what zero-config replaces, so a provisioned session always wins.
- * And a provisioned session for somebody else's extension is a phone that was
- * rebound while this page was not looking.
+ * The page fixes three readings on its own: a phone with no credentials at
+ * all (just installed or emptied), a manually configured one (the thing this
+ * feature retires — an agent typing an extension and a password into a
+ * handset is what zero-config replaces, so a provisioned session always
+ * wins), and a provisioned session for somebody else's extension or another
+ * deployment's domain (a phone that was rebound while this page was not
+ * looking, or left over).
  *
- * What is deliberately *not* here: a provisioned session at this agent's own
- * extension that is FAILED or UNREGISTERED. That is the phone having been
- * taken over by a newer session in another browser, and taking it back is the
- * agent's decision — the Re-provision button — not something a page does on
- * its own the moment it reads the state. Nor is a manual override, which is
- * somebody having said, in the extension's own Options, which account this
- * browser is to use.
+ * A provisioned session at this agent's own extension and SIP domain that is
+ * FAILED or UNREGISTERED is not acted on here. The phone cannot tell why the
+ * switch refused its credential: the server may have dropped or revoked the
+ * session, or another browser may hold a live one that a new session would
+ * displace. When the phone reports `registrationFailure: "CREDENTIAL_REJECTED"`,
+ * the caller asks the server first (`GET /agent/sip-session`) and provisions
+ * only if the server holds no live session; with one, taking the phone back is
+ * the agent's decision — the Re-provision button — as it is for an older
+ * phone that sends no cause. `SERVER_REFUSED` and `NOT_SENT` are not
+ * credential problems and are left alone entirely. Nor is a manual override,
+ * which is somebody having said, in the extension's own Options, which
+ * account this browser is to use.
  */
 function provisioningTrigger(
   state: ExtensionState,
@@ -808,6 +852,15 @@ function provisioningTrigger(
   ) {
     return `PROVISIONED:${state.sipDomain}:${state.account}`
   }
+  if (
+    state.credentialSource === 'PROVISIONED' &&
+    state.registrationFailure === 'CREDENTIAL_REJECTED' &&
+    myExtension &&
+    state.account === myExtension &&
+    !isForeignDomain(state, mySipDomain)
+  ) {
+    return `REJECTED:${state.account}`
+  }
   return null
 }
 
@@ -819,7 +872,8 @@ export function isForeignDomain(state: ExtensionState, mySipDomain?: string): bo
 }
 
 /**
- * Mints a SIP session only when the phone has none it can use.
+ * Mints a SIP session only when the phone has none it can use, and recovers a
+ * server-dropped session only when the server says there is none to replace.
  *
  * Minting is destructive. The server replaces the agent's session and flushes
  * the registration the previous one was holding; the switch reports
@@ -829,19 +883,33 @@ export function isForeignDomain(state: ExtensionState, mySipDomain?: string): bo
  * "has the phone said it has none".
  *
  * That is why nothing hangs off the page's own lifecycle. Signing in is not a
- * reason: the extension keeps provisioned credentials in `chrome.storage.session`
- * across reloads, so pressing F5 while READY found a phone already registered,
- * replaced its session anyway and dropped the agent to DEVICE_LOST before the
- * new hash re-registered (seen live). Neither is the hello handshake, which
- * goes out again on every tab switch.
+ * reason: the extension keeps provisioned credentials in
+ * `chrome.storage.session` across reloads, so pressing F5 while READY found a
+ * phone already registered, replaced its session anyway and dropped the agent
+ * to DEVICE_LOST before the new hash re-registered (seen live). Neither is
+ * the hello handshake, which goes out again on every tab switch; the page
+ * does not ask for a phone session at sign-in.
  *
- * So it mints on exactly two things: a `state` that says the phone holds
- * nothing usable, and the agent asking. The last condition acted on is
- * remembered, so a phone that ignores a provision and keeps reporting the
- * same thing is asked once, not forever — and the last state is kept, so a
- * state that arrived before this agent's own extension was known (the content
- * script posts its state as soon as it attaches; presence loads async) is
- * judged again when it is.
+ * So it mints on a `state` that says the phone holds nothing usable (NONE, a
+ * manual account, another extension's credential, a credential from another
+ * deployment) and when the agent asks. A provisioned credential at this
+ * agent's own extension and SIP domain that the server refused
+ * (`registrationFailure: "CREDENTIAL_REJECTED"`) is first checked with
+ * `GET /agent/sip-session`: 404 means the server holds no live session (it
+ * was dropped, revoked or expired) and the page mints one; 200 means another
+ * browser holds a live session, or something a new session would not cure, so
+ * the page leaves the decision to the agent and the chip's Retry still
+ * provisions; 401 already ran the page's session-expired handling in
+ * `request()`; any other failure does nothing. After one automatic provision
+ * the page makes no second automatic one until the phone reports
+ * `registration: "REGISTERED"` for this account, so repeated rejections never
+ * loop. The agent's Retry is never limited by that and never sends the read.
+ *
+ * The last condition acted on is remembered, so a phone that ignores a
+ * provision and keeps reporting the same thing is asked once, not forever —
+ * and the last state is kept, so a state that arrived before this agent's own
+ * extension was known (the content script posts its state as soon as it
+ * attaches; presence loads async) is judged again when it is.
  */
 function usePhoneProvisioning(
   enabled: boolean,
@@ -852,9 +920,19 @@ function usePhoneProvisioning(
   isDeprovisioned: { readonly current: boolean },
 ): Pick<PhoneBridge, 'reprovision' | 'provisionErrorCode'> {
   const [provisionErrorCode, setProvisionErrorCode] = useState<ErrorCode | null>(null)
+  // Whether this page still has a phone; a read finishing after the page was
+  // disabled must judge the value now, not the one captured when it started.
+  const isEnabled = useRef(enabled)
+  isEnabled.current = enabled
+  // A mint POST is in flight. A read deliberately does not hold this, so the
+  // agent's Retry can still mint while a read is outstanding.
   const inFlight = useRef(false)
-  /** The last condition a mint was fired for, so the same one fires once. */
+  /** The last condition a mint or read was fired for, so the same one fires once. */
   const lastTrigger = useRef<string | null>(null)
+  // Bumped whenever the occasion that started a read is no longer current:
+  // the trigger changed, the page was disabled, or the agent pressed Retry.
+  // A read only acts when the occasion it started for is still current.
+  const readOccasion = useRef(0)
   // A CONFLICT means no extension is bound to this account. No amount of
   // retrying binds one, so the refusal stands until something changes.
   const isRefused = useRef(false)
@@ -862,6 +940,10 @@ function usePhoneProvisioning(
   // our own credential (our account at our domain). After that, a credential
   // from another deployment is a takeover, not a stale leftover.
   const hasHeldOurs = useRef(false)
+  // One automatic recovery per rejection loop: after a read found no live
+  // session and the page minted, it makes no second automatic mint until the
+  // phone reports REGISTERED for this account. The agent's Retry ignores it.
+  const hasAutoProvisioned = useRef(false)
 
   const mint = useCallback(async () => {
     if (!enabled || inFlight.current || isRefused.current || isDeprovisioned.current) return
@@ -885,17 +967,58 @@ function usePhoneProvisioning(
     }
   }, [enabled, provision, isDeprovisioned])
 
+  /**
+   * A rejected own credential: ask the server whether it holds a live session
+   * before minting. A 404 is "none", so the page replaces it once. A 200 means
+   * another browser holds the phone (or a new session would not cure it), so
+   * nothing happens here and the agent's Retry decides. A 401 already told
+   * `request()` the web session ended; any other failure decides nothing.
+   *
+   * The read does not hold `inFlight`, so the agent's Retry mints at once
+   * while it is outstanding; the Retry bumps `readOccasion`, and a late 404
+   * then acts only if the occasion it started for is still the current one
+   * (and the page is still enabled and provisioned for this phone).
+   */
+  const recoverRejected = useCallback(async (occasion: number) => {
+    if (!enabled || inFlight.current || isRefused.current || isDeprovisioned.current) return
+    let hasNoLiveSession = false
+    try {
+      await agentApi.getSipSession()
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) hasNoLiveSession = true
+    }
+    if (
+      !hasNoLiveSession ||
+      occasion !== readOccasion.current ||
+      !isEnabled.current ||
+      hasAutoProvisioned.current ||
+      isRefused.current ||
+      isDeprovisioned.current
+    ) {
+      return
+    }
+    hasAutoProvisioned.current = true
+    await mint()
+  }, [enabled, isDeprovisioned, mint])
+
   useEffect(() => {
     if (!enabled) {
       // Signing out clears the refusal with everything else it clears.
       lastTrigger.current = null
       isRefused.current = false
       hasHeldOurs.current = false
+      hasAutoProvisioned.current = false
+      readOccasion.current += 1
       setProvisionErrorCode(null)
       return
     }
 
     if (!state) return
+    // The phone registered for this account: the next rejection is a new
+    // occasion, and one automatic recovery is allowed again.
+    if (state.registration === 'REGISTERED' && myExtension && state.account === myExtension) {
+      hasAutoProvisioned.current = false
+    }
     if (
       state.credentialSource === 'PROVISIONED' &&
       myExtension &&
@@ -910,17 +1033,27 @@ function usePhoneProvisioning(
     if (!trigger) {
       // The phone is holding something usable. Whatever was wrong before has
       // been answered, so the next time it goes wrong is a new occasion.
-      lastTrigger.current = null
+      if (lastTrigger.current !== null) {
+        lastTrigger.current = null
+        readOccasion.current += 1
+      }
       return
     }
     if (trigger === lastTrigger.current) return
     lastTrigger.current = trigger
-    void mint()
-  }, [enabled, state, myExtension, mySipDomain, mint])
+    readOccasion.current += 1
+    const occasion = readOccasion.current
+    if (trigger.startsWith('REJECTED:')) {
+      void recoverRejected(occasion)
+    } else {
+      void mint()
+    }
+  }, [enabled, state, myExtension, mySipDomain, mint, recoverRejected])
 
   const reprovision = useCallback(() => {
     isRefused.current = false
     lastTrigger.current = null
+    readOccasion.current += 1
     void mint()
   }, [mint])
 

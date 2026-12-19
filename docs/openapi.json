@@ -638,6 +638,56 @@
       }
     },
     "/agent/sip-session": {
+      "get": {
+        "operationId": "getAgentSipSession",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Whether the server holds a live phone session for this agent",
+        "description": "Requires the AGENT role and an agent profile; a supervisor or administrator without one receives 403. Answers 200 with the extension and expiry of the agent's live phone session, and never carries its a1Hash or any other secret.\n\n404 NOT_FOUND when the agent holds no live phone session: none was issued, it was revoked, it has expired (an expired row counts as none, before the sweeper has removed it), or this deployment issues no phone credentials. A live session is one whose expiry is still in the future, by the same rule the switch's directory uses.",
+        "security": [
+          {
+            "cookieSession": [
+              "agent:read"
+            ]
+          },
+          {
+            "apiKeyBearer": [
+              "agent:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agent's live phone session, with no credential in it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SipSessionInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
       "post": {
         "operationId": "createAgentSipSession",
         "tags": [
@@ -9836,6 +9886,25 @@
           "enteredAt",
           "isDeviceRegistered",
           "deviceAccount"
+        ]
+      },
+      "SipSessionInfo": {
+        "type": "object",
+        "description": "What the server knows about an agent's live phone session, without the credential: the extension it is for and when it stops being accepted. It never carries a1Hash or any other secret.",
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The extension number the session is for."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session stops being accepted. A row past this instant counts as no session, whether or not the sweeper has removed it."
+          }
+        },
+        "required": [
+          "account",
+          "expiresAt"
         ]
       },
       "SipSession": {

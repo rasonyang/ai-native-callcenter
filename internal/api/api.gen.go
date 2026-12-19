@@ -3281,6 +3281,15 @@ type SIPSession struct {
 	WssURL string `json:"wssUrl"`
 }
 
+// SIPSessionInfo What the server knows about an agent's live phone session, without the credential: the extension it is for and when it stops being accepted. It never carries a1Hash or any other secret.
+type SIPSessionInfo struct {
+	// Account The extension number the session is for.
+	Account string `json:"account"`
+
+	// ExpiresAt When the session stops being accepted. A row past this instant counts as no session, whether or not the sweeper has removed it.
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 // Speaker Who said a line. CUSTOMER is the person who called, whichever leg carries them; BOT is the AI; HUMAN_AGENT is a logged-in agent answering after a transfer.
 type Speaker string
 
@@ -4318,6 +4327,9 @@ type ServerInterface interface {
 	// DeleteAgentSIPSession Revoke the phone credentials and flush the registration
 	// (DELETE /agent/sip-session)
 	DeleteAgentSIPSession(w http.ResponseWriter, r *http.Request)
+	// GetAgentSIPSession Whether the server holds a live phone session for this agent
+	// (GET /agent/sip-session)
+	GetAgentSIPSession(w http.ResponseWriter, r *http.Request)
 	// CreateAgentSIPSession Issue the phone credentials for this agent
 	// (POST /agent/sip-session)
 	CreateAgentSIPSession(w http.ResponseWriter, r *http.Request)
@@ -4693,6 +4705,12 @@ func (_ Unimplemented) AgentReady(w http.ResponseWriter, r *http.Request) {
 // DeleteAgentSIPSession Revoke the phone credentials and flush the registration
 // (DELETE /agent/sip-session)
 func (_ Unimplemented) DeleteAgentSIPSession(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAgentSIPSession Whether the server holds a live phone session for this agent
+// (GET /agent/sip-session)
+func (_ Unimplemented) GetAgentSIPSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5452,6 +5470,20 @@ func (siw *ServerInterfaceWrapper) DeleteAgentSIPSession(w http.ResponseWriter, 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.DeleteAgentSIPSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAgentSIPSession operation middleware
+func (siw *ServerInterfaceWrapper) GetAgentSIPSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAgentSIPSession(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9440,6 +9472,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/agent/sip-session", wrapper.DeleteAgentSIPSession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/agent/sip-session", wrapper.GetAgentSIPSession)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/agent/sip-session", wrapper.CreateAgentSIPSession)
