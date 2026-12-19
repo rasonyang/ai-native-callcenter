@@ -164,6 +164,14 @@
         container's address instead of ext-rtp-ip.
     -->
     <param name="local-network-acl" value="aicc_sip_local"/>
+    <!-- aicc: which ICE candidates of a phone the switch may send media to.
+         Unset, sofia uses wan.auto, which refuses private addresses: a browser
+         phone that offers only host candidates (no STUN server, or one it
+         cannot reach) is hung up with INCOMPATIBLE_DESTINATION right after its
+         200 OK, even on the switch's own LAN. Behind NAT the switch starts from
+         the private candidate and moves to the address the phone's
+         connectivity checks arrive from. -->
+    <param name="apply-candidate-acl" value="any_v4.auto"/>
     <!--<param name="apply-register-acl" value="domains"/>-->
     <!--<param name="dtmf-type" value="info"/>-->
 

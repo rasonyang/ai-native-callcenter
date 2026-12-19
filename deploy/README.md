@@ -1081,6 +1081,14 @@ hand instead of pulling it.
 - **A softphone registers but hears nothing.** Same cause in the other
   direction: the switch's media does not reach the phone, or the phone drops
   it. Check the same things as above.
+- **A browser phone answers and the call ends at once with
+  `INCOMPATIBLE_DESTINATION`.** If the switch logs `NO candidate ACL defined,
+  Defaulting to wan.auto` and then `no suitable candidates found`, its internal
+  profile has no `apply-candidate-acl` and refuses the phone's private
+  addresses. The phone then works only while it can reach a STUN server.
+  Upgrade the switch image, or on a switch with a configuration of its own add
+  `<param name="apply-candidate-acl" value="any_v4.auto"/>` to
+  `conf/sip_profiles/internal.xml` and restart the switch.
 - **`… API_KEY is not set` in the logs.** The key is not in the container's
   environment. Put it in `deploy/.env` and run `docker compose up -d`
   (`restart` is not enough).
