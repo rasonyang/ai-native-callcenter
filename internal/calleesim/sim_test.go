@@ -822,7 +822,7 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 	}) {
 		t.Fatalf("frames = %d counted after a 5 s drain, want at least %d of the %d sent", rec.Downlink.Frames, want, framesSent)
 	}
-	var silent, loud int
+	var loud int
 	var lastSilentStart, firstLoudStart = -1, -1
 	for _, b := range rec.Downlink.Energy {
 		if b.PeakRMS > silenceRMS {
@@ -831,7 +831,6 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 				firstLoudStart = b.StartMs
 			}
 		} else {
-			silent++
 			lastSilentStart = b.StartMs
 		}
 	}
@@ -861,11 +860,11 @@ func TestAudioBeforeTheAnswerDoesNotCountAsFirstAudio(t *testing.T) {
 		rec = only(t, sim.Report())
 		return rec.Downlink.Frames >= sent
 	})
-	if rec.Final != nil {
-		t.Fatalf("the simulator needed longer than the 3 s before the answer to count %d early frames: it counted %d of %d", sent, rec.Downlink.Frames, sent)
-	}
 	if !counted {
 		t.Fatalf("the simulator counted %d of the %d early frames after a 5 s wait", rec.Downlink.Frames, sent)
+	}
+	if rec.Final != nil {
+		t.Fatalf("the simulator needed longer than the 3 s before the answer to count %d early frames: it counted %d of %d", sent, rec.Downlink.Frames, sent)
 	}
 	uac.waitFinal()
 	rec = only(t, sim.Report())

@@ -83,7 +83,9 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 	uac.waitFinal()
 	uac.ack()
 
-	// Wait until the burst has been heard and 20 quiet frames followed it.
+	// Wait until at least 20 loud frames were heard and 20 quiet frames
+	// followed the last loud one. Requiring the loud count here keeps a 1 s
+	// feed() hold mid-burst from ending the wait early on its silence padding.
 	var loud, quietTail int
 	count := func() {
 		loud, quietTail = 0, 0
@@ -98,9 +100,9 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 	}
 	if !within(5*time.Second, func() bool {
 		count()
-		return loud >= 1 && quietTail >= 20
+		return loud >= 20 && quietTail >= 20
 	}) {
-		t.Fatalf("loud frames = %d, quiet tail = %d after a 5 s drain, want at least 1 loud frame and 20 quiet frames after it", loud, quietTail)
+		t.Fatalf("loud frames = %d, quiet tail = %d after a 5 s drain, want at least 20 loud frames and 20 quiet frames after the last loud one", loud, quietTail)
 	}
 	rec := only(t, sim.Report())
 	if rec.UplinkStartedAfterInviteMs == nil {
@@ -116,7 +118,7 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 	count()
 	// 1500 ms of tone is 75 frames; feed() decides each from the clock, so a
 	// tick the runtime dropped is a frame never sent, but it never sends more
-	// than one frame per tick. The two extra frames cover the edges.
+	// than one frame per tick. The two extra frames above 75 cover the edges.
 	if loud > 1500/20+2 {
 		t.Errorf("loud frames = %d, want at most %d for a 1500 ms burst", loud, 1500/20+2)
 	}

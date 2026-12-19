@@ -322,9 +322,10 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	return sent, toneSent
 }
 
-// within polls cond every 5 ms until it holds or d has passed, and says
-// whether it held. A test that needs to report what it saw on a timeout uses
-// it directly; eventually is the common case.
+// within polls cond every 5 ms until it holds or d has passed, checks it once
+// more after the deadline, and says whether it held. A test that needs to
+// report what it saw on a timeout uses it directly; eventually is the common
+// case.
 func within(d time.Duration, cond func() bool) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
@@ -333,7 +334,7 @@ func within(d time.Duration, cond func() bool) bool {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	return false
+	return cond()
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
