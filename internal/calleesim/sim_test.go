@@ -799,7 +799,7 @@ func TestFirstAudioIsMeasuredAgainstAKnownSilentLeadIn(t *testing.T) {
 	defer cancel()
 	// Sent on the test's goroutine: remoteRTP fails the test, which only the
 	// test's own goroutine may do, and the send is awaited at once anyway.
-	framesSent := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
+	framesSent, _ := uac.sendDownlink(ctx, remoteRTP(t, final), lead, 600*time.Millisecond)
 	var rec DialogRecord
 	eventually(t, "the first audible frame", func() bool {
 		rec = only(t, sim.Report())
@@ -1025,22 +1025,30 @@ func TestWAVUplinkPlaysOnceThenGoesQuiet(t *testing.T) {
 	if rec := only(t, sim.Report()); rec.UplinkFirstFrameSentAfterInviteMs == nil {
 		t.Error("the WAV was heard, but the record does not say when its first frame was sent")
 	}
-	time.Sleep(600 * time.Millisecond)
-	frames := uac.uplinkFrames()
-	loud, quietTail := 0, 0
-	for i, f := range frames {
-		if f.rms > silenceRMS {
-			loud++
-			quietTail = 0
-		} else if i > 0 {
-			quietTail++
+	// The WAV is 300 ms of a 1 kHz tone: fifteen frames. Wait for twenty quiet
+	// frames after the last loud one (about what a 600 ms sleep showed on an
+	// idle machine) before judging the file's shape, so a loaded sender is not
+	// mistaken for a file that played twice.
+	var loud, quietTail int
+	count := func() {
+		loud, quietTail = 0, 0
+		for i, f := range uac.uplinkFrames() {
+			if f.rms > silenceRMS {
+				loud++
+				quietTail = 0
+			} else if i > 0 {
+				quietTail++
+			}
 		}
+	}
+	if !within(5*time.Second, func() bool {
+		count()
+		return quietTail >= 20
+	}) {
+		t.Fatalf("only %d quiet frames after the file ended, want at least 20 (loud frames = %d)", quietTail, loud)
 	}
 	if loud < 10 || loud > 17 {
 		t.Errorf("loud frames = %d, want about the 15 the file holds", loud)
-	}
-	if quietTail < 5 {
-		t.Errorf("only %d quiet frames after the file ended", quietTail)
 	}
 }
 

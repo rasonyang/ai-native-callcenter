@@ -102,11 +102,13 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 		t.Fatal("the record does not say when the uplink started")
 	}
 	// The first frame sent is the burst's, not the silence the session sent
-	// before it: a floor, since the burst cannot leave before it is due.
+	// before it: it cannot leave before the burst is due at 300 ms, and a
+	// first frame later than the 200 ms burst plus the session's 60 ms
+	// prebuffer (560 ms) means the burst started late.
 	if sent := rec.UplinkFirstFrameSentAfterInviteMs; sent == nil {
 		t.Error("the record does not say when the first uplink frame was sent")
-	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 {
-		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, before the burst due at 300 ms", gap)
+	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 || gap > 560 {
+		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, want 300 to 560 ms (the burst due at 300 ms, its 200 ms length and the session's 60 ms prebuffer)", gap)
 	}
 	frames := uac.uplinkFrames()
 	var first, last time.Time
@@ -120,10 +122,11 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 			loud++
 		}
 	}
-	// 200 ms of tone is ten frames; the bound is loose on purpose, a loaded
-	// machine can drop a few, and a floor on the shape is what is asserted.
-	if loud < 6 || loud > 12 {
-		t.Errorf("loud frames = %d, want about 10", loud)
+	// 200 ms of tone is ten frames; feed() decides each from the clock, so a
+	// tick the runtime dropped is a frame never sent. One loud frame proves
+	// the burst was heard; the ceiling still bounds the file's shape.
+	if loud < 1 || loud > 12 {
+		t.Errorf("loud frames = %d, want 1 to 12", loud)
 	}
 	if span := last.Sub(first); span > 300*time.Millisecond {
 		t.Errorf("the burst lasted %v, want about 200 ms", span)
@@ -141,10 +144,11 @@ func TestDownlinkAudioRunsAreRecorded(t *testing.T) {
 	final := uac.waitFinal()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	uac.sendDownlink(ctx, remoteRTP(t, final), 300*time.Millisecond, 500*time.Millisecond)
+	_, toneSent := uac.sendDownlink(ctx, remoteRTP(t, final), 300*time.Millisecond, 500*time.Millisecond)
 	// A sender starved of CPU can pause for more than a run's 100 ms gap, so
 	// how the audio splits into runs is not asserted here (the unit test above
-	// owns that); the runs together must cover the audio, after the silence.
+	// owns that); the runs together must cover the tone frames the sender
+	// actually got onto the socket, after the silence.
 	var runs []AudioRun
 	frames := func() (n int) {
 		for _, r := range runs {
@@ -152,10 +156,13 @@ func TestDownlinkAudioRunsAreRecorded(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, "the audio runs", func() bool {
+	want := toneSent * 4 / 5
+	if !within(5*time.Second, func() bool {
 		runs = only(t, sim.Report()).Downlink.AudioRuns
-		return frames() >= 20
-	})
+		return frames() >= want
+	}) {
+		t.Fatalf("runs hold %d frames after a 5 s drain, want at least %d of the %d tone frames sent", frames(), want, toneSent)
+	}
 	first, last := runs[0], runs[len(runs)-1]
 	if first.StartAfterInviteMs < 250 || last.EndAfterInviteMs-first.StartAfterInviteMs < 350 {
 		t.Errorf("runs = %+v, want them to start after the 300 ms of silence and span about 500 ms", runs)

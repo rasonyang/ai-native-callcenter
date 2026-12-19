@@ -279,11 +279,11 @@ func remoteRTP(t *testing.T, r uacResponse) *net.UDPAddr {
 
 // sendDownlink plays the caller's audio: silent frames for lead, then a tone
 // for toneFor. It returns when the last frame is sent or ctx ends, with the
-// number of frames the socket accepted: under load the pacing lags, so a
-// receiver-side check measures against what was sent, not what the durations
-// asked for. A frame whose write failed is not counted; its sequence number
-// is still used, as a lost packet's would be.
-func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent int) {
+// number of frames the socket accepted and how many of them were tone: under
+// load the pacing lags, so a receiver-side check measures against what was
+// sent, not what the durations asked for. A frame whose write failed is not
+// counted; its sequence number is still used, as a lost packet's would be.
+func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent, toneSent int) {
 	tone := newToneSource(media.LawMu, 440)
 	silence := media.SilenceFrame(media.LawMu)
 	packet := make([]byte, 12+media.FrameSamples)
@@ -296,11 +296,13 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	for now := range ticker.C {
 		elapsed := now.Sub(start)
 		if elapsed >= lead+toneFor || ctx.Err() != nil {
-			return sent
+			return sent, toneSent
 		}
 		frame := silence
+		loud := false
 		if elapsed >= lead {
 			frame = tone.next()
+			loud = true
 		}
 		packet[2], packet[3] = byte(seq>>8), byte(seq)
 		packet[4], packet[5], packet[6], packet[7] = byte(ts>>24), byte(ts>>16), byte(ts>>8), byte(ts)
@@ -308,11 +310,14 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 		copy(packet[12:], frame)
 		if _, err := u.rtp.WriteToUDP(packet, remote); err == nil {
 			sent++
+			if loud {
+				toneSent++
+			}
 		}
 		seq++
 		ts += media.FrameSamples
 	}
-	return sent
+	return sent, toneSent
 }
 
 // within polls cond every 5 ms until it holds or d has passed, and says
