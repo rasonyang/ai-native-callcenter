@@ -97,7 +97,7 @@ extension number, `a1Hash` the digest hash it authenticates with, and
 | Type | Fields |
 |---|---|
 | `hello` | `nonce`, `extensionVersion`, `protocolVersion`, `extensionId` (optional) |
-| `state` | `registration`, `account`, `sipDomain`, `credentialSource`, `microphone`, `error`, `provisionStatus` (optional) |
+| `state` | `registration`, `account`, `sipDomain`, `credentialSource`, `microphone`, `error`, `provisionStatus` (optional), `registrationFailure` (optional), `sipStatus` (optional) |
 
 `nonce` is echoed from the `hello` that asked, so a page with more than one
 outstanding question can tell the answers apart.
@@ -122,6 +122,8 @@ letters in `a`-`p`.
 | `microphone` | `UNKNOWN` \| `GRANTED` \| `DENIED` |
 | `error` | `null` \| `REGISTRATION_FAILED` \| `WSS_LOST` \| `MIC_UNAVAILABLE` \| `MEDIA_FAILED` |
 | `provisionStatus` | `ACTIVE` \| `OVERRIDDEN` \| `NONE` (optional) |
+| `registrationFailure` | `null` \| `CREDENTIAL_REJECTED` \| `SERVER_REFUSED` \| `NOT_SENT` (optional) |
+| `sipStatus` | number \| `null` (optional) |
 
 `account` and `sipDomain` are what the extension is currently registered as, so
 a page can tell a registration it provisioned from one left over from a manual
@@ -140,22 +142,86 @@ is holding. The SPA shows "Manual override in extension" and links to the
 Options page that set it, and offers no Re-provision — an override is undone
 where it was made.
 
+`registrationFailure` and `sipStatus` come from web-sip-phone 1.2.1 and later,
+and are absent on older builds. `registrationFailure` is `null` when the phone
+is not reporting a refused registration, and non-null only while `error` is
+`REGISTRATION_FAILED`:
+
+- `CREDENTIAL_REJECTED` is a final 401/403/407 on a REGISTER that carried the
+  phone's credential. It is the one cause that may mean a new credential is
+  needed.
+- `SERVER_REFUSED` is any other final refusal (a 503, another 4xx/5xx/6xx).
+  It is not a credential problem; a new credential would be refused the same
+  way.
+- `NOT_SENT` is no response at all: the server could not be reached.
+
+`sipStatus` is the SIP status of the rejected REGISTER, or `null` when no
+response arrived. The phone clears `registrationFailure` when it is handed a
+different credential or a REGISTER is accepted, and retries a rejected
+credential at growing intervals (30 s, 2 min, 5 min, then every 10 minutes);
+it sends `state` only when the state changed, so the same failure is reported
+once. A page reads an unknown value of either field as absent.
+
 ## 4. The sequence
 
 1. A person signs in to the SPA.
-2. The SPA calls `POST /agent/sip-session`. The platform generates a password
-   for that agent's extension, stores `md5(account:sipDomain:password)`,
-   discards the plaintext, replaces any session the agent already had and
-   flushes the registration that one was holding.
-3. The SPA posts `hello`, gets the extension's `hello` back, and posts
-   `provision` with the response of step 2.
+2. The SPA posts `hello` and reads the extension's `state`. It does not mint a
+   session at sign-in: the extension keeps provisioned credentials in
+   `chrome.storage.session` across reloads, and replacing a live session
+   flushes the registration it held, which drops a READY agent to
+   `NOT_READY`/`DEVICE_LOST` before a new credential registers. The same is
+   true of a page load and of the hello handshake, which is repeated on every
+   tab switch.
+3. When the phone's `state` says it holds nothing usable — `credentialSource:
+   NONE`, a manually configured account, a provisioned credential for another
+   extension, or one from another deployment's SIP domain — the SPA calls
+   `POST /agent/sip-session` once for that condition. The platform generates a
+   password for that agent's extension, stores
+   `md5(account:sipDomain:password)`, discards the plaintext, replaces any
+   session the agent already had and flushes the registration that one was
+   holding. It then posts `provision` with the response. The agent's Retry
+   also calls this operation whenever they ask.
 4. The extension registers over `wssUrl` and posts `state` with
-   `registration: REGISTERED` and `credentialSource: PROVISIONED`.
+   `registration: REGISTERED`, `credentialSource: PROVISIONED` and
+   `registrationFailure: null`.
 5. FreeSWITCH emits `sofia::register`. The platform sets `isDeviceRegistered`
    and `deviceAccount` for the agent, and the change reaches every subscriber
    as an `AGENT_*` event (`SseAgentPresencePayload`).
 6. The phone chip in the softphone bar shows ready, and `POST /agent/ready` is
    now something the platform will accept.
+
+### A rejected credential
+
+When the phone reports `state` with `registrationFailure:
+"CREDENTIAL_REJECTED"` for a provisioned credential at this agent's own
+extension and SIP domain, the page sends `GET /agent/sip-session`, once for
+that occasion, to learn whether the server still holds a live session for the
+agent. The read answers with the extension and expiry and never with a
+credential. What the page does with the answer:
+
+- `404 NOT_FOUND` — the server holds no live session (none was issued, it was
+  revoked or it expired; an expired row counts as none before the sweeper
+  removes it, and a deployment that issues no phone credentials answers 404
+  too). The page calls `POST /agent/sip-session` and posts `provision`, once,
+  without a click. After one automatic provision the page makes no second
+  automatic one until the phone reports `registration: "REGISTERED"` for this
+  account, so repeated rejections do not loop.
+- `200` — the server still holds a live session. Another browser has taken
+  the phone, or a new session would not cure what happened. The page does
+  nothing; the chip keeps its Retry, which provisions as it does today, and
+  the agent decides.
+- `401` — nothing here: the page's existing handling of an ended web session
+  applies.
+- Any other failure of the read — nothing.
+
+An older phone that sends no `registrationFailure` is not read at all for a
+failed own credential; its Retry remains the way to recover.
+
+The page never acts on `SERVER_REFUSED` or `NOT_SENT`: they are not credential
+problems, and the phone retries them itself with growing delays. A manual
+override (`provisionStatus: OVERRIDDEN`) and a signed-out page do not read or
+provision either. The agent's Retry is never limited by the one-automatic-
+provision rule and never sends the read.
 
 `DELETE /agent/sip-session` reverses it: the credentials stop being accepted,
 the registration is flushed from the switch, and the page posts `deprovision`.
@@ -175,9 +241,10 @@ agent is READY moves them to `NOT_READY` with reason `DEVICE_LOST`, because an
 agent with no phone cannot be sent a call — and the same registration coming
 back puts them straight back to READY, since `DEVICE_LOST` is the platform's
 own reason to withdraw and no reason the agent or a supervisor chose is touched. A second login for the same agent
-elsewhere issues a new session, which displaces this one — the page says "phone
-moved to another browser" rather than showing a registration that is quietly
-no longer valid.
+elsewhere issues a new session, which displaces this one — the read answers
+200, the page leaves the phone alone, and the page says "phone moved to another
+browser" with Retry rather than showing a registration that is quietly no
+longer valid.
 
 ## 5. Security properties
 
