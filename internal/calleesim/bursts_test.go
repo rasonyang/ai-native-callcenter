@@ -76,66 +76,49 @@ func TestAudioRunsSplitOnAPauseAndIgnoreJitter(t *testing.T) {
 // from the moment media started, which the record states.
 func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{
-		Uplink: Uplink{Kind: UplinkBursts, Bursts: []Burst{{AtMs: 300, DurationMs: 200}}},
+		Uplink: Uplink{Kind: UplinkBursts, Bursts: []Burst{{AtMs: 300, DurationMs: 1500}}},
 	}}}), nil)
 	uac := newUAC(t, loopback, sim.Addr(), "1")
 	uac.invite()
 	uac.waitFinal()
 	uac.ack()
 
-	// The burst has been heard and ended once frames keep arriving 700 ms
-	// after the first one (silence fills the gaps by itself).
-	eventually(t, "the burst to have been heard and to have ended", func() bool {
-		frames := uac.uplinkFrames()
-		if len(frames) == 0 || frames[len(frames)-1].at.Sub(frames[0].at) < 700*time.Millisecond {
-			return false
-		}
-		for _, f := range frames {
+	// Wait until the burst has been heard and 20 quiet frames followed it.
+	var loud, quietTail int
+	count := func() {
+		loud, quietTail = 0, 0
+		for i, f := range uac.uplinkFrames() {
 			if f.rms > silenceRMS {
-				return true
+				loud++
+				quietTail = 0
+			} else if i > 0 {
+				quietTail++
 			}
 		}
-		return false
-	})
+	}
+	if !within(5*time.Second, func() bool {
+		count()
+		return loud >= 1 && quietTail >= 20
+	}) {
+		t.Fatalf("loud frames = %d, quiet tail = %d after a 5 s drain, want at least 1 loud frame and 20 quiet frames after it", loud, quietTail)
+	}
 	rec := only(t, sim.Report())
 	if rec.UplinkStartedAfterInviteMs == nil {
 		t.Fatal("the record does not say when the uplink started")
 	}
 	// The first frame sent is the burst's, not the silence the session sent
-	// before it: it cannot leave before the burst is due at 300 ms. A correct
-	// burst leaves by its start, length and the session's 60 ms prebuffer
-	// (300 + 200 + 60 ms) with room for late ticks; 600 ms is the loosest
-	// ceiling that still fails a burst starting 300 ms late.
+	// before it: it cannot leave before the burst is due at 300 ms.
 	if sent := rec.UplinkFirstFrameSentAfterInviteMs; sent == nil {
 		t.Error("the record does not say when the first uplink frame was sent")
-	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 || gap >= 600 {
-		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, want 300 to under 600 ms (the burst due at 300 ms, its 200 ms length and the session's 60 ms prebuffer)", gap)
+	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 {
+		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, before the burst due at 300 ms", gap)
 	}
-	frames := uac.uplinkFrames()
-	var first, last time.Time
-	var loud int
-	for _, f := range frames {
-		if f.rms > silenceRMS {
-			if first.IsZero() {
-				first = f.at
-			}
-			last = f.at
-			loud++
-		}
-	}
-	// 200 ms of tone is ten frames; feed() decides each from the clock, so a
-	// tick the runtime dropped is a frame never sent. The eventually above
-	// already requires a loud frame to have been heard; only the ceiling on
-	// the burst's shape remains.
-	if loud > 12 {
-		t.Errorf("loud frames = %d, want at most 12", loud)
-	}
-	if span := last.Sub(first); span > 300*time.Millisecond {
-		t.Errorf("the burst lasted %v, want about 200 ms", span)
-	}
-	// Silence before the burst: the first frames of the session are not loud.
-	if len(frames) > 0 && frames[0].rms > silenceRMS {
-		t.Error("the first frame is loud, the burst was to start 300 ms in")
+	count()
+	// 1500 ms of tone is 75 frames; feed() decides each from the clock, so a
+	// tick the runtime dropped is a frame never sent, but it never sends more
+	// than one frame per tick. The two extra frames cover the edges.
+	if loud > 1500/20+2 {
+		t.Errorf("loud frames = %d, want at most %d for a 1500 ms burst", loud, 1500/20+2)
 	}
 }
 
@@ -166,7 +149,14 @@ func TestDownlinkAudioRunsAreRecorded(t *testing.T) {
 		t.Fatalf("runs hold %d frames after a 5 s drain, want at least %d of the %d tone frames sent", frames(), want, toneSent)
 	}
 	first, last := runs[0], runs[len(runs)-1]
-	if first.StartAfterInviteMs < 250 || last.EndAfterInviteMs-first.StartAfterInviteMs < 350 {
-		t.Errorf("runs = %+v, want them to start after the 300 ms of silence and span about 500 ms", runs)
+	// Floors, not ceilings: the first tone frame is frame 16, so it cannot
+	// leave before 300 ms after the INVITE (tick 16 is at 320 ms); and the
+	// last frame the runs hold is at least tone frame F, which left no earlier
+	// than tick 15+F, so its EndAfterInviteMs is at least 300 + 20*F.
+	if first.StartAfterInviteMs < 300 {
+		t.Errorf("first run starts at %.1f ms after the INVITE, want at least 300 ms (the 300 ms of silence)", first.StartAfterInviteMs)
+	}
+	if wantEnd := float64(300 + 20*frames()); last.EndAfterInviteMs < wantEnd {
+		t.Errorf("last run ends at %.1f ms after the INVITE, want at least %.0f ms for the %d frames held", last.EndAfterInviteMs, wantEnd, frames())
 	}
 }

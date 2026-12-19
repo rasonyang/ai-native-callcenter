@@ -138,12 +138,16 @@ type Downlink struct {
 	// the INVITE.
 	Energy []EnergyBucket `json:"energy"`
 	// FirstAudioAfterAnswerMs runs from the 200 OK to the first frame above
-	// silence that arrived after it; absent when there was none.
+	// silence handled after it; absent when there was none. Its stamp is
+	// taken when the simulator handles the frame, which on a starved simulator
+	// is later than the frame's arrival.
 	FirstAudioAfterAnswerMs *float64 `json:"firstAudioAfterAnswerMs,omitempty"`
 	// AudioRuns are the stretches of frames above silence, in order, on the
 	// monotonic clock counted from the INVITE: a run goes on while the next
-	// such frame arrives within audioRunGapMs of the last one. One continuous
-	// line of speech is one run.
+	// such frame is handled within audioRunGapMs of the last one. One
+	// continuous line of speech is one run. The stamps are taken when the
+	// simulator handles each frame; on a starved simulator a frame is handled
+	// later than it arrived.
 	AudioRuns []AudioRun `json:"audioRuns"`
 }
 
@@ -154,9 +158,10 @@ const audioRunGapMs = 100
 
 // AudioRun is one stretch of audio above silence.
 type AudioRun struct {
-	// StartAfterInviteMs is when the run's first frame arrived and
-	// EndAfterInviteMs when its last did, both on the simulator's monotonic
-	// clock counted from the INVITE.
+	// StartAfterInviteMs is when the run's first frame was handled and
+	// EndAfterInviteMs when its last was, both stamped when the simulator
+	// handles the frame, on its monotonic clock counted from the INVITE; on a
+	// starved simulator that is later than the frame arrived.
 	StartAfterInviteMs float64 `json:"startAfterInviteMs"`
 	EndAfterInviteMs   float64 `json:"endAfterInviteMs"`
 	Frames             int     `json:"frames"`
@@ -220,8 +225,8 @@ func (d *Downlink) addFrame(sinceInvite time.Duration, rms float64) {
 	}
 }
 
-// addAudio folds one frame above silence, which arrived at afterInviteMs, into
-// the runs.
+// addAudio folds one frame above silence, which was handled at afterInviteMs,
+// into the runs.
 func (d *Downlink) addAudio(afterInviteMs float64) {
 	if n := len(d.AudioRuns); n > 0 && afterInviteMs-d.AudioRuns[n-1].EndAfterInviteMs <= audioRunGapMs {
 		d.AudioRuns[n-1].EndAfterInviteMs = afterInviteMs

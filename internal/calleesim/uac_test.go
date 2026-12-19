@@ -277,12 +277,13 @@ func remoteRTP(t *testing.T, r uacResponse) *net.UDPAddr {
 	return addr
 }
 
-// sendDownlink plays the caller's audio: silent frames for lead, then a tone
-// for toneFor. It returns when the last frame is sent or ctx ends, with the
-// number of frames the socket accepted and how many of them were tone: under
-// load the pacing lags, so a receiver-side check measures against what was
-// sent, not what the durations asked for. A frame whose write failed is not
-// counted; its sequence number is still used, as a lost packet's would be.
+// sendDownlink plays the caller's audio: lead/20 ms silent frames, then
+// toneFor/20 ms tone frames, one per tick it receives. Frame number n leaves
+// no earlier than n*20 ms after the call began: time.Ticker never fires early,
+// and a late tick delays a frame without losing one. It returns after the last
+// frame or when ctx ends, with the number of frames the socket accepted and
+// how many of them were tone. A frame whose write failed is not counted; its
+// sequence number is still used, as a lost packet's would be.
 func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent, toneSent int) {
 	tone := newToneSource(media.LawMu, 440)
 	silence := media.SilenceFrame(media.LawMu)
@@ -292,17 +293,18 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	var ts uint32 = 16000
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	start := time.Now()
-	for now := range ticker.C {
-		elapsed := now.Sub(start)
-		if elapsed >= lead+toneFor || ctx.Err() != nil {
+	silentFrames := int(lead / (20 * time.Millisecond))
+	toneFrames := int(toneFor / (20 * time.Millisecond))
+	for n := 1; n <= silentFrames+toneFrames; n++ {
+		select {
+		case <-ctx.Done():
 			return sent, toneSent
+		case <-ticker.C:
 		}
 		frame := silence
-		loud := false
-		if elapsed >= lead {
+		loud := n > silentFrames
+		if loud {
 			frame = tone.next()
-			loud = true
 		}
 		packet[2], packet[3] = byte(seq>>8), byte(seq)
 		packet[4], packet[5], packet[6], packet[7] = byte(ts>>24), byte(ts>>16), byte(ts>>8), byte(ts)
