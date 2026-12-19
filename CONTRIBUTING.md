@@ -25,10 +25,15 @@ account that opens it answers for every line and every claim in it.
   there. A pull request that picks the option itself is closed unread, however
   good the code is. The same holds for a step the issue puts before the code,
   such as posting numbers or a design note.
-- **Do not close the issue from the pull request.** Write `Part of #123` or
-  `For #123`, never `Fixes`, `Closes` or `Resolves`. An issue closes when its
-  acceptance is met, and that often includes a live call or a run on a real
-  deployment that only the maintainer can make.
+- **A pull request closes its issue.** Write `Closes #123` in the description,
+  so the issue closes when the pull request merges. The issue's acceptance is
+  therefore the pull request's: the description shows each check the issue
+  lists as met, or names it under what was not verified. A check only the
+  maintainer can make, such as a live call or a run on a real deployment, is
+  made before the merge. If part of the issue cannot be done in this pull
+  request, say which part and why under its own heading. The maintainer moves
+  it to a new issue; the old one still closes at the merge and does not stay
+  open for what is left.
 - **"Verified" means a command and its output.** Every claim that something was
   run names the exact command and pastes the relevant output, or links the CI
   job that shows it: `go test -race ./internal/x/` with its `ok` line, `make
