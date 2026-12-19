@@ -83,6 +83,7 @@ OPS = {
     "agentReady":               (["agent:act"], A, True),
     "agentNotReady":            (["agent:act"], A, True),
     "agentWrapUp":              (["agent:act"], A, True),
+    "getAgentSipSession":       (["agent:read"], A, True),
     "createAgentSipSession":     (["agent:act"], A, True),
     "deleteAgentSipSession":     (["agent:act"], A, True),
     "forceLogoutAgent":         (["agent:manage"], S, True),
