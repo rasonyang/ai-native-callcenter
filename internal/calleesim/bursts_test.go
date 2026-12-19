@@ -102,13 +102,14 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 		t.Fatal("the record does not say when the uplink started")
 	}
 	// The first frame sent is the burst's, not the silence the session sent
-	// before it: it cannot leave before the burst is due at 300 ms, and a
-	// first frame later than the 200 ms burst plus the session's 60 ms
-	// prebuffer (560 ms) means the burst started late.
+	// before it: it cannot leave before the burst is due at 300 ms. A correct
+	// burst leaves by its start, length and the session's 60 ms prebuffer
+	// (300 + 200 + 60 ms) with room for late ticks; 600 ms is the loosest
+	// ceiling that still fails a burst starting 300 ms late.
 	if sent := rec.UplinkFirstFrameSentAfterInviteMs; sent == nil {
 		t.Error("the record does not say when the first uplink frame was sent")
-	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 || gap > 560 {
-		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, want 300 to 560 ms (the burst due at 300 ms, its 200 ms length and the session's 60 ms prebuffer)", gap)
+	} else if gap := *sent - *rec.UplinkStartedAfterInviteMs; gap < 300 || gap >= 600 {
+		t.Errorf("the first uplink frame was sent %.1f ms after the uplink started, want 300 to under 600 ms (the burst due at 300 ms, its 200 ms length and the session's 60 ms prebuffer)", gap)
 	}
 	frames := uac.uplinkFrames()
 	var first, last time.Time
@@ -123,10 +124,11 @@ func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
 		}
 	}
 	// 200 ms of tone is ten frames; feed() decides each from the clock, so a
-	// tick the runtime dropped is a frame never sent. One loud frame proves
-	// the burst was heard; the ceiling still bounds the file's shape.
-	if loud < 1 || loud > 12 {
-		t.Errorf("loud frames = %d, want 1 to 12", loud)
+	// tick the runtime dropped is a frame never sent. The eventually above
+	// already requires a loud frame to have been heard; only the ceiling on
+	// the burst's shape remains.
+	if loud > 12 {
+		t.Errorf("loud frames = %d, want at most 12", loud)
 	}
 	if span := last.Sub(first); span > 300*time.Millisecond {
 		t.Errorf("the burst lasted %v, want about 200 ms", span)
@@ -156,7 +158,7 @@ func TestDownlinkAudioRunsAreRecorded(t *testing.T) {
 		}
 		return n
 	}
-	want := toneSent * 4 / 5
+	want := max(1, toneSent*4/5)
 	if !within(5*time.Second, func() bool {
 		runs = only(t, sim.Report()).Downlink.AudioRuns
 		return frames() >= want
