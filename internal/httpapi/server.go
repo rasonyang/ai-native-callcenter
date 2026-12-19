@@ -68,12 +68,13 @@ type AgentService interface {
 }
 
 // SIPSessionService mints the credential an agent's phone registers with.
-// Nil means the deployment issues none — the operations answer 501 and 204
-// respectively, which is what a caller needs to tell "not configured" from
+// Nil means the deployment issues none — issuing answers 501, revoking 204 and
+// the read 404, which is what a caller needs to tell "not configured" from
 // "refused".
 type SIPSessionService interface {
 	Issue(ctx context.Context, agentID uuid.UUID, expiresAt time.Time) (sipsession.Issued, error)
 	Revoke(ctx context.Context, agentID uuid.UUID) error
+	Live(ctx context.Context, agentID uuid.UUID) (sipsession.LiveSession, error)
 }
 
 // TrunkReader reports the gateways the switch holds. Read-only by design: a
@@ -342,6 +343,7 @@ func (s *Server) router() chi.Router {
 					private.Post("/agent/not-ready", op.AgentNotReady)
 					private.Get("/agent/wrap-up", op.GetAgentWrapUp)
 					private.Post("/agent/wrap-up", op.AgentWrapUp)
+					private.Get("/agent/sip-session", op.GetAgentSIPSession)
 					private.Post("/agent/sip-session", op.CreateAgentSIPSession)
 					private.Delete("/agent/sip-session", op.DeleteAgentSIPSession)
 

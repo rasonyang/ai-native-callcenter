@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,8 +16,10 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/sipsession"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // fakeSIPSessions records what it was asked for and answers what a test set up.
@@ -24,10 +27,13 @@ type fakeSIPSessions struct {
 	issued    sipsession.Issued
 	issueErr  error
 	revokeErr error
+	live      sipsession.LiveSession
+	liveErr   error
 
 	issuedFor  []uuid.UUID
 	issuedTill []time.Time
 	revokedFor []uuid.UUID
+	liveFor    []uuid.UUID
 }
 
 func (f *fakeSIPSessions) Issue(_ context.Context, agentID uuid.UUID, expiresAt time.Time) (sipsession.Issued, error) {
@@ -44,6 +50,14 @@ func (f *fakeSIPSessions) Issue(_ context.Context, agentID uuid.UUID, expiresAt 
 func (f *fakeSIPSessions) Revoke(_ context.Context, agentID uuid.UUID) error {
 	f.revokedFor = append(f.revokedFor, agentID)
 	return f.revokeErr
+}
+
+func (f *fakeSIPSessions) Live(_ context.Context, agentID uuid.UUID) (sipsession.LiveSession, error) {
+	f.liveFor = append(f.liveFor, agentID)
+	if f.liveErr != nil {
+		return sipsession.LiveSession{}, f.liveErr
+	}
+	return f.live, nil
 }
 
 func phoneCredential() sipsession.Issued {
@@ -455,4 +469,219 @@ func keysOf(m map[string]any) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// getSession runs the read handler as whoever the AuthContext says.
+func getSession(t *testing.T, ac AuthContext, phones SIPSessionService) *httptest.ResponseRecorder {
+	t.Helper()
+	s := &Server{cfg: config.Config{SessionTTL: 12 * time.Hour}, sipSessions: phones}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/agent/sip-session", nil)
+	r = r.WithContext(contextWithAuth(r.Context(), ac))
+	w := httptest.NewRecorder()
+	s.GetAgentSIPSession(w, r)
+	return w
+}
+
+// The read answers the extension and expiry of a live session after one is
+// issued, and carries nothing that could authenticate a phone.
+func TestReadingALiveSessionAnswersAccountAndExpiryWithoutTheHash(t *testing.T) {
+	t.Parallel()
+	expires := time.Now().Add(90 * time.Minute).UTC().Truncate(time.Second)
+	phones := &fakeSIPSessions{live: sipsession.LiveSession{Extension: "1001", ExpiresAt: expires}}
+	ac := agentWithSession(time.Now().Add(2 * time.Hour))
+
+	w := getSession(t, ac, phones)
+	if w.Code != http.StatusOK {
+		t.Fatalf("http = %d: %s", w.Code, w.Body)
+	}
+	if len(phones.liveFor) != 1 || phones.liveFor[0] != ac.AgentID {
+		t.Errorf("Live asked for %v, want the caller's own agent identity", phones.liveFor)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["account"] != "1001" {
+		t.Errorf("account = %v, want 1001", got["account"])
+	}
+	rawExpires, ok := got["expiresAt"].(string)
+	if !ok {
+		t.Fatalf("expiresAt = %v, want an RFC 3339 string", got["expiresAt"])
+	}
+	parsed, err := time.Parse(time.RFC3339, rawExpires)
+	if err != nil || !parsed.Equal(expires) {
+		t.Errorf("expiresAt = %q, want %v", rawExpires, expires)
+	}
+	if len(got) != 2 {
+		t.Errorf("the answer carries %v, want exactly account and expiresAt", keysOf(got))
+	}
+	for _, forbidden := range []string{"a1Hash", "password", "secret", "sipPassword"} {
+		if _, ok := got[forbidden]; ok {
+			t.Errorf("the answer carries a %q field", forbidden)
+		}
+	}
+	if strings.Contains(w.Body.String(), "a1Hash") {
+		t.Errorf("the answer mentions a1Hash: %s", w.Body)
+	}
+}
+
+// A session that was revoked, expired, or never issued is no session: the
+// answer is 404 NOT_FOUND.
+func TestReadingASessionAnswers404WhenNoneIsLive(t *testing.T) {
+	t.Parallel()
+	ac := agentWithSession(time.Now().Add(time.Hour))
+	sw := &logoutSwitchRecorder{}
+
+	t.Run("none issued", func(t *testing.T) {
+		t.Parallel()
+		sipStore := newMemSIPStore()
+		svc := newTestSIPService(sipStore, sw, "1001")
+		w := getSession(t, ac, svc)
+		wantReplyCode(t, w, http.StatusNotFound, CodeNotFound)
+	})
+
+	t.Run("after DELETE", func(t *testing.T) {
+		t.Parallel()
+		sipStore := newMemSIPStore()
+		svc := newTestSIPService(sipStore, sw, "1001")
+		ctx := context.Background()
+		if _, err := svc.Issue(ctx, ac.AgentID, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		if w := getSession(t, ac, svc); w.Code != http.StatusOK {
+			t.Fatalf("GET before DELETE = %d: %s", w.Code, w.Body)
+		}
+
+		s := &Server{cfg: config.Config{SessionTTL: time.Hour}, sipSessions: svc}
+		r := httptest.NewRequest(http.MethodDelete, "/api/v1/agent/sip-session", nil)
+		r = r.WithContext(contextWithAuth(r.Context(), ac))
+		del := httptest.NewRecorder()
+		s.DeleteAgentSIPSession(del, r)
+		if del.Code != http.StatusNoContent {
+			t.Fatalf("DELETE = %d: %s", del.Code, del.Body)
+		}
+		wantReplyCode(t, getSession(t, ac, svc), http.StatusNotFound, CodeNotFound)
+	})
+
+	t.Run("expired row the sweeper has not removed", func(t *testing.T) {
+		t.Parallel()
+		sipStore := newMemSIPStore()
+		svc := newTestSIPService(sipStore, sw, "1001")
+		ctx := context.Background()
+		if _, err := svc.Issue(ctx, ac.AgentID, time.Now().Add(-time.Minute)); err != nil {
+			t.Fatalf("Issue with a past expiry: %v", err)
+		}
+		if _, err := sipStore.Get(ctx, ac.AgentID); err != nil {
+			t.Fatalf("the expired row was not written: %v", err)
+		}
+		wantReplyCode(t, getSession(t, ac, svc), http.StatusNotFound, CodeNotFound)
+		if _, err := sipStore.Get(ctx, ac.AgentID); err != nil {
+			t.Errorf("the expired row is gone after a read: %v, want it still there until the sweeper runs", err)
+		}
+	})
+}
+
+// A deployment that issues no phone credentials answers the read the same as
+// one holding no session: nothing to find.
+func TestReadingASessionOnADeploymentThatIssuesNoneAnswers404(t *testing.T) {
+	t.Parallel()
+	w := getSession(t, agentWithSession(time.Now().Add(time.Hour)), nil)
+	wantReplyCode(t, w, http.StatusNotFound, CodeNotFound)
+}
+
+// A storage failure is not silently mistaken for "no session", which would
+// make the page mint a replacement over a live one.
+func TestAnUnreadableSessionIsReportedAsStorageDown(t *testing.T) {
+	t.Parallel()
+	phones := &fakeSIPSessions{liveErr: errors.New("connection refused")}
+	w := getSession(t, agentWithSession(time.Now().Add(time.Hour)), phones)
+	wantReplyCode(t, w, http.StatusServiceUnavailable, CodeStorageDown)
+}
+
+// End to end against PostgreSQL and the real router: the read follows the
+// server's state for a person and for a key acting as them, a password reset
+// ends the session, and a key without agent:read is refused.
+func TestTheSIPSessionReadFollowsTheServerStateForPeopleAndKeys(t *testing.T) {
+	sw := &logoutSwitchRecorder{}
+	var agentSvc *agents.Service
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		agentSvc = agents.NewService(st.Agents(), sw, d.Hub)
+		d.Agents = agentSvc
+		d.Catalog = catalog.NewService(st.Catalog(), nil, st.Catalog())
+		d.SIPSessions = sipsession.New(st.SIPSessions(), agentSvc, sw, sipsession.Config{
+			SIPDomain: "aicc.test",
+			WSSURL:    "wss://aicc.test:7443/",
+			Profile:   "internal",
+		}, nil, nil)
+	})
+	admin := f.seedAdmin()
+	ag := f.agent
+	ctx := context.Background()
+
+	// No session yet.
+	if got := f.do(call{method: http.MethodGet, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusNotFound || got.code != "NOT_FOUND" {
+		t.Fatalf("GET with no session = %d (%s), want 404 NOT_FOUND: %.200s", got.status, got.code, got.body)
+	}
+
+	if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusOK {
+		t.Fatalf("POST /agent/sip-session = %d: %.200s", got.status, got.body)
+	}
+	cookieGet := f.do(call{method: http.MethodGet, path: "/agent/sip-session", cookie: ag.cookie})
+	if cookieGet.status != http.StatusOK {
+		t.Fatalf("GET after issuing = %d (%s), want 200: %.200s", cookieGet.status, cookieGet.code, cookieGet.body)
+	}
+	ext := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+	var info struct {
+		Account   string    `json:"account"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	if err := json.Unmarshal(cookieGet.body, &info); err != nil {
+		t.Fatalf("decode %s: %v", cookieGet.body, err)
+	}
+	if info.Account != ext || info.ExpiresAt.IsZero() {
+		t.Errorf("GET answer = %+v, want account %q and an expiry", info, ext)
+	}
+	if strings.Contains(string(cookieGet.body), "a1Hash") {
+		t.Errorf("GET answer carries a1Hash: %.200s", cookieGet.body)
+	}
+
+	// A key acting for the agent gets the same answer; a key without
+	// agent:read is refused.
+	_, secret := f.issueKey(admin, "agent:read")
+	keyGet := f.do(call{method: http.MethodGet, path: "/agent/sip-session", bearer: secret, actAs: ag.agentID.String()})
+	if keyGet.status != cookieGet.status || string(keyGet.body) != string(cookieGet.body) {
+		t.Errorf("key GET = %d %s, want the cookie's %d %s",
+			keyGet.status, keyGet.body, cookieGet.status, cookieGet.body)
+	}
+	_, noScope := f.issueKey(admin, "agent:act")
+	denied := f.do(call{method: http.MethodGet, path: "/agent/sip-session", bearer: noScope, actAs: ag.agentID.String()})
+	if denied.status != http.StatusForbidden {
+		t.Errorf("key without agent:read = %d (%s), want 403: %.200s", denied.status, denied.code, denied.body)
+	}
+
+	// DELETE ends it; the key sees none too.
+	if got := f.do(call{method: http.MethodDelete, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusNoContent {
+		t.Fatalf("DELETE /agent/sip-session = %d: %.200s", got.status, got.body)
+	}
+	if got := f.do(call{method: http.MethodGet, path: "/agent/sip-session", bearer: secret, actAs: ag.agentID.String()}); got.status != http.StatusNotFound || got.code != "NOT_FOUND" {
+		t.Errorf("GET after DELETE = %d (%s), want 404 NOT_FOUND: %.200s", got.status, got.code, got.body)
+	}
+
+	// Reissue, then an administrator's password reset ends the session.
+	if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusOK {
+		t.Fatalf("reissue = %d: %.200s", got.status, got.body)
+	}
+	reset := f.do(call{
+		method: http.MethodPost,
+		path:   "/users/" + ag.userID.String() + "/password",
+		cookie: admin,
+		body:   map[string]any{"password": "new-password-772"},
+	})
+	if reset.status != http.StatusNoContent {
+		t.Fatalf("admin password reset = %d: %.200s", reset.status, reset.body)
+	}
+	if got := f.do(call{method: http.MethodGet, path: "/agent/sip-session", bearer: secret, actAs: ag.agentID.String()}); got.status != http.StatusNotFound || got.code != "NOT_FOUND" {
+		t.Errorf("GET after password reset = %d (%s), want 404 NOT_FOUND: %.200s", got.status, got.code, got.body)
+	}
 }

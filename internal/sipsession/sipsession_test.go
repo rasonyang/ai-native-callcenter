@@ -485,3 +485,47 @@ func TestA1FollowsRFC2617(t *testing.T) {
 		t.Errorf("a1Hash = %q, want %q", got, want)
 	}
 }
+
+// A read of the agent's phone session answers only while it is live, judged
+// with the service's own clock by the same rule the switch's directory uses:
+// expires_at > now.
+func TestLiveReturnsTheSessionOnlyUntilItsExpiry(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc := New(st, fakeDirectory{extension: "1001"}, &fakeSwitch{up: true},
+		Config{SIPDomain: "aicc.test", WSSURL: "wss://aicc.test:7443/", Profile: "internal"},
+		nil, func() time.Time { return now })
+
+	agentID := uuid.Must(uuid.NewV7())
+	expires := now.Add(time.Hour)
+	if _, err := svc.Issue(context.Background(), agentID, expires); err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+
+	live, err := svc.Live(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("Live: %v", err)
+	}
+	if live.Extension != "1001" || !live.ExpiresAt.Equal(expires) {
+		t.Errorf("Live = %+v, want extension 1001 until %v", live, expires)
+	}
+
+	// At the instant of expiry the directory would already ignore the row.
+	now = expires
+	if _, err := svc.Live(context.Background(), agentID); !errors.Is(err, store.ErrNoSIPSession) {
+		t.Errorf("Live at expiry = %v, want ErrNoSIPSession", err)
+	}
+	if _, ok := st.rows[agentID]; !ok {
+		t.Error("Live removed the expired row; expiry is judged on the read, sweeping is separate")
+	}
+}
+
+func TestLiveAnswersNoneWithoutASession(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t, newFakeStore(), fakeDirectory{extension: "1001"}, &fakeSwitch{up: true})
+
+	if _, err := svc.Live(context.Background(), uuid.Must(uuid.NewV7())); !errors.Is(err, store.ErrNoSIPSession) {
+		t.Errorf("Live without a session = %v, want ErrNoSIPSession", err)
+	}
+}

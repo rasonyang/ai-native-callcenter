@@ -81,6 +81,14 @@ type Issued struct {
 	ExpiresAt time.Time
 }
 
+// LiveSession is a phone session the directory still accepts, without the
+// digest: what a page may learn about a session, and nothing that could
+// authenticate one.
+type LiveSession struct {
+	Extension string
+	ExpiresAt time.Time
+}
+
 // Service issues, revokes and sweeps SIP sessions.
 type Service struct {
 	store  Store
@@ -234,6 +242,22 @@ func (s *Service) Revoke(ctx context.Context, agentID uuid.UUID) error {
 	}
 	s.logger.InfoContext(ctx, "revoked a sip session", "agentId", agentID, "extension", extension)
 	return nil
+}
+
+// Live returns the agent's unexpired phone session, or ErrNoSIPSession.
+//
+// Expiry is judged here, with the service's own clock, by the same rule the
+// switch's directory uses: expires_at > now. A row past its expiry is no
+// session, whether or not the sweeper has removed it.
+func (s *Service) Live(ctx context.Context, agentID uuid.UUID) (LiveSession, error) {
+	row, err := s.store.Get(ctx, agentID)
+	if err != nil {
+		return LiveSession{}, err
+	}
+	if !row.ExpiresAt.After(s.now()) {
+		return LiveSession{}, store.ErrNoSIPSession
+	}
+	return LiveSession{Extension: row.Extension, ExpiresAt: row.ExpiresAt}, nil
 }
 
 // PurgeExpired removes sessions past their expiry.
