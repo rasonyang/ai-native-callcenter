@@ -279,11 +279,11 @@ func remoteRTP(t *testing.T, r uacResponse) *net.UDPAddr {
 
 // sendDownlink plays the caller's audio: lead/20 ms silent frames, then
 // toneFor/20 ms tone frames, one per tick it receives. Frame number n leaves
-// no earlier than n*20 ms after the call began: time.Ticker never fires early,
-// and a late tick delays a frame without losing one. It returns after the last
-// frame or when ctx ends, with the number of frames the socket accepted and
-// how many of them were tone. A frame whose write failed is not counted; its
-// sequence number is still used, as a lost packet's would be.
+// no earlier than n*20 ms after sendDownlink was called: time.Ticker never
+// fires early, and a late tick delays a frame without losing one. It returns
+// after the last frame or when ctx ends, with the number of frames the socket
+// accepted and how many of them were tone. A frame whose write failed is not
+// counted; its sequence number is still used, as a lost packet's would be.
 func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, toneFor time.Duration) (sent, toneSent int) {
 	tone := newToneSource(media.LawMu, 440)
 	silence := media.SilenceFrame(media.LawMu)
