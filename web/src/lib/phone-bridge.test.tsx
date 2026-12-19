@@ -607,6 +607,77 @@ describe('provisioning', () => {
     extension.uninstall()
   })
 
+  it('lets Retry mint while the read is still in flight, and the late answer provisions nothing more', async () => {
+    let answerRead!: (response: unknown) => void
+    const heldRead = new Promise<unknown>((resolve) => {
+      answerRead = resolve
+    })
+    const api = installBackend({
+      handle: ({ path: requestPath, method }) => {
+        if (requestPath === '/agent/sip-session' && method === 'GET') return heldRead
+        return undefined
+      },
+    })
+    const extension = installFakeExtension({
+      state: { credentialSource: 'PROVISIONED', account: MY_EXTENSION, registration: 'REGISTERED' },
+    })
+    renderBridge()
+    await waitFor(() => expect(bridge.detected).toBe(true))
+    await act(async () => {
+      extension.report({ registration: 'FAILED', registrationFailure: 'CREDENTIAL_REJECTED' })
+    })
+    await waitFor(() => expect(reads(api)).toBe(1))
+    // The read is still open; the agent presses Retry and it must mint now.
+    await act(async () => {
+      bridge.reprovision()
+    })
+    await waitFor(() => expect(mints(api)).toBe(1))
+    expect(extension.messagesOfType('provision')).toHaveLength(1)
+    // The late 200 for the rejected credential provisions nothing more.
+    await act(async () => {
+      answerRead({ account: MY_EXTENSION, expiresAt: new Date(Date.now() + 3_600_000).toISOString() })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    expect(reads(api)).toBe(1)
+    expect(mints(api)).toBe(1)
+    expect(extension.messagesOfType('provision')).toHaveLength(1)
+    extension.uninstall()
+  })
+
+  it('provisions nothing when the read answers 404 after the phone leaves the rejected state', async () => {
+    let answerRead!: (response: unknown) => void
+    const heldRead = new Promise<unknown>((resolve) => {
+      answerRead = resolve
+    })
+    const api = installBackend({
+      handle: ({ path: requestPath, method }) => {
+        if (requestPath === '/agent/sip-session' && method === 'GET') return heldRead
+        return undefined
+      },
+    })
+    const extension = installFakeExtension({
+      state: { credentialSource: 'PROVISIONED', account: MY_EXTENSION, registration: 'REGISTERED' },
+    })
+    renderBridge()
+    await waitFor(() => expect(bridge.detected).toBe(true))
+    await act(async () => {
+      extension.report({ registration: 'FAILED', registrationFailure: 'CREDENTIAL_REJECTED' })
+    })
+    await waitFor(() => expect(reads(api)).toBe(1))
+    // The phone reports a registration before the read answers, so the read is
+    // no longer about the occasion that started it.
+    await act(async () => {
+      extension.report({ registration: 'REGISTERED', registrationFailure: null })
+    })
+    await act(async () => {
+      answerRead(refusal(404, 'NOT_FOUND'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    expect(mints(api)).toBe(0)
+    expect(extension.messagesOfType('provision')).toHaveLength(0)
+    extension.uninstall()
+  })
+
   it('does not read or provision again when the same rejected state is delivered twice', async () => {
     const api = installBackend({ handle: answerSipRead(404) })
     const extension = installFakeExtension({

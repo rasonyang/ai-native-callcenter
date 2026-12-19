@@ -920,9 +920,19 @@ function usePhoneProvisioning(
   isDeprovisioned: { readonly current: boolean },
 ): Pick<PhoneBridge, 'reprovision' | 'provisionErrorCode'> {
   const [provisionErrorCode, setProvisionErrorCode] = useState<ErrorCode | null>(null)
+  // Whether this page still has a phone; a read finishing after the page was
+  // disabled must judge the value now, not the one captured when it started.
+  const isEnabled = useRef(enabled)
+  isEnabled.current = enabled
+  // A mint POST is in flight. A read deliberately does not hold this, so the
+  // agent's Retry can still mint while a read is outstanding.
   const inFlight = useRef(false)
   /** The last condition a mint or read was fired for, so the same one fires once. */
   const lastTrigger = useRef<string | null>(null)
+  // Bumped whenever the occasion that started a read is no longer current:
+  // the trigger changed, the page was disabled, or the agent pressed Retry.
+  // A read only acts when the occasion it started for is still current.
+  const readOccasion = useRef(0)
   // A CONFLICT means no extension is bound to this account. No amount of
   // retrying binds one, so the refusal stands until something changes.
   const isRefused = useRef(false)
@@ -963,21 +973,24 @@ function usePhoneProvisioning(
    * another browser holds the phone (or a new session would not cure it), so
    * nothing happens here and the agent's Retry decides. A 401 already told
    * `request()` the web session ended; any other failure decides nothing.
+   *
+   * The read does not hold `inFlight`, so the agent's Retry mints at once
+   * while it is outstanding; the Retry bumps `readOccasion`, and a late 404
+   * then acts only if the occasion it started for is still the current one
+   * (and the page is still enabled and provisioned for this phone).
    */
-  const recoverRejected = useCallback(async () => {
+  const recoverRejected = useCallback(async (occasion: number) => {
     if (!enabled || inFlight.current || isRefused.current || isDeprovisioned.current) return
-    inFlight.current = true
     let hasNoLiveSession = false
     try {
       await agentApi.getSipSession()
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) hasNoLiveSession = true
-    } finally {
-      inFlight.current = false
     }
     if (
       !hasNoLiveSession ||
-      !enabled ||
+      occasion !== readOccasion.current ||
+      !isEnabled.current ||
       hasAutoProvisioned.current ||
       isRefused.current ||
       isDeprovisioned.current
@@ -995,6 +1008,7 @@ function usePhoneProvisioning(
       isRefused.current = false
       hasHeldOurs.current = false
       hasAutoProvisioned.current = false
+      readOccasion.current += 1
       setProvisionErrorCode(null)
       return
     }
@@ -1019,13 +1033,18 @@ function usePhoneProvisioning(
     if (!trigger) {
       // The phone is holding something usable. Whatever was wrong before has
       // been answered, so the next time it goes wrong is a new occasion.
-      lastTrigger.current = null
+      if (lastTrigger.current !== null) {
+        lastTrigger.current = null
+        readOccasion.current += 1
+      }
       return
     }
     if (trigger === lastTrigger.current) return
     lastTrigger.current = trigger
+    readOccasion.current += 1
+    const occasion = readOccasion.current
     if (trigger.startsWith('REJECTED:')) {
-      void recoverRejected()
+      void recoverRejected(occasion)
     } else {
       void mint()
     }
@@ -1034,6 +1053,7 @@ function usePhoneProvisioning(
   const reprovision = useCallback(() => {
     isRefused.current = false
     lastTrigger.current = null
+    readOccasion.current += 1
     void mint()
   }, [mint])
 
