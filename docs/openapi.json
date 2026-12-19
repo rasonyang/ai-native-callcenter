@@ -683,9 +683,6 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
-          "502": {
-            "$ref": "#/components/responses/BadGateway"
-          },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
           }
