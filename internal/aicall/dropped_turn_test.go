@@ -154,7 +154,7 @@ func TestAnUnansweredTurnWithWordsDoesNotStopATimeLimitWaitingForTheFloor(t *tes
 	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, 320)}
 	waitFor(t, "the bot to hold the floor", h.session.isHoldingTheFloor)
 	clock.fire(t, 20*time.Millisecond)
-	settle()
+	clock.awaitWait(t, time.Minute) // drive has handled the limit and is waiting for the floor
 
 	h.session.emit(droppedTurn(rma1003Words))
 	waitFor(t, "the limit to be enforced", func() bool { return h.sw.variable("aicc_bot_reason") == "SESSION_LIMIT" })

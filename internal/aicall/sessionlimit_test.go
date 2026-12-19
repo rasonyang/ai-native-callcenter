@@ -441,6 +441,7 @@ func TestTheLimitWaitsForTheBotToFinishItsTurn(t *testing.T) {
 		Audio: make([]byte, media.FrameSamples)}
 	waitFor(t, "the bot to hold the floor", h.session.isHoldingTheFloor)
 	clock.fire(t, 60*time.Millisecond)
+	clock.awaitWait(t, time.Minute) // drive has handled the limit and is waiting for the floor
 	if cues := h.model.recordedUserText(); len(cues) != 0 {
 		t.Fatalf("cues = %v, want none while the bot holds the floor", cues)
 	}
@@ -483,7 +484,6 @@ func TestTheBudgetStopsWhenTheCallEnds(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("drive did not return when the call ended")
 	}
-	time.Sleep(100 * time.Millisecond)
 	if got := h.instructions(); len(got) != 0 {
 		t.Errorf("instructions = %q after the call ended", got)
 	}
@@ -753,7 +753,7 @@ func TestTheLimitWaitsThroughTheGapAfterAToolResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.fire(t, 40*time.Millisecond)
-	time.Sleep(50 * time.Millisecond)
+	clock.awaitWait(t, time.Minute) // drive has handled the limit and is waiting for the floor
 	if cues := h.model.recordedUserText(); len(cues) != 0 {
 		t.Fatalf("cues = %v, want none: the answer turn is still to come", cues)
 	}
@@ -779,9 +779,10 @@ func TestAStalePlaybackDoneDoesNotEnforceTheLimitOverANewTurn(t *testing.T) {
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	waitFor(t, "the bot to hold the floor", h.session.isHoldingTheFloor)
 	clock.fire(t, 30*time.Millisecond) // the limit is due and waiting
+	clock.awaitWait(t, time.Minute)    // drive has handled the limit and is waiting for the floor
 
 	h.session.emit(Event{Type: EventTypePlaybackDone, Turn: 0})
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	if cues := h.model.recordedUserText(); len(cues) != 0 {
 		t.Fatalf("cues = %v, want none: a new turn holds the floor", cues)
 	}
