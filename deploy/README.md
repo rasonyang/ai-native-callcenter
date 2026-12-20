@@ -792,7 +792,9 @@ The wiring keys in `docker-compose.yml` are set under `environment:`, which
 overrides `env_file:`, so `.env` cannot break them.
 
 **Time zone.** `AICC_TIME_ZONE` is the deployment's time zone, an IANA name
-such as `Asia/Shanghai`; unset, it is `UTC`. The call records export
+such as `Asia/Shanghai`; unset, it is `UTC`. The bot is told today's date and
+weekday in it in its standing instructions (and says dates as a tool returns
+them, without adding a weekday of its own). The call records export
 (`GET /cdrs/export`) writes each call's start date and time in it, and the
 call records listing (`GET /cdrs`) returns it as `timeZone`, so a day picked on
 the screen or by an integration selects the same calls as the file exported

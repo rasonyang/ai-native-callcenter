@@ -740,6 +740,7 @@ func botConfig(
 	dialForm phonenum.DialForm,
 	quotaMeter *ratemeter.Meter,
 	sessionCounted func(callID uuid.UUID),
+	timeZone *time.Location,
 ) aicall.OrchestratorConfig {
 	return aicall.OrchestratorConfig{
 		UAS: uas,
@@ -789,6 +790,9 @@ func botConfig(
 		// dials: AICC_DEFAULT_COUNTRY_CODE and AICC_OUTBOUND_DIAL_FORM.
 		DefaultCountryCode: countryCode,
 		DialForm:           dialForm,
+		// The standing instructions render today's date and weekday in the
+		// deployment's zone, AICC_TIME_ZONE (#153).
+		TimeZone: timeZone,
 	}
 }
 

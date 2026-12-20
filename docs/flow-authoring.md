@@ -347,7 +347,7 @@ Other slots you can read back:
 
 Do not spend flow text on these.
 
-- **Standing platform rules.** Every flow gets two rules ahead of its persona (`Runtime.Instructions`): the model keeps its instructions private, and it must not say it is transferring, looking something up, saving a message or ending the call unless it calls the matching tool in the same reply. Do not repeat them in `rules`.
+- **Standing platform rules.** Every flow gets three rules ahead of its persona (`Runtime.Instructions`): the model keeps its instructions private, it must not say it is transferring, looking something up, saving a message or ending the call unless it calls the matching tool in the same reply, and it is told today's date, weekday and the deployment's time zone (`AICC_TIME_ZONE`, UTC when unset). The date rule tells it to say a date as the tool result gives it and not to add a weekday of its own; a caller who asks what weekday a date is gets the weekday from the next 14 days listed in the rule, or only the date when the model is unsure or the date is not listed. Do not repeat them in `rules`.
 - **Hint steering.** When a transition fires, the tool result the model receives carries the new phase's instruction as `hint`, which replaces anything the tool would have said. The model reads it as something it just learned. Into a terminal phase the result asks for nothing more: with an `announce` the line is said, without one nothing is (4.6).
 - **Queue names.** `transfer_to_agent`'s `queue` argument is an enum of real queues, so the model cannot invent one. A phase instruction may still tell it which queue fits (`novanet_support` names `support-en` and `support-zh`).
 - **A slow tool.** The wait line (2.4.2) is said when an HTTP tool runs past a second.
@@ -373,6 +373,7 @@ Guidance:
 - **Use a small closed vocabulary** of decision values (`OK_TO_CHANGE`, `NEED_ID_VERIFY`, `NEED_HUMAN`) and one transition per value. A phase with a transition for every value the backend can return, plus a fallback rule with a higher `priority` number, cannot dead-end silently.
 - **Let the backend also return what the model should say**, in a short spoken-ready field (`spoken`, `reason`), mapped into the result. The model reads it from the tool result, so the wording of a rule lives next to the rule.
 - **Keep the model out of the arithmetic.** A rule such as "if `in_contract` is 1, transfer" in an instruction is a business rule held in prompt text, and it is the shape this pattern replaces: a `decision` field and one transition make it deterministic. The seeded `plan_change` flow used to carry exactly that rule and now reads `NEED_HUMAN` from `plan_check` instead (7).
+- **Return dates unambiguously.** A date a tool returns is spoken to a caller, so return it as an ISO date (`2026-10-13`) or with its weekday (`2026-10-13（星期二）`); never expect a "translate dates naturally" instruction to fill in a weekday, which invites invention and a wrong appointment day. The platform tells the model today's date and weekday and forbids adding a weekday of its own, but a weekday in the data leaves nothing to guess.
 
 ### 4.2 Knowledge through a tool
 
@@ -465,7 +466,7 @@ When the deployment configures scope keys in the service, add `"scope": { "<key>
 **The instruction pattern.** Say in the phase instruction (or `rules`):
 
 - On `HIT`, answer only from the `answer` texts, and never state a price, date or limit that is not in them.
-- An answer limited in time ("until 30 June 2026", "this offer has ended") is said with its limit, never as if it applied now, and when answers disagree the one with no end date wins. The model does not know today's date (issue [#153](https://github.com/rasonyang/ai-native-callcenter/issues/153)), so it cannot tell on its own that a date has passed; the limit in the text is all it has.
+- An answer limited in time ("until 30 June 2026", "this offer has ended") is said with its limit, never as if it applied now, and when answers disagree the one with no end date wins. The platform tells the model today's date and weekday (issue [#153](https://github.com/rasonyang/ai-native-callcenter/issues/153)), so it can tell that a stated limit has passed; say the limit as the answer gives it and do not invent a date the answer does not carry.
 - On `NO_MATCH` or a failure, say so honestly and offer a transfer or a message.
 - A question that needs the caller's own account goes to a person.
 - A fact comes from the lookup tool, never from FAQ text.

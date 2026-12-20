@@ -229,6 +229,8 @@ func (r *Runtime) Instructions() string {
 	b.WriteString("\n\n")
 	b.WriteString(r.actionClaimRule())
 	b.WriteString("\n\n")
+	b.WriteString(r.dateRule())
+	b.WriteString("\n\n")
 	if rule := r.lookupSilenceRule(); rule != "" {
 		b.WriteString(rule)
 		b.WriteString("\n\n")
@@ -995,6 +997,49 @@ func (r *Runtime) recordSlot(tool Tool, args map[string]any) Result {
 	r.engine.RecordSlot(tool.Slot, value)
 	r.log.Info("slot recorded", "tool", tool.Name(), "slot", tool.Slot, "chars", utf8.RuneCountInString(value))
 	return Succeeded(nil, "")
+}
+
+// dateRule tells the model today's date, weekday and the deployment's time
+// zone, rendered from the runtime's clock each time the standing instructions
+// are rendered (#153). It carries no time of day, so the rule changes only
+// when the date does; a call that crosses midnight gets the new date at its
+// next phase-change re-pin, never on midnight alone (IsInstructionStale
+// compares the phase's own text). The model is told to speak a date as a tool
+// result gives it and not to add a weekday of its own; when the caller asks
+// what weekday a date is, it reads the next 14 days listed in the rule rather
+// than calculating, and gives only the date when it is unsure or the date is
+// not listed.
+func (r *Runtime) dateRule() string {
+	now := r.now()
+	weekdaysZH := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+	weekdaysEN := [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+	zone := now.Location().String()
+	upcomingZH := make([]string, 14)
+	upcomingEN := make([]string, 14)
+	for i := range 14 {
+		d := now.AddDate(0, 0, i)
+		upcomingZH[i] = fmt.Sprintf("%d年%d月%d日%s",
+			d.Year(), int(d.Month()), d.Day(), weekdaysZH[d.Weekday()])
+		upcomingEN[i] = fmt.Sprintf("%s %d %s %d",
+			weekdaysEN[d.Weekday()], d.Day(), d.Month().String(), d.Year())
+	}
+	if r.engine.Lang() == LangZH {
+		return fmt.Sprintf("今天是%d年%d月%d日，%s（时区 %s）。"+
+			"工具返回的日期没有写星期几时，就只说那个日期，不要自己加上星期几；"+
+			"工具给的日期是什么说法，就照那个说法说，不要换成别的日期。"+
+			"来电者明确问某天是星期几时，从下面这14天里查；查不到或拿不准就只说日期。\n"+
+			"接下来的14天：%s。",
+			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
+			strings.Join(upcomingZH, "、"))
+	}
+	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
+		"When a tool result gives a date without a weekday, say only that date and do not add a weekday of your own; "+
+		"say the date as the tool gives it and do not turn it into a different date. "+
+		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
+		"if it is not there or you are not sure, give only the date.\n"+
+		"Next 14 days: %s.",
+		weekdaysEN[now.Weekday()], now.Day(), now.Month().String(), now.Year(), zone,
+		strings.Join(upcomingEN, "; "))
 }
 
 // confidentialityRule keeps the model's instructions to itself. It is the

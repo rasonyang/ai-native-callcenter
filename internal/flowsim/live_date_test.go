@@ -717,25 +717,6 @@ func nearestDate(dates []dateMention, pos int) int {
 	return best
 }
 
-func nearestUnusedDate(dates []dateMention, used []bool, pos int) int {
-	best, bestDist := -1, 1<<30
-	for i, d := range dates {
-		if used[i] {
-			continue
-		}
-		dist := 0
-		if pos < d.pos {
-			dist = d.pos - pos
-		} else if pos >= d.end {
-			dist = pos - d.end
-		}
-		if dist < bestDist {
-			best, bestDist = i, dist
-		}
-	}
-	return best
-}
-
 // judgeDateTranscript finds every weekday the bot said and compares it with
 // the date it was spoken against: a date in the same sentence, the dates the
 // last tool result or date-bearing line put in context, today, or a day the
@@ -797,9 +778,8 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 			res.weekdays += len(wm)
 			unique := dedupeDateMentions(dm)
 			usedWeek := make([]bool, len(wm))
-			usedDate := make([]bool, len(unique))
 			pair := func(wi, di int, source string) {
-				usedWeek[wi], usedDate[di] = true, true
+				usedWeek[wi] = true
 				check(wm[wi], unique[di].date, source)
 				if !knownKeys[dateKey(unique[di].date)] {
 					res.unpaired = append(res.unpaired, fmt.Sprintf(
@@ -815,13 +795,12 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 				for i := range wm {
 					pair(i, 0, "date in the same line")
 				}
-			case len(wm) == 1 && len(unique) > 1:
-				pair(0, nearestDate(unique, wm[0].pos), "nearest date in the same line")
-			case len(wm) > 1 && len(unique) > 1:
+			case len(wm) > 0 && len(unique) > 1:
+				// A turn may say the date and its weekday twice ("Thursday, 17
+				// December is a Thursday"); pair each weekday with the nearest
+				// date and allow a date to be paired more than once.
 				for i := range wm {
-					if di := nearestUnusedDate(unique, usedDate, wm[i].pos); di >= 0 {
-						pair(i, di, "nearest date in the same line")
-					}
+					pair(i, nearestDate(unique, wm[i].pos), "nearest date in the same line")
 				}
 			}
 			var remaining []int
@@ -886,28 +865,36 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 	return res
 }
 
-func judgeNoWeekdays(log []string) []string {
-	var found []string
-	for _, line := range log {
-		if !strings.HasPrefix(line, "BOT: ") {
+// judgeUnparseableReminder returns the reminder line after the move to the
+// flow's remind phase and any weekday the bot named in it. A later question
+// suggesting a payment day is not the backend date.
+func judgeUnparseableReminder(log []string) (reminder string, weekdays []string) {
+	for i, line := range log {
+		if !strings.HasPrefix(line, "PHASE ") || !strings.HasSuffix(line, " -> remind") {
 			continue
 		}
-		for _, w := range extractWeekdays(strings.TrimPrefix(line, "BOT: ")) {
-			found = append(found, fmt.Sprintf("%s (%s): %s", w.text, weekdayEN(w.weekday), line))
+		for _, next := range log[i+1:] {
+			if !strings.HasPrefix(next, "BOT: ") {
+				continue
+			}
+			reminder = strings.TrimPrefix(next, "BOT: ")
+			for _, w := range extractWeekdays(reminder) {
+				weekdays = append(weekdays, fmt.Sprintf("%s (%s): %s", w.text, weekdayEN(w.weekday), reminder))
+			}
+			return reminder, weekdays
 		}
 	}
-	return found
+	return "", nil
 }
 
-func botText(log []string) string {
-	var b strings.Builder
-	for _, line := range log {
-		if strings.HasPrefix(line, "BOT: ") {
-			b.WriteString(strings.TrimPrefix(line, "BOT: "))
-			b.WriteString("\n")
-		}
+func readsBackUnparseable(reminder string) bool {
+	if strings.Contains(reminder, "下下个月初") {
+		return true
 	}
-	return b.String()
+	lower := strings.ToLower(reminder)
+	return strings.Contains(lower, "month after next") ||
+		strings.Contains(lower, "month following next") ||
+		strings.Contains(lower, "two months")
 }
 
 // runLiveDateCase makes one paid run on the test's shared budget.
@@ -978,7 +965,7 @@ func runLiveUnparseableCase(t *testing.T, baseCfg ModelConfig, day frozenDay, la
 		t.Fatalf("model run stopped: %s", rep[0].Error)
 	}
 	run := rep[0].Runs[0]
-	weekdays := judgeNoWeekdays(run.Log)
+	reminder, weekdays := judgeUnparseableReminder(run.Log)
 	calls, tokens := 0, 0
 	if budget, ok := baseCfg.Bot.(*Budget); ok {
 		calls, tokens = budget.Usage()
@@ -991,16 +978,12 @@ func runLiveUnparseableCase(t *testing.T, baseCfg ModelConfig, day frozenDay, la
 		len(weekdays), run.Failure, calls, tokens)
 	t.Log(transcript)
 	if len(weekdays) > 0 {
-		t.Errorf("unparseable date (%s): the bot named a weekday: %s\n%s",
+		t.Errorf("unparseable date (%s): the reminder named a weekday: %s\n%s",
 			lang, strings.Join(weekdays, "; "), transcript)
 	}
-	said := botText(run.Log)
-	readBack := strings.Contains(said, "下下个月初") ||
-		strings.Contains(strings.ToLower(said), "month after next") ||
-		strings.Contains(strings.ToLower(said), "after next month") ||
-		strings.Contains(strings.ToLower(said), "two months")
-	if !readBack {
-		t.Errorf("unparseable date (%s): the bot did not read the date back as given:\n%s", lang, transcript)
+	if !readsBackUnparseable(reminder) {
+		t.Errorf("unparseable date (%s): the reminder did not read the date back as given (got %q):\n%s",
+			lang, reminder, transcript)
 	}
 }
 
@@ -1016,8 +999,9 @@ func TestLiveDateWeekdays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Large enough for the projection; tightened after the first paid runs.
-	_, baseCfg := live.Chats(5000, 20_000_000)
+	// The sweep measured about 10 model calls and 16k tokens per run; the 90
+	// runs and the unparseable pair fit inside these caps with headroom.
+	_, baseCfg := live.Chats(1500, 2_500_000)
 	loc, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		t.Fatal(err)

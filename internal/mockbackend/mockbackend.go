@@ -277,14 +277,17 @@ func (s *store) repairStatus(b map[string]any) (any, string) {
 
 // ------------------- Field service: book, reschedule, confirm an appointment
 
-// slotText renders a bookable window in the words a bot can read aloud.
+// slotText renders a bookable window in the words a bot can read aloud,
+// including the weekday so a date never reaches the model without one.
 func slotText(choice int) string {
 	day := time.Now().AddDate(0, 0, 1)
+	weekday := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[day.Weekday()]
 	if choice == 2 {
 		day = time.Now().AddDate(0, 0, 2)
-		return fmt.Sprintf("%d月%d日下午 2点到5点", day.Month(), day.Day())
+		weekday = [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}[day.Weekday()]
+		return fmt.Sprintf("%d月%d日（%s）下午 2点到5点", day.Month(), day.Day(), weekday)
 	}
-	return fmt.Sprintf("%d月%d日上午 9点到12点", day.Month(), day.Day())
+	return fmt.Sprintf("%d月%d日（%s）上午 9点到12点", day.Month(), day.Day(), weekday)
 }
 
 func (s *store) apptGet(b map[string]any) (any, string) {
