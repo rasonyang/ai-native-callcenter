@@ -91,6 +91,11 @@ type Event struct {
 	// in is not the turn its closing line plays in.
 	Turn int
 
+	// BotLine is, on a BOT_SAID, the line's ordinal inside Turn: one turn can
+	// produce several finals, and the transcript marks what the caller heard
+	// of each (#579).
+	BotLine int
+
 	// Text is transcript text, a digit, or a failure message. On a NO_INPUT
 	// with IsCallerUnanswered it is the caller's last final transcript with
 	// words since a response last started, empty when the engine transcribed
@@ -225,6 +230,12 @@ type Event struct {
 	// in this package reads it.
 	isUnheard bool
 
+	// isLineUnheard, on a final BOT_SAID, says this line of the turn had no
+	// audio queued before the turn's flush, although an earlier line of the
+	// same turn may have played in part (#579). Only the orchestrator in this
+	// package reads it.
+	isLineUnheard bool
+
 	// isUnheardByCallerSpeech, beside isUnheard on a TURN_DONE, says the turn
 	// was cancelled because the caller spoke: the caller is speaking and the
 	// provider answers that speech itself, so an unheard batch still closes
@@ -333,6 +344,14 @@ type Config struct {
 	// a flow. Only the step-0 mid-call phase announce metrics and the call's
 	// "ai phase lines" log line carry it (#758); it decides nothing.
 	FlowSlug string
+
+	// OnPlaybackMarks is told, when a cut or seal flushes the leg's queue,
+	// which bot lines that flush cut and how much of each had gone out. The
+	// orchestrator uses it for the transcript's heard marks. MuteTurn is the
+	// exception: it returns its flush to its caller, because emitting or
+	// reporting it on the drive loop can dead-lock the call. The listener must
+	// not block. Nil ignores the report.
+	OnPlaybackMarks func([]PlaybackMark)
 
 	// OnCutAcknowledged is told when the engine cut the bot by itself and the
 	// words that did it turn out to be only an acknowledgement. cut is the
@@ -593,9 +612,25 @@ type Session struct {
 	// caller (turnPlayedLocked); turnAudibleSeq is that frame's place among the
 	// frames queued since the last flush (txEpochQueued), 0 while none was
 	// queued. A flush sends nothing more, so it settles both (stopPlaybackLocked).
-	isTurnPlayed      bool
-	turnAudibleSeq    int
-	txEpochQueued     int
+	isTurnPlayed   bool
+	turnAudibleSeq int
+	txEpochQueued  int
+	// txFrames is the owner of every frame accepted by the leg since the last
+	// flush, in queue order. The leg's one FIFO queue holds several turns and
+	// several lines of a turn; this is what lets a flush report each of them
+	// (#579). botItemLines names a provider output item's line ordinal in its
+	// turn; nextBotLine and fallbackBotLine assign ordinals where the protocol
+	// carries no item id. cutLineFrames snapshots, at a turn's first flush,
+	// which of its lines were already known, with or without audio.
+	txFrames          []txFrameMeta
+	txPlayed          map[botOutputLineKey]playbackLineStats
+	botItemLines      map[botOutputItemKey]int
+	nextBotLine       int
+	fallbackBotLine   int
+	lastAudioLine     int
+	frameLine         int
+	turnLinesSeen     map[int]map[int]bool
+	cutLineFrames     map[int]map[int]bool
 	endedTurn         int
 	unheardTurn       int
 	pendingFinals     []Event
@@ -747,6 +782,10 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		downlink:      downlink,
 		framer:        newFramer(law),
 		playBuffer:    make([]byte, 0, 8*media.FrameSamples),
+		txPlayed:      map[botOutputLineKey]playbackLineStats{},
+		botItemLines:  map[botOutputItemKey]int{},
+		turnLinesSeen: map[int]map[int]bool{},
+		cutLineFrames: map[int]map[int]bool{},
 		talk:          newToolTalkGate(profile.TranscriptLeadsAudio, output),
 		events:        make(chan Event, 128),
 		playbackDone:  make(chan playbackMarker, 8),
@@ -1424,7 +1463,7 @@ func (s *Session) finishUplink(clock *uplinkClock) {
 // holds it while the turn's words could still be only tool talk
 // (tool_talk.go). It reports whether final transcripts the gate held back are
 // now due (emitDueBotFinals), which the gate's cap can make them.
-func (s *Session) playAudio(audio []byte) (isFinalDue bool) {
+func (s *Session) playAudio(audio []byte, itemID string) (isFinalDue bool) {
 	if s.isHushed.Load() {
 		return false
 	}
@@ -1438,22 +1477,25 @@ func (s *Session) playAudio(audio []byte) (isFinalDue bool) {
 	// After the hush and the fence, before the turn counts as speaking: a held
 	// turn is not speaking, and its turn timer, audibleSince and played time
 	// start when it is released.
-	if s.holdToolTalkLocked(audio) {
+	line := s.botLineForAudioLocked(itemID)
+	if s.holdToolTalkLocked(audio, line) {
 		return false
 	}
-	s.playChunkLocked(audio)
+	s.playChunkLocked(audio, line)
 	return s.talk.isFinalsDue
 }
 
 // playChunkLocked plays one chunk of the turn's audio: the turn is speaking
 // from here on. The caller holds mu.
-func (s *Session) playChunkLocked(audio []byte) {
+func (s *Session) playChunkLocked(audio []byte, line int) {
 	s.talk.hasPlayed = true
+	s.lastAudioLine = line
 	if !s.isBotSpeaking {
 		s.isBotSpeaking = true
 	}
 	s.timer.onFirstAudio()
 	s.playBuffer = s.downlink.Convert(s.playBuffer, audio)
+	s.frameLine = line
 	s.framer.push(s.playBuffer, s.queueFrame)
 }
 
@@ -1474,6 +1516,7 @@ func (s *Session) playChunkLocked(audio []byte) {
 // almost every frame without the caller ever hearing silence. The clock is read
 // only on an empty queue, which keeps the hot path free of it.
 func (s *Session) queueFrame(frame []byte) {
+	line := s.frameLine
 	isIdle := s.leg.Pending() == 0
 	if !s.leg.Send(frame) {
 		s.log.Warn("dropped model audio: the send queue is full")
@@ -1497,6 +1540,18 @@ func (s *Session) queueFrame(frame []byte) {
 	}
 	s.framesQueued++
 	s.txEpochQueued++
+	meta := txFrameMeta{turn: s.turnSeq, line: line, audible: isAudible}
+	// Reconcile before appending: the leg's queue is FIFO, so anything it
+	// still holds ahead of this new frame is at most pending-1 frames. When it
+	// is empty the new frame was taken straight away and already counts as
+	// played. Keeping only pending frames here bounds the metadata by the
+	// leg's queue rather than by the call's length.
+	if pending := s.leg.Pending(); pending == 0 {
+		s.noteTxPlayedLocked(meta)
+	} else {
+		s.pruneTxFramesLocked(pending - 1)
+		s.txFrames = append(s.txFrames, meta)
+	}
 	if !s.isTurnPlayed && s.turnAudibleSeq == 0 && isAudible {
 		// The first frame the caller could hear (unheard_turn.go).
 		s.turnAudibleSeq = s.txEpochQueued
@@ -1591,7 +1646,7 @@ func (s *Session) pumpModelEvents() {
 func (s *Session) handleModelEvent(event provider.Event) {
 	switch event.Type {
 	case provider.EventTypeAudioDelta:
-		if s.playAudio(event.Audio) {
+		if s.playAudio(event.Audio, event.ItemID) {
 			s.emitDueBotFinals()
 		}
 		// Finals held for the turn go out once a frame of it is audible.
@@ -1647,7 +1702,8 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		//
 		// Before the flush: it empties the queue this measures.
 		unplayed := s.queuedPlayout()
-		playedMs, hadQueued, _ := s.stopPlayback(isCurrent)
+		flush := s.stopPlayback(isCurrent)
+		playedMs, hadQueued := flush.playedMs, flush.hadQueued
 		turn, isAside := s.turnState()
 		if hadQueued {
 			// Said out loud for the same reason the caller-initiated case is:
@@ -1766,8 +1822,10 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// The turn rides along so the line can be judged with the tool calls
 		// of its own response (claimWatch).
 		turn, isAside := s.turnState()
+		botLine, isLineUnheard := s.botTranscriptLine(event.ItemID, event.IsFinal)
 		said := Event{Type: EventTypeBotSaid, Text: kept, IsFinal: event.IsFinal,
-			Turn: turn, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn)}
+			Turn: turn, BotLine: botLine, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn),
+			isLineUnheard: isLineUnheard}
 		// The final of a turn the tool-talk gate holds waits for its verdict:
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
 		if !said.IsFinal && event.Text != "" && kept == "" {
@@ -1876,9 +1934,17 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 		}
 	}
 
-	// Before the flush: it empties the queue this measures.
+	// Before the flush: it empties the queue this measures. The turn is marked
+	// as reported in the same critical section: a keypress runs here on its own
+	// goroutine, and the provider's confirmation may be handled as soon as
+	// model.Interrupt below lets the pump run (#579).
 	unplayed := s.queuedPlayout()
-	playedMs, hadQueued, audiblePlayed := s.stopPlayback(true)
+	s.mu.Lock()
+	flush := s.stopPlaybackLocked(true)
+	s.bargeReportedTurn = turn
+	s.mu.Unlock()
+	s.reportPlaybackMarks(flush.marks)
+	playedMs, hadQueued, audiblePlayed := flush.playedMs, flush.hadQueued, flush.audiblePlayed
 	if isGenerating {
 		// A response is still open on the provider's side and will go on
 		// sending audio until the cancel takes effect. With none open (speech
@@ -1928,9 +1994,6 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 	}
 	cut := Event{Type: EventTypeBargeIn, Text: string(reason), Turn: turn,
 		Unplayed: unplayed, Played: played, IsGenerating: isGenerating, isUnheard: !audiblePlayed}
-	s.mu.Lock()
-	s.bargeReportedTurn = turn
-	s.mu.Unlock()
 	s.emit(cut)
 	if reason == provider.InterruptReasonSpeech {
 		s.openCut(cut)
@@ -1970,41 +2033,39 @@ type muteRecord struct {
 //
 // Played time is frames queued less frames flushed, as in barge-in. A turn
 // that is not the current one (it ended and another began) is left alone.
-func (s *Session) MuteTurn(turn int, tool string) {
+func (s *Session) MuteTurn(turn int, tool string) playbackFlush {
 	// One hold: a turn that began between the check and the flush (doubao is
 	// full duplex) would have its own frames flushed.
 	s.mu.Lock()
 	if turn == 0 || s.turnSeq != turn {
 		s.mu.Unlock()
-		return
+		return playbackFlush{}
 	}
-	playedMs, audiblePlayed := s.muteCurrentTurnLocked(tool)
+	flush := s.muteCurrentTurnLocked(tool)
 	s.mu.Unlock()
-	// Muting is the silent ending replacing this turn. It raises no provider
-	// cancellation, so the transcript's heard mark would never be written
-	// without an event of its own (#579).
-	played := time.Duration(playedMs) * time.Millisecond
-	isUnheard := !audiblePlayed
-	s.emit(Event{Type: EventTypeTurnReplaced, Turn: turn, Played: played, isUnheard: isUnheard})
+	// Muting raises no provider cancellation. Its transcript marks are handed
+	// back rather than emitted as an event: the orchestrator calls this from
+	// the goroutine that drains the event stream, and a blocking emit can
+	// dead-lock the call when that stream is full (#579).
+	return flush
 }
 
 // muteCurrentTurnLocked is MuteTurn for the turn in progress, named tool in
-// the log. The caller holds mu. It reports the played time the flush measured
-// and whether any audible frame of the turn had been sent.
-func (s *Session) muteCurrentTurnLocked(tool string) (playedMs int, audiblePlayed bool) {
+// the log. The caller holds mu and reports the flush's transcript marks after
+// releasing it.
+func (s *Session) muteCurrentTurnLocked(tool string) playbackFlush {
 	isGenerating := s.isResponding
 	s.mutedTurn = s.turnSeq
 	if isGenerating {
 		s.isCutOff = true
 	}
 	// The turn goes on if it is still being generated: not its end.
-	var cleared int
-	playedMs, _, cleared, audiblePlayed = s.stopPlaybackLocked(false)
-	s.muteLog = &muteRecord{tool: tool, playedMs: playedMs, flushedMs: cleared * frameDurationMs}
+	flush := s.stopPlaybackLocked(false)
+	s.muteLog = &muteRecord{tool: tool, playedMs: flush.playedMs, flushedMs: flush.cleared * frameDurationMs}
 	if !isGenerating {
 		s.logMuted()
 	}
-	return playedMs, audiblePlayed
+	return flush
 }
 
 // sealedTurnMute is the name a turn muted by sealAfter is logged with.
@@ -2024,18 +2085,22 @@ const sealedTurnMute = "the call's silent ending"
 // queued before it was decided. Nothing asks the model for a turn from here on
 // (errEndingInSilence), and whenPlayedOut tells the ending when what was
 // queued has played.
-func (s *Session) sealAfter(turn int) {
+func (s *Session) sealAfter(turn int) playbackFlush {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.isSealed, s.sealedAfter = true, turn
 	if s.turnSeq <= turn || s.mutedTurn == s.turnSeq {
-		return
+		s.mu.Unlock()
+		return playbackFlush{}
 	}
 	if s.framesQueued > 0 {
-		s.muteCurrentTurnLocked(sealedTurnMute)
-		return
+		flush := s.muteCurrentTurnLocked(sealedTurnMute)
+		s.mu.Unlock()
+		s.reportPlaybackMarks(flush.marks)
+		return flush
 	}
 	s.sealCurrentTurnLocked()
+	s.mu.Unlock()
+	return playbackFlush{}
 }
 
 // sealCurrentTurnLocked mutes the turn in progress, which has queued nothing
@@ -2094,18 +2159,22 @@ func (s *Session) isSealedNow() bool {
 //
 // A turn that has already begun after turn is muted as sealAfter mutes it. It
 // is not the line: the line has not been asked for yet.
-func (s *Session) sealAfterClosingLine(turn int) {
+func (s *Session) sealAfterClosingLine(turn int) playbackFlush {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.isLineSealed, s.lineFrom, s.lineTurn, s.isLineEnded = true, turn+1, 0, false
 	if s.turnSeq <= turn || s.mutedTurn == s.turnSeq {
-		return
+		s.mu.Unlock()
+		return playbackFlush{}
 	}
 	if s.framesQueued > 0 {
-		s.muteCurrentTurnLocked(sealedTurnMute)
-		return
+		flush := s.muteCurrentTurnLocked(sealedTurnMute)
+		s.mu.Unlock()
+		s.reportPlaybackMarks(flush.marks)
+		return flush
 	}
 	s.sealCurrentTurnLocked()
+	s.mu.Unlock()
+	return playbackFlush{}
 }
 
 // isLineTurn reports whether turn is the one that says the closing line of a
@@ -2244,20 +2313,28 @@ func (s *Session) tellTheModelWhatWasHeard(reason provider.InterruptReason, play
 // cancelled; it leaves the current turn's isResponding alone, because a turn
 // that is still being generated is not over. The event carries no turn
 // identity, so staleness is worked out from the order turns start and end.
-func (s *Session) stopPlayback(endsTheTurn bool) (playedMs int, hadQueued, audiblePlayed bool) {
+func (s *Session) stopPlayback(endsTheTurn bool) playbackFlush {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	playedMs, hadQueued, _, audiblePlayed = s.stopPlaybackLocked(endsTheTurn)
-	return playedMs, hadQueued, audiblePlayed
+	flush := s.stopPlaybackLocked(endsTheTurn)
+	s.mu.Unlock()
+	s.reportPlaybackMarks(flush.marks)
+	return flush
 }
 
-// stopPlaybackLocked is stopPlayback with mu held. It also reports how many
-// frames the flush took out of the leg's queue, and whether an audible frame
-// of the turn had already been sent (the judgement of #754, which leading
-// silence does not satisfy).
-func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued bool, cleared int, audiblePlayed bool) {
-	cleared = s.leg.ClearTx()
+// stopPlaybackLocked is stopPlayback with mu held. It measures every line
+// and turn the flush cut; reporting those marks is the caller's, outside mu.
+func (s *Session) stopPlaybackLocked(endsTheTurn bool) playbackFlush {
+	cleared := s.leg.ClearTx()
 	s.settleTurnPlayedAtFlushLocked(cleared)
+	flush := s.measureFlushLocked(cleared)
+	// The conversation events and the provider trim keep the turn-level
+	// accounting they have always used: frames handed to the leg for the
+	// current turn, less what this flush removed. The line/turn ownership in
+	// txFrames is for the transcript marks; the test legs and some provider
+	// paths report pending frames only approximately, and the conversation's
+	// ordering semantics must not move under them.
+	flush.playedMs = max(s.framesQueued-cleared, 0) * frameDurationMs
+	flush.hadQueued = s.framesQueued > 0
 	s.framer.reset()
 	// The opening's tail, if one was on its way: a flush that took only the
 	// frames queued behind it found it played in full (#715).
@@ -2270,10 +2347,6 @@ func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued 
 	// What the tool-talk gate holds is queued audio in all but name.
 	s.discardToolTalkLocked()
 
-	// What was queued, less what never made it out of the queue. Anything
-	// already handed to the wire counts as heard.
-	played := max(s.framesQueued-cleared, 0)
-	hadQueued = s.framesQueued > 0
 	s.framesQueued = 0
 	s.isBotSpeaking = false
 	s.audibleSince = time.Time{}
@@ -2286,7 +2359,7 @@ func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued 
 	s.drainGeneration++
 	s.idleGeneration++
 
-	return played * frameDurationMs, hadQueued, cleared, s.isTurnPlayed
+	return flush
 }
 
 // endInterruptedTurn accounts for an interruption event and reports whether it
@@ -2317,6 +2390,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	s.framesQueued = 0
+	s.nextBotLine, s.fallbackBotLine, s.lastAudioLine = 0, 0, 0
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
 	s.isTurnPlayed, s.turnAudibleSeq = false, 0
 	s.turnSeq++
@@ -2701,6 +2775,7 @@ func (s *Session) endResponse(isAbandoned bool) {
 func (s *Session) finishTurn(isAbandoned bool) (marker playbackMarker, phaseLineText string, toolCalls int) {
 	s.mu.Lock()
 	// The tail of the last sentence is worth padding out rather than losing.
+	s.frameLine = max(s.lastAudioLine, 1)
 	s.framer.flush(s.queueFrame)
 	s.isBotSpeaking = false
 	s.isResponding = false

@@ -796,12 +796,12 @@ func TestABotLineCarriesWhatTheCallerHeard(t *testing.T) {
 	callID := uuid.Must(uuid.NewV7())
 	recorder, transcripts, flush := recorderWithTranscript(t, callID, time.Now().Add(-30*time.Second))
 
-	recorder.sayBot(3, "前半句还没有说完", false)
-	recorder.markBotHeard(3, 420*time.Millisecond, false)
-	recorder.sayBot(4, "the fragment a phase's line replaced", false)
-	recorder.markBotHeard(4, -1, false)
-	recorder.sayBot(5, "the line said whole", false)
-	recorder.sayBot(5, "a second final of the same turn", false)
+	recorder.sayBot(3, 1, "前半句还没有说完", false)
+	recorder.markBotHeard(3, 1, 420*time.Millisecond, false)
+	recorder.sayBot(4, 1, "the fragment a phase's line replaced", false)
+	recorder.markBotHeard(4, 1, -1, false)
+	recorder.sayBot(5, 1, "the line said whole", false)
+	recorder.sayBot(5, 2, "a second final of the same turn", false)
 	flush()
 
 	lines := transcripts.get(callID)
@@ -822,5 +822,35 @@ func TestABotLineCarriesWhatTheCallerHeard(t *testing.T) {
 	}
 	if lines[2].Content["turn"] != 5 || lines[3].Content["turn"] != 5 {
 		t.Errorf("same-turn lines read turns %v and %v, want 5", lines[2].Content["turn"], lines[3].Content["turn"])
+	}
+}
+
+// A caller sent back to the bot starts another recorder on the same call.
+// Turn numbers start over there, but utterance ids are call-scoped: the
+// second greeting does not collide with the first on
+// uq_transcripts_call_id_utterance_id.
+func TestASecondBotSessionOfOneCallGetsDistinctUtteranceIDs(t *testing.T) {
+	callID := uuid.Must(uuid.NewV7())
+	lines := newFakeTranscripts()
+	reg := transcript.NewRegistry(lines, nil, discard())
+	actor := reg.For(callID, "INBOUND", time.Now())
+	defer reg.Close(callID)
+
+	first := newStartedRecorder(callID, time.Now(), actor)
+	second := newStartedRecorder(callID, time.Now(), actor)
+	first.sayBot(1, 1, "the first session's greeting", false)
+	second.sayBot(1, 1, "the second session's greeting", false)
+	reg.Close(callID)
+
+	got := lines.get(callID)
+	if len(got) != 2 {
+		t.Fatalf("transcript holds %d lines, want 2", len(got))
+	}
+	if got[0].UtteranceID == got[1].UtteranceID {
+		t.Fatalf("two bot sessions share utterance id %q", got[0].UtteranceID)
+	}
+	if got[0].UtteranceID != "bot-1-1-1" || got[1].UtteranceID != "bot-2-1-1" {
+		t.Errorf("utterance ids = %q and %q, want bot-1-1-1 and bot-2-1-1",
+			got[0].UtteranceID, got[1].UtteranceID)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,10 +55,15 @@ type Line struct {
 	Source      string
 	Provider    string
 	UtteranceID string
-	// Turn is the model turn a bot line belongs to, zero for any other line. It
-	// travels in the row's content, because utteranceID is the line's own
-	// identity and one turn can produce several lines (#579).
-	Turn int
+	// BotSession distinguishes the bot sessions of one call: a caller sent
+	// back to the bot starts turn numbers over, while this actor and its rows
+	// are call-scoped (#579). Turn is the model turn a bot line belongs to,
+	// zero for any other line. It travels in the row's content, because
+	// utteranceID is the line's own identity and one turn can produce several
+	// lines. LineInTurn is that line's ordinal inside the turn.
+	BotSession int
+	Turn       int
+	LineInTurn int
 	// IsFinal false means a guess that will be contradicted within a second:
 	// it reaches the stream but never the ledger, and never takes a seq.
 	IsFinal bool
@@ -78,8 +84,26 @@ func (l Line) content() map[string]any {
 // stands, so a provider's stale confirmation cannot replace the cut the session
 // already reported (#579).
 type Mark struct {
-	Turn     int
-	PlayedMs int
+	BotSession int
+	Turn       int
+	LineInTurn int
+	PlayedMs   int
+}
+
+// botLineKey is the call-scoped identity a heard mark belongs to. Line zero
+// is the first line, for callers that predate line ordinals; production
+// numbers lines from one.
+type botLineKey struct {
+	session int
+	turn    int
+	line    int
+}
+
+func keyForBotLine(session, turn, line int) botLineKey {
+	if line == 0 {
+		line = 1
+	}
+	return botLineKey{session: session, turn: turn, line: line}
 }
 
 // mailbox depth. A transcript line is small and rare next to a media frame;
@@ -110,14 +134,18 @@ type Actor struct {
 	// seq is owned by the actor goroutine alone. No lock, by construction.
 	seq int
 
-	// botSeqByTurn names the latest stored bot line of each turn, so a Mark can
-	// find it: a cut or a replaced turn learns how much the caller heard only
-	// after the line has landed. pendingMarks holds marks whose line has not
-	// landed yet, and markedTurns the turns whose mark is final. Owned by the
-	// actor goroutine, like seq.
-	botSeqByTurn map[int]int
-	pendingMarks map[int]Mark
-	markedTurns  map[int]bool
+	// botSeqByLine names each stored bot line, so a Mark can find its own
+	// line: one turn can produce several finals, and one call can hold several
+	// bot sessions whose turn numbers start over (#579). pendingMarks holds
+	// marks whose line has not landed yet, and markedLines the lines whose mark
+	// is final. Owned by the actor goroutine, like seq.
+	botSeqByLine map[botLineKey]int
+	pendingMarks map[botLineKey]Mark
+	markedLines  map[botLineKey]bool
+	// botSessionSeq numbers the call's bot sessions for their transcript
+	// identity. It is atomic because recorders are made off the actor
+	// goroutine while the actor itself is already running.
+	botSessionSeq atomic.Int64
 
 	// state is the last transcription state published for this call. Held here
 	// because this is the only thing that publishes one, so a reader asking
@@ -218,6 +246,11 @@ func (a *Actor) PostMark(mark Mark) {
 	}
 }
 
+// NewBotSession numbers another bot session of this call. Turn numbers are
+// per session; this number is what keeps their transcript lines and heard
+// marks apart in the call-scoped actor (#579).
+func (a *Actor) NewBotSession() int { return int(a.botSessionSeq.Add(1)) }
+
 // State publishes how live transcription is faring, so the panel can say so
 // rather than silently show nothing.
 func (a *Actor) State(state, reason string, degraded []string) {
@@ -286,17 +319,18 @@ func heardPatch(played int) map[string]any {
 // place; the stream is not told twice — the CDR, which the mark exists for,
 // reads the row.
 func (a *Actor) markHeard(mark Mark) {
-	if a.store == nil || mark.Turn == 0 || a.markedTurns[mark.Turn] {
+	key := keyForBotLine(mark.BotSession, mark.Turn, mark.LineInTurn)
+	if a.store == nil || mark.Turn == 0 || a.markedLines[key] {
 		return
 	}
-	seq, ok := a.botSeqByTurn[mark.Turn]
+	seq, ok := a.botSeqByLine[key]
 	if !ok {
-		if _, pending := a.pendingMarks[mark.Turn]; !pending {
-			a.pendingMarks[mark.Turn] = mark
+		if _, pending := a.pendingMarks[key]; !pending {
+			a.pendingMarks[key] = mark
 		}
 		return
 	}
-	a.markedTurns[mark.Turn] = true
+	a.markedLines[key] = true
 	patch := heardPatch(mark.PlayedMs)
 	heard := patch["heard"].(string)
 	var playedMs *int32
@@ -332,6 +366,7 @@ func (a *Actor) handle(line Line) {
 	}
 
 	content := line.content()
+	key := keyForBotLine(line.BotSession, line.Turn, line.LineInTurn)
 	if line.Turn != 0 {
 		content = maps.Clone(content)
 		content["turn"] = line.Turn
@@ -339,12 +374,12 @@ func (a *Actor) handle(line Line) {
 			// A final the session already judged unheard carries its mark with
 			// it; a stale cut report that arrived first is not allowed to
 			// contradict that judgement.
-			a.markedTurns[line.Turn] = true
-			delete(a.pendingMarks, line.Turn)
-		} else if mark, pending := a.pendingMarks[line.Turn]; pending && !a.markedTurns[line.Turn] {
+			a.markedLines[key] = true
+			delete(a.pendingMarks, key)
+		} else if mark, pending := a.pendingMarks[key]; pending && !a.markedLines[key] {
 			maps.Copy(content, heardPatch(mark.PlayedMs))
-			a.markedTurns[line.Turn] = true
-			delete(a.pendingMarks, line.Turn)
+			a.markedLines[key] = true
+			delete(a.pendingMarks, key)
 		}
 	}
 
@@ -385,7 +420,7 @@ func (a *Actor) handle(line Line) {
 	}
 	a.publish(events.TypeCallTranscript, a.payload(line, seq, now, true))
 	if line.Speaker == store.SpeakerBot && line.Kind == store.TranscriptKindText && line.Turn != 0 {
-		a.botSeqByTurn[line.Turn] = seq
+		a.botSeqByLine[key] = seq
 	}
 }
 
@@ -469,9 +504,9 @@ func (r *Registry) For(callID uuid.UUID, callType events.CallType, answeredAt ti
 		in:           make(chan any, mailboxDepth),
 		quit:         make(chan struct{}),
 		done:         make(chan struct{}),
-		botSeqByTurn: map[int]int{},
-		pendingMarks: map[int]Mark{},
-		markedTurns:  map[int]bool{},
+		botSeqByLine: map[botLineKey]int{},
+		pendingMarks: map[botLineKey]Mark{},
+		markedLines:  map[botLineKey]bool{},
 	}
 	go a.run()
 	r.actors[callID] = a

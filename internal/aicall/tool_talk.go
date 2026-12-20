@@ -309,6 +309,14 @@ func appendToolTalkNorm(dst []byte, text string) []byte {
 	return dst
 }
 
+// heldAudio is one provider chunk the gate is holding, with the bot line its
+// output item belongs to. The line survives the hold: release can happen
+// after a later transcript has moved the fallback ordinal on (#579).
+type heldAudio struct {
+	audio []byte
+	line  int
+}
+
 // toolTalkGate is the session's tool-talk state, guarded by Session.mu.
 type toolTalkGate struct {
 	// isHolding says the engine's transcript leads its audio, so the gate
@@ -350,7 +358,7 @@ type toolTalkGate struct {
 	// held is the audio held, the provider's own chunks kept by reference
 	// (each audio delta is a fresh allocation, as the caller-first hold relies
 	// on too), in a slice reused across turns.
-	held      [][]byte
+	held      []heldAudio
 	heldBytes int
 	heldSince time.Time
 	// finals are the turn's final BOT_SAIDs, held back while the turn is held
@@ -384,7 +392,7 @@ func newToolTalkGate(isHolding bool, output media.AudioFormat) toolTalkGate {
 		preamble: newPreambleWords(),
 		leak:     newDirectionLeak(),
 		folded:   make([]byte, 0, maxTurnTextBytes),
-		held:     make([][]byte, 0, 64),
+		held:     make([]heldAudio, 0, 64),
 	}
 	g.words.reach[0] = true
 	for _, phrase := range toolTalkPhrases {
@@ -504,7 +512,7 @@ func (g *toolTalkGate) isWordsOpen() bool {
 // chunk arrives: past it the held audio is released and this chunk plays. A
 // turn whose words began with the phase preamble keeps nothing: the chunk is
 // dropped, and the turn with it at its end. The caller holds mu.
-func (s *Session) holdToolTalkLocked(audio []byte) bool {
+func (s *Session) holdToolTalkLocked(audio []byte, line int) bool {
 	g := &s.talk
 	if !g.isHolding || g.isSettled || g.isUnjudged {
 		return false
@@ -533,7 +541,7 @@ func (s *Session) holdToolTalkLocked(audio []byte) bool {
 	if len(g.held) == 0 {
 		g.heldSince = now
 	}
-	g.held = append(g.held, audio)
+	g.held = append(g.held, heldAudio{audio: audio, line: line})
 	g.heldBytes += len(audio)
 	g.hasHeld = true
 	return true
@@ -608,9 +616,9 @@ func (s *Session) releaseToolTalkLocked(why toolTalkRelease) {
 	isGone := s.isHushed.Load() || s.isCutOff
 	for i, chunk := range g.held {
 		if !isGone {
-			s.playChunkLocked(chunk)
+			s.playChunkLocked(chunk.audio, chunk.line)
 		}
-		g.held[i] = nil
+		g.held[i] = heldAudio{}
 	}
 	g.held = g.held[:0]
 	g.heldBytes = 0

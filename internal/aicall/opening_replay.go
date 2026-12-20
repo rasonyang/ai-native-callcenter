@@ -145,7 +145,8 @@ func (s *Session) SayOpeningAgainWithin(cut *openCut, budget int) bool {
 	s.log.Info("the opening was cut and is owed; saying it again", "verdict", verdict.String(),
 		"replyTurn", answerTurn, "isReplyLive", isLive)
 	if isLive {
-		s.MuteTurn(answerTurn, openingReplayMute)
+		flush := s.MuteTurn(answerTurn, openingReplayMute)
+		s.reportPlaybackMarks(flush.marks)
 	}
 	s.sayOpening(text)
 	return true
@@ -227,7 +228,8 @@ func (s *Session) onReplyStartedForReplay() {
 	}
 	s.log.Info("the model's reply to the cut of the opening started; muting it and saying the opening",
 		"replyTurn", turn)
-	s.MuteTurn(turn, openingReplayMute)
+	flush := s.MuteTurn(turn, openingReplayMute)
+	s.reportPlaybackMarks(flush.marks)
 	s.sayOpening(s.cfg.Session.OpeningText)
 }
 

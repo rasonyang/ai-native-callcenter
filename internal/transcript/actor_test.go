@@ -384,3 +384,59 @@ func TestAnUnheardFinalIsStoredWithItsMark(t *testing.T) {
 		t.Errorf("unheard final stored content %v, want no playedMs", lines[0].Content)
 	}
 }
+
+// A call can hold two bot sessions whose turn numbers start over. Their rows
+// and heard marks are scoped by the session number, so the second session's
+// mark lands on its own row and never on the first's.
+func TestBotSessionsOfOneCallKeepTheirHeardMarksApart(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+	first := actor.NewBotSession()
+	second := actor.NewBotSession()
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the first session's greeting", IsFinal: true, UtteranceID: "bot-1-1-1",
+		BotSession: first, Turn: 1, LineInTurn: 1})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the second session's greeting", IsFinal: true, UtteranceID: "bot-2-1-1",
+		BotSession: second, Turn: 1, LineInTurn: 1})
+	actor.PostMark(Mark{BotSession: second, Turn: 1, LineInTurn: 1, PlayedMs: 120})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if _, ok := lines[0].Content["heard"]; ok {
+		t.Errorf("the first session's row reads %v, want no mark", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "PARTIAL" || lines[1].Content["playedMs"] != int32(120) {
+		t.Errorf("the second session's row reads %v, want PARTIAL 120", lines[1].Content)
+	}
+}
+
+// Two finals of one turn are keyed apart too: the cut of the first does not
+// become the mark of the second.
+func TestLinesOfOneTurnKeepTheirHeardMarksApart(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the first final", IsFinal: true, UtteranceID: "bot-1-7-1", Turn: 7, LineInTurn: 1})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the second final", IsFinal: true, UtteranceID: "bot-1-7-2", Turn: 7, LineInTurn: 2})
+	actor.PostMark(Mark{Turn: 7, LineInTurn: 1, PlayedMs: 200})
+	actor.PostMark(Mark{Turn: 7, LineInTurn: 2, PlayedMs: -1})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(200) {
+		t.Errorf("the first final reads %v, want PARTIAL 200", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "NONE" {
+		t.Errorf("the second final reads %v, want NONE", lines[1].Content)
+	}
+}
