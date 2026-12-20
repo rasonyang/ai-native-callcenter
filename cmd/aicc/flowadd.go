@@ -48,7 +48,7 @@ func runFlowAdd(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.DatabaseURL, 4)
+	st, err := store.Open(ctx, cfg.DatabaseURL, 2)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}

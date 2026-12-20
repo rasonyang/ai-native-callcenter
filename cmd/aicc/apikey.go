@@ -96,7 +96,7 @@ func execAPIKeyCreate(ctx context.Context, args []string, loadConfig func() (con
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	st, err := store.Open(ctx, cfg.DatabaseURL, 4)
+	st, err := store.Open(ctx, cfg.DatabaseURL, 2)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}

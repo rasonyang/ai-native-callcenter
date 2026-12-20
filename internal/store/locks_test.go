@@ -131,6 +131,53 @@ func TestInstanceLockWithAndWithoutIDs(t *testing.T) {
 	})
 }
 
+// A server with AICC_DATABASE_MAX_CONNS=2 must still start: the instance lock
+// holds one pooled connection, the startup lock uses one of its own, and the
+// schema check and goose take the remaining pooled connection.
+func TestMigrateWorksWithAPoolOfTwoWhileTheInstanceLockIsHeld(t *testing.T) {
+	for _, id := range []string{"", "sw1"} {
+		name := "no id"
+		if id != "" {
+			name = "id " + id
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			st, err := Open(ctx, scratchDB(t), 2)
+			if err != nil {
+				t.Fatalf("open store with maxConns 2: %v", err)
+			}
+			t.Cleanup(st.Close)
+			lock, err := st.AcquireInstanceLock(ctx, id)
+			if err != nil {
+				t.Fatalf("acquire instance lock: %v", err)
+			}
+			t.Cleanup(func() { lock.Release(context.Background()) })
+			err = st.Migrate(ctx,
+				func(ctx context.Context) error {
+					state, err := st.MigrationStatus(ctx)
+					if err != nil {
+						return err
+					}
+					if state.LatestVersion == 0 {
+						return errors.New("no migrations embedded")
+					}
+					return nil
+				}, nil)
+			if err != nil {
+				t.Fatalf("Migrate with maxConns 2: %v", err)
+			}
+			state, err := st.MigrationStatus(ctx)
+			if err != nil {
+				t.Fatalf("migration status: %v", err)
+			}
+			if state.HasPending || state.DBVersion != state.LatestVersion {
+				t.Fatalf("migration did not complete: %+v", state)
+			}
+		})
+	}
+}
+
 func appliedMigrations(t *testing.T, st *Store) (int, map[int64]int) {
 	t.Helper()
 	rows, err := st.Pool.Query(context.Background(),

@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/testdb"
@@ -15,9 +16,15 @@ import (
 // because the startup lock makes the second wait and then find the work done.
 func TestTwoDemoSeedsStartedTogetherLeaveOneSeed(t *testing.T) {
 	ctx := context.Background()
+	// One fixed clock for both the baseline and the concurrent seeds: Demo's
+	// history leaves out calls that have not happened yet, so row counts made
+	// seconds apart would depend on the time of day.
+	now := time.Date(2026, 8, 14, 17, 0, 0, 0, time.UTC)
 
 	baseline := seededStore(t)
-	seedDemo(t, baseline)
+	if err := demoAt(ctx, baseline, quietLog(), DefaultPassword, now); err != nil {
+		t.Fatalf("baseline seed: %v", err)
+	}
 	want := seedRows(t, baseline)
 
 	dsn := testdb.ScratchDSN(t, "seedtogether")
@@ -40,7 +47,7 @@ func TestTwoDemoSeedsStartedTogetherLeaveOneSeed(t *testing.T) {
 			defer wg.Done()
 			<-start
 			errs[i] = st.Migrate(ctx, nil, func(ctx context.Context) error {
-				return Demo(ctx, st, quietLog(), DefaultPassword)
+				return demoAt(ctx, st, quietLog(), DefaultPassword, now)
 			})
 		}()
 	}

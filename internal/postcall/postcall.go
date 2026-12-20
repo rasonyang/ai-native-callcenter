@@ -55,11 +55,11 @@ type Config struct {
 }
 
 // StaleRunBound is how old a RUNNING run must be before a service with an
-// instance id resets it at Start. One batch request is bounded at 3 minutes
-// (internal/transcribe/batch.go), and a run sends the clips of two channels
-// one after the other, so a healthy run ends far inside the hour. The
-// comparison is against the database clock, because started_at is written by
-// now().
+// instance id resets it, at Start and every bound while it runs. One batch
+// request is bounded at 3 minutes (internal/transcribe/batch.go), and a run
+// sends the clips of two channels one after the other, so a healthy run ends
+// far inside the hour. The comparison is against the database clock, because
+// started_at is written by now().
 const StaleRunBound = time.Hour
 
 // Ledger is the part of the store this package uses; *store.LedgerStore
@@ -106,7 +106,7 @@ type Service struct {
 	poll   time.Duration
 	// backoff is the wait before attempt n+1 after attempt n failed.
 	backoff func(attempt int) time.Duration
-	// after is time.After, replaced by tests to fire the delayed stale reset.
+	// after is time.After, replaced by tests to fire the stale resets.
 	after func(time.Duration) <-chan time.Time
 
 	mu      sync.Mutex
@@ -149,8 +149,8 @@ func (s *Service) Model() string { return s.rec.Model() }
 // Start returns stranded runs to the queue and launches the workers. With no
 // instance id it resets every RUNNING run, as before. With an id it resets
 // only runs older than StaleRunBound, because another instance may be
-// transcribing a fresh one, and runs the same reset once more one bound after
-// its start so a run interrupted just before this one started is not left
+// transcribing a fresh one, and repeats the same reset every StaleRunBound
+// until Stop so a run whose instance died without returning is not left
 // RUNNING for ever. It is safe on a nil service.
 func (s *Service) Start(ctx context.Context) error {
 	if s == nil {
@@ -167,16 +167,18 @@ func (s *Service) Start(ctx context.Context) error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			select {
-			case <-runCtx.Done():
-				return
-			case <-s.after(StaleRunBound):
-			}
-			if runCtx.Err() != nil {
-				return
-			}
-			if err := s.resetStranded(runCtx); err != nil && runCtx.Err() == nil {
-				s.log.Error("post-call transcription: cannot reset stale runs", "error", err)
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-s.after(StaleRunBound):
+				}
+				if runCtx.Err() != nil {
+					return
+				}
+				if err := s.resetStranded(runCtx); err != nil && runCtx.Err() == nil {
+					s.log.Error("post-call transcription: cannot reset stale runs", "error", err)
+				}
 			}
 		}()
 	}

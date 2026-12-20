@@ -849,9 +849,9 @@ func indexOfKind(name string) int {
 	return -1
 }
 
-// A service with an id resets stale runs once more one bound after its Start,
+// A service with an id repeats the stale reset every bound after its Start,
 // on the injected timer rather than a sleep.
-func TestAServiceWithAnInstanceIDResetsStaleRunsAgainAfterTheBound(t *testing.T) {
+func TestAServiceWithAnInstanceIDRepeatsTheStaleReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := newFakeLedger()
@@ -863,7 +863,7 @@ func TestAServiceWithAnInstanceIDResetsStaleRunsAgainAfterTheBound(t *testing.T)
 		Attempts: 2, AudioSec: 30, StartedAt: &old,
 	}
 	timer := make(chan time.Time, 1)
-	bounds := make(chan time.Duration, 1)
+	bounds := make(chan time.Duration, 4)
 	s := newService(db, fakeAudio{}, &fakeRecognizer{}, Config{
 		MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 1, MaxAttempts: 3,
 		InstanceID: "sw1",
@@ -901,9 +901,31 @@ func TestAServiceWithAnInstanceIDResetsStaleRunsAgainAfterTheBound(t *testing.T)
 		return len(db.staleResets) == 2 && db.runs[rec.CallID].Status == store.TranscriptionPending
 	})
 	db.mu.Lock()
-	defer db.mu.Unlock()
 	if db.staleResets[1] != StaleRunBound {
-		t.Errorf("delayed reset used bound %s, want %s", db.staleResets[1], StaleRunBound)
+		db.mu.Unlock()
+		t.Fatalf("delayed reset used bound %s, want %s", db.staleResets[1], StaleRunBound)
+	}
+	if db.runs[rec.CallID].Attempts != 2 {
+		db.mu.Unlock()
+		t.Fatalf("attempts = %d, want 2 kept", db.runs[rec.CallID].Attempts)
+	}
+	// The reset repeats for the next bound too, not only once.
+	db.runs[rec.CallID].Status = store.TranscriptionRunning
+	db.mu.Unlock()
+
+	timer <- time.Now()
+	waitFor(t, "the next delayed stale reset", func() bool {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return len(db.staleResets) == 3 && db.runs[rec.CallID].Status == store.TranscriptionPending
+	})
+	if got := <-bounds; got != StaleRunBound {
+		t.Errorf("second delayed reset bound = %s, want %s", got, StaleRunBound)
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.staleResets[2] != StaleRunBound {
+		t.Errorf("next delayed reset used bound %s, want %s", db.staleResets[2], StaleRunBound)
 	}
 	if db.runs[rec.CallID].Attempts != 2 {
 		t.Errorf("attempts = %d, want 2 kept", db.runs[rec.CallID].Attempts)

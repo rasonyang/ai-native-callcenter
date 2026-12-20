@@ -191,6 +191,12 @@ func queueForLanguage(language string) string {
 // accounts and extensions it creates sign in and register with
 // (AICC_SEED_PASSWORD); the caller has checked it against the auth floor.
 func Demo(ctx context.Context, st *store.Store, log *slog.Logger, password string) error {
+	return demoAt(ctx, st, log, password, time.Now())
+}
+
+// demoAt is Demo with the clock supplied, so a test can give two seeders one
+// clock and compare row counts without depending on the time of day.
+func demoAt(ctx context.Context, st *store.Store, log *slog.Logger, password string, now time.Time) error {
 	agents, queues, err := ensureEntities(ctx, st, log, password)
 	if err != nil {
 		return fmt.Errorf("seed entities: %w", err)
@@ -212,7 +218,7 @@ func Demo(ctx context.Context, st *store.Store, log *slog.Logger, password strin
 	// The wrap-ups are filed under whatever vocabulary the installation has,
 	// read rather than assumed: a demo that files a code the deployment does
 	// not offer would show dispositions nobody can choose again.
-	plan := planHistory(time.Now(), agents, queues,
+	plan := planHistory(now, agents, queues,
 		dispositionCodes(ctx, ledger, log), rand.New(rand.NewSource(prngSeed)))
 	for _, cdr := range plan.CDRs {
 		if err := ledger.InsertCDR(ctx, cdr); err != nil {

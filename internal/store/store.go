@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -154,25 +155,27 @@ func (s *Store) Close() { s.Pool.Close() }
 // passes the schema check as before and the seed as after; the commands pass
 // nil for both and migrate alone.
 func (s *Store) Migrate(ctx context.Context, before, after func(context.Context) error) error {
-	conn, err := s.Pool.Acquire(ctx)
+	// The startup lock is held on a connection outside the pool: the instance
+	// lock already holds one pooled connection for the process life, and a
+	// small AICC_DATABASE_MAX_CONNS must still leave room for the schema check
+	// and goose.
+	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
 	if err != nil {
-		return fmt.Errorf("acquire connection for startup lock: %w", err)
+		return fmt.Errorf("connect for startup lock: %w", err)
 	}
+	defer func() { _ = conn.Close(context.Background()) }()
 	var ok bool
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", startupLockKey).Scan(&ok); err != nil {
-		conn.Release()
 		return fmt.Errorf("startup lock: %w", err)
 	}
 	if !ok {
 		slog.Info("waiting for the database startup lock: another process is migrating or seeding")
 		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", startupLockKey); err != nil {
-			conn.Release()
 			return fmt.Errorf("wait for startup lock: %w", err)
 		}
 	}
 	defer func() {
 		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", startupLockKey)
-		conn.Release()
 	}()
 	if before != nil {
 		if err := before(ctx); err != nil {
