@@ -214,8 +214,9 @@ func (s *Service) resetStranded(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends the workers and waits for them. A run cut short stays RUNNING and
-// is requeued by the next Start.
+// Stop ends the workers and waits for them. A run cut short stays RUNNING;
+// the next Start requeues it at once without an instance id, or once it is
+// older than StaleRunBound with one.
 func (s *Service) Stop() {
 	if s == nil {
 		return
@@ -606,7 +607,9 @@ func (s *Service) sleep(ctx context.Context, d time.Duration) {
 func (s *Service) run(ctx context.Context, job store.CallTranscription) {
 	segs, err := s.transcribe(ctx, job)
 	if ctx.Err() != nil {
-		// Shutdown, not failure: the row stays RUNNING and Start requeues it.
+		// Shutdown, not failure: the row stays RUNNING and a later reset
+		// requeues it, at once without an instance id or after
+		// StaleRunBound with one.
 		return
 	}
 	// The settling writes use their own deadline: the work may have used up

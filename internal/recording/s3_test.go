@@ -4,9 +4,12 @@ package recording
 
 import (
 	"bytes"
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,6 +153,92 @@ func TestIngestSendsTheSameRequestOverTLS(t *testing.T) {
 	}
 	if seen[0].ContentSHA256 != seen[1].ContentSHA256 || seen[0].ContentEncoding != seen[1].ContentEncoding {
 		t.Errorf("HTTP sent %+v, TLS sent %+v: want the same kind of request", seen[0], seen[1])
+	}
+}
+
+func TestEnsureBucketCreatesAMissingBucketOnce(t *testing.T) {
+	t.Parallel()
+	stub := newS3Stub(stubBucket)
+	stub.noBucket = true
+	st, _ := newStubStorage(t, stub, false, "")
+	if err := st.EnsureBucket(t.Context()); err != nil {
+		t.Fatalf("first EnsureBucket: %v", err)
+	}
+	if err := st.EnsureBucket(t.Context()); err != nil {
+		t.Fatalf("second EnsureBucket: %v", err)
+	}
+	creates := 0
+	stub.mu.Lock()
+	for _, r := range stub.requests {
+		if r.Method == http.MethodPut && (r.Path == "/"+stubBucket || r.Path == "/"+stubBucket+"/") {
+			creates++
+		}
+	}
+	stub.mu.Unlock()
+	if creates != 1 {
+		t.Errorf("bucket creations = %d, want 1", creates)
+	}
+}
+
+// Two instances on a fresh store both check the bucket before either creates
+// it; the loser's BucketAlreadyOwnedByYou must not stop its start.
+func TestConcurrentEnsureBucketOnAFreshStoreBothSucceed(t *testing.T) {
+	t.Parallel()
+	stub := newS3Stub(stubBucket)
+	stub.noBucket = true
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	stub.beforeBucketCreate = func() {
+		arrived <- struct{}{}
+		<-release
+	}
+	srv := stub.start(t, false)
+	cfg := Config{
+		Backend:    "S3",
+		S3Endpoint: strings.TrimPrefix(srv.URL, "http://"),
+		S3Bucket:   stubBucket, S3AccessKey: "k", S3SecretKey: "s",
+	}
+	storages := make([]*s3Storage, 2)
+	for i := range storages {
+		st, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storages[i] = st.(*s3Storage)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	errs := make(chan error, len(storages))
+	for _, st := range storages {
+		go func(st *s3Storage) { errs <- st.EnsureBucket(ctx) }(st)
+	}
+	for i := range storages {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d bucket creations reached the stub: %v", i, len(storages), ctx.Err())
+		}
+	}
+	releaseAll()
+	for range storages {
+		if err := <-errs; err != nil {
+			t.Errorf("EnsureBucket: %v", err)
+		}
+	}
+}
+
+func TestEnsureBucketReportsCreateFailureWhenTheBucketIsStillMissing(t *testing.T) {
+	t.Parallel()
+	stub := newS3Stub(stubBucket)
+	stub.noBucket = true
+	stub.rejectBucketCreate = true
+	st, _ := newStubStorage(t, stub, false, "")
+	err := st.EnsureBucket(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "create bucket") {
+		t.Fatalf("EnsureBucket = %v, want a bucket-creation failure", err)
 	}
 }
 
