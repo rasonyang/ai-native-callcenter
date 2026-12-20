@@ -20,8 +20,8 @@ import (
 // the model already reacted to the words — here the mock provider plays that
 // shape exactly (HEAR with transcriptDelaySec 0.5, a tool call in the gap).
 // The call's transcript must carry the caller's speaking time beside the
-// arrival offset (speechStartMs) and mark the line that arrived after a later
-// one (isTranscribedLate), rather than read as if the bot answered words nobody
+// arrival offset (speechStartMs) and mark the line that arrived after its
+// reaction (isTranscribedLate), rather than read as if the bot answered words nobody
 // had said yet.
 
 // TranscriptLagScenarioID names the case in reports.
