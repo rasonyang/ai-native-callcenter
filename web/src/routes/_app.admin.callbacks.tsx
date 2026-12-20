@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, LastAttempt, StatusPill } from '@/components/callback-parts'
+import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, CallbackNumber, LastAttempt, StatusPill } from '@/components/callback-parts'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
 import { Select } from '@/components/record-dialog'
@@ -80,7 +80,7 @@ function TeamCallbacks() {
             <Tr key={row.id}>
               <Td className="tabular whitespace-nowrap">{format.format(new Date(row.createdAt))}</Td>
               <Td className="tabular font-medium">
-                <CellText maxWidth="max-w-40" minWidth="min-w-upto-32">{row.phoneNumber}</CellText>
+                <CallbackNumber callback={row} />
               </Td>
               <Td>
                 <CellText maxWidth="max-w-md" title={row.message || undefined}>

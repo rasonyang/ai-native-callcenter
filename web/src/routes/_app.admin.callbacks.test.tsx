@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
@@ -100,6 +100,35 @@ describe('the team callback queue', () => {
       total: 1,
     }))
     expect(await screen.findByText(/no answer/)).toBeInTheDocument()
+  })
+
+  it('shows the caller name above the number only when one was given', async () => {
+    const longName = '张'.repeat(80)
+    render(() => ({
+      items: [
+        callback(1, { callerName: '张伟' }),
+        callback(2, { callerName: longName }),
+        callback(3),
+      ],
+      total: 3,
+    }))
+
+    const namedCell = (await screen.findByText('+8613800000001')).closest('td') as HTMLElement
+    const name = within(namedCell).getByText('张伟')
+    const number = within(namedCell).getByText('+8613800000001')
+    expect(name.compareDocumentPosition(number) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(namedCell.children).toHaveLength(2)
+
+    const longCell = (await screen.findByText('+8613800000002')).closest('td') as HTMLElement
+    const longSpan = within(longCell).getByText(longName)
+    expect(longSpan.getAttribute('title')).toBe(longName)
+    expect(longSpan.className).toContain('truncate')
+    expect(longSpan.parentElement?.className).toContain('max-w-40')
+
+    const plainCell = (await screen.findByText('+8613800000003')).closest('td') as HTMLElement
+    expect(plainCell.children).toHaveLength(1)
+    expect(plainCell.textContent).toBe('+8613800000003')
+    expect(screen.getAllByRole('columnheader')).toHaveLength(5)
   })
 })
 
