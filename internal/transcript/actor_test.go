@@ -300,7 +300,7 @@ func TestCurrentStateIsIdleUntilSomethingSaysOtherwise(t *testing.T) {
 // A caller's transcript arrives after the words were said — after the bot may
 // already have reacted to them. offsetMs stays the arrival offset (that is
 // what it is), the speaking time rides beside it as speechStartMs, and the
-// line transcribed after a later one is marked, so the reviewer reads the
+// line transcribed after its reaction is marked, so the reviewer reads the
 // tool call as a reaction to those words rather than an answer to nothing.
 func TestALateTranscribedCallerLineIsMarked(t *testing.T) {
 	t.Parallel()

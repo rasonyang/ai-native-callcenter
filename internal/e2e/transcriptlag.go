@@ -154,5 +154,5 @@ func assessTranscriptLag(col *collector, lines []api.TranscriptLine) {
 			*caller.SpeechStartMs, toolCall.OffsetMs)
 	}
 	col.that(caller.Content["isTranscribedLate"] == true,
-		"a caller line transcribed after a later one is marked (content.isTranscribedLate, content %v)", caller.Content)
+		"a caller line transcribed after its reaction is marked (content.isTranscribedLate, content %v)", caller.Content)
 }
