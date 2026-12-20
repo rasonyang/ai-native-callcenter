@@ -16,6 +16,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 )
 
 // Uplink kinds: what the callee sends towards the caller.
@@ -26,6 +28,10 @@ const (
 	// UplinkBursts is silence with bursts of a tone at set times, counted
 	// from the moment media starts: a callee that says "hello" after a pause.
 	UplinkBursts = "BURSTS"
+	// UplinkTurns is a list of turns, each started by a trigger on the
+	// conversation (what was heard) and carrying one tone, file, text or
+	// hang-up.
+	UplinkTurns = "TURNS"
 )
 
 // Scenario maps a dialled number (the user part of the Request-URI, matched
@@ -71,6 +77,28 @@ type Uplink struct {
 	Bursts []Burst `json:"bursts,omitempty"`
 	// File is an 8 kHz mono 16-bit PCM WAV, played once, for WAV.
 	File string `json:"file,omitempty"`
+	// Turns are the conversation's turns for TURNS, in order; a hang-up must
+	// be last.
+	Turns []Turn `json:"turns,omitempty"`
+}
+
+// Turn is one turn of a TURNS uplink: when it starts and exactly one of a
+// tone, a file, a text or a hang-up.
+type Turn struct {
+	// When is BOT_QUIET, BOT_SPEAKING or ELAPSED.
+	When    string `json:"when"`
+	AfterMs int    `json:"afterMs"`
+	// ToneMs is a tone of that length, at the uplink's frequencyHz.
+	ToneMs *int `json:"toneMs,omitempty"`
+	// File is an 8 kHz mono 16-bit PCM WAV, as the WAV kind takes.
+	File string `json:"file,omitempty"`
+	// Text is synthesised speech from the audio cache; Language and Voice
+	// name the language and voice, the voice empty for the engine default.
+	Text     string `json:"text,omitempty"`
+	Language string `json:"language,omitempty"`
+	Voice    string `json:"voice,omitempty"`
+	// IsHangup ends the call; it must be the last turn.
+	IsHangup bool `json:"isHangup,omitempty"`
 }
 
 // Burst is one burst of tone: it sounds from AtMs for DurationMs after media
@@ -161,11 +189,64 @@ func (b *Behaviour) validate() error {
 				return fmt.Errorf("uplink burst %d: atMs %d must not be negative and durationMs %d must be positive", i, burst.AtMs, burst.DurationMs)
 			}
 		}
+	case UplinkTurns:
+		if len(b.Uplink.Turns) == 0 {
+			return fmt.Errorf("uplink TURNS needs at least one turn")
+		}
+		for i := range b.Uplink.Turns {
+			if err := b.Uplink.Turns[i].validate(i); err != nil {
+				return err
+			}
+			if b.Uplink.Turns[i].IsHangup && i != len(b.Uplink.Turns)-1 {
+				return fmt.Errorf("turn %d: a hang-up must be the last turn", i)
+			}
+		}
 	default:
 		return fmt.Errorf("unknown uplink kind %q", b.Uplink.Kind)
 	}
 	if len(b.Uplink.Bursts) > 0 && b.Uplink.Kind != UplinkBursts {
 		return fmt.Errorf("uplink bursts need kind BURSTS, not %q", b.Uplink.Kind)
+	}
+	if len(b.Uplink.Turns) > 0 && b.Uplink.Kind != UplinkTurns {
+		return fmt.Errorf("uplink turns need kind TURNS, not %q", b.Uplink.Kind)
+	}
+	return nil
+}
+
+func (t *Turn) validate(index int) error {
+	prefix := fmt.Sprintf("turn %d: ", index)
+	switch partysim.Trigger(t.When) {
+	case partysim.TriggerBotQuiet, partysim.TriggerBotSpeaking, partysim.TriggerElapsed:
+	default:
+		return fmt.Errorf("%sunknown when %q", prefix, t.When)
+	}
+	if t.AfterMs < 0 {
+		return fmt.Errorf("%safterMs %d is negative", prefix, t.AfterMs)
+	}
+	if t.When == string(partysim.TriggerBotQuiet) && t.AfterMs < 100 {
+		return fmt.Errorf("%sBOT_QUIET afterMs %d is under 100", prefix, t.AfterMs)
+	}
+	carriers := 0
+	if t.ToneMs != nil {
+		carriers++
+	}
+	if t.File != "" {
+		carriers++
+	}
+	if t.Text != "" {
+		carriers++
+	}
+	if t.IsHangup {
+		carriers++
+	}
+	if carriers != 1 {
+		return fmt.Errorf("%sa turn carries exactly one of toneMs, file, text or isHangup (got %d)", prefix, carriers)
+	}
+	if t.ToneMs != nil && *t.ToneMs <= 0 {
+		return fmt.Errorf("%stoneMs %d must be positive", prefix, *t.ToneMs)
+	}
+	if t.Text != "" && t.Language == "" {
+		return fmt.Errorf("%stext needs a language", prefix)
 	}
 	return nil
 }

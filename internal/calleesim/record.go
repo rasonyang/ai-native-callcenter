@@ -89,7 +89,10 @@ type DialogRecord struct {
 	// when the callee's audio left. Absent when none was sent, as for a
 	// SILENCE uplink, whose silent frames the RTP session sends by itself.
 	UplinkFirstFrameSentAfterInviteMs *float64 `json:"uplinkFirstFrameSentAfterInviteMs,omitempty"`
-	Downlink                          Downlink `json:"downlink"`
+	// Turns is the record of every turn of a TURNS uplink that started, in
+	// order. Absent for the other uplink kinds and before any turn starts.
+	Turns    []TurnRecord `json:"turns,omitempty"`
+	Downlink Downlink     `json:"downlink"`
 }
 
 // ProvisionalRecord is a 1xx the simulator sent.
@@ -134,6 +137,9 @@ type EndRecord struct {
 // partysim; this type keeps the record's field names and JSON byte for byte.
 type Downlink partysim.Downlink
 
+// TurnRecord is one started turn's record.
+type TurnRecord = partysim.TurnRecord
+
 // AudioRun is one stretch of audio above silence.
 type AudioRun = partysim.AudioRun
 
@@ -157,6 +163,9 @@ func (r *DialogRecord) snapshot() DialogRecord {
 		out.InviteHeaders[k] = v
 	}
 	out.Provisionals = append([]ProvisionalRecord{}, r.Provisionals...)
+	if r.Turns != nil {
+		out.Turns = append([]TurnRecord{}, r.Turns...)
+	}
 	out.Downlink.Energy = append([]EnergyBucket{}, r.Downlink.Energy...)
 	out.Downlink.AudioRuns = append([]AudioRun{}, r.Downlink.AudioRuns...)
 	if r.UplinkStartedAfterInviteMs != nil {

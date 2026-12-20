@@ -56,6 +56,7 @@ func main() {
 	rtpMin := flag.Int("rtp-min", 0, "lowest RTP port; 0 lets the system choose")
 	rtpMax := flag.Int("rtp-max", 0, "highest RTP port")
 	calledPrefix := flag.String("called-prefix", "", "string the gateway puts before the number in the Request-URI user (destination-prefix); it is removed before the scenario lookup, and an INVITE without it is unexpected; empty expects none")
+	audioDir := flag.String("audio", "", "speech audio cache directory; empty uses aicc-partysim under the user's cache directory")
 	flag.Parse()
 
 	if *scenarioPath == "" {
@@ -74,7 +75,7 @@ func main() {
 
 	sim, err := calleesim.New(calleesim.Config{
 		Addr: *listen, Advertise: *advertise, Scenario: scenario,
-		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, Log: slog.Default(),
+		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, AudioDir: *audioDir, Log: slog.Default(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aicc-calleesim:", err)
