@@ -3418,13 +3418,16 @@ type SSESystemResetPayload struct {
 
 // SSETranscriptPayload Payload of CALL_TRANSCRIPT: one line of the conversation, from either phase of the call. seq orders the transcript within the call and is unrelated to the envelope's transport seq. A partial carries isFinal false and no seq, because it has no place in the order until it is final.
 type SSETranscriptPayload struct {
-	AgentID  *openapi_types.UUID `json:"agentId,omitempty"`
-	IsFinal  bool                `json:"isFinal"`
-	Kind     TranscriptKind      `json:"kind"`
-	Language *string             `json:"language,omitempty"`
-	OffsetMs *int64              `json:"offsetMs,omitempty"`
-	PartyID  *openapi_types.UUID `json:"partyId,omitempty"`
-	Seq      *int64              `json:"seq,omitempty"`
+	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
+	IsFinal bool                `json:"isFinal"`
+
+	// IsTranscribedLate True when the line was transcribed after a reaction that already reached the ledger: seq stays in receipt order, so the mark — not the position — says this line was late. offsetMs is when the transcript arrived; speechStartMs is when the words were said.
+	IsTranscribedLate *bool               `json:"isTranscribedLate,omitempty"`
+	Kind              TranscriptKind      `json:"kind"`
+	Language          *string             `json:"language,omitempty"`
+	OffsetMs          *int64              `json:"offsetMs,omitempty"`
+	PartyID           *openapi_types.UUID `json:"partyId,omitempty"`
+	Seq               *int64              `json:"seq,omitempty"`
 
 	// Source Where a line came from. MODEL is the conversational engine's own transcript of the AI leg; ASR is a separate recognition of streamed audio.
 	Source TranscriptSource `json:"source"`
@@ -3435,10 +3438,7 @@ type SSETranscriptPayload struct {
 	// SpeechStartMs When the caller's words were said, as an offset from the answer like offsetMs. Present only when the provider reported the speech start.
 	SpeechStartMs *int64 `json:"speechStartMs,omitempty"`
 	Text          string `json:"text"`
-
-	// TranscribedLate True when the line was transcribed after a line that already reached the ledger (most often the bot's reaction to it): seq stays in receipt order, so the mark — not the position — says this line was late. Its occurredAt and offsetMs are when the words were said.
-	TranscribedLate *bool  `json:"transcribedLate,omitempty"`
-	UtteranceID     string `json:"utteranceId"`
+	UtteranceID   string `json:"utteranceId"`
 }
 
 // SSETranscriptionStatePayload Payload of CALL_TRANSCRIPTION_STATE: whether the agent is seeing everything that is being said, and if not, which side is missing. reason is a stable code, never display text.
@@ -3544,7 +3544,7 @@ type TranscriptKind string
 type TranscriptLine struct {
 	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
 
-	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries transcribedLate true.
+	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries isTranscribedLate true.
 	Content    map[string]interface{} `json:"content"`
 	Kind       TranscriptKind         `json:"kind"`
 	Language   *string                `json:"language,omitempty"`

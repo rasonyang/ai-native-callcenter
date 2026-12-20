@@ -96,6 +96,11 @@ type Event struct {
 	// no speech start.
 	SpokenAt time.Time
 
+	// TurnStartedAt is, on a final BOT_SAID, when the response carrying it
+	// began. A response that began before the caller spoke cannot be a
+	// reaction to that speech even when its final transcript arrives later.
+	TurnStartedAt time.Time
+
 	// IsCallerUnanswered is set on a NO_INPUT from the same decision that logs
 	// "caller turn went unanswered reason=NO_INPUT": a turn measurement was
 	// open and no response started since speech_stopped. The caller spoke and
@@ -566,7 +571,11 @@ type Session struct {
 	drainGeneration uint64
 	idleGeneration  uint64
 	// turnSeq numbers model turns, so events can say which turn they belong to.
-	turnSeq int
+	// turnStartedAt is when the turn in progress began; the final words of
+	// one the caller cut carry it, so a transcript lag is judged against what
+	// could be a reaction rather than against arrival order (#587).
+	turnSeq       int
+	turnStartedAt time.Time
 	// turnText is what the turn in progress has said so far, from the model's
 	// transcript (noteBotWords), at most maxTurnTextBytes; turnTextHasDeltas
 	// says a delta fed it, so the final that repeats them is not added again;
@@ -1239,11 +1248,11 @@ func (s *Session) phaseLineOfTurn(turn int) (node, line string) {
 	return s.phaseLineTurnNode, s.phaseLineTurnText
 }
 
-// turnState is the turn in progress and whether it is an aside.
-func (s *Session) turnState() (turn int, isAside bool) {
+// turnState is the turn in progress, whether it is an aside, and when it began.
+func (s *Session) turnState() (turn int, isAside bool, startedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.turnSeq, s.turnSeq != 0 && s.turnSeq == s.asideTurn
+	return s.turnSeq, s.turnSeq != 0 && s.turnSeq == s.asideTurn, s.turnStartedAt
 }
 
 //
@@ -1633,7 +1642,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// Before the flush: it empties the queue this measures.
 		unplayed := s.queuedPlayout()
 		playedMs, hadQueued := s.stopPlayback(isCurrent)
-		turn, isAside := s.turnState()
+		turn, isAside, _ := s.turnState()
 		if hadQueued {
 			// Said out loud for the same reason the caller-initiated case is:
 			// an interruption that leaves no trace cannot be told apart
@@ -1735,9 +1744,9 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		kept := s.noteBotWords(event.Text, event.IsFinal)
 		// The turn rides along so the line can be judged with the tool calls
 		// of its own response (claimWatch).
-		turn, isAside := s.turnState()
+		turn, isAside, startedAt := s.turnState()
 		said := Event{Type: EventTypeBotSaid, Text: kept, IsFinal: event.IsFinal,
-			Turn: turn, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn)}
+			Turn: turn, IsAside: isAside, TurnStartedAt: startedAt, isPhaseLine: s.isPhaseLineTurn(turn)}
 		// The final of a turn the tool-talk gate holds waits for its verdict:
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
 		if !said.IsFinal && event.Text != "" && kept == "" {
@@ -2275,6 +2284,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
 	s.isTurnPlayed, s.turnAudibleSeq = false, 0
 	s.turnSeq++
+	s.turnStartedAt = time.Now().UTC()
 	s.turnText = s.turnText[:0]
 	s.turnTextHasDeltas = false
 	s.isTurnTextCut = false

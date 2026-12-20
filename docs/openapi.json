@@ -11925,7 +11925,7 @@
           },
           "content": {
             "type": "object",
-            "description": "TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries transcribedLate true.",
+            "description": "TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries isTranscribedLate true.",
             "additionalProperties": true
           },
           "partyId": {
@@ -13021,9 +13021,9 @@
           "source": {
             "$ref": "#/components/schemas/TranscriptSource"
           },
-          "transcribedLate": {
+          "isTranscribedLate": {
             "type": "boolean",
-            "description": "True when the line was transcribed after a line that already reached the ledger (most often the bot's reaction to it): seq stays in receipt order, so the mark — not the position — says this line was late. Its occurredAt and offsetMs are when the words were said."
+            "description": "True when the line was transcribed after a reaction that already reached the ledger: seq stays in receipt order, so the mark — not the position — says this line was late. offsetMs is when the transcript arrived; speechStartMs is when the words were said."
           }
         },
         "required": [

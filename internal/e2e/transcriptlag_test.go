@@ -23,7 +23,7 @@ func TestAssessTranscriptLagAcceptsTheMarkedOrder(t *testing.T) {
 	start := int64(3200)
 	caller.SpeechStartMs = &start
 	caller.OffsetMs = 4500
-	caller.Content["transcribedLate"] = true
+	caller.Content["isTranscribedLate"] = true
 
 	col := &collector{}
 	assessTranscriptLag(col, []api.TranscriptLine{text("CUSTOMER", 1), text("BOT", 2), tool, caller})
@@ -42,7 +42,7 @@ func TestAssessTranscriptLagRefusesAnUnmarkedLateLine(t *testing.T) {
 	col := &collector{}
 	assessTranscriptLag(col, []api.TranscriptLine{tool, caller})
 	if len(col.failures) == 0 {
-		t.Fatal("a late caller line with no transcribedLate mark passed")
+		t.Fatal("a late caller line with no isTranscribedLate mark passed")
 	}
 }
 

@@ -150,7 +150,17 @@ func (r *callRecorder) sayAt(speaker, text string, spokenAt time.Time) {
 	if text == "" {
 		return
 	}
-	r.add(speaker, store.TranscriptKindText, text, nil, spokenAt)
+	r.add(speaker, store.TranscriptKindText, text, nil, spokenAt, time.Time{})
+}
+
+// sayBotTurn records a bot line with the time its response began. That start,
+// not the final transcript's arrival, decides whether the turn can be a
+// reaction to caller speech (#587).
+func (r *callRecorder) sayBotTurn(text string, turnStartedAt time.Time) {
+	if text == "" {
+		return
+	}
+	r.add(store.SpeakerBot, store.TranscriptKindText, text, nil, time.Time{}, turnStartedAt)
 }
 
 // toolCall records the model asking for something.
@@ -160,8 +170,15 @@ func (r *callRecorder) sayAt(speaker, text string, spokenAt time.Time) {
 // was empty reached the cockpit as "requested " and " answered" — the sentence
 // with the one word that carried its meaning missing.
 func (r *callRecorder) toolCall(name, args string) {
+	r.toolCallAt(name, args, time.Time{})
+}
+
+// toolCallAt is toolCall with the moment the model asked, so the transcript
+// can tell a reaction that followed caller speech from one that only happened
+// to be written after it (#587).
+func (r *callRecorder) toolCallAt(name, args string, calledAt time.Time) {
 	r.add(store.SpeakerBot, store.TranscriptKindToolCall, name,
-		map[string]any{"name": name, "args": args}, time.Time{})
+		map[string]any{"name": name, "args": args}, time.Time{}, calledAt)
 }
 
 // toolResult records what the tool answered and the phase the call moved to,
@@ -176,24 +193,25 @@ func (r *callRecorder) toolResult(name, output, movedTo string) {
 	if movedTo != "" {
 		content["movedTo"] = movedTo
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, time.Time{})
+	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, time.Time{}, time.Time{})
 }
 
 // add hands the line to the call's transcript actor. The bot's transcript is
 // the model's own, not recognition of audio, so every line it writes is a
 // final from a MODEL source.
-func (r *callRecorder) add(speaker, kind, text string, content map[string]any, spokenAt time.Time) {
+func (r *callRecorder) add(speaker, kind, text string, content map[string]any, spokenAt, productionStartedAt time.Time) {
 	if r.transcript == nil {
 		return
 	}
 	r.transcript.Post(transcript.Line{
-		Speaker:  speaker,
-		Kind:     kind,
-		Text:     text,
-		Content:  content,
-		Source:   store.TranscriptSourceModel,
-		IsFinal:  true,
-		SpokenAt: spokenAt,
+		Speaker:             speaker,
+		Kind:                kind,
+		Text:                text,
+		Content:             content,
+		Source:              store.TranscriptSourceModel,
+		IsFinal:             true,
+		SpokenAt:            spokenAt,
+		ProductionStartedAt: productionStartedAt,
 	})
 }
 

@@ -307,11 +307,12 @@ func TestALateTranscribedCallerLineIsMarked(t *testing.T) {
 	actor, st, pub, flush := newFixture(t)
 
 	actor.Post(final(store.SpeakerBot, "a one-sentence pitch"))
-	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindToolCall,
-		Text: "record_lead", Content: map[string]any{"name": "record_lead"}, IsFinal: true})
 	// The words the tool call answered, spoken before the pitch ended but
-	// transcribed 600 ms after it landed.
+	// transcribed 600 ms after the call landed.
 	spoken := time.Now().UTC().Add(-3600 * time.Millisecond)
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindToolCall,
+		Text: "record_lead", Content: map[string]any{"name": "record_lead"}, IsFinal: true,
+		ProductionStartedAt: spoken.Add(2500 * time.Millisecond)})
 	actor.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
 		Text: "an objection", IsFinal: true, SpokenAt: spoken})
 	actor.Post(final(store.SpeakerCustomer, "said plainly now"))
@@ -335,13 +336,13 @@ func TestALateTranscribedCallerLineIsMarked(t *testing.T) {
 		t.Errorf("speechStartMs = %v, want the offset from the answer (answeredAt is 10 s ago)",
 			late.SpeechStartMs)
 	}
-	if late.Content["transcribedLate"] != true {
+	if late.Content["isTranscribedLate"] != true {
 		t.Errorf("a caller line transcribed after the tool call it caused is not marked; content = %v",
 			late.Content)
 	}
 	for _, i := range []int{0, 1, 3} {
-		if lines[i].Content["transcribedLate"] != nil {
-			t.Errorf("line %d is marked transcribedLate though it was not late", i)
+		if lines[i].Content["isTranscribedLate"] != nil {
+			t.Errorf("line %d is marked isTranscribedLate though it was not late", i)
 		}
 	}
 	if lines[3].SpeechStartMs != nil {
@@ -350,7 +351,7 @@ func TestALateTranscribedCallerLineIsMarked(t *testing.T) {
 	// Both the mark and the speaking offset reach the live stream.
 	var sawLate, sawStart bool
 	for _, ev := range pub.all() {
-		if ev.Payload["transcribedLate"] == true {
+		if ev.Payload["isTranscribedLate"] == true {
 			sawLate = true
 		}
 		if _, ok := ev.Payload["speechStartMs"]; ok {
@@ -358,7 +359,82 @@ func TestALateTranscribedCallerLineIsMarked(t *testing.T) {
 		}
 	}
 	if !sawLate || !sawStart {
-		t.Errorf("the stream carried transcribedLate=%v speechStartMs=%v, want both", sawLate, sawStart)
+		t.Errorf("the stream carried isTranscribedLate=%v speechStartMs=%v, want both", sawLate, sawStart)
+	}
+}
+
+// A bot response can be the reaction only if it began after the caller's
+// speech did. The final words of the turn the caller cut often land after
+// speech_started; that timing alone does not make them a reaction.
+func TestACutBotTurnDoesNotMarkTheCallerLineLate(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	spoken := time.Now().UTC().Add(-1200 * time.Millisecond)
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the answer already underway", IsFinal: true,
+		ProductionStartedAt: spoken.Add(-800 * time.Millisecond)})
+	actor.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "the caller cutting in", IsFinal: true, SpokenAt: spoken})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if lines[1].Content["isTranscribedLate"] != nil {
+		t.Errorf("the cut turn counted as a reaction; content = %v", lines[1].Content)
+	}
+}
+
+// The caller starting their next sentence before the first one's transcript
+// lands is ordinary overlapping speech. An earlier caller line cannot be a
+// reaction to the later one, so it never marks anything late.
+func TestAnEarlierCallerLineDoesNotMarkTheNextOneLate(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	firstSpoken := time.Now().UTC().Add(-1500 * time.Millisecond)
+	secondSpoken := firstSpoken.Add(400 * time.Millisecond)
+	actor.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "the first sentence", IsFinal: true, SpokenAt: firstSpoken})
+	actor.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "the second sentence", IsFinal: true, SpokenAt: secondSpoken})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	for i, line := range lines {
+		if line.Content["isTranscribedLate"] != nil {
+			t.Errorf("line %d is marked late though only caller lines came first; content = %v",
+				i, line.Content)
+		}
+	}
+}
+
+// A bot turn that began after speech started is something the late transcript
+// can have caused, just as a tool call is.
+func TestABotTurnStartedAfterSpeechMarksTheCallerLineLate(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	spoken := time.Now().UTC().Add(-1500 * time.Millisecond)
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the reaction", IsFinal: true,
+		ProductionStartedAt: spoken.Add(500 * time.Millisecond)})
+	actor.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "what it answered", IsFinal: true, SpokenAt: spoken})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if lines[1].Content["isTranscribedLate"] != true {
+		t.Errorf("a bot turn started after the speech did not mark its late transcript; content = %v",
+			lines[1].Content)
 	}
 }
 

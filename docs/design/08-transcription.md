@@ -40,10 +40,11 @@ kind of offset from the answer.
 
 `seq` is not reordered for this: it is the cursor a backfill resumes from,
 and a moved row is a missed line, so `seq` stays in receipt order. A caller
-line whose speaking time precedes the newest `occurredAt` already stored
-carries `content.transcribedLate` (and the same key on the stream payload),
-so a reviewer reads the later line as the reaction it was, not an answer to
-nothing.
+line whose speaking time precedes the start of a stored tool call or bot
+response carries `content.isTranscribedLate` (and the same key on the stream
+payload), so a reviewer reads the later line as the reaction it was, not an
+answer to nothing. Earlier caller lines and the bot turn the caller cut are
+not reactions and never produce the mark.
 
 ## The module guard (the old §B.5 — `freeswitch/docker-entrypoint.sh` refers here)
 

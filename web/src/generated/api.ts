@@ -2993,7 +2993,7 @@ export interface components {
             occurredAt: string;
             speaker: components["schemas"]["Speaker"];
             kind: components["schemas"]["TranscriptKind"];
-            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries transcribedLate true. */
+            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries isTranscribedLate true. */
             content: {
                 [key: string]: unknown;
             };
@@ -3396,8 +3396,8 @@ export interface components {
             speechStartMs?: number;
             language?: string;
             source: components["schemas"]["TranscriptSource"];
-            /** @description True when the line was transcribed after a line that already reached the ledger (most often the bot's reaction to it): seq stays in receipt order, so the mark — not the position — says this line was late. Its occurredAt and offsetMs are when the words were said. */
-            transcribedLate?: boolean;
+            /** @description True when the line was transcribed after a reaction that already reached the ledger: seq stays in receipt order, so the mark — not the position — says this line was late. offsetMs is when the transcript arrived; speechStartMs is when the words were said. */
+            isTranscribedLate?: boolean;
         };
         /** @description Payload of CALL_TRANSCRIPTION_STATE: whether the agent is seeing everything that is being said, and if not, which side is missing. reason is a stable code, never display text. */
         SseTranscriptionStatePayload: {

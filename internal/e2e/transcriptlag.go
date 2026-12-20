@@ -21,7 +21,7 @@ import (
 // shape exactly (HEAR with transcriptDelaySec 0.5, a tool call in the gap).
 // The call's transcript must carry the caller's speaking time beside the
 // arrival offset (speechStartMs) and mark the line that arrived after a later
-// one (transcribedLate), rather than read as if the bot answered words nobody
+// one (isTranscribedLate), rather than read as if the bot answered words nobody
 // had said yet.
 
 // TranscriptLagScenarioID names the case in reports.
@@ -153,6 +153,6 @@ func assessTranscriptLag(col *collector, lines []api.TranscriptLine) {
 			"the words (said at %d ms) belong before the tool call that landed at %d ms, though the line arrived after it",
 			*caller.SpeechStartMs, toolCall.OffsetMs)
 	}
-	col.that(caller.Content["transcribedLate"] == true,
-		"a caller line transcribed after a later one is marked (content.transcribedLate, content %v)", caller.Content)
+	col.that(caller.Content["isTranscribedLate"] == true,
+		"a caller line transcribed after a later one is marked (content.isTranscribedLate, content %v)", caller.Content)
 }

@@ -63,8 +63,15 @@ type Line struct {
 	// With it the line carries speechStartMs — the words' time beside
 	// occurredAt and offsetMs, which stay the arrival time. seq stays in
 	// receipt order, so a late-transcribed line is the one
-	// content.transcribedLate marks.
+	// content.isTranscribedLate marks.
 	SpokenAt time.Time
+
+	// ProductionStartedAt is when producing this line began, when the
+	// producer knows: the response's start for the bot's words, and the tool
+	// call's receipt for a tool line. Only those can answer caller speech;
+	// the actor uses it to tell a late transcription from speech that merely
+	// overlapped. Zero where the start is not known.
+	ProductionStartedAt time.Time
 }
 
 func (l Line) content() map[string]any {
@@ -101,10 +108,12 @@ type Actor struct {
 	// seq is owned by the actor goroutine alone. No lock, by construction.
 	seq int
 
-	// lastOccurredAt is the newest occurredAt stored so far: a line stamped
-	// before it was transcribed after a line that was stored first, and the
-	// reviewer is told. Owned by the actor goroutine, like seq.
-	lastOccurredAt time.Time
+	// latestReactionStartedAt is the newest production start stored for
+	// something that can answer caller speech: a tool call, or a bot turn.
+	// Caller lines never enter it, and a bot turn the caller cut began before
+	// their speech, so neither can make a following utterance read as answered
+	// before it was said. Owned by the actor goroutine, like seq.
+	latestReactionStartedAt time.Time
 
 	// state is the last transcription state published for this call. Held here
 	// because this is the only thing that publishes one, so a reader asking
@@ -265,20 +274,24 @@ func (a *Actor) handle(line Line) {
 		speechStartMs = &ms
 	}
 
-	// A caller line whose speaking time precedes the last line stored was
-	// transcribed after a line that already reached the ledger — the bot's
-	// reaction to it, most often. The reviewer is told, or the later
-	// reaction still reads as an answer to nothing. seq is not reordered for
-	// it: seq is the cursor the backfill resumes from, and a moved row is a
-	// missed line.
+	// A caller line whose speaking time precedes the start of a stored tool
+	// call or bot response was transcribed after something that could be the
+	// reaction to it. The reviewer is told, or the later reaction still reads
+	// as an answer to nothing. Arrival order alone is not enough: one caller
+	// utterance can overtake another's transcription, and the final words of
+	// the turn a caller cut can arrive after their speech began; neither is a
+	// reaction. seq is not reordered for a late line either way: seq is the
+	// cursor the backfill resumes from, and a moved row is a missed line.
 	content := line.content()
-	isLate := !line.SpokenAt.IsZero() && line.SpokenAt.Before(a.lastOccurredAt)
+	isLate := !line.SpokenAt.IsZero() && line.SpokenAt.Before(a.latestReactionStartedAt)
 	if isLate {
 		content = maps.Clone(content)
-		content["transcribedLate"] = true
+		content["isTranscribedLate"] = true
 	}
-	if now.After(a.lastOccurredAt) {
-		a.lastOccurredAt = now
+	isReaction := line.Kind == store.TranscriptKindToolCall ||
+		(line.Speaker == store.SpeakerBot && line.Kind == store.TranscriptKindText)
+	if isReaction && line.ProductionStartedAt.After(a.latestReactionStartedAt) {
+		a.latestReactionStartedAt = line.ProductionStartedAt
 	}
 
 	source := line.Source
@@ -332,7 +345,7 @@ func (a *Actor) payload(line Line, seq int, at time.Time, isFinal, isLate bool, 
 			payload["offsetMs"] = int(at.Sub(a.answeredAt).Milliseconds())
 		}
 		if isLate {
-			payload["transcribedLate"] = true
+			payload["isTranscribedLate"] = true
 		}
 		if speechStartMs != nil {
 			payload["speechStartMs"] = int(*speechStartMs)
