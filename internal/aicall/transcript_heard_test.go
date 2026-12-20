@@ -229,6 +229,10 @@ func TestALinePlayedToItsEndGetsNoHeardMark(t *testing.T) {
 		"cancelled after the queue drained": func(h *claimsHarness) {
 			h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSystem}
 		},
+		"cut and confirmed after the queue drained": func(h *claimsHarness) {
+			h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, transcripts, callID := heardMarkCall(t, claimsFlow)

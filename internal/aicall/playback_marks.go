@@ -212,6 +212,13 @@ func (s *Session) measureFlushLocked(cleared int) playbackFlush {
 		impacted[key.turn] = true
 	}
 	for turn := range impacted {
+		if _, alreadyCut := s.cutLineFrames[turn]; alreadyCut {
+			// The first flush of the turn decided which lines were known at its
+			// cut. A later cancellation of the same cut has no new audio epoch:
+			// treating every remembered final as audioless would mark a line that
+			// had played in full as NONE (#579).
+			continue
+		}
 		for lineOrdinal := range s.turnLinesSeen[turn] {
 			key := botOutputLineKey{turn: turn, line: lineOrdinal}
 			if _, hasAudio := stats[key]; !hasAudio {
