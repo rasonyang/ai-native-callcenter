@@ -137,11 +137,13 @@ services:
     image: aicc-e2e-tools:${E2E_PROJECT}
     restart: "no"
     entrypoint: ["/usr/local/bin/aicc-mockprovider"]
-    # The greeting-cut case puts it in VAD mode instead (e2e.sh greeting-cut).
+    # The greeting-cut and conversation cases put it in VAD mode instead
+    # (e2e.sh greeting-cut, e2e.sh conversation).
     command: ["-addr=0.0.0.0:9099", "${E2E_MOCK_MODE:--scenario=/etc/e2e/provider-scenario.json}"]
     volumes:
       - ./e2e/provider-scenario.json:/etc/e2e/provider-scenario.json:ro
       - ./e2e/provider-vad.json:/etc/e2e/provider-vad.json:ro
+      - ./e2e/provider-vad.conversation.json:/etc/e2e/provider-vad.conversation.json:ro
     networks:
       default:
         ipv4_address: ${E2E_MOCK_IP:?}

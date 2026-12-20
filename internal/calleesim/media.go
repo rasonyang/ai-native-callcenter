@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
 
@@ -32,7 +33,11 @@ func (d *dialog) startMediaLocked(offer *voice.SDPOffer, payloadType int) error 
 	}
 	d.rtp = session
 	d.localRTPPort = session.LocalPort
-	d.watchFirstUplinkFrame(session)
+	if d.party != nil {
+		d.watchPartyFrames(session)
+	} else {
+		d.watchFirstUplinkFrame(session)
+	}
 
 	go session.Run()
 	go d.receive(session)
@@ -59,6 +64,24 @@ func (d *dialog) watchFirstUplinkFrame(session *voice.RTPSession) {
 	})
 }
 
+// watchPartyFrames keeps the tap installed for the whole call: it stamps the
+// first uplink frame as watchFirstUplinkFrame does, and tells the party every
+// non-nil frame that leaves, so each turn records when its first and last
+// frame were sent. Like watchFirstUplinkFrame it runs on the send goroutine,
+// returns at once and never takes d.mu; the party's own mutex is safe here
+// because nothing holds it across a socket write or d.mu.
+func (d *dialog) watchPartyFrames(session *voice.RTPSession) {
+	party := d.party
+	session.SetTxTap(func(frame []byte, at time.Time) {
+		if frame == nil {
+			return
+		}
+		sentMs := monotonicMs(at, d.inviteAt)
+		d.uplinkFirstFrameSentMs.CompareAndSwap(nil, &sentMs)
+		party.FrameSent(at)
+	})
+}
+
 // openRTP binds a media port, within the configured range when there is one.
 func (s *Server) openRTP(law media.Law, dtmfPayloadType int, remote *net.UDPAddr) (*voice.RTPSession, error) {
 	if s.cfg.RTPPortMin <= 0 {
@@ -82,14 +105,26 @@ func (d *dialog) sdpLocked(payloadType int, offer *voice.SDPOffer) string {
 		d.law, payloadType, offer.DTMFPayloadType)
 }
 
-// receive measures the caller's audio until the dialog ends.
+// receive measures the caller's audio until the dialog ends. For a TURNS
+// uplink the party measures it and drives the turns; the simulator still
+// notes the first audio after the answer, which only it can place.
 func (d *dialog) receive(session *voice.RTPSession) {
+	party := d.party
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
 		case frame := <-session.Frames():
 			at := time.Now()
+			if party != nil {
+				rms := partysim.FrameRMS(d.law, frame)
+				party.Hear(frame, at)
+				media.PutBytes(frame)
+				if rms > partysim.SilenceRMS {
+					d.noteFirstAudio(at)
+				}
+				continue
+			}
 			rms := frameRMS(d.law, frame)
 			media.PutBytes(frame)
 
@@ -104,6 +139,15 @@ func (d *dialog) receive(session *voice.RTPSession) {
 			}
 			d.mu.Unlock()
 		}
+	}
+}
+
+func (d *dialog) noteFirstAudio(at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.answeredAt.IsZero() && d.rec.Downlink.FirstAudioAfterAnswerMs == nil {
+		first := float64(at.Sub(d.answeredAt).Microseconds()) / 1000
+		d.rec.Downlink.FirstAudioAfterAnswerMs = &first
 	}
 }
 
@@ -129,6 +173,26 @@ func (d *dialog) feed(session *voice.RTPSession) {
 				return
 			case <-ticker.C:
 				if frame := bursts.frameAt(time.Since(started)); frame != nil {
+					session.Send(frame)
+				}
+			}
+		}
+	case UplinkTurns:
+		party := d.party
+		party.Start(started)
+		ticker := time.NewTicker(voice.FrameDuration)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-ticker.C:
+				frame, isHangup := party.Tick(time.Now())
+				if isHangup {
+					d.hangUpAfterFinal()
+					return
+				}
+				if frame != nil {
 					session.Send(frame)
 				}
 			}

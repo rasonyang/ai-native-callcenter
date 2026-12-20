@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
 
@@ -35,6 +36,12 @@ type Config struct {
 	// choose.
 	RTPPortMin, RTPPortMax int
 
+	// AudioDir is the speech audio cache directory; empty uses the default
+	// cache (aicc-partysim under the user's cache directory).
+	AudioDir string
+	// Engines resolve the cache files of text turns; nil uses partysim's
+	// built-in engines.
+	Engines []partysim.Engine
 	// CalledPrefix is the string the trunk's gateway puts in front of the
 	// user part of the Request-URI (the gateway parameter destination-prefix).
 	// When set, an INVITE's user must start with it; the prefix is removed
@@ -50,10 +57,12 @@ type Config struct {
 
 // Server is the simulator.
 type Server struct {
-	cfg  Config
-	log  *slog.Logger
-	conn *net.UDPConn
-	wav  map[string][]int16
+	cfg      Config
+	log      *slog.Logger
+	conn     *net.UDPConn
+	wav      map[string][]int16
+	audioDir string
+	engines  []partysim.Engine
 	// startedAt is the zero of the monotonic timeline every afterStartMs is
 	// read on. It keeps its monotonic reading; see dialog.inviteAt.
 	startedAt time.Time
@@ -77,24 +86,50 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	engines := cfg.Engines
+	if len(engines) == 0 {
+		engines = partysim.DefaultEngines()
+	}
 	s := &Server{
 		cfg:       cfg,
 		log:       cfg.Log,
 		wav:       map[string][]int16{},
+		audioDir:  cfg.AudioDir,
+		engines:   engines,
 		startedAt: time.Now(),
 		dialogs:   map[string]*dialog{},
 		attempts:  map[string]int{},
 	}
 	for number, behaviours := range cfg.Scenario.Numbers {
 		for i, b := range behaviours {
-			if b.Uplink.Kind != UplinkWAV {
-				continue
+			switch b.Uplink.Kind {
+			case UplinkWAV:
+				if _, err := s.loadWAV(b.Uplink.File); err != nil {
+					return nil, fmt.Errorf("number %s attempt %d: %s: %w", number, i, b.Uplink.File, err)
+				}
+			case UplinkTurns:
+				for j := range b.Uplink.Turns {
+					turn := b.Uplink.Turns[j]
+					switch {
+					case turn.File != "":
+						if _, err := s.loadWAV(turn.File); err != nil {
+							return nil, fmt.Errorf("number %s attempt %d turn %d: %s: %w", number, i, j, turn.File, err)
+						}
+					case turn.Text != "":
+						dir, err := s.cacheDir()
+						if err != nil {
+							return nil, err
+						}
+						path, voice, err := partysim.TextAudioPath(s.engines, dir, turn.Language, turn.Voice, turn.Text)
+						if err != nil {
+							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q): %w", number, i, j, turn.Text, turn.Voice, err)
+						}
+						if _, err := s.loadWAV(path); err != nil {
+							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q) is missing from the audio cache at %s; run: aicc-calleesim render -scenario <file>: %w", number, i, j, turn.Text, voice, path, err)
+						}
+					}
+				}
 			}
-			samples, err := readWAV(b.Uplink.File)
-			if err != nil {
-				return nil, fmt.Errorf("number %s attempt %d: %s: %w", number, i, b.Uplink.File, err)
-			}
-			s.wav[b.Uplink.File] = samples
 		}
 	}
 	addr, err := net.ResolveUDPAddr("udp", cfg.Addr)
@@ -105,6 +140,33 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
 	return s, nil
+}
+
+// cacheDir returns the speech cache directory, resolving the default only
+// when a text turn needs it.
+func (s *Server) cacheDir() (string, error) {
+	if s.audioDir != "" {
+		return s.audioDir, nil
+	}
+	dir, err := partysim.DefaultCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("audio cache directory: %w", err)
+	}
+	s.audioDir = dir
+	return dir, nil
+}
+
+// loadWAV reads a WAV once and keeps the samples under its path.
+func (s *Server) loadWAV(path string) ([]int16, error) {
+	if samples, ok := s.wav[path]; ok {
+		return samples, nil
+	}
+	samples, err := readWAV(path)
+	if err != nil {
+		return nil, err
+	}
+	s.wav[path] = samples
+	return samples, nil
 }
 
 // Addr is the bound SIP address.
@@ -165,7 +227,14 @@ func (s *Server) Report() Report {
 func (d *dialog) record() DialogRecord {
 	d.mu.Lock()
 	rec := d.rec.snapshot()
+	party := d.party
 	d.mu.Unlock()
+	if party != nil {
+		heard, turns := party.Snapshot()
+		heard.FirstAudioAfterAnswerMs = rec.Downlink.FirstAudioAfterAnswerMs
+		rec.Downlink = Downlink(heard)
+		rec.Turns = turns
+	}
 	if sent := d.uplinkFirstFrameSentMs.Load(); sent != nil {
 		v := *sent
 		rec.UplinkFirstFrameSentAfterInviteMs = &v
@@ -233,8 +302,9 @@ func (s *Server) onInvite(msg *voice.SIPMessage, from *net.UDPAddr) {
 	inviteAt := time.Now() // keeps its monotonic reading; see dialog.inviteAt
 	d := &dialog{
 		s: s, invite: msg, inviteAt: inviteAt, from: from, behaviour: behaviour, ctx: ctx, cancel: cancel,
-		toTag: randomHex(4),
-		ackCh: make(chan struct{}),
+		toTag:     randomHex(4),
+		ackCh:     make(chan struct{}),
+		finalSent: make(chan struct{}),
 		rec: DialogRecord{
 			CallID: msg.CallID(), Number: number, Attempt: attempt, IsExpected: known,
 			RemoteAddr: from.String(), InviteAt: inviteAt.Add(s.recordedInviteShift).UTC(), InviteAfterStartMs: s.sinceStartMs(inviteAt),
@@ -316,8 +386,9 @@ type dialog struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	ackCh   chan struct{}
-	ackOnce sync.Once
+	ackCh     chan struct{}
+	ackOnce   sync.Once
+	finalSent chan struct{} // closed once the dialog's final response has gone out
 
 	// uplinkFirstFrameSentMs is DialogRecord.UplinkFirstFrameSentAfterInviteMs,
 	// set once by the RTP send loop's tap and copied into every record taken
@@ -334,6 +405,7 @@ type dialog struct {
 	lastResponse []byte
 	rtp          *voice.RTPSession
 	law          media.Law
+	party        *partysim.Conversation
 	localRTPPort int
 	localIP      string
 }
@@ -361,8 +433,29 @@ func (d *dialog) run(known bool) {
 		return
 	}
 	d.law = law
+	var party *partysim.Conversation
+	if d.behaviour.Uplink.Kind == UplinkTurns {
+		turns := make([]partysim.Turn, len(d.behaviour.Uplink.Turns))
+		for i, t := range d.behaviour.Uplink.Turns {
+			pt := partysim.Turn{When: partysim.Trigger(t.When), AfterMs: t.AfterMs, IsHangup: t.IsHangup}
+			switch {
+			case t.IsHangup:
+			case t.ToneMs != nil:
+				pt.ToneMs = *t.ToneMs
+			case t.File != "":
+				pt.Samples = d.s.wav[t.File]
+			case t.Text != "":
+				if path, _, err := partysim.TextAudioPath(d.s.engines, d.s.audioDir, t.Language, t.Voice, t.Text); err == nil {
+					pt.Samples = d.s.wav[path]
+				}
+			}
+			turns[i] = pt
+		}
+		party = partysim.NewConversation(turns, law, d.behaviour.Uplink.FrequencyHz, d.inviteAt)
+	}
 	d.mu.Lock()
 	d.rec.Codec = law.String()
+	d.party = party
 	d.mu.Unlock()
 
 	// Every response is scheduled from d.inviteAt, which keeps its monotonic
@@ -439,6 +532,7 @@ func (d *dialog) finalResponse(status int, line string) {
 	d.lastResponse = packet
 	d.rec.Final = d.finalRecord(status, time.Now())
 	d.s.send(d.from, packet)
+	close(d.finalSent)
 	d.mu.Unlock()
 	d.stopMedia()
 }
@@ -465,6 +559,7 @@ func (d *dialog) answer(offer *voice.SDPOffer, payloadType int) {
 	d.answeredAt = time.Now()
 	d.rec.Final = d.finalRecord(200, d.answeredAt)
 	d.s.send(d.from, packet)
+	close(d.finalSent)
 	d.mu.Unlock()
 
 	go d.retransmitUntilAck()
@@ -499,6 +594,23 @@ func (d *dialog) retransmit() {
 	defer d.mu.Unlock()
 	if d.lastResponse != nil {
 		d.s.send(d.from, d.lastResponse)
+	}
+}
+
+// hangUpAfterFinal holds a hang-up turn until the dialog's final response has
+// gone out, then sends the callee's BYE only if that response was the 200 OK.
+// A dialog that ends first ends the wait.
+func (d *dialog) hangUpAfterFinal() {
+	select {
+	case <-d.finalSent:
+	case <-d.ctx.Done():
+		return
+	}
+	d.mu.Lock()
+	answered := !d.answeredAt.IsZero()
+	d.mu.Unlock()
+	if answered {
+		d.hangUp()
 	}
 }
 
