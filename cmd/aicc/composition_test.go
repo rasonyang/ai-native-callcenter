@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -788,6 +789,73 @@ func TestABotCallbackIsAnnouncedToEveryone(t *testing.T) {
 	if !pub.scopes[0].IsBroadcast {
 		t.Errorf("scope = %+v, want a broadcast — a default-deny hub delivers "+
 			"an unaddressed callback to nobody but supervisors", pub.scopes[0])
+	}
+}
+
+// Both bot callback events encode the stored callback as the event payload:
+// the caller's name is in the JSON exactly when one was given (#135). The
+// payload carries store.Callback directly, so this pins its callerName tag
+// for announceCallback and settledCallback.
+func TestABotCallbackEventCarriesTheCallersNameOnlyWhenOneWasGiven(t *testing.T) {
+	t.Parallel()
+	callID := uuid.Must(uuid.NewV7())
+	eventSources := []struct {
+		name      string
+		eventType events.Type
+		publish   func(context.Context, callbackPublisher) func(store.Callback)
+	}{
+		{"CALLBACK_CREATED", events.TypeCallbackCreated, announceCallback},
+		{"CALLBACK_UPDATED", events.TypeCallbackUpdated, settledCallback},
+	}
+	cases := []struct {
+		name, callerName string
+	}{
+		{"with a name", "张伟"},
+		{"without a name", ""},
+	}
+	for _, source := range eventSources {
+		for _, tc := range cases {
+			t.Run(source.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				pub := &recordingPublisher{}
+				source.publish(t.Context(), pub)(store.Callback{CallID: &callID, CallerName: tc.callerName})
+				if len(pub.events) != 1 {
+					t.Fatalf("published %d events, want 1", len(pub.events))
+				}
+				published := pub.events[0]
+				if published.Type != source.eventType {
+					t.Fatalf("published %s, want %s", published.Type, source.eventType)
+				}
+				encoded, err := json.Marshal(published.Payload)
+				if err != nil {
+					t.Fatalf("marshal %s payload: %v", source.eventType, err)
+				}
+				var payload struct {
+					Callback map[string]json.RawMessage `json:"callback"`
+				}
+				if err := json.Unmarshal(encoded, &payload); err != nil {
+					t.Fatalf("unmarshal %s payload: %v", source.eventType, err)
+				}
+				raw, ok := payload.Callback["callerName"]
+				if tc.callerName == "" {
+					if ok {
+						t.Errorf("%s payload carries callerName %s for a callback with none, want no key",
+							source.eventType, raw)
+					}
+					return
+				}
+				if !ok {
+					t.Fatalf("%s payload has no callerName key for %q", source.eventType, tc.callerName)
+				}
+				var got string
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatalf("%s payload callerName is not a string: %s", source.eventType, raw)
+				}
+				if got != tc.callerName {
+					t.Errorf("%s payload callerName = %q, want %q", source.eventType, got, tc.callerName)
+				}
+			})
+		}
 	}
 }
 

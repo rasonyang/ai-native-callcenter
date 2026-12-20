@@ -110,10 +110,10 @@ func TestTakeMessageOffersCallerNameAsOptionalInBothLanguages(t *testing.T) {
 		}
 		want := "own arguments"
 		if lang == LangZH {
-			want = "各自的参数"
+			want = "来电者说了自己的姓名时填入 callerName，不要写进留言"
 		}
 		if !strings.Contains(description, want) {
-			t.Errorf("%s: take_message's description does not say where the name and number go: %q", lang, description)
+			t.Errorf("%s: take_message's description does not say where a given name goes: %q", lang, description)
 		}
 	}
 }

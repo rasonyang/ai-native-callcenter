@@ -17,8 +17,9 @@ import (
 )
 
 // A callback carries the caller's name in GET /callbacks and in the
-// CALLBACK_CREATED and CALLBACK_UPDATED payloads, and has no callerName key at
-// all when the caller gave none (#135).
+// CALLBACK_UPDATED payload the HTTP handlers publish, and has no callerName
+// key at all when the caller gave none (#135). The bot's CALLBACK_CREATED and
+// CALLBACK_UPDATED payloads are checked in cmd/aicc/composition_test.go.
 func TestCallbacksCarryTheCallersNameOnlyWhenOneWasGiven(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -100,43 +101,46 @@ func TestCallbacksCarryTheCallersNameOnlyWhenOneWasGiven(t *testing.T) {
 	check("GET /callbacks (key) named", keyRows[named.ID.String()], "张伟")
 	check("GET /callbacks (key) unnamed", keyRows[unnamed.ID.String()], "")
 
-	// Both callback events carry the same contract shape through the mapper.
+	// The HTTP handlers publish CALLBACK_UPDATED through publishCallback, which
+	// maps the stored callback with callbackOf.
 	sub, _, _ := f.srv.hub.Subscribe(
 		events.Subscriber{UserID: uuid.Must(uuid.NewV7()), SeesEveryCall: true}, 0)
 	t.Cleanup(sub.Close)
-	event := func(eventType events.Type, cbID uuid.UUID, wantCallerName string) {
+	event := func(cbID uuid.UUID, wantCallerName string) {
 		t.Helper()
 		stored := named
 		if cbID == unnamed.ID {
 			stored = unnamed
 		}
-		f.srv.publishCallback(httptest.NewRequest(http.MethodGet, "/", nil), eventType, stored)
+		f.srv.publishCallback(httptest.NewRequest(http.MethodGet, "/", nil), events.TypeCallbackUpdated, stored)
 		select {
 		case ev := <-sub.C:
-			if ev.Type != eventType {
-				t.Fatalf("published %s, want %s", ev.Type, eventType)
+			if ev.Type != events.TypeCallbackUpdated {
+				t.Fatalf("published %s, want CALLBACK_UPDATED", ev.Type)
 			}
 			if _, ok := ev.Payload["callback"].(api.Callback); !ok {
-				t.Fatalf("%s payload callback = %T, want api.Callback through callbackOf",
-					eventType, ev.Payload["callback"])
+				t.Fatalf("CALLBACK_UPDATED payload callback = %T, want api.Callback through callbackOf",
+					ev.Payload["callback"])
 			}
 			encoded, err := json.Marshal(ev.Payload)
 			if err != nil {
-				t.Fatalf("marshal %s payload: %v", eventType, err)
+				t.Fatalf("marshal CALLBACK_UPDATED payload: %v", err)
 			}
 			var payload struct {
 				Callback map[string]json.RawMessage `json:"callback"`
 			}
 			if err := json.Unmarshal(encoded, &payload); err != nil {
-				t.Fatalf("unmarshal %s payload: %v", eventType, err)
+				t.Fatalf("unmarshal CALLBACK_UPDATED payload: %v", err)
 			}
-			check(string(eventType)+" named", payload.Callback, wantCallerName)
+			label := "CALLBACK_UPDATED unnamed"
+			if wantCallerName != "" {
+				label = "CALLBACK_UPDATED named"
+			}
+			check(label, payload.Callback, wantCallerName)
 		case <-time.After(time.Second):
-			t.Fatalf("%s was not published", eventType)
+			t.Fatal("CALLBACK_UPDATED was not published")
 		}
 	}
-	for _, eventType := range []events.Type{events.TypeCallbackCreated, events.TypeCallbackUpdated} {
-		event(eventType, named.ID, "张伟")
-		event(eventType, unnamed.ID, "")
-	}
+	event(named.ID, "张伟")
+	event(unnamed.ID, "")
 }
