@@ -326,23 +326,33 @@ func (a *callActions) queueForTransfer(ctx context.Context, name string) (catalo
 	return catalog.Queue{}, false
 }
 
+// MaxCallerNameRunes caps the name a callback keeps. The name is what the
+// model passed, trimmed and cut rather than refused: a caller's name is not
+// worth losing a callback over, and the cap is counted in runes so it means
+// the same in both languages and never cuts a character in half.
+const MaxCallerNameRunes = 80
+
 // TakeMessage records what the caller wants passed on as an OPEN callback,
 // which is the work queue an agent later rings through.
 //
 // The number called back is the caller's own unless the model gave one that is
-// a telephone number (callbackNumber). Neither the message nor a number reaches
-// the log: the message is what a customer said, and the number is theirs.
+// a telephone number (callbackNumber). The name is what the model passed,
+// trimmed and cut to MaxCallerNameRunes; empty means no name. Neither the
+// message nor a number nor the name reaches the log: the message and the name
+// are what a customer said, and the number is theirs.
 func (a *callActions) TakeMessage(ctx context.Context, request flow.MessageRequest) (flow.Result, error) {
 	phoneNumber, source := a.callbackNumber(request.CallbackNumber)
+	callerName := normalizeCallerName(request.CallerName)
 	a.log.Info("message taken",
 		"messageRunes", utf8.RuneCountInString(request.Message),
+		"hasCallerName", callerName != "",
 		"callbackNumberSource", source,
 		"callbackNumber", maskNumber(phoneNumber))
 
 	if ledger := a.orchestrator.cfg.Ledger; ledger != nil && a.recorder != nil {
 		callID := a.recorder.callID
 		callback, err := ledger.InsertCallback(ctx, &callID, a.fallbackQueue,
-			phoneNumber, request.Message)
+			phoneNumber, request.Message, callerName)
 		if err != nil {
 			a.log.Error("could not save the callback", "error", err)
 			return flow.Failed("SAVE_FAILED", a.refusalHint()), nil
@@ -352,6 +362,17 @@ func (a *callActions) TakeMessage(ctx context.Context, request flow.MessageReque
 		}
 	}
 	return flow.Succeeded(nil, ""), nil
+}
+
+// normalizeCallerName is the caller's name as a callback keeps it: what the
+// model passed, trimmed and cut to MaxCallerNameRunes; empty after trimming
+// means no name.
+func normalizeCallerName(given string) string {
+	name := strings.TrimSpace(given)
+	if utf8.RuneCountInString(name) <= MaxCallerNameRunes {
+		return name
+	}
+	return string([]rune(name)[:MaxCallerNameRunes])
 }
 
 // Where a callback number came from, as the log names it.

@@ -104,6 +104,7 @@ type Callback struct {
 	LastAttemptCallID *uuid.UUID         `json:"lastAttemptCallId"`
 	LastAttemptAt     pgtype.Timestamptz `json:"lastAttemptAt"`
 	LastAttemptStatus *string            `json:"lastAttemptStatus"`
+	CallerName        *string            `json:"callerName"`
 }
 
 type Campaign struct {

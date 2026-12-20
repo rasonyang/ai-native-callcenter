@@ -1,6 +1,28 @@
 import { useTranslation } from 'react-i18next'
 
+import { CellText } from '@/components/table'
 import type { Callback, CallbackStatus } from '@/lib/ledger'
+
+/**
+ * The number a callback rings, with the name the caller gave above it when
+ * there is one. With no name the cell is exactly the number alone.
+ */
+export function CallbackNumber({ callback }: { callback: Callback }) {
+  return (
+    <>
+      {callback.callerName && (
+        <CellText
+          maxWidth="max-w-40"
+          minWidth="min-w-upto-32"
+          className="text-xs font-normal text-muted-foreground"
+        >
+          {callback.callerName}
+        </CellText>
+      )}
+      <CellText maxWidth="max-w-40" minWidth="min-w-upto-32">{callback.phoneNumber}</CellText>
+    </>
+  )
+}
 
 /** The status choices of a callback list; the empty string is "all". */
 export const CALLBACK_FILTERS: Array<CallbackStatus | ''> = ['', 'OPEN', 'CLAIMED', 'DONE', 'DISMISSED']

@@ -191,7 +191,8 @@ quality_reviews(id uuid pk, recording_id fk, call_id, reviewer_id fk,
 callbacks(id uuid pk, call_id, queue_id, phone_number text, message text,
           status varchar check in ('OPEN','CLAIMED','DONE','DISMISSED'),   -- CLAIMED added 00006
           created_at, handled_by, handled_at,
-          last_attempt_call_id uuid, last_attempt_at, last_attempt_status varchar)   -- 00027
+          last_attempt_call_id uuid, last_attempt_at, last_attempt_status varchar,   -- 00027
+          caller_name text)                                                       -- 00056
                                    -- ringing the customer is not the same as keeping the promise, so
                                    -- a dial does not close the callback — it is noted on it. The
                                    -- claim is checked before the dial and the call's id written once

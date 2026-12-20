@@ -395,7 +395,7 @@ func TestCreateCallCallbackRefusalCarriesOnlyTheClientsCallID(t *testing.T) {
 		d.Outbound = requestLogOutbound{err: outbound.ErrNumberOnDNC}
 	})
 	ctx := context.Background()
-	callback, err := f.st.Ledger().InsertCallback(ctx, nil, nil, "13700137000", "call me back")
+	callback, err := f.st.Ledger().InsertCallback(ctx, nil, nil, "13700137000", "call me back", "")
 	if err != nil {
 		t.Fatalf("insert callback: %v", err)
 	}

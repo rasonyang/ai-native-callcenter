@@ -39,7 +39,7 @@ func TestACallbackRemembersHowItsLastAttemptWent(t *testing.T) {
 	ledger := st.Ledger()
 
 	holder, stranger := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "call me back")
+	cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "call me back", "")
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -119,7 +119,7 @@ func claimedForTest(t *testing.T, ledger *LedgerStore) (Callback, uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	holder := uuid.Must(uuid.NewV7())
-	cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "call me back")
+	cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "call me back", "")
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestCallbackCountAgreesWithTheListUnderEveryFilter(t *testing.T) {
 			if status == "DONE" && i == 0 {
 				cid = &callID
 			}
-			cb, err := ledger.InsertCallback(ctx, cid, nil, "18600000000", "m")
+			cb, err := ledger.InsertCallback(ctx, cid, nil, "18600000000", "m", "")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -222,7 +222,7 @@ Providers: no per-provider code. A slot is engine state; the model is re-told at
 transfer_to_agent: { "queue": "enum(deployment's queues)", "reason": "string (flow-defined category)",
                      "summary": "string (≤600 chars, caller language)",
                      "slots": "object (filled in by the model; the engine's slots are not attached automatically)" }        // → F2 in design 01; all args → userData
-take_message:      { "message": "string", "callbackNumber": "string?" }  // → callbacks table + CDR flag
+take_message:      { "message": "string", "callerName": "string?", "callbackNumber": "string?" }  // → callbacks table + CDR flag
 hangup:            { }                                                   // ends call gracefully
 ```
 

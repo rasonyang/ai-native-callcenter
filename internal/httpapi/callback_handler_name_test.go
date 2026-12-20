@@ -30,7 +30,7 @@ func TestCallbacksNameTheirHandler(t *testing.T) {
 	_, key := f.issueKey(admin, "calls:read:own")
 
 	insert := func() uuid.UUID {
-		cb, err := f.st.Ledger().InsertCallback(ctx, nil, nil, "+8619900000001", "[v469] ring me")
+		cb, err := f.st.Ledger().InsertCallback(ctx, nil, nil, "+8619900000001", "[v469] ring me", "")
 		if err != nil {
 			t.Fatal(err)
 		}

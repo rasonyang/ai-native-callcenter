@@ -869,6 +869,7 @@ func (r *Runtime) run(ctx context.Context, name string, args map[string]any) (Re
 	case ToolTakeMessage:
 		return r.actions.TakeMessage(ctx, MessageRequest{
 			Message:        stringArg(args, "message"),
+			CallerName:     stringArg(args, "callerName"),
 			CallbackNumber: stringArg(args, "callbackNumber"),
 		})
 	case ToolHangup:

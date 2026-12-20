@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -116,6 +117,69 @@ func TestTakeMessageKeepsOnlyACallbackNumberThatIsANumber(t *testing.T) {
 	}
 }
 
+// The caller's name is stored as the model passed it, trimmed and cut to 80
+// characters, and never parsed out of the message (#135). A name never refuses
+// the tool, and the log says only whether a name was given.
+func TestTakeMessageStoresTheCallersNameAsGivenAndCutsItTo80Runes(t *testing.T) {
+	t.Parallel()
+	const message = "宽带报修，请明天回电"
+	eightyChinese := strings.Repeat("张", MaxCallerNameRunes)
+	cases := []struct {
+		name, given, message, want string
+	}{
+		{"a name", "张伟", message, "张伟"},
+		{"surrounding whitespace", "  \t张伟\n ", message, "张伟"},
+		{"mixed script", "Wei 张", message, "Wei 张"},
+		{"no name", "", message, ""},
+		{"only whitespace", " \t\n ", message, ""},
+		{"81 Chinese characters", strings.Repeat("张", MaxCallerNameRunes+1), message, eightyChinese},
+		{"more than 81 Chinese characters", strings.Repeat("张", MaxCallerNameRunes+40), message, eightyChinese},
+		{"a name only inside the message", "", "我叫李雷，" + message, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			actions, ledger, logs := takeMessageActions("86", phonenum.FormNational)
+			result, err := actions.TakeMessage(t.Context(), flow.MessageRequest{
+				Message: tc.message, CallerName: tc.given,
+			})
+			if err != nil || !result.IsOK {
+				t.Fatalf("take_message refused: %+v %v; a caller name is never a reason to refuse", result, err)
+			}
+			if len(ledger.callbacks) != 1 {
+				t.Fatalf("saved %d callbacks, want 1", len(ledger.callbacks))
+			}
+			cb := ledger.callbacks[0]
+			if cb.CallerName != tc.want {
+				t.Errorf("caller_name = %q, want %q", cb.CallerName, tc.want)
+			}
+			if got := utf8.RuneCountInString(cb.CallerName); got > MaxCallerNameRunes || !utf8.ValidString(cb.CallerName) {
+				t.Errorf("caller_name has %d runes and valid UTF-8 = %v", got, utf8.ValidString(cb.CallerName))
+			}
+			if cb.Message != tc.message {
+				t.Errorf("message = %q, want it stored as given", cb.Message)
+			}
+
+			out := logs.String()
+			if !strings.Contains(out, "message taken") {
+				t.Fatalf("the message taken line is missing:\n%s", out)
+			}
+			wantLog := "hasCallerName=false"
+			if tc.want != "" {
+				wantLog = "hasCallerName=true"
+			}
+			if !strings.Contains(out, wantLog) {
+				t.Errorf("the log does not carry %s:\n%s", wantLog, out)
+			}
+			for _, secret := range []string{tc.given, tc.want} {
+				if strings.TrimSpace(secret) != "" && strings.Contains(out, secret) {
+					t.Errorf("the log carries the name %q:\n%s", secret, out)
+				}
+			}
+		})
+	}
+}
+
 // logSecrets is what must never appear in the log: the message, the value the
 // model gave, its digits, and the stored number, which is masked to its last
 // four digits.
@@ -160,7 +224,7 @@ func (failingLedger) InsertCDR(context.Context, store.CDR) error {
 	return errors.New("database is down")
 }
 
-func (failingLedger) InsertCallback(context.Context, *uuid.UUID, *uuid.UUID, string, string) (store.Callback, error) {
+func (failingLedger) InsertCallback(context.Context, *uuid.UUID, *uuid.UUID, string, string, string) (store.Callback, error) {
 	return store.Callback{}, errors.New("database is down")
 }
 
