@@ -1029,7 +1029,7 @@ func (r *Runtime) dateRule() string {
 			"工具返回日期时，用通话的语言说出这个日期，日期不变，也不要自己加上星期几；"+
 			"常见日期和明确相对日期（如明天、上月28日）要翻译，调用工具时填的日期也用通话语言。"+
 			"含糊或无法解释的日期文字（如“下下个月初”）不是可翻译的日期，要一字不改地照念原文，不翻译，也不加星期几。"+
-			"来电者明确问某天是星期几时，从下面这14天里查；查不到或拿不准就只说日期。\n"+
+			"来电者明确问某天是星期几时，从下面这14天里查；所问日期不在其中时，绝不要说星期几，只说日期；拿不准也只说日期。\n"+
 			"接下来的14天：%s。",
 			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
 			strings.Join(upcomingZH, "、"))
@@ -1040,7 +1040,7 @@ func (r *Runtime) dateRule() string {
 		"Never write Chinese characters in an English call, in speech or in tool arguments. "+
 		"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. "+
 		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
-		"if it is not there or you are not sure, give only the date.\n"+
+		"if the requested date is not one of those 14 days, never name a weekday — say only the date; if you are not sure, give only the date.\n"+
 		"Next 14 days: %s.",
 		weekdaysEN[now.Weekday()], now.Day(), now.Month().String(), now.Year(), zone,
 		strings.Join(upcomingEN, "; "))
