@@ -66,6 +66,43 @@ there are no fragments, when the section already exists, or when the check
 fails. `scripts/release-notes.sh` reads the section from `CHANGELOG.md` as
 before.
 
+## Releases
+
+A release is two Docker Hub images under one tag, `rasonyang/ai-native-callcenter`
+and `rasonyang/freeswitch-aicc`, built by `.github/workflows/release.yml`, plus
+three assets on the GitHub release of the same tag, built by
+`scripts/release-bundle.sh`: `install.sh`, `aicc-deploy-<tag>.tar.gz` and
+`checksums.txt`. A full release (no hyphen in the tag) also deploys the API
+reference to this repository's GitHub Pages site,
+`https://rasonyang.dev/ai-native-callcenter/api/`, built by
+`scripts/api-docs.sh` (`make api-docs` renders it from the working tree):
+Scalar's read-only page and `docs/openapi.json` byte for byte. Each full
+release replaces the whole site, so it holds the latest one's contract only,
+with no per-tag archive; a pre-release leaves it as it was. Nothing else is
+published.
+
+## Migrations
+
+A migration is not reviewed until it has run. The store tests apply every
+migration from zero, roll them all back, re-apply them, and migrate databases
+that already hold rows. Database tests (store, seed, httpapi) skip unless
+`AICC_TEST_DATABASE_URL` is set; CI sets it. Against the development database
+(`make dev-up`):
+
+```sh
+AICC_TEST_DATABASE_URL='postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable' go test -race ./internal/store/
+```
+
+- A migration that narrows a CHECK must rewrite existing rows before
+  installing the constraint, or PostgreSQL rejects it ("is violated by some
+  row") on every deployment with history.
+- A migration that changes an enum's allowed values gets a fixture test in
+  `internal/store/migrate_test.go` or a sibling `migrate_*_test.go`: migrate
+  to the previous version, insert old-shape rows, migrate up, assert.
+- After editing `internal/store/sql/*.sql` or a migration, run `sqlc generate`
+  at the version pinned as `SQLC_VERSION` in the `Makefile`; `make sqlc-check`
+  is the CI gate (regenerate, then an empty git diff).
+
 ## Instructions for coding agents
 
 A rule that every coding agent follows goes in `AGENTS.md` (`web/AGENTS.md` for

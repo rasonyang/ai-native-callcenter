@@ -53,6 +53,8 @@ document explains the shape, not the package inventory.
 
 **Production**: single `aicc` binary (SPA embedded via go:embed) + PostgreSQL + FreeSWITCH (+ S3-compatible store). TLS/reverse proxy is the deployer's concern (`deploy/`).
 
+**Topology**: FreeSWITCH always sits on the LAN and reaches the public network only through an edge proxy or SBC (OpenSIPS, Kamailio, an SBC). The app is on the LAN beside the switch, so nothing sits between the switch and the bot: the bot's INVITE comes straight from the `aicc_bot` gateway. A proxy between the switch and the app is not a supported topology; the record-routing hop that matters is carrier ↔ edge ↔ switch.
+
 **Dev (reference setup, documented as-is)**: `go run ./cmd/aicc` on :8080 (HTTP), `vite dev` on :5173 proxying `/api` → :8080; user-managed Caddy outside this repo maps `app.aicc.test`→5173, `api.aicc.test`→8080, `ws.aicc.test`→FS wss :7443 (TLS→TLS, skip_verify — sofia drops REGISTERs whose Via transport mismatches the socket). The repo itself never handles TLS. The SPA origin (`app.aicc.test`) must be in web-sip-phone's Allow Sites. Details: [dev-stack.md](../dev-stack.md).
 
 ## 3. Layering rules

@@ -2,6 +2,8 @@
 
 ## 1. Voice leg architecture
 
+**The AI path**: FreeSWITCH bridges the caller to the `aicc_bot` gateway → `voice.UAS` (SIP on :6060, RTP 26000–29999) → `aicall.Session` bridges the leg to a `provider.VoiceSession` (OpenAI: G.711 passthrough; the other engines: PCM16 through `media.Converter`) while `flow.Engine`/`Runtime` steer phases and tools. `aicall.Orchestrator` resolves DID → flow (published revision only) and transfers by `uuid_transfer`-ing the caller's channel (named in the `X-AICC-Channel-ID` SIP header) to a queue extension.
+
 Per AI call, `internal/aicall` composes three parts around a per-call actor:
 
 ```

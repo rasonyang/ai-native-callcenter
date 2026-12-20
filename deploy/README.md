@@ -761,6 +761,10 @@ docker compose down                                     # stop
 docker compose down -v                                  # stop and delete all data
 ```
 
+From the repository root, `make stack-up` starts this stack, seeded, and
+`make stack-config` validates its compose files: the base, each overlay and
+the stamped release overlay.
+
 ## Configuration
 
 Stack settings in `deploy/.env`:
