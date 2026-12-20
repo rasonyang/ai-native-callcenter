@@ -1096,9 +1096,12 @@ type Callback struct {
 	QueueID     *uuid.UUID `json:"queueId,omitempty"`
 	PhoneNumber string     `json:"phoneNumber"`
 	Message     string     `json:"message"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	HandledBy   *uuid.UUID `json:"handledBy,omitempty"`
+	// CallerName is the name the caller gave the bot, as the bot heard it;
+	// empty when none was given.
+	CallerName string     `json:"callerName,omitempty"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	HandledBy  *uuid.UUID `json:"handledBy,omitempty"`
 	// HandledByName is that user's display name; empty when nobody handled
 	// the callback or the user has since been deleted.
 	HandledByName string     `json:"handledByName,omitempty"`
@@ -1118,14 +1121,14 @@ const (
 )
 
 // InsertCallback records a promise to call back.
-func (l *LedgerStore) InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message string) (Callback, error) {
+func (l *LedgerStore) InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message, callerName string) (Callback, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Callback{}, err
 	}
 	row, err := l.q.InsertCallback(ctx, queries.InsertCallbackParams{
 		ID: id, CallID: callID, QueueID: queueID,
-		PhoneNumber: phoneNumber, Message: message,
+		PhoneNumber: phoneNumber, Message: message, CallerName: nullableText(callerName),
 	})
 	if err != nil {
 		return Callback{}, err
@@ -1283,6 +1286,9 @@ func callbackFromRow(row queries.Callback) Callback {
 		PhoneNumber: row.PhoneNumber, Message: row.Message,
 		Status: row.Status, CreatedAt: row.CreatedAt.Time,
 		HandledBy: row.HandledBy,
+	}
+	if row.CallerName != nil {
+		cb.CallerName = *row.CallerName
 	}
 	if row.HandledAt.Valid {
 		at := row.HandledAt.Time

@@ -12101,6 +12101,10 @@
           "message": {
             "type": "string"
           },
+          "callerName": {
+            "type": "string",
+            "description": "The name the caller gave the bot, as the bot heard it; absent when none was given."
+          },
           "status": {
             "$ref": "#/components/schemas/CallbackStatus"
           },

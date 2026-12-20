@@ -24,7 +24,7 @@ import (
 // which is what tests want.
 type Ledger interface {
 	InsertCDR(ctx context.Context, cdr store.CDR) error
-	InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message string) (store.Callback, error)
+	InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message, callerName string) (store.Callback, error)
 }
 
 // callRecorder accumulates what one AI call will leave behind: the transcript

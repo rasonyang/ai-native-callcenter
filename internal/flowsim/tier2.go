@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 )
@@ -54,6 +55,9 @@ type ModelConfig struct {
 	Runs int
 	// MaxCallerTurns caps one run; the scenario's persona may lower it.
 	MaxCallerTurns int
+	// Now is the runtime's clock; nil is the real clock. Its times are already
+	// in the deployment's zone the run is simulating.
+	Now func() time.Time
 	// Log receives progress lines as runs finish; nil is silent.
 	Log io.Writer
 }
@@ -161,6 +165,9 @@ func runOnce(ctx context.Context, spec *flow.Spec, source BackendSource, cfg Mod
 	actions := newActions(sc)
 	engine := flow.NewEngine(spec, sc.Lang, flow.SeedSlots(sc.Caller, sc.Entry, sc.DID, sc.UserData), quiet)
 	runtime := flow.NewRuntime(engine, actions, backend, sc.Queues, quiet)
+	if cfg.Now != nil {
+		runtime.SetClock(cfg.Now)
+	}
 	applyCampaign(ctx, runtime, sc)
 	m := &modelRun{cfg: cfg, sc: sc, engine: engine, runtime: runtime, actions: actions}
 	m.report = Report{Scenario: sc.Name, Path: []string{engine.NodeID()}}

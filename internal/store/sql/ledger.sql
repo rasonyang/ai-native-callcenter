@@ -222,8 +222,8 @@ WHERE call_id = ANY(sqlc.arg('call_ids')::uuid[]) AND deleted_at IS NULL
 ORDER BY call_id, created_at, id;
 
 -- name: InsertCallback :one
-INSERT INTO callbacks (id, call_id, queue_id, phone_number, message)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO callbacks (id, call_id, queue_id, phone_number, message, caller_name)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: ListCallbacks :many

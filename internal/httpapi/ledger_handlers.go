@@ -422,6 +422,10 @@ func callbackOf(c store.Callback) api.Callback {
 		HandledBy: c.HandledBy, HandledAt: c.HandledAt,
 		LastAttemptCallID: c.LastAttemptCallID, LastAttemptAt: c.LastAttemptAt,
 	}
+	if c.CallerName != "" {
+		name := c.CallerName
+		out.CallerName = &name
+	}
 	if c.HandledByName != "" {
 		name := c.HandledByName
 		out.HandledByName = &name

@@ -155,7 +155,7 @@ func claimedCallback(t *testing.T, st *store.Store) (store.Callback, AuthContext
 		userID, "cb-"+userID.String()); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
-	cb, err := st.Ledger().InsertCallback(ctx, nil, nil, "13700137000", "call me back")
+	cb, err := st.Ledger().InsertCallback(ctx, nil, nil, "13700137000", "call me back", "")
 	if err != nil {
 		t.Fatalf("insert callback: %v", err)
 	}

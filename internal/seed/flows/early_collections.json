@@ -246,7 +246,7 @@
         "properties": {
           "pay_date": {
             "type": "string",
-            "description": "承诺付款时间 / committed payment time, e.g. \"本周五\" / \"this Friday\""
+            "description": "承诺付款时间，用通话的语言 / committed payment time, in the language of the call, e.g. \"本周五\" / \"this Friday\""
           }
         },
         "required": [
