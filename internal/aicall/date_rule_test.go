@@ -38,7 +38,6 @@ func TestTheSessionOpensWithTheDateInTheConfiguredZone(t *testing.T) {
 	}
 	now := time.Now()
 	utcDate := now.UTC().Format("2006-01-02")
-	hostDate := now.Local().Format("2006-01-02")
 	var zone *time.Location
 	var local time.Time
 	for offset := -12; offset <= 14; offset++ {
@@ -49,15 +48,14 @@ func TestTheSessionOpensWithTheDateInTheConfiguredZone(t *testing.T) {
 		if cand.Hour() < 1 || cand.Hour() > 22 {
 			continue
 		}
-		d := cand.Format("2006-01-02")
-		if d == utcDate || d == hostDate {
+		if cand.Format("2006-01-02") == utcDate {
 			continue
 		}
 		zone, local = loc, cand
 		break
 	}
 	if zone == nil {
-		t.Fatal("no fixed offset differs from both UTC and the host date right now")
+		t.Fatal("no fixed offset differs from UTC's date right now")
 	}
 
 	got := make(chan provider.SessionConfig, 1)
@@ -98,10 +96,8 @@ func TestTheSessionOpensWithTheDateInTheConfiguredZone(t *testing.T) {
 	if strings.Contains(cfg.Instructions, utcPhrase) {
 		t.Errorf("instructions use UTC's date instead of the configured zone:\n%s", cfg.Instructions)
 	}
-	host := now.In(time.Local)
-	hostPhrase := fmt.Sprintf("Today is %s, %d %s %d (time zone %s).",
-		host.Weekday(), host.Day(), host.Month(), host.Year(), time.Local.String())
+	hostPhrase := fmt.Sprintf("(time zone %s)", time.Local.String())
 	if strings.Contains(cfg.Instructions, hostPhrase) {
-		t.Errorf("instructions use the host's date instead of the configured zone:\n%s", cfg.Instructions)
+		t.Errorf("instructions use the host's zone instead of the configured zone:\n%s", cfg.Instructions)
 	}
 }

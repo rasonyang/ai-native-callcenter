@@ -34,18 +34,18 @@ func TestTheDateRuleCarriesTheFrozenDateWeekdayAndZone(t *testing.T) {
 		want string
 	}{
 		{LangZH, "今天是2026年12月20日，星期日（时区 Asia/Shanghai）。" +
-			"工具返回的日期没有写星期几时，就只说那个日期，不要自己加上星期几；" +
-			"工具给的日期是什么说法，就照那个说法说，不要换成别的日期。" +
-			"若工具返回的日期不是常见日期格式，就一字不改地照念原文，不要翻译，也不要加星期几。" +
+			"工具返回日期时，用通话的语言说出这个日期，日期不变，也不要自己加上星期几；" +
+			"常见日期和明确相对日期（如明天、上月28日）要翻译，调用工具时填的日期也用通话语言。" +
+			"含糊或无法解释的日期文字（如“下下个月初”）不是可翻译的日期，要一字不改地照念原文，不翻译，也不加星期几。" +
 			"来电者明确问某天是星期几时，从下面这14天里查；查不到或拿不准就只说日期。\n" +
 			"接下来的14天：2026年12月20日星期日、2026年12月21日星期一、2026年12月22日星期二、2026年12月23日星期三、" +
 			"2026年12月24日星期四、2026年12月25日星期五、2026年12月26日星期六、2026年12月27日星期日、" +
 			"2026年12月28日星期一、2026年12月29日星期二、2026年12月30日星期三、2026年12月31日星期四、" +
 			"2027年1月1日星期五、2027年1月2日星期六。"},
 		{LangEN, "Today is Sunday, 20 December 2026 (time zone Asia/Shanghai). " +
-			"When a tool result gives a date without a weekday, say only that date and do not add a weekday of your own; " +
-			"say the date as the tool gives it and do not turn it into a different date. " +
-			"If the tool's date text is not a standard date, repeat its text exactly as given, in its original words, with no translation and no weekday. " +
+			"Say a date a tool result gives in the caller's language, keeping the same day and never adding a weekday of your own; " +
+			"translate normal dates and explicit relative dates (such as 明天 or 上月28日), and use the caller's language in date arguments to tools too. " +
+			"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. " +
 			"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; " +
 			"if it is not there or you are not sure, give only the date.\n" +
 			"Next 14 days: Sunday 20 December 2026; Monday 21 December 2026; Tuesday 22 December 2026; Wednesday 23 December 2026; " +

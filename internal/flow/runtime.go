@@ -1004,11 +1004,12 @@ func (r *Runtime) recordSlot(tool Tool, args map[string]any) Result {
 // are rendered (#153). It carries no time of day, so the rule changes only
 // when the date does; a call that crosses midnight gets the new date at its
 // next phase-change re-pin, never on midnight alone (IsInstructionStale
-// compares the phase's own text). The model is told to speak a date as a tool
-// result gives it and not to add a weekday of its own; when the caller asks
-// what weekday a date is, it reads the next 14 days listed in the rule rather
-// than calculating, and gives only the date when it is unsure or the date is
-// not listed.
+// compares the phase's own text). The model says a tool date in the caller's
+// language, keeps the same day and never adds a weekday of its own; relative
+// dates are translated, while a date text it cannot interpret is repeated
+// verbatim. When the caller asks what weekday a date is, it reads the next 14
+// days listed in the rule rather than calculating, and gives only the date
+// when it is unsure or the date is not listed.
 func (r *Runtime) dateRule() string {
 	now := r.now()
 	weekdaysZH := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
@@ -1025,18 +1026,18 @@ func (r *Runtime) dateRule() string {
 	}
 	if r.engine.Lang() == LangZH {
 		return fmt.Sprintf("今天是%d年%d月%d日，%s（时区 %s）。"+
-			"工具返回的日期没有写星期几时，就只说那个日期，不要自己加上星期几；"+
-			"工具给的日期是什么说法，就照那个说法说，不要换成别的日期。"+
-			"若工具返回的日期不是常见日期格式，就一字不改地照念原文，不要翻译，也不要加星期几。"+
+			"工具返回日期时，用通话的语言说出这个日期，日期不变，也不要自己加上星期几；"+
+			"常见日期和明确相对日期（如明天、上月28日）要翻译，调用工具时填的日期也用通话语言。"+
+			"含糊或无法解释的日期文字（如“下下个月初”）不是可翻译的日期，要一字不改地照念原文，不翻译，也不加星期几。"+
 			"来电者明确问某天是星期几时，从下面这14天里查；查不到或拿不准就只说日期。\n"+
 			"接下来的14天：%s。",
 			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
 			strings.Join(upcomingZH, "、"))
 	}
 	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
-		"When a tool result gives a date without a weekday, say only that date and do not add a weekday of your own; "+
-		"say the date as the tool gives it and do not turn it into a different date. "+
-		"If the tool's date text is not a standard date, repeat its text exactly as given, in its original words, with no translation and no weekday. "+
+		"Say a date a tool result gives in the caller's language, keeping the same day and never adding a weekday of your own; "+
+		"translate normal dates and explicit relative dates (such as 明天 or 上月28日), and use the caller's language in date arguments to tools too. "+
+		"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. "+
 		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
 		"if it is not there or you are not sure, give only the date.\n"+
 		"Next 14 days: %s.",

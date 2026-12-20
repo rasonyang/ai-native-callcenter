@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/egress"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/flowsim"
@@ -105,11 +107,16 @@ func runFlowSim(args []string) error {
 	}
 
 	if *tier == 2 {
-		budget, cfg := live.Chats(*maxCalls, *maxTokens)
-		cfg.Runs, cfg.MaxCallerTurns, cfg.Log = *runs, *maxTurns, os.Stderr
+		deployCfg, err := config.Load()
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		budget, modelCfg := live.Chats(*maxCalls, *maxTokens)
+		modelCfg.Runs, modelCfg.MaxCallerTurns, modelCfg.Log = *runs, *maxTurns, os.Stderr
+		modelCfg.Now = func() time.Time { return time.Now().In(deployCfg.Location()) }
 		fmt.Fprintf(os.Stderr, "tier 2: bot %s, caller %s, %s; at most %d requests, %d tokens\n",
 			live.BotModel, live.CallerModel, live.BaseURL, *maxCalls, *maxTokens)
-		modelReports := flowsim.RunModel(context.Background(), spec, backend, cfg, scenarios)
+		modelReports := flowsim.RunModel(context.Background(), spec, backend, modelCfg, scenarios)
 		failed := flowsim.WriteModel(os.Stdout, spec.ID, modelReports, *verbose)
 		calls, tokens := budget.Usage()
 		fmt.Printf("  spent: %d model requests, %d tokens\n", calls, tokens)

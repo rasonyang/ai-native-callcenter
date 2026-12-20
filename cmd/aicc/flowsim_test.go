@@ -44,3 +44,21 @@ func TestFlowSimFailsWhenAScenarioFails(t *testing.T) {
 		t.Fatalf("error = %v, want a failed-scenarios error", err)
 	}
 }
+
+// Tier 2 loads the deployment's time zone for the runtime clock, so an
+// unknown AICC_TIME_ZONE refuses before any model request.
+func TestFlowSimTier2RefusesAnUnknownTimeZone(t *testing.T) {
+	t.Setenv("AICC_ENV", "dev")
+	t.Setenv("AICC_LIVE_FLOWSIM", "1")
+	t.Setenv("ALIYUN_API_KEY", "k")
+	t.Setenv("AICC_FLOWSIM_ENDPOINT", "http://127.0.0.1:9/v1")
+	t.Setenv("AICC_TIME_ZONE", "Mars/Olympus")
+	err := runFlowSim([]string{
+		"-flow", "../../internal/seed/flows/early_collections.json",
+		"-scenario", "../../internal/seed/scenarios/early_collections.json",
+		"-tier", "2", "-runs", "1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "AICC_TIME_ZONE") {
+		t.Fatalf("error = %v, want a refusal naming AICC_TIME_ZONE", err)
+	}
+}

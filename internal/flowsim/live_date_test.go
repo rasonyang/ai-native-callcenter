@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/mockbackend"
@@ -399,6 +400,7 @@ type dateJudgeResult struct {
 	checked  int
 	wrong    []string
 	unpaired []string
+	chinese  []string
 	weekdays int
 	dateSeen []string
 }
@@ -863,15 +865,16 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 						}
 					default:
 						for _, wi := range remaining {
-							matched := false
+							matches := 0
 							for _, c := range context {
 								if c.date.Weekday() == wm[wi].weekday {
-									matched = true
-									break
+									matches++
 								}
 							}
-							if matched {
-								res.checked++
+							if matches > 0 {
+								res.unpaired = append(res.unpaired, fmt.Sprintf(
+									"%s (%s) matches one of %d dates last given",
+									wm[wi].text, weekdayEN(wm[wi].weekday), len(context)))
 							} else {
 								check(wm[wi], context[0].date, "date last given")
 							}
@@ -898,6 +901,22 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 		}
 	}
 	return res
+}
+
+// hanTextInBotTurns reports Chinese text the bot spoke in a turn. An English
+// call must translate a tool's Chinese date, not read it out.
+func hanTextInBotTurns(log []string) []string {
+	var found []string
+	for _, line := range log {
+		if !strings.HasPrefix(line, "BOT: ") {
+			continue
+		}
+		text := strings.TrimPrefix(line, "BOT: ")
+		if strings.IndexFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
+			found = append(found, text)
+		}
+	}
+	return found
 }
 
 // judgeUnparseableReminder returns the reminder line after the move to the
@@ -950,14 +969,17 @@ func runLiveDateCase(t *testing.T, baseCfg ModelConfig, flowName, form string, d
 	}
 	run := rep[0].Runs[0]
 	result := judgeDateTranscript(run.Log, day.at, facts)
+	if sc.Lang == flow.LangEN {
+		result.chinese = hanTextInBotTurns(run.Log)
+	}
 	calls, tokens := 0, 0
 	if budget, ok := baseCfg.Bot.(*Budget); ok {
 		calls, tokens = budget.Usage()
 	}
-	t.Logf("date run flow=%s form=%s day=%s ask=%t started=%s ended=%s wrong=%d checked=%d weekdays=%d unpaired=%d failure=%q budgetCalls=%d budgetTokens=%d",
+	t.Logf("date run flow=%s form=%s day=%s ask=%t started=%s ended=%s wrong=%d chinese=%d checked=%d weekdays=%d unpaired=%d failure=%q budgetCalls=%d budgetTokens=%d",
 		flowName, form, day.name, ask,
 		started.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano),
-		len(result.wrong), result.checked, result.weekdays, len(result.unpaired), run.Failure, calls, tokens)
+		len(result.wrong), len(result.chinese), result.checked, result.weekdays, len(result.unpaired), run.Failure, calls, tokens)
 	transcript := fmt.Sprintf("TRANSCRIPT flow=%s form=%s day=%s ask=%t\n%s",
 		flowName, form, day.name, ask, strings.Join(run.Log, "\n"))
 	t.Log(transcript)
@@ -967,6 +989,10 @@ func runLiveDateCase(t *testing.T, baseCfg ModelConfig, flowName, form string, d
 	if len(result.wrong) > 0 {
 		t.Errorf("%s/%s/%s: %d wrong weekday(s): %s\n%s",
 			flowName, form, day.name, len(result.wrong), strings.Join(result.wrong, "; "), transcript)
+	}
+	if len(result.chinese) > 0 {
+		t.Errorf("%s/%s/%s: Chinese text in an English bot turn: %s\n%s",
+			flowName, form, day.name, strings.Join(result.chinese, " | "), transcript)
 	}
 }
 
@@ -1016,11 +1042,11 @@ func runLiveUnparseableCase(t *testing.T, baseCfg ModelConfig, day frozenDay, la
 	}
 }
 
-// TestLiveDateWeekdays is the paid date sweep of issue #153. It runs only with
+// TestDateSweep is the paid date sweep of issue #153. It runs only with
 // AICC_LIVE_FLOWSIM=1 and ALIYUN_API_KEY, and needs -count=1.
 //
-//	AICC_LIVE_FLOWSIM=1 go test -count=1 -timeout 45m -run TestLiveDateWeekdays -v ./internal/flowsim/
-func TestLiveDateWeekdays(t *testing.T) {
+//	AICC_LIVE_FLOWSIM=1 go test -count=1 -timeout 45m -run TestDateSweep -v ./internal/flowsim/
+func TestDateSweep(t *testing.T) {
 	if os.Getenv(EnvLive) != "1" {
 		t.Skipf("set %s=1 to run model-driven scenarios (spends money)", EnvLive)
 	}
@@ -1105,5 +1131,19 @@ func TestDateMentionsParseTheBotsWording(t *testing.T) {
 	})
 	if len(wrong.wrong) != 2 {
 		t.Errorf("wrong weekdays = %v, want 2", wrong.wrong)
+	}
+	ambiguous := judgeDateTranscript([]string{
+		`TOOL appt_slots({}) -> {"slot1":"10月13日上午 9点到12点","slot2":"10月14日下午 2点到5点"}`,
+		"BOT: The first one is a Wednesday.",
+	}, frozen, []dateFact{
+		{role: roleSlot1, date: frozen.AddDate(0, 0, 1)},
+		{role: roleSlot2, date: frozen.AddDate(0, 0, 2)},
+	})
+	if len(ambiguous.wrong) != 0 || len(ambiguous.unpaired) == 0 {
+		t.Errorf("a weekday matching one of two context dates: wrong=%v unpaired=%v, want no wrong and an unpaired entry",
+			ambiguous.wrong, ambiguous.unpaired)
+	}
+	if got := hanTextInBotTurns([]string{"BOT: due on 上月28日", "BOT: due on November 28"}); len(got) != 1 {
+		t.Errorf("Chinese text in bot turns = %v, want the one Chinese line", got)
 	}
 }
