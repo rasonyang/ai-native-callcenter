@@ -291,8 +291,7 @@ type Session struct {
 	// a test can fail it.
 	contextWrite func([]byte) error
 
-	// clock, when set, replaces time.Now for measuring Start's dial and
-	// confirmation steps in tests.
+	// clock, when set, replaces time.Now in tests.
 	clock func() time.Time
 }
 
