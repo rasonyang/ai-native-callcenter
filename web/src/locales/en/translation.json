@@ -696,6 +696,7 @@
     "unavailable": "Transcript unavailable.",
     "jumpToLatest": "Jump to latest",
     "loadEarlier": "Load earlier",
+    "transcribedLate": "transcribed late",
     "speakers": {
       "BOT": "Bot",
       "CUSTOMER": "Customer",

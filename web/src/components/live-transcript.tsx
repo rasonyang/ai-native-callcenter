@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { TranscribedLateHint } from '@/components/transcript-late-hint'
 import { useRoster } from '@/lib/agent'
 import { cn } from '@/lib/utils'
 import { useCallTranscript, type Line, type TranscriptionState } from '@/lib/transcript'
@@ -329,6 +330,7 @@ const TranscriptRow = memo(function TranscriptRow({
       </span>
       <span className={cn('min-w-0 flex-1', !line.isFinal && 'text-muted-foreground')}>
         {line.kind === 'TEXT' ? line.text : <ToolLine line={line} />}
+        {line.isTranscribedLate && <TranscribedLateHint />}
       </span>
     </li>
   )

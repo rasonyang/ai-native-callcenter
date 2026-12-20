@@ -188,6 +188,19 @@ describe('LiveTranscript', () => {
       expect(screen.getByText(/transfer_to_agent answered/)).toBeInTheDocument())
   })
 
+  it('marks a line transcribed late in the snapshot and on the stream', async () => {
+    const { emit } = renderPanel({ items: [
+      { seq: 1, occurredAt: new Date().toISOString(), speaker: 'CUSTOMER', kind: 'TEXT',
+        content: { text: 'words from the snapshot', isTranscribedLate: true }, offsetMs: 0,
+        source: 'ASR', utteranceId: 'u-1' },
+    ] })
+
+    expect(await screen.findByText(/transcribed late/)).toBeInTheDocument()
+
+    emit(final(2, 'words from the stream', { isTranscribedLate: true }))
+    await waitFor(() => expect(screen.getAllByText(/transcribed late/)).toHaveLength(2))
+  })
+
   it('drops buffered lines the snapshot already carried, and keeps the ones it did not', async () => {
     // A line that arrives before the snapshot resolves and is also in it must
     // appear once; subscribing first is only safe because this holds.
