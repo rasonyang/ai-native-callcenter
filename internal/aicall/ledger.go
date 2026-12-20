@@ -173,12 +173,12 @@ func (r *callRecorder) toolCall(name, args string) {
 	r.toolCallAt(name, args, time.Time{})
 }
 
-// toolCallAt is toolCall with the moment the model asked, so the transcript
-// can tell a reaction that followed caller speech from one that only happened
-// to be written after it (#587).
-func (r *callRecorder) toolCallAt(name, args string, calledAt time.Time) {
+// toolCallAt is toolCall with the start of the response the model asked in,
+// so the transcript can tell a reaction that followed caller speech from a
+// response already under way when it did (#587).
+func (r *callRecorder) toolCallAt(name, args string, responseStartedAt time.Time) {
 	r.add(store.SpeakerBot, store.TranscriptKindToolCall, name,
-		map[string]any{"name": name, "args": args}, time.Time{}, calledAt)
+		map[string]any{"name": name, "args": args}, time.Time{}, responseStartedAt)
 }
 
 // toolResult records what the tool answered and the phase the call moved to,

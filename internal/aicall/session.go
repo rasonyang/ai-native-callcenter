@@ -96,9 +96,10 @@ type Event struct {
 	// no speech start.
 	SpokenAt time.Time
 
-	// TurnStartedAt is, on a final BOT_SAID, when the response carrying it
-	// began. A response that began before the caller spoke cannot be a
-	// reaction to that speech even when its final transcript arrives later.
+	// TurnStartedAt is, on a final BOT_SAID or a TOOL_CALL, when the response
+	// carrying it began. A response that began before the caller spoke cannot
+	// be a reaction to that speech even when its final transcript or tool call
+	// arrives later.
 	TurnStartedAt time.Time
 
 	// IsCallerUnanswered is set on a NO_INPUT from the same decision that logs
@@ -1763,11 +1764,11 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		}
 
 	case provider.EventTypeToolCall:
-		turn, soFar, isOpeningCall := s.toolCallSoFar()
+		turn, soFar, isOpeningCall, startedAt := s.toolCallSoFar()
 		s.emit(Event{
 			Type: EventTypeToolCall, ToolCallID: event.ToolCallID,
 			ToolName: event.ToolName, ToolArgs: event.ToolArgs,
-			Turn: turn, cut: s.cutFor(turn), soFar: soFar,
+			Turn: turn, TurnStartedAt: startedAt, cut: s.cutFor(turn), soFar: soFar,
 			answered: s.callerTurnAnswered(), calledAt: time.Now(),
 			isOpeningCall: isOpeningCall,
 		})
@@ -2489,7 +2490,7 @@ func (s *Session) turnWords() string {
 // whether the call waits for the response's end because the opening's own
 // response made it before any of it was audible (isOpeningCall, #733): the
 // turn's first call decides for all of them.
-func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall bool) {
+func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall bool, startedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	soFar = responseSoFar{
@@ -2502,7 +2503,7 @@ func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall 
 		s.isOpeningCallHeld = s.isOpeningTurnLocked(s.turnSeq) && s.isTurnInaudibleLocked()
 	}
 	s.turnToolCalls++
-	return s.turnSeq, soFar, s.isOpeningCallHeld
+	return s.turnSeq, soFar, s.isOpeningCallHeld, s.turnStartedAt
 }
 
 // isHoldingTheFloor reports whether the bot has the floor: a turn is being

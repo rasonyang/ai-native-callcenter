@@ -1280,7 +1280,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	guard *answerGuard, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) {
 
-	recorder.toolCallAt(event.ToolName, event.ToolArgs, event.calledAt)
+	recorder.toolCallAt(event.ToolName, event.ToolArgs, event.TurnStartedAt)
 	// Asked before the call runs: Dispatch can move the phase, and the tool is
 	// judged in the phase it was called in. So is whether this is a hangup the
 	// guard has no words to judge, counted if it runs (#553), and the phase the
