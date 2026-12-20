@@ -77,6 +77,27 @@ describe('team callbacks with ordinary requests', () => {
   })
 })
 
+describe('team callbacks with caller names', () => {
+  layoutTest('admin/callbacks (caller names)', async (ctx) => {
+    const longName = chineseRun(80, 8)
+    render([
+      callback(1, { phoneNumber: '+8613800000001', callerName: '张伟' }),
+      callback(2, { phoneNumber: '+8613800000002', callerName: longName }),
+      callback(3, { phoneNumber: '+8613800000003' }),
+    ])
+    await waitForRows(3)
+    await screen.findByText('张伟')
+    await expectLayout(ctx)
+    const nameSpan = screen.getByText(longName)
+    if (nameSpan.getAttribute('title') !== longName) {
+      throw new Error(`the long caller name lost its full title: ${nameSpan.getAttribute('title')}`)
+    }
+    if (nameSpan.scrollWidth <= nameSpan.clientWidth) {
+      throw new Error('the 80-character caller name was not truncated by its cell')
+    }
+  })
+})
+
 describe('team callbacks with hostile messages', () => {
   layoutTest('admin/callbacks (2,000-character zh message)', async (ctx) => {
     render(oneOfEach({ message: chineseRun(2000, 7) }))

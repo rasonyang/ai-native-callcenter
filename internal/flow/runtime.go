@@ -84,6 +84,13 @@ func NewRuntime(engine *Engine, actions Actions, backend *Backend,
 	return r
 }
 
+// SetClock replaces the runtime's clock. The function's times are already in
+// the deployment's zone: the runtime holds no zone of its own, and one clock
+// serves both the date rule and the wrap-up steer, which only subtracts.
+func (r *Runtime) SetClock(now func() time.Time) {
+	r.now = now
+}
+
 // Deny withdraws tools from this call: Tools no longer offers them and
 // Dispatch refuses them like a tool outside its phase, whatever the flow's
 // allowlists say. A campaign call uses it to remove every way to a person
@@ -221,6 +228,8 @@ func (r *Runtime) Instructions() string {
 	b.WriteString(r.confidentialityRule())
 	b.WriteString("\n\n")
 	b.WriteString(r.actionClaimRule())
+	b.WriteString("\n\n")
+	b.WriteString(r.dateRule())
 	b.WriteString("\n\n")
 	if rule := r.lookupSilenceRule(); rule != "" {
 		b.WriteString(rule)
@@ -869,6 +878,7 @@ func (r *Runtime) run(ctx context.Context, name string, args map[string]any) (Re
 	case ToolTakeMessage:
 		return r.actions.TakeMessage(ctx, MessageRequest{
 			Message:        stringArg(args, "message"),
+			CallerName:     stringArg(args, "callerName"),
 			CallbackNumber: stringArg(args, "callbackNumber"),
 		})
 	case ToolHangup:
@@ -988,6 +998,54 @@ func (r *Runtime) recordSlot(tool Tool, args map[string]any) Result {
 	r.engine.RecordSlot(tool.Slot, value)
 	r.log.Info("slot recorded", "tool", tool.Name(), "slot", tool.Slot, "chars", utf8.RuneCountInString(value))
 	return Succeeded(nil, "")
+}
+
+// dateRule tells the model today's date, weekday and the deployment's time
+// zone, rendered from the runtime's clock each time the standing instructions
+// are rendered (#153). It carries no time of day, so the rule changes only
+// when the date does; a call that crosses midnight gets the new date at its
+// next phase-change re-pin, never on midnight alone (IsInstructionStale
+// compares the phase's own text). The model says a tool date in the caller's
+// language, keeps the same day and never adds a weekday of its own; relative
+// dates are translated, while a date text it cannot interpret is repeated
+// verbatim. When the caller asks what weekday a date is, it reads the date
+// list in the rule — 31 days before today to 13 days after today — rather
+// than calculating, and gives only the date when it is unsure or the date is
+// not in the list.
+func (r *Runtime) dateRule() string {
+	now := r.now()
+	weekdaysZH := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+	weekdaysEN := [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+	zone := now.Location().String()
+	datesZH := make([]string, 0, 45)
+	datesEN := make([]string, 0, 45)
+	for day := -31; day <= 13; day++ {
+		d := now.AddDate(0, 0, day)
+		datesZH = append(datesZH, fmt.Sprintf("%d年%d月%d日%s",
+			d.Year(), int(d.Month()), d.Day(), weekdaysZH[d.Weekday()]))
+		datesEN = append(datesEN, fmt.Sprintf("%s %d %s %d",
+			weekdaysEN[d.Weekday()], d.Day(), d.Month().String(), d.Year()))
+	}
+	if r.engine.Lang() == LangZH {
+		return fmt.Sprintf("今天是%d年%d月%d日，%s（时区 %s）。"+
+			"工具返回日期时，用通话的语言说出这个日期，日期不变，也不要自己加上星期几；"+
+			"常见日期和明确相对日期（如明天、上月28日）要翻译；"+
+			"含糊或无法解释的日期文字（如“下下个月初”）不是可翻译的日期，要一字不改地照念原文，不翻译，也不加星期几。"+
+			"来电者明确问某天是星期几时，从下面这张日期表里查；所问日期不在表中时，绝不要说星期几，只说日期；拿不准也只说日期。\n"+
+			"日期表（今天前31天到今天后13天）：%s。",
+			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
+			strings.Join(datesZH, "、"))
+	}
+	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
+		"Say a date a tool result gives in the caller's language, keeping the same day and never adding a weekday of your own; "+
+		"translate normal dates and explicit relative dates (such as 明天 or 上月28日). "+
+		"Never write Chinese characters in an English call, except when repeating a date text you cannot interpret exactly as a tool gave it. "+
+		"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. "+
+		"Only when the caller explicitly asks what day of the week a date is, read it from the date list below; "+
+		"if the requested date is not in the list, never name a weekday — say only the date; if you are not sure, give only the date.\n"+
+		"Date list (31 days before to 13 days after today): %s.",
+		weekdaysEN[now.Weekday()], now.Day(), now.Month().String(), now.Year(), zone,
+		strings.Join(datesEN, "; "))
 }
 
 // confidentialityRule keeps the model's instructions to itself. It is the

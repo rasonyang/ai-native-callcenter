@@ -209,6 +209,11 @@ type OrchestratorConfig struct {
 	// IsEchoSuppressionEnabled is AICC_BOT_ECHO_SUPPRESS; see
 	// Config.IsEchoSuppressionEnabled. False is off.
 	IsEchoSuppressionEnabled bool
+	// TimeZone is AICC_TIME_ZONE, the deployment's zone in which the standing
+	// instructions render today's date and weekday (#153). Nil reads as UTC,
+	// as config.Config.Location does; the orchestrator never uses the host's
+	// zone.
+	TimeZone *time.Location
 	// Profile is the provider this deployment runs, resolved at startup. The
 	// same one answers every call, whatever language it is in.
 	Profile provider.Profile
@@ -269,6 +274,9 @@ func NewOrchestrator(cfg OrchestratorConfig) (*Orchestrator, error) {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.TimeZone == nil {
+		cfg.TimeZone = time.UTC
 	}
 
 	o := &Orchestrator{
@@ -489,6 +497,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 	runtime := flow.NewRuntime(engine, actions, backend,
 		o.queueNames(ctx, did.FallbackQueueID), log)
+	runtime.SetClock(func() time.Time { return time.Now().In(o.cfg.TimeZone) })
 	if actions.isCampaign() {
 		runtime.Deny(campaignDeniedTools...)
 		runtime.OfferRecordLead(ctx)

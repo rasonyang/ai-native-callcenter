@@ -1848,9 +1848,12 @@ type CallType string
 
 // Callback A promise to call somebody back, taken by the bot and kept by an agent.
 type Callback struct {
-	CallID    *openapi_types.UUID `json:"callId,omitempty"`
-	CreatedAt time.Time           `json:"createdAt"`
-	HandledAt *time.Time          `json:"handledAt,omitempty"`
+	CallID *openapi_types.UUID `json:"callId,omitempty"`
+
+	// CallerName The name the caller gave the bot, as the bot heard it; absent when none was given.
+	CallerName *string    `json:"callerName,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	HandledAt  *time.Time `json:"handledAt,omitempty"`
 
 	// HandledBy The user working or having closed the callback.
 	HandledBy *openapi_types.UUID `json:"handledBy,omitempty"`

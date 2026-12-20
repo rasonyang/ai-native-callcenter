@@ -42,7 +42,7 @@ func TestListCallbacksTotalsTheFilterNotThePage(t *testing.T) {
 				filed = callID
 			}
 			n++
-			cb, err := f.st.Ledger().InsertCallback(ctx, callID, nil, fmt.Sprintf("+86138%08d", n), "msg")
+			cb, err := f.st.Ledger().InsertCallback(ctx, callID, nil, fmt.Sprintf("+86138%08d", n), "msg", "")
 			if err != nil {
 				t.Fatal(err)
 			}

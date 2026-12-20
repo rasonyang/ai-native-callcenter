@@ -3055,6 +3055,8 @@ export interface components {
             queueId?: string;
             phoneNumber: string;
             message: string;
+            /** @description The name the caller gave the bot, as the bot heard it; absent when none was given. */
+            callerName?: string;
             status: components["schemas"]["CallbackStatus"];
             /** Format: date-time */
             createdAt: string;

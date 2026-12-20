@@ -596,6 +596,7 @@ func run() error {
 					d.SessionCounted(callID)
 				}
 			},
+			cfg.Location(),
 		))
 		if err != nil {
 			return fmt.Errorf("build ai voice leg: %w", err)
