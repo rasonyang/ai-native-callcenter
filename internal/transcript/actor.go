@@ -67,10 +67,10 @@ type Line struct {
 	SpokenAt time.Time
 
 	// ProductionStartedAt is when producing this line began, when the
-	// producer knows: the response's start for the bot's words, and the tool
-	// call's receipt for a tool line. Only those can answer caller speech;
-	// the actor uses it to tell a late transcription from speech that merely
-	// overlapped. Zero where the start is not known.
+	// producer knows: the response's start for the bot's words or a tool call
+	// made in it. Only those can answer caller speech; the actor uses it to
+	// tell a late transcription from speech that merely overlapped. Zero where
+	// the start is not known.
 	ProductionStartedAt time.Time
 }
 
