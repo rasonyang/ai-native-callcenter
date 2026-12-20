@@ -197,8 +197,11 @@ func (s *Session) measureFlushLocked(cleared int, endsTheTurn bool) playbackFlus
 	}
 	// A final already known at the cut but with no frame ever queued is a
 	// line nobody heard. It has no audio in the flush, so the frame scan alone
-	// cannot report it (#579). Only the turns the flush touches are scanned:
-	// the current turn, and any older turn whose tail was in the queue.
+	// cannot report it (#579). Only the turns the flush cuts are scanned: the
+	// current one when this flush cuts it, and any older turn whose tail was
+	// in the queue. endsTheTurn is false both for a stale cancellation and for
+	// a mute whose generation may continue; only the mute is a cut of the
+	// current turn.
 	includeCurrent := endsTheTurn || s.mutedTurn == s.turnSeq
 	impacted := map[int]bool{}
 	if includeCurrent {
