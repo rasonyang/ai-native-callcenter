@@ -58,9 +58,10 @@ const (
 
 	// EventTypeTurnReplaced is a bot turn cut without the caller taking the
 	// floor: the application stopped it to make room for a phase's line
-	// (SYSTEM), or the provider confirmed a cut with nothing ever queued to
-	// play. The orchestrator marks the turn's transcript line with what the
-	// caller heard — nothing of it, or the milliseconds played (#579).
+	// (SYSTEM), muted it because a closing line replaces it, or the provider
+	// confirmed a cut with nothing ever queued to play. The orchestrator marks
+	// the turn's transcript line with what the caller heard — nothing of it, or
+	// the milliseconds played (#579).
 	EventTypeTurnReplaced EventType = "TURN_REPLACED"
 	// EventTypeCallerSpeech is the provider reporting that the caller started
 	// to speak, whether or not the bot held the floor. A barge-in is reported
@@ -83,8 +84,9 @@ type Event struct {
 	Type EventType
 
 	// Turn numbers the model turn an event belongs to (TURN_DONE,
-	// PLAYBACK_DONE, TOOL_CALL and BOT_SAID; on a BARGE_IN, the turn that was
-	// cut; on a NO_INPUT, the last turn before the silence, zero before any). A consumer sequencing an action "after the line that is
+	// PLAYBACK_DONE, TOOL_CALL and BOT_SAID; on a BARGE_IN or TURN_REPLACED, the
+	// turn that was cut; on a NO_INPUT, the last turn before the silence, zero
+	// before any). A consumer sequencing an action "after the line that is
 	// about to be spoken" compares turn numbers: the turn a tool call arrived
 	// in is not the turn its closing line plays in.
 	Turn int
@@ -215,11 +217,12 @@ type Event struct {
 	isOpeningCallRefused bool
 	isOpeningDropped     bool
 
-	// isUnheard, on a final BOT_SAID and on a TURN_DONE, says the caller heard
-	// none of the turn: no audible frame of it was played (unheard_turn.go,
-	// #754). The words stay in the transcript and are judged for nothing, and
-	// a tool batch closed at an unheard TURN_DONE is not counted as one whose
-	// response spoke (#789). Only the orchestrator in this package reads it.
+	// isUnheard, on a final BOT_SAID, a BARGE_IN, a TURN_REPLACED and on a
+	// TURN_DONE, says the caller heard none of the turn: no audible frame of it
+	// was played (unheard_turn.go, #754). The words stay in the transcript and
+	// are judged for nothing, and a tool batch closed at an unheard TURN_DONE
+	// is not counted as one whose response spoke (#789). Only the orchestrator
+	// in this package reads it.
 	isUnheard bool
 
 	// isUnheardByCallerSpeech, beside isUnheard on a TURN_DONE, says the turn
@@ -452,6 +455,10 @@ type Session struct {
 	// that arrives while another turn is open belongs to the older one: it is
 	// stale, and must not take the floor from the turn that replaced it.
 	openTurns int
+	// bargeReportedTurn is the latest turn whose cutIn already emitted its
+	// BARGE_IN. The provider's confirmation of the same cancel carries no new
+	// fact and must not be reported again as a replacement (#579).
+	bargeReportedTurn int
 	// isCutOff is true from a barge-in that flushed a response still being
 	// generated until the next turn starts: the provider goes on streaming the
 	// cancelled response for a moment (up to half a second on some engines),
@@ -1246,6 +1253,14 @@ func (s *Session) turnState() (turn int, isAside bool) {
 	return s.turnSeq, s.turnSeq != 0 && s.turnSeq == s.asideTurn
 }
 
+// hasReportedBargeIn reports whether cutIn already emitted the cut of this
+// turn, so the provider's later confirmation is not a second transcript mark.
+func (s *Session) hasReportedBargeIn(turn int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return turn != 0 && s.bargeReportedTurn == turn
+}
+
 //
 // Audio.
 //
@@ -1632,7 +1647,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		//
 		// Before the flush: it empties the queue this measures.
 		unplayed := s.queuedPlayout()
-		playedMs, hadQueued := s.stopPlayback(isCurrent)
+		playedMs, hadQueued, _ := s.stopPlayback(isCurrent)
 		turn, isAside := s.turnState()
 		if hadQueued {
 			// Said out loud for the same reason the caller-initiated case is:
@@ -1667,24 +1682,27 @@ func (s *Session) handleModelEvent(event provider.Event) {
 			if isCurrent && event.InterruptedBy != provider.InterruptReasonSystem {
 				cut := Event{Type: EventTypeBargeIn, Text: string(event.InterruptedBy), Turn: turn,
 					Unplayed: unplayed, Played: time.Duration(playedMs) * time.Millisecond,
-					IsGenerating: true, IsByProvider: true}
+					IsGenerating: true, IsByProvider: true, isUnheard: isUnheard}
 				s.emit(cut)
 				if event.InterruptedBy == provider.InterruptReasonSpeech {
 					s.openCut(cut)
 				}
 			}
 		}
-		if isCurrent && (event.InterruptedBy == provider.InterruptReasonSystem || !hadQueued) {
+		if isCurrent && !s.hasReportedBargeIn(turn) &&
+			(event.InterruptedBy == provider.InterruptReasonSystem || !hadQueued) {
 			// Not a barge-in — the caller did not take the floor (SYSTEM is
 			// this client making room for a line; nothing queued means
 			// nothing heard) — but the turn's transcript line still needs its
 			// heard mark: the CDR shows the fragment, and without a mark it
-			// reads as said (#579).
+			// reads as said (#579). A provider confirmation of a cut cutIn
+			// already reported carries no new fact: its flush is why nothing is
+			// queued now, not proof that nothing was played.
 			played := time.Duration(playedMs) * time.Millisecond
 			if !hadQueued {
 				played = -1
 			}
-			s.emit(Event{Type: EventTypeTurnReplaced, Turn: turn, Played: played})
+			s.emit(Event{Type: EventTypeTurnReplaced, Turn: turn, Played: played, isUnheard: isUnheard})
 		}
 		if !hadQueued && isCurrent && event.InterruptedBy == provider.InterruptReasonSpeech {
 			// The opening cut before any of it was queued: nothing was heard
@@ -1860,7 +1878,7 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 
 	// Before the flush: it empties the queue this measures.
 	unplayed := s.queuedPlayout()
-	playedMs, hadQueued := s.stopPlayback(true)
+	playedMs, hadQueued, audiblePlayed := s.stopPlayback(true)
 	if isGenerating {
 		// A response is still open on the provider's side and will go on
 		// sending audio until the cancel takes effect. With none open (speech
@@ -1909,7 +1927,10 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 		played = -1
 	}
 	cut := Event{Type: EventTypeBargeIn, Text: string(reason), Turn: turn,
-		Unplayed: unplayed, Played: played, IsGenerating: isGenerating}
+		Unplayed: unplayed, Played: played, IsGenerating: isGenerating, isUnheard: !audiblePlayed}
+	s.mu.Lock()
+	s.bargeReportedTurn = turn
+	s.mu.Unlock()
 	s.emit(cut)
 	if reason == provider.InterruptReasonSpeech {
 		s.openCut(cut)
@@ -1953,27 +1974,37 @@ func (s *Session) MuteTurn(turn int, tool string) {
 	// One hold: a turn that began between the check and the flush (doubao is
 	// full duplex) would have its own frames flushed.
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if turn == 0 || s.turnSeq != turn {
+		s.mu.Unlock()
 		return
 	}
-	s.muteCurrentTurnLocked(tool)
+	playedMs, audiblePlayed := s.muteCurrentTurnLocked(tool)
+	s.mu.Unlock()
+	// Muting is the silent ending replacing this turn. It raises no provider
+	// cancellation, so the transcript's heard mark would never be written
+	// without an event of its own (#579).
+	played := time.Duration(playedMs) * time.Millisecond
+	isUnheard := !audiblePlayed
+	s.emit(Event{Type: EventTypeTurnReplaced, Turn: turn, Played: played, isUnheard: isUnheard})
 }
 
 // muteCurrentTurnLocked is MuteTurn for the turn in progress, named tool in
-// the log. The caller holds mu.
-func (s *Session) muteCurrentTurnLocked(tool string) {
+// the log. The caller holds mu. It reports the played time the flush measured
+// and whether any audible frame of the turn had been sent.
+func (s *Session) muteCurrentTurnLocked(tool string) (playedMs int, audiblePlayed bool) {
 	isGenerating := s.isResponding
 	s.mutedTurn = s.turnSeq
 	if isGenerating {
 		s.isCutOff = true
 	}
 	// The turn goes on if it is still being generated: not its end.
-	playedMs, _, cleared := s.stopPlaybackLocked(false)
+	var cleared int
+	playedMs, _, cleared, audiblePlayed = s.stopPlaybackLocked(false)
 	s.muteLog = &muteRecord{tool: tool, playedMs: playedMs, flushedMs: cleared * frameDurationMs}
 	if !isGenerating {
 		s.logMuted()
 	}
+	return playedMs, audiblePlayed
 }
 
 // sealedTurnMute is the name a turn muted by sealAfter is logged with.
@@ -2213,16 +2244,18 @@ func (s *Session) tellTheModelWhatWasHeard(reason provider.InterruptReason, play
 // cancelled; it leaves the current turn's isResponding alone, because a turn
 // that is still being generated is not over. The event carries no turn
 // identity, so staleness is worked out from the order turns start and end.
-func (s *Session) stopPlayback(endsTheTurn bool) (playedMs int, hadQueued bool) {
+func (s *Session) stopPlayback(endsTheTurn bool) (playedMs int, hadQueued, audiblePlayed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	playedMs, hadQueued, _ = s.stopPlaybackLocked(endsTheTurn)
-	return playedMs, hadQueued
+	playedMs, hadQueued, _, audiblePlayed = s.stopPlaybackLocked(endsTheTurn)
+	return playedMs, hadQueued, audiblePlayed
 }
 
 // stopPlaybackLocked is stopPlayback with mu held. It also reports how many
-// frames the flush took out of the leg's queue.
-func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued bool, cleared int) {
+// frames the flush took out of the leg's queue, and whether an audible frame
+// of the turn had already been sent (the judgement of #754, which leading
+// silence does not satisfy).
+func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued bool, cleared int, audiblePlayed bool) {
 	cleared = s.leg.ClearTx()
 	s.settleTurnPlayedAtFlushLocked(cleared)
 	s.framer.reset()
@@ -2253,7 +2286,7 @@ func (s *Session) stopPlaybackLocked(endsTheTurn bool) (playedMs int, hadQueued 
 	s.drainGeneration++
 	s.idleGeneration++
 
-	return played * frameDurationMs, hadQueued, cleared
+	return played * frameDurationMs, hadQueued, cleared, s.isTurnPlayed
 }
 
 // endInterruptedTurn accounts for an interruption event and reports whether it
