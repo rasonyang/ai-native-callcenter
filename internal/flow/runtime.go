@@ -1007,43 +1007,44 @@ func (r *Runtime) recordSlot(tool Tool, args map[string]any) Result {
 // compares the phase's own text). The model says a tool date in the caller's
 // language, keeps the same day and never adds a weekday of its own; relative
 // dates are translated, while a date text it cannot interpret is repeated
-// verbatim. When the caller asks what weekday a date is, it reads the next 14
-// days listed in the rule rather than calculating, and gives only the date
-// when it is unsure or the date is not listed.
+// verbatim. When the caller asks what weekday a date is, it reads the date
+// list in the rule — 31 days before today to 13 days after today — rather
+// than calculating, and gives only the date when it is unsure or the date is
+// not in the list.
 func (r *Runtime) dateRule() string {
 	now := r.now()
 	weekdaysZH := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
 	weekdaysEN := [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 	zone := now.Location().String()
-	upcomingZH := make([]string, 14)
-	upcomingEN := make([]string, 14)
-	for i := range 14 {
-		d := now.AddDate(0, 0, i)
-		upcomingZH[i] = fmt.Sprintf("%d年%d月%d日%s",
-			d.Year(), int(d.Month()), d.Day(), weekdaysZH[d.Weekday()])
-		upcomingEN[i] = fmt.Sprintf("%s %d %s %d",
-			weekdaysEN[d.Weekday()], d.Day(), d.Month().String(), d.Year())
+	datesZH := make([]string, 0, 45)
+	datesEN := make([]string, 0, 45)
+	for day := -31; day <= 13; day++ {
+		d := now.AddDate(0, 0, day)
+		datesZH = append(datesZH, fmt.Sprintf("%d年%d月%d日%s",
+			d.Year(), int(d.Month()), d.Day(), weekdaysZH[d.Weekday()]))
+		datesEN = append(datesEN, fmt.Sprintf("%s %d %s %d",
+			weekdaysEN[d.Weekday()], d.Day(), d.Month().String(), d.Year()))
 	}
 	if r.engine.Lang() == LangZH {
 		return fmt.Sprintf("今天是%d年%d月%d日，%s（时区 %s）。"+
 			"工具返回日期时，用通话的语言说出这个日期，日期不变，也不要自己加上星期几；"+
-			"常见日期和明确相对日期（如明天、上月28日）要翻译，调用工具时填的日期也用通话语言。"+
+			"常见日期和明确相对日期（如明天、上月28日）要翻译；"+
 			"含糊或无法解释的日期文字（如“下下个月初”）不是可翻译的日期，要一字不改地照念原文，不翻译，也不加星期几。"+
-			"来电者明确问某天是星期几时，从下面这14天里查；所问日期不在其中时，绝不要说星期几，只说日期；拿不准也只说日期。\n"+
-			"接下来的14天：%s。",
+			"来电者明确问某天是星期几时，从下面这张日期表里查；所问日期不在表中时，绝不要说星期几，只说日期；拿不准也只说日期。\n"+
+			"日期表（今天前31天到今天后13天）：%s。",
 			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
-			strings.Join(upcomingZH, "、"))
+			strings.Join(datesZH, "、"))
 	}
 	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
 		"Say a date a tool result gives in the caller's language, keeping the same day and never adding a weekday of your own; "+
-		"translate normal dates and explicit relative dates (such as 明天 or 上月28日), and use the caller's language in date arguments to tools too. "+
-		"Never write Chinese characters in an English call, in speech or in tool arguments. "+
+		"translate normal dates and explicit relative dates (such as 明天 or 上月28日). "+
+		"Never write Chinese characters in an English call, except when repeating a date text you cannot interpret exactly as a tool gave it. "+
 		"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. "+
-		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
-		"if the requested date is not one of those 14 days, never name a weekday — say only the date; if you are not sure, give only the date.\n"+
-		"Next 14 days: %s.",
+		"Only when the caller explicitly asks what day of the week a date is, read it from the date list below; "+
+		"if the requested date is not in the list, never name a weekday — say only the date; if you are not sure, give only the date.\n"+
+		"Date list (31 days before to 13 days after today): %s.",
 		weekdaysEN[now.Weekday()], now.Day(), now.Month().String(), now.Year(), zone,
-		strings.Join(upcomingEN, "; "))
+		strings.Join(datesEN, "; "))
 }
 
 // confidentialityRule keeps the model's instructions to itself. It is the
