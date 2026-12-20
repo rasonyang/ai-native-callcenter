@@ -11,23 +11,17 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 )
 
-// silenceRMS is the linear level at or below which a frame counts as silence.
-// G.711 silence decodes to zero, and a quiet line stays well under this; the
-// quietest audible thing a scenario plays is far above it.
-const silenceRMS = 50
+// silenceRMS is the level at or below which a frame counts as silence; the
+// rule lives in partysim.
+const silenceRMS = partysim.SilenceRMS
 
-// frameRMS is the root-mean-square level of one G.711 frame.
+// frameRMS is the root-mean-square level of one G.711 frame; the measurement
+// lives in partysim.
 func frameRMS(law media.Law, frame []byte) float64 {
-	if len(frame) == 0 {
-		return 0
-	}
-	var sum float64
-	for _, s := range law.Decode(nil, frame) {
-		sum += float64(s) * float64(s)
-	}
-	return math.Sqrt(sum / float64(len(frame)))
+	return partysim.FrameRMS(law, frame)
 }
 
 // audioSource yields 20 ms G.711 frames; nil means nothing to send now.

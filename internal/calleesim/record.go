@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"time"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 )
 
 // Who ended a dialog, and with which request.
@@ -16,9 +18,6 @@ const (
 	EndedWithBye    = "BYE"
 	EndedWithCancel = "CANCEL"
 )
-
-// energyWindowMs is the width of one downlink energy bucket.
-const energyWindowMs = 100
 
 // Report is everything the simulator saw, in the order the dialogs began.
 //
@@ -131,50 +130,24 @@ type EndRecord struct {
 	AfterStartMs  float64 `json:"afterStartMs"`
 }
 
-// Downlink is the audio the caller sent.
-type Downlink struct {
-	Frames int `json:"frames"`
-	// Energy has one bucket per 100 ms window that held a frame, counted from
-	// the INVITE.
-	Energy []EnergyBucket `json:"energy"`
-	// FirstAudioAfterAnswerMs runs from the 200 OK to the first frame above
-	// silence handled after it; absent when there was none. Its stamp is
-	// taken when the simulator handles the frame, which on a starved simulator
-	// is later than the frame's arrival.
-	FirstAudioAfterAnswerMs *float64 `json:"firstAudioAfterAnswerMs,omitempty"`
-	// AudioRuns are the stretches of frames above silence, in order, on the
-	// monotonic clock counted from the INVITE: a run goes on while the next
-	// such frame is handled within audioRunGapMs of the last one. One
-	// continuous line of speech is one run. The stamps are taken when the
-	// simulator handles each frame; on a starved simulator a frame is handled
-	// later than it arrived.
-	AudioRuns []AudioRun `json:"audioRuns"`
-}
-
-// audioRunGapMs is the longest pause between two frames above silence that
-// still belongs to one run: five frames, more than the jitter of a bridged
-// path and less than any pause in speech a test would look for.
-const audioRunGapMs = 100
+// Downlink is the audio the caller sent. The measurement itself lives in
+// partysim; this type keeps the record's field names and JSON byte for byte.
+type Downlink partysim.Downlink
 
 // AudioRun is one stretch of audio above silence.
-type AudioRun struct {
-	// StartAfterInviteMs is when the run's first frame was handled and
-	// EndAfterInviteMs when its last was, both stamped when the simulator
-	// handles the frame, on its monotonic clock counted from the INVITE; on a
-	// starved simulator that is later than the frame arrived.
-	StartAfterInviteMs float64 `json:"startAfterInviteMs"`
-	EndAfterInviteMs   float64 `json:"endAfterInviteMs"`
-	Frames             int     `json:"frames"`
-}
+type AudioRun = partysim.AudioRun
 
 // EnergyBucket is the level of the frames received in one window.
-type EnergyBucket struct {
-	StartMs int     `json:"startMs"`
-	Frames  int     `json:"frames"`
-	MeanRMS float64 `json:"meanRms"`
-	PeakRMS float64 `json:"peakRms"`
+type EnergyBucket = partysim.EnergyBucket
 
-	sum float64
+// addFrame and addAudio keep the package's measurement entry points while the
+// rules live in partysim.
+func (d *Downlink) addFrame(sinceInvite time.Duration, rms float64) {
+	(*partysim.Downlink)(d).AddFrame(sinceInvite, rms)
+}
+
+func (d *Downlink) addAudio(afterInviteMs float64) {
+	(*partysim.Downlink)(d).AddAudio(afterInviteMs)
 }
 
 func (r *DialogRecord) snapshot() DialogRecord {
@@ -207,31 +180,4 @@ func (r *DialogRecord) snapshot() DialogRecord {
 		out.Downlink.FirstAudioAfterAnswerMs = &v
 	}
 	return out
-}
-
-// addFrame folds one received frame into the energy buckets.
-func (d *Downlink) addFrame(sinceInvite time.Duration, rms float64) {
-	d.Frames++
-	start := int(sinceInvite.Milliseconds()) / energyWindowMs * energyWindowMs
-	if n := len(d.Energy); n == 0 || d.Energy[n-1].StartMs != start {
-		d.Energy = append(d.Energy, EnergyBucket{StartMs: start})
-	}
-	b := &d.Energy[len(d.Energy)-1]
-	b.Frames++
-	b.sum += rms
-	b.MeanRMS = b.sum / float64(b.Frames)
-	if rms > b.PeakRMS {
-		b.PeakRMS = rms
-	}
-}
-
-// addAudio folds one frame above silence, which was handled at afterInviteMs,
-// into the runs.
-func (d *Downlink) addAudio(afterInviteMs float64) {
-	if n := len(d.AudioRuns); n > 0 && afterInviteMs-d.AudioRuns[n-1].EndAfterInviteMs <= audioRunGapMs {
-		d.AudioRuns[n-1].EndAfterInviteMs = afterInviteMs
-		d.AudioRuns[n-1].Frames++
-		return
-	}
-	d.AudioRuns = append(d.AudioRuns, AudioRun{StartAfterInviteMs: afterInviteMs, EndAfterInviteMs: afterInviteMs, Frames: 1})
 }
