@@ -14,6 +14,7 @@
 #   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on flows with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late, plus a flow with callerFirstWaitMs 1000 (#594, #603)
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
 #   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
+#   deploy/e2e/e2e.sh conversation  the conversation case: one AI outbound call whose callee's turns follow the bot, on gateway and the mock in VAD mode (#853)
 #   deploy/e2e/e2e.sh multi-up    the two-instance overlay: two aicc and two switches, one database, S3 recordings
 #   deploy/e2e/e2e.sh multi-smoke run the smoke against instance 1 and instance 2 of the overlay
 #   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
@@ -77,7 +78,7 @@ APP_REFUSAL_BREAKER=""
 
 # The application's provider profile and the mock provider's mode for their
 # next start; empty is the environment's openai and scenario mode. Only
-# cmd_greeting_cut sets them.
+# cmd_greeting_cut and cmd_conversation set them.
 APP_PROVIDER=""; MOCK_MODE=""
 
 # Post-call transcription on instance 2 for its next start in the multi
@@ -585,6 +586,39 @@ cmd_greeting_cut() {
   say "greeting-cut case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
 }
 
+cmd_conversation() {
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
+  local id rc=0 t0=$SECONDS
+  id="conversation-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A fresh record: the driver reads the simulator's dialogs from its own
+  # start on. The application restarts as gateway, and the mock in VAD mode
+  # with the conversation script's utterance queue from the first.
+  compose restart calleesim >&2
+  APP_PROVIDER=gateway; MOCK_MODE=-vad=/etc/e2e/provider-vad.conversation.json
+  if restart_app conversation && compose up -d --no-deps --force-recreate --wait mockprovider >&2; then
+    compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+        -test.v -test.run '^TestConversation$' -test.timeout 10m \
+        -e2e.api "http://$APP_IP:8080" -e2e.ready "http://$APP_IP:9090/readyz" \
+        -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+        -e2e.esl "$FS_IP:18021" -e2e.compose-config /run/e2e/compose.json \
+        -e2e.scenario /etc/e2e/scenario.json \
+        -e2e.flow /etc/e2e/flow.greetingcut.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2 || rc=1
+  else
+    rc=1
+  fi
+  # The logs now: the restarts below replace the containers that hold them.
+  [ "$rc" -eq 0 ] || collect_logs
+  # Back to openai and scenario mode, which every other case runs on.
+  APP_PROVIDER=""; MOCK_MODE=""
+  restart_app defaults || rc=1
+  compose up -d --no-deps --force-recreate --wait mockprovider >&2 || rc=1
+  if [ "$rc" -ne 0 ]; then
+    say "conversation case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "conversation case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
+}
+
 wait_ready() {
   local ip="$1" label="$2" attempt=0
   until compose exec -T seaweedfs wget -q -O /dev/null "http://$ip:9090/readyz" >/dev/null 2>&1; do
@@ -864,11 +898,12 @@ case "${1:-}" in
   callerfirst) cmd_callerfirst ;;
   assistant) cmd_assistant ;;
   greeting-cut) cmd_greeting_cut ;;
+  conversation) cmd_conversation ;;
   multi-up) cmd_multi_up ;;
   multi-smoke) cmd_multi_smoke ;;
   multi-start-together) cmd_multi_start_together ;;
   multi-kill) cmd_multi_kill ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|multi-up|multi-smoke|multi-start-together|multi-kill|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|down|config" >&2; exit 2 ;;
 esac

@@ -120,6 +120,10 @@ e2e-assistant: ## Run the call-assistant case (a Chinese campaign whose scripted
 e2e-greeting-cut: ## Run the greeting-cut case (AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself) in the end-to-end environment
 	deploy/e2e/e2e.sh greeting-cut
 
+.PHONY: e2e-conversation
+e2e-conversation: ## Run the conversation case (one AI outbound call whose callee's turns follow the bot) in the end-to-end environment
+	deploy/e2e/e2e.sh conversation
+
 .PHONY: e2e-multi-up
 e2e-multi-up: ## Start the two-instance overlay (two aicc and two switches, one database, S3 recordings)
 	deploy/e2e/e2e.sh multi-up

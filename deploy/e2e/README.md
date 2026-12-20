@@ -19,6 +19,7 @@ make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_A
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-greeting-cut # AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself: the opening said again, the reply's move refused
+make e2e-conversation # one AI outbound call whose callee's turns follow the bot: a tone after the opening, a tone cutting the reply 800 ms in, then a hang-up
 make e2e-multi-up  # the two-instance overlay: two aicc and two switches, one database, S3 recordings
 make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the overlay
 make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals
@@ -437,7 +438,7 @@ contact keep the canonical `+` number; only the dial string follows the form.
   three, before anything is built or started.
 - `up` fixes the form for the environment and records it in
   `bin/e2e/<project>/dial-form` (removed by `down`). Every other command
-  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `greeting-cut`, `config`) runs in the recorded form, so
+  (`smoke`, `campaign`, `capacity`, `frequency`, `dailycap`, `refusedrun`, `carrier-timeout`, `callerfirst`, `assistant`, `greeting-cut`, `conversation`, `config`) runs in the recorded form, so
   `e2e-capacity`'s application restarts keep it. An explicit
   `E2E_OUTBOUND_DIAL_FORM` that differs from the recorded one is refused ("the
   environment is up with X; run: make e2e-down"); `down` ignores it, since it
@@ -893,6 +894,36 @@ when the bot ended the call, here only by the move. The report is
 `greeting-cut-<time>/report.json`: the timeline, every assertion, and per call
 the dialog, its audio runs, the mock's session and the CDR.
 
+## A conversation in turns
+
+`make e2e-conversation` (issue #853, `internal/e2e/conversation*.go`) checks
+one AI outbound call whose callee's uplink is a list of `TURNS` that follow
+what it heard. It restarts the application as `gateway` and the mock provider
+in VAD mode on `provider-vad.conversation.json`, and puts both back to
+`openai` and scenario mode after the run. The call runs on
+`flow.greetingcut.json` through `POST /calls`, on a direct number
+(`+1 202 555 0215`, in `scenario.json` and the two generated files).
+
+The callee answers at 300 ms and then:
+
+| turn | trigger | what happens |
+| --- | --- | --- |
+| 1 | `BOT_QUIET` 500 | a 600 ms tone after the opening; the mock hears it and answers with a reply that speaks 4 s and calls no tool |
+| 2 | `BOT_SPEAKING` 800 | a 600 ms tone, 800 ms into the reply; the mock cancels it and answers with a reply that speaks 1 s |
+| 3 | `BOT_QUIET` 500 | the callee hangs up |
+
+From one snapshot of the simulator's record the case asserts: the opening's
+run ended at least 500 ms before the first turn fired; the first turn's frames
+left and the reply run began after them; the second turn fired at least 800 ms
+after that run began; the reply run ended within the 600 ms cut bound counted
+from the second turn's first sent frame; a last run followed, the hang-up turn
+fired at least 500 ms after its end, and the dialog ended with the callee's
+BYE. The mock heard the two utterances in order and cancelled exactly one turn
+with no tool call; the CDR is not contained, the callee's BYE ended the call.
+The report is `conversation-<time>/report.json`: the timeline, every
+assertion, and the dialog, its audio runs and turns, the mock's session and
+the CDR.
+
 ## A call assistant that plays the customer
 
 `make e2e-assistant` (issue #743, `internal/e2e/assistant*.go`) checks the
@@ -972,6 +1003,7 @@ mock's counts moved, and, per call, its length and the leads read.
 | `frequency-<time>/report.json` | the test-number case: the timeline, every assertion and the attempts of the four campaigns |
 | `callerfirst-<time>/report.json` | the caller-first case: the timeline, every assertion, and per call the simulator's dialog, its audio runs and the mock provider's session |
 | `greeting-cut-<time>/report.json` | the greeting-cut case: the timeline, every assertion, and per call the simulator's dialog, its audio runs, the mock provider's session and the CDR |
+| `conversation-<time>/report.json` | the conversation case: the timeline, every assertion, and the simulator's dialog with its turns and audio runs, the mock provider's session and the CDR |
 | `carrier-timeout-<time>/report.json` | the carrier's 408 case: the timeline, every assertion, the campaign's resolved policy, the attempt, the contact, the CDR, the dialog and the measurements |
 | `assistant-<time>/report.json` | the call-assistant case: the timeline, every assertion, the attempts, contacts, CDRs and dialogs, the counters' movement, and per call its length and the leads read during it |
 | `logs/<service>.log` | each container's output, written on a failed up, smoke, campaign or capacity run and by `e2e-down` |
