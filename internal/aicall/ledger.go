@@ -101,15 +101,27 @@ type callRecorder struct {
 	// one (obs.Machine*): by its wording (#409) or by the assistant-shape rule
 	// (#743), empty when nothing did.
 	machineKind string
+	// botSession is this bot session's number on the call. Turn numbers start
+	// over when a caller is sent back to the bot, while transcript rows and the
+	// unique utterance index are call-scoped (#579). botLineSeq numbers this
+	// session's lines for their utterance ids; one turn can produce several
+	// finals, so the turn cannot be the id.
+	botSession int
+	botLineSeq int
 }
 
 func newCallRecorder(callID uuid.UUID, startedAt time.Time, actor *transcript.Actor) *callRecorder {
+	botSession := 1
+	if actor != nil {
+		botSession = actor.NewBotSession()
+	}
 	return &callRecorder{
 		callID:        callID,
 		startedAt:     startedAt,
 		answeredAt:    startedAt, // a bot answers the moment the leg is up
 		botAnsweredAt: startedAt,
 		transcript:    actor,
+		botSession:    botSession,
 	}
 }
 
@@ -142,7 +154,53 @@ func (r *callRecorder) say(speaker, text string) {
 	if text == "" {
 		return
 	}
-	r.add(speaker, store.TranscriptKindText, text, nil)
+	r.add(speaker, store.TranscriptKindText, text, nil, "", 0, 0)
+}
+
+// sayBot records a bot line with the turn it belongs to, so a later cut can
+// mark what of it the caller heard (#579). The utterance id is unique to the
+// line — one turn can produce several finals — and the turn rides in
+// content.turn. A line the session has already judged unheard is written with
+// its mark: a stale cancellation can arrive after the next turn has begun,
+// when no cut event will ever report it (#754).
+func (r *callRecorder) sayBot(turn, lineInTurn int, text string, isUnheard bool) {
+	if text == "" {
+		return
+	}
+	r.mu.Lock()
+	r.botLineSeq++
+	lineSeq := r.botLineSeq
+	r.mu.Unlock()
+	content := map[string]any{"text": text}
+	if isUnheard {
+		content["heard"] = "NONE"
+	}
+	r.add(store.SpeakerBot, store.TranscriptKindText, text, content,
+		"bot-"+strconv.Itoa(r.botSession)+"-"+strconv.Itoa(turn)+"-"+strconv.Itoa(lineSeq),
+		turn, lineInTurn)
+}
+
+// markBotHeard reports how much of one line of a turn the caller heard: the
+// milliseconds played, or none of it (#579).
+func (r *callRecorder) markBotHeard(turn, lineInTurn int, played time.Duration, isUnheard bool) {
+	if r.transcript == nil {
+		return
+	}
+	playedMs := int(played.Milliseconds())
+	if isUnheard {
+		playedMs = -1
+	}
+	r.transcript.PostMark(transcript.Mark{BotSession: r.botSession, Turn: turn,
+		LineInTurn: lineInTurn, PlayedMs: playedMs})
+}
+
+// markPlaybackMarks records what a flush of the leg's queue measured, line by
+// line. It is the session's OnPlaybackMarks listener.
+func (r *callRecorder) markPlaybackMarks(marks []PlaybackMark) {
+	for _, mark := range marks {
+		r.markBotHeard(mark.Turn, mark.LineInTurn,
+			time.Duration(mark.PlayedMs)*time.Millisecond, mark.IsUnheard)
+	}
 }
 
 // toolCall records the model asking for something.
@@ -153,7 +211,7 @@ func (r *callRecorder) say(speaker, text string) {
 // with the one word that carried its meaning missing.
 func (r *callRecorder) toolCall(name, args string) {
 	r.add(store.SpeakerBot, store.TranscriptKindToolCall, name,
-		map[string]any{"name": name, "args": args})
+		map[string]any{"name": name, "args": args}, "", 0, 0)
 }
 
 // toolResult records what the tool answered and the phase the call moved to,
@@ -168,23 +226,27 @@ func (r *callRecorder) toolResult(name, output, movedTo string) {
 	if movedTo != "" {
 		content["movedTo"] = movedTo
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content)
+	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0)
 }
 
 // add hands the line to the call's transcript actor. The bot's transcript is
 // the model's own, not recognition of audio, so every line it writes is a
 // final from a MODEL source.
-func (r *callRecorder) add(speaker, kind, text string, content map[string]any) {
+func (r *callRecorder) add(speaker, kind, text string, content map[string]any, utteranceID string, turn, lineInTurn int) {
 	if r.transcript == nil {
 		return
 	}
 	r.transcript.Post(transcript.Line{
-		Speaker: speaker,
-		Kind:    kind,
-		Text:    text,
-		Content: content,
-		Source:  store.TranscriptSourceModel,
-		IsFinal: true,
+		Speaker:     speaker,
+		Kind:        kind,
+		Text:        text,
+		Content:     content,
+		Source:      store.TranscriptSourceModel,
+		IsFinal:     true,
+		UtteranceID: utteranceID,
+		BotSession:  r.botSession,
+		Turn:        turn,
+		LineInTurn:  lineInTurn,
 	})
 }
 

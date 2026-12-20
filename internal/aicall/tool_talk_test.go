@@ -851,10 +851,10 @@ func BenchmarkToolTalkHoldAndRelease(b *testing.B) {
 		s.beginTurn(false, false)
 		s.noteBotWords("调", false) // could still be tool talk: held
 		for range 5 {
-			s.playAudio(chunk)
+			s.playAudio(chunk, "")
 		}
 		s.noteBotWords("整一下。", false) // diverged: the five play, in order
-		s.playAudio(chunk)
+		s.playAudio(chunk, "")
 		// The turn's end without its events (emitting allocates): the next
 		// turn judges this one at its start, as one replaced before it ended.
 		s.mu.Lock()

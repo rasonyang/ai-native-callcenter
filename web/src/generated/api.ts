@@ -2993,7 +2993,7 @@ export interface components {
             occurredAt: string;
             speaker: components["schemas"]["Speaker"];
             kind: components["schemas"]["TranscriptKind"];
-            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. */
+            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579). */
             content: {
                 [key: string]: unknown;
             };
