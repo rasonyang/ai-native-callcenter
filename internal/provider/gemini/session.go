@@ -68,6 +68,11 @@ const (
 	// turn ends). Short, because the turn's end gates the call's armed endings.
 	turnEndHold = 300 * time.Millisecond
 
+	// callerStartQueueDepth bounds the unmatched voice-activity starts kept for
+	// utterance transcripts. Eight concurrent caller utterances are already far
+	// beyond what a telephone call can mean.
+	callerStartQueueDepth = 8
+
 	// queueDepth is how many 20 ms frames of caller audio may wait for a stalled
 	// socket: two seconds. Uplink writes were once measured blocking for seconds
 	// (never reproduced on gemini-4-live, whose 20 minute probe saw no write over
@@ -217,11 +222,12 @@ type Session struct {
 	isTailPossible bool
 	isDropping     bool
 
-	// callerStartedAt is when voice activity reported the caller starting.
-	// Gemini has no item id to attach it to, and the service sends exactly one
-	// whole transcript when the utterance ends, so the latest start is the
-	// start of that utterance. Cleared when the transcript carries it (#587).
-	callerStartedAt time.Time
+	// callerStartTimes are when voice activity reported the caller starting.
+	// Gemini has no item id to attach one to, so starts pair with the service's
+	// whole utterance transcripts in arrival order. The queue is short: starts
+	// whose utterance is never transcribed must not grow memory for the life of
+	// a call (#587).
+	callerStartTimes []time.Time
 
 	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
 	// that was cut (interrupted) or that ended in a tool call: they open nothing.

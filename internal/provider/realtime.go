@@ -152,9 +152,11 @@ type Realtime struct {
 	// seen, by item id, so the transcript that completes for it can carry when
 	// the words were actually said rather than when they were transcribed
 	// (#587). Only utterance items enter it, one entry each. The completed
-	// transcript removes its entry; the protocol has no event saying one will
-	// never complete, so such an entry stays for the rest of the session. It
-	// is bounded by the number of utterances in the call and dies with it.
+	// transcript removes its entry. The protocol also has
+	// conversation.item.input_audio_transcription.failed, which this client does
+	// not handle yet, so a failed utterance's entry stays for the rest of the
+	// session. It is bounded by the number of utterances in the call and dies
+	// with it.
 	speechStarts map[string]time.Time
 	// responseItemID identifies the assistant's current audio item, which is
 	// what truncation refers to. It belongs to one response: it is cleared when

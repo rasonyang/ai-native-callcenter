@@ -5,6 +5,7 @@ package gemini
 import (
 	"bytes"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,6 +172,36 @@ func TestCallerSpeechIsMappedFromVoiceActivity(t *testing.T) {
 	heardEvent = awaitEvent(t, session, heard)
 	if !heardEvent.StartedAt.IsZero() {
 		t.Errorf("StartedAt = %v without a voice-activity start, want zero", heardEvent.StartedAt)
+	}
+}
+
+// Two activity starts can precede the first utterance's transcript. Gemini
+// names no item, so starts pair with whole transcripts in arrival order.
+func TestCallerStartsPairWithTranscriptsInOrder(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := startedSession(t, f)
+	var now atomic.Int64
+	session.clock = func() time.Time { return time.Unix(0, now.Load()).UTC() }
+
+	first := time.Unix(1_700_000_000, 0).UTC()
+	now.Store(first.UnixNano())
+	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	second := first.Add(2 * time.Second)
+	now.Store(second.UnixNano())
+	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+
+	f.send(callerWordsFrame("first"))
+	firstHeard := awaitEvent(t, session, heard)
+	f.send(callerWordsFrame("second"))
+	secondHeard := awaitEvent(t, session, heard)
+
+	if !firstHeard.StartedAt.Equal(first) {
+		t.Errorf("the first transcript StartedAt = %v, want %v", firstHeard.StartedAt, first)
+	}
+	if !secondHeard.StartedAt.Equal(second) {
+		t.Errorf("the second transcript StartedAt = %v, want %v", secondHeard.StartedAt, second)
 	}
 }
 
