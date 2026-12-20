@@ -1236,7 +1236,7 @@ func (q *Queries) ListRecordingsByCalls(ctx context.Context, callIds []uuid.UUID
 }
 
 const listTranscriptBefore = `-- name: ListTranscriptBefore :many
-SELECT id, call_id, seq, occurred_at, speaker, kind, content, party_id, agent_id, offset_ms, language, source, provider, utterance_id FROM transcripts
+SELECT id, call_id, seq, occurred_at, speaker, kind, content, party_id, agent_id, offset_ms, language, source, provider, utterance_id, speech_start_ms FROM transcripts
 WHERE call_id = $1
   AND seq <= coalesce($2::int, 2147483647)
 ORDER BY seq DESC
@@ -1277,6 +1277,7 @@ func (q *Queries) ListTranscriptBefore(ctx context.Context, arg ListTranscriptBe
 			&i.Source,
 			&i.Provider,
 			&i.UtteranceID,
+			&i.SpeechStartMs,
 		); err != nil {
 			return nil, err
 		}
