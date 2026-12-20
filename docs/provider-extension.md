@@ -303,7 +303,10 @@ which shares no protocol event:
   call's after waiting, at most 2 s, for room in the session period, #644),
   and the client reports tokens and quota refusals (a refused start, or a
   quota error mid-call), through the `provider.WithMeter` option. Campaign
-  admission reads it (design 10 §6.3); nothing else decides on it.
+  admission reads it (design 10 §6.3); nothing else decides on it. The
+  campaign call's wait is FIFO and bounded by `ratemeter.StartWaitBound`
+  (`aicall.Orchestrator.startSession`); an inbound call's start is counted and
+  never held.
 
 A new client wires the same: build a `provider.Quota` with its own request-id
 header, hand `Refused` every failure before its session is confirmed, `Spent`
