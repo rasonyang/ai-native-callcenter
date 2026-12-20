@@ -40,6 +40,12 @@ type Config struct {
 
 	DatabaseURL      string
 	DatabaseMaxConns int32
+	// InstanceID is AICC_INSTANCE_ID: the name this process takes when several
+	// aicc processes share one database. Empty is a single instance, with the
+	// exclusive database lock of today. Set, the instance lock is per id and
+	// the id is the value its switch receives as FS_CALLCENTER_INSTANCE_ID.
+	// Must match [a-z0-9_-]{1,64} when set.
+	InstanceID string
 
 	ESLAddr     string
 	ESLPassword string
@@ -630,6 +636,7 @@ func Load() (Config, error) {
 		httpSlowRequestErr:              slowRequestErr,
 		DatabaseURL:                     env("AICC_DATABASE_URL", "postgres://aicc:aicc@127.0.0.1:5432/aicc?sslmode=disable"),
 		DatabaseMaxConns:                int32(envInt("AICC_DATABASE_MAX_CONNS", 10)),
+		InstanceID:                      env("AICC_INSTANCE_ID", ""),
 		ESLAddr:                         env("AICC_ESL_ADDR", "127.0.0.1:18021"),
 		ESLPassword:                     env("AICC_ESL_PASSWORD", "ClueCon"),
 		SwitchDomain:                    env("AICC_SWITCH_DOMAIN", "127.0.0.1"),
@@ -780,6 +787,9 @@ func (c Config) validate() error {
 	}
 	if c.DatabaseMaxConns < 1 {
 		errs = append(errs, fmt.Errorf("AICC_DATABASE_MAX_CONNS must be >= 1, got %d", c.DatabaseMaxConns))
+	}
+	if c.InstanceID != "" && !validInstanceID(c.InstanceID) {
+		errs = append(errs, fmt.Errorf("AICC_INSTANCE_ID must match [a-z0-9_-]{1,64}, got %q", c.InstanceID))
 	}
 	if c.SessionTTL < time.Minute {
 		errs = append(errs, fmt.Errorf("AICC_SESSION_TTL must be >= 1m, got %s", c.SessionTTL))
@@ -1415,6 +1425,20 @@ func (c Config) Location() *time.Location {
 		return time.UTC
 	}
 	return c.TimeZone
+}
+
+// validInstanceID reports whether id matches [a-z0-9_-]{1,64}, the same
+// pattern the switch's entrypoint enforces on FS_CALLCENTER_INSTANCE_ID.
+func validInstanceID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for _, ch := range id {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateDefaultCountryCode accepts empty (unset) or 1 to 3 ASCII digits with

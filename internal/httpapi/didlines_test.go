@@ -27,7 +27,7 @@ func TestACallFromADIDAtItsLimitIsRefusedWith409AndLeavesNoTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	one := 1

@@ -31,10 +31,19 @@ type s3Stub struct {
 	bucket string
 	// rejectPuts makes every PUT fail, a store that takes nothing.
 	rejectPuts bool
+	// noBucket starts without the bucket: HEAD answers NoSuchBucket until a
+	// bucket PUT creates it, and a later bucket PUT is BucketAlreadyOwnedByYou.
+	noBucket bool
+	// rejectBucketCreate makes bucket creation fail with AccessDenied.
+	rejectBucketCreate bool
+	// beforeBucketCreate runs before each bucket creation is applied; tests
+	// hold concurrent creators past their existence checks with it.
+	beforeBucketCreate func()
 
-	mu       sync.Mutex
-	objects  map[string][]byte
-	requests []stubRequest
+	mu            sync.Mutex
+	bucketCreated bool
+	objects       map[string][]byte
+	requests      []stubRequest
 }
 
 const chunkedRefusal = "Aws MultiChunkedEncoding is not supported."
@@ -110,7 +119,43 @@ func (s *s3Stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>`)
 			return
 		}
-		w.WriteHeader(http.StatusOK) // HEAD bucket
+		if !s.noBucket {
+			w.WriteHeader(http.StatusOK) // HEAD bucket
+			return
+		}
+		switch r.Method {
+		case http.MethodHead:
+			s.mu.Lock()
+			created := s.bucketCreated
+			s.mu.Unlock()
+			if !created {
+				s3Error(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodPut:
+			if s.beforeBucketCreate != nil {
+				s.beforeBucketCreate()
+			}
+			if s.rejectBucketCreate {
+				s3Error(w, http.StatusForbidden, "AccessDenied", "bucket creation refused")
+				return
+			}
+			s.mu.Lock()
+			created := s.bucketCreated
+			if !created {
+				s.bucketCreated = true
+			}
+			s.mu.Unlock()
+			if created {
+				s3Error(w, http.StatusConflict, "BucketAlreadyOwnedByYou",
+					"Your previous request to create the named bucket succeeded and you already own it.")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			s3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "not supported")
+		}
 		return
 	}
 	key, ok := strings.CutPrefix(r.URL.Path, prefix+"/")

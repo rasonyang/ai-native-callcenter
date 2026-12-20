@@ -303,7 +303,7 @@ func newRig(t *testing.T, o opts) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if o.outer == "" {

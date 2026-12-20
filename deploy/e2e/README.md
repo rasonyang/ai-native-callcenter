@@ -19,6 +19,10 @@ make e2e-carrier-timeout # a carrier that ends an unanswered call with 408: NO_A
 make e2e-callerfirst # AI outbound calls that listen to the callee's greeting before they open (global.isCallerFirst)
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-greeting-cut # AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself: the opening said again, the reply's move refused
+make e2e-multi-up  # the two-instance overlay: two aicc and two switches, one database, S3 recordings
+make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the overlay
+make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals
+make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -40,7 +44,7 @@ The isolation is a property of the network, not of configuration.
 - No service publishes a port, uses host networking or joins another network.
   The `deploy/compose.linux.yml` and `deploy/compose.macos.yml` overlays are not
   used.
-- The switch has one extra gateway, `e2e_calleesim`, whose only peer is the
+- Each switch has one extra gateway, `e2e_calleesim`, whose only peer is the
   simulator's fixed address (`calleesim-gateway.xml.in`, rendered into the run
   directory and mounted as that one file; the directory is never mounted, so
   `aicc_bot.xml` stays). Nothing from `deploy/dev/freeswitch`, the development
@@ -69,7 +73,8 @@ On top of that the harness refuses a run (`internal/e2e/guard.go`):
 - before anything starts, `e2e.sh` resolves the configuration
   (`docker compose config`) and `aicc-e2e guard` rejects it unless the network
   is internal and alone, no service publishes a port, `AICC_OUTBOUND_ENDPOINT`
-  is exactly the simulator's gateway and the provider is the mock;
+  is exactly the simulator's gateway and the provider is the mock; the same
+  checks apply to both application services of the two-instance overlay;
 - the smoke repeats that check from inside, then asks the switch for
   `sofia status` and rejects it unless its only gateways are `aicc_bot` and
   `e2e_calleesim`.
@@ -87,7 +92,51 @@ touches the `aicc` project of the demo stack. Pin either one yourself with
 `COMPOSE_PROJECT_NAME` and `E2E_NET_PREFIX` (for example `10.77.3`).
 
 Addresses on the network, from the prefix: `.10` application, `.11` switch,
-`.12` mock provider, `.13` callee simulator.
+`.12` mock provider, `.13` callee simulator; the two-instance overlay adds
+`.14` its second application and `.15` its second switch.
+
+## Two instances on one database
+
+`make e2e-multi-up` layers `deploy/e2e/docker-compose.multi.yml` on the plain
+environment: a second application (`aicc2` at `.14`) and a second switch
+(`freeswitch2` at `.15`), each application driving its own switch, against
+the one PostgreSQL and one shared `aicc_fs` call-centre database. Both
+applications take `AICC_INSTANCE_ID` and both switches take
+`FS_CALLCENTER_INSTANCE_ID`, as `sw1` for the first pair and `sw2` for the
+second. Both switches run the one image `deploy/docker-compose.yml` pins
+(`AICC_FS_IMAGE` overrides it): `freeswitch2` extends the base `freeswitch`
+service, so the release check covers both and their versions cannot drift
+apart. Both record through S3 to the overlay's SeaweedFS service on the
+internal network, each with its own recordings volume as its spool. The plain
+`make e2e-up` and `make e2e-smoke` never include the overlay and resolve to
+the same configuration as before; `make e2e-down` removes the overlay's
+containers, volumes and network too.
+
+The published default image before #922 ignores
+`FS_CALLCENTER_INSTANCE_ID`, so `make e2e-multi-up` refuses an image whose
+entrypoint does not write `cc-instance-id`, and after startup it reads the
+effective `cc-instance-id` from the rendered `callcenter.conf` on each switch
+and requires `sw1` and `sw2`. Until a release includes #922, build the switch
+from this tree and pass its image whenever the overlay starts:
+
+```sh
+make fs-image                                          # aicc-freeswitch:dev
+AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-start-together
+```
+
+`make e2e-multi-smoke` runs the smoke test against instance 1 and then
+instance 2, each with its own switch, after checking both switches' effective
+ids. `make e2e-multi-start-together` starts both on an empty database and
+checks both reach ready, each log carries its own id, exactly one applied the
+migrations while the other logged that it waited for the startup lock, both
+switches report their own effective `cc-instance-id`, and a third process with
+`sw2` or with no id is refused while `sw2` runs. `make e2e-multi-kill` checks
+the two effective switch ids, places a call through instance 1, kills instance
+2 with `docker kill -s KILL` while the call is up, starts it again, and checks
+it serves and the call ends normally with its CDR and no error in instance 1's
+log; then it leaves a fresh `RUNNING` `call_transcriptions` row, restarts
+instance 2 with post-call transcription enabled and an unreachable placeholder
+endpoint, and checks the row is untouched.
 
 ## What the smoke checks
 
@@ -928,6 +977,8 @@ mock's counts moved, and, per call, its length and the leads read.
 | `logs/<service>.log` | each container's output, written on a failed up, smoke, campaign or capacity run and by `e2e-down` |
 | `logs/freeswitch-file.log` | the switch's log file, each call's lines prefixed with its leg id |
 | `logs/sofia-status.txt` | the switch's gateways |
+| `logs/aicc2.log`, `logs/freeswitch2.log`, `logs/seaweedfs.log` | the overlay's second application, second switch and object store |
+| `logs/freeswitch2-file.log`, `logs/sofia-status-2.txt` | the second switch's log file and gateways |
 | `compose.json` | the resolved configuration the guard checked |
 | `../dial-form` (in `bin/e2e/<project>/`) | the dial form `up` started the environment with |
 | `e2e_calleesim.xml` | the rendered gateway file |
@@ -940,9 +991,12 @@ environment of its own, and uploads this directory as the artifact
 ## Notes
 
 - The switch image is the one `deploy/docker-compose.yml` pins (`AICC_FS_IMAGE`
-  overrides it); it is pulled, never built. The working tree's
-  `freeswitch/scripts` is mounted over the image's, so a Lua change is tested
-  without rebuilding. Changes to `freeswitch/conf` need a new image.
+  overrides it); for the plain environment it is pulled, never built. The
+  working tree's `freeswitch/scripts` is mounted over the image's, so a Lua
+  change is tested without rebuilding. Changes to `freeswitch/conf` need a new
+  image. The two-instance overlay needs a switch image that supports
+  `FS_CALLCENTER_INSTANCE_ID` (see "Two instances on one database" for the
+  build-from-tree requirement before #922 is released).
 - The application image `aicc-e2e:<project>` and the harness image
   `aicc-e2e-tools:<project>` stay after `e2e-down` so the next build is warm.
   Remove them with `docker rmi` when done.

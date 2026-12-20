@@ -48,6 +48,16 @@ UPDATE call_transcriptions
 SET status = 'PENDING', next_attempt_at = now()
 WHERE status = 'RUNNING';
 
+-- name: ResetStaleRunningCallTranscriptions :execrows
+-- Rows a process left RUNNING go back to the queue once a run is older than
+-- the caller's bound. The comparison uses the database clock because
+-- started_at is written by now(). Their attempt stays counted, so a recording
+-- that kills the process cannot loop forever.
+UPDATE call_transcriptions
+SET status = 'PENDING', next_attempt_at = now()
+WHERE status = 'RUNNING'
+  AND started_at < now() - make_interval(secs => sqlc.arg('older_than_secs')::float8);
+
 -- name: CompleteCallTranscription :execrows
 -- Guarded by run, so a run that was superseded cannot overwrite its successor.
 UPDATE call_transcriptions
