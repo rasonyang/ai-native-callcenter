@@ -45,11 +45,11 @@ func (f *fakeLedger) InsertCDR(_ context.Context, cdr store.CDR) error {
 	return nil
 }
 
-func (f *fakeLedger) InsertCallback(_ context.Context, callID, queueID *uuid.UUID, phone, message string) (store.Callback, error) {
+func (f *fakeLedger) InsertCallback(_ context.Context, callID, queueID *uuid.UUID, phone, message, callerName string) (store.Callback, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cb := store.Callback{ID: uuid.Must(uuid.NewV7()), CallID: callID, QueueID: queueID,
-		PhoneNumber: phone, Message: message, Status: store.CallbackStatusOpen}
+		PhoneNumber: phone, Message: message, CallerName: callerName, Status: store.CallbackStatusOpen}
 	f.callbacks = append(f.callbacks, cb)
 	return cb, nil
 }

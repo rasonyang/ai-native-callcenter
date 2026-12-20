@@ -121,6 +121,7 @@ type TransferRequest struct {
 // MessageRequest is the model taking a message instead of transferring.
 type MessageRequest struct {
 	Message        string `json:"message"`
+	CallerName     string `json:"callerName"`
 	CallbackNumber string `json:"callbackNumber"`
 }
 
@@ -276,7 +277,8 @@ func builtinSchemas(lang string, queues []string) map[string]Tool {
 	transferDescription := "Hand the caller to a human agent. Call this as soon as it is " +
 		"needed, without announcing it first; say the transfer line afterwards, when the " +
 		"result tells you to."
-	messageDescription := "Take a message for a callback, for when no agent can take the call."
+	messageDescription := "Take a message for a callback, for when no agent can take the call. " +
+		"Put the caller's name and callback number in their own arguments, not in the message."
 	// When, not how fast (#484): "as soon as the caller wants to finish" had a
 	// model answer the caller's first question and end the call in the same
 	// reply. The guards in the runtime and the orchestrator back this text; the
@@ -313,7 +315,8 @@ func builtinSchemas(lang string, queues []string) map[string]Tool {
 			"不要告诉客户你在记录。"
 		transferDescription = "转接人工坐席。需要转人工时立即调用，不要先播报；" +
 			"工具返回后再按提示播报转接话术。"
-		messageDescription = "记录留言与回电号码，用于无人接听或非营业时间。"
+		messageDescription = "记录留言、来电者姓名与回电号码，用于无人接听或非营业时间。" +
+			"姓名和号码分别填入各自的参数，不要写进留言。"
 		hangupDescription = "结束通话。只在以下情况调用：来电者已经道别；来电者要求结束通话；" +
 			"你问过还有没有其他需要，来电者说没有了；或者当前环节的指令要求你结束通话。" +
 			"来电者说这通电话打错了（拨错号码、不小心打来，或者要找的是别人），就是要求结束通话：" +
@@ -336,7 +339,8 @@ func builtinSchemas(lang string, queues []string) map[string]Tool {
 			Parameters: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"message": {"type": "string", "description": "What the caller wants passed on"},
+					"message": {"type": "string", "description": "What the caller wants passed on; leave the caller's name and number out of it, since they go in their own arguments."},
+					"callerName": {"type": "string", "description": "The name the caller gave for themselves, as they said it; leave it empty when they gave none; never guess it and never take it from anywhere else."},
 					"callbackNumber": {"type": "string", "description": "Only when the caller gives another number to be called back on: its digits, nothing else (for example 13800138000). Leave it empty when they want to be called back on the number they are calling from; never write words that describe a number."}
 				},
 				"required": ["message"]

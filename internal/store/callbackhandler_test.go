@@ -52,7 +52,7 @@ func TestACallbackNamesWhoeverHandledIt(t *testing.T) {
 		who  uuid.UUID
 		name string
 	}{{agent, "Wei Chan"}, {admin, "Root Admin"}, {supervisor, "Lin Supervisor"}, {gone, ""}} {
-		cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "m")
+		cb, err := ledger.InsertCallback(ctx, nil, nil, "18600000000", "m", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestACallbackNamesWhoeverHandledIt(t *testing.T) {
 	}
 
 	// Handing it back leaves nobody to name.
-	cb, _ := ledger.InsertCallback(ctx, nil, nil, "18600000001", "m")
+	cb, _ := ledger.InsertCallback(ctx, nil, nil, "18600000001", "m", "")
 	if _, err := ledger.ClaimCallback(ctx, cb.ID, agent); err != nil {
 		t.Fatal(err)
 	}
