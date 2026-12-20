@@ -103,3 +103,19 @@ func TestAMissingTextAudioInEnFailsWithTheResolvedVoice(t *testing.T) {
 		t.Errorf("error %q does not name the text and the resolved voice", err.Error())
 	}
 }
+
+func TestATextlessScenarioStartsWithoutACacheDirectory(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	scenario := scenarioOf(t, map[string][]Behaviour{
+		"1": {{Uplink: Uplink{Kind: UplinkTone}}},
+	})
+	sim, err := New(Config{Addr: net.JoinHostPort(loopback, "0"), Scenario: scenario})
+	if err != nil {
+		t.Fatalf("a scenario with no text turn needs no cache directory: %v", err)
+	}
+	t.Cleanup(func() { sim.conn.Close() })
+	if sim.audioDir != "" {
+		t.Errorf("audioDir = %q, want it left unresolved for a scenario with no text turn", sim.audioDir)
+	}
+}

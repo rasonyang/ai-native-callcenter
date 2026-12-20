@@ -854,3 +854,33 @@ func TestASecondBotSessionOfOneCallGetsDistinctUtteranceIDs(t *testing.T) {
 			got[0].UtteranceID, got[1].UtteranceID)
 	}
 }
+
+func TestABotRowOfAPlacedCallRecordsWhichSideEndedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		facts   func() *callFacts
+		hangup  bool
+		want    string
+		present bool
+	}{
+		{"placed call, caller ended", placedFacts, false, "PEER", true},
+		{"placed call, bot ended", placedFacts, true, "PLATFORM", true},
+		{"inbound call, not recorded", testFacts, false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := newFakeLedger()
+			r := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now().Add(-30*time.Second), nil)
+			if tc.hangup {
+				r.markHangup()
+			}
+			r.finish(ledger, tc.facts(), discard())
+			if len(ledger.cdrs) != 1 {
+				t.Fatalf("rows = %d, want 1", len(ledger.cdrs))
+			}
+			got, ok := ledger.cdrs[0].Tech[store.CDRTechEndedBy].(string)
+			if ok != tc.present || (tc.present && got != tc.want) {
+				t.Errorf("tech.endedBy = %q (present %v), want %q (present %v)", got, ok, tc.want, tc.present)
+			}
+		})
+	}
+}

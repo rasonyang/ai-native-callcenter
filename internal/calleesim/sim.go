@@ -86,14 +86,6 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	audioDir := cfg.AudioDir
-	if audioDir == "" {
-		var err error
-		audioDir, err = partysim.DefaultCacheDir()
-		if err != nil {
-			return nil, fmt.Errorf("audio cache directory: %w", err)
-		}
-	}
 	engines := cfg.Engines
 	if len(engines) == 0 {
 		engines = partysim.DefaultEngines()
@@ -102,7 +94,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:       cfg,
 		log:       cfg.Log,
 		wav:       map[string][]int16{},
-		audioDir:  audioDir,
+		audioDir:  cfg.AudioDir,
 		engines:   engines,
 		startedAt: time.Now(),
 		dialogs:   map[string]*dialog{},
@@ -124,7 +116,11 @@ func New(cfg Config) (*Server, error) {
 							return nil, fmt.Errorf("number %s attempt %d turn %d: %s: %w", number, i, j, turn.File, err)
 						}
 					case turn.Text != "":
-						path, voice, err := partysim.TextAudioPath(s.engines, s.audioDir, turn.Language, turn.Voice, turn.Text)
+						dir, err := s.cacheDir()
+						if err != nil {
+							return nil, err
+						}
+						path, voice, err := partysim.TextAudioPath(s.engines, dir, turn.Language, turn.Voice, turn.Text)
 						if err != nil {
 							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q): %w", number, i, j, turn.Text, turn.Voice, err)
 						}
@@ -144,6 +140,20 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
 	return s, nil
+}
+
+// cacheDir returns the speech cache directory, resolving the default only
+// when a text turn needs it.
+func (s *Server) cacheDir() (string, error) {
+	if s.audioDir != "" {
+		return s.audioDir, nil
+	}
+	dir, err := partysim.DefaultCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("audio cache directory: %w", err)
+	}
+	s.audioDir = dir
+	return dir, nil
 }
 
 // loadWAV reads a WAV once and keeps the samples under its path.

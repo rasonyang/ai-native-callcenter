@@ -214,6 +214,8 @@ func assessConversation(col *collector, d calleesim.DialogRecord, m *mockprovide
 	}
 
 	col.that(!cdr.IsContained, "%sthe CDR's isContained is %v, want false: the bot did not end the call, the callee's BYE did", pre, cdr.IsContained)
+	endedBy, _ := techString(cdr.Tech, "endedBy")
+	col.that(endedBy == "PEER", "%sthe CDR's tech.endedBy is %q, want PEER: the callee ended the call", pre, endedBy)
 }
 
 func msValue(v *float64) string {
