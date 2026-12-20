@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The two-instance end-to-end overlay, layered on deploy/e2e/docker-compose.yml.
+# Never run it by hand: deploy/e2e/e2e.sh derives the variables below and
+# checks the resolved configuration before anything starts. README.md in this
+# directory is the whole story.
+#
+# Two aicc processes at their own fixed addresses, each with its own switch,
+# against one PostgreSQL and one shared aicc_fs call-centre database. Both
+# switches record into their own spool volume (the recordings volume per host),
+# and both applications upload through S3 to one SeaweedFS service on the
+# internal network. Each application and its switch share the instance id.
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    restart: "no"
+    command: mini -dir=/data -bucket=aicc-recordings
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8888/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  aicc:
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      AICC_INSTANCE_ID: sw1
+      AICC_RECORDING_BACKEND: S3
+      AICC_S3_ENDPOINT: seaweedfs:8333
+      AICC_S3_ACCESS_KEY: ${E2E_S3_ACCESS_KEY:-aicc-test-key}
+      AICC_S3_SECRET_KEY: ${E2E_S3_SECRET_KEY:-aicc-test-secret}
+      AICC_S3_BUCKET: aicc-recordings
+      AICC_S3_SSL: "false"
+
+  aicc2:
+    image: aicc-e2e:${E2E_PROJECT:?}
+    restart: "no"
+    env_file: !reset []
+    ports: !reset []
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: ${E2E_APP2_IP:?}
+    group_add:
+      - "999"
+    volumes:
+      # Its own spool, because each host records into its own directory.
+      - recordings2:/recordings:ro
+      - app-logs-2:/var/log/aicc
+    environment:
+      AICC_ENV: prod
+      AICC_DATABASE_URL: "host=postgres port=5432 dbname=aicc user=aicc password='${POSTGRES_PASSWORD:-aicc@123}' sslmode=disable"
+      AICC_PROVIDER: ${E2E_PROVIDER:-openai}
+      AICC_PROVIDER_ENDPOINT: ws://${E2E_MOCK_IP:?}:9099/v1/realtime
+      OPENAI_API_KEY: not-a-key
+      REALTIME_API_KEY: not-a-key
+      AICC_ESL_ADDR: freeswitch2:18021
+      AICC_ESL_PASSWORD: ${ESL_PASSWORD:-aicc@123}
+      AICC_SWITCH_DOMAIN: ${E2E_FS2_IP:?}
+      AICC_SIP_DOMAIN: ${E2E_FS2_IP:?}
+      AICC_SIP_WSS_URL: ws://${E2E_FS2_IP:?}:5066/
+      AICC_BOT_SIP_HOST: 0.0.0.0
+      AICC_BOT_SIP_PORT: "6060"
+      AICC_SEED: ""
+      AICC_DEFAULT_COUNTRY_CODE: ${AICC_DEFAULT_COUNTRY_CODE-86}
+      AICC_RECORDING_DIR: /recordings
+      AICC_RECORDING_BACKEND: S3
+      AICC_S3_ENDPOINT: seaweedfs:8333
+      AICC_S3_ACCESS_KEY: ${E2E_S3_ACCESS_KEY:-aicc-test-key}
+      AICC_S3_SECRET_KEY: ${E2E_S3_SECRET_KEY:-aicc-test-secret}
+      AICC_S3_BUCKET: aicc-recordings
+      AICC_S3_SSL: "false"
+      AICC_METRICS_ADDR: :9090
+      AICC_LOG_LEVEL: ${AICC_LOG_LEVEL:-info}
+      AICC_OUTBOUND_ENDPOINT: ${E2E_OUTBOUND_ENDPOINT:-sofia/gateway/e2e_calleesim/%s}
+      AICC_OUTBOUND_DIAL_FORM: ${E2E_OUTBOUND_DIAL_FORM:-E164}
+      AICC_CAMPAIGN_FREQUENCY_WINDOW: ${E2E_CAMPAIGN_FREQUENCY_WINDOW:-0}
+      AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY: ${E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY:-0}
+      AICC_CARRIER_REFUSAL_BREAKER_COUNT: ${E2E_CARRIER_REFUSAL_BREAKER_COUNT:-}
+      AICC_OUTBOUND_HOURS: 00:00-24:00
+      AICC_BOT_MAX_CALLS: ${E2E_BOT_MAX_CALLS:-}
+      AICC_BOT_INBOUND_RESERVE: ${E2E_BOT_INBOUND_RESERVE:-}
+      AICC_OVERFLOW_HOLD: ${E2E_OVERFLOW_HOLD:-}
+      AICC_BOT_RTP_PORT_LOW: ${E2E_BOT_RTP_PORT_LOW:-}
+      AICC_BOT_RTP_PORT_HIGH: ${E2E_BOT_RTP_PORT_HIGH:-}
+      AICC_INSTANCE_ID: sw2
+      # Post-call transcription is off unless the case restarts this instance
+      # with it on (e2e.sh multi-kill).
+      AICC_POSTCALL_TRANSCRIBE_ENABLED: ${E2E_AICC2_POSTCALL_ENABLED:-false}
+      AICC_POSTCALL_TRANSCRIBE_ENDPOINT: ${E2E_AICC2_POSTCALL_ENDPOINT:-}
+      ALIYUN_API_KEY: ${E2E_AICC2_ALIYUN_API_KEY:-not-a-key}
+
+  freeswitch:
+    environment:
+      FS_CALLCENTER_INSTANCE_ID: sw1
+
+  freeswitch2:
+    image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:v0.9.9}
+    restart: "no"
+    depends_on:
+      lua-role:
+        condition: service_completed_successfully
+    environment:
+      AICC_LUA_DSN: "pgsql://host=postgres dbname=aicc user=aicc_lua password='${LUA_PASSWORD:-aicc@123}'"
+      AICC_CC_DSN: "pgsql://host=postgres dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
+      FS_CALLCENTER_DSN: "pgsql://host=postgres dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:-aicc@123}'"
+      FS_CALLCENTER_INSTANCE_ID: sw2
+      FS_DOMAIN: ${E2E_FS2_IP:?}
+      AICC_BOT_HOST: ${E2E_APP2_IP:?}
+      AICC_BOT_PORT: "6060"
+      FS_ESL_LISTEN_IP: 0.0.0.0
+      FS_ESL_PORT: "18021"
+      FS_ESL_PASSWORD: ${ESL_PASSWORD:-aicc@123}
+      FS_DEFAULT_PASSWORD: ${AICC_SEED_PASSWORD:-aicc@123}
+      AICC_RECORDINGS_DIR: /usr/local/freeswitch/recordings
+      AICC_TRANSCRIPTION_ENABLED: ${AICC_TRANSCRIPTION_ENABLED:-false}
+      FS_EXTERNAL_IP: ${E2E_FS2_IP:?}
+      FS_LOCAL_IP: ${E2E_FS2_IP:?}
+      FS_RTP_START_PORT: ${RTP_START:-20000}
+      FS_RTP_END_PORT: ${RTP_END:-20099}
+    volumes:
+      - recordings2:/usr/local/freeswitch/recordings
+      - fs-db-2:/usr/local/freeswitch/db
+      - fs-log-2:/usr/local/freeswitch/log
+      - fs-storage-2:/usr/local/freeswitch/storage
+      - ./freeswitch/dialplan:/usr/local/freeswitch/conf/dialplan/aicc:ro
+      - ./freeswitch/directory:/usr/local/freeswitch/conf/directory/default:ro
+      - ${E2E_RUN_DIR:?}/e2e_calleesim.xml:/usr/local/freeswitch/conf/sip_profiles/external/e2e_calleesim.xml:ro
+      - ../freeswitch/scripts:/usr/local/freeswitch/scripts:ro
+    ports: !reset []
+    networks:
+      default:
+        ipv4_address: ${E2E_FS2_IP:?}
+
+volumes:
+  seaweedfs-data:
+  recordings2:
+  app-logs-2:
+  fs-db-2:
+  fs-log-2:
+  fs-storage-2:

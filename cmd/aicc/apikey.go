@@ -96,13 +96,13 @@ func execAPIKeyCreate(ctx context.Context, args []string, loadConfig func() (con
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	st, err := store.Open(ctx, cfg.DatabaseURL, 2)
+	st, err := store.Open(ctx, cfg.DatabaseURL, 4)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
 
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 

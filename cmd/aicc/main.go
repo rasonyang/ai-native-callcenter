@@ -93,6 +93,19 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if err := checkRecordingBackend(cfg); err != nil {
+		return err
+	}
+
+	// Which provider answers is resolved here rather than beside the AI leg it
+	// belongs to, because it decides what a flow must carry before this
+	// deployment will publish one — and the seed below publishes six. An
+	// unknown name is a startup failure either way, not a surprise on the
+	// first call.
+	profile, err := voiceProfile(cfg)
+	if err != nil {
+		return fmt.Errorf("AICC_PROVIDER: %w", err)
+	}
 
 	providers, err := obs.Setup(ctx, cfg.ServiceName, cfg.LogLevel,
 		cfg.OTLPEndpoint, cfg.LogDir, cfg.IsDev())
@@ -107,7 +120,8 @@ func run() error {
 		}
 	}()
 
-	slog.Info("starting", "service", cfg.ServiceName, "env", cfg.Env, "httpAddr", cfg.HTTPAddr)
+	slog.Info("starting", "service", cfg.ServiceName, "env", cfg.Env, "httpAddr", cfg.HTTPAddr,
+		"instanceId", cfg.InstanceID)
 	warnRemovedSettings(os.LookupEnv)
 
 	st, err := retryOpen(ctx, storeWaitBudget, func(ctx context.Context) (*store.Store, error) {
@@ -118,42 +132,41 @@ func run() error {
 	}
 	defer st.Close()
 
-	lock, err := st.AcquireInstanceLock(ctx)
+	lock, err := st.AcquireInstanceLock(ctx, cfg.InstanceID)
 	if err != nil {
 		return fmt.Errorf("acquire instance lock: %w", err)
 	}
 	defer lock.Release(context.Background())
 
-	if err := st.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	slog.Info("database ready")
-
-	// Which provider answers is resolved here rather than beside the AI leg it
-	// belongs to, because it decides what a flow must carry before this
-	// deployment will publish one — and the seed below publishes six. An
-	// unknown name is a startup failure either way, not a surprise on the
-	// first call.
-	profile, err := voiceProfile(cfg)
-	if err != nil {
-		return fmt.Errorf("AICC_PROVIDER: %w", err)
-	}
 	st.FlowPublishRules = flowPublishRules(cfg, profile)
 	st.FlowDraftChecks = flowDraftChecks(cfg)
 	// The ledger writes an outbound call's callee in canonical form (the daily
 	// dial cap counts ad-hoc calls by it), including the seed's.
 	st.DefaultCountryCode = cfg.DefaultCountryCode
 
-	switch cfg.Seed {
-	case "demo":
-		if err := seed.Demo(ctx, st, slog.Default(), cfg.SeedPassword); err != nil {
-			return fmt.Errorf("seed demo data: %w", err)
-		}
-	case "fresh":
-		if err := seed.Fresh(ctx, st, slog.Default()); err != nil {
-			return fmt.Errorf("reset demo data: %w", err)
-		}
+	// The startup lock covers the schema check, migrations and the seed:
+	// another process starting at the same moment waits for this run and then
+	// finds the work done. repairPhonelessAgents stays outside it, after the
+	// seed; extension allocation has a lock of its own.
+	err = st.Migrate(ctx,
+		func(ctx context.Context) error { return checkSchema(ctx, st) },
+		func(ctx context.Context) error {
+			switch cfg.Seed {
+			case "demo":
+				if err := seed.Demo(ctx, st, slog.Default(), cfg.SeedPassword); err != nil {
+					return fmt.Errorf("seed demo data: %w", err)
+				}
+			case "fresh":
+				if err := seed.Fresh(ctx, st, slog.Default()); err != nil {
+					return fmt.Errorf("reset demo data: %w", err)
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
 	}
+	slog.Info("database ready")
 
 	// Agents from before a phone came with every account cannot sign in until
 	// they have one (#268). After the seed, so a seeded account is repaired on
@@ -721,6 +734,35 @@ func run() error {
 	}
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("shutdown metrics", "error", err)
+	}
+	return nil
+}
+
+// checkRecordingBackend refuses the server when this process has an instance
+// id and the file-system recording backend is configured: recordings are local
+// to one host, so another instance could not serve or transcribe them. The
+// commands are not refused.
+func checkRecordingBackend(cfg config.Config) error {
+	if cfg.InstanceID != "" && (cfg.RecordingBackend == "" || cfg.RecordingBackend == "FS") {
+		return fmt.Errorf("AICC_INSTANCE_ID is set with AICC_RECORDING_BACKEND=FS: the file-system " +
+			"recording backend is local to one host; set AICC_RECORDING_BACKEND=S3")
+	}
+	return nil
+}
+
+// checkSchema refuses a database migrated by a newer binary before goose runs,
+// and logs when this process is the one that will apply migrations.
+func checkSchema(ctx context.Context, st *store.Store) error {
+	state, err := st.MigrationStatus(ctx)
+	if err != nil {
+		return fmt.Errorf("migration status: %w", err)
+	}
+	if state.DBVersion > state.LatestVersion {
+		return fmt.Errorf("database schema version %d is newer than this binary's latest %d: "+
+			"upgrade aicc or restore the database", state.DBVersion, state.LatestVersion)
+	}
+	if state.HasPending {
+		slog.Info("applying database migrations", "fromVersion", state.DBVersion, "latestVersion", state.LatestVersion)
 	}
 	return nil
 }

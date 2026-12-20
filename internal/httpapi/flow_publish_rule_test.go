@@ -79,7 +79,7 @@ func TestThePublishRuleFollowsTheDeploymentsEngine(t *testing.T) {
 				t.Fatalf("open store: %v", err)
 			}
 			t.Cleanup(st.Close)
-			if err := st.Migrate(ctx); err != nil {
+			if err := st.Migrate(ctx, nil, nil); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 			profile, err := provider.ProfileFor(tc.provider, provider.Override{})
@@ -148,7 +148,7 @@ func TestAPublishAboveTheCallCapIsAValidationFailure(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	st.FlowPublishRules = []flow.Rule{flow.RequireMaxDurationWithin(300 * time.Second)}

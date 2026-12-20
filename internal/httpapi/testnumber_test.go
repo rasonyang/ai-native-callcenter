@@ -28,7 +28,7 @@ func newTestNumberServer(t *testing.T, countryCode string) (*Server, *store.Stor
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return &Server{cfg: config.Config{DefaultCountryCode: countryCode}, testNumbers: st.TestNumbers()}, st

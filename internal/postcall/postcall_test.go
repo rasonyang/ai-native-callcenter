@@ -37,6 +37,11 @@ type fakeLedger struct {
 	cdrs     map[uuid.UUID]store.CDR
 	retries  []time.Time
 	cdrErr   error
+	// staleResets records the bounds passed to ResetStaleRunningTranscriptions.
+	staleResets []time.Duration
+	// holdClaims makes ClaimTranscription return nothing, so a test can
+	// inspect statuses without a worker taking them.
+	holdClaims bool
 }
 
 func newFakeLedger() *fakeLedger {
@@ -81,6 +86,9 @@ func (f *fakeLedger) GetTranscription(_ context.Context, callID uuid.UUID) (stor
 func (f *fakeLedger) ClaimTranscription(_ context.Context, model string) (store.CallTranscription, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.holdClaims {
+		return store.CallTranscription{}, false, nil
+	}
 	for _, r := range f.runs {
 		if r.Status == store.TranscriptionPending && !r.NextAttemptAt.After(time.Now()) {
 			r.Status, r.Model = store.TranscriptionRunning, model
@@ -100,6 +108,21 @@ func (f *fakeLedger) ResetRunningTranscriptions(context.Context) (int64, error) 
 	var n int64
 	for _, r := range f.runs {
 		if r.Status == store.TranscriptionRunning {
+			r.Status = store.TranscriptionPending
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeLedger) ResetStaleRunningTranscriptions(_ context.Context, olderThan time.Duration) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.staleResets = append(f.staleResets, olderThan)
+	cutoff := time.Now().Add(-olderThan)
+	var n int64
+	for _, r := range f.runs {
+		if r.Status == store.TranscriptionRunning && r.StartedAt != nil && r.StartedAt.Before(cutoff) {
 			r.Status = store.TranscriptionPending
 			n++
 		}
@@ -708,6 +731,206 @@ func TestARunInterruptedByARestartGoesBackInTheQueue(t *testing.T) {
 	waitFor(t, "the stranded run to finish", func() bool { return db.status(rec.CallID) == store.TranscriptionDone })
 	if db.runs[rec.CallID].Attempts != 2 {
 		t.Errorf("attempts = %d; the interrupted attempt must stay counted", db.runs[rec.CallID].Attempts)
+	}
+}
+
+// Start with an instance id resets only RUNNING rows past StaleRunBound, and
+// keeps their attempt count; without an id it resets every RUNNING row, as
+// before. PENDING, DONE and FAILED rows are never touched.
+func TestStartResetsRunningRunsByInstanceID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now()
+	kinds := []struct {
+		name    string
+		status  string
+		started *time.Time
+	}{
+		{"just now", store.TranscriptionRunning, ptrTime(now)},
+		{"inside the bound", store.TranscriptionRunning, ptrTime(now.Add(-(StaleRunBound - time.Second)))},
+		{"past the bound", store.TranscriptionRunning, ptrTime(now.Add(-(StaleRunBound + time.Second)))},
+		{"pending", store.TranscriptionPending, ptrTime(now)},
+		{"done", store.TranscriptionDone, ptrTime(now.Add(-2 * time.Hour))},
+		{"failed", store.TranscriptionFailed, ptrTime(now.Add(-2 * time.Hour))},
+	}
+	seed := func(t *testing.T) (*fakeLedger, map[string]uuid.UUID) {
+		t.Helper()
+		db := newFakeLedger()
+		db.holdClaims = true
+		ids := map[string]uuid.UUID{}
+		for _, k := range kinds {
+			rec := db.addRecording(30)
+			db.runs[rec.CallID] = &store.CallTranscription{
+				CallID: rec.CallID, RecordingID: rec.ID, Run: 1, Status: k.status,
+				Attempts: 2, AudioSec: 30, StartedAt: k.started,
+			}
+			ids[k.name] = rec.CallID
+		}
+		return db, ids
+	}
+	run := func(t *testing.T, db *fakeLedger) *Service {
+		t.Helper()
+		s := newService(db, fakeAudio{}, &fakeRecognizer{}, Config{
+			MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 1, MaxAttempts: 3,
+			InstanceID: "sw1",
+		})
+		s.after = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		return s
+	}
+
+	t.Run("with an id only a stale running row changes", func(t *testing.T) {
+		db, ids := seed(t)
+		s := run(t, db)
+		defer s.Stop()
+		want := map[string]string{
+			"just now":         store.TranscriptionRunning,
+			"inside the bound": store.TranscriptionRunning,
+			"past the bound":   store.TranscriptionPending,
+			"pending":          store.TranscriptionPending,
+			"done":             store.TranscriptionDone,
+			"failed":           store.TranscriptionFailed,
+		}
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		for name, id := range ids {
+			if got := db.runs[id].Status; got != want[name] {
+				t.Errorf("%s: status %s, want %s", name, got, want[name])
+			}
+		}
+		if got := db.runs[ids["past the bound"]].Attempts; got != 2 {
+			t.Errorf("reset run attempts = %d, want 2 kept", got)
+		}
+		if len(db.staleResets) != 1 || db.staleResets[0] != StaleRunBound {
+			t.Errorf("stale resets = %v, want one at %s", db.staleResets, StaleRunBound)
+		}
+	})
+
+	t.Run("without an id all three running rows change", func(t *testing.T) {
+		db, ids := seed(t)
+		s := newService(db, fakeAudio{}, &fakeRecognizer{}, Config{
+			MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 1, MaxAttempts: 3,
+		})
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer s.Stop()
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		for _, name := range []string{"just now", "inside the bound", "past the bound"} {
+			if got := db.runs[ids[name]].Status; got != store.TranscriptionPending {
+				t.Errorf("%s: status %s, want PENDING", name, got)
+			}
+		}
+		for _, name := range []string{"pending", "done", "failed"} {
+			if got := db.runs[ids[name]].Status; got != kinds[indexOfKind(name)].status {
+				t.Errorf("%s: status %s, want unchanged", name, got)
+			}
+		}
+		if len(db.staleResets) != 0 {
+			t.Errorf("without an id the stale reset ran: %v", db.staleResets)
+		}
+	})
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+func indexOfKind(name string) int {
+	switch name {
+	case "pending":
+		return 3
+	case "done":
+		return 4
+	case "failed":
+		return 5
+	}
+	return -1
+}
+
+// A service with an id resets stale runs once more one bound after its Start,
+// on the injected timer rather than a sleep.
+func TestAServiceWithAnInstanceIDResetsStaleRunsAgainAfterTheBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newFakeLedger()
+	db.holdClaims = true
+	old := time.Now().Add(-2 * time.Hour)
+	rec := db.addRecording(30)
+	db.runs[rec.CallID] = &store.CallTranscription{
+		CallID: rec.CallID, RecordingID: rec.ID, Run: 1, Status: store.TranscriptionRunning,
+		Attempts: 2, AudioSec: 30, StartedAt: &old,
+	}
+	timer := make(chan time.Time, 1)
+	bounds := make(chan time.Duration, 1)
+	s := newService(db, fakeAudio{}, &fakeRecognizer{}, Config{
+		MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 1, MaxAttempts: 3,
+		InstanceID: "sw1",
+	})
+	s.after = func(d time.Duration) <-chan time.Time {
+		bounds <- d
+		return timer
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer s.Stop()
+	select {
+	case got := <-bounds:
+		if got != StaleRunBound {
+			t.Fatalf("delayed reset bound = %s, want %s", got, StaleRunBound)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not schedule the delayed stale reset")
+	}
+	// The first reset at Start changed the row.
+	db.mu.Lock()
+	if db.runs[rec.CallID].Status != store.TranscriptionPending || len(db.staleResets) != 1 {
+		db.mu.Unlock()
+		t.Fatalf("start reset: status %s, calls %d", db.runs[rec.CallID].Status, len(db.staleResets))
+	}
+	// Put it back as a run interrupted after the bound, then fire the timer.
+	db.runs[rec.CallID].Status = store.TranscriptionRunning
+	db.mu.Unlock()
+
+	timer <- time.Now()
+	waitFor(t, "the delayed stale reset", func() bool {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return len(db.staleResets) == 2 && db.runs[rec.CallID].Status == store.TranscriptionPending
+	})
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.staleResets[1] != StaleRunBound {
+		t.Errorf("delayed reset used bound %s, want %s", db.staleResets[1], StaleRunBound)
+	}
+	if db.runs[rec.CallID].Attempts != 2 {
+		t.Errorf("attempts = %d, want 2 kept", db.runs[rec.CallID].Attempts)
+	}
+}
+
+// Stop cancels the delayed reset's wait instead of waiting for the timer.
+func TestStopDoesNotWaitForTheDelayedReset(t *testing.T) {
+	t.Parallel()
+	db := newFakeLedger()
+	s := newService(db, fakeAudio{}, &fakeRecognizer{}, Config{
+		MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 1, MaxAttempts: 3,
+		InstanceID: "sw1",
+	})
+	s.after = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		s.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop waited for the delayed reset timer instead of stopping with the service")
 	}
 }
 

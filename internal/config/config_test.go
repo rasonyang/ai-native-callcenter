@@ -122,6 +122,45 @@ func TestLoadOverrides(t *testing.T) {
 	}
 }
 
+func TestInstanceID(t *testing.T) {
+	accepted := []string{"a", strings.Repeat("a", 64), "sw-1_a", "-", "_"}
+	for _, id := range accepted {
+		t.Run("accepted "+id, func(t *testing.T) {
+			t.Setenv("AICC_INSTANCE_ID", id)
+			c, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want %q accepted", err, id)
+			}
+			if c.InstanceID != id {
+				t.Errorf("InstanceID = %q, want %q", c.InstanceID, id)
+			}
+		})
+	}
+	rejected := map[string]string{
+		"65 characters": strings.Repeat("a", 65),
+		"upper case":    "Sw1",
+		"only spaces":   "   ",
+	}
+	for name, id := range rejected {
+		t.Run("rejected "+name, func(t *testing.T) {
+			t.Setenv("AICC_INSTANCE_ID", id)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AICC_INSTANCE_ID") {
+				t.Fatalf("Load() error = %v, want one naming AICC_INSTANCE_ID", err)
+			}
+		})
+	}
+	t.Run("unset is empty", func(t *testing.T) {
+		t.Setenv("AICC_INSTANCE_ID", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if c.InstanceID != "" {
+			t.Errorf("InstanceID = %q, want empty", c.InstanceID)
+		}
+	})
+}
+
 func TestBotMediaTimeouts(t *testing.T) {
 	t.Setenv("AICC_BOT_RTP_DEAD_TIMEOUT", "0")
 	t.Setenv("AICC_BOT_FIRST_MEDIA_TIMEOUT", "45s")

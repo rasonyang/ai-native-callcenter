@@ -50,7 +50,7 @@ func TestAnUnmigratedDatabaseIsPendingAndLeftUntouched(t *testing.T) {
 func TestAMigratedDatabaseIsCurrent(t *testing.T) {
 	st := statusStore(t)
 	ctx := context.Background()
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -69,7 +69,7 @@ func TestAMigratedDatabaseIsCurrent(t *testing.T) {
 func TestADatabaseANewerBinaryMigratedIsAheadNotPending(t *testing.T) {
 	st := statusStore(t)
 	ctx := context.Background()
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := st.Pool.Exec(ctx,
