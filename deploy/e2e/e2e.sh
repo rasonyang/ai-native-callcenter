@@ -597,11 +597,72 @@ wait_ready() {
   done
 }
 
+# switch_image prints one switch service's resolved image from the rendered
+# compose.json. Both switches extend the base freeswitch service, so this also
+# checks they share one image.
+switch_image() {
+  awk -v key="    \"$1\": {" '
+    $0 == key { inside = 1; next }
+    inside && /^    "/ { exit }
+    inside && /"image":/ {
+      line = $0
+      sub(/^.*"image": "/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$RUN/compose.json"
+}
+
+# check_multi_switch_image refuses an image whose entrypoint does not understand
+# FS_CALLCENTER_INSTANCE_ID. v0.9.9 ignores it without a message, so both
+# switches would run as single_box; the first release with support is after
+# #922.
+check_multi_switch_image() {
+  local one two probe
+  one="$(switch_image freeswitch)"
+  two="$(switch_image freeswitch2)"
+  if [ -z "$one" ] || [ "$one" != "$two" ]; then
+    say "the two switches must use one image, got freeswitch='$one' and freeswitch2='$two'"
+    return 1
+  fi
+  if ! probe="$(docker run --rm --network none --entrypoint /bin/bash \
+      -e AICC_LUA_DSN='pgsql://host=invalid' \
+      -e AICC_CC_DSN='pgsql://host=invalid' \
+      -e FS_CALLCENTER_INSTANCE_ID=probe \
+      "$one" -c '/usr/local/bin/docker-entrypoint.sh true >/dev/null 2>&1 && grep -Fq "<param name=\"cc-instance-id\" value=\"probe\"/>" /usr/local/freeswitch/conf/autoload_configs/callcenter.conf.xml' 2>&1)"; then
+    say "switch image $one does not support FS_CALLCENTER_INSTANCE_ID (or could not be run); both switches inherit it from deploy/docker-compose.yml. Until a release includes #922, build the switch from this tree and pass AICC_FS_IMAGE (for example: make fs-image; AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-up)"
+    [ -z "$probe" ] || printf '%s\n' "$probe" >&2
+    return 1
+  fi
+}
+
+# effective_switch_cc_instance_id prints the cc-instance-id from the callcenter
+# configuration the switch's XML handler renders now. An image without support
+# leaves it out, and mod_callcenter runs as single_box.
+effective_switch_cc_instance_id() {
+  compose exec -T "$1" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 \
+    -x 'xml_locate configuration configuration name callcenter.conf' 2>/dev/null |
+    sed -n 's/.*<param name="cc-instance-id" value="\([^"]*\)".*/\1/p' | head -n1
+}
+
+check_multi_switch_instance_ids() {
+  local one two
+  one="$(effective_switch_cc_instance_id freeswitch || true)"
+  two="$(effective_switch_cc_instance_id freeswitch2 || true)"
+  if [ "$one" != sw1 ] || [ "$two" != sw2 ]; then
+    say "switches do not have their own effective cc-instance-id: freeswitch='$one' (want sw1), freeswitch2='$two' (want sw2); the switch image must support FS_CALLCENTER_INSTANCE_ID"
+    return 1
+  fi
+  say "switch effective cc-instance-id: freeswitch=$one, freeswitch2=$two"
+}
+
 cmd_multi_up() {
   COMPOSE_OVERLAY="$MULTI_OVERLAY"
   build_tools
   say "project $PROJECT, network $NET.0/24, dial form $DIAL_FORM (scenario $SCENARIO_FILE), two-instance overlay"
   render
+  check_multi_switch_image || exit 1
   compose down -v --remove-orphans >&2
   rm -rf "$RUN"
   render
@@ -616,6 +677,7 @@ cmd_multi_up() {
   compose up -d --wait --wait-timeout 300 postgres lua-role seaweedfs aicc aicc2 freeswitch freeswitch2 mockprovider calleesim >&2
   wait_ready "$APP_IP" "aicc (sw1)" || { collect_logs; exit 1; }
   wait_ready "$APP2_IP" "aicc2 (sw2)" || { collect_logs; exit 1; }
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
   compose exec -T aicc /usr/local/bin/aicc useradd -username admin -password "$(env_value E2E_PASSWORD)" -role ADMIN >&2
   say "multi up. Run directory: $RUN"
 }
@@ -623,6 +685,7 @@ cmd_multi_up() {
 cmd_multi_smoke() {
   COMPOSE_OVERLAY="$MULTI_OVERLAY"
   render
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
   smoke_instance aicc "$APP_IP" "$FS_IP" 1
   smoke_instance aicc2 "$APP2_IP" "$FS2_IP" 2
 }
@@ -674,7 +737,7 @@ cmd_multi_start_together() {
   fi
   refuse_third_instance sw2
   refuse_third_instance ""
-  say "start-together case passed: both instances ready, each logged its own id, one migrated, the other waited, and third processes with id sw2 and no id were refused"
+  say "start-together case passed: both instances ready, each logged its own id, one migrated, the other waited, each switch's effective cc-instance-id matched its pair, and third processes with id sw2 and no id were refused"
 }
 
 row_state() {
@@ -687,6 +750,7 @@ cmd_multi_kill() {
   render
   [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
   [ -n "$(compose ps -q aicc2 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
 
   local id smoke_out smoke_pid placed_before attempt=0
   id="multi-kill-smoke-$(date -u +%Y%m%dT%H%M%SZ)"

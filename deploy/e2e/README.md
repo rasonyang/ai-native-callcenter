@@ -103,24 +103,40 @@ environment: a second application (`aicc2` at `.14`) and a second switch
 the one PostgreSQL and one shared `aicc_fs` call-centre database. Both
 applications take `AICC_INSTANCE_ID` and both switches take
 `FS_CALLCENTER_INSTANCE_ID`, as `sw1` for the first pair and `sw2` for the
-second. Both record through S3 to the overlay's SeaweedFS service on the
+second. Both switches run the one image `deploy/docker-compose.yml` pins
+(`AICC_FS_IMAGE` overrides it): `freeswitch2` extends the base `freeswitch`
+service, so the release check covers both and their versions cannot drift
+apart. Both record through S3 to the overlay's SeaweedFS service on the
 internal network, each with its own recordings volume as its spool. The plain
 `make e2e-up` and `make e2e-smoke` never include the overlay and resolve to
 the same configuration as before; `make e2e-down` removes the overlay's
 containers, volumes and network too.
 
+The published default image before #922 ignores
+`FS_CALLCENTER_INSTANCE_ID`, so `make e2e-multi-up` refuses an image whose
+entrypoint does not write `cc-instance-id`, and after startup it reads the
+effective `cc-instance-id` from the rendered `callcenter.conf` on each switch
+and requires `sw1` and `sw2`. Until a release includes #922, build the switch
+from this tree and pass its image whenever the overlay starts:
+
+```sh
+make fs-image                                          # aicc-freeswitch:dev
+AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-start-together
+```
+
 `make e2e-multi-smoke` runs the smoke test against instance 1 and then
-instance 2, each with its own switch. `make e2e-multi-start-together` starts
-both on an empty database and checks both reach ready, each log carries its
-own id, exactly one applied the migrations while the other logged that it
-waited for the startup lock, and a third process with `sw2` or with no id is
-refused while `sw2` runs. `make e2e-multi-kill` places a call through
-instance 1, kills instance 2 with `docker kill -s KILL` while the call is up,
-starts it again, and checks it serves and the call ends normally with its CDR
-and no error in instance 1's log; then it leaves a fresh `RUNNING`
-`call_transcriptions` row, restarts instance 2 with post-call transcription
-enabled and an unreachable placeholder endpoint, and checks the row is
-untouched.
+instance 2, each with its own switch, after checking both switches' effective
+ids. `make e2e-multi-start-together` starts both on an empty database and
+checks both reach ready, each log carries its own id, exactly one applied the
+migrations while the other logged that it waited for the startup lock, both
+switches report their own effective `cc-instance-id`, and a third process with
+`sw2` or with no id is refused while `sw2` runs. `make e2e-multi-kill` checks
+the two effective switch ids, places a call through instance 1, kills instance
+2 with `docker kill -s KILL` while the call is up, starts it again, and checks
+it serves and the call ends normally with its CDR and no error in instance 1's
+log; then it leaves a fresh `RUNNING` `call_transcriptions` row, restarts
+instance 2 with post-call transcription enabled and an unreachable placeholder
+endpoint, and checks the row is untouched.
 
 ## What the smoke checks
 
@@ -975,9 +991,12 @@ environment of its own, and uploads this directory as the artifact
 ## Notes
 
 - The switch image is the one `deploy/docker-compose.yml` pins (`AICC_FS_IMAGE`
-  overrides it); it is pulled, never built. The working tree's
-  `freeswitch/scripts` is mounted over the image's, so a Lua change is tested
-  without rebuilding. Changes to `freeswitch/conf` need a new image.
+  overrides it); for the plain environment it is pulled, never built. The
+  working tree's `freeswitch/scripts` is mounted over the image's, so a Lua
+  change is tested without rebuilding. Changes to `freeswitch/conf` need a new
+  image. The two-instance overlay needs a switch image that supports
+  `FS_CALLCENTER_INSTANCE_ID` (see "Two instances on one database" for the
+  build-from-tree requirement before #922 is released).
 - The application image `aicc-e2e:<project>` and the harness image
   `aicc-e2e-tools:<project>` stay after `e2e-down` so the next build is warm.
   Remove them with `docker rmi` when done.

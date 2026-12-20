@@ -104,7 +104,12 @@ services:
       FS_CALLCENTER_INSTANCE_ID: sw1
 
   freeswitch2:
-    image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:v0.9.9}
+    # Inherit the switch image (and its base configuration) from the plain
+    # environment's freeswitch service, so both switches always run the one
+    # image pinned in deploy/docker-compose.yml and checked by release.yml.
+    extends:
+      file: docker-compose.yml
+      service: freeswitch
     restart: "no"
     depends_on:
       lua-role:
