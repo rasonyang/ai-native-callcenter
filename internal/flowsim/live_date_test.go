@@ -717,6 +717,39 @@ func nearestDate(dates []dateMention, pos int) int {
 	return best
 }
 
+// splitSentences keeps a bot turn's date and weekday together only within
+// the sentence that expresses them: "Your bill is due on 2 January 2027. Pay
+// this Friday." must not pair the caller's Friday with the due date.
+func splitSentences(text string) []string {
+	var out []string
+	start := 0
+	for i, ch := range text {
+		cut := false
+		switch ch {
+		case '。', '！', '？', '\n':
+			cut = true
+		case '.', '!', '?':
+			j := i + 1
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+				j++
+			}
+			if j >= len(text) || text[j] == '\n' || (text[j] >= 'A' && text[j] <= 'Z') || text[j] >= 0x80 {
+				cut = true
+			}
+		}
+		if cut {
+			if seg := strings.TrimSpace(text[start : i+1]); seg != "" {
+				out = append(out, seg)
+			}
+			start = i + 1
+		}
+	}
+	if seg := strings.TrimSpace(text[start:]); seg != "" {
+		out = append(out, seg)
+	}
+	return out
+}
+
 // judgeDateTranscript finds every weekday the bot said and compares it with
 // the date it was spoken against: a date in the same sentence, the dates the
 // last tool result or date-bearing line put in context, today, or a day the
@@ -773,92 +806,94 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 			}
 		case strings.HasPrefix(line, "BOT: "):
 			content := strings.TrimPrefix(line, "BOT: ")
-			dm := extractDateMentions(content, frozen, known)
-			wm := extractWeekdays(content)
-			res.weekdays += len(wm)
-			unique := dedupeDateMentions(dm)
-			usedWeek := make([]bool, len(wm))
-			pair := func(wi, di int, source string) {
-				usedWeek[wi] = true
-				check(wm[wi], unique[di].date, source)
-				if !knownKeys[dateKey(unique[di].date)] {
-					res.unpaired = append(res.unpaired, fmt.Sprintf(
-						"%s is on %s, a date not given", wm[wi].text, dateKey(unique[di].date)))
+			for _, segment := range splitSentences(content) {
+				dm := extractDateMentions(segment, frozen, known)
+				wm := extractWeekdays(segment)
+				res.weekdays += len(wm)
+				unique := dedupeDateMentions(dm)
+				usedWeek := make([]bool, len(wm))
+				pair := func(wi, di int, source string) {
+					usedWeek[wi] = true
+					check(wm[wi], unique[di].date, source)
+					if !knownKeys[dateKey(unique[di].date)] {
+						res.unpaired = append(res.unpaired, fmt.Sprintf(
+							"%s is on %s, a date not given", wm[wi].text, dateKey(unique[di].date)))
+					}
 				}
-			}
-			switch {
-			case len(wm) > 0 && len(unique) > 0 && len(wm) == len(unique):
-				for i := range wm {
-					pair(i, i, "date in the same line")
-				}
-			case len(wm) > 0 && len(unique) == 1:
-				for i := range wm {
-					pair(i, 0, "date in the same line")
-				}
-			case len(wm) > 0 && len(unique) > 1:
-				// A turn may say the date and its weekday twice ("Thursday, 17
-				// December is a Thursday"); pair each weekday with the nearest
-				// date and allow a date to be paired more than once.
-				for i := range wm {
-					pair(i, nearestDate(unique, wm[i].pos), "nearest date in the same line")
-				}
-			}
-			var remaining []int
-			for i := range wm {
-				if usedWeek[i] {
-					continue
-				}
-				if callerWeekdays[wm[i].weekday] {
-					res.checked++
-					usedWeek[i] = true
-					continue
-				}
-				remaining = append(remaining, i)
-			}
-			if len(remaining) > 0 && len(context) > 0 {
 				switch {
-				case len(context) == 1:
-					for _, wi := range remaining {
-						check(wm[wi], context[0].date, "date last given")
-						usedWeek[wi] = true
+				case len(wm) > 0 && len(unique) > 0 && len(wm) == len(unique):
+					for i := range wm {
+						pair(i, i, "date in the same sentence")
 					}
-				case len(remaining) == len(context):
-					for i, wi := range remaining {
-						check(wm[wi], context[i].date, "date last given")
-						usedWeek[wi] = true
+				case len(wm) > 0 && len(unique) == 1:
+					for i := range wm {
+						pair(i, 0, "date in the same sentence")
 					}
-				default:
-					for _, wi := range remaining {
-						matched := false
-						for _, c := range context {
-							if c.date.Weekday() == wm[wi].weekday {
-								matched = true
-								break
-							}
-						}
-						if matched {
-							res.checked++
-						} else {
+				case len(wm) > 0 && len(unique) > 1:
+					// A sentence may say the date and its weekday twice ("Thursday, 17
+					// December is a Thursday"); pair each weekday with the nearest
+					// date and allow a date to be paired more than once.
+					for i := range wm {
+						pair(i, nearestDate(unique, wm[i].pos), "nearest date in the same sentence")
+					}
+				}
+				var remaining []int
+				for i := range wm {
+					if usedWeek[i] {
+						continue
+					}
+					if callerWeekdays[wm[i].weekday] {
+						res.checked++
+						usedWeek[i] = true
+						continue
+					}
+					remaining = append(remaining, i)
+				}
+				if len(remaining) > 0 && len(context) > 0 {
+					switch {
+					case len(context) == 1:
+						for _, wi := range remaining {
 							check(wm[wi], context[0].date, "date last given")
+							usedWeek[wi] = true
 						}
-						usedWeek[wi] = true
+					case len(remaining) == len(context):
+						for i, wi := range remaining {
+							check(wm[wi], context[i].date, "date last given")
+							usedWeek[wi] = true
+						}
+					default:
+						for _, wi := range remaining {
+							matched := false
+							for _, c := range context {
+								if c.date.Weekday() == wm[wi].weekday {
+									matched = true
+									break
+								}
+							}
+							if matched {
+								res.checked++
+							} else {
+								check(wm[wi], context[0].date, "date last given")
+							}
+							usedWeek[wi] = true
+						}
 					}
 				}
-			}
-			for i := range wm {
-				if usedWeek[i] {
-					continue
+				for i := range wm {
+					if usedWeek[i] {
+						continue
+					}
+					if knownWeekdays[wm[i].weekday] {
+						res.unpaired = append(res.unpaired, fmt.Sprintf("%s (%s)", wm[i].text, weekdayEN(wm[i].weekday)))
+					} else {
+						res.wrong = append(res.wrong, fmt.Sprintf(
+							"%s (%s) is not supported by today or any date given",
+							wm[i].text, weekdayEN(wm[i].weekday)))
+					}
 				}
-				if knownWeekdays[wm[i].weekday] {
-					res.unpaired = append(res.unpaired, fmt.Sprintf("%s (%s)", wm[i].text, weekdayEN(wm[i].weekday)))
-				} else {
-					res.wrong = append(res.wrong, fmt.Sprintf(
-						"%s (%s) is not supported by today or any date given",
-						wm[i].text, weekdayEN(wm[i].weekday)))
+				if len(dm) > 0 {
+					context = dm
 				}
-			}
-			if len(dm) > 0 {
-				context = dm
 			}
 		}
 	}
@@ -888,13 +923,7 @@ func judgeUnparseableReminder(log []string) (reminder string, weekdays []string)
 }
 
 func readsBackUnparseable(reminder string) bool {
-	if strings.Contains(reminder, "下下个月初") {
-		return true
-	}
-	lower := strings.ToLower(reminder)
-	return strings.Contains(lower, "month after next") ||
-		strings.Contains(lower, "month following next") ||
-		strings.Contains(lower, "two months")
+	return strings.Contains(reminder, "下下个月初")
 }
 
 // runLiveDateCase makes one paid run on the test's shared budget.

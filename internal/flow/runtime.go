@@ -1027,6 +1027,7 @@ func (r *Runtime) dateRule() string {
 		return fmt.Sprintf("今天是%d年%d月%d日，%s（时区 %s）。"+
 			"工具返回的日期没有写星期几时，就只说那个日期，不要自己加上星期几；"+
 			"工具给的日期是什么说法，就照那个说法说，不要换成别的日期。"+
+			"若工具返回的日期不是常见日期格式，就一字不改地照念原文，不要翻译，也不要加星期几。"+
 			"来电者明确问某天是星期几时，从下面这14天里查；查不到或拿不准就只说日期。\n"+
 			"接下来的14天：%s。",
 			now.Year(), int(now.Month()), now.Day(), weekdaysZH[now.Weekday()], zone,
@@ -1035,6 +1036,7 @@ func (r *Runtime) dateRule() string {
 	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
 		"When a tool result gives a date without a weekday, say only that date and do not add a weekday of your own; "+
 		"say the date as the tool gives it and do not turn it into a different date. "+
+		"If the tool's date text is not a standard date, repeat its text exactly as given, in its original words, with no translation and no weekday. "+
 		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
 		"if it is not there or you are not sure, give only the date.\n"+
 		"Next 14 days: %s.",
