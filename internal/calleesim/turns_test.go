@@ -85,14 +85,15 @@ func TestTurnsScenarioValidation(t *testing.T) {
 		{"when":"BOT_QUIET","afterMs":500,"toneMs":600},
 		{"when":"BOT_SPEAKING","afterMs":800,"file":"voice.wav"},
 		{"when":"ELAPSED","afterMs":300,"text":"喂？","language":"zh","voice":"Cherry"},
+		{"when":"ELAPSED","afterMs":300,"text":"Hello?","language":"en","voice":"Nova"},
 		{"when":"BOT_QUIET","afterMs":100,"isHangup":true}
 	]}}]}}`, number)
 	s, err := ParseScenario([]byte(good))
 	if err != nil {
 		t.Fatalf("a valid TURNS scenario was refused: %v", err)
 	}
-	if got := len(s.Numbers[number][0].Uplink.Turns); got != 4 {
-		t.Errorf("parsed %d turns, want 4", got)
+	if got := len(s.Numbers[number][0].Uplink.Turns); got != 5 {
+		t.Errorf("parsed %d turns, want 5", got)
 	}
 }
 

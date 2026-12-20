@@ -39,6 +39,9 @@ type Config struct {
 	// AudioDir is the speech audio cache directory; empty uses the default
 	// cache (aicc-partysim under the user's cache directory).
 	AudioDir string
+	// Engines resolve the cache files of text turns; nil uses partysim's
+	// built-in engines.
+	Engines []partysim.Engine
 	// CalledPrefix is the string the trunk's gateway puts in front of the
 	// user part of the Request-URI (the gateway parameter destination-prefix).
 	// When set, an INVITE's user must start with it; the prefix is removed
@@ -59,6 +62,7 @@ type Server struct {
 	conn     *net.UDPConn
 	wav      map[string][]int16
 	audioDir string
+	engines  []partysim.Engine
 	// startedAt is the zero of the monotonic timeline every afterStartMs is
 	// read on. It keeps its monotonic reading; see dialog.inviteAt.
 	startedAt time.Time
@@ -90,11 +94,16 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("audio cache directory: %w", err)
 		}
 	}
+	engines := cfg.Engines
+	if len(engines) == 0 {
+		engines = partysim.DefaultEngines()
+	}
 	s := &Server{
 		cfg:       cfg,
 		log:       cfg.Log,
 		wav:       map[string][]int16{},
 		audioDir:  audioDir,
+		engines:   engines,
 		startedAt: time.Now(),
 		dialogs:   map[string]*dialog{},
 		attempts:  map[string]int{},
@@ -115,9 +124,9 @@ func New(cfg Config) (*Server, error) {
 							return nil, fmt.Errorf("number %s attempt %d turn %d: %s: %w", number, i, j, turn.File, err)
 						}
 					case turn.Text != "":
-						path, voice, ok := partysim.TextAudioPath(s.audioDir, turn.Language, turn.Voice, turn.Text)
-						if !ok {
-							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q): no engine renders language %q", number, i, j, turn.Text, turn.Voice, turn.Language)
+						path, voice, err := partysim.TextAudioPath(s.engines, s.audioDir, turn.Language, turn.Voice, turn.Text)
+						if err != nil {
+							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q): %w", number, i, j, turn.Text, turn.Voice, err)
 						}
 						if _, err := s.loadWAV(path); err != nil {
 							return nil, fmt.Errorf("number %s attempt %d turn %d: text %q (voice %q) is missing from the audio cache at %s; run: aicc-calleesim render -scenario <file>: %w", number, i, j, turn.Text, voice, path, err)
@@ -424,7 +433,7 @@ func (d *dialog) run(known bool) {
 			case t.File != "":
 				pt.Samples = d.s.wav[t.File]
 			case t.Text != "":
-				if path, _, ok := partysim.TextAudioPath(d.s.audioDir, t.Language, t.Voice, t.Text); ok {
+				if path, _, err := partysim.TextAudioPath(d.s.engines, d.s.audioDir, t.Language, t.Voice, t.Text); err == nil {
 					pt.Samples = d.s.wav[path]
 				}
 			}
