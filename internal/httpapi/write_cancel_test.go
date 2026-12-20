@@ -45,7 +45,7 @@ func newWriteFixture(t *testing.T, opts ...func(*store.Store, *Deps)) *fixture {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	cfg := config.Config{SessionCookie: "aicc_session", SessionTTL: time.Hour}

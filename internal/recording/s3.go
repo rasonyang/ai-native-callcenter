@@ -73,7 +73,9 @@ func (s *s3Storage) Backend() string { return "S3" }
 func (s *s3Storage) Bucket() string  { return s.bucket }
 
 // EnsureBucket creates the bucket when it does not exist, so first start
-// against a fresh store needs no manual step.
+// against a fresh store needs no manual step. Several instances may start
+// together: a bucket created by another between the check and the create is
+// success.
 func (s *s3Storage) EnsureBucket(ctx context.Context) error {
 	exists, err := s.client.BucketExists(ctx, s.bucket)
 	if err != nil {
@@ -83,6 +85,13 @@ func (s *s3Storage) EnsureBucket(ctx context.Context) error {
 		return nil
 	}
 	if err := s.client.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+		// Another instance starting at the same time may have created the
+		// bucket between the check and this call; the store then answers
+		// BucketAlreadyOwnedByYou (or BucketAlreadyExists). The postcondition
+		// is that the bucket exists and this process can reach it.
+		if exists, checkErr := s.client.BucketExists(ctx, s.bucket); checkErr == nil && exists {
+			return nil
+		}
 		return fmt.Errorf("recording: create bucket %s: %w", s.bucket, err)
 	}
 	return nil

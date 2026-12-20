@@ -336,6 +336,25 @@ func (q *Queries) ResetRunningCallTranscriptions(ctx context.Context) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const resetStaleRunningCallTranscriptions = `-- name: ResetStaleRunningCallTranscriptions :execrows
+UPDATE call_transcriptions
+SET status = 'PENDING', next_attempt_at = now()
+WHERE status = 'RUNNING'
+  AND started_at < now() - make_interval(secs => $1::float8)
+`
+
+// Rows a process left RUNNING go back to the queue once a run is older than
+// the caller's bound. The comparison uses the database clock because
+// started_at is written by now(). Their attempt stays counted, so a recording
+// that kills the process cannot loop forever.
+func (q *Queries) ResetStaleRunningCallTranscriptions(ctx context.Context, olderThanSecs float64) (int64, error) {
+	result, err := q.db.Exec(ctx, resetStaleRunningCallTranscriptions, olderThanSecs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const retryCallTranscription = `-- name: RetryCallTranscription :execrows
 UPDATE call_transcriptions
 SET status = 'PENDING', error = $3, next_attempt_at = $4

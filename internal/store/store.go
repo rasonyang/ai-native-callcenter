@@ -9,9 +9,12 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
+	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -39,12 +42,26 @@ const advisoryLockKey int64 = 0x41494343 // "AICC"
 // never going to release — a hang with no error and no timeout.
 const extensionPoolLockKey int64 = 0x414943430001 // "AICC" + 1
 
+// startupLockKey serialises migrations and the seed across processes. It is a
+// single-key lock, in the same keyspace as advisoryLockKey and
+// extensionPoolLockKey, and distinct from both; it can never meet either
+// two-key lock (callAttemptLockClass or instanceLockClass).
+const startupLockKey int64 = 0x414943430002 // "AICC" + 2
+
 // callAttemptLockClass is the first of the two 32-bit keys of the lock that
 // serialises a callback attempt's mark with its call's CDR (lockCallAttempt);
 // the second is taken from the call id. PostgreSQL keeps two-key advisory
 // locks in a keyspace of their own, so this can never meet advisoryLockKey or
 // extensionPoolLockKey, whatever a call id hashes to.
 const callAttemptLockClass int32 = 0x41494343 // "AICC"
+
+// instanceLockClass is the first of the two 32-bit keys of the per-id instance
+// lock taken when AICC_INSTANCE_ID is set; the second is a hash of the id.
+// Two-key advisory locks live in PostgreSQL's own keyspace, so this can never
+// meet the single-key locks advisoryLockKey, extensionPoolLockKey or
+// startupLockKey, whatever an id hashes to. Its class differs from
+// callAttemptLockClass, so the two two-key locks can never meet either.
+const instanceLockClass int32 = 0x41494344 // "AICC" + 1
 
 // Store is the database facade handed to services.
 type Store struct {
@@ -106,8 +123,7 @@ type Store struct {
 	FlowDraftChecks []flow.Rule
 }
 
-// Open creates the pool, verifies connectivity and takes the single-instance
-// advisory lock. The lock is held on a dedicated connection for process life.
+// Open creates the pool and verifies connectivity.
 func Open(ctx context.Context, databaseURL string, maxConns int32) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -132,8 +148,52 @@ func Open(ctx context.Context, databaseURL string, maxConns int32) (*Store, erro
 // Close releases the pool.
 func (s *Store) Close() { s.Pool.Close() }
 
-// Migrate applies all embedded migrations.
-func (s *Store) Migrate(ctx context.Context) error {
+// Migrate takes the database's startup advisory lock, and while holding it
+// calls before (when set), applies all embedded migrations, then calls after
+// (when set). It is the only entry point that migrates: the migration itself
+// is unexported, so no caller can migrate without the startup lock. The server
+// passes the schema check as before and the seed as after; the commands pass
+// nil for both and migrate alone.
+func (s *Store) Migrate(ctx context.Context, before, after func(context.Context) error) error {
+	// The startup lock is held on a connection outside the pool: the instance
+	// lock already holds one pooled connection for the process life, and a
+	// small AICC_DATABASE_MAX_CONNS must still leave room for the schema check
+	// and goose.
+	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return fmt.Errorf("connect for startup lock: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var ok bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", startupLockKey).Scan(&ok); err != nil {
+		return fmt.Errorf("startup lock: %w", err)
+	}
+	if !ok {
+		slog.Info("waiting for the database startup lock: another process is migrating or seeding")
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", startupLockKey); err != nil {
+			return fmt.Errorf("wait for startup lock: %w", err)
+		}
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", startupLockKey)
+	}()
+	if before != nil {
+		if err := before(ctx); err != nil {
+			return err
+		}
+	}
+	if err := s.migrate(ctx); err != nil {
+		return err
+	}
+	if after != nil {
+		return after(ctx)
+	}
+	return nil
+}
+
+// migrate applies all embedded migrations. Callers hold the startup lock
+// through Migrate.
+func (s *Store) migrate(ctx context.Context) error {
 	db := stdlib.OpenDBFromPool(s.Pool)
 	defer db.Close()
 
@@ -214,25 +274,69 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 // ErrInstanceLocked reports that another instance holds the advisory lock.
 var ErrInstanceLocked = errors.New("another aicc instance is already running against this database")
 
-// InstanceLock holds the single-instance advisory lock for process lifetime.
-type InstanceLock struct{ conn *pgxpool.Conn }
+// InstanceLock holds the database advisory lock for process lifetime. With no
+// instance id it is the exclusive single-instance lock on advisoryLockKey.
+// With an id it is a shared lock on advisoryLockKey plus an exclusive lock on
+// the id's two-key pair: two different ids run together, a second process with
+// the same id is refused, and a process with no id and one with an id refuse
+// each other.
+type InstanceLock struct {
+	conn       *pgxpool.Conn
+	instanceID string
+}
 
 // AcquireInstanceLock takes the advisory lock, or returns ErrInstanceLocked.
-func (s *Store) AcquireInstanceLock(ctx context.Context) (*InstanceLock, error) {
+// With an instance id the refusal names the id. If the per-id lock cannot be
+// taken after the shared lock is held, the shared lock is released first.
+func (s *Store) AcquireInstanceLock(ctx context.Context, instanceID string) (*InstanceLock, error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquire connection: %w", err)
 	}
-	var ok bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", advisoryLockKey).Scan(&ok); err != nil {
-		conn.Release()
-		return nil, fmt.Errorf("advisory lock: %w", err)
+	if instanceID == "" {
+		var ok bool
+		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", advisoryLockKey).Scan(&ok); err != nil {
+			conn.Release()
+			return nil, fmt.Errorf("advisory lock: %w", err)
+		}
+		if !ok {
+			conn.Release()
+			return nil, ErrInstanceLocked
+		}
+		return &InstanceLock{conn: conn}, nil
 	}
-	if !ok {
+
+	var shared bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1)", advisoryLockKey).Scan(&shared); err != nil {
 		conn.Release()
-		return nil, ErrInstanceLocked
+		return nil, fmt.Errorf("advisory lock (shared): %w", err)
 	}
-	return &InstanceLock{conn: conn}, nil
+	if !shared {
+		conn.Release()
+		return nil, fmt.Errorf("%w: instance id %q", ErrInstanceLocked, instanceID)
+	}
+	class, key := instanceLockKeys(instanceID)
+	var locked bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1, $2)", class, key).Scan(&locked); err != nil {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock_shared($1)", advisoryLockKey)
+		conn.Release()
+		return nil, fmt.Errorf("instance advisory lock: %w", err)
+	}
+	if !locked {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock_shared($1)", advisoryLockKey)
+		conn.Release()
+		return nil, fmt.Errorf("%w: instance id %q", ErrInstanceLocked, instanceID)
+	}
+	return &InstanceLock{conn: conn, instanceID: instanceID}, nil
+}
+
+// instanceLockKeys maps an instance id to the two-key advisory lock pair.
+// FNV-1a is deterministic across processes; a collision between two ids only
+// makes them mutually exclusive, which is safe.
+func instanceLockKeys(instanceID string) (int32, int32) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(instanceID))
+	return instanceLockClass, int32(h.Sum32())
 }
 
 // Release drops the advisory lock.
@@ -240,7 +344,13 @@ func (l *InstanceLock) Release(ctx context.Context) {
 	if l == nil || l.conn == nil {
 		return
 	}
-	_, _ = l.conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", advisoryLockKey)
+	if l.instanceID == "" {
+		_, _ = l.conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", advisoryLockKey)
+	} else {
+		class, key := instanceLockKeys(l.instanceID)
+		_, _ = l.conn.Exec(ctx, "SELECT pg_advisory_unlock($1, $2)", class, key)
+		_, _ = l.conn.Exec(ctx, "SELECT pg_advisory_unlock_shared($1)", advisoryLockKey)
+	}
 	l.conn.Release()
 	l.conn = nil
 }

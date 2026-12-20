@@ -120,6 +120,22 @@ e2e-assistant: ## Run the call-assistant case (a Chinese campaign whose scripted
 e2e-greeting-cut: ## Run the greeting-cut case (AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself) in the end-to-end environment
 	deploy/e2e/e2e.sh greeting-cut
 
+.PHONY: e2e-multi-up
+e2e-multi-up: ## Start the two-instance overlay (two aicc and two switches, one database, S3 recordings)
+	deploy/e2e/e2e.sh multi-up
+
+.PHONY: e2e-multi-smoke
+e2e-multi-smoke: ## Run the smoke against instance 1 and instance 2 of the two-instance overlay
+	deploy/e2e/e2e.sh multi-smoke
+
+.PHONY: e2e-multi-start-together
+e2e-multi-start-together: ## Start both overlay instances at once on an empty database and check readiness, the one migration and refusals
+	deploy/e2e/e2e.sh multi-start-together
+
+.PHONY: e2e-multi-kill
+e2e-multi-kill: ## Kill instance 2 while instance 1 has a call up, restart it, and check the post-call RUNNING boundary
+	deploy/e2e/e2e.sh multi-kill
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

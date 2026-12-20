@@ -148,6 +148,92 @@ func TestAFailedRunCanBeRequeuedAndAStrandedOneIsReset(t *testing.T) {
 	}
 }
 
+// A service with an instance id must not reset a RUNNING run another instance
+// is still transcribing: only a run started longer ago than the bound changes.
+// Without an id every RUNNING row still goes back to the queue.
+func TestOnlyStaleRunningRunsAreReset(t *testing.T) {
+	st, ctx := liveStore(t)
+	l := st.Ledger()
+	type row struct {
+		name       string
+		id         uuid.UUID
+		status     string
+		attempts   int
+		startedAgo int // seconds; 0 means now
+	}
+	insert := func(r row) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, `
+			INSERT INTO call_transcriptions (call_id, recording_id, run, status, attempts, started_at)
+			VALUES ($1, $2, 1, $3, $4, now() - make_interval(secs => $5))`,
+			r.id, uuid.Must(uuid.NewV7()), r.status, r.attempts, r.startedAgo); err != nil {
+			t.Fatalf("insert %s: %v", r.name, err)
+		}
+	}
+	rows := []row{
+		{"just now", uuid.Must(uuid.NewV7()), TranscriptionRunning, 2, 0},
+		{"inside the bound", uuid.Must(uuid.NewV7()), TranscriptionRunning, 3, 3599},
+		{"past the bound", uuid.Must(uuid.NewV7()), TranscriptionRunning, 4, 3601},
+		{"pending", uuid.Must(uuid.NewV7()), TranscriptionPending, 1, 0},
+		{"done", uuid.Must(uuid.NewV7()), TranscriptionDone, 1, 7200},
+		{"failed", uuid.Must(uuid.NewV7()), TranscriptionFailed, 2, 7200},
+	}
+	for _, r := range rows {
+		insert(r)
+	}
+
+	n, err := l.ResetStaleRunningTranscriptions(ctx, time.Hour)
+	if err != nil || n != 1 {
+		t.Fatalf("stale reset = %d, %v; want 1", n, err)
+	}
+	statusOf := func(id uuid.UUID) (string, int) {
+		t.Helper()
+		run, err := l.GetTranscription(ctx, id)
+		if err != nil {
+			t.Fatalf("read transcription: %v", err)
+		}
+		return run.Status, run.Attempts
+	}
+	for i, r := range rows {
+		got, attempts := statusOf(r.id)
+		want := r.status
+		if i == 2 {
+			want = TranscriptionPending
+		}
+		if got != want {
+			t.Errorf("%s: status %s, want %s", r.name, got, want)
+		}
+		if attempts != r.attempts {
+			t.Errorf("%s: attempts = %d, want %d kept", r.name, attempts, r.attempts)
+		}
+	}
+
+	// Without an id every RUNNING row changes, including the one just reset
+	// back to RUNNING for this half of the test.
+	if _, err := st.Pool.Exec(ctx, `UPDATE call_transcriptions SET status = 'RUNNING' WHERE call_id = $1`, rows[2].id); err != nil {
+		t.Fatal(err)
+	}
+	n, err = l.ResetRunningTranscriptions(ctx)
+	if err != nil || n != 3 {
+		t.Fatalf("all reset = %d, %v; want 3", n, err)
+	}
+	for _, index := range []int{0, 1, 2} {
+		got, attempts := statusOf(rows[index].id)
+		if got != TranscriptionPending {
+			t.Errorf("without an id, %s: status %s, want PENDING", rows[index].name, got)
+		}
+		if attempts != rows[index].attempts {
+			t.Errorf("without an id, %s: attempts = %d, want %d kept", rows[index].name, attempts, rows[index].attempts)
+		}
+	}
+	for _, index := range []int{3, 4, 5} {
+		got, _ := statusOf(rows[index].id)
+		if got != rows[index].status {
+			t.Errorf("without an id, %s: status %s, want unchanged", rows[index].name, got)
+		}
+	}
+}
+
 func TestTheDailyAudioCountsWhatWasStarted(t *testing.T) {
 	st, ctx := liveStore(t)
 	l := st.Ledger()

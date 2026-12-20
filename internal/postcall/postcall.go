@@ -47,7 +47,20 @@ type Config struct {
 	MaxAttempts int
 	// LanguageHints narrows recognition; empty lets the model decide.
 	LanguageHints []string
+	// InstanceID is AICC_INSTANCE_ID. Empty means this process may be alone
+	// with the database and resets every RUNNING run at Start, as before.
+	// Set, a RUNNING run younger than StaleRunBound belongs to another
+	// instance and is left alone.
+	InstanceID string
 }
+
+// StaleRunBound is how old a RUNNING run must be before a service with an
+// instance id resets it, at Start and every bound while it runs. One batch
+// request is bounded at 3 minutes (internal/transcribe/batch.go), and a run
+// sends the clips of two channels one after the other, so a healthy run ends
+// far inside the hour. The comparison is against the database clock, because
+// started_at is written by now().
+const StaleRunBound = time.Hour
 
 // Ledger is the part of the store this package uses; *store.LedgerStore
 // satisfies it.
@@ -57,6 +70,7 @@ type Ledger interface {
 	GetTranscription(ctx context.Context, callID uuid.UUID) (store.CallTranscription, error)
 	ClaimTranscription(ctx context.Context, model string) (store.CallTranscription, bool, error)
 	ResetRunningTranscriptions(ctx context.Context) (int64, error)
+	ResetStaleRunningTranscriptions(ctx context.Context, olderThan time.Duration) (int64, error)
 	CompleteTranscription(ctx context.Context, callID uuid.UUID, run int, segs []store.TranscriptionSegment) (bool, error)
 	RetryTranscription(ctx context.Context, callID uuid.UUID, run int, reason string, retryAt time.Time) error
 	FailTranscription(ctx context.Context, callID uuid.UUID, run int, reason string) error
@@ -92,6 +106,8 @@ type Service struct {
 	poll   time.Duration
 	// backoff is the wait before attempt n+1 after attempt n failed.
 	backoff func(attempt int) time.Duration
+	// after is time.After, replaced by tests to fire the stale resets.
+	after func(time.Duration) <-chan time.Time
 
 	mu      sync.Mutex
 	tracked []uuid.UUID // runs the backfill queued, so Drain knows when they settle
@@ -116,6 +132,7 @@ func New(cfg Config, db Ledger, audio Audio, rec transcribe.BatchRecognizer, log
 		now:    time.Now,
 		settle: 20 * time.Second,
 		poll:   5 * time.Second,
+		after:  time.After,
 		backoff: func(attempt int) time.Duration {
 			d := 30 * time.Second
 			for i := 1; i < attempt; i++ {
@@ -129,23 +146,42 @@ func New(cfg Config, db Ledger, audio Audio, rec transcribe.BatchRecognizer, log
 // Model is the model every run names.
 func (s *Service) Model() string { return s.rec.Model() }
 
-// Start returns stranded runs to the queue and launches the workers. It is
-// safe on a nil service.
+// Start returns stranded runs to the queue and launches the workers. With no
+// instance id it resets every RUNNING run, as before. With an id it resets
+// only runs older than StaleRunBound, because another instance may be
+// transcribing a fresh one, and repeats the same reset every StaleRunBound
+// until Stop so a run whose instance died without returning is not left
+// RUNNING for ever. It is safe on a nil service.
 func (s *Service) Start(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	n, err := s.db.ResetRunningTranscriptions(ctx)
-	if err != nil {
-		return fmt.Errorf("post-call transcription: %w", err)
-	}
-	if n > 0 {
-		s.log.Info("post-call transcription: runs interrupted by a restart go back in the queue", "count", n)
+	if err := s.resetStranded(ctx); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	runCtx := s.ctx
 	s.mu.Unlock()
+	if s.cfg.InstanceID != "" {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-s.after(StaleRunBound):
+				}
+				if runCtx.Err() != nil {
+					return
+				}
+				if err := s.resetStranded(runCtx); err != nil && runCtx.Err() == nil {
+					s.log.Error("post-call transcription: cannot reset stale runs", "error", err)
+				}
+			}
+		}()
+	}
 	for i := 0; i < s.cfg.Concurrency; i++ {
 		s.wg.Add(1)
 		go func() {
@@ -156,8 +192,31 @@ func (s *Service) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends the workers and waits for them. A run cut short stays RUNNING and
-// is requeued by the next Start.
+// resetStranded returns runs a stopped process left RUNNING to the queue,
+// using the whole table without an instance id or only runs older than
+// StaleRunBound with one.
+func (s *Service) resetStranded(ctx context.Context) error {
+	var (
+		n   int64
+		err error
+	)
+	if s.cfg.InstanceID == "" {
+		n, err = s.db.ResetRunningTranscriptions(ctx)
+	} else {
+		n, err = s.db.ResetStaleRunningTranscriptions(ctx, StaleRunBound)
+	}
+	if err != nil {
+		return fmt.Errorf("post-call transcription: %w", err)
+	}
+	if n > 0 {
+		s.log.Info("post-call transcription: runs interrupted by a restart go back in the queue", "count", n)
+	}
+	return nil
+}
+
+// Stop ends the workers and waits for them. A run cut short stays RUNNING;
+// the next Start requeues it at once without an instance id, or once it is
+// older than StaleRunBound with one.
 func (s *Service) Stop() {
 	if s == nil {
 		return
@@ -548,7 +607,9 @@ func (s *Service) sleep(ctx context.Context, d time.Duration) {
 func (s *Service) run(ctx context.Context, job store.CallTranscription) {
 	segs, err := s.transcribe(ctx, job)
 	if ctx.Err() != nil {
-		// Shutdown, not failure: the row stays RUNNING and Start requeues it.
+		// Shutdown, not failure: the row stays RUNNING and a later reset
+		// requeues it, at once without an instance id or after
+		// StaleRunBound with one.
 		return
 	}
 	// The settling writes use their own deadline: the work may have used up

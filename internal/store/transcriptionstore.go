@@ -153,6 +153,13 @@ func (l *LedgerStore) ResetRunningTranscriptions(ctx context.Context) (int64, er
 	return l.q.ResetRunningCallTranscriptions(ctx)
 }
 
+// ResetStaleRunningTranscriptions returns runs left RUNNING for longer than
+// olderThan to the queue. The comparison uses the database clock, because
+// started_at is written by now().
+func (l *LedgerStore) ResetStaleRunningTranscriptions(ctx context.Context, olderThan time.Duration) (int64, error) {
+	return l.q.ResetStaleRunningCallTranscriptions(ctx, olderThan.Seconds())
+}
+
 // CompleteTranscription replaces the call's segments and marks the run DONE,
 // together. It reports false, writing nothing, when the run is no longer the
 // one RUNNING (it was superseded).

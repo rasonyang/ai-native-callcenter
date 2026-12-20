@@ -53,7 +53,7 @@ func runFlowAdd(args []string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
