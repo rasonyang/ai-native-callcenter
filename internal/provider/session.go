@@ -288,7 +288,9 @@ type Event struct {
 	// one: EventTypeSpeechStarted, EventTypeSpeechStopped and
 	// EventTypeInputTranscript (Realtime; empty where the dialect sends none).
 	// A partial transcript carries the utterance's id too, so a consumer can
-	// join its pieces.
+	// join its pieces. On EventTypeAudioDelta and EventTypeOutputTranscript it
+	// names the model's spoken output item instead, so one turn's several
+	// final lines can be told apart; empty where the protocol has none.
 	ItemID string
 
 	// Text is transcript text (EventTypeInputTranscript,
