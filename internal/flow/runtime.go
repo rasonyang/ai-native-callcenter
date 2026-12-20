@@ -1037,6 +1037,7 @@ func (r *Runtime) dateRule() string {
 	return fmt.Sprintf("Today is %s, %d %s %d (time zone %s). "+
 		"Say a date a tool result gives in the caller's language, keeping the same day and never adding a weekday of your own; "+
 		"translate normal dates and explicit relative dates (such as 明天 or 上月28日), and use the caller's language in date arguments to tools too. "+
+		"Never write Chinese characters in an English call, in speech or in tool arguments. "+
 		"A vague or uninterpretable date text (such as 下下个月初) is not a date to translate: repeat its text exactly as given, with no translation and no weekday. "+
 		"Only when the caller explicitly asks what day of the week a date is, read it from the next 14 days below; "+
 		"if it is not there or you are not sure, give only the date.\n"+

@@ -894,7 +894,7 @@ func judgeDateTranscript(log []string, frozen time.Time, facts []dateFact) dateJ
 							wm[i].text, weekdayEN(wm[i].weekday)))
 					}
 				}
-				if len(dm) > 0 {
+				if len(dm) > 0 && len(context) == 0 {
 					context = dm
 				}
 			}
