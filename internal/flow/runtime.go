@@ -84,6 +84,13 @@ func NewRuntime(engine *Engine, actions Actions, backend *Backend,
 	return r
 }
 
+// SetClock replaces the runtime's clock. The function's times are already in
+// the deployment's zone: the runtime holds no zone of its own, and one clock
+// serves both the date rule and the wrap-up steer, which only subtracts.
+func (r *Runtime) SetClock(now func() time.Time) {
+	r.now = now
+}
+
 // Deny withdraws tools from this call: Tools no longer offers them and
 // Dispatch refuses them like a tool outside its phase, whatever the flow's
 // allowlists say. A campaign call uses it to remove every way to a person
