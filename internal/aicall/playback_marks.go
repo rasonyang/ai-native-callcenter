@@ -13,15 +13,14 @@ type PlaybackMark struct {
 	IsUnheard  bool
 }
 
-// playbackFlush is what one ClearTx measured. playedMs, hadQueued and
-// audiblePlayed are the current turn's, for the provider trim and the event
-// the flush reports; marks are every line the flush cut, for the transcript.
+// playbackFlush is what one ClearTx measured. playedMs and hadQueued are the
+// current turn's, for the provider trim and the event the flush reports;
+// marks are every line the flush cut, for the transcript.
 type playbackFlush struct {
-	playedMs      int
-	hadQueued     bool
-	cleared       int
-	audiblePlayed bool
-	marks         []PlaybackMark
+	playedMs  int
+	hadQueued bool
+	cleared   int
+	marks     []PlaybackMark
 }
 
 type txFrameMeta struct {
@@ -30,9 +29,9 @@ type txFrameMeta struct {
 	audible bool
 }
 
-type botOutputItemKey struct {
-	turn   int
-	itemID string
+type botOutputLineRef struct {
+	turn int
+	line int
 }
 
 type playbackLineStats struct {
@@ -43,67 +42,51 @@ type playbackLineStats struct {
 	flushed       int
 	audiblePlayed bool
 	// cut says the flush settled the line unheard or part-heard: either it
-	// took frames of the line out of the queue, or the line's final was already
-	// known and no frame of it had ever been queued when the turn was cut.
+	// took speech out of the queue before the line's audio was complete, or
+	// the line's final was already known and no frame of it had ever been
+	// queued when the turn was cut.
 	cut bool
 }
 
-// botLineForAudioLocked is the line ordinal an output item's audio belongs
-// to. The Realtime wire names the item; where a protocol does not, audio
-// after a final is the next line, while audio before the first final is the
-// first. The fallback cannot be exact — the transcript/audio order differs by
-// engine — but the item id is exact where the protocol carries one. The
-// caller holds mu.
-func (s *Session) botLineForAudioLocked(itemID string) int {
-	if itemID != "" {
-		key := botOutputItemKey{turn: s.turnSeq, itemID: itemID}
-		if line, ok := s.botItemLines[key]; ok {
-			return line
-		}
-		s.nextBotLine++
-		if s.botItemLines == nil {
-			s.botItemLines = map[botOutputItemKey]int{}
-		}
-		s.botItemLines[key] = s.nextBotLine
-		return s.nextBotLine
+// botLineForAudioLocked is the turn and line ordinal an output item's audio
+// belongs to. The Realtime wire names the item; once audio of one has arrived,
+// its later transcript resolves to the same turn even when another response
+// has begun (#579). Where a protocol carries no item id the wire exposes no
+// line boundary inside a turn — doubao's final can precede its audio — so the
+// turn is one line for playback marks. The caller holds mu.
+func (s *Session) botLineForAudioLocked(itemID string) botOutputLineRef {
+	if itemID == "" {
+		return botOutputLineRef{turn: s.turnSeq, line: 1}
 	}
-	if s.fallbackBotLine == 0 {
-		s.nextBotLine++
-		s.fallbackBotLine = s.nextBotLine
+	if line, ok := s.botItemLines[itemID]; ok {
+		return line
 	}
-	return s.fallbackBotLine
-}
-
-// botLineForTranscriptLocked is the line ordinal an output transcript belongs
-// to. A final without an item id closes its fallback line: the next audio or
-// final is another line. The caller holds mu.
-func (s *Session) botLineForTranscriptLocked(itemID string, isFinal bool) int {
-	if itemID != "" {
-		return s.botLineForAudioLocked(itemID)
+	s.nextBotLine++
+	if s.botItemLines == nil {
+		s.botItemLines = map[string]botOutputLineRef{}
 	}
-	line := s.botLineForAudioLocked("")
-	if isFinal {
-		s.fallbackBotLine = 0
-	}
+	line := botOutputLineRef{turn: s.turnSeq, line: s.nextBotLine}
+	s.botItemLines[itemID] = line
 	return line
 }
 
-// botTranscriptLine assigns a transcript event's line ordinal and says
-// whether the line is already known to have been unheard at its turn's cut.
-func (s *Session) botTranscriptLine(itemID string, isFinal bool) (line int, isLineUnheard bool) {
+// botTranscriptLine assigns a transcript event's turn and line ordinal and
+// says whether the line is already known to have been unheard at its turn's
+// cut.
+func (s *Session) botTranscriptLine(itemID string, isFinal bool) (line botOutputLineRef, isLineUnheard bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	line = s.botLineForTranscriptLocked(itemID, isFinal)
+	line = s.botLineForAudioLocked(itemID)
 	if isFinal {
 		if s.turnLinesSeen == nil {
 			s.turnLinesSeen = map[int]map[int]bool{}
 		}
-		if s.turnLinesSeen[s.turnSeq] == nil {
-			s.turnLinesSeen[s.turnSeq] = map[int]bool{}
+		if s.turnLinesSeen[line.turn] == nil {
+			s.turnLinesSeen[line.turn] = map[int]bool{}
 		}
-		s.turnLinesSeen[s.turnSeq][line] = true
+		s.turnLinesSeen[line.turn][line.line] = true
 	}
-	return line, isFinal && s.cutLineUnheardLocked(s.turnSeq, line)
+	return line, isFinal && s.cutLineUnheardLocked(line.turn, line.line)
 }
 
 // rememberCutLinesLocked snapshots which lines of each flushed turn were
@@ -112,11 +95,14 @@ func (s *Session) botTranscriptLine(itemID string, isFinal bool) (line int, isLi
 // the snapshot is a line nobody heard, however much of an earlier line of the
 // same turn played. Only the first flush of a turn decides this: later
 // cancellations are the same cut catching up. The caller holds mu.
-func (s *Session) rememberCutLinesLocked(stats map[botOutputLineKey]*playbackLineStats) {
+func (s *Session) rememberCutLinesLocked(stats map[botOutputLineKey]*playbackLineStats, includeCurrent bool) {
 	if s.cutLineFrames == nil {
 		s.cutLineFrames = map[int]map[int]bool{}
 	}
-	turns := map[int]bool{s.turnSeq: true}
+	turns := map[int]bool{}
+	if includeCurrent {
+		turns[s.turnSeq] = true
+	}
 	for key := range stats {
 		turns[key.turn] = true
 	}
@@ -179,7 +165,7 @@ func (s *Session) pruneTxFramesLocked(pending int) {
 // leg queue's contents in FIFO order after the frames already sent are moved
 // into txPlayed; what remains is exactly what the flush cut. The caller holds
 // mu.
-func (s *Session) measureFlushLocked(cleared int) playbackFlush {
+func (s *Session) measureFlushLocked(cleared int, endsTheTurn bool) playbackFlush {
 	s.pruneTxFramesLocked(cleared)
 	stats := map[botOutputLineKey]*playbackLineStats{}
 	var order []botOutputLineKey
@@ -201,13 +187,23 @@ func (s *Session) measureFlushLocked(cleared int) playbackFlush {
 		key := botOutputLineKey{turn: frame.turn, line: frame.line}
 		line := lineStats(key)
 		line.flushed++
-		line.cut = true
+		// A finished line's trailing silence is not speech the caller missed:
+		// once the response has finished, only a flushed audible frame proves
+		// the cut fell inside the line. Before then the line cannot be known
+		// to be complete, so any flushed frame counts (#579).
+		if frame.audible || !s.audioCompleteTurns[frame.turn] {
+			line.cut = true
+		}
 	}
 	// A final already known at the cut but with no frame ever queued is a
 	// line nobody heard. It has no audio in the flush, so the frame scan alone
 	// cannot report it (#579). Only the turns the flush touches are scanned:
 	// the current turn, and any older turn whose tail was in the queue.
-	impacted := map[int]bool{s.turnSeq: true}
+	includeCurrent := endsTheTurn || s.mutedTurn == s.turnSeq
+	impacted := map[int]bool{}
+	if includeCurrent {
+		impacted[s.turnSeq] = true
+	}
 	for key := range stats {
 		impacted[key.turn] = true
 	}
@@ -242,14 +238,13 @@ func (s *Session) measureFlushLocked(cleared int) playbackFlush {
 		turn.audiblePlayed = turn.audiblePlayed || line.audiblePlayed
 		turnStats[key.turn] = turn
 	}
-	s.rememberCutLinesLocked(stats)
+	s.rememberCutLinesLocked(stats, includeCurrent)
 
 	current := turnStats[s.turnSeq]
 	flush := playbackFlush{
-		playedMs:      current.played * frameDurationMs,
-		hadQueued:     current.queued > 0,
-		cleared:       cleared,
-		audiblePlayed: s.isTurnPlayed,
+		playedMs:  current.played * frameDurationMs,
+		hadQueued: current.queued > 0,
+		cleared:   cleared,
 	}
 	for _, key := range order {
 		line := stats[key]

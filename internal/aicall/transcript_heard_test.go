@@ -18,9 +18,14 @@ import (
 // them.
 func heardMarkCall(t *testing.T, flowJSON string) (*claimsHarness, *fakeTranscripts, uuid.UUID) {
 	t.Helper()
+	return heardMarkCallProfile(t, provider.QwenProfile(), flowJSON)
+}
+
+func heardMarkCallProfile(t *testing.T, profile provider.Profile, flowJSON string) (*claimsHarness, *fakeTranscripts, uuid.UUID) {
+	t.Helper()
 	callID := uuid.Must(uuid.NewV7())
 	var transcripts *fakeTranscripts
-	h := newClaimsHarnessSetup(t, provider.QwenProfile(), flowJSON, "zh", "",
+	h := newClaimsHarnessSetup(t, profile, flowJSON, "zh", "",
 		Config{BargeGuard: -1, NoInput: -1}, func(c *claimsHarness) {
 			c.recorder, transcripts, _ = recorderWithTranscript(t, callID, time.Now())
 			c.actions.recorder = c.recorder
@@ -154,6 +159,226 @@ func TestAStaleCancellationWritesTheUnheardFinalAsNone(t *testing.T) {
 	}
 }
 
+// A cancellation of a turn already replaced does not cut the turn in progress.
+// When that turn then plays to its end, its final is an ordinary unmarked row.
+func TestAStaleCancellationDoesNotCutTheTurnAlreadyStarted(t *testing.T) {
+	h, transcripts, callID := heardMarkCall(t, claimsFlow)
+	h.leg.manual()
+	const words = "the second turn heard in full"
+
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	// With two responses open, the first one's cancellation is stale. It must
+	// not snapshot the second turn as already cut.
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "second-line", Audio: pcmTone(400)}
+	h.leg.awaitQueued(t, 20)
+	h.leg.play(20)
+	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, ItemID: "second-line", Text: words, IsFinal: true}
+	h.awaitBotRow(t, transcripts, callID, words)
+
+	settle()
+	line, ok := botLine(transcripts, callID, words)
+	if !ok {
+		t.Fatal("the second turn's row was not stored")
+	}
+	if _, ok := line.Content["heard"]; ok {
+		t.Errorf("the fully played second turn reads %v, want no heard mark", line.Content)
+	}
+}
+
+// The stale cancellation also must not capture the real cut's snapshot: when
+// the turn in progress is cut afterwards, a final arriving late takes the
+// played part measured by that real cut.
+func TestAStaleCancellationDoesNotOverrideTheRealCutAfterIt(t *testing.T) {
+	h, transcripts, callID := heardMarkCall(t, claimsFlow)
+	h.leg.manual()
+	const words = "the second turn cut after the stale cancel"
+
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "second-line", Audio: pcmTone(400)}
+	h.leg.awaitQueued(t, 20)
+	h.leg.play(10)
+	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, ItemID: "second-line", Text: words, IsFinal: true}
+
+	line := awaitBotHeard(t, transcripts, callID, words, "PARTIAL")
+	if line.Content["playedMs"] != int32(200) {
+		t.Errorf("playedMs = %v, want 200", line.Content["playedMs"])
+	}
+}
+
+// A protocol with no output item id gives no line boundary inside a turn. Its
+// final may precede some or all of the audio (doubao); the turn is therefore
+// one line for playback marks.
+func TestAFinalBeforeAudioWithoutAnItemIDStaysOnTheTurnsOneLine(t *testing.T) {
+	t.Run("a greeting heard whole is unmarked when the next turn is cut", func(t *testing.T) {
+		h, transcripts, callID := heardMarkCallProfile(t, provider.DoubaoProfile(), claimsFlow)
+		h.leg.manual()
+		const first = "the greeting heard in full"
+		const second = "the answer cut after it"
+
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: first, IsFinal: true}
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(800)}
+		h.leg.awaitQueued(t, 40)
+		h.leg.play(40)
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(200)}
+		h.awaitBotRow(t, transcripts, callID, first)
+		h.leg.awaitQueued(t, 10)
+		h.leg.play(10)
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(200)}
+		h.leg.awaitQueued(t, 10)
+		h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: second, IsFinal: true}
+		h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+
+		_ = awaitBotHeard(t, transcripts, callID, second, "NONE")
+		line, ok := botLine(transcripts, callID, first)
+		if !ok {
+			t.Fatal("the greeting's row was not stored")
+		}
+		if _, ok := line.Content["heard"]; ok {
+			t.Errorf("the fully played greeting reads %v, want no heard mark", line.Content)
+		}
+	})
+
+	t.Run("a greeting cut after its final is partial", func(t *testing.T) {
+		h, transcripts, callID := heardMarkCallProfile(t, provider.DoubaoProfile(), claimsFlow)
+		h.leg.manual()
+		const words = "the greeting cut after its final"
+
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: words, IsFinal: true}
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(400)}
+		h.leg.awaitQueued(t, 20)
+		h.leg.play(20)
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(600)}
+		h.leg.awaitQueued(t, 30)
+		h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+
+		line := awaitBotHeard(t, transcripts, callID, words, "PARTIAL")
+		if line.Content["playedMs"] != int32(400) {
+			t.Errorf("playedMs = %v, want 400", line.Content["playedMs"])
+		}
+	})
+
+	t.Run("audio after its final belongs to the same line", func(t *testing.T) {
+		h, transcripts, callID := heardMarkCallProfile(t, provider.DoubaoProfile(), claimsFlow)
+		h.leg.manual()
+		const words = "the reply whose final came mid-audio"
+
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(600)}
+		h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: words, IsFinal: true}
+		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(400)}
+		h.leg.awaitQueued(t, 50)
+		h.leg.play(30)
+		h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+		h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+
+		line := awaitBotHeard(t, transcripts, callID, words, "PARTIAL")
+		if line.Content["playedMs"] != int32(600) {
+			t.Errorf("playedMs = %v, want 600", line.Content["playedMs"])
+		}
+	})
+}
+
+// An output item keeps the turn and line its audio began with, even when its
+// final transcript is delivered only after the next response has begun.
+func TestALateFinalResolvesToTheOutputItemsTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cutSecondTurn bool
+	}{
+		{"the next turn is not cut", false},
+		{"the next turn is cut too", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, transcripts, callID := heardMarkCall(t, claimsFlow)
+			h.leg.manual()
+			const first = "the first turn's late final"
+
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "first-item", Audio: pcmTone(1000)}
+			h.leg.awaitQueued(t, 50)
+			h.leg.play(30)
+			h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, ItemID: "first-item", Text: first, IsFinal: true}
+			if tc.cutSecondTurn {
+				h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "second-item", Audio: pcmTone(200)}
+				h.leg.awaitQueued(t, 10)
+				h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+				h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+			}
+
+			line := awaitBotHeard(t, transcripts, callID, first, "PARTIAL")
+			if line.Content["turn"] != 1 {
+				t.Errorf("the late final's turn = %v, want 1", line.Content["turn"])
+			}
+			if line.Content["playedMs"] != int32(600) {
+				t.Errorf("playedMs = %v, want 600", line.Content["playedMs"])
+			}
+		})
+	}
+}
+
+// Silence padding a finished line is not speech the caller missed. When the
+// cut falls inside that trailing silence, the line is complete and carries no
+// mark; a cut before it is still partial.
+func TestFlushedTrailingSilenceIsNotACutOfACompleteLine(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		playFrames int
+		wantHeard  string
+		wantMs     int32
+	}{
+		{"cut in the trailing silence", 25, "", 0},
+		{"cut before the trailing silence", 15, "PARTIAL", 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, transcripts, callID := heardMarkCall(t, claimsFlow)
+			h.leg.manual()
+			const words = "speech followed by trailing silence"
+			audio := append(pcmTone(400), pcmSilence(300)...)
+
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+			h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "padded-line", Audio: audio}
+			h.leg.awaitQueued(t, 35)
+			h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, ItemID: "padded-line", Text: words, IsFinal: true}
+			h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			h.awaitBotRow(t, transcripts, callID, words)
+			h.leg.play(tc.playFrames)
+			h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+
+			settle()
+			line, ok := botLine(transcripts, callID, words)
+			if !ok {
+				t.Fatal("the bot line was not stored")
+			}
+			if tc.wantHeard == "" {
+				if _, ok := line.Content["heard"]; ok {
+					t.Errorf("the complete line reads %v, want no heard mark", line.Content)
+				}
+				return
+			}
+			if line.Content["heard"] != tc.wantHeard || line.Content["playedMs"] != tc.wantMs {
+				t.Errorf("the cut line reads %v, want %s %d", line.Content, tc.wantHeard, tc.wantMs)
+			}
+		})
+	}
+}
+
 // MuteTurn raises no provider cancellation. Its flush is still a replacement
 // of the turn, so a line already stored is marked with what had played.
 func TestAMutedTurnMarksThePartAlreadyPlayed(t *testing.T) {
@@ -177,44 +402,28 @@ func TestAMutedTurnMarksThePartAlreadyPlayed(t *testing.T) {
 }
 
 // The provider's confirmation of a cancel cutIn already reported is not a
-// second replacement: its empty queue is the flush cutIn itself performed.
+// second mark: its empty queue is the flush cutIn itself performed.
 func TestAProviderConfirmationDoesNotReplaceAReportedBargeIn(t *testing.T) {
-	session, leg, model := startBridge(t, provider.QwenProfile())
-	awaitBridgeEvent(t, session, EventTypeReady)
-	leg.manual()
+	h, transcripts, callID := heardMarkCall(t, claimsFlow)
+	h.leg.manual()
+	const words = "the final behind the provider confirmation"
 
-	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(2000)}
-	leg.awaitQueued(t, 31)
-	leg.play(30)
-	model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
-	cut := awaitBridgeEvent(t, session, EventTypeBargeIn)
-	if cut.Played != 600*time.Millisecond {
-		t.Fatalf("the cut played %s, want 600ms", cut.Played)
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(2000)}
+	h.leg.awaitQueued(t, 31)
+	h.leg.play(30)
+	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: words, IsFinal: true}
+
+	line := awaitBotHeard(t, transcripts, callID, words, "PARTIAL")
+	if line.Content["playedMs"] != int32(600) {
+		t.Fatalf("playedMs = %v, want 600", line.Content["playedMs"])
 	}
-
-	model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
-	// The final is behind the confirmation in the provider's own order, so its
-	// event proves the confirmation has been handled: a replacement it raised
-	// would already be ahead of the final on this stream.
-	model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "the late final", IsFinal: true}
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case event, ok := <-session.Events():
-			if !ok {
-				return
-			}
-			if event.Type == EventTypeTurnReplaced {
-				t.Fatalf("the provider's confirmation raised %s for a cut already reported as %s",
-					EventTypeTurnReplaced, EventTypeBargeIn)
-			}
-			if event.Type == EventTypeBotSaid {
-				return
-			}
-		case <-deadline:
-			t.Fatal("the final after the provider's confirmation never arrived")
-		}
+	settle()
+	line, _ = botLine(transcripts, callID, words)
+	if line.Content["heard"] != "PARTIAL" || line.Content["playedMs"] != int32(600) {
+		t.Errorf("after the provider's confirmation the row reads %v, want PARTIAL 600", line.Content)
 	}
 }
 
@@ -400,28 +609,28 @@ func TestMuteTurnDoesNotEmitIntoTheDriveLoopsEventStream(t *testing.T) {
 
 // A keypress cut is reported before the provider is asked to cancel: the
 // confirmation can be handled while Interrupt is still in flight, and it must
-// not become a second replacement for the turn.
+// not replace the row's played part with NONE.
 func TestAKeypressCutReportedBeforeInterruptIsNotReplacedByItsConfirmation(t *testing.T) {
-	session, leg, model := startBridge(t, provider.QwenProfile())
-	leg.manual()
-	awaitBridgeEvent(t, session, EventTypeReady)
+	h, transcripts, callID := heardMarkCall(t, claimsFlow)
+	h.leg.manual()
+	const words = "the final after a keypress cut"
 
-	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(2000)}
-	leg.awaitQueued(t, 31)
-	leg.play(30)
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(2000)}
+	h.leg.awaitQueued(t, 31)
+	h.leg.play(30)
 
 	injected := make(chan struct{})
 	letInterruptReturn := make(chan struct{})
-	model.mu.Lock()
-	model.onInterrupt = func() {
-		model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonDTMF}
+	h.model.mu.Lock()
+	h.model.onInterrupt = func() {
+		h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonDTMF}
 		close(injected)
 		<-letInterruptReturn
 	}
-	model.mu.Unlock()
+	h.model.mu.Unlock()
 
-	leg.digits <- "1"
+	h.leg.digits <- "1"
 	select {
 	case <-injected:
 	case <-time.After(2 * time.Second):
@@ -430,24 +639,20 @@ func TestAKeypressCutReportedBeforeInterruptIsNotReplacedByItsConfirmation(t *te
 	// The confirmation is processed while Interrupt is still blocked. Its end
 	// of the turn is what proves it has been handled.
 	waitFor(t, "the provider confirmation during Interrupt", func() bool {
-		session.mu.Lock()
-		defer session.mu.Unlock()
-		return session.openTurns == 0
+		h.session.mu.Lock()
+		defer h.session.mu.Unlock()
+		return h.session.openTurns == 0
 	})
 	close(letInterruptReturn)
+	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: words, IsFinal: true}
 
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case event := <-session.Events():
-			if event.Type == EventTypeTurnReplaced {
-				t.Fatalf("the provider's confirmation became a second replacement: %+v", event)
-			}
-			if event.Type == EventTypeDigit {
-				return
-			}
-		case <-deadline:
-			t.Fatal("the keypress cut never reached the event stream")
-		}
+	line := awaitBotHeard(t, transcripts, callID, words, "PARTIAL")
+	if line.Content["playedMs"] != int32(600) {
+		t.Fatalf("playedMs = %v, want 600", line.Content["playedMs"])
+	}
+	settle()
+	line, _ = botLine(transcripts, callID, words)
+	if line.Content["heard"] != "PARTIAL" || line.Content["playedMs"] != int32(600) {
+		t.Errorf("after the provider's confirmation the row reads %v, want PARTIAL 600", line.Content)
 	}
 }

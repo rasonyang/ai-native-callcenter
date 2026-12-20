@@ -56,13 +56,6 @@ const (
 	// the turn first (Event.IsByProvider).
 	EventTypeBargeIn EventType = "BARGE_IN"
 
-	// EventTypeTurnReplaced is a bot turn cut without the caller taking the
-	// floor: the application stopped it to make room for a phase's line
-	// (SYSTEM), muted it because a closing line replaces it, or the provider
-	// confirmed a cut with nothing ever queued to play. The orchestrator marks
-	// the turn's transcript line with what the caller heard — nothing of it, or
-	// the milliseconds played (#579).
-	EventTypeTurnReplaced EventType = "TURN_REPLACED"
 	// EventTypeCallerSpeech is the provider reporting that the caller started
 	// to speak, whether or not the bot held the floor. A barge-in is reported
 	// only when there was something to cut, so this is the one signal that the
@@ -84,7 +77,7 @@ type Event struct {
 	Type EventType
 
 	// Turn numbers the model turn an event belongs to (TURN_DONE,
-	// PLAYBACK_DONE, TOOL_CALL and BOT_SAID; on a BARGE_IN or TURN_REPLACED, the
+	// PLAYBACK_DONE, TOOL_CALL and BOT_SAID; on a BARGE_IN, the
 	// turn that was cut; on a NO_INPUT, the last turn before the silence, zero
 	// before any). A consumer sequencing an action "after the line that is
 	// about to be spoken" compares turn numbers: the turn a tool call arrived
@@ -222,7 +215,7 @@ type Event struct {
 	isOpeningCallRefused bool
 	isOpeningDropped     bool
 
-	// isUnheard, on a final BOT_SAID, a BARGE_IN, a TURN_REPLACED and on a
+	// isUnheard, on a final BOT_SAID and on a
 	// TURN_DONE, says the caller heard none of the turn: no audible frame of it
 	// was played (unheard_turn.go, #754). The words stay in the transcript and
 	// are judged for nothing, and a tool batch closed at an unheard TURN_DONE
@@ -474,10 +467,6 @@ type Session struct {
 	// that arrives while another turn is open belongs to the older one: it is
 	// stale, and must not take the floor from the turn that replaced it.
 	openTurns int
-	// bargeReportedTurn is the latest turn whose cutIn already emitted its
-	// BARGE_IN. The provider's confirmation of the same cancel carries no new
-	// fact and must not be reported again as a replacement (#579).
-	bargeReportedTurn int
 	// isCutOff is true from a barge-in that flushed a response still being
 	// generated until the next turn starts: the provider goes on streaming the
 	// cancelled response for a moment (up to half a second on some engines),
@@ -618,27 +607,32 @@ type Session struct {
 	// txFrames is the owner of every frame accepted by the leg since the last
 	// flush, in queue order. The leg's one FIFO queue holds several turns and
 	// several lines of a turn; this is what lets a flush report each of them
-	// (#579). botItemLines names a provider output item's line ordinal in its
-	// turn; nextBotLine and fallbackBotLine assign ordinals where the protocol
-	// carries no item id. cutLineFrames snapshots, at a turn's first flush,
-	// which of its lines were already known, with or without audio.
-	txFrames          []txFrameMeta
-	txPlayed          map[botOutputLineKey]playbackLineStats
-	botItemLines      map[botOutputItemKey]int
-	nextBotLine       int
-	fallbackBotLine   int
-	lastAudioLine     int
-	frameLine         int
-	turnLinesSeen     map[int]map[int]bool
-	cutLineFrames     map[int]map[int]bool
-	endedTurn         int
-	unheardTurn       int
-	pendingFinals     []Event
-	prevTurn          int
-	prevTurnHadAudio  bool
-	turnTextHasDeltas bool
-	isTurnTextCut     bool
-	turnToolCalls     int
+	// (#579). botItemLines names a provider output item's turn and line, so a
+	// transcript delivered after another response began still resolves to the
+	// item's own audio. Where the protocol carries no item id the turn is one
+	// line for these marks: the wire exposes no line boundary. cutLineFrames
+	// snapshots, at a turn's first flush, which of its lines were already
+	// known, with or without audio.
+	txFrames      []txFrameMeta
+	txPlayed      map[botOutputLineKey]playbackLineStats
+	botItemLines  map[string]botOutputLineRef
+	nextBotLine   int
+	lastAudioLine botOutputLineRef
+	frameLine     botOutputLineRef
+	turnLinesSeen map[int]map[int]bool
+	cutLineFrames map[int]map[int]bool
+	// audioCompleteTurns is the turns whose response finished generating
+	// normally. Only their trailing silence can be told from speech a flush
+	// cut (#579); a response still open has no complete line yet.
+	audioCompleteTurns map[int]bool
+	endedTurn          int
+	unheardTurn        int
+	pendingFinals      []Event
+	prevTurn           int
+	prevTurnHadAudio   bool
+	turnTextHasDeltas  bool
+	isTurnTextCut      bool
+	turnToolCalls      int
 	// isOpeningCallHeld says the turn is the opening or its replay and its
 	// first tool call came before any audible frame of it was queued or sent:
 	// that call and every later one of the turn wait for the turn's end
@@ -769,31 +763,32 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		turns, _ = model.(provider.CallerTurnController)
 	}
 	return &Session{
-		leg:           leg,
-		model:         model,
-		quiet:         quiet,
-		turns:         turns,
-		log:           log,
-		providerName:  profile.Name,
-		cfg:           cfg,
-		uplink:        uplink,
-		uplinkSilence: uplinkSilenceFrame(input),
-		uplinkNow:     time.Now,
-		downlink:      downlink,
-		framer:        newFramer(law),
-		playBuffer:    make([]byte, 0, 8*media.FrameSamples),
-		txPlayed:      map[botOutputLineKey]playbackLineStats{},
-		botItemLines:  map[botOutputItemKey]int{},
-		turnLinesSeen: map[int]map[int]bool{},
-		cutLineFrames: map[int]map[int]bool{},
-		talk:          newToolTalkGate(profile.TranscriptLeadsAudio, output),
-		events:        make(chan Event, 128),
-		playbackDone:  make(chan playbackMarker, 8),
-		rearm:         make(chan struct{}, 1),
-		done:          make(chan struct{}),
-		pumpStop:      make(chan struct{}),
-		listenEnded:   make(chan struct{}),
-		graceEnded:    make(chan struct{}),
+		leg:                leg,
+		model:              model,
+		quiet:              quiet,
+		turns:              turns,
+		log:                log,
+		providerName:       profile.Name,
+		cfg:                cfg,
+		uplink:             uplink,
+		uplinkSilence:      uplinkSilenceFrame(input),
+		uplinkNow:          time.Now,
+		downlink:           downlink,
+		framer:             newFramer(law),
+		playBuffer:         make([]byte, 0, 8*media.FrameSamples),
+		txPlayed:           map[botOutputLineKey]playbackLineStats{},
+		botItemLines:       map[string]botOutputLineRef{},
+		turnLinesSeen:      map[int]map[int]bool{},
+		cutLineFrames:      map[int]map[int]bool{},
+		audioCompleteTurns: map[int]bool{},
+		talk:               newToolTalkGate(profile.TranscriptLeadsAudio, output),
+		events:             make(chan Event, 128),
+		playbackDone:       make(chan playbackMarker, 8),
+		rearm:              make(chan struct{}, 1),
+		done:               make(chan struct{}),
+		pumpStop:           make(chan struct{}),
+		listenEnded:        make(chan struct{}),
+		graceEnded:         make(chan struct{}),
 	}, nil
 }
 
@@ -1292,14 +1287,6 @@ func (s *Session) turnState() (turn int, isAside bool) {
 	return s.turnSeq, s.turnSeq != 0 && s.turnSeq == s.asideTurn
 }
 
-// hasReportedBargeIn reports whether cutIn already emitted the cut of this
-// turn, so the provider's later confirmation is not a second transcript mark.
-func (s *Session) hasReportedBargeIn(turn int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return turn != 0 && s.bargeReportedTurn == turn
-}
-
 //
 // Audio.
 //
@@ -1487,7 +1474,7 @@ func (s *Session) playAudio(audio []byte, itemID string) (isFinalDue bool) {
 
 // playChunkLocked plays one chunk of the turn's audio: the turn is speaking
 // from here on. The caller holds mu.
-func (s *Session) playChunkLocked(audio []byte, line int) {
+func (s *Session) playChunkLocked(audio []byte, line botOutputLineRef) {
 	s.talk.hasPlayed = true
 	s.lastAudioLine = line
 	if !s.isBotSpeaking {
@@ -1540,7 +1527,7 @@ func (s *Session) queueFrame(frame []byte) {
 	}
 	s.framesQueued++
 	s.txEpochQueued++
-	meta := txFrameMeta{turn: s.turnSeq, line: line, audible: isAudible}
+	meta := txFrameMeta{turn: line.turn, line: line.line, audible: isAudible}
 	// Reconcile before appending: the leg's queue is FIFO, so anything it
 	// still holds ahead of this new frame is at most pending-1 frames. When it
 	// is empty the new frame was taken straight away and already counts as
@@ -1738,27 +1725,12 @@ func (s *Session) handleModelEvent(event provider.Event) {
 			if isCurrent && event.InterruptedBy != provider.InterruptReasonSystem {
 				cut := Event{Type: EventTypeBargeIn, Text: string(event.InterruptedBy), Turn: turn,
 					Unplayed: unplayed, Played: time.Duration(playedMs) * time.Millisecond,
-					IsGenerating: true, IsByProvider: true, isUnheard: isUnheard}
+					IsGenerating: true, IsByProvider: true}
 				s.emit(cut)
 				if event.InterruptedBy == provider.InterruptReasonSpeech {
 					s.openCut(cut)
 				}
 			}
-		}
-		if isCurrent && !s.hasReportedBargeIn(turn) &&
-			(event.InterruptedBy == provider.InterruptReasonSystem || !hadQueued) {
-			// Not a barge-in — the caller did not take the floor (SYSTEM is
-			// this client making room for a line; nothing queued means
-			// nothing heard) — but the turn's transcript line still needs its
-			// heard mark: the CDR shows the fragment, and without a mark it
-			// reads as said (#579). A provider confirmation of a cut cutIn
-			// already reported carries no new fact: its flush is why nothing is
-			// queued now, not proof that nothing was played.
-			played := time.Duration(playedMs) * time.Millisecond
-			if !hadQueued {
-				played = -1
-			}
-			s.emit(Event{Type: EventTypeTurnReplaced, Turn: turn, Played: played, isUnheard: isUnheard})
 		}
 		if !hadQueued && isCurrent && event.InterruptedBy == provider.InterruptReasonSpeech {
 			// The opening cut before any of it was queued: nothing was heard
@@ -1822,9 +1794,12 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		// The turn rides along so the line can be judged with the tool calls
 		// of its own response (claimWatch).
 		turn, isAside := s.turnState()
-		botLine, isLineUnheard := s.botTranscriptLine(event.ItemID, event.IsFinal)
+		line, isLineUnheard := s.botTranscriptLine(event.ItemID, event.IsFinal)
+		if line.turn != 0 {
+			turn = line.turn
+		}
 		said := Event{Type: EventTypeBotSaid, Text: kept, IsFinal: event.IsFinal,
-			Turn: turn, BotLine: botLine, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn),
+			Turn: turn, BotLine: line.line, IsAside: isAside, isPhaseLine: s.isPhaseLineTurn(turn),
 			isLineUnheard: isLineUnheard}
 		// The final of a turn the tool-talk gate holds waits for its verdict:
 		// a dropped turn is muted before drive sees its words (tool_talk.go).
@@ -1934,17 +1909,16 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 		}
 	}
 
-	// Before the flush: it empties the queue this measures. The turn is marked
-	// as reported in the same critical section: a keypress runs here on its own
-	// goroutine, and the provider's confirmation may be handled as soon as
-	// model.Interrupt below lets the pump run (#579).
+	// Before the flush: it empties the queue this measures. Its transcript
+	// marks are posted before model.Interrupt below lets the pump run: a
+	// keypress runs here on its own goroutine, and the provider's confirmation
+	// may be handled as soon as Interrupt is in flight (#579).
 	unplayed := s.queuedPlayout()
 	s.mu.Lock()
 	flush := s.stopPlaybackLocked(true)
-	s.bargeReportedTurn = turn
 	s.mu.Unlock()
 	s.reportPlaybackMarks(flush.marks)
-	playedMs, hadQueued, audiblePlayed := flush.playedMs, flush.hadQueued, flush.audiblePlayed
+	playedMs, hadQueued := flush.playedMs, flush.hadQueued
 	if isGenerating {
 		// A response is still open on the provider's side and will go on
 		// sending audio until the cancel takes effect. With none open (speech
@@ -1993,7 +1967,7 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 		played = -1
 	}
 	cut := Event{Type: EventTypeBargeIn, Text: string(reason), Turn: turn,
-		Unplayed: unplayed, Played: played, IsGenerating: isGenerating, isUnheard: !audiblePlayed}
+		Unplayed: unplayed, Played: played, IsGenerating: isGenerating}
 	s.emit(cut)
 	if reason == provider.InterruptReasonSpeech {
 		s.openCut(cut)
@@ -2326,7 +2300,7 @@ func (s *Session) stopPlayback(endsTheTurn bool) playbackFlush {
 func (s *Session) stopPlaybackLocked(endsTheTurn bool) playbackFlush {
 	cleared := s.leg.ClearTx()
 	s.settleTurnPlayedAtFlushLocked(cleared)
-	flush := s.measureFlushLocked(cleared)
+	flush := s.measureFlushLocked(cleared, endsTheTurn)
 	// The conversation events and the provider trim keep the turn-level
 	// accounting they have always used: frames handed to the leg for the
 	// current turn, less what this flush removed. The line/turn ownership in
@@ -2390,7 +2364,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	s.framesQueued = 0
-	s.nextBotLine, s.fallbackBotLine, s.lastAudioLine = 0, 0, 0
+	s.nextBotLine, s.lastAudioLine = 0, botOutputLineRef{}
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
 	s.isTurnPlayed, s.turnAudibleSeq = false, 0
 	s.turnSeq++
@@ -2775,8 +2749,17 @@ func (s *Session) endResponse(isAbandoned bool) {
 func (s *Session) finishTurn(isAbandoned bool) (marker playbackMarker, phaseLineText string, toolCalls int) {
 	s.mu.Lock()
 	// The tail of the last sentence is worth padding out rather than losing.
-	s.frameLine = max(s.lastAudioLine, 1)
+	s.frameLine = s.lastAudioLine
+	if s.frameLine.turn == 0 {
+		s.frameLine = botOutputLineRef{turn: s.turnSeq, line: 1}
+	}
 	s.framer.flush(s.queueFrame)
+	if !isAbandoned {
+		if s.audioCompleteTurns == nil {
+			s.audioCompleteTurns = map[int]bool{}
+		}
+		s.audioCompleteTurns[s.turnSeq] = true
+	}
 	s.isBotSpeaking = false
 	s.isResponding = false
 	s.openTurns = max(s.openTurns-1, 0)

@@ -993,12 +993,6 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					runtime.OnToolReplyNotComing()
 				}
 
-			case EventTypeTurnReplaced:
-				// The flush that replaced the turn has already reported every line it
-				// cut (Config.OnPlaybackMarks). The event is for the conversation,
-				// not another turn-wide transcript mark: one turn can hold several
-				// lines, and the line it cut is not always the first (#579).
-
 			case EventTypeBargeIn:
 				o.onPhaseLineCallerActed(actions, log)
 				bargedTurn = event.Turn

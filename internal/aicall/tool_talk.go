@@ -309,12 +309,12 @@ func appendToolTalkNorm(dst []byte, text string) []byte {
 	return dst
 }
 
-// heldAudio is one provider chunk the gate is holding, with the bot line its
-// output item belongs to. The line survives the hold: release can happen
-// after a later transcript has moved the fallback ordinal on (#579).
+// heldAudio is one provider chunk the gate is holding, with the turn and bot
+// line its output item belongs to. They survive the hold: release can happen
+// after another response has begun (#579).
 type heldAudio struct {
 	audio []byte
-	line  int
+	line  botOutputLineRef
 }
 
 // toolTalkGate is the session's tool-talk state, guarded by Session.mu.
@@ -512,7 +512,7 @@ func (g *toolTalkGate) isWordsOpen() bool {
 // chunk arrives: past it the held audio is released and this chunk plays. A
 // turn whose words began with the phase preamble keeps nothing: the chunk is
 // dropped, and the turn with it at its end. The caller holds mu.
-func (s *Session) holdToolTalkLocked(audio []byte, line int) bool {
+func (s *Session) holdToolTalkLocked(audio []byte, line botOutputLineRef) bool {
 	g := &s.talk
 	if !g.isHolding || g.isSettled || g.isUnjudged {
 		return false
