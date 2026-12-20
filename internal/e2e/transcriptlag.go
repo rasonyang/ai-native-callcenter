@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +65,9 @@ type TranscriptLagReport struct {
 // delays the caller's completed transcription 500 ms past the tool call that
 // reacted to the words, then judges the stored transcript.
 func RunTranscriptLag(ctx context.Context, cfg TranscriptLagConfig) (*TranscriptLagReport, error) {
+	if err := os.MkdirAll(cfg.OutDir, 0o755); err != nil {
+		return nil, err
+	}
 	rep := &TranscriptLagReport{Script: transcriptLagScript}
 	col := &collector{}
 	c := &httpc{base: cfg.API, client: newClient()}
@@ -118,7 +122,9 @@ func RunTranscriptLag(ctx context.Context, cfg TranscriptLagConfig) (*Transcript
 	assessTranscriptLag(col, page.Items)
 	rep.Checks, rep.Failures = col.checks, col.failures
 	rep.Passed = len(rep.Failures) == 0
-	_ = writeJSON(filepath.Join(cfg.OutDir, "report.json"), rep)
+	if err := writeJSON(filepath.Join(cfg.OutDir, "report.json"), rep); err != nil {
+		return rep, err
+	}
 	if rep.Passed {
 		return rep, nil
 	}
