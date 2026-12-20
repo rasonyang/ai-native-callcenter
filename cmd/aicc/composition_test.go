@@ -613,6 +613,7 @@ func TestEveryBotDependencyIsPlumbed(t *testing.T) {
 		phonenum.FormNational,
 		ratemeter.New(nil, ratemeter.Config{}),
 		func(uuid.UUID) {},
+		time.UTC,
 	)
 
 	// The greeting gate is exempt only when unset, which is a real setting
@@ -678,7 +679,7 @@ func TestBotConfigCarriesTheGreetingMediaWait(t *testing.T) {
 			}
 			got := botConfig(botUAS(cfg, nil), nil, nil, nil, nil, nil, nil, provider.Profile{},
 				nil, nil, nil, nil, nil, cfg.IsBotGreetingGated, cfg.BotGreetingMediaWait, cfg.BotNoInputTimeout,
-				cfg.BotMaxCallDuration, cfg.BotSilenceLimit, cfg.BotEchoDumpDir, cfg.IsBotEchoSuppressionEnabled, cfg.DefaultCountryCode, cfg.OutboundDialForm, nil, nil)
+				cfg.BotMaxCallDuration, cfg.BotSilenceLimit, cfg.BotEchoDumpDir, cfg.IsBotEchoSuppressionEnabled, cfg.DefaultCountryCode, cfg.OutboundDialForm, nil, nil, cfg.Location())
 			if got.IsGreetingGated != tc.wantGated || got.GreetingMediaWait != tc.wantWait {
 				t.Errorf("orchestrator gate = %v, %s, want %v, %s",
 					got.IsGreetingGated, got.GreetingMediaWait, tc.wantGated, tc.wantWait)
@@ -712,7 +713,7 @@ func TestBotConfigCarriesTheNoInputTimeout(t *testing.T) {
 			}
 			got := botConfig(botUAS(cfg, nil), nil, nil, nil, nil, nil, nil, provider.Profile{},
 				nil, nil, nil, nil, nil, cfg.IsBotGreetingGated, cfg.BotGreetingMediaWait, cfg.BotNoInputTimeout,
-				cfg.BotMaxCallDuration, cfg.BotSilenceLimit, cfg.BotEchoDumpDir, cfg.IsBotEchoSuppressionEnabled, cfg.DefaultCountryCode, cfg.OutboundDialForm, nil, nil)
+				cfg.BotMaxCallDuration, cfg.BotSilenceLimit, cfg.BotEchoDumpDir, cfg.IsBotEchoSuppressionEnabled, cfg.DefaultCountryCode, cfg.OutboundDialForm, nil, nil, cfg.Location())
 			if got.NoInput != tc.want {
 				t.Errorf("orchestrator NoInput = %s, want %s", got.NoInput, tc.want)
 			}
@@ -747,7 +748,7 @@ func TestBotConfigCarriesTheMaxCallDuration(t *testing.T) {
 			got := botConfig(botUAS(cfg, nil), nil, nil, nil, nil, nil, nil, provider.Profile{},
 				nil, nil, nil, nil, nil, cfg.IsBotGreetingGated, cfg.BotGreetingMediaWait, cfg.BotNoInputTimeout,
 				cfg.BotMaxCallDuration, cfg.BotSilenceLimit, cfg.BotEchoDumpDir, cfg.IsBotEchoSuppressionEnabled, cfg.DefaultCountryCode,
-				cfg.OutboundDialForm, nil, nil)
+				cfg.OutboundDialForm, nil, nil, cfg.Location())
 			if got.MaxCallDuration != tc.want {
 				t.Errorf("orchestrator MaxCallDuration = %s, want %s", got.MaxCallDuration, tc.want)
 			}

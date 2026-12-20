@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"testing"
 	"time"
@@ -247,4 +248,60 @@ func TestSecureSearchAnswersAfterTheRequestedDelay(t *testing.T) {
 	if took, err := call(ctx, 15000); err == nil || took > 5*time.Second {
 		t.Errorf("a caller that gave up after 100 ms waited %s (error %v)", took, err)
 	}
+}
+
+// slotText carries the weekday of the date it names, and the appointment
+// endpoints return that slot for both the offered and the booked one. The
+// bill's relative due date stays relative.
+func TestSlotsCarryTheirWeekday(t *testing.T) {
+	t.Parallel()
+	slotRE := regexp.MustCompile(`^(\d{1,2})月(\d{1,2})日（星期([一二三四五六日天])）`)
+	weekdayValue := map[string]string{"日": "0", "天": "0", "一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6"}
+	check := func(text string) {
+		t.Helper()
+		m := slotRE.FindStringSubmatch(text)
+		if m == nil {
+			t.Errorf("slot %q names no date and weekday", text)
+			return
+		}
+		month, _ := strconv.Atoi(m[1])
+		day, _ := strconv.Atoi(m[2])
+		now := time.Now()
+		var matched time.Time
+		for _, year := range []int{now.Year() - 1, now.Year(), now.Year() + 1} {
+			cand := time.Date(year, time.Month(month), day, 12, 0, 0, 0, time.Local)
+			if cand.Month() != time.Month(month) || cand.Day() != day {
+				continue
+			}
+			if matched.IsZero() || absDuration(cand.Sub(now)) < absDuration(matched.Sub(now)) {
+				matched = cand
+			}
+		}
+		if matched.IsZero() {
+			t.Errorf("slot %q has no valid date", text)
+			return
+		}
+		if strconv.Itoa(int(matched.Weekday())) != weekdayValue[m[3]] {
+			t.Errorf("slot %q says weekday %s, but that date is %s", text, m[3], matched.Weekday())
+		}
+	}
+	check(slotText(1))
+	check(slotText(2))
+	h := New(nil)
+	_, _, slots := post(t, h, "/api/appt/slots", map[string]any{})
+	check(str(slots["slot1"]))
+	check(str(slots["slot2"]))
+	_, _, booked := post(t, h, "/api/appt/book", map[string]any{"phone": "13600009999", "date_choice": 1, "item": "x", "address": "y"})
+	check(str(booked["slot"]))
+	_, _, bill := post(t, h, "/api/bill/overdue", map[string]any{"phone": "92223333"})
+	if bill["due_date"] != "上月28日" {
+		t.Errorf("bill due_date = %v, want the relative 上月28日", bill["due_date"])
+	}
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
