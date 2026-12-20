@@ -2993,7 +2993,7 @@ export interface components {
             occurredAt: string;
             speaker: components["schemas"]["Speaker"];
             kind: components["schemas"]["TranscriptKind"];
-            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a later-stored one also carries isTranscribedLate true. */
+            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true. */
             content: {
                 [key: string]: unknown;
             };
