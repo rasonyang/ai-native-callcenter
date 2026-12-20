@@ -217,20 +217,19 @@ func (c *Conversation) FrameSent(at time.Time) {
 
 // Turns answers with the record of every turn that started, in order.
 func (c *Conversation) Turns() []TurnRecord {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := []TurnRecord{}
-	for i := range c.turns {
-		if !c.turns[i].fired {
-			continue
-		}
-		out = append(out, copyTurnRecord(c.turns[i].record))
-	}
-	return out
+	_, turns := c.Snapshot()
+	return turns
 }
 
 // Heard answers with a snapshot of the received audio's measurement.
 func (c *Conversation) Heard() Downlink {
+	heard, _ := c.Snapshot()
+	return heard
+}
+
+// Snapshot answers with the heard audio and the turn records from one reading
+// of the conversation's state.
+func (c *Conversation) Snapshot() (Downlink, []TurnRecord) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := c.heard
@@ -240,7 +239,14 @@ func (c *Conversation) Heard() Downlink {
 		v := *c.heard.FirstAudioAfterAnswerMs
 		out.FirstAudioAfterAnswerMs = &v
 	}
-	return out
+	turns := []TurnRecord{}
+	for i := range c.turns {
+		if !c.turns[i].fired {
+			continue
+		}
+		turns = append(turns, copyTurnRecord(c.turns[i].record))
+	}
+	return out, turns
 }
 
 func copyTurnRecord(r TurnRecord) TurnRecord {
