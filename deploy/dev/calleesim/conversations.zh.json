@@ -1,0 +1,56 @@
+{
+  "numbers": {
+    "18688886670": [{
+      "provisionals": [{"status": 180, "atMs": 100}],
+      "finalAfterMs": 300,
+      "byeAfterMs": 90000,
+      "uplink": {"kind": "TURNS", "turns": [
+        {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 1500, "text": "喂，你好", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_QUIET", "afterMs": 2000, "text": "不需要，谢谢。", "language": "zh", "voice": "Cherry"}
+      ]}
+    }],
+    "18688886671": [{
+      "provisionals": [{"status": 180, "atMs": 100}],
+      "finalAfterMs": 300,
+      "byeAfterMs": 90000,
+      "uplink": {"kind": "TURNS", "turns": [
+        {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_QUIET", "afterMs": 1200, "text": "方便，你说。", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 300, "text": "好的", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 300, "text": "好的", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 300, "text": "好的", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 300, "text": "好的", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 300, "text": "好的", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_QUIET", "afterMs": 3000, "text": "好的，再见。", "language": "zh", "voice": "Cherry"}
+      ]}
+    }],
+    "18688886672": [{
+      "provisionals": [{"status": 180, "atMs": 100}],
+      "finalAfterMs": 300,
+      "byeAfterMs": 150000,
+      "uplink": {"kind": "TURNS", "turns": [
+        {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"}
+      ]}
+    }],
+    "18688886673": [{
+      "provisionals": [{"status": 180, "atMs": 100}],
+      "finalAfterMs": 300,
+      "byeAfterMs": 90000,
+      "uplink": {"kind": "TURNS", "turns": [
+        {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_QUIET", "afterMs": 1200, "text": "不需要，谢谢。", "language": "zh", "voice": "Cherry"},
+        {"when": "BOT_SPEAKING", "afterMs": 3000, "text": "好的，再见。", "language": "zh", "voice": "Cherry"}
+      ]}
+    }],
+    "18688886674": [{
+      "provisionals": [{"status": 180, "atMs": 100}],
+      "finalAfterMs": 300,
+      "byeAfterMs": 90000,
+      "uplink": {"kind": "TURNS", "frequencyHz": 1000, "turns": [
+        {"when": "ELAPSED", "afterMs": 500, "text": "您好，您拨打的用户暂时无法接听，请在提示音后留言。", "language": "zh", "voice": "Ethan"},
+        {"when": "ELAPSED", "afterMs": 300, "toneMs": 500}
+      ]}
+    }]
+  }
+}
