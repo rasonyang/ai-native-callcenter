@@ -18,6 +18,7 @@ package transcript
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,10 @@ type Line struct {
 	Source      string
 	Provider    string
 	UtteranceID string
+	// Turn is the model turn a bot line belongs to, zero for any other line. It
+	// travels in the row's content, because utteranceID is the line's own
+	// identity and one turn can produce several lines (#579).
+	Turn int
 	// IsFinal false means a guess that will be contradicted within a second:
 	// it reaches the stream but never the ledger, and never takes a seq.
 	IsFinal bool
@@ -65,13 +70,15 @@ func (l Line) content() map[string]any {
 	return map[string]any{"text": l.Text}
 }
 
-// Mark says how much of a stored bot line the caller heard, learned only
+// Mark says how much of a bot turn's line the caller heard, learned only
 // after the line was written: a turn the caller cut partway through reports
-// the milliseconds played, and a turn replaced or cut before anything of it
-// reached the leg reports none. Turn is the line's UtteranceID; a mark for a
-// turn other than the last bot line stored is ignored (#579).
+// the milliseconds played, and a turn replaced or cut before anything audible
+// of it reached the leg reports none. A mark that arrives before its line is
+// held until the line is stored; the first mark for a turn is the one that
+// stands, so a provider's stale confirmation cannot replace the cut the session
+// already reported (#579).
 type Mark struct {
-	Turn     string
+	Turn     int
 	PlayedMs int
 }
 
@@ -103,11 +110,14 @@ type Actor struct {
 	// seq is owned by the actor goroutine alone. No lock, by construction.
 	seq int
 
-	// lastBotSeq and lastBotTurn name the last bot line stored, so a Mark can
+	// botSeqByTurn names the latest stored bot line of each turn, so a Mark can
 	// find it: a cut or a replaced turn learns how much the caller heard only
-	// after the line has landed. Owned by the actor goroutine, like seq.
-	lastBotSeq  int
-	lastBotTurn string
+	// after the line has landed. pendingMarks holds marks whose line has not
+	// landed yet, and markedTurns the turns whose mark is final. Owned by the
+	// actor goroutine, like seq.
+	botSeqByTurn map[int]int
+	pendingMarks map[int]Mark
+	markedTurns  map[int]bool
 
 	// state is the last transcription state published for this call. Held here
 	// because this is the only thing that publishes one, so a reader asking
@@ -259,27 +269,45 @@ func (a *Actor) dispatch(msg any) {
 	}
 }
 
-// markHeard folds into the last stored bot line's content how much of it the
-// caller heard — content.heard NONE or PARTIAL, with playedMs for PARTIAL. A
-// mark names its turn: a line already written can only belong to the turn the
-// cut reports. The stored row is updated in place; the stream is not told
-// twice — the CDR, which the mark exists for, reads the row.
+// heardPatch is the content a mark writes: heard NONE, or PARTIAL with
+// playedMs. Zero played is none of the turn, not a zero-length partial.
+func heardPatch(played int) map[string]any {
+	patch := map[string]any{"heard": "NONE"}
+	if played > 0 {
+		patch["heard"] = "PARTIAL"
+		patch["playedMs"] = int32(played)
+	}
+	return patch
+}
+
+// markHeard folds into the stored line of a bot turn how much of it the caller
+// heard — content.heard NONE or PARTIAL, with playedMs for PARTIAL. A mark
+// whose line is not stored yet waits for it. The stored row is updated in
+// place; the stream is not told twice — the CDR, which the mark exists for,
+// reads the row.
 func (a *Actor) markHeard(mark Mark) {
-	if a.store == nil || a.lastBotTurn == "" || mark.Turn != a.lastBotTurn {
+	if a.store == nil || mark.Turn == 0 || a.markedTurns[mark.Turn] {
 		return
 	}
-	heard := "NONE"
+	seq, ok := a.botSeqByTurn[mark.Turn]
+	if !ok {
+		if _, pending := a.pendingMarks[mark.Turn]; !pending {
+			a.pendingMarks[mark.Turn] = mark
+		}
+		return
+	}
+	a.markedTurns[mark.Turn] = true
+	patch := heardPatch(mark.PlayedMs)
+	heard := patch["heard"].(string)
 	var playedMs *int32
-	if mark.PlayedMs > 0 {
-		heard = "PARTIAL"
-		ms := int32(mark.PlayedMs)
+	if ms, ok := patch["playedMs"].(int32); ok {
 		playedMs = &ms
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := a.store.MarkTranscriptHeard(ctx, a.callID, a.lastBotSeq, heard, playedMs); err != nil {
+	if err := a.store.MarkTranscriptHeard(ctx, a.callID, seq, heard, playedMs); err != nil {
 		a.log.Error("could not mark a transcript line's heard",
-			"callId", a.callID, "seq", a.lastBotSeq, "error", err)
+			"callId", a.callID, "seq", seq, "error", err)
 	}
 }
 
@@ -303,6 +331,23 @@ func (a *Actor) handle(line Line) {
 		return
 	}
 
+	content := line.content()
+	if line.Turn != 0 {
+		content = maps.Clone(content)
+		content["turn"] = line.Turn
+		if _, alreadyMarked := content["heard"]; alreadyMarked {
+			// A final the session already judged unheard carries its mark with
+			// it; a stale cut report that arrived first is not allowed to
+			// contradict that judgement.
+			a.markedTurns[line.Turn] = true
+			delete(a.pendingMarks, line.Turn)
+		} else if mark, pending := a.pendingMarks[line.Turn]; pending && !a.markedTurns[line.Turn] {
+			maps.Copy(content, heardPatch(mark.PlayedMs))
+			a.markedTurns[line.Turn] = true
+			delete(a.pendingMarks, line.Turn)
+		}
+	}
+
 	a.seq++
 	seq := a.seq
 	offset := 0
@@ -319,7 +364,7 @@ func (a *Actor) handle(line Line) {
 		OccurredAt:  now,
 		Speaker:     line.Speaker,
 		Kind:        line.Kind,
-		Content:     line.content(),
+		Content:     content,
 		PartyID:     line.PartyID,
 		AgentID:     line.AgentID,
 		OffsetMs:    offset,
@@ -339,8 +384,8 @@ func (a *Actor) handle(line Line) {
 		cancel()
 	}
 	a.publish(events.TypeCallTranscript, a.payload(line, seq, now, true))
-	if line.Speaker == store.SpeakerBot && line.Kind == store.TranscriptKindText {
-		a.lastBotSeq, a.lastBotTurn = seq, line.UtteranceID
+	if line.Speaker == store.SpeakerBot && line.Kind == store.TranscriptKindText && line.Turn != 0 {
+		a.botSeqByTurn[line.Turn] = seq
 	}
 }
 
@@ -415,15 +460,18 @@ func (r *Registry) For(callID uuid.UUID, callType events.CallType, answeredAt ti
 		return a
 	}
 	a := &Actor{
-		callID:     callID,
-		callType:   callType,
-		answeredAt: answeredAt,
-		store:      r.store,
-		pub:        r.pub,
-		log:        r.log,
-		in:         make(chan any, mailboxDepth),
-		quit:       make(chan struct{}),
-		done:       make(chan struct{}),
+		callID:       callID,
+		callType:     callType,
+		answeredAt:   answeredAt,
+		store:        r.store,
+		pub:          r.pub,
+		log:          r.log,
+		in:           make(chan any, mailboxDepth),
+		quit:         make(chan struct{}),
+		done:         make(chan struct{}),
+		botSeqByTurn: map[int]int{},
+		pendingMarks: map[int]Mark{},
+		markedTurns:  map[int]bool{},
 	}
 	go a.run()
 	r.actors[callID] = a

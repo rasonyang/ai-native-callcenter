@@ -40,6 +40,7 @@ func (f *fakeStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, seq int,
 	for i := range f.lines {
 		if f.lines[i].Seq == seq {
 			f.lines[i].Content["heard"] = heard
+			delete(f.lines[i].Content, "playedMs")
 			if playedMs != nil {
 				f.lines[i].Content["playedMs"] = *playedMs
 			}
@@ -319,12 +320,12 @@ func TestACutTurnIsMarkedWithWhatTheCallerHeard(t *testing.T) {
 	actor, st, _, flush := newFixture(t)
 
 	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
-		Text: "the line the model wrote", IsFinal: true, UtteranceID: "7"})
-	actor.PostMark(Mark{Turn: "7", PlayedMs: 420})
-	actor.PostMark(Mark{Turn: "other-turn", PlayedMs: -1})
+		Text: "the line the model wrote", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7})
+	actor.PostMark(Mark{Turn: 7, PlayedMs: 420})
+	actor.PostMark(Mark{Turn: 99, PlayedMs: -1})
 	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
-		Text: "a fragment nobody heard", IsFinal: true, UtteranceID: "8"})
-	actor.PostMark(Mark{Turn: "8", PlayedMs: -1})
+		Text: "a fragment nobody heard", IsFinal: true, UtteranceID: "bot-8-1", Turn: 8})
+	actor.PostMark(Mark{Turn: 8, PlayedMs: -1})
 	flush()
 
 	lines := st.all()
@@ -336,5 +337,50 @@ func TestACutTurnIsMarkedWithWhatTheCallerHeard(t *testing.T) {
 	}
 	if lines[1].Content["heard"] != "NONE" {
 		t.Errorf("unheard turn stored content %v, want heard=NONE", lines[1].Content)
+	}
+}
+
+// A cut can be reported before the turn's final transcript. The mark waits for
+// that turn's line instead of dropping, and a later contradictory mark for the
+// same turn does not replace it.
+func TestAMarkWaitsForItsTurnsLine(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.PostMark(Mark{Turn: 7, PlayedMs: 210})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the final that landed after its cut", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7})
+	actor.PostMark(Mark{Turn: 7, PlayedMs: -1})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 1 {
+		t.Fatalf("stored %d lines, want 1", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(210) {
+		t.Errorf("late line stored content %v, want heard=PARTIAL playedMs=210", lines[0].Content)
+	}
+}
+
+// A final already judged unheard by the session carries NONE into the row,
+// without waiting for a cut event that a stale cancellation never raises.
+func TestAnUnheardFinalIsStoredWithItsMark(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "nobody heard this", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7,
+		Content: map[string]any{"text": "nobody heard this", "heard": "NONE"}})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 1 {
+		t.Fatalf("stored %d lines, want 1", len(lines))
+	}
+	if lines[0].Content["heard"] != "NONE" || lines[0].Content["turn"] != 7 {
+		t.Errorf("unheard final stored content %v, want heard=NONE turn=7", lines[0].Content)
+	}
+	if _, ok := lines[0].Content["playedMs"]; ok {
+		t.Errorf("unheard final stored content %v, want no playedMs", lines[0].Content)
 	}
 }

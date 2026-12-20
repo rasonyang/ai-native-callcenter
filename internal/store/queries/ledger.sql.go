@@ -1943,7 +1943,7 @@ func (q *Queries) UpdateCDRHasRecording(ctx context.Context, callID uuid.UUID) e
 }
 
 const updateTranscriptLineContent = `-- name: UpdateTranscriptLineContent :exec
-UPDATE transcripts SET content = content || CAST($3 AS jsonb)
+UPDATE transcripts SET content = (content - 'playedMs') || CAST($3 AS jsonb)
 WHERE call_id = $1 AND seq = $2
 `
 

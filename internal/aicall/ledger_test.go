@@ -76,6 +76,7 @@ func newFakeTranscripts() *fakeTranscripts {
 func (f *fakeTranscripts) InsertTranscriptLine(_ context.Context, callID uuid.UUID, line store.TranscriptLine) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	line.Content = maps.Clone(line.Content)
 	f.lines[callID] = append(f.lines[callID], line)
 	return nil
 }
@@ -86,6 +87,7 @@ func (f *fakeTranscripts) MarkTranscriptHeard(_ context.Context, callID uuid.UUI
 	for i := range f.lines[callID] {
 		if f.lines[callID][i].Seq == seq {
 			f.lines[callID][i].Content["heard"] = heard
+			delete(f.lines[callID][i].Content, "playedMs")
 			if playedMs != nil {
 				f.lines[callID][i].Content["playedMs"] = *playedMs
 			}
@@ -97,7 +99,11 @@ func (f *fakeTranscripts) MarkTranscriptHeard(_ context.Context, callID uuid.UUI
 func (f *fakeTranscripts) get(callID uuid.UUID) []store.TranscriptLine {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]store.TranscriptLine(nil), f.lines[callID]...)
+	lines := append([]store.TranscriptLine(nil), f.lines[callID]...)
+	for i := range lines {
+		lines[i].Content = maps.Clone(lines[i].Content)
+	}
+	return lines
 }
 
 // recorderWithTranscript builds a recorder over a real actor, so tests exercise
@@ -790,16 +796,17 @@ func TestABotLineCarriesWhatTheCallerHeard(t *testing.T) {
 	callID := uuid.Must(uuid.NewV7())
 	recorder, transcripts, flush := recorderWithTranscript(t, callID, time.Now().Add(-30*time.Second))
 
-	recorder.sayBot(3, "前半句还没有说完")
-	recorder.markBotHeard(3, 420*time.Millisecond)
-	recorder.sayBot(4, "the fragment a phase's line replaced")
-	recorder.markBotHeard(4, -1)
-	recorder.sayBot(5, "the line said whole")
+	recorder.sayBot(3, "前半句还没有说完", false)
+	recorder.markBotHeard(3, 420*time.Millisecond, false)
+	recorder.sayBot(4, "the fragment a phase's line replaced", false)
+	recorder.markBotHeard(4, -1, false)
+	recorder.sayBot(5, "the line said whole", false)
+	recorder.sayBot(5, "a second final of the same turn", false)
 	flush()
 
 	lines := transcripts.get(callID)
-	if len(lines) != 3 {
-		t.Fatalf("transcript holds %d lines, want 3", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("transcript holds %d lines, want 4", len(lines))
 	}
 	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(420) {
 		t.Errorf("the cut line reads %v, want heard=PARTIAL playedMs=420", lines[0].Content)
@@ -809,5 +816,11 @@ func TestABotLineCarriesWhatTheCallerHeard(t *testing.T) {
 	}
 	if _, ok := lines[2].Content["heard"]; ok {
 		t.Errorf("the untouched line reads %v, want no heard mark", lines[2].Content)
+	}
+	if lines[2].UtteranceID == lines[3].UtteranceID {
+		t.Errorf("two lines of one turn share utterance id %q", lines[2].UtteranceID)
+	}
+	if lines[2].Content["turn"] != 5 || lines[3].Content["turn"] != 5 {
+		t.Errorf("same-turn lines read turns %v and %v, want 5", lines[2].Content["turn"], lines[3].Content["turn"])
 	}
 }

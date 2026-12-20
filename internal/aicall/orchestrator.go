@@ -828,7 +828,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						"turn", event.Turn, "text", event.Text)
 				}
 				if event.IsFinal && !isMuted {
-					recorder.sayBot(event.Turn, event.Text)
+					recorder.sayBot(event.Turn, event.Text, event.isUnheard)
 					// A turn the provider cancelled before any of its audio
 					// reached the leg (#754): the row stays (what the model
 					// wrote), and the words are judged for nothing: no claim,
@@ -984,12 +984,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 
 			case EventTypeTurnReplaced:
-				recorder.markBotHeard(event.Turn, event.Played)
+				recorder.markBotHeard(event.Turn, event.Played, event.isUnheard)
 
 			case EventTypeBargeIn:
 				o.onPhaseLineCallerActed(actions, log)
 				bargedTurn = event.Turn
-				recorder.markBotHeard(event.Turn, event.Played)
+				recorder.markBotHeard(event.Turn, event.Played, event.isUnheard)
 				actions.onBargeIn(event)
 				claims.onBargeIn(event.Turn)
 				fw.due = nil

@@ -212,3 +212,69 @@ func TestTranscriptBackwardAndLatestPaging(t *testing.T) {
 		assertRange(t, tail, 0, 0)
 	})
 }
+
+// A heard mark is a jsonb patch, not a second row: PARTIAL carries playedMs,
+// and a later NONE never leaves that stale key behind. Two bot lines can carry
+// one turn when their utterance ids are line-unique. Needs AICC_TEST_DATABASE_URL.
+func TestMarkTranscriptHeardAndTwoBotLinesOfOneTurn(t *testing.T) {
+	ledger, _, _ := workspaceStore(t)
+	ctx := context.Background()
+	callID := uuid.Must(uuid.NewV7())
+	origin := time.Date(2026, time.May, 1, 9, 0, 0, 0, time.UTC)
+	insert := func(seq int, utteranceID, text string) {
+		t.Helper()
+		if err := ledger.InsertTranscriptLine(ctx, callID, TranscriptLine{
+			Seq: seq, OccurredAt: origin.Add(time.Duration(seq) * time.Second),
+			Speaker: SpeakerBot, Kind: TranscriptKindText,
+			Content:     map[string]any{"text": text, "turn": 7},
+			OffsetMs:    seq * 1000,
+			Source:      TranscriptSourceModel,
+			UtteranceID: utteranceID,
+		}); err != nil {
+			t.Fatalf("InsertTranscriptLine(%d): %v", seq, err)
+		}
+	}
+	insert(1, "bot-7-1", "the first final")
+	insert(2, "bot-7-2", "the second final")
+
+	lines, err := ledger.ListTranscript(ctx, callID)
+	if err != nil {
+		t.Fatalf("ListTranscript: %v", err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("stored %d bot lines of one turn, want 2", len(lines))
+	}
+	if lines[0].Content["turn"] != lines[1].Content["turn"] {
+		t.Errorf("the two lines' turns read %v and %v, want the same",
+			lines[0].Content["turn"], lines[1].Content["turn"])
+	}
+
+	played := int32(420)
+	if err := ledger.MarkTranscriptHeard(ctx, callID, 1, "PARTIAL", &played); err != nil {
+		t.Fatalf("MarkTranscriptHeard(PARTIAL): %v", err)
+	}
+	lines, err = ledger.ListTranscript(ctx, callID)
+	if err != nil {
+		t.Fatalf("ListTranscript: %v", err)
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != float64(420) {
+		t.Errorf("PARTIAL row reads %v, want heard=PARTIAL playedMs=420", lines[0].Content)
+	}
+	if _, ok := lines[1].Content["heard"]; ok {
+		t.Errorf("the turn's second line reads %v, want no mark from the first line's", lines[1].Content)
+	}
+
+	if err := ledger.MarkTranscriptHeard(ctx, callID, 1, "NONE", nil); err != nil {
+		t.Fatalf("MarkTranscriptHeard(NONE): %v", err)
+	}
+	lines, err = ledger.ListTranscript(ctx, callID)
+	if err != nil {
+		t.Fatalf("ListTranscript: %v", err)
+	}
+	if lines[0].Content["heard"] != "NONE" {
+		t.Errorf("NONE row reads %v, want heard=NONE", lines[0].Content)
+	}
+	if _, ok := lines[0].Content["playedMs"]; ok {
+		t.Errorf("NONE row reads %v, want the stale playedMs removed", lines[0].Content)
+	}
+}
