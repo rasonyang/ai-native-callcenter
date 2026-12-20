@@ -24,6 +24,20 @@ and `AICC_POSTCALL_TRANSCRIBE_*` settings; `.env.example` is their registry and
 their comments say what each one does. There is no partials switch: partials go
 to the stream and never to the database, always.
 
+## What the caller heard
+
+A bot line's `content.heard` records a cut the session measured: `NONE` when no
+audible frame of that line reached the caller, `PARTIAL` with `playedMs` when
+the flush cut it mid-play. One turn can hold several final lines, and one call
+can hold several bot sessions whose turn numbers start over; the mark belongs
+to the line, not merely the turn number. The mark lands on the stored row after
+the fact (the cut is learned later); the live stream is not told twice.
+
+A line with neither `heard` nor `playedMs` is **not** a promise that the caller
+heard it whole. It means only that no cut of it was recorded: the caller can
+hang up while a line is playing, ending the leg before its queue is measured,
+and rows written before this contract existed carry no mark either.
+
 ## The module guard (the old §B.5 — `freeswitch/docker-entrypoint.sh` refers here)
 
 The guarantee is deliberately **not** "the module is in the image" — that is a
@@ -47,5 +61,3 @@ module must **declare** libspeexdsp. Undefined `speex_resampler_*` symbols are
 normal for a dynamically linked module and resolve at load, so a build that never
 linked the library looks fine (`module_exists` true, attach returning `+OK`) and
 then forwards frames at the wrong rate under the right label.
-
-A bot line's `content.heard` says what of it the caller heard: `NONE` for a turn replaced by a phase's line or cut before anything reached the leg, `PARTIAL` with `playedMs` for one cut mid-play. A line the caller heard whole carries neither. The mark lands on the stored row after the fact (the cut is learned later); the live stream is not told twice.

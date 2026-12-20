@@ -563,8 +563,8 @@
     "callNotFound": "没有 ID 为 {{callId}} 的通话。下方列表并未按它筛选。",
     "callLookupFailed": "无法查找通话 {{callId}}：{{reason}}",
     "heard": {
-      "none": "（呼叫方未听到——未播放）",
-      "partial": "（呼叫方只听到了前 {{ms}} 毫秒——被打断）"
+      "none": "（客户未听到——未播放）",
+      "partial": "（客户只听到了前 {{ms}} 毫秒——被打断）"
     }
   },
   "callbacks": {
