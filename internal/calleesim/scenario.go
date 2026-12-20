@@ -78,7 +78,7 @@ type Uplink struct {
 	// File is an 8 kHz mono 16-bit PCM WAV, played once, for WAV.
 	File string `json:"file,omitempty"`
 	// Turns are the conversation's turns for TURNS, in order; a hang-up must
-	// be last.
+	// be last and needs finalStatus 200.
 	Turns []Turn `json:"turns,omitempty"`
 }
 
@@ -97,7 +97,8 @@ type Turn struct {
 	Text     string `json:"text,omitempty"`
 	Language string `json:"language,omitempty"`
 	Voice    string `json:"voice,omitempty"`
-	// IsHangup ends the call; it must be the last turn.
+	// IsHangup ends the call once the 200 OK has gone out; it must be the last
+	// turn and needs finalStatus 200.
 	IsHangup bool `json:"isHangup,omitempty"`
 }
 
@@ -197,8 +198,13 @@ func (b *Behaviour) validate() error {
 			if err := b.Uplink.Turns[i].validate(i); err != nil {
 				return err
 			}
-			if b.Uplink.Turns[i].IsHangup && i != len(b.Uplink.Turns)-1 {
-				return fmt.Errorf("turn %d: a hang-up must be the last turn", i)
+			if b.Uplink.Turns[i].IsHangup {
+				if i != len(b.Uplink.Turns)-1 {
+					return fmt.Errorf("turn %d: a hang-up must be the last turn", i)
+				}
+				if status != 200 {
+					return fmt.Errorf("turn %d: a hang-up needs finalStatus 200", i)
+				}
 			}
 		}
 	default:

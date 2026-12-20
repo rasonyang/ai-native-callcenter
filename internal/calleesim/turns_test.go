@@ -58,6 +58,11 @@ func TestTurnsScenarioValidation(t *testing.T) {
 			want: []string{number, "attempt 1", "turn 0", "last"},
 		},
 		{
+			name: "hang-up with a non-200 final response",
+			doc:  fmt.Sprintf(`{"numbers":{%q:[{"finalStatus":486,"uplink":{"kind":"TURNS","turns":[{"when":"ELAPSED","afterMs":0,"isHangup":true}]}}]}}`, number),
+			want: []string{number, "attempt 0", "turn 0", "finalStatus 200"},
+		},
+		{
 			name: "text without language",
 			doc:  withSecond(`{"when":"ELAPSED","afterMs":0,"text":"喂？"}`),
 			want: []string{number, "attempt 1", "turn 1", "language"},
@@ -220,6 +225,43 @@ func TestTurnConversationOverSockets(t *testing.T) {
 	}
 	if rec.Turns[2].FirstFrameSentAfterInviteMs != nil || rec.Turns[2].LastFrameSentAfterInviteMs != nil {
 		t.Errorf("the hang-up turn has sent frame stamps: %+v", rec.Turns[2])
+	}
+}
+
+// A hang-up turn fires during early media but the callee's BYE waits until the
+// 200 OK has gone out.
+func TestAHangupTurnWaitsForTheAnswer(t *testing.T) {
+	const finalAfter = 800
+	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{
+		"1": {{
+			Provisionals: []Provisional{{Status: 183, AtMs: 0, EarlyMedia: true}},
+			FinalAfterMs: finalAfter,
+			Uplink: Uplink{Kind: UplinkTurns, Turns: []Turn{
+				{When: "ELAPSED", AfterMs: 0, IsHangup: true},
+			}},
+		}},
+	}), nil)
+	uac := newUAC(t, loopback, sim.Addr(), "1")
+	uac.invite()
+	uac.waitResponse(183, "INVITE")
+	final := uac.waitFinal()
+	if final.status != 200 {
+		t.Fatalf("final = %d, want 200", final.status)
+	}
+	eventually(t, "the callee's BYE", func() bool { return uac.byeCount() == 1 })
+	rec := only(t, sim.Report())
+	if rec.End == nil || rec.End.Method != EndedWithBye || rec.End.By != EndedByCallee {
+		t.Fatalf("end = %+v", rec.End)
+	}
+	if len(rec.Turns) != 1 {
+		t.Fatalf("turns = %+v, want 1", rec.Turns)
+	}
+	if rec.Turns[0].FiredAfterInviteMs >= rec.Final.AfterInviteMs {
+		t.Errorf("the hang-up turn fired at %.1f ms, want it early during early media, before the 200 at %.1f ms",
+			rec.Turns[0].FiredAfterInviteMs, rec.Final.AfterInviteMs)
+	}
+	if rec.End.At.Before(rec.Final.SentAt) {
+		t.Errorf("the callee's BYE left at %s, before the 200 OK at %s", rec.End.At, rec.Final.SentAt)
 	}
 }
 

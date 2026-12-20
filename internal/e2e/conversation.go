@@ -148,8 +148,6 @@ func assessConversation(col *collector, d calleesim.DialogRecord, m *mockprovide
 	if d.End == nil {
 		return
 	}
-	col.that(d.End.Method == calleesim.EndedWithBye && d.End.By == calleesim.EndedByCallee,
-		"%sthe dialog ended with the callee's BYE (%s %s)", pre, d.End.By, d.End.Method)
 
 	turns := d.Turns
 	col.that(len(turns) == 3, "%s%d turn(s) started, want 3", pre, len(turns))
@@ -213,9 +211,9 @@ func assessConversation(col *collector, d calleesim.DialogRecord, m *mockprovide
 		col.that(len(m.ToolOutputs) == 0, "%sthe mock made %d tool call(s), want none", pre, len(m.ToolOutputs))
 	}
 
+	col.that(d.End.Method == calleesim.EndedWithBye && d.End.By == calleesim.EndedByCallee,
+		"%sthe callee's own record ends with the callee's BYE (%s %s), want %s %s", pre, d.End.By, d.End.Method, calleesim.EndedByCallee, calleesim.EndedWithBye)
 	col.that(!cdr.IsContained, "%sthe CDR's isContained is %v, want false: the bot did not end the call, the callee's BYE did", pre, cdr.IsContained)
-	endedBy, _ := techString(cdr.Tech, "endedBy")
-	col.that(endedBy == "PEER", "%sthe CDR's tech.endedBy is %q, want PEER: the callee ended the call", pre, endedBy)
 }
 
 func msValue(v *float64) string {

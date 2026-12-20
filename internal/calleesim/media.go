@@ -189,7 +189,7 @@ func (d *dialog) feed(session *voice.RTPSession) {
 			case <-ticker.C:
 				frame, isHangup := party.Tick(time.Now())
 				if isHangup {
-					d.hangUp()
+					d.hangUpAfterFinal()
 					return
 				}
 				if frame != nil {

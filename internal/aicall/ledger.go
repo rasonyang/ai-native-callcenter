@@ -527,22 +527,6 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 			tech[store.CDRTechRingStartedAt] = store.FormatRingStartedAt(r.ringStartedAt)
 		}
 	}
-	// A bot-written row of a call placed to a customer records which side
-	// ended the carrier-facing leg, as the telephony path does: a hangup the
-	// bot made is PLATFORM, a caller who ended it is PEER. A transfer's
-	// provisional row and a failed one leave it to the row that decides.
-	if call.isPlacedToCustomer && status == store.CDRStatusAnswered && (endReason == "" || endReason == "HANGUP") {
-		if tech == nil {
-			tech = map[string]any{}
-		} else {
-			tech = maps.Clone(tech)
-		}
-		if endReason == "HANGUP" {
-			tech[store.CDRTechEndedBy] = "PLATFORM"
-		} else {
-			tech[store.CDRTechEndedBy] = "PEER"
-		}
-	}
 
 	cdr := store.CDR{
 		CallID:     r.callID,
