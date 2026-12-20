@@ -217,6 +217,12 @@ type Session struct {
 	isTailPossible bool
 	isDropping     bool
 
+	// callerStartedAt is when voice activity reported the caller starting.
+	// Gemini has no item id to attach it to, and the service sends exactly one
+	// whole transcript when the utterance ends, so the latest start is the
+	// start of that utterance. Cleared when the transcript carries it (#587).
+	callerStartedAt time.Time
+
 	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
 	// that was cut (interrupted) or that ended in a tool call: they open nothing.
 	// Both end at the next boundary, stimulus or turn.

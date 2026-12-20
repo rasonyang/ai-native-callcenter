@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
@@ -148,13 +149,28 @@ func TestCallerSpeechIsMappedFromVoiceActivity(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := startedSession(t, f)
 
+	beforeStart := time.Now()
 	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	afterStart := time.Now()
 	f.send(callerWordsFrame("Where is my order"))
+	heardEvent := awaitEvent(t, session, heard)
 	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
 
-	got := expectSequence(t, f, session, speech, heard, speechEnd)
-	if got[1].Text != "Where is my order" || !got[1].IsFinal {
-		t.Errorf("the transcript is %q (final %v)", got[1].Text, got[1].IsFinal)
+	if heardEvent.Text != "Where is my order" || !heardEvent.IsFinal {
+		t.Errorf("the transcript is %q (final %v)", heardEvent.Text, heardEvent.IsFinal)
+	}
+	if heardEvent.StartedAt.Before(beforeStart.Add(-time.Second)) || heardEvent.StartedAt.After(afterStart.Add(time.Second)) {
+		t.Errorf("StartedAt = %v, want the voice-activity start between %v and %v",
+			heardEvent.StartedAt, beforeStart, afterStart)
+	}
+
+	// A transcript with no activity start carries no invented one.
+	f.send(callerWordsFrame("no start reported"))
+	heardEvent = awaitEvent(t, session, heard)
+	if !heardEvent.StartedAt.IsZero() {
+		t.Errorf("StartedAt = %v without a voice-activity start, want zero", heardEvent.StartedAt)
 	}
 }
 
