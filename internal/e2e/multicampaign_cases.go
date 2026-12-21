@@ -21,6 +21,12 @@ import (
 // 2,400 contacts per campaign, their retries and the held webhook deliveries.
 const multiTwoCampaignTimeout = 45 * time.Minute
 
+// handoffAllowanceMs is how far the old call's switch/simulator teardown can
+// trail the new INVITE: tens of ms of processing lag, not overlapping calls.
+// The same-number overlap check and the maxConcurrent overlap trim both use
+// this allowance.
+const handoffAllowanceMs = 100
+
 func (d *multiDriver) caseTwoCampaigns(ctx context.Context) error {
 	recv, err := newWebhookReceiver(d.cfg.API)
 	if err != nil {
@@ -425,7 +431,7 @@ func (d *multiDriver) checkTwoCampaignDialogs(sim calleesim.Report, did1, did2 s
 
 	// Per number: the simulator saw as many INVITEs as the two campaigns'
 	// attempts for it, and the two campaigns' dialogs of one number never
-	// overlap on the simulator's monotonic clock.
+	// overlap on the simulator's monotonic clock beyond the hand-off allowance.
 	byAttemptNumber := map[string][]api.CampaignAttempt{}
 	for _, list := range [][]api.CampaignAttempt{att1, att2} {
 		for _, a := range list {
@@ -434,6 +440,7 @@ func (d *multiDriver) checkTwoCampaignDialogs(sim calleesim.Report, did1, did2 s
 	}
 	numberBad, overlapBad, beforeBad := 0, 0, 0
 	var firstBad string
+	maxNumberGap, hasNumberGap := 0.0, false
 	for number, list := range byAttemptNumber {
 		dialogs := byNumber[number]
 		if len(dialogs) != len(list) {
@@ -453,10 +460,14 @@ func (d *multiDriver) checkTwoCampaignDialogs(sim calleesim.Report, did1, did2 s
 				}
 				continue
 			}
-			if dialogs[i].InviteAfterStartMs < end-1 {
+			gap := end - dialogs[i].InviteAfterStartMs
+			if !hasNumberGap || gap > maxNumberGap {
+				maxNumberGap, hasNumberGap = gap, true
+			}
+			if gap > handoffAllowanceMs {
 				overlapBad++
 				if firstBad == "" {
-					firstBad = fmt.Sprintf("%s: next INVITE %.0f ms before previous ended at %.0f ms", number, end-dialogs[i].InviteAfterStartMs, end)
+					firstBad = fmt.Sprintf("%s: next INVITE %.0f ms before previous ended at %.0f ms (%.0f ms overlap)", number, gap, end, gap)
 				}
 			}
 		}
@@ -517,10 +528,13 @@ func (d *multiDriver) checkTwoCampaignDialogs(sim calleesim.Report, did1, did2 s
 	d.chk.That(len(byAttemptNumber) > 0 && numberBad == 0 && beforeBad == 0,
 		"for each of the %d dialled numbers the simulator's INVITEs equal the attempts that placed a call and each belongs to one attempt (%d count mismatch, %d pairing mismatch: %s)",
 		len(byAttemptNumber), numberBad, beforeBad, firstBad)
-	d.chk.That(overlapBad == 0, "no two attempts of one number overlap on the simulator's clock (%d overlap: %s)", overlapBad, firstBad)
+	d.chk.That(overlapBad == 0,
+		"no two attempts of one number overlap on the simulator's clock beyond the %d ms hand-off allowance (%d beyond: %s; largest raw gap %.0f ms)",
+		handoffAllowanceMs, overlapBad, firstBad, maxNumberGap)
 	d.rep.Data["simulatorDialogs"] = len(sim.Dialogs)
 	d.rep.Data["campaign1Invites"] = len(byDID[did1])
 	d.rep.Data["campaign2Invites"] = len(byDID[did2])
+	d.rep.Data["maxSameNumberGapMs"] = maxNumberGap
 	return attemptIntervals
 }
 
@@ -571,7 +585,7 @@ func (d *multiDriver) chkMaxOverlaps(label string, attempts []api.CampaignAttemp
 	dialogPeak := peakOf(0)
 	// The old call's switch/simulator teardown can trail the new INVITE by
 	// tens of ms; trim that hand-off before comparing with maxConcurrent.
-	peak := peakOf(100)
+	peak := peakOf(handoffAllowanceMs)
 	// What the raw API stamps would say across the switch/dialer clock
 	// difference, reported beside the clock-corrected figures.
 	var raw []ev
@@ -597,8 +611,8 @@ func (d *multiDriver) chkMaxOverlaps(label string, attempts []api.CampaignAttemp
 	d.chk.That(maxInFlight <= maxConcurrent,
 		"%s: sampled campaign InFlight peaked at %d, within maxConcurrent %d", label, maxInFlight, maxConcurrent)
 	d.chk.That(len(attempts) > 0 && peak <= maxConcurrent,
-		"%s: the largest overlap of its %d attempts' call intervals on the dialer/simulator clock is %d after the 100 ms hand-off allowance (raw %d, raw API stamps across the switch clock %d), within maxConcurrent %d",
-		label, len(attempts), peak, dialogPeak, rawPeak, maxConcurrent)
+		"%s: the largest overlap of its %d attempts' call intervals on the dialer/simulator clock is %d after the %d ms hand-off allowance (raw %d, raw API stamps across the switch clock %d), within maxConcurrent %d",
+		label, len(attempts), peak, handoffAllowanceMs, dialogPeak, rawPeak, maxConcurrent)
 	d.rep.Data["maxInFlight"+label] = maxInFlight
 	d.rep.Data["maxOverlap"+label] = peak
 	d.rep.Data["maxDialogOverlap"+label] = dialogPeak
