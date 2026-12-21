@@ -420,12 +420,25 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	// The stored finished_at is never earlier than started_at, which is the
 	// application's clock while endedAt is the switch's (#704); the contact's
 	// schedule below is still measured from endedAt, the ending as it happened.
-	if err := q.FinishCampaignAttempt(ctx, queries.FinishCampaignAttemptParams{
-		ID: att.ID, Outcome: textPtr(string(e.Outcome)), HangupCause: cause, TalkSec: &talk,
-		IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
-		SIPStatus: sipStatus,
-	}); err != nil {
+	var affected int64
+	if isRevision {
+		affected, err = q.ReviseCampaignAttempt(ctx, queries.ReviseCampaignAttemptParams{
+			ID: att.ID, Outcome: textPtr(string(e.Outcome)), HangupCause: cause, TalkSec: &talk,
+			IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
+			SIPStatus: sipStatus,
+		})
+	} else {
+		affected, err = q.FinishCampaignAttempt(ctx, queries.FinishCampaignAttemptParams{
+			ID: att.ID, Outcome: textPtr(string(e.Outcome)), HangupCause: cause, TalkSec: &talk,
+			IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
+			SIPStatus: sipStatus,
+		})
+	}
+	if err != nil {
 		return nil, fmt.Errorf("finish attempt: %w", err)
+	}
+	if affected != 1 {
+		return nil, fmt.Errorf("finish attempt: %d row(s) affected, want 1", affected)
 	}
 
 	if err := leadSideEffects(ctx, q, att, cam, lead); err != nil {

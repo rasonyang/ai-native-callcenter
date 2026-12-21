@@ -15,9 +15,11 @@ import (
 
 // A DIALING attempt no flight and no live call holds is settled by the sweep
 // once it is past the bound the switch allows the leg: ring timeout +
-// MaxCallDuration + BackstopMargin. Only the instance's own campaigns are
-// swept, and an attempt past the bound that a flight or a live call holds is
-// left alone.
+// MaxCallDuration + BackstopMargin. The instance's own campaigns are swept,
+// and a CANCELLED campaign's attempts whatever their owner, because a
+// cancelled campaign cannot be paused and resumed through another instance to
+// move its owner. An attempt past the bound that a flight or a live call holds,
+// or that belongs to another instance's non-cancelled campaign, is left alone.
 func TestTheSweepSettlesOnlyOwnStaleUnownedAttempts(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -47,6 +49,20 @@ func TestTheSweepSettlesOnlyOwnStaleUnownedAttempts(t *testing.T) {
 				other.ID, tc.otherID); err != nil {
 				t.Fatal(err)
 			}
+			cancelled := r.newCampaign("cancelled", func(s *camSpec) { s.max = 1; s.ring = 30 })
+			cancelledContacts := r.importContacts(cancelled, numbers("72", 1))
+			if _, err := r.st.Pool.Exec(ctx,
+				`UPDATE campaigns SET status = 'CANCELLED', owner_instance_id = $2, started_at = now(), finished_at = now(), updated_at = now() WHERE id = $1`,
+				cancelled.ID, tc.otherID); err != nil {
+				t.Fatal(err)
+			}
+			unowned := r.newCampaign("cancelled unowned", func(s *camSpec) { s.max = 1; s.ring = 30 })
+			unownedContacts := r.importContacts(unowned, numbers("73", 1))
+			if _, err := r.st.Pool.Exec(ctx,
+				`UPDATE campaigns SET status = 'CANCELLED', started_at = now(), finished_at = now(), updated_at = now() WHERE id = $1`,
+				unowned.ID); err != nil {
+				t.Fatal(err)
+			}
 
 			// The bound at the sweep time t1: 30 s ring + 60 s
 			// MaxCallDuration + 30 s BackstopMargin.
@@ -65,6 +81,8 @@ func TestTheSweepSettlesOnlyOwnStaleUnownedAttempts(t *testing.T) {
 			flown := begin(ownContacts[2], t1.Add(-bound-10*time.Second))
 			live := begin(ownContacts[3], t1.Add(-bound-10*time.Second))
 			foreign := begin(otherContacts[0], t1.Add(-bound-10*time.Second))
+			cancelledStale := begin(cancelledContacts[0], t1.Add(-bound-10*time.Second))
+			unownedStale := begin(unownedContacts[0], t1.Add(-bound-10*time.Second))
 
 			// A flight the backstop has not looked at yet, and a call the
 			// registry holds live although the dialer has no flight for it.
@@ -100,6 +118,28 @@ func TestTheSweepSettlesOnlyOwnStaleUnownedAttempts(t *testing.T) {
 				t.Error("the stale attempt's contact has no retry time")
 			} else if want := t1.Add(24 * time.Hour); staleContact.NextAttemptAt.Sub(want).Abs() > time.Second {
 				t.Errorf("the retry is at %s, want %s (UNKNOWN's 24 h interval)", staleContact.NextAttemptAt, want)
+			}
+			got, err = r.st.Attempts().Get(ctx, cancelledStale.CallID)
+			if err != nil || got.State != campaign.AttemptFinished || got.Outcome != campaign.OutcomeUnknown {
+				t.Errorf("cancelled campaign's stale attempt past the bound = %+v, %v; want FINISHED/UNKNOWN", got, err)
+			}
+			cancelledContact := r.contactOf(cancelled, cancelledStale.Number)
+			if cancelledContact.Attempts != 1 || cancelledContact.SystemFailures != 0 ||
+				cancelledContact.Status != campaign.ContactActive || cancelledContact.LastOutcome != campaign.OutcomeUnknown {
+				t.Errorf("the cancelled stale attempt's contact = %+v, want ACTIVE, one attempt and UNKNOWN", cancelledContact)
+			}
+			if cancelledContact.NextAttemptAt == nil {
+				t.Error("the cancelled stale attempt's contact has no retry time")
+			} else if want := t1.Add(24 * time.Hour); cancelledContact.NextAttemptAt.Sub(want).Abs() > time.Second {
+				t.Errorf("the cancelled stale attempt's retry is at %s, want %s (UNKNOWN's 24 h interval)", cancelledContact.NextAttemptAt, want)
+			}
+			got, err = r.st.Attempts().Get(ctx, unownedStale.CallID)
+			if err != nil || got.State != campaign.AttemptFinished || got.Outcome != campaign.OutcomeUnknown {
+				t.Errorf("unowned cancelled campaign's stale attempt past the bound = %+v, %v; want FINISHED/UNKNOWN", got, err)
+			}
+			if unownedContact := r.contactOf(unowned, unownedStale.Number); unownedContact.Attempts != 1 ||
+				unownedContact.Status != campaign.ContactActive || unownedContact.LastOutcome != campaign.OutcomeUnknown {
+				t.Errorf("the unowned cancelled stale attempt's contact = %+v, want ACTIVE, one attempt and UNKNOWN", unownedContact)
 			}
 			for name, att := range map[string]campaign.Attempt{
 				"1 s inside the bound": inside,

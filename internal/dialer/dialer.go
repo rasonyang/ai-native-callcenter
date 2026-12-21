@@ -69,6 +69,7 @@ type Store interface {
 	DNCContacts(ctx context.Context, limit int) ([]uuid.UUID, error)
 	MarkDialingDNC(ctx context.Context) error
 	Dialing(ctx context.Context) ([]campaign.DialingAttempt, error)
+	SweepDialing(ctx context.Context) ([]campaign.DialingAttempt, error)
 	RecentOutcomesSince(ctx context.Context, campaignID uuid.UUID, since time.Time, limit int) ([]campaign.Outcome, error)
 	Begin(ctx context.Context, contactID uuid.UUID, now time.Time) (campaign.Attempt, error)
 	SetJob(ctx context.Context, callID uuid.UUID, jobID string) error

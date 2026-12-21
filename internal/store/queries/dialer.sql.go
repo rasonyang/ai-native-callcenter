@@ -520,8 +520,8 @@ type ListDialingAttemptsRow struct {
 	RingTimeoutSec  int32           `json:"ringTimeoutSec"`
 }
 
-// Every attempt in flight, with the ring timeout of its campaign: what a
-// restart reconciles and the backstop watches.
+// Every attempt in flight that this instance owns, with the ring timeout of
+// its campaign: what startup recovery and the backstop watch.
 func (q *Queries) ListDialingAttempts(ctx context.Context, ownerInstanceID *string) ([]ListDialingAttemptsRow, error) {
 	rows, err := q.db.Query(ctx, listDialingAttempts, ownerInstanceID)
 	if err != nil {
@@ -615,6 +615,70 @@ func (q *Queries) ListRunningCampaigns(ctx context.Context, ownerInstanceID *str
 			&i.Campaign.FinishedAt,
 			&i.Campaign.OwnerInstanceID,
 			&i.DidNumber,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSweepAttempts = `-- name: ListSweepAttempts :many
+SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.leg_id, a.originate_job_id, a.state, a.outcome, a.hangup_cause, a.talk_sec, a.is_touched, a.lead_intent, a.lead_notes, a.started_at, a.finished_at, a.is_test_number, a.declared_lead_intent, a.lead_verdict, a.lead_verdict_reason, a.lead_judge_deadline_at, a.sip_status, a.lead_verdict_cause, c.ring_timeout_sec
+FROM campaign_attempts a
+JOIN campaigns c ON c.id = a.campaign_id
+WHERE a.state = 'DIALING'
+  AND (c.owner_instance_id IS NOT DISTINCT FROM $1::text
+       OR c.status = 'CANCELLED')
+ORDER BY a.started_at, a.id
+`
+
+type ListSweepAttemptsRow struct {
+	CampaignAttempt CampaignAttempt `json:"campaignAttempt"`
+	RingTimeoutSec  int32           `json:"ringTimeoutSec"`
+}
+
+// What the periodic sweep settles: this instance's own attempts in flight,
+// plus those of CANCELLED campaigns whatever their owner, because a cancelled
+// campaign cannot be paused and resumed through another instance to move its
+// owner. The bound on started_at is applied by the sweep.
+func (q *Queries) ListSweepAttempts(ctx context.Context, ownerInstanceID *string) ([]ListSweepAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, listSweepAttempts, ownerInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSweepAttemptsRow{}
+	for rows.Next() {
+		var i ListSweepAttemptsRow
+		if err := rows.Scan(
+			&i.CampaignAttempt.ID,
+			&i.CampaignAttempt.CampaignID,
+			&i.CampaignAttempt.CampaignContactID,
+			&i.CampaignAttempt.NumberE164,
+			&i.CampaignAttempt.CallID,
+			&i.CampaignAttempt.LegID,
+			&i.CampaignAttempt.OriginateJobID,
+			&i.CampaignAttempt.State,
+			&i.CampaignAttempt.Outcome,
+			&i.CampaignAttempt.HangupCause,
+			&i.CampaignAttempt.TalkSec,
+			&i.CampaignAttempt.IsTouched,
+			&i.CampaignAttempt.LeadIntent,
+			&i.CampaignAttempt.LeadNotes,
+			&i.CampaignAttempt.StartedAt,
+			&i.CampaignAttempt.FinishedAt,
+			&i.CampaignAttempt.IsTestNumber,
+			&i.CampaignAttempt.DeclaredLeadIntent,
+			&i.CampaignAttempt.LeadVerdict,
+			&i.CampaignAttempt.LeadVerdictReason,
+			&i.CampaignAttempt.LeadJudgeDeadlineAt,
+			&i.CampaignAttempt.SIPStatus,
+			&i.CampaignAttempt.LeadVerdictCause,
+			&i.RingTimeoutSec,
 		); err != nil {
 			return nil, err
 		}

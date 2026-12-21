@@ -370,11 +370,26 @@ func (d *DialerStore) MarkDialingDNC(ctx context.Context) error {
 	return err
 }
 
-// Dialing lists every attempt in flight.
+// Dialing lists the attempts in flight that this instance owns: what startup
+// recovery and the backstop watch.
 func (d *DialerStore) Dialing(ctx context.Context) ([]campaign.DialingAttempt, error) {
 	rows, err := d.q.ListDialingAttempts(ctx, optionalText(d.instanceID))
 	if err != nil {
 		return nil, fmt.Errorf("list dialing attempts: %w", err)
+	}
+	out := make([]campaign.DialingAttempt, len(rows))
+	for i, r := range rows {
+		out[i] = campaign.DialingAttempt{Attempt: attemptOf(r.CampaignAttempt), RingTimeoutSec: int(r.RingTimeoutSec)}
+	}
+	return out, nil
+}
+
+// SweepDialing lists the attempts in flight the periodic sweep settles: this
+// instance's own campaigns and every CANCELLED campaign's, whatever the owner.
+func (d *DialerStore) SweepDialing(ctx context.Context) ([]campaign.DialingAttempt, error) {
+	rows, err := d.q.ListSweepAttempts(ctx, optionalText(d.instanceID))
+	if err != nil {
+		return nil, fmt.Errorf("list sweep attempts: %w", err)
 	}
 	out := make([]campaign.DialingAttempt, len(rows))
 	for i, r := range rows {

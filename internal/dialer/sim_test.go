@@ -130,6 +130,9 @@ func (s *simStore) MarkDialingDNC(context.Context) error                  { retu
 func (s *simStore) Dialing(context.Context) ([]campaign.DialingAttempt, error) {
 	return nil, nil
 }
+func (s *simStore) SweepDialing(context.Context) ([]campaign.DialingAttempt, error) {
+	return nil, nil
+}
 
 func (s *simStore) RecentOutcomesSince(_ context.Context, id uuid.UUID, _ time.Time, limit int) ([]campaign.Outcome, error) {
 	s.mu.Lock()

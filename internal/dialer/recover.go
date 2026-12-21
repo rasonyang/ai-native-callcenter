@@ -124,18 +124,21 @@ func (d *Dialer) checkBackstops(ctx context.Context, now time.Time) {
 	}
 }
 
-// sweepOrphans settles the DIALING attempts of this instance's own campaigns
-// that no flight and no live call holds and that are past the bound the switch
-// allows the leg: ring timeout + MaxCallDuration + BackstopMargin from its
-// start. A campaign that moved to this instance leaves the old owner's calls
-// live on another switch, so a shorter bound would settle a talking customer
-// as UNKNOWN. It adopts nothing and runs at most once per SafetyScan.
+// sweepOrphans settles the DIALING attempts of this instance's own campaigns,
+// and those of CANCELLED campaigns whatever their owner, that no flight and
+// no live call holds and that are past the bound the switch allows the leg:
+// ring timeout + MaxCallDuration + BackstopMargin from its start. A campaign
+// that moved to this instance leaves the old owner's calls live on another
+// switch, so a shorter bound would settle a talking customer as UNKNOWN. A
+// cancelled campaign cannot be paused and resumed through another instance to
+// move its owner, so the sweep takes its attempts regardless of owner. It
+// adopts nothing and runs at most once per SafetyScan.
 func (d *Dialer) sweepOrphans(ctx context.Context, now time.Time) {
 	if !d.lastSweep.IsZero() && now.Sub(d.lastSweep) < d.cfg.SafetyScan {
 		return
 	}
 	d.lastSweep = now
-	dialing, err := d.st.Dialing(ctx)
+	dialing, err := d.st.SweepDialing(ctx)
 	if err != nil {
 		d.log.Error("dialer: cannot list the attempts in flight", "error", err)
 		return

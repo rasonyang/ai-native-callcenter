@@ -222,14 +222,27 @@ WHERE c.status = 'ACTIVE' AND c.next_attempt_at IS NULL
   AND EXISTS (SELECT 1 FROM campaign_attempts a
               WHERE a.campaign_contact_id = c.id AND a.state = 'DIALING');
 
--- Every attempt in flight, with the ring timeout of its campaign: what a
--- restart reconciles and the backstop watches.
+-- Every attempt in flight that this instance owns, with the ring timeout of
+-- its campaign: what startup recovery and the backstop watch.
 -- name: ListDialingAttempts :many
 SELECT sqlc.embed(a), c.ring_timeout_sec
 FROM campaign_attempts a
 JOIN campaigns c ON c.id = a.campaign_id
 WHERE a.state = 'DIALING'
   AND c.owner_instance_id IS NOT DISTINCT FROM sqlc.narg('owner_instance_id')::text
+ORDER BY a.started_at, a.id;
+
+-- What the periodic sweep settles: this instance's own attempts in flight,
+-- plus those of CANCELLED campaigns whatever their owner, because a cancelled
+-- campaign cannot be paused and resumed through another instance to move its
+-- owner. The bound on started_at is applied by the sweep.
+-- name: ListSweepAttempts :many
+SELECT sqlc.embed(a), c.ring_timeout_sec
+FROM campaign_attempts a
+JOIN campaigns c ON c.id = a.campaign_id
+WHERE a.state = 'DIALING'
+  AND (c.owner_instance_id IS NOT DISTINCT FROM sqlc.narg('owner_instance_id')::text
+       OR c.status = 'CANCELLED')
 ORDER BY a.started_at, a.id;
 
 -- A campaign's finished attempts since a time, newest first: the breakers read
