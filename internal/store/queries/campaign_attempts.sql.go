@@ -259,12 +259,12 @@ func (q *Queries) ExpiredLeadJudgements(ctx context.Context, rowLimit int32) ([]
 	return items, nil
 }
 
-const finishCampaignAttempt = `-- name: FinishCampaignAttempt :execrows
+const finishCampaignAttempt = `-- name: FinishCampaignAttempt :exec
 UPDATE campaign_attempts
 SET state = 'FINISHED', outcome = $2, hangup_cause = $3, talk_sec = $4,
     is_touched = $5, finished_at = GREATEST($6::timestamptz, started_at),
     sip_status = $7::int
-WHERE id = $1 AND state = 'DIALING'
+WHERE id = $1
 `
 
 type FinishCampaignAttemptParams struct {
@@ -283,8 +283,8 @@ type FinishCampaignAttemptParams struct {
 // ending is the switch's stamp, two clocks that may disagree by more than a
 // call refused at once lasts: finished_at is never stored earlier than
 // started_at (#704).
-func (q *Queries) FinishCampaignAttempt(ctx context.Context, arg FinishCampaignAttemptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishCampaignAttempt,
+func (q *Queries) FinishCampaignAttempt(ctx context.Context, arg FinishCampaignAttemptParams) error {
+	_, err := q.db.Exec(ctx, finishCampaignAttempt,
 		arg.ID,
 		arg.Outcome,
 		arg.HangupCause,
@@ -293,10 +293,7 @@ func (q *Queries) FinishCampaignAttempt(ctx context.Context, arg FinishCampaignA
 		arg.FinishedAt,
 		arg.SIPStatus,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const getAttemptByCall = `-- name: GetAttemptByCall :one
@@ -637,44 +634,6 @@ func (q *Queries) RecentAttemptOutcomes(ctx context.Context, arg RecentAttemptOu
 		return nil, err
 	}
 	return items, nil
-}
-
-const reviseCampaignAttempt = `-- name: ReviseCampaignAttempt :execrows
-UPDATE campaign_attempts
-SET outcome = $2, hangup_cause = $3, talk_sec = $4,
-    is_touched = $5, finished_at = GREATEST($6::timestamptz, started_at),
-    sip_status = $7::int
-WHERE id = $1 AND state = 'FINISHED'
-`
-
-type ReviseCampaignAttemptParams struct {
-	ID          uuid.UUID          `json:"id"`
-	Outcome     *string            `json:"outcome"`
-	HangupCause *string            `json:"hangupCause"`
-	TalkSec     *int32             `json:"talkSec"`
-	IsTouched   bool               `json:"isTouched"`
-	FinishedAt  pgtype.Timestamptz `json:"finishedAt"`
-	SIPStatus   *int32             `json:"sipStatus"`
-}
-
-// A fuller or late CDR replaces the outcome of an attempt already FINISHED.
-// It writes only a FINISHED row, as FinishCampaignAttempt writes only a
-// DIALING one: two writers cannot settle or revise the same attempt by
-// accident.
-func (q *Queries) ReviseCampaignAttempt(ctx context.Context, arg ReviseCampaignAttemptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, reviseCampaignAttempt,
-		arg.ID,
-		arg.Outcome,
-		arg.HangupCause,
-		arg.TalkSec,
-		arg.IsTouched,
-		arg.FinishedAt,
-		arg.SIPStatus,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const setAttemptJob = `-- name: SetAttemptJob :execrows

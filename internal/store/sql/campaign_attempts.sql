@@ -70,23 +70,12 @@ SELECT NOT EXISTS (
 -- ending is the switch's stamp, two clocks that may disagree by more than a
 -- call refused at once lasts: finished_at is never stored earlier than
 -- started_at (#704).
--- name: FinishCampaignAttempt :execrows
+-- name: FinishCampaignAttempt :exec
 UPDATE campaign_attempts
 SET state = 'FINISHED', outcome = $2, hangup_cause = $3, talk_sec = $4,
     is_touched = $5, finished_at = GREATEST(sqlc.arg('finished_at')::timestamptz, started_at),
     sip_status = sqlc.narg('sip_status')::int
-WHERE id = $1 AND state = 'DIALING';
-
--- A fuller or late CDR replaces the outcome of an attempt already FINISHED.
--- It writes only a FINISHED row, as FinishCampaignAttempt writes only a
--- DIALING one: two writers cannot settle or revise the same attempt by
--- accident.
--- name: ReviseCampaignAttempt :execrows
-UPDATE campaign_attempts
-SET outcome = $2, hangup_cause = $3, talk_sec = $4,
-    is_touched = $5, finished_at = GREATEST(sqlc.arg('finished_at')::timestamptz, started_at),
-    sip_status = sqlc.narg('sip_status')::int
-WHERE id = $1 AND state = 'FINISHED';
+WHERE id = $1;
 
 -- The contact after its latest attempt settled: counters, fate and schedule.
 -- retry_at is the time the retry policy gave, before the calling window moved
