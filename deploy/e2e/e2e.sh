@@ -19,6 +19,7 @@
 #   deploy/e2e/e2e.sh multi-smoke run the smoke against instance 1 and instance 2 of the overlay
 #   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
 #   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
+#   deploy/e2e/e2e.sh multi-campaign [case]  run the #982 campaign-ownership cases on the overlay (all when no case is named)
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -85,6 +86,13 @@ APP_PROVIDER=""; MOCK_MODE=""
 # overlay; empty is off. Only cmd_multi_kill's boundary case sets them.
 APP2_POSTCALL_ENABLED=""; APP2_POSTCALL_ENDPOINT=""; APP2_ALIYUN_KEY=""
 
+# The multi overlay's instance 1 id; empty starts it without one for the
+# turning-ids-on case (#982). The overlay's default is sw1.
+MULTI_AICC1_ID="sw1"
+# The log line count of instance 1 taken before a case kills it, so the
+# post-restart lines can be checked (#982).
+MULTI_AICC1_LOG_BEFORE=0
+
 # Compose runs with a scrubbed environment: nothing from the caller's shell
 # (provider keys, AICC_* settings, a stray .env) can reach an interpolation.
 # Only the Docker client's own variables and the harness's are passed.
@@ -98,6 +106,7 @@ compose() {
     E2E_APP_IP="$APP_IP" E2E_FS_IP="$FS_IP" E2E_MOCK_IP="$MOCK_IP" E2E_CALLEESIM_IP="$CALLEE_IP" \
     E2E_APP2_IP="$APP2_IP" E2E_FS2_IP="$FS2_IP" \
     E2E_UID="$(id -u)" E2E_GID="$(id -g)" FS_EXTERNAL_IP="$FS_IP" \
+    E2E_AICC1_INSTANCE_ID="$MULTI_AICC1_ID" \
     ${E2E_OUTBOUND_ENDPOINT:+E2E_OUTBOUND_ENDPOINT="$E2E_OUTBOUND_ENDPOINT"} \
     E2E_OUTBOUND_DIAL_FORM="$DIAL_FORM" E2E_SCENARIO_FILE="$SCENARIO_FILE" E2E_CALLED_PREFIX="$CALLED_PREFIX" \
     E2E_BOT_MAX_CALLS="$APP_BOT_MAX_CALLS" E2E_BOT_INBOUND_RESERVE="$APP_BOT_INBOUND_RESERVE" \
@@ -631,6 +640,19 @@ wait_ready() {
   done
 }
 
+# wait_switch_up waits until a switch's ESL answers status UP.
+wait_switch_up() {
+  local svc="$1" i=0
+  until compose exec -T "$svc" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x 'status' 2>/dev/null | grep -q '^UP'; do
+    i=$((i + 1))
+    if [ "$i" -ge 120 ]; then
+      say "$svc did not come up in 120s"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 # switch_image prints one switch service's resolved image from the rendered
 # compose.json. Both switches extend the base freeswitch service, so this also
 # checks they share one image.
@@ -691,6 +713,14 @@ check_multi_switch_instance_ids() {
   say "switch effective cc-instance-id: freeswitch=$one, freeswitch2=$two"
 }
 
+# generate_multi_scenario writes the deterministic 5,000-number #982
+# scenario, merged with deploy/e2e/scenario.json, into the run directory the
+# overlay mounts over /etc/e2e/scenario.json.
+generate_multi_scenario() {
+  mkdir -p "$RUN"
+  (cd "$ROOT" && go run ./internal/e2e/scengen -base deploy/e2e/scenario.json -out "$RUN/multi-scenario.json") >&2
+}
+
 cmd_multi_up() {
   COMPOSE_OVERLAY="$MULTI_OVERLAY"
   build_tools
@@ -703,6 +733,7 @@ cmd_multi_up() {
   mkdir -p "$WORK"
   printf '%s\n' "$DIAL_FORM" > "$FORM_FILE"
   trap 'collect_logs' ERR
+  generate_multi_scenario
   say "building the application from this tree"
   local t0=$SECONDS
   compose build aicc >&2
@@ -869,6 +900,245 @@ cmd_multi_kill() {
   say "multi-kill case passed: instance 2 restarted and served, the call on instance 1 ended with its CDR, instance 1 logged nothing out of order, and the fresh RUNNING transcription row was untouched"
 }
 
+# multi_owner_of prints a campaign's owner_instance_id as <NULL> or the id.
+multi_owner_of() {
+  compose exec -T postgres psql -U aicc -d aicc -v ON_ERROR_STOP=1 -Atc \
+    "SELECT coalesce(owner_instance_id, '<NULL>') FROM campaigns WHERE id = '$1'" 2>/dev/null | tr -d '\r' | head -n1
+}
+
+# verify_multi_owners checks every campaign owner the driver wrote to
+# owners.txt, with psql inside the network.
+verify_multi_owners() {
+  local dir="$1" f="$RUN/$1/owners.txt" cid want got
+  [ -f "$f" ] || return 0
+  while IFS=' ' read -r cid want; do
+    [ -n "$cid" ] || continue
+    got="$(multi_owner_of "$cid")"
+    if [ "$got" != "$want" ]; then
+      say "campaign $cid has owner '$got', want '$want'"
+      return 1
+    fi
+  done < "$f"
+}
+
+# multi_case_action performs one container action the driver asks for through
+# its run directory's request/ack files.
+multi_case_action() {
+  local case="$1" action="$2" dir="$3" cid campid owner
+  case "$action" in
+    kill-restart-aicc)
+      MULTI_AICC1_LOG_BEFORE="$(compose logs --no-color aicc 2>/dev/null | wc -l | tr -d ' ')"
+      cid="$(compose ps -q aicc)"
+      [ -n "$cid" ] || { say "multi-campaign $case: no aicc container to kill"; return 1; }
+      say "multi-campaign $case: docker kill -s KILL aicc ($cid), then start it again"
+      docker kill -s KILL "$cid" >/dev/null
+      compose up -d --no-deps --wait --wait-timeout 180 aicc >&2 || return 1
+      wait_ready "$APP_IP" "aicc (sw1) after crash restart" || return 1
+      ;;
+    kill-aicc)
+      MULTI_AICC1_LOG_BEFORE="$(compose logs --no-color aicc 2>/dev/null | wc -l | tr -d ' ')"
+      cid="$(compose ps -q aicc)"
+      [ -n "$cid" ] || { say "multi-campaign $case: no aicc container to kill"; return 1; }
+      say "multi-campaign $case: docker kill -s KILL aicc ($cid)"
+      docker kill -s KILL "$cid" >/dev/null
+      ;;
+    stop-aicc-start-both)
+      [ -f "$RUN/$dir/campaign_id" ] || { say "multi-campaign $case: driver wrote no campaign_id"; return 1; }
+      campid="$(tr -d '\r\n' < "$RUN/$dir/campaign_id")"
+      owner="$(multi_owner_of "$campid")"
+      if [ "$owner" != "<NULL>" ]; then
+        say "multi-campaign $case: campaign $campid has owner '$owner' before the id is set, want <NULL>"
+        return 1
+      fi
+      say "multi-campaign $case: campaign $campid has no owner; stopping the id-less aicc and starting both with ids"
+      compose stop -t 10 aicc >&2 || return 1
+      MULTI_AICC1_ID="sw1"
+      render || return 1
+      compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc aicc2 >&2 || return 1
+      wait_ready "$APP_IP" "aicc (sw1) with ids" || return 1
+      wait_ready "$APP2_IP" "aicc2 (sw2) with ids" || return 1
+      ;;
+    *)
+      say "multi-campaign $case: unknown driver action '$action'"
+      return 1
+      ;;
+  esac
+}
+
+multi_parse_log_count() {
+  local _tag="$1" line="$2" key="$3"
+  sed -n "s/.*\"$key\":\([0-9][0-9]*\).*/\1/p" <<<"$line" | head -n1
+}
+
+cmd_multi_campaign() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  [ -n "$(compose ps -q postgres 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  render
+  generate_multi_scenario
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 calleesim >&2
+
+  local cases=()
+  if [ -n "${2:-}" ]; then
+    case "$2" in
+      two-campaigns|move|crash-restarted|crash-not-restarted|breaker|turning-ids-on) cases=("$2") ;;
+      *) say "unknown multi-campaign case '$2' (want two-campaigns, move, crash-restarted, crash-not-restarted, breaker, turning-ids-on)"; exit 2 ;;
+    esac
+  else
+    cases=(two-campaigns move crash-restarted crash-not-restarted breaker turning-ids-on)
+  fi
+
+  local id t0=$SECONDS case dir rc since log1 log2 action line action_failed=0
+  local adopted fromcdr unknown expected settled n
+  id="multi-campaign-$(date -u +%Y%m%dT%H%M%SZ)"
+  local driver_pid
+  for case in "${cases[@]}"; do
+    dir="$id/$case"
+    mkdir -p "$RUN/$dir"
+    MULTI_AICC1_LOG_BEFORE=0
+    MULTI_AICC1_ID="sw1"
+    APP_REFUSAL_BREAKER=""
+    if [ "$case" = "two-campaigns" ]; then
+      # The switch's event clock can differ from the VM wall clock after a
+      # long uptime; restart both switches so the 60 s retry schedule is
+      # measured on a fresh clock.
+      say "multi-campaign two-campaigns: restarting both switches"
+      compose restart freeswitch freeswitch2 >&2 || { collect_logs; exit 1; }
+      wait_switch_up freeswitch || { collect_logs; exit 1; }
+      wait_switch_up freeswitch2 || { collect_logs; exit 1; }
+    fi
+    if [ "$case" = "turning-ids-on" ]; then
+      MULTI_AICC1_ID=""
+      render || { collect_logs; exit 1; }
+      compose stop -t 10 aicc2 >&2 || true
+      say "multi-campaign $case: starting aicc without an instance id (aicc2 stopped)"
+      compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc >&2 || { collect_logs; exit 1; }
+      wait_ready "$APP_IP" "aicc without an id" || { collect_logs; exit 1; }
+    else
+      if [ "$case" = "breaker" ]; then
+        APP_REFUSAL_BREAKER=3
+      fi
+      render || { collect_logs; exit 1; }
+      say "multi-campaign $case: starting both instances fresh"
+      compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc aicc2 >&2 || { collect_logs; exit 1; }
+      wait_ready "$APP_IP" "aicc (sw1)" || { collect_logs; exit 1; }
+      wait_ready "$APP2_IP" "aicc2 (sw2)" || { collect_logs; exit 1; }
+    fi
+    since="$(date +%s)"
+    compose restart calleesim >&2 || { collect_logs; exit 1; }
+    say "multi-campaign $case: running the driver"
+    compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+        -test.v -test.run '^TestMultiCampaign$' -test.timeout 55m \
+        -e2e.case "$case" \
+        -e2e.api "http://$APP_IP:8080" -e2e.api2 "http://$APP2_IP:8080" \
+        -e2e.ready "http://$APP_IP:9090/readyz" -e2e.ready2 "http://$APP2_IP:9090/readyz" \
+        -e2e.metrics "http://$APP_IP:9090/metrics" -e2e.metrics2 "http://$APP2_IP:9090/metrics" \
+        -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+        -e2e.compose-config /run/e2e/compose.json \
+        -e2e.scenario /run/e2e/multi-scenario.json \
+        -e2e.flow /etc/e2e/flow.json -e2e.username admin \
+        -e2e.switch1-ip "$FS_IP" -e2e.switch2-ip "$FS2_IP" \
+        -e2e.safety-scan 60s -e2e.wait 4m -e2e.since-unix "$since" \
+        -e2e.out "/run/e2e/$dir" > "$RUN/$dir/driver.log" 2>&1 &
+    driver_pid=$!
+    action_failed=0
+    while kill -0 "$driver_pid" 2>/dev/null; do
+      if [ -f "$RUN/$dir/request" ]; then
+        action="$(tr -d '\r\n' < "$RUN/$dir/request")"
+        if ! multi_case_action "$case" "$action" "$dir"; then
+          action_failed=1
+          break
+        fi
+        printf '%s\n' "$action" > "$RUN/$dir/ack"
+      fi
+      sleep 0.2
+    done
+    rc=0
+    if [ "$action_failed" -ne 0 ]; then
+      kill "$driver_pid" 2>/dev/null || true
+      wait "$driver_pid" 2>/dev/null || true
+      rc=1
+    else
+      wait "$driver_pid" || rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+      say "multi-campaign $case FAILED (driver exit $rc); driver log: $RUN/$dir/driver.log"
+      tail -n 160 "$RUN/$dir/driver.log" >&2 || true
+      collect_logs
+      exit 1
+    fi
+    if ! grep -q '"passed": true' "$RUN/$dir/report.json" 2>/dev/null; then
+      say "multi-campaign $case wrote no passed report; driver log: $RUN/$dir/driver.log"
+      tail -n 160 "$RUN/$dir/driver.log" >&2 || true
+      collect_logs
+      exit 1
+    fi
+    if ! verify_multi_owners "$dir"; then
+      collect_logs
+      exit 1
+    fi
+    case "$case" in
+      move)
+        log1="$(compose logs --no-color aicc 2>/dev/null)"
+        log2="$(compose logs --no-color aicc2 2>/dev/null)"
+        if grep -Fq 'an attempt left no trace' <<<"$log1$log2"; then
+          say "multi-campaign move: an instance logged an attempt left no trace:"
+          grep -F 'an attempt left no trace' <<<"$log1$log2" >&2 || true
+          collect_logs
+          exit 1
+        fi
+        ;;
+      crash-restarted)
+        log1="$(compose logs --no-color aicc 2>/dev/null | tail -n +$((MULTI_AICC1_LOG_BEFORE + 1)))"
+        line="$(grep -F '"msg":"dialer: attempts in flight reconciled after start"' <<<"$log1" | tail -n1 || true)"
+        expected="$(tr -d '\r\n' < "$RUN/$dir/expected-own-attempts")"
+        adopted="$(multi_parse_log_count a "$line" "adopted" || true)"
+        fromcdr="$(multi_parse_log_count a "$line" "finishedFromCDR" || true)"
+        unknown="$(multi_parse_log_count a "$line" "unknown" || true)"
+        if [ -z "$line" ] || [ -z "$adopted" ] || [ -z "$fromcdr" ] || [ -z "$unknown" ] || \
+           [ "$unknown" -ne 0 ] || [ $((adopted + fromcdr)) -ne "$expected" ]; then
+          say "multi-campaign crash-restarted: instance 1's reconcile log after restart does not count exactly its $expected attempts (line: $line)"
+          collect_logs
+          exit 1
+        fi
+        log2="$(compose logs --no-color aicc2 2>/dev/null)"
+        if grep -Eq '"level":"(ERROR|FATAL)"|panic|fatal error|an attempt left no trace|stale attempts of its own campaigns settled' <<<"$log2"; then
+          say "multi-campaign crash-restarted: instance 2's log shows something out of order:"
+          grep -E '"level":"(ERROR|FATAL)"|panic|fatal error|an attempt left no trace|stale attempts of its own campaigns settled' <<<"$log2" >&2 || true
+          collect_logs
+          exit 1
+        fi
+        ;;
+      crash-not-restarted)
+        log2="$(compose logs --no-color aicc2 2>/dev/null)"
+        settled=0
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          n="$(multi_parse_log_count a "$line" "attempts" || true)"
+          [ -n "$n" ] && settled=$((settled + n))
+        done < <(grep -F '"msg":"dialer: stale attempts of its own campaigns settled"' <<<"$log2" || true)
+        if [ "$settled" -ne 20 ]; then
+          say "multi-campaign crash-not-restarted: instance 2's sweep log counts $settled lost attempts, want 20"
+          grep -F 'stale attempts of its own campaigns settled' <<<"$log2" >&2 || true
+          collect_logs
+          exit 1
+        fi
+        ;;
+    esac
+    say "multi-campaign $case passed in $((SECONDS - t0)) s; report: $RUN/$dir/report.json"
+  done
+
+  # Put the overlay back on its defaults for whatever runs next.
+  MULTI_AICC1_ID="sw1"
+  APP_REFUSAL_BREAKER=""
+  MULTI_AICC1_LOG_BEFORE=0
+  render || exit 1
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc aicc2 >&2 || { collect_logs; exit 1; }
+  wait_ready "$APP_IP" "aicc (sw1) restored" || { collect_logs; exit 1; }
+  wait_ready "$APP2_IP" "aicc2 (sw2) restored" || { collect_logs; exit 1; }
+  say "multi-campaign cases passed: ${cases[*]} (total $((SECONDS - t0)) s). Results: $RUN/$id"
+}
+
 cmd_down() {
   # Include the overlay so volumes and services only it declares are removed
   # too; with the plain environment up the extra services have no containers.
@@ -903,7 +1173,8 @@ case "${1:-}" in
   multi-smoke) cmd_multi_smoke ;;
   multi-start-together) cmd_multi_start_together ;;
   multi-kill) cmd_multi_kill ;;
+  multi-campaign) cmd_multi_campaign "$@" ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|down|config" >&2; exit 2 ;;
 esac

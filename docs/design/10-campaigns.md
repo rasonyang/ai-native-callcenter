@@ -1425,6 +1425,21 @@ switch enforces them with the application dead, restarting or stuck:
   attempt keeps whatever its row says (or `UNKNOWN` with no row); the outcome for a switch-side kill
   is deliberately left for a later change.
 
+**Campaign ownership across instances.** On a database shared by several instances, a campaign
+belongs to the instance that served its Start or its last Resume: `campaigns.owner_instance_id`
+holds that instance's id, NULL without one, and Start and Resume write it in the same update that
+moves the status while Pause, a breaker pause, Cancel and Complete leave it as it is. Running
+campaigns, the dialer's recovery and its periodic sweep, and the lead judge's pending scan read
+only the rows whose owner is this process's id (`IS NOT DISTINCT FROM`, so an instance without
+an id takes the ownerless rows); the single global passes stay global. Recovery settles the
+instance's own non-live attempts at once, as before. The sweep, run by the dialer actor at most
+once per `SafetyScan`, settles those of its own `DIALING` attempts that no flight and no live call
+holds and that are past **ring timeout + `AICC_BOT_MAX_CALL_DURATION` + the 60 s grace +
+`BackstopMargin`**, counted from the attempt's `started_at`: after a move the old owner's calls
+are still live on another switch, so the shorter ring-timeout-plus-margin bound would settle a
+talking customer as `UNKNOWN`, where the switch itself ends every AI campaign leg within the
+longer bound. `checkBackstops` (its own flights, ring timeout plus margin) does not change.
+
 ---
 
 ## 9. Numbers and import

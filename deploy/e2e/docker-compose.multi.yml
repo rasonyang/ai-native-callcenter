@@ -29,7 +29,15 @@ services:
       seaweedfs:
         condition: service_healthy
     environment:
-      AICC_INSTANCE_ID: sw1
+      AICC_INSTANCE_ID: ${E2E_AICC1_INSTANCE_ID-sw1}
+      # Campaign leads are judged on the mock provider's text-model stand-in
+      # (#982). E2E_AICC1_INSTANCE_ID is empty only for that case's first run
+      # without an id.
+      AICC_LEAD_JUDGE_ENABLED: "true"
+      AICC_TEXT_LLM_ENDPOINT: http://${E2E_MOCK_IP:?}:9099/v1
+      AICC_TEXT_LLM_MODEL: e2e-mock-text
+      TEXT_LLM_API_KEY: not-a-key
+      AICC_BOT_MAX_CALL_DURATION: ${E2E_BOT_MAX_CALL_DURATION:-60s}
       AICC_RECORDING_BACKEND: S3
       AICC_S3_ENDPOINT: seaweedfs:8333
       AICC_S3_ACCESS_KEY: ${E2E_S3_ACCESS_KEY:-aicc-test-key}
@@ -63,6 +71,11 @@ services:
       AICC_PROVIDER_ENDPOINT: ws://${E2E_MOCK_IP:?}:9099/v1/realtime
       OPENAI_API_KEY: not-a-key
       REALTIME_API_KEY: not-a-key
+      AICC_LEAD_JUDGE_ENABLED: "true"
+      AICC_TEXT_LLM_ENDPOINT: http://${E2E_MOCK_IP:?}:9099/v1
+      AICC_TEXT_LLM_MODEL: e2e-mock-text
+      TEXT_LLM_API_KEY: not-a-key
+      AICC_BOT_MAX_CALL_DURATION: ${E2E_BOT_MAX_CALL_DURATION:-60s}
       AICC_ESL_ADDR: freeswitch2:18021
       AICC_ESL_PASSWORD: ${ESL_PASSWORD:-aicc@123}
       AICC_SWITCH_DOMAIN: ${E2E_FS2_IP:?}
@@ -98,6 +111,13 @@ services:
       AICC_POSTCALL_TRANSCRIBE_ENABLED: ${E2E_AICC2_POSTCALL_ENABLED:-false}
       AICC_POSTCALL_TRANSCRIBE_ENDPOINT: ${E2E_AICC2_POSTCALL_ENDPOINT:-}
       ALIYUN_API_KEY: ${E2E_AICC2_ALIYUN_API_KEY:-not-a-key}
+
+  calleesim:
+    # The generated 5,000-number scenario merged with the base one lives in
+    # the run directory; plain environments keep the base file.
+    volumes: !override
+      - ${E2E_RUN_DIR:?}/multi-scenario.json:/etc/e2e/scenario.json:ro
+      - ${E2E_RUN_DIR:?}:/run/e2e
 
   freeswitch:
     environment:
