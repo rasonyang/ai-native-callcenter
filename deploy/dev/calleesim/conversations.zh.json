@@ -3,6 +3,7 @@
     "18688886670": [{
       "provisionals": [{"status": 180, "atMs": 100}],
       "finalAfterMs": 300,
+      "isDownlinkKept": true,
       "byeAfterMs": 90000,
       "uplink": {"kind": "TURNS", "turns": [
         {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
@@ -13,6 +14,7 @@
     "18688886671": [{
       "provisionals": [{"status": 180, "atMs": 100}],
       "finalAfterMs": 300,
+      "isDownlinkKept": true,
       "byeAfterMs": 90000,
       "uplink": {"kind": "TURNS", "turns": [
         {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
@@ -28,6 +30,7 @@
     "18688886672": [{
       "provisionals": [{"status": 180, "atMs": 100}],
       "finalAfterMs": 300,
+      "isDownlinkKept": true,
       "byeAfterMs": 150000,
       "uplink": {"kind": "TURNS", "turns": [
         {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"}
@@ -36,6 +39,7 @@
     "18688886673": [{
       "provisionals": [{"status": 180, "atMs": 100}],
       "finalAfterMs": 300,
+      "isDownlinkKept": true,
       "byeAfterMs": 90000,
       "uplink": {"kind": "TURNS", "turns": [
         {"when": "ELAPSED", "afterMs": 300, "text": "喂？", "language": "zh", "voice": "Cherry"},
@@ -46,6 +50,7 @@
     "18688886674": [{
       "provisionals": [{"status": 180, "atMs": 100}],
       "finalAfterMs": 300,
+      "isDownlinkKept": true,
       "byeAfterMs": 90000,
       "uplink": {"kind": "TURNS", "frequencyHz": 1000, "turns": [
         {"when": "ELAPSED", "afterMs": 500, "text": "您好，您拨打的用户暂时无法接听，请在提示音后留言。", "language": "zh", "voice": "Ethan"},

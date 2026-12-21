@@ -31,6 +31,11 @@
 // played once), BURSTS and TURNS (a conversation of turns that follow what
 // was heard, each a tone, a WAV file, synthesised text or a hang-up).
 //
+// A behaviour with isDownlinkKept keeps the dialog's received audio as one
+// 8 kHz mono 16-bit WAV in the directory of the -out file, named on the
+// dialog record as downlinkAudioFile once the file is complete; -out is then
+// required when the scenario asks for it.
+//
 //	aicc-calleesim render -scenario callees.json [-audio dir]
 //
 // renders every text turn the audio cache lacks into an 8 kHz mono 16-bit
@@ -48,6 +53,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"syscall"
 	"time"
@@ -144,9 +150,13 @@ func runSimulator() {
 		os.Exit(2)
 	}
 
+	outDir := ""
+	if *out != "" {
+		outDir = filepath.Dir(*out)
+	}
 	sim, err := calleesim.New(calleesim.Config{
 		Addr: *listen, Advertise: *advertise, Scenario: scenario,
-		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, AudioDir: *audioDir, Log: slog.Default(),
+		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, AudioDir: *audioDir, OutDir: outDir, Log: slog.Default(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aicc-calleesim:", err)

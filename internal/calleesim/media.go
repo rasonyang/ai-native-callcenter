@@ -37,10 +37,18 @@ func (d *dialog) startMediaLocked(offer *voice.SDPOffer, payloadType int) error 
 		d.watchPartyFrames(session)
 	} else {
 		d.watchFirstUplinkFrame(session)
+		if d.behaviour.IsDownlinkKept {
+			d.kept = partysim.NewKeptAudio(d.law)
+		}
 	}
 
+	done := make(chan struct{})
+	d.receiveDone = done
 	go session.Run()
-	go d.receive(session)
+	go func() {
+		defer close(done)
+		d.receive(session)
+	}()
 	go d.feed(session)
 	return nil
 }
@@ -126,12 +134,15 @@ func (d *dialog) receive(session *voice.RTPSession) {
 				continue
 			}
 			rms := frameRMS(d.law, frame)
-			media.PutBytes(frame)
-
+			stamp := monotonicMs(at, d.inviteAt)
 			d.mu.Lock()
+			if d.kept != nil {
+				d.kept.AddFrame(frame, stamp)
+			}
+			media.PutBytes(frame)
 			d.rec.Downlink.addFrame(at.Sub(d.rec.InviteAt), rms)
 			if rms > silenceRMS {
-				d.rec.Downlink.addAudio(monotonicMs(at, d.inviteAt))
+				d.rec.Downlink.addAudio(stamp)
 			}
 			if rms > silenceRMS && !d.answeredAt.IsZero() && d.rec.Downlink.FirstAudioAfterAnswerMs == nil {
 				first := float64(at.Sub(d.answeredAt).Microseconds()) / 1000
