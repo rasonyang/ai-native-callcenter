@@ -874,7 +874,10 @@ terminal phase with no line, which ends the call.
 
 Five AI outbound calls, one after the other, through `POST /calls` on a DID of
 language `zh`, to direct numbers (`+1 202 555 0210` to `0214`). The callee
-answers at 300 ms and hangs up 10 s later, before the no-input prompt.
+answers at 300 ms and hangs up 10 s later, before the no-input prompt. In every
+call the record also names its kept downlink audio file, which the case checks
+is an 8 kHz mono 16-bit WAV that reaches the last run's end and has each run's
+span above silence.
 
 | call | the callee, and the mock's reply | the case asserts |
 | --- | --- | --- |
