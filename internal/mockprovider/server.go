@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -151,6 +152,9 @@ type Server struct {
 	scriptsDone   atomic.Int64
 	scriptsFailed atomic.Int64
 	unmatched     atomic.Int64 // sessions no script claimed
+	// textRequests counts POST /v1/chat/completions requests, the lead
+	// judge's text model's stand-in.
+	textRequests atomic.Int64
 	// resultsWithoutCreate counts awaited results with no response.create
 	// after them inside the grace period.
 	resultsWithoutCreate atomic.Int64
@@ -195,6 +199,8 @@ type Stats struct {
 	ResultsWithoutCreate int64 `json:"resultsWithoutCreate"`
 	// Refused counts the sessions closed during setup with a Refusal.
 	Refused int64 `json:"refused"`
+	// TextRequests counts requests to the mocked text-model endpoint.
+	TextRequests int64 `json:"textRequests"`
 
 	// Sessions is what each of the most recent sessions heard of the
 	// application's uplink; served only by GET StatsPath?sessions=1, never by
@@ -241,6 +247,7 @@ func (s *Server) Stats() Stats {
 
 		ResultsWithoutCreate: s.resultsWithoutCreate.Load(),
 		Refused:              s.refused.Load(),
+		TextRequests:         s.textRequests.Load(),
 	}
 }
 
@@ -250,7 +257,8 @@ const StatsPath = "/_stats"
 
 // Handler is the server as the application reaches it, plus a read-only
 // GET StatsPath that reports Stats as JSON, so a test outside the process can
-// ask how many sessions were ever opened.
+// ask how many sessions were ever opened, and the text-model stand-in the
+// lead judge reaches at /v1/chat/completions.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatsPath, func(w http.ResponseWriter, r *http.Request) {
@@ -261,8 +269,26 @@ func (s *Server) Handler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(stats)
 	})
+	mux.HandleFunc("POST /v1/chat/completions", s.chatCompletions)
 	mux.Handle("/", s)
 	return mux
+}
+
+// TextVerdict is the fixed verdict the mock text model answers for every
+// request. It is a valid lead verdict, so a call the lead judge sends here is
+// settled rather than refused.
+const TextVerdict = `{"verdict":"CONFIRMED","reason":"The mock text model confirmed the lead."}`
+
+// chatCompletions answers one fixed verdict to any Chat Completions request,
+// the way the lead judge's textllm client expects (choices[0].message.content),
+// and counts it in Stats.TextRequests.
+func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	s.textRequests.Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": TextVerdict}}},
+	})
 }
 
 // ServeHTTP upgrades any path to a session. Real providers select the model
