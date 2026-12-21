@@ -511,6 +511,7 @@ SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.l
 FROM campaign_attempts a
 JOIN campaigns c ON c.id = a.campaign_id
 WHERE a.state = 'DIALING'
+  AND c.owner_instance_id IS NOT DISTINCT FROM $1::text
 ORDER BY a.started_at, a.id
 `
 
@@ -521,8 +522,8 @@ type ListDialingAttemptsRow struct {
 
 // Every attempt in flight, with the ring timeout of its campaign: what a
 // restart reconciles and the backstop watches.
-func (q *Queries) ListDialingAttempts(ctx context.Context) ([]ListDialingAttemptsRow, error) {
-	rows, err := q.db.Query(ctx, listDialingAttempts)
+func (q *Queries) ListDialingAttempts(ctx context.Context, ownerInstanceID *string) ([]ListDialingAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, listDialingAttempts, ownerInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -569,10 +570,11 @@ func (q *Queries) ListDialingAttempts(ctx context.Context) ([]ListDialingAttempt
 const listRunningCampaigns = `-- name: ListRunningCampaigns :many
 
 
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.status = 'RUNNING'
+  AND c.owner_instance_id IS NOT DISTINCT FROM $1::text
 ORDER BY c.started_at, c.id
 `
 
@@ -585,8 +587,8 @@ type ListRunningCampaignsRow struct {
 // What the dialer reads and writes (docs/design/10-campaigns.md sections 4.1,
 // 5.2, 7.4 and 8.2). Every time that decides something is a parameter, never
 // now(): the dialer owns the clock.
-func (q *Queries) ListRunningCampaigns(ctx context.Context) ([]ListRunningCampaignsRow, error) {
-	rows, err := q.db.Query(ctx, listRunningCampaigns)
+func (q *Queries) ListRunningCampaigns(ctx context.Context, ownerInstanceID *string) ([]ListRunningCampaignsRow, error) {
+	rows, err := q.db.Query(ctx, listRunningCampaigns, ownerInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -611,6 +613,7 @@ func (q *Queries) ListRunningCampaigns(ctx context.Context) ([]ListRunningCampai
 			&i.Campaign.UpdatedAt,
 			&i.Campaign.StartedAt,
 			&i.Campaign.FinishedAt,
+			&i.Campaign.OwnerInstanceID,
 			&i.DidNumber,
 		); err != nil {
 			return nil, err

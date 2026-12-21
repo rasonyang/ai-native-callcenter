@@ -23,11 +23,13 @@ import (
 type LeadJudgeStore struct {
 	pool *pgxpool.Pool
 	q    *queries.Queries
+	// instanceID is the owner whose owed judgements the scan requests.
+	instanceID string
 }
 
 // LeadJudgements returns the store the lead judge works through.
 func (s *Store) LeadJudgements() *LeadJudgeStore {
-	return &LeadJudgeStore{pool: s.Pool, q: s.Queries}
+	return &LeadJudgeStore{pool: s.Pool, q: s.Queries, instanceID: s.InstanceID}
 }
 
 // LeadJudgement is one owed (or settled) judgement and what it reads besides
@@ -110,7 +112,9 @@ func (p PendingLeadJudgement) IsDeclaredLead() bool {
 // calls that declared a HIGH or MEDIUM lead first, then calls judged only for
 // their duration, each by soonest deadline.
 func (j *LeadJudgeStore) PendingLeadJudgements(ctx context.Context, limit int) ([]PendingLeadJudgement, error) {
-	rows, err := j.q.PendingLeadJudgements(ctx, int32(limit))
+	rows, err := j.q.PendingLeadJudgements(ctx, queries.PendingLeadJudgementsParams{
+		OwnerInstanceID: optionalText(j.instanceID), RowLimit: int32(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +255,7 @@ func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.Campa
 	if err != nil {
 		return fmt.Errorf("get campaign: %w", err)
 	}
-	cam, err := campaignOf(camRow.Campaign, camRow.DidNumber)
+	cam, err := campaignOfGet(camRow)
 	if err != nil {
 		return err
 	}

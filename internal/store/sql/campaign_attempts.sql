@@ -194,9 +194,11 @@ LIMIT sqlc.arg('row_limit');
 -- soonest deadline. The deadline also says when the judgement became owed:
 -- LeadJudgeDeadline before.
 -- name: PendingLeadJudgements :many
-SELECT call_id, declared_lead_intent, lead_judge_deadline_at FROM campaign_attempts
-WHERE lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-ORDER BY (declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, lead_judge_deadline_at
+SELECT a.call_id, a.declared_lead_intent, a.lead_judge_deadline_at FROM campaign_attempts a
+JOIN campaigns c ON c.id = a.campaign_id
+WHERE a.lead_verdict = 'PENDING' AND a.lead_judge_deadline_at > now()
+  AND c.owner_instance_id IS NOT DISTINCT FROM sqlc.narg('owner_instance_id')::text
+ORDER BY (a.declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, a.lead_judge_deadline_at
 LIMIT sqlc.arg('row_limit');
 
 -- A verdict moves the contact's lead only while this attempt is still the

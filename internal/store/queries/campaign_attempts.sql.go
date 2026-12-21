@@ -559,11 +559,18 @@ func (q *Queries) OweLeadJudgement(ctx context.Context, arg OweLeadJudgementPara
 }
 
 const pendingLeadJudgements = `-- name: PendingLeadJudgements :many
-SELECT call_id, declared_lead_intent, lead_judge_deadline_at FROM campaign_attempts
-WHERE lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-ORDER BY (declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, lead_judge_deadline_at
-LIMIT $1
+SELECT a.call_id, a.declared_lead_intent, a.lead_judge_deadline_at FROM campaign_attempts a
+JOIN campaigns c ON c.id = a.campaign_id
+WHERE a.lead_verdict = 'PENDING' AND a.lead_judge_deadline_at > now()
+  AND c.owner_instance_id IS NOT DISTINCT FROM $1::text
+ORDER BY (a.declared_lead_intent IN ('HIGH', 'MEDIUM')) DESC, a.lead_judge_deadline_at
+LIMIT $2
 `
+
+type PendingLeadJudgementsParams struct {
+	OwnerInstanceID *string `json:"ownerInstanceId"`
+	RowLimit        int32   `json:"rowLimit"`
+}
 
 type PendingLeadJudgementsRow struct {
 	CallID              uuid.UUID          `json:"callId"`
@@ -576,8 +583,8 @@ type PendingLeadJudgementsRow struct {
 // MEDIUM lead first, a call judged only for its duration after it, each by
 // soonest deadline. The deadline also says when the judgement became owed:
 // LeadJudgeDeadline before.
-func (q *Queries) PendingLeadJudgements(ctx context.Context, rowLimit int32) ([]PendingLeadJudgementsRow, error) {
-	rows, err := q.db.Query(ctx, pendingLeadJudgements, rowLimit)
+func (q *Queries) PendingLeadJudgements(ctx context.Context, arg PendingLeadJudgementsParams) ([]PendingLeadJudgementsRow, error) {
+	rows, err := q.db.Query(ctx, pendingLeadJudgements, arg.OwnerInstanceID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

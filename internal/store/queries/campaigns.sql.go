@@ -333,44 +333,65 @@ func (q *Queries) ExistingCampaignContacts(ctx context.Context, arg ExistingCamp
 }
 
 const getCampaign = `-- name: GetCampaign :one
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window,
+       c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy,
+       c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at,
+       d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.id = $1
 `
 
 type GetCampaignRow struct {
-	Campaign  Campaign `json:"campaign"`
-	DidNumber string   `json:"didNumber"`
+	ID                 uuid.UUID          `json:"id"`
+	Name               string             `json:"name"`
+	DidID              uuid.UUID          `json:"didId"`
+	Status             string             `json:"status"`
+	PauseReason        *string            `json:"pauseReason"`
+	TimeZone           string             `json:"timeZone"`
+	CallingWindow      []byte             `json:"callingWindow"`
+	DefaultCountryCode *string            `json:"defaultCountryCode"`
+	MaxConcurrent      int32              `json:"maxConcurrent"`
+	RingTimeoutSec     int32              `json:"ringTimeoutSec"`
+	RetryPolicy        []byte             `json:"retryPolicy"`
+	FollowUpQueueID    *uuid.UUID         `json:"followUpQueueId"`
+	CreatedAt          pgtype.Timestamptz `json:"createdAt"`
+	UpdatedAt          pgtype.Timestamptz `json:"updatedAt"`
+	StartedAt          pgtype.Timestamptz `json:"startedAt"`
+	FinishedAt         pgtype.Timestamptz `json:"finishedAt"`
+	DidNumber          string             `json:"didNumber"`
 }
 
+// Every column of the campaign a reader needs, without owner_instance_id: the
+// owner is the dialer's alone, and the listing stays readable on a schema
+// that predates the owner column (#982).
 func (q *Queries) GetCampaign(ctx context.Context, id uuid.UUID) (GetCampaignRow, error) {
 	row := q.db.QueryRow(ctx, getCampaign, id)
 	var i GetCampaignRow
 	err := row.Scan(
-		&i.Campaign.ID,
-		&i.Campaign.Name,
-		&i.Campaign.DidID,
-		&i.Campaign.Status,
-		&i.Campaign.PauseReason,
-		&i.Campaign.TimeZone,
-		&i.Campaign.CallingWindow,
-		&i.Campaign.DefaultCountryCode,
-		&i.Campaign.MaxConcurrent,
-		&i.Campaign.RingTimeoutSec,
-		&i.Campaign.RetryPolicy,
-		&i.Campaign.FollowUpQueueID,
-		&i.Campaign.CreatedAt,
-		&i.Campaign.UpdatedAt,
-		&i.Campaign.StartedAt,
-		&i.Campaign.FinishedAt,
+		&i.ID,
+		&i.Name,
+		&i.DidID,
+		&i.Status,
+		&i.PauseReason,
+		&i.TimeZone,
+		&i.CallingWindow,
+		&i.DefaultCountryCode,
+		&i.MaxConcurrent,
+		&i.RingTimeoutSec,
+		&i.RetryPolicy,
+		&i.FollowUpQueueID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
 		&i.DidNumber,
 	)
 	return i, err
 }
 
 const getCampaignForUpdate = `-- name: GetCampaignForUpdate :one
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.id = $1
@@ -404,6 +425,7 @@ func (q *Queries) GetCampaignForUpdate(ctx context.Context, id uuid.UUID) (GetCa
 		&i.Campaign.UpdatedAt,
 		&i.Campaign.StartedAt,
 		&i.Campaign.FinishedAt,
+		&i.Campaign.OwnerInstanceID,
 		&i.DidNumber,
 	)
 	return i, err
@@ -628,7 +650,7 @@ func (q *Queries) ListCampaignContacts(ctx context.Context, arg ListCampaignCont
 }
 
 const listCampaigns = `-- name: ListCampaigns :many
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE ($1::text = '' OR c.status = $1)
@@ -673,6 +695,7 @@ func (q *Queries) ListCampaigns(ctx context.Context, arg ListCampaignsParams) ([
 			&i.Campaign.UpdatedAt,
 			&i.Campaign.StartedAt,
 			&i.Campaign.FinishedAt,
+			&i.Campaign.OwnerInstanceID,
 			&i.DidNumber,
 		); err != nil {
 			return nil, err
@@ -714,12 +737,18 @@ func (q *Queries) PauseCampaign(ctx context.Context, id uuid.UUID) (int64, error
 
 const resumeCampaign = `-- name: ResumeCampaign :execrows
 UPDATE campaigns
-SET status = 'RUNNING', pause_reason = NULL, updated_at = now()
+SET status = 'RUNNING', pause_reason = NULL,
+    owner_instance_id = $2::text, updated_at = now()
 WHERE id = $1 AND status = 'PAUSED'
 `
 
-func (q *Queries) ResumeCampaign(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, resumeCampaign, id)
+type ResumeCampaignParams struct {
+	ID              uuid.UUID `json:"id"`
+	OwnerInstanceID *string   `json:"ownerInstanceId"`
+}
+
+func (q *Queries) ResumeCampaign(ctx context.Context, arg ResumeCampaignParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resumeCampaign, arg.ID, arg.OwnerInstanceID)
 	if err != nil {
 		return 0, err
 	}
@@ -728,12 +757,18 @@ func (q *Queries) ResumeCampaign(ctx context.Context, id uuid.UUID) (int64, erro
 
 const startCampaign = `-- name: StartCampaign :execrows
 UPDATE campaigns
-SET status = 'RUNNING', started_at = now(), updated_at = now()
+SET status = 'RUNNING', started_at = now(),
+    owner_instance_id = $2::text, updated_at = now()
 WHERE id = $1 AND status = 'DRAFT'
 `
 
-func (q *Queries) StartCampaign(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, startCampaign, id)
+type StartCampaignParams struct {
+	ID              uuid.UUID `json:"id"`
+	OwnerInstanceID *string   `json:"ownerInstanceId"`
+}
+
+func (q *Queries) StartCampaign(ctx context.Context, arg StartCampaignParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startCampaign, arg.ID, arg.OwnerInstanceID)
 	if err != nil {
 		return 0, err
 	}

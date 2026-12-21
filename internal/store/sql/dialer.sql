@@ -9,6 +9,7 @@ SELECT sqlc.embed(c), d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.status = 'RUNNING'
+  AND c.owner_instance_id IS NOT DISTINCT FROM sqlc.narg('owner_instance_id')::text
 ORDER BY c.started_at, c.id;
 
 -- The admission query of section 5.2, less the calling window (which depends
@@ -228,6 +229,7 @@ SELECT sqlc.embed(a), c.ring_timeout_sec
 FROM campaign_attempts a
 JOIN campaigns c ON c.id = a.campaign_id
 WHERE a.state = 'DIALING'
+  AND c.owner_instance_id IS NOT DISTINCT FROM sqlc.narg('owner_instance_id')::text
 ORDER BY a.started_at, a.id;
 
 -- A campaign's finished attempts since a time, newest first: the breakers read

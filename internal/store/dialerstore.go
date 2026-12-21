@@ -25,16 +25,18 @@ type DialerStore struct {
 	q         *queries.Queries
 	campaigns *CampaignStore
 	attempts  *AttemptStore
+	// instanceID is the owner whose campaigns and attempts this dialer reads.
+	instanceID string
 }
 
 // Dialer returns the dialer's store.
 func (s *Store) Dialer() *DialerStore {
-	return &DialerStore{pool: s.Pool, q: s.Queries, campaigns: s.Campaigns(), attempts: s.Attempts()}
+	return &DialerStore{pool: s.Pool, q: s.Queries, campaigns: s.Campaigns(), attempts: s.Attempts(), instanceID: s.InstanceID}
 }
 
 // RunningCampaigns lists the campaigns that dial, oldest start first.
 func (d *DialerStore) RunningCampaigns(ctx context.Context) ([]campaign.Campaign, error) {
-	rows, err := d.q.ListRunningCampaigns(ctx)
+	rows, err := d.q.ListRunningCampaigns(ctx, optionalText(d.instanceID))
 	if err != nil {
 		return nil, fmt.Errorf("list running campaigns: %w", err)
 	}
@@ -370,7 +372,7 @@ func (d *DialerStore) MarkDialingDNC(ctx context.Context) error {
 
 // Dialing lists every attempt in flight.
 func (d *DialerStore) Dialing(ctx context.Context) ([]campaign.DialingAttempt, error) {
-	rows, err := d.q.ListDialingAttempts(ctx)
+	rows, err := d.q.ListDialingAttempts(ctx, optionalText(d.instanceID))
 	if err != nil {
 		return nil, fmt.Errorf("list dialing attempts: %w", err)
 	}

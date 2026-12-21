@@ -124,6 +124,7 @@ type Campaign struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updatedAt"`
 	StartedAt          pgtype.Timestamptz `json:"startedAt"`
 	FinishedAt         pgtype.Timestamptz `json:"finishedAt"`
+	OwnerInstanceID    *string            `json:"ownerInstanceId"`
 }
 
 type CampaignAttempt struct {
