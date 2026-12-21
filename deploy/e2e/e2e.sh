@@ -1049,6 +1049,7 @@ cmd_multi_campaign() {
           action_failed=1
           break
         fi
+        rm -f "$RUN/$dir/request"
         printf '%s\n' "$action" > "$RUN/$dir/ack"
       fi
       sleep 0.2
