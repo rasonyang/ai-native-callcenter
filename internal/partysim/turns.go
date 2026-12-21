@@ -57,6 +57,7 @@ type Conversation struct {
 	mu      sync.Mutex
 	turns   []turnState
 	heard   Downlink
+	kept    *KeptAudio
 	started bool
 	// current is the index of the turn that is current, or -1 when there is
 	// none (before media starts, or after the last turn).
@@ -91,7 +92,7 @@ func NewConversation(turns []Turn, law media.Law, frequencyHz int, zero time.Tim
 	if frequencyHz <= 0 {
 		frequencyHz = 440
 	}
-	c := &Conversation{law: law, frequencyHz: frequencyHz, zero: zero, current: -1}
+	c := &Conversation{law: law, frequencyHz: frequencyHz, zero: zero, kept: NewKeptAudio(law), current: -1}
 	c.turns = make([]turnState, len(turns))
 	for i, turn := range turns {
 		var frames [][]byte
@@ -129,6 +130,7 @@ func (c *Conversation) Hear(frame []byte, at time.Time) {
 	rms := FrameRMS(c.law, frame)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.kept.AddFrame(frame, c.millis(at))
 	c.heard.AddFrame(at.Sub(c.zero), rms)
 	if rms <= SilenceRMS {
 		return
@@ -225,6 +227,14 @@ func (c *Conversation) Turns() []TurnRecord {
 func (c *Conversation) Heard() Downlink {
 	heard, _ := c.Snapshot()
 	return heard
+}
+
+// KeptWAV answers with the 8 kHz mono 16-bit WAV of the audio handled, sample
+// 0 at the conversation's zero (the INVITE), or nil when no frame was handled.
+func (c *Conversation) KeptWAV() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.kept.WAV()
 }
 
 // Snapshot answers with the heard audio and the turn records from one reading
