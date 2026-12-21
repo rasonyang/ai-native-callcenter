@@ -332,7 +332,6 @@ type Call struct {
 
 	// Language and flow are the routing decisions taken at call setup.
 	Language string
-	QueueID  *uuid.UUID
 
 	Parties []*Party
 
@@ -372,7 +371,11 @@ type Call struct {
 
 // QueueFacts is one passage through a queue: from joining it to leaving it.
 type QueueFacts struct {
-	Name         string     `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// QueueID is the queue's identity, resolved from its name when the stay
+	// opens. It lives on the stay, not on the call, so a stay's facts travel
+	// with it through a merge and the current stay is its only source.
+	QueueID      *uuid.UUID `json:"-"`
 	JoinedAt     time.Time  `json:"joinedAt,omitzero"`
 	BridgedAt    time.Time  `json:"bridgedAt,omitzero"`
 	LeftAt       time.Time  `json:"leftAt,omitzero"`
@@ -550,6 +553,9 @@ func (c *Call) MergeQueueStays(stays []QueueFacts) {
 		}
 		if s.CancelReason == "" {
 			s.CancelReason = in.CancelReason
+		}
+		if s.QueueID == nil {
+			s.QueueID = in.QueueID
 		}
 		if s.AgentID == nil {
 			s.AgentID = in.AgentID
@@ -897,7 +903,7 @@ func (c *Call) Snapshot() Snapshot {
 		CallType:           c.CallType,
 		State:              c.State,
 		Language:           c.Language,
-		QueueID:            c.QueueID,
+		QueueID:            c.CurrentQueue().QueueID,
 		UserData:           maps.Clone(c.UserData),
 		Queue:              c.CurrentQueue(),
 		QueueStays:         slices.Clone(c.QueueStays),

@@ -1822,7 +1822,9 @@ type CallSnapshot struct {
 	Parties   []PartySnapshot `json:"parties"`
 
 	// Queue The caller's current queue stay: the one they are waiting in, or the last one they left. Joining another queue, or the same one again, replaces it with a fresh stay. The finished call's CDR journey lists every stay.
-	Queue   *QueueFacts         `json:"queue,omitempty"`
+	Queue *QueueFacts `json:"queue,omitempty"`
+
+	// QueueID The queue of `queue`, the call's latest stay: set when the caller joins a queue, kept after that queue bridges them and after they leave, and replaced when they join another queue or the same one again. Absent before any join.
 	QueueID *openapi_types.UUID `json:"queueId,omitempty"`
 	State   CallState           `json:"state"`
 
@@ -3117,6 +3119,7 @@ type QueueEventName string
 
 // QueueFacts One passage through a queue, from joining it to leaving it.
 type QueueFacts struct {
+	// AgentID The agent this stay's queue bridged the caller to; absent until then.
 	AgentID      *openapi_types.UUID `json:"agentId,omitempty"`
 	BridgedAt    *time.Time          `json:"bridgedAt,omitempty"`
 	CancelReason *string             `json:"cancelReason,omitempty"`
