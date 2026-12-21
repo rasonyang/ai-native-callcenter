@@ -51,6 +51,11 @@ type Behaviour struct {
 	// ByeAfterMs, when set, makes the callee hang up this long after the 200
 	// OK. Absent means it never does.
 	ByeAfterMs *int `json:"byeAfterMs,omitempty"`
+	// IsDownlinkKept keeps the dialog's received audio as one 8 kHz mono
+	// 16-bit WAV beside the simulator's record (-out's directory), named on
+	// the dialog record as downlinkAudioFile. A dialog that ended before
+	// media started has none.
+	IsDownlinkKept bool `json:"isDownlinkKept,omitempty"`
 	// Uplink is the audio sent to the caller from the moment media starts.
 	Uplink Uplink `json:"uplink,omitempty"`
 }

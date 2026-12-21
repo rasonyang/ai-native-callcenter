@@ -45,6 +45,12 @@ type testUAC struct {
 
 	noAck bool // withhold the ACK, to see the 200 retransmitted
 
+	// The downlink stream's sequence number and timestamp carry on across calls
+	// of sendDownlink: two calls are one caller's stream with a pause between
+	// them, not two streams that start from the same packet.
+	dlSeq uint16
+	dlTS  uint32
+
 	mu        sync.Mutex
 	responses []uacResponse
 	byes      int
@@ -67,6 +73,7 @@ func newUAC(t *testing.T, host string, target *net.UDPAddr, number string) *test
 		t: t, sip: sip, rtp: rtp, target: target, number: number,
 		callID: uuid.NewString(), tag: uuid.NewString()[:8], branch: "z9hG4bK" + uuid.NewString()[:10],
 		offerCodecs: "0 8 101",
+		dlSeq:       1000, dlTS: 16000,
 	}
 	t.Cleanup(func() { sip.Close(); rtp.Close() })
 	go u.readSIP()
@@ -289,8 +296,8 @@ func (u *testUAC) sendDownlink(ctx context.Context, remote *net.UDPAddr, lead, t
 	silence := media.SilenceFrame(media.LawMu)
 	packet := make([]byte, 12+media.FrameSamples)
 	packet[0] = 0x80
-	var seq uint16 = 1000
-	var ts uint32 = 16000
+	seq, ts := u.dlSeq, u.dlTS
+	defer func() { u.dlSeq, u.dlTS = seq, ts }()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	silentFrames := int(lead / (20 * time.Millisecond))
