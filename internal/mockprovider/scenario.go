@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -207,6 +208,10 @@ type scenarioState struct {
 	// application sends (its call id) and every response.create after the
 	// script started (isCreate).
 	results chan scnSignal
+	// delayedTranscripts counts the completed transcriptions a scripted HEAR
+	// has already scheduled. END_SESSION waits for them: they are events of
+	// the script, not noise a close may race (#587).
+	delayedTranscripts sync.WaitGroup
 }
 
 type scnSignal struct {
@@ -320,6 +325,10 @@ func (s *session) runScript(instructions string) {
 				return
 			}
 		case OpEndSession:
+			// A transcription the script has already scheduled is part of the
+			// conversation it ends. Waiting for it keeps a fast tool answer and
+			// closing line from racing the transcript past the close (#587).
+			s.scn.delayedTranscripts.Wait()
 			s.server.scriptsDone.Add(1)
 			s.closeWith(websocket.CloseNormalClosure, "scripted end")
 			return
@@ -352,7 +361,9 @@ func (s *session) hear(itemID, text string, after, transcriptDelay time.Duration
 	if transcriptDelay <= 0 {
 		return s.transcribed(itemID, text)
 	}
+	s.scn.delayedTranscripts.Add(1)
 	go func() {
+		defer s.scn.delayedTranscripts.Done()
 		timer := time.NewTimer(transcriptDelay)
 		defer timer.Stop()
 		select {

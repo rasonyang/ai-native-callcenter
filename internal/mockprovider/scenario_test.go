@@ -435,3 +435,65 @@ func TestAClientThatSendsNoResponseCreateIsWaitedForOnlyAGracePeriod(t *testing.
 		t.Errorf("stats %+v, want exactly one result without a response.create and no failure", stats)
 	}
 }
+
+// A transcription already scheduled when the script ends is part of the
+// conversation: END_SESSION waits for it rather than closing first. Otherwise
+// a quick tool answer makes the late transcript the test of #587 exists for
+// vanish behind the close.
+func TestEndSessionWaitsForADelayedTranscript(t *testing.T) {
+	scenario, err := mockprovider.ParseScenario([]byte(`{"scripts":[{"name":"late","steps":[
+	  {"op":"HEAR","text":"late words","afterSec":0.01,"transcriptDelaySec":0.2},
+	  {"op":"CALL_TOOL","toolName":"record_lead","args":{"intent":"LOW"}},
+	  {"op":"AWAIT_TOOL_RESULT"},
+	  {"op":"END_SESSION"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := mockprovider.New(mockprovider.Config{
+		FirstAudio: 10 * time.Millisecond, DeltaAudio: 20 * time.Millisecond,
+		Scenario: scenario, Log: quietLog(),
+	})
+	http := httptest.NewServer(server)
+	t.Cleanup(http.Close)
+	raw := dialRaw(t, http.URL)
+	callID := raw.awaitCallID()
+	raw.write(toolOutputFrame(callID))
+	raw.write(`{"type":"response.create"}`)
+
+	sawTranscript := false
+	inspect := func(data string) {
+		var event struct {
+			Type       string `json:"type"`
+			Transcript string `json:"transcript"`
+		}
+		if json.Unmarshal([]byte(data), &event) == nil &&
+			event.Type == "conversation.item.input_audio_transcription.completed" &&
+			event.Transcript == "late words" {
+			sawTranscript = true
+		}
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case data := <-raw.frames:
+			inspect(data)
+		case code := <-raw.ended:
+			for {
+				select {
+				case data := <-raw.frames:
+					inspect(data)
+				default:
+					if !sawTranscript {
+						t.Fatalf("session closed with %d before the delayed transcript", code)
+					}
+					if code != websocket.CloseNormalClosure {
+						t.Fatalf("close code = %d, want normal", code)
+					}
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("session did not end")
+		}
+	}
+}
