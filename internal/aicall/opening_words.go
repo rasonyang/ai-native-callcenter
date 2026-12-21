@@ -53,6 +53,13 @@ func (w openingWords) String() string {
 	return "NONE"
 }
 
+// IsLineSaid reports whether words say line by the rule judgeLineWords uses
+// for a line that is not cut: aligned with it in order, four in five of its
+// letters and four in five of its final clause's.
+func IsLineSaid(line, words string) bool {
+	return judgeLineWords(line, words, false) == openingWordsSaid
+}
+
 // judgeOpeningWords judges a turn's transcript, words, against the call's
 // rendered opening line. isCut says the session kept only the first
 // maxTurnTextBytes of the words: they are then judged against as much of the

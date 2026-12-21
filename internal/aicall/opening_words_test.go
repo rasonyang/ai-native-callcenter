@@ -53,6 +53,32 @@ func TestTheOpeningsWordsAreJudgedInOrderNotExactly(t *testing.T) {
 	}
 }
 
+// IsLineSaid answers the uncut judgeLineWords rule for a line other than an
+// opening too: in order, four in five of the line's letters and four in five
+// of its final clause's.
+func TestIsLineSaidUsesTheUncutRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, line, words string
+		want              bool
+	}{
+		{"as written", twoPartOpeningLine, twoPartOpeningLine, true},
+		{"numerals another way", twoPartOpeningLine,
+			"您好，我是套餐续约专员小安。给您来电是想告诉您，现在续约套餐可以享受8折优惠，每月还多送100分钟通话，请问您需要吗？", true},
+		{"a line check", twoPartOpeningLine, "您好，能听到我说话吗？", false},
+		{"the final question only", twoPartOpeningLine, "请问您需要吗？", false},
+		{"empty words", twoPartOpeningLine, "", false},
+		{"English, case and width", offerOpeningEN,
+			"HELLO, this is the renewals desk. Renewing now is 20% off with 100 more minutes a month — would you like it?", true},
+		{"English line check", offerOpeningEN, "Hello? Can you hear me?", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsLineSaid(tc.line, tc.words); got != tc.want {
+				t.Errorf("IsLineSaid(%q, %q) = %v, want %v", tc.line, tc.words, got, tc.want)
+			}
+		})
+	}
+}
+
 // The final clause is the text after the opening's last clause separator, in
 // compact runes, as cutInFinalClause dates it.
 func TestTheOpeningsFinalClauseStartsAfterItsLastSeparator(t *testing.T) {
