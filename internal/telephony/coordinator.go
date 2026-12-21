@@ -401,6 +401,32 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	// of whichever call owns the channel.
 	c.registry.Dispatch(ev)
 
+	// The stay's queue identity and the agent that queue bridged the caller
+	// to. The names are resolved here, against the catalog and the agent
+	// directory, because that is a database read and the call actor's own
+	// goroutine must never block on one. Dispatch and Do go through the same
+	// mailbox in order, so the Do finds the stay the dispatched event opened.
+	switch ev.Kind {
+	case KindQueueMemberJoined:
+		if c.queues != nil {
+			if queue, ok := c.queues.QueueByName(ctx, ev.Queue); ok {
+				if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
+					_ = c.registry.Do(callID, func(call *Call) {
+						call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
+					})
+				}
+			}
+		}
+	case KindQueueBridgeStart:
+		if agentID, ok := c.agents.AgentByCallcenterName(ev.AgentName); ok {
+			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
+				_ = c.registry.Do(callID, func(call *Call) {
+					call.QueueStay(ev.Queue, ev.JoinedAt).AgentID = &agentID
+				})
+			}
+		}
+	}
+
 	if ended != nil {
 		// Off the call first: being on one outranks wrap-up when availability
 		// is derived, so the other order would show the agent as still

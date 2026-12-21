@@ -322,7 +322,6 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		CallType:  string(snap.CallType),
 		Language:  snap.Language,
 		StartedAt: snap.CreatedAt,
-		QueueID:   snap.QueueID,
 		UserData:  snap.UserData,
 		DID:       snap.Bot.DID,
 		FlowID:    snap.Bot.FlowID,

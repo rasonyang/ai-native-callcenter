@@ -674,11 +674,12 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 		return
 	}
 	callID := a.call.CallID
+	queueID := a.call.CurrentQueue().QueueID
 	ev := events.Event{
 		Type:     t,
 		CallID:   &callID,
 		CallType: a.call.CallType,
-		QueueID:  a.call.QueueID,
+		QueueID:  queueID,
 		Payload:  payload,
 		UserData: a.call.UserData,
 	}
@@ -713,8 +714,8 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 		if p.AgentID != nil {
 			scope.AgentIDs = []uuid.UUID{*p.AgentID}
 		}
-	} else if a.call.QueueID != nil {
-		scope.QueueID = a.call.QueueID
+	} else if queueID != nil {
+		scope.QueueID = queueID
 	}
 	a.registry.pub.Publish(context.Background(), ev, scope)
 }
