@@ -111,6 +111,53 @@ func TestAToolCallOfAResponseStartedBeforeSpeechDoesNotMarkTheLateTranscript(t *
 	}
 }
 
+// A final output transcript can arrive after the next response has begun.
+// It still belongs to the response whose audio item it names, so its production
+// start is that response's start — not the next response's — when the actor
+// decides whether the caller's late transcript was answered before it was said.
+func TestALateBotFinalKeepsItsOwnResponseStart(t *testing.T) {
+	h, transcripts, callID := transcriptLagDriveCall(t)
+	const botWords = "the answer already underway"
+
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	waitFor(t, "the first response to start", func() bool { return h.session.currentTurn() == 1 })
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, ItemID: "first-item", Audio: pcmTone(200)}
+	spokenAt := time.Now().UTC()
+	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u-late"}
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	waitFor(t, "the second response to start", func() bool { return h.session.currentTurn() == 2 })
+	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
+		ItemID: "first-item", Text: botWords, IsFinal: true}
+	h.model.events <- provider.Event{Type: provider.EventTypeInputTranscript,
+		ItemID: "u-late", Text: transcriptLagCallerWords, IsFinal: true, StartedAt: spokenAt}
+
+	var lines []store.TranscriptLine
+	waitFor(t, "the first turn's bot row and the caller row", func() bool {
+		lines = transcripts.get(callID)
+		hasBot, hasCaller := false, false
+		for _, line := range lines {
+			hasBot = hasBot || line.Speaker == store.SpeakerBot && line.Content["text"] == botWords
+			hasCaller = hasCaller || line.Speaker == store.SpeakerCustomer && line.Content["text"] == transcriptLagCallerWords
+		}
+		return hasBot && hasCaller
+	})
+	var bot store.TranscriptLine
+	for _, line := range lines {
+		if line.Speaker == store.SpeakerBot && line.Content["text"] == botWords {
+			bot = line
+		}
+	}
+	if bot.Content["turn"] != 1 {
+		t.Errorf("the late bot final's turn = %v, want 1", bot.Content["turn"])
+	}
+	caller := transcriptLagCallerLine(t, lines)
+	if caller.Content["isTranscribedLate"] != nil {
+		t.Errorf("the cut response began before the speech, but the late transcript is marked; content = %v",
+			caller.Content)
+	}
+}
+
 // The recorder's own path carries the two times into the actor's judgement:
 // the caller's speech time becomes speechStartMs, and the response start —
 // not the tool frame's arrival — decides whether the same receipt order is

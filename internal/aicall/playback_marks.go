@@ -32,8 +32,10 @@ type txFrameMeta struct {
 }
 
 type botOutputLineRef struct {
-	turn      int
-	line      int
+	turn int
+	line int
+	// startedAt is the turn's response start, kept with the line because its
+	// final transcript can arrive after another response has begun (#587).
 	startedAt time.Time
 }
 
