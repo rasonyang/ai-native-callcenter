@@ -186,9 +186,13 @@ func TestAQueueIdStaysEmptyForAnUnknownQueue(t *testing.T) {
 // on the merge.
 func TestAMergedCallKeepsTheStaysQueueId(t *testing.T) {
 	t.Parallel()
-	registry := NewRegistry(nullPublisher{})
+	pub := &capturingPublisher{}
+	registry := NewRegistry(pub)
 	t.Cleanup(registry.Shutdown)
-	c := NewCoordinator(registry, nil, queueAgents{}, nullPublisher{})
+	movedAgent := uuid.Must(uuid.NewV7())
+	c := NewCoordinator(registry, nil, queueAgents{
+		byExtension: map[string]uuid.UUID{agentExtension: movedAgent},
+	}, pub)
 
 	ctx := t.Context()
 	callID := uuid.Must(uuid.NewV7())
@@ -237,6 +241,16 @@ func TestAMergedCallKeepsTheStaysQueueId(t *testing.T) {
 	if !stay.LeftAt.Equal(at(160)) {
 		t.Errorf("merged stay = %+v, want its facts kept", stay)
 	}
+	ev, scope, ok := pub.find(events.TypePartyChanged)
+	if !ok {
+		t.Fatal("the merge published no PARTY_CHANGED")
+	}
+	if ev.QueueID == nil || *ev.QueueID != supportEN.ID {
+		t.Errorf("merge PARTY_CHANGED queueId = %v, want support-en (%s)", ev.QueueID, supportEN.ID)
+	}
+	if scope.QueueID != nil {
+		t.Errorf("merge leg event scoped to queue %v, want the moved agent alone", scope.QueueID)
+	}
 }
 
 // The CDR count a call under the first queue it joined (#283). The snapshot's
@@ -272,11 +286,13 @@ func TestTheCDRKeepsTheFirstQueueNotTheLatestQueueId(t *testing.T) {
 }
 
 // The event stream names a queued call's queue in its envelope and delivers its
-// call-scoped events to the agents staffing that queue, while leg events stay
-// with the agent whose leg they are (#308). A subscriber scoped to queue B
-// (the shape a supervisor's queue range will have) sees the call's CALL_* only
-// from the join to B onward; a subscriber scoped to A sees them only while the
-// caller is in A; and replay answers exactly as live delivery did.
+// call-scoped events to the agents staffing that queue while the caller waits
+// there, while leg events stay with the agent whose leg they are (#308). A
+// subscriber scoped to queue A sees the call's CALL_* events while the caller
+// waits in A and not after the queue bridges them; a subscriber scoped to queue
+// B sees them while the caller waits in B. The agent legs are created after the
+// join, as mod_callcenter dials them, so their PARTY_RINGING carries the queue
+// id too. Replay answers exactly as live delivery did.
 func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -318,17 +334,29 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 	c.Handle(ctx, raw("CHANNEL_CREATE", "caller", "inbound", stampedAt(0, vars)))
 	c.Handle(ctx, raw("CHANNEL_ANSWER", "caller", "inbound", stampedAt(0, vars)))
 
-	// The bot leg and both agents' legs exist before any queue join.
+	// The bot leg exists before any queue join.
 	c.Handle(ctx, raw("CHANNEL_CREATE", "bot-chan", "outbound",
 		stampedAt(1, merged(vars, map[string]string{"variable_aicc_did": "95012"}))))
 	c.Handle(ctx, raw("CHANNEL_ANSWER", "bot-chan", "outbound", stampedAt(1, vars)))
 	c.Handle(ctx, raw("CHANNEL_BRIDGE", "bot-chan", "outbound",
 		stampedAt(2, merged(vars, map[string]string{"Other-Leg-Unique-ID": "caller"}))))
 
+	// Queue A. The call-scoped events here happen while the caller is waiting.
+	c.Handle(ctx, ccEvent("member-queue-start", "support-en", "caller", 5, nil))
+	c.Handle(ctx, raw("RECORD_START", "caller", "inbound", stampedAt(6, vars)))
+	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "A-1"}); err != nil {
+		t.Fatalf("user data waiting in A: %v", err)
+	}
+	offered := joinedHeaders(5)
+	offered["CC-Agent"] = "agent-a1"
+	c.Handle(ctx, ccEvent("agent-offering", "support-en", "caller", 7, offered))
+
+	// mod_callcenter dials the agents after the caller joins: their PARTY_RINGING
+	// events come after the join and carry its queue id.
 	for _, leg := range []struct {
 		channel, ext string
 	}{{"a1-chan", "1001"}, {"a2-chan", "1002"}} {
-		c.Handle(ctx, raw("CHANNEL_CREATE", leg.channel, "outbound", stampedAt(3,
+		c.Handle(ctx, raw("CHANNEL_CREATE", leg.channel, "outbound", stampedAt(8,
 			map[string]string{
 				"variable_dialed_user":         leg.ext,
 				"variable_aicc_parent_channel": "caller",
@@ -336,44 +364,42 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 			})))
 	}
 
-	// Queue A. Both agents' legs bridge while the caller is in A.
-	c.Handle(ctx, ccEvent("member-queue-start", "support-en", "caller", 5, nil))
-	c.Handle(ctx, raw("CHANNEL_ANSWER", "a1-chan", "outbound", stampedAt(10, vars)))
+	// A1 bridges in A: the stay stops waiting, so queue A's staff stop receiving
+	// the call's CALL_* events, while A1 as an agent on the call keeps receiving
+	// them.
+	c.Handle(ctx, raw("CHANNEL_ANSWER", "a1-chan", "outbound", stampedAt(9, vars)))
 	c.Handle(ctx, raw("CHANNEL_BRIDGE", "a1-chan", "outbound",
 		stampedAt(10, merged(vars, map[string]string{"Other-Leg-Unique-ID": "caller"}))))
 	bridged := joinedHeaders(5)
 	bridged["CC-Agent"] = "agent-a1"
 	c.Handle(ctx, ccEvent("bridge-agent-start", "support-en", "caller", 10, bridged))
+	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "A-2"}); err != nil {
+		t.Fatalf("user data after the bridge in A: %v", err)
+	}
 
-	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "a1-chan", "outbound", stampedAt(11, vars)))
-
-	c.Handle(ctx, raw("CHANNEL_ANSWER", "a2-chan", "outbound", stampedAt(12, vars)))
+	// Another agent's leg bridges and releases while A1 is on the call; A1
+	// receives none of A2's leg events.
+	c.Handle(ctx, raw("CHANNEL_ANSWER", "a2-chan", "outbound", stampedAt(11, vars)))
 	c.Handle(ctx, raw("CHANNEL_BRIDGE", "a2-chan", "outbound",
 		stampedAt(12, merged(vars, map[string]string{"Other-Leg-Unique-ID": "caller"}))))
 	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "a2-chan", "outbound", stampedAt(13, vars)))
 
-	c.Handle(ctx, raw("RECORD_START", "caller", "inbound", stampedAt(14, vars)))
-	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "A-1"}); err != nil {
-		t.Fatalf("user data in A: %v", err)
-	}
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "a1-chan", "outbound", stampedAt(14, vars)))
 
-	// Transferred to queue B, where the ticket changes and the caller gives up.
+	// Transferred to queue B, where the caller waits and the ticket changes.
 	left := joinedHeaders(5)
 	left["CC-Cause"] = "Terminated"
 	left["CC-Member-Leaving-Time"] = strconv.FormatInt(at(20).Unix(), 10)
 	c.Handle(ctx, ccEvent("member-queue-end", "support-en", "caller", 20, left))
 	c.Handle(ctx, ccEvent("member-queue-start", "support-zh", "caller", 21, nil))
 	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "B-1"}); err != nil {
-		t.Fatalf("user data in B: %v", err)
+		t.Fatalf("user data waiting in B: %v", err)
 	}
-	abandoned := joinedHeaders(21)
-	abandoned["CC-Cause"] = "Cancel"
-	abandoned["CC-Cancel-Reason"] = "BREAK_OUT"
-	abandoned["CC-Member-Leaving-Time"] = strconv.FormatInt(at(30).Unix(), 10)
-	c.Handle(ctx, ccEvent("member-queue-end", "support-zh", "caller", 30, abandoned))
 
-	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "bot-chan", "outbound", stampedAt(40, vars)))
-	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "caller", "inbound", stampedAt(40, vars)))
+	// The caller hangs up while still waiting in B: B's queue staff receive the
+	// call's CALL_CDR as it ends in their waiting line.
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "bot-chan", "outbound", stampedAt(30, vars)))
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "caller", "inbound", stampedAt(30, vars)))
 
 	var snap Snapshot
 	select {
@@ -395,8 +421,8 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 		t.Fatalf("missing QUEUE_JOINED: A=%v B=%v (events %v)", okA, okB, eventTypes(allEvents))
 	}
 
-	// Once a queue is known, every event of the call names it: A until the
-	// join to B, then B (kept after the caller leaves it).
+	// Once a queue is known, every telephony event of the call names it: A
+	// until the join to B, then B (kept after the caller leaves it).
 	for _, ev := range allEvents {
 		switch {
 		case ev.Seq >= joinA && ev.Seq < joinB:
@@ -409,9 +435,34 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 			}
 		}
 	}
+	seenOffer, seenA1Ringing := false, false
+	var userDataSeqs []int64
+	for _, ev := range allEvents {
+		switch ev.Type {
+		case events.TypeQueueAgentOffered:
+			seenOffer = true
+		case events.TypePartyRinging:
+			if ev.AgentID != nil && *ev.AgentID == a1 {
+				seenA1Ringing = true
+			}
+		case events.TypeCallUserData:
+			userDataSeqs = append(userDataSeqs, ev.Seq)
+		}
+	}
+	if !seenOffer {
+		t.Fatal("no QUEUE_AGENT_OFFERED was published while the caller waited in A")
+	}
+	if !seenA1Ringing {
+		t.Fatal("no PARTY_RINGING for agent A1 after the join")
+	}
+	if len(userDataSeqs) != 3 {
+		t.Fatalf("published %d CALL_USER_DATA events, want 3 (waiting in A, bridged in A, waiting in B)",
+			len(userDataSeqs))
+	}
+	afterBridgeSeq := userDataSeqs[1]
 
-	// The queue-B subscriber receives the call's CALL_* events in B and none
-	// from before the join to B; no leg events reach it.
+	// The queue-B subscriber receives the call's CALL_* events while the caller
+	// waits in B and none from before the join to B; no leg events reach it.
 	sawUserDataB, sawCDR := false, false
 	for _, ev := range liveB {
 		if strings.HasPrefix(string(ev.Type), "PARTY_") {
@@ -434,12 +485,13 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 		}
 	}
 	if !sawUserDataB || !sawCDR {
-		t.Errorf("queue-B subscriber received CALL_USER_DATA=%v CALL_CDR=%v, want both while the caller is in B",
+		t.Errorf("queue-B subscriber received CALL_USER_DATA=%v CALL_CDR=%v, want both while the caller waits in B",
 			sawUserDataB, sawCDR)
 	}
 
-	// The queue-A subscriber receives the call's CALL_* events in A and none
-	// after the join to B; no leg events reach it either.
+	// The queue-A subscriber receives the call's CALL_* events while the caller
+	// waits in A, and none after the queue bridges them or after the join to B;
+	// no leg events reach it either.
 	sawUserDataA, sawRecording := false, false
 	for _, ev := range liveA {
 		if strings.HasPrefix(string(ev.Type), "PARTY_") {
@@ -448,8 +500,9 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 		if !strings.HasPrefix(string(ev.Type), "CALL_") {
 			continue
 		}
-		if ev.Seq >= joinB {
-			t.Errorf("the queue-A subscriber received %s seq %d after the join to B", ev.Type, ev.Seq)
+		if ev.Seq >= afterBridgeSeq {
+			t.Errorf("the queue-A subscriber received %s seq %d after the queue bridged the caller (join to B at seq %d)",
+				ev.Type, ev.Seq, joinB)
 		}
 		if ev.QueueID == nil || *ev.QueueID != supportEN.ID {
 			t.Errorf("%s seq %d to the queue-A subscriber carries queueId %v, want A", ev.Type, ev.Seq, ev.QueueID)
@@ -462,29 +515,36 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 		}
 	}
 	if !sawUserDataA || !sawRecording {
-		t.Errorf("queue-A subscriber received CALL_USER_DATA=%v CALL_RECORDING_STARTED=%v, want both while the caller is in A",
+		t.Errorf("queue-A subscriber received CALL_USER_DATA=%v CALL_RECORDING_STARTED=%v, want both while the caller waits in A",
 			sawUserDataA, sawRecording)
 	}
 
 	// Agent A1 receives only their own leg's PARTY_* events, never the
-	// caller's, the bot's or another agent's.
+	// caller's, the bot's or another agent's, and as an agent on the call keeps
+	// receiving the call's CALL_* events after the bridge.
 	a1PartyID := partyIDOf(snap, "a1-chan")
 	if a1PartyID == uuid.Nil {
 		t.Fatal("the finished snapshot has no a1-chan party")
 	}
-	ownLegEvents := 0
+	ownLegEvents, sawBridgedCallEvent := 0, false
 	for _, ev := range liveA1 {
-		if !strings.HasPrefix(string(ev.Type), "PARTY_") {
+		if strings.HasPrefix(string(ev.Type), "PARTY_") {
+			ownLegEvents++
+			if ev.PartyID == nil || *ev.PartyID != a1PartyID {
+				t.Errorf("agent A1 received a leg event about another party: %s seq %d partyId=%v agentId=%v",
+					ev.Type, ev.Seq, ev.PartyID, ev.AgentID)
+			}
 			continue
 		}
-		ownLegEvents++
-		if ev.PartyID == nil || *ev.PartyID != a1PartyID {
-			t.Errorf("agent A1 received a leg event about another party: %s seq %d partyId=%v agentId=%v",
-				ev.Type, ev.Seq, ev.PartyID, ev.AgentID)
+		if ev.Type == events.TypeCallUserData && ev.Seq == afterBridgeSeq {
+			sawBridgedCallEvent = true
 		}
 	}
 	if ownLegEvents == 0 {
 		t.Error("agent A1 received none of their own leg's PARTY_* events")
+	}
+	if !sawBridgedCallEvent {
+		t.Error("agent A1 on the call did not receive the CALL_USER_DATA published after the bridge")
 	}
 
 	// Replay from Last-Event-ID answers exactly as live delivery did.
@@ -510,6 +570,121 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 			t.Errorf("%s: replay differs from live delivery:\n live %v\n replay %v",
 				name, eventSeqs(tc.live), eventSeqs(replay))
 		}
+	}
+}
+
+// Once the caller leaves the queue, its staff no longer receive the call's
+// call-scoped events: only the agents on the call and supervision do.
+func TestQueueCallScopedEventsStopWhenTheCallerLeavesTheStay(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub := events.NewHub(events.NewSequence(&offsetSeq{}, "events"))
+	registry := NewRegistry(hub)
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, nil, queueAgents{}, hub)
+	c.AttachQueues(fakeQueues{})
+
+	subWho := events.Subscriber{UserID: uuid.Must(uuid.NewV7()), QueueIDs: []uuid.UUID{supportEN.ID}}
+	sub, _, _ := hub.Subscribe(subWho, 0)
+	defer sub.Close()
+	finished := make(chan Snapshot, 1)
+	registry.OnCallFinished = func(snap Snapshot) { finished <- snap }
+
+	callID := uuid.Must(uuid.NewV7())
+	vars := map[string]string{"variable_aicc_call_id": callID.String()}
+	c.Handle(ctx, raw("CHANNEL_CREATE", "caller", "inbound", stampedAt(0, vars)))
+	c.Handle(ctx, raw("CHANNEL_ANSWER", "caller", "inbound", stampedAt(0, vars)))
+	c.Handle(ctx, ccEvent("member-queue-start", "support-en", "caller", 2, nil))
+	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "waiting"}); err != nil {
+		t.Fatalf("user data while waiting: %v", err)
+	}
+	left := joinedHeaders(2)
+	left["CC-Cause"] = "Cancel"
+	left["CC-Cancel-Reason"] = "BREAK_OUT"
+	left["CC-Member-Leaving-Time"] = strconv.FormatInt(at(5).Unix(), 10)
+	c.Handle(ctx, ccEvent("member-queue-end", "support-en", "caller", 5, left))
+	if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "after-leave"}); err != nil {
+		t.Fatalf("user data after leaving: %v", err)
+	}
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "caller", "inbound", stampedAt(10, vars)))
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call never finished")
+	}
+
+	live := drainSub(sub)
+	callEvents := 0
+	for _, ev := range live {
+		if !strings.HasPrefix(string(ev.Type), "CALL_") {
+			continue
+		}
+		callEvents++
+		if ev.Type != events.TypeCallUserData {
+			t.Errorf("queue-A subscriber received %s after the caller left the queue", ev.Type)
+		}
+	}
+	if callEvents != 1 {
+		t.Errorf("queue-A subscriber received %d CALL_* events, want only the CALL_USER_DATA while waiting", callEvents)
+	}
+
+	// Replay from Last-Event-ID agrees.
+	oldest := hub.OldestSeq()
+	if oldest <= 1 {
+		t.Fatalf("oldest seq = %d, want a positive resume point", oldest)
+	}
+	replaySub, replay, reset := hub.Subscribe(subWho, oldest-1)
+	defer replaySub.Close()
+	if reset {
+		t.Error("replay asked for a SYSTEM_RESET")
+	}
+	if !reflect.DeepEqual(live, replay) {
+		t.Errorf("replay differs from live delivery:\n live %v\n replay %v", eventSeqs(live), eventSeqs(replay))
+	}
+}
+
+// The PARTY_CHANGED a mute publishes carries the call's queue id on its
+// envelope like every other telephony event, while staying scoped to the agent
+// whose leg it is.
+func TestTheMuteEventCarriesTheCallsQueueId(t *testing.T) {
+	t.Parallel()
+	pub := &capturingPublisher{}
+	registry := NewRegistry(pub)
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, NewAdapter(&fakeCommander{up: true}, "aicc.test"), noAgents{}, pub)
+
+	ctx := t.Context()
+	callID := uuid.Must(uuid.NewV7())
+	agentID := uuid.Must(uuid.NewV7())
+	if _, err := registry.CreateCall(ctx, callID, events.CallTypeInbound, "en", true, at(0)); err != nil {
+		t.Fatalf("create call: %v", err)
+	}
+	for _, ch := range []string{"caller-chan", "agent-chan"} {
+		if err := registry.BindChannel(ch, callID); err != nil {
+			t.Fatalf("bind %s: %v", ch, err)
+		}
+	}
+	if err := registry.Do(callID, func(call *Call) {
+		call.AddParty("caller-chan", "13800138000", at(0))
+		agent := call.AddParty("agent-chan", "1001", at(0))
+		agent.AgentID = &agentID
+		call.QueueStays = []QueueFacts{{Name: "support-en", QueueID: &supportEN.ID, JoinedAt: at(0), BridgedAt: at(1)}}
+	}); err != nil {
+		t.Fatalf("seed call: %v", err)
+	}
+	pub.reset()
+	if err := c.Mute(ctx, callID, agentID); err != nil {
+		t.Fatalf("mute: %v", err)
+	}
+	ev, scope, ok := pub.find(events.TypePartyChanged)
+	if !ok {
+		t.Fatal("mute published no PARTY_CHANGED")
+	}
+	if ev.QueueID == nil || *ev.QueueID != supportEN.ID {
+		t.Errorf("mute PARTY_CHANGED queueId = %v, want support-en (%s)", ev.QueueID, supportEN.ID)
+	}
+	if scope.QueueID != nil {
+		t.Errorf("mute leg event scoped to queue %v, want the agent alone", scope.QueueID)
 	}
 }
 

@@ -662,6 +662,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		partyID      uuid.UUID
 		callType     events.CallType
 		userData     map[string]any
+		queueID      *uuid.UUID
 		isOriginator bool
 		ownNumber    string
 		// Who the other end will see as the caller. Read off the call, not
@@ -697,6 +698,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		}
 		p.IsBotLeg = isBotLeg(ev)
 		partyID, callType, userData = p.PartyID, call.CallType, call.UserData
+		queueID = call.CurrentQueue().QueueID
 		isOriginator = p.Role == RoleOriginator
 		ownNumber = p.Number
 		if o := call.Originator(); o != nil {
@@ -731,6 +733,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 			CallType: callType,
 			PartyID:  &partyID,
 			AgentID:  dialingAgent,
+			QueueID:  queueID,
 			UserData: userData,
 			Payload:  dialingPayload(ownNumber, dialedDestination(ev)),
 		}, scope)
@@ -751,6 +754,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 			CallType: callType,
 			PartyID:  &partyID,
 			AgentID:  &agentID,
+			QueueID:  queueID,
 			UserData: userData,
 			Payload: map[string]any{
 				// The number of the leg that started this call, not the ANI
@@ -1189,9 +1193,10 @@ func (c *Coordinator) announceMerge(ctx context.Context, keep uuid.UUID, moved [
 	var (
 		callType events.CallType
 		userData map[string]any
+		queueID  *uuid.UUID
 	)
 	if err := c.registry.Do(keep, func(call *Call) {
-		callType, userData = call.CallType, call.UserData
+		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
 	}); err != nil {
 		return
 	}
@@ -1206,6 +1211,7 @@ func (c *Coordinator) announceMerge(ctx context.Context, keep uuid.UUID, moved [
 			CallType: callType,
 			PartyID:  &partyID,
 			AgentID:  &agentID,
+			QueueID:  queueID,
 			UserData: userData,
 			Payload:  map[string]any{"reason": "CALL_MERGED"},
 		}, events.Scope{AgentIDs: []uuid.UUID{agentID}})
@@ -1227,10 +1233,11 @@ func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent) {
 	var (
 		callType events.CallType
 		userData map[string]any
+		queueID  *uuid.UUID
 		ani      string
 	)
 	_ = c.registry.Do(callID, func(call *Call) {
-		callType, userData = call.CallType, call.UserData
+		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
 		if o := call.Originator(); o != nil {
 			ani = o.Number
 		}
@@ -1241,6 +1248,7 @@ func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent) {
 		CallID:   &callID,
 		CallType: callType,
 		AgentID:  &agentID,
+		QueueID:  queueID,
 		UserData: userData,
 		Payload: map[string]any{
 			"queue":      ev.Queue,
@@ -1335,13 +1343,14 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 		changed  *Party
 		callType events.CallType
 		userData map[string]any
+		queueID  *uuid.UUID
 	)
 	if err := c.registry.Do(callID, func(call *Call) {
 		if p := call.PartyByChannel(channelID); p != nil {
 			p.IsMuted = muted
 			changed = p
 		}
-		callType, userData = call.CallType, call.UserData
+		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
 	}); err != nil {
 		return err
 	}
@@ -1353,6 +1362,7 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 			CallType: callType,
 			PartyID:  &partyID,
 			AgentID:  &agentID,
+			QueueID:  queueID,
 			UserData: userData,
 			Payload:  map[string]any{"isMuted": muted},
 		}, events.Scope{AgentIDs: []uuid.UUID{agentID}})

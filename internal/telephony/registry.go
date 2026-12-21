@@ -674,7 +674,8 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 		return
 	}
 	callID := a.call.CallID
-	queueID := a.call.CurrentQueue().QueueID
+	current := a.call.CurrentQueue()
+	queueID := current.QueueID
 	ev := events.Event{
 		Type:     t,
 		CallID:   &callID,
@@ -703,8 +704,12 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 	//
 	// Call-scoped events (p == nil) keep the whole conversation: they are about
 	// the call, not about a leg of it. Only they may also reach a queue's
-	// audience; a leg event addressed to a queue would reach every agent
-	// staffing it, which is exactly the widening the rule above forbids.
+	// audience, and only while the caller is still waiting in the current stay
+	// — joined, neither bridged nor left. Once the queue has handed the caller
+	// to an agent or the caller has left, those events reach the agents on the
+	// call and supervision and no longer the queue's staff. A leg event
+	// addressed to a queue would reach every agent staffing it, which is
+	// exactly the widening the rule above forbids.
 	scope := events.Scope{AgentIDs: a.call.AgentIDs()}
 	if p != nil {
 		partyID := p.PartyID
@@ -714,7 +719,8 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 		if p.AgentID != nil {
 			scope.AgentIDs = []uuid.UUID{*p.AgentID}
 		}
-	} else if queueID != nil {
+	} else if queueID != nil && !current.JoinedAt.IsZero() &&
+		current.BridgedAt.IsZero() && current.LeftAt.IsZero() {
 		scope.QueueID = queueID
 	}
 	a.registry.pub.Publish(context.Background(), ev, scope)
