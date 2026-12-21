@@ -118,7 +118,7 @@ func TestKeptAudioWithNoFrameHasNoFile(t *testing.T) {
 }
 
 func TestConversationHearFeedsItsKeptAudioOnItsOwnClock(t *testing.T) {
-	c := NewConversation(nil, media.LawMu, 440, testBase)
+	c := NewConversation(nil, media.LawMu, 440, testBase, true)
 	frame := loudFrame()
 	c.Hear(frame, atMs(1000))
 	samples, rate, err := readWAVSamples(c.KeptWAV())
@@ -141,5 +141,13 @@ func TestConversationHearFeedsItsKeptAudioOnItsOwnClock(t *testing.T) {
 		if got := samples[8000+i]; got != w {
 			t.Fatalf("frame sample %d = %d, want %d", i, got, w)
 		}
+	}
+}
+
+func TestConversationKeepsNoAudioUnlessAsked(t *testing.T) {
+	c := NewConversation(nil, media.LawMu, 440, testBase, false)
+	c.Hear(loudFrame(), atMs(1000))
+	if wav := c.KeptWAV(); wav != nil {
+		t.Fatalf("conversation with keeping off kept %d bytes", len(wav))
 	}
 }

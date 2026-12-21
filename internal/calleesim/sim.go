@@ -463,7 +463,7 @@ func (d *dialog) run(known bool) {
 			}
 			turns[i] = pt
 		}
-		party = partysim.NewConversation(turns, law, d.behaviour.Uplink.FrequencyHz, d.inviteAt)
+		party = partysim.NewConversation(turns, law, d.behaviour.Uplink.FrequencyHz, d.inviteAt, d.behaviour.IsDownlinkKept)
 	}
 	d.mu.Lock()
 	d.rec.Codec = law.String()

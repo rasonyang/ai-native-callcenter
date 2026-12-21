@@ -33,9 +33,13 @@ func (k *KeptAudio) AddFrame(frame []byte, afterInviteMs float64) {
 	start := int(math.Round(afterInviteMs * float64(media.RateTelephone) / 1000))
 	end := start + len(decoded)
 	if end > len(k.samples) {
-		grown := make([]int16, end)
-		copy(grown, k.samples)
-		k.samples = grown
+		if end <= cap(k.samples) {
+			k.samples = k.samples[:end]
+		} else {
+			grown := make([]int16, end, max(end, 2*cap(k.samples)))
+			copy(grown, k.samples)
+			k.samples = grown
+		}
 	}
 	copy(k.samples[start:end], decoded)
 	k.frames++

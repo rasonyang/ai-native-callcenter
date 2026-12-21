@@ -29,7 +29,7 @@ func loudFrame() []byte {
 func silentFrame() []byte { return media.SilenceFrame(media.LawMu) }
 
 func TestElapsedFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
-	c := NewConversation([]Turn{{When: TriggerElapsed, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase)
+	c := NewConversation([]Turn{{When: TriggerElapsed, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	for d := 0; d < 100; d += 20 {
 		if f, h := c.Tick(atMs(float64(d))); f != nil || h {
@@ -42,7 +42,7 @@ func TestElapsedFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
 }
 
 func TestBotQuietFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
-	c := NewConversation([]Turn{{When: TriggerBotQuiet, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase)
+	c := NewConversation([]Turn{{When: TriggerBotQuiet, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	if f, _ := c.Tick(atMs(0)); f != nil {
 		t.Fatal("fired before any audible frame")
@@ -62,7 +62,7 @@ func TestBotQuietFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
 }
 
 func TestBotSpeakingFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
-	c := NewConversation([]Turn{{When: TriggerBotSpeaking, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase)
+	c := NewConversation([]Turn{{When: TriggerBotSpeaking, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	c.Hear(silentFrame(), atMs(10))
 	if f, _ := c.Tick(atMs(20)); f != nil {
@@ -80,7 +80,7 @@ func TestBotSpeakingFiresOnTheFirstTickAtOrAfterItsMoment(t *testing.T) {
 }
 
 func TestBotQuietNeverFiresWhileAudibleOnEveryFrame(t *testing.T) {
-	c := NewConversation([]Turn{{When: TriggerBotQuiet, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase)
+	c := NewConversation([]Turn{{When: TriggerBotQuiet, AfterMs: 100, ToneMs: 20}}, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	loud := loudFrame()
 	var last time.Time
@@ -106,7 +106,7 @@ func TestBotQuietNeverFiresWithoutAudibleSinceTheTurnBecameCurrent(t *testing.T)
 		{When: TriggerElapsed, AfterMs: 0, ToneMs: 40}, // two frames
 		{When: TriggerBotQuiet, AfterMs: 100, ToneMs: 20},
 	}
-	c := NewConversation(turns, media.LawMu, 440, testBase)
+	c := NewConversation(turns, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	// Audible while the first turn is current, long before the second turn
 	// becomes current at 20 ms.
@@ -131,7 +131,7 @@ func TestBotSpeakingIgnoresARunAlreadyGoingOnAndShortGapsInsideARun(t *testing.T
 		{When: TriggerElapsed, AfterMs: 0, ToneMs: 40}, // two frames
 		{When: TriggerBotSpeaking, AfterMs: 100, ToneMs: 20},
 	}
-	c := NewConversation(turns, media.LawMu, 440, testBase)
+	c := NewConversation(turns, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	loud := loudFrame()
 	// A run begins while the first turn is current.
@@ -181,7 +181,7 @@ func TestTurnsRunInOrderOneAtATimeWithTheirFrameCounts(t *testing.T) {
 		{When: TriggerElapsed, AfterMs: 0, Samples: samples}, // 3 frames
 		{When: TriggerElapsed, AfterMs: 20, ToneMs: 20},      // 1 frame
 	}
-	c := NewConversation(turns, media.LawMu, 440, testBase)
+	c := NewConversation(turns, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	wantTicks := []int{0, 20, 40, 60, 80, 100, 120, 140, 160}
 	gotTicks := []int{}
@@ -212,7 +212,7 @@ func TestHangUpTurnReportsOnceOnItsTick(t *testing.T) {
 		{When: TriggerElapsed, AfterMs: 0, ToneMs: 40}, // two frames
 		{When: TriggerBotQuiet, AfterMs: 100, IsHangup: true},
 	}
-	c := NewConversation(turns, media.LawMu, 440, testBase)
+	c := NewConversation(turns, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	if f, _ := c.Tick(atMs(0)); f == nil {
 		t.Fatal("first frame not handed out")
@@ -262,7 +262,7 @@ func TestTurnRecordStamps(t *testing.T) {
 		{When: TriggerElapsed, AfterMs: 0, ToneMs: 60}, // 3 frames
 		{When: TriggerElapsed, AfterMs: 0, ToneMs: 20}, // 1 frame
 	}
-	c := NewConversation(turns, media.LawMu, 440, testBase)
+	c := NewConversation(turns, media.LawMu, 440, testBase, false)
 	c.Start(testBase)
 	if f, _ := c.Tick(atMs(0)); f == nil {
 		t.Fatal("frame 1 not handed out")
