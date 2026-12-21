@@ -140,6 +140,10 @@ e2e-multi-start-together: ## Start both overlay instances at once on an empty da
 e2e-multi-kill: ## Kill instance 2 while instance 1 has a call up, restart it, and check the post-call RUNNING boundary
 	deploy/e2e/e2e.sh multi-kill
 
+.PHONY: e2e-multi-campaign
+e2e-multi-campaign: ## Run the two-instance campaign-ownership cases (two campaigns, move, crash, breaker, turning ids on)
+	deploy/e2e/e2e.sh multi-campaign
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

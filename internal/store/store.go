@@ -92,6 +92,10 @@ type Store struct {
 	// national callee when the ledger writes an outbound call's canonical
 	// number (cdrs.to_number_e164), which the daily dial cap counts by.
 	DefaultCountryCode string
+	// InstanceID (AICC_INSTANCE_ID) is the owner this process writes on a
+	// campaign it starts or resumes, and the owner whose campaigns it reads:
+	// empty means no id, so campaigns with no owner are its own.
+	InstanceID string
 	// OutboundHours are the deployment's outer calling hours
 	// (AICC_OUTBOUND_HOURS). A campaign contact's retry is never scheduled
 	// outside them. The zero value means no outer limit.

@@ -24,6 +24,7 @@ make e2e-multi-up  # the two-instance overlay: two aicc and two switches, one da
 make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the overlay
 make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals
 make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
+make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campaigns, move, crash, breaker, turning ids on)
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -138,6 +139,25 @@ it serves and the call ends normally with its CDR and no error in instance 1's
 log; then it leaves a fresh `RUNNING` `call_transcriptions` row, restarts
 instance 2 with post-call transcription enabled and an unreachable placeholder
 endpoint, and checks the row is untouched.
+
+`make e2e-multi-campaign` (and `deploy/e2e/e2e.sh multi-campaign [case]`) runs
+the campaign-ownership cases on the overlay: `two-campaigns`, `move`,
+`crash-restarted`, `crash-not-restarted`, `breaker` and `turning-ids-on`. Each
+case gets fresh application containers and a fresh simulator; the long
+`two-campaigns` case also restarts both switches first so its retry schedule is
+measured on a fresh switch clock. The simulator mounts a generated scenario in
+the run directory, over `/etc/e2e/scenario.json` in the overlay only: 5,000
+synthetic numbers in the fictional NANP `555-01xx` blocks and the
+harness-reserved Chinese `+86 139 0000 1000–3499` range, merged with
+`scenario.json` so the plain smoke numbers still answer. Both
+overlay applications run with the lead judge on, its text model pointed at the
+mock provider (`TEXT_LLM_API_KEY=not-a-key`) and `AICC_BOT_MAX_CALL_DURATION`
+60 s. The driver asserts the campaign, attempt, CDR, webhook-delivery, lead
+judgement, simulator-dialog and concurrency facts; `e2e.sh` performs the
+container actions (kill, restart, start without an instance id, swap both
+instances in) and checks `campaigns.owner_instance_id` with `psql`. Each case
+writes `report.json` under the run directory, with the measured settlement
+times in the crash-not-restarted case.
 
 ## What the smoke checks
 

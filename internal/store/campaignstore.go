@@ -28,11 +28,13 @@ type CampaignStore struct {
 	// frequency is the deployment's cross-campaign frequency window, which a
 	// contact listing turns into "held until".
 	frequency time.Duration
+	// instanceID is the owner a Start or Resume writes: empty means no owner.
+	instanceID string
 }
 
 // Campaigns returns the campaign store.
 func (s *Store) Campaigns() *CampaignStore {
-	return &CampaignStore{pool: s.Pool, q: s.Queries, frequency: s.CampaignFrequencyWindow}
+	return &CampaignStore{pool: s.Pool, q: s.Queries, frequency: s.CampaignFrequencyWindow, instanceID: s.InstanceID}
 }
 
 var _ campaign.Repository = (*CampaignStore)(nil)
@@ -138,7 +140,7 @@ func (c *CampaignStore) Get(ctx context.Context, id uuid.UUID) (campaign.Campaig
 	if err != nil {
 		return campaign.Campaign{}, fmt.Errorf("get campaign %s: %w", id, err)
 	}
-	out, err := campaignOf(row.Campaign, row.DidNumber)
+	out, err := campaignOfGet(row)
 	if err != nil {
 		return campaign.Campaign{}, err
 	}
@@ -282,13 +284,13 @@ func (c *CampaignStore) whyNotMoved(ctx context.Context, id uuid.UUID, action st
 	if err != nil {
 		return fmt.Errorf("read campaign %s: %w", id, err)
 	}
-	return campaign.NewTransitionError(campaign.Status(row.Campaign.Status), action)
+	return campaign.NewTransitionError(campaign.Status(row.Status), action)
 }
 
 // Start moves DRAFT to RUNNING and makes every waiting ACTIVE contact due.
 func (c *CampaignStore) Start(ctx context.Context, id uuid.UUID) (campaign.Campaign, error) {
 	return c.move(ctx, id, "START", func(q *queries.Queries) (int64, error) {
-		n, err := q.StartCampaign(ctx, id)
+		n, err := q.StartCampaign(ctx, queries.StartCampaignParams{ID: id, OwnerInstanceID: optionalText(c.instanceID)})
 		if err != nil || n == 0 {
 			return n, err
 		}
@@ -304,7 +306,9 @@ func (c *CampaignStore) Pause(ctx context.Context, id uuid.UUID) (campaign.Campa
 
 // Resume moves PAUSED to RUNNING and clears the reason.
 func (c *CampaignStore) Resume(ctx context.Context, id uuid.UUID) (campaign.Campaign, error) {
-	return c.move(ctx, id, "RESUME", func(q *queries.Queries) (int64, error) { return q.ResumeCampaign(ctx, id) })
+	return c.move(ctx, id, "RESUME", func(q *queries.Queries) (int64, error) {
+		return q.ResumeCampaign(ctx, queries.ResumeCampaignParams{ID: id, OwnerInstanceID: optionalText(c.instanceID)})
+	})
 }
 
 // Cancel moves DRAFT, RUNNING or PAUSED to CANCELLED.
@@ -516,6 +520,18 @@ func (c *CampaignStore) OutcomeSummary(ctx context.Context, campaignID uuid.UUID
 		out.CallbacksByStatus[campaign.CallbackStatus(r.Status)] += int(r.N)
 	}
 	return out, tx.Commit(ctx)
+}
+
+// campaignOfGet maps the GetCampaign row, which lists the campaign columns a
+// reader needs and not the owner.
+func campaignOfGet(r queries.GetCampaignRow) (campaign.Campaign, error) {
+	return campaignOf(queries.Campaign{
+		ID: r.ID, Name: r.Name, DidID: r.DidID, Status: r.Status, PauseReason: r.PauseReason,
+		TimeZone: r.TimeZone, CallingWindow: r.CallingWindow, DefaultCountryCode: r.DefaultCountryCode,
+		MaxConcurrent: r.MaxConcurrent, RingTimeoutSec: r.RingTimeoutSec, RetryPolicy: r.RetryPolicy,
+		FollowUpQueueID: r.FollowUpQueueID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+	}, r.DidNumber)
 }
 
 func campaignOf(r queries.Campaign, didNumber string) (campaign.Campaign, error) {

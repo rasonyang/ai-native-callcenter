@@ -124,6 +124,48 @@ func (d *Dialer) checkBackstops(ctx context.Context, now time.Time) {
 	}
 }
 
+// sweepOrphans settles the DIALING attempts of this instance's own campaigns,
+// and those of CANCELLED campaigns whatever their owner, that no flight and
+// no live call holds and that are past the bound the switch allows the leg:
+// ring timeout + MaxCallDuration + BackstopMargin from its start. A campaign
+// that moved to this instance leaves the old owner's calls live on another
+// switch, so a shorter bound would settle a talking customer as UNKNOWN. A
+// cancelled campaign cannot be paused and resumed through another instance to
+// move its owner, so the sweep takes its attempts regardless of owner. It
+// adopts nothing and runs at most once per SafetyScan.
+func (d *Dialer) sweepOrphans(ctx context.Context, now time.Time) {
+	if !d.lastSweep.IsZero() && now.Sub(d.lastSweep) < d.cfg.SafetyScan {
+		return
+	}
+	d.lastSweep = now
+	dialing, err := d.st.SweepDialing(ctx)
+	if err != nil {
+		d.log.Error("dialer: cannot list the attempts in flight", "error", err)
+		return
+	}
+	var settled int
+	for _, da := range dialing {
+		a := da.Attempt
+		if _, held := d.flights[a.CallID]; held {
+			continue
+		}
+		if d.isLive(a.CallID) {
+			continue
+		}
+		bound := time.Duration(da.RingTimeoutSec)*time.Second + d.cfg.MaxCallDuration + d.cfg.BackstopMargin
+		if now.Before(a.StartedAt.Add(bound)) {
+			continue
+		}
+		switch d.reconcile(ctx, a.CallID, now) {
+		case reconciledFromCDR, reconciledUnknown:
+			settled++
+		}
+	}
+	if settled > 0 {
+		d.log.Info("dialer: stale attempts of its own campaigns settled", "attempts", settled)
+	}
+}
+
 // skipDNC is design 10 section 12 for the contacts of running campaigns: one
 // still waiting for its dial is skipped (its attempt ends DNC_SKIPPED and the
 // contact becomes DNC); one whose call is already ringing or talking is not

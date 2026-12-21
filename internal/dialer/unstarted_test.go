@@ -305,6 +305,10 @@ func (s *adoptStore) Dialing(context.Context) ([]campaign.DialingAttempt, error)
 	return s.dialing, nil
 }
 
+func (s *adoptStore) SweepDialing(context.Context) ([]campaign.DialingAttempt, error) {
+	return s.dialing, nil
+}
+
 // A restart with legs in the window (design 10 section 8.2). The new dialer
 // adopts every live attempt as ringing, so none is in the term then. The
 // outbound service re-arms the bridge to the bot of a leg that still rings,

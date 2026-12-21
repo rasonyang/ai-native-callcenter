@@ -404,7 +404,7 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	if err != nil {
 		return nil, fmt.Errorf("get campaign: %w", err)
 	}
-	cam, err := campaignOf(camRow.Campaign, camRow.DidNumber)
+	cam, err := campaignOfGet(camRow)
 	if err != nil {
 		return nil, err
 	}

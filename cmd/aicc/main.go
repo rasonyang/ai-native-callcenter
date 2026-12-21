@@ -143,6 +143,9 @@ func run() error {
 	// The ledger writes an outbound call's callee in canonical form (the daily
 	// dial cap counts ad-hoc calls by it), including the seed's.
 	st.DefaultCountryCode = cfg.DefaultCountryCode
+	// The owner this process writes on a campaign it starts or resumes, and
+	// whose campaigns it reads. Set before any store is built from st.
+	st.InstanceID = cfg.InstanceID
 
 	// The startup lock covers the schema check, migrations and the seed:
 	// another process starting at the same moment waits for this run and then
@@ -447,6 +450,7 @@ func run() error {
 			OutboundHours:              cfg.OutboundHours,
 			DialForm:                   cfg.OutboundDialForm,
 			DefaultCountryCode:         cfg.DefaultCountryCode,
+			MaxCallDuration:            cfg.BotMaxCallDuration + telephony.MaxCallDurationGrace,
 			TrunkBreakerCount:          cfg.TrunkBreakerCount,
 			CarrierRefusalBreakerCount: cfg.CarrierRefusalBreakerCount,
 			ProviderBreakerCount:       cfg.ProviderBreakerCount,
