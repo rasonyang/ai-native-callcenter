@@ -10446,7 +10446,8 @@
           },
           "agentId": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "The agent this stay's queue bridged the caller to; absent until then."
           }
         }
       },
@@ -10469,7 +10470,8 @@
           },
           "queueId": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "The queue of `queue`, the call's latest stay: set when the caller joins a queue, kept after that queue bridges them and after they leave, and replaced when they join another queue or the same one again. Absent before any join."
           },
           "parties": {
             "type": "array",
