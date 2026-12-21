@@ -36,6 +36,101 @@ func (queueAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)       
 func (queueAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (queueAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 
+// countingQueueCatalog, countingAgents and countingQueueDir count how many
+// times Handle resolves a switch name, so a test can hold it to one lookup per
+// event. Handle runs on the single goroutine that processes every ESL event.
+type countingQueueCatalog struct {
+	inner  QueueCatalog
+	byName int
+}
+
+func (c *countingQueueCatalog) QueueByName(ctx context.Context, name string) (QueueSummary, bool) {
+	c.byName++
+	return c.inner.QueueByName(ctx, name)
+}
+
+func (c *countingQueueCatalog) Queues(ctx context.Context) ([]QueueSummary, error) {
+	return c.inner.Queues(ctx)
+}
+
+type countingAgents struct {
+	queueAgents
+	byNameCalls int
+}
+
+func (a *countingAgents) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+	a.byNameCalls++
+	return a.queueAgents.AgentByCallcenterName(name)
+}
+
+type countingQueueDir struct {
+	inner  QueueDirectory
+	byName int
+}
+
+func (d *countingQueueDir) QueueIDByName(ctx context.Context, name string) (uuid.UUID, bool) {
+	d.byName++
+	return d.inner.QueueIDByName(ctx, name)
+}
+
+func TestAQueueEventResolvesEachNameOnce(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nullPublisher{})
+	t.Cleanup(registry.Shutdown)
+	a1 := uuid.Must(uuid.NewV7())
+	agents := &countingAgents{queueAgents: queueAgents{byName: map[string]uuid.UUID{"agent-a1": a1}}}
+	queues := &countingQueueCatalog{inner: fakeQueues{}}
+	cdrQueues := &countingQueueDir{inner: staticQueues{"support-en": supportEN.ID}}
+	c := NewCoordinator(registry, nil, agents, nullPublisher{})
+	c.AttachQueues(queues)
+	c.AttachCDR(NewCDRAssembler(&memoryLedger{}, cdrQueues, nil, quietLog()))
+
+	ctx := t.Context()
+	callID := uuid.Must(uuid.NewV7())
+	vars := map[string]string{"variable_aicc_call_id": callID.String()}
+	c.Handle(ctx, raw("CHANNEL_CREATE", "caller", "inbound", stampedAt(0, vars)))
+	c.Handle(ctx, raw("CHANNEL_ANSWER", "caller", "inbound", stampedAt(0, vars)))
+
+	check := func(step string, wantQueue, wantAgent, wantCDR int) {
+		t.Helper()
+		if queues.byName != wantQueue {
+			t.Errorf("%s: QueueCatalog.QueueByName called %d times, want %d", step, queues.byName, wantQueue)
+		}
+		if agents.byNameCalls != wantAgent {
+			t.Errorf("%s: AgentByCallcenterName called %d times, want %d", step, agents.byNameCalls, wantAgent)
+		}
+		if cdrQueues.byName != wantCDR {
+			t.Errorf("%s: CDR QueueDirectory.QueueIDByName called %d times, want %d", step, cdrQueues.byName, wantCDR)
+		}
+		queues.byName, agents.byNameCalls, cdrQueues.byName = 0, 0, 0
+	}
+
+	c.Handle(ctx, ccEvent("member-queue-start", "support-en", "caller", 2, nil))
+	check("member-queue-start", 1, 0, 0)
+	if snap := snapshotOf(t, registry, callID); snap.QueueID == nil || *snap.QueueID != supportEN.ID {
+		t.Errorf("queueId after joining = %v, want support-en (%s)", snap.QueueID, supportEN.ID)
+	}
+
+	offered := joinedHeaders(2)
+	offered["CC-Agent"] = "agent-a1"
+	c.Handle(ctx, ccEvent("agent-offering", "support-en", "caller", 3, offered))
+	check("agent-offering", 1, 1, 0)
+
+	bridged := joinedHeaders(2)
+	bridged["CC-Agent"] = "agent-a1"
+	c.Handle(ctx, ccEvent("bridge-agent-start", "support-en", "caller", 10, bridged))
+	check("bridge-agent-start", 1, 1, 0)
+	if snap := snapshotOf(t, registry, callID); snap.Queue.AgentID == nil || *snap.Queue.AgentID != a1 {
+		t.Errorf("queue.agentId after the bridge = %v, want agent A1 (%s)", snap.Queue.AgentID, a1)
+	}
+
+	left := joinedHeaders(2)
+	left["CC-Cause"] = "Terminated"
+	left["CC-Member-Leaving-Time"] = strconv.FormatInt(at(20).Unix(), 10)
+	c.Handle(ctx, ccEvent("member-queue-end", "support-en", "caller", 20, left))
+	check("member-queue-end", 1, 0, 0)
+}
+
 // ccEvent builds a mod_callcenter event normalized as the switch sends it, at
 // sec seconds into the call and carrying the given CC headers.
 func ccEvent(action, queue, member string, sec int, extra map[string]string) SwitchEvent {

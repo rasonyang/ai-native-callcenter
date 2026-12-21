@@ -298,6 +298,28 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		return
 	}
 
+	// The switch speaks names on queue events; everything else speaks ids.
+	// Resolve both names once, before the waiting line, the ledger's
+	// queue_events row and the call stay each need them. Both lookups are
+	// database reads and Handle runs on the goroutine that processes every ESL
+	// event, so repeating them here would stall every call on the floor.
+	var (
+		queue    QueueSummary
+		hasQueue bool
+		agentID  uuid.UUID
+		hasAgent bool
+	)
+	switch ev.Kind {
+	case KindQueueMemberJoined, KindQueueAgentOffered,
+		KindQueueBridgeStart, KindQueueMemberLeft:
+		if c.queues != nil {
+			queue, hasQueue = c.queues.QueueByName(ctx, ev.Queue)
+		}
+		if ev.AgentName != "" {
+			agentID, hasAgent = c.agents.AgentByCallcenterName(ev.AgentName)
+		}
+	}
+
 	switch ev.Kind {
 	case KindChannelCreate:
 		c.adopt(ctx, ev)
@@ -307,7 +329,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		c.agentDidNotAnswer(ctx, ev)
 
 	case KindQueueAgentOffered:
-		c.offerToAgent(ctx, ev)
+		c.offerToAgent(ctx, ev, agentID, hasAgent)
 	}
 
 	// What the media tap says about itself. It is not a state change to any
@@ -360,7 +382,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	// Who is waiting, for the agents staffing the queue. This runs before the
 	// dispatch below so that a hangup still finds its entry: the last leg's
 	// hangup retires the call, and with it the channel binding this reads.
-	c.trackQueue(ctx, ev)
+	c.trackQueue(ctx, ev, queue, hasQueue)
 
 	// Queue movements feed the ledger's queue_events, the per-event trail
 	// served by GET /calls/{callId}/queue-events. The queue reports read the
@@ -373,13 +395,13 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 			if id, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
 				callID = &id
 			}
-			var agentID *uuid.UUID
-			if ev.AgentName != "" {
-				if id, ok := c.agents.AgentByCallcenterName(ev.AgentName); ok {
-					agentID = &id
-				}
+			var cdrAgentID *uuid.UUID
+			if hasAgent {
+				cdrAgentID = &agentID
 			}
-			c.cdr.QueueEvent(ctx, ev, callID, agentID)
+			if hasQueue {
+				c.cdr.queueEvent(ctx, ev, queue.ID, callID, cdrAgentID)
+			}
 		}
 	}
 
@@ -402,23 +424,20 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	c.registry.Dispatch(ev)
 
 	// The stay's queue identity and the agent that queue bridged the caller
-	// to. The names are resolved here, against the catalog and the agent
-	// directory, because that is a database read and the call actor's own
-	// goroutine must never block on one. Dispatch and Do go through the same
-	// mailbox in order, so the Do finds the stay the dispatched event opened.
+	// to, from the lookups made before Dispatch. Dispatch and Do go through
+	// the same mailbox in order, so the Do finds the stay the dispatched
+	// event opened, with nothing slow between the two.
 	switch ev.Kind {
 	case KindQueueMemberJoined:
-		if c.queues != nil {
-			if queue, ok := c.queues.QueueByName(ctx, ev.Queue); ok {
-				if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
-					_ = c.registry.Do(callID, func(call *Call) {
-						call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
-					})
-				}
+		if hasQueue {
+			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
+				_ = c.registry.Do(callID, func(call *Call) {
+					call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
+				})
 			}
 		}
 	case KindQueueBridgeStart:
-		if agentID, ok := c.agents.AgentByCallcenterName(ev.AgentName); ok {
+		if hasAgent {
 			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
 				_ = c.registry.Do(callID, func(call *Call) {
 					call.QueueStay(ev.Queue, ev.JoinedAt).AgentID = &agentID
@@ -1219,10 +1238,10 @@ func (c *Coordinator) announceMerge(ctx context.Context, keep uuid.UUID, moved [
 }
 
 // offerToAgent announces a queued call on the chosen agent's screen, before
-// their phone has even been dialled.
-func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent) {
-	agentID, ok := c.agents.AgentByCallcenterName(ev.AgentName)
-	if !ok {
+// their phone has even been dialled. The agent name was resolved once in
+// Handle, for this event and its queue_events row alike.
+func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent, agentID uuid.UUID, isKnownAgent bool) {
+	if !isKnownAgent {
 		return
 	}
 	callID, known := c.registry.CallForChannel(ev.MemberChannelID)

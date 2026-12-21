@@ -1496,7 +1496,12 @@ func (a *CDRAssembler) QueueEvent(ctx context.Context, ev SwitchEvent, callID *u
 	if !ok {
 		return
 	}
+	a.queueEvent(ctx, ev, queueID, callID, agentID)
+}
 
+// queueEvent records one member movement with its queue already resolved, as
+// Handle resolved it once for the waiting line, this row and the call's stay.
+func (a *CDRAssembler) queueEvent(ctx context.Context, ev SwitchEvent, queueID uuid.UUID, callID *uuid.UUID, agentID *uuid.UUID) {
 	var name string
 	waitMs := 0
 	switch ev.Kind {
