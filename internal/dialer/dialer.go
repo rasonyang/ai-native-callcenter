@@ -27,10 +27,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
+	"github.com/rasonyang/ai-native-callcenter/internal/config"
 	"github.com/rasonyang/ai-native-callcenter/internal/dayrange"
 	"github.com/rasonyang/ai-native-callcenter/internal/outbound"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
 
@@ -169,6 +171,10 @@ type Config struct {
 	// the conservative rule on its own. Unexported on purpose; tests set it to
 	// have the baseline the expected-answer rule is compared with.
 	noOverdial bool
+	// The deployment's bot call cap, plus the grace the switch allows before
+	// it ends an AI campaign leg itself (design 10 section 8.2). A zero
+	// default takes config.DefaultBotMaxCallDuration plus that grace.
+	MaxCallDuration time.Duration
 	// SafetyScan is the longest the actor sleeps. Default 60s.
 	SafetyScan time.Duration
 	// BackstopMargin is how long past its ring timeout an attempt may stay
@@ -211,6 +217,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.BackstopMargin <= 0 {
 		c.BackstopMargin = 30 * time.Second
+	}
+	if c.MaxCallDuration <= 0 {
+		c.MaxCallDuration = config.DefaultBotMaxCallDuration + telephony.MaxCallDurationGrace
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = 15 * time.Second
@@ -286,6 +295,9 @@ type Dialer struct {
 	// RUNNING campaigns.
 	testDirty bool
 	nextWake  time.Time
+	// lastSweep is when sweepOrphans last looked, so the sweep runs at most
+	// once per SafetyScan.
+	lastSweep time.Time
 	rot       int
 	flights   map[uuid.UUID]*flight // by call id
 	inflight  map[uuid.UUID]int     // per campaign
@@ -581,6 +593,7 @@ func (d *Dialer) Run(ctx context.Context) {
 		}
 		if d.isReady {
 			d.checkBackstops(ctx, now)
+			d.sweepOrphans(ctx, now)
 			if !now.Before(d.nextWake) || d.isDirty {
 				d.pass(ctx)
 			}
