@@ -212,6 +212,9 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 	if setup != nil {
 		setup(h)
 	}
+	if h.recorder != nil {
+		h.session.cfg.OnPlaybackMarks = h.recorder.markPlaybackMarks
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	h.cancelDrive = cancel

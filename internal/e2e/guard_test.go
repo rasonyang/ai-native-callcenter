@@ -186,3 +186,66 @@ func TestTheGatewayProfileIsAcceptedOnItsPlaceholder(t *testing.T) {
 		t.Error("a profile the mock does not stand in for: want a refusal")
 	}
 }
+
+func aicc2Env(c map[string]any) map[string]any {
+	services := c["services"].(map[string]any)
+	svc, ok := services["aicc2"].(map[string]any)
+	if !ok {
+		svc = map[string]any{"networks": map[string]any{"default": map[string]any{}}, "environment": map[string]any{}}
+		services["aicc2"] = svc
+	}
+	return svc["environment"].(map[string]any)
+}
+
+// The two-instance overlay adds a second application service; the guard applies
+// the same isolation checks to it as to the first.
+func TestTheSecondApplicationIsCheckedLikeTheFirst(t *testing.T) {
+	good := map[string]any{
+		"AICC_OUTBOUND_ENDPOINT": OutboundEndpoint,
+		"AICC_PROVIDER":          "openai",
+		"AICC_PROVIDER_ENDPOINT": "ws://10.77.1.12:9099/v1/realtime",
+		"OPENAI_API_KEY":         "not-a-key",
+	}
+	if err := check(t, func(c map[string]any) {
+		for k, v := range good {
+			aicc2Env(c)[k] = v
+		}
+	}); err != nil {
+		t.Fatalf("refused a second isolated application: %v", err)
+	}
+	cases := map[string]func(c map[string]any){
+		"outbound endpoint": func(c map[string]any) {
+			aicc2Env(c)["AICC_OUTBOUND_ENDPOINT"] = "sofia/gateway/pstn/%s"
+		},
+		"real provider key": func(c map[string]any) {
+			aicc2Env(c)["AICC_PROVIDER"] = "openai"
+			aicc2Env(c)["OPENAI_API_KEY"] = "sk-live"
+		},
+		"unknown provider key": func(c map[string]any) {
+			aicc2Env(c)["GEMINI_API_KEY"] = "gemini-live"
+		},
+		"public provider endpoint": func(c map[string]any) {
+			aicc2Env(c)["AICC_PROVIDER_ENDPOINT"] = "wss://api.openai.com/v1/realtime"
+		},
+		"real gateway key": func(c map[string]any) {
+			aicc2Env(c)["AICC_PROVIDER"] = "gateway"
+			aicc2Env(c)["REALTIME_API_KEY"] = "rt-live"
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := check(t, func(c map[string]any) {
+				for k, v := range good {
+					aicc2Env(c)[k] = v
+				}
+				mutate(c)
+			})
+			if err == nil {
+				t.Fatal("want a refusal, got none")
+			}
+			if !strings.Contains(err.Error(), "aicc2") {
+				t.Errorf("refusal %q does not name aicc2", err)
+			}
+		})
+	}
+}

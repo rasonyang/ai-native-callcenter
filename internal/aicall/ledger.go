@@ -101,15 +101,27 @@ type callRecorder struct {
 	// one (obs.Machine*): by its wording (#409) or by the assistant-shape rule
 	// (#743), empty when nothing did.
 	machineKind string
+	// botSession is this bot session's number on the call. Turn numbers start
+	// over when a caller is sent back to the bot, while transcript rows and the
+	// unique utterance index are call-scoped (#579). botLineSeq numbers this
+	// session's lines for their utterance ids; one turn can produce several
+	// finals, so the turn cannot be the id.
+	botSession int
+	botLineSeq int
 }
 
 func newCallRecorder(callID uuid.UUID, startedAt time.Time, actor *transcript.Actor) *callRecorder {
+	botSession := 1
+	if actor != nil {
+		botSession = actor.NewBotSession()
+	}
 	return &callRecorder{
 		callID:        callID,
 		startedAt:     startedAt,
 		answeredAt:    startedAt, // a bot answers the moment the leg is up
 		botAnsweredAt: startedAt,
 		transcript:    actor,
+		botSession:    botSession,
 	}
 }
 
@@ -150,17 +162,60 @@ func (r *callRecorder) sayAt(speaker, text string, spokenAt time.Time) {
 	if text == "" {
 		return
 	}
-	r.add(speaker, store.TranscriptKindText, text, nil, spokenAt, time.Time{})
+	r.add(speaker, store.TranscriptKindText, text, nil, "", 0, 0, spokenAt, time.Time{})
 }
 
-// sayBotTurn records a bot line with the time its response began. That start,
-// not the final transcript's arrival, decides whether the turn can be a
-// reaction to caller speech (#587).
-func (r *callRecorder) sayBotTurn(text string, turnStartedAt time.Time) {
+// sayBot records a bot line with the turn it belongs to, so a later cut can
+// mark what of it the caller heard (#579). The utterance id is unique to the
+// line — one turn can produce several finals — and the turn rides in
+// content.turn. A line the session has already judged unheard is written with
+// its mark: a stale cancellation can arrive after the next turn has begun,
+// when no cut event will ever report it (#754).
+func (r *callRecorder) sayBot(turn, lineInTurn int, text string, isUnheard bool) {
+	r.sayBotAt(turn, lineInTurn, text, isUnheard, time.Time{})
+}
+
+// sayBotAt is sayBot with the time the line's response began. That start, not
+// the final transcript's arrival, decides whether the turn can be a reaction
+// to caller speech (#587).
+func (r *callRecorder) sayBotAt(turn, lineInTurn int, text string, isUnheard bool, turnStartedAt time.Time) {
 	if text == "" {
 		return
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindText, text, nil, time.Time{}, turnStartedAt)
+	r.mu.Lock()
+	r.botLineSeq++
+	lineSeq := r.botLineSeq
+	r.mu.Unlock()
+	content := map[string]any{"text": text}
+	if isUnheard {
+		content["heard"] = "NONE"
+	}
+	r.add(store.SpeakerBot, store.TranscriptKindText, text, content,
+		"bot-"+strconv.Itoa(r.botSession)+"-"+strconv.Itoa(turn)+"-"+strconv.Itoa(lineSeq),
+		turn, lineInTurn, time.Time{}, turnStartedAt)
+}
+
+// markBotHeard reports how much of one line of a turn the caller heard: the
+// milliseconds played, or none of it (#579).
+func (r *callRecorder) markBotHeard(turn, lineInTurn int, played time.Duration, isUnheard bool) {
+	if r.transcript == nil {
+		return
+	}
+	playedMs := int(played.Milliseconds())
+	if isUnheard {
+		playedMs = -1
+	}
+	r.transcript.PostMark(transcript.Mark{BotSession: r.botSession, Turn: turn,
+		LineInTurn: lineInTurn, PlayedMs: playedMs})
+}
+
+// markPlaybackMarks records what a flush of the leg's queue measured, line by
+// line. It is the session's OnPlaybackMarks listener.
+func (r *callRecorder) markPlaybackMarks(marks []PlaybackMark) {
+	for _, mark := range marks {
+		r.markBotHeard(mark.Turn, mark.LineInTurn,
+			time.Duration(mark.PlayedMs)*time.Millisecond, mark.IsUnheard)
+	}
 }
 
 // toolCall records the model asking for something.
@@ -178,7 +233,7 @@ func (r *callRecorder) toolCall(name, args string) {
 // response already under way when it did (#587).
 func (r *callRecorder) toolCallAt(name, args string, responseStartedAt time.Time) {
 	r.add(store.SpeakerBot, store.TranscriptKindToolCall, name,
-		map[string]any{"name": name, "args": args}, time.Time{}, responseStartedAt)
+		map[string]any{"name": name, "args": args}, "", 0, 0, time.Time{}, responseStartedAt)
 }
 
 // toolResult records what the tool answered and the phase the call moved to,
@@ -193,13 +248,13 @@ func (r *callRecorder) toolResult(name, output, movedTo string) {
 	if movedTo != "" {
 		content["movedTo"] = movedTo
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, time.Time{}, time.Time{})
+	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0, time.Time{}, time.Time{})
 }
 
 // add hands the line to the call's transcript actor. The bot's transcript is
 // the model's own, not recognition of audio, so every line it writes is a
 // final from a MODEL source.
-func (r *callRecorder) add(speaker, kind, text string, content map[string]any, spokenAt, productionStartedAt time.Time) {
+func (r *callRecorder) add(speaker, kind, text string, content map[string]any, utteranceID string, turn, lineInTurn int, spokenAt, productionStartedAt time.Time) {
 	if r.transcript == nil {
 		return
 	}
@@ -210,6 +265,10 @@ func (r *callRecorder) add(speaker, kind, text string, content map[string]any, s
 		Content:             content,
 		Source:              store.TranscriptSourceModel,
 		IsFinal:             true,
+		UtteranceID:         utteranceID,
+		BotSession:          r.botSession,
+		Turn:                turn,
+		LineInTurn:          lineInTurn,
 		SpokenAt:            spokenAt,
 		ProductionStartedAt: productionStartedAt,
 	})

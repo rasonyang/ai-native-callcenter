@@ -76,14 +76,34 @@ func newFakeTranscripts() *fakeTranscripts {
 func (f *fakeTranscripts) InsertTranscriptLine(_ context.Context, callID uuid.UUID, line store.TranscriptLine) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	line.Content = maps.Clone(line.Content)
 	f.lines[callID] = append(f.lines[callID], line)
+	return nil
+}
+
+func (f *fakeTranscripts) MarkTranscriptHeard(_ context.Context, callID uuid.UUID, seq int, heard string, playedMs *int32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.lines[callID] {
+		if f.lines[callID][i].Seq == seq {
+			f.lines[callID][i].Content["heard"] = heard
+			delete(f.lines[callID][i].Content, "playedMs")
+			if playedMs != nil {
+				f.lines[callID][i].Content["playedMs"] = *playedMs
+			}
+		}
+	}
 	return nil
 }
 
 func (f *fakeTranscripts) get(callID uuid.UUID) []store.TranscriptLine {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]store.TranscriptLine(nil), f.lines[callID]...)
+	lines := append([]store.TranscriptLine(nil), f.lines[callID]...)
+	for i := range lines {
+		lines[i].Content = maps.Clone(lines[i].Content)
+	}
+	return lines
 }
 
 // recorderWithTranscript builds a recorder over a real actor, so tests exercise
@@ -768,4 +788,69 @@ func placedFacts() *callFacts {
 	f.callType, f.isPlacedToCustomer = callTypeOutbound, true
 	f.tech = map[string]any{"sipCallId": "dialog-1"}
 	return f
+}
+
+// A turn the caller cut partway, and one it never heard, are marked on the
+// transcript's stored bot lines (#579).
+func TestABotLineCarriesWhatTheCallerHeard(t *testing.T) {
+	callID := uuid.Must(uuid.NewV7())
+	recorder, transcripts, flush := recorderWithTranscript(t, callID, time.Now().Add(-30*time.Second))
+
+	recorder.sayBot(3, 1, "前半句还没有说完", false)
+	recorder.markBotHeard(3, 1, 420*time.Millisecond, false)
+	recorder.sayBot(4, 1, "the fragment a phase's line replaced", false)
+	recorder.markBotHeard(4, 1, -1, false)
+	recorder.sayBot(5, 1, "the line said whole", false)
+	recorder.sayBot(5, 2, "a second final of the same turn", false)
+	flush()
+
+	lines := transcripts.get(callID)
+	if len(lines) != 4 {
+		t.Fatalf("transcript holds %d lines, want 4", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(420) {
+		t.Errorf("the cut line reads %v, want heard=PARTIAL playedMs=420", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "NONE" {
+		t.Errorf("the unheard line reads %v, want heard=NONE", lines[1].Content)
+	}
+	if _, ok := lines[2].Content["heard"]; ok {
+		t.Errorf("the untouched line reads %v, want no heard mark", lines[2].Content)
+	}
+	if lines[2].UtteranceID == lines[3].UtteranceID {
+		t.Errorf("two lines of one turn share utterance id %q", lines[2].UtteranceID)
+	}
+	if lines[2].Content["turn"] != 5 || lines[3].Content["turn"] != 5 {
+		t.Errorf("same-turn lines read turns %v and %v, want 5", lines[2].Content["turn"], lines[3].Content["turn"])
+	}
+}
+
+// A caller sent back to the bot starts another recorder on the same call.
+// Turn numbers start over there, but utterance ids are call-scoped: the
+// second greeting does not collide with the first on
+// uq_transcripts_call_id_utterance_id.
+func TestASecondBotSessionOfOneCallGetsDistinctUtteranceIDs(t *testing.T) {
+	callID := uuid.Must(uuid.NewV7())
+	lines := newFakeTranscripts()
+	reg := transcript.NewRegistry(lines, nil, discard())
+	actor := reg.For(callID, "INBOUND", time.Now())
+	defer reg.Close(callID)
+
+	first := newStartedRecorder(callID, time.Now(), actor)
+	second := newStartedRecorder(callID, time.Now(), actor)
+	first.sayBot(1, 1, "the first session's greeting", false)
+	second.sayBot(1, 1, "the second session's greeting", false)
+	reg.Close(callID)
+
+	got := lines.get(callID)
+	if len(got) != 2 {
+		t.Fatalf("transcript holds %d lines, want 2", len(got))
+	}
+	if got[0].UtteranceID == got[1].UtteranceID {
+		t.Fatalf("two bot sessions share utterance id %q", got[0].UtteranceID)
+	}
+	if got[0].UtteranceID != "bot-1-1-1" || got[1].UtteranceID != "bot-2-1-1" {
+		t.Errorf("utterance ids = %q and %q, want bot-1-1-1 and bot-2-1-1",
+			got[0].UtteranceID, got[1].UtteranceID)
+	}
 }

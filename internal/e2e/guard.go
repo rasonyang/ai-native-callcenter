@@ -98,10 +98,17 @@ func CheckComposeConfig(data []byte) error {
 		}
 	}
 
-	app, ok := cfg.Services["aicc"]
-	if !ok {
-		add("no aicc service")
-	} else {
+	// The overlay adds a second application (aicc2); every check applies to
+	// each application service present, so the overlay cannot reach a real
+	// provider or trunk through the second one either.
+	for _, name := range []string{"aicc", "aicc2"} {
+		app, ok := cfg.Services[name]
+		if !ok {
+			if name == "aicc" {
+				add("no aicc service")
+			}
+			continue
+		}
 		env := func(key string) string {
 			if v := app.Environment[key]; v != nil {
 				return *v
@@ -109,19 +116,19 @@ func CheckComposeConfig(data []byte) error {
 			return ""
 		}
 		if got := env("AICC_OUTBOUND_ENDPOINT"); got != OutboundEndpoint {
-			add("AICC_OUTBOUND_ENDPOINT is %q, want %q", got, OutboundEndpoint)
+			add("%s: AICC_OUTBOUND_ENDPOINT is %q, want %q", name, got, OutboundEndpoint)
 		}
 		// The mock stands in for openai, and for gateway in the greeting-cut
 		// case (an engine that cuts by itself, #596). The profile's key is the
 		// placeholder, and no provider key holds anything else.
 		profileKeys := map[string]string{"openai": "OPENAI_API_KEY", "gateway": "REALTIME_API_KEY"}
 		if provider := env("AICC_PROVIDER"); profileKeys[provider] == "" {
-			add("AICC_PROVIDER is %q, want openai or gateway pointed at the mock", provider)
+			add("%s: AICC_PROVIDER is %q, want openai or gateway pointed at the mock", name, provider)
 		} else if env(profileKeys[provider]) != "not-a-key" {
-			add("%s is not the placeholder", profileKeys[provider])
+			add("%s: %s is not the placeholder", name, profileKeys[provider])
 		}
 		if err := privateWebSocket(env("AICC_PROVIDER_ENDPOINT")); err != nil {
-			add("AICC_PROVIDER_ENDPOINT: %v", err)
+			add("%s: AICC_PROVIDER_ENDPOINT: %v", name, err)
 		}
 		keys := make([]string, 0, len(app.Environment))
 		for key := range app.Environment {
@@ -132,7 +139,7 @@ func CheckComposeConfig(data []byte) error {
 		sort.Strings(keys)
 		for _, key := range keys {
 			if got := env(key); got != "" && got != "not-a-key" {
-				add("%s is set; no real provider key may be present", key)
+				add("%s: %s is set; no real provider key may be present", name, key)
 			}
 		}
 	}

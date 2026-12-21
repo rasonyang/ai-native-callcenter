@@ -34,6 +34,21 @@ func (f *fakeStore) InsertTranscriptLine(_ context.Context, _ uuid.UUID, line st
 	return nil
 }
 
+func (f *fakeStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, seq int, heard string, playedMs *int32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.lines {
+		if f.lines[i].Seq == seq {
+			f.lines[i].Content["heard"] = heard
+			delete(f.lines[i].Content, "playedMs")
+			if playedMs != nil {
+				f.lines[i].Content["playedMs"] = *playedMs
+			}
+		}
+	}
+	return nil
+}
+
 func (f *fakeStore) all() []store.TranscriptLine {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -456,5 +471,134 @@ func TestAFutureSpeakingTimeCarriesNoOffset(t *testing.T) {
 	if lines[0].SpeechStartMs != nil {
 		t.Errorf("a future speaking time produced speechStartMs %v, want none",
 			*lines[0].SpeechStartMs)
+	}
+}
+
+// A turn cut partway through is marked on its stored line with how much the
+// caller heard; a mark for a different turn is not the last bot line's to
+// take (#579).
+func TestACutTurnIsMarkedWithWhatTheCallerHeard(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the line the model wrote", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7})
+	actor.PostMark(Mark{Turn: 7, PlayedMs: 420})
+	actor.PostMark(Mark{Turn: 99, PlayedMs: -1})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "a fragment nobody heard", IsFinal: true, UtteranceID: "bot-8-1", Turn: 8})
+	actor.PostMark(Mark{Turn: 8, PlayedMs: -1})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(420) {
+		t.Errorf("cut turn stored content %v, want heard=PARTIAL playedMs=420", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "NONE" {
+		t.Errorf("unheard turn stored content %v, want heard=NONE", lines[1].Content)
+	}
+}
+
+// A cut can be reported before the turn's final transcript. The mark waits for
+// that turn's line instead of dropping, and a later contradictory mark for the
+// same turn does not replace it.
+func TestAMarkWaitsForItsTurnsLine(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.PostMark(Mark{Turn: 7, PlayedMs: 210})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the final that landed after its cut", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7})
+	actor.PostMark(Mark{Turn: 7, PlayedMs: -1})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 1 {
+		t.Fatalf("stored %d lines, want 1", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(210) {
+		t.Errorf("late line stored content %v, want heard=PARTIAL playedMs=210", lines[0].Content)
+	}
+}
+
+// A final already judged unheard by the session carries NONE into the row,
+// without waiting for a cut event that a stale cancellation never raises.
+func TestAnUnheardFinalIsStoredWithItsMark(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "nobody heard this", IsFinal: true, UtteranceID: "bot-7-1", Turn: 7,
+		Content: map[string]any{"text": "nobody heard this", "heard": "NONE"}})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 1 {
+		t.Fatalf("stored %d lines, want 1", len(lines))
+	}
+	if lines[0].Content["heard"] != "NONE" || lines[0].Content["turn"] != 7 {
+		t.Errorf("unheard final stored content %v, want heard=NONE turn=7", lines[0].Content)
+	}
+	if _, ok := lines[0].Content["playedMs"]; ok {
+		t.Errorf("unheard final stored content %v, want no playedMs", lines[0].Content)
+	}
+}
+
+// A call can hold two bot sessions whose turn numbers start over. Their rows
+// and heard marks are scoped by the session number, so the second session's
+// mark lands on its own row and never on the first's.
+func TestBotSessionsOfOneCallKeepTheirHeardMarksApart(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+	first := actor.NewBotSession()
+	second := actor.NewBotSession()
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the first session's greeting", IsFinal: true, UtteranceID: "bot-1-1-1",
+		BotSession: first, Turn: 1, LineInTurn: 1})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the second session's greeting", IsFinal: true, UtteranceID: "bot-2-1-1",
+		BotSession: second, Turn: 1, LineInTurn: 1})
+	actor.PostMark(Mark{BotSession: second, Turn: 1, LineInTurn: 1, PlayedMs: 120})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if _, ok := lines[0].Content["heard"]; ok {
+		t.Errorf("the first session's row reads %v, want no mark", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "PARTIAL" || lines[1].Content["playedMs"] != int32(120) {
+		t.Errorf("the second session's row reads %v, want PARTIAL 120", lines[1].Content)
+	}
+}
+
+// Two finals of one turn are keyed apart too: the cut of the first does not
+// become the mark of the second.
+func TestLinesOfOneTurnKeepTheirHeardMarksApart(t *testing.T) {
+	t.Parallel()
+	actor, st, _, flush := newFixture(t)
+
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the first final", IsFinal: true, UtteranceID: "bot-1-7-1", Turn: 7, LineInTurn: 1})
+	actor.Post(Line{Speaker: store.SpeakerBot, Kind: store.TranscriptKindText,
+		Text: "the second final", IsFinal: true, UtteranceID: "bot-1-7-2", Turn: 7, LineInTurn: 2})
+	actor.PostMark(Mark{Turn: 7, LineInTurn: 1, PlayedMs: 200})
+	actor.PostMark(Mark{Turn: 7, LineInTurn: 2, PlayedMs: -1})
+	flush()
+
+	lines := st.all()
+	if len(lines) != 2 {
+		t.Fatalf("stored %d lines, want 2", len(lines))
+	}
+	if lines[0].Content["heard"] != "PARTIAL" || lines[0].Content["playedMs"] != int32(200) {
+		t.Errorf("the first final reads %v, want PARTIAL 200", lines[0].Content)
+	}
+	if lines[1].Content["heard"] != "NONE" {
+		t.Errorf("the second final reads %v, want NONE", lines[1].Content)
 	}
 }

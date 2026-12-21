@@ -190,10 +190,12 @@ func (c *Coordinator) AllWaitingCalls() []WaitingCall { return c.waiting.All() }
 // already talking to an agent would otherwise still be shown as waiting for
 // the whole conversation. The switch's own count agrees — it counts members
 // waiting or trying, never bridged ones.
-func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent) {
+func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent, queue QueueSummary, hasQueue bool) {
 	switch ev.Kind {
 	case KindQueueMemberJoined:
-		c.queueJoined(ctx, ev)
+		if hasQueue {
+			c.queueJoinedWith(ctx, ev, queue)
+		}
 	case KindQueueBridgeStart, KindQueueMemberLeft:
 		c.queueLeft(ctx, ev.MemberChannelID, ev)
 	case KindChannelHangup:
@@ -205,12 +207,23 @@ func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent) {
 	}
 }
 
+// queueJoined resolves the queue name itself, for the waiting-line reconcile
+// which drives a join directly rather than through Handle.
 func (c *Coordinator) queueJoined(ctx context.Context, ev SwitchEvent) {
 	if c.queues == nil || ev.MemberChannelID == "" {
 		return
 	}
 	queue, ok := c.queues.QueueByName(ctx, ev.Queue)
 	if !ok {
+		return
+	}
+	c.queueJoinedWith(ctx, ev, queue)
+}
+
+// queueJoinedWith records a caller joining a queue whose configuration is
+// already resolved.
+func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue QueueSummary) {
+	if ev.MemberChannelID == "" {
 		return
 	}
 

@@ -2069,11 +2069,11 @@ func (r *Realtime) handle(event *wireEvent) {
 		if !r.hasResponseAudio.Load() {
 			r.hasResponseAudio.Store(true)
 		}
-		r.emit(Event{Type: EventTypeAudioDelta, Audio: audio})
+		r.emit(Event{Type: EventTypeAudioDelta, Audio: audio, ItemID: event.ItemID})
 
 	case "response.audio_transcript.delta", "response.output_audio_transcript.delta":
 		if r.transcriptDecided {
-			r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Delta})
+			r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Delta, ItemID: event.ItemID})
 			return
 		}
 		r.heldTranscript += event.Delta
@@ -2082,7 +2082,7 @@ func (r *Realtime) handle(event *wireEvent) {
 			return
 		}
 		r.transcriptDecided = true
-		r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript})
+		r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript, ItemID: event.ItemID})
 		r.heldTranscript = ""
 
 	case "response.audio_transcript.done", "response.output_audio_transcript.done":
@@ -2101,10 +2101,10 @@ func (r *Realtime) handle(event *wireEvent) {
 			return
 		}
 		if r.heldTranscript != "" {
-			r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript})
+			r.emit(Event{Type: EventTypeOutputTranscript, Text: r.heldTranscript, ItemID: event.ItemID})
 		}
 		r.heldTranscript, r.transcriptDecided = "", false
-		r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Transcript, IsFinal: true})
+		r.emit(Event{Type: EventTypeOutputTranscript, Text: event.Transcript, IsFinal: true, ItemID: event.ItemID})
 
 	case "conversation.item.input_audio_transcription.delta":
 		r.emit(Event{Type: EventTypeInputTranscript, Text: event.Delta, ItemID: event.ItemID})

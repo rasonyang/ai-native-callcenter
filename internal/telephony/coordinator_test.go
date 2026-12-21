@@ -1377,7 +1377,9 @@ func TestAnAgentLessLegReachesNoAgentsStream(t *testing.T) {
 	}
 	// A call that knows its queue must still not address a leg to it.
 	queueID := uuid.Must(uuid.NewV7())
-	if err := registry.Do(callID, func(call *Call) { call.QueueID = &queueID }); err != nil {
+	if err := registry.Do(callID, func(call *Call) {
+		call.QueueStays = []QueueFacts{{Name: "support-en", JoinedAt: at(0), QueueID: &queueID}}
+	}); err != nil {
 		t.Fatalf("setting the queue: %v", err)
 	}
 	c.Handle(ctx, raw("CHANNEL_CREATE", calleeChan, "outbound", map[string]string{

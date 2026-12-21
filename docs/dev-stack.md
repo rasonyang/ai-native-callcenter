@@ -3,8 +3,9 @@
 What has to be up before a call can be placed, in the order it has to come up,
 and the two tools that make a bot walkthrough mean anything.
 
-`AGENTS.md` lists the commands; this is the runbook that says which of them you
-need, when, and what breaks if you skip one.
+`AGENTS.md` lists the build and test commands; this is the runbook for the
+development server: which commands you need, when, and what breaks if you skip
+one.
 
 ## What has to be running
 
@@ -139,6 +140,16 @@ the main line and the default outbound number). The seventh,
 because a campaign flow has no way to a person and answers no inbound call.
 `AICC_SEED=fresh` removes exactly that again. Existing data always wins, so a
 second boot with `demo` changes nothing.
+
+### Day-to-day commands
+
+```sh
+make dev-up                                       # PostgreSQL 18 + SeaweedFS containers
+deploy/dev/restart.sh                             # build web/dist and /tmp/aicc, restart, wait until it serves
+/tmp/aicc flowsim -flow internal/seed/flows/x.json -scenario internal/seed/scenarios/x.json   # deterministic scenario replay on the real engine (docs/flow-authoring.md section 8); go test ./internal/flowsim runs every seed flow
+cd web && npm run dev                             # Vite on 5173
+cd web && npm run test:browser                    # layout tests in headless Chromium (make test-browser; once: npx playwright install chromium)
+```
 
 ## The business backend a bot walkthrough needs
 

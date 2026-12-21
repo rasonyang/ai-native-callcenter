@@ -142,7 +142,7 @@ data: {"version":1,"seq":48213907,"type":"PARTY_ESTABLISHED", ... }
 | `callType` | `INBOUND` / `OUTBOUND` / `CONSULT` / `INTERNAL` | call events | Stamped when the call is created; never changes, even across transfers. |
 | `partyId` | UUID | `PARTY_*` | The leg. Two `PARTY_ESTABLISHED` on one call are two parties; compare `partyId`. |
 | `agentId` | UUID | when the event is about an agent | The agent. |
-| `queueId` | UUID | queue events, queued calls | The queue. |
+| `queueId` | UUID | queue events, call and leg events from call control once the call has joined a queue | The queue of the call's latest stay (`CallSnapshot.queueId`): present from the join and kept after the bridge and after leaving; replaced when the caller joins another queue or the same one again. `CALL_TRANSCRIPT`, `CALL_TRANSCRIPTION_STATE` and `AGENT_WRAP_UP_DRAFTED` do not carry it. |
 | `payload` | object | usually | Type-specific body, see the table below. |
 | `userData` | object | call events | The call's business data as it now stands, repeated on call events so a screen pop needs no further request. |
 
@@ -160,10 +160,12 @@ widen it; `?types=` can only narrow it.
   supervisor view. A customer hanging up ends the agent's leg too, so the agent
   is told by their own `PARTY_RELEASED`.
 - **`CALL_*` events reach every agent on the call.** They are facts about the
-  call, not about a leg. When the call is in a queue (`queueId` is set), the
-  agents staffing that queue receive the call-scoped events as well, except
-  `CALL_TRANSCRIPT` and `CALL_TRANSCRIPTION_STATE`, which go only to agents on
-  the call.
+  call, not about a leg. While the caller is waiting in a queue — the latest
+  stay has been joined and has not yet been bridged or left — the agents
+  staffing that queue receive the call-scoped events as well; after the bridge
+  or after they leave they reach only the agents on the call.
+  `CALL_TRANSCRIPT` and `CALL_TRANSCRIPTION_STATE` go only to agents on the
+  call.
 - **Queue events** (`QUEUE_JOINED`, `QUEUE_LEFT`, `QUEUE_COUNT`) reach agents
   staffing that queue. `QUEUE_AGENT_OFFERED` and the `AGENT_*` and `DEVICE_*`
   events reach only the agent they are about.

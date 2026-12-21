@@ -2396,7 +2396,10 @@ export interface components {
             leftAt?: string;
             cause?: string;
             cancelReason?: string;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description The agent this stay's queue bridged the caller to; absent until then.
+             */
             agentId?: string;
         };
         /** @description Immutable view of a live call: the aggregate plus its parties. */
@@ -2406,7 +2409,10 @@ export interface components {
             callType: components["schemas"]["CallType"];
             state: components["schemas"]["CallState"];
             language?: string;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description The queue of `queue`, the call's latest stay: set when the caller joins a queue, kept after that queue bridges them and after they leave, and replaced when they join another queue or the same one again. Absent before any join.
+             */
             queueId?: string;
             parties: components["schemas"]["PartySnapshot"][];
             /** @description Business data attached to the call; merge-patched, survives transfers. */
@@ -2993,7 +2999,7 @@ export interface components {
             occurredAt: string;
             speaker: components["schemas"]["Speaker"];
             kind: components["schemas"]["TranscriptKind"];
-            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true. */
+            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579). A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true. */
             content: {
                 [key: string]: unknown;
             };

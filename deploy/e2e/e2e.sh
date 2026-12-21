@@ -14,7 +14,12 @@
 #   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on flows with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late, plus a flow with callerFirstWaitMs 1000 (#594, #603)
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
 #   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
+#   deploy/e2e/e2e.sh conversation  the conversation case: one AI outbound call whose callee's turns follow the bot, on gateway and the mock in VAD mode (#853)
 #   deploy/e2e/e2e.sh transcriptlag  the late-transcript case: the mock completes the caller's transcription 500 ms after the tool call it caused; the caller line is marked and keeps its speaking time (#587)
+#   deploy/e2e/e2e.sh multi-up    the two-instance overlay: two aicc and two switches, one database, S3 recordings
+#   deploy/e2e/e2e.sh multi-smoke run the smoke against instance 1 and instance 2 of the overlay
+#   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
+#   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -40,6 +45,11 @@ WORK="$ROOT/bin/e2e/$PROJECT"
 RUN="$WORK/run"
 TOOLS="$WORK/tools"
 APP_IP="$NET.10"; FS_IP="$NET.11"; MOCK_IP="$NET.12"; CALLEE_IP="$NET.13"
+APP2_IP="$NET.14"; FS2_IP="$NET.15"
+MULTI_OVERLAY=docker-compose.multi.yml
+# Set by commands that use the two-instance overlay; empty for the plain
+# environment, so make e2e-up and make e2e-smoke keep their configuration.
+COMPOSE_OVERLAY=""
 TO_NUMBER=13800000001
 # The called-number prefix of the one gateway (destination-prefix, #531): the
 # simulator expects it on every INVITE and the smoke checks it never reaches
@@ -69,18 +79,25 @@ APP_REFUSAL_BREAKER=""
 
 # The application's provider profile and the mock provider's mode for their
 # next start; empty is the environment's openai and scenario mode. Only
-# cmd_greeting_cut sets them.
+# cmd_greeting_cut and cmd_conversation set them.
 APP_PROVIDER=""; MOCK_MODE=""
+
+# Post-call transcription on instance 2 for its next start in the multi
+# overlay; empty is off. Only cmd_multi_kill's boundary case sets them.
+APP2_POSTCALL_ENABLED=""; APP2_POSTCALL_ENDPOINT=""; APP2_ALIYUN_KEY=""
 
 # Compose runs with a scrubbed environment: nothing from the caller's shell
 # (provider keys, AICC_* settings, a stray .env) can reach an interpolation.
 # Only the Docker client's own variables and the harness's are passed.
 compose() {
+  local files=(-f "$ROOT/deploy/docker-compose.yml" -f "$E2E/docker-compose.yml")
+  if [ -n "$COMPOSE_OVERLAY" ]; then files+=(-f "$E2E/$COMPOSE_OVERLAY"); fi
   env -i PATH="$PATH" HOME="$HOME" \
     ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} ${DOCKER_CONTEXT:+DOCKER_CONTEXT="$DOCKER_CONTEXT"} \
     ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} ${AICC_FS_IMAGE:+AICC_FS_IMAGE="$AICC_FS_IMAGE"} \
     E2E_PROJECT="$PROJECT" E2E_RUN_DIR="$RUN" E2E_SUBNET="$NET.0/24" \
     E2E_APP_IP="$APP_IP" E2E_FS_IP="$FS_IP" E2E_MOCK_IP="$MOCK_IP" E2E_CALLEESIM_IP="$CALLEE_IP" \
+    E2E_APP2_IP="$APP2_IP" E2E_FS2_IP="$FS2_IP" \
     E2E_UID="$(id -u)" E2E_GID="$(id -g)" FS_EXTERNAL_IP="$FS_IP" \
     ${E2E_OUTBOUND_ENDPOINT:+E2E_OUTBOUND_ENDPOINT="$E2E_OUTBOUND_ENDPOINT"} \
     E2E_OUTBOUND_DIAL_FORM="$DIAL_FORM" E2E_SCENARIO_FILE="$SCENARIO_FILE" E2E_CALLED_PREFIX="$CALLED_PREFIX" \
@@ -91,8 +108,11 @@ compose() {
     E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY="$APP_DAILY_CAP" \
     E2E_CARRIER_REFUSAL_BREAKER_COUNT="$APP_REFUSAL_BREAKER" \
     E2E_PROVIDER="$APP_PROVIDER" E2E_MOCK_MODE="$MOCK_MODE" \
+    E2E_AICC2_POSTCALL_ENABLED="$APP2_POSTCALL_ENABLED" \
+    E2E_AICC2_POSTCALL_ENDPOINT="$APP2_POSTCALL_ENDPOINT" \
+    E2E_AICC2_ALIYUN_API_KEY="$APP2_ALIYUN_KEY" \
     docker compose -p "$PROJECT" --project-directory "$ROOT/deploy" \
-    --env-file "$E2E/e2e.env" -f "$ROOT/deploy/docker-compose.yml" -f "$E2E/docker-compose.yml" "$@"
+    --env-file "$E2E/e2e.env" "${files[@]}" "$@"
 }
 
 # resolve_dial_form sets DIAL_FORM and SCENARIO_FILE. The caller's
@@ -112,7 +132,7 @@ resolve_dial_form() {
     ""|E164|E164_NO_PLUS|NATIONAL) ;;
     *) echo "$FORM_FILE holds \"$rec\", not a dial form; run: make e2e-down" >&2; exit 1 ;;
   esac
-  if [ "$cmd" = up ] || [ -z "$rec" ]; then
+  if [ "$cmd" = up ] || [ "$cmd" = multi-up ] || [ -z "$rec" ]; then
     DIAL_FORM="${want:-E164}"
   else
     if [ -n "$want" ] && [ "$want" != "$rec" ] && [ "$cmd" != down ]; then
@@ -162,14 +182,16 @@ render() {
 collect_logs() {
   mkdir -p "$RUN/logs"
   local svc
-  for svc in aicc freeswitch calleesim mockprovider postgres lua-role; do
+  for svc in aicc aicc2 freeswitch freeswitch2 calleesim mockprovider postgres lua-role seaweedfs; do
     compose logs --no-color --timestamps "$svc" > "$RUN/logs/$svc.log" 2>&1 || true
   done
   compose exec -T freeswitch fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x 'sofia status' > "$RUN/logs/sofia-status.txt" 2>&1 || true
+  compose exec -T freeswitch2 fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x 'sofia status' > "$RUN/logs/sofia-status-2.txt" 2>&1 || true
   # The switch's own log file prefixes each line of a call with its channel
   # uuid (the leg id), which the console output does not: the failure bundles
   # are sliced from it.
   compose exec -T freeswitch cat /usr/local/freeswitch/log/freeswitch.log > "$RUN/logs/freeswitch-file.log" 2>/dev/null || true
+  compose exec -T freeswitch2 cat /usr/local/freeswitch/log/freeswitch.log > "$RUN/logs/freeswitch2-file.log" 2>/dev/null || true
 }
 
 # slice_bundles copies, into every failure bundle of a campaign run, the lines
@@ -208,26 +230,33 @@ cmd_up() {
   say "up. Run directory: $RUN"
 }
 
-cmd_smoke() {
-  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
-  render
-  local id out
-  id="smoke-$(date -u +%Y%m%dT%H%M%SZ)"
+# smoke_instance runs the smoke against one application service at its own
+# address and switch. suffix names the result directory (empty keeps the plain
+# environment's smoke-<time> name).
+smoke_instance() {
+  local svc="$1" api_ip="$2" fs_ip="$3" suffix="$4" id out
+  [ -n "$(compose ps -q "$svc" 2>/dev/null)" ] || { say "$svc is not up; run the environment's up target"; exit 1; }
+  id="smoke-$(date -u +%Y%m%dT%H%M%SZ)${suffix:+-$suffix}"
   out="/run/e2e/$id"
   if compose run --rm -T --no-deps driver smoke \
-      -api "http://$APP_IP:8080" -ready "http://$APP_IP:9090/readyz" \
-      -calleesim "http://$CALLEE_IP:8771" -esl "$FS_IP:18021" \
+      -api "http://$api_ip:8080" -ready "http://$api_ip:9090/readyz" \
+      -calleesim "http://$CALLEE_IP:8771" -esl "$fs_ip:18021" \
       -compose-config /run/e2e/compose.json -username admin \
       -flow /etc/e2e/flow.json -to "$TO_NUMBER" -called-prefix "$CALLED_PREFIX" -out "$out" >&2; then
     cat "$RUN/$id/smoke.json"
-    say "smoke passed. Results: $RUN/$id"
+    say "smoke passed${suffix:+ on instance $suffix}. Results: $RUN/$id"
   else
     local rc=$?
     collect_logs
     [ -f "$RUN/$id/smoke.json" ] && cat "$RUN/$id/smoke.json"
-    say "smoke FAILED. Results and logs: $RUN"
+    say "smoke${suffix:+ on instance $suffix} FAILED. Results and logs: $RUN"
     exit "$rc"
   fi
+}
+
+cmd_smoke() {
+  render
+  smoke_instance aicc "$APP_IP" "$FS_IP" ""
 }
 
 cmd_campaign() {
@@ -581,7 +610,293 @@ cmd_greeting_cut() {
   say "greeting-cut case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
 }
 
+cmd_conversation() {
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
+  local id rc=0 t0=$SECONDS
+  id="conversation-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A fresh record: the driver reads the simulator's dialogs from its own
+  # start on. The application restarts as gateway, and the mock in VAD mode
+  # with the conversation script's utterance queue from the first.
+  compose restart calleesim >&2
+  APP_PROVIDER=gateway; MOCK_MODE=-vad=/etc/e2e/provider-vad.conversation.json
+  if restart_app conversation && compose up -d --no-deps --force-recreate --wait mockprovider >&2; then
+    compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+        -test.v -test.run '^TestConversation$' -test.timeout 10m \
+        -e2e.api "http://$APP_IP:8080" -e2e.ready "http://$APP_IP:9090/readyz" \
+        -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+        -e2e.esl "$FS_IP:18021" -e2e.compose-config /run/e2e/compose.json \
+        -e2e.scenario /etc/e2e/scenario.json \
+        -e2e.flow /etc/e2e/flow.greetingcut.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2 || rc=1
+  else
+    rc=1
+  fi
+  # The logs now: the restarts below replace the containers that hold them.
+  [ "$rc" -eq 0 ] || collect_logs
+  # Back to openai and scenario mode, which every other case runs on.
+  APP_PROVIDER=""; MOCK_MODE=""
+  restart_app defaults || rc=1
+  compose up -d --no-deps --force-recreate --wait mockprovider >&2 || rc=1
+  if [ "$rc" -ne 0 ]; then
+    say "conversation case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "conversation case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
+}
+
+wait_ready() {
+  local ip="$1" label="$2" attempt=0
+  until compose exec -T seaweedfs wget -q -O /dev/null "http://$ip:9090/readyz" >/dev/null 2>&1; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 120 ]; then
+      say "$label did not become ready in 120s"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+# switch_image prints one switch service's resolved image from the rendered
+# compose.json. Both switches extend the base freeswitch service, so this also
+# checks they share one image.
+switch_image() {
+  awk -v key="    \"$1\": {" '
+    $0 == key { inside = 1; next }
+    inside && /^    "/ { exit }
+    inside && /"image":/ {
+      line = $0
+      sub(/^.*"image": "/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$RUN/compose.json"
+}
+
+# check_multi_switch_image refuses an image whose entrypoint does not understand
+# FS_CALLCENTER_INSTANCE_ID. v0.9.9 ignores it without a message, so both
+# switches would run as single_box; the first release with support is after
+# #922.
+check_multi_switch_image() {
+  local one two probe
+  one="$(switch_image freeswitch)"
+  two="$(switch_image freeswitch2)"
+  if [ -z "$one" ] || [ "$one" != "$two" ]; then
+    say "the two switches must use one image, got freeswitch='$one' and freeswitch2='$two'"
+    return 1
+  fi
+  if ! probe="$(docker run --rm --network none --entrypoint /bin/bash \
+      -e AICC_LUA_DSN='pgsql://host=invalid' \
+      -e AICC_CC_DSN='pgsql://host=invalid' \
+      -e FS_CALLCENTER_INSTANCE_ID=probe \
+      "$one" -c '/usr/local/bin/docker-entrypoint.sh true >/dev/null 2>&1 && grep -Fq "<param name=\"cc-instance-id\" value=\"probe\"/>" /usr/local/freeswitch/conf/autoload_configs/callcenter.conf.xml' 2>&1)"; then
+    say "switch image $one does not support FS_CALLCENTER_INSTANCE_ID (or could not be run); both switches inherit it from deploy/docker-compose.yml. Until a release includes #922, build the switch from this tree and pass AICC_FS_IMAGE (for example: make fs-image; AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-up)"
+    [ -z "$probe" ] || printf '%s\n' "$probe" >&2
+    return 1
+  fi
+}
+
+# effective_switch_cc_instance_id prints the cc-instance-id from the callcenter
+# configuration the switch's XML handler renders now. An image without support
+# leaves it out, and mod_callcenter runs as single_box.
+effective_switch_cc_instance_id() {
+  compose exec -T "$1" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 \
+    -x 'xml_locate configuration configuration name callcenter.conf' 2>/dev/null |
+    sed -n 's/.*<param name="cc-instance-id" value="\([^"]*\)".*/\1/p' | head -n1
+}
+
+check_multi_switch_instance_ids() {
+  local one two
+  one="$(effective_switch_cc_instance_id freeswitch || true)"
+  two="$(effective_switch_cc_instance_id freeswitch2 || true)"
+  if [ "$one" != sw1 ] || [ "$two" != sw2 ]; then
+    say "switches do not have their own effective cc-instance-id: freeswitch='$one' (want sw1), freeswitch2='$two' (want sw2); the switch image must support FS_CALLCENTER_INSTANCE_ID"
+    return 1
+  fi
+  say "switch effective cc-instance-id: freeswitch=$one, freeswitch2=$two"
+}
+
+cmd_multi_up() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  build_tools
+  say "project $PROJECT, network $NET.0/24, dial form $DIAL_FORM (scenario $SCENARIO_FILE), two-instance overlay"
+  render
+  check_multi_switch_image || exit 1
+  compose down -v --remove-orphans >&2
+  rm -rf "$RUN"
+  render
+  mkdir -p "$WORK"
+  printf '%s\n' "$DIAL_FORM" > "$FORM_FILE"
+  trap 'collect_logs' ERR
+  say "building the application from this tree"
+  local t0=$SECONDS
+  compose build aicc >&2
+  say "application build took $((SECONDS - t0)) s"
+  say "starting both instances"
+  compose up -d --wait --wait-timeout 300 postgres lua-role seaweedfs aicc aicc2 freeswitch freeswitch2 mockprovider calleesim >&2
+  wait_ready "$APP_IP" "aicc (sw1)" || { collect_logs; exit 1; }
+  wait_ready "$APP2_IP" "aicc2 (sw2)" || { collect_logs; exit 1; }
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+  compose exec -T aicc /usr/local/bin/aicc useradd -username admin -password "$(env_value E2E_PASSWORD)" -role ADMIN >&2
+  say "multi up. Run directory: $RUN"
+}
+
+cmd_multi_smoke() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  render
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+  smoke_instance aicc "$APP_IP" "$FS_IP" 1
+  smoke_instance aicc2 "$APP2_IP" "$FS2_IP" 2
+}
+
+refuse_third_instance() {
+  local id="$1" out
+  # A plain one-off container on the project network, not compose run on aicc:
+  # the aicc service has a fixed address that is already taken.
+  if out="$(docker run --rm --network "${PROJECT}_default" \
+      -e "AICC_DATABASE_URL=host=postgres port=5432 dbname=aicc user=aicc password='$(env_value POSTGRES_PASSWORD)' sslmode=disable" \
+      -e "AICC_RECORDING_BACKEND=S3" \
+      -e "AICC_S3_ENDPOINT=seaweedfs:8333" \
+      -e "AICC_INSTANCE_ID=$id" \
+      "aicc-e2e:$PROJECT" 2>&1)"; then
+    say "a third aicc with AICC_INSTANCE_ID='$id' started while sw2 was running"
+    exit 1
+  fi
+  if ! grep -q 'another aicc instance is already running' <<<"$out"; then
+    say "a third aicc with AICC_INSTANCE_ID='$id' was refused without the instance lock message: $out"
+    exit 1
+  fi
+  if [ -n "$id" ] && ! grep -q "$id" <<<"$out"; then
+    say "the refusal for AICC_INSTANCE_ID='$id' does not name the id: $out"
+    exit 1
+  fi
+  mkdir -p "$RUN/logs"
+  printf '%s\n' "$out" > "$RUN/logs/refusal-${id:-noid}.log"
+}
+
+cmd_multi_start_together() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  cmd_multi_up
+  local log1 log2 applied waiters
+  log1="$(compose logs --no-color aicc 2>/dev/null)"
+  log2="$(compose logs --no-color aicc2 2>/dev/null)"
+  if ! grep -q '"instanceId":"sw1"' <<<"$log1"; then
+    say "instance 1's log does not show its id sw1"; exit 1
+  fi
+  if ! grep -q '"instanceId":"sw2"' <<<"$log2"; then
+    say "instance 2's log does not show its id sw2"; exit 1
+  fi
+  applied="$(printf '%s\n%s\n' "$log1" "$log2" | grep -c 'applying database migrations' || true)"
+  waiters="$(printf '%s\n%s\n' "$log1" "$log2" | grep -c 'waiting for the database startup lock' || true)"
+  if [ "$applied" -ne 1 ]; then
+    say "want exactly one instance applying the migrations, saw $applied"; exit 1
+  fi
+  if [ "$waiters" -ne 1 ]; then
+    say "want exactly one instance logging that it waited for the startup lock, saw $waiters"; exit 1
+  fi
+  refuse_third_instance sw2
+  refuse_third_instance ""
+  say "start-together case passed: both instances ready, each logged its own id, one migrated, the other waited, each switch's effective cc-instance-id matched its pair, and third processes with id sw2 and no id were refused"
+}
+
+row_state() {
+  compose exec -T postgres psql -U aicc -d aicc -v ON_ERROR_STOP=1 -Atc \
+    "SELECT status || ':' || attempts || ':' || started_at::text FROM call_transcriptions WHERE call_id = '$1'" | tr -d '\r'
+}
+
+cmd_multi_kill() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  render
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  [ -n "$(compose ps -q aicc2 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+
+  local id smoke_out smoke_pid placed_before attempt=0
+  id="multi-kill-smoke-$(date -u +%Y%m%dT%H%M%SZ)"
+  smoke_out="$RUN/$id.out"
+  placed_before="$(compose logs --no-color aicc 2>/dev/null | grep -c 'ai outbound placed' || true)"
+  compose run --rm -T --no-deps driver smoke \
+      -api "http://$APP_IP:8080" -ready "http://$APP_IP:9090/readyz" \
+      -calleesim "http://$CALLEE_IP:8771" -esl "$FS_IP:18021" \
+      -compose-config /run/e2e/compose.json -username admin \
+      -flow /etc/e2e/flow.json -to "$TO_NUMBER" -called-prefix "$CALLED_PREFIX" \
+      -out "/run/e2e/$id" > "$smoke_out" 2>&1 &
+  smoke_pid=$!
+  until [ "$(compose logs --no-color aicc 2>/dev/null | grep -c 'ai outbound placed' || true)" -gt "$placed_before" ]; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 120 ]; then
+      say "instance 1 did not place the call"
+      kill "$smoke_pid" 2>/dev/null || true
+      exit 1
+    fi
+    if ! kill -0 "$smoke_pid" 2>/dev/null; then
+      say "smoke exited before the call was placed:"; cat "$smoke_out" || true; exit 1
+    fi
+    sleep 0.25
+  done
+  # Let the call answer and the bot bridge before killing the other instance.
+  sleep 1
+  local cid log_lines_before
+  cid="$(compose ps -q aicc2)"
+  log_lines_before="$(compose logs --no-color aicc 2>/dev/null | wc -l | tr -d ' ')"
+  say "killing instance 2 ($cid) while the call on instance 1 is up"
+  docker kill -s KILL "$cid" >/dev/null
+  compose up -d --no-deps --wait --wait-timeout 180 aicc2 >&2
+  wait_ready "$APP2_IP" "aicc2 (sw2) after restart" || { collect_logs; exit 1; }
+  if ! wait "$smoke_pid"; then
+    cat "$smoke_out" || true
+    collect_logs
+    say "multi-kill: the call on instance 1 did not end normally"; exit 1
+  fi
+  if ! grep -q '"passed": true' "$RUN/$id/smoke.json"; then
+    cat "$smoke_out" || true
+    collect_logs
+    say "multi-kill: the smoke on instance 1 failed"; exit 1
+  fi
+  local newlog
+  newlog="$(compose logs --no-color aicc 2>/dev/null | tail -n +$((log_lines_before + 1)))"
+  if grep -Eq '"level":"(ERROR|FATAL)"|panic|fatal error' <<<"$newlog"; then
+    say "instance 1 logged an error or panic while instance 2 was killed and restarted:"
+    grep -E '"level":"(ERROR|FATAL)"|panic|fatal error' <<<"$newlog" >&2 || true
+    collect_logs
+    exit 1
+  fi
+
+  # The post-call reset boundary: a RUNNING row started now belongs to another
+  # instance and is untouched when instance 2 restarts with an id.
+  local row_id before after
+  row_id="$(compose exec -T postgres psql -U aicc -d aicc -v ON_ERROR_STOP=1 -qAtc \
+    "INSERT INTO call_transcriptions (call_id, recording_id, run, status, attempts, started_at) VALUES (gen_random_uuid(), gen_random_uuid(), 1, 'RUNNING', 3, now()) RETURNING call_id" | head -n1 | tr -d '\r')"
+  before="$(row_state "$row_id")"
+  APP2_POSTCALL_ENABLED=true
+  APP2_POSTCALL_ENDPOINT="https://$MOCK_IP:9"
+  APP2_ALIYUN_KEY=not-a-key
+  render
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc2 >&2
+  if ! wait_ready "$APP2_IP" "aicc2 (sw2) with post-call transcription"; then
+    collect_logs; exit 1
+  fi
+  if ! compose logs --no-color aicc2 2>/dev/null | grep 'post-call transcription enabled' >/dev/null; then
+    say "post-call boundary: instance 2 restarted without post-call transcription enabled"
+    collect_logs; exit 1
+  fi
+  after="$(row_state "$row_id")"
+  if [ "$before" != "$after" ]; then
+    say "post-call boundary: RUNNING row changed from '$before' to '$after'"
+    collect_logs; exit 1
+  fi
+  compose exec -T postgres psql -U aicc -d aicc -v ON_ERROR_STOP=1 -Atc \
+    "DELETE FROM call_transcriptions WHERE call_id = '$row_id'" >/dev/null
+  APP2_POSTCALL_ENABLED=""; APP2_POSTCALL_ENDPOINT=""; APP2_ALIYUN_KEY=""
+  render
+  compose up -d --no-deps --force-recreate --wait --wait-timeout 180 aicc2 >&2
+  wait_ready "$APP2_IP" "aicc2 (sw2) restored" || { collect_logs; exit 1; }
+  say "multi-kill case passed: instance 2 restarted and served, the call on instance 1 ended with its CDR, instance 1 logged nothing out of order, and the fresh RUNNING transcription row was untouched"
+}
+
 cmd_down() {
+  # Include the overlay so volumes and services only it declares are removed
+  # too; with the plain environment up the extra services have no containers.
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
   if [ -n "$(compose ps -aq 2>/dev/null)" ]; then collect_logs; fi
   compose down -v --remove-orphans >&2
   local left
@@ -607,8 +922,13 @@ case "${1:-}" in
   callerfirst) cmd_callerfirst ;;
   assistant) cmd_assistant ;;
   greeting-cut) cmd_greeting_cut ;;
+  conversation) cmd_conversation ;;
   transcriptlag) cmd_transcriptlag ;;
+  multi-up) cmd_multi_up ;;
+  multi-smoke) cmd_multi_smoke ;;
+  multi-start-together) cmd_multi_start_together ;;
+  multi-kill) cmd_multi_kill ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|transcriptlag|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|transcriptlag|multi-up|multi-smoke|multi-start-together|multi-kill|down|config" >&2; exit 2 ;;
 esac

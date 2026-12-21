@@ -27,8 +27,14 @@
 //	  ]
 //	}}
 //
-// Uplink kinds are SILENCE (the default), TONE and WAV (8 kHz mono 16-bit PCM,
-// played once).
+// Uplink kinds are SILENCE (the default), TONE, WAV (8 kHz mono 16-bit PCM,
+// played once), BURSTS and TURNS (a conversation of turns that follow what
+// was heard, each a tone, a WAV file, synthesised text or a hang-up).
+//
+//	aicc-calleesim render -scenario callees.json [-audio dir]
+//
+// renders every text turn the audio cache lacks into an 8 kHz mono 16-bit
+// WAV, then reports how many it rendered and how many were already cached.
 package main
 
 import (
@@ -39,15 +45,80 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"sort"
 	"syscall"
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "render" {
+		os.Exit(runRender(os.Args[2:]))
+	}
+	runSimulator()
+}
+
+func runRender(args []string) int {
+	flags := flag.NewFlagSet("render", flag.ExitOnError)
+	scenarioPath := flags.String("scenario", "", "scenario file (JSON)")
+	audioDir := flags.String("audio", "", "speech audio cache directory; empty uses aicc-partysim under the user's cache directory")
+	_ = flags.Parse(args)
+	if *scenarioPath == "" {
+		fmt.Fprintln(os.Stderr, "aicc-calleesim render: -scenario is required")
+		return 2
+	}
+	scenario, err := calleesim.LoadScenario(*scenarioPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aicc-calleesim render:", err)
+		return 2
+	}
+	dir := *audioDir
+	if dir == "" {
+		dir, err = partysim.DefaultCacheDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "aicc-calleesim render:", err)
+			return 2
+		}
+	}
+	host := ""
+	if raw := os.Getenv("AICC_PROVIDER_ENDPOINT"); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			host = "https://" + u.Host
+		}
+	}
+	engines := []partysim.Engine{partysim.NewQwen(partysim.QwenConfig{BaseURL: host, Key: os.Getenv("ALIYUN_API_KEY")})}
+	numbers := make([]string, 0, len(scenario.Numbers))
+	for number := range scenario.Numbers {
+		numbers = append(numbers, number)
+	}
+	sort.Strings(numbers)
+	var texts []partysim.Text
+	for _, number := range numbers {
+		for _, behaviour := range scenario.Numbers[number] {
+			for _, turn := range behaviour.Uplink.Turns {
+				if turn.Text != "" {
+					texts = append(texts, partysim.Text{Text: turn.Text, Language: turn.Language, Voice: turn.Voice})
+				}
+			}
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := partysim.Render(ctx, engines, dir, texts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aicc-calleesim render:", err)
+		return 1
+	}
+	fmt.Printf("rendered %d, already cached %d\n", res.Rendered, res.Cached)
+	return 0
+}
+
+func runSimulator() {
 	listen := flag.String("listen", "0.0.0.0:5080", "SIP UDP address to bind")
 	advertise := flag.String("advertise", "", "IP to put in Contact and SDP; default is the bound host or the route to the caller")
 	scenarioPath := flag.String("scenario", "", "scenario file (JSON)")
@@ -56,6 +127,7 @@ func main() {
 	rtpMin := flag.Int("rtp-min", 0, "lowest RTP port; 0 lets the system choose")
 	rtpMax := flag.Int("rtp-max", 0, "highest RTP port")
 	calledPrefix := flag.String("called-prefix", "", "string the gateway puts before the number in the Request-URI user (destination-prefix); it is removed before the scenario lookup, and an INVITE without it is unexpected; empty expects none")
+	audioDir := flag.String("audio", "", "speech audio cache directory; empty uses aicc-partysim under the user's cache directory")
 	flag.Parse()
 
 	if *scenarioPath == "" {
@@ -74,7 +146,7 @@ func main() {
 
 	sim, err := calleesim.New(calleesim.Config{
 		Addr: *listen, Advertise: *advertise, Scenario: scenario,
-		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, Log: slog.Default(),
+		RTPPortMin: *rtpMin, RTPPortMax: *rtpMax, CalledPrefix: *calledPrefix, AudioDir: *audioDir, Log: slog.Default(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aicc-calleesim:", err)

@@ -709,11 +709,14 @@ func TestEventMapping(t *testing.T) {
 		{
 			name: "model audio, current event name",
 			wire: map[string]any{"type": "response.output_audio.delta",
-				"delta": base64.StdEncoding.EncodeToString([]byte("hello"))},
+				"item_id": "item-out-1", "delta": base64.StdEncoding.EncodeToString([]byte("hello"))},
 			want: EventTypeAudioDelta,
 			check: func(t *testing.T, e Event) {
 				if string(e.Audio) != "hello" {
 					t.Errorf("audio = %q", e.Audio)
+				}
+				if e.ItemID != "item-out-1" {
+					t.Errorf("item id = %q, want item-out-1", e.ItemID)
 				}
 			},
 		},
@@ -745,22 +748,28 @@ func TestEventMapping(t *testing.T) {
 		{
 			name: "what the model said",
 			wire: map[string]any{"type": "response.output_audio_transcript.done",
-				"transcript": "Certainly."},
+				"item_id": "item-out-1", "transcript": "Certainly."},
 			want: EventTypeOutputTranscript,
 			check: func(t *testing.T, e Event) {
 				if e.Text != "Certainly." || !e.IsFinal {
 					t.Errorf("transcript = %q final=%v", e.Text, e.IsFinal)
+				}
+				if e.ItemID != "item-out-1" {
+					t.Errorf("item id = %q, want item-out-1", e.ItemID)
 				}
 			},
 		},
 		{
 			name: "partial output transcript",
 			wire: map[string]any{"type": "response.output_audio_transcript.delta",
-				"delta": "Cert"},
+				"item_id": "item-out-1", "delta": "Cert"},
 			want: EventTypeOutputTranscript,
 			check: func(t *testing.T, e Event) {
 				if e.Text != "Cert" || e.IsFinal {
 					t.Errorf("partial transcript = %q final=%v", e.Text, e.IsFinal)
+				}
+				if e.ItemID != "item-out-1" {
+					t.Errorf("item id = %q, want item-out-1", e.ItemID)
 				}
 			},
 		},

@@ -21,6 +21,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,6 +38,7 @@ type Publisher interface {
 // Store is the slice of the ledger this package writes to.
 type Store interface {
 	InsertTranscriptLine(ctx context.Context, callID uuid.UUID, line store.TranscriptLine) error
+	MarkTranscriptHeard(ctx context.Context, callID uuid.UUID, seq int, heard string, playedMs *int32) error
 }
 
 // Line is one thing said or done, as a producer reports it. Seq, occurredAt
@@ -53,6 +55,15 @@ type Line struct {
 	Source      string
 	Provider    string
 	UtteranceID string
+	// BotSession distinguishes the bot sessions of one call: a caller sent
+	// back to the bot starts turn numbers over, while this actor and its rows
+	// are call-scoped (#579). Turn is the model turn a bot line belongs to,
+	// zero for any other line. It travels in the row's content, because
+	// utteranceID is the line's own identity and one turn can produce several
+	// lines. LineInTurn is that line's ordinal inside the turn.
+	BotSession int
+	Turn       int
+	LineInTurn int
 	// IsFinal false means a guess that will be contradicted within a second:
 	// it reaches the stream but never the ledger, and never takes a seq.
 	IsFinal bool
@@ -81,6 +92,36 @@ func (l Line) content() map[string]any {
 	return map[string]any{"text": l.Text}
 }
 
+// Mark says how much of a bot turn's line the caller heard, learned only
+// after the line was written: a turn the caller cut partway through reports
+// the milliseconds played, and a turn replaced or cut before anything audible
+// of it reached the leg reports none. A mark that arrives before its line is
+// held until the line is stored; the first mark for a turn is the one that
+// stands, so a provider's stale confirmation cannot replace the cut the session
+// already reported (#579).
+type Mark struct {
+	BotSession int
+	Turn       int
+	LineInTurn int
+	PlayedMs   int
+}
+
+// botLineKey is the call-scoped identity a heard mark belongs to. Line zero
+// is the first line, for callers that predate line ordinals; production
+// numbers lines from one.
+type botLineKey struct {
+	session int
+	turn    int
+	line    int
+}
+
+func keyForBotLine(session, turn, line int) botLineKey {
+	if line == 0 {
+		line = 1
+	}
+	return botLineKey{session: session, turn: turn, line: line}
+}
+
 // mailbox depth. A transcript line is small and rare next to a media frame;
 // this is generous enough that overflow means something upstream is broken,
 // not that a caller talked quickly.
@@ -96,7 +137,8 @@ type Actor struct {
 	pub   Publisher
 	log   *slog.Logger
 
-	in   chan Line
+	in   chan any
+	quit chan struct{}
 	done chan struct{}
 	once sync.Once
 
@@ -114,6 +156,19 @@ type Actor struct {
 	// their speech, so neither can make a following utterance read as answered
 	// before it was said. Owned by the actor goroutine, like seq.
 	latestReactionStartedAt time.Time
+
+	// botSeqByLine names each stored bot line, so a Mark can find its own
+	// line: one turn can produce several finals, and one call can hold several
+	// bot sessions whose turn numbers start over (#579). pendingMarks holds
+	// marks whose line has not landed yet, and markedLines the lines whose mark
+	// is final. Owned by the actor goroutine, like seq.
+	botSeqByLine map[botLineKey]int
+	pendingMarks map[botLineKey]Mark
+	markedLines  map[botLineKey]bool
+	// botSessionSeq numbers the call's bot sessions for their transcript
+	// identity. It is atomic because recorders are made off the actor
+	// goroutine while the actor itself is already running.
+	botSessionSeq atomic.Int64
 
 	// state is the last transcription state published for this call. Held here
 	// because this is the only thing that publishes one, so a reader asking
@@ -204,6 +259,21 @@ func (a *Actor) Post(line Line) {
 	}
 }
 
+// PostMark hands a heard-mark to the actor. Same never-block rule as Post.
+func (a *Actor) PostMark(mark Mark) {
+	select {
+	case <-a.done:
+	case a.in <- mark:
+	default:
+		a.log.Error("transcript mailbox full, mark dropped", "callId", a.callID)
+	}
+}
+
+// NewBotSession numbers another bot session of this call. Turn numbers are
+// per session; this number is what keeps their transcript lines and heard
+// marks apart in the call-scoped actor (#579).
+func (a *Actor) NewBotSession() int { return int(a.botSessionSeq.Add(1)) }
+
 // State publishes how live transcription is faring, so the panel can say so
 // rather than silently show nothing.
 func (a *Actor) State(state, reason string, degraded []string) {
@@ -223,14 +293,78 @@ func (a *Actor) State(state, reason string, degraded []string) {
 
 // Close stops the actor once its mailbox has drained.
 func (a *Actor) Close() {
-	a.once.Do(func() { close(a.in) })
+	a.once.Do(func() { close(a.quit) })
 	<-a.done
 }
 
 func (a *Actor) run() {
 	defer close(a.done)
-	for line := range a.in {
-		a.handle(line)
+	for {
+		select {
+		case msg := <-a.in:
+			a.dispatch(msg)
+		case <-a.quit:
+			for {
+				select {
+				case msg := <-a.in:
+					a.dispatch(msg)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (a *Actor) dispatch(msg any) {
+	switch m := msg.(type) {
+	case Mark:
+		a.markHeard(m)
+	case Line:
+		a.handle(m)
+	}
+}
+
+// heardPatch is the content a mark writes: heard NONE, or PARTIAL with
+// playedMs. Zero played is none of the turn, not a zero-length partial.
+func heardPatch(played int) map[string]any {
+	patch := map[string]any{"heard": "NONE"}
+	if played > 0 {
+		patch["heard"] = "PARTIAL"
+		patch["playedMs"] = int32(played)
+	}
+	return patch
+}
+
+// markHeard folds into the stored line of a bot turn how much of it the caller
+// heard — content.heard NONE or PARTIAL, with playedMs for PARTIAL. A mark
+// whose line is not stored yet waits for it. The stored row is updated in
+// place; the stream is not told twice — the CDR, which the mark exists for,
+// reads the row.
+func (a *Actor) markHeard(mark Mark) {
+	key := keyForBotLine(mark.BotSession, mark.Turn, mark.LineInTurn)
+	if a.store == nil || mark.Turn == 0 || a.markedLines[key] {
+		return
+	}
+	seq, ok := a.botSeqByLine[key]
+	if !ok {
+		if _, pending := a.pendingMarks[key]; !pending {
+			a.pendingMarks[key] = mark
+		}
+		return
+	}
+	a.markedLines[key] = true
+	patch := heardPatch(mark.PlayedMs)
+	heard := patch["heard"].(string)
+	var playedMs *int32
+	if ms, ok := patch["playedMs"].(int32); ok {
+		playedMs = &ms
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.store.MarkTranscriptHeard(ctx, a.callID, seq, heard, playedMs); err != nil {
+		a.log.Error("could not mark a transcript line's heard",
+			"callId", a.callID, "seq", seq, "error", err)
 	}
 }
 
@@ -252,6 +386,24 @@ func (a *Actor) handle(line Line) {
 	// the actor is the only allocator: a guard anywhere else can be bypassed.
 	if line.Kind == store.TranscriptKindText && strings.TrimSpace(line.Text) == "" {
 		return
+	}
+
+	content := line.content()
+	key := keyForBotLine(line.BotSession, line.Turn, line.LineInTurn)
+	if line.Turn != 0 {
+		content = maps.Clone(content)
+		content["turn"] = line.Turn
+		if _, alreadyMarked := content["heard"]; alreadyMarked {
+			// A final the session already judged unheard carries its mark with
+			// it; a stale cut report that arrived first is not allowed to
+			// contradict that judgement.
+			a.markedLines[key] = true
+			delete(a.pendingMarks, key)
+		} else if mark, pending := a.pendingMarks[key]; pending && !a.markedLines[key] {
+			maps.Copy(content, heardPatch(mark.PlayedMs))
+			a.markedLines[key] = true
+			delete(a.pendingMarks, key)
+		}
 	}
 
 	a.seq++
@@ -282,7 +434,6 @@ func (a *Actor) handle(line Line) {
 	// the turn a caller cut can arrive after their speech began; neither is a
 	// reaction. seq is not reordered for a late line either way: seq is the
 	// cursor the backfill resumes from, and a moved row is a missed line.
-	content := line.content()
 	isLate := !line.SpokenAt.IsZero() && line.SpokenAt.Before(a.latestReactionStartedAt)
 	if isLate {
 		content = maps.Clone(content)
@@ -324,6 +475,9 @@ func (a *Actor) handle(line Line) {
 		cancel()
 	}
 	a.publish(events.TypeCallTranscript, a.payload(line, seq, now, true, isLate, speechStartMs))
+	if line.Speaker == store.SpeakerBot && line.Kind == store.TranscriptKindText && line.Turn != 0 {
+		a.botSeqByLine[key] = seq
+	}
 }
 
 func (a *Actor) payload(line Line, seq int, at time.Time, isFinal, isLate bool, speechStartMs *int32) map[string]any {
@@ -403,14 +557,18 @@ func (r *Registry) For(callID uuid.UUID, callType events.CallType, answeredAt ti
 		return a
 	}
 	a := &Actor{
-		callID:     callID,
-		callType:   callType,
-		answeredAt: answeredAt,
-		store:      r.store,
-		pub:        r.pub,
-		log:        r.log,
-		in:         make(chan Line, mailboxDepth),
-		done:       make(chan struct{}),
+		callID:       callID,
+		callType:     callType,
+		answeredAt:   answeredAt,
+		store:        r.store,
+		pub:          r.pub,
+		log:          r.log,
+		in:           make(chan any, mailboxDepth),
+		quit:         make(chan struct{}),
+		done:         make(chan struct{}),
+		botSeqByLine: map[botLineKey]int{},
+		pendingMarks: map[botLineKey]Mark{},
+		markedLines:  map[botLineKey]bool{},
 	}
 	go a.run()
 	r.actors[callID] = a

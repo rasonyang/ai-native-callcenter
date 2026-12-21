@@ -58,7 +58,7 @@ func TestAnAIOutboundCallFromAnInboundOnlyDIDIsRefused(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	flowID := uuid.Must(uuid.NewV7())

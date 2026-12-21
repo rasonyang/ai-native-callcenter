@@ -169,6 +169,34 @@ describe('opening a call from My Calls', () => {
     expect(await screen.findAllByLabelText(i18n.t('player.seek'))).toHaveLength(2)
   })
 
+  it('renders an unheard line and a partly heard line distinctly', async () => {
+    renderDetail(detail({
+      transcript: [
+        transcriptLine(1, {
+          speaker: 'BOT',
+          content: { text: 'The draft nobody heard.', heard: 'NONE', turn: 7 },
+        }),
+        transcriptLine(2, {
+          speaker: 'BOT',
+          content: { text: 'The answer cut partway through.', heard: 'PARTIAL', playedMs: 600, turn: 8 },
+        }),
+      ],
+    }))
+
+    await screen.findByText(i18n.t('cdr.transcript'))
+    const none = screen.getByText((_, element) =>
+      element?.classList.contains('text-muted-foreground') === true &&
+      element.textContent?.includes('The draft nobody heard.') === true)
+    expect(none.textContent).toContain(i18n.t('cdr.heard.none'))
+
+    const partialLabel = screen.getByText(i18n.t('cdr.heard.partial', { ms: 600 }))
+    expect(partialLabel).toHaveClass('text-muted-foreground')
+    expect(partialLabel.parentElement).not.toHaveClass('text-muted-foreground')
+    expect(partialLabel.parentElement?.textContent).toBe(
+      `The answer cut partway through. ${i18n.t('cdr.heard.partial', { ms: 600 })}`,
+    )
+  })
+
   it('reloads the detail by id, not from the list cache', async () => {
     const { backend } = renderDetail()
     expect(await screen.findByRole('heading', { level: 1, name: '+8613912340001 → 95001' })).toBeInTheDocument()

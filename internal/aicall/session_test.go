@@ -209,6 +209,9 @@ type fakeModel struct {
 	// onToolResult runs inside SendToolResult, for a test that needs to see
 	// what was already true at the moment a tool was answered.
 	onToolResult func()
+	// onInterrupt runs inside Interrupt, for a test that needs the provider's
+	// confirmation to be handled while that call is still in flight.
+	onInterrupt func()
 	// calls names the conversation-control methods in the order they were
 	// called: SendToolResult, UpdateInstructions, SpeakText, SendUserText,
 	// Interrupt.
@@ -301,6 +304,12 @@ func (m *fakeModel) answerLinesWithATurn(session *Session) {
 }
 
 func (m *fakeModel) Interrupt(reason provider.InterruptReason, playedMs int) error {
+	m.mu.Lock()
+	onInterrupt := m.onInterrupt
+	m.mu.Unlock()
+	if onInterrupt != nil {
+		onInterrupt()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.interrupts = append(m.interrupts, interrupt{reason, playedMs})

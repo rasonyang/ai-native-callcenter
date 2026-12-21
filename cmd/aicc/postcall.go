@@ -68,6 +68,7 @@ func newPostCall(cfg config.Config, ledger *store.LedgerStore, recordings record
 		DailyMaxAudioSec: cfg.PostCallTranscribeDailyMaxMin * 60,
 		Concurrency:      cfg.PostCallTranscribeConcurrency,
 		MaxAttempts:      cfg.PostCallTranscribeMaxAttempts,
+		InstanceID:       cfg.InstanceID,
 	}, ledger, recordings, rec, slog.Default())
 	slog.Info("post-call transcription enabled", "model", rec.Model(),
 		"concurrency", cfg.PostCallTranscribeConcurrency, "dailyMaxMin", cfg.PostCallTranscribeDailyMaxMin)
@@ -102,7 +103,7 @@ func runTranscribeRecordings(args []string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.Migrate(ctx, nil, nil); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	recordings, err := newRecordingStorage(cfg)

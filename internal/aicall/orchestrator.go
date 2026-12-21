@@ -526,6 +526,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 
 	sessionCfg := o.sessionConfig(sessionConfigFor(spec, runtime, language), actions.isArmed, log)
+	sessionCfg.OnPlaybackMarks = recorder.markPlaybackMarks
 	sessionCfg.OnCutAcknowledged = actions.onCutAcknowledged
 	// Only to label and add up cuts (#626) and mid-call phase announces (#758):
 	// where a cut fell, which flow it belonged to, and the campaign its call's
@@ -837,7 +838,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						"turn", event.Turn, "text", event.Text)
 				}
 				if event.IsFinal && !isMuted {
-					recorder.sayBotTurn(event.Text, event.TurnStartedAt)
+					recorder.sayBotAt(event.Turn, event.BotLine, event.Text,
+						event.isUnheard || event.isLineUnheard, event.TurnStartedAt)
 					// A turn the provider cancelled before any of its audio
 					// reached the leg (#754): the row stays (what the model
 					// wrote), and the words are judged for nothing: no claim,
@@ -1346,7 +1348,8 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	// played, on either path below. Before the answer, which is what brings
 	// the line's turn into being; the muting is fenced off at that turn.
 	if moved != "" && runtime.Engine().IsTerminal() && runtime.Announce() != "" {
-		session.MuteTurn(event.Turn, event.ToolName)
+		flush := session.MuteTurn(event.Turn, event.ToolName)
+		recorder.markPlaybackMarks(flush.marks)
 	}
 
 	// Into a closing phase with no line of its own, nothing more is said
