@@ -133,17 +133,23 @@ func RunsFromWAV(wav []byte) ([]partysim.AudioRun, error) {
 	var heard partysim.Downlink
 	for i := 0; i < len(samples); i += media.FrameSamples {
 		end := min(i+media.FrameSamples, len(samples))
-		frame := samples[i:end]
-		var sum float64
-		for _, v := range frame {
-			sum += float64(v) * float64(v)
-		}
-		rms := math.Sqrt(sum / float64(len(frame)))
-		if rms > partysim.SilenceRMS {
+		if samplesRMS(samples[i:end]) > partysim.SilenceRMS {
 			heard.AddAudio(float64(i) / 8)
 		}
 	}
 	return heard.AudioRuns, nil
+}
+
+// samplesRMS is the root-mean-square level of 16-bit PCM samples.
+func samplesRMS(samples []int16) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, v := range samples {
+		sum += float64(v) * float64(v)
+	}
+	return math.Sqrt(sum / float64(len(samples)))
 }
 
 // Tellings counts the stretches that say line.

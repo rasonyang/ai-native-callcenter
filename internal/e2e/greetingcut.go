@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -18,7 +19,10 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
+	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/mockprovider"
+	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
+	"github.com/rasonyang/ai-native-callcenter/internal/transcribe"
 )
 
 // The greeting-cut case of issue #596, as data. A callee says "喂" over the
@@ -225,6 +229,55 @@ func assessGreetingCut(col *collector, cs GreetingCutCase, opening string, d cal
 	}
 	col.that(refused == cs.Refused && ran == cs.Ran && len(m.ToolOutputs) == cs.Refused+cs.Ran,
 		"%sthe tool results: %d refused, %d carried out of %d, want %d and %d", pre, refused, ran, len(m.ToolOutputs), cs.Refused, cs.Ran)
+
+	assessKeptAudio(col, pre, d)
+}
+
+// assessKeptAudio checks the kept received audio the record names: 8 kHz mono
+// 16-bit, in the run directory the driver mounts (so the name reads here),
+// reaching the last run's end, with each run's span in it above SilenceRMS.
+func assessKeptAudio(col *collector, pre string, d calleesim.DialogRecord) {
+	if d.DownlinkAudioFile == "" {
+		col.that(false, "%sthe record names no kept downlink audio file", pre)
+		return
+	}
+	col.that(true, "%sthe record names its kept downlink audio %q", pre, d.DownlinkAudioFile)
+	wav, err := os.ReadFile(d.DownlinkAudioFile)
+	if err != nil {
+		col.that(false, "%sthe kept downlink audio cannot be read: %v", pre, err)
+		return
+	}
+	pcm, err := transcribe.ParseWAV(wav)
+	if err != nil {
+		col.that(false, "%sthe kept downlink audio is not a 16-bit PCM WAV: %v", pre, err)
+		return
+	}
+	if pcm.Rate != 8000 || len(pcm.Channels) != 1 {
+		col.that(false, "%sthe kept downlink audio is %d Hz with %d channel(s), want 8 kHz mono 16-bit", pre, pcm.Rate, len(pcm.Channels))
+		return
+	}
+	col.that(true, "%sthe kept downlink audio is 8 kHz mono 16-bit", pre)
+	samples := pcm.Channels[0]
+	runs := d.Downlink.AudioRuns
+	if len(runs) == 0 {
+		col.that(false, "%sthe kept downlink audio has no run to check against", pre)
+		return
+	}
+	last := runs[len(runs)-1]
+	need := int(math.Round(last.EndAfterInviteMs*8)) + media.FrameSamples
+	col.that(len(samples) >= need,
+		"%sthe kept downlink audio has %d samples and reaches the last run's end (%d samples)", pre, len(samples), need)
+	for i, run := range runs {
+		start := int(math.Round(run.StartAfterInviteMs * 8))
+		end := int(math.Round(run.EndAfterInviteMs*8)) + media.FrameSamples
+		if start < 0 || start >= len(samples) || end > len(samples) || start >= end {
+			col.that(false, "%srun %d's span (samples %d..%d) is outside the kept downlink audio (%d samples)", pre, i+1, start, end, len(samples))
+			continue
+		}
+		rms := samplesRMS(samples[start:end])
+		col.that(rms > partysim.SilenceRMS,
+			"%srun %d's span in the kept downlink audio is %.1f, above SilenceRMS %d", pre, i+1, rms, partysim.SilenceRMS)
+	}
 }
 
 // greetingCutOpening is the flow's opening line in Chinese, the call's
@@ -376,7 +429,7 @@ func (r *greetingCutRun) call(ctx context.Context, cs GreetingCutCase, did strin
 	}
 	r.note("%s: placed call %s to %s (%s)", cs.ID, callID, cs.Number, cs.Callee)
 
-	rep, err := waitCalleeDialog(ctx, r.c, r.cfg.CalleeSim, r.cfg.Wait, len(simBefore.Dialogs), cs.Number)
+	rep, err := waitGreetingCutDialog(ctx, r.c, r.cfg.CalleeSim, r.cfg.Wait, len(simBefore.Dialogs), cs.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -402,6 +455,30 @@ func (r *greetingCutRun) call(ctx context.Context, cs GreetingCutCase, did strin
 		Case: cs, CallID: callID.String(), DID: did, Runs: dialog.Downlink.AudioRuns,
 		Mock: mockSession, CDR: cdr, Dialog: dialog,
 	}, nil
+}
+
+// waitGreetingCutDialog waits for the simulator's dialog for number, past
+// the first prior ones, to have ended and named its kept downlink audio
+// file, which the record names only once the file is complete.
+func waitGreetingCutDialog(ctx context.Context, c *httpc, calleeSim string, wait time.Duration, prior int, number string) (calleesim.Report, error) {
+	var rep calleesim.Report
+	deadline := time.Now().Add(wait)
+	for {
+		if err := c.getJSON(ctx, calleeSim+"/report", &rep); err == nil {
+			for i := prior; i < len(rep.Dialogs); i++ {
+				d := rep.Dialogs[i]
+				if d.Number == number && d.End != nil && d.DownlinkAudioFile != "" {
+					return rep, nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return rep, fmt.Errorf("the simulator did not record a dialog for %s that ended and named its kept audio within %s", number, wait)
+		}
+		if err := sleep(ctx, 500*time.Millisecond); err != nil {
+			return rep, err
+		}
+	}
 }
 
 // waitCDR waits for the call's CDR, written as the call ends.
