@@ -732,7 +732,22 @@ func TestAnUnreadableSupervisedSetIsNotAnEmptyOne(t *testing.T) {
 	isDown, asked = true, 0
 	mu.Unlock()
 
-	for _, path := range []string{"/events", "/calls", "/calls/waiting", "/agents", "/cdrs", "/cdrs/" + w.ids[callQ1].String()} {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.server.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "aicc_session", Value: s1.cookie})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("GET /events = %d, want 503", resp.StatusCode)
+	}
+	for _, path := range []string{"/calls", "/calls/waiting", "/agents", "/cdrs", "/cdrs/" + w.ids[callQ1].String()} {
 		if got := w.do(s1.get(path)); got.status != http.StatusServiceUnavailable || got.code != string(CodeStorageDown) {
 			t.Errorf("GET %s = %d (%s), want 503 STORAGE_DOWN", path, got.status, got.code)
 		}

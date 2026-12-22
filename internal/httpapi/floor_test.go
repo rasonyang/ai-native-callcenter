@@ -124,7 +124,8 @@ func (s *lockedSwitch) drain() []string {
 	return out
 }
 
-// floorDesk is presence: everybody is signed in at their own phone.
+// floorDesk is presence: everybody is signed in at their own phone but S4, who
+// has one and is signed in nowhere, as a supervisor who takes no calls is.
 type floorDesk struct {
 	stubAgents
 	people []floorPerson
@@ -136,6 +137,7 @@ type floorDesk struct {
 type floorPerson struct {
 	name, phone, cookie string
 	userID, agentID     uuid.UUID
+	isAway              bool
 }
 
 func (d *floorDesk) byPhone(ext string) (floorPerson, bool) {
@@ -148,6 +150,9 @@ func (d *floorDesk) byPhone(ext string) (floorPerson, bool) {
 
 func (d *floorDesk) AgentAtExtension(ext string) (uuid.UUID, bool) {
 	p, ok := d.byPhone(ext)
+	if p.isAway {
+		return uuid.Nil, false
+	}
 	return p.agentID, ok
 }
 func (d *floorDesk) DeviceAtExtension(ext string) (bool, bool, bool) {
@@ -157,11 +162,19 @@ func (d *floorDesk) DeviceAtExtension(ext string) (bool, bool, bool) {
 }
 func (d *floorDesk) Presence(agentID uuid.UUID) agents.Presence {
 	for _, p := range d.people {
-		if p.agentID == agentID {
+		if p.agentID == agentID && !p.isAway {
 			return agents.Presence{ExtensionNumber: p.phone}
 		}
 	}
 	return agents.Presence{}
+}
+func (d *floorDesk) BoundExtensionFor(_ context.Context, agentID uuid.UUID) string {
+	for _, p := range d.people {
+		if p.agentID == agentID {
+			return p.phone
+		}
+	}
+	return ""
 }
 func (d *floorDesk) Roster(context.Context) ([]agents.RosterEntry, error) {
 	rows := make([]agents.RosterEntry, len(d.people))
@@ -280,7 +293,7 @@ func newFloor(t *testing.T) *floor {
 		{"S4", "Supervisor Unstaffed", auth.RoleSupervisor, nil},
 	} {
 		cookie, acct := w.accountAndSession(strings.ToLower(p.name), p.role, 1100+10*i)
-		person := floorPerson{name: p.name, cookie: cookie, userID: acct.UserID, agentID: *acct.AgentID}
+		person := floorPerson{name: p.name, isAway: p.name == "S4", cookie: cookie, userID: acct.UserID, agentID: *acct.AgentID}
 		if err := w.st.Pool.QueryRow(context.Background(),
 			`SELECT e.number FROM extensions e JOIN agents a ON a.default_extension_id = e.id WHERE a.id = $1`,
 			person.agentID).Scan(&person.phone); err != nil {
