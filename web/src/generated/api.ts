@@ -808,6 +808,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/queues/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bring the switch's loaded queues in line with the database
+         * @description For the queues this instance's switch has loaded: one the database has is reloaded, one it does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back.
+         */
+        post: operations["reloadQueues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/queues/{queueId}": {
         parameters: {
             query?: never;
@@ -2639,6 +2659,15 @@ export interface components {
         };
         QueueList: {
             items: components["schemas"]["Queue"][];
+        };
+        /** @description What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more. */
+        QueueReloadResult: {
+            /** @description Queues the database has, read again by the switch. */
+            reloaded: string[];
+            /** @description Queues the database no longer has, removed from the switch. */
+            unloaded: string[];
+            /** @description Queues the database no longer has that are still loaded because a caller is waiting in them. */
+            kept: string[];
         };
         /** @description One agent's place on a queue. */
         QueueAgent: {
@@ -5670,6 +5699,30 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    reloadQueues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, by queue name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueReloadResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

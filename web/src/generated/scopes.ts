@@ -28,6 +28,7 @@ export type Scope =
     | 'history:read:own'
     | 'keys:manage'
     | 'quality:review'
+    | 'queues:reload'
     | 'reports:read'
     | 'testnumbers:read'
     | 'testnumbers:write'
@@ -57,6 +58,7 @@ export const SCOPES: readonly Scope[] = [
     'history:read:own',
     'keys:manage',
     'quality:review',
+    'queues:reload',
     'reports:read',
     'testnumbers:read',
     'testnumbers:write',
@@ -87,6 +89,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
     'history:read:own': "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
     'keys:manage': "Create, disable and revoke API keys.",
     'quality:review': "Read and write quality reviews of recorded calls.",
+    'queues:reload': "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
     'reports:read': "Read the floor's aggregates: overview, per-queue and daily.",
     'testnumbers:read': "Read the list of test numbers.",
     'testnumbers:write': "Add numbers to the list of test numbers and take them off it. Separate from campaigns:write because every entry gives up two protections for that number, the cross-campaign frequency window and the daily dial cap, which exist for customers: a compliance decision rather than a campaign setting.",

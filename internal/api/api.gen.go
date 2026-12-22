@@ -3134,6 +3134,18 @@ type QueueList struct {
 	Items []Queue `json:"items"`
 }
 
+// QueueReloadResult What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more.
+type QueueReloadResult struct {
+	// Kept Queues the database no longer has that are still loaded because a caller is waiting in them.
+	Kept []string `json:"kept"`
+
+	// Reloaded Queues the database has, read again by the switch.
+	Reloaded []string `json:"reloaded"`
+
+	// Unloaded Queues the database no longer has, removed from the switch.
+	Unloaded []string `json:"unloaded"`
+}
+
 // QueueReport defines model for QueueReport.
 type QueueReport struct {
 	AbandonedCalls    int     `json:"abandonedCalls"`
@@ -4597,6 +4609,9 @@ type ServerInterface interface {
 	// CreateQueue Create a queue
 	// (POST /queues)
 	CreateQueue(w http.ResponseWriter, r *http.Request)
+	// ReloadQueues Bring the switch's loaded queues in line with the database
+	// (POST /queues/reload)
+	ReloadQueues(w http.ResponseWriter, r *http.Request)
 	// DeleteQueue Delete a queue
 	// (DELETE /queues/{queueId})
 	DeleteQueue(w http.ResponseWriter, r *http.Request, queueID openapi_types.UUID)
@@ -5239,6 +5254,12 @@ func (_ Unimplemented) ListQueues(w http.ResponseWriter, r *http.Request) {
 // CreateQueue Create a queue
 // (POST /queues)
 func (_ Unimplemented) CreateQueue(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReloadQueues Bring the switch's loaded queues in line with the database
+// (POST /queues/reload)
+func (_ Unimplemented) ReloadQueues(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8619,6 +8640,20 @@ func (siw *ServerInterfaceWrapper) CreateQueue(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ReloadQueues operation middleware
+func (siw *ServerInterfaceWrapper) ReloadQueues(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReloadQueues(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteQueue operation middleware
 func (siw *ServerInterfaceWrapper) DeleteQueue(w http.ResponseWriter, r *http.Request) {
 
@@ -9742,6 +9777,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/queues", wrapper.CreateQueue)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/queues/reload", wrapper.ReloadQueues)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/queues/{queueId}", wrapper.DeleteQueue)
