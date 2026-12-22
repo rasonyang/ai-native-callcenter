@@ -137,7 +137,7 @@ Signing in is what takes calls, not what makes a phone usable: a supervisor moni
 
 ## 4. mod_callcenter contract
 
-**Queue definitions** — rendered from PG by the Lua `configuration` xml-handler on demand; Go triggers `callcenter_config queue reload <name>` after config writes. Parameter mapping (PG → callcenter.conf):
+**Queue definitions** — rendered from PG by the Lua `configuration` xml-handler on demand; Go triggers `callcenter_config queue reload <name>` after a write that leaves the queue enabled. After a delete, or an update that leaves it disabled, it sends `queue unload <name>` instead, and only if no caller is waiting in the queue; one kept for its callers is unloaded by a later `POST /queues/reload`. Parameter mapping (PG → callcenter.conf):
 
 | PG `queues` column | callcenter param |
 |---|---|
