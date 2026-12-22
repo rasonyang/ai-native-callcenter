@@ -487,17 +487,34 @@ func (w *floor) resume(as call, seq int64) *httpStream {
 	return s
 }
 
-// settle waits until every listener has received what was published so far, and
-// returns the marker they received last.
-func (w *floor) settle() string {
+// settle waits until every listener has received what was published so far.
+func (w *floor) settle() {
 	w.t.Helper()
 	w.steps++
 	marker := fmt.Sprintf("step-%d.", w.steps)
 	publishMarker(w.hub, marker)
 	for _, s := range w.streams {
-		s.waitLine(w.t, marker)
+		w.await(s, marker)
 	}
-	return marker
+}
+
+// await is waitLine for a stream with a lot to say, such as a replay: it gives
+// up when nothing has arrived for a while, not when the marker is far behind.
+func (w *floor) await(s *httpStream, marker string) {
+	w.t.Helper()
+	for {
+		select {
+		case line, ok := <-s.lines:
+			if !ok {
+				w.t.Fatalf("stream closed before %q", marker)
+			}
+			if strings.Contains(line, marker) {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			w.t.Fatalf("nothing on the stream for 5 s before %q", marker)
+		}
+	}
 }
 
 // callsBegin puts every call on the floor, and leaves it there.
