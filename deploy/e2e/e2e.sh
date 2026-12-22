@@ -1273,7 +1273,7 @@ cmd_multi_queues() {
       -test.v -test.run '^TestMultiQueues$' -test.timeout 15m \
       -e2e.api "http://$APP_IP:8080" -e2e.api2 "http://$APP2_IP:8080" \
       -e2e.ready "http://$APP_IP:9090/readyz" -e2e.ready2 "http://$APP2_IP:9090/readyz" \
-      -e2e.esl1 "$FS_IP:18021" -e2e.esl2 "$FS2_IP:18021" \
+      -e2e.esl "$FS_IP:18021" -e2e.esl2 "$FS2_IP:18021" \
       -e2e.compose-config /run/e2e/compose.json -e2e.username admin \
       -e2e.out "/run/e2e/$id" > "$dir/driver.log" 2>&1 &
   driver_pid=$!
