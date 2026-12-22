@@ -126,11 +126,14 @@ func (d *queuesDriver) queueCases(ctx context.Context, cfg MultiQueuesConfig) er
 	if err := d.queueLifeCycle(ctx, "mq-a-"+tag); err != nil {
 		return fmt.Errorf("cases 1 to 4: %w", err)
 	}
-	if err := d.queueDeletedWhileACallerWaits(ctx, "mq-b-"+tag); err != nil {
+	if err := d.queueRemovedWhileACallerWaits(ctx, "case 5", "deleted", "mq-b-"+tag, d.deleteQueue); err != nil {
 		return fmt.Errorf("case 5: %w", err)
 	}
 	if err := d.queueChangesMissed(ctx, "mq-c-"+tag, "mq-d-"+tag); err != nil {
 		return fmt.Errorf("case 6: %w", err)
+	}
+	if err := d.queueRemovedWhileACallerWaits(ctx, "case 7", "disabled", "mq-e-"+tag, d.disableQueue); err != nil {
+		return fmt.Errorf("case 7: %w", err)
 	}
 	return nil
 }
@@ -266,8 +269,10 @@ func (d *queuesDriver) answerTheCaller(ctx context.Context, name string) (err er
 	return d.hangUp(ctx, member["session_uuid"])
 }
 
-// queueDeletedWhileACallerWaits is case 5.
-func (d *queuesDriver) queueDeletedWhileACallerWaits(ctx context.Context, name string) error {
+// queueRemovedWhileACallerWaits is cases 5 and 7: a queue the switch can no
+// longer load, deleted or disabled through instance 1 under a waiting caller.
+func (d *queuesDriver) queueRemovedWhileACallerWaits(ctx context.Context, label, how, name string,
+	remove func(context.Context, api.Queue) error) error {
 	const maxWaitSec = 45
 	queue, err := d.createQueue(ctx, name, maxWaitSec)
 	if err != nil {
@@ -277,7 +282,7 @@ func (d *queuesDriver) queueDeletedWhileACallerWaits(ctx context.Context, name s
 	if err != nil {
 		return err
 	}
-	if err := d.deleteQueue(ctx, queue); err != nil {
+	if err := remove(ctx, queue); err != nil {
 		return err
 	}
 	answer, err := d.reload(ctx)
@@ -285,12 +290,12 @@ func (d *queuesDriver) queueDeletedWhileACallerWaits(ctx context.Context, name s
 		return err
 	}
 	d.chk.That(slices.Equal(answer.Kept, []string{name}) && !slices.Contains(answer.Unloaded, name),
-		"case 5: with a caller waiting, the answer kept %v and unloaded %v", answer.Kept, answer.Unloaded)
+		"%s: %s with a caller waiting, the answer kept %v and unloaded %v", label, how, answer.Kept, answer.Unloaded)
 	_, loaded, err := d.loadedQueue(d.sw2, name)
 	if err != nil {
 		return err
 	}
-	d.chk.That(loaded, "case 5: switch 2 still lists %s", name)
+	d.chk.That(loaded, "%s: switch 2 still lists %s", label, name)
 
 	var member map[string]string
 	err = d.poll(ctx, "the caller leaving the deleted queue", 2*time.Minute, func(context.Context) (bool, error) {
@@ -306,19 +311,19 @@ func (d *queuesDriver) queueDeletedWhileACallerWaits(ctx context.Context, name s
 	joined, _ := strconv.Atoi(member["joined_epoch"])
 	left, _ := strconv.Atoi(member["abandoned_epoch"])
 	d.chk.That(left-joined >= maxWaitSec && left-joined <= maxWaitSec+3,
-		"case 5: the caller left after %d s, the maximum wait being %d s", left-joined, maxWaitSec)
+		"%s: the caller left after %d s, the maximum wait being %d s", label, left-joined, maxWaitSec)
 	// e2e.sh reads the switch's log for this queue's overflow.
-	d.writeFile("overflow-queue", name)
+	d.writeFile("overflow-queue-"+how, name)
 
 	if answer, err = d.reload(ctx); err != nil {
 		return err
 	}
 	d.chk.That(slices.Contains(answer.Unloaded, name) && len(answer.Kept) == 0,
-		"case 5: called again, the answer unloaded %v and kept %v", answer.Unloaded, answer.Kept)
+		"%s: called again, the answer unloaded %v and kept %v", label, answer.Unloaded, answer.Kept)
 	if _, loaded, err = d.loadedQueue(d.sw2, name); err != nil {
 		return err
 	}
-	d.chk.That(!loaded, "case 5: switch 2 no longer lists %s", name)
+	d.chk.That(!loaded, "%s: switch 2 no longer lists %s", label, name)
 	return nil
 }
 
@@ -414,6 +419,16 @@ func (d *queuesDriver) updateQueue(ctx context.Context, q api.Queue, strategy ap
 	return d.c1.do(ctx, http.MethodPut, "/queues/"+q.ID.String(), api.QueueWrite{
 		Name: q.Name, ExtNumber: &q.ExtNumber, Strategy: &strategy, MaxWaitSec: &maxWaitSec,
 		MaxWaitNoAgentSec: &noAgent, IsRecordingEnabled: &isRecordingEnabled,
+	}, nil, http.StatusOK)
+}
+
+// disableQueue turns a queue off, keeping everything else about it.
+func (d *queuesDriver) disableQueue(ctx context.Context, q api.Queue) error {
+	isEnabled := false
+	return d.c1.do(ctx, http.MethodPut, "/queues/"+q.ID.String(), api.QueueWrite{
+		Name: q.Name, ExtNumber: &q.ExtNumber, Strategy: &q.Strategy, MaxWaitSec: &q.MaxWaitSec,
+		MaxWaitNoAgentSec: &q.MaxWaitNoAgentSec, IsRecordingEnabled: &q.IsRecordingEnabled,
+		IsEnabled: &isEnabled,
 	}, nil, http.StatusOK)
 }
 

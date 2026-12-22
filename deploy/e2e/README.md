@@ -182,8 +182,8 @@ queue's extension), and instance 2's application is stopped and started. The
 cases: a new queue is entered on switch 2 without any call; a change shows
 there only after the operation; a waiting caller stays through it and is then
 bridged to `e2e-probe`, an agent added on the switch alone; a deleted queue
-leaves both switches; one deleted under a waiting caller is kept until the
-caller overflows at the maximum wait; and a change and a delete made while
+leaves both switches; one deleted, or disabled, under a waiting caller is kept
+until the caller overflows at the maximum wait; and a change and a delete made while
 instance 2 is stopped are caught up by one call once it is back. In the last
 case `callcenter_config queue load` stands for a queue's first caller. The
 report is `multi-queues-<time>/report.json`, beside the driver's

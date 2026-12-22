@@ -1259,7 +1259,7 @@ cmd_multi_queues() {
   render
   check_multi_switch_instance_ids || { collect_logs; exit 1; }
 
-  local id dir driver_pid action rc=0 t0=$SECONDS queue
+  local id dir driver_pid action rc=0 t0=$SECONDS queue how
   id="multi-queues-$(date -u +%Y%m%dT%H%M%SZ)"
   dir="$RUN/$id"
   mkdir -p "$dir"
@@ -1287,13 +1287,16 @@ cmd_multi_queues() {
   wait "$driver_pid" || rc=1
   cat "$dir/driver.log" >&2
   collect_logs
-  # The overflow of the caller of the deleted queue, in the switch's own words.
+  # The overflow of the callers of the deleted and the disabled queue, in the
+  # switch's own words.
   if [ "$rc" -eq 0 ]; then
-    queue="$(cat "$dir/overflow-queue")"
-    if ! grep -F "aicc_queue: queue $queue exit cause=cancel reason=TIMEOUT" "$RUN/logs/freeswitch2-file.log" >&2; then
-      say "multi-queues: switch 2's log does not show $queue overflowing on the maximum wait"
-      rc=1
-    fi
+    for how in deleted disabled; do
+      queue="$(cat "$dir/overflow-queue-$how")"
+      if ! grep -F "aicc_queue: queue $queue exit cause=cancel reason=TIMEOUT" "$RUN/logs/freeswitch2-file.log" >&2; then
+        say "multi-queues: switch 2's log does not show $queue overflowing on the maximum wait"
+        rc=1
+      fi
+    done
   fi
   if [ "$rc" -ne 0 ]; then
     say "multi-queues FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
