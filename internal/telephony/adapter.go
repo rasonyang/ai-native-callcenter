@@ -312,11 +312,17 @@ func (a *Adapter) UnloadQueue(name string) error {
 	return a.exec("callcenter_config queue unload %s", a.QueueName(name))
 }
 
-// HasWaitingCallers reports whether anybody is still queued in a queue.
+// HasWaitingCallers reports whether anybody is still queued in a queue. A
+// listing with a row that cannot be read is an error and never "nobody": the
+// row may be a waiting caller, and the answer decides whether to unload.
 func (a *Adapter) HasWaitingCallers(queue string) (bool, error) {
-	members, err := a.QueueMembers(queue)
+	out, err := a.ListQueueMembers(queue)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("list members of %s: %w", queue, err)
+	}
+	members, unread := readQueueMembers(out)
+	if unread > 0 {
+		return false, fmt.Errorf("list members of %s: %d row(s) cannot be read", queue, unread)
 	}
 	return slices.ContainsFunc(members, QueueMember.IsWaiting), nil
 }

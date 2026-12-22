@@ -95,3 +95,17 @@ func TestWhatTheSwitchAnswersForAChannelVariable(t *testing.T) {
 		}
 	}
 }
+
+func TestParseQueueMembersCountsTheColumnsAfterACallersNameFromTheEnd(t *testing.T) {
+	members := parseQueueMembers("support-en|sw1|member|chan|1001|ACME | Sales|1797900000|1797900060" +
+		"|0|0|0|0|0|||Waiting|1\n+OK\n")
+
+	if len(members) != 1 {
+		t.Fatalf("members = %+v, want one", members)
+	}
+	m := members[0]
+	if m.State != "Waiting" || m.Number != "1001" || m.ChannelID != "chan" ||
+		m.JoinedAt.Unix() != 1797900060 || m.StartedAt.Unix() != 1797900000 {
+		t.Errorf("member = %+v", m)
+	}
+}

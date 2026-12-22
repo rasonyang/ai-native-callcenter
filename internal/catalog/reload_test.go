@@ -6,6 +6,7 @@
 package catalog_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,10 @@ type ccSwitch struct {
 	loaded []string
 	// members is each queue's members, by their state.
 	members map[string][]string
-	replies map[string]string
-	errs    map[string]error
+	// callerName is every member's display name, "Caller" when empty.
+	callerName string
+	replies    map[string]string
+	errs       map[string]error
 	// down fails every command once the link is gone.
 	down bool
 	// onList runs when the listing is read, before it is answered.
@@ -55,9 +58,17 @@ func (f *ccSwitch) API(cmd string) (string, error) {
 		return reply, nil
 	}
 	if queue, ok := strings.CutPrefix(cmd, cmdMembers); ok {
-		out := "queue|instance_id|uuid|session_uuid|cid_number\n"
-		for _, state := range f.members[queue] {
-			out += queue + "|sw1|member|chan|1001|Caller|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
+		// As the switch prints it: the header only when there is a row.
+		var out string
+		name := cmp.Or(f.callerName, "Caller")
+		for i, state := range f.members[queue] {
+			if i == 0 {
+				out = "queue|instance_id|uuid|session_uuid|cid_number|cid_name|system_epoch|joined_epoch|" +
+					"rejoined_epoch|bridge_epoch|abandoned_epoch|base_score|skill_score|serving_agent|" +
+					"serving_system|state|score\n"
+			}
+			out += queue + "|sw1|member|chan|1001|" + name +
+				"|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
 		}
 		return out + "+OK\n", nil
 	}
@@ -254,6 +265,27 @@ func TestReloadQueuesTreatsADisabledQueueLikeADeletedOne(t *testing.T) {
 	// The caller has gone.
 	sw.members = nil
 	wantReload(t, reload(t, svc), []string{"q1", "q2"}, []string{"busy"}, []string{})
+}
+
+// The listing is split on a separator that neither a caller's name nor a queue
+// called "queue" is safe from.
+func TestReloadQueuesKeepsAWaitingCallerWhateverTheListingHolds(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, queue, callerName string }{
+		{"a separator in the caller's name", "busy", "ACME | Sales"},
+		{"a queue called queue", "queue", "Caller"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sw := &ccSwitch{
+				loaded:     []string{tt.queue},
+				members:    map[string][]string{tt.queue: {"Waiting"}},
+				callerName: tt.callerName,
+			}
+
+			wantReload(t, reload(t, service(storeOf(), sw)), []string{}, []string{}, []string{tt.queue})
+		})
+	}
 }
 
 func TestReloadQueuesDoesNotUnloadAQueueCreatedWhileItRuns(t *testing.T) {

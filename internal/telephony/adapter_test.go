@@ -598,9 +598,12 @@ func TestLoadedQueues(t *testing.T) {
 
 func TestHasWaitingCallers(t *testing.T) {
 	t.Parallel()
-	row := func(state string) string {
-		return "support-en|sw1|member|chan|1001|Caller|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
+	const header = "queue|instance_id|uuid|session_uuid|cid_number|cid_name|system_epoch|joined_epoch|" +
+		"rejoined_epoch|bridge_epoch|abandoned_epoch|base_score|skill_score|serving_agent|serving_system|state|score\n"
+	named := func(queue, name, state string) string {
+		return queue + "|sw1|member|chan|1001|" + name + "|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
 	}
+	row := func(state string) string { return named("support-en", "Caller", state) }
 	for _, tt := range []struct {
 		rows string
 		want bool
@@ -611,12 +614,36 @@ func TestHasWaitingCallers(t *testing.T) {
 		{row("Trying"), true},
 		{row("Answered") + row("Abandoned"), false},
 		{row("Abandoned") + row("Waiting"), true},
+		// The switch prints a caller's name as it is, separator and all.
+		{named("support-en", "ACME | Sales", "Waiting"), true},
+		{named("support-en", "a|b|c", "Abandoned"), false},
+		// A queue's rows start the way the header does.
+		{named("queue", "Caller", "Waiting"), true},
 	} {
 		a, c := newTestAdapter()
-		c.reply = "queue|instance_id|uuid|session_uuid|cid_number\n" + tt.rows + "+OK\n"
+		c.reply = header + tt.rows + "+OK\n"
 		got, err := a.HasWaitingCallers("support-en")
 		if err != nil || got != tt.want {
 			t.Errorf("HasWaitingCallers over %q = %v, %v, want %v", tt.rows, got, err, tt.want)
+		}
+	}
+}
+
+// A row that cannot be read may be a waiting caller, so it is never "nobody".
+func TestHasWaitingCallersRefusesAListingItCannotRead(t *testing.T) {
+	t.Parallel()
+	for name, reply := range map[string]string{
+		"a row broken by a line end": "support-en|sw1|member|chan|1001|Call\ner|1797900000|1797900000" +
+			"|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"no join time":       "support-en|sw1|member|chan|1001|Caller|0|0|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"the switch says no": "-ERR Invalid!\n",
+	} {
+		a, c := newTestAdapter()
+		c.reply = reply
+
+		isWaiting, err := a.HasWaitingCallers("support-en")
+		if err == nil {
+			t.Errorf("%s: HasWaitingCallers() = %v, nil, want an error", name, isWaiting)
 		}
 	}
 }
