@@ -134,6 +134,15 @@ func (s *queueStore) ListQueues(context.Context) ([]catalog.Queue, error) {
 	return slices.Clone(s.queues), nil
 }
 
+func (s *queueStore) UpdateQueue(_ context.Context, q catalog.Queue) (catalog.Queue, error) {
+	i := slices.IndexFunc(s.queues, func(have catalog.Queue) bool { return have.ID == q.ID })
+	if i < 0 {
+		return catalog.Queue{}, catalog.ErrNotFound
+	}
+	s.queues[i] = q
+	return q, nil
+}
+
 func (s *queueStore) DeleteQueue(_ context.Context, id uuid.UUID) error {
 	i := slices.IndexFunc(s.queues, func(q catalog.Queue) bool { return q.ID == id })
 	if i < 0 {
@@ -401,5 +410,68 @@ func TestDeleteQueueWithoutASwitch(t *testing.T) {
 
 	if err := svc.DeleteQueue(context.Background(), store.queues[0].ID); err != nil {
 		t.Fatalf("DeleteQueue() error = %v", err)
+	}
+}
+
+// What the switch is sent follows from the queue as the update leaves it: an
+// enabled one is reloaded, a disabled one unloaded unless a caller waits in it.
+func TestUpdateQueueSendsWhatTheUpdatedQueueNeeds(t *testing.T) {
+	t.Parallel()
+	const name = "support-en"
+	refused := map[string]string{cmdUnload + name: "-ERR no\n"}
+	for _, tt := range []struct {
+		title                 string
+		wasEnabled, isEnabled bool
+		sw                    ccSwitch
+		reloaded, unloaded    []string
+	}{
+		{"disabled, nobody waits", true, false, ccSwitch{}, nil, []string{name}},
+		{"disabled, a caller waits", true, false,
+			ccSwitch{members: map[string][]string{name: {"Waiting"}}}, nil, nil},
+		{"disabled, a caller is being offered", true, false,
+			ccSwitch{members: map[string][]string{name: {"Trying"}}}, nil, nil},
+		{"another field of a disabled queue", false, false, ccSwitch{}, nil, []string{name}},
+		{"another field of an enabled queue", true, true, ccSwitch{}, []string{name}, nil},
+		{"enabled", false, true, ccSwitch{}, []string{name}, nil},
+		{"disabled, the switch is down", true, false, ccSwitch{down: true}, nil, nil},
+		{"disabled, the switch refuses", true, false, ccSwitch{replies: refused}, nil, []string{name}},
+	} {
+		t.Run(tt.title, func(t *testing.T) {
+			t.Parallel()
+			store, sw := storeOf(name), tt.sw
+			sw.loaded = []string{name}
+			if !tt.wasEnabled {
+				store.disable(name)
+			}
+
+			updateQueue(t, service(store, &sw), store, tt.isEnabled)
+			if got := sw.sentWith(cmdReload); !slices.Equal(got, tt.reloaded) {
+				t.Errorf("reloaded %q, want %q", got, tt.reloaded)
+			}
+			if got := sw.sentWith(cmdUnload); !slices.Equal(got, tt.unloaded) {
+				t.Errorf("unloaded %q, want %q", got, tt.unloaded)
+			}
+		})
+	}
+}
+
+func TestDisableQueueWithoutASwitch(t *testing.T) {
+	t.Parallel()
+	store := storeOf("support-en")
+	updateQueue(t, catalog.NewService(store, nil, nil), store, false)
+}
+
+// updateQueue changes the store's one queue and checks the update answers with
+// the queue as it now is, whatever the switch did.
+func updateQueue(t *testing.T, svc *catalog.Service, store *queueStore, isEnabled bool) {
+	t.Helper()
+	q := store.queues[0]
+	q.DisplayName, q.IsEnabled = "Renamed", isEnabled
+	got, err := svc.UpdateQueue(context.Background(), q)
+	if err != nil {
+		t.Fatalf("UpdateQueue() error = %v", err)
+	}
+	if got.ID != q.ID || got.DisplayName != "Renamed" || got.IsEnabled != isEnabled {
+		t.Errorf("UpdateQueue() = %+v, want %+v", got, q)
 	}
 }

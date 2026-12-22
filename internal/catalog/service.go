@@ -273,7 +273,11 @@ func (s *Service) CreateQueue(ctx context.Context, q Queue, rangeLow, rangeHigh 
 	return created, nil
 }
 
-// UpdateQueue changes a queue and refreshes the switch's copy.
+// UpdateQueue changes a queue and brings the switch's copy in line.
+//
+// The switch can no longer load a queue the update leaves disabled, so that one
+// is unloaded as a deleted one is, and stays for the callers waiting in it until
+// ReloadQueues finds them gone. The switch never fails the update.
 func (s *Service) UpdateQueue(ctx context.Context, q Queue) (Queue, error) {
 	if err := q.validate(); err != nil {
 		return Queue{}, err
@@ -282,7 +286,16 @@ func (s *Service) UpdateQueue(ctx context.Context, q Queue) (Queue, error) {
 	if err != nil {
 		return Queue{}, err
 	}
-	s.refreshQueue(ctx, updated.Name)
+	if updated.IsEnabled {
+		s.refreshQueue(ctx, updated.Name)
+		return updated, nil
+	}
+	if s.switchCtl == nil {
+		return updated, nil
+	}
+	if _, err := s.unloadIfIdle(updated.Name); err != nil {
+		slog.WarnContext(ctx, "queue not unloaded from the switch", "queue", updated.Name, "error", err)
+	}
 	return updated, nil
 }
 
