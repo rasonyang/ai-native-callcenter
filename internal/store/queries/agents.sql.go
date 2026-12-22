@@ -77,11 +77,15 @@ func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (int64, error) 
 }
 
 const ensureAgentState = `-- name: EnsureAgentState :exec
-INSERT INTO agent_states (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING
+INSERT INTO agent_states (agent_id)
+SELECT a.id FROM agents a WHERE a.id = $1 FOR KEY SHARE
+ON CONFLICT (agent_id) DO NOTHING
 `
 
-func (q *Queries) EnsureAgentState(ctx context.Context, agentID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, ensureAgentState, agentID)
+// Locks the agent before their state, the order a delete takes them in: the
+// history row a change writes refers to the agent.
+func (q *Queries) EnsureAgentState(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureAgentState, id)
 	return err
 }
 

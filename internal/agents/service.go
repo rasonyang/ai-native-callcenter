@@ -178,9 +178,9 @@ type Staffing interface {
 
 // Presence is stored, and the database is where it is decided and read: several
 // instances may serve one agent, and each answers from there. It is written
-// inside the request that changes it:
-// acknowledging a state change we could not record would tell an agent they
-// are ready when nothing would route to them. The switch mirror is best
+// inside the request that changes it: acknowledging a state change we could
+// not record would tell an agent they are ready when nothing would route to
+// them. The switch mirror is best
 // effort by comparison - it is rebuilt on reconnect - so a switch that is down
 // degrades an agent to unroutable rather than failing their sign-in.
 type Service struct {
@@ -1308,10 +1308,10 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 //
 // READY is stored and survives the process; what happened to the phones
 // meanwhile is learned back from the switch in the quiet pass that runs before
-// this. An agent who was READY when the process
-// stopped and whose browser closed in the meantime would otherwise come back
-// READY at a phone that is not there — the same untruth a live registration
-// loss produces, arrived at by a different route.
+// this. An agent who was READY when the process stopped and whose browser
+// closed in the meantime would otherwise come back READY at a phone that is
+// not there — the same untruth a live registration loss produces, arrived at
+// by a different route.
 //
 // It is separate from SyncSwitch, and the caller runs it first, for two
 // reasons. Running it before the mirror pass means the status each agent is

@@ -546,12 +546,22 @@ func (c *call) talkAndHangUp(t *testing.T) {
 	c.channel(t, "CHANNEL_HANGUP_COMPLETE", "agent", "outbound", c.vars)
 }
 
-// A queue on switch 2 rings an agent who signed in through instance 1.
+// A queue on switch 2 rings an agent who signed in through instance 1, at an
+// extension where instance 2 last knew somebody else.
 func TestAQueueLegOnTheOtherInstancesSwitchHasItsAgent(t *testing.T) {
 	t.Parallel()
 	f := newFloor(t)
 	ctx := t.Context()
-	id := f.agent(t, "wei", "1001")
+	before := f.agent(t, "ben", "1001")
+	if _, err := f.two.svc.Login(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.one.svc.Logout(ctx, before); err != nil {
+		t.Errorf("Logout() through instance 1: %v", err)
+	}
+	id := f.agent(t, "wei", "")
+	f.exec(t, `UPDATE agents SET default_extension_id = NULL WHERE id = $1`, before)
+	f.exec(t, `UPDATE agents SET default_extension_id = (SELECT id FROM extensions WHERE number = '1001') WHERE id = $1`, id)
 	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
 	if _, err := f.one.svc.Login(ctx, id); err != nil {
 		t.Fatal(err)
@@ -921,6 +931,104 @@ func TestARestartKeepsTheSignInsOfTheOtherInstance(t *testing.T) {
 		}
 		if p := presence(t, inst, stray); !p.IsLoggedOut() {
 			t.Errorf("%s says %s at %q, want LOGGED_OUT: that is not their phone", inst.name, p.CurrentState(), p.ExtensionNumber)
+		}
+	}
+}
+
+// A sign-in and a delete of the same agent, on two instances: each waits for
+// the other's rows and neither is refused by the database.
+func TestADeleteWaitsForASignInOnTheOtherInstance(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	id := f.agent(t, "wei", "1001")
+	// They have been signed in before: their row exists.
+	if _, err := f.one.svc.Login(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.one.svc.Logout(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	read, release := f.one.store.holdNextChange()
+	loginDone, deleteDone := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := f.one.svc.Login(t.Context(), id); loginDone <- err }()
+	<-read
+	go func() { deleteDone <- f.two.svc.DeleteAgent(t.Context(), id) }()
+	if !f.waitBlocked(t, deleteDone) {
+		t.Error("the delete went through while the sign-in was being decided")
+	}
+	close(release)
+	// Signed in before the delete, or told that there is no such agent any more.
+	if err := <-loginDone; err != nil && !errors.Is(err, agents.ErrUnknownAgent) {
+		t.Errorf("Login() error = %v", err)
+	}
+	if err := <-deleteDone; err != nil {
+		t.Errorf("DeleteAgent() error = %v", err)
+	}
+}
+
+// movesOn is a store whose agents are changed right after its roster was read.
+type movesOn struct {
+	*heldStore
+	after func()
+}
+
+func (m movesOn) Roster(ctx context.Context) ([]agents.RosterEntry, error) {
+	rows, err := m.heldStore.Roster(ctx)
+	m.after()
+	return rows, err
+}
+
+// An instance starts, finds an agent at a phone that is not theirs, and
+// meanwhile the other instance signs them out and in where they belong. What
+// was read is over, and the new sign-in stands.
+func TestARestartLeavesASignInMadeMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	if _, err := f.two.svc.Login(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE agent_states SET extension_number = '1009' WHERE agent_id = $1`, id)
+
+	starting := agents.NewService(movesOn{f.one.store, func() {
+		if _, err := f.two.svc.Logout(ctx, id); err != nil {
+			t.Errorf("Logout() through the other instance: %v", err)
+		}
+		if _, err := f.two.svc.Login(ctx, id); err != nil {
+			t.Errorf("Login() through the other instance: %v", err)
+		}
+	}}, f.one.sw, f.one.pub)
+	if err := starting.Restore(ctx); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	if p := presence(t, f.two, id); p.CurrentState() != agents.StateNotReady || p.ExtensionNumber != "1001" {
+		t.Errorf("the agent is %s at %q, want the new sign-in at 1001", p.CurrentState(), p.ExtensionNumber)
+	}
+}
+
+// The phone registers through the other switch while this instance is still
+// dealing with its loss: the agent has a phone and is not taken out of routing.
+func TestAnAgentWhosePhoneIsBackIsNotReleased(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
+	if _, err := f.one.svc.Login(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.one.svc.Ready(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// The loss is stored and is being mirrored.
+	f.one.sw.onStatus = func(string, string) { f.two.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered) }
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalUnregistered)
+	for _, inst := range f.both() {
+		if p := presence(t, inst, id); p.CurrentState() != agents.StateReady || !p.IsRegistered {
+			t.Errorf("%s says %s(%s), registered=%v, want READY at a registered phone",
+				inst.name, p.CurrentState(), p.Reason, p.IsRegistered)
 		}
 	}
 }

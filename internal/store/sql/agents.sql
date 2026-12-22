@@ -67,8 +67,12 @@ LEFT JOIN extensions e ON e.id = a.default_extension_id
 LEFT JOIN extension_devices d ON d.extension_number = COALESCE(s.extension_number, e.number)
 WHERE a.id = $1;
 
+-- Locks the agent before their state, the order a delete takes them in: the
+-- history row a change writes refers to the agent.
 -- name: EnsureAgentState :exec
-INSERT INTO agent_states (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING;
+INSERT INTO agent_states (agent_id)
+SELECT a.id FROM agents a WHERE a.id = $1 FOR KEY SHARE
+ON CONFLICT (agent_id) DO NOTHING;
 
 -- The row a presence change is decided against: whoever else changes this
 -- agent waits until the change is written.
