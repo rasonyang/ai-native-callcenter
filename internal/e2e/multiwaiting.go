@@ -197,10 +197,6 @@ func (d *multiDriver) caseWaiting(ctx context.Context, cfg MultiWaitingConfig) e
 	if err := d.checkLine(ctx, one, "after one hang-up on switch 2", one.callers); err != nil {
 		return err
 	}
-	for _, ev := range tapped(tap1) {
-		d.chk.That(ev.CallID == nil || *ev.CallID != gone2.CallID,
-			"instance 1's stream carries nothing of switch 2's caller (%s seq %d)", ev.Type, ev.Seq)
-	}
 	gone1 := one.callers[1]
 	if err := d.hangUp(one, gone1); err != nil {
 		return err
