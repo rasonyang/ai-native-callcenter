@@ -212,7 +212,8 @@ func (a *Actor) SetAudience(agentIDs []uuid.UUID, involved events.Involved) {
 //
 // The only fact stored is which agents those are. During the bot phase there
 // are none, and the empty scope that produces is not a second state needing a
-// name: the hub is default-deny, so it reaches supervision and no agent — the same answer httpapi.mayReadTranscript gives over REST.
+// name: the hub is default-deny, so it reaches supervision and no agent — the
+// same answer httpapi.mayReadTranscript gives over REST.
 //
 // The customer is a speaker in this transcript and never a member of its
 // audience. There is no customer subscriber; a caller is on the phone, not on

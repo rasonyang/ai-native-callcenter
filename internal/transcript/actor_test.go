@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -201,6 +202,9 @@ func TestAudienceIsEmptyUntilAnAgentJoins(t *testing.T) {
 	t.Parallel()
 	actor, _, pub, flush := newFixture(t)
 
+	// Whose supervisors may follow it is said apart from the agents.
+	withTheBot := events.Involved{IsEverySupervisor: true}
+	actor.SetAudience(nil, withTheBot)
 	actor.Post(final(store.SpeakerBot, "thanks for calling"))
 	// The actor evaluates the audience when it publishes, not when the line was
 	// posted, so the bot line has to be through before the agent joins for this
@@ -210,7 +214,8 @@ func TestAudienceIsEmptyUntilAnAgentJoins(t *testing.T) {
 	waitForEvents(t, pub, 1)
 
 	agentID := uuid.Must(uuid.NewV7())
-	actor.SetAudience([]uuid.UUID{agentID}, events.Involved{})
+	withAnAgent := events.Involved{AgentIDs: []uuid.UUID{agentID}, QueueIDs: []uuid.UUID{uuid.Must(uuid.NewV7())}}
+	actor.SetAudience([]uuid.UUID{agentID}, withAnAgent)
 	actor.Post(final(store.SpeakerHumanAgent, "how can I help"))
 	flush()
 
@@ -233,6 +238,11 @@ func TestAudienceIsEmptyUntilAnAgentJoins(t *testing.T) {
 	}
 	if pub.scopes[1].IsBroadcast {
 		t.Error("the human phase was published as a broadcast")
+	}
+	for i, want := range []events.Involved{withTheBot, withAnAgent} {
+		if got := pub.scopes[i].Involved; !reflect.DeepEqual(got, want) {
+			t.Errorf("line %d involves %+v, want %+v", i+1, got, want)
+		}
 	}
 }
 

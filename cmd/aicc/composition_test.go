@@ -872,12 +872,20 @@ func TestTheStartOfAConversationIsAnnouncedToSupervision(t *testing.T) {
 	callID, flowID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	involved := events.Involved{IsEverySupervisor: true}
+	var announced []uuid.UUID
 	announceBotSession(t.Context(), pub, func(asked uuid.UUID) events.Involved {
 		if asked != callID {
 			t.Errorf("asked who call %s involves, want %s", asked, callID)
 		}
 		return involved
+	}, func(told uuid.UUID) {
+		// Its actor may have opened after the bridge that last said who the
+		// call is for, and its first line comes after this.
+		announced = append(announced, told)
 	})(callID, flowID)
+	if !slices.Equal(announced, []uuid.UUID{callID}) {
+		t.Errorf("the transcript was told who follows %v, want call %s", announced, callID)
+	}
 
 	if len(pub.events) != 1 {
 		t.Fatalf("published %d events, want 1", len(pub.events))

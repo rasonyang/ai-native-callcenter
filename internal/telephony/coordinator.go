@@ -206,7 +206,7 @@ func (c *Coordinator) AttachAudiences(a Audiences) { c.audiences = a }
 // AttachTranscripts points the bridge at the actor a tapped call writes to.
 func (c *Coordinator) AttachTranscripts(s TranscriptStarter) { c.transcripts = s }
 
-// announceAudience tells the transcript who is on this call.
+// AnnounceAudience tells the transcript who is on this call.
 //
 // Every agent with a party on the call, which is a superset of whoever is
 // bridged at this instant: a consulting agent and the agent they consulted
@@ -220,8 +220,9 @@ func (c *Coordinator) AttachTranscripts(s TranscriptStarter) { c.transcripts = s
 // look like coverage and reach nobody.
 //
 // Called at a queue join too, for the supervisors: an AI call every supervisor
-// could read belongs to that queue's from then on.
-func (c *Coordinator) announceAudience(callID uuid.UUID) {
+// could read belongs to that queue's from then on. And when a bot's session has
+// started: its actor opens as the bot answers, which can be after the bridge.
+func (c *Coordinator) AnnounceAudience(callID uuid.UUID) {
 	if c.audiences == nil {
 		return
 	}
@@ -444,7 +445,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 					call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
 				})
 			}
-			c.announceAudience(callID)
+			c.AnnounceAudience(callID)
 		}
 	case KindQueueBridgeStart:
 		if hasAgent {
@@ -978,7 +979,7 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 	// announcing only on a merge left the transcript with no audience at all —
 	// written to the database, published to nobody, the agent's panel empty
 	// for the whole conversation.
-	c.announceAudience(keep)
+	c.AnnounceAudience(keep)
 }
 
 // noteBridge records a bridge and reports whether it was already recorded.

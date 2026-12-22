@@ -58,9 +58,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	// calls:read:own is what the contract asks for to open the stream at all;
 	// calls:read:all widens delivery from this subject's own leg events to
 	// every call on the floor, and calls:read:queue to what they supervise. The
-	// hub is told the resolved answer and never
-	// the scope name — a leg event is private to its agent, and which subject
-	// that rule exempts is this package's decision to make.
+	// hub is told the resolved answer and never the scope name — a leg event is
+	// private to its agent, and which subject that rule exempts is this
+	// package's decision to make.
 	who := events.Subscriber{
 		UserID:        ac.SubjectID,
 		SeesEveryCall: ac.Has(api.ScopeCallsReadAll),
