@@ -35,7 +35,7 @@ type presenceCalls struct {
 	benched []uuid.UUID
 }
 
-func (p *presenceCalls) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (p *presenceCalls) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	switch ext {
 	case agentExtension:
 		return testAgentID, true
@@ -45,7 +45,7 @@ func (p *presenceCalls) AgentAtExtension(ext string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
-func (p *presenceCalls) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+func (p *presenceCalls) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
 	if name == agentCallcenterName {
 		return testAgentID, true
 	}

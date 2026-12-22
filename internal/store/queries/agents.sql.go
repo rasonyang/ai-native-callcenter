@@ -76,6 +76,15 @@ func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
+const ensureAgentState = `-- name: EnsureAgentState :exec
+INSERT INTO agent_states (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING
+`
+
+func (q *Queries) EnsureAgentState(ctx context.Context, agentID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureAgentState, agentID)
+	return err
+}
+
 const getAgent = `-- name: GetAgent :one
 SELECT id, user_id, callcenter_name, is_auto_answer, default_extension_id, created_at FROM agents WHERE id = $1
 `
@@ -92,6 +101,17 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getAgentByCallcenterName = `-- name: GetAgentByCallcenterName :one
+SELECT id FROM agents WHERE callcenter_name = $1
+`
+
+func (q *Queries) GetAgentByCallcenterName(ctx context.Context, callcenterName string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getAgentByCallcenterName, callcenterName)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getAgentByExtensionNumber = `-- name: GetAgentByExtensionNumber :one
@@ -148,20 +168,83 @@ func (q *Queries) GetAgentByUserIDForUpdate(ctx context.Context, userID uuid.UUI
 	return i, err
 }
 
-const getAgentState = `-- name: GetAgentState :one
-SELECT agent_id, state, reason, extension_number, entered_at, wrap_up_call_id FROM agent_states WHERE agent_id = $1
+const getAgentPresence = `-- name: GetAgentPresence :one
+SELECT s.state, s.reason, s.extension_number, s.entered_at,
+       s.wrap_up_call_id, s.last_wrap_up_call_id,
+       COALESCE(d.is_registered, false) AS is_registered,
+       COALESCE(d.is_in_service, false) AS is_in_service
+FROM agents a
+LEFT JOIN agent_states s ON s.agent_id = a.id
+LEFT JOIN extensions e ON e.id = a.default_extension_id
+LEFT JOIN extension_devices d ON d.extension_number = COALESCE(s.extension_number, e.number)
+WHERE a.id = $1
 `
 
-func (q *Queries) GetAgentState(ctx context.Context, agentID uuid.UUID) (AgentState, error) {
-	row := q.db.QueryRow(ctx, getAgentState, agentID)
-	var i AgentState
+type GetAgentPresenceRow struct {
+	State            *string            `json:"state"`
+	Reason           *string            `json:"reason"`
+	ExtensionNumber  *string            `json:"extensionNumber"`
+	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
+	IsRegistered     bool               `json:"isRegistered"`
+	IsInService      bool               `json:"isInService"`
+}
+
+// One agent's presence with their phone: the one they are signed in at, or the
+// bound one when they are signed out.
+func (q *Queries) GetAgentPresence(ctx context.Context, id uuid.UUID) (GetAgentPresenceRow, error) {
+	row := q.db.QueryRow(ctx, getAgentPresence, id)
+	var i GetAgentPresenceRow
 	err := row.Scan(
-		&i.AgentID,
 		&i.State,
 		&i.Reason,
 		&i.ExtensionNumber,
 		&i.EnteredAt,
 		&i.WrapUpCallID,
+		&i.LastWrapUpCallID,
+		&i.IsRegistered,
+		&i.IsInService,
+	)
+	return i, err
+}
+
+const getAgentSignedInAt = `-- name: GetAgentSignedInAt :one
+SELECT agent_id FROM agent_states
+WHERE extension_number = $1 AND state <> 'LOGGED_OUT'
+`
+
+// Who is signed in at an extension.
+func (q *Queries) GetAgentSignedInAt(ctx context.Context, extensionNumber *string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getAgentSignedInAt, extensionNumber)
+	var agent_id uuid.UUID
+	err := row.Scan(&agent_id)
+	return agent_id, err
+}
+
+const getDatabaseTime = `-- name: GetDatabaseTime :one
+SELECT now()::timestamptz AS now
+`
+
+func (q *Queries) GetDatabaseTime(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getDatabaseTime)
+	var now pgtype.Timestamptz
+	err := row.Scan(&now)
+	return now, err
+}
+
+const getExtensionDevice = `-- name: GetExtensionDevice :one
+SELECT extension_number, is_registered, is_in_service, updated_at FROM extension_devices WHERE extension_number = $1
+`
+
+func (q *Queries) GetExtensionDevice(ctx context.Context, extensionNumber string) (ExtensionDevice, error) {
+	row := q.db.QueryRow(ctx, getExtensionDevice, extensionNumber)
+	var i ExtensionDevice
+	err := row.Scan(
+		&i.ExtensionNumber,
+		&i.IsRegistered,
+		&i.IsInService,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -200,11 +283,14 @@ SELECT a.id AS agent_id,
        s.reason,
        s.extension_number,
        COALESCE(s.entered_at, a.created_at) AS entered_at,
-       s.wrap_up_call_id
+       s.wrap_up_call_id,
+       COALESCE(d.is_registered, false) AS is_registered,
+       COALESCE(d.is_in_service, false) AS is_in_service
 FROM agents a
 JOIN users u ON u.id = a.user_id
 LEFT JOIN agent_states s ON s.agent_id = a.id
 LEFT JOIN extensions e ON e.id = a.default_extension_id
+LEFT JOIN extension_devices d ON d.extension_number = COALESCE(s.extension_number, e.number)
 ORDER BY u.display_name
 `
 
@@ -223,6 +309,8 @@ type ListAgentRosterRow struct {
 	ExtensionNumber        *string            `json:"extensionNumber"`
 	EnteredAt              pgtype.Timestamptz `json:"enteredAt"`
 	WrapUpCallID           *uuid.UUID         `json:"wrapUpCallId"`
+	IsRegistered           bool               `json:"isRegistered"`
+	IsInService            bool               `json:"isInService"`
 }
 
 // The roster: one row per agent with everything a wallboard needs, so the
@@ -251,6 +339,8 @@ func (q *Queries) ListAgentRoster(ctx context.Context) ([]ListAgentRosterRow, er
 			&i.ExtensionNumber,
 			&i.EnteredAt,
 			&i.WrapUpCallID,
+			&i.IsRegistered,
+			&i.IsInService,
 		); err != nil {
 			return nil, err
 		}
@@ -285,6 +375,87 @@ func (q *Queries) ListPhonelessCallTakers(ctx context.Context) ([]uuid.UUID, err
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSignedInAgents = `-- name: ListSignedInAgents :many
+SELECT agent_id FROM agent_states WHERE state <> 'LOGGED_OUT'
+`
+
+func (q *Queries) ListSignedInAgents(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSignedInAgents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var agent_id uuid.UUID
+		if err := rows.Scan(&agent_id); err != nil {
+			return nil, err
+		}
+		items = append(items, agent_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAgentState = `-- name: LockAgentState :exec
+SELECT 1 FROM agent_states WHERE agent_id = $1 FOR UPDATE
+`
+
+// The row a presence change is decided against: whoever else changes this
+// agent waits until the change is written.
+func (q *Queries) LockAgentState(ctx context.Context, agentID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockAgentState, agentID)
+	return err
+}
+
+const lockExtension = `-- name: LockExtension :exec
+SELECT 1 FROM extensions WHERE number = $1 FOR NO KEY UPDATE
+`
+
+// Sign-ins at one extension wait for each other, whoever signs in.
+func (q *Queries) LockExtension(ctx context.Context, number string) error {
+	_, err := q.db.Exec(ctx, lockExtension, number)
+	return err
+}
+
+const markUnlistedDevices = `-- name: MarkUnlistedDevices :many
+UPDATE extension_devices
+SET is_registered = false, is_in_service = false, updated_at = now()
+WHERE is_registered
+  AND updated_at < $1
+  AND extension_number <> ALL ($2::text[])
+RETURNING extension_number
+`
+
+type MarkUnlistedDevicesParams struct {
+	Since  pgtype.Timestamptz `json:"since"`
+	Listed []string           `json:"listed"`
+}
+
+// The phones a switch did not list. One observed since the listing was asked
+// for is left alone: another switch may have taken its REGISTER meanwhile.
+func (q *Queries) MarkUnlistedDevices(ctx context.Context, arg MarkUnlistedDevicesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, markUnlistedDevices, arg.Since, arg.Listed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var extension_number string
+		if err := rows.Scan(&extension_number); err != nil {
+			return nil, err
+		}
+		items = append(items, extension_number)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -357,35 +528,33 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 	return i, err
 }
 
-const upsertAgentState = `-- name: UpsertAgentState :one
-INSERT INTO agent_states (agent_id, state, reason, extension_number, entered_at, wrap_up_call_id)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (agent_id) DO UPDATE
-SET state            = excluded.state,
-    reason           = excluded.reason,
-    extension_number = excluded.extension_number,
-    entered_at       = excluded.entered_at,
-    wrap_up_call_id  = excluded.wrap_up_call_id
-RETURNING agent_id, state, reason, extension_number, entered_at, wrap_up_call_id
+const updateAgentState = `-- name: UpdateAgentState :one
+UPDATE agent_states
+SET state = $2, reason = $3, extension_number = $4, entered_at = $5,
+    wrap_up_call_id = $6, last_wrap_up_call_id = $7
+WHERE agent_id = $1
+RETURNING agent_id, state, reason, extension_number, entered_at, wrap_up_call_id, last_wrap_up_call_id
 `
 
-type UpsertAgentStateParams struct {
-	AgentID         uuid.UUID          `json:"agentId"`
-	State           string             `json:"state"`
-	Reason          *string            `json:"reason"`
-	ExtensionNumber *string            `json:"extensionNumber"`
-	EnteredAt       pgtype.Timestamptz `json:"enteredAt"`
-	WrapUpCallID    *uuid.UUID         `json:"wrapUpCallId"`
+type UpdateAgentStateParams struct {
+	AgentID          uuid.UUID          `json:"agentId"`
+	State            string             `json:"state"`
+	Reason           *string            `json:"reason"`
+	ExtensionNumber  *string            `json:"extensionNumber"`
+	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
 }
 
-func (q *Queries) UpsertAgentState(ctx context.Context, arg UpsertAgentStateParams) (AgentState, error) {
-	row := q.db.QueryRow(ctx, upsertAgentState,
+func (q *Queries) UpdateAgentState(ctx context.Context, arg UpdateAgentStateParams) (AgentState, error) {
+	row := q.db.QueryRow(ctx, updateAgentState,
 		arg.AgentID,
 		arg.State,
 		arg.Reason,
 		arg.ExtensionNumber,
 		arg.EnteredAt,
 		arg.WrapUpCallID,
+		arg.LastWrapUpCallID,
 	)
 	var i AgentState
 	err := row.Scan(
@@ -395,6 +564,29 @@ func (q *Queries) UpsertAgentState(ctx context.Context, arg UpsertAgentStatePara
 		&i.ExtensionNumber,
 		&i.EnteredAt,
 		&i.WrapUpCallID,
+		&i.LastWrapUpCallID,
 	)
 	return i, err
+}
+
+const upsertExtensionDevice = `-- name: UpsertExtensionDevice :exec
+INSERT INTO extension_devices (extension_number, is_registered, is_in_service)
+VALUES ($1, $2, $3)
+ON CONFLICT (extension_number) DO UPDATE
+SET is_registered = excluded.is_registered,
+    is_in_service = excluded.is_in_service,
+    updated_at    = now()
+`
+
+type UpsertExtensionDeviceParams struct {
+	ExtensionNumber string `json:"extensionNumber"`
+	IsRegistered    bool   `json:"isRegistered"`
+	IsInService     bool   `json:"isInService"`
+}
+
+// What a switch just said about a phone. updated_at moves even when nothing
+// else does.
+func (q *Queries) UpsertExtensionDevice(ctx context.Context, arg UpsertExtensionDeviceParams) error {
+	_, err := q.db.Exec(ctx, upsertExtensionDevice, arg.ExtensionNumber, arg.IsRegistered, arg.IsInService)
+	return err
 }

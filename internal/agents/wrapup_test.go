@@ -36,7 +36,7 @@ func TestWrapUpNamesTheCallItIsFor(t *testing.T) {
 	if p.WrapUpCallID == nil || *p.WrapUpCallID != callID {
 		t.Errorf("wrapUpCallId = %v, want %s", p.WrapUpCallID, callID)
 	}
-	if got, ok := svc.WrapUpCall(agentID); !ok || got != callID {
+	if got, ok := wrapUpCallOf(t, svc, agentID); !ok || got != callID {
 		t.Errorf("WrapUpCall() = %s, %v; want %s", got, ok, callID)
 	}
 	// The persisted row carries it too, so a restart does not orphan a
@@ -58,7 +58,7 @@ func TestEndWrapUpReturnsToReadyOnlyFromWrapUp(t *testing.T) {
 
 	// The phone the agent is signed in at, as the switch reports it. Ending
 	// after-call work returns them to READY, which needs one.
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
@@ -111,18 +111,18 @@ func TestTheLastWrappedCallOutlivesTheState(t *testing.T) {
 	if _, err := svc.NotReady(ctx, agentID, ReasonLunch); err != nil {
 		t.Fatal(err)
 	}
-	if p := svc.Presence(agentID); p.WrapUpCallID != nil {
+	if p := presenceOf(t, svc, agentID); p.WrapUpCallID != nil {
 		t.Fatalf("presence still names a wrap-up call after the agent chose lunch: %+v", p)
 	}
 
-	if got, ok := svc.WrapUpCall(agentID); !ok || got != callID {
+	if got, ok := wrapUpCallOf(t, svc, agentID); !ok || got != callID {
 		t.Errorf("WrapUpCall() = %s, %v; want the call to stay addressable", got, ok)
 	}
 	// Signing out is the end of it.
 	if _, err := svc.Logout(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := svc.WrapUpCall(agentID); ok {
+	if _, ok := wrapUpCallOf(t, svc, agentID); ok {
 		t.Error("WrapUpCall() after sign-out still answers; a new session starts with nothing to file")
 	}
 }
@@ -159,8 +159,8 @@ func TestStartingWrapUpAnnouncesTheAgentIsNotReady(t *testing.T) {
 	}
 }
 
-// After a restart the in-memory record is gone, but a wrap-up under way was
-// persisted with its call and Restore brings it back.
+// A restarted process still knows the call of a wrap-up under way: it is stored
+// with the agent.
 func TestRestoreRecoversTheWrapUpCall(t *testing.T) {
 	t.Parallel()
 	store := newFakeStore()
@@ -169,14 +169,14 @@ func TestRestoreRecoversTheWrapUpCall(t *testing.T) {
 	store.profiles[agentID] = Profile{AgentID: agentID, CallcenterName: "agent-1001", ExtensionNumber: "1001"}
 	store.presence[agentID] = Presence{
 		State: StateNotReady, Reason: ReasonAfterCallWork, ExtensionNumber: "1001",
-		EnteredAt: now, WrapUpCallID: &callID,
+		EnteredAt: now, WrapUpCallID: &callID, LastWrapUpCallID: &callID,
 	}
 
 	svc := NewService(store, &fakeSwitch{up: true}, &fakePublisher{})
 	if err := svc.Restore(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := svc.WrapUpCall(agentID); !ok || got != callID {
+	if got, ok := wrapUpCallOf(t, svc, agentID); !ok || got != callID {
 		t.Errorf("WrapUpCall() after restore = %s, %v; want %s", got, ok, callID)
 	}
 }
@@ -272,7 +272,7 @@ func TestEndingWrapUpWithNoPhoneLandsInDeviceLostRatherThanFailing(t *testing.T)
 	svc := NewService(store, &fakeSwitch{up: true}, &fakePublisher{})
 	ctx := context.Background()
 
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}

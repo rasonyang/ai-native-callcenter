@@ -75,8 +75,15 @@ type Presence struct {
 	// WrapUpCallID is the call the after-call work is for, so what the agent
 	// files lands on that call and not on whichever one they take next.
 	WrapUpCallID *uuid.UUID
+	// LastWrapUpCallID is the call the agent most recently began after-call
+	// work for. It outlives the wrap-up on purpose: an agent who has moved on
+	// while still typing the note has not lost the right to file it, and the
+	// call it belongs to is this one until the next wrap-up begins. Signing
+	// out forgets it.
+	LastWrapUpCallID *uuid.UUID
 
-	// Observed facts, not intentions.
+	// Observed facts, not intentions. The phone is stored and is the same on
+	// every instance; the call is known to the instance that carries it.
 	IsOnCall bool
 	// CurrentCallID is the call the live leg is on, set with IsOnCall and
 	// cleared with it. It is what a supervisor's monitor request names.
@@ -124,7 +131,8 @@ func (p *Presence) Login(extensionNumber string, at time.Time) error {
 	return nil
 }
 
-// Logout releases the extension.
+// Logout releases the extension. Whatever call they last wrapped up is
+// forgotten with the session: the next sign-in starts with nothing to file.
 func (p *Presence) Logout(at time.Time) error {
 	if p.IsLoggedOut() {
 		return ErrNotLoggedIn
@@ -134,6 +142,7 @@ func (p *Presence) Logout(at time.Time) error {
 	p.ExtensionNumber = ""
 	p.EnteredAt = at
 	p.clearWrapUp()
+	p.LastWrapUpCallID = nil
 	return nil
 }
 
@@ -190,7 +199,7 @@ func (p *Presence) StartWrapUp(callID uuid.UUID, at time.Time) error {
 	p.WrapUpCallID = nil
 	if callID != uuid.Nil {
 		id := callID
-		p.WrapUpCallID = &id
+		p.WrapUpCallID, p.LastWrapUpCallID = &id, &id
 	}
 	return nil
 }

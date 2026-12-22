@@ -22,12 +22,12 @@ type queueAgents struct {
 	byExtension map[string]uuid.UUID
 }
 
-func (a queueAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (a queueAgents) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	id, ok := a.byExtension[ext]
 	return id, ok
 }
 
-func (a queueAgents) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+func (a queueAgents) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
 	id, ok := a.byName[name]
 	return id, ok
 }
@@ -58,9 +58,9 @@ type countingAgents struct {
 	byNameCalls int
 }
 
-func (a *countingAgents) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+func (a *countingAgents) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
 	a.byNameCalls++
-	return a.queueAgents.AgentByCallcenterName(name)
+	return a.queueAgents.AgentByCallcenterName(ctx, name)
 }
 
 type countingQueueDir struct {

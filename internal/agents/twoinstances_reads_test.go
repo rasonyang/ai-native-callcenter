@@ -42,22 +42,37 @@ func (h *heldStore) hold() {
 	}
 }
 
-func (h *heldStore) SavePresence(ctx context.Context, id uuid.UUID, p agents.Presence) error {
-	h.hold()
-	return h.AgentStore.SavePresence(ctx, id, p)
+func (h *heldStore) ChangePresence(ctx context.Context, id uuid.UUID, signInAt string,
+	apply func(*agents.Presence) error) (agents.Presence, error) {
+	return h.AgentStore.ChangePresence(ctx, id, signInAt, func(p *agents.Presence) error {
+		h.hold()
+		return apply(p)
+	})
 }
 
 func presence(t *testing.T, on *instance, id uuid.UUID) agents.Presence {
 	t.Helper()
-	return on.svc.Presence(id)
+	p, err := on.svc.Presence(t.Context(), id)
+	if err != nil {
+		t.Fatalf("%s: Presence() error = %v", on.name, err)
+	}
+	return p
 }
 
 func wrapUpCall(t *testing.T, on *instance, id uuid.UUID) (uuid.UUID, bool) {
 	t.Helper()
-	return on.svc.WrapUpCall(id)
+	callID, ok, err := on.svc.WrapUpCall(t.Context(), id)
+	if err != nil {
+		t.Fatalf("%s: WrapUpCall() error = %v", on.name, err)
+	}
+	return callID, ok
 }
 
 func device(t *testing.T, on *instance, extension string) (isRegistered, isInService, isKnown bool) {
 	t.Helper()
-	return on.svc.DeviceAtExtension(extension)
+	isRegistered, isInService, isKnown, err := on.svc.DeviceAtExtension(t.Context(), extension)
+	if err != nil {
+		t.Fatalf("%s: DeviceAtExtension() error = %v", on.name, err)
+	}
+	return isRegistered, isInService, isKnown
 }

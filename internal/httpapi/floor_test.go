@@ -148,25 +148,25 @@ func (d *floorDesk) byPhone(ext string) (floorPerson, bool) {
 	return d.people[i], true
 }
 
-func (d *floorDesk) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (d *floorDesk) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	p, ok := d.byPhone(ext)
 	if p.isAway {
 		return uuid.Nil, false
 	}
 	return p.agentID, ok
 }
-func (d *floorDesk) DeviceAtExtension(ext string) (bool, bool, bool) {
+func (d *floorDesk) DeviceAtExtension(_ context.Context, ext string) (bool, bool, bool, error) {
 	_, ok := d.byPhone(ext)
 	isPhone := ok || ext == unstaffedPhone
-	return isPhone, isPhone, isPhone
+	return isPhone, isPhone, isPhone, nil
 }
-func (d *floorDesk) Presence(agentID uuid.UUID) agents.Presence {
+func (d *floorDesk) Presence(_ context.Context, agentID uuid.UUID) (agents.Presence, error) {
 	for _, p := range d.people {
 		if p.agentID == agentID && !p.isAway {
-			return agents.Presence{ExtensionNumber: p.phone}
+			return agents.Presence{ExtensionNumber: p.phone}, nil
 		}
 	}
-	return agents.Presence{}
+	return agents.Presence{}, nil
 }
 func (d *floorDesk) BoundExtensionFor(_ context.Context, agentID uuid.UUID) string {
 	for _, p := range d.people {
@@ -199,7 +199,9 @@ func (d *floorDesk) drainLoggedOut() []uuid.UUID {
 	return out
 }
 
-func (*floorDesk) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
+func (*floorDesk) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 func (*floorDesk) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 func (*floorDesk) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
 func (*floorDesk) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}

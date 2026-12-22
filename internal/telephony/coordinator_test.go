@@ -22,8 +22,10 @@ import (
 
 type noAgents struct{}
 
-func (noAgents) AgentAtExtension(string) (uuid.UUID, bool)                           { return uuid.Nil, false }
-func (noAgents) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
+func (noAgents) AgentAtExtension(context.Context, string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (noAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 func (noAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
 func (noAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (noAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
@@ -205,13 +207,15 @@ const agentExtension = "1001"
 
 type oneAgent struct{}
 
-func (oneAgent) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (oneAgent) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	if ext == agentExtension {
 		return testAgentID, true
 	}
 	return uuid.Nil, false
 }
-func (oneAgent) AgentByCallcenterName(string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (oneAgent) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 
 // twoAgents tells the two ends of an internal call apart: an agent owns one
 // extension, so a leg at somebody else's extension is not theirs.
@@ -221,7 +225,7 @@ var otherAgentID = uuid.MustParse("00000000-0000-4000-8000-00000000a002")
 
 type twoAgents struct{}
 
-func (twoAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (twoAgents) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	switch ext {
 	case agentExtension:
 		return testAgentID, true
@@ -230,7 +234,9 @@ func (twoAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
 	}
 	return uuid.Nil, false
 }
-func (twoAgents) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
+func (twoAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 func (twoAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
 func (twoAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (twoAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}

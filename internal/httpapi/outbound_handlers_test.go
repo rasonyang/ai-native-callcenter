@@ -477,23 +477,23 @@ func (dialerPresence) CallcenterNameFor(context.Context, uuid.UUID) string { ret
 // queue is reached.
 func (dialerPresence) BoundExtensionFor(context.Context, uuid.UUID) string { return "1009" }
 
-func (dialerPresence) Presence(uuid.UUID) agents.Presence {
-	return agents.Presence{ExtensionNumber: "1008"}
+func (dialerPresence) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{ExtensionNumber: "1008"}, nil
 }
 
-func (dialerPresence) DeviceAtExtension(extension string) (isRegistered, isInService, isKnown bool) {
+func (dialerPresence) DeviceAtExtension(_ context.Context, extension string) (isRegistered, isInService, isKnown bool, err error) {
 	switch extension {
 	case "1008", "1009":
-		return true, true, true
+		return true, true, true, nil
 	case "1010":
-		return false, false, true
+		return false, false, true, nil
 	case "1011":
-		return true, false, true
+		return true, false, true, nil
 	}
-	return false, false, false
+	return false, false, false, nil
 }
 
-func (dialerPresence) AgentAtExtension(extension string) (uuid.UUID, bool) {
+func (dialerPresence) AgentAtExtension(_ context.Context, extension string) (uuid.UUID, bool) {
 	if extension == "1008" {
 		return uuid.Must(uuid.NewV7()), true
 	}

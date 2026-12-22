@@ -21,12 +21,13 @@ type Agent struct {
 }
 
 type AgentState struct {
-	AgentID         uuid.UUID          `json:"agentId"`
-	State           string             `json:"state"`
-	Reason          *string            `json:"reason"`
-	ExtensionNumber *string            `json:"extensionNumber"`
-	EnteredAt       pgtype.Timestamptz `json:"enteredAt"`
-	WrapUpCallID    *uuid.UUID         `json:"wrapUpCallId"`
+	AgentID          uuid.UUID          `json:"agentId"`
+	State            string             `json:"state"`
+	Reason           *string            `json:"reason"`
+	ExtensionNumber  *string            `json:"extensionNumber"`
+	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
 }
 
 type AgentStateLog struct {
@@ -262,6 +263,13 @@ type Extension struct {
 	IsEnabled   bool               `json:"isEnabled"`
 	CreatedAt   pgtype.Timestamptz `json:"createdAt"`
 	UpdatedAt   pgtype.Timestamptz `json:"updatedAt"`
+}
+
+type ExtensionDevice struct {
+	ExtensionNumber string             `json:"extensionNumber"`
+	IsRegistered    bool               `json:"isRegistered"`
+	IsInService     bool               `json:"isInService"`
+	UpdatedAt       pgtype.Timestamptz `json:"updatedAt"`
 }
 
 type Flow struct {

@@ -34,7 +34,9 @@ type AgentService interface {
 	Logout(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	Ready(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	NotReady(ctx context.Context, agentID uuid.UUID, reason agents.Reason) (agents.Presence, error)
-	Presence(agentID uuid.UUID) agents.Presence
+	// An error from Presence, DeviceAtExtension or WrapUpCall means the
+	// database could not be asked, never that the answer is no.
+	Presence(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	// CallcenterNameFor is the switch's own name for an agent, for the
 	// commands that have to name them the way mod_callcenter knows them.
 	CallcenterNameFor(ctx context.Context, agentID uuid.UUID) string
@@ -47,14 +49,14 @@ type AgentService interface {
 	// agent logging out, which is what lets a call be placed for somebody who
 	// is on the floor but never signed into this application; who is signed in
 	// there, if anybody, is the separate question.
-	DeviceAtExtension(extensionNumber string) (isRegistered, isInService, isKnown bool)
-	AgentAtExtension(extensionNumber string) (agentID uuid.UUID, ok bool)
+	DeviceAtExtension(ctx context.Context, extensionNumber string) (isRegistered, isInService, isKnown bool, err error)
+	AgentAtExtension(ctx context.Context, extensionNumber string) (agentID uuid.UUID, ok bool)
 	Roster(ctx context.Context) ([]agents.RosterEntry, error)
 
 	// EndWrapUp completes after-call work; WrapUpCall names the call it was
 	// for, which is what a filing is recorded against.
 	EndWrapUp(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
-	WrapUpCall(agentID uuid.UUID) (uuid.UUID, bool)
+	WrapUpCall(ctx context.Context, agentID uuid.UUID) (callID uuid.UUID, ok bool, err error)
 
 	// EndWrapUp completes after-call work; WrapUpCall names the call it was
 	// for, which is what a filing is recorded against.

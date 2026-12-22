@@ -40,9 +40,9 @@ type loginResponse struct {
 }
 
 // deviceOf answers what the switch holds for this request's agent identity.
-func (s *Server) deviceOf(r *http.Request, ac AuthContext) (isRegistered bool, account *string) {
+func (s *Server) deviceOf(r *http.Request, ac AuthContext) (isRegistered bool, account *string, err error) {
 	if s.agents == nil || !ac.IsAgent() {
-		return false, nil
+		return false, nil, nil
 	}
 	// Registration is a fact about the phone, not about presence: the agent
 	// has not necessarily signed in (POST /agent/login), and the phone is on
@@ -50,12 +50,12 @@ func (s *Server) deviceOf(r *http.Request, ac AuthContext) (isRegistered bool, a
 	// to the agent; a session is only ever issued for that extension.
 	ext := s.agents.BoundExtensionFor(r.Context(), ac.AgentID)
 	if ext == "" {
-		return false, nil
+		return false, nil, nil
 	}
-	if isRegistered, _, _ := s.agents.DeviceAtExtension(ext); !isRegistered {
-		return false, nil
+	if isRegistered, _, _, err := s.agents.DeviceAtExtension(r.Context(), ext); err != nil || !isRegistered {
+		return false, nil, err
 	}
-	return true, &ext
+	return true, &ext, nil
 }
 
 func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +129,12 @@ func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string)
 		// it kept a signed-out phone on the call until the call ended (#203).
 		// The phone is the one they listen from, resolved before presence is
 		// signed out, because that forgets the seat they were signed in at.
-		if extension := s.monitoringPhoneOf(r.Context(), agentID); extension != "" {
+		extension, err := s.monitoringPhoneOf(r.Context(), agentID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "could not end the agent's monitoring on "+reason,
+				"agentId", agentID, "error", err)
+		}
+		if extension != "" {
 			s.calls.EndMonitoring(r.Context(), extension)
 		}
 	}
@@ -159,7 +164,11 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	isRegistered, account := s.deviceOf(r, ac)
+	isRegistered, account, err := s.deviceOf(r, ac)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
 	scopes := ac.Scopes()
 	if scopes == nil {
 		scopes = []string{}

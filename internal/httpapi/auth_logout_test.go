@@ -49,8 +49,8 @@ func (a orderedAgents) Logout(context.Context, uuid.UUID) (agents.Presence, erro
 	return agents.Presence{}, a.rec.logoutErr
 }
 
-func (a orderedAgents) Presence(uuid.UUID) agents.Presence {
-	return agents.Presence{ExtensionNumber: a.rec.signedInAt}
+func (a orderedAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{ExtensionNumber: a.rec.signedInAt}, nil
 }
 
 func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return a.rec.bound }

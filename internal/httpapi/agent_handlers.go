@@ -87,11 +87,8 @@ func presenceOf(agentID uuid.UUID, p agents.Presence) api.Presence {
 // when no extension is bound. Whether the agent is signed in is state's to
 // say, not extensionNumber's.
 //
-// The presence copy of IsRegistered is only maintained while the agent is
-// signed in at the extension: a signed-out presence neither learns of a
-// registration nor forgets one. So the registration is read from the device
-// table, at that same extension.
-func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.Presence) api.Presence {
+// The registration is read from the device table, at that same extension.
+func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.Presence) (api.Presence, error) {
 	out := presenceOf(agentID, p)
 	if s.cfg.SIPDomain != "" {
 		domain := s.cfg.SIPDomain
@@ -107,12 +104,23 @@ func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.P
 	}
 	out.IsDeviceRegistered, out.DeviceAccount = false, nil
 	if ext == "" {
-		return out
+		return out, nil
 	}
-	if isRegistered, _, _ := s.agents.DeviceAtExtension(ext); isRegistered {
+	isRegistered, _, _, err := s.agents.DeviceAtExtension(ctx, ext)
+	if err != nil {
+		return api.Presence{}, err
+	}
+	if isRegistered {
 		out.IsDeviceRegistered, out.DeviceAccount = true, &ext
 	}
-	return out
+	return out, nil
+}
+
+// writePresenceUnread answers a request that needed an agent's stored presence
+// or phone and could not read it.
+func writePresenceUnread(w http.ResponseWriter, r *http.Request, err error) {
+	slog.ErrorContext(r.Context(), "agent presence not read", "error", err)
+	writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot read the agent's presence", nil)
 }
 
 // agentIDFor resolves the agent identity this request acts as.
@@ -199,7 +207,11 @@ func (s *Server) GetAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	callID, hasCall := s.agents.WrapUpCall(agentID)
+	callID, hasCall, err := s.agents.WrapUpCall(r.Context(), agentID)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
 	if !hasCall || s.ledger == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -244,7 +256,11 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callID, hasCall := s.agents.WrapUpCall(agentID)
+	callID, hasCall, err := s.agents.WrapUpCall(r.Context(), agentID)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
 	if !hasCall {
 		writeError(w, http.StatusConflict, CodeAgentNotInWrapUp,
 			"there is no finished call to file this against", nil)
@@ -288,7 +304,12 @@ func (s *Server) GetAgentPresence(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.presenceView(r.Context(), agentID, s.agents.Presence(agentID)))
+	p, err := s.agents.Presence(r.Context(), agentID)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
+	s.writePresence(w, r, agentID, p, nil)
 }
 
 func (s *Server) ListAgents(w http.ResponseWriter, r *http.Request) {
@@ -420,7 +441,12 @@ func (s *Server) writeAgentConfigError(w http.ResponseWriter, r *http.Request, e
 func (s *Server) writePresence(w http.ResponseWriter, r *http.Request, agentID uuid.UUID, p agents.Presence, err error) {
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, s.presenceView(r.Context(), agentID, p))
+		view, err := s.presenceView(r.Context(), agentID, p)
+		if err != nil {
+			writePresenceUnread(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	case errors.Is(err, auth.ErrUserSuspended):
 		writeError(w, http.StatusForbidden, CodeUserSuspended, "user suspended", nil)
 	case errors.Is(err, agents.ErrUnknownAgent):

@@ -21,9 +21,28 @@ import (
 // Store is the persistence this service needs. *queries.Queries satisfies it
 // through a thin adapter, so the service can be tested without a database.
 type Store interface {
+	// LoadPresence reads an agent's stored presence with their phone; an agent
+	// who never signed in, or who does not exist, reads as signed out.
 	LoadPresence(ctx context.Context, agentID uuid.UUID) (Presence, error)
-	SavePresence(ctx context.Context, agentID uuid.UUID, p Presence) error
-	LogStateChange(ctx context.Context, agentID uuid.UUID, p Presence) error
+	// ChangePresence applies one transition to the stored presence as one
+	// transaction: the row is locked, apply decides against it, and the result
+	// is written with its history and returned. An error from apply writes
+	// nothing and comes back as it is, with the presence it was decided
+	// against. signInAt is the extension a sign-in is for, else empty; one held
+	// by another agent is ErrExtensionInUse.
+	ChangePresence(ctx context.Context, agentID uuid.UUID, signInAt string, apply func(*Presence) error) (Presence, error)
+	AgentSignedInAt(ctx context.Context, extensionNumber string) (agentID uuid.UUID, ok bool, err error)
+	AgentNamed(ctx context.Context, callcenterName string) (agentID uuid.UUID, ok bool, err error)
+	SignedInAgents(ctx context.Context) ([]uuid.UUID, error)
+	// LoadDevice is what a switch last said about a phone; ok is false for one
+	// no switch has mentioned.
+	LoadDevice(ctx context.Context, extensionNumber string) (d Device, ok bool, err error)
+	SaveDevice(ctx context.Context, extensionNumber string, d Device) error
+	// Now is the database's clock, the one every instance shares.
+	Now(ctx context.Context) (time.Time, error)
+	// MarkUnlistedDevices marks as not registered the phones that are neither
+	// in listed nor observed since, and returns the ones it changed.
+	MarkUnlistedDevices(ctx context.Context, since time.Time, listed []string) ([]string, error)
 	AgentProfile(ctx context.Context, agentID uuid.UUID) (Profile, error)
 	Roster(ctx context.Context) ([]RosterEntry, error)
 	// AgentBoundTo is the agent the configuration binds an extension to; ok is
@@ -104,6 +123,8 @@ type RosterEntry struct {
 	// monitor request is made against it.
 	CurrentCallID *uuid.UUID `json:"currentCallId,omitempty"`
 	IsRegistered  bool       `json:"isRegistered"`
+	// IsDeviceInService is not on the wire: availability is derived from it.
+	IsDeviceInService bool `json:"-"`
 
 	// Configuration. Extension is the phone the agent is signed in at right
 	// now; DefaultExtension is the one bound to them, which survives sign-out
@@ -155,7 +176,9 @@ type Staffing interface {
 	ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID)
 }
 
-// Presence is written to the database inside the request that changes it:
+// Presence is stored, and the database is where it is decided and read: several
+// instances may serve one agent, and each answers from there. It is written
+// inside the request that changes it:
 // acknowledging a state change we could not record would tell an agent they
 // are ready when nothing would route to them. The switch mirror is best
 // effort by comparison - it is rebuilt on reconnect - so a switch that is down
@@ -172,27 +195,25 @@ type Service struct {
 	configMu sync.Mutex
 
 	mu sync.Mutex
-	// live is the in-memory presence, authoritative for reads between writes.
-	live map[uuid.UUID]*Presence
-	// transitioning holds the agents whose delete or configuration write is in
-	// flight. It is deliberately not a field of Presence: state rollbacks copy
-	// Presence wholesale and must never restore or clear this marker.
+	// onCall holds the agents whose leg this instance carries, with the call.
+	// It is a fact about a call, and a call belongs to one instance.
+	onCall map[uuid.UUID]uuid.UUID
+	// transitioning holds the agents whose sign-in, delete or configuration
+	// write is in flight in this process.
 	transitioning map[uuid.UUID]struct{}
-	// devices maps extension number to its observed reachability.
-	devices map[string]deviceState
 	// announced is, per extension, the device state the last DEVICE_* event
-	// told the agent's stream. It is deliberately not devices: the reconnect
-	// sweep writes devices quietly (NoteDevice) before it announces, so
-	// comparing against devices would silence the sweep for exactly the phones
+	// told this instance's streams. It is deliberately not the stored state:
+	// the reconnect sweep writes that quietly (NoteDevice) before it announces,
+	// so comparing against it would silence the sweep for exactly the phones
 	// that changed while the link was down. It moves only when an event is
 	// published, and an extension bound to nobody has no entry.
-	announced map[string]deviceState
-	// lastWrapUpCall is the call each agent most recently began after-call
-	// work for. It outlives the wrap-up window on purpose: an agent whose
-	// timer ran out while they were still typing the note has not lost the
-	// right to file it, and the call it belongs to is this one until the
-	// next wrap-up begins.
-	lastWrapUpCall map[uuid.UUID]uuid.UUID
+	announced map[string]Device
+	// lastAtExtension and lastNamed are the last answers this instance had to
+	// AgentAtExtension (the sign-ins it served included) and
+	// AgentByCallcenterName, for when the database cannot be asked. Nothing
+	// else reads them.
+	lastAtExtension map[string]uuid.UUID
+	lastNamed       map[string]uuid.UUID
 
 	now func() time.Time
 
@@ -236,23 +257,24 @@ func (s *Service) AttachDrafter(d WrapUpDrafter) { s.drafter = d }
 // file on the agent's behalf — before the agent has touched anything.
 func (s *Service) AttachWrapUps(l WrapUpLedger) { s.wrapUps = l }
 
-type deviceState struct {
-	isRegistered bool
-	isInService  bool
+// Device is what a switch last said about a phone.
+type Device struct {
+	IsRegistered bool
+	IsInService  bool
 }
 
 // NewService builds a Service.
 func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 	return &Service{
-		store:          store,
-		switchCtl:      switchCtl,
-		pub:            pub,
-		live:           make(map[uuid.UUID]*Presence),
-		transitioning:  make(map[uuid.UUID]struct{}),
-		devices:        make(map[string]deviceState),
-		announced:      make(map[string]deviceState),
-		lastWrapUpCall: make(map[uuid.UUID]uuid.UUID),
-		now:            func() time.Time { return time.Now().UTC() },
+		store:           store,
+		switchCtl:       switchCtl,
+		pub:             pub,
+		onCall:          make(map[uuid.UUID]uuid.UUID),
+		transitioning:   make(map[uuid.UUID]struct{}),
+		announced:       make(map[string]Device),
+		lastAtExtension: make(map[string]uuid.UUID),
+		lastNamed:       make(map[string]uuid.UUID),
+		now:             func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -260,21 +282,17 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 // the post-write account read refuses it.
 const loginRollbackTimeout = 5 * time.Second
 
+// switchPathTimeout bounds a query made on the one goroutine that consumes
+// switch events, which every call on the floor waits behind.
+const switchPathTimeout = time.Second
+
 // Login signs an agent in at the extension bound to them. There is no other
 // phone to sign in at: the binding is configuration, and the phone side only
 // ever issues a credential for it.
 func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error) {
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
-		if errors.Is(err, ErrUnknownAgent) {
-			return Presence{}, fmt.Errorf("%w: %w", ErrUnknownAgent, err)
-		}
-		if errors.Is(err, ErrStorage) {
-			return Presence{}, err
-		}
-		// Anything else is a failure to read the profile, not proof that the
-		// agent does not exist: refuse rather than guessing the agent away.
-		return Presence{}, fmt.Errorf("%w: %w", ErrStorage, err)
+		return Presence{}, agentProfileError(err)
 	}
 	if profile.UserStatus == auth.StatusSuspended {
 		return Presence{}, auth.ErrUserSuspended
@@ -285,47 +303,28 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		return Presence{}, ErrNoExtensionBound
 	}
 
-	s.mu.Lock()
-	if _, busy := s.transitioning[agentID]; busy {
-		s.mu.Unlock()
-		return Presence{}, ErrAgentChanging
-	}
-	if holder, busy := s.extensionHolderLocked(extensionNumber); busy && holder != agentID {
-		s.mu.Unlock()
-		return Presence{}, ErrExtensionInUse
-	}
-	p := s.presenceLocked(agentID)
-	before := *p
-	if err := p.Login(extensionNumber, s.now()); err != nil {
-		s.mu.Unlock()
-		return before, err
-	}
-	// Hold this agent's transition from the locked sign-in through the mirror:
-	// a delete or rename must still see the sign-in in flight; once the mirror
+	// Hold this agent's transition from the sign-in through the mirror: a
+	// delete or rename must still see the sign-in in flight; once the mirror
 	// returns, clearing it lets a later logout and delete remove the agent
 	// without a delayed add landing afterwards.
-	s.transitioning[agentID] = struct{}{}
-	// The switch already told us about this phone, either through a live
-	// registration event or through the reconciliation on connect. Without
-	// this an agent signing in at a perfectly good phone reads as
-	// unreachable until the phone happens to re-register.
-	s.applyDeviceLocked(p)
-	snapshot := *p
-	dev := s.devices[profile.ExtensionNumber]
-	s.mu.Unlock()
+	if err := s.beginAgentTransition(agentID); err != nil {
+		return Presence{}, err
+	}
 	defer s.endAgentWrite(agentID)
 
-	if err := s.persist(ctx, agentID, snapshot); err != nil {
-		s.rollbackPresence(agentID, before)
-		return before, err
+	p, err := s.changeStored(ctx, agentID, extensionNumber, func(p *Presence) error {
+		return p.Login(extensionNumber, s.now())
+	})
+	if err != nil {
+		return p, err
 	}
 
 	// Re-read after presence is written: a suspension can commit between the
 	// read above and the write, and the suspension path signs the agent out
 	// after committing. Seeing SUSPENDED here removes what we just wrote;
 	// seeing ACTIVE here means that sign-out follows and overwrites it.
-	// The same read catches a rename or delete that committed between the
-	// first profile read and taking the lock below the transition marker.
+	// The same read catches a rename, a rebinding or a delete that committed
+	// between the first profile read and the transition marker.
 	after, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
 		err = agentProfileError(err)
@@ -335,24 +334,19 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 		err = ErrAgentChanging
 	}
 	if err != nil {
-		reverted := before
-		// The reverted row is a new history interval beginning now. Keeping
-		// the old EnteredAt would close the refused sign-in before it started
-		// and open an overlapping LOGGED_OUT interval in the past.
-		reverted.EnteredAt = s.now()
-		s.mu.Lock()
-		*s.presenceLocked(agentID) = reverted
-		s.mu.Unlock()
-		// The undo outlives the client: if the request context was cancelled
-		// after the write, reverting on it would fail and leave the database
-		// saying NOT_READY while memory says LOGGED_OUT. WithoutCancel keeps
-		// the trace values; the timeout bounds a dead database.
+		// The undo is a sign-out like any other, a new history interval
+		// beginning now. It outlives the client: if the request context was
+		// cancelled after the write, undoing on it would fail and leave the
+		// agent signed in. WithoutCancel keeps the trace values; the timeout
+		// bounds a dead database.
 		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loginRollbackTimeout)
-		persistErr := s.persist(undoCtx, agentID, reverted)
+		reverted, undoErr := s.changeStored(undoCtx, agentID, "", func(p *Presence) error {
+			return p.Logout(s.now())
+		})
 		cancel()
-		if persistErr != nil {
+		if undoErr != nil && !errors.Is(undoErr, ErrNotLoggedIn) {
 			slog.WarnContext(ctx, "could not roll back sign-in after account status changed",
-				"agentId", agentID, "error", persistErr)
+				"agentId", agentID, "error", undoErr)
 		}
 		if errors.Is(err, auth.ErrUserSuspended) {
 			return reverted, auth.ErrUserSuspended
@@ -365,9 +359,9 @@ func (s *Service) Login(ctx context.Context, agentID uuid.UUID) (Presence, error
 
 	// Registering with the switch is what makes the agent addressable at all,
 	// so it happens on sign-in rather than on first ready.
-	s.mirrorRegistration(profile, snapshot)
-	s.publish(ctx, events.TypeAgentLoggedIn, profile, snapshot, dev)
-	return snapshot, nil
+	s.mirrorRegistration(profile, p)
+	s.publish(ctx, events.TypeAgentLoggedIn, profile, p)
+	return p, nil
 }
 
 // agentProfileError keeps a missing row distinct from a store failure.
@@ -376,14 +370,6 @@ func agentProfileError(err error) error {
 		return fmt.Errorf("%w: %w", ErrUnknownAgent, err)
 	}
 	return fmt.Errorf("%w: %w", ErrStorage, err)
-}
-
-// rollbackPresence restores one presence after a failed Login write or a
-// profile change; the transition marker lives on Service, not here.
-func (s *Service) rollbackPresence(agentID uuid.UUID, before Presence) {
-	s.mu.Lock()
-	*s.presenceLocked(agentID) = before
-	s.mu.Unlock()
 }
 
 // sameLoginProfile reports whether the profile a sign-in started with is
@@ -398,18 +384,9 @@ func sameLoginProfile(a, b Profile) bool {
 		sameExtension(a.ExtensionID, b.ExtensionID)
 }
 
-// Logout signs an agent out. Whatever call they last wrapped up is forgotten
-// with the session: the next sign-in starts with nothing to file.
+// Logout signs an agent out.
 func (s *Service) Logout(ctx context.Context, agentID uuid.UUID) (Presence, error) {
-	p, err := s.change(ctx, agentID, events.TypeAgentLoggedOut, func(p *Presence) error {
-		return p.Logout(s.now())
-	})
-	if err == nil {
-		s.mu.Lock()
-		delete(s.lastWrapUpCall, agentID)
-		s.mu.Unlock()
-	}
-	return p, err
+	return s.change(ctx, agentID, func(p *Presence) error { return p.Logout(s.now()) })
 }
 
 // Ready makes an agent routable.
@@ -425,10 +402,16 @@ func (s *Service) Logout(ctx context.Context, agentID uuid.UUID) (Presence, erro
 // reach here on purpose: the pause still protects a phone that bounces, which
 // is exactly the case the bench declines.
 func (s *Service) Ready(ctx context.Context, agentID uuid.UUID) (Presence, error) {
+	return s.chooseReady(ctx, agentID, func(p *Presence) error { return p.Ready(s.now()) })
+}
+
+// chooseReady is a change that ends the switch's hold-off when it moves the
+// agent into READY.
+func (s *Service) chooseReady(ctx context.Context, agentID uuid.UUID, apply func(*Presence) error) (Presence, error) {
 	var wasReady bool
-	p, err := s.change(ctx, agentID, events.TypeAgentReady, func(p *Presence) error {
+	p, err := s.change(ctx, agentID, func(p *Presence) error {
 		wasReady = p.CurrentState() == StateReady
-		return p.Ready(s.now())
+		return apply(p)
 	})
 	// A phone out of service leaves a READY agent On Break at the switch; the
 	// pause stays for when that phone comes back.
@@ -457,9 +440,7 @@ func (s *Service) clearHoldOff(agentID uuid.UUID) {
 
 // NotReady takes an agent out of routing.
 func (s *Service) NotReady(ctx context.Context, agentID uuid.UUID, reason Reason) (Presence, error) {
-	return s.change(ctx, agentID, events.TypeAgentNotReady, func(p *Presence) error {
-		return p.NotReady(reason, s.now())
-	})
+	return s.change(ctx, agentID, func(p *Presence) error { return p.NotReady(reason, s.now()) })
 }
 
 // StartWrapUp begins after-call work for a call the agent just finished.
@@ -476,15 +457,7 @@ func (s *Service) StartWrapUp(ctx context.Context, agentID, callID uuid.UUID) (P
 // startWrapUp is StartWrapUp for a caller that knows which party was the
 // agent's leg; the draft job reads that leg's transcript through it.
 func (s *Service) startWrapUp(ctx context.Context, agentID, callID, partyID uuid.UUID) (Presence, error) {
-	if callID != uuid.Nil {
-		s.mu.Lock()
-		s.lastWrapUpCall[agentID] = callID
-		s.mu.Unlock()
-	}
-
-	p, err := s.change(ctx, agentID, events.TypeAgentNotReady, func(p *Presence) error {
-		return p.StartWrapUp(callID, s.now())
-	})
+	p, err := s.change(ctx, agentID, func(p *Presence) error { return p.StartWrapUp(callID, s.now()) })
 	if err != nil || callID == uuid.Nil || s.wrapUps == nil {
 		return p, err
 	}
@@ -527,18 +500,12 @@ func (s *Service) BeginAfterCallWork(ctx context.Context, agentID, callID, party
 // WrapUpCall reports the call the agent most recently began after-call work
 // for. It stays addressable after they have moved on, so a filing made late
 // still lands on the right call; it is forgotten at sign-out.
-func (s *Service) WrapUpCall(agentID uuid.UUID) (uuid.UUID, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id, ok := s.lastWrapUpCall[agentID]; ok {
-		return id, true
+func (s *Service) WrapUpCall(ctx context.Context, agentID uuid.UUID) (uuid.UUID, bool, error) {
+	p, err := s.store.LoadPresence(ctx, agentID)
+	if err != nil || p.LastWrapUpCallID == nil {
+		return uuid.Nil, false, err
 	}
-	// After a restart the memory is empty, but a wrap-up that was under way
-	// was persisted with its call.
-	if p := s.presenceLocked(agentID); p.WrapUpCallID != nil {
-		return *p.WrapUpCallID, true
-	}
-	return uuid.Nil, false
+	return *p.LastWrapUpCallID, true, nil
 }
 
 // EndWrapUp returns an agent to READY if they are still in after-call work.
@@ -553,17 +520,20 @@ func (s *Service) WrapUpCall(agentID uuid.UUID) (uuid.UUID, bool) {
 // with an error would leave the agent looking at a rejection for work that was
 // accepted, still held in a wrap-up that is over.
 func (s *Service) EndWrapUp(ctx context.Context, agentID uuid.UUID) (Presence, error) {
-	s.mu.Lock()
-	p := s.presenceLocked(agentID)
-	inWrapUp, isRegistered := p.IsInWrapUp(), p.IsRegistered
-	s.mu.Unlock()
-	if !inWrapUp {
-		return s.Presence(agentID), nil
+	p, err := s.chooseReady(ctx, agentID, func(p *Presence) error {
+		switch {
+		case !p.IsInWrapUp():
+			return errPresenceUnchanged
+		case !p.IsRegistered:
+			return p.NotReady(ReasonDeviceLost, s.now())
+		default:
+			return p.Ready(s.now())
+		}
+	})
+	if errors.Is(err, errPresenceUnchanged) {
+		return p, nil
 	}
-	if !isRegistered {
-		return s.NotReady(ctx, agentID, ReasonDeviceLost)
-	}
-	return s.Ready(ctx, agentID)
+	return p, err
 }
 
 // BenchForNoAnswer is RingNoAnswer for the switch path, which has nothing to
@@ -581,8 +551,8 @@ func (s *Service) BenchForNoAnswer(ctx context.Context, agentID uuid.UUID) {
 // Two guards, and both are about what the switch's notification can and cannot
 // mean. The switch benches an agent by setting them On Break, and so do we —
 // this service mirrors its own presence with the same word — so the
-// notification arrives for both, and the difference has to be read from what
-// we already know about the agent.
+// notification arrives for both, and the difference has to be read from the
+// stored presence, which is written before it is mirrored.
 //
 // Still READY: an agent who is already not taking calls has nothing to change,
 // which is also what stops our own mirror write from echoing back in here as a
@@ -594,48 +564,56 @@ func (s *Service) BenchForNoAnswer(ctx context.Context, agentID uuid.UUID) {
 // reading that back as "they ignored a call" would take their READY away for
 // a reason that was never theirs.
 func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence, error) {
-	current := s.Presence(agentID)
-	if current.CurrentState() != StateReady || !current.IsRegistered || !current.IsDeviceInService {
+	p, err := s.change(ctx, agentID, func(p *Presence) error {
+		if p.CurrentState() != StateReady || !p.IsRegistered || !p.IsDeviceInService {
+			return errPresenceUnchanged
+		}
+		return p.RingNoAnswer(s.now())
+	})
+	if errors.Is(err, errPresenceUnchanged) {
 		// Said out loud, because declining silently is indistinguishable from
 		// never having been called: the first live run of this produced
 		// fifteen notifications, no transition and no error, and the log had
 		// nothing to say which of the three reasons it was.
 		slog.InfoContext(ctx, "not benching an agent the switch stopped offering to",
-			"agentId", agentID, "state", current.CurrentState(),
-			"isRegistered", current.IsRegistered,
-			"isDeviceInService", current.IsDeviceInService)
-		return current, nil
+			"agentId", agentID, "state", p.CurrentState(),
+			"isRegistered", p.IsRegistered,
+			"isDeviceInService", p.IsDeviceInService)
+		return p, nil
 	}
-	return s.change(ctx, agentID, events.TypeAgentNotReady, func(p *Presence) error {
-		return p.RingNoAnswer(s.now())
-	})
+	return p, err
 }
 
 // SetOnCall records that an agent is on a call, which outranks their presence
 // when the roster is read, and which call it is, which is what the roster
-// hands a supervisor who wants to listen in.
+// hands a supervisor who wants to listen in. This instance carries the call,
+// and only its answers say so.
 func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID) {
 	s.mu.Lock()
-	p := s.presenceLocked(agentID)
-	if p.IsOnCall == onCall {
+	_, wasOnCall := s.onCall[agentID]
+	if wasOnCall == onCall {
 		s.mu.Unlock()
 		return
 	}
-	p.IsOnCall = onCall
-	p.CurrentCallID = nil
-	if onCall && callID != uuid.Nil {
-		id := callID
-		p.CurrentCallID = &id
+	if onCall {
+		s.onCall[agentID] = callID
+	} else {
+		delete(s.onCall, agentID)
 	}
-	snapshot := *p
 	s.mu.Unlock()
 
-	if profile, err := s.store.AgentProfile(ctx, agentID); err == nil {
-		s.mu.Lock()
-		dev := s.devices[profile.ExtensionNumber]
-		s.mu.Unlock()
-		s.publish(ctx, events.TypeAgentAvailability, profile, snapshot, dev)
+	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
+	defer cancel()
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		return
 	}
+	p, err := s.Presence(ctx, agentID)
+	if err != nil {
+		slog.WarnContext(ctx, "an agent's availability was not announced", "agentId", agentID, "error", err)
+		return
+	}
+	s.publish(ctx, events.TypeAgentAvailability, profile, p)
 }
 
 // DeviceSignal is what the switch just said about a phone.
@@ -669,14 +647,14 @@ const (
 // which is exactly why UNREACHABLE is not UNREGISTERED. A phone that has just
 // registered is taken to be reachable until a ping says otherwise — the
 // alternative is starting every phone off as broken.
-func (d DeviceSignal) state() (isRegistered, isInService bool) {
+func (d DeviceSignal) state() Device {
 	switch d {
 	case SignalRegistered, SignalReachable:
-		return true, true
+		return Device{IsRegistered: true, IsInService: true}
 	case SignalUnreachable:
-		return true, false
+		return Device{IsRegistered: true}
 	default:
-		return false, false
+		return Device{}
 	}
 }
 
@@ -693,16 +671,11 @@ func (d DeviceSignal) eventType() events.Type {
 	}
 }
 
-// ObserveDevice records what the switch reports about a phone.
-//
-// A registered phone that stops answering keepalives is the agent-side failure
-// that matters most: a crashed browser tab looks exactly like a working one,
-// so an agent can sit in ready while every call to them fails.
 // NoteDevice records what the switch says about a phone without telling the
 // switch anything back.
 //
-// For the pass that runs before presence is mirrored on connect. Presence is
-// restored from the database with the phones unknown, and unknown reads as
+// For the pass that runs before presence is mirrored on connect. A phone not
+// yet heard of, or that registered while the link was down, reads as
 // unreachable, so an agent who is perfectly fine computes as On Break — and
 // mirroring that is not merely wrong for a moment. Measured on 2026-08-23: the
 // queue had already begun offering a caller to that agent, the mirror set them
@@ -712,46 +685,81 @@ func (d DeviceSignal) eventType() events.Type {
 //
 // So the phones are learned first and quietly, and the mirror that follows
 // carries the truth the first time.
-func (s *Service) NoteDevice(extensionNumber string, isRegistered, isInService bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.devices[extensionNumber] = deviceState{isRegistered: isRegistered, isInService: isInService}
-	for _, p := range s.live {
-		if p.ExtensionNumber == extensionNumber && !p.IsLoggedOut() {
-			p.IsRegistered, p.IsDeviceInService = isRegistered, isInService
-			return
-		}
+func (s *Service) NoteDevice(ctx context.Context, extensionNumber string, isRegistered, isInService bool) error {
+	return s.store.SaveDevice(ctx, extensionNumber, Device{IsRegistered: isRegistered, IsInService: isInService})
+}
+
+// BeginPhoneSweep opens the reading of a switch's registrations: the moment, on
+// the database's clock, that NoteMissingPhones compares observations with. It
+// is taken before the switch is asked.
+func (s *Service) BeginPhoneSweep(ctx context.Context) (time.Time, error) {
+	return s.store.Now(ctx)
+}
+
+// NoteMissingPhones records, as quietly as NoteDevice, that the phones the
+// switch did not list are not registered, and returns the ones that were.
+// Stored observations outlive this process, so without it a phone that went
+// away unheard would stay registered for ever.
+//
+// A phone observed since the sweep began is left alone: another switch may have
+// taken its REGISTER after this one was asked. The switches are assumed to
+// share one registration table, as several instances require; listed is then
+// every phone there is.
+func (s *Service) NoteMissingPhones(ctx context.Context, since time.Time, listed []string) ([]string, error) {
+	return s.store.MarkUnlistedDevices(ctx, since, listed)
+}
+
+// AnnounceMissingPhone tells the stream about a phone NoteMissingPhones marked.
+// It observes nothing: the phone may have registered again since, on any
+// switch, and then there is nothing to say.
+func (s *Service) AnnounceMissingPhone(ctx context.Context, extensionNumber string) {
+	dev, _, err := s.store.LoadDevice(ctx, extensionNumber)
+	if err != nil {
+		slog.WarnContext(ctx, "a phone that is gone was not announced", "extension", extensionNumber, "error", err)
+		return
+	}
+	if dev.IsRegistered {
+		return
+	}
+	if profile, p, ok := s.boundAgent(ctx, extensionNumber); ok {
+		s.announceDevice(ctx, extensionNumber, SignalUnregistered, profile, p)
 	}
 }
 
+// ObserveDevice records what the switch reports about a phone.
+//
+// A registered phone that stops answering keepalives is the agent-side failure
+// that matters most: a crashed browser tab looks exactly like a working one,
+// so an agent can sit in ready while every call to them fails.
 func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, signal DeviceSignal) {
-	isRegistered, isInService := signal.state()
-	dev := deviceState{isRegistered: isRegistered, isInService: isInService}
-
-	s.mu.Lock()
-	s.devices[extensionNumber] = dev
-
-	var (
-		agentID  uuid.UUID
-		snapshot Presence
-		found    bool
-	)
-	for id, p := range s.live {
-		if p.ExtensionNumber == extensionNumber && !p.IsLoggedOut() {
-			p.IsRegistered = isRegistered
-			p.IsDeviceInService = isInService
-			agentID, snapshot, found = id, *p, true
-			break
-		}
+	if extensionNumber == "" {
+		return
 	}
-	s.mu.Unlock()
-
+	bounded, cancel := context.WithTimeout(ctx, switchPathTimeout)
+	defer cancel()
+	if err := s.store.SaveDevice(bounded, extensionNumber, signal.state()); err != nil {
+		slog.ErrorContext(ctx, "a phone's state was not recorded",
+			"extension", extensionNumber, "signal", signal, "error", err)
+		return
+	}
+	agentID, found, err := s.store.AgentSignedInAt(bounded, extensionNumber)
+	if err != nil {
+		slog.ErrorContext(ctx, "who is at a phone that changed could not be read",
+			"extension", extensionNumber, "signal", signal, "error", err)
+		return
+	}
 	if !found {
-		s.announceToSignedOutAgent(ctx, extensionNumber, signal, dev)
+		s.announceToSignedOutAgent(ctx, extensionNumber, signal)
 		return
 	}
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
+		return
+	}
+	p, err := s.Presence(ctx, agentID)
+	if err != nil {
+		slog.ErrorContext(ctx, "a phone's change was not acted on: the agent's presence could not be read",
+			"extension", extensionNumber, "agentId", agentID, "signal", signal, "error", err)
 		return
 	}
 
@@ -759,7 +767,7 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 	// mod_callcenter still believes it can ring: the queue keeps choosing that
 	// agent, every call rings out to timeout, and the wallboard shows somebody
 	// online who never answers.
-	s.mirrorStatus(profile, snapshot)
+	s.mirrorStatus(profile, p)
 
 	// The event is the signal. It used to be derived from the resulting pair
 	// of booleans instead, which cannot tell the axes apart: a phone that
@@ -772,9 +780,7 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 	//
 	// The payload carries the signal's own state, so a DEVICE_REGISTERED can
 	// never say the phone is not registered, whatever arrives next.
-	if s.claimAnnouncement(extensionNumber, dev) {
-		s.publish(ctx, signal.eventType(), profile, snapshot, dev)
-	}
+	s.announceDevice(ctx, extensionNumber, signal, profile, p)
 
 	// Cause, then consequence. The phone going away is what the switch said;
 	// the agent leaving READY is what this service did about it, and the two
@@ -794,7 +800,7 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 // REACHABLE for one already reachable, claims nothing. The caller publishes
 // right after a true answer and nowhere else, which is what keeps the baseline
 // to what was actually published.
-func (s *Service) claimAnnouncement(extensionNumber string, dev deviceState) bool {
+func (s *Service) claimAnnouncement(extensionNumber string, dev Device) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if last, ok := s.announced[extensionNumber]; ok && last == dev {
@@ -802,6 +808,17 @@ func (s *Service) claimAnnouncement(extensionNumber string, dev deviceState) boo
 	}
 	s.announced[extensionNumber] = dev
 	return true
+}
+
+// announceDevice publishes a phone's signal unless the stream was already told
+// the state it amounts to. The payload states the signal's own state.
+func (s *Service) announceDevice(ctx context.Context, extensionNumber string, signal DeviceSignal, profile Profile, p Presence) {
+	dev := signal.state()
+	if !s.claimAnnouncement(extensionNumber, dev) {
+		return
+	}
+	p.IsRegistered, p.IsDeviceInService = dev.IsRegistered, dev.IsInService
+	s.publish(ctx, signal.eventType(), profile, p)
 }
 
 // announceToSignedOutAgent tells the agent bound to an extension that their
@@ -812,31 +829,30 @@ func (s *Service) claimAnnouncement(extensionNumber string, dev deviceState) boo
 // out, so there is no routing to withdraw or restore, nothing for the switch
 // mirror to say, and no presence to change. An extension bound to nobody
 // reaches no agent and keeps no baseline.
-func (s *Service) announceToSignedOutAgent(ctx context.Context, extensionNumber string, signal DeviceSignal, dev deviceState) {
-	if extensionNumber == "" {
-		return
-	}
-	agentID, ok, err := s.store.AgentBoundTo(ctx, extensionNumber)
-	if err != nil || !ok {
-		return
-	}
-	profile, err := s.store.AgentProfile(ctx, agentID)
-	if err != nil {
-		return
-	}
-
-	s.mu.Lock()
-	p := *s.presenceLocked(agentID)
-	s.mu.Unlock()
+func (s *Service) announceToSignedOutAgent(ctx context.Context, extensionNumber string, signal DeviceSignal) {
+	profile, p, ok := s.boundAgent(ctx, extensionNumber)
 	// Signed in, and so not through this path: either at this very extension,
 	// racing the lookup above (their sign-in carries the device state itself),
 	// or somewhere else, which the restore at startup no longer permits.
-	if !p.IsLoggedOut() {
+	if !ok || !p.IsLoggedOut() {
 		return
 	}
-	if s.claimAnnouncement(extensionNumber, dev) {
-		s.publish(ctx, signal.eventType(), profile, p, dev)
+	s.announceDevice(ctx, extensionNumber, signal, profile, p)
+}
+
+// boundAgent is the agent the configuration binds an extension to, with their
+// presence; ok is false for an extension bound to nobody.
+func (s *Service) boundAgent(ctx context.Context, extensionNumber string) (Profile, Presence, bool) {
+	agentID, ok, err := s.store.AgentBoundTo(ctx, extensionNumber)
+	if err != nil || !ok {
+		return Profile{}, Presence{}, false
 	}
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if err != nil {
+		return Profile{}, Presence{}, false
+	}
+	p, err := s.Presence(ctx, agentID)
+	return profile, p, err == nil
 }
 
 // releaseForLostDevice takes a READY agent out of routing because the switch
@@ -854,9 +870,12 @@ func (s *Service) announceToSignedOutAgent(ctx context.Context, extensionNumber 
 // An agent on a call is READY and is released like any other: the leg is the
 // call actor's to finish, and the wrap-up that follows opens from wherever
 // presence stands.
+//
+// Both facts are read inside the change, so the agent is released once however
+// many instances see the loss, and not at all once the phone is back.
 func (s *Service) releaseForLostDevice(ctx context.Context, agentID uuid.UUID) {
-	_, err := s.change(ctx, agentID, events.TypeAgentNotReady, func(p *Presence) error {
-		if p.CurrentState() != StateReady {
+	_, err := s.change(ctx, agentID, func(p *Presence) error {
+		if p.CurrentState() != StateReady || p.IsRegistered {
 			return errPresenceUnchanged
 		}
 		return p.NotReady(ReasonDeviceLost, s.now())
@@ -890,11 +909,10 @@ func (s *Service) releaseForLostDevice(ctx context.Context, agentID uuid.UUID) {
 // nothing.
 //
 // READY is entered through the same FSM method any other return uses, so the
-// registration gate still applies; the caller has already recorded the
-// registration on the presence by the time this runs, which is why the gate
-// passes.
+// registration gate still applies; the caller has already stored the
+// registration by the time this runs, which is why the gate passes.
 func (s *Service) restoreForReturnedDevice(ctx context.Context, agentID uuid.UUID) {
-	_, err := s.change(ctx, agentID, events.TypeAgentReady, func(p *Presence) error {
+	_, err := s.change(ctx, agentID, func(p *Presence) error {
 		if p.CurrentState() != StateNotReady || p.Reason != ReasonDeviceLost {
 			return errPresenceUnchanged
 		}
@@ -909,16 +927,30 @@ func (s *Service) restoreForReturnedDevice(ctx context.Context, agentID uuid.UUI
 }
 
 // errPresenceUnchanged aborts a change that turned out to have nothing to
-// change. It never leaves this package: change() reports it before persisting,
-// so no row is written and no event is published — a state event means a state
-// changed.
+// change. It never leaves this package: it aborts the change before a row is
+// written or an event published — a state event means a state changed.
 var errPresenceUnchanged = errors.New("presence already stands where this would put it")
 
-// Presence returns an agent's live presence.
-func (s *Service) Presence(agentID uuid.UUID) Presence {
+// Presence returns an agent's presence as stored, with the call this instance
+// carries for them, if any.
+func (s *Service) Presence(ctx context.Context, agentID uuid.UUID) (Presence, error) {
+	p, err := s.store.LoadPresence(ctx, agentID)
+	if err != nil {
+		return Presence{}, err
+	}
+	return s.withCall(agentID, p), nil
+}
+
+// withCall adds the call this instance carries for an agent to their presence.
+func (s *Service) withCall(agentID uuid.UUID, p Presence) Presence {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return *s.presenceLocked(agentID)
+	callID, onCall := s.onCall[agentID]
+	p.IsOnCall, p.CurrentCallID = onCall, nil
+	if callID != uuid.Nil {
+		p.CurrentCallID = &callID
+	}
+	return p
 }
 
 // CreateAgent gives a user an agent identity: a callcenter name the switch
@@ -956,8 +988,14 @@ func (s *Service) UpdateAgent(ctx context.Context, cfg AgentConfig) (AgentConfig
 	}
 	rebinds := !sameExtension(before.ExtensionID, cfg.DefaultExtensionID)
 	renames := before.CallcenterName != cfg.CallcenterName
-	if (rebinds || renames) && !s.Presence(cfg.AgentID).IsLoggedOut() {
-		return AgentConfig{}, fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
+	if rebinds || renames {
+		p, err := s.store.LoadPresence(ctx, cfg.AgentID)
+		if err != nil {
+			return AgentConfig{}, err
+		}
+		if !p.IsLoggedOut() {
+			return AgentConfig{}, fmt.Errorf("%w; sign the agent out first before changing the extension or name", ErrAgentSignedIn)
+		}
 	}
 	out, err := s.store.UpdateAgent(ctx, cfg)
 	if err != nil {
@@ -997,13 +1035,19 @@ func sameExtension(a, b *uuid.UUID) bool {
 // gone, the switch loses the agent's tiers and then the agent itself; a switch
 // that is down or refuses is logged once and left to the next reconnect.
 func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
-	refusal := fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	if err := s.beginAgentWrite(agentID, refusal); err != nil {
+	if err := s.beginAgentTransition(agentID); err != nil {
 		return err
 	}
 	defer s.endAgentWrite(agentID)
+	p, err := s.store.LoadPresence(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if !p.IsLoggedOut() {
+		return fmt.Errorf("%w; sign the agent out first, then delete", ErrAgentSignedIn)
+	}
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
 		return err
@@ -1012,39 +1056,20 @@ func (s *Service) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 		return err
 	}
 	s.mu.Lock()
-	delete(s.live, agentID)
-	delete(s.lastWrapUpCall, agentID)
+	delete(s.onCall, agentID)
 	s.mu.Unlock()
 	s.removeAgentFromSwitch(ctx, profile.CallcenterName)
 	return nil
 }
 
-// beginAgentTransition marks the agent as being changed without requiring it
-// to be signed out, for the update path that only decides that after reading
-// the profile inside the section.
+// beginAgentTransition marks the agent as being changed. A delete or an update
+// reads whether they are signed out only after taking the marker, so a sign-in
+// served by this process cannot land between that read and the write.
 func (s *Service) beginAgentTransition(agentID uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, busy := s.transitioning[agentID]; busy {
 		return ErrAgentChanging
-	}
-	s.transitioning[agentID] = struct{}{}
-	return nil
-}
-
-// beginAgentWrite checks that the agent is signed out and marks the presence
-// as transitioning in one critical section, so a Login cannot land between
-// the check and the store write. It returns refusal when the caller's rule
-// requires a signed-out agent.
-func (s *Service) beginAgentWrite(agentID uuid.UUID, refusal error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, busy := s.transitioning[agentID]; busy {
-		return ErrAgentChanging
-	}
-	p := s.presenceLocked(agentID)
-	if !p.IsLoggedOut() {
-		return refusal
 	}
 	s.transitioning[agentID] = struct{}{}
 	return nil
@@ -1130,9 +1155,10 @@ func (s *Service) mirrorConfig(ctx context.Context, agentID uuid.UUID) {
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	p := *s.presenceLocked(agentID)
-	s.mu.Unlock()
+	p, err := s.store.LoadPresence(ctx, agentID)
+	if err != nil {
+		return
+	}
 	if p.ExtensionNumber == "" {
 		p.ExtensionNumber = profile.ExtensionNumber
 	}
@@ -1141,101 +1167,60 @@ func (s *Service) mirrorConfig(ctx context.Context, agentID uuid.UUID) {
 
 // Roster returns every agent with presence and derived availability resolved.
 //
-// Live presence is authoritative between writes, like every other read: a
-// transition applies in memory before it persists, so copying a stored row
-// back over memory would undo a sign-in or a READY still being written. The
-// row therefore supplies only agents whose presence memory has no state for,
-// and the read never inserts into memory: a roster overlapping a delete must
-// not resurrect the deleted agent.
+// Everything comes from the database, so every instance shows the same floor;
+// only the call an agent is on is this instance's to add.
 func (s *Service) Roster(ctx context.Context) ([]RosterEntry, error) {
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for i := range rows {
 		row := &rows[i]
-		// presenceLocked creates a zero-value placeholder on reads, so an
-		// entry being present does not mean memory knows the agent's state.
-		live, inMemory := s.live[row.AgentID]
-		var p Presence
-		if inMemory && live.State != "" {
-			p = *live
-			row.State = p.State
-			row.Reason = p.Reason
-			row.Extension = p.ExtensionNumber
-			row.EnteredAt = p.EnteredAt
-			row.WrapUpCallID = p.WrapUpCallID
-		} else {
-			p = Presence{
-				State: row.State, Reason: row.Reason,
-				ExtensionNumber: row.Extension, EnteredAt: row.EnteredAt,
-				WrapUpCallID: row.WrapUpCallID,
-			}
-			if inMemory {
-				// A placeholder may still carry observed call facts.
-				p.IsOnCall, p.CurrentCallID = live.IsOnCall, live.CurrentCallID
-			}
-		}
-		if dev, ok := s.devices[p.ExtensionNumber]; ok {
-			p.IsRegistered, p.IsDeviceInService = dev.isRegistered, dev.isInService
-		}
+		p := s.withCall(row.AgentID, Presence{
+			State: row.State, Reason: row.Reason,
+			IsRegistered: row.IsRegistered, IsDeviceInService: row.IsDeviceInService,
+		})
 		row.Availability = p.Availability()
-		row.IsOnCall = p.IsOnCall
-		if p.IsOnCall && p.CurrentCallID != nil {
-			id := *p.CurrentCallID
-			row.CurrentCallID = &id
-		}
-		// The phone is the one bound to the agent, signed in or not: the row
-		// answers the same question as every other surface, and the stream
-		// tells a supervisor about a signed-out agent's phone too.
-		row.IsRegistered = s.devices[row.DefaultExtensionNumber].isRegistered
+		row.IsOnCall, row.CurrentCallID = p.IsOnCall, p.CurrentCallID
 	}
 	return rows, nil
 }
 
-// Restore loads persisted presence at startup so a restart does not sign
-// everyone out.
+// Restore reads who is where at startup. Presence itself stays in the database;
+// what it does there is end a presence that has no meaning any more, one at an
+// extension that is not the agent's own, from before sign-in was tied to the
+// binding. No event is published, as no stream is connected yet.
 func (s *Service) Restore(ctx context.Context) error {
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrStorage, err)
 	}
-
-	type demoted struct {
-		agentID uuid.UUID
-		p       Presence
-	}
-	var signedOut []demoted
-
-	s.mu.Lock()
 	for _, row := range rows {
-		p := s.presenceLocked(row.AgentID)
-		p.State, p.Reason, p.ExtensionNumber, p.EnteredAt = row.State, row.Reason, row.Extension, row.EnteredAt
-		if row.WrapUpCallID != nil {
-			id := *row.WrapUpCallID
-			p.WrapUpCallID = &id
-		}
-		// Signed in before sign-in was tied to the binding, at a phone that is
-		// not the agent's own. That presence has no meaning any more, so it is
-		// ended rather than carried: no event, as no stream is connected yet.
-		if !p.IsLoggedOut() && p.ExtensionNumber != row.DefaultExtensionNumber {
-			_ = p.Logout(s.now())
-			signedOut = append(signedOut, demoted{row.AgentID, *p})
+		if row.State == StateLoggedOut {
 			continue
 		}
-		s.applyDeviceLocked(p)
-	}
-	s.mu.Unlock()
-
-	for _, d := range signedOut {
-		if err := s.persist(ctx, d.agentID, d.p); err != nil {
+		if row.Extension == row.DefaultExtensionNumber {
+			s.mu.Lock()
+			s.lastAtExtension[row.Extension] = row.AgentID
+			s.mu.Unlock()
+			continue
+		}
+		// Another instance may be serving this agent: only the presence that
+		// was read is ended, not what they have moved on to since.
+		p, err := s.changeStored(ctx, row.AgentID, "", func(p *Presence) error {
+			if p.ExtensionNumber != row.Extension {
+				return errPresenceUnchanged
+			}
+			return p.Logout(s.now())
+		})
+		if errors.Is(err, errPresenceUnchanged) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if profile, err := s.store.AgentProfile(ctx, d.agentID); err == nil {
-			s.mirrorStatus(profile, d.p)
+		if profile, err := s.store.AgentProfile(ctx, row.AgentID); err == nil {
+			s.mirrorStatus(profile, p)
 		}
 	}
 	return nil
@@ -1244,29 +1229,30 @@ func (s *Service) Restore(ctx context.Context) error {
 // SyncSwitch rebuilds the switch's view of every signed-in agent. It runs on
 // each reconnect, because the switch forgets agents when it restarts and we
 // are the source of truth.
+//
+// Each agent's presence is read right before it is mirrored: another instance
+// may change one while this works through the list, and the call-centre
+// database the mirror reaches is shared.
 func (s *Service) SyncSwitch(ctx context.Context) {
-	s.mu.Lock()
-	type pending struct {
-		agentID uuid.UUID
-		p       Presence
+	ids, err := s.store.SignedInAgents(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "agent presence not mirrored to the switch", "error", err)
 	}
-	work := make([]pending, 0, len(s.live))
-	for id, p := range s.live {
-		if !p.IsLoggedOut() {
-			work = append(work, pending{agentID: id, p: *p})
-		}
-	}
-	s.mu.Unlock()
-
-	for _, w := range work {
-		profile, err := s.store.AgentProfile(ctx, w.agentID)
+	mirrored := 0
+	for _, id := range ids {
+		profile, err := s.store.AgentProfile(ctx, id)
 		if err != nil {
 			continue
 		}
-		s.mirrorRegistration(profile, w.p)
+		p, err := s.store.LoadPresence(ctx, id)
+		if err != nil || p.IsLoggedOut() {
+			continue
+		}
+		s.mirrorRegistration(profile, p)
+		mirrored++
 	}
 	s.removeAgentsOnlyOnSwitch(ctx)
-	slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", len(work))
+	slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", mirrored)
 }
 
 // removeAgentsOnlyOnSwitch deletes agents the switch holds and the database
@@ -1320,9 +1306,9 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 
 // ReleaseAgentsWithoutPhones reconciles READY against registration.
 //
-// A restart restores presence from the database, where READY survives the
-// process; the phones do not, and are learned back from the switch in the
-// quiet pass that runs before this. An agent who was READY when the process
+// READY is stored and survives the process; what happened to the phones
+// meanwhile is learned back from the switch in the quiet pass that runs before
+// this. An agent who was READY when the process
 // stopped and whose browser closed in the meantime would otherwise come back
 // READY at a phone that is not there — the same untruth a live registration
 // loss produces, arrived at by a different route.
@@ -1338,61 +1324,62 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 // which is safe to run either way; this is the part a caller skips when it
 // could not ask.
 func (s *Service) ReleaseAgentsWithoutPhones(ctx context.Context) {
-	s.mu.Lock()
-	lost := make([]uuid.UUID, 0, len(s.live))
-	for id, p := range s.live {
-		if !p.IsLoggedOut() && p.CurrentState() == StateReady && !p.IsRegistered {
-			lost = append(lost, id)
+	rows, err := s.store.Roster(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "agents without phones were not looked for", "error", err)
+		return
+	}
+	for _, row := range rows {
+		if row.State == StateReady && !row.IsRegistered {
+			s.releaseForLostDevice(ctx, row.AgentID)
 		}
 	}
-	s.mu.Unlock()
-
-	for _, id := range lost {
-		s.releaseForLostDevice(ctx, id)
-	}
 }
 
-// change applies a presence transition, persists it, mirrors it and publishes.
-func (s *Service) change(ctx context.Context, agentID uuid.UUID, eventType events.Type, apply func(*Presence) error) (Presence, error) {
+// change applies a presence transition to the stored presence, then mirrors it
+// and then publishes it. The mirror never runs before the commit: the switch
+// echoes its own status change, and what the echo means is read from the
+// stored presence (see RingNoAnswer).
+func (s *Service) change(ctx context.Context, agentID uuid.UUID, apply func(*Presence) error) (Presence, error) {
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
-		return Presence{}, fmt.Errorf("%w: %w", ErrUnknownAgent, err)
+		return Presence{}, agentProfileError(err)
 	}
-
-	s.mu.Lock()
-	p := s.presenceLocked(agentID)
-	before := *p
-	if err := apply(p); err != nil {
-		s.mu.Unlock()
-		return before, err
+	p, err := s.changeStored(ctx, agentID, "", apply)
+	if err != nil {
+		return p, err
 	}
-	snapshot := *p
-	dev := s.devices[profile.ExtensionNumber]
-	s.mu.Unlock()
-
-	if err := s.persist(ctx, agentID, snapshot); err != nil {
-		// Roll back rather than report a state we could not record.
-		s.mu.Lock()
-		*s.presenceLocked(agentID) = before
-		s.mu.Unlock()
-		return before, err
+	s.mirrorStatus(profile, p)
+	eventType := events.TypeAgentNotReady
+	switch p.CurrentState() {
+	case StateReady:
+		eventType = events.TypeAgentReady
+	case StateLoggedOut:
+		eventType = events.TypeAgentLoggedOut
 	}
-
-	s.mirrorStatus(profile, snapshot)
-	s.publish(ctx, eventType, profile, snapshot, dev)
-	return snapshot, nil
+	s.publish(ctx, eventType, profile, p)
+	return p, nil
 }
 
-func (s *Service) persist(ctx context.Context, agentID uuid.UUID, p Presence) error {
-	if err := s.store.SavePresence(ctx, agentID, p); err != nil {
-		return fmt.Errorf("%w: %w", ErrStorage, err)
+// changeStored writes one transition, decided against the stored presence, and
+// tells nobody.
+func (s *Service) changeStored(ctx context.Context, agentID uuid.UUID, signInAt string, apply func(*Presence) error) (Presence, error) {
+	var before Presence
+	p, err := s.store.ChangePresence(ctx, agentID, signInAt, func(p *Presence) error {
+		before = *p
+		return apply(p)
+	})
+	if err != nil {
+		return s.withCall(agentID, p), err
 	}
-	if err := s.store.LogStateChange(ctx, agentID, p); err != nil {
-		// History is for reporting: losing a row must not fail the agent's
-		// request.
-		slog.WarnContext(ctx, "agent state history not recorded", "agentId", agentID, "error", err)
+	s.mu.Lock()
+	if p.IsLoggedOut() {
+		delete(s.lastAtExtension, before.ExtensionNumber)
+	} else {
+		s.lastAtExtension[p.ExtensionNumber] = agentID
 	}
-	return nil
+	s.mu.Unlock()
+	return s.withCall(agentID, p), nil
 }
 
 // Routing guards, applied to every agent the switch is told about.
@@ -1506,13 +1493,8 @@ func (s *Service) mirrorStatus(profile Profile, p Presence) {
 	}
 }
 
-// publish tells the agent's stream where they stand. dev is the device table's
-// entry for the agent's bound extension, read by the caller in the same
-// critical section as the presence snapshot: the phone is a fact about the
-// extension, not about the sign-in, so the payload cannot take it from the
-// presence copy (stale while signed out), and reading the table here, after
-// the lock was released, would let a later signal leak into an earlier event.
-func (s *Service) publish(ctx context.Context, t events.Type, profile Profile, p Presence, dev deviceState) {
+// publish tells the agent's stream where they stand.
+func (s *Service) publish(ctx context.Context, t events.Type, profile Profile, p Presence) {
 	if s.pub == nil {
 		return
 	}
@@ -1528,9 +1510,9 @@ func (s *Service) publish(ctx context.Context, t events.Type, profile Profile, p
 		"isDeviceRegistered": false,
 		"deviceAccount":      nil,
 	}
-	// Never true with a null account: both come from the same entry, and an
-	// agent with no binding has no phone to name.
-	if dev.isRegistered && profile.ExtensionNumber != "" {
+	// Never true with a null account: an agent with no binding has no phone to
+	// name.
+	if p.IsRegistered && profile.ExtensionNumber != "" {
 		payload["isDeviceRegistered"] = true
 		payload["deviceAccount"] = profile.ExtensionNumber
 	}
@@ -1550,42 +1532,11 @@ func (s *Service) publish(ctx context.Context, t events.Type, profile Profile, p
 	}, events.Scope{AgentIDs: []uuid.UUID{agentID}})
 }
 
-// applyDeviceLocked copies what the switch has told us about an agent's phone
-// onto their presence. The caller must hold the mutex.
-func (s *Service) applyDeviceLocked(p *Presence) {
-	dev, known := s.devices[p.ExtensionNumber]
-	if !known {
-		return
-	}
-	p.IsRegistered, p.IsDeviceInService = dev.isRegistered, dev.isInService
-}
-
-// presenceLocked returns the mutable presence for an agent, creating it on
-// first use. The caller must hold the mutex.
-func (s *Service) presenceLocked(agentID uuid.UUID) *Presence {
-	p, ok := s.live[agentID]
-	if !ok {
-		p = &Presence{}
-		s.live[agentID] = p
-	}
-	return p
-}
-
-// extensionHolderLocked reports which agent currently occupies an extension.
-func (s *Service) extensionHolderLocked(extensionNumber string) (uuid.UUID, bool) {
-	for id, p := range s.live {
-		if p.ExtensionNumber == extensionNumber && !p.IsLoggedOut() {
-			return id, true
-		}
-	}
-	return uuid.Nil, false
-}
-
 // DeviceAtExtension reports what the switch last said about a phone, whether
 // or not anybody is signed in at it.
 //
 // Registration is a fact about the phone, not about the person: NoteDevice and
-// ObserveDevice record it for every endpoint the switch lists, and neither
+// ObserveDevice store it for every endpoint the switch lists, and neither
 // asks whether an agent is logged in there. That is what makes it the right
 // question for a call placed by a system on behalf of an agent who never
 // signed into this application — presence would answer "nobody", and the phone
@@ -1594,19 +1545,42 @@ func (s *Service) extensionHolderLocked(extensionNumber string) (uuid.UUID, bool
 // isKnown separates "the switch says this phone is not registered" from "we
 // have never heard about this extension"; a caller that conflates them
 // refuses every call made before the first registration sweep.
-func (s *Service) DeviceAtExtension(extensionNumber string) (isRegistered, isInService, isKnown bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := s.devices[extensionNumber]
-	return d.isRegistered, d.isInService, ok
+func (s *Service) DeviceAtExtension(ctx context.Context, extensionNumber string) (isRegistered, isInService, isKnown bool, err error) {
+	d, ok, err := s.store.LoadDevice(ctx, extensionNumber)
+	return d.IsRegistered, d.IsInService, ok, err
 }
 
 // AgentAtExtension reports which agent is signed in at an extension, so a leg
 // being delivered there can be attributed to them.
-func (s *Service) AgentAtExtension(extensionNumber string) (uuid.UUID, bool) {
+//
+// It is asked on the goroutine that consumes switch events, so it must neither
+// wait for the database for long nor lose the agent to a database that is
+// away: when the query fails, the answer is the last one this instance had.
+func (s *Service) AgentAtExtension(ctx context.Context, extensionNumber string) (uuid.UUID, bool) {
+	return s.lookUp(ctx, "extension", extensionNumber, s.store.AgentSignedInAt, s.lastAtExtension)
+}
+
+// lookUp answers a question about an agent from the database, and from the last
+// answer when the database fails to.
+func (s *Service) lookUp(ctx context.Context, what, key string,
+	ask func(context.Context, string) (uuid.UUID, bool, error), last map[string]uuid.UUID) (uuid.UUID, bool) {
+	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
+	defer cancel()
+	agentID, ok, err := ask(ctx, key)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.extensionHolderLocked(extensionNumber)
+	switch {
+	case err != nil:
+		agentID, ok = last[key]
+		slog.ErrorContext(ctx, "agent lookup failed; answering with the last known agent",
+			what, key, "agentId", agentID, "isKnown", ok, "error", err)
+	case ok:
+		last[key] = agentID
+	default:
+		delete(last, key)
+	}
+	return agentID, ok
 }
 
 // CallcenterNameFor is the switch's own name for an agent, empty when there is
@@ -1641,20 +1615,8 @@ func (s *Service) BoundExtensionFor(ctx context.Context, agentID uuid.UUID) stri
 	return profile.ExtensionNumber
 }
 
-// AgentByCallcenterName resolves the switch's own name for an agent.
-func (s *Service) AgentByCallcenterName(name string) (uuid.UUID, bool) {
-	s.mu.Lock()
-	ids := make([]uuid.UUID, 0, len(s.live))
-	for id := range s.live {
-		ids = append(ids, id)
-	}
-	s.mu.Unlock()
-
-	ctx := context.Background()
-	for _, id := range ids {
-		if profile, err := s.store.AgentProfile(ctx, id); err == nil && profile.CallcenterName == name {
-			return id, true
-		}
-	}
-	return uuid.Nil, false
+// AgentByCallcenterName resolves the switch's own name for an agent. Asked on
+// the switch-event path like AgentAtExtension, and answered the same way.
+func (s *Service) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
+	return s.lookUp(ctx, "callcenterName", name, s.store.AgentNamed, s.lastNamed)
 }

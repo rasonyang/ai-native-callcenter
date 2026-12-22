@@ -352,8 +352,8 @@ func getMe(t *testing.T, s *Server, ac AuthContext) meAnswer {
 // for, at the extension bound to them.
 type registeredAgentPhone struct{ stubAgents }
 
-func (registeredAgentPhone) DeviceAtExtension(extension string) (bool, bool, bool) {
-	return extension == "1001", extension == "1001", extension == "1001"
+func (registeredAgentPhone) DeviceAtExtension(_ context.Context, extension string) (bool, bool, bool, error) {
+	return extension == "1001", extension == "1001", extension == "1001", nil
 }
 func (registeredAgentPhone) BoundExtensionFor(context.Context, uuid.UUID) string {
 	return "1001"
@@ -368,13 +368,15 @@ type phoneBook struct {
 	registered map[string]bool
 }
 
-func (b *phoneBook) Presence(uuid.UUID) agents.Presence { return b.presence }
+func (b *phoneBook) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return b.presence, nil
+}
 func (b *phoneBook) BoundExtensionFor(context.Context, uuid.UUID) string {
 	return "1001"
 }
-func (b *phoneBook) DeviceAtExtension(extension string) (bool, bool, bool) {
+func (b *phoneBook) DeviceAtExtension(_ context.Context, extension string) (bool, bool, bool, error) {
 	r, known := b.registered[extension]
-	return r, r, known
+	return r, r, known, nil
 }
 
 // The phone is on the desk whether or not the agent has signed into presence.

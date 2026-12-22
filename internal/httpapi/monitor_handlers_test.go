@@ -38,7 +38,9 @@ type deskedSupervisor struct {
 	bound string
 }
 
-func (deskedSupervisor) Presence(uuid.UUID) agents.Presence { return agents.Presence{} }
+func (deskedSupervisor) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
 
 func (d deskedSupervisor) BoundExtensionFor(context.Context, uuid.UUID) string { return d.bound }
 

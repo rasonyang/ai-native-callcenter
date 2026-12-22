@@ -23,14 +23,16 @@ type contractAgentLookup struct {
 	agentID uuid.UUID
 }
 
-func (l contractAgentLookup) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (l contractAgentLookup) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	if ext == l.ext {
 		return l.agentID, true
 	}
 	return uuid.Nil, false
 }
 
-func (l contractAgentLookup) AgentByCallcenterName(string) (uuid.UUID, bool)        { return uuid.Nil, false }
+func (l contractAgentLookup) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 func (l contractAgentLookup) BenchForNoAnswer(context.Context, uuid.UUID)           {}
 func (l contractAgentLookup) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID) {}
 func (l contractAgentLookup) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {
@@ -54,11 +56,11 @@ type wrapUpStubAgents struct {
 	wrapUpCallID *uuid.UUID
 }
 
-func (a *wrapUpStubAgents) WrapUpCall(agentID uuid.UUID) (uuid.UUID, bool) {
+func (a *wrapUpStubAgents) WrapUpCall(_ context.Context, agentID uuid.UUID) (uuid.UUID, bool, error) {
 	if agentID == a.agentID && a.wrapUpCallID != nil {
-		return *a.wrapUpCallID, true
+		return *a.wrapUpCallID, true, nil
 	}
-	return uuid.Nil, false
+	return uuid.Nil, false, nil
 }
 
 func (a *wrapUpStubAgents) EndWrapUp(_ context.Context, agentID uuid.UUID) (agents.Presence, error) {

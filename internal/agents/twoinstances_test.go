@@ -707,3 +707,220 @@ func TestASwitchReconnectMirrorsTheStoredStatus(t *testing.T) {
 		t.Errorf("switch 2 was told %q, want the Available instance 1 wrote", got)
 	}
 }
+
+// Two agents are mirrored to switch 2 and instance 1 changes the second while
+// the first is being mirrored: the switch gets the change, not the list the
+// pass began with.
+func TestAChangeDuringASwitchSyncIsMirrored(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	ids := map[string]uuid.UUID{
+		"agent-wei": f.agent(t, "wei", "1001"),
+		"agent-ben": f.agent(t, "ben", "1002"),
+	}
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
+	f.one.svc.ObserveDevice(ctx, "1002", agents.SignalRegistered)
+	for _, id := range ids {
+		if _, err := f.one.svc.Login(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var changed string
+	f.two.sw.onStatus = func(name, _ string) {
+		if changed != "" {
+			return
+		}
+		changed = "agent-ben"
+		if name == changed {
+			changed = "agent-wei"
+		}
+		if _, err := f.one.svc.Ready(ctx, ids[changed]); err != nil {
+			t.Errorf("Ready() through instance 1: %v", err)
+		}
+	}
+	f.two.svc.SyncSwitch(ctx)
+	if got := f.two.sw.statusOf(changed); got != "Available" {
+		t.Errorf("switch 2 was told %q for %s, want the Available instance 1 wrote meanwhile", got, changed)
+	}
+}
+
+// The switch echoes the status it is given, and the echo is read against the
+// stored presence: what is mirrored is already committed.
+func TestAStatusIsStoredBeforeItIsMirrored(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
+
+	stored := func() (state string) {
+		if err := f.db.QueryRow(ctx, `SELECT state FROM agent_states WHERE agent_id = $1`, id).Scan(&state); err != nil {
+			t.Errorf("read the stored state: %v", err)
+		}
+		return state
+	}
+	var want agents.State
+	mirrored := 0
+	f.one.sw.onStatus = func(_, status string) {
+		mirrored++
+		if got := stored(); got != string(want) {
+			t.Errorf("the switch was told %q while the stored state was %s, want %s", status, got, want)
+		}
+	}
+	for _, step := range []struct {
+		change func(context.Context, uuid.UUID) (agents.Presence, error)
+		state  agents.State
+	}{
+		{f.one.svc.Login, agents.StateNotReady},
+		{f.one.svc.Ready, agents.StateReady},
+		{f.one.svc.Logout, agents.StateLoggedOut},
+	} {
+		want = step.state
+		if _, err := step.change(ctx, id); err != nil {
+			t.Fatalf("to %s: %v", step.state, err)
+		}
+	}
+	if mirrored < 3 {
+		t.Errorf("the switch was given %d statuses, want one per change", mirrored)
+	}
+}
+
+// refuse makes the database refuse every write of one table.
+func (f *floor) refuse(t *testing.T, table string) {
+	t.Helper()
+	f.exec(t, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+	           $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`)
+	f.exec(t, `CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON `+table+` FOR EACH ROW EXECUTE FUNCTION refuse()`)
+}
+
+func TestAChangeTheDatabaseRefusesLeavesEverythingAsItWas(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
+	if _, err := f.one.svc.Login(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	before, events := presence(t, f.one, id), len(f.one.pub.all())
+	f.one.sw.reset()
+	f.refuse(t, "agent_states")
+
+	if _, err := f.one.svc.Ready(ctx, id); !errors.Is(err, agents.ErrStorage) {
+		t.Errorf("Ready() error = %v, want ErrStorage", err)
+	}
+	if after := presence(t, f.one, id); after.CurrentState() != before.CurrentState() ||
+		after.Reason != before.Reason || !after.EnteredAt.Equal(before.EnteredAt) {
+		t.Errorf("presence = %+v, want it as it was, %+v", after, before)
+	}
+	if got := f.one.sw.statusOf("agent-wei"); got != "" {
+		t.Errorf("the switch was told %q", got)
+	}
+	if n := len(f.one.pub.all()); n != events {
+		t.Errorf("%d events published", n-events)
+	}
+	if n := f.count(t, `SELECT count(*) FROM agent_state_logs WHERE agent_id = $1`, id); n != 1 {
+		t.Errorf("%d history rows, want the sign-in's alone", n)
+	}
+}
+
+// History is for reporting: a row of it that cannot be written does not cost
+// the agent their change.
+func TestAChangeGoesThroughWithoutItsHistoryRow(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	f.refuse(t, "agent_state_logs")
+	if _, err := f.one.svc.Login(ctx, id); err != nil {
+		t.Errorf("Login() error = %v", err)
+	}
+	if p := presence(t, f.two, id); p.CurrentState() != agents.StateNotReady || p.ExtensionNumber != "1001" {
+		t.Errorf("instance 2 says %s at %q, want NOT_READY at 1001", p.CurrentState(), p.ExtensionNumber)
+	}
+}
+
+// A database that stops answering: a leg still rings the agent this instance
+// last knew at the phone, a queue's name for them still resolves, and the one
+// goroutine that consumes switch events goes on.
+func TestALegStillHasItsAgentWhileTheDatabaseIsAway(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	id := f.agent(t, "wei", "1001")
+	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered)
+	if _, err := f.one.svc.Login(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// Instance 2 knows the agent from its start alone.
+	if err := f.two.svc.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.two.svc.AgentByCallcenterName(ctx, "agent-wei"); !ok {
+		t.Fatal("setup: the name does not resolve")
+	}
+
+	// Every query on these tables waits until the test ends.
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE agents, agent_states, extension_devices IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, inst := range f.both() {
+		consumed := make(chan struct{})
+		go func() {
+			defer close(consumed)
+			newCall(t, inst).offer(t, "1001")
+			inst.svc.ObserveDevice(ctx, "1001", agents.SignalUnregistered)
+		}()
+		select {
+		case <-consumed:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s: the switch-event path stopped on the database", inst.name)
+		}
+		var rung []uuid.UUID
+		for _, e := range inst.pub.all() {
+			if e.ev.Type == events.TypePartyRinging {
+				rung = append(rung, e.scope.AgentIDs...)
+			}
+		}
+		if len(rung) != 1 || rung[0] != id {
+			t.Errorf("%s: PARTY_RINGING went to %v, want the agent last known at the phone", inst.name, rung)
+		}
+	}
+	if got, ok := f.two.svc.AgentByCallcenterName(ctx, "agent-wei"); !ok || got != id {
+		t.Errorf("AgentByCallcenterName() = %s, %v, want the last answer", got, ok)
+	}
+}
+
+// A restart of one instance while the other serves the floor: the agents who
+// moved on since its list was read are left alone.
+func TestARestartKeepsTheSignInsOfTheOtherInstance(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	kept, stray := f.agent(t, "wei", "1001"), f.agent(t, "ben", "1002")
+	for _, id := range []uuid.UUID{kept, stray} {
+		if _, err := f.two.svc.Login(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.exec(t, `UPDATE agent_states SET extension_number = '1009' WHERE agent_id = $1`, stray)
+	if err := f.one.svc.Restore(ctx); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	for _, inst := range f.both() {
+		if p := presence(t, inst, kept); p.CurrentState() != agents.StateNotReady || p.ExtensionNumber != "1001" {
+			t.Errorf("%s says %s at %q, want the sign-in kept", inst.name, p.CurrentState(), p.ExtensionNumber)
+		}
+		if p := presence(t, inst, stray); !p.IsLoggedOut() {
+			t.Errorf("%s says %s at %q, want LOGGED_OUT: that is not their phone", inst.name, p.CurrentState(), p.ExtensionNumber)
+		}
+	}
+}

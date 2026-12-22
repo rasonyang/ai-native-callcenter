@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/auth"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -82,4 +85,108 @@ func TestWrapUpIsServedForACallAnotherInstanceCarried(t *testing.T) {
 	if got := send(http.MethodPost, "/agent/wrap-up", nil); got.status != http.StatusConflict {
 		t.Errorf("POST /agent/wrap-up after the sign-out = %d, want 409: %.200s", got.status, got.body)
 	}
+}
+
+// expectStorageDown checks for the one answer to a database that cannot be
+// asked.
+func expectStorageDown(t *testing.T, what string, status int, body []byte) {
+	t.Helper()
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), string(CodeStorageDown)) {
+		t.Errorf("%s = %d %.200s, want 503 STORAGE_DOWN", what, status, body)
+	}
+}
+
+// Presence that cannot be read is not presence that says no: neither "signed
+// out" nor "no wrap-up" is an answer the server can give then. The tables of
+// presence are taken away from a real database; the accounts stay readable.
+func TestUnreadablePresenceIsStorageDown(t *testing.T) {
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		d.Agents = agents.NewService(st.Agents(), noSwitch{}, d.Hub)
+	})
+	send := func(method, path string) reply {
+		return f.do(call{method: method, path: path, cookie: f.agent.cookie})
+	}
+	if got := send(http.MethodPost, "/agent/login"); got.status != http.StatusOK {
+		t.Fatalf("sign-in: status %d: %.200s", got.status, got.body)
+	}
+
+	// First only the write fails.
+	f.exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+	        $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`)
+	f.exec(`CREATE TRIGGER refuse BEFORE UPDATE ON agent_states FOR EACH ROW EXECUTE FUNCTION refuse()`)
+	got := send(http.MethodPost, "/agent/logout")
+	expectStorageDown(t, "POST /agent/logout with the write refused", got.status, got.body)
+	got = send(http.MethodGet, "/agent/presence")
+	var p api.Presence
+	if err := json.Unmarshal(got.body, &p); err != nil || got.status != http.StatusOK || p.State != api.AgentStateNOTREADY {
+		t.Errorf("presence after the refused sign-out = %d %s (%v), want 200 NOT_READY", got.status, p.State, err)
+	}
+
+	f.exec(`ALTER TABLE extension_devices RENAME TO extension_devices_away`)
+	for _, op := range []struct{ method, path string }{
+		{http.MethodGet, "/agent/presence"},
+		{http.MethodGet, "/agent/wrap-up"},
+		{http.MethodPost, "/agent/wrap-up"},
+		{http.MethodPost, "/agent/ready"},
+		{http.MethodGet, "/auth/me"},
+	} {
+		got := send(op.method, op.path)
+		expectStorageDown(t, op.method+" "+op.path, got.status, got.body)
+	}
+}
+
+// awayPresence is a presence service whose database cannot be asked. Only the
+// phone of an agent may still be known, for the check that follows it.
+type awayPresence struct {
+	dialerPresence
+	isPresenceRead bool
+}
+
+func (a awayPresence) Presence(ctx context.Context, id uuid.UUID) (agents.Presence, error) {
+	if a.isPresenceRead {
+		return a.dialerPresence.Presence(ctx, id)
+	}
+	return agents.Presence{}, agents.ErrStorage
+}
+
+func (awayPresence) DeviceAtExtension(context.Context, string) (bool, bool, bool, error) {
+	return false, false, false, agents.ErrStorage
+}
+
+// Placing a call and listening in both start from somebody's phone, and one
+// that cannot be read is neither missing nor somebody else's.
+func TestACallAtAPhoneThatCannotBeReadIsStorageDown(t *testing.T) {
+	t.Parallel()
+	agentID := uuid.Must(uuid.NewV7())
+	for _, tc := range []struct {
+		name   string
+		agents awayPresence
+		body   string
+	}{
+		{"their own phone", awayPresence{}, `{"kind":"AGENT_OUTBOUND","to":"18600000000"}`},
+		{"a named phone, whose is unknown", awayPresence{}, `{"kind":"AGENT_OUTBOUND","to":"18600000000","extensionNumber":"1008"}`},
+		{"a named phone, its state unknown", awayPresence{isPresenceRead: true},
+			`{"kind":"AGENT_OUTBOUND","to":"18600000000","extensionNumber":"1008"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &Server{outbound: &recordingOutbound{}, agents: tc.agents}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(tc.body))
+			r = r.WithContext(contextWithIdentity(r.Context(),
+				auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAgent}, agentID))
+			w := httptest.NewRecorder()
+			srv.CreateCall(w, r)
+			expectStorageDown(t, "POST /calls", w.Code, w.Body.Bytes())
+		})
+	}
+	t.Run("listening in", func(t *testing.T) {
+		t.Parallel()
+		calls := &monitoringCalls{}
+		srv := &Server{calls: calls, agents: awayPresence{}, agentDir: dialerDirectory{}}
+		w := monitorAs(t, srv, uuid.Must(uuid.NewV7()), `{"mode":"WHISPER","agentId":"`+agentID.String()+`"}`)
+		expectStorageDown(t, "POST /calls/{callId}/monitor", w.Code, w.Body.Bytes())
+		if calls.mode != "" {
+			t.Errorf("the switch was asked to raise %q anyway", calls.extension)
+		}
+	})
 }
