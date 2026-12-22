@@ -5,6 +5,8 @@ package telephony
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +23,13 @@ const memberHeader = `queue|instance_id|uuid|session_uuid|cid_number|cid_name|sy
 // memberRow renders one member the way the switch does, so these tests read
 // the same shape the live parser was built against.
 func memberRow(queue, channelID, number string, joined time.Time, state string) string {
-	return fmt.Sprintf("%s|single_box|member-uuid|%s|%s|%s|%d|%d|0|0|0|0|0|agent-wei|single_box|%s|50",
-		queue, channelID, number, number, joined.Unix()-19, joined.Unix(), state)
+	return memberRowOn("single_box", queue, channelID, number, joined, state)
+}
+
+// memberRowOn is memberRow for a member held by the switch of one instance.
+func memberRowOn(instance, queue, channelID, number string, joined time.Time, state string) string {
+	return fmt.Sprintf("%s|%s|member-uuid|%s|%s|%s|%d|%d|0|0|0|0|0|agent-wei|single_box|%s|50",
+		queue, instance, channelID, number, number, joined.Unix()-19, joined.Unix(), state)
 }
 
 // switchHolding answers the member listing for whichever queues are given and
@@ -444,5 +451,208 @@ func TestAQueuedCallerAdoptedAfterARestartKeepsItsOutboundType(t *testing.T) {
 				t.Errorf("waiting entry = %+v, want callType %s from %q", waiting, tc.wantType, tc.wantFrom)
 			}
 		})
+	}
+}
+
+// fiveQueues is the configuration of the shared listing below.
+type fiveQueues []QueueSummary
+
+func (f fiveQueues) QueueByName(_ context.Context, name string) (QueueSummary, bool) {
+	for _, q := range f {
+		if q.Name == name {
+			return q, true
+		}
+	}
+	return QueueSummary{}, false
+}
+
+func (f fiveQueues) Queues(context.Context) ([]QueueSummary, error) { return f, nil }
+
+// sharedMember is one row of a call-centre database that several switches write.
+type sharedMember struct {
+	instance, queue, channelID, number, state string
+	// callID is what the channel says its call is; nil for a channel that is
+	// gone.
+	callID uuid.UUID
+}
+
+func (m sharedMember) isWaiting() bool {
+	return m.channelID != "" && (m.state == "Waiting" || m.state == "Trying")
+}
+
+// sharedSwitch is a coordinator whose switch lists 40 members across 5 queues,
+// held by sw1, sw2 and single_box.
+func sharedSwitch(t *testing.T) (*Coordinator, *capturingPublisher, *fakeCommander, []sharedMember) {
+	t.Helper()
+	joined := time.Now().Add(-time.Minute).Truncate(time.Second).UTC()
+	instances := []string{"sw1", "sw2", "single_box"}
+	states := []string{"Waiting", "Trying", "Answered", "Abandoned"}
+
+	var queues fiveQueues
+	var members []sharedMember
+	rows := map[string][]string{}
+	vars := map[string]string{}
+	for q := range 5 {
+		queue := fmt.Sprintf("queue-%d", q)
+		queues = append(queues, QueueSummary{ID: uuid.Must(uuid.NewV7()), Name: queue})
+		for i := range 8 {
+			m := sharedMember{
+				instance:  instances[(q+i)%len(instances)],
+				queue:     queue,
+				channelID: fmt.Sprintf("chan-%d-%d", q, i),
+				number:    fmt.Sprintf("1380000%d%03d", q, i),
+				state:     states[i%len(states)],
+				callID:    uuid.Must(uuid.NewV7()),
+			}
+			switch {
+			case q == 0 && i == 0:
+				m.channelID = "" // sw1's, waiting, with no session_uuid
+			case q == 1 && i == 0:
+				m.callID = uuid.Nil // sw2's, waiting, its channel gone
+				vars[m.channelID] = "-ERR No such channel!"
+			default:
+				vars[m.channelID] = m.callID.String()
+			}
+			members = append(members, m)
+			rows[queue] = append(rows[queue],
+				memberRowOn(m.instance, queue, m.channelID, m.number, joined, m.state))
+		}
+	}
+
+	listing := switchHolding(rows, nil)
+	cmd := &fakeCommander{up: true, replyFor: func(command string) (string, error) {
+		if after, ok := strings.CutPrefix(command, "uuid_getvar "); ok {
+			channelID, name, _ := strings.Cut(after, " ")
+			if name == "aicc_call_id" {
+				return vars[channelID], nil
+			}
+			return "_undef_", nil
+		}
+		return listing(command)
+	}}
+	pub := &capturingPublisher{}
+	registry := NewRegistry(pub)
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), noAgents{}, pub)
+	c.AttachQueues(queues)
+	return c, pub, cmd, members
+}
+
+// lineOf is the waiting line as channel → call id and number.
+func lineOf(c *Coordinator) map[string]string {
+	line := map[string]string{}
+	for _, call := range c.AllWaitingCalls() {
+		line[call.channelID] = call.QueueName + " " + call.CallID.String() + " " + call.FromNumber
+	}
+	return line
+}
+
+// With several switches on one call-centre database the listing holds all of
+// their callers, and only this switch's belong in this instance's line.
+func TestTheWaitingLineHoldsThisInstancesCallersOnly(t *testing.T) {
+	t.Parallel()
+	c, pub, cmd, members := sharedSwitch(t)
+	c.InstanceID = "sw1"
+
+	c.ReconcileWaiting(context.Background())
+
+	want := map[string]string{}
+	wantCalls := map[uuid.UUID]bool{}
+	wantCounts := map[string][]int{}
+	others := map[string]bool{}
+	for _, m := range members {
+		if m.instance != "sw1" {
+			others[m.channelID] = true
+			continue
+		}
+		if !m.isWaiting() {
+			continue
+		}
+		want[m.channelID] = m.queue + " " + m.callID.String() + " " + m.number
+		wantCalls[m.callID] = true
+		wantCounts[m.queue] = append(wantCounts[m.queue], len(wantCounts[m.queue])+1)
+	}
+	if got := lineOf(c); !maps.Equal(got, want) {
+		t.Errorf("line = %v\nwant %v", got, want)
+	}
+	for _, call := range c.AllWaitingCalls() {
+		if call.CallID == uuid.Nil {
+			t.Errorf("%s is listed with an all-zero callId", call.channelID)
+		}
+	}
+
+	joinedCalls := map[uuid.UUID]bool{}
+	for _, ev := range ofType(pub, events.TypeQueueJoined) {
+		if ev.CallID == nil || !wantCalls[*ev.CallID] {
+			t.Errorf("QUEUE_JOINED for a call that is not sw1's: %v %v", ev.CallID, ev.Payload)
+			continue
+		}
+		joinedCalls[*ev.CallID] = true
+	}
+	if len(joinedCalls) != len(wantCalls) {
+		t.Errorf("QUEUE_JOINED for %d calls, want %d", len(joinedCalls), len(wantCalls))
+	}
+	counts := map[string][]int{}
+	for _, ev := range ofType(pub, events.TypeQueueCount) {
+		queue := ev.Payload["queueName"].(string)
+		counts[queue] = append(counts[queue], ev.Payload["waiting"].(int))
+	}
+	if !reflect.DeepEqual(counts, wantCounts) {
+		t.Errorf("QUEUE_COUNT per queue = %v, want %v", counts, wantCounts)
+	}
+
+	for _, command := range cmd.sent {
+		if after, ok := strings.CutPrefix(command, "uuid_getvar "); ok {
+			if channelID, _, _ := strings.Cut(after, " "); others[channelID] {
+				t.Errorf("asked about another instance's channel: %s", command)
+			}
+		}
+	}
+}
+
+// The control: with no instance id every member is this switch's, whatever the
+// listing calls it.
+func TestWithNoInstanceIDTheWaitingLineHoldsEveryMember(t *testing.T) {
+	t.Parallel()
+	c, _, _, members := sharedSwitch(t)
+
+	c.ReconcileWaiting(context.Background())
+
+	want := map[string]string{}
+	for _, m := range members {
+		if m.isWaiting() {
+			want[m.channelID] = m.queue + " " + m.callID.String() + " " + m.number
+		}
+	}
+	if got := lineOf(c); !maps.Equal(got, want) {
+		t.Errorf("line = %v\nwant %v", got, want)
+	}
+}
+
+// An entry that is another switch's leaves the line at the next reconcile.
+func TestAnEntryThatIsAnotherInstancesLeavesTheLine(t *testing.T) {
+	t.Parallel()
+	joined := time.Now().Add(-time.Minute).Truncate(time.Second).UTC()
+	rows := map[string][]string{
+		"support-en": {memberRowOn("sw1", "support-en", "caller-1", "13800000001", joined, "Waiting")},
+	}
+	c, pub := reconcileFixture(t, switchHolding(rows, nil))
+	c.InstanceID = "sw1"
+
+	c.ReconcileWaiting(context.Background())
+	if len(c.AllWaitingCalls()) != 1 {
+		t.Fatalf("setup did not restore the caller")
+	}
+
+	rows["support-en"] = []string{
+		memberRowOn("sw2", "support-en", "caller-1", "13800000001", joined, "Waiting"),
+	}
+	c.ReconcileWaiting(context.Background())
+
+	if got := c.AllWaitingCalls(); len(got) != 0 {
+		t.Errorf("another instance's caller is still in the line: %+v", got)
+	}
+	if !pub.has(events.TypeQueueLeft) {
+		t.Error("the screens were never told it had gone")
 	}
 }

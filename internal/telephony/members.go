@@ -15,6 +15,9 @@ import (
 // there is no way to learn it from events alone once an event has been missed.
 type QueueMember struct {
 	Queue string
+	// InstanceID is the cc-instance-id of the switch holding this member. A
+	// call-centre database shared by several switches lists all of them.
+	InstanceID string
 	// ChannelID is the caller's own channel — the switch's session_uuid, which
 	// is what every leg raised on their behalf points back to and the only
 	// identifier that survives the delivery.
@@ -92,10 +95,11 @@ func (a *Adapter) QueueMembers(queue string) ([]QueueMember, error) {
 }
 
 // Column positions in mod_callcenter's member listing. Named rather than
-// inlined because five of the seventeen are read and the header is the only
+// inlined because seven of the seventeen are read and the header is the only
 // thing that says which.
 const (
 	memberColQueue       = 0
+	memberColInstanceID  = 1
 	memberColSessionUUID = 3
 	memberColCIDNumber   = 4
 	memberColSystemEpoch = 6
@@ -135,11 +139,12 @@ func parseQueueMembers(out string) []QueueMember {
 			continue
 		}
 		member := QueueMember{
-			Queue:     parts[memberColQueue],
-			ChannelID: channelID,
-			Number:    strings.TrimSpace(parts[memberColCIDNumber]),
-			JoinedAt:  time.Unix(joined, 0).UTC(),
-			State:     strings.TrimSpace(parts[memberColState]),
+			Queue:      parts[memberColQueue],
+			InstanceID: strings.TrimSpace(parts[memberColInstanceID]),
+			ChannelID:  channelID,
+			Number:     strings.TrimSpace(parts[memberColCIDNumber]),
+			JoinedAt:   time.Unix(joined, 0).UTC(),
+			State:      strings.TrimSpace(parts[memberColState]),
 		}
 		// The call's own start, where the switch reports one. Unlike the join
 		// time this is not worth dropping a member over: a caller in a queue

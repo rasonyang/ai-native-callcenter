@@ -317,6 +317,12 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 		}
 		read[queue.ID] = true
 		for _, member := range members {
+			// The listing selects by queue only, so on a shared call-centre
+			// database it holds every switch's callers. Another switch's is
+			// none of ours: not adopted, not joined and not held.
+			if c.InstanceID != "" && member.InstanceID != c.InstanceID {
+				continue
+			}
 			if !member.IsWaiting() {
 				continue
 			}
