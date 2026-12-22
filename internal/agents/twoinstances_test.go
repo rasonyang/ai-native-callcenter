@@ -1023,7 +1023,10 @@ func TestAnAgentWhosePhoneIsBackIsNotReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The loss is stored and is being mirrored.
-	f.one.sw.onStatus = func(string, string) { f.two.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered) }
+	var once sync.Once
+	f.one.sw.onStatus = func(string, string) {
+		once.Do(func() { f.two.svc.ObserveDevice(ctx, "1001", agents.SignalRegistered) })
+	}
 	f.one.svc.ObserveDevice(ctx, "1001", agents.SignalUnregistered)
 	for _, inst := range f.both() {
 		if p := presence(t, inst, id); p.CurrentState() != agents.StateReady || !p.IsRegistered {
