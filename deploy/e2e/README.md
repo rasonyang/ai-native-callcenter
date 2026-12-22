@@ -25,6 +25,7 @@ make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the ov
 make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals
 make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campaigns, move, crash, breaker, turning ids on)
+make e2e-multi-waiting # each instance's waiting line holds its own switch's callers; a resume point of the other instance gets SYSTEM_RESET
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -158,6 +159,17 @@ container actions (kill, restart, start without an instance id, swap both
 instances in) and checks `campaigns.owner_instance_id` with `psql`. Each case
 writes `report.json` under the run directory, with the measured settlement
 times in the crash-not-restarted case.
+
+`make e2e-multi-waiting` (issue #984, `internal/e2e/multiwaiting*.go`) runs on
+an environment that is up. It creates a queue with no agent staffed, puts two
+callers into it on switch 1 and three on switch 2 (`queue_caller` in
+`e2e.sh`), restarts both applications and not the switches, and waits for each
+to log its waiting-line reconcile. `GET /calls/waiting` on each instance must
+list its own switch's callers, by number, each with the call id it was given;
+after one hang-up on switch 2, instance 2 lists two and instance 1 still two.
+Then it reads an event id from each instance's stream: resuming on the other
+instance gets exactly one `SYSTEM_RESET`, in both directions, and resuming on
+the same instance replays the later events with none.
 
 ## What the smoke checks
 

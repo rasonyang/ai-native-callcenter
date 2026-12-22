@@ -263,6 +263,7 @@ func run() error {
 	}
 
 	coordinator := telephony.NewCoordinator(registry, adapter, agentSvc, hub)
+	coordinator.InstanceID = cfg.InstanceID
 	catalogSvc := catalog.NewService(st.Catalog(), adapter, st.Catalog())
 
 	// Live transcription of the human phase. The tap goes on the agent's own

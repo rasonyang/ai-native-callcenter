@@ -20,6 +20,7 @@
 #   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
 #   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 #   deploy/e2e/e2e.sh multi-campaign [case]  run the #982 campaign-ownership cases on the overlay (all when no case is named)
+#   deploy/e2e/e2e.sh multi-waiting  run the #984 cases on the overlay: each instance's waiting line, and a resume point of the other instance
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -1140,6 +1141,97 @@ cmd_multi_campaign() {
   say "multi-campaign cases passed: ${cases[*]} (total $((SECONDS - t0)) s). Results: $RUN/$id"
 }
 
+# queue_caller puts one caller into a queue on one switch: it calls a number
+# the callee simulator answers, from that same number, and sends the answered
+# leg to the queue's extension.
+queue_caller() {
+  local svc="$1" number="$2" ext="$3" call_id="$4"
+  compose exec -T "$svc" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x \
+    "bgapi originate {aicc_call_id=$call_id,aicc_call_type=INBOUND,origination_caller_id_number=$number}sofia/gateway/e2e_calleesim/$number $ext XML aicc" </dev/null >&2
+}
+
+reconcile_count() {
+  compose logs --no-color "$1" 2>/dev/null | grep -c 'waiting line reconciled' || true
+}
+
+# wait_reconciled waits until an application logged one more waiting-line
+# reconcile than the count given.
+wait_reconciled() {
+  local svc="$1" before="$2" i=0
+  until [ "$(reconcile_count "$svc")" -gt "$before" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 120 ]; then
+      say "$svc did not rebuild its waiting line in 120s"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+waiting_case_action() {
+  local action="$1" dir="$2" svc number ext call_id one two
+  case "$action" in
+    queue-callers)
+      while read -r svc number ext call_id; do
+        queue_caller "$svc" "$number" "$ext" "$call_id" || return 1
+      done < "$RUN/$dir/callers"
+      ;;
+    restart-apps)
+      one="$(reconcile_count aicc)"; two="$(reconcile_count aicc2)"
+      say "multi-waiting: restarting both applications, not the switches"
+      compose restart aicc aicc2 >&2 || return 1
+      wait_ready "$APP_IP" "aicc (sw1) after restart" || return 1
+      wait_ready "$APP2_IP" "aicc2 (sw2) after restart" || return 1
+      wait_reconciled aicc "$one" || return 1
+      wait_reconciled aicc2 "$two" || return 1
+      ;;
+    *)
+      say "multi-waiting: unknown driver action '$action'"
+      return 1
+      ;;
+  esac
+}
+
+cmd_multi_waiting() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  [ -n "$(compose ps -q aicc2 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  render
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+  local dir t0=$SECONDS driver_pid action rc=0
+  dir="multi-waiting-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$RUN/$dir"
+  compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+      -test.v -test.run '^TestMultiWaiting$' -test.timeout 15m \
+      -e2e.api "http://$APP_IP:8080" -e2e.api2 "http://$APP2_IP:8080" \
+      -e2e.ready "http://$APP_IP:9090/readyz" -e2e.ready2 "http://$APP2_IP:9090/readyz" \
+      -e2e.esl "$FS_IP:18021" -e2e.esl2 "$FS2_IP:18021" \
+      -e2e.compose-config /run/e2e/compose.json -e2e.username admin \
+      -e2e.wait 4m -e2e.out "/run/e2e/$dir" > "$RUN/$dir/driver.log" 2>&1 &
+  driver_pid=$!
+  while kill -0 "$driver_pid" 2>/dev/null; do
+    if [ -f "$RUN/$dir/request" ]; then
+      action="$(tr -d '\r\n' < "$RUN/$dir/request")"
+      if ! waiting_case_action "$action" "$dir"; then
+        kill "$driver_pid" 2>/dev/null || true
+        rc=1
+        break
+      fi
+      rm -f "$RUN/$dir/request"
+      printf '%s\n' "$action" > "$RUN/$dir/ack"
+    fi
+    sleep 0.2
+  done
+  wait "$driver_pid" || rc=$?
+  if [ "$rc" -ne 0 ] || ! grep -q '"passed": true' "$RUN/$dir/report.json" 2>/dev/null; then
+    collect_logs
+    tail -n 80 "$RUN/$dir/driver.log" >&2 || true
+    say "multi-waiting FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "multi-waiting cases passed in $((SECONDS - t0)) s; report: $RUN/$dir/report.json"
+}
+
 cmd_down() {
   # Include the overlay so volumes and services only it declares are removed
   # too; with the plain environment up the extra services have no containers.
@@ -1175,7 +1267,8 @@ case "${1:-}" in
   multi-start-together) cmd_multi_start_together ;;
   multi-kill) cmd_multi_kill ;;
   multi-campaign) cmd_multi_campaign "$@" ;;
+  multi-waiting) cmd_multi_waiting ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|down|config" >&2; exit 2 ;;
 esac

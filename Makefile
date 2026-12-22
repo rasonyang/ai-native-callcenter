@@ -144,6 +144,10 @@ e2e-multi-kill: ## Kill instance 2 while instance 1 has a call up, restart it, a
 e2e-multi-campaign: ## Run the two-instance campaign-ownership cases (two campaigns, move, crash, breaker, turning ids on)
 	deploy/e2e/e2e.sh multi-campaign
 
+.PHONY: e2e-multi-waiting
+e2e-multi-waiting: ## Run the two-instance waiting-line and event-id cases (each instance answers for its own switch)
+	deploy/e2e/e2e.sh multi-waiting
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

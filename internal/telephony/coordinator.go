@@ -82,6 +82,11 @@ var (
 // rejected, which is also what makes the application safe to restart while
 // calls are up.
 type Coordinator struct {
+	// InstanceID is AICC_INSTANCE_ID, the cc-instance-id of the switch this
+	// process drives: the waiting line is rebuilt from that switch's members
+	// only. Empty keeps every member. Set before the ESL link runs.
+	InstanceID string
+
 	registry    *Registry
 	adapter     *Adapter
 	agents      AgentLookup

@@ -166,9 +166,10 @@ func (h *Hub) Publish(ctx context.Context, ev Event, scope Scope) Event {
 // Subscribe registers who and replays everything after lastEventID.
 //
 // Registration and replay happen under one lock, so no event can slip between
-// the replayed history and the live tail. resetNeeded reports that the
-// requested resume point has already aged out of the ring: the caller must
-// emit SYSTEM_RESET and the client must resync from snapshots.
+// the replayed history and the live tail. resetNeeded reports that the ring
+// does not hold the requested resume point, because it has aged out or this
+// process never issued it: the caller must emit SYSTEM_RESET and the client
+// must resync from snapshots.
 func (h *Hub) Subscribe(who Subscriber, lastEventID int64) (sub *Subscription, replay []Event, resetNeeded bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -193,7 +194,10 @@ func (h *Hub) Subscribe(who Subscriber, lastEventID int64) (sub *Subscription, r
 	if lastEventID <= 0 {
 		return sub, nil, false
 	}
-	if h.oldest == 0 || lastEventID+1 < h.oldest {
+	// Membership, not range: processes take ids from one counter in blocks, so
+	// another's id can sort inside this ring. By equality, because Publish takes
+	// an id before the lock and the ring need not be in id order.
+	if !slices.ContainsFunc(h.ring, func(e ringEntry) bool { return e.ev.Seq == lastEventID }) {
 		return sub, nil, true
 	}
 	for _, entry := range h.snapshotLocked() {

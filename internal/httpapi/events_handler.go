@@ -158,7 +158,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			if ended() {
 				return false
 			}
-			// The resume point aged out of the ring: tell the client to resync
+			// The hub does not hold the resume point: tell the client to resync
 			// from collection snapshots before tailing again.
 			writeEvent(w, events.Event{
 				Version:    events.Version,
