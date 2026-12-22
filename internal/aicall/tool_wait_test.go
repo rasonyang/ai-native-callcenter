@@ -120,11 +120,19 @@ func (r *toolWaitRig) noDeadAir(t *testing.T, window time.Duration) {
 	}
 }
 
-// replyThenOneDeadAir is the result's turn heard, then a silent caller: one
-// NO_INPUT, and no second.
-func (r *toolWaitRig) replyThenOneDeadAir(t *testing.T) {
+// answerThenOneDeadAir answers id, whose result's turn is then heard, followed
+// by a silent caller: one NO_INPUT, and no second. The turn has begun before
+// the answer is given, so that however long the test takes to send it is not
+// counted as the caller's silence.
+func (r *toolWaitRig) answerThenOneDeadAir(t *testing.T, id string) {
 	t.Helper()
-	r.heard(t, audioDelta())
+	before := r.session.currentTurn()
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	waitFor(t, "the result's turn to begin", func() bool { return r.session.currentTurn() > before })
+	r.answer(t, id)
+	r.model.events <- audioDelta()
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	r.awaitWithoutDeadAir(t, EventTypePlaybackDone)
 	awaitBridgeEvent(t, r.session, EventTypeNoInput)
 	r.noDeadAir(t, toolHeld)
 }
@@ -160,8 +168,7 @@ func TestNoDeadAirWhileAToolCallIsUnanswered(t *testing.T) {
 				r := startToolWaitRig(t, profile, toolWaitNoInput, nil)
 				r.heard(t, tc.turn...)
 				r.noDeadAir(t, toolHeld)
-				r.answer(t, "call-1")
-				r.replyThenOneDeadAir(t)
+				r.answerThenOneDeadAir(t, "call-1")
 			})
 		})
 	}
@@ -175,8 +182,7 @@ func TestNoDeadAirUntilEveryCallOfAResponseIsAnswered(t *testing.T) {
 		r.answer(t, "call-1")
 		r.awaitWithoutDeadAir(t, EventTypePlaybackDone)
 		r.noDeadAir(t, toolHeld)
-		r.answer(t, "call-2")
-		r.replyThenOneDeadAir(t)
+		r.answerThenOneDeadAir(t, "call-2")
 	})
 }
 
@@ -193,8 +199,7 @@ func TestNoDeadAirAfterTheWaitLineWhileTheCallIsOwed(t *testing.T) {
 		r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 		r.awaitWithoutDeadAir(t, EventTypePlaybackDone)
 		r.noDeadAir(t, toolHeld)
-		r.answer(t, "call-1")
-		r.replyThenOneDeadAir(t)
+		r.answerThenOneDeadAir(t, "call-1")
 	})
 }
 
@@ -351,8 +356,7 @@ func TestACallStillToBeAnsweredOutlivesALaterTurn(t *testing.T) {
 				}
 				r.awaitWithoutDeadAir(t, EventTypePlaybackDone)
 				r.noDeadAir(t, toolHeld)
-				r.answer(t, "call-1")
-				r.replyThenOneDeadAir(t)
+				r.answerThenOneDeadAir(t, "call-1")
 			})
 		})
 	}

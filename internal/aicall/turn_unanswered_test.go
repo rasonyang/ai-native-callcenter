@@ -314,6 +314,10 @@ func TestASlowToolBeforeTheReplyIsLatencyNeverUnanswered(t *testing.T) {
 				rig := startTurnRig(t, profile, 100*time.Millisecond)
 				rig.reply(t)
 				awaitBridgeEvent(t, rig.session, EventTypePlaybackDone)
+				// The speech's start ends the dead-air watch of that reply,
+				// which would otherwise close the measurement if the
+				// response came a watch later.
+				rig.send(provider.EventTypeSpeechStarted)
 				rig.callerStops(t)
 
 				// The model's response: a tool call and no audio.
