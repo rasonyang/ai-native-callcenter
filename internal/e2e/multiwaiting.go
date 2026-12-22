@@ -45,7 +45,7 @@ type waitingCaller struct {
 // Numbers of deploy/e2e/scenario.json that answer and never hang up.
 var (
 	waitingNumbers1 = []string{"+12025550101", "+12025550119"}
-	waitingNumbers2 = []string{"+8613988886601", "+8613988886619", "+12025550215"}
+	waitingNumbers2 = []string{"+8613988886601", "+8613988886618", "+8613988886619"}
 )
 
 var waitingScopes = []string{"config:read", "config:write", "calls:read:own", "calls:read:all"}
