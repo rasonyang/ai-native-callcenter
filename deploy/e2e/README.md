@@ -184,10 +184,18 @@ there only after the operation; a waiting caller stays through it and is then
 bridged to `e2e-probe`, an agent added on the switch alone; a deleted queue
 leaves both switches; one deleted, or disabled, under a waiting caller is kept
 until the caller overflows at the maximum wait; and a change and a delete made while
-instance 2 is stopped are caught up by one call once it is back. In the last
-case `callcenter_config queue load` stands for a queue's first caller. The
-report is `multi-queues-<time>/report.json`, beside the driver's
-`driver.log`.
+instance 2 is stopped are caught up by one call once it is back.
+
+It then runs the cases of #1000, where the queue is disabled through instance 2,
+whose own switch holds it, and nothing calls `POST /queues/reload`: the caller
+waiting in it stays and overflows at the maximum wait, a new call to its number
+is refused with `UNALLOCATED_NUMBER`, a second queue's caller is still bridged to
+`e2e-probe`, and a queue nobody waits in leaves switch 2 at once. One call to the
+operation then unloads the two queues that were kept.
+
+Where a case needs a queue loaded with nobody in it, `callcenter_config queue
+load` stands for its first caller. The report is
+`multi-queues-<time>/report.json`, beside the driver's `driver.log`.
 
 ## What the smoke checks
 

@@ -21,7 +21,7 @@
 #   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 #   deploy/e2e/e2e.sh multi-campaign [case]  run the #982 campaign-ownership cases on the overlay (all when no case is named)
 #   deploy/e2e/e2e.sh multi-waiting  run the #984 cases on the overlay: each instance's waiting line, and a resume point of the other instance
-#   deploy/e2e/e2e.sh multi-queues  the #985 cases on the overlay: a queue written through instance 1 reaches switch 2 when POST /queues/reload is called on instance 2
+#   deploy/e2e/e2e.sh multi-queues  the #985 cases on the overlay: a queue written through instance 1 reaches switch 2 when POST /queues/reload is called on instance 2; and the #1000 cases: a queue disabled through instance 2 under its waiting caller
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -1294,10 +1294,10 @@ cmd_multi_queues() {
   wait "$driver_pid" || rc=1
   cat "$dir/driver.log" >&2
   collect_logs
-  # The overflow of the callers of the deleted and the disabled queue, in the
-  # switch's own words.
+  # The overflow of the callers of the deleted and the disabled queues, in the
+  # switch's own words. disabled-here is the one disabled through instance 2.
   if [ "$rc" -eq 0 ]; then
-    for how in deleted disabled; do
+    for how in deleted disabled disabled-here; do
       queue="$(cat "$dir/overflow-queue-$how")"
       if ! grep -F "aicc_queue: queue $queue exit cause=cancel reason=TIMEOUT" "$RUN/logs/freeswitch2-file.log" >&2; then
         say "multi-queues: switch 2's log does not show $queue overflowing on the maximum wait"
