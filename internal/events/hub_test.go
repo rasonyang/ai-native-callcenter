@@ -5,6 +5,7 @@ package events
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -370,5 +371,129 @@ func TestCampaignUpdatesReachSupervisionAndNoAgent(t *testing.T) {
 	defer agR.Close()
 	if len(replay) != 0 {
 		t.Errorf("agent replay = %+v, want nothing", replay)
+	}
+}
+
+// A resume point is an id this hub published and still holds. Ids come from one
+// database counter in blocks per process, so a number that sorts inside the
+// ring may be another process's, and only membership in the ring tells.
+func TestResumeOnlyFromAnEventTheRingHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h, r := newTestHub()
+	agent, colleague := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+
+	// An id another process of the same database issued, from a block it
+	// reserves at this point.
+	issuedElsewhere := func() int64 {
+		upper, err := r.ReserveSeqBlock(ctx, "events", blockSize)
+		if err != nil {
+			t.Fatalf("reserve: %v", err)
+		}
+		return upper - blockSize/2
+	}
+	var sent []int64
+	publish := func(n int) {
+		for range n {
+			audience := agent
+			if len(sent)%2 == 1 {
+				audience = colleague
+			}
+			ev := h.Publish(ctx, Event{Type: TypePartyRinging}, Scope{AgentIDs: []uuid.UUID{audience}})
+			sent = append(sent, ev.Seq)
+		}
+	}
+
+	below := issuedElsewhere()
+	publish(blockSize) // exactly this hub's first block
+	between := issuedElsewhere()
+	publish(1000) // into its second
+	above := issuedElsewhere()
+
+	oldest := len(sent) - ringCapacity
+	newest := len(sent) - 1
+	if h.OldestSeq() != sent[oldest] || !(below < sent[0] && sent[blockSize-1] < between &&
+		between < sent[blockSize] && sent[newest] < above) {
+		t.Fatalf("setup: the blocks are not interleaved as the rows name them")
+	}
+
+	for _, tc := range []struct {
+		name string
+		from int // index into sent of the resume point
+	}{
+		{"oldest in the ring", oldest},
+		{"last of the first block", blockSize - 1},
+		{"newest", newest},
+	} {
+		sub, replay, reset := h.Subscribe(Subscriber{AgentID: &agent}, sent[tc.from])
+		sub.Close()
+		if reset {
+			t.Errorf("%s: reset = true, want false", tc.name)
+		}
+		var want, got []int64
+		for i := tc.from + 1; i < len(sent); i++ {
+			if i%2 == 0 {
+				want = append(want, sent[i])
+			}
+		}
+		for _, ev := range replay {
+			got = append(got, ev.Seq)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: replayed %d events, want the agent's %d later ones", tc.name, len(got), len(want))
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{"its own, just left the ring", sent[oldest-1]},
+		{"its own, long gone", sent[0]},
+		{"another process's, below its own", below},
+		{"another process's, between its two blocks", between},
+		{"another process's, above its newest", above},
+		{"never issued", 1 << 40},
+	} {
+		sub, replay, reset := h.Subscribe(Subscriber{AgentID: &agent}, tc.id)
+		sub.Close()
+		if !reset || replay != nil {
+			t.Errorf("%s: reset = %v with %d replayed, want a reset and nothing", tc.name, reset, len(replay))
+		}
+	}
+
+	for _, id := range []int64{0, -1} {
+		sub, replay, reset := h.Subscribe(Subscriber{AgentID: &agent}, id)
+		sub.Close()
+		if reset || replay != nil {
+			t.Errorf("resume point %d: reset = %v with %d replayed, want a fresh stream", id, reset, len(replay))
+		}
+	}
+}
+
+// A reset changes where a stream starts, never what it may carry.
+func TestAfterAResetAnAgentSeesOnlyTheirOwnParty(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h, _ := newTestHub()
+	agent, colleague := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	first := h.Publish(ctx, Event{Type: TypePartyRinging}, Scope{AgentIDs: []uuid.UUID{agent}})
+
+	sub, replay, reset := h.Subscribe(Subscriber{AgentID: &agent}, first.Seq+blockSize)
+	defer sub.Close()
+	if !reset || replay != nil {
+		t.Fatalf("reset = %v with %d replayed, want a reset and nothing", reset, len(replay))
+	}
+
+	h.Publish(ctx, Event{Type: TypePartyRinging}, Scope{AgentIDs: []uuid.UUID{colleague}})
+	own := h.Publish(ctx, Event{Type: TypePartyEstablished}, Scope{AgentIDs: []uuid.UUID{agent}})
+
+	if got := <-sub.C; got.Seq != own.Seq {
+		t.Errorf("first event = %s seq %d, want the agent's own seq %d", got.Type, got.Seq, own.Seq)
+	}
+	select {
+	case got := <-sub.C:
+		t.Errorf("also received %s seq %d", got.Type, got.Seq)
+	default:
 	}
 }

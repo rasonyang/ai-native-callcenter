@@ -168,6 +168,55 @@ func TestEventStreamReplaysAfterLastEventID(t *testing.T) {
 	}
 }
 
+// An id above the newest event is another process's: the client is told to
+// resync once, and then tails.
+func TestAResumePointAboveTheNewestIsResetOnce(t *testing.T) {
+	t.Parallel()
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{Hub: hub})
+	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
+	held := hub.Publish(context.Background(), events.Event{
+		Type: events.TypeSystemLink, Payload: map[string]any{"marker": "before-the-stream"},
+	}, events.Scope{IsBroadcast: true})
+
+	// The response headers leave after Subscribe, so an open stream is
+	// subscribed.
+	stream := openHTTPStreamAfter(t, ts.URL, call{}, strconv.FormatInt(held.Seq+100_000, 10))
+	publishMarker(hub, "live")
+	stream.waitLine(t, `"marker":"live"`)
+
+	got := stream.transcript()
+	if n := strings.Count(got, "event: SYSTEM_RESET"); n != 1 {
+		t.Errorf("%d SYSTEM_RESET frames, want 1:\n%s", n, got)
+	}
+	if strings.Index(got, "SYSTEM_RESET") > strings.Index(got, `"marker":"live"`) {
+		t.Errorf("the reset did not come first:\n%s", got)
+	}
+	if strings.Contains(got, "before-the-stream") {
+		t.Errorf("replayed history after a reset:\n%s", got)
+	}
+}
+
+// The control: an EventSource retries a refused request with the same header
+// forever, so a mangled resume point is a fresh stream.
+func TestAMangledResumePointStartsAFreshStream(t *testing.T) {
+	t.Parallel()
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{Hub: hub})
+	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
+	publishMarker(hub, "before-the-stream")
+
+	// openHTTPStreamAfter fails on any status but 200.
+	stream := openHTTPStreamAfter(t, ts.URL, call{}, "12abc")
+	publishMarker(hub, "live")
+	stream.waitLine(t, `"marker":"live"`)
+
+	got := stream.transcript()
+	if strings.Contains(got, "SYSTEM_RESET") || strings.Contains(got, "before-the-stream") {
+		t.Errorf("not a fresh stream:\n%s", got)
+	}
+}
+
 // The stream and the REST handler must answer the same question the same way.
 // mayReadTranscript lets a supervisor read any call and an agent only the ones
 // they are on; this is that rule on the stream, end to end through the real hub
