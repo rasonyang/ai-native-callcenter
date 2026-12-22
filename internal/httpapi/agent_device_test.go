@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,18 +30,80 @@ type deviceStore struct {
 	profiles map[uuid.UUID]agents.Profile
 	numbers  map[uuid.UUID]string // extension id -> number
 	presence map[uuid.UUID]agents.Presence
+	devices  map[string]agents.Device
+}
+
+// storedPresence reads an agent's presence from the service.
+func storedPresence(t *testing.T, svc *agents.Service, agentID uuid.UUID) agents.Presence {
+	t.Helper()
+	p, err := svc.Presence(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("Presence() error = %v", err)
+	}
+	return p
 }
 
 func (s *deviceStore) LoadPresence(_ context.Context, id uuid.UUID) (agents.Presence, error) {
-	return s.presence[id], nil
-}
-func (s *deviceStore) SavePresence(_ context.Context, id uuid.UUID, p agents.Presence) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.presenceLocked(id), nil
+}
+func (s *deviceStore) presenceLocked(id uuid.UUID) agents.Presence {
+	p := s.presence[id]
+	p.BoundExtensionNumber = s.profiles[id].ExtensionNumber
+	number := p.ExtensionNumber
+	if number == "" {
+		number = p.BoundExtensionNumber
+	}
+	d := s.devices[number]
+	p.IsRegistered, p.IsDeviceInService = d.IsRegistered, d.IsInService
+	return p
+}
+func (s *deviceStore) ChangePresence(_ context.Context, id uuid.UUID, _ string, apply func(*agents.Presence) error) (agents.Presence, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.presenceLocked(id)
+	p := before
+	if err := apply(&p); err != nil {
+		return before, err
+	}
 	s.presence[id] = p
+	return p, nil
+}
+func (s *deviceStore) AgentSignedInAt(_ context.Context, number string) (uuid.UUID, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, p := range s.presence {
+		if p.ExtensionNumber == number && !p.IsLoggedOut() {
+			return id, true, nil
+		}
+	}
+	return uuid.Nil, false, nil
+}
+func (s *deviceStore) AgentNamed(context.Context, string) (uuid.UUID, bool, error) {
+	return uuid.Nil, false, errors.New("unused")
+}
+func (s *deviceStore) SignedInAgents(context.Context) ([]uuid.UUID, error) {
+	return nil, errors.New("unused")
+}
+func (s *deviceStore) LoadDevice(_ context.Context, number string) (agents.Device, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.devices[number]
+	return d, ok, nil
+}
+func (s *deviceStore) SaveDevice(_ context.Context, number string, d agents.Device) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.devices[number] = d
 	return nil
 }
-func (s *deviceStore) LogStateChange(context.Context, uuid.UUID, agents.Presence) error { return nil }
+func (s *deviceStore) Now(context.Context) (time.Time, error) {
+	return time.Time{}, errors.New("unused")
+}
+func (s *deviceStore) MarkUnlistedDevices(context.Context, time.Time, []string) ([]string, error) {
+	return nil, errors.New("unused")
+}
 func (s *deviceStore) AgentProfile(_ context.Context, id uuid.UUID) (agents.Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,11 +128,12 @@ func (s *deviceStore) Roster(context.Context) ([]agents.RosterEntry, error) {
 	defer s.mu.Unlock()
 	var out []agents.RosterEntry
 	for id, prof := range s.profiles {
-		p := s.presence[id]
+		p := s.presenceLocked(id)
 		out = append(out, agents.RosterEntry{
 			AgentID: id, DisplayName: prof.DisplayName, State: p.CurrentState(),
 			CallcenterName: prof.CallcenterName,
 			Extension:      p.ExtensionNumber, DefaultExtensionNumber: prof.ExtensionNumber,
+			IsRegistered: p.IsRegistered, IsDeviceInService: p.IsDeviceInService,
 		})
 	}
 	return out, nil
@@ -162,6 +226,7 @@ func newDeviceFloor(t *testing.T) *deviceFloor {
 		store: &deviceStore{
 			profiles: map[uuid.UUID]agents.Profile{}, numbers: map[uuid.UUID]string{},
 			presence: map[uuid.UUID]agents.Presence{},
+			devices:  map[string]agents.Device{},
 		},
 		stream: &streamRecorder{}, wei: uuid.Must(uuid.NewV7()), ben: uuid.Must(uuid.NewV7()), weiExt: uuid.Must(uuid.NewV7()),
 	}
@@ -275,7 +340,7 @@ func TestSignInRefusesAnyRequestThatNamesAnExtension(t *testing.T) {
 		if !strings.Contains(w.Body.String(), string(CodeValidationFailed)) {
 			t.Errorf("%s: body %s does not carry %s", body, w.Body, CodeValidationFailed)
 		}
-		if !f.svc.Presence(f.wei).IsLoggedOut() {
+		if !storedPresence(t, f.svc, f.wei).IsLoggedOut() {
 			t.Errorf("%s: presence moved", body)
 		}
 		if n := f.stream.count(); n != 0 {
@@ -292,7 +357,7 @@ func TestSignInWithAnEmptyBodyOrNoBodyLandsAtTheBoundExtension(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%q: status = %d: %s", body, w.Code, w.Body)
 		}
-		if got := f.svc.Presence(f.wei).ExtensionNumber; got != "1001" {
+		if got := storedPresence(t, f.svc, f.wei).ExtensionNumber; got != "1001" {
 			t.Errorf("%q: signed in at %q, want the bound 1001", body, got)
 		}
 	}
@@ -330,7 +395,7 @@ func TestRebindingASignedInAgentIsAConflictThatChangesNothing(t *testing.T) {
 		if got := f.store.profiles[f.wei]; got.ExtensionNumber != "1001" || *got.ExtensionID != f.weiExt {
 			t.Errorf("%s: binding changed: %+v", name, got)
 		}
-		if p := f.svc.Presence(f.wei); p.IsLoggedOut() || p.ExtensionNumber != "1001" {
+		if p := storedPresence(t, f.svc, f.wei); p.IsLoggedOut() || p.ExtensionNumber != "1001" {
 			t.Errorf("%s: presence changed: %+v", name, p)
 		}
 	}

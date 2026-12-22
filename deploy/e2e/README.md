@@ -27,6 +27,7 @@ make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it
 make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campaigns, move, crash, breaker, turning ids on)
 make e2e-multi-waiting # each instance's waiting line holds its own switch's callers; a resume point of the other instance gets SYSTEM_RESET
 make e2e-multi-queues  # a queue written through instance 1 reaches switch 2 through POST /queues/reload on instance 2
+make e2e-multi-agents  # an agent signed in, changed and signed out through either instance reads the same on both
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -196,6 +197,21 @@ operation then unloads the two queues that were kept.
 Where a case needs a queue loaded with nobody in it, `callcenter_config queue
 load` stands for its first caller. The report is
 `multi-queues-<time>/report.json`, beside the driver's `driver.log`.
+
+`make e2e-multi-agents` runs the agent cases of #983 on a running overlay
+(`internal/e2e/multiagents.go`). The driver creates an agent account and signs
+it in to both applications, then: signs in to presence through instance 1,
+changes the state through instance 2, signs out through instance 2, and signs
+in through instance 2 while `e2e.sh` restarts instance 1's application. After
+each step `GET /agent/presence` and `GET /agents` on both instances must give
+the same state, reason, extension and entry time. The call-centre database,
+read through each switch, must have the agent `On Break` before the sign-out,
+`Logged Out` or not at all after it, and `On Break` after the restart. The two
+switches of the overlay do not share a registration table and no phone
+registers here, so `READY` is asked for on both instances only to see it
+refused; the registration cases are Go tests
+(`internal/agents/twoinstances_test.go`, `cmd/aicc/phone_sweep_test.go`). The
+report is `multi-agents-<time>/report.json`.
 
 ## What the smoke checks
 

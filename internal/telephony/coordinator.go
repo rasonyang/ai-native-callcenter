@@ -30,8 +30,8 @@ type CallDataSource interface {
 }
 
 type AgentLookup interface {
-	AgentAtExtension(extensionNumber string) (uuid.UUID, bool)
-	AgentByCallcenterName(name string) (uuid.UUID, bool)
+	AgentAtExtension(ctx context.Context, extensionNumber string) (uuid.UUID, bool)
+	AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool)
 	// BenchForNoAnswer takes an agent out of routing after the switch benched
 	// them for letting delivered calls ring out. Fire and forget: the switch
 	// has already stopped offering to them, and what it means for their
@@ -326,7 +326,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 			queue, hasQueue = c.queues.QueueByName(ctx, ev.Queue)
 		}
 		if ev.AgentName != "" {
-			agentID, hasAgent = c.agents.AgentByCallcenterName(ev.AgentName)
+			agentID, hasAgent = c.agents.AgentByCallcenterName(ctx, ev.AgentName)
 		}
 	}
 
@@ -636,7 +636,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 
 	// A leg dialed towards a signed-in agent belongs to that agent's call, not
 	// to a new one: it is the delivery of a call already in a queue.
-	agentID, agentExtension, isAgentLeg := c.agentForLeg(ev)
+	agentID, agentExtension, isAgentLeg := c.agentForLeg(ctx, ev)
 	// Either pointer answers the same question: which call is this leg the
 	// second half of. mod_callcenter supplies one for a queue delivery; our
 	// own dialplan supplies the other for one extension calling another.
@@ -1034,7 +1034,7 @@ func (c *Coordinator) agentDidNotAnswer(ctx context.Context, ev SwitchEvent) {
 	if !strings.EqualFold(strings.TrimSpace(ev.HangupCause), "NO_ANSWER") {
 		return
 	}
-	agentID, ok := c.agents.AgentByCallcenterName(ev.AgentName)
+	agentID, ok := c.agents.AgentByCallcenterName(ctx, ev.AgentName)
 	if !ok {
 		return
 	}
@@ -1879,7 +1879,7 @@ func managedExtensionOf(ev SwitchEvent) string {
 // still carries the extension. The extension returned is the one it matched
 // on, which is what the agent's screen is told it is being rung at — never
 // the registration token.
-func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension string, ok bool) {
+func (c *Coordinator) agentForLeg(ctx context.Context, ev SwitchEvent) (agentID uuid.UUID, extension string, ok bool) {
 	if c.agents == nil {
 		return uuid.Nil, "", false
 	}
@@ -1894,7 +1894,7 @@ func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension 
 		if candidate == "" {
 			continue
 		}
-		if agentID, ok := c.agents.AgentAtExtension(candidate); ok {
+		if agentID, ok := c.agents.AgentAtExtension(ctx, candidate); ok {
 			return agentID, candidate, true
 		}
 	}

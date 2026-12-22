@@ -533,17 +533,21 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		writeError(w, http.StatusConflict, CodeConflict, "you cannot monitor your own call", nil)
 		return
 	}
-	extension := s.monitoringPhoneOf(r.Context(), supervisorID)
+	extension, err := s.monitoringPhoneOf(r.Context(), supervisorID)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
 	if extension == "" {
 		writeError(w, http.StatusConflict, CodeConflict,
 			"this account has no phone; bind one to it first", nil)
 		return
 	}
-	if !s.isPhoneReachable(w, extension) {
+	if !s.isPhoneReachable(w, r, extension) {
 		return
 	}
 
-	err := s.calls.Monitor(r.Context(), callID, req.AgentID, extension, string(req.Mode))
+	err = s.calls.Monitor(r.Context(), callID, req.AgentID, extension, string(req.Mode))
 	if errors.Is(err, telephony.ErrNoAgentLeg) {
 		writeError(w, http.StatusConflict, CodeConflict, "the agent is not on this call", nil)
 		return
@@ -556,9 +560,10 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 // where they are configured, because a supervisor who took a seat on the floor
 // is at that seat. Empty when they are signed in nowhere and no phone is bound
 // to them.
-func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) string {
-	if extension := s.agents.Presence(agentID).ExtensionNumber; extension != "" {
-		return extension
+func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) (string, error) {
+	p, err := s.agents.Presence(ctx, agentID)
+	if err != nil || p.ExtensionNumber != "" {
+		return p.ExtensionNumber, err
 	}
 	return s.agents.BoundExtensionFor(ctx, agentID)
 }

@@ -38,7 +38,13 @@ agents(id uuid pk, user_id uuid unique fk,
 agent_states(agent_id pk fk, state varchar check in ('LOGGED_OUT','NOT_READY','READY'),
              reason varchar null,          -- 'LOGIN','BREAK','LUNCH','TRAINING','AFTER_CALL_WORK','SYSTEM','SUPERVISOR','DEVICE_LOST'
              extension_number text null, entered_at timestamptz,
-             wrap_up_call_id uuid null)   -- THE row, written in-request; entered_at is what the cockpit counts up from
+             wrap_up_call_id uuid null,    -- the wrap-up under way
+             last_wrap_up_call_id uuid null)   -- the last one begun, kept until sign-out so a late filing lands on its call (00058)
+                                           -- THE row, written in-request under its lock; entered_at is what the cockpit counts up from
+extension_devices(extension_number text pk, is_registered bool, is_in_service bool,
+                  updated_at timestamptz)  -- what a switch last said of a phone (00058); no row = nothing heard.
+                                           -- No fk: a phone may register before it is bound. updated_at moves on
+                                           -- every observation; the sweep at a switch connect skips newer rows
 agent_state_logs(id bigserial, agent_id, state, reason, entered_at, exited_at)        -- occupancy/reports
 ```
 

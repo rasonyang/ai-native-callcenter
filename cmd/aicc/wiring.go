@@ -70,7 +70,13 @@ type presenceWiring interface {
 	ObserveDevice(ctx context.Context, extensionNumber string, signal agents.DeviceSignal)
 	// NoteDevice records a phone without mirroring it, for the pass that has
 	// to happen before presence is sent to the switch.
-	NoteDevice(extensionNumber string, isRegistered, isInService bool)
+	NoteDevice(ctx context.Context, extensionNumber string, isRegistered, isInService bool) error
+	// BeginPhoneSweep, before the switch is asked for its registrations, and
+	// NoteMissingPhones, after, record the phones it no longer has. The ones
+	// returned are announced with AnnounceMissingPhone.
+	BeginPhoneSweep(ctx context.Context) (time.Time, error)
+	NoteMissingPhones(ctx context.Context, since time.Time, listed []string) ([]string, error)
+	AnnounceMissingPhone(ctx context.Context, extensionNumber string)
 }
 
 // staffingWiring is the catalog in its two roles: the thing agent presence
@@ -266,25 +272,20 @@ func (c composition) connect() {
 // announced to nobody, and no later event says it again. The switch has been
 // holding them the whole time.
 func (c composition) onSwitchConnected(ctx context.Context) {
-	// The phones first, and quietly. Presence comes back from the database
-	// with them unknown, unknown reads as unreachable, and an agent who is
-	// perfectly fine therefore computes as On Break. Mirroring that before
+	// The phones first, and quietly. A phone nobody has heard of yet, or that
+	// registered while the link was down, reads as unreachable, and an agent
+	// who is perfectly fine therefore computes as On Break. Mirroring that before
 	// learning better is not a harmless flicker: measured on 2026-08-23, the
 	// queue had already begun offering a caller to that agent, this set them
 	// On Break mid-delivery, and the caller waited out the queue's no-answer
 	// delay — eighty seconds — before anybody was tried again.
-	regs, err := c.Registrations()
-	isKnown := err == nil
+	missing, regs, err := c.readPhones(ctx)
 	if err != nil {
 		// Not fatal — the rest of the reconciliation still has to run, and an
 		// agent whose phone we could not ask about is better mirrored from
 		// what we know than left off the switch entirely. But a read that
 		// failed has told us nothing, whatever it handed back with the error.
 		c.Log.WarnContext(ctx, "could not read registrations", "error", err)
-		regs = nil
-	}
-	for _, reg := range regs {
-		c.Agents.NoteDevice(reg.Extension, true, reg.IsReachable)
 	}
 
 	// Only now, and only if we actually heard back, is "this agent's phone is
@@ -293,7 +294,7 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 	// means we do not know, and signing off the whole room on the strength of
 	// one failed ESL command is a far worse answer than leaving presence as it
 	// stands until the next connect.
-	if isKnown {
+	if err == nil {
 		c.Agents.ReleaseAgentsWithoutPhones(ctx)
 	}
 
@@ -314,7 +315,35 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 		}
 		c.Agents.ObserveDevice(ctx, reg.Extension, signal)
 	}
-	c.Log.InfoContext(ctx, "registrations reconciled", "endpoints", len(regs))
+	for _, extension := range missing {
+		c.Agents.AnnounceMissingPhone(ctx, extension)
+	}
+	c.Log.InfoContext(ctx, "registrations reconciled", "endpoints", len(regs), "missing", len(missing))
+}
+
+// readPhones asks the switch which phones are registered and records the
+// answer quietly: the ones it lists, and the ones it no longer does, which it
+// returns as missing. On an error what is stored of the phones is not the
+// switch's word on all of them, and none has been marked missing; regs is then
+// what the switch did list, if it answered.
+func (c composition) readPhones(ctx context.Context) (missing []string, regs []telephony.Registration, err error) {
+	since, err := c.Agents.BeginPhoneSweep(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	regs, err = c.Registrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]string, 0, len(regs))
+	for _, reg := range regs {
+		if err := c.Agents.NoteDevice(ctx, reg.Extension, true, reg.IsReachable); err != nil {
+			return nil, regs, err
+		}
+		listed = append(listed, reg.Extension)
+	}
+	missing, err = c.Agents.NoteMissingPhones(ctx, since, listed)
+	return missing, regs, err
 }
 
 // transcriptRetirer is the part of the transcript registry this file needs.

@@ -19,11 +19,13 @@ import (
 // extensions, so a test can sign somebody in at any number it likes.
 type signedInDirectory map[string]uuid.UUID
 
-func (d signedInDirectory) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (d signedInDirectory) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	id, ok := d[ext]
 	return id, ok
 }
-func (signedInDirectory) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
+func (signedInDirectory) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 func (signedInDirectory) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
 func (signedInDirectory) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (signedInDirectory) BenchForNoAnswer(context.Context, uuid.UUID)                         {}

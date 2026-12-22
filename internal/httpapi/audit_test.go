@@ -301,15 +301,19 @@ func (stubAgents) Ready(context.Context, uuid.UUID) (agents.Presence, error) {
 func (stubAgents) NotReady(context.Context, uuid.UUID, agents.Reason) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
-func (stubAgents) Presence(uuid.UUID) agents.Presence                  { return agents.Presence{} }
-func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string { return "" }
-func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return "" }
+func (stubAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
+func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string          { return "" }
+func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) { return "", nil }
 
 // A phone the switch has never mentioned, which is what an extension nobody
 // named looks like. Stubs that want a reachable one override this.
-func (stubAgents) DeviceAtExtension(string) (bool, bool, bool) { return false, false, false }
+func (stubAgents) DeviceAtExtension(context.Context, string) (bool, bool, bool, error) {
+	return false, false, false, nil
+}
 
-func (stubAgents) AgentAtExtension(string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (stubAgents) AgentAtExtension(context.Context, string) (uuid.UUID, bool) { return uuid.Nil, false }
 
 func (stubAgents) Roster(context.Context) ([]agents.RosterEntry, error) { return nil, nil }
 func (stubAgents) CreateAgent(context.Context, agents.AgentConfig) (agents.AgentConfig, error) {
@@ -322,7 +326,9 @@ func (stubAgents) DeleteAgent(context.Context, uuid.UUID) error { return nil }
 func (stubAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
-func (stubAgents) WrapUpCall(uuid.UUID) (uuid.UUID, bool) { return uuid.Nil, false }
+func (stubAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, bool, error) {
+	return uuid.Nil, false, nil
+}
 
 type stubCalls struct{}
 

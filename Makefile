@@ -152,6 +152,10 @@ e2e-multi-waiting: ## Run the two-instance waiting-line and event-id cases (each
 e2e-multi-queues: ## Run the queue cases on the two-instance overlay (a queue change reaches switch 2 through POST /queues/reload)
 	deploy/e2e/e2e.sh multi-queues
 
+.PHONY: e2e-multi-agents
+e2e-multi-agents: ## Run the agent cases on the two-instance overlay (sign-in, state and sign-out through either instance read the same on both)
+	deploy/e2e/e2e.sh multi-agents
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

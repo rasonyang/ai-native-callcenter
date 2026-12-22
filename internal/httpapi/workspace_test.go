@@ -38,8 +38,8 @@ type recordingAgents struct {
 	endedWrapUp int
 }
 
-func (a *recordingAgents) WrapUpCall(uuid.UUID) (uuid.UUID, bool) {
-	return a.wrapUpCall, a.hasWrapUp
+func (a *recordingAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, bool, error) {
+	return a.wrapUpCall, a.hasWrapUp, nil
 }
 
 func (a *recordingAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {

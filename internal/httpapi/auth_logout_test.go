@@ -49,11 +49,13 @@ func (a orderedAgents) Logout(context.Context, uuid.UUID) (agents.Presence, erro
 	return agents.Presence{}, a.rec.logoutErr
 }
 
-func (a orderedAgents) Presence(uuid.UUID) agents.Presence {
-	return agents.Presence{ExtensionNumber: a.rec.signedInAt}
+func (a orderedAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{ExtensionNumber: a.rec.signedInAt}, nil
 }
 
-func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return a.rec.bound }
+func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return a.rec.bound, nil
+}
 
 type orderedCalls struct {
 	stubCalls
@@ -288,7 +290,10 @@ func TestSecondSessionLogoutSignsAgentOutWhileFirstSessionStaysValid(t *testing.
 	if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: firstSession}); got.status != http.StatusOK {
 		t.Fatalf("agent login: status %d: %.200s", got.status, got.body)
 	}
-	ext := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
+	ext, err := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
+	if err != nil {
+		t.Fatalf("bound extension: %v", err)
+	}
 	if ext == "" {
 		t.Fatal("seeded agent has no bound extension")
 	}

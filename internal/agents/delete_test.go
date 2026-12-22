@@ -23,26 +23,35 @@ type hookedStore struct {
 	beforeDelete func(uuid.UUID)
 	beforeUpdate func(uuid.UUID)
 	onRoster     func()
-	afterRoster  func()
 	profileHook  func(call int, p Profile) (Profile, error)
 	profileMu    sync.Mutex
 	profileCalls int
 	saveHook     func(call int) error
+	afterSave    func(call int) // once the change is committed
 	saveMu       sync.Mutex
 	saveCalls    int
 }
 
-func (h *hookedStore) SavePresence(ctx context.Context, id uuid.UUID, p Presence) error {
-	if h.saveHook != nil {
-		h.saveMu.Lock()
-		h.saveCalls++
-		call := h.saveCalls
-		h.saveMu.Unlock()
-		if err := h.saveHook(call); err != nil {
-			return err
+func (h *hookedStore) ChangePresence(ctx context.Context, id uuid.UUID, signInAt string, apply func(*Presence) error) (Presence, error) {
+	var call int
+	p, err := h.changePresence(ctx, id, signInAt, apply, func(ctx context.Context, id uuid.UUID, p Presence) error {
+		if h.saveHook != nil || h.afterSave != nil { // counted from when a hook is set
+			h.saveMu.Lock()
+			h.saveCalls++
+			call = h.saveCalls
+			h.saveMu.Unlock()
 		}
+		if h.saveHook != nil {
+			if err := h.saveHook(call); err != nil {
+				return err
+			}
+		}
+		return h.SavePresence(ctx, id, p)
+	})
+	if err == nil && h.afterSave != nil {
+		h.afterSave(call)
 	}
-	return h.fakeStore.SavePresence(ctx, id, p)
+	return p, err
 }
 
 func (h *hookedStore) AgentProfile(ctx context.Context, id uuid.UUID) (Profile, error) {
@@ -75,11 +84,7 @@ func (h *hookedStore) Roster(ctx context.Context) ([]RosterEntry, error) {
 	if h.onRoster != nil {
 		h.onRoster()
 	}
-	rows, err := h.fakeStore.Roster(ctx)
-	if h.afterRoster != nil {
-		h.afterRoster()
-	}
-	return rows, err
+	return h.fakeStore.Roster(ctx)
 }
 
 func newHookedService(t *testing.T) (*Service, *hookedStore, *fakeStore, *fakeSwitch, uuid.UUID) {
@@ -208,7 +213,7 @@ func TestDeletingASignedInAgentIsRefusedAndChangesNothing(t *testing.T) {
 	}
 	sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
 	sw.clearCommands()
-	before := svc.Presence(agentID)
+	before := presenceOf(t, svc, agentID)
 	told := len(pub.types())
 
 	err := svc.DeleteAgent(ctx, agentID)
@@ -224,7 +229,7 @@ func TestDeletingASignedInAgentIsRefusedAndChangesNothing(t *testing.T) {
 	if !inStore {
 		t.Error("a refused delete removed the row")
 	}
-	if got := svc.Presence(agentID); got.State != before.State || got.ExtensionNumber != before.ExtensionNumber {
+	if got := presenceOf(t, svc, agentID); got.State != before.State || got.ExtensionNumber != before.ExtensionNumber {
 		t.Errorf("presence changed on a refused delete: %+v, want %+v", got, before)
 	}
 	if saved, _ := store.LoadPresence(ctx, agentID); saved.State != before.State {
@@ -536,8 +541,8 @@ func TestALoginCannotLandWhileADeleteIsInFlight(t *testing.T) {
 	if inStore {
 		t.Error("the row survived the delete")
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
-		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the delete", svc.Presence(agentID))
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the delete", presenceOf(t, svc, agentID))
 	}
 	if !sw.seen("agent del agent-1001") {
 		t.Errorf("switch commands = %v, want agent del", sw.commandList())
@@ -587,8 +592,8 @@ func TestALoginCannotLandWhileARenameIsInFlight(t *testing.T) {
 	if name != "agent-renamed" {
 		t.Errorf("stored name = %q, want agent-renamed", name)
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
-		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the rename", svc.Presence(agentID))
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — a login landed during the rename", presenceOf(t, svc, agentID))
 	}
 	if !sw.seen("agent del agent-1001") {
 		t.Errorf("old name was not removed: %v", sw.commandList())
@@ -630,8 +635,8 @@ func TestLoginRacingWithARenameIsRefused(t *testing.T) {
 		t.Fatal("Login did not finish after the rename")
 	}
 
-	if !svc.Presence(agentID).IsLoggedOut() {
-		t.Errorf("presence = %+v, want LOGGED_OUT — the racing sign-in survived", svc.Presence(agentID))
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT — the racing sign-in survived", presenceOf(t, svc, agentID))
 	}
 	store.mu.Lock()
 	name := store.profiles[agentID].CallcenterName
@@ -686,8 +691,8 @@ func TestLoginRacingWithACommittedDeleteAnswersStorageFailure(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Login did not finish after the delete committed")
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
-		t.Errorf("presence = %+v, want LOGGED_OUT after the failed sign-in", svc.Presence(agentID))
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT after the failed sign-in", presenceOf(t, svc, agentID))
 	}
 	store.mu.Lock()
 	_, inStore := store.profiles[agentID]
@@ -823,7 +828,7 @@ func TestLoginDoesNotHoldThePresenceLockAcrossItsProfileReRead(t *testing.T) {
 	<-reRead
 	presenceRead := make(chan struct{})
 	go func() {
-		_ = svc.Presence(agentID)
+		_ = presenceOf(t, svc, agentID)
 		close(presenceRead)
 	}()
 	select {
@@ -966,12 +971,11 @@ func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	svc, hooked, store, sw, agentID := newHookedService(t)
 	ctx := context.Background()
 	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
-	hooked.saveHook = func(call int) error {
+	hooked.afterSave = func(call int) {
 		if call == 1 {
 			close(saveEntered)
 			<-releaseSave
 		}
-		return nil
 	}
 
 	loginDone := make(chan error, 1)
@@ -983,7 +987,7 @@ func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	if _, err := svc.Roster(ctx); err != nil {
 		t.Fatalf("Roster() error = %v", err)
 	}
-	if p := svc.Presence(agentID); p.CurrentState() != StateNotReady {
+	if p := presenceOf(t, svc, agentID); p.CurrentState() != StateNotReady {
 		t.Fatalf("setup: Roster overwrote the in-flight sign-in: %+v", p)
 	}
 	if err := svc.DeleteAgent(ctx, agentID); !errors.Is(err, ErrAgentChanging) {
@@ -1100,8 +1104,8 @@ func TestLoginPostWriteReadErrorsKeepTheirMeaning(t *testing.T) {
 			if errors.Is(err, ErrAgentChanging) {
 				t.Errorf("Login() error = %v, must not be reported as ErrAgentChanging", err)
 			}
-			if !svc.Presence(agentID).IsLoggedOut() {
-				t.Errorf("presence = %+v, want LOGGED_OUT after the failed re-read", svc.Presence(agentID))
+			if !presenceOf(t, svc, agentID).IsLoggedOut() {
+				t.Errorf("presence = %+v, want LOGGED_OUT after the failed re-read", presenceOf(t, svc, agentID))
 			}
 			store.mu.Lock()
 			saved := store.presence[agentID]

@@ -68,6 +68,7 @@ func newSuspendedFloor(t *testing.T, opts ...func(*KeySubject, uuid.UUID)) *susp
 		profiles: map[uuid.UUID]agents.Profile{},
 		numbers:  map[uuid.UUID]string{},
 		presence: map[uuid.UUID]agents.Presence{},
+		devices:  map[string]agents.Device{},
 	}
 	agentID := uuid.Must(uuid.NewV7())
 	extID := uuid.Must(uuid.NewV7())
@@ -179,7 +180,7 @@ func TestAKeyCannotIssueOrSignInASuspendedAgent(t *testing.T) {
 		t.Fatal("an active agent got no phone credential")
 	}
 	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs), http.StatusOK, "")
-	if f.agentsSvc.Presence(f.agentID).IsLoggedOut() {
+	if storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
 		t.Fatal("an active agent was not signed in")
 	}
 
@@ -206,7 +207,7 @@ func TestAKeyCannotIssueOrSignInASuspendedAgent(t *testing.T) {
 	}
 	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs),
 		http.StatusForbidden, CodeUserSuspended)
-	if !f.agentsSvc.Presence(f.agentID).IsLoggedOut() {
+	if !storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
 		t.Error("a suspended account was signed in")
 	}
 	if got := f.stream.count(); got != eventsBefore {
@@ -231,7 +232,7 @@ func TestAKeyCannotIssueOrSignInASuspendedAgent(t *testing.T) {
 		t.Error("reactivated account got no phone credential")
 	}
 	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs), http.StatusOK, "")
-	if f.agentsSvc.Presence(f.agentID).IsLoggedOut() {
+	if storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
 		t.Error("reactivated account could not sign in")
 	}
 }
@@ -262,7 +263,7 @@ func TestAKeyBoundToASuspendedAgentIsRefusedWithoutAHeader(t *testing.T) {
 	}
 	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", ""),
 		http.StatusForbidden, CodeUserSuspended)
-	if !f.agentsSvc.Presence(f.agentID).IsLoggedOut() {
+	if !storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
 		t.Error("a key bound to a suspended agent signed them in")
 	}
 }
@@ -288,7 +289,7 @@ func TestAnUnreadableAgentAccountIsStorageDownNotASilentPass(t *testing.T) {
 			f.failProfile(storeErr)
 			wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs),
 				http.StatusServiceUnavailable, CodeStorageDown)
-			if !f.agentsSvc.Presence(f.agentID).IsLoggedOut() {
+			if !storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
 				t.Error("an agent was signed in after the account lookup failed")
 			}
 		})

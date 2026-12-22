@@ -107,10 +107,18 @@ func (f *fakeAgents) ReleaseAgentsWithoutPhones(context.Context) {
 	f.steps = append(f.steps, "release")
 }
 
-func (f *fakeAgents) NoteDevice(ext string, _, _ bool) {
+func (f *fakeAgents) NoteDevice(_ context.Context, ext string, _, _ bool) error {
 	f.noted = append(f.noted, ext)
 	f.steps = append(f.steps, "note:"+ext)
+	return nil
 }
+
+// The sweep is tested with the real service, in phone_sweep_test.go.
+func (f *fakeAgents) BeginPhoneSweep(context.Context) (time.Time, error) { return time.Time{}, nil }
+func (f *fakeAgents) NoteMissingPhones(context.Context, time.Time, []string) ([]string, error) {
+	return nil, nil
+}
+func (f *fakeAgents) AnnounceMissingPhone(context.Context, string) {}
 func (f *fakeAgents) ObserveDevice(_ context.Context, ext string, signal agents.DeviceSignal) {
 	f.steps = append(f.steps, "observe:"+ext)
 	if signal == agents.SignalUnregistered {

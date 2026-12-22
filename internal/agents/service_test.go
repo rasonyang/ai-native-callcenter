@@ -21,6 +21,10 @@ type fakeStore struct {
 	mu       sync.Mutex
 	presence map[uuid.UUID]Presence
 	profiles map[uuid.UUID]Profile
+	devices  map[string]Device
+	// changing holds one lock per agent, taken for a whole ChangePresence like
+	// the row lock of the real store.
+	changing map[uuid.UUID]*sync.Mutex
 	logs     int
 	// stateChanges records the presence persisted through each LogStateChange,
 	// in order, so a test can inspect the history rows a transition writes.
@@ -37,13 +41,161 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		presence: map[uuid.UUID]Presence{},
 		profiles: map[uuid.UUID]Profile{},
+		devices:  map[string]Device{},
+		changing: map[uuid.UUID]*sync.Mutex{},
 	}
 }
 
 func (f *fakeStore) LoadPresence(_ context.Context, id uuid.UUID) (Presence, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.presence[id], nil
+	return f.presenceLocked(id), nil
+}
+
+// presenceLocked is the stored presence with the phone of the extension signed
+// in at, or bound.
+func (f *fakeStore) presenceLocked(id uuid.UUID) Presence {
+	p := f.presence[id]
+	ext := p.ExtensionNumber
+	if ext == "" {
+		ext = f.profiles[id].ExtensionNumber
+	}
+	dev := f.devices[ext]
+	p.IsRegistered, p.IsDeviceInService = dev.IsRegistered, dev.IsInService
+	return p
+}
+
+func (f *fakeStore) ChangePresence(ctx context.Context, id uuid.UUID, signInAt string, apply func(*Presence) error) (Presence, error) {
+	return f.changePresence(ctx, id, signInAt, apply, f.SavePresence)
+}
+
+func (f *fakeStore) changePresence(ctx context.Context, id uuid.UUID, signInAt string, apply func(*Presence) error,
+	save func(context.Context, uuid.UUID, Presence) error) (Presence, error) {
+	f.mu.Lock()
+	row := f.changing[id]
+	if row == nil {
+		row = &sync.Mutex{}
+		f.changing[id] = row
+	}
+	f.mu.Unlock()
+	row.Lock()
+	defer row.Unlock()
+
+	f.mu.Lock()
+	before := f.presenceLocked(id)
+	for other, p := range f.presence {
+		if signInAt != "" && other != id && p.ExtensionNumber == signInAt && !p.IsLoggedOut() {
+			f.mu.Unlock()
+			return before, ErrExtensionInUse
+		}
+	}
+	f.mu.Unlock()
+	p := before
+	if err := apply(&p); err != nil {
+		return before, err
+	}
+	if err := save(ctx, id, p); err != nil {
+		return Presence{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	if err := f.LogStateChange(ctx, id, p); err != nil {
+		return Presence{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	return p, nil
+}
+
+func (f *fakeStore) AgentSignedInAt(_ context.Context, number string) (uuid.UUID, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, p := range f.presence {
+		if p.ExtensionNumber == number && !p.IsLoggedOut() {
+			return id, true, nil
+		}
+	}
+	return uuid.Nil, false, nil
+}
+
+func (f *fakeStore) AgentNamed(_ context.Context, name string) (uuid.UUID, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, prof := range f.profiles {
+		if prof.CallcenterName == name {
+			return id, true, nil
+		}
+	}
+	return uuid.Nil, false, nil
+}
+
+func (f *fakeStore) SignedInAgents(context.Context) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []uuid.UUID
+	for id, p := range f.presence {
+		if !p.IsLoggedOut() {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func (f *fakeStore) LoadDevice(_ context.Context, number string) (Device, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.devices[number]
+	return d, ok, nil
+}
+
+func (f *fakeStore) SaveDevice(_ context.Context, number string, d Device) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devices[number] = d
+	return nil
+}
+
+// The sweep's clock and marking are the database's own, tested on a real one.
+func (f *fakeStore) Now(context.Context) (time.Time, error) {
+	return time.Time{}, errors.New("unused")
+}
+
+func (f *fakeStore) MarkUnlistedDevices(context.Context, time.Time, []string) ([]string, error) {
+	return nil, errors.New("unused")
+}
+
+// presenceOf reads an agent's presence.
+func presenceOf(t *testing.T, svc *Service, agentID uuid.UUID) Presence {
+	t.Helper()
+	p, err := svc.Presence(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("Presence() error = %v", err)
+	}
+	return p
+}
+
+// wrapUpCallOf reads the call an agent last wrapped up.
+func wrapUpCallOf(t *testing.T, svc *Service, agentID uuid.UUID) (uuid.UUID, bool) {
+	t.Helper()
+	callID, ok, err := svc.WrapUpCall(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("WrapUpCall() error = %v", err)
+	}
+	return callID, ok
+}
+
+// deviceAt reads what the switch last said about a phone.
+func deviceAt(t *testing.T, svc *Service, number string) (isRegistered, isInService, isKnown bool) {
+	t.Helper()
+	isRegistered, isInService, isKnown, err := svc.DeviceAtExtension(context.Background(), number)
+	if err != nil {
+		t.Fatalf("DeviceAtExtension() error = %v", err)
+	}
+	return isRegistered, isInService, isKnown
+}
+
+// noteDevice records a phone quietly.
+func noteDevice(t *testing.T, svc *Service, number string, isRegistered, isInService bool) {
+	t.Helper()
+	if err := svc.NoteDevice(context.Background(), number, isRegistered, isInService); err != nil {
+		t.Fatalf("NoteDevice() error = %v", err)
+	}
 }
 
 func (f *fakeStore) SavePresence(_ context.Context, id uuid.UUID, p Presence) error {
@@ -142,13 +294,14 @@ func (f *fakeStore) Roster(context.Context) ([]RosterEntry, error) {
 	}
 	out := make([]RosterEntry, 0, len(f.profiles))
 	for id, prof := range f.profiles {
-		p := f.presence[id]
+		p := f.presenceLocked(id)
 		entry := RosterEntry{
 			AgentID: id, UserID: prof.UserID, DisplayName: prof.DisplayName,
 			State: p.CurrentState(), Reason: p.Reason, Extension: p.ExtensionNumber,
 			EnteredAt: p.EnteredAt, WrapUpCallID: p.WrapUpCallID,
 			CallcenterName:         prof.CallcenterName,
 			DefaultExtensionNumber: prof.ExtensionNumber,
+			IsRegistered:           p.IsRegistered, IsDeviceInService: p.IsDeviceInService,
 		}
 		out = append(out, entry)
 	}
@@ -438,7 +591,7 @@ func TestLoginRefusesASuspendedAccountWithoutChangingPresence(t *testing.T) {
 	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, auth.ErrUserSuspended) {
 		t.Fatalf("Login() error = %v, want ErrUserSuspended", err)
 	}
-	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+	if p := presenceOf(t, svc, agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
 		t.Errorf("presence = %+v, want logged out with no extension", p)
 	}
 	if got := sw.commands; len(got) != 0 {
@@ -464,7 +617,7 @@ func TestLoginRefusesWhenAccountStatusCannotBeRead(t *testing.T) {
 	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, ErrStorage) {
 		t.Fatalf("Login() error = %v, want ErrStorage", err)
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
 		t.Error("presence changed when the account could not be read")
 	}
 	if len(sw.commands) != 0 || len(pub.events) != 0 {
@@ -511,7 +664,7 @@ func TestLoginRollsBackWhenSuspensionCommitsDuringSignIn(t *testing.T) {
 			if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, tc.err) {
 				t.Fatalf("Login() error = %v, want %v", err, tc.err)
 			}
-			if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+			if p := presenceOf(t, svc, agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
 				t.Errorf("presence = %+v, want logged out", p)
 			}
 			saved, _ := base.LoadPresence(context.Background(), agentID)
@@ -542,6 +695,10 @@ func (s *cancelMidLoginStore) AgentProfile(ctx context.Context, _ uuid.UUID) (Pr
 	return s.profile, nil
 }
 
+func (s *cancelMidLoginStore) ChangePresence(ctx context.Context, id uuid.UUID, signInAt string, apply func(*Presence) error) (Presence, error) {
+	return s.changePresence(ctx, id, signInAt, apply, s.SavePresence)
+}
+
 func (s *cancelMidLoginStore) SavePresence(ctx context.Context, id uuid.UUID, p Presence) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -554,6 +711,30 @@ func (s *cancelMidLoginStore) SavePresence(ctx context.Context, id uuid.UUID, p 
 		s.cancel()
 	}
 	return nil
+}
+
+// The extension bound to the agent changes between the sign-in's first read
+// and its write: they would stand at a phone that is no longer theirs.
+func TestLoginRollsBackWhenTheExtensionIsReboundDuringSignIn(t *testing.T) {
+	t.Parallel()
+	agentID := uuid.Must(uuid.NewV7())
+	profile := Profile{AgentID: agentID, CallcenterName: "agent-1001", ExtensionNumber: "1001"}
+	rebound := profile
+	rebound.ExtensionNumber = "1002"
+	store := &sequencedProfileStore{fakeStore: newFakeStore(), replies: []profileReply{{profile: profile}, {profile: rebound}}}
+	store.profiles[agentID] = rebound
+	sw, pub := &fakeSwitch{up: true}, &fakePublisher{}
+	svc := NewService(store, sw, pub)
+
+	if _, err := svc.Login(context.Background(), agentID); !errors.Is(err, ErrAgentChanging) {
+		t.Errorf("Login() error = %v, want ErrAgentChanging", err)
+	}
+	if p := presenceOf(t, svc, agentID); !p.IsLoggedOut() {
+		t.Errorf("presence = %+v, want LOGGED_OUT", p)
+	}
+	if len(sw.commandList()) != 0 || len(pub.types()) != 0 {
+		t.Errorf("the switch was told %v and the stream %v, want nothing", sw.commandList(), pub.types())
+	}
 }
 
 // A client that disconnects after the sign-in write still gets its rollback
@@ -583,7 +764,7 @@ func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Login() error = %v, want context.Canceled", err)
 	}
-	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+	if p := presenceOf(t, svc, agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
 		t.Errorf("presence = %+v, want logged out", p)
 	}
 	saved, err := base.LoadPresence(context.Background(), agentID)
@@ -647,7 +828,7 @@ func TestLoginRollbackStampsStateHistoryAtRollbackTime(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); !errors.Is(err, auth.ErrUserSuspended) {
 		t.Fatalf("refused Login() error = %v, want ErrUserSuspended", err)
 	}
-	if !svc.Presence(agentID).IsLoggedOut() {
+	if !presenceOf(t, svc, agentID).IsLoggedOut() {
 		t.Error("presence is not logged out after the refused sign-in")
 	}
 	base.mu.Lock()
@@ -708,12 +889,12 @@ func TestStorageFailureRollsBackAndReportsError(t *testing.T) {
 	store.saveErr = errors.New("database is down")
 	store.mu.Unlock()
 
-	before := svc.Presence(agentID)
+	before := presenceOf(t, svc, agentID)
 	_, err := svc.Ready(ctx, agentID)
 	if !errors.Is(err, ErrStorage) {
 		t.Fatalf("Ready() error = %v, want ErrStorage", err)
 	}
-	after := svc.Presence(agentID)
+	after := presenceOf(t, svc, agentID)
 	if after.State != before.State {
 		t.Errorf("state moved to %s despite the write failing: an agent must never be told they are ready when nothing would route to them", after.State)
 	}
@@ -738,7 +919,7 @@ func TestASignInThatCouldNotBeRecordedLeavesTheAgentSignedOut(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); !errors.Is(err, ErrStorage) {
 		t.Fatalf("Login() error = %v, want ErrStorage", err)
 	}
-	if p := svc.Presence(agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
+	if p := presenceOf(t, svc, agentID); !p.IsLoggedOut() || p.ExtensionNumber != "" {
 		t.Errorf("presence after the failed sign-in = %+v, want signed out with no extension", p)
 	}
 	if sw.seen("agent add agent-1001") {
@@ -811,7 +992,7 @@ func TestWrapUpDoesNotEndByItself(t *testing.T) {
 	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {
 		t.Fatalf("StartWrapUp() error = %v", err)
 	}
-	if got := svc.Presence(agentID); got.Reason != ReasonAfterCallWork {
+	if got := presenceOf(t, svc, agentID); got.Reason != ReasonAfterCallWork {
 		t.Fatalf("reason = %s, want AFTER_CALL_WORK", got.Reason)
 	}
 	// The switch is told at once: "no new calls during after-call work" is the
@@ -821,14 +1002,14 @@ func TestWrapUpDoesNotEndByItself(t *testing.T) {
 	}
 
 	time.Sleep(300 * time.Millisecond)
-	if got := svc.Presence(agentID); got.State != StateNotReady || got.Reason != ReasonAfterCallWork {
+	if got := presenceOf(t, svc, agentID); got.State != StateNotReady || got.Reason != ReasonAfterCallWork {
 		t.Fatalf("presence = %s(%s) without anybody filing anything", got.State, got.Reason)
 	}
 
 	if _, err := svc.EndWrapUp(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if got := svc.Presence(agentID); got.State != StateReady {
+	if got := presenceOf(t, svc, agentID); got.State != StateReady {
 		t.Errorf("state = %s after filing, want READY", got.State)
 	}
 	if !sw.seen("status agent-1001 Available") {
@@ -873,7 +1054,7 @@ func TestALostPhoneTakesTheAgentOutOfRoutingUnderItsOwnReason(t *testing.T) {
 	// The phone goes. The agent has chosen nothing.
 	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
 
-	got := svc.Presence(agentID)
+	got := presenceOf(t, svc, agentID)
 	if got.CurrentState() != StateNotReady || got.Reason != ReasonDeviceLost {
 		t.Errorf("presence = %s/%s, want NOT_READY/DEVICE_LOST",
 			got.CurrentState(), got.Reason)
@@ -929,7 +1110,7 @@ func TestAReturnedPhoneWithdrawsTheReasonThePlatformSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-	if got := svc.Presence(agentID); got.Reason != ReasonDeviceLost {
+	if got := presenceOf(t, svc, agentID); got.Reason != ReasonDeviceLost {
 		t.Fatalf("presence = %s/%s, want NOT_READY/DEVICE_LOST before the phone returns",
 			got.CurrentState(), got.Reason)
 	}
@@ -938,7 +1119,7 @@ func TestAReturnedPhoneWithdrawsTheReasonThePlatformSet(t *testing.T) {
 	// Unlock: the extension registers again.
 	svc.ObserveDevice(ctx, "1001", SignalRegistered)
 
-	got := svc.Presence(agentID)
+	got := presenceOf(t, svc, agentID)
 	if got.CurrentState() != StateReady || got.Reason != "" {
 		t.Errorf("presence = %s/%s, want READY — the phone the platform took them "+
 			"out for is back, so its own reason is withdrawn",
@@ -987,17 +1168,17 @@ func TestAReturnedPhoneSaysNothingAboutAReasonTheAgentChose(t *testing.T) {
 			if _, err := svc.NotReady(ctx, agentID, reason); err != nil {
 				t.Fatal(err)
 			}
-			before := svc.Presence(agentID)
+			before := presenceOf(t, svc, agentID)
 
 			// The phone goes and comes back around the agent's own decision.
 			svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-			if got := svc.Presence(agentID); got.Reason != reason {
+			if got := presenceOf(t, svc, agentID); got.Reason != reason {
 				t.Fatalf("reason = %s, want %s left alone by the phone's loss", got.Reason, reason)
 			}
 			told := len(pub.types())
 			svc.ObserveDevice(ctx, "1001", SignalRegistered)
 
-			after := svc.Presence(agentID)
+			after := presenceOf(t, svc, agentID)
 			if after.CurrentState() != StateNotReady || after.Reason != reason ||
 				after.EnteredAt != before.EnteredAt {
 				t.Errorf("presence = %s/%s entered %v, want %s left exactly as it was",
@@ -1031,7 +1212,7 @@ func TestAReturnedPhoneDoesNotEndWrapUp(t *testing.T) {
 
 	svc.ObserveDevice(ctx, "1001", SignalRegistered)
 
-	got := svc.Presence(agentID)
+	got := presenceOf(t, svc, agentID)
 	if !got.IsInWrapUp() {
 		t.Errorf("presence = %s/%s, want the after-call work still open",
 			got.CurrentState(), got.Reason)
@@ -1058,13 +1239,13 @@ func TestARegistrationForAReadyAgentPublishesNoPresenceChange(t *testing.T) {
 	if _, err := svc.Ready(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	before := svc.Presence(agentID)
+	before := presenceOf(t, svc, agentID)
 	told := len(pub.types())
 
 	// A re-REGISTER is routine: the lease is refreshed every few minutes.
 	svc.ObserveDevice(ctx, "1001", SignalRegistered)
 
-	if after := svc.Presence(agentID); after.EnteredAt != before.EnteredAt {
+	if after := presenceOf(t, svc, agentID); after.EnteredAt != before.EnteredAt {
 		t.Error("the routine re-registration restamped a READY the agent never left")
 	}
 	// The stream was told the phone registered when it first did; a refresh of
@@ -1088,12 +1269,12 @@ func TestALostPhoneSaysNothingAboutAnAgentWhoWasNotReadyAnyway(t *testing.T) {
 	if _, err := svc.NotReady(ctx, agentID, ReasonLunch); err != nil {
 		t.Fatal(err)
 	}
-	before := svc.Presence(agentID)
+	before := presenceOf(t, svc, agentID)
 	told := len(pub.types())
 
 	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
 
-	after := svc.Presence(agentID)
+	after := presenceOf(t, svc, agentID)
 	if after.Reason != ReasonLunch || after.EnteredAt != before.EnteredAt {
 		t.Errorf("presence = %s/%s entered %v, want lunch left exactly as it was",
 			after.CurrentState(), after.Reason, after.EnteredAt)
@@ -1123,7 +1304,7 @@ func TestAPhoneThatStopsAnsweringIsNotAPhoneThatWentAway(t *testing.T) {
 	}
 	svc.ObserveDevice(ctx, "1001", SignalUnreachable)
 
-	got := svc.Presence(agentID)
+	got := presenceOf(t, svc, agentID)
 	if got.CurrentState() != StateReady {
 		t.Errorf("state = %s, want READY", got.CurrentState())
 	}
@@ -1185,12 +1366,12 @@ func TestAnUnreachablePhoneIsStillARegisteredOne(t *testing.T) {
 	}
 
 	svc.ObserveDevice(ctx, "1001", SignalUnreachable)
-	if p := svc.Presence(agentID); !p.IsRegistered || p.IsDeviceInService {
+	if p := presenceOf(t, svc, agentID); !p.IsRegistered || p.IsDeviceInService {
 		t.Errorf("registered=%v inService=%v, want registered but out of service",
 			p.IsRegistered, p.IsDeviceInService)
 	}
 	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-	if p := svc.Presence(agentID); p.IsRegistered {
+	if p := presenceOf(t, svc, agentID); p.IsRegistered {
 		t.Error("an unregistered phone still reads as registered")
 	}
 }
@@ -1336,7 +1517,7 @@ func TestBeingBenchedByTheSwitchIsReadAgainstWhatWeAlreadyKnow(t *testing.T) {
 		if _, err := svc.RingNoAnswer(t.Context(), agentID); err != nil {
 			t.Fatalf("first: %v", err)
 		}
-		before := svc.Presence(agentID)
+		before := presenceOf(t, svc, agentID)
 
 		// The transition mirrors On Break down to the switch, which announces
 		// it back. Reading that as a second missed call would restart the
@@ -1344,7 +1525,7 @@ func TestBeingBenchedByTheSwitchIsReadAgainstWhatWeAlreadyKnow(t *testing.T) {
 		if _, err := svc.RingNoAnswer(t.Context(), agentID); err != nil {
 			t.Fatalf("echo: %v", err)
 		}
-		if got := svc.Presence(agentID); got.EnteredAt != before.EnteredAt {
+		if got := presenceOf(t, svc, agentID); got.EnteredAt != before.EnteredAt {
 			t.Error("the echo was taken for a fresh miss and moved the agent again")
 		}
 	})
@@ -1398,7 +1579,7 @@ func TestEveryAgentEventStatesWhetherThePhoneIsRegistered(t *testing.T) {
 	// What the switch's sofia::register reaches this service as.
 	svc.ObserveDevice(ctx, "1001", SignalRegistered)
 	// Registration is a fact about the phone: known before anybody signs in.
-	if isRegistered, isInService, isKnown := svc.DeviceAtExtension("1001"); !isRegistered || !isInService || !isKnown {
+	if isRegistered, isInService, isKnown := deviceAt(t, svc, "1001"); !isRegistered || !isInService || !isKnown {
 		t.Errorf("DeviceAtExtension = %v/%v/%v before the agent signed in, want a "+
 			"known registered phone in service", isRegistered, isInService, isKnown)
 	}
@@ -1406,7 +1587,7 @@ func TestEveryAgentEventStatesWhetherThePhoneIsRegistered(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if isRegistered, isInService, _ := svc.DeviceAtExtension("1001"); !isRegistered || !isInService {
+	if isRegistered, isInService, _ := deviceAt(t, svc, "1001"); !isRegistered || !isInService {
 		t.Errorf("DeviceAtExtension = %v/%v after sign-in, want a registered phone in service",
 			isRegistered, isInService)
 	}
@@ -1444,7 +1625,7 @@ func TestReadyIsRefusedWithoutAPhoneAndChangesNothing(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	before := svc.Presence(agentID)
+	before := presenceOf(t, svc, agentID)
 	told := len(pub.types())
 	store.mu.Lock()
 	logs := store.logs
@@ -1453,7 +1634,7 @@ func TestReadyIsRefusedWithoutAPhoneAndChangesNothing(t *testing.T) {
 	if _, err := svc.Ready(ctx, agentID); !errors.Is(err, ErrDeviceNotRegistered) {
 		t.Fatalf("Ready() error = %v, want ErrDeviceNotRegistered", err)
 	}
-	if got := svc.Presence(agentID); got.CurrentState() != before.CurrentState() {
+	if got := presenceOf(t, svc, agentID); got.CurrentState() != before.CurrentState() {
 		t.Errorf("state = %s, want the agent left in %s", got.CurrentState(), before.CurrentState())
 	}
 	if saved, _ := store.LoadPresence(ctx, agentID); saved.CurrentState() != StateNotReady {
@@ -1507,7 +1688,7 @@ func TestReconnectReleasesAnAgentWhosePhoneDidNotComeBack(t *testing.T) {
 		svc.ReleaseAgentsWithoutPhones(ctx)
 		svc.SyncSwitch(ctx)
 
-		got := svc.Presence(agentID)
+		got := presenceOf(t, svc, agentID)
 		if got.CurrentState() != StateNotReady || got.Reason != ReasonDeviceLost {
 			t.Errorf("presence = %s/%s, want NOT_READY/DEVICE_LOST — a restart "+
 				"brought back a READY agent at a phone that is not there",
@@ -1536,7 +1717,7 @@ func TestReconnectReleasesAnAgentWhosePhoneDidNotComeBack(t *testing.T) {
 		}
 		// The quiet pass the caller runs first, which is what makes the
 		// difference between the two halves of this test.
-		svc.NoteDevice("1001", true, true)
+		noteDevice(t, svc, "1001", true, true)
 		if err := svc.Restore(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -1544,7 +1725,7 @@ func TestReconnectReleasesAnAgentWhosePhoneDidNotComeBack(t *testing.T) {
 		svc.ReleaseAgentsWithoutPhones(ctx)
 		svc.SyncSwitch(ctx)
 
-		if got := svc.Presence(agentID); got.CurrentState() != StateReady {
+		if got := presenceOf(t, svc, agentID); got.CurrentState() != StateReady {
 			t.Errorf("state = %s, want READY left alone", got.CurrentState())
 		}
 		if got := pub.types(); len(got) != 0 {
@@ -1573,7 +1754,7 @@ func TestSyncSwitchAloneReleasesNobody(t *testing.T) {
 
 	svc.SyncSwitch(ctx)
 
-	if got := svc.Presence(agentID); got.CurrentState() != StateReady {
+	if got := presenceOf(t, svc, agentID); got.CurrentState() != StateReady {
 		t.Errorf("state = %s, want READY untouched — the mirror pass must not "+
 			"sign anybody off on its own", got.CurrentState())
 	}
@@ -1677,7 +1858,7 @@ func TestChoosingReadyEndsTheSwitchHoldOffFromAMissedCall(t *testing.T) {
 		svc.ObserveDevice(ctx, "1001", SignalUnregistered)
 		svc.ObserveDevice(ctx, "1001", SignalRegistered)
 
-		if got := svc.Presence(agentID); got.CurrentState() != StateReady {
+		if got := presenceOf(t, svc, agentID); got.CurrentState() != StateReady {
 			t.Fatalf("state = %s, want READY restored by the returning phone", got.CurrentState())
 		}
 		if got := sw.count("holdoff_clear"); got != before {
@@ -1685,4 +1866,14 @@ func TestChoosingReadyEndsTheSwitchHoldOffFromAMissedCall(t *testing.T) {
 				"protects a phone that bounces", got-before)
 		}
 	})
+}
+
+// An account with no agent identity has no phone bound to it, which is an
+// answer and not a failure.
+func TestNoPhoneIsBoundToAnAgentWhoDoesNotExist(t *testing.T) {
+	t.Parallel()
+	svc := NewService(newFakeStore(), &fakeSwitch{}, &fakePublisher{})
+	if ext, err := svc.BoundExtensionFor(context.Background(), uuid.Must(uuid.NewV7())); ext != "" || err != nil {
+		t.Errorf("BoundExtensionFor() = %q, %v, want none and no error", ext, err)
+	}
 }
