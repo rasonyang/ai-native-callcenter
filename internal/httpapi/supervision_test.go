@@ -200,6 +200,7 @@ func TestASupervisorSeesTheHistoryOfTheirQueues(t *testing.T) {
 	t.Run("one answer for another team's call and for none", func(t *testing.T) {
 		w := w.in(t)
 		s1, other := viewers[0].as, w.ids[callQ2].String()
+		var wg sync.WaitGroup
 		for _, of := range []func(id string) call{
 			func(id string) call { return s1.get("/cdrs/" + id) },
 			func(id string) call { return s1.get("/calls/" + id + "/queue-events") },
@@ -209,12 +210,15 @@ func TestASupervisorSeesTheHistoryOfTheirQueues(t *testing.T) {
 			func(id string) call { return s1.get("/calls/" + id + "/reviews") },
 			func(id string) call { return s1.post("/calls/"+id+"/transcription", nil) },
 		} {
-			theirs, none := w.do(of(other)), w.do(of(unknown))
-			if theirs.status != http.StatusForbidden || theirs.status != none.status || !bytes.Equal(theirs.body, none.body) {
-				t.Errorf("%s: another team's call answers %d %s, a call that does not exist %d %s",
-					of("…").path, theirs.status, theirs.body, none.status, none.body)
-			}
+			wg.Go(func() {
+				theirs, none := w.do(of(other)), w.do(of(unknown))
+				if theirs.status != http.StatusForbidden || theirs.status != none.status || !bytes.Equal(theirs.body, none.body) {
+					t.Errorf("%s: another team's call answers %d %s, a call that does not exist %d %s",
+						of("…").path, theirs.status, theirs.body, none.status, none.body)
+				}
+			})
 		}
+		wg.Wait()
 	})
 }
 
