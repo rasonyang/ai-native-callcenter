@@ -404,22 +404,23 @@ func TestResumeOnlyFromAnEventTheRingHolds(t *testing.T) {
 		}
 	}
 
-	// Only what is published enters the ring, so most of this hub's first
-	// block is taken without publishing.
-	const inFirstBlock = 2000
+	const perBlock, evicted = 100, 50
 	below := issuedElsewhere()
-	for range blockSize - inFirstBlock {
-		h.seq.Next(ctx)
-	}
-	publish(inFirstBlock) // the rest of this hub's first block
+	publish(perBlock)      // from this hub's first block
+	h.seq.next = h.seq.end // the rest of that block is used up
 	between := issuedElsewhere()
-	publish(ringCapacity - inFirstBlock/2) // into its second, past the ring's size
+	// The ring is filled without publishing, leaving room for only part of the
+	// second block: publishing its whole capacity costs a stress run minutes,
+	// and only what the ring holds matters here.
+	for len(h.ring) < ringCapacity-(perBlock-evicted) {
+		h.appendRing(Event{}, Scope{})
+	}
+	publish(perBlock) // from its second block, pushing the oldest ones out
 	above := issuedElsewhere()
 
-	oldest := len(sent) - ringCapacity
-	newest := len(sent) - 1
-	if h.OldestSeq() != sent[oldest] || oldest >= inFirstBlock || !(below < sent[0] &&
-		sent[inFirstBlock-1] < between && between < sent[inFirstBlock] && sent[newest] < above) {
+	oldest, newest := evicted, len(sent)-1
+	if h.OldestSeq() != sent[oldest] || !(below < sent[0] && sent[perBlock-1] < between &&
+		between < sent[perBlock] && sent[newest] < above) {
 		t.Fatalf("setup: the blocks are not interleaved as the rows name them")
 	}
 
@@ -428,7 +429,7 @@ func TestResumeOnlyFromAnEventTheRingHolds(t *testing.T) {
 		from int // index into sent of the resume point
 	}{
 		{"oldest in the ring", oldest},
-		{"last of the first block", inFirstBlock - 1},
+		{"last of the first block", perBlock - 1},
 		{"newest", newest},
 	} {
 		sub, replay, reset := h.Subscribe(Subscriber{AgentID: &agent}, sent[tc.from])
