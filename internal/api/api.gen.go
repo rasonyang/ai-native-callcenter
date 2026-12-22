@@ -3417,7 +3417,7 @@ type SSEQueueLeftPayload struct {
 	WaitSec      *int    `json:"waitSec,omitempty"`
 }
 
-// SSESystemResetPayload Payload of SYSTEM_RESET: the resume point aged out of the ring; refetch snapshots before tailing again.
+// SSESystemResetPayload Payload of SYSTEM_RESET: this server does not hold the resume point, because it is too old or another process issued it; refetch snapshots before tailing again.
 type SSESystemResetPayload struct {
 	OldestSeq int64 `json:"oldestSeq"`
 }
