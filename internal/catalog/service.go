@@ -319,13 +319,14 @@ func (s *Service) DeleteQueue(ctx context.Context, id uuid.UUID) error {
 type QueueReload struct {
 	Reloaded []string `json:"reloaded"`
 	Unloaded []string `json:"unloaded"`
-	// Kept are deleted queues still loaded because a caller is waiting in them.
+	// Kept are deleted or disabled queues still loaded because a caller is
+	// waiting in them.
 	Kept []string `json:"kept"`
 }
 
 // ReloadQueues brings the queues the switch has loaded in line with the
-// database: one the database has is reloaded, any other is unloaded unless a
-// caller is waiting in it. A queue the switch has not loaded is left alone,
+// database: one the database has enabled is reloaded, any other is unloaded
+// unless a caller is waiting in it. A queue the switch has not loaded is left alone,
 // since the switch reads it on first use. It stops at the first failure and
 // reports nothing as done; calling it again is safe.
 func (s *Service) ReloadQueues(ctx context.Context) (QueueReload, error) {
@@ -339,15 +340,17 @@ func (s *Service) ReloadQueues(ctx context.Context) (QueueReload, error) {
 	if err != nil {
 		return QueueReload{}, err
 	}
-	stored := make(map[string]bool, len(queues))
+	// The switch's configuration holds the enabled queues only, and a reload of
+	// any other drops it and then fails to load it.
+	loadable := make(map[string]bool, len(queues))
 	for _, q := range queues {
-		stored[q.Name] = true
+		loadable[q.Name] = q.IsEnabled
 	}
 	slices.Sort(loaded)
 
 	out := QueueReload{Reloaded: []string{}, Unloaded: []string{}, Kept: []string{}}
 	for _, name := range loaded {
-		if !stored[name] {
+		if !loadable[name] {
 			continue
 		}
 		if err := s.switchCtl.ReloadQueue(name); err != nil {
@@ -356,7 +359,7 @@ func (s *Service) ReloadQueues(ctx context.Context) (QueueReload, error) {
 		out.Reloaded = append(out.Reloaded, name)
 	}
 	for _, name := range loaded {
-		if stored[name] {
+		if loadable[name] {
 			continue
 		}
 		isUnloaded, err := s.unloadIfIdle(name)
@@ -372,8 +375,8 @@ func (s *Service) ReloadQueues(ctx context.Context) (QueueReload, error) {
 	return out, nil
 }
 
-// unloadIfIdle unloads a queue the database no longer has, unless a caller is
-// still waiting in it. Unloading under a waiting caller strands them: the
+// unloadIfIdle unloads a queue the switch can no longer load, unless a caller
+// is still waiting in it. Unloading under a waiting caller strands them: the
 // switch stops the thread that enforces their maximum wait and offers them to
 // agents, and their own loop never ends, so they hear hold music until they
 // hang up (#985).

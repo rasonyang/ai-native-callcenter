@@ -3136,13 +3136,13 @@ type QueueList struct {
 
 // QueueReloadResult What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more.
 type QueueReloadResult struct {
-	// Kept Queues the database no longer has that are still loaded because a caller is waiting in them.
+	// Kept Deleted or disabled queues that are still loaded because a caller is waiting in them.
 	Kept []string `json:"kept"`
 
-	// Reloaded Queues the database has, read again by the switch.
+	// Reloaded Enabled queues, read again by the switch.
 	Reloaded []string `json:"reloaded"`
 
-	// Unloaded Queues the database no longer has, removed from the switch.
+	// Unloaded Deleted or disabled queues, removed from the switch.
 	Unloaded []string `json:"unloaded"`
 }
 

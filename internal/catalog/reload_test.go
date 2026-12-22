@@ -100,9 +100,18 @@ type queueStore struct {
 func storeOf(names ...string) *queueStore {
 	s := &queueStore{}
 	for _, name := range names {
-		s.queues = append(s.queues, catalog.Queue{ID: uuid.Must(uuid.NewV7()), Name: name})
+		s.queues = append(s.queues, catalog.Queue{ID: uuid.Must(uuid.NewV7()), Name: name, IsEnabled: true})
 	}
 	return s
+}
+
+// disable turns queues off: still rows, but not ones the switch can load.
+func (s *queueStore) disable(names ...string) {
+	for i := range s.queues {
+		if slices.Contains(names, s.queues[i].Name) {
+			s.queues[i].IsEnabled = false
+		}
+	}
 }
 
 func (s *queueStore) ListQueues(context.Context) ([]catalog.Queue, error) {
@@ -223,13 +232,38 @@ func TestReloadQueuesKeepsADeletedQueueWhileACallerWaits(t *testing.T) {
 	wantReload(t, reload(t, svc), []string{}, []string{"trying", "waiting"}, []string{})
 }
 
+// The switch's configuration leaves a disabled queue out, and a reload of one
+// drops it and then fails to load it.
+func TestReloadQueuesTreatsADisabledQueueLikeADeletedOne(t *testing.T) {
+	t.Parallel()
+	const refused = "-ERR Invalid Queue not found!\n"
+	store := storeOf("busy", "idle", "q1", "q2")
+	store.disable("busy", "idle")
+	sw := &ccSwitch{
+		loaded:  []string{"busy", "idle", "q1", "q2"},
+		members: map[string][]string{"busy": {"Waiting"}},
+		replies: map[string]string{cmdReload + "busy": refused, cmdReload + "idle": refused},
+	}
+	svc := service(store, sw)
+
+	wantReload(t, reload(t, svc), []string{"q1", "q2"}, []string{"idle"}, []string{"busy"})
+	if got, want := sw.sentWith(cmdReload), []string{"q1", "q2"}; !slices.Equal(got, want) {
+		t.Errorf("reloaded %q, want %q", got, want)
+	}
+
+	// The caller has gone.
+	sw.members = nil
+	wantReload(t, reload(t, svc), []string{"q1", "q2"}, []string{"busy"}, []string{})
+}
+
 func TestReloadQueuesDoesNotUnloadAQueueCreatedWhileItRuns(t *testing.T) {
 	t.Parallel()
 	store := storeOf("support-en")
 	sw := &ccSwitch{loaded: []string{"support-en"}}
 	// Created, and loaded by its first caller, as the switch is asked.
 	sw.onList = func() {
-		store.queues = append(store.queues, catalog.Queue{ID: uuid.Must(uuid.NewV7()), Name: "new"})
+		store.queues = append(store.queues,
+			catalog.Queue{ID: uuid.Must(uuid.NewV7()), Name: "new", IsEnabled: true})
 		sw.loaded = append(sw.loaded, "new")
 	}
 

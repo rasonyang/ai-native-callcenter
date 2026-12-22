@@ -35,7 +35,10 @@ func (s listedQueues) ListQueues(context.Context) ([]catalog.Queue, error) { ret
 
 func TestReloadQueuesAnswersAFailureForWhatItIs(t *testing.T) {
 	t.Parallel()
-	queues := []catalog.Queue{{Name: "q1"}, {Name: "q2"}, {Name: "q3"}, {Name: "q4"}}
+	var queues []catalog.Queue
+	for _, name := range []string{"q1", "q2", "q3", "q4"} {
+		queues = append(queues, catalog.Queue{Name: name, IsEnabled: true})
+	}
 	const listing = "name|strategy|\nq1|x\nq2|x\nq3|x\nq4|x\ngone|x\n+OK\n"
 	healthy := func(cmd string) (string, error) {
 		if cmd == "callcenter_config queue list" {

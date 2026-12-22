@@ -819,7 +819,7 @@ export interface paths {
         put?: never;
         /**
          * Bring the switch's loaded queues in line with the database
-         * @description For the queues this instance's switch has loaded: one the database has is reloaded, one it does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back.
+         * @description For the queues this instance's switch has loaded: one the database has enabled is reloaded, one it has disabled or does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted or disabled queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back.
          */
         post: operations["reloadQueues"];
         delete?: never;
@@ -2662,11 +2662,11 @@ export interface components {
         };
         /** @description What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more. */
         QueueReloadResult: {
-            /** @description Queues the database has, read again by the switch. */
+            /** @description Enabled queues, read again by the switch. */
             reloaded: string[];
-            /** @description Queues the database no longer has, removed from the switch. */
+            /** @description Deleted or disabled queues, removed from the switch. */
             unloaded: string[];
-            /** @description Queues the database no longer has that are still loaded because a caller is waiting in them. */
+            /** @description Deleted or disabled queues that are still loaded because a caller is waiting in them. */
             kept: string[];
         };
         /** @description One agent's place on a queue. */
