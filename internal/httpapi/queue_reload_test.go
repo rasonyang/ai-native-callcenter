@@ -146,7 +146,7 @@ func TestOnlyItsOwnScopeReloadsTheQueues(t *testing.T) {
 		}
 	}
 
-	// And an unknown queue is still not found now that delete reads it first.
+	// An unknown queue is not found, though delete reads the queues first.
 	if got := f.do(call{method: http.MethodDelete, path: queuePath, cookie: admin}); got.status != http.StatusNotFound {
 		t.Errorf("deleting an unknown queue: %d %s, want 404", got.status, got.body)
 	}
