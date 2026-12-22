@@ -8,10 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/config"
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
@@ -295,6 +298,64 @@ func TestACallFinishedAfterItsResponseEndedDoesNotStopTheWatch(t *testing.T) {
 		r.leg.holdFrames(0)
 		awaitBridgeEvent(t, r.session, EventTypeNoInput)
 	})
+}
+
+// An opening's call is held for its own response's end (#733). A response
+// replaced before it ended is never reported under its own number, so nothing
+// answers that call, and the silence after the turn that replaced it is still
+// reported.
+func TestAnOpeningCallNothingWillAnswerDoesNotStopTheWatch(t *testing.T) {
+	r := newUnplayedOpeningRig(t, unplayedOpeningCall{isNotCallerFirst: true, isQuiet: true,
+		noInput: config.MinBotNoInputTimeout})
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	r.model.events <- provider.Event{Type: provider.EventTypeToolCall,
+		ToolCallID: "fc_1", ToolName: flow.ToolRecordLead, ToolArgs: noInterestArgs}
+	// The next response starts before the first one's cancellation arrives.
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	r.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
+		InterruptedBy: provider.InterruptReasonSpeech}
+	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true}
+	r.model.events <- audioDelta()
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+
+	// The flow's NO_INPUT rule says its goodbye.
+	waitLong(t, "the goodbye", func() bool { return slices.Contains(r.model.spokenLines(), r.goodbye) })
+}
+
+// Only a call nothing will answer stops being waited for.
+func TestACallStillToBeAnsweredOutlivesALaterTurn(t *testing.T) {
+	started := provider.Event{Type: provider.EventTypeResponseStarted}
+	done := provider.Event{Type: provider.EventTypeResponseDone}
+	for _, tc := range []struct {
+		name, opening string
+		isHeld        bool
+		after         []provider.Event
+	}{
+		{"held for a response that ended", "Hello, how can I help?", true,
+			[]provider.Event{done, started, audioDelta(), done}},
+		{"running while its response is replaced", "", false,
+			[]provider.Event{started, {Type: provider.EventTypeInterrupted,
+				InterruptedBy: provider.InterruptReasonSpeech}, audioDelta(), done}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachEngine(t, func(t *testing.T, profile provider.Profile) {
+				r := startToolWaitRig(t, profile, toolWaitNoInput, nil)
+				r.session.cfg.Session.OpeningText = tc.opening
+				r.model.events <- started
+				r.model.events <- toolCall("call-1")
+				if call := awaitBridgeEvent(t, r.session, EventTypeToolCall); call.isOpeningCall != tc.isHeld {
+					t.Fatalf("isOpeningCall = %v, want %v", call.isOpeningCall, tc.isHeld)
+				}
+				for _, event := range tc.after {
+					r.model.events <- event
+				}
+				r.awaitWithoutDeadAir(t, EventTypePlaybackDone)
+				r.noDeadAir(t, toolHeld)
+				r.answer(t, "call-1")
+				r.replyThenOneDeadAir(t)
+			})
+		})
+	}
 }
 
 //
