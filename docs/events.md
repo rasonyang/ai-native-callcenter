@@ -205,16 +205,20 @@ parameter. The header wins if both are present.
   identity may see, then continues with the live tail. There is no gap and no
   duplicate between the replay and the live events.
 - With no resume point, the stream starts fresh at "now": nothing is replayed.
+- A resume point is good only while this server holds the event with exactly
+  that id. One that is too old, or that another process issued (another
+  instance on the same database, or this server before a restart), is answered
+  with `SYSTEM_RESET`.
 - A resume point that cannot be read (not an integer, empty, zero or negative)
   is not an error. It degrades to a fresh stream, so a mangled header can never
   turn into an endless reconnect loop. Such a client has no replay and no
   `SYSTEM_RESET`, so if it knows it missed events it must resync itself.
-- A resume point at or beyond the newest event replays nothing and tails.
+- The newest event's id replays nothing and tails.
 
 ### `SYSTEM_RESET`
 
-When the resume point is older than the oldest event still in memory, the
-server cannot replay the gap. It sends
+When the server does not hold the resume point, because it is too old or
+because another process issued it, the server cannot replay the gap. It sends
 
 ```
 event: SYSTEM_RESET
@@ -222,9 +226,9 @@ data: {"version":1,"seq":0,"type":"SYSTEM_RESET","occurredAt":"2026-11-02T08:14:
 
 ```
 
-(no `id:` line; `seq` is `0`) and then tails live events. The same happens
-after a server restart, because the replay memory is empty, in which case
-`oldestSeq` is `0`. `SseSystemResetPayload` is `{ "oldestSeq": <int64> }`.
+(no `id:` line; `seq` is `0`) and then tails live events. `oldestSeq` is `0`
+while the replay memory is empty, as it is just after a server restart.
+`SseSystemResetPayload` is `{ "oldestSeq": <int64> }`.
 
 On `SYSTEM_RESET` a client must treat everything it holds as possibly stale and
 refetch over REST before relying on further events. Typical refetches:
