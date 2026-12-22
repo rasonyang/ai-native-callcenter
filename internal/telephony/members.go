@@ -125,8 +125,9 @@ func parseQueueMembers(out string) []QueueMember {
 	return members
 }
 
-// readQueueMembers is parseQueueMembers with the number of rows it skipped, for
-// a reader to whom a skipped row is not the same as nobody.
+// readQueueMembers is parseQueueMembers with the number of rows it skipped that
+// may be somebody waiting, for a reader to whom that is not the same as nobody:
+// a row too short to hold a state, and a waiting one that makes no member.
 func readQueueMembers(out string) (members []QueueMember, unread int) {
 	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimSpace(line)
@@ -141,14 +142,15 @@ func readQueueMembers(out string) (members []QueueMember, unread int) {
 		}
 		// Indexed like parts, and right for every column after the name.
 		fromEnd := parts[len(parts)-memberColCount:]
+		state := strings.TrimSpace(fromEnd[memberColState])
 		joined, err := strconv.ParseInt(fromEnd[memberColJoinedEpoch], 10, 64)
-		if err != nil || joined <= 0 {
-			unread++
-			continue
-		}
 		channelID := strings.TrimSpace(parts[memberColSessionUUID])
-		if channelID == "" {
-			unread++
+		if err != nil || joined <= 0 || channelID == "" {
+			// The switch empties the channel of a caller who gave up, so
+			// only a row that says it is waiting counts.
+			if (QueueMember{State: state}).IsWaiting() {
+				unread++
+			}
 			continue
 		}
 		member := QueueMember{
@@ -157,7 +159,7 @@ func readQueueMembers(out string) (members []QueueMember, unread int) {
 			ChannelID:  channelID,
 			Number:     strings.TrimSpace(parts[memberColCIDNumber]),
 			JoinedAt:   time.Unix(joined, 0).UTC(),
-			State:      strings.TrimSpace(fromEnd[memberColState]),
+			State:      state,
 		}
 		// The call's own start, where the switch reports one. Unlike the join
 		// time this is not worth dropping a member over: a caller in a queue

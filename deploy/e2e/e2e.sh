@@ -1144,11 +1144,12 @@ cmd_multi_campaign() {
 
 # queue_caller puts one caller into a queue on one switch: it calls a number
 # the callee simulator answers, from that same number, and sends the answered
-# leg to the queue's extension. A fifth argument is the caller's display name.
+# leg to the queue's extension. A fifth argument is the caller's display name,
+# which for a leg the switch originates is its callee id name.
 queue_caller() {
   local svc="$1" number="$2" ext="$3" call_id="$4" name="${5:-}" vars reply
   vars="aicc_call_id=$call_id,aicc_call_type=INBOUND,origination_caller_id_number=$number"
-  [ -z "$name" ] || vars="$vars,origination_caller_id_name=$name"
+  [ -z "$name" ] || vars="$vars,origination_callee_id_name=$name"
   reply="$(compose exec -T "$svc" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x \
     "bgapi originate {$vars}sofia/gateway/e2e_calleesim/$number $ext XML aicc" </dev/null)"
   case "$reply" in

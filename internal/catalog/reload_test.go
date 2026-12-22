@@ -67,7 +67,12 @@ func (f *ccSwitch) API(cmd string) (string, error) {
 					"rejoined_epoch|bridge_epoch|abandoned_epoch|base_score|skill_score|serving_agent|" +
 					"serving_system|state|score\n"
 			}
-			out += queue + "|sw1|member|chan|1001|" + name +
+			// The switch empties the channel of a caller who gave up.
+			channel := "chan"
+			if state == "Abandoned" {
+				channel = ""
+			}
+			out += queue + "|sw1|member|" + channel + "|1001|" + name +
 				"|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
 		}
 		return out + "+OK\n", nil

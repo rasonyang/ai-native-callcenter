@@ -619,6 +619,8 @@ func TestHasWaitingCallers(t *testing.T) {
 		{named("support-en", "a|b|c", "Abandoned"), false},
 		// A queue's rows start the way the header does.
 		{named("queue", "Caller", "Waiting"), true},
+		// The switch empties the channel of a caller who gave up.
+		{"support-en|sw1|member||1001|Caller|1797900000|1797900000|0|0|1797900045|0|0|||Abandoned|4\n", false},
 	} {
 		a, c := newTestAdapter()
 		c.reply = header + tt.rows + "+OK\n"
@@ -635,7 +637,9 @@ func TestHasWaitingCallersRefusesAListingItCannotRead(t *testing.T) {
 	for name, reply := range map[string]string{
 		"a row broken by a line end": "support-en|sw1|member|chan|1001|Call\ner|1797900000|1797900000" +
 			"|0|0|0|0|0|||Waiting|1\n+OK\n",
-		"no join time":       "support-en|sw1|member|chan|1001|Caller|0|0|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"waiting with no join time": "support-en|sw1|member|chan|1001|Caller|0|0|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"waiting with no channel": "support-en|sw1|member||1001|Caller|1797900000|1797900000" +
+			"|0|0|0|0|0|||Waiting|1\n+OK\n",
 		"the switch says no": "-ERR Invalid!\n",
 	} {
 		a, c := newTestAdapter()
