@@ -26,6 +26,7 @@ make e2e-multi-start-together # start both overlay instances together on an empt
 make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campaigns, move, crash, breaker, turning ids on)
 make e2e-multi-waiting # each instance's waiting line holds its own switch's callers; a resume point of the other instance gets SYSTEM_RESET
+make e2e-multi-queues  # a queue written through instance 1 reaches switch 2 through POST /queues/reload on instance 2
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -170,6 +171,23 @@ after one hang-up on switch 2, instance 2 lists two and instance 1 still two.
 Then it reads an event id from each instance's stream: resuming on the other
 instance gets exactly one `SYSTEM_RESET`, in both directions, and resuming on
 the same instance replays the later events with none.
+
+`make e2e-multi-queues` runs the queue cases of #985 on a running overlay. The
+driver writes queues through instance 1, calls `POST /queues/reload` on
+instance 2 with a key that holds only `queues:reload`, and reads both switches'
+`callcenter_config` listings over the event socket. `e2e.sh` does what the
+driver cannot from inside the network: `queue_caller` puts a caller in a queue
+on a switch (an `originate` to a number the simulator answers, sent to the
+queue's extension), and instance 2's application is stopped and started. The
+cases: a new queue is entered on switch 2 without any call; a change shows
+there only after the operation; a waiting caller stays through it and is then
+bridged to `e2e-probe`, an agent added on the switch alone; a deleted queue
+leaves both switches; one deleted under a waiting caller is kept until the
+caller overflows at the maximum wait; and a change and a delete made while
+instance 2 is stopped are caught up by one call once it is back. In the last
+case `callcenter_config queue load` stands for a queue's first caller. The
+report is `multi-queues-<time>/report.json`, beside the driver's
+`driver.log`.
 
 ## What the smoke checks
 

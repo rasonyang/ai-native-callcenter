@@ -21,6 +21,7 @@
 #   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
 #   deploy/e2e/e2e.sh multi-campaign [case]  run the #982 campaign-ownership cases on the overlay (all when no case is named)
 #   deploy/e2e/e2e.sh multi-waiting  run the #984 cases on the overlay: each instance's waiting line, and a resume point of the other instance
+#   deploy/e2e/e2e.sh multi-queues  the #985 cases on the overlay: a queue written through instance 1 reaches switch 2 when POST /queues/reload is called on instance 2
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -1232,6 +1233,75 @@ cmd_multi_waiting() {
   say "multi-waiting cases passed in $((SECONDS - t0)) s; report: $RUN/$dir/report.json"
 }
 
+# multi_queues_action performs one action the queue driver asks for.
+multi_queues_action() {
+  local -a words
+  read -r -a words <<<"$1"
+  case "${words[0]}" in
+    queue-caller) queue_caller "${words[1]}" "${words[2]}" "${words[3]}" "${words[4]}" ;;
+    stop-aicc2)
+      say "multi-queues: stopping instance 2's application"
+      compose stop -t 10 aicc2 >&2
+      ;;
+    start-aicc2)
+      say "multi-queues: starting instance 2's application"
+      compose up -d --no-deps --wait --wait-timeout 180 aicc2 >&2 || return 1
+      wait_ready "$APP2_IP" "aicc2 (sw2) started again"
+      ;;
+    *) say "multi-queues: unknown driver action '$1'"; return 1 ;;
+  esac
+}
+
+cmd_multi_queues() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  [ -n "$(compose ps -q aicc2 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  render
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+
+  local id dir driver_pid action rc=0 t0=$SECONDS queue
+  id="multi-queues-$(date -u +%Y%m%dT%H%M%SZ)"
+  dir="$RUN/$id"
+  mkdir -p "$dir"
+  compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+      -test.v -test.run '^TestMultiQueues$' -test.timeout 15m \
+      -e2e.api "http://$APP_IP:8080" -e2e.api2 "http://$APP2_IP:8080" \
+      -e2e.ready "http://$APP_IP:9090/readyz" -e2e.ready2 "http://$APP2_IP:9090/readyz" \
+      -e2e.esl1 "$FS_IP:18021" -e2e.esl2 "$FS2_IP:18021" \
+      -e2e.compose-config /run/e2e/compose.json -e2e.username admin \
+      -e2e.out "/run/e2e/$id" > "$dir/driver.log" 2>&1 &
+  driver_pid=$!
+  while kill -0 "$driver_pid" 2>/dev/null; do
+    if [ -f "$dir/request" ]; then
+      action="$(tr -d '\r\n' < "$dir/request")"
+      if ! multi_queues_action "$action"; then
+        rc=1
+        kill "$driver_pid" 2>/dev/null || true
+        break
+      fi
+      rm -f "$dir/request"
+      printf '%s\n' "$action" > "$dir/ack"
+    fi
+    sleep 0.2
+  done
+  wait "$driver_pid" || rc=1
+  cat "$dir/driver.log" >&2
+  collect_logs
+  # The overflow of the caller of the deleted queue, in the switch's own words.
+  if [ "$rc" -eq 0 ]; then
+    queue="$(cat "$dir/overflow-queue")"
+    if ! grep -F "aicc_queue: queue $queue exit cause=cancel reason=TIMEOUT" "$RUN/logs/freeswitch2-file.log" >&2; then
+      say "multi-queues: switch 2's log does not show $queue overflowing on the maximum wait"
+      rc=1
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    say "multi-queues FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "multi-queues passed in $((SECONDS - t0)) s. Report: $dir/report.json"
+}
+
 cmd_down() {
   # Include the overlay so volumes and services only it declares are removed
   # too; with the plain environment up the extra services have no containers.
@@ -1268,7 +1338,8 @@ case "${1:-}" in
   multi-kill) cmd_multi_kill ;;
   multi-campaign) cmd_multi_campaign "$@" ;;
   multi-waiting) cmd_multi_waiting ;;
+  multi-queues) cmd_multi_queues ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|multi-queues|down|config" >&2; exit 2 ;;
 esac
