@@ -28,8 +28,11 @@ type fakeSwitch struct {
 	removed  []tierCall
 }
 
-func (f *fakeSwitch) ReloadQueue(string) error { return nil }
-func (f *fakeSwitch) IsUp() bool               { return f.isUp }
+func (f *fakeSwitch) ReloadQueue(string) error               { return nil }
+func (f *fakeSwitch) LoadedQueues() ([]string, error)        { return nil, nil }
+func (f *fakeSwitch) UnloadQueue(string) error               { return nil }
+func (f *fakeSwitch) HasWaitingCallers(string) (bool, error) { return false, nil }
+func (f *fakeSwitch) IsUp() bool                             { return f.isUp }
 func (f *fakeSwitch) AddCallcenterTier(queue, agent string, level, position int) error {
 	f.added = append(f.added, tierCall{queue, agent, level, position})
 	return nil

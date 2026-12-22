@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 )
 
 // CatalogService is the configuration surface used by the API.
@@ -28,6 +29,7 @@ type CatalogService interface {
 	CreateQueue(ctx context.Context, q catalog.Queue, rangeLow, rangeHigh int) (catalog.Queue, error)
 	UpdateQueue(ctx context.Context, q catalog.Queue) (catalog.Queue, error)
 	DeleteQueue(ctx context.Context, id uuid.UUID) error
+	ReloadQueues(ctx context.Context) (catalog.QueueReload, error)
 
 	QueueAgents(ctx context.Context, queueID uuid.UUID) ([]catalog.QueueAgent, error)
 	StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, level, position int) error
@@ -113,6 +115,23 @@ func (s *Server) UpdateQueue(w http.ResponseWriter, r *http.Request, id uuid.UUI
 
 func (s *Server) DeleteQueue(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	s.writeDeleted(w, r, s.catalog.DeleteQueue(r.Context(), id))
+}
+
+// ReloadQueues brings the queues this instance's switch has loaded in line
+// with the database. A switch failure is told apart from a database one, and an
+// unconfirmed command is a failure too: nothing is reported as done, and the
+// caller calls again.
+func (s *Server) ReloadQueues(w http.ResponseWriter, r *http.Request) {
+	out, err := s.catalog.ReloadQueues(r.Context())
+	switch {
+	case errors.Is(err, esl.ErrDown):
+		writeError(w, http.StatusServiceUnavailable, CodeSwitchDown, "the switch is unreachable", nil)
+	case errors.Is(err, catalog.ErrSwitch):
+		slog.ErrorContext(r.Context(), "queues not reloaded", "error", err)
+		writeError(w, http.StatusInternalServerError, CodeInternal, "the switch did not reload the queues", nil)
+	default:
+		s.writeCatalog(w, r, out, err, http.StatusOK)
+	}
 }
 
 func (s *Server) ListQueueAgents(w http.ResponseWriter, r *http.Request, id uuid.UUID) {

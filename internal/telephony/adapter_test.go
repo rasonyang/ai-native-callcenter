@@ -4,6 +4,7 @@ package telephony
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,6 +245,12 @@ func TestCommandStrings(t *testing.T) {
 			name: "queue reload names the queue the switch knows",
 			act:  func(a *Adapter) error { return a.ReloadQueue("support-en") },
 			want: "callcenter_config queue reload support-en",
+		},
+		{
+			// The switch's own spelling, domain and all: it holds what it was told.
+			name: "queue unload names the queue as the switch holds it",
+			act:  func(a *Adapter) error { return a.UnloadQueue("support-en@192.0.2.10") },
+			want: "callcenter_config queue unload support-en@192.0.2.10",
 		},
 	}
 
@@ -556,4 +563,60 @@ func TestSpoolCommandsAndReplies(t *testing.T) {
 			t.Errorf("token %q, %v", tok, err)
 		}
 	})
+}
+
+func TestLoadedQueues(t *testing.T) {
+	t.Parallel()
+	const header = "name|strategy|moh_sound|time_base_score\n"
+
+	a, c := newTestAdapter()
+	c.reply = header +
+		"support-en|longest-idle-agent|$${hold_music}|queue\n" +
+		"sales_de@192.0.2.10|ring-all|$${hold_music}|queue\n" +
+		"+OK\n"
+	got, err := a.LoadedQueues()
+	if err != nil {
+		t.Fatalf("LoadedQueues() error = %v", err)
+	}
+	if want := []string{"support-en", "sales_de@192.0.2.10"}; !slices.Equal(got, want) {
+		t.Errorf("LoadedQueues() = %q, want %q", got, want)
+	}
+	if c.last() != "callcenter_config queue list" {
+		t.Errorf("command = %q", c.last())
+	}
+
+	// A listing that could not be read is not an empty one.
+	c.reply = "-ERR Invalid!\n"
+	if got, err := a.LoadedQueues(); err == nil {
+		t.Errorf("a refused listing read as %q", got)
+	}
+	c.err = errors.New("link lost")
+	if _, err := a.LoadedQueues(); !errors.Is(err, c.err) {
+		t.Errorf("error = %v, want the link's", err)
+	}
+}
+
+func TestHasWaitingCallers(t *testing.T) {
+	t.Parallel()
+	row := func(state string) string {
+		return "support-en|sw1|member|chan|1001|Caller|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
+	}
+	for _, tt := range []struct {
+		rows string
+		want bool
+	}{
+		{"", false},
+		{row("Waiting"), true},
+		// Being rung for an agent is still waiting.
+		{row("Trying"), true},
+		{row("Answered") + row("Abandoned"), false},
+		{row("Abandoned") + row("Waiting"), true},
+	} {
+		a, c := newTestAdapter()
+		c.reply = "queue|instance_id|uuid|session_uuid|cid_number\n" + tt.rows + "+OK\n"
+		got, err := a.HasWaitingCallers("support-en")
+		if err != nil || got != tt.want {
+			t.Errorf("HasWaitingCallers over %q = %v, %v, want %v", tt.rows, got, err, tt.want)
+		}
+	}
 }

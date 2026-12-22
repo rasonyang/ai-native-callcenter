@@ -376,6 +376,9 @@ func (stubCatalog) UpdateQueue(context.Context, catalog.Queue) (catalog.Queue, e
 	return catalog.Queue{}, nil
 }
 func (stubCatalog) DeleteQueue(context.Context, uuid.UUID) error { return nil }
+func (stubCatalog) ReloadQueues(context.Context) (catalog.QueueReload, error) {
+	return catalog.QueueReload{Reloaded: []string{}, Unloaded: []string{}, Kept: []string{}}, nil
+}
 func (stubCatalog) QueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
 	return nil, nil
 }
