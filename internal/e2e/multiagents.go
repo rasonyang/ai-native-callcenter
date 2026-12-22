@@ -158,30 +158,18 @@ func (d *agentsDriver) agentCases(ctx context.Context, cfg MultiAgentsConfig) er
 		return err
 	}
 
+	// What the sign-out has to change.
+	if err := d.onSwitches(ctx, "case 2", func(status string) bool { return status == "On Break" }); err != nil {
+		return err
+	}
 	if err := change(two, "/agent/logout", nil, http.StatusOK); err != nil {
 		return err
 	}
 	if err := d.same(ctx, "case 3: signed out through instance 2", api.AgentStateLOGGEDOUT, ""); err != nil {
 		return err
 	}
-	for _, in := range d.ins {
-		var last string
-		if err := d.poll(ctx, in.name+"'s switch showing the sign-out", 15*time.Second, func(context.Context) (bool, error) {
-			rows, err := switchRows(in.switchC, "callcenter_config agent list")
-			if err != nil {
-				return false, err
-			}
-			last = "no longer held"
-			for _, row := range rows {
-				if row["name"] == d.switchName {
-					last = row["status"]
-				}
-			}
-			return last == "no longer held" || last == "Logged Out", nil
-		}); err != nil {
-			return fmt.Errorf("case 3: %w (status %q)", err, last)
-		}
-		d.chk.That(true, "case 3: the call-centre database read through %s's switch has the agent as: %s", in.name, last)
+	if err := d.onSwitches(ctx, "case 3", func(status string) bool { return status == "Logged Out" || status == "" }); err != nil {
+		return err
 	}
 
 	if err := change(two, "/agent/login", nil, http.StatusOK); err != nil {
@@ -195,6 +183,9 @@ func (d *agentsDriver) agentCases(ctx context.Context, cfg MultiAgentsConfig) er
 		return err
 	}
 	if err := d.same(ctx, "case 4: signed in through instance 2, instance 1 restarted", api.AgentStateNOTREADY, "LOGIN"); err != nil {
+		return err
+	}
+	if err := d.onSwitches(ctx, "case 4", func(status string) bool { return status == "On Break" }); err != nil {
 		return err
 	}
 	after, err := d.presence(ctx, one)
@@ -237,6 +228,28 @@ func (d *agentsDriver) same(ctx context.Context, when string, state api.AgentSta
 		d.chk.That(row.State == state && row.Reason == reason && row.Extension == wantRowExtension &&
 			row.EnteredAt.Equal(firstRow.EnteredAt) && row.EnteredAt.Truncate(time.Second).Equal(first.EnteredAt),
 			"%s: %s's GET /agents row is %s(%s) at %q since %s", when, in.name, row.State, row.Reason, row.Extension, row.EnteredAt)
+	}
+	return nil
+}
+
+// onSwitches waits for the call-centre database, read through each switch, to
+// hold a status wanted for the agent; "" is an agent it does not hold.
+func (d *agentsDriver) onSwitches(ctx context.Context, when string, isWanted func(status string) bool) error {
+	for _, in := range d.ins {
+		var status string
+		if err := d.poll(ctx, "the agent's status on the switch of "+in.name, 15*time.Second, func(context.Context) (bool, error) {
+			rows, err := switchRows(in.switchC, "callcenter_config agent list")
+			status = ""
+			for _, row := range rows {
+				if row["name"] == d.switchName {
+					status = row["status"]
+				}
+			}
+			return err == nil && isWanted(status), err
+		}); err != nil {
+			return fmt.Errorf("%s: %w (status %q)", when, err, status)
+		}
+		d.chk.That(true, "%s: the call-centre database read through the switch of %s has the agent as %q", when, in.name, status)
 	}
 	return nil
 }
