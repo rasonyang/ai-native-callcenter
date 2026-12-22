@@ -103,18 +103,24 @@ type AuthContext struct {
 	scopes []string
 }
 
-// Has reports whether the subject holds a scope. history:read:all widens
-// history:read:own rather than replacing it, as its description says, so a
-// credential granted only history:read:all reaches an operation that names
-// history:read:own.
+// widenedBy names, for a range of reads, the wider ranges that include it: a
+// credential granted only a wider one reaches an operation that names the
+// narrower. No range of calls:read includes calls:read:own, which is reading
+// as an agent and not a smaller view of the floor.
+var widenedBy = map[string][]string{
+	api.ScopeCallsReadQueue:   {api.ScopeCallsReadAll},
+	api.ScopeHistoryReadQueue: {api.ScopeHistoryReadAll},
+	api.ScopeHistoryReadOwn:   {api.ScopeHistoryReadQueue, api.ScopeHistoryReadAll},
+}
+
+// Has reports whether the subject holds a scope, or a range that includes it.
 func (a AuthContext) Has(scope string) bool {
 	if slices.Contains(a.scopes, scope) {
 		return true
 	}
-	if scope == api.ScopeHistoryReadOwn {
-		return slices.Contains(a.scopes, api.ScopeHistoryReadAll)
-	}
-	return false
+	return slices.ContainsFunc(widenedBy[scope], func(wider string) bool {
+		return slices.Contains(a.scopes, wider)
+	})
 }
 
 // IsAgent reports whether this request acts as an agent identity.

@@ -23,7 +23,9 @@ import (
 // docs/auth/scopemap.py` prints these rows and enumerates every widening and
 // narrowing against that baseline. Nine widenings survive, all of them
 // config:read on screens a supervisor already had a link to, and they were
-// ruled deliberately when the change was made. Narrowings: none.
+// ruled deliberately when the change was made. Narrowings of reach: none. One
+// narrowing of range, ruled 2026-12-19 (#979): a supervisor holds the :queue
+// ranges of calls:read and history:read in place of the :all ones.
 func grantedScopes(role auth.Role) []string {
 	switch role {
 	case auth.RoleAdmin:
@@ -50,20 +52,21 @@ var agentScopes = sorted([]string{
 	api.ScopeHistoryReadOwn,
 })
 
-// A supervisor watches the floor: everything an agent does, plus the whole
-// floor's live calls and history, monitoring, quality review, the aggregates,
-// the roster — and reading the configuration those screens link to.
+// A supervisor watches their queues: everything an agent does, plus the live
+// calls and history of the queues they staff (supervision.go), monitoring,
+// quality review, the aggregates, the roster — and reading the configuration
+// those screens link to.
 var supervisorScopes = sorted(append([]string{
 	api.ScopeAgentManage,
 	api.ScopeCallsCreateAI,
 	api.ScopeCallsMonitor,
-	api.ScopeCallsReadAll,
+	api.ScopeCallsReadQueue,
 	api.ScopeCampaignsRead,
 	api.ScopeCampaignsWrite,
 	api.ScopeConfigRead,
 	api.ScopeDncRead,
 	api.ScopeDncWrite,
-	api.ScopeHistoryReadAll,
+	api.ScopeHistoryReadQueue,
 	api.ScopeQualityReview,
 	api.ScopeReportsRead,
 	api.ScopeTestnumbersRead,
