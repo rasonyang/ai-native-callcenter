@@ -182,6 +182,7 @@ func TestASupervisorSeesTheHistoryOfTheirQueues(t *testing.T) {
 	// A refusal waits a second for a row that might still be on its way, so
 	// the reads run side by side.
 	t.Run("one call", func(t *testing.T) {
+		w := w.in(t)
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, 64)
 		for _, r := range reads {
