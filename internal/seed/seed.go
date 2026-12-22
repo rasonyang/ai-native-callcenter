@@ -150,21 +150,23 @@ func demoNumbers() []demoNumber {
 
 // demoPeople is the cast of the demo: one account per role that a visitor
 // needs, plus the agents who make the wallboard worth looking at. An account
-// with an extension gets an agent identity bound to that phone; one with a
-// queue is also staffed on it. The administrator has neither. The supervisor
-// has a phone and no queue: the phone is what they listen in, whisper and
-// barge from, and with no tier no queue ever offers it a call.
+// with an extension gets an agent identity bound to that phone; one with queues
+// is also staffed on them. The administrator has neither. The supervisor staffs
+// both queues, which is what puts the demo's calls and agents in their view
+// (#979), and has a phone to listen in, whisper and barge from. No queue offers
+// it a call until they sign in and go READY.
 //
 // The usernames are the roles, because the first thing anybody does with this
 // dataset is sign in as each of them in turn (owner directive 2026-08-19).
 var demoPeople = []struct {
-	username, display, role, ext, queue string
+	username, display, role, ext string
+	queues                       []string
 }{
-	{"admin", "Ada Ops", "ADMIN", "", ""},
-	{"supervisor", "Sam Reyes", "SUPERVISOR", "1003", ""},
-	{"wei", "Wei Chen", "AGENT", "1001", "support-en"},
-	{"amy", "Amy Zhang", "AGENT", "1000", "support-en"},
-	{"ben", "Ben Liu", "AGENT", "1002", "support-zh"},
+	{"admin", "Ada Ops", "ADMIN", "", nil},
+	{"supervisor", "Sam Reyes", "SUPERVISOR", "1003", []string{"support-en", "support-zh"}},
+	{"wei", "Wei Chen", "AGENT", "1001", []string{"support-en"}},
+	{"amy", "Amy Zhang", "AGENT", "1000", []string{"support-en"}},
+	{"ben", "Ben Liu", "AGENT", "1002", []string{"support-zh"}},
 }
 
 // demoQueues are the two queues the demo staffs, one per language: a bot that
@@ -398,33 +400,34 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 	// leaves an agent who cannot take a call".
 	//
 	// The switch learns of it when the agent signs in (presence reconciles
-	// tiers), so this is a database fact only. The supervisor staffs nothing
-	// on purpose, so a phone with no queue is skipped here.
+	// tiers), so this is a database fact only.
 	for i, p := range demoPeople {
-		if p.queue == "" {
-			continue
-		}
-		if _, err := st.Pool.Exec(ctx, `
-			INSERT INTO queue_agents (queue_id, agent_id, level, position)
-			SELECT q.id, a.id, 1, $3 FROM queues q, agents a
-			JOIN users u ON u.id = a.user_id
-			WHERE q.name = $1 AND u.username = $2
-			ON CONFLICT (queue_id, agent_id) DO NOTHING`,
-			p.queue, p.username, i+1); err != nil {
-			return nil, nil, err
+		for _, queue := range p.queues {
+			if _, err := st.Pool.Exec(ctx, `
+				INSERT INTO queue_agents (queue_id, agent_id, level, position)
+				SELECT q.id, a.id, 1, $3 FROM queues q, agents a
+				JOIN users u ON u.id = a.user_id
+				WHERE q.name = $1 AND u.username = $2
+				ON CONFLICT (queue_id, agent_id) DO NOTHING`,
+				queue, p.username, i+1); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 
 	// The history references whatever actually exists, seeded or prior, but
 	// only agents who staff a queue: the history is queue calls, the calls
-	// those agents place and their shifts. An identity in no queue, like the
-	// supervisor's, would otherwise answer queue calls in the history that no
-	// queue could have offered it.
+	// those agents place and their shifts. An identity in no queue would
+	// otherwise answer queue calls in the history that no queue could have
+	// offered it, and a supervisor staffs a queue to oversee it: they take no
+	// call in the history and work no shift.
 	var agents []AgentRef
 	rows, err := st.Pool.Query(ctx, `
 		SELECT a.id, COALESCE(e.number, '') FROM agents a
+		JOIN users u ON u.id = a.user_id
 		LEFT JOIN extensions e ON e.id = a.default_extension_id
 		WHERE EXISTS (SELECT 1 FROM queue_agents qa WHERE qa.agent_id = a.id)
+		  AND u.role <> 'SUPERVISOR'
 		ORDER BY a.created_at LIMIT 8`)
 	if err != nil {
 		return nil, nil, err

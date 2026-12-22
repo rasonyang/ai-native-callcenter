@@ -6,6 +6,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -92,9 +94,7 @@ func TestASeededAgentCanBeReachedByACall(t *testing.T) {
 	ctx := context.Background()
 
 	for _, p := range demoPeople {
-		// The supervisor has a phone and works no queue on purpose; their
-		// own test is below.
-		if p.ext == "" || p.queue == "" {
+		if p.ext == "" {
 			continue
 		}
 		t.Run(p.username, func(t *testing.T) {
@@ -134,35 +134,40 @@ func TestASeededAgentCanBeReachedByACall(t *testing.T) {
 			if len(names) == 0 {
 				t.Fatalf("%q staffs no queue, so no call is ever offered to them", p.username)
 			}
-			var staffed bool
-			for _, name := range names {
-				if name == p.queue {
-					staffed = true
-				}
-			}
-			if !staffed {
-				t.Errorf("%q staffs %v, want %s", p.username, names, p.queue)
+			if !slices.Equal(names, p.queues) {
+				t.Errorf("%q staffs %v, want %v", p.username, names, p.queues)
 			}
 		})
 	}
 }
 
 // The supervisor listens in from a phone of their own, so the demo gives them
-// one: an agent identity bound to 1003. They staff no queue, so no queue call
-// is ever offered to that phone, and the history does not pretend otherwise:
-// it has them take no call, place none and work no shift.
+// one: an agent identity bound to 1003. They staff both queues, because a
+// supervisor sees the calls and agents of the queues they staff (#979), and they
+// take no call there: the history has them take none, place none and work no
+// shift. Starting again changes none of it. (The name is from before #979.)
 func TestTheSeededSupervisorHasAPhoneAndNoQueue(t *testing.T) {
 	st := seededStore(t)
 	seedDemo(t, st)
 	ctx := context.Background()
+
+	before := countRows(t, st)
+	seedDemo(t, st)
+	if after := countRows(t, st); !maps.Equal(before, after) {
+		t.Errorf("a second start changed the dataset: %v, was %v", after, before)
+	}
 
 	agentID := boundSupervisor(t, st)
 	queues, err := st.Queries.ListQueuesForAgent(ctx, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(queues) != 0 {
-		t.Errorf("the supervisor staffs %d queue(s), want none: a tier is what makes a queue offer a call", len(queues))
+	var names []string
+	for _, q := range queues {
+		names = append(names, q.Name)
+	}
+	if !slices.Equal(names, []string{"support-en", "support-zh"}) {
+		t.Errorf("the supervisor staffs %v, want both demo queues: they see the floor of no other", names)
 	}
 
 	for what, query := range map[string]string{
@@ -175,7 +180,7 @@ func TestTheSeededSupervisorHasAPhoneAndNoQueue(t *testing.T) {
 			t.Fatalf("count %s: %v", what, err)
 		}
 		if n != 0 {
-			t.Errorf("the history gives the supervisor %d %s; they take no queue call and never sign in", n, what)
+			t.Errorf("the history gives the supervisor %d %s; they oversee the queues and never sign in", n, what)
 		}
 	}
 }
