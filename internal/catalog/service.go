@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -47,6 +48,11 @@ type Store interface {
 // SwitchControl is the part of the switch that caches configuration.
 type SwitchControl interface {
 	ReloadQueue(name string) error
+	// LoadedQueues is the queues the switch holds in memory, as it spells them.
+	LoadedQueues() ([]string, error)
+	UnloadQueue(name string) error
+	// HasWaitingCallers reports whether anybody is still queued in a queue.
+	HasWaitingCallers(queue string) (bool, error)
 	AddCallcenterTier(queue, agent string, level, position int) error
 	DeleteCallcenterTier(queue, agent string) error
 	// CallcenterTiers reports what the switch currently believes, as agent name
@@ -73,6 +79,9 @@ type AgentNames interface {
 // Errors returned by the service.
 var (
 	ErrValidation = errors.New("validation failed")
+	// ErrSwitch marks a failure the switch answered with, so that it is not
+	// reported as the database's.
+	ErrSwitch = errors.New("switch command failed")
 )
 
 // ValidationError names which field failed and by which rule, so a form can
@@ -277,9 +286,109 @@ func (s *Service) UpdateQueue(ctx context.Context, q Queue) (Queue, error) {
 	return updated, nil
 }
 
-// DeleteQueue removes a queue.
+// DeleteQueue removes a queue and unloads it from the switch.
+//
+// The row is what the delete is: a switch that is down or refuses is logged and
+// does not fail it, and ReloadQueues unloads the queue later.
 func (s *Service) DeleteQueue(ctx context.Context, id uuid.UUID) error {
-	return s.store.DeleteQueue(ctx, id)
+	// The name has to be read while the row is there. An id the list does not
+	// hold is left for the delete to answer as not found.
+	queues, err := s.store.ListQueues(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteQueue(ctx, id); err != nil {
+		return err
+	}
+	if s.switchCtl == nil {
+		return nil
+	}
+	for _, q := range queues {
+		if q.ID != id {
+			continue
+		}
+		if _, err := s.unloadIfIdle(q.Name); err != nil {
+			slog.WarnContext(ctx, "queue not unloaded from the switch", "queue", q.Name, "error", err)
+		}
+	}
+	return nil
+}
+
+// QueueReload is what one ReloadQueues did, by queue name: an unloaded queue
+// has no row, and so no id, any more.
+type QueueReload struct {
+	Reloaded []string `json:"reloaded"`
+	Unloaded []string `json:"unloaded"`
+	// Kept are deleted or disabled queues still loaded because a caller is
+	// waiting in them.
+	Kept []string `json:"kept"`
+}
+
+// ReloadQueues brings the queues the switch has loaded in line with the
+// database: one the database has enabled is reloaded, any other is unloaded
+// unless a caller is waiting in it. A queue the switch has not loaded is left alone,
+// since the switch reads it on first use. It stops at the first failure and
+// reports nothing as done; calling it again is safe.
+func (s *Service) ReloadQueues(ctx context.Context) (QueueReload, error) {
+	// The switch first, the database second. Read the other way round, a queue
+	// created and loaded between the two reads would look deleted.
+	loaded, err := s.switchCtl.LoadedQueues()
+	if err != nil {
+		return QueueReload{}, fmt.Errorf("%w: %w", ErrSwitch, err)
+	}
+	queues, err := s.store.ListQueues(ctx)
+	if err != nil {
+		return QueueReload{}, err
+	}
+	// The switch's configuration holds the enabled queues only, and a reload of
+	// any other drops it and then fails to load it.
+	loadable := make(map[string]bool, len(queues))
+	for _, q := range queues {
+		loadable[q.Name] = q.IsEnabled
+	}
+	slices.Sort(loaded)
+
+	out := QueueReload{Reloaded: []string{}, Unloaded: []string{}, Kept: []string{}}
+	for _, name := range loaded {
+		if !loadable[name] {
+			continue
+		}
+		if err := s.switchCtl.ReloadQueue(name); err != nil {
+			return QueueReload{}, fmt.Errorf("%w: reload queue %s: %w", ErrSwitch, name, err)
+		}
+		out.Reloaded = append(out.Reloaded, name)
+	}
+	for _, name := range loaded {
+		if loadable[name] {
+			continue
+		}
+		isUnloaded, err := s.unloadIfIdle(name)
+		if err != nil {
+			return QueueReload{}, fmt.Errorf("%w: unload queue %s: %w", ErrSwitch, name, err)
+		}
+		if isUnloaded {
+			out.Unloaded = append(out.Unloaded, name)
+		} else {
+			out.Kept = append(out.Kept, name)
+		}
+	}
+	return out, nil
+}
+
+// unloadIfIdle unloads a queue the switch can no longer load, unless a caller
+// is still waiting in it. Unloading under a waiting caller strands them: the
+// switch stops the thread that enforces their maximum wait and offers them to
+// agents, and their own loop never ends, so they hear hold music until they
+// hang up (#985).
+func (s *Service) unloadIfIdle(name string) (bool, error) {
+	isWaiting, err := s.switchCtl.HasWaitingCallers(name)
+	if err != nil || isWaiting {
+		return false, err
+	}
+	if err := s.switchCtl.UnloadQueue(name); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // refreshQueue makes the switch re-read one queue from the database.

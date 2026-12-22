@@ -276,6 +276,57 @@ func (a *Adapter) ReloadQueue(name string) error {
 	return a.exec("callcenter_config queue reload %s", a.QueueName(name))
 }
 
+// LoadedQueues lists the queues mod_callcenter holds in memory, each under the
+// name the switch holds it by. A listing that cannot be read is an error, never
+// an empty list.
+func (a *Adapter) LoadedQueues() ([]string, error) {
+	out, err := a.api("callcenter_config queue list")
+	if err != nil {
+		return nil, fmt.Errorf("list queues: %w", err)
+	}
+	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
+		return nil, fmt.Errorf("list queues: %s", trimmed)
+	}
+	return parseLoadedQueues(out), nil
+}
+
+// parseLoadedQueues reads mod_callcenter's pipe-separated queue listing: the
+// header and trailing +OK are not queues, and a name is the first field.
+func parseLoadedQueues(out string) []string {
+	var names []string
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "name|strategy|") {
+			continue
+		}
+		if name, _, ok := strings.Cut(line, "|"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// UnloadQueue drops one queue from the switch's memory. The switch answers +OK
+// for a queue it does not hold.
+func (a *Adapter) UnloadQueue(name string) error {
+	return a.exec("callcenter_config queue unload %s", a.QueueName(name))
+}
+
+// HasWaitingCallers reports whether anybody is still queued in a queue. A
+// listing with a row that cannot be read is an error and never "nobody": the
+// row may be a waiting caller, and the answer decides whether to unload.
+func (a *Adapter) HasWaitingCallers(queue string) (bool, error) {
+	out, err := a.ListQueueMembers(queue)
+	if err != nil {
+		return false, fmt.Errorf("list members of %s: %w", queue, err)
+	}
+	members, unread := readQueueMembers(out)
+	if unread > 0 {
+		return false, fmt.Errorf("list members of %s: %d row(s) cannot be read", queue, unread)
+	}
+	return slices.ContainsFunc(members, QueueMember.IsWaiting), nil
+}
+
 // ListQueueMembers returns the switch's own view of who is waiting, used to
 // reconcile after a reconnect.
 func (a *Adapter) ListQueueMembers(name string) (string, error) {

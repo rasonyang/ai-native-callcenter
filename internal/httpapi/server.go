@@ -390,6 +390,7 @@ func (s *Server) router() chi.Router {
 
 					private.Get("/queues", op.ListQueues)
 					private.Post("/queues", op.CreateQueue)
+					private.Post("/queues/reload", op.ReloadQueues)
 					private.Put("/queues/{queueId}", op.UpdateQueue)
 					private.Delete("/queues/{queueId}", op.DeleteQueue)
 					private.Get("/queues/{queueId}/agents", op.ListQueueAgents)

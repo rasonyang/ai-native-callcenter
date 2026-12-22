@@ -253,6 +253,7 @@ func TestEveryBareArgumentIsChecked(t *testing.T) {
 		{"agent contact expansion", func(a *Adapter) error { return a.SetCallcenterAgentContact("agent-1", "${x}", true) }},
 		{"tier add", func(a *Adapter) error { return a.AddCallcenterTier("support en", "agent-1", 1, 1) }},
 		{"queue reload", func(a *Adapter) error { return a.ReloadQueue("support\n\napi status") }},
+		{"queue unload", func(a *Adapter) error { return a.UnloadQueue("support\n\napi status") }},
 		{"recording", func(a *Adapter) error { return a.StartRecording("chan-1", "/tmp/a b.wav") }},
 		{"call recording", func(a *Adapter) error { return a.StartCallRecording("chan-1 x", "k.wav") }},
 		{"audio stream", func(a *Adapter) error { return a.StartAudioStream("chan-1", "ws://h/a b", 16000, "") }},

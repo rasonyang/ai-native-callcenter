@@ -148,6 +148,10 @@ e2e-multi-campaign: ## Run the two-instance campaign-ownership cases (two campai
 e2e-multi-waiting: ## Run the two-instance waiting-line and event-id cases (each instance answers for its own switch)
 	deploy/e2e/e2e.sh multi-waiting
 
+.PHONY: e2e-multi-queues
+e2e-multi-queues: ## Run the queue cases on the two-instance overlay (a queue change reaches switch 2 through POST /queues/reload)
+	deploy/e2e/e2e.sh multi-queues
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

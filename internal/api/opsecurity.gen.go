@@ -637,6 +637,12 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 		KeyScopes:     []string{"config:write"},
 		NeedsCSRF:     true,
 	},
+	"POST /queues/reload": {
+		OperationID:   "reloadQueues",
+		SessionScopes: []string{"queues:reload"},
+		KeyScopes:     []string{"queues:reload"},
+		NeedsCSRF:     true,
+	},
 	"POST /recordings/{recordingId}/reviews": {
 		OperationID:   "createRecordingReview",
 		SessionScopes: []string{"quality:review"},

@@ -39,6 +39,7 @@
     "history:read:own": "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
     "keys:manage": "Create, disable and revoke API keys.",
     "quality:review": "Read and write quality reviews of recorded calls.",
+    "queues:reload": "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
     "reports:read": "Read the floor's aggregates: overview, per-queue and daily.",
     "testnumbers:read": "Read the list of test numbers.",
     "testnumbers:write": "Add numbers to the list of test numbers and take them off it. Separate from campaigns:write because every entry gives up two protections for that number, the cross-campaign frequency window and the daily dial cap, which exist for customers: a compliance decision rather than a campaign setting.",
@@ -3344,6 +3345,56 @@
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/queues/reload": {
+      "post": {
+        "operationId": "reloadQueues",
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Bring the switch's loaded queues in line with the database",
+        "description": "For the queues this instance's switch has loaded: one the database has enabled is reloaded, one it has disabled or does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted or disabled queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back. A delete made while somebody is waiting in the queue also leaves it loaded on the instance that served the delete, and nothing retries: call this on that instance too once they have gone.",
+        "security": [
+          {
+            "cookieSession": [
+              "queues:reload"
+            ],
+            "csrfHeader": []
+          },
+          {
+            "apiKeyBearer": [
+              "queues:reload"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, by queue name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueReloadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -11074,6 +11125,38 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "QueueReloadResult": {
+        "type": "object",
+        "description": "What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more.",
+        "properties": {
+          "reloaded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Enabled queues, read again by the switch."
+          },
+          "unloaded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Deleted or disabled queues, removed from the switch."
+          },
+          "kept": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Deleted or disabled queues that are still loaded because a caller is waiting in them."
+          }
+        },
+        "required": [
+          "reloaded",
+          "unloaded",
+          "kept"
         ]
       },
       "QueueAgent": {

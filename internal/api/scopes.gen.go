@@ -77,6 +77,9 @@ const (
 	// ScopeQualityReview — Read and write quality reviews of recorded calls.
 	ScopeQualityReview = "quality:review"
 
+	// ScopeQueuesReload — Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.
+	ScopeQueuesReload = "queues:reload"
+
 	// ScopeReportsRead — Read the floor's aggregates: overview, per-queue and daily.
 	ScopeReportsRead = "reports:read"
 
@@ -114,6 +117,7 @@ var AllScopes = []string{
 	ScopeHistoryReadOwn,
 	ScopeKeysManage,
 	ScopeQualityReview,
+	ScopeQueuesReload,
 	ScopeReportsRead,
 	ScopeTestnumbersRead,
 	ScopeTestnumbersWrite,
@@ -144,6 +148,7 @@ var ScopeDescriptions = map[string]string{
 	ScopeHistoryReadOwn:   "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
 	ScopeKeysManage:       "Create, disable and revoke API keys.",
 	ScopeQualityReview:    "Read and write quality reviews of recorded calls.",
+	ScopeQueuesReload:     "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
 	ScopeReportsRead:      "Read the floor's aggregates: overview, per-queue and daily.",
 	ScopeTestnumbersRead:  "Read the list of test numbers.",
 	ScopeTestnumbersWrite: "Add numbers to the list of test numbers and take them off it. Separate from campaigns:write because every entry gives up two protections for that number, the cross-campaign frequency window and the daily dial cap, which exist for customers: a compliance decision rather than a campaign setting.",
