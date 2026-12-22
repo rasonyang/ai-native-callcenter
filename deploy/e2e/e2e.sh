@@ -1313,16 +1313,35 @@ cmd_multi_queues() {
   say "multi-queues passed in $((SECONDS - t0)) s. Report: $dir/report.json"
 }
 
+# mirror_count is how many times an application has mirrored its agents to its
+# switch, which it does once at every switch connect.
+mirror_count() {
+  compose logs --no-color "$1" 2>/dev/null | grep -c 'agent presence mirrored to the switch' || true
+}
+
+# wait_mirrored waits until an application did so once more than the count given.
+wait_mirrored() {
+  local svc="$1" before="$2" i=0
+  until [ "$(mirror_count "$svc")" -gt "$before" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 60 ]; then
+      say "$svc did not mirror its agents to its switch in 60s"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 # multi_agents_action performs one action the agent driver asks for.
 multi_agents_action() {
   local before
   case "$1" in
     restart-aicc)
-      before="$(reconcile_count aicc)"
+      before="$(mirror_count aicc)"
       say "multi-agents: restarting instance 1's application"
       compose restart aicc >&2 || return 1
       wait_ready "$APP_IP" "aicc (sw1) after restart" || return 1
-      wait_reconciled aicc "$before"
+      wait_mirrored aicc "$before"
       ;;
     *) say "multi-agents: unknown driver action '$1'"; return 1 ;;
   esac
@@ -1336,7 +1355,7 @@ cmd_multi_agents() {
   check_multi_switch_instance_ids || { collect_logs; exit 1; }
   local dir driver_pid action rc=0 t0=$SECONDS
   # Presence is mirrored only once an application is connected to its switch.
-  { wait_reconciled aicc 0 && wait_reconciled aicc2 0; } || { collect_logs; exit 1; }
+  { wait_mirrored aicc 0 && wait_mirrored aicc2 0; } || { collect_logs; exit 1; }
   dir="multi-agents-$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$RUN/$dir"
   compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
