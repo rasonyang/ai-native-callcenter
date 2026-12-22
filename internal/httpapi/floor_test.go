@@ -168,13 +168,13 @@ func (d *floorDesk) Presence(_ context.Context, agentID uuid.UUID) (agents.Prese
 	}
 	return agents.Presence{}, nil
 }
-func (d *floorDesk) BoundExtensionFor(_ context.Context, agentID uuid.UUID) string {
+func (d *floorDesk) BoundExtensionFor(_ context.Context, agentID uuid.UUID) (string, error) {
 	for _, p := range d.people {
 		if p.agentID == agentID {
-			return p.phone
+			return p.phone, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 func (d *floorDesk) Roster(context.Context) ([]agents.RosterEntry, error) {
 	rows := make([]agents.RosterEntry, len(d.people))

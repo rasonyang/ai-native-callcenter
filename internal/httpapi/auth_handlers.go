@@ -48,9 +48,9 @@ func (s *Server) deviceOf(r *http.Request, ac AuthContext) (isRegistered bool, a
 	// has not necessarily signed in (POST /agent/login), and the phone is on
 	// the desk regardless. The number the phone registers as is the one bound
 	// to the agent; a session is only ever issued for that extension.
-	ext := s.agents.BoundExtensionFor(r.Context(), ac.AgentID)
-	if ext == "" {
-		return false, nil, nil
+	ext, err := s.agents.BoundExtensionFor(r.Context(), ac.AgentID)
+	if err != nil || ext == "" {
+		return false, nil, err
 	}
 	if isRegistered, _, _, err := s.agents.DeviceAtExtension(r.Context(), ext); err != nil || !isRegistered {
 		return false, nil, err

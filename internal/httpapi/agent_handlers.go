@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -78,8 +77,7 @@ func presenceOf(agentID uuid.UUID, p agents.Presence) api.Presence {
 }
 
 // presenceView is presenceOf as the agent reads it: the extension is theirs
-// whether or not they have signed in, and the phone is answered from the
-// device table.
+// whether or not they have signed in.
 //
 // The agent's extension is the one signed in at, or the bound one when nobody
 // is. extensionNumber names it either way, so a page knows whose phone it
@@ -87,33 +85,19 @@ func presenceOf(agentID uuid.UUID, p agents.Presence) api.Presence {
 // when no extension is bound. Whether the agent is signed in is state's to
 // say, not extensionNumber's.
 //
-// The registration is read from the device table, at that same extension.
-func (s *Server) presenceView(ctx context.Context, agentID uuid.UUID, p agents.Presence) (api.Presence, error) {
+// The registration in p is the one stored for that same extension. Nothing is
+// read here: p may be the answer to a change already committed, and a read
+// that failed now would report that change as refused.
+func (s *Server) presenceView(agentID uuid.UUID, p agents.Presence) api.Presence {
+	if p.ExtensionNumber == "" {
+		p.ExtensionNumber = p.BoundExtensionNumber
+	}
 	out := presenceOf(agentID, p)
 	if s.cfg.SIPDomain != "" {
 		domain := s.cfg.SIPDomain
 		out.SIPDomain = &domain
 	}
-	ext := p.ExtensionNumber
-	if p.IsLoggedOut() || ext == "" {
-		ext = s.agents.BoundExtensionFor(ctx, agentID)
-		out.ExtensionNumber = nil
-		if ext != "" {
-			out.ExtensionNumber = &ext
-		}
-	}
-	out.IsDeviceRegistered, out.DeviceAccount = false, nil
-	if ext == "" {
-		return out, nil
-	}
-	isRegistered, _, _, err := s.agents.DeviceAtExtension(ctx, ext)
-	if err != nil {
-		return api.Presence{}, err
-	}
-	if isRegistered {
-		out.IsDeviceRegistered, out.DeviceAccount = true, &ext
-	}
-	return out, nil
+	return out
 }
 
 // writePresenceUnread answers a request that needed an agent's stored presence
@@ -441,12 +425,7 @@ func (s *Server) writeAgentConfigError(w http.ResponseWriter, r *http.Request, e
 func (s *Server) writePresence(w http.ResponseWriter, r *http.Request, agentID uuid.UUID, p agents.Presence, err error) {
 	switch {
 	case err == nil:
-		view, err := s.presenceView(r.Context(), agentID, p)
-		if err != nil {
-			writePresenceUnread(w, r, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, view)
+		writeJSON(w, http.StatusOK, s.presenceView(agentID, p))
 	case errors.Is(err, auth.ErrUserSuspended):
 		writeError(w, http.StatusForbidden, CodeUserSuspended, "user suspended", nil)
 	case errors.Is(err, agents.ErrUnknownAgent):

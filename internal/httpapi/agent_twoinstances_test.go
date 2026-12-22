@@ -30,7 +30,10 @@ func TestWrapUpIsServedForACallAnotherInstanceCarried(t *testing.T) {
 		carrier.AttachWrapUps(st.Ledger())
 	})
 	id, cookie := f.agent.agentID, f.agent.cookie
-	extension := carrier.BoundExtensionFor(ctx, id)
+	extension, err := carrier.BoundExtensionFor(ctx, id)
+	if err != nil {
+		t.Fatalf("bound extension: %v", err)
+	}
 	carrier.ObserveDevice(ctx, extension, agents.SignalRegistered)
 	send := func(method, path string, body any) reply {
 		return f.do(call{method: method, path: path, cookie: cookie, body: body})
@@ -189,4 +192,143 @@ func TestACallAtAPhoneThatCannotBeReadIsStorageDown(t *testing.T) {
 			t.Errorf("the switch was asked to raise %q anyway", calls.extension)
 		}
 	})
+	t.Run("listening in, the bound phone unknown", func(t *testing.T) {
+		t.Parallel()
+		srv := &Server{calls: &monitoringCalls{}, agents: unreadableDesk{}, agentDir: dialerDirectory{}}
+		w := monitorAs(t, srv, uuid.Must(uuid.NewV7()), `{"mode":"WHISPER","agentId":"`+agentID.String()+`"}`)
+		expectStorageDown(t, "POST /calls/{callId}/monitor", w.Code, w.Body.Bytes())
+	})
+}
+
+// unreadableDesk is a supervisor signed in nowhere, whose bound phone cannot be
+// read.
+type unreadableDesk struct{ deskedSupervisor }
+
+func (unreadableDesk) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return "", agents.ErrStorage
+}
+
+// flakyStore is the real store, losing its database at a chosen point.
+type flakyStore struct {
+	*store.AgentStore
+	isProfileAway bool
+	// isAwayAfterChange loses the reads of presence and phones as soon as a
+	// change is committed; isAway says that has happened.
+	isAwayAfterChange, isAway bool
+}
+
+func (s *flakyStore) AgentProfile(ctx context.Context, id uuid.UUID) (agents.Profile, error) {
+	if s.isProfileAway {
+		return agents.Profile{}, agents.ErrStorage
+	}
+	return s.AgentStore.AgentProfile(ctx, id)
+}
+
+func (s *flakyStore) ChangePresence(ctx context.Context, id uuid.UUID, signInAt string,
+	apply func(*agents.Presence) error) (agents.Presence, error) {
+	p, err := s.AgentStore.ChangePresence(ctx, id, signInAt, apply)
+	s.isAway = err == nil && s.isAwayAfterChange
+	return p, err
+}
+
+func (s *flakyStore) LoadPresence(ctx context.Context, id uuid.UUID) (agents.Presence, error) {
+	if s.isAway {
+		return agents.Presence{}, agents.ErrStorage
+	}
+	return s.AgentStore.LoadPresence(ctx, id)
+}
+
+func (s *flakyStore) LoadDevice(ctx context.Context, extension string) (agents.Device, bool, error) {
+	if s.isAway {
+		return agents.Device{}, false, agents.ErrStorage
+	}
+	return s.AgentStore.LoadDevice(ctx, extension)
+}
+
+// newFlakyFixture is a server on a flakyStore, with the agent's phone
+// registered.
+func newFlakyFixture(t *testing.T) (f *fixture, flaky *flakyStore, extension string) {
+	t.Helper()
+	var svc *agents.Service
+	f = newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		flaky = &flakyStore{AgentStore: st.Agents()}
+		svc = agents.NewService(flaky, noSwitch{}, d.Hub)
+		svc.AttachWrapUps(st.Ledger())
+		d.Agents = svc
+	})
+	profile, err := flaky.AgentProfile(t.Context(), f.agent.agentID)
+	if err != nil || profile.ExtensionNumber == "" {
+		t.Fatalf("the agent's profile = %+v, %v, want a bound extension", profile, err)
+	}
+	svc.ObserveDevice(t.Context(), profile.ExtensionNumber, agents.SignalRegistered)
+	return f, flaky, profile.ExtensionNumber
+}
+
+// expectPhone checks that an answer names the agent's registered phone.
+func expectPhone(t *testing.T, what string, got reply, want api.AgentState, extension string) {
+	t.Helper()
+	var p api.Presence
+	if err := json.Unmarshal(got.body, &p); err != nil || got.status != http.StatusOK {
+		t.Errorf("%s = %d %.200s (%v), want 200", what, got.status, got.body, err)
+		return
+	}
+	if p.State != want || p.ExtensionNumber == nil || *p.ExtensionNumber != extension ||
+		!p.IsDeviceRegistered || p.DeviceAccount == nil || *p.DeviceAccount != extension {
+		t.Errorf("%s = %.300s, want %s with the registered phone %s", what, got.body, want, extension)
+	}
+}
+
+// An agent whose configuration cannot be read is not an agent with no phone.
+func TestAnUnreadableProfileIsNotAMissingPhone(t *testing.T) {
+	f, flaky, extension := newFlakyFixture(t)
+	send := func(method, path string) reply {
+		return f.do(call{method: method, path: path, cookie: f.agent.cookie})
+	}
+
+	flaky.isProfileAway = true
+	got := send(http.MethodGet, "/auth/me")
+	expectStorageDown(t, "GET /auth/me without the profile", got.status, got.body)
+	expectPhone(t, "GET /agent/presence, signed out", send(http.MethodGet, "/agent/presence"),
+		api.AgentStateLOGGEDOUT, extension)
+	flaky.isProfileAway = false
+
+	// The profile's last read is the extension bound to the agent.
+	f.exec(`ALTER TABLE extensions RENAME TO extensions_away`)
+	for _, op := range []struct{ method, path string }{
+		{http.MethodGet, "/auth/me"},
+		{http.MethodGet, "/agent/presence"},
+		{http.MethodPost, "/agent/login"},
+	} {
+		got := send(op.method, op.path)
+		expectStorageDown(t, op.method+" "+op.path+" without the extensions", got.status, got.body)
+	}
+}
+
+// A change that was committed is answered as made: nothing it needs is read
+// after the commit, so losing the database there cannot turn it into a 503.
+func TestACommittedChangeIsAnsweredWithoutAnotherRead(t *testing.T) {
+	f, flaky, extension := newFlakyFixture(t)
+	flaky.isAwayAfterChange = true
+	for _, step := range []struct {
+		path string
+		body any
+		want api.AgentState
+	}{
+		{"/agent/login", nil, api.AgentStateNOTREADY},
+		{"/agent/ready", nil, api.AgentStateREADY},
+		{"/agent/not-ready", map[string]any{"reason": "BREAK"}, api.AgentStateNOTREADY},
+		{"/agent/wrap-up", nil, api.AgentStateREADY},
+		{"/agent/logout", nil, api.AgentStateLOGGEDOUT},
+	} {
+		flaky.isAway = false
+		if step.path == "/agent/wrap-up" {
+			f.exec(`UPDATE agent_states SET reason = 'AFTER_CALL_WORK', wrap_up_call_id = $1, last_wrap_up_call_id = $1`,
+				uuid.Must(uuid.NewV7()))
+		}
+		got := f.do(call{method: http.MethodPost, path: step.path, cookie: f.agent.cookie, body: step.body})
+		expectPhone(t, "POST "+step.path, got, step.want, extension)
+		if !flaky.isAway {
+			t.Errorf("POST %s committed no change, so it proves nothing", step.path)
+		}
+	}
 }

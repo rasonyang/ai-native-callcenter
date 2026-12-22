@@ -50,9 +50,10 @@ func (s *deviceStore) LoadPresence(_ context.Context, id uuid.UUID) (agents.Pres
 }
 func (s *deviceStore) presenceLocked(id uuid.UUID) agents.Presence {
 	p := s.presence[id]
+	p.BoundExtensionNumber = s.profiles[id].ExtensionNumber
 	number := p.ExtensionNumber
 	if number == "" {
-		number = s.profiles[id].ExtensionNumber
+		number = p.BoundExtensionNumber
 	}
 	d := s.devices[number]
 	p.IsRegistered, p.IsDeviceInService = d.IsRegistered, d.IsInService

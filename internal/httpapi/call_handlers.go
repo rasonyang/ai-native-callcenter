@@ -565,7 +565,7 @@ func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) (stri
 	if err != nil || p.ExtensionNumber != "" {
 		return p.ExtensionNumber, err
 	}
-	return s.agents.BoundExtensionFor(ctx, agentID), nil
+	return s.agents.BoundExtensionFor(ctx, agentID)
 }
 
 // callOp runs one call operation on behalf of the calling agent. The call id

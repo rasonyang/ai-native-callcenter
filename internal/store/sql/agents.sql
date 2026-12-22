@@ -59,6 +59,7 @@ ORDER BY u.display_name;
 -- name: GetAgentPresence :one
 SELECT s.state, s.reason, s.extension_number, s.entered_at,
        s.wrap_up_call_id, s.last_wrap_up_call_id,
+       e.number AS bound_extension_number,
        COALESCE(d.is_registered, false) AS is_registered,
        COALESCE(d.is_in_service, false) AS is_in_service
 FROM agents a

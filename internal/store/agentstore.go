@@ -58,6 +58,9 @@ func loadPresence(ctx context.Context, q *queries.Queries, agentID uuid.UUID) (a
 	if row.ExtensionNumber != nil {
 		p.ExtensionNumber = *row.ExtensionNumber
 	}
+	if row.BoundExtensionNumber != nil {
+		p.BoundExtensionNumber = *row.BoundExtensionNumber
+	}
 	return p, nil
 }
 
@@ -265,9 +268,11 @@ func (a *AgentStore) AgentProfile(ctx context.Context, agentID uuid.UUID) (agent
 	// binding is not an error here: the caller reports it when the agent
 	// tries to sign in.
 	if row.DefaultExtensionID != nil {
-		if ext, err := a.q.GetExtension(ctx, *row.DefaultExtensionID); err == nil {
-			profile.ExtensionNumber = ext.Number
+		ext, err := a.q.GetExtension(ctx, *row.DefaultExtensionID)
+		if err != nil {
+			return agents.Profile{}, fmt.Errorf("%w: get agent extension: %w", agents.ErrStorage, err)
 		}
+		profile.ExtensionNumber = ext.Number
 		profile.ExtensionID = row.DefaultExtensionID
 	}
 	return profile, nil

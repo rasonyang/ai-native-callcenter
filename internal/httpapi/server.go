@@ -34,8 +34,8 @@ type AgentService interface {
 	Logout(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	Ready(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	NotReady(ctx context.Context, agentID uuid.UUID, reason agents.Reason) (agents.Presence, error)
-	// An error from Presence, DeviceAtExtension or WrapUpCall means the
-	// database could not be asked, never that the answer is no.
+	// An error from Presence, BoundExtensionFor, DeviceAtExtension or
+	// WrapUpCall means the database could not be asked, never that the answer is no.
 	Presence(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	// CallcenterNameFor is the switch's own name for an agent, for the
 	// commands that have to name them the way mod_callcenter knows them.
@@ -43,7 +43,7 @@ type AgentService interface {
 	// BoundExtensionFor is the phone configuration binds to an agent identity.
 	// A supervisor is not signed in anywhere, so this is the only phone that
 	// is theirs to be reached at.
-	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) string
+	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) (string, error)
 	// DeviceAtExtension and AgentAtExtension ask about a phone rather than
 	// about a person. Registration is a fact about the phone and outlives its
 	// agent logging out, which is what lets a call be placed for somebody who

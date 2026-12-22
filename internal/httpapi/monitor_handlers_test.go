@@ -42,7 +42,9 @@ func (deskedSupervisor) Presence(context.Context, uuid.UUID) (agents.Presence, e
 	return agents.Presence{}, nil
 }
 
-func (d deskedSupervisor) BoundExtensionFor(context.Context, uuid.UUID) string { return d.bound }
+func (d deskedSupervisor) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.bound, nil
+}
 
 // oneAgentDirectory is an account with a fixed agent identity, so a test can
 // ask what happens when a supervisor names themselves.

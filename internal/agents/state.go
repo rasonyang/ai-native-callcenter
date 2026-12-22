@@ -71,7 +71,10 @@ type Presence struct {
 	// ExtensionNumber is bound at login, not in configuration: agents are
 	// free-seating, so the desk is whichever phone they signed in on.
 	ExtensionNumber string
-	EnteredAt       time.Time
+	// BoundExtensionNumber is the phone configuration binds to the agent,
+	// signed in or not; empty when none is. No transition changes it.
+	BoundExtensionNumber string
+	EnteredAt            time.Time
 	// WrapUpCallID is the call the after-call work is for, so what the agent
 	// files lands on that call and not on whichever one they take next.
 	WrapUpCallID *uuid.UUID

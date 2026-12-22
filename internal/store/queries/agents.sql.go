@@ -175,6 +175,7 @@ func (q *Queries) GetAgentByUserIDForUpdate(ctx context.Context, userID uuid.UUI
 const getAgentPresence = `-- name: GetAgentPresence :one
 SELECT s.state, s.reason, s.extension_number, s.entered_at,
        s.wrap_up_call_id, s.last_wrap_up_call_id,
+       e.number AS bound_extension_number,
        COALESCE(d.is_registered, false) AS is_registered,
        COALESCE(d.is_in_service, false) AS is_in_service
 FROM agents a
@@ -185,14 +186,15 @@ WHERE a.id = $1
 `
 
 type GetAgentPresenceRow struct {
-	State            *string            `json:"state"`
-	Reason           *string            `json:"reason"`
-	ExtensionNumber  *string            `json:"extensionNumber"`
-	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
-	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
-	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
-	IsRegistered     bool               `json:"isRegistered"`
-	IsInService      bool               `json:"isInService"`
+	State                *string            `json:"state"`
+	Reason               *string            `json:"reason"`
+	ExtensionNumber      *string            `json:"extensionNumber"`
+	EnteredAt            pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID         *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID     *uuid.UUID         `json:"lastWrapUpCallId"`
+	BoundExtensionNumber *string            `json:"boundExtensionNumber"`
+	IsRegistered         bool               `json:"isRegistered"`
+	IsInService          bool               `json:"isInService"`
 }
 
 // One agent's presence with their phone: the one they are signed in at, or the
@@ -207,6 +209,7 @@ func (q *Queries) GetAgentPresence(ctx context.Context, id uuid.UUID) (GetAgentP
 		&i.EnteredAt,
 		&i.WrapUpCallID,
 		&i.LastWrapUpCallID,
+		&i.BoundExtensionNumber,
 		&i.IsRegistered,
 		&i.IsInService,
 	)

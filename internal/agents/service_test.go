@@ -1867,3 +1867,13 @@ func TestChoosingReadyEndsTheSwitchHoldOffFromAMissedCall(t *testing.T) {
 		}
 	})
 }
+
+// An account with no agent identity has no phone bound to it, which is an
+// answer and not a failure.
+func TestNoPhoneIsBoundToAnAgentWhoDoesNotExist(t *testing.T) {
+	t.Parallel()
+	svc := NewService(newFakeStore(), &fakeSwitch{}, &fakePublisher{})
+	if ext, err := svc.BoundExtensionFor(context.Background(), uuid.Must(uuid.NewV7())); ext != "" || err != nil {
+		t.Errorf("BoundExtensionFor() = %q, %v, want none and no error", ext, err)
+	}
+}

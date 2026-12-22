@@ -1606,13 +1606,14 @@ func (s *Service) CallcenterNameFor(ctx context.Context, agentID uuid.UUID) stri
 // queue, so presence has no phone for them, and their own desk is the only
 // phone they should be listening from.
 //
-// Empty when the account has no agent identity or no phone bound to it.
-func (s *Service) BoundExtensionFor(ctx context.Context, agentID uuid.UUID) string {
+// Empty when the account has no agent identity or no phone bound to it. An
+// error means the database could not be asked, never that there is no phone.
+func (s *Service) BoundExtensionFor(ctx context.Context, agentID uuid.UUID) (string, error) {
 	profile, err := s.store.AgentProfile(ctx, agentID)
-	if err != nil {
-		return ""
+	if errors.Is(err, ErrUnknownAgent) {
+		return "", nil
 	}
-	return profile.ExtensionNumber
+	return profile.ExtensionNumber, err
 }
 
 // AgentByCallcenterName resolves the switch's own name for an agent. Asked on

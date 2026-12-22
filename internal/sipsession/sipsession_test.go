@@ -73,7 +73,9 @@ type fakeDirectory struct {
 	statusErr error
 }
 
-func (d fakeDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.extension }
+func (d fakeDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.extension, nil
+}
 
 func (d fakeDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
 	return d.status, d.statusErr
@@ -222,7 +224,9 @@ type mutableDirectory struct {
 	errs      []error
 }
 
-func (d *mutableDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.extension }
+func (d *mutableDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.extension, nil
+}
 
 func (d *mutableDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
 	if len(d.errs) > 0 {
@@ -346,8 +350,8 @@ func (s *cancelAfterUpsertStore) Delete(ctx context.Context, agentID uuid.UUID) 
 
 type cancelAwareDirectory struct{ extension string }
 
-func (d cancelAwareDirectory) BoundExtensionFor(context.Context, uuid.UUID) string {
-	return d.extension
+func (d cancelAwareDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.extension, nil
 }
 
 func (d cancelAwareDirectory) UserStatusForAgent(ctx context.Context, _ uuid.UUID) (string, error) {
@@ -385,6 +389,25 @@ func TestIssueRefusesAnAgentWithNoPhone(t *testing.T) {
 	_, err := svc.Issue(context.Background(), uuid.Must(uuid.NewV7()), time.Now().Add(time.Hour))
 	if !errors.Is(err, ErrNoExtensionBound) {
 		t.Fatalf("err = %v, want ErrNoExtensionBound", err)
+	}
+}
+
+type unreadableDirectory struct{ fakeDirectory }
+
+var errUnreadable = errors.New("the database cannot be asked")
+
+func (unreadableDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return "", errUnreadable
+}
+
+// A phone that cannot be read is not a phone that is missing.
+func TestIssueReportsAPhoneItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	svc, _ := newService(t, newFakeStore(), unreadableDirectory{}, &fakeSwitch{up: true})
+
+	_, err := svc.Issue(context.Background(), uuid.Must(uuid.NewV7()), time.Now().Add(time.Hour))
+	if !errors.Is(err, errUnreadable) || errors.Is(err, ErrNoExtensionBound) {
+		t.Fatalf("err = %v, want the read's own error", err)
 	}
 }
 

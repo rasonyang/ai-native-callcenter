@@ -304,8 +304,8 @@ func (stubAgents) NotReady(context.Context, uuid.UUID, agents.Reason) (agents.Pr
 func (stubAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
-func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string { return "" }
-func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return "" }
+func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string          { return "" }
+func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) { return "", nil }
 
 // A phone the switch has never mentioned, which is what an extension nobody
 // named looks like. Stubs that want a reachable one override this.

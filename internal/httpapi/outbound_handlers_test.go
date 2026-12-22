@@ -475,7 +475,9 @@ func (dialerPresence) CallcenterNameFor(context.Context, uuid.UUID) string { ret
 
 // The phone bound in configuration, which is where a supervisor who staffs no
 // queue is reached.
-func (dialerPresence) BoundExtensionFor(context.Context, uuid.UUID) string { return "1009" }
+func (dialerPresence) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return "1009", nil
+}
 
 func (dialerPresence) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{ExtensionNumber: "1008"}, nil
