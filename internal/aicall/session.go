@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -546,7 +547,8 @@ type Session struct {
 	openingWordsTurn int
 	openingWordsOf   openingWords
 	// owedCalls are the tool calls a response has made that have not been
-	// answered yet, by call id, and answeredAt is when one was last answered.
+	// answered yet, by call id, each true when it is held for its response's
+	// end (isOpeningCallHeld), and answeredAt is when one was last answered.
 	// While any is owed the wait is the bot's and no dead air is reported; the
 	// clock starts from zero at the last answer (#449, deadAirWait).
 	owedCalls  map[string]bool
@@ -2383,6 +2385,11 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	}
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
+	// Its end is never reported under its own number, so a call held for that
+	// end is never answered: the dead-air watch does not wait for it.
+	if s.openTurns > 0 {
+		maps.DeleteFunc(s.owedCalls, func(_ string, isHeld bool) bool { return isHeld })
+	}
 	s.framesQueued = 0
 	s.nextBotLine, s.lastAudioLine = 0, botOutputLineRef{}
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
@@ -2610,7 +2617,7 @@ func (s *Session) toolCallSoFar(id string) (turn int, soFar responseSoFar, isOpe
 	}
 	s.turnToolCalls++
 	if s.openTurns > 0 {
-		s.owedCalls[id] = true
+		s.owedCalls[id] = s.isOpeningCallHeld
 	}
 	return s.turnSeq, soFar, s.isOpeningCallHeld
 }
