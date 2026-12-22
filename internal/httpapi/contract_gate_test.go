@@ -1923,6 +1923,7 @@ type remainingDomainCatalog struct {
 	queue      catalog.Queue
 	queueAgent catalog.QueueAgent
 	did        catalog.DID
+	reload     catalog.QueueReload
 }
 
 func (c remainingDomainCatalog) Extensions(context.Context) ([]catalog.Extension, error) {
@@ -1942,6 +1943,9 @@ func (c remainingDomainCatalog) CreateQueue(context.Context, catalog.Queue, int,
 }
 func (c remainingDomainCatalog) UpdateQueue(context.Context, catalog.Queue) (catalog.Queue, error) {
 	return c.queue, nil
+}
+func (c remainingDomainCatalog) ReloadQueues(context.Context) (catalog.QueueReload, error) {
+	return c.reload, nil
 }
 func (c remainingDomainCatalog) QueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
 	return []catalog.QueueAgent{c.queueAgent}, nil
@@ -1981,6 +1985,7 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 	queue := filled[catalog.Queue]()
 	queueAgent := filled[catalog.QueueAgent]()
 	did := filled[catalog.DID]()
+	reload := filled[catalog.QueueReload]()
 	rosterEntry := filled[agents.RosterEntry]()
 	trunk := filled[telephony.Trunk]()
 	identity := filled[auth.Identity]()
@@ -1988,7 +1993,7 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 
 	srv := New(config.Config{Env: "dev"}, Deps{
 		Agents:  remainingDomainAgents{roster: []agents.RosterEntry{rosterEntry}},
-		Catalog: remainingDomainCatalog{ext: ext, queue: queue, queueAgent: queueAgent, did: did},
+		Catalog: remainingDomainCatalog{ext: ext, queue: queue, queueAgent: queueAgent, did: did, reload: reload},
 		Trunks:  remainingDomainTrunks{trunks: []telephony.Trunk{trunk}},
 		Hub:     events.NewHub(events.NewSequence(&stubReserver{}, "events")),
 	})
@@ -2061,7 +2066,7 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 				return runHandler(t, srv.GetSystemHealth, authReq(http.MethodGet, "/api/v1/system/health"))
 			},
 		},
-		// Group: catalog (catalog.Extension, Queue, QueueAgent, DID)
+		// Group: catalog (catalog.Extension, Queue, QueueAgent, QueueReload, DID)
 		{
 			group: "catalog", method: http.MethodGet, path: "/extensions", status: http.StatusOK,
 			body: func(t *testing.T) []byte {
@@ -2100,6 +2105,12 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 				return runHandler(t, func(w http.ResponseWriter, r *http.Request) {
 					srv.UpdateQueue(w, r, someID)
 				}, jsonReq(http.MethodPut, "/api/v1/queues/"+someID.String(), `{"name":"support","extNumber":"7001"}`))
+			},
+		},
+		{
+			group: "catalog", method: http.MethodPost, path: "/queues/reload", status: http.StatusOK,
+			body: func(t *testing.T) []byte {
+				return runHandler(t, srv.ReloadQueues, authReq(http.MethodPost, "/api/v1/queues/reload"))
 			},
 		},
 		{
