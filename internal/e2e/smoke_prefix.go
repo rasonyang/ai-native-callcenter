@@ -237,6 +237,12 @@ type eventTap struct {
 // stream a supervisor sees carries everything) and returns once the stream is
 // open, so an event published after it returns is not missed.
 func openEventTap(ctx context.Context, base, username, password string) (*eventTap, error) {
+	return openEventTapAfter(ctx, base, username, password, "")
+}
+
+// openEventTapAfter is openEventTap resuming after lastEventID; empty starts a
+// fresh stream.
+func openEventTapAfter(ctx context.Context, base, username, password, lastEventID string) (*eventTap, error) {
 	login := &httpc{base: base, client: newClient()}
 	var user api.CurrentUser
 	if err := login.do(ctx, http.MethodPost, "/auth/login", api.LoginRequest{Username: username, Password: password}, &user, http.StatusOK); err != nil {
@@ -249,6 +255,9 @@ func openEventTap(ctx context.Context, base, username, password string) (*eventT
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
 	stream := &http.Client{Jar: login.client.Jar} // no timeout: the body is read for the whole call
 	resp, err := stream.Do(req)
 	if err != nil {
