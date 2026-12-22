@@ -3359,7 +3359,7 @@
           "catalog"
         ],
         "summary": "Bring the switch's loaded queues in line with the database",
-        "description": "For the queues this instance's switch has loaded: one the database has enabled is reloaded, one it has disabled or does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted or disabled queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back.",
+        "description": "For the queues this instance's switch has loaded: one the database has enabled is reloaded, one it has disabled or does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted or disabled queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back. A delete made while somebody is waiting in the queue also leaves it loaded on the instance that served the delete, and nothing retries: call this on that instance too once they have gone.",
         "security": [
           {
             "cookieSession": [
