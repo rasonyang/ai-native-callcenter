@@ -1996,7 +1996,7 @@ configuration today, so only the env names `AICC_OVERFLOW_HOLD` and the like app
 - live progress (SSE `CAMPAIGN_UPDATED`, including `activity` and `nextDialAt`);
 - leads: filtered by intent, a `HIGH` lead linked to its callback (#188). The reader decision is
   the second of the issue's two options: the lead row links to the call page
-  (`/admin/cdr/$callId`, ADMIN and SUPERVISOR, `getCDR` on `history:read:all`) by `lastCallId`, only
+  (`/admin/cdr/$callId`, ADMIN and SUPERVISOR, `getCDR` on `history:read:queue`) by `lastCallId`, only
   when `lastOutcome` says the call rang (not `DNC_SKIPPED`, `INVALID_NUMBER`, `ORIGINATE_FAILED` or
   `UNKNOWN`), and shows the callback's status as text, resolved with `GET /callbacks?callId=`. The
   callbacks screen keeps its `AGENT` guard because it is an agent's work queue (claim, complete,

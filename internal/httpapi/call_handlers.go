@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -175,13 +176,13 @@ func (s *Server) ListMyCalls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.CallsForAgent(agentID))})
 }
 
-// ListWaitingCalls lists the callers waiting in the queues this agent staffs,
-// or every queue for a supervisor, along with the queues themselves.
+// ListWaitingCalls lists the callers waiting in the queues this subject staffs,
+// or every queue for one that sees the whole floor, along with the queues
+// themselves.
 //
-// An agent's queues come from their staffing, not from the request: they work
-// the line they are on, and the same rule already decides which queue events
-// reach their event stream. A supervisor works no line and watches all of
-// them, which is the same split ListCalls already makes.
+// The queues come from the staffing, not from the request: an agent works the
+// line they are on and a supervisor covers the ones they staff, and the same
+// rule already decides which queue events reach their event stream.
 //
 // The queues ride along because the waiting callers cannot stand in for them.
 // An agent on a quiet line and an agent on no line at all both have nothing
@@ -210,15 +211,23 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agentID, ok := s.agentIDFor(w, r)
+	set, ok := s.supervisedLive(w, r, ac)
 	if !ok {
 		return
 	}
-	queueIDs, err := s.agentDir.QueuesForAgent(r, agentID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "cannot resolve staffed queues", "error", err, "agentId", agentID)
-		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
-		return
+	var queueIDs []uuid.UUID
+	if set != nil {
+		queueIDs = set.QueueIDs
+	} else {
+		agentID, ok := s.agentIDFor(w, r)
+		if !ok {
+			return
+		}
+		if queueIDs, err = s.agentDir.QueuesForAgent(r, agentID); err != nil {
+			slog.ErrorContext(r.Context(), "cannot resolve staffed queues", "error", err, "agentId", agentID)
+			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, api.WaitingCallList{
 		Items:  waitingCallsToAPI(s.calls.WaitingCalls(queueIDs)),
@@ -255,9 +264,22 @@ func staffedQueues(queues []catalog.Queue, only []uuid.UUID) []api.StaffedQueue 
 	return out
 }
 
-// ListCalls lists every live call, for supervision.
+// ListCalls lists the live calls, for supervision: every one, or those the
+// subject supervises.
 func (s *Server) ListCalls(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.AllCalls())})
+	ac, ok := mustAuth(w, r)
+	if !ok {
+		return
+	}
+	set, ok := s.supervisedLive(w, r, ac)
+	if !ok {
+		return
+	}
+	snaps := s.calls.AllCalls()
+	if set != nil {
+		snaps = slices.DeleteFunc(snaps, func(snap telephony.Snapshot) bool { return !set.Covers(snap.Involved) })
+	}
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(snaps)})
 }
 
 func callSnapshotsToAPI(snaps []telephony.Snapshot) []api.CallSnapshot {
@@ -494,7 +516,7 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		return
 	}
 	ac, ok := mustAuth(w, r)
-	if !ok {
+	if !ok || !s.maySuperviseAgent(w, r, ac, req.AgentID) {
 		return
 	}
 	// Listening in is done from a phone, and the phone is the one bound to

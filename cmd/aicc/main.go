@@ -595,7 +595,7 @@ func run() error {
 			backend,
 			profile,
 			announceCallback(ctx, hub),
-			announceBotSession(ctx, hub),
+			announceBotSession(ctx, hub, registry.Involved, coordinator.AnnounceAudience),
 			outboundSvc.Data(),
 			registry,
 			st.Attempts(),
@@ -894,6 +894,10 @@ func (d agentDirectory) QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uu
 		ids[i] = row.ID
 	}
 	return ids, nil
+}
+
+func (d agentDirectory) AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return d.st.Queries.ListAgentIDsForQueues(r.Context(), queueIDs)
 }
 
 // queueCatalog turns a configured queue into what the waiting line needs, so

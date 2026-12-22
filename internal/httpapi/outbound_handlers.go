@@ -208,12 +208,25 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 
 	default:
 		extension = *req.ExtensionNumber
-		// An agent naming a phone may only name their own. Somebody who may
-		// see the whole floor's calls is naming a phone on purpose and is
-		// taken at their word; that is the same line calls:read:all draws
-		// everywhere else, and it is the capability rather than the rank that
-		// draws it now.
-		if ac.IsAgent() && !ac.Has(api.ScopeCallsReadAll) {
+		// An agent naming a phone may only name their own, and a supervisor
+		// their own or one where an agent they supervise is signed in.
+		// Somebody who may see the whole floor's calls is naming a phone on
+		// purpose and is taken at their word; that is the same line
+		// calls:read:all draws everywhere else, and it is the capability
+		// rather than the rank that draws it now.
+		set, ok := s.supervisedLive(w, r, ac)
+		if !ok {
+			return
+		}
+		if set != nil {
+			agentID, isStaffed := s.agents.AgentAtExtension(extension)
+			isOwn := ac.IsAgent() && s.monitoringPhoneOf(r.Context(), ac.AgentID) == extension
+			if !isOwn && !(isStaffed && set.CoversAgent(agentID)) {
+				writeError(w, http.StatusForbidden, CodeForbidden,
+					"dial from your own phone, or from one where an agent you supervise is signed in", nil)
+				return
+			}
+		} else if ac.IsAgent() && !ac.Has(api.ScopeCallsReadAll) {
 			// Rejected rather than quietly redirected: a cockpit that sent
 			// the wrong extension has a bug, and dialling from the right one
 			// anyway would hide it.

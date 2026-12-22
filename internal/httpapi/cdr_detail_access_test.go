@@ -52,11 +52,11 @@ func seedReadableCDR(t *testing.T, f *fixture, cdr store.CDR) uuid.UUID {
 // (#933): an agent reads the calls on /cdrs/mine — their own answered call,
 // one they were only rung for, and one they transferred — with the same
 // transcript and recordings a supervisor sees; a colleague's call and an id
-// the ledger does not hold are both 403; a supervisor or administrator keeps
-// 200 and 404; and a key with history:read:own acts only for the agent named
+// the ledger does not hold are both 403, also for a supervisor who covers
+// neither (#979); an administrator keeps 200 and 404; and a key with history:read:own acts only for the agent named
 // in X-AICC-Agent-ID.
 func TestWhoCanReadOneFinishedCall(t *testing.T) {
-	f := newFixture(t)
+	f := newFixture(t, func(d *Deps) { d.Calls = stubCalls{} })
 	admin := f.seedAdmin()
 	supervisor := f.seedSupervisor("sofia", 1020)
 	_, allKey := f.issueKey(admin, string(api.ScopeHistoryReadAll))
@@ -288,12 +288,16 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 		name string
 		req  call
 	}{
-		{"supervisor", call{path: path(colleague), cookie: supervisor}},
 		{"administrator", call{path: path(colleague), cookie: admin}},
 		{"all-scope key", call{path: path(colleague), bearer: allKey}},
 	} {
 		if got := get(who.req); got.status != http.StatusOK {
 			t.Errorf("%s GET any call = %d (%s), want 200: %.300s", who.name, got.status, got.code, got.body)
+		}
+	}
+	for name, id := range map[string]uuid.UUID{"a colleague's": colleague, "a missing": missing} {
+		if got := get(call{path: path(id), cookie: supervisor}); got.status != http.StatusForbidden || got.code != string(CodeForbidden) {
+			t.Errorf("supervisor GET %s call = %d (%s), want 403 FORBIDDEN: %.300s", name, got.status, got.code, got.body)
 		}
 	}
 	recordingsByAll := get(call{path: "/calls/" + mineAnswered.String() + "/recordings", bearer: allKey})
@@ -312,7 +316,6 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 		name string
 		req  call
 	}{
-		{"supervisor", call{path: path(missing), cookie: supervisor}},
 		{"administrator", call{path: path(missing), cookie: admin}},
 		{"all-scope key", call{path: path(missing), bearer: allKey}},
 	} {

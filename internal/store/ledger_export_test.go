@@ -271,4 +271,9 @@ func TestTheCDRCountFiltersAsTheListDoes(t *testing.T) {
 	if !strings.Contains(cursor, "before_call_id") || strings.Count(cursor, "\n  AND ") != 1 {
 		t.Errorf("ListCDRs adds more than the export's cursor to the count's filter:\n%s", cursor)
 	}
+	// One call is a supervisor's by the rule the listing filters with.
+	one, ok := strings.CutPrefix(where("GetSupervisedCDR", `;`), "cdrs.call_id = sqlc.arg('call_id')\n")
+	if !ok || !strings.HasSuffix(count, one) {
+		t.Errorf("GetSupervisedCDR does not carry the listing's supervision rule:\n%s", one)
+	}
 }

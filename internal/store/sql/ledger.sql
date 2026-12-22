@@ -88,6 +88,22 @@ END;
 -- name: GetCDR :one
 SELECT * FROM cdrs WHERE call_id = $1;
 
+-- name: GetSupervisedCDR :one
+-- One call, if the supervisor covers it, by ListCDRs' rule: no row for a call
+-- they do not cover, as for one that does not exist.
+SELECT * FROM cdrs
+WHERE cdrs.call_id = sqlc.arg('call_id')
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)));
+
 -- name: ListCDRs :many
 -- The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
 -- same effective lead attachLeads reads into CDR.LeadIntent and the CSV column
@@ -104,6 +120,13 @@ SELECT * FROM cdrs WHERE call_id = $1;
 -- call id breaks a tie of started_at, so the order is total and the two agree
 -- row for row. CountCDRs carries the same filter, word for word up to the
 -- cursor (TestTheCDRCountFiltersAsTheListDoes).
+--
+-- supervised_agent_ids and supervised_queue_ids are what a supervisor covers
+-- (events.Supervised). NULL is a reader who sees every call; an empty array is
+-- a supervisor who covers nobody. A call is theirs when any agent on it or any
+-- queue it entered is: cdrs.queue_id is only the first queue, queue_events has
+-- them all. An AI call with no agent and no queue is every supervisor's
+-- (events.Involved). GetSupervisedCDR asks the same of one call.
 SELECT * FROM cdrs
 WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce(sqlc.narg('to_at')::timestamptz,   'infinity'::timestamptz)
@@ -123,6 +146,16 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
        OR to_number LIKE '%' || sqlc.arg('number') || '%')
   AND (sqlc.narg('bill_sec_min')::int IS NULL OR bill_sec >= sqlc.narg('bill_sec_min'))
   AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'))
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
   AND (sqlc.narg('before_call_id')::uuid IS NULL
        OR (started_at, call_id) < (sqlc.narg('before_started_at')::timestamptz, sqlc.narg('before_call_id')))
 ORDER BY started_at DESC, call_id DESC
@@ -161,7 +194,17 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
   AND (sqlc.arg('number')::text = '' OR from_number LIKE '%' || sqlc.arg('number') || '%'
        OR to_number LIKE '%' || sqlc.arg('number') || '%')
   AND (sqlc.narg('bill_sec_min')::int IS NULL OR bill_sec >= sqlc.narg('bill_sec_min'))
-  AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'));
+  AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'))
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)));
 
 -- InsertTranscriptLine writes one line as it is spoken. The conflict target is
 -- the partial idempotency index, so a redelivered final is dropped rather than

@@ -56,6 +56,9 @@ func openHTTPStreamAfter(t *testing.T, baseURL string, c call, lastEventID strin
 	if c.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
+	if c.actAs != "" {
+		req.Header.Set("X-AICC-Agent-ID", c.actAs)
+	}
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}

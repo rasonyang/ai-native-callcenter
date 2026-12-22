@@ -135,7 +135,7 @@ type fakeAudiences struct {
 	set map[uuid.UUID][]uuid.UUID
 }
 
-func (f *fakeAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID) {
+func (f *fakeAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID, _ events.Involved) {
 	if f.set == nil {
 		f.set = map[uuid.UUID][]uuid.UUID{}
 	}
@@ -871,7 +871,21 @@ func TestTheStartOfAConversationIsAnnouncedToSupervision(t *testing.T) {
 	pub := &recordingPublisher{}
 	callID, flowID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
-	announceBotSession(t.Context(), pub)(callID, flowID)
+	involved := events.Involved{IsEverySupervisor: true}
+	var announced []uuid.UUID
+	announceBotSession(t.Context(), pub, func(asked uuid.UUID) events.Involved {
+		if asked != callID {
+			t.Errorf("asked who call %s involves, want %s", asked, callID)
+		}
+		return involved
+	}, func(told uuid.UUID) {
+		// Its actor may have opened after the bridge that last said who the
+		// call is for, and its first line comes after this.
+		announced = append(announced, told)
+	})(callID, flowID)
+	if !slices.Equal(announced, []uuid.UUID{callID}) {
+		t.Errorf("the transcript was told who follows %v, want call %s", announced, callID)
+	}
 
 	if len(pub.events) != 1 {
 		t.Fatalf("published %d events, want 1", len(pub.events))
@@ -891,6 +905,9 @@ func TestTheStartOfAConversationIsAnnouncedToSupervision(t *testing.T) {
 	if sc := pub.scopes[0]; sc.IsBroadcast || len(sc.AgentIDs) != 0 || sc.QueueID != nil {
 		t.Errorf("scope = %+v, want the zero value — this call has no agent on it, "+
 			"and a broadcast would put every bot call on every agent's screen", sc)
+	}
+	if !reflect.DeepEqual(pub.scopes[0].Involved, involved) {
+		t.Errorf("involved = %+v, want the call's own %+v", pub.scopes[0].Involved, involved)
 	}
 }
 
@@ -977,6 +994,9 @@ func TestACampaignUpdateIsAnnouncedToSupervisionOnly(t *testing.T) {
 	}
 	if pub.scopes[0].IsBroadcast || len(pub.scopes[0].AgentIDs) != 0 || pub.scopes[0].QueueID != nil {
 		t.Errorf("scope = %+v, want the zero scope", pub.scopes[0])
+	}
+	if !pub.scopes[0].Involved.IsEverySupervisor {
+		t.Error("a campaign belongs to no team, so it is every supervisor's")
 	}
 	p := pub.events[0].Payload
 	if p["campaignId"] != snap.CampaignID || p["status"] != campaign.StatusRunning || p["inFlight"] != 2 ||

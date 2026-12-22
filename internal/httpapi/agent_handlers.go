@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,9 @@ type AgentDirectory interface {
 	// QueuesForAgent lists the queues the agent staffs. The event stream needs
 	// it to decide which queue-scoped events reach this subscriber.
 	QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uuid.UUID, error)
+	// AgentsForQueues lists every agent staffing any of the queues, once each.
+	// With QueuesForAgent it is what a supervisor covers (supervisedSet).
+	AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
 // presenceOf renders presence on the contract type.
@@ -288,11 +292,22 @@ func (s *Server) GetAgentPresence(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ListAgents(w http.ResponseWriter, r *http.Request) {
+	ac, ok := mustAuth(w, r)
+	if !ok {
+		return
+	}
+	set, ok := s.supervisedLive(w, r, ac)
+	if !ok {
+		return
+	}
 	rows, err := s.agents.Roster(r.Context())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "roster failed", "error", err)
 		writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot read the roster", nil)
 		return
+	}
+	if set != nil {
+		rows = slices.DeleteFunc(rows, func(row agents.RosterEntry) bool { return !set.CoversAgent(row.AgentID) })
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": rows})
 }
@@ -300,6 +315,10 @@ func (s *Server) ListAgents(w http.ResponseWriter, r *http.Request) {
 // ForceLogoutAgent lets a supervisor sign somebody else out, which is how an
 // abandoned phone stops absorbing calls.
 func (s *Server) ForceLogoutAgent(w http.ResponseWriter, r *http.Request, agentID uuid.UUID) {
+	ac, ok := mustAuth(w, r)
+	if !ok || !s.maySuperviseAgent(w, r, ac, agentID) {
+		return
+	}
 	p, err := s.agents.Logout(r.Context(), agentID)
 	s.writePresence(w, r, agentID, p, err)
 }
@@ -342,6 +361,7 @@ func (s *Server) DeleteAgent(w http.ResponseWriter, r *http.Request, agentID uui
 		s.writeAgentConfigError(w, r, err)
 		return
 	}
+	s.hub.EndSupervising(uuid.Nil, agentID)
 	w.WriteHeader(http.StatusNoContent)
 }
 

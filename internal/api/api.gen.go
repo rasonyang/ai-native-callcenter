@@ -2855,7 +2855,7 @@ type MeResponse struct {
 	// IsDeviceRegistered Whether the switch currently holds a registration for this subject's agent extension. False for a subject with no agent identity.
 	IsDeviceRegistered bool `json:"isDeviceRegistered"`
 
-	// QueueIDs The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null.
+	// QueueIDs The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null. For a subject holding calls:read:queue or history:read:queue and not the :all range, these are the queues it supervises, with every agent staffing one of them.
 	QueueIDs []openapi_types.UUID `json:"queueIds"`
 
 	// Scopes The effective scopes of this request, sorted: what the account's role grants for a session, or what the key was issued with.

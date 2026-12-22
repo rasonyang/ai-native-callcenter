@@ -283,6 +283,8 @@ func (noAgents) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) {
 }
 func (noAgents) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
+func (noAgents) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
+
 // A system that dials must be able to stop what it started. Nothing else can:
 // the call it placed carries no agent id, so every agent is NOT_CALL_PARTY on
 // it, and before this the only way to end one was fs_cli (measured live

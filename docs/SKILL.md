@@ -154,7 +154,8 @@ This skill covers *using* a deployment. Installing one is
   REST). Leg events are `PARTY_*`, call-scoped ones `CALL_*`; a leg event goes
   only to the agent whose leg it is, so a key (it needs `calls:read:own`) sees only
   broadcast events unless it holds `calls:read:all` or carries
-  `X-AICC-Agent-ID`. Reference:
+  `X-AICC-Agent-ID`. With `calls:read:queue` and that header it sees what that
+  agent supervises: the calls and agents of the queues the agent staffs. Reference:
   `docs/events.md`.
 - Afterwards: `GET /api/v1/cdrs` and `/cdrs/{callId}` — one CDR per
   conversation, bot phase and human phase together. The transcript is

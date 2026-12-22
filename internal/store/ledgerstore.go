@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/recording"
 	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
@@ -451,6 +452,10 @@ type CDRFilter struct {
 	// is no bound.
 	BillSecMin *int
 	BillSecMax *int
+	// Supervised keeps the calls these agents and queues were involved in, and
+	// the AI calls that involved nobody. Nil is a reader who sees every call;
+	// an empty set is not nil, and covers only those AI calls.
+	Supervised *events.Supervised
 	Limit      int
 	Offset     int
 }
@@ -471,7 +476,7 @@ func (f CDRFilter) listParams() queries.ListCDRsParams {
 			leadIntents = nil
 		}
 	}
-	return queries.ListCDRsParams{
+	params := queries.ListCDRsParams{
 		FromAt:      stamp(f.From),
 		ToAt:        stamp(f.To),
 		QueueID:     f.QueueID,
@@ -486,6 +491,17 @@ func (f CDRFilter) listParams() queries.ListCDRsParams {
 		BillSecMin:  seconds32(f.BillSecMin),
 		BillSecMax:  seconds32(f.BillSecMax),
 	}
+	params.SupervisedAgentIds, params.SupervisedQueueIds = supervisedParams(f.Supervised)
+	return params
+}
+
+// supervisedParams is a supervised set as the statements take it: NULL for no
+// set, and never NULL for a set that holds nothing.
+func supervisedParams(set *events.Supervised) (agentIDs, queueIDs []uuid.UUID) {
+	if set == nil {
+		return nil, nil
+	}
+	return append([]uuid.UUID{}, set.AgentIDs...), append([]uuid.UUID{}, set.QueueIDs...)
 }
 
 // seconds32 narrows a bound to the column's int, saturating: a bound past
@@ -536,6 +552,9 @@ func (l *LedgerStore) CountCDRs(ctx context.Context, filter CDRFilter) (CDRTotal
 		Number:      params.Number,
 		BillSecMin:  params.BillSecMin,
 		BillSecMax:  params.BillSecMax,
+
+		SupervisedAgentIds: params.SupervisedAgentIds,
+		SupervisedQueueIds: params.SupervisedQueueIds,
 	})
 	if err != nil {
 		return CDRTotals{}, err
@@ -708,6 +727,23 @@ func (l *LedgerStore) GetCDR(ctx context.Context, callID uuid.UUID) (CDR, error)
 	if err != nil {
 		return CDR{}, err
 	}
+	return l.withFilings(ctx, row)
+}
+
+// GetSupervisedCDR is GetCDR for a supervisor: pgx.ErrNoRows for a call they do
+// not cover, exactly as for one the ledger does not hold.
+func (l *LedgerStore) GetSupervisedCDR(ctx context.Context, callID uuid.UUID, set events.Supervised) (CDR, error) {
+	agentIDs, queueIDs := supervisedParams(&set)
+	row, err := l.q.GetSupervisedCDR(ctx, queries.GetSupervisedCDRParams{
+		CallID: callID, SupervisedAgentIds: agentIDs, SupervisedQueueIds: queueIDs})
+	if err != nil {
+		return CDR{}, err
+	}
+	return l.withFilings(ctx, row)
+}
+
+// withFilings is a row with its primary agent's wrap-up and its campaign lead.
+func (l *LedgerStore) withFilings(ctx context.Context, row queries.Cdr) (CDR, error) {
 	out := []CDR{fromRow(row)}
 	if err := l.attachWrapUps(ctx, out, nil); err != nil {
 		return CDR{}, err

@@ -800,21 +800,24 @@ func botConfig(
 // actually begun on a call.
 //
 // Call-scoped and addressed to no agent, which under a default-deny hub means
-// supervisors and administrators — the whole audience there is, because a call
-// the bot is answering has nobody else on it. By the time a person joins, this
-// has already happened.
+// supervision — the whole audience there is, because a call the bot is
+// answering has nobody else on it. By the time a person joins, this has already
+// happened. Which supervisors is the call's own answer (involved), and the
+// transcript is told the same before its first line (announceAudience).
 //
 // It is the one thing the bot's half has to say that nothing else says. Its
 // leg answering is PARTY_ESTABLISHED, and the model session is opened after
 // that: it can fail, the caller is rescued to a queue, and from the stream
 // alone that was indistinguishable from a bot that talked and handed over.
-func announceBotSession(ctx context.Context, pub callbackPublisher) func(callID, flowID uuid.UUID) {
+func announceBotSession(ctx context.Context, pub callbackPublisher, involved func(uuid.UUID) events.Involved,
+	announceAudience func(uuid.UUID)) func(callID, flowID uuid.UUID) {
 	return func(callID, flowID uuid.UUID) {
+		announceAudience(callID)
 		pub.Publish(ctx, events.Event{
 			Type:    events.TypeBotSessionStarted,
 			CallID:  &callID,
 			Payload: map[string]any{"flowId": flowID},
-		}, events.Scope{})
+		}, events.Scope{Involved: involved(callID)})
 	}
 }
 
@@ -856,8 +859,8 @@ func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Cal
 
 // announceCampaign tells the live event stream how a campaign stands.
 //
-// Supervision only: the zero Scope reaches the subjects that see every call
-// (calls:read:all) and nobody else, so an agent's stream never carries it. It
+// Supervision only: the scope names no agent, so an agent's stream never
+// carries it, and says it is every supervisor's, whatever queues they staff. It
 // is called by campaign.Reporter, which publishes only when something moved
 // and at most once a second per campaign.
 func announceCampaign(ctx context.Context, pub callbackPublisher) func(campaign.Snapshot) {
@@ -865,7 +868,7 @@ func announceCampaign(ctx context.Context, pub callbackPublisher) func(campaign.
 		pub.Publish(ctx, events.Event{
 			Type:    events.TypeCampaignUpdated,
 			Payload: campaignUpdatedPayload(s),
-		}, events.Scope{})
+		}, events.Scope{Involved: events.Involved{IsEverySupervisor: true}})
 	}
 }
 

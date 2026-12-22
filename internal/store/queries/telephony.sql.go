@@ -379,6 +379,35 @@ func (q *Queries) GetQueue(ctx context.Context, id uuid.UUID) (Queue, error) {
 	return i, err
 }
 
+const listAgentIDsForQueues = `-- name: ListAgentIDsForQueues :many
+SELECT DISTINCT agent_id
+FROM queue_agents
+WHERE queue_id = ANY($1::uuid[])
+ORDER BY agent_id
+`
+
+// Everybody staffing any of these queues, once each: who a supervisor of them
+// covers.
+func (q *Queries) ListAgentIDsForQueues(ctx context.Context, queueIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAgentIDsForQueues, queueIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var agent_id uuid.UUID
+		if err := rows.Scan(&agent_id); err != nil {
+			return nil, err
+		}
+		items = append(items, agent_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDIDs = `-- name: ListDIDs :many
 SELECT id, number, language, flow_id, fallback_queue_id, is_recording_enabled, description, is_enabled, created_at, allow_inbound, allow_outbound, is_default_outbound, max_outbound_channels FROM dids ORDER BY number
 `
