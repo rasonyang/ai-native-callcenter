@@ -58,6 +58,9 @@ func (s *Server) RequestPostCallTranscription(w http.ResponseWriter, r *http.Req
 			"post-call transcription is not enabled on this deployment", nil)
 		return
 	}
+	if !s.mayReviewCall(w, r, callID) {
+		return
+	}
 	run, err := s.postCall.Request(r.Context(), callID)
 	switch {
 	case errors.Is(err, postcall.ErrNoRecording):

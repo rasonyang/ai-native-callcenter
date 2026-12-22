@@ -71,7 +71,7 @@ func monitorAs(t *testing.T, srv *Server, callID uuid.UUID, body string) *httpte
 		}
 	}
 	r = r.WithContext(contextWithIdentity(r.Context(), auth.Identity{
-		UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleSupervisor,
+		UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAdmin,
 	}, agentID...))
 	w := httptest.NewRecorder()
 	srv.MonitorCall(w, r, callID)

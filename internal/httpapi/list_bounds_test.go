@@ -185,7 +185,7 @@ func TestEveryListServesThePageItsContractDeclares(t *testing.T) {
 		"listDncNumbers":        {path: "/dnc-numbers", cookie: admin},
 		"listTestNumbers":       {path: "/test-numbers", cookie: admin},
 		"listCallbacks":         {path: "/callbacks", cookie: admin},
-		"listCDRs":              {path: "/cdrs", cookie: admin},
+		"listCDRs":              {path: "/cdrs", cookie: admin, extra: []string{"history:read:all"}},
 		"listMyCDRs":            {path: "/cdrs/mine", cookie: f.agent.cookie, extra: []string{"agent:act"}, actAs: f.agent.agentID.String()},
 		"listAuditLogs":         {path: "/audit-logs", cookie: admin},
 		"getCallTranscript":     {path: "/calls/" + transcriptCall.String() + "/transcript", cookie: admin, extra: []string{"history:read:all"}},

@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // A subject holding a :queue range of reads and not the :all one covers a part
@@ -96,4 +98,67 @@ func (s *Server) supervisedIf(w http.ResponseWriter, r *http.Request, ac AuthCon
 		return nil, false
 	}
 	return &set, true
+}
+
+// supervisedFilter limits a ledger filter to what the subject supervises. The
+// filter's own agent and queue still apply, so they narrow within the set.
+func (s *Server) supervisedFilter(w http.ResponseWriter, r *http.Request, filter store.CDRFilter) (store.CDRFilter, bool) {
+	ac, ok := mustAuth(w, r)
+	if !ok {
+		return filter, false
+	}
+	filter.Supervised, ok = s.supervisedHistory(w, r, ac)
+	return filter, ok
+}
+
+// maySuperviseAgent authorizes acting on an agent, writing the refusal itself.
+// The refusal is one for an agent outside the set and one nobody is.
+func (s *Server) maySuperviseAgent(w http.ResponseWriter, r *http.Request, ac AuthContext, agentID uuid.UUID) bool {
+	set, ok := s.supervisedLive(w, r, ac)
+	if !ok {
+		return false
+	}
+	if set != nil && !set.CoversAgent(agentID) {
+		writeError(w, http.StatusForbidden, CodeForbidden, "not one of the agents you supervise", nil)
+		return false
+	}
+	return true
+}
+
+// mayReviewCall authorizes quality review of a call. A subject narrowed to a
+// supervised set reviews within it; one with quality:review and no such range
+// reviews any call.
+func (s *Server) mayReviewCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
+	ac, ok := mustAuth(w, r)
+	return ok && (!ac.isNarrowedHistory() || s.mayHearCall(w, r, callID))
+}
+
+// supervisedCall authorizes reading one call within the set, writing the
+// refusal itself, and answers as mayReadCall does. The registry decides while
+// the call is up, the ledger after, with the wait for a row still being
+// written that a call just ended needs. The refusal is the caller's own, and
+// one for a call outside the set and one that does not exist.
+func (s *Server) supervisedCall(w http.ResponseWriter, r *http.Request, set events.Supervised, callID uuid.UUID,
+	code ErrorCode, message string) (cdr store.CDR, isLoaded, ok bool) {
+	isLive := false
+	for _, snap := range s.calls.AllCalls() {
+		if snap.CallID == callID {
+			isLive, ok = true, set.Covers(snap.Involved)
+		}
+	}
+	if !isLive {
+		var err error
+		cdr, err = retryMissingCDR(r.Context(), func(ctx context.Context) (store.CDR, error) {
+			return s.ledger.GetSupervisedCDR(ctx, callID, set)
+		}, waitCDRRetry)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the call", nil)
+			return store.CDR{}, false, false
+		}
+		isLoaded, ok = err == nil, err == nil
+	}
+	if !ok {
+		writeError(w, http.StatusForbidden, code, message, nil)
+	}
+	return cdr, isLoaded, ok
 }

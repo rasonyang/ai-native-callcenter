@@ -93,7 +93,7 @@ func TestEventStreamHeadersAndFraming(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 	callID := uuid.Must(uuid.NewV7())
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "", func() {
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "", func() {
 		hub.Publish(context.Background(), events.Event{
 			Type:     events.TypePartyRinging,
 			CallID:   &callID,
@@ -119,7 +119,8 @@ func TestEventStreamHeadersAndFraming(t *testing.T) {
 func TestEventStreamScopesByIdentity(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 
-	// An event whose audience nobody set reaches supervisors and no agent.
+	// An event whose audience nobody set reaches those who see every call and
+	// no agent.
 	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAgent}, "", func() {
 		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
 			events.Scope{})
@@ -128,20 +129,20 @@ func TestEventStreamScopesByIdentity(t *testing.T) {
 		t.Errorf("agent received an event addressed to nobody:\n%s", body)
 	}
 
-	// The same event reaches a supervisor.
-	body = serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "", func() {
+	// The same event reaches an administrator.
+	body = serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "", func() {
 		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
 			events.Scope{})
 	})
 	if !strings.Contains(body, "QUEUE_COUNT") {
-		t.Errorf("supervisor did not receive the event:\n%s", body)
+		t.Errorf("administrator did not receive the event:\n%s", body)
 	}
 }
 
 func TestEventStreamEmitsResetWhenResumePointIsGone(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "999999", nil)
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "999999", nil)
 	if !strings.Contains(body, "event: SYSTEM_RESET") {
 		t.Errorf("stream did not tell the client to resync:\n%s", body)
 	}
@@ -157,7 +158,7 @@ func TestEventStreamReplaysAfterLastEventID(t *testing.T) {
 	first := hub.Publish(ctx, events.Event{Type: events.TypeAgentReady}, events.Scope{})
 	hub.Publish(ctx, events.Event{Type: events.TypeAgentNotReady}, events.Scope{})
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor},
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin},
 		strconv.FormatInt(first.Seq, 10), nil)
 
 	if strings.Contains(body, "AGENT_READY") {
@@ -218,7 +219,7 @@ func TestAMangledResumePointStartsAFreshStream(t *testing.T) {
 }
 
 // The stream and the REST handler must answer the same question the same way.
-// mayReadTranscript lets a supervisor read any call and an agent only the ones
+// mayReadTranscript lets an administrator read any call and an agent only the ones
 // they are on; this is that rule on the stream, end to end through the real hub
 // rather than through the scope predicate alone.
 //
@@ -243,7 +244,7 @@ func TestTranscriptOnTheStreamMatchesWhoMayReadItOverREST(t *testing.T) {
 			wantBot: false, wantHuman: true},
 		{name: "an agent on another call", role: auth.RoleAgent, agentID: &elsewhere,
 			wantBot: false, wantHuman: false},
-		{name: "a supervisor", role: auth.RoleSupervisor,
+		{name: "an administrator", role: auth.RoleAdmin,
 			wantBot: true, wantHuman: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -114,7 +114,11 @@ func (s *Server) UpdateQueue(w http.ResponseWriter, r *http.Request, id uuid.UUI
 }
 
 func (s *Server) DeleteQueue(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
-	s.writeDeleted(w, r, s.catalog.DeleteQueue(r.Context(), id))
+	err := s.catalog.DeleteQueue(r.Context(), id)
+	if err == nil {
+		s.hub.EndSupervising(id, uuid.Nil)
+	}
+	s.writeDeleted(w, r, err)
 }
 
 // ReloadQueues brings the queues this instance's switch has loaded in line
@@ -139,6 +143,9 @@ func (s *Server) ListQueueAgents(w http.ResponseWriter, r *http.Request, id uuid
 	s.writeList(w, r, items, err)
 }
 
+// StaffQueue puts an agent on a queue. Who supervises them changes with it, so
+// the event streams scoped by the staffing before it end and are opened again;
+// UnstaffQueue, DeleteQueue and DeleteAgent do the same.
 func (s *Server) StaffQueue(w http.ResponseWriter, r *http.Request, queueID uuid.UUID) {
 	var in struct {
 		AgentID  uuid.UUID `json:"agentId"`
@@ -154,11 +161,19 @@ func (s *Server) StaffQueue(w http.ResponseWriter, r *http.Request, queueID uuid
 	if in.Position == 0 {
 		in.Position = 1
 	}
-	s.writeDeleted(w, r, s.catalog.StaffQueue(r.Context(), queueID, in.AgentID, in.Level, in.Position))
+	err := s.catalog.StaffQueue(r.Context(), queueID, in.AgentID, in.Level, in.Position)
+	if err == nil {
+		s.hub.EndSupervising(queueID, in.AgentID)
+	}
+	s.writeDeleted(w, r, err)
 }
 
 func (s *Server) UnstaffQueue(w http.ResponseWriter, r *http.Request, queueID, agentID uuid.UUID) {
-	s.writeDeleted(w, r, s.catalog.UnstaffQueue(r.Context(), queueID, agentID))
+	err := s.catalog.UnstaffQueue(r.Context(), queueID, agentID)
+	if err == nil {
+		s.hub.EndSupervising(queueID, agentID)
+	}
+	s.writeDeleted(w, r, err)
 }
 
 //

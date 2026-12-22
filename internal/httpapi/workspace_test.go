@@ -227,7 +227,7 @@ func TestTheAgentWorkspaceOperationsAskForTheOwnScopedCapability(t *testing.T) {
 	}
 }
 
-// A supervisor works no line, so there is no staffing to scope the waiting
+// An administrator works no line, so there is no staffing to scope the waiting
 // list to — they watch every queue, which is the same split ListCalls makes.
 // Before this they were refused outright for not being an agent, which left
 // the one view of who is waiting available only to the people already busy.
@@ -243,7 +243,7 @@ func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 			{CallID: uuid.Must(uuid.NewV7()), QueueID: uuid.Must(uuid.NewV7()), QueueName: "support-zh", FromNumber: "18688886669"},
 		},
 	}
-	// A directory that would refuse: a supervisor is nobody's agent.
+	// A directory that would refuse: an administrator is nobody's agent.
 	srv := New(config.Config{}, Deps{
 		Agents: &recordingAgents{}, AgentDir: noAgentDir{}, Calls: calls,
 		Catalog: queueCatalogStub{queues: []catalog.Queue{
@@ -256,7 +256,7 @@ func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/calls/waiting", nil)
 	r = r.WithContext(contextWithIdentity(r.Context(),
-		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleSupervisor}))
+		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAdmin}))
 	srv.ListWaitingCalls(w, r)
 
 	if w.Code != http.StatusOK {

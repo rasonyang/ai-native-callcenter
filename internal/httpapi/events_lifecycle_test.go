@@ -95,10 +95,10 @@ func sessionAuth(userID, sessionID uuid.UUID, expiresAt time.Time) AuthContext {
 	return AuthContext{
 		Kind:             SubjectUser,
 		SubjectID:        userID,
-		SubjectName:      "supervisor",
+		SubjectName:      "administrator",
 		SessionID:        sessionID,
 		SessionExpiresAt: expiresAt,
-		scopes:           grantedScopes(auth.RoleSupervisor),
+		scopes:           grantedScopes(auth.RoleAdmin),
 	}
 }
 

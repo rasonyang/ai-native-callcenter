@@ -423,7 +423,7 @@ type callOperation struct {
 	operationID string
 	serve       func(*Server, http.ResponseWriter, *http.Request, uuid.UUID)
 	body        string
-	// as is who asks: an agent on the call, a supervisor with a phone, or a
+	// as is who asks: an agent on the call, an administrator with a phone, or a
 	// system with no leg of its own (hangupCall's other reading).
 	as    AuthContext
 	fails []string
@@ -433,7 +433,7 @@ func callOperations() []callOperation {
 	agent := AuthContext{Kind: SubjectUser, SubjectID: uuid.Must(uuid.NewV7()), AgentID: uuid.Must(uuid.NewV7()),
 		scopes: grantedScopes(auth.RoleAgent)}
 	supervisor := AuthContext{Kind: SubjectUser, SubjectID: uuid.Must(uuid.NewV7()), AgentID: uuid.Must(uuid.NewV7()),
-		scopes: grantedScopes(auth.RoleSupervisor)}
+		scopes: grantedScopes(auth.RoleAdmin)}
 	system := AuthContext{Kind: SubjectKey, SubjectID: uuid.Must(uuid.NewV7())}
 	// agentChannel: the call is gone, or the agent has no live leg on it.
 	onlyTheirLeg := []string{"telephony.ErrCallNotFound", "telephony.ErrNoAgentLeg"}
