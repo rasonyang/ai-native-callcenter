@@ -353,6 +353,10 @@ func TestTheCallRecordExportNeedsTheScopeThatReadsEveryCall(t *testing.T) {
 	if !bytes.Equal(byKey.body, byAdmin.body) {
 		t.Error("a key with history:read:all downloads a different file from a person's session")
 	}
+	// A supervisor's file is their queues' (#979), and this one staffs none.
+	if bytes.Equal(byKey.body, bySupervisor.body) {
+		t.Error("a supervisor who staffs no queue downloads every call")
+	}
 
 	if r := e.download(t, query, e.agent.cookie, "", nil); r.status != http.StatusForbidden {
 		t.Errorf("an agent's login: status %d (%s), want 403", r.status, r.code)
