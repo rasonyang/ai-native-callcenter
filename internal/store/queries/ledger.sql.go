@@ -131,22 +131,34 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
        OR to_number LIKE '%' || $11 || '%')
   AND ($12::int IS NULL OR bill_sec >= $12)
   AND ($13::int IS NULL OR bill_sec <= $13)
+  AND ($14::uuid[] IS NULL
+       OR primary_agent_id = ANY ($14::uuid[])
+       OR agent_ids && $14::uuid[]
+       OR queue_id = ANY ($15::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($15::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
 `
 
 type CountCDRsParams struct {
-	FromAt      pgtype.Timestamptz `json:"fromAt"`
-	ToAt        pgtype.Timestamptz `json:"toAt"`
-	QueueID     *uuid.UUID         `json:"queueId"`
-	CampaignID  *uuid.UUID         `json:"campaignId"`
-	LeadIntents []string           `json:"leadIntents"`
-	AgentID     *uuid.UUID         `json:"agentId"`
-	Status      string             `json:"status"`
-	Did         string             `json:"did"`
-	FromNumber  string             `json:"fromNumber"`
-	ToNumber    string             `json:"toNumber"`
-	Number      string             `json:"number"`
-	BillSecMin  *int32             `json:"billSecMin"`
-	BillSecMax  *int32             `json:"billSecMax"`
+	FromAt             pgtype.Timestamptz `json:"fromAt"`
+	ToAt               pgtype.Timestamptz `json:"toAt"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	CampaignID         *uuid.UUID         `json:"campaignId"`
+	LeadIntents        []string           `json:"leadIntents"`
+	AgentID            *uuid.UUID         `json:"agentId"`
+	Status             string             `json:"status"`
+	Did                string             `json:"did"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Number             string             `json:"number"`
+	BillSecMin         *int32             `json:"billSecMin"`
+	BillSecMax         *int32             `json:"billSecMax"`
+	SupervisedAgentIds []uuid.UUID        `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID        `json:"supervisedQueueIds"`
 }
 
 type CountCDRsRow struct {
@@ -177,6 +189,8 @@ func (q *Queries) CountCDRs(ctx context.Context, arg CountCDRsParams) (CountCDRs
 		arg.Number,
 		arg.BillSecMin,
 		arg.BillSecMax,
+		arg.SupervisedAgentIds,
+		arg.SupervisedQueueIds,
 	)
 	var i CountCDRsRow
 	err := row.Scan(
@@ -336,6 +350,68 @@ func (q *Queries) GetRecording(ctx context.Context, id uuid.UUID) (Recording, er
 		&i.Format,
 		&i.CreatedAt,
 		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getSupervisedCDR = `-- name: GetSupervisedCDR :one
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164 FROM cdrs
+WHERE cdrs.call_id = $1
+  AND ($2::uuid[] IS NULL
+       OR primary_agent_id = ANY ($2::uuid[])
+       OR agent_ids && $2::uuid[]
+       OR queue_id = ANY ($3::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($3::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
+`
+
+type GetSupervisedCDRParams struct {
+	CallID             uuid.UUID   `json:"callId"`
+	SupervisedAgentIds []uuid.UUID `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID `json:"supervisedQueueIds"`
+}
+
+// One call, if the supervisor covers it, by ListCDRs' rule: no row for a call
+// they do not cover, as for one that does not exist.
+func (q *Queries) GetSupervisedCDR(ctx context.Context, arg GetSupervisedCDRParams) (Cdr, error) {
+	row := q.db.QueryRow(ctx, getSupervisedCDR, arg.CallID, arg.SupervisedAgentIds, arg.SupervisedQueueIds)
+	var i Cdr
+	err := row.Scan(
+		&i.CallID,
+		&i.StartedAt,
+		&i.AnsweredAt,
+		&i.EndedAt,
+		&i.CallType,
+		&i.Language,
+		&i.FromNumber,
+		&i.ToNumber,
+		&i.Did,
+		&i.FlowID,
+		&i.QueueID,
+		&i.AgentIds,
+		&i.PrimaryAgentID,
+		&i.RingSec,
+		&i.BotSec,
+		&i.QueueWaitSec,
+		&i.TalkSec,
+		&i.TotalSec,
+		&i.Status,
+		&i.HangupCause,
+		&i.MissedReason,
+		&i.Disposition,
+		&i.IsContained,
+		&i.HasRecording,
+		&i.UserData,
+		&i.Tech,
+		&i.Legs,
+		&i.BillSec,
+		&i.UnbackedClaims,
+		&i.CampaignID,
+		&i.ToNumberE164,
 	)
 	return i, err
 }
@@ -927,30 +1003,42 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
        OR to_number LIKE '%' || $11 || '%')
   AND ($12::int IS NULL OR bill_sec >= $12)
   AND ($13::int IS NULL OR bill_sec <= $13)
-  AND ($14::uuid IS NULL
-       OR (started_at, call_id) < ($15::timestamptz, $14))
+  AND ($14::uuid[] IS NULL
+       OR primary_agent_id = ANY ($14::uuid[])
+       OR agent_ids && $14::uuid[]
+       OR queue_id = ANY ($15::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($15::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
+  AND ($16::uuid IS NULL
+       OR (started_at, call_id) < ($17::timestamptz, $16))
 ORDER BY started_at DESC, call_id DESC
-LIMIT $17 OFFSET $16
+LIMIT $19 OFFSET $18
 `
 
 type ListCDRsParams struct {
-	FromAt          pgtype.Timestamptz `json:"fromAt"`
-	ToAt            pgtype.Timestamptz `json:"toAt"`
-	QueueID         *uuid.UUID         `json:"queueId"`
-	CampaignID      *uuid.UUID         `json:"campaignId"`
-	LeadIntents     []string           `json:"leadIntents"`
-	AgentID         *uuid.UUID         `json:"agentId"`
-	Status          string             `json:"status"`
-	Did             string             `json:"did"`
-	FromNumber      string             `json:"fromNumber"`
-	ToNumber        string             `json:"toNumber"`
-	Number          string             `json:"number"`
-	BillSecMin      *int32             `json:"billSecMin"`
-	BillSecMax      *int32             `json:"billSecMax"`
-	BeforeCallID    *uuid.UUID         `json:"beforeCallId"`
-	BeforeStartedAt pgtype.Timestamptz `json:"beforeStartedAt"`
-	PageOffset      int32              `json:"pageOffset"`
-	PageLimit       int32              `json:"pageLimit"`
+	FromAt             pgtype.Timestamptz `json:"fromAt"`
+	ToAt               pgtype.Timestamptz `json:"toAt"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	CampaignID         *uuid.UUID         `json:"campaignId"`
+	LeadIntents        []string           `json:"leadIntents"`
+	AgentID            *uuid.UUID         `json:"agentId"`
+	Status             string             `json:"status"`
+	Did                string             `json:"did"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Number             string             `json:"number"`
+	BillSecMin         *int32             `json:"billSecMin"`
+	BillSecMax         *int32             `json:"billSecMax"`
+	SupervisedAgentIds []uuid.UUID        `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID        `json:"supervisedQueueIds"`
+	BeforeCallID       *uuid.UUID         `json:"beforeCallId"`
+	BeforeStartedAt    pgtype.Timestamptz `json:"beforeStartedAt"`
+	PageOffset         int32              `json:"pageOffset"`
+	PageLimit          int32              `json:"pageLimit"`
 }
 
 // The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
@@ -968,6 +1056,13 @@ type ListCDRsParams struct {
 // call id breaks a tie of started_at, so the order is total and the two agree
 // row for row. CountCDRs carries the same filter, word for word up to the
 // cursor (TestTheCDRCountFiltersAsTheListDoes).
+//
+// supervised_agent_ids and supervised_queue_ids are what a supervisor covers
+// (events.Supervised). NULL is a reader who sees every call; an empty array is
+// a supervisor who covers nobody. A call is theirs when any agent on it or any
+// queue it entered is: cdrs.queue_id is only the first queue, queue_events has
+// them all. An AI call with no agent and no queue is every supervisor's
+// (events.Involved). GetSupervisedCDR asks the same of one call.
 func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, error) {
 	rows, err := q.db.Query(ctx, listCDRs,
 		arg.FromAt,
@@ -983,6 +1078,8 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 		arg.Number,
 		arg.BillSecMin,
 		arg.BillSecMax,
+		arg.SupervisedAgentIds,
+		arg.SupervisedQueueIds,
 		arg.BeforeCallID,
 		arg.BeforeStartedAt,
 		arg.PageOffset,
