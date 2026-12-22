@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -545,6 +546,13 @@ type Session struct {
 	// later (a tail heard behind that next turn) still needs them.
 	openingWordsTurn int
 	openingWordsOf   openingWords
+	// owedCalls are the tool calls a response has made that have not been
+	// answered yet, by call id, each true when it is held for its response's
+	// end (isOpeningCallHeld), and answeredAt is when one was last answered.
+	// While any is owed the wait is the bot's and no dead air is reported; the
+	// clock starts from zero at the last answer (#449, deadAirWait).
+	owedCalls  map[string]bool
+	answeredAt time.Time
 	// turnOwedUntil is when an asked-for turn that has not started yet stops
 	// counting as the bot's floor; zero is none. See askedForATurn.
 	turnOwedUntil time.Time
@@ -781,6 +789,7 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		turnLinesSeen:      map[int]map[int]bool{},
 		cutLineFrames:      map[int]map[int]bool{},
 		audioCompleteTurns: map[int]bool{},
+		owedCalls:          map[string]bool{},
 		talk:               newToolTalkGate(profile.TranscriptLeadsAudio, output),
 		events:             make(chan Event, 128),
 		playbackDone:       make(chan playbackMarker, 8),
@@ -1026,7 +1035,9 @@ func (s *Session) Wait() { s.wg.Wait() }
 
 // AnswerTool replies to a tool call and steers the next turn.
 func (s *Session) AnswerTool(toolCallID, output string) error {
-	if err := s.model.SendToolResult(toolCallID, output); err != nil {
+	err := s.model.SendToolResult(toolCallID, output)
+	s.noteCallAnswered(toolCallID)
+	if err != nil {
 		return err
 	}
 	s.askedForATurn()
@@ -1046,7 +1057,18 @@ func (s *Session) AnswerToolQuietly(toolCallID, output string) error {
 	if s.quiet == nil {
 		return errors.New("aicall: the model cannot answer a tool call without a turn")
 	}
-	return s.quiet.SendToolResultQuietly(toolCallID, output)
+	err := s.quiet.SendToolResultQuietly(toolCallID, output)
+	s.noteCallAnswered(toolCallID)
+	return err
+}
+
+// noteCallAnswered ends the wait for a tool call's answer and starts the
+// dead-air clock over. A send that failed ends it too: nothing else would.
+func (s *Session) noteCallAnswered(toolCallID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.owedCalls, toolCallID)
+	s.answeredAt = time.Now()
 }
 
 // SendCue sends the model a text it answers with a turn of its own: a
@@ -1817,7 +1839,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		}
 
 	case provider.EventTypeToolCall:
-		turn, soFar, isOpeningCall := s.toolCallSoFar()
+		turn, soFar, isOpeningCall := s.toolCallSoFar(event.ToolCallID)
 		s.emit(Event{
 			Type: EventTypeToolCall, ToolCallID: event.ToolCallID,
 			ToolName: event.ToolName, ToolArgs: event.ToolArgs,
@@ -2363,6 +2385,11 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	}
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
+	// Its end is never reported under its own number, so a call held for that
+	// end is never answered: the dead-air watch does not wait for it.
+	if s.openTurns > 0 {
+		maps.DeleteFunc(s.owedCalls, func(_ string, isHeld bool) bool { return isHeld })
+	}
 	s.framesQueued = 0
 	s.nextBotLine, s.lastAudioLine = 0, botOutputLineRef{}
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
@@ -2572,7 +2599,11 @@ func (s *Session) turnWords() string {
 // whether the call waits for the response's end because the opening's own
 // response made it before any of it was audible (isOpeningCall, #733): the
 // turn's first call decides for all of them.
-func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall bool) {
+//
+// The call is owed an answer from here (owedCalls), unless its response has
+// already ended: a provider can finish a call after the response was given up,
+// and its answer may then wait for a turn that only the dead-air watch brings.
+func (s *Session) toolCallSoFar(id string) (turn int, soFar responseSoFar, isOpeningCall bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	soFar = responseSoFar{
@@ -2585,6 +2616,9 @@ func (s *Session) toolCallSoFar() (turn int, soFar responseSoFar, isOpeningCall 
 		s.isOpeningCallHeld = s.isOpeningTurnLocked(s.turnSeq) && s.isTurnInaudibleLocked()
 	}
 	s.turnToolCalls++
+	if s.openTurns > 0 {
+		s.owedCalls[id] = s.isOpeningCallHeld
+	}
 	return s.turnSeq, soFar, s.isOpeningCallHeld
 }
 
@@ -2978,6 +3012,9 @@ func (s *Session) awaitDrained(generation uint64) (uint64, bool) {
 // timeout nobody is waiting for any more happens to expire. Leaving the marker
 // in the channel put seconds of silence in front of every armed transfer.
 //
+// While a tool call is owed an answer the clock does not run (deadAirWait);
+// the marker and the session's end are waited for all the same.
+//
 // The last result says the watch fired and reported NO_INPUT.
 func (s *Session) awaitCallerOrDeadAir(generation uint64) (playbackMarker, bool, bool) {
 	timeout := s.noInputAfter()
@@ -2988,16 +3025,23 @@ func (s *Session) awaitCallerOrDeadAir(generation uint64) (playbackMarker, bool,
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	select {
-	case <-s.done:
-	case marker := <-s.playbackDone:
-		return marker, true, false
-	case <-timer.C:
+	for {
+		select {
+		case <-s.done:
+			return playbackMarker{}, false, false
+		case marker := <-s.playbackDone:
+			return marker, true, false
+		case <-timer.C:
+		}
 		// A stale timer recognises itself rather than being stopped, which
 		// removes the race between cancelling and firing entirely.
-		turn, isCurrent := s.idleTurn(generation)
+		turn, wait, isCurrent := s.deadAirWait(generation, timeout)
 		if !isCurrent {
 			return playbackMarker{}, false, false
+		}
+		if wait > 0 {
+			timer.Reset(wait)
+			continue
 		}
 		s.log.Info("dead air", "afterMs", timeout.Milliseconds())
 		// The application is about to prompt a caller whose last turn the
@@ -3006,7 +3050,6 @@ func (s *Session) awaitCallerOrDeadAir(generation uint64) (playbackMarker, bool,
 		s.emit(Event{Type: EventTypeNoInput, Turn: turn, IsCallerUnanswered: isUnanswered, Text: words})
 		return playbackMarker{}, false, true
 	}
-	return playbackMarker{}, false, false
 }
 
 // cancelDeadAirWatch invalidates any timer waiting on the caller. It touches
@@ -3030,13 +3073,19 @@ func (s *Session) isCurrentIdle(generation uint64) bool {
 	return s.idleGeneration == generation
 }
 
-// idleTurn is isCurrentIdle with the turn in progress read under the same
-// lock: while the watch is current no turn has begun since it was armed, so
-// that is the last turn before the silence (Event.Turn on a NO_INPUT).
-func (s *Session) idleTurn(generation uint64) (turn int, isCurrent bool) {
+// deadAirWait is what a dead-air watch whose timer has fired finds, all read
+// under one lock: whether it is still current; how long it has yet to wait,
+// none when the silence has lasted a whole timeout; and the turn in progress.
+// While the watch is current no turn has begun since it was armed, so that is
+// the last turn before the silence (Event.Turn on a NO_INPUT).
+func (s *Session) deadAirWait(generation uint64, timeout time.Duration) (turn int, wait time.Duration, isCurrent bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.turnSeq, s.idleGeneration == generation
+	wait = timeout - time.Since(s.answeredAt)
+	if len(s.owedCalls) > 0 {
+		wait = timeout
+	}
+	return s.turnSeq, wait, s.idleGeneration == generation
 }
 
 //
