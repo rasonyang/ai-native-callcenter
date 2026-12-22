@@ -37,6 +37,7 @@ func eachEngine(t *testing.T, run func(t *testing.T, profile provider.Profile)) 
 
 type toolWaitRig struct {
 	session *Session
+	leg     *fakeLeg
 	model   *quietModel
 }
 
@@ -46,7 +47,7 @@ func startToolWaitRig(t *testing.T, profile provider.Profile, noInput time.Durat
 	wrap func(*quietModel) provider.VoiceSession) *toolWaitRig {
 	t.Helper()
 	r := &toolWaitRig{}
-	r.session, _, _ = startBridgeModel(t, profile, Config{BargeGuard: -1, NoInput: noInput},
+	r.session, r.leg, _ = startBridgeModel(t, profile, Config{BargeGuard: -1, NoInput: noInput},
 		func(m *fakeModel) provider.VoiceSession {
 			r.model = &quietModel{fakeModel: m}
 			if wrap != nil {
@@ -276,6 +277,23 @@ func TestAQuickToolRestartsTheDeadAirClockAtItsAnswer(t *testing.T) {
 		answered := time.Now()
 		r.answer(t, "call-1")
 		r.deadAirAFullTimeoutAfter(t, answered, timeout)
+	})
+}
+
+// A provider can finish a call after its response was given up. Its answer may
+// wait for a turn that only the dead-air watch brings, so it is not waited for.
+func TestACallFinishedAfterItsResponseEndedDoesNotStopTheWatch(t *testing.T) {
+	eachEngine(t, func(t *testing.T, profile provider.Profile) {
+		r := startToolWaitRig(t, profile, toolWaitNoInput, nil)
+		// Audio still on its way, so the watch starts after the call is in.
+		r.leg.holdFrames(5)
+		r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+		r.model.events <- audioDelta()
+		r.model.events <- provider.Event{Type: provider.EventTypeResponseDone, IsAbandoned: true}
+		r.model.events <- toolCall("call-late")
+		r.awaitWithoutDeadAir(t, EventTypeToolCall)
+		r.leg.holdFrames(0)
+		awaitBridgeEvent(t, r.session, EventTypeNoInput)
 	})
 }
 
