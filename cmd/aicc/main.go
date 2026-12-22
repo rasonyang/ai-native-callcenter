@@ -595,7 +595,7 @@ func run() error {
 			backend,
 			profile,
 			announceCallback(ctx, hub),
-			announceBotSession(ctx, hub),
+			announceBotSession(ctx, hub, registry.Involved),
 			outboundSvc.Data(),
 			registry,
 			st.Attempts(),

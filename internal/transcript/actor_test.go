@@ -210,7 +210,7 @@ func TestAudienceIsEmptyUntilAnAgentJoins(t *testing.T) {
 	waitForEvents(t, pub, 1)
 
 	agentID := uuid.Must(uuid.NewV7())
-	actor.SetAudience([]uuid.UUID{agentID})
+	actor.SetAudience([]uuid.UUID{agentID}, events.Involved{})
 	actor.Post(final(store.SpeakerHumanAgent, "how can I help"))
 	flush()
 

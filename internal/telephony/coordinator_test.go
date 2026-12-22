@@ -616,16 +616,19 @@ func TestNoTapperMeansNoTranscriptionPath(t *testing.T) {
 type recordingAudiences struct {
 	mu  sync.Mutex
 	set map[uuid.UUID][]uuid.UUID
+	// involved is the last answer to whose supervisors may see it.
+	involved map[uuid.UUID]events.Involved
 }
 
 func newRecordingAudiences() *recordingAudiences {
-	return &recordingAudiences{set: map[uuid.UUID][]uuid.UUID{}}
+	return &recordingAudiences{set: map[uuid.UUID][]uuid.UUID{}, involved: map[uuid.UUID]events.Involved{}}
 }
 
-func (r *recordingAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID) {
+func (r *recordingAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID, involved events.Involved) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.set[callID] = append([]uuid.UUID(nil), agentIDs...)
+	r.involved[callID] = involved
 }
 
 func (r *recordingAudiences) forCall(callID uuid.UUID) ([]uuid.UUID, bool) {

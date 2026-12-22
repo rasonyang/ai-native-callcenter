@@ -196,6 +196,13 @@ func (r *Registry) Snapshot(callID uuid.UUID) (Snapshot, error) {
 	return snap, nil
 }
 
+// Involved is everybody a live call has touched (Call.Involved); nobody for a
+// call this registry does not hold.
+func (r *Registry) Involved(callID uuid.UUID) (in events.Involved) {
+	_ = r.Do(callID, func(call *Call) { in = call.Involved() })
+	return in
+}
+
 // CallTimeline is when a call began, when its carrier-facing leg was answered
 // and when that leg first rang, read through the call's mailbox. The
 // carrier-facing leg is the one the ledger bills from (billedLeg): the
@@ -430,6 +437,9 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	// A transfer on its way is settled by the leg moving or ending, whichever
 	// party the event is about (transfer.go).
 	a.call.settleTransfers(ev)
+	if isAILeg(ev) {
+		a.call.IsAI = true
+	}
 	party := a.call.PartyByChannel(ev.ChannelID)
 	if party == nil {
 		return
@@ -710,7 +720,9 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 	// call and supervision and no longer the queue's staff. A leg event
 	// addressed to a queue would reach every agent staffing it, which is
 	// exactly the widening the rule above forbids.
-	scope := events.Scope{AgentIDs: a.call.AgentIDs()}
+	// Involved is not an address: it lets a supervisor of anybody the call has
+	// touched follow every leg of it, and admits no agent.
+	scope := events.Scope{AgentIDs: a.call.AgentIDs(), Involved: a.call.Involved()}
 	if p != nil {
 		partyID := p.PartyID
 		ev.PartyID = &partyID
