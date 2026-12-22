@@ -282,9 +282,15 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 // the post-write account read refuses it.
 const loginRollbackTimeout = 5 * time.Second
 
-// switchPathTimeout bounds a query made on the one goroutine that consumes
-// switch events, which every call on the floor waits behind.
+// switchPathTimeout bounds what one switch event may spend on the database. The
+// events are consumed by one goroutine, which every call on the floor waits
+// behind, and an agent's row can be held by another instance.
 const switchPathTimeout = time.Second
+
+// afterCallWorkTimeout is that bound for starting after-call work. It is longer
+// because a call ends once: a phone's state is reported again, while a wrap-up
+// given up on a slow database is never opened.
+const afterCallWorkTimeout = 5 * time.Second
 
 // Login signs an agent in at the extension bound to them. There is no other
 // phone to sign in at: the binding is configuration, and the phone side only
@@ -491,6 +497,8 @@ func (s *Service) startWrapUp(ctx context.Context, agentID, callID, partyID uuid
 // to hand a failure to. An agent who is not signed in — the leg outlived their
 // session — is not an error either, which is why this reports nothing.
 func (s *Service) BeginAfterCallWork(ctx context.Context, agentID, callID, partyID uuid.UUID) {
+	ctx, cancel := context.WithTimeout(ctx, afterCallWorkTimeout)
+	defer cancel()
 	if _, err := s.startWrapUp(ctx, agentID, callID, partyID); err != nil {
 		slog.WarnContext(ctx, "after-call work not started",
 			"agentId", agentID, "callId", callID, "error", err)
@@ -540,6 +548,8 @@ func (s *Service) EndWrapUp(ctx context.Context, agentID uuid.UUID) (Presence, e
 // do with a refusal and nowhere to report one: by the time this arrives the
 // queue has already stopped offering to the agent.
 func (s *Service) BenchForNoAnswer(ctx context.Context, agentID uuid.UUID) {
+	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
+	defer cancel()
 	if _, err := s.RingNoAnswer(ctx, agentID); err != nil {
 		slog.WarnContext(ctx, "could not bench an agent the switch stopped offering to",
 			"agentId", agentID, "error", err)
@@ -735,14 +745,14 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 	if extensionNumber == "" {
 		return
 	}
-	bounded, cancel := context.WithTimeout(ctx, switchPathTimeout)
+	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
 	defer cancel()
-	if err := s.store.SaveDevice(bounded, extensionNumber, signal.state()); err != nil {
+	if err := s.store.SaveDevice(ctx, extensionNumber, signal.state()); err != nil {
 		slog.ErrorContext(ctx, "a phone's state was not recorded",
 			"extension", extensionNumber, "signal", signal, "error", err)
 		return
 	}
-	agentID, found, err := s.store.AgentSignedInAt(bounded, extensionNumber)
+	agentID, found, err := s.store.AgentSignedInAt(ctx, extensionNumber)
 	if err != nil {
 		slog.ErrorContext(ctx, "who is at a phone that changed could not be read",
 			"extension", extensionNumber, "signal", signal, "error", err)

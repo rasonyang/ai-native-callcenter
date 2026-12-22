@@ -909,6 +909,93 @@ func TestALegStillHasItsAgentWhileTheDatabaseIsAway(t *testing.T) {
 	}
 }
 
+// An agent's row held by somebody else's change, as by an instance that hangs
+// inside one: the goroutine that consumes switch events, which every call waits
+// behind, gives up on the agent and goes on. The next event is acted on once
+// the row is free.
+func TestAHeldAgentDoesNotStopTheSwitchEvents(t *testing.T) {
+	t.Parallel()
+	f := newFloor(t)
+	ctx := t.Context()
+	svc := f.one.svc
+	refresh := func(_ uuid.UUID, extension string) { svc.ObserveDevice(ctx, extension, agents.SignalRegistered) }
+	unregister := func(_ uuid.UUID, extension string) { svc.ObserveDevice(ctx, extension, agents.SignalUnregistered) }
+	noAnswer := func(id uuid.UUID, _ string) { svc.BenchForNoAnswer(ctx, id) }
+	legEnded := func(id uuid.UUID, _ string) {
+		svc.BeginAfterCallWork(ctx, id, uuid.Must(uuid.NewV7()), uuid.Nil)
+	}
+	cases := []struct {
+		name, username, extension string
+		isReady                   bool
+		event                     func(id uuid.UUID, extension string)
+		want                      agents.Reason // once the row is free; empty is READY
+	}{
+		{"a refresh, NOT_READY", "wei", "1001", false, refresh, agents.ReasonLogin},
+		{"a refresh, READY", "maria", "1002", true, refresh, ""},
+		{"an unregister, READY", "ben", "1003", true, unregister, agents.ReasonDeviceLost},
+		{"a no-answer, NOT_READY", "li", "1004", false, noAnswer, agents.ReasonLogin},
+		{"a no-answer, READY", "ana", "1005", true, noAnswer, agents.ReasonSystem},
+		{"a leg that ended, READY", "tom", "1006", true, legEnded, agents.ReasonAfterCallWork},
+	}
+	ids := make([]uuid.UUID, len(cases))
+	for i, tc := range cases {
+		ids[i] = f.agent(t, tc.username, tc.extension)
+		svc.ObserveDevice(ctx, tc.extension, agents.SignalRegistered)
+		if _, err := svc.Login(ctx, ids[i]); err != nil {
+			t.Fatal(err)
+		}
+		if tc.isReady {
+			if _, err := svc.Ready(ctx, ids[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	tx, err := f.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM agent_states FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	consumed := make([]chan struct{}, len(cases))
+	for i, tc := range cases {
+		consumed[i] = make(chan struct{})
+		go func() {
+			defer close(consumed[i])
+			tc.event(ids[i], tc.extension)
+		}()
+	}
+	waited, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for i, tc := range cases {
+		select {
+		case <-consumed[i]:
+			continue
+		case <-waited.Done():
+		}
+		select {
+		case <-consumed[i]:
+		default:
+			t.Errorf("%s: the switch-event path stopped on the agent's row", tc.name)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, tc := range cases {
+		tc.event(ids[i], tc.extension)
+		if p := presence(t, f.two, ids[i]); p.Reason != tc.want || (p.CurrentState() == agents.StateReady) != (tc.want == "") {
+			t.Errorf("%s, the row free again: %s(%s), want reason %q", tc.name, p.CurrentState(), p.Reason, tc.want)
+		}
+	}
+}
+
 // A restart of one instance while the other serves the floor: the agents who
 // moved on since its list was read are left alone.
 func TestARestartKeepsTheSignInsOfTheOtherInstance(t *testing.T) {
