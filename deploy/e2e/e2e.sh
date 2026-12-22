@@ -1144,11 +1144,17 @@ cmd_multi_campaign() {
 
 # queue_caller puts one caller into a queue on one switch: it calls a number
 # the callee simulator answers, from that same number, and sends the answered
-# leg to the queue's extension.
+# leg to the queue's extension. A fifth argument is the caller's display name.
 queue_caller() {
-  local svc="$1" number="$2" ext="$3" call_id="$4"
-  compose exec -T "$svc" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x \
-    "bgapi originate {aicc_call_id=$call_id,aicc_call_type=INBOUND,origination_caller_id_number=$number}sofia/gateway/e2e_calleesim/$number $ext XML aicc" </dev/null >&2
+  local svc="$1" number="$2" ext="$3" call_id="$4" name="${5:-}" vars reply
+  vars="aicc_call_id=$call_id,aicc_call_type=INBOUND,origination_caller_id_number=$number"
+  [ -z "$name" ] || vars="$vars,origination_caller_id_name=$name"
+  reply="$(compose exec -T "$svc" fs_cli -p "$(env_value ESL_PASSWORD)" -P 18021 -x \
+    "bgapi originate {$vars}sofia/gateway/e2e_calleesim/$number $ext XML aicc" </dev/null)"
+  case "$reply" in
+    +OK*) ;;
+    *) say "queue_caller on $svc: $reply"; return 1 ;;
+  esac
 }
 
 reconcile_count() {
@@ -1238,7 +1244,7 @@ multi_queues_action() {
   local -a words
   read -r -a words <<<"$1"
   case "${words[0]}" in
-    queue-caller) queue_caller "${words[1]}" "${words[2]}" "${words[3]}" "${words[4]}" ;;
+    queue-caller) queue_caller "${words[1]}" "${words[2]}" "${words[3]}" "${words[4]}" "${words[5]:-}" ;;
     stop-aicc2)
       say "multi-queues: stopping instance 2's application"
       compose stop -t 10 aicc2 >&2

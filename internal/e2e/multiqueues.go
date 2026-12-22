@@ -31,6 +31,10 @@ const (
 	queueAgentNumber  = "+12025550119"
 )
 
+// queueCallerName holds mod_callcenter's column separator, which the switch
+// prints as it is in a member listing.
+const queueCallerName = "ACME|Sales"
+
 // queueProbeAgent is an agent only the switch knows.
 const queueProbeAgent = "e2e-probe"
 
@@ -151,7 +155,7 @@ func (d *queuesDriver) queueLifeCycle(ctx context.Context, name string) error {
 	} else if loaded {
 		return fmt.Errorf("switch 2 had %s loaded before any caller", name)
 	}
-	caller, err := d.queueCaller(ctx, name, queue.ExtNumber)
+	caller, err := d.queueCaller(ctx, name, queue.ExtNumber, "")
 	if err != nil {
 		return err
 	}
@@ -278,9 +282,17 @@ func (d *queuesDriver) queueRemovedWhileACallerWaits(ctx context.Context, label,
 	if err != nil {
 		return err
 	}
-	caller, err := d.queueCaller(ctx, name, queue.ExtNumber)
+	// The deleted queue's caller has a name with a separator in it.
+	callerName := ""
+	if how == "deleted" {
+		callerName = queueCallerName
+	}
+	caller, err := d.queueCaller(ctx, name, queue.ExtNumber, callerName)
 	if err != nil {
 		return err
+	}
+	if callerName != "" {
+		d.chk.That(caller["cid_name"] == callerName, "%s: switch 2 lists the caller's name as %q", label, caller["cid_name"])
 	}
 	if err := remove(ctx, queue); err != nil {
 		return err
@@ -447,8 +459,9 @@ func (d *queuesDriver) reload(ctx context.Context) (api.QueueReloadResult, error
 
 // queueCaller has e2e.sh put a caller into a queue on switch 2 and waits until
 // the switch lists them as waiting.
-func (d *queuesDriver) queueCaller(ctx context.Context, name, extension string) (map[string]string, error) {
-	action := fmt.Sprintf("queue-caller freeswitch2 %s %s %s", queueCallerNumber, extension, uuid.Must(uuid.NewV7()))
+func (d *queuesDriver) queueCaller(ctx context.Context, name, extension, callerName string) (map[string]string, error) {
+	action := strings.TrimSpace(fmt.Sprintf("queue-caller freeswitch2 %s %s %s %s",
+		queueCallerNumber, extension, uuid.Must(uuid.NewV7()), callerName))
 	if err := d.ask(ctx, action); err != nil {
 		return nil, err
 	}
@@ -520,6 +533,10 @@ func switchRows(sw *esl.Client, command string) ([]map[string]string, error) {
 	var rows []map[string]string
 	for _, line := range lines[1:] {
 		fields := strings.Split(line, "|")
+		// A caller's name is printed unescaped: what is over belongs to it.
+		if i, extra := slices.Index(header, "cid_name"), len(fields)-len(header); i >= 0 && extra > 0 {
+			fields = slices.Concat(fields[:i], []string{strings.Join(fields[i:i+extra+1], "|")}, fields[i+extra+1:])
+		}
 		if len(fields) != len(header) {
 			continue
 		}
