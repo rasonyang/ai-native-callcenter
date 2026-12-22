@@ -462,6 +462,10 @@ func (dialerDirectory) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, er
 	return nil, nil
 }
 
+func (dialerDirectory) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 // dialerPresence is stubAgents with a floor of phones: 1008 is where the
 // signed-in agent sits, 1009 is registered with nobody signed in at it, 1010
 // is known but unregistered and 1011 is registered but not answering.

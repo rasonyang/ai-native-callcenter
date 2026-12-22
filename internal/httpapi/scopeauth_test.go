@@ -611,6 +611,10 @@ func (d dbDirectory) QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uuid.
 	return ids, nil
 }
 
+func (d dbDirectory) AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return d.st.Queries.ListAgentIDsForQueues(r.Context(), queueIDs)
+}
+
 func (d dbDirectory) UserIDForAgent(r *http.Request, agentID uuid.UUID) (uuid.UUID, error) {
 	agent, err := d.st.Queries.GetAgent(r.Context(), agentID)
 	if err != nil {

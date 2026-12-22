@@ -279,6 +279,8 @@ func (fixedAgent) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) 
 	return nil, nil
 }
 
+func (fixedAgent) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
+
 // A callback is one of the few things that is genuinely everybody's: it
 // appears on every screen that can act on one. Under a default-deny hub that
 // has to be said, and this is what says it — the scope literal at the publish

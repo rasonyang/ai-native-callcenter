@@ -896,6 +896,10 @@ func (d agentDirectory) QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uu
 	return ids, nil
 }
 
+func (d agentDirectory) AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return d.st.Queries.ListAgentIDsForQueues(r.Context(), queueIDs)
+}
+
 // queueCatalog turns a configured queue into what the waiting line needs, so
 // call control can render a queue without depending on the catalog's types.
 type queueCatalog struct{ catalog *catalog.Service }

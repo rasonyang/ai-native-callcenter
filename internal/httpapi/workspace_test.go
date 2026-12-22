@@ -76,6 +76,8 @@ func (s staffedAgent) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, err
 	return s.queues, nil
 }
 
+func (staffedAgent) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
+
 func agentRequest(method, target, body string) *http.Request {
 	var r *http.Request
 	if body == "" {
@@ -296,6 +298,8 @@ func (noAgentDir) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) {
 func (noAgentDir) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
 	return nil, errors.New("not an agent")
 }
+
+func (noAgentDir) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
 func (staffedAgent) UserIDForAgent(*http.Request, uuid.UUID) (uuid.UUID, error) {
 	return uuid.Must(uuid.NewV7()), nil

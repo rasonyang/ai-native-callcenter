@@ -8,6 +8,7 @@
 package events
 
 import (
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -134,7 +135,7 @@ type Event struct {
 // Scope classifies who should receive an event. The hub applies it against a
 // subscriber's identity; clients cannot widen their own scope.
 //
-// The zero value delivers to supervisors and administrators only. That is the
+// The zero value delivers only to subscribers that see every call. That is the
 // deliberate default: an event whose scope nobody set is an event nobody
 // decided the audience of, and the safe reading of an undecided audience is
 // the one that already sees everything. It used to be the opposite — an empty
@@ -153,4 +154,47 @@ type Scope struct {
 	// inferred from an empty scope, because those two used to be the same
 	// value and one of them was a mistake.
 	IsBroadcast bool
+	// Involved says whose call the event belongs to, for a subscriber that
+	// supervises some agents and queues. It admits nobody else: an agent on
+	// the call is told of their own legs through AgentIDs, and never of
+	// another party's because both are on one call.
+	Involved Involved
+}
+
+// Involved is everybody a call has touched.
+type Involved struct {
+	// AgentIDs are the agents who are or were on the call, released legs
+	// included.
+	AgentIDs []uuid.UUID
+	// QueueIDs are the queues the call entered, not only the current one.
+	QueueIDs []uuid.UUID
+	// IsEverySupervisor marks what belongs to no team, so to every supervisor:
+	// an AI call no agent was on and no queue had, and a campaign.
+	IsEverySupervisor bool
+}
+
+// Supervised is what one subject covers of the floor: some queues and some
+// agents. The zero value covers only what belongs to every supervisor.
+type Supervised struct {
+	QueueIDs []uuid.UUID
+	AgentIDs []uuid.UUID
+}
+
+// CoversAgent reports whether the agent is one of the supervised.
+func (s Supervised) CoversAgent(agentID uuid.UUID) bool {
+	return containsID(s.AgentIDs, agentID)
+}
+
+// CoversQueue reports whether the queue is one of the supervised.
+func (s Supervised) CoversQueue(queueID uuid.UUID) bool {
+	return containsID(s.QueueIDs, queueID)
+}
+
+// Covers reports whether something that touched these agents and queues is the
+// subject's to see: any one of them is enough, so a call that crossed from one
+// team to another is seen whole by both.
+func (s Supervised) Covers(in Involved) bool {
+	return in.IsEverySupervisor ||
+		slices.ContainsFunc(in.AgentIDs, s.CoversAgent) ||
+		slices.ContainsFunc(in.QueueIDs, s.CoversQueue)
 }

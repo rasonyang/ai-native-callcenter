@@ -35,6 +35,9 @@ type AgentDirectory interface {
 	// QueuesForAgent lists the queues the agent staffs. The event stream needs
 	// it to decide which queue-scoped events reach this subscriber.
 	QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uuid.UUID, error)
+	// AgentsForQueues lists every agent staffing any of the queues, once each.
+	// With QueuesForAgent it is what a supervisor covers (supervisedSet).
+	AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
 // presenceOf renders presence on the contract type.

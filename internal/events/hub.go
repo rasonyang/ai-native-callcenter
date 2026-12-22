@@ -53,6 +53,12 @@ type Subscriber struct {
 	// with roles exists, and when it did — as IsSupervisor — a rule about
 	// authorization lived where the authorization code could not see it.
 	SeesEveryCall bool
+	// Supervised, when set, admits what belongs to these agents and queues:
+	// their own events, and every event of a call one of them is or was
+	// involved in. Resolved by the httpapi package like SeesEveryCall, and
+	// fixed for the life of the stream: a staffing change ends the stream
+	// (EndSupervising) rather than editing it.
+	Supervised *Supervised
 	// QueueIDs are the queues this agent staffs.
 	QueueIDs []uuid.UUID
 	// Types, when non-empty, narrows delivery further at client request.
@@ -285,6 +291,43 @@ func (h *Hub) EndKeySeeingEveryCall(keyID uuid.UUID) {
 	})
 }
 
+// EndSessionsForUserSupervising closes the streams opened with a browser
+// session of the given account that were granted a supervised set.
+func (h *Hub) EndSessionsForUserSupervising(userID uuid.UUID) {
+	if h == nil || userID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialSession &&
+			sub.who.UserID == userID && sub.who.Supervised != nil
+	})
+}
+
+// EndKeySupervising closes the streams opened with the given API key that were
+// granted a supervised set.
+func (h *Hub) EndKeySupervising(keyID uuid.UUID) {
+	if h == nil || keyID == uuid.Nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		return sub.who.Credential.Kind == CredentialKey &&
+			sub.who.Credential.ID == keyID && sub.who.Supervised != nil
+	})
+}
+
+// EndSupervising closes every stream whose supervised set holds the queue or
+// the agent: who staffs what has changed, and the set was resolved before it
+// did. The client reconnects and is scoped afresh.
+func (h *Hub) EndSupervising(queueID, agentID uuid.UUID) {
+	if h == nil {
+		return
+	}
+	h.endMatching(func(sub *Subscription) bool {
+		set := sub.who.Supervised
+		return set != nil && (set.CoversQueue(queueID) || set.CoversAgent(agentID))
+	})
+}
+
 func (h *Hub) endMatching(match func(*Subscription) bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -390,6 +433,11 @@ func (s Subscriber) wants(ev Event, scope Scope) bool {
 	}
 	if scope.QueueID != nil && containsID(s.QueueIDs, *scope.QueueID) {
 		return true
+	}
+	if s.Supervised != nil {
+		return slices.ContainsFunc(scope.AgentIDs, s.Supervised.CoversAgent) ||
+			scope.QueueID != nil && s.Supervised.CoversQueue(*scope.QueueID) ||
+			s.Supervised.Covers(scope.Involved)
 	}
 	return false
 }

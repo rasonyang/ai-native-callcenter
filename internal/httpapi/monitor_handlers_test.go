@@ -54,6 +54,10 @@ func (oneAgentDirectory) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, 
 	return nil, nil
 }
 
+func (oneAgentDirectory) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func monitorAs(t *testing.T, srv *Server, callID uuid.UUID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/calls/"+callID.String()+"/monitor", strings.NewReader(body))

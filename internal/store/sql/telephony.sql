@@ -82,6 +82,14 @@ JOIN queue_agents qa ON qa.queue_id = q.id
 WHERE qa.agent_id = $1
 ORDER BY q.name;
 
+-- Everybody staffing any of these queues, once each: who a supervisor of them
+-- covers.
+-- name: ListAgentIDsForQueues :many
+SELECT DISTINCT agent_id
+FROM queue_agents
+WHERE queue_id = ANY(sqlc.arg(queue_ids)::uuid[])
+ORDER BY agent_id;
+
 -- name: CreateDID :one
 INSERT INTO dids (id, number, language, flow_id, fallback_queue_id,
                   is_recording_enabled, description, is_enabled, allow_inbound, allow_outbound, is_default_outbound,
