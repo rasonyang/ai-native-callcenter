@@ -187,12 +187,16 @@ widen it; `?types=` can only narrow it.
 for an agent) covers the queues that identity staffs, every agent staffing one
 of them, and that identity itself. Its stream carries:
 
-- the `AGENT_*` and `DEVICE_*` events of those agents, and the `QUEUE_*` events
-  of those queues;
-- every event of a call from the moment one of those queues or agents is
-  involved in it, the customer's leg included, until the call ends: also after
-  it has moved on to another team. The events of the call from before that
-  moment are not sent; `GET /calls` has the whole call;
+- the `AGENT_*`, `DEVICE_*` and `QUEUE_AGENT_OFFERED` events of those agents,
+  and `QUEUE_JOINED`, `QUEUE_LEFT` and `QUEUE_COUNT` of those queues;
+- every `PARTY_*` and `CALL_*` event of a call from the moment one of those
+  queues or agents is involved in it, the customer's leg included, until the
+  call ends: also after it has moved on to another team. The events of the call
+  from before that moment are not sent; `GET /calls` has the whole call. **Queue
+  events do not follow the call:** when it moves on to another team's queue,
+  that queue's `QUEUE_JOINED` and `QUEUE_LEFT` go only to the supervisors of
+  that queue, and `QUEUE_AGENT_OFFERED` only to the supervisors of the agent it
+  was offered to;
 - every event of an AI call that has entered no queue and has had no agent on
   it, `BOT_SESSION_STARTED` included, and `CAMPAIGN_UPDATED`. These belong to
   every supervisor. The very first `PARTY_DIALING` of an inbound one can be
