@@ -82,5 +82,5 @@ done
 
 rm -f "$marker"
 echo "failed to start; last log:" >&2
-tail -3 "$(find logs -name 'aicc-*.log' | sort | tail -1)" >&2
+tail -3 "$(find logs -maxdepth 1 -name 'aicc-*.log' | sort | tail -1)" >&2
 exit 1
