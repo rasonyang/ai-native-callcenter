@@ -184,7 +184,11 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    (#612, design 02 section 6): words that began before the opening's final
    clause, dated as the acknowledgement's cut is below (`cutInFinalClause`,
    #598), refuse it whatever their verdict, on every engine, and the opening
-   is said again under the same once-per-call budget. On a flow that declares
+   is said again under the same once-per-call budget. Not while the opening or
+   a replay is still on its way to the caller (`Session.isOpeningOnItsWay`),
+   as after a word the barge-in guard ignored: the replay would cut it, so
+   none is asked for, nothing of the budget is spent and the refusal promises
+   none (#1024). On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished

@@ -5,6 +5,7 @@ package aicall
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -130,6 +131,8 @@ type leadRigOptions struct {
 	profileName string
 	// budget is the time budget drive runs with; zero is none.
 	budget sessionBudget
+	// bargeGuard is the session's barge-in guard; zero is quietConfig's none.
+	bargeGuard time.Duration
 }
 
 func newLeadRig(t *testing.T, opts leadRigOptions) *leadRig {
@@ -160,6 +163,9 @@ func newLeadRig(t *testing.T, opts leadRigOptions) *leadRig {
 		return m
 	}
 	cfg := quietConfig()
+	if opts.bargeGuard != 0 {
+		cfg.BargeGuard = opts.bargeGuard
+	}
 	if opts.sessionLogs != nil {
 		cfg.Logger = slog.New(slog.NewTextHandler(opts.sessionLogs, nil))
 	}
@@ -1954,6 +1960,240 @@ func TestSpeechLateInTheOpeningsOwnWordsIsTheOpeningHeard(t *testing.T) {
 	r.ended()
 	r.assertAgreed(t, r.result(t, 1))
 	r.assertLine(t, 1, "guard=B", "verdict=WORDS", "isOpeningHeard=true")
+}
+
+//
+// #1024: rule A over an opening still on its way cuts nothing.
+//
+
+// ignoredInGuardLine is the session's line about speech the barge-in guard
+// ignored.
+const ignoredInGuardLine = "ignored speech detected inside the barge-in guard"
+
+// guardedOpeningRig is a lead rig on a barge-in guard that does not run out, so
+// a word over a telling of the opening is always inside it.
+type guardedOpeningRig struct {
+	*leadRig
+	sessionLogs *syncBuffer
+}
+
+func newGuardedOpeningRig(t *testing.T) *guardedOpeningRig {
+	t.Helper()
+	logs := &syncBuffer{}
+	return &guardedOpeningRig{sessionLogs: logs, leadRig: newLeadRig(t,
+		leadRigOptions{opening: heldOpeningLine, sessionLogs: logs, bargeGuard: time.Hour})}
+}
+
+// tells has turn say words, queued on an idle leg before the leg is held, so
+// that the guard dates the telling from its audio; all but its first 10 frames
+// are still queued when its response has ended. isLine marks the turn as a
+// spoken line, as a replay is.
+func (r *guardedOpeningRig) tells(t *testing.T, turn int, isLine bool, words string) {
+	t.Helper()
+	frameBytes := 2 * media.RateProviderOut / 50
+	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+	for sent := 0; sent < r.openingFrames; sent += 50 {
+		r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * frameBytes)})
+	}
+	waitLong(t, "the telling to be queued", func() bool {
+		r.session.mu.Lock()
+		defer r.session.mu.Unlock()
+		return r.session.turnSeq == turn && r.session.framesQueued >= r.openingFrames-2
+	})
+	r.leg.holdFrames(r.openingFrames - 10)
+	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: words, IsFinal: true})
+	r.ended()
+	waitLong(t, "the telling's response to end", func() bool {
+		r.session.mu.Lock()
+		defer r.session.mu.Unlock()
+		return r.session.turnSeq == turn && !r.session.isResponding
+	})
+}
+
+// saysInsideTheGuard has the callee say words over the telling, ignored by the
+// barge-in guard.
+func (r *guardedOpeningRig) saysInsideTheGuard(t *testing.T, item, words string) {
+	t.Helper()
+	before := strings.Count(r.sessionLogs.String(), ignoredInGuardLine)
+	r.callerSpoke(item)
+	r.final(item, words)
+	waitFor(t, "the speech to be ignored inside the guard", func() bool {
+		return strings.Count(r.sessionLogs.String(), ignoredInGuardLine) > before
+	})
+}
+
+// engineCuts has the callee say words over the telling and the engine cut it,
+// and the engine's reply to them start.
+func (r *guardedOpeningRig) engineCuts(t *testing.T, item, words string) {
+	t.Helper()
+	r.speechStarted(item)
+	r.send(provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech})
+	waitFor(t, "the cut", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		return r.session.bc.cut != nil && r.session.bc.cut.isOpening
+	})
+	r.leg.holdFrames(0)
+	r.speechStopped(item)
+	r.started()
+	r.final(item, words)
+}
+
+// calls has the response in progress make calls, then a note, and returns their
+// answers: the note's says drive is done with the calls, and with anything they
+// asked for, while the response is still open.
+func (r *guardedOpeningRig) calls(t *testing.T, calls ...guardedCall) []string {
+	t.Helper()
+	before := len(r.model.recordedToolResults())
+	for i, c := range calls {
+		r.call(fmt.Sprintf("fc_%d_%d", before, i), c.tool, c.args)
+	}
+	r.call("fc_sync", "note", `{"value":"sync"}`)
+	r.result(t, before+len(calls)+1)
+	var out []string
+	for i := range calls {
+		out = append(out, r.result(t, before+i+1))
+	}
+	return out
+}
+
+type guardedCall struct{ tool, args string }
+
+var (
+	recordsAHighLead = guardedCall{flow.ToolRecordLead, `{"intent":"HIGH","notes":"agreed"}`}
+	movesToALead     = guardedCall{"classify", `{"value":"agree"}`}
+)
+
+// wordsOverTheOpening are the caller words of each case: said inside the guard,
+// and no refusal.
+var wordsOverTheOpening = []struct{ name, words string }{
+	{"好的", "好的"},
+	{"喂", "喂"},
+	{"a blank final", ""},
+}
+
+// unheardWithoutAPromise is the line of rule A's refusal when the opening is
+// not said again.
+const unheardWithoutAPromise = "先确认对方听清了内容"
+
+// assertRefusedWithoutAReplay checks a refusal that promises no opening, with
+// the queue flushed clears times and the opening asked for spoken times, both
+// as they stood before the call.
+func (r *guardedOpeningRig) assertRefusedWithoutAReplay(t *testing.T, out string, clears, spoken int) {
+	t.Helper()
+	r.assertRefused(t, out, unheardWithoutAPromise)
+	if strings.Contains(out, promisesTheOpening) {
+		t.Errorf("tool result = %s, want no promise of the opening", out)
+	}
+	if got := r.leg.clears(); got != clears {
+		t.Errorf("the queue was flushed %d times, want %d", got, clears)
+	}
+	if got := r.model.spokenLines(); len(got) != spoken {
+		t.Errorf("the opening was asked for %d times, want %d", len(got), spoken)
+	}
+}
+
+// answersOverTheTelling runs each case over the telling tell leaves playing: a
+// word inside the guard, answered by a guarded call of a new response.
+func answersOverTheTelling(t *testing.T, tell func(t *testing.T, r *guardedOpeningRig)) {
+	for _, w := range wordsOverTheOpening {
+		for _, tc := range []struct {
+			name string
+			call guardedCall
+		}{{"record_lead HIGH", recordsAHighLead}, {"a move into a lead phase", movesToALead}} {
+			t.Run(w.name+", "+tc.name, func(t *testing.T) {
+				r := newGuardedOpeningRig(t)
+				tell(t, r)
+				clears, spoken := r.leg.clears(), len(r.model.spokenLines())
+				replays := r.session.cutReplayCount()
+				r.saysInsideTheGuard(t, "u9", w.words)
+				r.started()
+				out := r.calls(t, tc.call)[0]
+				r.ended()
+				r.assertRefusedWithoutAReplay(t, out, clears, spoken)
+				if got := r.session.cutReplayCount(); got != replays {
+					t.Errorf("replays on the budget for a cut = %d, want %d", got, replays)
+				}
+				r.assertLine(t, len(r.guardLines()), "guard=A", "verdict=OPENING_UNHEARD", "isRefused=true",
+					"isOpeningSaidAgain=false", "isOpeningHeard=false")
+			})
+		}
+	}
+}
+
+// The opening's first telling is still playing: a guarded call is refused, and
+// neither cuts it nor has it said again.
+func TestAGuardedCallOverTheOpeningStillPlayingCutsNothing(t *testing.T) {
+	answersOverTheTelling(t, func(t *testing.T, r *guardedOpeningRig) {
+		r.tells(t, 1, false, r.opening)
+	})
+}
+
+// The same over the replay of an opening that played nothing, which spent none
+// of the budget for a cut (#1016).
+func TestAGuardedCallOverTheReplayOfAnUnplayedOpeningCutsNothing(t *testing.T) {
+	answersOverTheTelling(t, func(t *testing.T, r *guardedOpeningRig) {
+		r.started()
+		r.ended()
+		waitFor(t, "the opening to be asked for again", func() bool { return len(r.model.spokenLines()) >= 1 })
+		r.tells(t, 2, true, r.opening)
+	})
+}
+
+// Control: over the replay that follows a cut the budget is spent, and nothing
+// was asked for before #1024 either.
+func TestAGuardedCallOverTheReplayAfterACutAsksForNothing(t *testing.T) {
+	answersOverTheTelling(t, func(t *testing.T, r *guardedOpeningRig) {
+		r.tells(t, 1, false, r.opening)
+		r.engineCuts(t, "u1", "喂？")
+		waitFor(t, "the opening to be said again", func() bool { return len(r.model.spokenLines()) >= 1 })
+		r.ended()
+		r.tells(t, 3, true, r.opening)
+	})
+}
+
+// The guarded calls of one response share the verdict: neither promises the
+// opening, and nothing is asked for.
+func TestTwoGuardedCallsOverTheOpeningStillPlayingAskForNothing(t *testing.T) {
+	r := newGuardedOpeningRig(t)
+	r.tells(t, 1, false, r.opening)
+	r.saysInsideTheGuard(t, "u1", "好的")
+	r.started()
+	out := r.calls(t, recordsAHighLead, movesToALead)
+	r.ended()
+	for _, o := range out {
+		r.assertRefusedWithoutAReplay(t, o, 0, 0)
+	}
+	r.assertLine(t, 2, "guard=A", "isSameResponse=true", "isOpeningSaidAgain=false")
+}
+
+// Control: the engine cuts the opening before its final clause and the reply
+// calls the tool: the opening is said again, once.
+func TestAGuardedCallAfterARealCutOfTheOpeningSaysItAgain(t *testing.T) {
+	r := newGuardedOpeningRig(t)
+	r.tells(t, 1, false, r.opening)
+	r.engineCuts(t, "u1", "好吧。")
+	out := r.calls(t, movesToALead)[0]
+	r.ended()
+	r.assertRefused(t, out, promisesTheOpening)
+	r.assertLine(t, 1, "guard=A", "verdict=OPENING_UNHEARD", "isOpeningSaidAgain=true")
+	r.probe(t)
+	r.assertReplays(t, 1)
+}
+
+// Control: a turn taken for the opening that said other words is not the
+// opening on its way: the replay is still asked for.
+func TestAGuardedCallOverAnOpeningTurnWithOtherWordsSaysTheOpening(t *testing.T) {
+	r := newGuardedOpeningRig(t)
+	r.tells(t, 1, false, "您好，请问是机主本人吗？我这边是套餐服务中心的。")
+	r.saysInsideTheGuard(t, "u1", "好的")
+	r.started()
+	out := r.calls(t, movesToALead)[0]
+	r.ended()
+	r.assertRefused(t, out, promisesTheOpening)
+	r.assertLine(t, 1, "guard=A", "verdict=OPENING_UNHEARD", "isOpeningSaidAgain=true")
+	r.probe(t)
+	r.assertReplays(t, 1)
 }
 
 //
