@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package outbound
+
+import (
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
+)
+
+type botCallDirection struct {
+	name    string
+	inbound bool
+}
+
+var bothBotDirections = []botCallDirection{
+	{name: "outbound", inbound: false},
+	{name: "inbound", inbound: true},
+}
+
+type heldBotAge struct {
+	name        string
+	bridgedAgo  time.Duration
+	unknownAge  bool
+	wantGrace   time.Duration
+	wantHeldRep int
+}
+
+var bothHeldAges = []heldBotAge{
+	{name: "bridge 2s old", bridgedAgo: 2 * time.Second, wantGrace: botSessionGrace - 2*time.Second, wantHeldRep: 1},
+	{name: "bridge age unknown", unknownAge: true, wantGrace: botSessionGrace, wantHeldRep: 0},
+}
+
+// botCallRig sets up a recovery rig with a CDR ledger attached and a bridged
+// customer+bot call. started puts aicc_bot_started on the customer leg (a
+// session that had already started before the crash); leaving it false models
+// a bridge whose session may still be opening.
+func botCallRig(t *testing.T, inbound bool, age heldBotAge, started bool) (*recoveryRig, *cdrBook, uuid.UUID, string, string) {
+	t.Helper()
+	rig := newRecoveryRig(t)
+	book := &cdrBook{}
+	rig.coord.AttachCDR(telephony.NewCDRAssembler(book, nil, nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil))))
+
+	call := uuid.Must(uuid.NewV7())
+	cust := uuid.Must(uuid.NewV7())
+	bot := uuid.Must(uuid.NewV7())
+
+	custVars := aiVars(call, "95099", "en", "18688886666")
+	if inbound {
+		custVars = map[string]string{
+			"aicc_call_id":  call.String(),
+			"aicc_did":      "95099",
+			"aicc_language": "en",
+		}
+	}
+	if started {
+		custVars["aicc_bot_started"] = "true"
+	}
+	c := chanSpec{
+		id: cust, inbound: inbound, callState: "ACTIVE", answered: true,
+		application: "bridge", age: 10 * time.Second, peer: bot.String(),
+		vars: custVars, bridgedAgo: age.bridgedAgo, noBridgeTimes: age.unknownAge,
+	}
+	b := chanSpec{
+		id: bot, callState: "ACTIVE", answered: true, application: "bridge",
+		age: 8 * time.Second, peer: cust.String(),
+		bridgedAgo: age.bridgedAgo, noBridgeTimes: age.unknownAge,
+		vars: map[string]string{
+			"aicc_call_id": call.String(),
+			"aicc_did":     "95099",
+			"aicc_dest":    "95099",
+		},
+	}
+	rig.sw.add(t0, c)
+	rig.sw.add(t0, b)
+	return rig, book, call, cust.String(), bot.String()
+}
+
+func waitCDRs(t *testing.T, book *cdrBook, want int) []store.CDR {
+	t.Helper()
+	if want > 0 {
+		deadline := time.Now().Add(2 * time.Second)
+		for len(book.all()) < want && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	time.Sleep(30 * time.Millisecond) // let any stray second writer settle
+	got := book.all()
+	if len(got) != want {
+		t.Fatalf("%d CDRs written, want %d: %+v", len(got), want, got)
+	}
+	return got
+}
+
+// A bot call bridged under the grace (2 s old) or with unknown bridge age, and
+// still without a session once the grace passes, is ended on the second look
+// (customer leg first, then bot leg, with RECOVERY_ON_TIMER_EXPIRE) and gets
+// exactly one CDR.
+func TestHeldBotCallWithNoSessionIsEndedAfterGraceAndGetsOneCDR(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, age := range bothHeldAges {
+			t.Run(dir.name+"/"+age.name, func(t *testing.T) {
+				rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+				rep := rig.reconcile(t)
+				if rep.OrphanedBot != 0 || rep.Held != age.wantHeldRep {
+					t.Fatalf("cold pass report = %+v, want OrphanedBot=0 Held=%d", rep, age.wantHeldRep)
+				}
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("cold pass hung up %v, want nothing hung up yet", kills)
+				}
+				if got := rig.timers.count(); got != 1 {
+					t.Fatalf("%d timers started, want 1 second-look timer", got)
+				}
+				if got := rig.timers.lastDuration(); got != age.wantGrace {
+					t.Errorf("second-look delay = %v, want %v", got, age.wantGrace)
+				}
+
+				rig.clock.advance(age.wantGrace)
+				rig.timers.fire(t)
+
+				kills := rig.sw.killList()
+				wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+				if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+					t.Fatalf("kills = %v, want customer then bot: %v", kills, wantKills)
+				}
+
+				end := rig.clock.now()
+				rig.hangup(t, cust, ReconcileCause, end)
+				rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+
+				cdrs := waitCDRs(t, book, 1)
+				if cdrs[0].HangupCause != ReconcileCause {
+					t.Errorf("hangupCause = %q, want %q", cdrs[0].HangupCause, ReconcileCause)
+				}
+			})
+		}
+	}
+}
+
+// A held bot call whose caller hangs up before the second look is not hung up
+// by us and still gets exactly one CDR, with the caller's own cause.
+func TestHeldBotCallEndedByCallerBeforeSecondLookGetsOneCDR(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, age := range bothHeldAges {
+			t.Run(dir.name+"/"+age.name, func(t *testing.T) {
+				rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+				rig.reconcile(t)
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("cold pass hung up %v", kills)
+				}
+
+				rig.clock.advance(time.Second)
+				end := rig.clock.now()
+				rig.hangup(t, cust, "NORMAL_CLEARING", end)
+				rig.hangup(t, bot, "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+
+				cdrs := waitCDRs(t, book, 1)
+				if cdrs[0].HangupCause != "NORMAL_CLEARING" {
+					t.Errorf("hangupCause = %q, want NORMAL_CLEARING", cdrs[0].HangupCause)
+				}
+
+				rig.clock.advance(age.wantGrace)
+				if rig.timers.count() > 0 {
+					rig.timers.fire(t)
+				}
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Errorf("second look hung up %v after caller had already ended", kills)
+				}
+				waitCDRs(t, book, 1)
+			})
+		}
+	}
+}
+
+// A held bot call whose session opens during the grace is left alone at the
+// second look, and when it later ends the telephony path writes no CDR (the
+// row stays the bot's).
+func TestHeldBotCallWhoseSessionOpensDuringGraceIsNotHungUpAndWritesNoTelephonyCDR(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, age := range bothHeldAges {
+			t.Run(dir.name+"/"+age.name, func(t *testing.T) {
+				// No aicc_bot_started yet at the cold pass: the session has not
+				// started yet and is still opening.
+				rig, book, call, cust, bot := botCallRig(t, dir.inbound, age, false)
+
+				rig.reconcile(t)
+
+				// Session opens during the grace and stamps aicc_bot_started.
+				rig.sessions[call] = true
+				rig.sw.setDumpVar(cust, "aicc_bot_started", "true")
+
+				rig.clock.advance(age.wantGrace)
+				if rig.timers.count() > 0 {
+					rig.timers.fire(t)
+				}
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("second look hung up a live session: %v", kills)
+				}
+
+				// The call ends normally: the bot owns the CDR, so the
+				// telephony path must write none.
+				end := rig.clock.now().Add(10 * time.Second)
+				rig.hangup(t, cust, "NORMAL_CLEARING", end)
+				rig.hangup(t, bot, "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+
+				waitCDRs(t, book, 0)
+			})
+		}
+	}
+}
+
+// If the bot's leg has already ended and the caller is still up at the second
+// look (e.g. moved on to the fallback queue or a person), the second look does
+// not hang the caller up, and the call gets one CDR when it eventually ends.
+func TestHeldBotCallWhoseCallerLeftTheBotLegIsLeftAlone(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, age := range bothHeldAges {
+			t.Run(dir.name+"/"+age.name, func(t *testing.T) {
+				rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+				rig.reconcile(t)
+
+				// The bot leg ends while the caller stays up.
+				rig.clock.advance(time.Second)
+				rig.hangup(t, bot, "NORMAL_CLEARING", rig.clock.now())
+
+				rig.clock.advance(age.wantGrace)
+				if rig.timers.count() > 0 {
+					rig.timers.fire(t)
+				}
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("second look hung up a caller who had left the bot leg: %v", kills)
+				}
+
+				// Caller eventually hangs up: one CDR.
+				rig.hangup(t, cust, "NORMAL_CLEARING", rig.clock.now().Add(5*time.Second))
+				waitCDRs(t, book, 1)
+			})
+		}
+	}
+}
+
+// A reconnect during the grace does not cut the call early and does not end it
+// twice when the grace passes.
+func TestReconnectDuringGraceEndsDeadBotCallOnce(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0] // 2 s old, 3 s grace left
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// Reconnect 1 s later, still inside the grace.
+			rig.clock.advance(time.Second)
+			rig.reconcile(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("reconnect during grace hung up %v", kills)
+			}
+
+			// Grace passes: ended once, customer then bot.
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+
+			// Another reconnect while the switch is still clearing the legs.
+			rig.sw.isStubborn = true
+			rig.reconcile(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want once each (customer then bot): %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// A second look that arrives while the ESL link is down is not lost: once the
+// link comes back and reconciles, the call is ended once (customer then bot)
+// and gets one CDR.
+func TestSecondLookWhileLinkIsDownEndsCallOnceOnReconnect(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, age := range bothHeldAges {
+			t.Run(dir.name+"/"+age.name, func(t *testing.T) {
+				rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+				rig.reconcile(t)
+
+				// Link drops before the grace ends.
+				rig.sw.setDown(true)
+				rig.clock.advance(age.wantGrace)
+				rig.timers.fire(t)
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("kills while link down = %v, want none", kills)
+				}
+
+				// Link comes back: reconcile ends the call once.
+				rig.sw.setDown(false)
+				rig.sw.isStubborn = true
+				rig.reconcile(t)
+				// A second reconnect right after must not kill again.
+				rig.reconcile(t)
+
+				kills := rig.sw.killList()
+				wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+				if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+					t.Fatalf("kills = %v, want once each (customer then bot): %v", kills, wantKills)
+				}
+
+				end := rig.clock.now()
+				rig.hangup(t, cust, ReconcileCause, end)
+				rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+				waitCDRs(t, book, 1)
+			})
+		}
+	}
+}
+
+// Control: a bridge older than the grace is ended on the cold pass itself, as
+// today, and gets one CDR (passes on main as well).
+func TestControlOldBotBridgeIsEndedOnColdPass(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			oldAge := heldBotAge{name: "90s", bridgedAgo: 90 * time.Second}
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, oldAge, true)
+
+			rep := rig.reconcile(t)
+			if rep.OrphanedBot != 1 {
+				t.Fatalf("cold pass report = %+v, want OrphanedBot=1", rep)
+			}
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want customer then bot: %v", kills, wantKills)
+			}
+
+			end := t0.Add(95 * time.Second)
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			cdrs := waitCDRs(t, book, 1)
+			if cdrs[0].HangupCause != ReconcileCause {
+				t.Errorf("hangupCause = %q, want %q", cdrs[0].HangupCause, ReconcileCause)
+			}
+		})
+	}
+}
+
+// Concurrency: the second look racing a reconnect once the grace has passed
+// ends the call once and writes one CDR.
+func TestSecondLookRacingReconnectEndsCallOnce(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+			if rig.timers.count() != 1 {
+				t.Fatalf("timers = %d, want 1", rig.timers.count())
+			}
+			rig.sw.isStubborn = true
+			rig.clock.advance(age.wantGrace)
+
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				rig.timers.fire(t)
+			}()
+			go func() {
+				defer wg.Done()
+				rig.reconcile(t)
+			}()
+			wg.Wait()
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want once each: %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// Concurrency: the second look racing the caller hanging up before it completes
+// never panics, never races, and writes exactly one CDR.
+func TestSecondLookRacingCallerHangupWritesOneCDR(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+			if rig.timers.count() != 1 {
+				t.Fatalf("timers = %d, want 1", rig.timers.count())
+			}
+			rig.clock.advance(age.wantGrace)
+
+			end := rig.clock.now()
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				rig.timers.fire(t)
+			}()
+			go func() {
+				defer wg.Done()
+				rig.hangup(t, cust, "NORMAL_CLEARING", end)
+				rig.hangup(t, bot, "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+			}()
+			wg.Wait()
+
+			waitCDRs(t, book, 1)
+		})
+	}
+}

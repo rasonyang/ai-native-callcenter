@@ -82,6 +82,9 @@ type LiveChannel struct {
 	// PeerIsBotLeg reports that the leg this one is bridged to is the bot
 	// gateway's.
 	PeerIsBotLeg bool
+	// IsBotSessionStarted reports that the bot stamped aicc_bot_started on
+	// this channel, meaning a bot session had already started on it.
+	IsBotSessionStarted bool
 	// Age is how long the channel has existed, and BridgeAge how long it has
 	// been bridged (or, failing the bridge time, how long its peer has been
 	// answered). Both are measured on the switch's clock: the dump's own
@@ -608,21 +611,22 @@ func (c *Coordinator) replay(ctx context.Context, raw *esl.Event) {
 
 func liveChannelOf(d dumped, callID uuid.UUID, byID map[string]dumped) LiveChannel {
 	ch := LiveChannel{
-		ChannelID:     d.get("Unique-ID"),
-		CallID:        callID,
-		CreatedAt:     d.createdAt(),
-		IsInbound:     strings.EqualFold(d.get("Call-Direction"), "inbound"),
-		IsAnswered:    d.isAnswered(),
-		IsParked:      d.isParked(),
-		PeerChannelID: d.bridgedTo(byID),
-		BridgedAt:     d.micros("Caller-Channel-Bridged-Time"),
-		Language:      d.variable("aicc_language"),
-		DID:           d.variable("aicc_did"),
-		PlacedBy:      d.variable(VarPlacedBy),
-		PlacedTo:      d.variable(VarPlacedTo),
-		Destination:   d.variable("aicc_destination"),
-		CampaignID:    d.variable(VarCampaignID),
-		AttemptID:     d.variable(VarAttemptID),
+		ChannelID:           d.get("Unique-ID"),
+		CallID:              callID,
+		CreatedAt:           d.createdAt(),
+		IsInbound:           strings.EqualFold(d.get("Call-Direction"), "inbound"),
+		IsAnswered:          d.isAnswered(),
+		IsParked:            d.isParked(),
+		PeerChannelID:       d.bridgedTo(byID),
+		IsBotSessionStarted: d.variable(botStartedVar) != "",
+		BridgedAt:           d.micros("Caller-Channel-Bridged-Time"),
+		Language:            d.variable("aicc_language"),
+		DID:                 d.variable("aicc_did"),
+		PlacedBy:            d.variable(VarPlacedBy),
+		PlacedTo:            d.variable(VarPlacedTo),
+		Destination:         d.variable("aicc_destination"),
+		CampaignID:          d.variable(VarCampaignID),
+		AttemptID:           d.variable(VarAttemptID),
 	}
 	now := d.switchNow()
 	if created := d.createdAt(); !now.IsZero() && !created.IsZero() && !now.Before(created) {

@@ -327,3 +327,34 @@ func TestAnAdoptedAILegRecordsTheSameNumberAsALiveCall(t *testing.T) {
 		t.Errorf("adopted callType = %q, live recorded %q", adoptedSnap.CallType, liveSnap.CallType)
 	}
 }
+
+func TestAdoptLiveChannelsReportsBotSessionStartedMarker(t *testing.T) {
+	t.Parallel()
+	startedID := uuid.Must(uuid.NewV7()).String()
+	unstartedID := uuid.Must(uuid.NewV7()).String()
+	_, live := adoptDumps(t, "bridge",
+		map[string]string{
+			"Unique-ID":                 startedID,
+			"Call-Direction":            "inbound",
+			"Answer-State":              "answered",
+			"variable_aicc_call_id":     uuid.Must(uuid.NewV7()).String(),
+			"variable_aicc_bot_started": "true",
+		},
+		map[string]string{
+			"Unique-ID":             unstartedID,
+			"Call-Direction":        "inbound",
+			"Answer-State":          "answered",
+			"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String(),
+		},
+	)
+	got := map[string]bool{}
+	for _, ch := range live {
+		got[ch.ChannelID] = ch.IsBotSessionStarted
+	}
+	if !got[startedID] {
+		t.Errorf("started channel IsBotSessionStarted = false, want true")
+	}
+	if got[unstartedID] {
+		t.Errorf("unstarted channel IsBotSessionStarted = true, want false")
+	}
+}

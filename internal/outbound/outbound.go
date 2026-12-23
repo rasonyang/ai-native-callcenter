@@ -212,7 +212,10 @@ type Service struct {
 	readyWait time.Duration
 	answered  map[string]time.Time
 	reaped    map[string]time.Time
-	now       func() time.Time // the clock; replaced in tests
+	// heldBots tracks bot calls the cold pass deferred past botSessionGrace
+	// for a second look (adopt.go), keyed by customer channel id; guarded by mu.
+	heldBots map[string]*heldBotCall
+	now      func() time.Time // the clock; replaced in tests
 	// onAnswered, when set, hears every answered AI outbound leg.
 	onAnswered func(callID uuid.UUID)
 	// callStart says when the registry's call began, the instant the

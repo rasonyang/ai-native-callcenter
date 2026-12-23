@@ -551,6 +551,7 @@ type manualTimers struct {
 
 type manualTimer struct {
 	mu        sync.Mutex
+	d         time.Duration
 	f         func()
 	isStopped bool
 }
@@ -563,12 +564,27 @@ func (t *manualTimer) Stop() bool {
 	return was
 }
 
-func (m *manualTimers) after(_ time.Duration, f func()) stopper {
-	t := &manualTimer{f: f}
+func (m *manualTimers) after(d time.Duration, f func()) stopper {
+	t := &manualTimer{d: d, f: f}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.timers = append(m.timers, t)
 	return t
+}
+
+func (m *manualTimers) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.timers)
+}
+
+func (m *manualTimers) lastDuration() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.timers) == 0 {
+		return 0
+	}
+	return m.timers[len(m.timers)-1].d
 }
 
 // fire runs the last timer started, as its expiry would, unless it was stopped.
