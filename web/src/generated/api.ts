@@ -35,9 +35,9 @@ export interface paths {
         put?: never;
         /**
          * Sign out
-         * @description Revokes the calling session and clears the session cookie. Always succeeds for an authenticated caller: failures ending a monitoring leg, signing out presence, revoking the SIP session or deleting the web session are logged and do not fail the response.
+         * @description Revokes the calling session and clears the session cookie. It is refused with 409 AGENT_ON_CALL, and changes nothing, for an agent who is signed in and on a call: their presence, their SIP session credential, a monitoring leg at their phone, the web session and its cookie all stay. Every other failure, ending a monitoring leg, signing out presence, revoking the SIP session or deleting the web session, is logged and does not fail the response.
          *
-         *     For a caller with an agent identity, this operation also signs the agent out of their phone, in order: a monitoring leg still up at that phone is ended, then presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error), and then the agent's SIP session credential is revoked and its switch registration flushed. That phone is the seat the agent is signed in at, else the extension bound to them, and it is resolved before presence forgets the seat; when no monitoring leg is up there, nothing is sent to the switch, and no call the phone is a party to is touched.
+         *     For a caller with an agent identity, this operation also signs the agent out of their phone, in order: presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error, also while a leg is still up after a force sign-out), then a monitoring leg still up at that phone is ended, and then the agent's SIP session credential is revoked and its switch registration flushed. A refusal for being on a call is decided by the first of these, so nothing is undone by it. Being on a call is from the moment the agent's leg rings or dials until it ends; a supervisor's monitoring leg is not one. That phone is the seat the agent is signed in at, else the extension bound to them, and it is resolved before presence forgets the seat; when no monitoring leg is up there, nothing is sent to the switch, and no call the phone is a party to is touched.
          *
          *     This happens whichever of the agent's sessions asks. Only the calling session is revoked: the agent's other live web sessions stay valid for the API, while the agent's presence is LOGGED_OUT (off the queues) and their SIP session credential is revoked until they sign in at the phone again (POST /agent/login and, for a browser phone, POST /agent/sip-session).
          *
@@ -118,7 +118,7 @@ export interface paths {
         put?: never;
         /**
          * Sign out of the phone
-         * @description Requires the AGENT role.
+         * @description Requires the AGENT role. 409 AGENT_ON_CALL while the agent is on a call, from the moment their leg rings or dials until it ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.
          */
         post: operations["agentLogout"];
         delete?: never;
@@ -2072,7 +2072,7 @@ export interface components {
          * @description Machine-readable, translatable failure identifier. The frontend renders errors.<CODE>; the backend never localizes.
          * @enum {string}
          */
-        ErrorCode: "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "FORBIDDEN" | "AGENT_REQUIRED" | "AGENT_IMPERSONATION_NOT_ALLOWED" | "INSUFFICIENT_SCOPE" | "VALIDATION_FAILED" | "TERMINAL_ANNOUNCE_REQUIRED" | "USER_DATA_TOO_LARGE" | "NUMBER_ON_DNC" | "DID_CHANNELS_EXHAUSTED" | "DID_NOT_OUTBOUND" | "OUTBOUND_NOT_CONFIGURED" | "CAMPAIGN_FLOW_HAS_TRANSFER" | "CAMPAIGN_DID_NOT_OUTBOUND" | "CAMPAIGN_RING_TIMEOUT_TOO_LONG" | "CAMPAIGN_WINDOW_OUTSIDE_LIMIT" | "CAMPAIGN_FIELD_LOCKED" | "CAMPAIGN_INVALID_TRANSITION" | "TEST_NUMBER_LIMIT_REACHED" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "CONFLICT" | "EXTENSION_IN_USE" | "EXTENSION_ASSIGNED_TO_AGENT" | "LAST_ADMIN" | "EXTENSION_POOL_EXHAUSTED" | "AGENT_ALREADY_LOGGED_IN" | "AGENT_NOT_LOGGED_IN" | "AGENT_NOT_IN_WRAP_UP" | "DEVICE_NOT_REGISTERED" | "TRANSCRIPTION_DISABLED" | "CALL_NOT_FOUND" | "NOT_CALL_PARTY" | "OPERATION_NOT_ALLOWED_FOR_CALL_TYPE" | "TRANSFER_IN_PROGRESS" | "USER_SUSPENDED" | "SWITCH_DOWN" | "STORAGE_DOWN" | "RATE_LIMITED" | "INTERNAL";
+        ErrorCode: "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "FORBIDDEN" | "AGENT_REQUIRED" | "AGENT_IMPERSONATION_NOT_ALLOWED" | "INSUFFICIENT_SCOPE" | "VALIDATION_FAILED" | "TERMINAL_ANNOUNCE_REQUIRED" | "USER_DATA_TOO_LARGE" | "NUMBER_ON_DNC" | "DID_CHANNELS_EXHAUSTED" | "DID_NOT_OUTBOUND" | "OUTBOUND_NOT_CONFIGURED" | "CAMPAIGN_FLOW_HAS_TRANSFER" | "CAMPAIGN_DID_NOT_OUTBOUND" | "CAMPAIGN_RING_TIMEOUT_TOO_LONG" | "CAMPAIGN_WINDOW_OUTSIDE_LIMIT" | "CAMPAIGN_FIELD_LOCKED" | "CAMPAIGN_INVALID_TRANSITION" | "TEST_NUMBER_LIMIT_REACHED" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "CONFLICT" | "EXTENSION_IN_USE" | "EXTENSION_ASSIGNED_TO_AGENT" | "LAST_ADMIN" | "EXTENSION_POOL_EXHAUSTED" | "AGENT_ALREADY_LOGGED_IN" | "AGENT_NOT_LOGGED_IN" | "AGENT_NOT_IN_WRAP_UP" | "AGENT_ON_CALL" | "DEVICE_NOT_REGISTERED" | "TRANSCRIPTION_DISABLED" | "CALL_NOT_FOUND" | "NOT_CALL_PARTY" | "OPERATION_NOT_ALLOWED_FOR_CALL_TYPE" | "TRANSFER_IN_PROGRESS" | "USER_SUSPENDED" | "SWITCH_DOWN" | "STORAGE_DOWN" | "RATE_LIMITED" | "INTERNAL";
         /** @description The single error envelope body: an error code plus interpolation params. Message is diagnostic English, never shown to end users. */
         Error: {
             code: components["schemas"]["ErrorCode"];
@@ -4266,7 +4266,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description The request collides with current state. Codes CONFLICT, EXTENSION_IN_USE, EXTENSION_ASSIGNED_TO_AGENT, EXTENSION_POOL_EXHAUSTED, LAST_ADMIN, AGENT_ALREADY_LOGGED_IN, AGENT_NOT_LOGGED_IN, AGENT_NOT_IN_WRAP_UP, DEVICE_NOT_REGISTERED, TRANSCRIPTION_DISABLED, OUTBOUND_NOT_CONFIGURED (the deployment has no AICC_OUTBOUND_ENDPOINT: createCall for AI_OUTBOUND, startCampaign and resumeCampaign). Holding, retrieving and transferring an INTERNAL call answer OPERATION_NOT_ALLOWED_FOR_CALL_TYPE; transferring a caller whose previous transfer the switch has not yet confirmed answers TRANSFER_IN_PROGRESS. Campaign operations answer CAMPAIGN_INVALID_TRANSITION (the operation does not exist in the campaign's status) or CAMPAIGN_FIELD_LOCKED (params.fields lists what cannot change in that status); publishing a flow revision or rebinding a DID that would give a campaign that has not finished a way to a person answers CAMPAIGN_FLOW_HAS_TRANSFER; clearing allowOutbound on a DID such a campaign dials from answers CAMPAIGN_DID_NOT_OUTBOUND. Adding a new number to a full list of test numbers answers TEST_NUMBER_LIMIT_REACHED. */
+        /** @description The request collides with current state. Codes CONFLICT, EXTENSION_IN_USE, EXTENSION_ASSIGNED_TO_AGENT, EXTENSION_POOL_EXHAUSTED, LAST_ADMIN, AGENT_ALREADY_LOGGED_IN, AGENT_NOT_LOGGED_IN, AGENT_NOT_IN_WRAP_UP, AGENT_ON_CALL (the agent's own sign-out, logout and agentLogout, while they are on a call), DEVICE_NOT_REGISTERED, TRANSCRIPTION_DISABLED, OUTBOUND_NOT_CONFIGURED (the deployment has no AICC_OUTBOUND_ENDPOINT: createCall for AI_OUTBOUND, startCampaign and resumeCampaign). Holding, retrieving and transferring an INTERNAL call answer OPERATION_NOT_ALLOWED_FOR_CALL_TYPE; transferring a caller whose previous transfer the switch has not yet confirmed answers TRANSFER_IN_PROGRESS. Campaign operations answer CAMPAIGN_INVALID_TRANSITION (the operation does not exist in the campaign's status) or CAMPAIGN_FIELD_LOCKED (params.fields lists what cannot change in that status); publishing a flow revision or rebinding a DID that would give a campaign that has not finished a way to a person answers CAMPAIGN_FLOW_HAS_TRANSFER; clearing allowOutbound on a DID such a campaign dials from answers CAMPAIGN_DID_NOT_OUTBOUND. Adding a new number to a full list of test numbers answers TEST_NUMBER_LIMIT_REACHED. */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -4367,6 +4367,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

@@ -646,6 +646,7 @@ const (
 	ErrorCodeAGENTIMPERSONATIONNOTALLOWED   ErrorCode = "AGENT_IMPERSONATION_NOT_ALLOWED"
 	ErrorCodeAGENTNOTINWRAPUP               ErrorCode = "AGENT_NOT_IN_WRAP_UP"
 	ErrorCodeAGENTNOTLOGGEDIN               ErrorCode = "AGENT_NOT_LOGGED_IN"
+	ErrorCodeAGENTONCALL                    ErrorCode = "AGENT_ON_CALL"
 	ErrorCodeAGENTREQUIRED                  ErrorCode = "AGENT_REQUIRED"
 	ErrorCodeCALLNOTFOUND                   ErrorCode = "CALL_NOT_FOUND"
 	ErrorCodeCAMPAIGNDIDNOTOUTBOUND         ErrorCode = "CAMPAIGN_DID_NOT_OUTBOUND"
@@ -695,6 +696,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeAGENTNOTINWRAPUP:
 		return true
 	case ErrorCodeAGENTNOTLOGGEDIN:
+		return true
+	case ErrorCodeAGENTONCALL:
 		return true
 	case ErrorCodeAGENTREQUIRED:
 		return true
