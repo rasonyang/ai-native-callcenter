@@ -518,20 +518,23 @@ type Session struct {
 	lineTurn     int
 	isLineEnded  bool
 	// The opening said again (SayOpeningAgain, docs/design/11-backchannels.md):
-	// openingReplays counts the times it was asked for again, once per call
-	// on every path but the offer rule's, which may ask a second time (#715,
-	// maxOfferReplays). isReplayOwed says the next spoken-line turn is the
-	// replay, replayAskedTurn the turn in progress when it was asked for, and
+	// openingReplays counts the times it was asked for again for a cut, once
+	// per call on every path but the offer rule's, which may ask a second time
+	// (#715, maxOfferReplays). A replay that stands in for a turn nobody heard
+	// is not counted (talk.isOpeningResaid, #1016); isUnplayedResaid records the
+	// one of an opening that played nothing. isReplayOwed says the next
+	// spoken-line turn is the replay, replayAskedTurn the turn in progress when it was asked for, and
 	// replayTurn is that turn, so a greeting that cuts it is judged as one over
 	// the opening. isReplayWaiting is a replay waiting for the model's own reply
 	// to the greeting to start (replayStop its backstop), so that line is not
 	// taken for that reply.
-	openingReplays  int
-	isReplayOwed    bool
-	replayAskedTurn int
-	replayTurn      int
-	isReplayWaiting bool
-	replayStop      func() bool
+	openingReplays   int
+	isUnplayedResaid bool
+	isReplayOwed     bool
+	replayAskedTurn  int
+	replayTurn       int
+	isReplayWaiting  bool
+	replayStop       func() bool
 	// The opening's tail (#715), from the moment the opening line or its
 	// replay finishes generating with audio, not muted, until the caller has
 	// heard all of it or a flush has taken some of it: isOpeningTailQueued says

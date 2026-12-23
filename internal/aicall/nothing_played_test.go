@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -744,6 +745,15 @@ func TestAnUnplayedOpeningOnACallThatListensFirstIsSaidWhenTheGraceEnds(t *testi
 		if n := r.session.openingReplayCount(); n != 1 {
 			t.Errorf("the opening was said again %d times, want 1", n)
 		}
+		owed := 0
+		for _, rec := range logRecords(r.t, r.logs) {
+			if rec["msg"] == unplayedOpeningOwed {
+				owed++
+			}
+		}
+		if owed != 1 {
+			t.Errorf("the replay was owed %d times, want once: the spent one is never owed", owed)
+		}
 	})
 }
 
@@ -881,5 +891,254 @@ func TestAnUnplayedOpeningIsSaidOnceWhicheverComesFirstItsEndOrTheGracesEnd(t *t
 	}
 	if got := r.refusals(); len(got) != 0 {
 		t.Errorf("the replay was refused for %v", got)
+	}
+}
+
+//
+// #1016: the replay of an opening that played nothing spends none of the budget
+// for a cut.
+//
+
+// The lines of a refusal that promises the opening, and of one that does not.
+const (
+	promisesTheOpening = "开场白会再对他说一遍"
+	asksTheQuestion    = "请重新把问题问一遍"
+)
+
+// cutByTheCallee has the callee speak over the telling the model has just been
+// asked for while it is audible: the telling is turn, the engine cuts it, and
+// the model's reply to the callee starts.
+func (r *unplayedOpeningRig) cutByTheCallee(turn int, item string) {
+	r.t.Helper()
+	frameBytes := 2 * media.RateProviderOut / 50
+	r.leg.holdFrames(40)
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true}
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(10 * frameBytes)}
+	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: item}
+	r.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	waitLong(r.t, "the cut of the telling", func() bool {
+		r.session.bc.mu.Lock()
+		defer r.session.bc.mu.Unlock()
+		return r.session.bc.cut != nil && r.session.bc.cut.event.Turn == turn
+	})
+	r.leg.holdFrames(0)
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+}
+
+// callsAndHears is the reply to a cut calling a tool and the final transcript of
+// the words that cut arriving; the reply is still being made.
+func (r *unplayedOpeningRig) callsAndHears(item, words, id, tool, args string) {
+	r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: id, ToolName: tool, ToolArgs: args}
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: words, IsFinal: true}
+}
+
+// replyEnds ends the response in progress.
+func (r *unplayedOpeningRig) replyEnds() {
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+}
+
+// toolAnswer waits for the answer to the call id.
+func (r *unplayedOpeningRig) toolAnswer(id string) string {
+	r.t.Helper()
+	var out string
+	waitLong(r.t, "the answer to "+id, func() bool {
+		for _, result := range r.model.recordedToolResults() {
+			if result.id == id {
+				out = result.output
+				return true
+			}
+		}
+		return false
+	})
+	return out
+}
+
+// awaitHandled waits for drive to have handled every event sent so far: it
+// takes them in order, so a later call answered proves it.
+func (r *unplayedOpeningRig) awaitHandled() {
+	r.t.Helper()
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	r.model.events <- provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_probe", ToolName: "probe", ToolArgs: "{}"}
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	r.toolAnswer("fc_probe")
+}
+
+// assertTold checks that the opening has been asked for again n times, word for
+// word, and nothing else said.
+func (r *unplayedOpeningRig) assertTold(n int) {
+	r.t.Helper()
+	waitLong(r.t, "the opening to be asked for", func() bool { return len(r.model.spokenLines()) >= n })
+	if got := r.model.spokenLines(); !slices.Equal(got, slices.Repeat([]string{r.opening}, n)) {
+		r.t.Fatalf("said %q, want the opening %d times, as written", got, n)
+	}
+}
+
+const hangupArgs = `{"reason":"FLOW_INSTRUCTED"}`
+
+// unplayedThenReplayed is a call whose opening played nothing, up to the replay
+// of it having been asked for: on a call that listens first the callee's
+// greeting ends the wait, and the replay goes out when the grace ends.
+func unplayedThenReplayed(t *testing.T, call unplayedOpeningCall) *unplayedOpeningRig {
+	t.Helper()
+	r := newUnplayedOpeningRig(t, call)
+	if r.session.cfg.IsCallerFirst {
+		r.emptyOpeningHeldThroughAGreeting()
+		r.play(slots('n', 800))
+	} else {
+		r.emptyResponse(false)
+	}
+	r.awaitReplay()
+	return r
+}
+
+// The issue's call: the opening plays nothing, its replay is cut early by the
+// callee, and the opening is asked for a third time, the model's reply to the
+// cut muted. Words over that third telling bring no fourth, and the refusal
+// does not promise one.
+func TestACutOfTheReplayOfAnUnplayedOpeningBringsAThirdTellingAndNoFourth(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		call  unplayedOpeningCall
+		words string
+	}{
+		{"a call that listens first, a greeting", unplayedOpeningCall{noInput: -1}, "喂"},
+		{"a call that does not listen first, a greeting",
+			unplayedOpeningCall{isNotCallerFirst: true, noInput: -1}, "喂"},
+		{"words no transcript made known", unplayedOpeningCall{noInput: -1}, ""},
+		{"an acknowledgement", unplayedOpeningCall{noInput: -1}, "好"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := unplayedThenReplayed(t, tc.call)
+			if isFirst := !tc.call.isNotCallerFirst; r.session.cfg.IsCallerFirst != isFirst {
+				t.Fatalf("the call listens first: %v, want %v", r.session.cfg.IsCallerFirst, isFirst)
+			}
+
+			// Turn 2 is the replay, turn 3 the reply to the words that cut it.
+			r.cutByTheCallee(2, "u1")
+			r.callsAndHears("u1", tc.words, "fc_1", flow.ToolHangup, hangupArgs)
+			if out := r.toolAnswer("fc_1"); !strings.Contains(out, promisesTheOpening) {
+				t.Errorf("tool result = %s, want a refusal that says the opening is said again", out)
+			}
+			r.assertTold(2)
+			waitLong(t, "the reply to be muted", func() bool { return r.session.isMutedTurn(3) })
+			r.replyEnds()
+
+			// Turn 4 is the third telling: the callee greets over it too.
+			r.cutByTheCallee(4, "u2")
+			r.callsAndHears("u2", "喂", "fc_2", flow.ToolHangup, hangupArgs)
+			r.replyEnds()
+			out := r.toolAnswer("fc_2")
+			if !strings.Contains(out, asksTheQuestion) || strings.Contains(out, promisesTheOpening) {
+				t.Errorf("tool result = %s, want a refusal that promises no opening", out)
+			}
+			r.awaitHandled()
+			r.assertTold(2)
+			if node := r.runtime.Engine().NodeID(); node != "talk" || r.actions.isArmed() {
+				t.Errorf("the call ran a tool: in %q, armed %v", node, r.actions.isArmed())
+			}
+		})
+	}
+}
+
+// The replay of an unplayed opening is cut, and the third telling plays nothing:
+// the once of an opening that played nothing is used, so there is no fourth,
+// and one line says why.
+func TestAThirdTellingThatPlaysNothingIsNotSaidAgain(t *testing.T) {
+	r := unplayedThenReplayed(t, unplayedOpeningCall{noInput: -1})
+	r.cutByTheCallee(2, "u1")
+	r.callsAndHears("u1", "喂", "fc_1", flow.ToolHangup, hangupArgs)
+	r.assertTold(2)
+	r.replyEnds()
+
+	r.emptyResponse(true)
+	waitLong(t, "the replay's refusal", func() bool { return len(r.refusals()) > 0 })
+	r.awaitHandled()
+	r.assertTold(2)
+	if got := r.refusals(); !slices.Equal(got, []string{string(replayBudgetSpent)}) {
+		t.Errorf("refusals = %v, want one for the spent budget", got)
+	}
+}
+
+// Control: after the replay of an unplayed opening is cut, the third telling is
+// still judged on the terms of any replay.
+func TestTheThirdTellingIsNotSaidOnceTheCallMovedOnOrIsEnding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		moveOn func(r *unplayedOpeningRig)
+	}{
+		{"the flow left its entry phase", func(r *unplayedOpeningRig) {
+			r.runtime.Engine().Spec().InitialNode = "finish"
+		}},
+		{"an ending is armed", func(r *unplayedOpeningRig) {
+			r.actions.arm(r.t.Context(), func() {})
+		}},
+		{"an ending is under way", func(r *unplayedOpeningRig) {
+			r.actions.mu.Lock()
+			r.actions.isEndingLocked = true
+			r.actions.mu.Unlock()
+		}},
+		{"the call was recognised as a call assistant", func(r *unplayedOpeningRig) {
+			r.session.ct.mu.Lock()
+			r.session.ct.assistantHit = &assistantHit{}
+			r.session.ct.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := unplayedThenReplayed(t, unplayedOpeningCall{noInput: -1})
+			r.cutByTheCallee(2, "u1")
+			tc.moveOn(r)
+			r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: "u1", Text: "喂",
+				IsFinal: true}
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			r.awaitLine("the opening was cut, but the call has moved on; not said again")
+			r.awaitHandled()
+			r.assertTold(1)
+		})
+	}
+}
+
+// With global.isOfferInOpening the offer rule keeps its two replays for a cut
+// after the replay of an unplayed opening: a greeting over that replay takes
+// the first, a call that would record interest after a cut of the third telling
+// the second, and then the model is told to close the call.
+func TestAnUnplayedOpeningLeavesTheOfferRuleItsTwoReplays(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(seedCampaignFlowJSON(t, true), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["global"].(map[string]any)["isOfferInOpening"] = true
+	flowJSON, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		words    = "你们是做什么的"
+		interest = `{"intent":"HIGH","notes":"想了解优惠。"}`
+	)
+	r := unplayedThenReplayed(t, unplayedOpeningCall{noInput: -1, flowJSON: flowJSON})
+
+	r.cutByTheCallee(2, "u1")
+	r.callsAndHears("u1", "喂", "fc_1", flow.ToolRecordLead, interest)
+	r.assertTold(2)
+	r.replyEnds()
+
+	r.cutByTheCallee(4, "u2")
+	r.callsAndHears("u2", words, "fc_2", flow.ToolRecordLead, interest)
+	r.replyEnds()
+	if out := r.toolAnswer("fc_2"); !strings.Contains(out, promisesTheOpening) {
+		t.Errorf("tool result = %s, want a refusal that says the opening is said again", out)
+	}
+	r.assertTold(3)
+
+	r.cutByTheCallee(6, "u3")
+	r.callsAndHears("u3", words, "fc_3", flow.ToolRecordLead, interest)
+	r.replyEnds()
+	if out := r.toolAnswer("fc_3"); !strings.Contains(out, "开场白也不能再说一遍了") {
+		t.Errorf("tool result = %s, want the call to be closed: the opening is not said again", out)
+	}
+	r.awaitHandled()
+	r.assertTold(1 + maxOfferReplays)
+	if got := r.leads.intents(); len(got) != 0 {
+		t.Errorf("leads written = %v, want none", got)
 	}
 }

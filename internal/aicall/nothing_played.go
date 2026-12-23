@@ -100,7 +100,8 @@ const (
 	// The orchestrator's (openingReplayRefusal): the flow has left its entry
 	// phase, an ending is armed or under way, the call has been recognised as
 	// a call assistant playing the customer (#743), or the replay budget is
-	// spent.
+	// spent. REPLAY_SPENT also says that an opening that played nothing has
+	// used its once (SayUnplayedOpeningAgain).
 	replayLeftEntryPhase replayRefusal = "LEFT_ENTRY_PHASE"
 	replayEnding         replayRefusal = "ENDING"
 	replayAssistantShape replayRefusal = "ASSISTANT_SHAPE"
@@ -116,18 +117,21 @@ const (
 // that played nothing, one per refusal, with its reason.
 const unplayedOpeningRefused = "the opening played nothing, but it is not said again"
 
-// SayUnplayedOpeningAgain says the opening once more, on the call's one
-// replay of it, when its turn played nothing. The orchestrator has judged that
-// the flow is still in the entry phase, no ending is armed or under way and the
-// call no longer listens for the callee, and has answered the opening's own
-// calls (settleOpening). It reports why
-// the line is not on its way, empty when it is: the call has no opening
+// SayUnplayedOpeningAgain says the opening once more when its turn played
+// nothing. It stands in for a turn nobody heard, so it spends none of the
+// budget for a cut (openingReplays, #1016), as the replay of a dropped opening
+// does not (sayDroppedOpeningAgain): once per call, shared with that one. It
+// is not said when the budget for a cut has been drawn on. The orchestrator
+// has judged that the flow is still in the entry phase, no ending is armed or
+// under way and the call no longer listens for the callee, and has answered
+// the opening's own calls (settleOpening). It reports why the line is not on
+// its way, empty when it is: the call has no opening
 // (NO_OPENING) or is over (CALL_ENDED), still listens (LISTENING: nothing is
 // asked of the model then; the orchestrator owes the line until it stops), an
 // ending is armed (ENDING), or the opening has already been said again on any
-// path (REPLAY_SPENT: the replay budget, the dropped-opening replay's once, a
-// replay waiting for the model's reply to a cut or for its turn). The caller
-// logs the refusal. It does not mark the opening heard: that takes the audio
+// path (REPLAY_SPENT: a cut's replay, the once of this and the
+// dropped-opening replay, a replay waiting for the model's reply to a cut or
+// for its turn). The caller logs the refusal. It does not mark the opening heard: that takes the audio
 // playing.
 func (s *Session) SayUnplayedOpeningAgain(turn int) replayRefusal {
 	text := s.cfg.Session.OpeningText
@@ -146,8 +150,8 @@ func (s *Session) SayUnplayedOpeningAgain(turn int) replayRefusal {
 		s.mu.Unlock()
 		return replayBudgetSpent
 	}
-	s.openingReplays++
 	s.talk.isOpeningResaid = true
+	s.isUnplayedResaid = true
 	s.mu.Unlock()
 	s.clearOpeningOwed()
 	s.log.Info("the opening played nothing; saying it again", "turn", turn)
@@ -189,8 +193,8 @@ const unplayedOpeningOwedLine = "the opening played nothing; it is owed until th
 // answers to its own calls first, then its replay. The replay of #798
 // (isUnplayed) is said once more only while the flow is still in its entry
 // phase, no ending is armed or under way, the call has not been recognised as
-// a call assistant, and the opening has not been said again (the session's
-// budget, Session.SayUnplayedOpeningAgain); the replay of a dropped turn
+// a call assistant, and the opening has not been said again
+// (Session.SayUnplayedOpeningAgain); the replay of a dropped turn
 // (isDropped) on the session's own terms (Session.sayDroppedOpeningAgain). A
 // replay that plays nothing too is not said again: the dead-air watch takes
 // over.

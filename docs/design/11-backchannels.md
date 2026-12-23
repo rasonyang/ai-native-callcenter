@@ -250,6 +250,10 @@ happened, so the damage is limited afterwards.
   created is taken for that reply. The replay's own turn is recognised as
   opening, so a greeting that cuts the replay is refused a moving tool but gets
   no third telling.
+- The once above is the budget for a cut. The replay of an opening that played
+  nothing, or was dropped as tool talk, stands in for a turn nobody heard and
+  spends none of it (design 02 section 6, #798, #1016): a greeting that cuts
+  such a replay gets the opening said again.
 - No replay when the flow has left the entry phase, when an ending is armed or
   under way, or when the words were words (an acknowledgement, and words no
   transcript makes known, are replayed too: #610, below). An opening cut before
@@ -281,8 +285,8 @@ a greeting is (`cutVerdictWordsUnknown`):
   and the opening is said again through `Session.SayOpeningAgain` under its
   rules. A blank final asks for it as a greeting's final does; a wait that runs
   out asks for it once the refusal is answered.
-- Only while the opening can still be said again: not yet said again this call,
-  the flow in its entry phase, no ending armed or under way. Otherwise the tool
+- Only while the opening can still be said again: not yet said again for a cut
+  this call, the flow in its entry phase, no ending armed or under way. Otherwise the tool
   runs as it always did. Once the opening has been said again, or while an
   ending is armed, the session judges the cut as before (a blank final is
   `content`, a wait that runs out settles nothing), as on any other turn; the
@@ -510,7 +514,7 @@ nothing is asked for (a turn taken for it that made a bare tool call or said
 other words is not on its way, so a refused request or one such a turn took
 leaves the second replay and the closing text to come); otherwise the opening is said again on the
 once-per-call budget of this section, or a second time when that is spent
-(two per call in all, counting every path's replay); after that, or once the
+(two per call in all, counting the replay of every cut; one for an opening nobody heard is extra, #1016); after that, or once the
 call has left its entry phase, the model is told to stop calling the tool and
 close the call politely, and the call ends by the flow's ordinary endings
 with no lead. Every other path keeps the budget of one. A flow without the
