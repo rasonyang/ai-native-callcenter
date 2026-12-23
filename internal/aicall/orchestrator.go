@@ -2638,7 +2638,7 @@ func (o *Orchestrator) refusesOnCut(event Event, session *Session, runtime *flow
 // the call is still in its entry phase, no ending is armed or under way, the
 // call has not been recognised as a call assistant playing the customer (#743:
 // there is no customer to say it to, whether or not its ending has begun), and
-// the opening has not been said again this call.
+// the opening has not been said again for a cut this call.
 func (o *Orchestrator) canSayOpeningAgain(session *Session, runtime *flow.Runtime, actions *callActions) bool {
 	return o.canSayOpeningAgainWithin(session, runtime, actions, 1)
 }
@@ -2662,7 +2662,7 @@ func (o *Orchestrator) openingReplayRefusal(session *Session, runtime *flow.Runt
 		return replayEnding
 	case session.isAssistantRecognised():
 		return replayAssistantShape
-	case session.openingReplayCount() >= budget:
+	case session.cutReplayCount() >= budget:
 		return replayBudgetSpent
 	}
 	return replayNotRefused

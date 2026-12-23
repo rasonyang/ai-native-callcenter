@@ -370,8 +370,8 @@ type toolTalkGate struct {
 	// isLastEndAbandoned says the previous turn ended because the provider's
 	// watchdog gave it up: its transcript may still be arriving.
 	isLastEndAbandoned bool
-	// isOpeningResaid says a dropped opening has been said again: once per
-	// call.
+	// isOpeningResaid says an opening nobody heard, dropped or played nothing
+	// (SayUnplayedOpeningAgain), has been said again: once per call.
 	isOpeningResaid bool
 }
 
@@ -843,9 +843,9 @@ func (s *Session) reportToolTalk(r toolTalkSettled) {
 // sayDroppedOpeningAgain says the opening line again when the turn the gate
 // dropped (turn) was the opening or its replay: the caller has heard none of
 // it, and nothing else would say it. A first opening dropped unheard was never
-// cut, so nothing owes it; a replay spent the owed opening, and its share of
-// the replay budget (openingReplays), when it was asked for. This line is said
-// outside that budget and spends none of it: it stands in for a turn nobody
+// cut, so nothing owes it; a cut's replay spent the owed opening, and its share
+// of the replay budget (openingReplays), when it was asked for. This line is
+// said outside that budget and spends none of it: it stands in for a turn nobody
 // heard. Once per call, and not over an armed ending or a closed call. The
 // caller has judged the turn (endResponse): a dropped turn that made a tool
 // call that ran is answered by the tool's result instead, and is not said

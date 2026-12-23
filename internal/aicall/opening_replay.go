@@ -94,7 +94,8 @@ const maxOfferReplays = 2
 // cut it and that no transcript made known (#610). It is for the
 // orchestrator, which has judged that the flow is still in the entry phase and
 // no ending is under way. It reports whether the line is on its way: false
-// when the call has no opening or has already said it again (once per call).
+// when the call has no opening or has already said it again for a cut (once
+// per call).
 //
 // Like any line it pre-empts and never queues. The model's reply to the cut is
 // muted when it has started, so the caller does not hear it; one
@@ -105,7 +106,9 @@ func (s *Session) SayOpeningAgain(cut *openCut) bool { return s.SayOpeningAgainW
 // SayOpeningAgainWithin is SayOpeningAgain on a budget of replays per call:
 // one on every path but the lead guard's offer rule, which has
 // maxOfferReplays (#715). It reports false once the call has said the opening
-// again that many times, counting every path's replays.
+// again that many times, counting the replays of every path but the two that
+// stand in for a turn nobody heard (SayUnplayedOpeningAgain,
+// sayDroppedOpeningAgain).
 func (s *Session) SayOpeningAgainWithin(cut *openCut, budget int) bool {
 	text := s.cfg.Session.OpeningText
 	s.mu.Lock()
@@ -152,17 +155,28 @@ func (s *Session) SayOpeningAgainWithin(cut *openCut, budget int) bool {
 	return true
 }
 
-// isOpeningSaidAgain reports whether the opening has been asked for again
-// (once per call).
+// isOpeningSaidAgain reports whether the opening has been asked for again on
+// the budget for a cut.
 func (s *Session) isOpeningSaidAgain() bool {
-	return s.openingReplayCount() > 0
+	return s.cutReplayCount() > 0
 }
 
-// openingReplayCount is how many times the opening has been asked for again,
-// on every path.
+// cutReplayCount is how many replays of the opening have drawn on the budget
+// for a cut.
+func (s *Session) cutReplayCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openingReplays
+}
+
+// openingReplayCount is cutReplayCount and the replay of an opening that played
+// nothing (SayUnplayedOpeningAgain).
 func (s *Session) openingReplayCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isUnplayedResaid {
+		return s.openingReplays + 1
+	}
 	return s.openingReplays
 }
 
@@ -199,9 +213,9 @@ func (s *Session) isOpeningOnItsWay() bool {
 }
 
 // isOpeningReplayable reports whether, as far as the session can tell, the
-// opening could still be said again: it has not been, and no ending is armed
-// (Config.IsEndingArmed). The flow's phase and an ending decided otherwise are
-// the orchestrator's to judge (canSayOpeningAgain). Called with no lock held:
+// opening could still be said again after a cut: it has not been, and no
+// ending is armed (Config.IsEndingArmed). The flow's phase and an ending
+// decided otherwise are the orchestrator's to judge (canSayOpeningAgain). Called with no lock held:
 // the ending's own lock is taken before the session's elsewhere.
 func (s *Session) isOpeningReplayable() bool {
 	if s.isOpeningSaidAgain() {
