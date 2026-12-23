@@ -1393,7 +1393,7 @@ func TestRosterResolvesAvailability(t *testing.T) {
 	if _, err := svc.Ready(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	svc.SetOnCall(ctx, agentID, true, uuid.Must(uuid.NewV7()))
+	svc.SetOnCall(ctx, agentID, true, uuid.Must(uuid.NewV7()), "leg")
 
 	rows, err := svc.Roster(ctx)
 	if err != nil {

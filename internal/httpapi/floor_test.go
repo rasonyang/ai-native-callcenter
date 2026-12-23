@@ -203,7 +203,7 @@ func (*floorDesk) AgentByCallcenterName(context.Context, string) (uuid.UUID, boo
 	return uuid.Nil, false
 }
 func (*floorDesk) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
-func (*floorDesk) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (*floorDesk) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (*floorDesk) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 
 // floorDialer records the phones agent calls are placed from.

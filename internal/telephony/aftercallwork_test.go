@@ -55,7 +55,7 @@ func (p *presenceCalls) AgentByCallcenterName(ctx context.Context, name string) 
 // The switch's own name for the agent behind agentExtension.
 const agentCallcenterName = "agent-1001"
 
-func (p *presenceCalls) SetOnCall(_ context.Context, agentID uuid.UUID, onCall bool, _ uuid.UUID) {
+func (p *presenceCalls) SetOnCall(_ context.Context, agentID uuid.UUID, onCall bool, _ uuid.UUID, _ string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if onCall {

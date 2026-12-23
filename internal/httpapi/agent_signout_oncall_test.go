@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -55,6 +56,7 @@ type signOutFloor struct {
 	*fixture
 	agentSvc    *agents.Service
 	coord       *telephony.Coordinator
+	registry    *telephony.Registry
 	stream      *streamRecorder
 	monitoring  *monitorRecorder
 	wei, maria  seeded
@@ -103,6 +105,7 @@ func newSignOutFloor(t *testing.T) *signOutFloor {
 	registry := telephony.NewRegistry(out.stream)
 	t.Cleanup(registry.Shutdown)
 	out.coord = telephony.NewCoordinator(registry, nil, out.agentSvc, out.stream)
+	out.registry = registry
 
 	out.wei = out.seedAgent("wei", 1001)
 	out.maria = out.seedAgent("maria", 1002)
@@ -233,6 +236,62 @@ func (f *signOutFloor) published(typ events.Type) int {
 	return n
 }
 
+// secondLeg is Maria dialling Wei's extension while Wei is on a call. The
+// dialplan bridges to the phone, busy or not.
+type secondLeg struct {
+	// the channel ringing Wei's phone
+	channel string
+	// end is that leg ending with the cause, and then Maria's own.
+	end func(cause string)
+}
+
+func (f *signOutFloor) mariaDialsWei() secondLeg {
+	f.t.Helper()
+	from, to := "maria-"+uuid.NewString(), "second-"+uuid.NewString()
+	own := map[string]string{"variable_aicc_extension": mariaExt, "Caller-Context": "aicc"}
+	offered := map[string]string{
+		"variable_dialed_user": weiExt, "variable_aicc_parent_channel": from,
+		"variable_aicc_call_type": "INTERNAL", "Caller-Context": "aicc",
+	}
+	f.channel("CHANNEL_CREATE", from, "inbound", own)
+	f.channel("CHANNEL_CREATE", to, "outbound", offered)
+	return secondLeg{channel: to, end: func(cause string) {
+		ended := maps.Clone(offered)
+		ended["Hangup-Cause"] = cause
+		f.channel("CHANNEL_HANGUP_COMPLETE", to, "outbound", ended)
+		f.channel("CHANNEL_HANGUP_COMPLETE", from, "inbound", own)
+	}}
+}
+
+// callOf is the call a channel is on.
+func (f *signOutFloor) callOf(channel string) uuid.UUID {
+	f.t.Helper()
+	id, ok := f.registry.CallForChannel(channel)
+	if !ok {
+		f.t.Fatalf("channel %s is on no call", channel)
+	}
+	return id
+}
+
+// requireCurrentCall reads the call the roster hands a supervisor for an agent.
+func (f *signOutFloor) requireCurrentCall(who seeded, want uuid.UUID) {
+	f.t.Helper()
+	rows, err := f.agentSvc.Roster(context.Background())
+	if err != nil {
+		f.t.Fatalf("Roster(): %v", err)
+	}
+	for _, row := range rows {
+		if row.AgentID != who.agentID {
+			continue
+		}
+		if row.CurrentCallID == nil || *row.CurrentCallID != want {
+			f.t.Errorf("%s: current call = %v, want %s", who.name, row.CurrentCallID, want)
+		}
+		return
+	}
+	f.t.Errorf("%s is not on the roster", who.name)
+}
+
 // requireRefused asks both sign-outs, the first with a session and with a key,
 // and finds nothing changed.
 func (f *signOutFloor) requireRefused(who seeded, key string) {
@@ -333,6 +392,64 @@ func TestAnAgentCannotSignOutDuringACall(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The agent stays on a call until their last leg ends.
+func TestAnAgentStaysOnACallUntilTheirLastLegEnds(t *testing.T) {
+	t.Parallel()
+	t.Run("a second leg refused as busy", func(t *testing.T) {
+		t.Parallel()
+		f := newSignOutFloor(t)
+		_, key := f.issueKey(f.admin, "agent:act", "agent:read")
+		first := f.queueCall(true)
+		f.mariaDialsWei().end("USER_BUSY")
+
+		f.requireRefused(f.wei, key)
+		f.requireCurrentCall(f.wei, first.id)
+
+		first.hangUp()
+		f.requireBothSignOuts(f.wei)
+		f.requireBothSignOuts(f.maria)
+	})
+	t.Run("the first leg ending while the second is still up", func(t *testing.T) {
+		t.Parallel()
+		f := newSignOutFloor(t)
+		_, key := f.issueKey(f.admin, "agent:act", "agent:read")
+		first := f.queueCall(true)
+		second := f.mariaDialsWei()
+		secondID := f.callOf(second.channel)
+		f.requireCurrentCall(f.wei, first.id)
+		first.hangUp()
+
+		f.requireRefused(f.wei, key)
+		f.requireCurrentCall(f.wei, secondID)
+
+		second.end("NORMAL_CLEARING")
+		f.requireBothSignOuts(f.wei)
+		f.requireBothSignOuts(f.maria)
+	})
+}
+
+// A control: a leg that two bridged calls move from one to the other ends under
+// a call id it did not start with, and the agent is off the call all the same.
+func TestALegMovedToAnotherCallEndsTheAgentsCall(t *testing.T) {
+	t.Parallel()
+	f := newSignOutFloor(t)
+	leg, far := "own-"+uuid.NewString(), "far-"+uuid.NewString()
+	own := map[string]string{"variable_aicc_extension": weiExt, "Caller-Context": "aicc"}
+	f.channel("CHANNEL_CREATE", leg, "inbound", own)
+	before := f.callOf(leg)
+
+	minted := uuid.Must(uuid.NewV7())
+	f.channel("CHANNEL_CREATE", far, "outbound", map[string]string{"variable_aicc_call_id": minted.String()})
+	f.channel("CHANNEL_BRIDGE", leg, "inbound", map[string]string{
+		"variable_aicc_extension": weiExt, "Caller-Context": "aicc", "Other-Leg-Unique-ID": far})
+	if after := f.callOf(leg); after == before || after != minted {
+		t.Fatalf("the leg is on %s after the bridge, was %s: want it moved to %s", after, before, minted)
+	}
+
+	f.channel("CHANNEL_HANGUP_COMPLETE", leg, "inbound", own)
+	f.requireBothSignOuts(f.wei)
 }
 
 // A control: the three ways out that stay open during a call pass on main too.

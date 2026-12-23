@@ -213,9 +213,10 @@ type Service struct {
 	configMu sync.Mutex
 
 	mu sync.Mutex
-	// onCall holds the agents whose leg this instance carries, with the call.
-	// It is a fact about a call, and a call belongs to one instance.
-	onCall map[uuid.UUID]uuid.UUID
+	// onCall holds the agents whose legs this instance carries, oldest first,
+	// and no agent without one. It is a fact about a call, and a call belongs
+	// to one instance.
+	onCall map[uuid.UUID][]callLeg
 	// transitioning holds the agents whose sign-in, delete or configuration
 	// write is in flight in this process.
 	transitioning map[uuid.UUID]struct{}
@@ -287,7 +288,7 @@ func NewService(store Store, switchCtl SwitchControl, pub Publisher) *Service {
 		store:           store,
 		switchCtl:       switchCtl,
 		pub:             pub,
-		onCall:          make(map[uuid.UUID]uuid.UUID),
+		onCall:          make(map[uuid.UUID][]callLeg),
 		transitioning:   make(map[uuid.UUID]struct{}),
 		announced:       make(map[string]Device),
 		lastAtExtension: make(map[string]uuid.UUID),
@@ -641,25 +642,50 @@ func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence
 	return p, err
 }
 
-// SetOnCall records that an agent is on a call, which outranks their presence
-// when the roster is read, and which call it is, which is what the roster
-// hands a supervisor who wants to listen in. This instance carries the call,
-// and only its answers say so; the others are told no more than to refuse the
-// agent's own sign-out.
-func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID) {
-	s.mu.Lock()
-	_, wasOnCall := s.onCall[agentID]
-	if wasOnCall == onCall {
-		s.mu.Unlock()
-		return
+// callLeg is one of an agent's channels and the call it was on when it began.
+type callLeg struct {
+	channelID string
+	callID    uuid.UUID
+}
+
+// currentCall is the call of the oldest leg, or nil when there is none: a
+// second call ringing a busy phone is not the conversation.
+func currentCall(legs []callLeg) uuid.UUID {
+	if len(legs) == 0 {
+		return uuid.Nil
 	}
-	if onCall {
-		s.onCall[agentID] = callID
+	return legs[0].callID
+}
+
+// SetOnCall records that one of an agent's legs began or ended. The agent is on
+// a call, which outranks their presence when the roster is read, until the last
+// of their legs ends: a busy phone is still rung, and that leg ends while the
+// conversation goes on. The call the roster hands a supervisor who wants to
+// listen in is the oldest leg's. This instance carries the calls, and only its
+// answers say so; the others are told no more than to refuse the agent's own
+// sign-out.
+func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID, channelID string) {
+	s.mu.Lock()
+	legs := s.onCall[agentID]
+	wasOnCall, was := len(legs) > 0, currentCall(legs)
+	i := slices.IndexFunc(legs, func(l callLeg) bool { return l.channelID == channelID })
+	switch {
+	case onCall && i < 0:
+		legs = append(legs, callLeg{channelID: channelID, callID: callID})
+	case !onCall && i >= 0:
+		legs = slices.Delete(legs, i, i+1)
+	}
+	isOnCall, now := len(legs) > 0, currentCall(legs)
+	if isOnCall {
+		s.onCall[agentID] = legs
 	} else {
 		delete(s.onCall, agentID)
 	}
 	s.mu.Unlock()
-	s.storeCall(ctx, agentID, onCall)
+	if isOnCall == wasOnCall && now == was {
+		return
+	}
+	s.storeCall(ctx, agentID, isOnCall)
 
 	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
 	defer cancel()
@@ -1045,9 +1071,9 @@ func (s *Service) Presence(ctx context.Context, agentID uuid.UUID) (Presence, er
 func (s *Service) withCall(agentID uuid.UUID, p Presence) Presence {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	callID, onCall := s.onCall[agentID]
-	p.IsOnCall, p.CurrentCallID = onCall, nil
-	if callID != uuid.Nil {
+	legs := s.onCall[agentID]
+	p.IsOnCall, p.CurrentCallID = len(legs) > 0, nil
+	if callID := currentCall(legs); callID != uuid.Nil {
 		p.CurrentCallID = &callID
 	}
 	return p

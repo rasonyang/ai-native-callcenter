@@ -120,7 +120,7 @@ func TestAnInstanceThatCameBackClearsTheCallsItNoLongerHolds(t *testing.T) {
 	if _, err := f.one.svc.Login(ctx, ben); err != nil {
 		t.Fatal(err)
 	}
-	f.one.svc.SetOnCall(ctx, ben, true, uuid.Must(uuid.NewV7()))
+	f.one.svc.SetOnCall(ctx, ben, true, uuid.Must(uuid.NewV7()), "ben")
 
 	// A reconcile of an instance that still holds the call keeps it.
 	f.two.svc.ClearEndedCalls(ctx)
@@ -138,14 +138,72 @@ func TestACallThatEndsLateLeavesTheOtherInstancesCall(t *testing.T) {
 	f, id := onCallFloor(t)
 	ctx := t.Context()
 	old, next := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	f.two.svc.SetOnCall(ctx, id, true, old)
-	f.one.svc.SetOnCall(ctx, id, true, next)
-	f.two.svc.SetOnCall(ctx, id, false, old)
+	f.two.svc.SetOnCall(ctx, id, true, old, "old")
+	f.one.svc.SetOnCall(ctx, id, true, next, "next")
+	f.two.svc.SetOnCall(ctx, id, false, old, "old")
 
 	if got := f.storedCall(t, id); got != "one" {
 		t.Errorf("stored call = %q, want instance one's", got)
 	}
 	requireSignOut(t, f.two, id, agents.ErrOnCall)
+}
+
+// The agent stays on a call until their last leg ends, in the stored call as in
+// memory: a busy phone is still rung, and that leg ends at once.
+func TestASecondLegDoesNotEndTheCallTheOtherInstanceCarries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// which of the two legs ends first, with what, and which is left
+		first, cause, last string
+		// the availability changes the first ending announces: the roster
+		// names another call only when the oldest leg went
+		announced int
+	}{
+		{"a second leg refused as busy", "second", "USER_BUSY", "agent", 0},
+		{"the first leg ending while the second is still up", "agent", "NORMAL_CLEARING", "second", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, id := onCallFloor(t)
+			c := newCall(t, f.two)
+			c.offer(t, "1001")
+			c.channel(t, "CHANNEL_CREATE", "second", "outbound", map[string]string{"variable_dialed_user": "1001"})
+			before := f.two.pub.countOf(events.TypeAgentAvailability)
+
+			c.channel(t, "CHANNEL_HANGUP_COMPLETE", tc.first, "outbound", map[string]string{"Hangup-Cause": tc.cause})
+			if got := f.storedCall(t, id); got != "two" {
+				t.Errorf("stored call with a leg still up = %q, want instance two's", got)
+			}
+			requireSignOut(t, f.one, id, agents.ErrOnCall)
+			requireSignOut(t, f.two, id, agents.ErrOnCall)
+			if got := f.two.pub.countOf(events.TypeAgentAvailability) - before; got != tc.announced {
+				t.Errorf("AGENT_AVAILABILITY published %d times, want %d", got, tc.announced)
+			}
+
+			c.channel(t, "CHANNEL_HANGUP_COMPLETE", tc.last, "outbound", nil)
+			if got := f.storedCall(t, id); got != "" {
+				t.Errorf("stored call after the last leg = %q, want none", got)
+			}
+			requireSignOut(t, f.one, id, nil)
+		})
+	}
+}
+
+// A leg is counted by its channel: one reported twice still ends once.
+func TestALegReportedTwiceEndsOnce(t *testing.T) {
+	t.Parallel()
+	f, id := onCallFloor(t)
+	ctx := t.Context()
+	callID := uuid.Must(uuid.NewV7())
+	f.two.svc.SetOnCall(ctx, id, true, callID, "leg")
+	f.two.svc.SetOnCall(ctx, id, true, callID, "leg")
+	f.two.svc.SetOnCall(ctx, id, false, callID, "leg")
+
+	if got := f.storedCall(t, id); got != "" {
+		t.Errorf("stored call = %q, want none", got)
+	}
+	requireSignOut(t, f.one, id, nil)
 }
 
 func TestAChangeThatIsNotASignOutLeavesTheStoredCall(t *testing.T) {
@@ -191,7 +249,7 @@ func TestACallThatBeginsBeforeTheSignOutsTransactionRefusesIt(t *testing.T) {
 			return
 		}
 		once = true
-		f.two.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()))
+		f.two.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()), "leg")
 	}}, f.one.sw, f.one.pub)
 	svc.InstanceID = "one"
 
@@ -211,7 +269,7 @@ func TestASignedOutAgentWithACallElsewhereIsNotLoggedIn(t *testing.T) {
 	if _, err := f.one.svc.Logout(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	f.two.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()))
+	f.two.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()), "leg")
 	requireSignOut(t, f.one, id, agents.ErrNotLoggedIn)
 	requireSignOut(t, f.two, id, agents.ErrNotLoggedIn)
 }
@@ -220,7 +278,7 @@ func TestAnInstanceWithNoIDStoresNoCall(t *testing.T) {
 	t.Parallel()
 	f, id := onCallFloor(t)
 	f.one.svc.InstanceID = ""
-	f.one.svc.SetOnCall(t.Context(), id, true, uuid.Must(uuid.NewV7()))
+	f.one.svc.SetOnCall(t.Context(), id, true, uuid.Must(uuid.NewV7()), "leg")
 	if got := f.storedCall(t, id); got != "" {
 		t.Errorf("stored call = %q, want none", got)
 	}
@@ -237,7 +295,7 @@ func TestALegIsConsumedWhileTheStoredCallCannotBeWritten(t *testing.T) {
 	if _, err := f.one.svc.Login(ctx, ben); err != nil {
 		t.Fatal(err)
 	}
-	f.one.svc.SetOnCall(ctx, ben, true, uuid.Must(uuid.NewV7()))
+	f.one.svc.SetOnCall(ctx, ben, true, uuid.Must(uuid.NewV7()), "ben")
 
 	tx, err := f.db.Begin(ctx)
 	if err != nil {
@@ -250,8 +308,8 @@ func TestALegIsConsumedWhileTheStoredCallCannotBeWritten(t *testing.T) {
 	consumed := make(chan struct{})
 	go func() {
 		defer close(consumed)
-		f.one.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()))
-		f.one.svc.SetOnCall(ctx, ben, false, uuid.Must(uuid.NewV7()))
+		f.one.svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()), "leg")
+		f.one.svc.SetOnCall(ctx, ben, false, uuid.Must(uuid.NewV7()), "ben")
 	}()
 	select {
 	case <-consumed:
@@ -298,7 +356,7 @@ func TestACallThatBeginsDuringAReconcileIsKept(t *testing.T) {
 	}
 	go func() {
 		defer close(begun)
-		svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()))
+		svc.SetOnCall(ctx, id, true, uuid.Must(uuid.NewV7()), "leg")
 	}()
 	// The leg's write either waits for the clear or is done before it.
 	select {

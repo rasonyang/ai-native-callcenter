@@ -33,8 +33,8 @@ func (l contractAgentLookup) AgentAtExtension(_ context.Context, ext string) (uu
 func (l contractAgentLookup) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
-func (l contractAgentLookup) BenchForNoAnswer(context.Context, uuid.UUID)           {}
-func (l contractAgentLookup) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID) {}
+func (l contractAgentLookup) BenchForNoAnswer(context.Context, uuid.UUID)                   {}
+func (l contractAgentLookup) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string) {}
 func (l contractAgentLookup) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {
 }
 

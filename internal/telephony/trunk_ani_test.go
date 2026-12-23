@@ -26,7 +26,7 @@ func (d signedInDirectory) AgentAtExtension(_ context.Context, ext string) (uuid
 func (signedInDirectory) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
-func (signedInDirectory) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (signedInDirectory) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (signedInDirectory) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (signedInDirectory) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 

@@ -26,7 +26,7 @@ func (noAgents) AgentAtExtension(context.Context, string) (uuid.UUID, bool) { re
 func (noAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
-func (noAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (noAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (noAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (noAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 
@@ -237,10 +237,10 @@ func (twoAgents) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, boo
 func (twoAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
-func (twoAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (twoAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (twoAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (twoAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
-func (oneAgent) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)                {}
+func (oneAgent) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)        {}
 func (oneAgent) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID)  {}
 func (oneAgent) BenchForNoAnswer(context.Context, uuid.UUID)                          {}
 
