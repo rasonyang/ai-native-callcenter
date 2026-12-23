@@ -75,20 +75,41 @@ func TestMigrateLeavesADatabaseANewerBinaryMigratedAlone(t *testing.T) {
 	}
 }
 
+// searchPathLayout describes a database where goose_db_version is installed in
+// one schema and later reached further down the search_path.
+type searchPathLayout struct {
+	name                string
+	before, after       string // run before the first Migrate and after it
+	installPath, atPath string // search_path of each; empty is the default
+}
+
+var searchPathLayouts = []searchPathLayout{
+	{name: "a schema named after the role", after: `CREATE SCHEMA AUTHORIZATION CURRENT_USER`},
+	{name: "another schema put first", after: `CREATE SCHEMA x`, atPath: `x,public`},
+	{name: "a later schema that needs quoting", before: `CREATE SCHEMA "Aicc-Prod"`,
+		after: `CREATE SCHEMA x`, installPath: `"Aicc-Prod"`, atPath: `x,"Aicc-Prod"`},
+}
+
+func dsnWithSearchPath(t *testing.T, dsn, searchPath string) string {
+	t.Helper()
+	if searchPath == "" {
+		return dsn
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", searchPath)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // The version table is read unqualified, wherever the search_path finds it. A
 // migration has to look for it the same way: one that looked in the first
 // schema only would create a second table there and replay from the start.
 func TestMigrateFindsTheVersionTableAnywhereOnTheSearchPath(t *testing.T) {
-	for _, c := range []struct {
-		name                string
-		before, after       string // run before the first Migrate and after it
-		installPath, atPath string // search_path of each; empty is the default
-	}{
-		{name: "a schema named after the role", after: `CREATE SCHEMA AUTHORIZATION CURRENT_USER`},
-		{name: "another schema put first", after: `CREATE SCHEMA x`, atPath: `x,public`},
-		{name: "a later schema that needs quoting", before: `CREATE SCHEMA "Aicc-Prod"`,
-			after: `CREATE SCHEMA x`, installPath: `"Aicc-Prod"`, atPath: `x,"Aicc-Prod"`},
-	} {
+	for _, c := range searchPathLayouts {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
 			dsn := scratchDB(t)
@@ -99,16 +120,7 @@ func TestMigrateFindsTheVersionTableAnywhereOnTheSearchPath(t *testing.T) {
 				}
 			}
 			migrate := func(searchPath string) {
-				u, err := url.Parse(dsn)
-				if err != nil {
-					t.Fatalf("parse dsn: %v", err)
-				}
-				if searchPath != "" {
-					q := u.Query()
-					q.Set("search_path", searchPath)
-					u.RawQuery = q.Encode()
-				}
-				if err := lockStore(t, u.String()).Migrate(ctx, nil, nil); err != nil {
+				if err := lockStore(t, dsnWithSearchPath(t, dsn, searchPath)).Migrate(ctx, nil, nil); err != nil {
 					t.Fatalf("migrate with search_path %q: %v", searchPath, err)
 				}
 			}

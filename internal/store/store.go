@@ -255,8 +255,9 @@ type MigrationState struct {
 // Provider's GetVersions and HasPending are not safe on their own for the
 // second case: both create goose_db_version when it is missing (v3.27.3,
 // Provider.initialize → ensureVersionTable). So the table's existence is
-// asked first, through goose's own query, and the Provider is only consulted
-// once there is a table for it to read — at which point it writes nothing.
+// asked first through searchPathStore, and the Provider is built with the same
+// store and consulted only once there is a table for it to read — at which
+// point it writes nothing.
 func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	migrations, err := fs.Sub(migrationFS, "migrations")
 	if err != nil {
@@ -265,7 +266,13 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	db := stdlib.OpenDBFromPool(s.Pool)
 	defer db.Close()
 
-	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations,
+	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
+	if err != nil {
+		return MigrationState{}, fmt.Errorf("version store: %w", err)
+	}
+	versionStore := searchPathStore{versions}
+	p, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(versionStore),
 		goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return MigrationState{}, fmt.Errorf("read migrations: %w", err)
@@ -273,15 +280,7 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	sources := p.ListSources()
 	state := MigrationState{LatestVersion: sources[len(sources)-1].Version}
 
-	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
-	if err != nil {
-		return MigrationState{}, fmt.Errorf("version store: %w", err)
-	}
-	lookup, ok := versions.(database.StoreExtender)
-	if !ok {
-		return MigrationState{}, errors.New("version store cannot look for its own table")
-	}
-	exists, err := lookup.TableExists(ctx, db)
+	exists, err := versionStore.TableExists(ctx, db)
 	if err != nil {
 		return MigrationState{}, fmt.Errorf("look for the version table: %w", err)
 	}
