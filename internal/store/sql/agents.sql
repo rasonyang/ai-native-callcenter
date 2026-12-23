@@ -58,7 +58,7 @@ ORDER BY u.display_name;
 -- bound one when they are signed out.
 -- name: GetAgentPresence :one
 SELECT s.state, s.reason, s.extension_number, s.entered_at,
-       s.wrap_up_call_id, s.last_wrap_up_call_id,
+       s.wrap_up_call_id, s.last_wrap_up_call_id, s.on_call_instance_id,
        e.number AS bound_extension_number,
        COALESCE(d.is_registered, false) AS is_registered,
        COALESCE(d.is_in_service, false) AS is_in_service
@@ -84,12 +84,31 @@ SELECT 1 FROM agent_states WHERE agent_id = $1 FOR UPDATE;
 -- name: LockExtension :exec
 SELECT 1 FROM extensions WHERE number = $1 FOR NO KEY UPDATE;
 
+-- A sign-out forgets the call with the session, whoever carries it. No other
+-- change touches it.
 -- name: UpdateAgentState :one
 UPDATE agent_states
 SET state = $2, reason = $3, extension_number = $4, entered_at = $5,
-    wrap_up_call_id = $6, last_wrap_up_call_id = $7
+    wrap_up_call_id = $6, last_wrap_up_call_id = $7,
+    on_call_instance_id = CASE WHEN $2::varchar = 'LOGGED_OUT' THEN NULL ELSE on_call_instance_id END
 WHERE agent_id = $1
 RETURNING *;
+
+-- Which instance carries the agent's call, for the others to refuse the agent's
+-- sign-out by.
+-- name: SetAgentCallInstance :exec
+UPDATE agent_states SET on_call_instance_id = sqlc.arg(instance_id)::text WHERE agent_id = sqlc.arg(agent_id);
+
+-- A call that ended. Another instance's newer call is left alone.
+-- name: ClearAgentCallInstance :exec
+UPDATE agent_states SET on_call_instance_id = NULL
+WHERE agent_id = sqlc.arg(agent_id) AND on_call_instance_id = sqlc.arg(instance_id)::text;
+
+-- The calls an instance stored and no longer carries.
+-- name: ClearAgentCallsExcept :exec
+UPDATE agent_states SET on_call_instance_id = NULL
+WHERE on_call_instance_id = sqlc.arg(instance_id)::text
+  AND agent_id <> ALL (sqlc.arg(on_call)::uuid[]);
 
 -- Who is signed in at an extension.
 -- name: GetAgentSignedInAt :one
