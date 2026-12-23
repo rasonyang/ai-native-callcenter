@@ -25,16 +25,25 @@ import (
 // page reads its calls. Real routing tree, real database, real Coordinator.
 // Needs AICC_TEST_DATABASE_URL.
 
-// floorSwitch answers uuid_exists: every channel is up but those dropped.
+// floorSwitch answers uuid_exists: every channel is up but those dropped. It
+// lists its channels only once a test has said which they are (list).
 type floorSwitch struct {
-	mu    sync.Mutex
-	gone  map[string]bool
-	err   error
-	held  chan struct{}
-	asked []string
+	mu      sync.Mutex
+	gone    map[string]bool
+	err     error
+	held    chan struct{}
+	asked   []string
+	listing string
 }
 
 func (s *floorSwitch) API(cmd string) (string, error) {
+	if cmd == "show channels as json" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.listing != "" {
+			return s.listing, nil
+		}
+	}
 	channel, isExists := strings.CutPrefix(cmd, "uuid_exists ")
 	if !isExists {
 		return "+OK", nil
@@ -59,6 +68,17 @@ func (s *floorSwitch) API(cmd string) (string, error) {
 
 func (s *floorSwitch) BgAPI(string) (string, error) { return "", nil }
 func (s *floorSwitch) IsUp() bool                   { return true }
+
+// list is what the switch says it holds, for the reading a new link makes.
+func (s *floorSwitch) list(channels ...string) {
+	rows := make([]string, len(channels))
+	for i, id := range channels {
+		rows[i] = `{"uuid":"` + id + `","callstate":"ACTIVE"}`
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listing = `{"rows":[` + strings.Join(rows, ",") + `]}`
+}
 
 // drop takes channels off the switch and says nothing about it.
 func (s *floorSwitch) drop(channels ...string) {
