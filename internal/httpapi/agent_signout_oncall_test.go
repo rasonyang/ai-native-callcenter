@@ -240,9 +240,9 @@ func (f *signOutFloor) requireRefused(who seeded, key string) {
 	before := f.presenceBody(who.cookie)
 	loggedOut := f.published(events.TypeAgentLoggedOut)
 	for name, c := range map[string]call{
-		"POST /agent/logout":               {method: http.MethodPost, path: "/agent/logout", cookie: who.cookie},
+		"POST /agent/logout":                 {method: http.MethodPost, path: "/agent/logout", cookie: who.cookie},
 		"POST /agent/logout with an API key": {method: http.MethodPost, path: "/agent/logout", bearer: key, actAs: who.agentID.String()},
-		"POST /auth/logout":                {method: http.MethodPost, path: "/auth/logout", cookie: who.cookie},
+		"POST /auth/logout":                  {method: http.MethodPost, path: "/auth/logout", cookie: who.cookie},
 	} {
 		got := f.do(c)
 		if got.status != http.StatusConflict || got.code != "AGENT_ON_CALL" {

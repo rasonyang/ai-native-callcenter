@@ -37,7 +37,9 @@ const (
 )
 
 // reconcileLive is the hook run on every connect, the first included: adopt
-// what the switch holds, then settle it, then let outbound admit calls.
+// what the switch holds, then settle it, then let outbound admit calls, then
+// forget the agent calls stored as this instance's that the switch no longer
+// has (clearEndedCalls).
 //
 // The first attempt runs inside the hook, before the link starts delivering
 // events, so in the ordinary case nothing interleaves with it. If it fails the
@@ -49,7 +51,8 @@ const (
 // Only the first success after the process started is a cold start, the only
 // pass that may end a call for want of a bot session.
 func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession func(uuid.UUID) bool,
-	isLinkUp func() bool, log *slog.Logger, backoffMin time.Duration) func(context.Context) {
+	isLinkUp func() bool, log *slog.Logger, backoffMin time.Duration,
+	clearEndedCalls func(context.Context)) func(context.Context) {
 
 	var (
 		generation atomic.Int64
@@ -65,6 +68,7 @@ func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession fun
 		rep := recovery.Recover(ctx, live, hasBotSession, !hasSucceed.Load())
 		hasSucceed.Store(true)
 		recovery.MarkReconciled()
+		clearEndedCalls(ctx)
 		log.InfoContext(ctx, "live channels reconciled",
 			"held", rep.Held, "rearmed", rep.Rearmed, "resumed", rep.Resumed,
 			"windowSpent", rep.WindowSpent, "answeredParked", rep.AnsweredParked,

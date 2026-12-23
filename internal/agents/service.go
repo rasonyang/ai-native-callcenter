@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,12 @@ type Store interface {
 	AgentSignedInAt(ctx context.Context, extensionNumber string) (agentID uuid.UUID, ok bool, err error)
 	AgentNamed(ctx context.Context, callcenterName string) (agentID uuid.UUID, ok bool, err error)
 	SignedInAgents(ctx context.Context) ([]uuid.UUID, error)
+	// SaveCall stores that the instance carries the agent's call; ClearCall
+	// forgets it where it is still stored as that instance's, and
+	// ClearCallsExcept forgets all of an instance's but the agents' in onCall.
+	SaveCall(ctx context.Context, agentID uuid.UUID, instanceID string) error
+	ClearCall(ctx context.Context, agentID uuid.UUID, instanceID string) error
+	ClearCallsExcept(ctx context.Context, instanceID string, onCall []uuid.UUID) error
 	// LoadDevice is what a switch last said about a phone; ok is false for one
 	// no switch has mentioned.
 	LoadDevice(ctx context.Context, extensionNumber string) (d Device, ok bool, err error)
@@ -163,6 +171,8 @@ var (
 	ErrAgentChanging = errors.New("the agent is being changed; try again")
 	// ErrValidation is a rejected configuration change.
 	ErrValidation = errors.New("invalid agent configuration")
+	// ErrOnCall refuses an agent's own sign-out while they are on a call.
+	ErrOnCall = errors.New("the agent is on a call")
 )
 
 // Service owns agent presence.
@@ -184,9 +194,17 @@ type Staffing interface {
 // effort by comparison - it is rebuilt on reconnect - so a switch that is down
 // degrades an agent to unroutable rather than failing their sign-in.
 type Service struct {
+	// InstanceID is AICC_INSTANCE_ID, under which the calls this instance
+	// carries are stored for the others. Empty stores none: there is no other.
+	InstanceID string
+
 	store     Store
 	switchCtl SwitchControl
 	pub       Publisher
+
+	// callStore keeps a leg's write of the stored call and a reconcile's clear
+	// of the ended ones apart.
+	callStore sync.Mutex
 
 	// configMu serialises configuration writes and the reconnect sweep: an
 	// agent's switch identity is addressed by callcenterName, so a name freed
@@ -390,9 +408,38 @@ func sameLoginProfile(a, b Profile) bool {
 		sameExtension(a.ExtensionID, b.ExtensionID)
 }
 
-// Logout signs an agent out.
+// Logout signs an agent out, on a call or not: a supervisor's force sign-out, a
+// suspension and a password reset.
 func (s *Service) Logout(ctx context.Context, agentID uuid.UUID) (Presence, error) {
 	return s.change(ctx, agentID, func(p *Presence) error { return p.Logout(s.now()) })
+}
+
+// SignOut is an agent signing themselves out, which is refused with ErrOnCall
+// while they are on a call, whichever instance carries it. An agent already
+// signed out is told that, with a leg still up or not.
+func (s *Service) SignOut(ctx context.Context, agentID uuid.UUID) (Presence, error) {
+	p, err := s.change(ctx, agentID, func(p *Presence) error {
+		// What this instance stored about itself is left to its memory, which
+		// knows better.
+		isElsewhere := p.OnCallInstanceID != "" && p.OnCallInstanceID != s.InstanceID
+		if !p.IsLoggedOut() && (isElsewhere || s.isOnCallHere(agentID)) {
+			return ErrOnCall
+		}
+		return p.Logout(s.now())
+	})
+	// A database that cannot be asked does not overrule what this instance knows.
+	if errors.Is(err, ErrStorage) && s.isOnCallHere(agentID) {
+		return p, ErrOnCall
+	}
+	return p, err
+}
+
+// isOnCallHere reports whether this instance carries a leg of the agent's.
+func (s *Service) isOnCallHere(agentID uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, onCall := s.onCall[agentID]
+	return onCall
 }
 
 // Ready makes an agent routable.
@@ -597,7 +644,8 @@ func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence
 // SetOnCall records that an agent is on a call, which outranks their presence
 // when the roster is read, and which call it is, which is what the roster
 // hands a supervisor who wants to listen in. This instance carries the call,
-// and only its answers say so.
+// and only its answers say so; the others are told no more than to refuse the
+// agent's own sign-out.
 func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID) {
 	s.mu.Lock()
 	_, wasOnCall := s.onCall[agentID]
@@ -611,6 +659,7 @@ func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool,
 		delete(s.onCall, agentID)
 	}
 	s.mu.Unlock()
+	s.storeCall(ctx, agentID, onCall)
 
 	ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
 	defer cancel()
@@ -624,6 +673,47 @@ func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool,
 		return
 	}
 	s.publish(ctx, events.TypeAgentAvailability, profile, p)
+}
+
+// storeCall stores, for the other instances, that this one carries the agent's
+// call or no longer does. A write that fails is logged and the event goes on.
+func (s *Service) storeCall(ctx context.Context, agentID uuid.UUID, onCall bool) {
+	if s.InstanceID == "" {
+		return
+	}
+	// A leg's end gets the longer bound: a call ends once, and nothing reports
+	// it again.
+	timeout, write := switchPathTimeout, s.store.SaveCall
+	if !onCall {
+		timeout, write = afterCallWorkTimeout, s.store.ClearCall
+	}
+	s.callStore.Lock()
+	defer s.callStore.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := write(ctx, agentID, s.InstanceID); err != nil {
+		slog.WarnContext(ctx, "an agent's call was not stored for the other instances",
+			"agentId", agentID, "isOnCall", onCall, "error", err)
+	}
+}
+
+// ClearEndedCalls forgets the calls stored as this instance's that it no longer
+// carries. It runs once the switch's channels have been read, which is how an
+// instance that died and came back corrects itself.
+func (s *Service) ClearEndedCalls(ctx context.Context) {
+	if s.InstanceID == "" {
+		return
+	}
+	s.callStore.Lock()
+	defer s.callStore.Unlock()
+	s.mu.Lock()
+	onCall := slices.Collect(maps.Keys(s.onCall))
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, afterCallWorkTimeout)
+	defer cancel()
+	if err := s.store.ClearCallsExcept(ctx, s.InstanceID, onCall); err != nil {
+		slog.WarnContext(ctx, "the calls this instance no longer carries are still stored", "error", err)
+	}
 }
 
 // DeviceSignal is what the switch just said about a phone.

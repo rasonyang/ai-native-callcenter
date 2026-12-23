@@ -250,6 +250,7 @@ func run() error {
 	defer registry.Shutdown()
 
 	agentSvc := agents.NewService(st.Agents(), adapter, hub)
+	agentSvc.InstanceID = cfg.InstanceID
 	// The agent's phone credential. It needs the directory to know which
 	// extension is theirs and the switch to end a registration the previous
 	// session was holding, so it is built beside both.
@@ -535,7 +536,7 @@ func run() error {
 			cfg.BotMaxCallDuration, cfg.AgentMaxCallDuration, slog.Default()),
 		InstanceID: newSwitchInstanceIDCheck(adapter.SwitchInstanceID, cfg.InstanceID, slog.Default()),
 		Reconcile: reconcileLive(coordinator, outboundSvc, hasBotSession,
-			link.IsUp, slog.Default(), reconcileBackoffMin),
+			link.IsUp, slog.Default(), reconcileBackoffMin, agentSvc.ClearEndedCalls),
 	}.connect()
 
 	// Business data a request attached to a call reaches the call itself here,

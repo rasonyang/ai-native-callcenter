@@ -116,7 +116,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 func TestOutboundOpensOnlyAfterTheChannelsAreSettled(t *testing.T) {
 	t.Parallel()
 	adopter, rec := &fakeAdopter{}, &fakeRecovery{}
-	reconcileLive(adopter, rec, func(uuid.UUID) bool { return false }, linkUp, quiet(), time.Millisecond)(t.Context())
+	reconcileLive(adopter, rec, func(uuid.UUID) bool { return false }, linkUp, quiet(), time.Millisecond, noStoredCalls)(t.Context())
 
 	if adopter.callCount() != 1 || rec.recovered != 1 || rec.marked != 1 {
 		t.Fatalf("adopt=%d recover=%d open=%d", adopter.callCount(), rec.recovered, rec.marked)
@@ -137,7 +137,7 @@ func TestTheQueueCallsAreHeldAtTheEndOfASuccessfulReconcile(t *testing.T) {
 	held := make(chan int, 2)
 	adopter.onHold = func() { held <- rec.markCount() }
 
-	reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond)(t.Context())
+	reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond, noStoredCalls)(t.Context())
 
 	select {
 	case marked := <-held:
@@ -156,7 +156,7 @@ func TestAFailedListingIsRetriedUntilItWorksAndOutboundOpensOnlyThen(t *testing.
 	t.Parallel()
 	adopter, rec := &fakeAdopter{failures: 3}, &fakeRecovery{}
 	errs := &errorCounter{}
-	hook := reconcileLive(adopter, rec, nil, linkUp, slog.New(errs), time.Millisecond)
+	hook := reconcileLive(adopter, rec, nil, linkUp, slog.New(errs), time.Millisecond, noStoredCalls)
 
 	start := time.Now()
 	hook(t.Context())
@@ -179,7 +179,7 @@ func TestAFailedListingIsRetriedUntilItWorksAndOutboundOpensOnlyThen(t *testing.
 func TestOutboundStaysClosedForAsLongAsTheSwitchCannotBeRead(t *testing.T) {
 	t.Parallel()
 	adopter, rec := &fakeAdopter{failures: -1}, &fakeRecovery{}
-	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond)
+	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond, noStoredCalls)
 	ctx, cancel := context.WithCancel(t.Context())
 	hook(ctx)
 
@@ -196,7 +196,7 @@ func TestTheRetryStopsWhenTheLinkGoesDown(t *testing.T) {
 	var up atomic.Bool
 	up.Store(true)
 	adopter, rec := &fakeAdopter{failures: -1}, &fakeRecovery{}
-	reconcileLive(adopter, rec, nil, up.Load, quiet(), time.Millisecond)(t.Context())
+	reconcileLive(adopter, rec, nil, up.Load, quiet(), time.Millisecond, noStoredCalls)(t.Context())
 	eventually(t, "a retry", func() bool { return adopter.callCount() >= 3 })
 
 	up.Store(false)
@@ -212,7 +212,7 @@ func TestTheRetryStopsWhenTheLinkGoesDown(t *testing.T) {
 func TestANewerConnectSupersedesOlderRetries(t *testing.T) {
 	t.Parallel()
 	adopter, rec := &fakeAdopter{failures: 2}, &fakeRecovery{}
-	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), 50*time.Millisecond)
+	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), 50*time.Millisecond, noStoredCalls)
 	hook(t.Context()) // fails, schedules a retry
 	hook(t.Context()) // fails again, supersedes it
 	eventually(t, "the gate", func() bool { return rec.markCount() >= 1 })
@@ -227,7 +227,7 @@ func TestANewerConnectSupersedesOlderRetries(t *testing.T) {
 func TestOnlyTheFirstSuccessIsAColdStart(t *testing.T) {
 	t.Parallel()
 	adopter, rec := &fakeAdopter{failures: 1}, &fakeRecovery{}
-	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond)
+	hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond, noStoredCalls)
 	hook(t.Context())
 	eventually(t, "the first success", func() bool { return rec.markCount() == 1 })
 	hook(t.Context())
@@ -245,7 +245,7 @@ func TestTheReconcileRunsOnEveryConnect(t *testing.T) {
 	t.Parallel()
 	f := newWiringFixture(t)
 	adopter, rec := &fakeAdopter{}, &fakeRecovery{}
-	f.comp.Reconcile = reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond)
+	f.comp.Reconcile = reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond, noStoredCalls)
 	f.comp.connect()
 
 	f.link.connected(t.Context())
@@ -268,5 +268,43 @@ func TestNoReconcileHookMeansNoExtraConnectHook(t *testing.T) {
 	without.comp.connect()
 	if len(with.link.onConnect) != len(without.link.onConnect)+1 {
 		t.Errorf("hooks with=%d without=%d", len(with.link.onConnect), len(without.link.onConnect))
+	}
+}
+
+// noStoredCalls is the clear of stored agent calls for the tests that are not
+// about it.
+func noStoredCalls(context.Context) {}
+
+// The stored calls are cleared once the switch's channels have been read and
+// settled, and never on a listing that failed: the instance does not yet know
+// which calls it carries.
+func TestTheEndedCallsAreClearedOnlyAfterASuccessfulReconcile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		failures int
+		clears   int
+	}{
+		{"the listing fails", -1, 0},
+		{"the listing succeeds", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adopter, rec := &fakeAdopter{failures: tc.failures}, &fakeRecovery{}
+			// Read on the goroutine that runs the hook, so nothing is waited for.
+			clears := 0
+			hook := reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Hour, func(context.Context) {
+				clears++
+				if rec.markCount() != 1 {
+					t.Error("cleared before the channels were settled")
+				}
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel() // ends the retry of the failing listing
+			hook(ctx)
+			if clears != tc.clears {
+				t.Errorf("%d clears, want %d", clears, tc.clears)
+			}
+		})
 	}
 }
