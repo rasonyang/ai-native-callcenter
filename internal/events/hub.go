@@ -80,7 +80,7 @@ type Subscription struct {
 	hub    *Hub
 	who    Subscriber
 	closed bool
-	timer  timer
+	timer  Timer
 	// stopped is set when the credential behind the stream ended (revoked,
 	// expired or its sessions ended). Unlike Dropped, the handler must not
 	// drain buffered frames after it: nothing may be delivered once the
@@ -98,7 +98,7 @@ type Subscription struct {
 // rather than allowed to stall publication.
 type Hub struct {
 	seq   *Sequence
-	clock clock
+	clock Clock
 
 	mu   sync.RWMutex
 	subs map[*Subscription]struct{}
@@ -116,9 +116,15 @@ type Hub struct {
 
 // NewHub builds a Hub that stamps events with seq.
 func NewHub(seq *Sequence) *Hub {
+	return NewHubWithClock(seq, systemClock{})
+}
+
+// NewHubWithClock is NewHub with the source of time that credential expiry is
+// measured by.
+func NewHubWithClock(seq *Sequence, clock Clock) *Hub {
 	return &Hub{
 		seq:   seq,
-		clock: systemClock{},
+		clock: clock,
 		subs:  make(map[*Subscription]struct{}),
 		ring:  make([]ringEntry, 0, ringCapacity),
 	}
