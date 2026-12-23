@@ -306,10 +306,11 @@ func TestACallFinishedAfterItsResponseEndedDoesNotStopTheWatch(t *testing.T) {
 }
 
 // An opening's call is held for its own response's end (#733). A response
-// replaced before it ended is never reported under its own number, so nothing
-// answers that call, and the silence after the turn that replaced it is still
+// replaced before it ended is never reported under its own number, so the call
+// is refused only at the next turn's end (#998), and the dead-air watch does
+// not wait for it meanwhile: the silence after the turn that replaced it is
 // reported.
-func TestAnOpeningCallNothingWillAnswerDoesNotStopTheWatch(t *testing.T) {
+func TestAReplacedOpeningsCallDoesNotStopTheWatch(t *testing.T) {
 	r := newUnplayedOpeningRig(t, unplayedOpeningCall{isNotCallerFirst: true, isQuiet: true,
 		noInput: config.MinBotNoInputTimeout})
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}

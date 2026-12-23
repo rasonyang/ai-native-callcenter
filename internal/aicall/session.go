@@ -210,8 +210,12 @@ type Event struct {
 	// a TURN_DONE, says the turn was the opening or its replay, dropped as
 	// tool talk, and the orchestrator is to say it again
 	// (Session.sayDroppedOpeningAgain): its calls' answers go first, or the
-	// call still listens for the callee. Only the orchestrator in this package
-	// reads them.
+	// call still listens for the callee. isLate, on a TOOL_CALL, says the call
+	// arrived after its response had ended, so no TURN_DONE follows for it: a
+	// provider can finish a call of a response its watchdog gave up (#998). A
+	// late call is isOpeningCall only when nothing of that response was
+	// audible. Only the orchestrator in this package reads them.
+	isLate               bool
 	isOpeningCall        bool
 	isOpeningCallRefused bool
 	isOpeningDropped     bool
@@ -1839,13 +1843,13 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		}
 
 	case provider.EventTypeToolCall:
-		turn, soFar, isOpeningCall := s.toolCallSoFar(event.ToolCallID)
+		turn, soFar, isOpeningCall, isLate := s.toolCallSoFar(event.ToolCallID)
 		s.emit(Event{
 			Type: EventTypeToolCall, ToolCallID: event.ToolCallID,
 			ToolName: event.ToolName, ToolArgs: event.ToolArgs,
 			Turn: turn, cut: s.cutFor(turn), soFar: soFar,
 			answered: s.callerTurnAnswered(), calledAt: time.Now(),
-			isOpeningCall: isOpeningCall,
+			isOpeningCall: isOpeningCall, isLate: isLate,
 		})
 
 	case provider.EventTypeError:
@@ -2386,7 +2390,8 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	// Its end is never reported under its own number, so a call held for that
-	// end is never answered: the dead-air watch does not wait for it.
+	// end is answered only at a later turn's (opening_calls.go, #998): the
+	// dead-air watch does not wait for it.
 	if s.openTurns > 0 {
 		maps.DeleteFunc(s.owedCalls, func(_ string, isHeld bool) bool { return isHeld })
 	}
@@ -2600,10 +2605,12 @@ func (s *Session) turnWords() string {
 // response made it before any of it was audible (isOpeningCall, #733): the
 // turn's first call decides for all of them.
 //
-// The call is owed an answer from here (owedCalls), unless its response has
-// already ended: a provider can finish a call after the response was given up,
-// and its answer may then wait for a turn that only the dead-air watch brings.
-func (s *Session) toolCallSoFar(id string) (turn int, soFar responseSoFar, isOpeningCall bool) {
+// isLate says the response has already ended (#998): a provider can finish a
+// call after the response was given up. There is no end left for it to wait
+// for, so it is an opening call only if nothing of the response was audible.
+// Any other call is owed an answer from here (owedCalls); a late one is not,
+// since its answer may wait for a turn that only the dead-air watch brings.
+func (s *Session) toolCallSoFar(id string) (turn int, soFar responseSoFar, isOpeningCall, isLate bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	soFar = responseSoFar{
@@ -2616,10 +2623,14 @@ func (s *Session) toolCallSoFar(id string) (turn int, soFar responseSoFar, isOpe
 		s.isOpeningCallHeld = s.isOpeningTurnLocked(s.turnSeq) && s.isTurnInaudibleLocked()
 	}
 	s.turnToolCalls++
-	if s.openTurns > 0 {
-		s.owedCalls[id] = s.isOpeningCallHeld
+	isLate = s.openTurns == 0
+	isOpeningCall = s.isOpeningCallHeld
+	if isLate {
+		isOpeningCall = isOpeningCall && s.isTurnInaudibleLocked()
+	} else {
+		s.owedCalls[id] = isOpeningCall
 	}
-	return s.turnSeq, soFar, s.isOpeningCallHeld
+	return s.turnSeq, soFar, isOpeningCall, isLate
 }
 
 // isHoldingTheFloor reports whether the bot has the floor: a turn is being

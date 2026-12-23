@@ -414,6 +414,11 @@ func (w *claimWatch) onToolCall() {
 	w.consumeStanding()
 }
 
+// onToolReplyComing says a tool result of an already judged turn was sent
+// asking for a turn (a call that arrived after its response ended): the next
+// turn to finish answers it.
+func (w *claimWatch) onToolReplyComing() { w.isToolReplyNext = true }
+
 // onToolReplyNotComing says the tool results of the turn just judged were sent
 // without asking for a turn (Session.AnswerToolQuietly): the next turn to
 // finish answers the caller, so what it says is its own and is judged as such,

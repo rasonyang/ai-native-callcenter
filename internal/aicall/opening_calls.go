@@ -42,6 +42,20 @@ import (
 // runs its held calls at its TURN_DONE, in order, as they would have run: it is
 // not a response that said nothing. A call made after the response was already
 // audible runs at once, as before: the opening was said.
+//
+// Two calls have no TURN_DONE of their own to wait for (#998), and are refused
+// all the same:
+//
+//   - One that arrives after its response has ended (Event.isLate: the watchdog
+//     gave the response up and the provider finished the call later), when
+//     nothing of the response was audible. It is refused at once, on the same
+//     path. Whether the opening is owed was settled at that TURN_DONE: the call
+//     adds an answer, never a replay.
+//   - One held for a response that was replaced before its end was reported. It
+//     is refused at the next TURN_DONE of a later turn, and owes no replay. That
+//     turn may well have been heard, so its refusal (flow.Runtime.
+//     RefuseReplacedOpening) and its log line say the response was replaced,
+//     not that nothing was heard.
 
 // isTurnInaudibleLocked reports whether no audible frame of the turn in
 // progress has been queued or sent toward the caller so far (unheard_turn.go):
@@ -66,36 +80,52 @@ func (w *owedOpening) holdOpeningCall(event Event, log *slog.Logger) {
 		"it waits for the response's end", "tool", event.ToolName, "turn", event.Turn)
 }
 
-// settleOpeningCalls judges the calls held for the response whose TURN_DONE
-// this is (done): refused when nothing of it was audible, run in order
-// otherwise. A refused call is in the transcript as a TOOL_CALL row at once
-// and its refusal waits in w for the opening to be settled (settleOpening). It
-// reports how many were refused. Calls held for another turn stay held.
+// settleOpeningCalls judges the held calls at a TURN_DONE (done). Those of the
+// response that ended are refused when nothing of it was audible, run in order
+// otherwise. Those of an earlier turn are refused: their response was replaced
+// before its end was reported (#998). A refused call is in the transcript as a
+// TOOL_CALL row at once and its refusal waits in w for the opening to be
+// settled (settleOpening). It reports how many were refused, and how many of
+// those are calls of the turn that ended.
 func (o *Orchestrator) settleOpeningCalls(ctx context.Context, w *owedOpening, done Event,
 	batch *toolBatch, guard *answerGuard, session *Session, runtime *flow.Runtime,
-	actions *callActions, recorder *callRecorder, log *slog.Logger) (refused int) {
+	actions *callActions, recorder *callRecorder, log *slog.Logger) (refused, refusedOfTurn int) {
 
-	if len(w.held) == 0 || w.held[0].Turn != done.Turn {
-		return 0
-	}
 	held := w.held
 	w.held = nil
-	if !done.isOpeningCallRefused {
-		// The response was heard after all: its calls run as they came.
-		for _, event := range held {
+	for _, event := range held {
+		isOfTurn := event.Turn == done.Turn
+		if isOfTurn && !done.isOpeningCallRefused {
+			// The response was heard after all: its calls run as they came.
 			event.isOpeningCall = false
 			o.answerToolCall(ctx, event, batch, guard, session, runtime, actions, recorder, log)
+			continue
 		}
-		return 0
+		w.refuseOpeningCall(event, !isOfTurn, runtime, recorder, log)
+		refused++
+		if isOfTurn {
+			refusedOfTurn++
+		}
 	}
-	for _, event := range held {
-		recorder.toolCall(event.ToolName, event.ToolArgs)
-		log.Info("the opening's own tool call is not run: nothing of the opening was heard",
-			"tool", event.ToolName, "turn", event.Turn, "node", runtime.Engine().NodeID())
-		w.refusals = append(w.refusals, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
-			output: runtime.RefuseWhileOpening(event.ToolName)})
+	return refused, refusedOfTurn
+}
+
+// refuseOpeningCall refuses one of the opening's own calls: its TOOL_CALL row
+// and its line now, its answer when the opening is settled (settleOpening).
+// isReplaced says its response was replaced before its end was reported.
+func (w *owedOpening) refuseOpeningCall(event Event, isReplaced bool, runtime *flow.Runtime,
+	recorder *callRecorder, log *slog.Logger) {
+
+	recorder.toolCall(event.ToolName, event.ToolArgs)
+	msg := "the opening's own tool call is not run: nothing of the opening was heard"
+	refuse := runtime.RefuseWhileOpening
+	if isReplaced {
+		msg = "the opening's own tool call is not run: its response was replaced before it ended"
+		refuse = runtime.RefuseReplacedOpening
 	}
-	return len(held)
+	log.Info(msg, "tool", event.ToolName, "turn", event.Turn, "node", runtime.Engine().NodeID())
+	w.refusals = append(w.refusals, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
+		output: refuse(event.ToolName)})
 }
 
 // answerOpeningCalls sends the refusals of the opening's own calls, in the

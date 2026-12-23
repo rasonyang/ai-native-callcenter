@@ -667,12 +667,18 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	}
 
 	// batch is the tool calls of the response being answered, from the first
-	// of them to that response's TURN_DONE.
+	// of them to that response's TURN_DONE, or one call that arrived after it.
 	var batch toolBatch
 	// bargedTurn is the turn the latest barge-in cut, zero for none. A turn cut
 	// while it was being made reports no audio (the flush emptied the queue),
 	// yet it spoke: closeToolBatch needs to know.
 	var bargedTurn int
+	// ended is what the last TURN_DONE said of its response: closeToolBatch
+	// needs it again for a call that arrives after it (#998).
+	var ended struct {
+		spoke, isUnheard, isCut bool
+		words                   string
+	}
 	// guard is the answer guard of #484 (answer_guard.go), with the count of
 	// the hangups it has no words to judge (#553, wordless_hangup.go). A
 	// wordless hangup still waiting for the caller's words when the call ends
@@ -702,6 +708,34 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// its response has not ended (#733, opening_calls.go).
 	var opening owedOpening
 	defer opening.onCallEnded(log)
+	// lateTurn is the response whose late calls left the engine's tool batch
+	// open, zero for none (#998).
+	var lateTurn int
+	// closeBatch closes the batch of the response of turn, which has ended:
+	// at its TURN_DONE, or after a call that arrived later (isLate).
+	closeBatch := func(turn int, isLate bool) (isQuiet bool) {
+		if !isLate {
+			// Not for a late call: the response's other late calls are judged
+			// in the phase it was made in, as those in time were.
+			runtime.EndToolBatch()
+		}
+		// The caller may have cut the answer since its TURN_DONE.
+		isCut := ended.isCut || bargedTurn == turn
+		isQuiet, refusals := o.closeToolBatch(&batch, ended.spoke, ended.isUnheard, isCut, turn,
+			ended.words, session, runtime, actions, recorder, log)
+		if isQuiet {
+			// A late call never marked its response as one whose reply is a
+			// tool's: a mark still set belongs to a call in time.
+			if !isLate {
+				claims.onToolReplyNotComing()
+				runtime.OnToolReplyNotComing()
+			}
+			if refusals > 0 {
+				guard.onRefusalAnsweredQuietly(turn, runtime.Engine().NodeID(), ended.words, isCut, log)
+			}
+		}
+		return isQuiet
+	}
 	events := session.Events()
 	for {
 		select {
@@ -879,19 +913,42 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				fw.onToolCall()
 				wall.toolCallTurn = event.Turn
 				if !batch.isOpen {
+					if event.Turn != lateTurn {
+						// The late calls of an earlier response no longer
+						// decide what a call is judged in.
+						runtime.EndToolBatch()
+					}
 					batch.isOpen = true
 					runtime.BeginToolBatch()
 				}
-				if event.isOpeningCall {
-					// The opening's own response, nothing of it heard yet: its
-					// end decides whether the call runs (#733).
-					opening.holdOpeningCall(event, log)
-				} else {
+				switch {
+				case !event.isOpeningCall:
 					o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
 					if batch.hasToolProgress {
 						// Progress (#635), before anything queued while a
 						// slow tool ran: its wait line's playback included.
 						ackLoop.startOver("TOOL", runtime, log)
+					}
+				case event.isLate:
+					// The response's end has passed and nothing of it was
+					// heard: refused now, with the opening's other calls
+					// (#998). Whether the opening is owed was settled then.
+					opening.turn = event.Turn
+					opening.refuseOpeningCall(event, false, runtime, recorder, log)
+					o.settleOpening(&opening, session, runtime, actions, recorder, log)
+				default:
+					// The opening's own response, nothing of it heard yet: its
+					// end decides whether the call runs (#733).
+					opening.holdOpeningCall(event, log)
+				}
+				if event.isLate {
+					// No TURN_DONE is coming to close its batch (#998).
+					lateTurn = event.Turn
+					if !closeBatch(event.Turn, true) && !event.isOpeningCall {
+						// The answer asked for a turn after the response's
+						// TURN_DONE, so nothing else marks that turn as the
+						// reply to a tool's result.
+						claims.onToolReplyComing()
 					}
 				}
 
@@ -943,8 +1000,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// The opening's own calls first (#733): run if its response was
 				// heard after all, refused if not. Then an opening that played
 				// nothing is said again, after the refusals (nothing_played.go).
-				openingRefusals := o.settleOpeningCalls(ctx, &opening, event, &batch, &guard, session,
-					runtime, actions, recorder, log)
+				openingRefusals, turnRefusals := o.settleOpeningCalls(ctx, &opening, event, &batch, &guard,
+					session, runtime, actions, recorder, log)
 				if event.isOpeningUnplayed || event.isOpeningDropped || openingRefusals > 0 {
 					opening.turn = event.Turn
 					opening.isUnplayed = opening.isUnplayed || event.isOpeningUnplayed
@@ -976,17 +1033,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// as one whose reply is a tool's, which a quiet close undoes,
 				// one followed by the phase's line included (#797).
 				isCut := event.IsInterrupted || bargedTurn == event.Turn
-				spoke := (event.HasAudio || isCut) && (!event.isUnheard || event.isUnheardByCallerSpeech)
-				isQuiet, refusals := o.closeToolBatch(&batch, spoke, event.isUnheard, event.Turn,
-					event.soFar.text, session, runtime, actions, recorder, log)
-				if isQuiet {
-					claims.onToolReplyNotComing()
-					runtime.OnToolReplyNotComing()
-					if refusals > 0 {
-						guard.onRefusalAnsweredQuietly(event.Turn, runtime.Engine().NodeID(),
-							event.soFar.text, isCut, log)
-					}
-				} else if openingRefusals > 0 && session.CanAnswerQuietly() {
+				ended.spoke = (event.HasAudio || isCut) && (!event.isUnheard || event.isUnheardByCallerSpeech)
+				ended.isUnheard, ended.isCut, ended.words = event.isUnheard, isCut, event.soFar.text
+				if !closeBatch(event.Turn, false) && turnRefusals > 0 && session.CanAnswerQuietly() {
 					// The opening's own calls are answered without a turn
 					// (opening_calls.go): no reply to them is coming.
 					claims.onToolReplyNotComing()
@@ -1814,6 +1863,10 @@ func (o *Orchestrator) sayPhaseLine(session *Session, runtime *flow.Runtime,
 
 // toolBatch is the tool calls of one model response, answered one at a time as
 // they arrive and closed by the response's TURN_DONE (Engine.BeginToolBatch).
+// A call that arrives after that TURN_DONE (Event.isLate) is closed as soon as it
+// is answered (#998). The engine's batch stays open behind it until another
+// response's call or a TURN_DONE, so that the response's late calls are judged in
+// one phase.
 type toolBatch struct {
 	isOpen bool
 	// isWaitLineSaid says a tool of this batch ran long enough for the wait
@@ -1857,12 +1910,14 @@ type heldAnswer struct {
 	isGuardRefusal bool
 }
 
-// closeToolBatch ends the batch of the response that has just finished, if
-// there is one, sends the answers held for it and says the line its last move
-// left owed. Every call of the response has been answered by now: they all
-// arrive before its TURN_DONE. A call that has moved on since, other than by a
-// tool (the time limit), said its own phase's line on the way, and owes
-// nothing more.
+// closeToolBatch closes the batch of the response that has just finished, if
+// there is one (the caller has ended the engine's batch, unless a late call is
+// being closed): it sends the answers held for it and says the line its last
+// move left owed. Every call of the batch has been answered by now: they all arrive
+// before the response's TURN_DONE, or the batch is the one call that arrived
+// after it, closed on what that TURN_DONE said (#998). A call that has moved on
+// since, other than by a tool (the time limit), said its own phase's line on the
+// way, and owes nothing more.
 //
 // The held answers go out one of three ways, decided once for the batch.
 //
@@ -1918,18 +1973,20 @@ type heldAnswer struct {
 // TURN_DONE drops the cue anyway, answerGuard.onTurnDone); a refusal held over
 // a line went the ordinary way before, and owed no cue either.
 //
+// isAnswerCut says the caller cut the answer the response gave: a refusal sent
+// quietly then does not say they heard it (#998).
+//
 // A batch that held answers and was closed on an unheard turn, when the line
 // rule is not the one deciding it, logs one INFO line with its turn, how many
 // answers were held and its decision (isQuiet), so that live calls can count
 // it (#789).
-func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard bool, turn int,
+func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard, isAnswerCut bool, turn int,
 	words string, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) (isQuiet bool, refusals int) {
 
 	if !batch.isOpen {
 		return false, 0
 	}
-	runtime.EndToolBatch()
 	if batch.isSilent {
 		// The response that moved the call into a closing phase with no line of
 		// its own has ended, and every call of it went without a turn
@@ -1967,12 +2024,12 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard bool, t
 		log.Info("the batch's last move owes the phase's line; "+
 			"tool results sent without asking for a turn, then the phase's line",
 			"tools", len(batch.held), "refusals", refusals, "node", node)
-		o.answerHeldQuietly(batch.held, session, runtime, recorder, log)
+		o.answerHeldQuietly(batch.held, isAnswerCut, session, runtime, recorder, log)
 	case isQuiet:
 		log.Info("the response answered the caller and the caller speaks next; "+
 			"tool results sent without asking for a turn",
 			"tools", len(batch.held), "refusals", refusals, "node", node)
-		o.answerHeldQuietly(batch.held, session, runtime, recorder, log)
+		o.answerHeldQuietly(batch.held, isAnswerCut, session, runtime, recorder, log)
 	default:
 		o.releaseHeld(batch, session, recorder, log)
 	}
@@ -1990,14 +2047,18 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard bool, t
 // answerHeldQuietly sends a batch's held answers without asking for a turn, in
 // the order the calls came. A held refusal of a hangup carries the text for a
 // refusal read with the caller's next words (flow.Runtime.
-// RefuseWhileAnswering), and its line is written to the transcript now.
-func (o *Orchestrator) answerHeldQuietly(held []heldAnswer, session *Session, runtime *flow.Runtime,
-	recorder *callRecorder, log *slog.Logger) {
+// RefuseWhileAnswering, or RefuseWhileAnsweringCut when isAnswerCut), and its
+// line is written to the transcript now.
+func (o *Orchestrator) answerHeldQuietly(held []heldAnswer, isAnswerCut bool, session *Session,
+	runtime *flow.Runtime, recorder *callRecorder, log *slog.Logger) {
 
 	for _, answer := range held {
 		output := answer.output
 		if answer.isGuardRefusal {
 			output = runtime.RefuseWhileAnswering(answer.tool, false)
+			if isAnswerCut {
+				output = runtime.RefuseWhileAnsweringCut(answer.tool)
+			}
 			recorder.toolResult(answer.tool, output, "")
 		}
 		if err := session.AnswerToolQuietly(answer.id, output); err != nil {
