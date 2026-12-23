@@ -195,7 +195,7 @@ Where several switches share one call-centre database, starting a switch or
 reloading its mod_callcenter resets every agent's `state`, tiers and
 tracked-call count, not only that switch's; `cc-instance-id` scopes waiting
 callers only. Each aicc instance puts the agents in a queue call on its own
-switch back to `In a queue call` within seconds. An agent whose switch died
+switch back to `In a queue call` shortly afterwards. An agent whose switch died
 during a queue call is stuck in it, and nothing releases them: run
 `callcenter_config agent set state <agent> Waiting`, then
 `callcenter_config tier set state <queue> <agent> Ready` for each of their

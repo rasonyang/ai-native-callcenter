@@ -157,7 +157,7 @@ Optional. The table is in `vars.xml` as `aicc_cc_instance_id`, and `aicc_xml.lua
 
 Neither `FS_SOFIA_INTERNAL_DSN` nor `FS_CALLCENTER_INSTANCE_ID` makes several aicc instances on one database work (#464).
 
-After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` within seconds (#980). Agents stay `Waiting` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
+After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` shortly afterwards (#980). Agents stay `Waiting` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
 
 ### RTP
 
