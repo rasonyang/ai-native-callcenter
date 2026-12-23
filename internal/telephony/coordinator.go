@@ -297,6 +297,11 @@ func (c *Coordinator) ReportRTPPortsExhausted(ctx context.Context, ev SwitchEven
 func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
+	c.handle(ctx, ev)
+}
+
+// handle is Handle for a caller that holds handleMu.
+func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// A harness leg is scaffolding around a scripted call — the loopback half
 	// that only exists to push audio at the system under test. It is not a
 	// party to any conversation and must never reach the ledger.

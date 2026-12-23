@@ -31,11 +31,20 @@ import (
 // leg through the real Coordinator. Needs AICC_TEST_DATABASE_URL.
 
 // monitorRecorder is call control that remembers which phones had a monitoring
-// leg ended.
+// leg ended. The calls of an agent are the real coordinator's.
 type monitorRecorder struct {
 	stubCalls
+	coord *telephony.Coordinator
 	mu    sync.Mutex
 	ended []string
+}
+
+func (m *monitorRecorder) CallsForAgent(agentID uuid.UUID) []telephony.Snapshot {
+	return m.coord.CallsForAgent(agentID)
+}
+
+func (m *monitorRecorder) CheckLegs(ctx context.Context, agentID uuid.UUID) {
+	m.coord.CheckLegs(ctx, agentID)
 }
 
 func (m *monitorRecorder) EndMonitoring(_ context.Context, extension string) {
@@ -59,6 +68,7 @@ type signOutFloor struct {
 	registry    *telephony.Registry
 	stream      *streamRecorder
 	monitoring  *monitorRecorder
+	sw          *floorSwitch
 	wei, maria  seeded
 	admin       string
 	supervisor  seeded
@@ -79,7 +89,7 @@ func newSignOutFloor(t *testing.T) *signOutFloor {
 	creatingSignOutFloor.Lock()
 	defer creatingSignOutFloor.Unlock()
 	ctx := context.Background()
-	out := &signOutFloor{stream: &streamRecorder{}, monitoring: &monitorRecorder{}}
+	out := &signOutFloor{stream: &streamRecorder{}, monitoring: &monitorRecorder{}, sw: &floorSwitch{}}
 	sw := &logoutSwitchRecorder{}
 	out.fixture = newFixtureWithStore(t, func(st *store.Store, d *Deps) {
 		// The agent service has a pool of its own, so a test can take the
@@ -104,7 +114,8 @@ func newSignOutFloor(t *testing.T) *signOutFloor {
 	})
 	registry := telephony.NewRegistry(out.stream)
 	t.Cleanup(registry.Shutdown)
-	out.coord = telephony.NewCoordinator(registry, nil, out.agentSvc, out.stream)
+	out.coord = telephony.NewCoordinator(registry, telephony.NewAdapter(out.sw, "aicc.test"), out.agentSvc, out.stream)
+	out.monitoring.coord = out.coord
 	out.registry = registry
 
 	out.wei = out.seedAgent("wei", 1001)

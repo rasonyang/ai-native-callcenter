@@ -42,6 +42,9 @@ type CallService interface {
 	EndMonitoring(ctx context.Context, extension string)
 	SendDTMF(ctx context.Context, callID, agentID uuid.UUID, digits string) error
 	CallsForAgent(agentID uuid.UUID) []telephony.Snapshot
+	// CheckLegs ends, in the background, the legs of the agent's calls that the
+	// switch no longer has: what repairs a lost hangup (#1006).
+	CheckLegs(ctx context.Context, agentID uuid.UUID)
 	AllCalls() []telephony.Snapshot
 	// WaitingCalls is the queue's own view: who has joined and not yet
 	// reached anybody. It cannot be derived from the calls above — a caller
@@ -173,7 +176,11 @@ func (s *Server) ListMyCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.CallsForAgent(agentID))})
+	calls := s.calls.CallsForAgent(agentID)
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(calls)})
+	// The agent's page reads this as it loads, so a reload gets them off a call
+	// that is over. The answer does not wait for the switch.
+	s.calls.CheckLegs(r.Context(), agentID)
 }
 
 // ListWaitingCalls lists the callers waiting in the queues this subject staffs,
