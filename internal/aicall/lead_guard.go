@@ -32,13 +32,14 @@ import (
 //     refused and nothing is said again. Nor is it while the opening or a
 //     replay is still on its way to the caller (Session.isOpeningOnItsWay, as
 //     for the offer rule): a replay would cut it, so none is asked for and
-//     nothing of the budget is spent (#1024). The final clause, the text
-//     after the opening's last stop or comma, is the one #610 dates an
-//     acknowledgement's cut by (cutInFinalClause), at the speech start and at
-//     the cut alike. Not the final sentence (#598): on an opening of a short
-//     greeting and one long sentence carrying the offer and its question,
-//     words early in that sentence would pass as said after the opening, with
-//     only the greeting heard.
+//     nothing of the budget is spent (#1024). Nor once it has been heard to its
+//     final clause (Session.isOpeningHeard): a later response still answering the
+//     early words would have it said twice. The final clause, the text after the
+//     opening's last stop or comma, is the one #610 dates an acknowledgement's cut
+//     by (cutInFinalClause), at the speech start and at the cut alike. Not the
+//     final sentence (#598): on an opening of a short greeting and one long
+//     sentence carrying the offer and its question, words early in that sentence
+//     would pass as said after the opening, with only the greeting heard.
 //   - B, the caller's words. The final transcript of the utterance the tool
 //     answered is waited for, at most leadFinalWait and not at all when it is
 //     in (qwen delivers it 0.2 to 0.5 s after the call). A final made only of
@@ -263,8 +264,10 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 			}
 		case verdict == interestOpeningUnheard:
 			isRefused = true
-			// A replay flushes the queue: none over a telling still on its way (#1024).
-			isSaidAgain = !session.isOpeningOnItsWay() && o.canSayOpeningAgain(session, runtime, actions)
+			// A replay flushes the queue: none over a telling still on its way,
+			// and none of an opening since heard (#1024).
+			isSaidAgain = !isOpeningHeard && !session.isOpeningOnItsWay() &&
+				o.canSayOpeningAgain(session, runtime, actions)
 		case verdict == interestDeclined:
 			isRefused = true
 		case verdict == interestMachine:

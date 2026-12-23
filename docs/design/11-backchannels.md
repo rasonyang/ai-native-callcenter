@@ -188,7 +188,10 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    a replay is still on its way to the caller (`Session.isOpeningOnItsWay`),
    as after a word the barge-in guard ignored: the replay would cut it, so
    none is asked for, nothing of the budget is spent and the refusal promises
-   none (#1024). On a flow that declares
+   none (#1024). Nor once the opening has been heard to its final clause, so a
+   later response on the same words does not have it said twice. The refusal
+   does not mute the turn that made the call, so anything it said plays after
+   the opening, as under the offer rule. On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished

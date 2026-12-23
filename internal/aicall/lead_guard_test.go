@@ -2048,7 +2048,7 @@ func (r *guardedOpeningRig) calls(t *testing.T, calls ...guardedCall) []string {
 	for i, c := range calls {
 		r.call(fmt.Sprintf("fc_%d_%d", before, i), c.tool, c.args)
 	}
-	r.call("fc_sync", "note", `{"value":"sync"}`)
+	r.call(fmt.Sprintf("fc_sync_%d", before), "note", `{"value":"sync"}`)
 	r.result(t, before+len(calls)+1)
 	var out []string
 	for i := range calls {
@@ -2150,6 +2150,27 @@ func TestAGuardedCallOverTheReplayAfterACutAsksForNothing(t *testing.T) {
 		r.ended()
 		r.tells(t, 3, true, r.opening)
 	})
+}
+
+// The opening plays to its end and a later response still answers the word said
+// over it: rule A refuses that call too, and the opening, heard by now, is not
+// said a second time.
+func TestAGuardedCallAfterTheOpeningPlayedOutAsksForNothing(t *testing.T) {
+	r := newGuardedOpeningRig(t)
+	r.tells(t, 1, false, r.opening)
+	r.saysInsideTheGuard(t, "u1", "好的")
+	r.started()
+	first := r.calls(t, movesToALead)[0]
+	r.ended()
+	r.assertRefusedWithoutAReplay(t, first, 0, 0)
+	r.leg.holdFrames(0)
+	r.awaitOpeningHeard(t)
+	r.started()
+	out := r.calls(t, movesToALead)[0]
+	r.ended()
+	r.assertRefusedWithoutAReplay(t, out, 0, 0)
+	r.assertLine(t, 2, "callerTurn=1", "guard=A", "verdict=OPENING_UNHEARD", "isSameResponse=false",
+		"isOpeningSaidAgain=false", "isOpeningHeard=true")
 }
 
 // The guarded calls of one response share the verdict: neither promises the
