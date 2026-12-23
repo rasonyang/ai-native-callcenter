@@ -205,7 +205,12 @@ func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
 				Text: "好的，我帮您转接人工客服。", IsFinal: true}
 			r.tone()
 			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-			settle()
+			// A call after it: once it is answered, that reply's end has
+			// been judged.
+			r.started()
+			r.call("fc_3", flow.ToolRecordLead, noInterestArgs)
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			waitLong(t, "the last answer", func() bool { return len(r.model.recordedToolResults()) == 2 })
 			if r.record(unbackedClaimLog) != nil {
 				t.Error("the reply to the later turn's own tool result was judged as an unbacked claim")
 			}
@@ -293,6 +298,7 @@ func TestEveryCallOfAnAbandonedOpeningIsAnswered(t *testing.T) {
 				if isCallerFirst {
 					r.greet()
 					r.awaitLine(unplayedOpeningOwed)
+					waitLong(t, "both calls to be refused", func() bool { return len(r.notRunTurns()) == 2 })
 					r.endGraceWithNothingSent()
 				} else if hasEarlyCall {
 					want = []string{quietAnswerSent, openingAskedSent, quietAnswerSent}
@@ -356,7 +362,9 @@ func TestALateCallOfAHeardOpeningRuns(t *testing.T) {
 
 // The cancellation of an older response, reported after the next one began,
 // ends a turn under the open one's number. A call of the open response is not
-// late for that: its answer is held for the response's end as any other.
+// late for that: its answer is held for the response's end as any other. A
+// control: it passes before #998, and fails when lateness is worked out from
+// turn numbers.
 func TestALateCancellationOfAnOlderTurnDoesNotMakeACallLate(t *testing.T) {
 	h := newQuietHarness(t, quietFlow, true, quietConfig())
 	h.started()
