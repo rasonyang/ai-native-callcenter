@@ -225,8 +225,10 @@ caller must wait, unoffered, until the first call ends: then the probe is
 log names the repair. The resets are `reload mod_callcenter` on switch 2; a
 restart of switch 2, with instance 2's application stopped first and started
 afterwards; and the reload after instance 1's application was restarted during
-the call. The fourth case has no reset, and instance 1 logs no repair. The
-report is `multi-hold-<time>/report.json`.
+the call. The fourth case has no reset, and instance 1 logs no repair. In the
+fifth, switch 1, the probe's own, reloads mod_callcenter during the call; that
+hangs the queue call up, the probe stays `Waiting`, and instance 1 logs no
+repair. The report is `multi-hold-<time>/report.json`.
 
 ## What the smoke checks
 

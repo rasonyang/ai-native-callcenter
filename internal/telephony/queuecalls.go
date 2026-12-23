@@ -214,7 +214,7 @@ func (c *Coordinator) HoldQueueCalls(ctx context.Context) {
 		}
 	}
 	for channelID, call := range calls {
-		if agents[call.agent].State != "Waiting" {
+		if agents[call.agent].State != "Waiting" || !c.talking.has(channelID) {
 			continue
 		}
 		if isUnanswered(c.putBackQueueCall(ctx, channelID, call)) {
