@@ -42,6 +42,17 @@ import (
 // runs its held calls at its TURN_DONE, in order, as they would have run: it is
 // not a response that said nothing. A call made after the response was already
 // audible runs at once, as before: the opening was said.
+//
+// Two calls have no TURN_DONE of their own to wait for (#998), and are refused
+// all the same:
+//
+//   - One that arrives after its response has ended (Event.isLate: the watchdog
+//     gave the response up and the provider finished the call later), when
+//     nothing of the response was audible. It is refused at once, on the same
+//     path. Whether the opening is owed was settled at that TURN_DONE: the call
+//     adds an answer, never a replay.
+//   - One held for a response that was replaced before its end was reported. It
+//     is refused at the next TURN_DONE of a later turn, and owes no replay.
 
 // isTurnInaudibleLocked reports whether no audible frame of the turn in
 // progress has been queued or sent toward the caller so far (unheard_turn.go):

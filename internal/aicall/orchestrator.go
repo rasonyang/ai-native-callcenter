@@ -667,7 +667,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	}
 
 	// batch is the tool calls of the response being answered, from the first
-	// of them to that response's TURN_DONE.
+	// of them to that response's TURN_DONE, or one call that arrived after it.
 	var batch toolBatch
 	// bargedTurn is the turn the latest barge-in cut, zero for none. A turn cut
 	// while it was being made reports no audio (the flush emptied the queue),
@@ -1837,6 +1837,8 @@ func (o *Orchestrator) sayPhaseLine(session *Session, runtime *flow.Runtime,
 
 // toolBatch is the tool calls of one model response, answered one at a time as
 // they arrive and closed by the response's TURN_DONE (Engine.BeginToolBatch).
+// A call that arrives after that TURN_DONE (Event.isLate) is a batch of its own,
+// closed as soon as it is answered (#998).
 type toolBatch struct {
 	isOpen bool
 	// isWaitLineSaid says a tool of this batch ran long enough for the wait
@@ -1882,10 +1884,11 @@ type heldAnswer struct {
 
 // closeToolBatch ends the batch of the response that has just finished, if
 // there is one, sends the answers held for it and says the line its last move
-// left owed. Every call of the response has been answered by now: they all
-// arrive before its TURN_DONE. A call that has moved on since, other than by a
-// tool (the time limit), said its own phase's line on the way, and owes
-// nothing more.
+// left owed. Every call of the batch has been answered by now: they all arrive
+// before the response's TURN_DONE, or the batch is the one call that arrived
+// after it, closed on what that TURN_DONE said (#998). A call that has moved on
+// since, other than by a tool (the time limit), said its own phase's line on the
+// way, and owes nothing more.
 //
 // The held answers go out one of three ways, decided once for the batch.
 //
