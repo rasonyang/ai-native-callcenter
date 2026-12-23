@@ -446,6 +446,8 @@ type unplayedOpeningCall struct {
 	// isQuiet gives the model a way to answer a tool call without asking for a
 	// turn (provider.QuietToolAnswerer), as the Realtime client has.
 	isQuiet bool
+	// flowJSON replaces the seed campaign flow.
+	flowJSON []byte
 }
 
 // unplayedOpeningRig is a call on the seed campaign flow in zh on the qwen
@@ -488,7 +490,11 @@ func newUnplayedOpeningRig(t *testing.T, call unplayedOpeningCall) *unplayedOpen
 	if err != nil {
 		t.Fatalf("new orchestrator: %v", err)
 	}
-	spec, err := flow.Load(seedCampaignFlowJSON(t, !call.isNotCallerFirst))
+	flowJSON := call.flowJSON
+	if flowJSON == nil {
+		flowJSON = seedCampaignFlowJSON(t, !call.isNotCallerFirst)
+	}
+	spec, err := flow.Load(flowJSON)
 	if err != nil {
 		t.Fatalf("load flow: %v", err)
 	}
