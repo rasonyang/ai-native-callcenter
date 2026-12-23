@@ -228,7 +228,9 @@ the registration is flushed from the switch, and the page posts `deprovision`.
 
 Signing out of the page does the same, with presence first. `POST /auth/logout`
 signs the agent out of presence, then revokes the SIP session and flushes the
-registration, then ends the web session. The order is not cosmetic: the flush
+registration, then ends the web session. An agent on a call is refused with
+`409 AGENT_ON_CALL` before any of it: the credentials, the registration and the
+web session stay, and the page posts no `deprovision`. The order is not cosmetic: the flush
 makes the switch emit `sofia::unregister`, and an agent who is READY when their
 phone disappears is moved to `NOT_READY` with reason `DEVICE_LOST` — the right
 story for a phone that died, and a misleading one for a person who pressed Sign
