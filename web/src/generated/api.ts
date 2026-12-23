@@ -118,7 +118,7 @@ export interface paths {
         put?: never;
         /**
          * Sign out of the phone
-         * @description Requires the AGENT role. 409 AGENT_ON_CALL while the agent is on a call, from the moment their leg rings or dials until it ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.
+         * @description Requires the AGENT role. 409 AGENT_ON_CALL while the agent is on a call, from the moment a leg of theirs rings or dials until their last leg ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.
          */
         post: operations["agentLogout"];
         delete?: never;
