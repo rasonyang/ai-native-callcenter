@@ -92,6 +92,8 @@ func newFixtureWithStore(t *testing.T, opts ...func(*store.Store, *Deps)) *fixtu
 	return newFixtureWithConfig(t, nil, opts...)
 }
 
+var migratingFixture sync.Mutex
+
 // newFixtureWithConfig is newFixtureWithStore for a test that needs a setting
 // the default configuration leaves empty (the extension range, say).
 func newFixtureWithConfig(t *testing.T, configure func(*config.Config),
@@ -105,7 +107,12 @@ func newFixtureWithConfig(t *testing.T, configure func(*config.Config),
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.Migrate(ctx, nil, nil); err != nil {
+	// goose keeps its settings in package variables, so parallel tests take
+	// turns to migrate.
+	migratingFixture.Lock()
+	err = st.Migrate(ctx, nil, nil)
+	migratingFixture.Unlock()
+	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 

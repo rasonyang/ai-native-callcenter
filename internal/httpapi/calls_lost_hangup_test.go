@@ -114,6 +114,16 @@ func waitUntil(t *testing.T, what string, done func() bool) {
 	}
 }
 
+// requireWrappingUp waits for the agent's presence to show after-call work for
+// a call. The call leaves the registry first and presence follows, as the one
+// hangup is handled.
+func (f *signOutFloor) requireWrappingUp(who seeded, c aCall) {
+	f.t.Helper()
+	waitUntil(f.t, "after-call work for the lost call", func() bool {
+		return strings.Contains(f.presenceBody(who.cookie), `"wrapUpCallId":"`+c.id.String()+`"`)
+	})
+}
+
 // queueLegs are the channels of a queueCall.
 func queueLegs(c aCall) (caller, leg string) {
 	return "caller-" + c.id.String(), "agent-" + c.id.String()
@@ -317,9 +327,10 @@ func TestALostLegLeavesTheAgentOnTheCallThatIsUp(t *testing.T) {
 	f.sw.drop(queueLegs(first))
 
 	f.requireRead(f.wei, first.id, secondID)
-	waitUntil(t, "the lost call is gone", func() bool {
-		return slices.Equal(f.callsOf(f.wei), []uuid.UUID{secondID})
-	})
+	f.requireWrappingUp(f.wei, first)
+	if got := f.callsOf(f.wei); !slices.Equal(got, []uuid.UUID{secondID}) {
+		t.Fatalf("calls = %v, want only %s", got, secondID)
+	}
 
 	f.requireRefused(f.wei, key)
 	f.requireCurrentCall(f.wei, secondID)
