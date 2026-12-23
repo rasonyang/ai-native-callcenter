@@ -653,31 +653,35 @@ func TestHasWaitingCallersRefusesAListingItCannotRead(t *testing.T) {
 	}
 }
 
-// The listing as mod_callcenter prints it. The state column is read by its
-// header's name, and an agent's status is not their state.
+// The listing as mod_callcenter prints it. The columns are read by their
+// header's names, and an agent's status is not their state.
 func TestTheAgentListingSaysWhoIsWaiting(t *testing.T) {
 	t.Parallel()
 	a, c := newTestAdapter()
 	c.reply = "name|instance_id|uuid|type|contact|status|state|max_no_answer\n" +
 		"waiting|single_box||callback|user/1001@aicc.test|Available|Waiting|3\n" +
 		"onbreak|single_box||callback|user/1002@aicc.test|On Break|Waiting|3\n" +
-		"talking|single_box||callback|user/1003@aicc.test|Available|In a queue call|3\n" +
+		"talking|single_box|leg-1|callback|user/1003@aicc.test|Available|In a queue call|3\n" +
 		"+OK\n"
 
-	waiting, err := a.WaitingCallcenterAgents()
+	agents, err := a.CallcenterAgentStates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"waiting": true, "onbreak": true}
-	if !maps.Equal(waiting, want) {
-		t.Errorf("waiting = %v, want %v", waiting, want)
+	want := map[string]CallcenterAgent{
+		"waiting": {State: "Waiting"},
+		"onbreak": {State: "Waiting"},
+		"talking": {State: "In a queue call", UUID: "leg-1"},
+	}
+	if !maps.Equal(agents, want) {
+		t.Errorf("agents = %v, want %v", agents, want)
 	}
 	if c.last() != "callcenter_config agent list" {
 		t.Errorf("sent %q", c.last())
 	}
 
 	c.reply = "-ERR no"
-	if _, err := a.WaitingCallcenterAgents(); err == nil {
+	if _, err := a.CallcenterAgentStates(); err == nil {
 		t.Error("a refused listing was read as nobody waiting")
 	}
 }

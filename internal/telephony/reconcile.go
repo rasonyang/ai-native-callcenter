@@ -487,9 +487,11 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		log.Warn("channel listing was incomplete; no vanished channel is closed on its evidence")
 	}
 	// Every agent leg, owned or not: a bridge or its end may have been lost.
+	// A leg still listed stays unless it says its bridge is over: the module
+	// marks a leg bridged only some seconds after the bridge's start.
 	c.talking.rebuild(c.queueCallsOf(all), isComplete, func(channelID string) bool {
-		_, isRead := byID[channelID]
-		return listed[channelID] && !isRead
+		d, isRead := byID[channelID]
+		return listed[channelID] && (!isRead || d.variable("cc_agent_bridged") != "false")
 	})
 
 	log.Info("live channels adopted",

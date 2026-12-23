@@ -113,14 +113,23 @@ func (a *Adapter) CallcenterAgents() ([]string, error) {
 	return parseCallcenterAgents(out), nil
 }
 
-// WaitingCallcenterAgents names the agents mod_callcenter holds in state
-// Waiting, the state it offers calls in.
-func (a *Adapter) WaitingCallcenterAgents() (map[string]bool, error) {
+// CallcenterAgent is what mod_callcenter holds about an agent's call.
+type CallcenterAgent struct {
+	// State is "Waiting" for an agent it may offer a call, and "In a queue
+	// call" for one it has bridged.
+	State string
+	// UUID is the agent's leg of the call it bridged, until that call ends or
+	// a switch loads the module.
+	UUID string
+}
+
+// CallcenterAgentStates is what mod_callcenter holds about each agent, by name.
+func (a *Adapter) CallcenterAgentStates() (map[string]CallcenterAgent, error) {
 	out, err := a.listCallcenterAgents()
 	if err != nil {
 		return nil, err
 	}
-	return parseWaitingAgents(out), nil
+	return parseAgentStates(out), nil
 }
 
 func (a *Adapter) listCallcenterAgents() (string, error) {
@@ -134,21 +143,32 @@ func (a *Adapter) listCallcenterAgents() (string, error) {
 	return out, nil
 }
 
-// parseWaitingAgents reads the same listing for the state column, which is
-// found by the header's name for it.
-func parseWaitingAgents(out string) map[string]bool {
-	waiting, column := map[string]bool{}, -1
+// parseAgentStates reads the same listing for the state and uuid columns,
+// which are found by the header's names for them.
+func parseAgentStates(out string) map[string]CallcenterAgent {
+	agents := map[string]CallcenterAgent{}
+	var header []string
 	for line := range strings.SplitSeq(out, "\n") {
 		fields := strings.Split(strings.TrimSpace(line), "|")
 		if fields[0] == "name" {
-			column = slices.Index(fields, "state")
+			header = fields
 			continue
 		}
-		if column > 0 && column < len(fields) && fields[column] == "Waiting" {
-			waiting[fields[0]] = true
+		if header == nil || len(fields) != len(header) {
+			continue
 		}
+		var agent CallcenterAgent
+		for i, column := range header {
+			switch column {
+			case "state":
+				agent.State = fields[i]
+			case "uuid":
+				agent.UUID = fields[i]
+			}
+		}
+		agents[fields[0]] = agent
 	}
-	return waiting
+	return agents
 }
 
 // ResumeCallcenterQueueCall puts an agent In a queue call if their row still

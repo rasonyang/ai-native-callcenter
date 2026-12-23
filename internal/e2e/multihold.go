@@ -274,10 +274,9 @@ func (d *holdDriver) undisturbedCall(ctx context.Context, label, name string) er
 }
 
 // ownReloadCall is case 5: switch 1, the probe's own, loads mod_callcenter
-// during the call, which ends the module's hold on it. The probe is not held
-// until the application reads the call from the channels again, at its restart;
-// then they are put back, and when the call ends nothing but the application
-// puts them Waiting.
+// during the call. Unloading the module takes its application away, so the
+// switch hangs the queue call up: there is nothing to hold, and the probe must
+// not be put back into it.
 func (d *holdDriver) ownReloadCall(ctx context.Context, label, name string) error {
 	queue, err := d.staffedQueue(ctx, name, 0)
 	if err != nil {
@@ -293,32 +292,19 @@ func (d *holdDriver) ownReloadCall(ctx context.Context, label, name string) erro
 	if err := d.reload(label, d.sw1, "switch 1"); err != nil {
 		return err
 	}
-	// Three periods of the pass.
-	if err := sleep(ctx, 6*time.Second); err != nil {
-		return err
-	}
-	d.wantProbeState(ctx, label+": after the probe's own switch reloaded", "Waiting", time.Second)
-	if err := d.ask(ctx, "restart-aicc"); err != nil {
-		return err
-	}
-	d.wantProbeState(ctx, label+": instance 1 restarted", "In a queue call", 10*time.Second)
-	bond, err := d.sw1.API("uuid_getvar " + caller + " signal_bond")
-	if err != nil {
-		return err
-	}
-	bond = strings.TrimSpace(bond)
-	d.chk.That(bond != "" && bond != "_undef_" && !strings.HasPrefix(bond, "-ERR"),
-		"%s: the caller is still bridged, to %q", label, bond)
-	if err := switchCommand(d.sw1, "uuid_kill "+caller); err != nil {
-		return err
-	}
+	var up string
+	err = d.poll(ctx, "the caller's channel gone", 10*time.Second, func(context.Context) (bool, error) {
+		out, err := d.sw1.API("uuid_exists " + caller)
+		up = strings.TrimSpace(out)
+		return up == "false", err
+	})
+	d.chk.That(err == nil, "%s: after the probe's own switch reloaded, uuid_exists of the caller is %q", label, up)
 	d.wantStaysWaiting(ctx, label)
 	lines, err := d.repairLines(ctx, callID)
 	if err != nil {
 		return err
 	}
-	d.chk.That(len(lines) > 0, "%s: instance 1's log names the agent %s and the call %s in %d repair line(s)",
-		label, d.probe, callID, len(lines))
+	d.chk.That(len(lines) == 0, "%s: instance 1's log has %d repair line(s) for the call %s", label, len(lines), callID)
 	return nil
 }
 

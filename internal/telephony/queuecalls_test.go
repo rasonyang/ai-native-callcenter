@@ -41,7 +41,7 @@ type fakeSwitch struct {
 	isDown      bool
 }
 
-type fakeAgentRow struct{ status, state string }
+type fakeAgentRow struct{ status, state, uuid string }
 
 func (f *fakeSwitch) IsUp() bool { return !f.isDown }
 
@@ -84,7 +84,8 @@ func (f *fakeSwitch) API(cmd string) (string, error) {
 	case cmd == "callcenter_config agent list":
 		out := "name|instance_id|uuid|type|contact|status|state\n"
 		for _, name := range slices.Sorted(maps.Keys(f.agents)) {
-			out += name + "|single_box||callback|user/1001@aicc.test|" + f.agents[name].status + "|" + f.agents[name].state + "\n"
+			row := f.agents[name]
+			out += name + "|single_box|" + row.uuid + "|callback|user/1001@aicc.test|" + row.status + "|" + row.state + "\n"
 		}
 		return out + "+OK\n", nil
 	case strings.HasPrefix(cmd, "callcenter_config agent set state_if_waiting "):
@@ -119,7 +120,7 @@ func (f *fakeSwitch) bridged(agent, leg, member string) {
 		}
 	}
 	f.channels[member]["variable_aicc_call_id"] = callOf(member).String()
-	f.agents[agent] = &fakeAgentRow{status: "Available", state: "In a queue call"}
+	f.agents[agent] = &fakeAgentRow{status: "Available", state: "In a queue call", uuid: leg}
 }
 
 // gone hangs a channel up.
@@ -130,12 +131,12 @@ func (f *fakeSwitch) gone(channelID string) {
 }
 
 // reload is what a switch loading mod_callcenter does to the database: every
-// agent row goes back to Waiting.
+// agent row goes back to Waiting, on no call.
 func (f *fakeSwitch) reload() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, row := range f.agents {
-		row.state = "Waiting"
+		row.state, row.uuid = "Waiting", ""
 	}
 }
 
@@ -559,8 +560,8 @@ func TestALegTheSwitchDidNotAnswerForIsCheckedOnTheNextPass(t *testing.T) {
 	}
 }
 
-// The reply to the write never comes, so it may still be run: it is checked as
-// one that took effect.
+// The reply to the write never comes, so it may still be run: the pass ends
+// there, and the next one checks it as one that took effect.
 func TestAWriteWithNoReplyIsCheckedToo(t *testing.T) {
 	t.Parallel()
 	c, sw := queueCallFixture(t)
@@ -574,6 +575,11 @@ func TestAWriteWithNoReplyIsCheckedToo(t *testing.T) {
 		}
 	}
 
+	tick()
+
+	if got, n := sw.stateOf("agent-a"), sw.count("uuid_exists "); got != "In a queue call" || n != 0 {
+		t.Fatalf("after the write: the agent is %q, the leg asked for %d times", got, n)
+	}
 	tick()
 
 	if got := sw.stateOf("agent-a"); got != "Waiting" {
@@ -600,5 +606,215 @@ func TestNoPassAsksADownLinkAndThePassesStopWithTheApplication(t *testing.T) {
 	tick()
 	if n := sw.count(""); n != 0 {
 		t.Errorf("after the application stopped, sent %q", sw.sent)
+	}
+}
+
+// The agent stays on the books until Waiting is written: a write, or the
+// listing before it, that failed is made again.
+func TestAWaitingWriteThatFailedIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	for name, failing := range map[string]string{"the write": writeWaiting, "the listing before it": listAgents} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			tick := passes(t.Context(), t, c)
+			talk(t, c, sw, "agent-a", legA, memberA)
+			sw.reload()
+			var once sync.Once
+			sw.before = func(cmd string) {
+				if strings.HasPrefix(cmd, "uuid_exists ") {
+					once.Do(func() {
+						hangUp(t, c, sw, legA, memberA)
+						sw.fail = map[string]error{failing: esl.ErrTimeout}
+					})
+				}
+			}
+
+			tick()
+
+			if got := sw.stateOf("agent-a"); got != "In a queue call" {
+				t.Fatalf("after the failure the agent is %q, want In a queue call", got)
+			}
+			sw.fail = nil
+			tick()
+
+			if got := sw.stateOf("agent-a"); got != "Waiting" {
+				t.Errorf("the agent is %q, want Waiting", got)
+			}
+		})
+	}
+}
+
+// A check made after the call is over writes nothing once the agent is on the
+// next one.
+func TestACheckLeavesANewerCallAlone(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct{ state, uuid string }{
+		"offered the next call":     {"Receiving", ""},
+		"bridged on another switch": {"In a queue call", "another-leg"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			tick := passes(t.Context(), t, c)
+			talk(t, c, sw, "agent-a", legA, memberA)
+			sw.reload()
+			sw.fail = map[string]error{"uuid_exists ": esl.ErrTimeout}
+			tick()
+			hangUp(t, c, sw, legA, memberA)
+			sw.agents["agent-a"].state, sw.agents["agent-a"].uuid = tc.state, tc.uuid
+			sw.fail = nil
+
+			tick()
+
+			if got, n := sw.stateOf("agent-a"), sw.count(writeWaiting); got != tc.state || n != 0 {
+				t.Errorf("the agent is %q after %d writes of Waiting, want %q and none", got, n, tc.state)
+			}
+		})
+	}
+
+	t.Run("in another call on this switch", func(t *testing.T) {
+		t.Parallel()
+		c, sw := queueCallFixture(t)
+		tick := passes(t.Context(), t, c)
+		talk(t, c, sw, "agent-a", legA, memberA)
+		sw.reload()
+		// The first leg's check is refused, so it is left over while the second
+		// call is put back.
+		sw.fail = map[string]error{"uuid_exists " + legA: errors.New("-ERR")}
+		tick()
+		hangUp(t, c, sw, legA, memberA)
+		talk(t, c, sw, "agent-a", legB, memberB)
+		sw.reload()
+		tick()
+
+		sw.fail = nil
+		tick()
+
+		if got, n := sw.stateOf("agent-a"), sw.count(writeWaiting); got != "In a queue call" || n != 0 {
+			t.Errorf("the agent is %q after %d writes of Waiting, want In a queue call and none", got, n)
+		}
+	})
+}
+
+// The hangup is lost: the leg is put Waiting once and is out of the set.
+func TestALegWhoseHangupWasLostLeavesTheSet(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+	sw.reload()
+	sw.gone(legA)
+	sw.gone(memberA)
+
+	tick()
+	tick()
+	tick()
+
+	if put, back := sw.count(writeIfStill), sw.count(writeWaiting); put != 1 || back != 1 {
+		t.Errorf("%d state_if_waiting and %d writes of Waiting, want one of each", put, back)
+	}
+	wantSet(t, c, nil)
+}
+
+// Each command waits for its answer on the one socket, so a pass that gets
+// none asks no more; the next pass does the rest.
+func TestAPassEndsAtTheFirstCommandWithNoAnswer(t *testing.T) {
+	t.Parallel()
+	const agents = 20
+	leg := func(i int) string { return channelNamed(fmt.Sprintf("leg-%d", i)) }
+	member := func(i int) string { return channelNamed(fmt.Sprintf("member-%d", i)) }
+	name := func(i int) string { return fmt.Sprintf("agent-%d", i) }
+	fixture := func(t *testing.T) (*Coordinator, *fakeSwitch, func()) {
+		c, sw := queueCallFixture(t)
+		tick := passes(t.Context(), t, c)
+		for i := range agents {
+			talk(t, c, sw, name(i), leg(i), member(i))
+		}
+		sw.reload()
+		return c, sw, tick
+	}
+	wantAll := func(t *testing.T, sw *fakeSwitch, want string) {
+		t.Helper()
+		for i := range agents {
+			if got := sw.stateOf(name(i)); got != want {
+				t.Errorf("%s is %q, want %q", name(i), got, want)
+			}
+		}
+	}
+
+	cases := map[string]func(*fakeSwitch){
+		"a write with no reply": func(sw *fakeSwitch) { sw.isReplyLost = true },
+		"a write not sent":      func(sw *fakeSwitch) { sw.fail = map[string]error{writeIfStill: esl.ErrDown} },
+		"a check with no answer": func(sw *fakeSwitch) {
+			sw.fail = map[string]error{"uuid_exists ": esl.ErrTimeout}
+		},
+	}
+	for title, breaks := range cases {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			_, sw, tick := fixture(t)
+			breaks(sw)
+
+			tick()
+
+			if n := sw.count(writeIfStill); n != 1 {
+				t.Errorf("%d writes in the pass, want 1", n)
+			}
+			sw.isReplyLost, sw.fail = false, nil
+			tick()
+			wantAll(t, sw, "In a queue call")
+		})
+	}
+
+	t.Run("the checks left over", func(t *testing.T) {
+		t.Parallel()
+		c, sw, tick := fixture(t)
+		// Every check is refused, which is an answer: the pass goes on, and all
+		// of them are left over.
+		sw.fail = map[string]error{"uuid_exists ": errors.New("-ERR")}
+		tick()
+		asked := sw.count("uuid_exists ")
+		for i := range agents {
+			hangUp(t, c, sw, leg(i), member(i))
+		}
+		sw.fail = map[string]error{"uuid_exists ": esl.ErrTimeout}
+
+		tick()
+
+		if n := sw.count("uuid_exists ") - asked; n != 1 {
+			t.Errorf("%d legs asked for in the pass, want 1", n)
+		}
+		sw.fail = nil
+		tick()
+		wantAll(t, sw, "Waiting")
+	})
+}
+
+// The module marks a leg bridged only some seconds after it reports the
+// bridge's start, so a leg without the mark is not one whose call is over.
+func TestAReconcileKeepsALegNotYetMarkedBridged(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		mark string
+		want map[string]queueCall
+	}{
+		"not yet marked": {"", map[string]queueCall{legA: {agent: "agent-a", callID: callOf(memberA)}}},
+		"said over":      {"false", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			talk(t, c, sw, "agent-a", legA, memberA)
+			sw.channels[legA]["variable_cc_agent_bridged"] = tc.mark
+
+			if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			wantSet(t, c, tc.want)
+		})
 	}
 }
