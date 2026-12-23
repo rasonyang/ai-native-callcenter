@@ -1,0 +1,78 @@
+<configuration name="callcenter.conf" description="CallCenter">
+        <settings>
+            <param name="odbc-dsn" value="pgsql://host=192.0.2.10 dbname=aicc_fs user=aicc password='PASSWORD'"></param>
+
+            <param name="cc-instance-id" value="sw1"></param>
+
+            <param name="agent-originate-timeout" value="15"></param>
+
+      </settings>
+
+        <queues>
+            <queue name="e2e-waiting-1797988970607185445">
+                <param name="strategy" value="longest-idle-agent"></param>
+
+                <param name="moh-sound" value="$${hold_music}"></param>
+
+                <param name="agent-originate-timeout" value="15"></param>
+
+                <param name="max-wait-time" value="3600"></param>
+
+                <param name="max-wait-time-with-no-agent" value="3600"></param>
+
+                <param name="tier-rules-apply" value="false"></param>
+
+                <param name="tier-rule-wait-second" value="300"></param>
+
+                <param name="discard-abandoned-after" value="60"></param>
+
+                <param name="abandoned-resume-allowed" value="false"></param>
+
+        </queue>
+
+            <queue name="support">
+                <param name="strategy" value="longest-idle-agent"></param>
+
+                <param name="moh-sound" value="$${hold_music}"></param>
+
+                <param name="agent-originate-timeout" value="15"></param>
+
+                <param name="max-wait-time" value="0"></param>
+
+                <param name="max-wait-time-with-no-agent" value="0"></param>
+
+                <param name="tier-rules-apply" value="false"></param>
+
+                <param name="tier-rule-wait-second" value="300"></param>
+
+                <param name="discard-abandoned-after" value="60"></param>
+
+                <param name="abandoned-resume-allowed" value="false"></param>
+
+        </queue>
+
+            <queue name="sales">
+                <param name="strategy" value="longest-idle-agent"></param>
+
+                <param name="moh-sound" value="$${hold_music}"></param>
+
+                <param name="agent-originate-timeout" value="15"></param>
+
+                <param name="max-wait-time" value="0"></param>
+
+                <param name="max-wait-time-with-no-agent" value="0"></param>
+
+                <param name="tier-rules-apply" value="false"></param>
+
+                <param name="tier-rule-wait-second" value="300"></param>
+
+                <param name="discard-abandoned-after" value="60"></param>
+
+                <param name="abandoned-resume-allowed" value="false"></param>
+
+        </queue>
+
+      </queues>
+
+    </configuration>
+

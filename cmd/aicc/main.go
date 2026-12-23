@@ -533,6 +533,7 @@ func run() error {
 		Spool:       spoolProbe,
 		CallCaps: newSwitchCallCaps(adapter.SetMaxCallDurations,
 			cfg.BotMaxCallDuration, cfg.AgentMaxCallDuration, slog.Default()),
+		InstanceID: newSwitchInstanceIDCheck(adapter.SwitchInstanceID, cfg.InstanceID, slog.Default()),
 		Reconcile: reconcileLive(coordinator, outboundSvc, hasBotSession,
 			link.IsUp, slog.Default(), reconcileBackoffMin),
 	}.connect()

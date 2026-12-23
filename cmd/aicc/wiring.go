@@ -138,6 +138,9 @@ type composition struct {
 	// CallCaps gives the switch the deployment's maximum call durations on
 	// every connect (#637). Nil in tests that do not care.
 	CallCaps *switchCallCaps
+	// InstanceID compares AICC_INSTANCE_ID with the switch's cc-instance-id on
+	// every connect (#1003). Nil when AICC_INSTANCE_ID is unset.
+	InstanceID *switchInstanceIDCheck
 }
 
 // systemPublisher is the slice of the hub used to announce facts about the
@@ -187,6 +190,12 @@ func (c composition) connect() {
 	// anything slower runs (#637).
 	if c.CallCaps != nil {
 		c.Link.OnConnect(c.CallCaps.onConnect)
+	}
+
+	// Before onSwitchConnected: that rebuilds the waiting line, which skips the
+	// callers queued under any other instance id, so a difference is said first.
+	if c.InstanceID != nil {
+		c.Link.OnConnect(c.InstanceID.onConnect)
 	}
 
 	// The switch forgets its agents when it restarts, and we are the source of
