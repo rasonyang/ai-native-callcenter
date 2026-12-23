@@ -145,63 +145,71 @@ func TestACallThatArrivesAfterTheAbandonedOpeningIsRefused(t *testing.T) {
 
 // Route 2: the opening's response is replaced before its end is reported, so no
 // TURN_DONE carries its turn. Its call is refused at the next one, also when the
-// later response made a call of its own, which runs.
+// later response made a call of its own, which runs. The first response's
+// cancellation may be reported under the later turn's number, or not at all.
 func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
-	for _, isCallerFirst := range []bool{true, false} {
-		for _, hasOwnCall := range []bool{false, true} {
-			name := map[bool]string{true: "listens first", false: "does not listen first"}[isCallerFirst]
-			if hasOwnCall {
-				name += ", the later turn calls a tool"
-			}
-			t.Run(name, func(t *testing.T) {
-				r := newLateCallRig(t, isCallerFirst, true)
-				r.started()
-				r.call("fc_1", flow.ToolRecordLead, `{"intent":"NONE","notes":"replaced"}`)
-				r.started()
+	for _, tc := range []struct{ isCallerFirst, hasOwnCall, isCancelReported bool }{
+		{true, false, true}, {true, true, true}, {true, false, false}, {true, true, false},
+		{false, false, true}, {false, true, true}, {false, false, false}, {false, true, false},
+	} {
+		isCallerFirst, hasOwnCall := tc.isCallerFirst, tc.hasOwnCall
+		name := map[bool]string{true: "listens first", false: "does not listen first"}[isCallerFirst]
+		if hasOwnCall {
+			name += ", the later turn calls a tool"
+		}
+		if !tc.isCancelReported {
+			name += ", no cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newLateCallRig(t, isCallerFirst, true)
+			r.started()
+			r.call("fc_1", flow.ToolRecordLead, `{"intent":"NONE","notes":"replaced"}`)
+			r.started()
+			if tc.isCancelReported {
 				r.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
 					InterruptedBy: provider.InterruptReasonSpeech}
-				r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true}
-				r.tone()
-				if hasOwnCall {
-					r.call("fc_2", flow.ToolRecordLead, noInterestArgs)
-				}
-				r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-				if isCallerFirst {
-					r.greet()
-					r.awaitLine(openingCallNotRun)
-					r.play(slots('n', 800))
-				}
-				waitLong(t, "the refusal", func() bool { return len(r.quiet.quietResults()) > 0 })
-				settle()
-				if got := r.quiet.quietResults(); len(got) != 1 || got[0].id != "fc_1" {
-					t.Errorf("answered quietly %v, want the refusal of fc_1 alone", got)
-				}
-				if got := r.model.spokenLines(); len(got) != 0 {
-					t.Errorf("said %q: a replaced response owes no replay", got)
-				}
-				if !hasOwnCall {
-					r.assertNoLead()
-					return
-				}
-				if got := r.leads.intents(); len(got) != 1 {
-					t.Errorf("leads written = %v, want the later turn's alone", got)
-				}
-				if got := r.model.recordedToolResults(); len(got) != 1 || got[0].id != "fc_2" {
-					t.Errorf("answered with a turn %v, want fc_2 alone", got)
-				}
-				// The next turn replies to fc_2's result, which backs what it
-				// says: the refusal of the replaced call says nothing about it.
-				r.started()
-				r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
-					Text: "好的，我帮您转接人工客服。", IsFinal: true}
-				r.tone()
-				r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-				settle()
-				if r.record(unbackedClaimLog) != nil {
-					t.Error("the reply to the later turn's own tool result was judged as an unbacked claim")
-				}
-			})
-		}
+			}
+			r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true}
+			r.tone()
+			if hasOwnCall {
+				r.call("fc_2", flow.ToolRecordLead, noInterestArgs)
+			}
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			if isCallerFirst {
+				r.greet()
+				r.awaitLine(openingCallNotRun)
+				r.play(slots('n', 800))
+			}
+			waitLong(t, "the refusal", func() bool { return len(r.quiet.quietResults()) > 0 })
+			settle()
+			if got := r.quiet.quietResults(); len(got) != 1 || got[0].id != "fc_1" {
+				t.Errorf("answered quietly %v, want the refusal of fc_1 alone", got)
+			}
+			if got := r.model.spokenLines(); len(got) != 0 {
+				t.Errorf("said %q: a replaced response owes no replay", got)
+			}
+			if !hasOwnCall {
+				r.assertNoLead()
+				return
+			}
+			if got := r.leads.intents(); len(got) != 1 {
+				t.Errorf("leads written = %v, want the later turn's alone", got)
+			}
+			if got := r.model.recordedToolResults(); len(got) != 1 || got[0].id != "fc_2" {
+				t.Errorf("answered with a turn %v, want fc_2 alone", got)
+			}
+			// The next turn replies to fc_2's result, which backs what it
+			// says: the refusal of the replaced call says nothing about it.
+			r.started()
+			r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
+				Text: "好的，我帮您转接人工客服。", IsFinal: true}
+			r.tone()
+			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			settle()
+			if r.record(unbackedClaimLog) != nil {
+				t.Error("the reply to the later turn's own tool result was judged as an unbacked claim")
+			}
+		})
 	}
 }
 
@@ -344,6 +352,26 @@ func TestALateCallOfAHeardOpeningRuns(t *testing.T) {
 	if r.record(openingCallNotRun) != nil {
 		t.Error("a call of a heard opening was refused")
 	}
+}
+
+// The cancellation of an older response, reported after the next one began,
+// ends a turn under the open one's number. A call of the open response is not
+// late for that: its answer is held for the response's end as any other.
+func TestALateCancellationOfAnOlderTurnDoesNotMakeACallLate(t *testing.T) {
+	h := newQuietHarness(t, quietFlow, true, quietConfig())
+	h.started()
+	h.started()
+	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
+		InterruptedBy: provider.InterruptReasonSpeech}
+	h.said(guardAnswers["en"].statement)
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(300)}
+	h.toolCall("fc_1", "ask", `{"value":"how much is it"}`)
+	settle()
+	if got := h.sends(); got != "" {
+		t.Errorf("sends before the response ended = %s, want none", got)
+	}
+	h.ended()
+	h.awaitSends(t, quietAnswerSent)
 }
 
 // A call is late when no response is open, not when an older response's end or
