@@ -721,7 +721,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 		}
 		// The caller may have cut the answer since its TURN_DONE.
 		isCut := ended.isCut || bargedTurn == turn
-		isQuiet, refusals := o.closeToolBatch(&batch, ended.spoke, ended.isUnheard, isLate && isCut, turn,
+		isQuiet, refusals := o.closeToolBatch(&batch, ended.spoke, ended.isUnheard, isCut, turn,
 			ended.words, session, runtime, actions, recorder, log)
 		if isQuiet {
 			// A late call never marked its response as one whose reply is a
@@ -944,7 +944,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				if event.isLate {
 					// No TURN_DONE is coming to close its batch (#998).
 					lateTurn = event.Turn
-					closeBatch(event.Turn, true)
+					if !closeBatch(event.Turn, true) && !event.isOpeningCall {
+						// The answer asked for a turn after the response's
+						// TURN_DONE, so nothing else marks that turn as the
+						// reply to a tool's result.
+						claims.onToolReplyComing()
+					}
 				}
 
 			case EventTypeNoInput:
@@ -1968,8 +1973,8 @@ type heldAnswer struct {
 // TURN_DONE drops the cue anyway, answerGuard.onTurnDone); a refusal held over
 // a line went the ordinary way before, and owed no cue either.
 //
-// isAnswerCut says the caller cut the answer a late call's response gave: a
-// refusal sent quietly then does not say they heard it (#998).
+// isAnswerCut says the caller cut the answer the response gave: a refusal sent
+// quietly then does not say they heard it (#998).
 //
 // A batch that held answers and was closed on an unheard turn, when the line
 // rule is not the one deciding it, logs one INFO line with its turn, how many

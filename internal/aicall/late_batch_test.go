@@ -74,6 +74,8 @@ func TestTheNextResponsesEndEndsTheLateCallsPhase(t *testing.T) {
 	h.abandonedAnswer(guardAnswers["en"].statement)
 	h.toolCall("fc_1", "classify", maybeArgs)
 	h.resultOf(t, "fc_1")
+	// The reply to its result, then a turn that claims a transfer.
+	h.turn("好的。", "", "")
 	h.turn("好的，我马上为您转接人工客服。", "", "")
 	cue := h.awaitUserTexts(t, 1)[0]
 	if strings.Contains(cue, flow.ToolTransferToAgent) {
@@ -108,6 +110,54 @@ func TestALateCallKeepsTheReplyOwedToOneInTime(t *testing.T) {
 	}
 }
 
+// The reply to the result of a late call, asked for with its answer, is a
+// tool's reply: what it says is backed, though its response had no call when it
+// ended.
+func TestTheReplyToALateCallsResultIsBacked(t *testing.T) {
+	h := newQuietHarness(t, quietFlow, true, quietConfig())
+	h.abandonedAnswer(guardAnswers["en"].statement)
+	h.toolCall("fc_message", flow.ToolTakeMessage, `{"message":"call me back"}`)
+	h.resultOf(t, "fc_message")
+	h.turn("已为您记录留言。", "", "")
+	// A call after it: once it is answered, that reply's end has been judged.
+	h.turn("", "note", noteArgs)
+	h.resultOf(t, "fc_note")
+	if h.logs.count(unbackedClaimLog) != 0 {
+		t.Errorf("the reply to the message's result was judged as an unbacked claim:\n%s", h.logs.String())
+	}
+}
+
+// A late call answered without a turn is owed no reply to its result: the next
+// turn answers the caller and is judged as such.
+func TestTheTurnAfterAQuietLateAnswerIsJudgedOnItsOwn(t *testing.T) {
+	h := newQuietHarness(t, quietFlow, true, quietConfig())
+	// Move to listen, where the caller speaks next.
+	h.answered(guardAnswers["en"].question, [2]string{"ask", `{"value":"how much is it"}`})
+	h.awaitSends(t, quietAnswerSent)
+	h.abandonedAnswer(guardAnswers["en"].statement)
+	h.toolCall("fc_note", "note", noteArgs)
+	h.resultOf(t, "fc_note")
+	h.turn("已为您记录留言。", "", "")
+	h.awaitLog(t, unbackedClaimLog)
+}
+
+// The refusal of a late opening call runs nothing and asks for no turn: it
+// backs nothing said later.
+func TestTheRefusalOfALateOpeningCallBacksNothing(t *testing.T) {
+	r := newLateCallRig(t, false, true)
+	r.started()
+	r.abandoned()
+	r.awaitReplay()
+	r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+	r.awaitCalls(openingAskedSent, quietAnswerSent)
+	r.started()
+	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
+		Text: "已为您记录留言。", IsFinal: true}
+	r.tone()
+	r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+	r.awaitLine(unbackedClaimLog)
+}
+
 // A replaced opening's call is refused at the end of a later turn, which may
 // well have been heard: neither the refusal nor the log says nothing was.
 func TestAReplacedOpeningsRefusalSaysNothingOfWhatWasHeard(t *testing.T) {
@@ -130,13 +180,13 @@ func TestAReplacedOpeningsRefusalSaysNothingOfWhatWasHeard(t *testing.T) {
 	}
 }
 
-// The caller cut the answer a hangup came with, and the hangup arrives after:
-// neither its refusal nor the next dead air's cue says they heard the answer.
-func TestALateRefusedHangupOfACutAnswerDoesNotSayItWasHeard(t *testing.T) {
+// The caller cut the answer a hangup came with, the hangup made in time or
+// arriving after: neither its refusal nor the next dead air's cue says they
+// heard the answer.
+func TestARefusedHangupOfACutAnswerDoesNotSayItWasHeard(t *testing.T) {
 	refused := func(t *testing.T, cut func(h *quietHarness)) {
 		h := newGuardHarnessWith(t, provider.QwenProfile(), guardFlow, "en", true, quietConfig())
 		cut(h)
-		h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
 		got := h.resultOf(t, "fc_h")
 		if !strings.Contains(got, refusalSentQuietly["en"]) {
 			t.Errorf("answered %s, want the refusal that asks for no turn", got)
@@ -156,6 +206,17 @@ func TestALateRefusedHangupOfACutAnswerDoesNotSayItWasHeard(t *testing.T) {
 			h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(300)}
 			h.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
 				InterruptedBy: provider.InterruptReasonSpeech}
+			h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+		})
+	})
+	t.Run("made in time, cut before its end", func(t *testing.T) {
+		refused(t, func(h *quietHarness) {
+			h.started()
+			h.said(guardAnswers["en"].statement)
+			h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(300)}
+			h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+			h.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
+				InterruptedBy: provider.InterruptReasonSpeech}
 		})
 	})
 	t.Run("cut over its playback tail", func(t *testing.T) {
@@ -164,6 +225,7 @@ func TestALateRefusedHangupOfACutAnswerDoesNotSayItWasHeard(t *testing.T) {
 			waitFor(t, "the response's end to be read", func() bool { return len(h.model.events) == 0 })
 			settle()
 			h.session.emit(Event{Type: EventTypeBargeIn, Turn: 1})
+			h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
 		})
 	})
 }

@@ -807,8 +807,8 @@ func (r *Runtime) RefuseReplacedOpening(name string) string {
 	return Failed(reason, "").asToolOutput()
 }
 
-// RefuseWhileAnsweringCut is RefuseWhileAnswering, sent without asking for a
-// turn, for an answer the caller cut (#998): it does not say they heard it.
+// RefuseWhileAnsweringCut is RefuseWhileAnswering(name, false) for an answer
+// the caller cut (#998): it does not say they heard it.
 func (r *Runtime) RefuseWhileAnsweringCut(name string) string {
 	reason := "the call was not ended: you were answering the caller in the same reply. " +
 		"Answer what they say next, and call " + name + " only after they say goodbye or that they need nothing more"
