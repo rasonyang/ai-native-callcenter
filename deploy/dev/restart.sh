@@ -1,9 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Dev restart: build, stop the old instance, wait for the instance lock to
-# release, start, and confirm the new instance is actually serving. The lock
-# outlives the process by however long graceful shutdown takes, which is why
-# a plain kill-and-start races.
+# Dev restart: build, stop the old instance, wait for it to exit, start, and
+# confirm the new instance is actually serving. The old instance holds the
+# instance lock until it has exited, however long graceful shutdown takes,
+# which is why a plain kill-and-start races.
 set -e
 
 cd "$(dirname "$0")/../.."
@@ -31,7 +31,23 @@ fi
 
 go build -o /tmp/aicc ./cmd/aicc
 
-pkill -f /tmp/aicc 2>/dev/null || true
+# The processes running the binary, by the first word of their command line: a
+# pattern matching /tmp/aicc anywhere in it also takes an editor or a shell that
+# only names it. /tmp is a link to /private/tmp on macOS.
+running='^(/private)?/tmp/aicc( |$)'
+
+pkill -f "$running" 2>/dev/null || true
+
+# A start while the old instance is alive is known to fail on the lock.
+waited=0
+while left=$(pgrep -fl "$running"); do
+  if [ $waited -ge 30 ]; then
+    echo "the old instance did not exit in ${waited}s: $left" >&2
+    exit 1
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
 
 # The application creates logs/ on its first start, but the marker has to
 # exist before that start, and the directory is gitignored: a fresh checkout
@@ -41,11 +57,19 @@ marker="logs/.restart-marker"
 touch "$marker"
 
 attempt=0
+pid=""
 while [ $attempt -lt 15 ]; do
   attempt=$((attempt + 1))
   # Recording settings come from .env: dev records through mod_http_cache
   # straight into SeaweedFS (deploy/dev/docker-compose.yml), no local spool.
-  nohup /tmp/aicc >/dev/null 2>&1 &
+  #
+  # One process at a time, another only once this one has exited: macOS holds a
+  # second start of a freshly built binary together with the first and lets
+  # both go in the same instant.
+  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+    nohup /tmp/aicc >/dev/null 2>&1 &
+    pid=$!
+  fi
   sleep 3
 
   latest=$(find logs -name 'aicc-*.log' -newer "$marker" | sort | tail -1)
@@ -58,5 +82,5 @@ done
 
 rm -f "$marker"
 echo "failed to start; last log:" >&2
-tail -3 "$(ls -t logs/aicc-*.log | head -1)" >&2
+tail -3 "$(find logs -name 'aicc-*.log' | sort | tail -1)" >&2
 exit 1
