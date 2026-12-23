@@ -266,6 +266,8 @@ function PresenceControl({
   // unreportable. It is guidance, not a lock — lunch and signing out are still
   // theirs to choose.
   const isWrapUpPending = useIsWrapUpPending()
+  // Signing out is refused during a call; the menu says so beforehand.
+  const isOnCall = availability === 'ON_CALL'
 
   const label =
     availability === 'NOT_READY' && reason
@@ -273,7 +275,9 @@ function PresenceControl({
       : t(`availability.${availability}`)
 
   return (
-    <DropdownMenu.Root>
+    // A refused sign-out keeps the menu open on its reason, and is forgotten
+    // when the menu closes: the next call's refusal is its own.
+    <DropdownMenu.Root onOpenChange={(open) => !open && signOut.reset()}>
       <DropdownMenu.Trigger asChild>
         {/* The dot carries the state; the label stays ordinary ink. Colour on
             both would make every glance a colour-matching exercise, and red is
@@ -341,12 +345,27 @@ function PresenceControl({
           ))}
           <div className="my-1 h-px bg-border" />
           <DropdownMenu.Item
-            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted"
-            onSelect={() => signOut.mutate()}
+            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted data-disabled:opacity-50"
+            disabled={isOnCall}
+            onSelect={(event) => {
+              // Signing out replaces the whole bar; until then the menu stays,
+              // so that a refusal has somewhere to be read.
+              event.preventDefault()
+              signOut.mutate()
+            }}
           >
             <LogOut className="size-4" />
             {t('agent.signOut')}
           </DropdownMenu.Item>
+          {isOnCall ? (
+            <p className="px-2 py-1 text-xs text-muted-foreground">{t('errors.AGENT_ON_CALL')}</p>
+          ) : (
+            signOut.isError && (
+              <p className="px-2 py-1 text-xs" style={{ color: 'var(--state-breach)' }}>
+                {describeError(signOut.error, t)}
+              </p>
+            )
+          )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

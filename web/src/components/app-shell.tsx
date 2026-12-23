@@ -8,6 +8,7 @@ import { LanguageSwitch } from '@/components/language-switch'
 import { Button } from '@/components/ui/button'
 import type { Identity, Role } from '@/lib/api'
 import { useBreadcrumbDetail } from '@/lib/breadcrumb'
+import { signOutErrorText } from '@/lib/errors'
 import { NAV, breadcrumbFor, visibleTo } from '@/lib/nav'
 import { useLogout } from '@/lib/session'
 import type { StreamStatus } from '@/lib/use-event-stream'
@@ -23,6 +24,7 @@ export function AppShell({
   pathname,
   softphone,
   deviceState,
+  isOnCall,
   children,
 }: {
   user: Identity
@@ -36,6 +38,8 @@ export function AppShell({
    * it is absent for everyone else.
    */
   deviceState?: DeviceState
+  /** Whether this account's agent is on a call, which refuses signing out. */
+  isOnCall?: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation()
@@ -91,7 +95,7 @@ export function AppShell({
                 below xl, so these two drop their text and keep their icon. */}
             <StreamIndicator status={streamStatus} isCollapsible={Boolean(softphone)} />
             <LanguageSwitch isCollapsible={Boolean(softphone)} />
-            <UserMenu user={user} deviceState={deviceState} />
+            <UserMenu user={user} deviceState={deviceState} isOnCall={isOnCall} />
           </div>
         </header>
 
@@ -157,7 +161,15 @@ const DEVICE_DOT_COLOR: Record<DeviceState, string> = {
   unreachable: 'var(--state-offline)',
 }
 
-function UserMenu({ user, deviceState }: { user: Identity; deviceState?: DeviceState }) {
+function UserMenu({
+  user,
+  deviceState,
+  isOnCall,
+}: {
+  user: Identity
+  deviceState?: DeviceState
+  isOnCall?: boolean
+}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const logout = useLogout()
@@ -201,7 +213,8 @@ function UserMenu({ user, deviceState }: { user: Identity; deviceState?: DeviceS
             </div>
             <div className="my-1 h-px bg-border" />
             <DropdownMenu.Item
-              className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted"
+              className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted data-disabled:opacity-50"
+              disabled={isOnCall}
               onSelect={() =>
                 logout.mutate(undefined, { onSuccess: () => void navigate({ to: '/login' }) })
               }
@@ -209,6 +222,9 @@ function UserMenu({ user, deviceState }: { user: Identity; deviceState?: DeviceS
               <LogOut className="size-4" />
               {t('common.signOut')}
             </DropdownMenu.Item>
+            {isOnCall && (
+              <p className="px-2 py-1 text-xs text-muted-foreground">{t('errors.AGENT_ON_CALL')}</p>
+            )}
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
@@ -218,7 +234,7 @@ function UserMenu({ user, deviceState }: { user: Identity; deviceState?: DeviceS
           className="absolute right-0 top-full z-50 mt-1 w-52 rounded-md border bg-popover p-2 text-xs shadow-md"
           style={{ color: 'var(--state-breach)' }}
         >
-          {t('common.signOutError')}
+          {signOutErrorText(logout.error, t)}
         </p>
       )}
     </div>
