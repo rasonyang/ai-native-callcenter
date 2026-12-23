@@ -89,13 +89,21 @@ func (o *Orchestrator) settleOpeningCalls(ctx context.Context, w *owedOpening, d
 		return 0
 	}
 	for _, event := range held {
-		recorder.toolCall(event.ToolName, event.ToolArgs)
-		log.Info("the opening's own tool call is not run: nothing of the opening was heard",
-			"tool", event.ToolName, "turn", event.Turn, "node", runtime.Engine().NodeID())
-		w.refusals = append(w.refusals, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
-			output: runtime.RefuseWhileOpening(event.ToolName)})
+		w.refuseOpeningCall(event, runtime, recorder, log)
 	}
 	return len(held)
+}
+
+// refuseOpeningCall refuses one of the opening's own calls: its TOOL_CALL row
+// and its line now, its answer when the opening is settled (settleOpening).
+func (w *owedOpening) refuseOpeningCall(event Event, runtime *flow.Runtime, recorder *callRecorder,
+	log *slog.Logger) {
+
+	recorder.toolCall(event.ToolName, event.ToolArgs)
+	log.Info("the opening's own tool call is not run: nothing of the opening was heard",
+		"tool", event.ToolName, "turn", event.Turn, "node", runtime.Engine().NodeID())
+	w.refusals = append(w.refusals, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
+		output: runtime.RefuseWhileOpening(event.ToolName)})
 }
 
 // answerOpeningCalls sends the refusals of the opening's own calls, in the

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
+	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
 
@@ -57,6 +58,12 @@ func (r *unplayedOpeningRig) abandoned() {
 
 func (r *unplayedOpeningRig) started() {
 	r.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+}
+
+// tone is audio the caller can hear.
+func (r *unplayedOpeningRig) tone() {
+	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta,
+		Audio: toneBytes(25 * 2 * media.RateProviderOut / 50)}
 }
 
 // greet is the callee's greeting, which ends the wait to open: what the pump
@@ -154,7 +161,7 @@ func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
 				r.model.events <- provider.Event{Type: provider.EventTypeInterrupted,
 					InterruptedBy: provider.InterruptReasonSpeech}
 				r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening, IsFinal: true}
-				r.model.events <- audioDelta()
+				r.tone()
 				if hasOwnCall {
 					r.call("fc_2", flow.ToolRecordLead, noInterestArgs)
 				}
@@ -187,7 +194,7 @@ func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
 				r.started()
 				r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript,
 					Text: "好的，我帮您转接人工客服。", IsFinal: true}
-				r.model.events <- audioDelta()
+				r.tone()
 				r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 				settle()
 				if r.record(unbackedClaimLog) != nil {
@@ -195,5 +202,167 @@ func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Whichever comes first, the late call or the end of the grace, the refusal
+// goes once, not before the grace has ended, and the opening is said once.
+func TestALateOpeningCallAndTheEndOfTheGrace(t *testing.T) {
+	t.Run("the grace ends first", func(t *testing.T) {
+		r := newLateCallRig(t, true, true)
+		r.started()
+		r.abandoned()
+		r.greet()
+		r.awaitLine(unplayedOpeningOwed)
+		r.play(slots('n', 800))
+		r.awaitReplay()
+		r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+		r.awaitCalls(openingAskedSent, quietAnswerSent)
+		r.assertOpeningCallsRefused("fc_1")
+		r.assertNoLead()
+		if got := r.refusals(); len(got) != 0 {
+			t.Errorf("the replay was judged again: refused for %v", got)
+		}
+	})
+	t.Run("no wait between them", func(t *testing.T) {
+		r := newLateCallRig(t, true, true)
+		r.started()
+		r.abandoned()
+		r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+		r.greet()
+		r.play(slots('n', 800))
+		r.awaitLine("caller-first grace ended")
+		r.awaitReplay()
+		waitLong(t, "the refusal", func() bool { return len(r.quiet.quietResults()) > 0 })
+		settle()
+		// The grace can end before drive reads the late call, and the
+		// refusal then follows the opening.
+		if got := r.model.recordedCalls(); len(got) != 2 {
+			t.Errorf("the model was asked %v, want one refusal and the opening once", got)
+		}
+		r.assertOpeningCallsRefused("fc_1")
+		if r.lineAt("caller-first grace ended") > r.lineAt(openingCallsAnswered) {
+			t.Error("the refusal was sent before the grace ended")
+		}
+		r.assertNoLead()
+	})
+}
+
+// An opening the caller spoke over is not owed. A late call of it is refused,
+// and adds no replay.
+func TestALateOpeningCallOwesNoReplayOfItsOwn(t *testing.T) {
+	r := newLateCallRig(t, false, true)
+	r.started()
+	r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u1"}
+	r.abandoned()
+	r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+	r.awaitCalls(quietAnswerSent)
+	r.assertOpeningCallsRefused("fc_1")
+	if got := r.model.spokenLines(); len(got) != 0 {
+		t.Errorf("said %q, want nothing: the opening was not owed", got)
+	}
+}
+
+// Calls on both sides of the abandonment, and two after it, are answered in
+// call order.
+func TestEveryCallOfAnAbandonedOpeningIsAnswered(t *testing.T) {
+	for _, hasEarlyCall := range []bool{true, false} {
+		for _, isCallerFirst := range []bool{true, false} {
+			name := map[bool]string{true: "one before and one after", false: "two after"}[hasEarlyCall] +
+				map[bool]string{true: ", listens first", false: ""}[isCallerFirst]
+			t.Run(name, func(t *testing.T) {
+				r := newLateCallRig(t, isCallerFirst, true)
+				r.started()
+				if hasEarlyCall {
+					r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+					r.abandoned()
+				} else {
+					r.abandoned()
+					r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+				}
+				r.call("fc_2", noteSlotTool, noteArgs)
+				want := []string{quietAnswerSent, quietAnswerSent, openingAskedSent}
+				if isCallerFirst {
+					r.greet()
+					r.awaitLine(unplayedOpeningOwed)
+					r.endGraceWithNothingSent()
+				} else if hasEarlyCall {
+					want = []string{quietAnswerSent, openingAskedSent, quietAnswerSent}
+				} else {
+					want = []string{openingAskedSent, quietAnswerSent, quietAnswerSent}
+				}
+				r.awaitCalls(want...)
+				r.assertOpeningCallsRefused("fc_1", "fc_2")
+				r.awaitReplay()
+				r.assertNoLead()
+			})
+		}
+	}
+}
+
+// A model that cannot answer without a turn is answered the ordinary way.
+func TestALateOpeningCallOnAModelWithoutAQuietAnswer(t *testing.T) {
+	for _, isCallerFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "listens first", false: "does not listen first"}[isCallerFirst], func(t *testing.T) {
+			r := newLateCallRig(t, isCallerFirst, false)
+			r.started()
+			r.abandoned()
+			want := []string{openingAskedSent, answerSent}
+			if isCallerFirst {
+				r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+				r.greet()
+				r.awaitLine(openingCallNotRun)
+				r.endGraceWithNothingSent()
+				want = []string{answerSent, openingAskedSent}
+			} else {
+				r.awaitReplay()
+				r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+			}
+			r.awaitCalls(want...)
+			if got := r.model.recordedToolResults(); len(got) != 1 || got[0].id != "fc_1" {
+				t.Errorf("answered %v, want fc_1 once", got)
+			}
+			r.awaitReplay()
+			r.assertNoLead()
+		})
+	}
+}
+
+// An opening that was heard after all runs its calls, the late one included:
+// the first call, made before any audio, does not decide it once the response
+// has ended.
+func TestALateCallOfAHeardOpeningRuns(t *testing.T) {
+	r := newLateCallRig(t, false, true)
+	r.started()
+	r.call("fc_1", flow.ToolRecordLead, noInterestArgs)
+	r.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: r.opening}
+	r.tone()
+	r.abandoned()
+	r.call("fc_2", flow.ToolRecordLead, noInterestArgs)
+	waitLong(t, "both calls to run", func() bool { return len(r.leads.intents()) == 2 })
+	waitLong(t, "both answers", func() bool { return len(r.model.recordedToolResults()) == 2 })
+	if r.record(openingCallNotRun) != nil {
+		t.Error("a call of a heard opening was refused")
+	}
+}
+
+// A call is late when no response is open, not when an older response's end or
+// cancellation has been seen: a cancellation reported after the next response
+// began takes one off the count and no more.
+func TestOnlyACallWithNoResponseOpenIsLate(t *testing.T) {
+	session, model := openingCall(t)
+	started := provider.Event{Type: provider.EventTypeResponseStarted}
+	call := provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "fc_1", ToolName: "hangup", ToolArgs: "{}"}
+	model.events <- started
+	model.events <- started
+	model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
+	model.events <- call
+	if event := awaitBridgeEvent(t, session, EventTypeToolCall); event.isLate {
+		t.Error("a call of the open response is late after an older one was cancelled")
+	}
+	model.events <- provider.Event{Type: provider.EventTypeResponseDone, IsAbandoned: true}
+	model.events <- call
+	if event := awaitBridgeEvent(t, session, EventTypeToolCall); !event.isLate {
+		t.Error("a call that arrives after its response ended is not late")
 	}
 }

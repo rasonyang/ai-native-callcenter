@@ -882,17 +882,25 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					batch.isOpen = true
 					runtime.BeginToolBatch()
 				}
-				if event.isOpeningCall {
-					// The opening's own response, nothing of it heard yet: its
-					// end decides whether the call runs (#733).
-					opening.holdOpeningCall(event, log)
-				} else {
+				switch {
+				case !event.isOpeningCall:
 					o.answerToolCall(ctx, event, &batch, &guard, session, runtime, actions, recorder, log)
 					if batch.hasToolProgress {
 						// Progress (#635), before anything queued while a
 						// slow tool ran: its wait line's playback included.
 						ackLoop.startOver("TOOL", runtime, log)
 					}
+				case event.isLate:
+					// The response's end has passed and nothing of it was
+					// heard: refused now, with the opening's other calls
+					// (#998). Whether the opening is owed was settled then.
+					opening.turn = event.Turn
+					opening.refuseOpeningCall(event, runtime, recorder, log)
+					o.settleOpening(&opening, session, runtime, actions, recorder, log)
+				default:
+					// The opening's own response, nothing of it heard yet: its
+					// end decides whether the call runs (#733).
+					opening.holdOpeningCall(event, log)
 				}
 
 			case EventTypeNoInput:
