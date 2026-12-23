@@ -2390,7 +2390,8 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	// Its end is never reported under its own number, so a call held for that
-	// end is never answered: the dead-air watch does not wait for it.
+	// end is answered only at a later turn's (opening_calls.go, #998): the
+	// dead-air watch does not wait for it.
 	if s.openTurns > 0 {
 		maps.DeleteFunc(s.owedCalls, func(_ string, isHeld bool) bool { return isHeld })
 	}
