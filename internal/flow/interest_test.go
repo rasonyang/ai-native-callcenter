@@ -418,3 +418,46 @@ func TestCloseAtAcknowledgementLoopMovesToClosingTargetOnce(t *testing.T) {
 		t.Errorf("second close moved to %q, want empty", got)
 	}
 }
+
+// #998: two refusals that make no claim about what the caller heard: of a call
+// whose response was replaced, and of a hangup on an answer the caller cut.
+func TestTheRefusalsOfALateCallSayNothingOfWhatWasHeard(t *testing.T) {
+	t.Parallel()
+	for lang, tc := range map[string]struct{ replaced, cut, claims []string }{
+		LangEN: {
+			replaced: []string{"record_lead was not carried out", "was replaced", "Go on as the current phase instructs"},
+			cut:      []string{"the call was not ended", "Answer what they say next"},
+			claims:   []string{"heard"},
+		},
+		LangZH: {
+			replaced: []string{"没有执行 record_lead", "取代", "按当前环节的要求继续"},
+			cut:      []string{"通话没有结束", "回应对方接下来说的话"},
+			claims:   []string{"听到"},
+		},
+	} {
+		r, logs := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
+		started := logs.String()
+		for output, want := range map[string][]string{
+			r.RefuseReplacedOpening("record_lead"): tc.replaced,
+			r.RefuseWhileAnsweringCut("hangup"):    tc.cut,
+		} {
+			got := decodeOutput(t, output)
+			if got["ok"] != "0" || got["hint"] != nil {
+				t.Errorf("%s: %s, want ok 0 and no hint", lang, output)
+			}
+			for _, phrase := range want {
+				if !strings.Contains(asString(got["error"]), phrase) {
+					t.Errorf("%s: %s lacks %q", lang, output, phrase)
+				}
+			}
+			for _, claim := range tc.claims {
+				if strings.Contains(asString(got["error"]), claim) {
+					t.Errorf("%s: %s says what was heard", lang, output)
+				}
+			}
+		}
+		if got := strings.TrimPrefix(logs.String(), started); got != "" {
+			t.Errorf("%s: the refusals logged %q; the caller logs the decision", lang, got)
+		}
+	}
+}

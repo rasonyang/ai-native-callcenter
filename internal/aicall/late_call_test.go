@@ -177,7 +177,7 @@ func TestACallOfAReplacedOpeningIsRefused(t *testing.T) {
 			r.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
 			if isCallerFirst {
 				r.greet()
-				r.awaitLine(openingCallNotRun)
+				r.awaitLine(replacedCallNotRun)
 				r.play(slots('n', 800))
 			}
 			waitLong(t, "the refusal", func() bool { return len(r.quiet.quietResults()) > 0 })
