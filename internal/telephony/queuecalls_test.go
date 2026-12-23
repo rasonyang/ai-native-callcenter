@@ -477,6 +477,35 @@ func TestAResetAgentOnBreakIsLeftAloneWithoutAWarning(t *testing.T) {
 	}
 }
 
+// A call that ends normally while the listing is being read has left the set
+// and put its agent Waiting; the pass writes nothing for it.
+func TestACallThatEndsWhileTheListingIsReadIsNotWritten(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+	var once sync.Once
+	sw.before = func(cmd string) {
+		if cmd == listAgents {
+			once.Do(func() {
+				hangUp(t, c, sw, legA, memberA)
+				sw.mu.Lock()
+				sw.agents["agent-a"].state, sw.agents["agent-a"].uuid = "Waiting", ""
+				sw.mu.Unlock()
+			})
+		}
+	}
+
+	tick()
+
+	if n := sw.count(anyWrite); n != 0 {
+		t.Errorf("%d writes, want none", n)
+	}
+	if got := sw.stateOf("agent-a"); got != "Waiting" {
+		t.Errorf("the agent is %q, want Waiting", got)
+	}
+}
+
 // The call ends around the write that puts its agent back.
 func TestACallThatEndsAroundTheWriteLeavesTheAgentWaiting(t *testing.T) {
 	t.Parallel()
