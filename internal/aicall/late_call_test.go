@@ -366,3 +366,43 @@ func TestOnlyACallWithNoResponseOpenIsLate(t *testing.T) {
 		t.Error("a call that arrives after its response ended is not late")
 	}
 }
+
+// abandonedAnswer is a response that was answering the caller, heard in part,
+// which the watchdog gave up.
+func (h *quietHarness) abandonedAnswer(text string) {
+	h.started()
+	h.said(text)
+	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(300)}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseDone, IsAbandoned: true}
+}
+
+// A late call's held answer is not left for some later turn's end: its batch is
+// closed at once, on what the response's end said.
+func TestALateSlotCallIsNotHeld(t *testing.T) {
+	t.Run("the response was heard", func(t *testing.T) {
+		h := newQuietHarness(t, quietFlow, true, quietConfig())
+		h.abandonedAnswer(guardAnswers["en"].statement)
+		h.toolCall("fc_1", "ask", `{"value":"how much is it"}`)
+		h.awaitSends(t, quietAnswerSent)
+	})
+	t.Run("the response played nothing", func(t *testing.T) {
+		h := newQuietHarness(t, quietFlow, true, quietConfig())
+		h.started()
+		h.model.events <- provider.Event{Type: provider.EventTypeResponseDone, IsAbandoned: true}
+		h.toolCall("fc_1", "ask", `{"value":"how much is it"}`)
+		h.awaitSends(t, answerSent)
+	})
+}
+
+// A late hangup that the answer guard refuses goes as one in time does: at
+// once, without a turn, and the next dead air is owed the anything-else cue.
+func TestALateRefusedHangupIsNotHeld(t *testing.T) {
+	h := newGuardHarnessWith(t, provider.QwenProfile(), guardFlow, "en", true, quietConfig())
+	h.abandonedAnswer(guardAnswers["en"].statement)
+	h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+	h.awaitSends(t, quietAnswerSent)
+	h.session.emit(Event{Type: EventTypeNoInput})
+	if got := h.awaitUserTexts(t, 1)[0]; got != anythingElseCue("en") {
+		t.Errorf("cue = %q, want the anything-else cue", got)
+	}
+}

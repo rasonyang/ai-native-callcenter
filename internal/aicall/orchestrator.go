@@ -673,6 +673,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// while it was being made reports no audio (the flush emptied the queue),
 	// yet it spoke: closeToolBatch needs to know.
 	var bargedTurn int
+	// ended is what the last TURN_DONE said of its response: closeToolBatch
+	// needs it again for a call that arrives after it (#998).
+	var ended struct {
+		spoke, isUnheard, isCut bool
+		words                   string
+	}
 	// guard is the answer guard of #484 (answer_guard.go), with the count of
 	// the hangups it has no words to judge (#553, wordless_hangup.go). A
 	// wordless hangup still waiting for the caller's words when the call ends
@@ -702,6 +708,19 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// its response has not ended (#733, opening_calls.go).
 	var opening owedOpening
 	defer opening.onCallEnded(log)
+	// closeBatch closes the batch of the response of turn, which has ended.
+	closeBatch := func(turn int) (isQuiet bool) {
+		isQuiet, refusals := o.closeToolBatch(&batch, ended.spoke, ended.isUnheard, turn, ended.words,
+			session, runtime, actions, recorder, log)
+		if isQuiet {
+			claims.onToolReplyNotComing()
+			runtime.OnToolReplyNotComing()
+			if refusals > 0 {
+				guard.onRefusalAnsweredQuietly(turn, runtime.Engine().NodeID(), ended.words, ended.isCut, log)
+			}
+		}
+		return isQuiet
+	}
 	events := session.Events()
 	for {
 		select {
@@ -902,6 +921,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// end decides whether the call runs (#733).
 					opening.holdOpeningCall(event, log)
 				}
+				if event.isLate {
+					// No TURN_DONE is coming to close its batch (#998).
+					closeBatch(event.Turn)
+				}
 
 			case EventTypeNoInput:
 				if actions.isSettlingHandover() {
@@ -984,17 +1007,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// as one whose reply is a tool's, which a quiet close undoes,
 				// one followed by the phase's line included (#797).
 				isCut := event.IsInterrupted || bargedTurn == event.Turn
-				spoke := (event.HasAudio || isCut) && (!event.isUnheard || event.isUnheardByCallerSpeech)
-				isQuiet, refusals := o.closeToolBatch(&batch, spoke, event.isUnheard, event.Turn,
-					event.soFar.text, session, runtime, actions, recorder, log)
-				if isQuiet {
-					claims.onToolReplyNotComing()
-					runtime.OnToolReplyNotComing()
-					if refusals > 0 {
-						guard.onRefusalAnsweredQuietly(event.Turn, runtime.Engine().NodeID(),
-							event.soFar.text, isCut, log)
-					}
-				} else if turnRefusals > 0 && session.CanAnswerQuietly() {
+				ended.spoke = (event.HasAudio || isCut) && (!event.isUnheard || event.isUnheardByCallerSpeech)
+				ended.isUnheard, ended.isCut, ended.words = event.isUnheard, isCut, event.soFar.text
+				if !closeBatch(event.Turn) && turnRefusals > 0 && session.CanAnswerQuietly() {
 					// The opening's own calls are answered without a turn
 					// (opening_calls.go): no reply to them is coming.
 					claims.onToolReplyNotComing()
