@@ -66,32 +66,34 @@ func (w *owedOpening) holdOpeningCall(event Event, log *slog.Logger) {
 		"it waits for the response's end", "tool", event.ToolName, "turn", event.Turn)
 }
 
-// settleOpeningCalls judges the calls held for the response whose TURN_DONE
-// this is (done): refused when nothing of it was audible, run in order
-// otherwise. A refused call is in the transcript as a TOOL_CALL row at once
-// and its refusal waits in w for the opening to be settled (settleOpening). It
-// reports how many were refused. Calls held for another turn stay held.
+// settleOpeningCalls judges the held calls at a TURN_DONE (done). Those of the
+// response that ended are refused when nothing of it was audible, run in order
+// otherwise. Those of an earlier turn are refused: their response was replaced
+// before its end was reported (#998). A refused call is in the transcript as a
+// TOOL_CALL row at once and its refusal waits in w for the opening to be
+// settled (settleOpening). It reports how many were refused, and how many of
+// those are calls of the turn that ended.
 func (o *Orchestrator) settleOpeningCalls(ctx context.Context, w *owedOpening, done Event,
 	batch *toolBatch, guard *answerGuard, session *Session, runtime *flow.Runtime,
-	actions *callActions, recorder *callRecorder, log *slog.Logger) (refused int) {
+	actions *callActions, recorder *callRecorder, log *slog.Logger) (refused, refusedOfTurn int) {
 
-	if len(w.held) == 0 || w.held[0].Turn != done.Turn {
-		return 0
-	}
 	held := w.held
 	w.held = nil
-	if !done.isOpeningCallRefused {
-		// The response was heard after all: its calls run as they came.
-		for _, event := range held {
+	for _, event := range held {
+		isOfTurn := event.Turn == done.Turn
+		if isOfTurn && !done.isOpeningCallRefused {
+			// The response was heard after all: its calls run as they came.
 			event.isOpeningCall = false
 			o.answerToolCall(ctx, event, batch, guard, session, runtime, actions, recorder, log)
+			continue
 		}
-		return 0
-	}
-	for _, event := range held {
 		w.refuseOpeningCall(event, runtime, recorder, log)
+		refused++
+		if isOfTurn {
+			refusedOfTurn++
+		}
 	}
-	return len(held)
+	return refused, refusedOfTurn
 }
 
 // refuseOpeningCall refuses one of the opening's own calls: its TOOL_CALL row

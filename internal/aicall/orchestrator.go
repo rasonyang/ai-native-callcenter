@@ -951,8 +951,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				// The opening's own calls first (#733): run if its response was
 				// heard after all, refused if not. Then an opening that played
 				// nothing is said again, after the refusals (nothing_played.go).
-				openingRefusals := o.settleOpeningCalls(ctx, &opening, event, &batch, &guard, session,
-					runtime, actions, recorder, log)
+				openingRefusals, turnRefusals := o.settleOpeningCalls(ctx, &opening, event, &batch, &guard,
+					session, runtime, actions, recorder, log)
 				if event.isOpeningUnplayed || event.isOpeningDropped || openingRefusals > 0 {
 					opening.turn = event.Turn
 					opening.isUnplayed = opening.isUnplayed || event.isOpeningUnplayed
@@ -994,7 +994,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						guard.onRefusalAnsweredQuietly(event.Turn, runtime.Engine().NodeID(),
 							event.soFar.text, isCut, log)
 					}
-				} else if openingRefusals > 0 && session.CanAnswerQuietly() {
+				} else if turnRefusals > 0 && session.CanAnswerQuietly() {
 					// The opening's own calls are answered without a turn
 					// (opening_calls.go): no reply to them is coming.
 					claims.onToolReplyNotComing()
