@@ -113,6 +113,8 @@ const (
 	CodeAgentAlreadyLoggedIn ErrorCode = "AGENT_ALREADY_LOGGED_IN"
 	CodeAgentNotLoggedIn     ErrorCode = "AGENT_NOT_LOGGED_IN"
 	CodeAgentNotInWrapUp     ErrorCode = "AGENT_NOT_IN_WRAP_UP"
+	// CodeAgentOnCall refuses an agent's own sign-out while they are on a call.
+	CodeAgentOnCall ErrorCode = "AGENT_ON_CALL"
 	// CodeDeviceNotRegistered refuses READY because the switch holds no
 	// registration for the agent's extension: an agent with no phone
 	// cannot be offered a call.

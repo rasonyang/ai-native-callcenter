@@ -31,7 +31,10 @@ import (
 // AgentService is the agent presence surface used by the API.
 type AgentService interface {
 	Login(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
+	// Logout signs an agent out, on a call or not; SignOut is the agent's own
+	// request and is refused with agents.ErrOnCall while they are on one.
 	Logout(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
+	SignOut(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	Ready(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	NotReady(ctx context.Context, agentID uuid.UUID, reason agents.Reason) (agents.Presence, error)
 	// An error from Presence, BoundExtensionFor, DeviceAtExtension or

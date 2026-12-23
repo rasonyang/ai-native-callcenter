@@ -295,6 +295,9 @@ func (stubAgents) Login(context.Context, uuid.UUID) (agents.Presence, error) {
 func (stubAgents) Logout(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
+func (stubAgents) SignOut(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
 func (stubAgents) Ready(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }

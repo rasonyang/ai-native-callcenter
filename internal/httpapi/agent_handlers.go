@@ -147,7 +147,7 @@ func (s *Server) AgentLogout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.agents.Logout(r.Context(), agentID)
+	p, err := s.agents.SignOut(r.Context(), agentID)
 	s.writePresence(w, r, agentID, p, err)
 }
 
@@ -442,6 +442,8 @@ func (s *Server) writePresence(w http.ResponseWriter, r *http.Request, agentID u
 		writeError(w, http.StatusConflict, CodeConflict, err.Error(), nil)
 	case errors.Is(err, agents.ErrNotLoggedIn):
 		writeError(w, http.StatusConflict, CodeAgentNotLoggedIn, "not signed in", nil)
+	case errors.Is(err, agents.ErrOnCall):
+		writeAgentOnCall(w)
 	case errors.Is(err, agents.ErrDeviceNotRegistered):
 		// A conflict with the state of the world, not a bad request: nothing
 		// about the call was wrong, there is simply no phone to take one on.
