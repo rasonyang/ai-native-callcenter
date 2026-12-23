@@ -106,14 +106,65 @@ func (a *Adapter) DeleteCallcenterAgent(name string) error {
 // whose command failed. Read whole because there is no way to ask for an agent
 // this system cannot name.
 func (a *Adapter) CallcenterAgents() ([]string, error) {
-	out, err := a.api("callcenter_config agent list")
+	out, err := a.listCallcenterAgents()
 	if err != nil {
-		return nil, fmt.Errorf("list agents: %w", err)
-	}
-	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
-		return nil, fmt.Errorf("list agents: %s", trimmed)
+		return nil, err
 	}
 	return parseCallcenterAgents(out), nil
+}
+
+// WaitingCallcenterAgents names the agents mod_callcenter holds in state
+// Waiting, the state it offers calls in.
+func (a *Adapter) WaitingCallcenterAgents() (map[string]bool, error) {
+	out, err := a.listCallcenterAgents()
+	if err != nil {
+		return nil, err
+	}
+	return parseWaitingAgents(out), nil
+}
+
+func (a *Adapter) listCallcenterAgents() (string, error) {
+	out, err := a.api("callcenter_config agent list")
+	if err != nil {
+		return "", fmt.Errorf("list agents: %w", err)
+	}
+	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
+		return "", fmt.Errorf("list agents: %s", trimmed)
+	}
+	return out, nil
+}
+
+// parseWaitingAgents reads the same listing for the state column, which is
+// found by the header's name for it.
+func parseWaitingAgents(out string) map[string]bool {
+	waiting, column := map[string]bool{}, -1
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "|")
+		if fields[0] == "name" {
+			column = slices.Index(fields, "state")
+			continue
+		}
+		if column > 0 && column < len(fields) && fields[column] == "Waiting" {
+			waiting[fields[0]] = true
+		}
+	}
+	return waiting
+}
+
+// ResumeCallcenterQueueCall puts an agent In a queue call if their row still
+// says Waiting and they are Available, and reports whether it did. The switch
+// answers "Agent not found!" when there is no such row, which is not a failure.
+func (a *Adapter) ResumeCallcenterQueueCall(name string) (bool, error) {
+	err := a.exec("callcenter_config agent set state_if_waiting %s '%s'", name, quoted("In a queue call"))
+	if err != nil && strings.Contains(err.Error(), "Agent not found") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SetCallcenterAgentWaiting puts an agent Waiting whatever their state was.
+func (a *Adapter) SetCallcenterAgentWaiting(name string) error {
+	return a.exec("callcenter_config agent set state %s Waiting", name)
 }
 
 // parseCallcenterAgents reads mod_callcenter's pipe-separated agent listing.

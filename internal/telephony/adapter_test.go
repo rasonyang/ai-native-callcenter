@@ -4,6 +4,7 @@ package telephony
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -649,5 +650,67 @@ func TestHasWaitingCallersRefusesAListingItCannotRead(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: HasWaitingCallers() = %v, nil, want an error", name, isWaiting)
 		}
+	}
+}
+
+// The listing as mod_callcenter prints it. The state column is read by its
+// header's name, and an agent's status is not their state.
+func TestTheAgentListingSaysWhoIsWaiting(t *testing.T) {
+	t.Parallel()
+	a, c := newTestAdapter()
+	c.reply = "name|instance_id|uuid|type|contact|status|state|max_no_answer\n" +
+		"waiting|single_box||callback|user/1001@aicc.test|Available|Waiting|3\n" +
+		"onbreak|single_box||callback|user/1002@aicc.test|On Break|Waiting|3\n" +
+		"talking|single_box||callback|user/1003@aicc.test|Available|In a queue call|3\n" +
+		"+OK\n"
+
+	waiting, err := a.WaitingCallcenterAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"waiting": true, "onbreak": true}
+	if !maps.Equal(waiting, want) {
+		t.Errorf("waiting = %v, want %v", waiting, want)
+	}
+	if c.last() != "callcenter_config agent list" {
+		t.Errorf("sent %q", c.last())
+	}
+
+	c.reply = "-ERR no"
+	if _, err := a.WaitingCallcenterAgents(); err == nil {
+		t.Error("a refused listing was read as nobody waiting")
+	}
+}
+
+// The two state writes, literally: the conditional one that puts a talking
+// agent back, and the unconditional one that undoes it.
+func TestTheQueueCallStateWrites(t *testing.T) {
+	t.Parallel()
+	a, c := newTestAdapter()
+
+	isPut, err := a.ResumeCallcenterQueueCall("agent-1")
+	if !isPut || err != nil {
+		t.Errorf("a write that took effect = %v, %v", isPut, err)
+	}
+	if want := "callcenter_config agent set state_if_waiting agent-1 'In a queue call'"; c.last() != want {
+		t.Errorf("sent %q, want %q", c.last(), want)
+	}
+
+	// The row was not Waiting, or the agent is not Available.
+	c.reply = "-ERR Agent not found!\n"
+	if isPut, err := a.ResumeCallcenterQueueCall("agent-1"); isPut || err != nil {
+		t.Errorf("a write that changed nothing = %v, %v; want false and no error", isPut, err)
+	}
+	c.reply = "-ERR Invalid Agent State!\n"
+	if isPut, err := a.ResumeCallcenterQueueCall("agent-1"); isPut || err == nil {
+		t.Errorf("a refused write = %v, %v; want false and an error", isPut, err)
+	}
+
+	c.reply = ""
+	if err := a.SetCallcenterAgentWaiting("agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "callcenter_config agent set state agent-1 Waiting"; c.last() != want {
+		t.Errorf("sent %q, want %q", c.last(), want)
 	}
 }
