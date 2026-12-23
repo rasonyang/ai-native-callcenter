@@ -3,16 +3,21 @@
 package telephony
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 )
 
 // fakeSwitch is a switch as far as the set of live queue calls needs one: the
@@ -31,11 +36,14 @@ type fakeSwitch struct {
 	// fail answers a command that starts with a key with that error, without
 	// running it.
 	fail map[string]error
+	// isReplyLost runs the state_if_waiting write and loses its reply.
+	isReplyLost bool
+	isDown      bool
 }
 
 type fakeAgentRow struct{ status, state string }
 
-func (f *fakeSwitch) IsUp() bool { return true }
+func (f *fakeSwitch) IsUp() bool { return !f.isDown }
 
 func (f *fakeSwitch) BgAPI(string) (string, error) { return "job-1", nil }
 
@@ -85,6 +93,9 @@ func (f *fakeSwitch) API(cmd string) (string, error) {
 			return "-ERR Agent not found!\n", nil
 		}
 		row.state = "In a queue call"
+		if f.isReplyLost {
+			return "", fmt.Errorf("%w: %s", esl.ErrTimeout, cmd)
+		}
 		return "+OK", nil
 	case strings.HasPrefix(cmd, "callcenter_config agent set state "):
 		f.agents[words[4]].state = "Waiting"
@@ -117,6 +128,42 @@ func (f *fakeSwitch) gone(channelID string) {
 	defer f.mu.Unlock()
 	delete(f.channels, channelID)
 }
+
+// reload is what a switch loading mod_callcenter does to the database: every
+// agent row goes back to Waiting.
+func (f *fakeSwitch) reload() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.agents {
+		row.state = "Waiting"
+	}
+}
+
+func (f *fakeSwitch) stateOf(agent string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.agents[agent].state
+}
+
+// count is how many of the commands sent start with a prefix.
+func (f *fakeSwitch) count(prefix string) (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, cmd := range f.sent {
+		if strings.HasPrefix(cmd, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// The commands a pass sends.
+const (
+	listAgents   = "callcenter_config agent list"
+	anyWrite     = "callcenter_config agent set "
+	writeIfStill = "callcenter_config agent set state_if_waiting "
+	writeWaiting = "callcenter_config agent set state "
+)
 
 // The channels of the cases. A channel listing is read only for ids that are
 // uuids, as the switch's are.
@@ -277,4 +324,281 @@ func TestABridgeEventDuringARebuildIsNotUndoneByIt(t *testing.T) {
 	}
 
 	wantSet(t, c, map[string]queueCall{legB: {agent: "agent-b"}})
+}
+
+// passes starts the passes on a clock moved by hand: each call of the returned
+// func is one period going by.
+func passes(ctx context.Context, t *testing.T, c *Coordinator) (tick func()) {
+	t.Helper()
+	var pending []func()
+	c.after = func(d time.Duration, f func()) {
+		if d != 2*time.Second {
+			t.Errorf("a pass is scheduled after %v, want 2s", d)
+		}
+		pending = append(pending, f)
+	}
+	c.KeepQueueCalls(ctx)
+	return func() {
+		t.Helper()
+		if len(pending) != 1 {
+			t.Fatalf("%d passes are scheduled, want 1", len(pending))
+		}
+		next := pending[0]
+		pending = nil
+		next()
+	}
+}
+
+// captureLogs replaces the process's default logger: its callers are not
+// parallel.
+func captureLogs(t *testing.T) *capture {
+	t.Helper()
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	out := &capture{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
+	return out
+}
+
+// hangUp ends a queue call the way the switch does: the channels go, and the
+// coordinator hears of the agent's leg.
+func hangUp(t *testing.T, c *Coordinator, sw *fakeSwitch, leg, member string) {
+	t.Helper()
+	sw.gone(leg)
+	sw.gone(member)
+	c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", leg, "outbound", nil))
+}
+
+// Not parallel: it reads the default logger.
+func TestAnAgentResetWhileTalkingIsPutBackOnTheNextPass(t *testing.T) {
+	logs := captureLogs(t)
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+
+	sw.reload()
+	tick()
+	tick()
+
+	if got := sw.stateOf("agent-a"); got != "In a queue call" {
+		t.Errorf("the agent is %q, want In a queue call", got)
+	}
+	if n, all := sw.count(writeIfStill), sw.count(anyWrite); n != 1 || all != 1 {
+		t.Errorf("%d state_if_waiting of %d writes, want the one", n, all)
+	}
+	var lines []string
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(line, "put back") {
+			lines = append(lines, line)
+		}
+	}
+	want := fmt.Sprintf("agent=agent-a callId=%s channelId=%s", callOf(memberA), legA)
+	if len(lines) != 1 || !strings.Contains(lines[0], want) {
+		t.Errorf("repair lines = %q, want one with %q", lines, want)
+	}
+}
+
+func TestOneResetAmongTenAgentsCostsOneListingAndOneWrite(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	for i := range 10 {
+		talk(t, c, sw, fmt.Sprintf("agent-%d", i),
+			channelNamed(fmt.Sprintf("leg-%d", i)), channelNamed(fmt.Sprintf("member-%d", i)))
+	}
+
+	sw.agents["agent-3"].state = "Waiting"
+	tick()
+
+	if lists, writes := sw.count(listAgents), sw.count(anyWrite); lists != 1 || writes != 1 {
+		t.Errorf("%d listings and %d writes, want one of each", lists, writes)
+	}
+}
+
+func TestWithNoQueueCallAPassAsksTheSwitchNothing(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+
+	tick()
+
+	if n := sw.count(""); n != 0 {
+		t.Errorf("sent %q", sw.sent)
+	}
+}
+
+func TestAQueueCallThatRunsNormallyIsOnlyRead(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+
+	tick()
+	tick()
+	c.Handle(t.Context(), bridgeEvent("bridge-agent-end", "agent-a", legA, memberA))
+	sw.reload() // the module's own Waiting at the end of the call
+	hangUp(t, c, sw, legA, memberA)
+	tick()
+
+	if lists, writes := sw.count(listAgents), sw.count(anyWrite); lists != 2 || writes != 0 {
+		t.Errorf("%d listings and %d writes, want 2 and none", lists, writes)
+	}
+}
+
+// An agent who chose not ready during the call is On Break: the write changes
+// nothing and is not a failure. Ready again, they are put back.
+//
+// Not parallel: it reads the default logger.
+func TestAResetAgentOnBreakIsLeftAloneWithoutAWarning(t *testing.T) {
+	logs := captureLogs(t)
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+	sw.agents["agent-a"].status = "On Break"
+
+	sw.reload()
+	tick()
+
+	if got := sw.stateOf("agent-a"); got != "Waiting" {
+		t.Errorf("the agent is %q, want Waiting", got)
+	}
+	if strings.Contains(logs.String(), "agent-a") {
+		t.Errorf("logged %s", logs.String())
+	}
+	if n := sw.count("uuid_exists"); n != 0 {
+		t.Errorf("a write that changed nothing was checked %d times", n)
+	}
+
+	sw.agents["agent-a"].status = "Available"
+	tick()
+	if got := sw.stateOf("agent-a"); got != "In a queue call" {
+		t.Errorf("ready again, the agent is %q", got)
+	}
+}
+
+// The call ends around the write that puts its agent back.
+func TestACallThatEndsAroundTheWriteLeavesTheAgentWaiting(t *testing.T) {
+	t.Parallel()
+	hungUp := func(t *testing.T, c *Coordinator, sw *fakeSwitch) { hangUp(t, c, sw, legA, memberA) }
+	cases := map[string]struct {
+		// at is the command before which the call ends.
+		at   string
+		ends func(*testing.T, *Coordinator, *fakeSwitch)
+	}{
+		"between the listing and the write": {writeIfStill, hungUp},
+		"between the write and the check":   {"uuid_exists ", hungUp},
+		"the leg gone and its hangup not heard yet": {"uuid_exists ",
+			func(_ *testing.T, _ *Coordinator, sw *fakeSwitch) { sw.gone(legA) }},
+		"the bridge over and the leg still up": {"uuid_exists ",
+			func(t *testing.T, c *Coordinator, _ *fakeSwitch) {
+				c.Handle(t.Context(), bridgeEvent("bridge-agent-end", "agent-a", legA, memberA))
+			}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			tick := passes(t.Context(), t, c)
+			talk(t, c, sw, "agent-a", legA, memberA)
+			sw.reload()
+			var once sync.Once
+			sw.before = func(cmd string) {
+				if strings.HasPrefix(cmd, tc.at) {
+					once.Do(func() { tc.ends(t, c, sw) })
+				}
+			}
+
+			tick()
+
+			if got := sw.stateOf("agent-a"); got != "Waiting" {
+				t.Errorf("the agent is %q, want Waiting", got)
+			}
+		})
+	}
+}
+
+// Nothing is known of a leg the switch did not answer for: no write, and it is
+// asked again, though the leg has left the set by then.
+func TestALegTheSwitchDidNotAnswerForIsCheckedOnTheNextPass(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		isOver bool
+		want   string
+	}{
+		"gone by then":  {true, "Waiting"},
+		"up still then": {false, "In a queue call"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			tick := passes(t.Context(), t, c)
+			talk(t, c, sw, "agent-a", legA, memberA)
+			sw.reload()
+			sw.fail = map[string]error{"uuid_exists ": esl.ErrTimeout}
+
+			tick()
+
+			if got, writes := sw.stateOf("agent-a"), sw.count(writeWaiting); got != "In a queue call" || writes != 0 {
+				t.Fatalf("after a check with no answer: the agent is %q, %d writes of Waiting", got, writes)
+			}
+			if tc.isOver {
+				hangUp(t, c, sw, legA, memberA)
+			}
+			sw.fail = nil
+			tick()
+			tick()
+
+			if got := sw.stateOf("agent-a"); got != tc.want {
+				t.Errorf("the agent is %q, want %q", got, tc.want)
+			}
+			if n := sw.count("uuid_exists "); n != 2 {
+				t.Errorf("the leg was asked for %d times, want 2", n)
+			}
+		})
+	}
+}
+
+// The reply to the write never comes, so it may still be run: it is checked as
+// one that took effect.
+func TestAWriteWithNoReplyIsCheckedToo(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	tick := passes(t.Context(), t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+	sw.reload()
+	sw.isReplyLost = true
+	sw.before = func(cmd string) {
+		if strings.HasPrefix(cmd, "uuid_exists ") {
+			sw.gone(legA)
+		}
+	}
+
+	tick()
+
+	if got := sw.stateOf("agent-a"); got != "Waiting" {
+		t.Errorf("the agent is %q, want Waiting", got)
+	}
+}
+
+func TestNoPassAsksADownLinkAndThePassesStopWithTheApplication(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	tick := passes(ctx, t, c)
+	talk(t, c, sw, "agent-a", legA, memberA)
+
+	sw.isDown = true
+	tick()
+	if n := sw.count(""); n != 0 {
+		t.Errorf("with the link down, sent %q", sw.sent)
+	}
+
+	sw.isDown = false
+	stop()
+	tick()
+	if n := sw.count(""); n != 0 {
+		t.Errorf("after the application stopped, sent %q", sw.sent)
+	}
 }

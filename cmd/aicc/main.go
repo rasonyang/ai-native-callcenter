@@ -564,6 +564,7 @@ func run() error {
 
 	go link.Run(ctx)
 	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc)
+	coordinator.KeepQueueCalls(ctx)
 
 	// The AI voice leg: a SIP server the switch bridges bot calls to, and the
 	// orchestration that runs a conversation on each.

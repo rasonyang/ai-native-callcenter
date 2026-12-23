@@ -14,9 +14,11 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
-// liveAdopter reads the switch's channels into the registry.
+// liveAdopter reads the switch's channels into the registry, and then puts the
+// agents talking on them back In a queue call.
 type liveAdopter interface {
 	AdoptLiveChannels(ctx context.Context) ([]telephony.LiveChannel, error)
+	HoldQueueCalls(ctx context.Context)
 }
 
 // liveRecovery settles the channels the registry adopted and opens outbound
@@ -67,6 +69,8 @@ func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession fun
 			"held", rep.Held, "rearmed", rep.Rearmed, "resumed", rep.Resumed,
 			"windowSpent", rep.WindowSpent, "answeredParked", rep.AnsweredParked,
 			"orphanedBot", rep.OrphanedBot, "unrecoverable", rep.Unrecoverable, "left", rep.Left)
+		// Now that the queue calls of this switch are known.
+		adopter.HoldQueueCalls(ctx)
 		return true
 	}
 
