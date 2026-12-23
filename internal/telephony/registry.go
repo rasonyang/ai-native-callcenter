@@ -471,19 +471,24 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	case KindChannelUnhold:
 		a.transition(party, TriggerRetrieve, ev, events.TypePartyRetrieved)
 	case KindChannelHangup:
-		party.ReleaseCause = ev.HangupCause
-		// Whatever the leg was still bridged to, it is not any more.
-		party.CloseBridge(ev.OccurredAt)
-		party.BilledSec = ev.BilledSec
-		party.SIPStatus = ev.SIPStatus
-		party.EndedBy = ev.EndedBy
-		if party.RingStartedAt.IsZero() {
-			party.RingStartedAt = ev.RingStartedAt
+		// The first ending stands (#1017): a later one, inferred or heard,
+		// writes nothing on the leg, and transition rejects it.
+		if party.IsActive() {
+			party.ReleaseCause = ev.HangupCause
+			// Whatever the leg was still bridged to, it is not any more.
+			party.CloseBridge(ev.OccurredAt)
+			party.BilledSec = ev.BilledSec
+			party.SIPStatus = ev.SIPStatus
+			party.EndedBy = ev.EndedBy
+			if party.RingStartedAt.IsZero() {
+				party.RingStartedAt = ev.RingStartedAt
+			}
 		}
 		// The AI leg's share arrives as channel variables on hangup, and the
 		// legs carry different parts of it: each fills in what is still
 		// missing rather than claiming the whole share for whichever hung up
-		// first.
+		// first. It is the call's and not the leg's, so a later ending still
+		// brings it: only the real hangup of a leg closed as vanished has it.
 		a.call.Bot.Merge(ev.Bot)
 		a.transition(party, TriggerRelease, ev, events.TypePartyReleased)
 		if a.call.Finish(ev.OccurredAt) {

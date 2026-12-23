@@ -1328,7 +1328,9 @@ func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent, agentID 
 }
 
 // agentLegEnded reports which agent, if any, owned a leg, and what became of
-// it. Nil when the leg was nobody's.
+// it. Nil when the leg was nobody's, or had already ended: a reconnect infers a
+// hangup for every bound leg the switch no longer has, and a real one can follow
+// an inferred one, and neither is news about the agent (#1017).
 func (c *Coordinator) agentLegEnded(channelID string) *endedLeg {
 	callID, ok := c.registry.CallForChannel(channelID)
 	if !ok {
@@ -1337,7 +1339,7 @@ func (c *Coordinator) agentLegEnded(channelID string) *endedLeg {
 	var ended *endedLeg
 	_ = c.registry.Do(callID, func(call *Call) {
 		p := call.PartyByChannel(channelID)
-		if p == nil || p.AgentID == nil {
+		if p == nil || p.AgentID == nil || !p.IsActive() {
 			return
 		}
 		ended = &endedLeg{
