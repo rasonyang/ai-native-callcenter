@@ -129,6 +129,9 @@ func (d *holdDriver) holdCases(ctx context.Context) error {
 	if err := d.undisturbedCall(ctx, "case 4", "mh-d-"+tag); err != nil {
 		return fmt.Errorf("case 4: %w", err)
 	}
+	if err := d.ownReloadCall(ctx, "case 5", "mh-e-"+tag); err != nil {
+		return fmt.Errorf("case 5: %w", err)
+	}
 	return nil
 }
 
@@ -267,6 +270,55 @@ func (d *holdDriver) undisturbedCall(ctx context.Context, label, name string) er
 		return err
 	}
 	d.chk.That(len(lines) == 0, "%s: instance 1's log has %d repair line(s) for the call %s", label, len(lines), callID)
+	return nil
+}
+
+// ownReloadCall is case 5: switch 1, the probe's own, loads mod_callcenter
+// during the call, which ends the module's hold on it. The probe is not held
+// until the application reads the call from the channels again, at its restart;
+// then they are put back, and when the call ends nothing but the application
+// puts them Waiting.
+func (d *holdDriver) ownReloadCall(ctx context.Context, label, name string) error {
+	queue, err := d.staffedQueue(ctx, name, 0)
+	if err != nil {
+		return err
+	}
+	var callIDs []uuid.UUID
+	defer func() { d.cleanUp(ctx, queue, callIDs) }()
+	callID, caller, err := d.answeredCall(ctx, queue)
+	if err != nil {
+		return err
+	}
+	callIDs = append(callIDs, callID)
+	if err := d.reload(label, d.sw1, "switch 1"); err != nil {
+		return err
+	}
+	// Three periods of the pass.
+	if err := sleep(ctx, 6*time.Second); err != nil {
+		return err
+	}
+	d.wantProbeState(ctx, label+": after the probe's own switch reloaded", "Waiting", time.Second)
+	if err := d.ask(ctx, "restart-aicc"); err != nil {
+		return err
+	}
+	d.wantProbeState(ctx, label+": instance 1 restarted", "In a queue call", 10*time.Second)
+	bond, err := d.sw1.API("uuid_getvar " + caller + " signal_bond")
+	if err != nil {
+		return err
+	}
+	bond = strings.TrimSpace(bond)
+	d.chk.That(bond != "" && bond != "_undef_" && !strings.HasPrefix(bond, "-ERR"),
+		"%s: the caller is still bridged, to %q", label, bond)
+	if err := switchCommand(d.sw1, "uuid_kill "+caller); err != nil {
+		return err
+	}
+	d.wantStaysWaiting(ctx, label)
+	lines, err := d.repairLines(ctx, callID)
+	if err != nil {
+		return err
+	}
+	d.chk.That(len(lines) > 0, "%s: instance 1's log names the agent %s and the call %s in %d repair line(s)",
+		label, d.probe, callID, len(lines))
 	return nil
 }
 
@@ -445,11 +497,15 @@ func (d *holdDriver) repairLines(ctx context.Context, callID uuid.UUID) ([]strin
 // reloadSwitch2 makes switch 2 load mod_callcenter again, which puts every
 // agent row of the shared database back to Waiting.
 func (d *holdDriver) reloadSwitch2(_ context.Context, label string) error {
-	out, err := d.sw2.API("reload mod_callcenter")
+	return d.reload(label, d.sw2, "switch 2")
+}
+
+func (d *holdDriver) reload(label string, sw *esl.Client, which string) error {
+	out, err := sw.API("reload mod_callcenter")
 	if err != nil {
 		return fmt.Errorf("reload mod_callcenter: %w", err)
 	}
-	d.logf("%s: reload mod_callcenter on switch 2: %q", label, strings.TrimSpace(out))
+	d.logf("%s: reload mod_callcenter on %s: %q", label, which, strings.TrimSpace(out))
 	if !strings.Contains(out, "+OK") {
 		return fmt.Errorf("reload mod_callcenter: %s", strings.TrimSpace(out))
 	}
