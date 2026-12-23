@@ -119,6 +119,7 @@
     "CALL_NOT_FOUND": "That call has already ended.",
     "NOT_CALL_PARTY": "You are not on that call.",
     "AGENT_NOT_IN_WRAP_UP": "There is no finished call to file this against.",
+    "AGENT_ON_CALL": "You cannot sign out during a call.",
     "DEVICE_NOT_REGISTERED": "Your phone is not registered",
     "TRANSCRIPTION_DISABLED": "Post-call transcription is not enabled on this deployment",
     "USER_DATA_TOO_LARGE": "The call has no room for this business data: at most {{maxKeys}} keys, {{maxValueBytes}} bytes each. Nothing was written.",

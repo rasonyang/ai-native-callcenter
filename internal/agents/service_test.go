@@ -137,6 +137,11 @@ func (f *fakeStore) SignedInAgents(context.Context) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
+// No test on this fake gives the service an instance id, so no call is stored.
+func (f *fakeStore) SaveCall(context.Context, uuid.UUID, string) error           { return nil }
+func (f *fakeStore) ClearCall(context.Context, uuid.UUID, string) error          { return nil }
+func (f *fakeStore) ClearCallsExcept(context.Context, string, []uuid.UUID) error { return nil }
+
 func (f *fakeStore) LoadDevice(_ context.Context, number string) (Device, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1388,7 +1393,7 @@ func TestRosterResolvesAvailability(t *testing.T) {
 	if _, err := svc.Ready(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	svc.SetOnCall(ctx, agentID, true, uuid.Must(uuid.NewV7()))
+	svc.SetOnCall(ctx, agentID, true, uuid.Must(uuid.NewV7()), "leg")
 
 	rows, err := svc.Roster(ctx)
 	if err != nil {

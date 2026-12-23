@@ -33,8 +33,8 @@ func (l contractAgentLookup) AgentAtExtension(_ context.Context, ext string) (uu
 func (l contractAgentLookup) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
-func (l contractAgentLookup) BenchForNoAnswer(context.Context, uuid.UUID)           {}
-func (l contractAgentLookup) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID) {}
+func (l contractAgentLookup) BenchForNoAnswer(context.Context, uuid.UUID)                   {}
+func (l contractAgentLookup) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string) {}
 func (l contractAgentLookup) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {
 }
 
@@ -99,7 +99,8 @@ func TestCallAndCDRResponsesMatchTheContract(t *testing.T) {
 
 	f := newFixtureWithStore(t, func(st *store.Store, deps *Deps) {
 		reg = telephony.NewRegistry(deps.Hub)
-		coord = telephony.NewCoordinator(reg, nil, agentRef, deps.Hub)
+		// GET /calls/mine asks the switch about the legs; here all are up.
+		coord = telephony.NewCoordinator(reg, telephony.NewAdapter(&floorSwitch{}, "aicc.test"), agentRef, deps.Hub)
 		assembler = telephony.NewCDRAssembler(st.Ledger(), queueRef, nil, slog.Default())
 		coord.AttachCDR(assembler)
 		deps.Calls = coord

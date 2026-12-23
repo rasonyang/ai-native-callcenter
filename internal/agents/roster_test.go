@@ -263,7 +263,7 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 	store.mu.Unlock()
 	_ = presenceOf(t, svc, agentID)
 	callID := uuid.Must(uuid.NewV7())
-	svc.SetOnCall(ctx, agentID, true, callID)
+	svc.SetOnCall(ctx, agentID, true, callID, "leg")
 
 	rows, err := svc.Roster(ctx)
 	if err != nil {

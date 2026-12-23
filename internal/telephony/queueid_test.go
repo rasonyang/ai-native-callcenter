@@ -32,7 +32,7 @@ func (a queueAgents) AgentByCallcenterName(ctx context.Context, name string) (uu
 	return id, ok
 }
 
-func (queueAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (queueAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (queueAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (queueAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 

@@ -518,10 +518,76 @@ func (c *Coordinator) closeVanished(ctx context.Context, listed map[string]bool,
 			continue
 		}
 		slog.Warn("closing a channel the switch no longer has", "channelId", id, "cause", VanishedCause)
-		c.replay(ctx, esl.NewEvent(map[string]string{
-			"Event-Name": "CHANNEL_HANGUP_COMPLETE", "Unique-ID": id, "Hangup-Cause": VanishedCause,
-			"Event-Date-Timestamp": strconv.FormatInt(time.Now().UnixMicro(), 10),
-		}, ""))
+		c.replay(ctx, vanishedHangup(id))
+	}
+}
+
+// vanishedHangup is the hangup of a channel as this process infers it.
+func vanishedHangup(channelID string) *esl.Event {
+	return esl.NewEvent(map[string]string{
+		"Event-Name": "CHANNEL_HANGUP_COMPLETE", "Unique-ID": channelID, "Hangup-Cause": VanishedCause,
+		"Event-Date-Timestamp": strconv.FormatInt(time.Now().UnixMicro(), 10),
+	}, "")
+}
+
+// lateHangupWait is how long CheckLegs gives the hangup of a leg the switch no
+// longer has to arrive before it ends the leg itself.
+const lateHangupWait = 2 * time.Second
+
+// CheckLegs asks the switch, in the background, about every active leg of the
+// agent's live calls, and ends those it no longer has. A hangup event dropped
+// while the link stayed up is otherwise repaired only by the next connect
+// (closeVanished), and until then the agent is on a call that is over.
+//
+// Only a switch that says it has no such channel is believed: a command that is
+// not answered, or a link that is down, changes nothing.
+func (c *Coordinator) CheckLegs(ctx context.Context, agentID uuid.UUID) {
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		var gone []string
+		for _, snap := range c.CallsForAgent(agentID) {
+			for _, p := range snap.Parties {
+				if !p.IsActive() {
+					continue
+				}
+				if isUp, err := c.adapter.ChannelExists(p.ChannelID); err == nil && !isUp {
+					gone = append(gone, p.ChannelID)
+				}
+			}
+		}
+		if len(gone) == 0 {
+			return
+		}
+		c.afterFunc(lateHangupWait, func() {
+			for _, channelID := range gone {
+				c.endIfStillActive(ctx, channelID)
+			}
+		})
+	}()
+}
+
+// endIfStillActive ends a leg the switch no longer has through the ordinary
+// hangup path, unless it has ended meanwhile. Looking and ending are one step
+// against every other event, so a leg is not ended twice.
+func (c *Coordinator) endIfStillActive(ctx context.Context, channelID string) {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	callID, ok := c.registry.CallForChannel(channelID)
+	if !ok {
+		return
+	}
+	isActive := false
+	_ = c.registry.Do(callID, func(call *Call) {
+		p := call.PartyByChannel(channelID)
+		isActive = p != nil && p.State != PartyReleased
+	})
+	if !isActive {
+		return
+	}
+	slog.WarnContext(ctx, "closing a channel the switch no longer has",
+		"channelId", channelID, "callId", callID, "cause", VanishedCause)
+	if ev, ok := Normalize(vanishedHangup(channelID)); ok {
+		c.handle(ctx, ev)
 	}
 }
 

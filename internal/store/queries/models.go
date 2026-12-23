@@ -28,6 +28,7 @@ type AgentState struct {
 	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
 	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
 	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
+	OnCallInstanceID *string            `json:"onCallInstanceId"`
 }
 
 type AgentStateLog struct {

@@ -37,9 +37,11 @@ type AgentLookup interface {
 	// has already stopped offering to them, and what it means for their
 	// presence is ours to decide, not something to report back.
 	BenchForNoAnswer(ctx context.Context, agentID uuid.UUID)
-	// SetOnCall records whether an agent's leg is live, and on which call:
-	// the roster names the call so a supervisor can monitor it.
-	SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID)
+	// SetOnCall records that one of an agent's legs began or ended, and the
+	// call it was on: the roster names the call so a supervisor can monitor it.
+	// An agent may have several legs at once, and the channel tells them apart:
+	// a leg's call can change under it, its channel cannot.
+	SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID, channelID string)
 	// BeginAfterCallWork starts an agent's wrap-up for the call whose agent
 	// leg just ended. Fire and forget: a call is over whether or not presence
 	// could be recorded, so this reports nothing back to the switch path.
@@ -295,6 +297,11 @@ func (c *Coordinator) ReportRTPPortsExhausted(ctx context.Context, ev SwitchEven
 func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
+	c.handle(ctx, ev)
+}
+
+// handle is Handle for a caller that holds handleMu.
+func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// A harness leg is scaffolding around a scripted call — the loopback half
 	// that only exists to push audio at the system under test. It is not a
 	// party to any conversation and must never reach the ledger.
@@ -464,7 +471,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		// Off the call first: being on one outranks wrap-up when availability
 		// is derived, so the other order would show the agent as still
 		// talking to somebody who has hung up.
-		c.agents.SetOnCall(ctx, ended.agentID, false, ended.callID)
+		c.agents.SetOnCall(ctx, ended.agentID, false, ended.callID, ev.ChannelID)
 		// After-call work is for a conversation that happened. A leg that
 		// rang and was never answered — a decline, a phone nobody picked up —
 		// left the agent nothing to write up.
@@ -848,7 +855,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 
 	// Whichever way the leg was raised, the agent is on a call now.
 	if isAgentLeg {
-		c.agents.SetOnCall(ctx, agentID, true, callID)
+		c.agents.SetOnCall(ctx, agentID, true, callID, ev.ChannelID)
 	}
 }
 

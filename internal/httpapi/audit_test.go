@@ -295,6 +295,9 @@ func (stubAgents) Login(context.Context, uuid.UUID) (agents.Presence, error) {
 func (stubAgents) Logout(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
+func (stubAgents) SignOut(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
 func (stubAgents) Ready(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
@@ -350,6 +353,7 @@ func (stubCalls) Transfer(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return nil
 }
 func (stubCalls) CallsForAgent(uuid.UUID) []telephony.Snapshot { return nil }
+func (stubCalls) CheckLegs(context.Context, uuid.UUID)         {}
 func (stubCalls) AllCalls() []telephony.Snapshot               { return nil }
 func (stubCalls) WaitingCalls([]uuid.UUID) []telephony.WaitingCall {
 	return nil

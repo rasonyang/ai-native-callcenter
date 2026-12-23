@@ -91,18 +91,14 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
-	// Signing out of the page signs the whole agent out: a monitoring leg at
-	// their phone, presence, then the phone, then the web session.
-	//
-	// The order is the point, and it was decided by a live run. Revoking the
-	// credential flushes the registration, the switch answers with
-	// sofia::unregister, and a READY agent losing their phone is moved to
-	// NOT_READY with reason DEVICE_LOST — which is true of a phone that
-	// crashed and a lie about a person who pressed Sign out. Signing presence
-	// out first means the DEVICE_UNREGISTERED that follows finds nobody READY
-	// and has nothing to report.
+	// Signing out of the page signs the whole agent out: presence, a
+	// monitoring leg at their phone, the phone, then the web session. Presence
+	// is asked first, and an agent on a call is refused with nothing undone.
 	if ac, ok := authFrom(r.Context()); ok && ac.IsAgent() {
-		s.signAgentOut(r, ac.AgentID, "logout")
+		if err := s.signOwnAgentOut(r, ac.AgentID); errors.Is(err, agents.ErrOnCall) {
+			writeAgentOnCall(w)
+			return
+		}
 	}
 	if cookie, err := r.Cookie(s.cfg.SessionCookie); err == nil {
 		if err := s.auth.Logout(r.Context(), cookie.Value); err != nil {
@@ -113,49 +109,100 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// signAgentOut ends everything an agent's sign-out ends, in the order the
-// switch needs it: a monitoring leg at their phone, presence, then the phone
-// credential.
-//
-// Shared by web logout, password reset and user suspension. Every failure here
-// is logged and continued past: the web session, password change or suspension
-// must still take effect when the agent service or the credential store cannot
-// be reached, and the states left behind expire by themselves (or, for a
-// suspended account, can be retried by saving it again).
-func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string) {
-	if s.agents != nil && s.calls != nil {
-		// A supervisor listening in hears the call over an established dialog,
-		// which neither the presence sign-out nor the revoked credential ends:
-		// it kept a signed-out phone on the call until the call ended (#203).
-		// The phone is the one they listen from, resolved before presence is
-		// signed out, because that forgets the seat they were signed in at.
-		extension, err := s.monitoringPhoneOf(r.Context(), agentID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "could not end the agent's monitoring on "+reason,
-				"agentId", agentID, "error", err)
-		}
-		if extension != "" {
-			s.calls.EndMonitoring(r.Context(), extension)
-		}
-	}
+func writeAgentOnCall(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, CodeAgentOnCall, "the agent is on a call", nil)
+}
+
+// signOwnAgentOut is signAgentOut for an agent signing themselves out. The one
+// error it returns is agents.ErrOnCall, having changed nothing; every other
+// failure is logged and continued past, as there.
+func (s *Server) signOwnAgentOut(r *http.Request, agentID uuid.UUID) error {
+	const reason = "logout"
+	// Read before presence forgets the seat they are signed in at.
+	phone := s.phoneToStopMonitoringAt(r, agentID, reason)
 	if s.agents != nil {
-		// Already signed out is the state this asks for, not a failure: a
-		// person who signed out of the cockpit and then out of the page is
-		// the ordinary way this happens.
-		if _, err := s.agents.Logout(r.Context(), agentID); err != nil &&
-			!errors.Is(err, agents.ErrNotLoggedIn) {
-			slog.ErrorContext(r.Context(), "could not sign the agent out of presence on "+reason,
-				"agentId", agentID, "error", err)
+		_, err := s.agents.SignOut(r.Context(), agentID)
+		if errors.Is(err, agents.ErrOnCall) {
+			return err
 		}
+		logPresenceSignOut(r, agentID, reason, err)
 	}
-	if s.sipSessions != nil {
-		// Leaving the credential behind would keep a closed tab registered
-		// and ringing for whatever is left of the session's lifetime, which
-		// is the exact thing one-session-per-agent exists to prevent.
-		if err := s.sipSessions.Revoke(r.Context(), agentID); err != nil {
-			slog.ErrorContext(r.Context(), "could not revoke the sip session on "+reason,
-				"agentId", agentID, "error", err)
-		}
+	s.endMonitoringAt(r, phone)
+	s.revokeSIPSession(r, agentID, reason)
+	return nil
+}
+
+// signAgentOut ends everything an agent's sign-out ends, on a call or not: a
+// monitoring leg at their phone, presence, then the phone credential.
+//
+// Shared by password reset and user suspension. Every failure here is logged
+// and continued past: the password change or suspension must still take effect
+// when the agent service or the credential store cannot be reached, and the
+// states left behind expire by themselves (or, for a suspended account, can be
+// retried by saving it again).
+//
+// Presence goes before the credential, and a live run decided it. Revoking the
+// credential flushes the registration, the switch answers with
+// sofia::unregister, and a READY agent losing their phone is moved to NOT_READY
+// with reason DEVICE_LOST — which is true of a phone that crashed and a lie
+// about a person who is being signed out. Signing presence out first means the
+// DEVICE_UNREGISTERED that follows finds nobody READY and has nothing to report.
+func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string) {
+	s.endMonitoringAt(r, s.phoneToStopMonitoringAt(r, agentID, reason))
+	if s.agents != nil {
+		_, err := s.agents.Logout(r.Context(), agentID)
+		logPresenceSignOut(r, agentID, reason, err)
+	}
+	s.revokeSIPSession(r, agentID, reason)
+}
+
+// phoneToStopMonitoringAt is the phone an agent listens in from, or empty when
+// there is none or nothing can end a monitoring leg.
+//
+// A supervisor listening in hears the call over an established dialog, which
+// neither the presence sign-out nor the revoked credential ends: it kept a
+// signed-out phone on the call until the call ended (#203). The phone is the
+// one they listen from, so it is resolved before presence is signed out,
+// because that forgets the seat they were signed in at.
+func (s *Server) phoneToStopMonitoringAt(r *http.Request, agentID uuid.UUID, reason string) string {
+	if s.agents == nil || s.calls == nil {
+		return ""
+	}
+	extension, err := s.monitoringPhoneOf(r.Context(), agentID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "could not end the agent's monitoring on "+reason,
+			"agentId", agentID, "error", err)
+	}
+	return extension
+}
+
+func (s *Server) endMonitoringAt(r *http.Request, extension string) {
+	if extension != "" {
+		s.calls.EndMonitoring(r.Context(), extension)
+	}
+}
+
+// logPresenceSignOut logs a presence sign-out that failed. Already signed out
+// is the state the sign-out asks for, not a failure: a person who signed out of
+// the cockpit and then out of the page is the ordinary way this happens.
+func logPresenceSignOut(r *http.Request, agentID uuid.UUID, reason string, err error) {
+	if err != nil && !errors.Is(err, agents.ErrNotLoggedIn) {
+		slog.ErrorContext(r.Context(), "could not sign the agent out of presence on "+reason,
+			"agentId", agentID, "error", err)
+	}
+}
+
+// revokeSIPSession ends the agent's phone credential. Leaving it behind would
+// keep a closed tab registered and ringing for whatever is left of the
+// session's lifetime, which is the exact thing one-session-per-agent exists to
+// prevent.
+func (s *Server) revokeSIPSession(r *http.Request, agentID uuid.UUID, reason string) {
+	if s.sipSessions == nil {
+		return
+	}
+	if err := s.sipSessions.Revoke(r.Context(), agentID); err != nil {
+		slog.ErrorContext(r.Context(), "could not revoke the sip session on "+reason,
+			"agentId", agentID, "error", err)
 	}
 }
 

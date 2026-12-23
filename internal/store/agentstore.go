@@ -61,6 +61,9 @@ func loadPresence(ctx context.Context, q *queries.Queries, agentID uuid.UUID) (a
 	if row.BoundExtensionNumber != nil {
 		p.BoundExtensionNumber = *row.BoundExtensionNumber
 	}
+	if row.OnCallInstanceID != nil {
+		p.OnCallInstanceID = *row.OnCallInstanceID
+	}
 	return p, nil
 }
 
@@ -158,6 +161,39 @@ func logStateChange(ctx context.Context, tx pgx.Tx, q *queries.Queries, agentID 
 	if err != nil {
 		slog.WarnContext(ctx, "agent state history not recorded", "agentId", agentID, "error", err)
 	}
+}
+
+// SaveCall stores that the instance carries the agent's call.
+func (a *AgentStore) SaveCall(ctx context.Context, agentID uuid.UUID, instanceID string) error {
+	if err := a.q.SetAgentCallInstance(ctx, queries.SetAgentCallInstanceParams{
+		AgentID: agentID, InstanceID: instanceID,
+	}); err != nil {
+		return fmt.Errorf("%w: save the agent's call: %w", agents.ErrStorage, err)
+	}
+	return nil
+}
+
+// ClearCall forgets the agent's call where it is still stored as the instance's.
+func (a *AgentStore) ClearCall(ctx context.Context, agentID uuid.UUID, instanceID string) error {
+	if err := a.q.ClearAgentCallInstance(ctx, queries.ClearAgentCallInstanceParams{
+		AgentID: agentID, InstanceID: instanceID,
+	}); err != nil {
+		return fmt.Errorf("%w: clear the agent's call: %w", agents.ErrStorage, err)
+	}
+	return nil
+}
+
+// ClearCallsExcept forgets every call stored as the instance's but those of the
+// agents in onCall.
+func (a *AgentStore) ClearCallsExcept(ctx context.Context, instanceID string, onCall []uuid.UUID) error {
+	if err := a.q.ClearAgentCallsExcept(ctx, queries.ClearAgentCallsExceptParams{
+		InstanceID: instanceID,
+		// Never nil: a NULL array compares as unknown and would clear nothing.
+		OnCall: append([]uuid.UUID{}, onCall...),
+	}); err != nil {
+		return fmt.Errorf("%w: clear the calls no longer carried: %w", agents.ErrStorage, err)
+	}
+	return nil
 }
 
 // AgentSignedInAt reads who is signed in at an extension; ok is false when

@@ -43,6 +43,11 @@ func storedPresence(t *testing.T, svc *agents.Service, agentID uuid.UUID) agents
 	return p
 }
 
+// No test on this store gives the service an instance id, so no call is stored.
+func (s *deviceStore) SaveCall(context.Context, uuid.UUID, string) error           { return nil }
+func (s *deviceStore) ClearCall(context.Context, uuid.UUID, string) error          { return nil }
+func (s *deviceStore) ClearCallsExcept(context.Context, string, []uuid.UUID) error { return nil }
+
 func (s *deviceStore) LoadPresence(_ context.Context, id uuid.UUID) (agents.Presence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

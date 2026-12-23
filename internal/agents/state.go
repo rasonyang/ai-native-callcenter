@@ -93,6 +93,9 @@ type Presence struct {
 	CurrentCallID     *uuid.UUID
 	IsRegistered      bool
 	IsDeviceInService bool
+	// OnCallInstanceID is the instance stored as carrying the agent's call,
+	// empty for none. It decides a sign-out and is part of no answer.
+	OnCallInstanceID string
 }
 
 // Errors returned by presence transitions.
