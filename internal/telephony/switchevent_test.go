@@ -724,3 +724,17 @@ func TestNormalizeReadsWhoPlacedTheLegFromItsCreation(t *testing.T) {
 		t.Errorf("a leg nobody here placed: PlacedBy = %q, PlacedCallID = %s", got.PlacedBy, got.PlacedCallID)
 	}
 }
+
+// On a queue bridge the event is routed to the caller's channel, and the
+// agent's leg is named apart from it.
+func TestAQueueBridgeNamesTheAgentsLeg(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"bridge-agent-start", "bridge-agent-end"} {
+		ev := queueEvent(action, "support-en", "caller-leg",
+			map[string]string{"Unique-ID": "agent-leg", "CC-Agent-UUID": "agent-leg", "CC-Agent": "agent-1"})
+		if ev.ChannelID != "caller-leg" || ev.AgentChannelID != "agent-leg" {
+			t.Errorf("%s: channel %q, agent leg %q; want caller-leg and agent-leg",
+				action, ev.ChannelID, ev.AgentChannelID)
+		}
+	}
+}

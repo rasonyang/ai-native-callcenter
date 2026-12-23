@@ -424,11 +424,14 @@ type SwitchEvent struct {
 	// the same idea as MemberChannelID for a case mod_callcenter knows nothing
 	// about: one extension calling another.
 	ParentChannelID string
-	MemberCount     int
-	Cause           string
-	CancelReason    string
-	JoinedAt        time.Time
-	LeftAt          time.Time
+	// AgentChannelID is the agent's own leg on the start and end of a queue
+	// bridge, where ChannelID is the caller's.
+	AgentChannelID string
+	MemberCount    int
+	Cause          string
+	CancelReason   string
+	JoinedAt       time.Time
+	LeftAt         time.Time
 
 	// Raw is the underlying event, for logging and rare lookups.
 	Raw *esl.Event
@@ -752,8 +755,10 @@ func normalizeCallcenter(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 		out.Kind = KindQueueAgentOffered
 	case "bridge-agent-start":
 		out.Kind = KindQueueBridgeStart
+		out.AgentChannelID = ev.Get("CC-Agent-UUID")
 	case "bridge-agent-end":
 		out.Kind = KindQueueBridgeEnd
+		out.AgentChannelID = ev.Get("CC-Agent-UUID")
 	case "bridge-agent-fail":
 		out.Kind = KindQueueBridgeFailed
 		out.HangupCause = ev.Get("CC-Hangup-Cause")

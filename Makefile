@@ -156,6 +156,10 @@ e2e-multi-queues: ## Run the queue cases on the two-instance overlay (a queue ch
 e2e-multi-agents: ## Run the agent cases on the two-instance overlay (sign-in, state and sign-out through either instance read the same on both)
 	deploy/e2e/e2e.sh multi-agents
 
+.PHONY: e2e-multi-hold
+e2e-multi-hold: ## Run the queue-call cases on the two-instance overlay (another switch loading mod_callcenter does not free an agent who is talking)
+	deploy/e2e/e2e.sh multi-hold
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down

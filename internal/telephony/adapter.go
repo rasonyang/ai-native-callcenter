@@ -106,14 +106,85 @@ func (a *Adapter) DeleteCallcenterAgent(name string) error {
 // whose command failed. Read whole because there is no way to ask for an agent
 // this system cannot name.
 func (a *Adapter) CallcenterAgents() ([]string, error) {
-	out, err := a.api("callcenter_config agent list")
+	out, err := a.listCallcenterAgents()
 	if err != nil {
-		return nil, fmt.Errorf("list agents: %w", err)
-	}
-	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
-		return nil, fmt.Errorf("list agents: %s", trimmed)
+		return nil, err
 	}
 	return parseCallcenterAgents(out), nil
+}
+
+// CallcenterAgent is what mod_callcenter holds about an agent's call.
+type CallcenterAgent struct {
+	// State is "Waiting" for an agent it may offer a call, and "In a queue
+	// call" for one it has bridged.
+	State string
+	// UUID is the agent's leg of the call it bridged, until that call ends or
+	// a switch loads the module.
+	UUID string
+}
+
+// CallcenterAgentStates is what mod_callcenter holds about each agent, by name.
+func (a *Adapter) CallcenterAgentStates() (map[string]CallcenterAgent, error) {
+	out, err := a.listCallcenterAgents()
+	if err != nil {
+		return nil, err
+	}
+	return parseAgentStates(out), nil
+}
+
+func (a *Adapter) listCallcenterAgents() (string, error) {
+	out, err := a.api("callcenter_config agent list")
+	if err != nil {
+		return "", fmt.Errorf("list agents: %w", err)
+	}
+	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "-ERR") {
+		return "", fmt.Errorf("list agents: %s", trimmed)
+	}
+	return out, nil
+}
+
+// parseAgentStates reads the same listing for the state and uuid columns,
+// which are found by the header's names for them.
+func parseAgentStates(out string) map[string]CallcenterAgent {
+	agents := map[string]CallcenterAgent{}
+	var header []string
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "|")
+		if fields[0] == "name" {
+			header = fields
+			continue
+		}
+		if header == nil || len(fields) != len(header) {
+			continue
+		}
+		var agent CallcenterAgent
+		for i, column := range header {
+			switch column {
+			case "state":
+				agent.State = fields[i]
+			case "uuid":
+				agent.UUID = fields[i]
+			}
+		}
+		agents[fields[0]] = agent
+	}
+	return agents
+}
+
+// ResumeCallcenterQueueCall puts an agent In a queue call if their row still
+// says Waiting and they are Available, and reports whether it did. The switch
+// answers "Agent not found!" when there is no such row, which is not a failure.
+func (a *Adapter) ResumeCallcenterQueueCall(name string) (bool, error) {
+	err := a.exec("callcenter_config agent set state_if_waiting %s '%s'", name, quoted("In a queue call"))
+	if err != nil && strings.Contains(err.Error(), "Agent not found") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SetCallcenterAgentWaiting puts an agent Waiting whatever their state was.
+func (a *Adapter) SetCallcenterAgentWaiting(name string) error {
+	return a.exec("callcenter_config agent set state %s Waiting", name)
 }
 
 // parseCallcenterAgents reads mod_callcenter's pipe-separated agent listing.

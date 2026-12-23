@@ -110,6 +110,8 @@ type Coordinator struct {
 	// knows: the switch reports a count, and a call in a queue looks like any
 	// other call from the registry's side.
 	waiting *WaitingLine
+	// talking is the agents on a queue call on this switch (queuecalls.go).
+	talking queueCalls
 
 	// observers are the supervisor legs listening in, keyed by the phone each
 	// one rings. They are no part of any call, so the registry cannot hold
@@ -307,6 +309,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		}
 		return
 	}
+	c.trackQueueCall(ev)
 
 	// The switch speaks names on queue events; everything else speaks ids.
 	// Resolve both names once, before the waiting line, the ledger's

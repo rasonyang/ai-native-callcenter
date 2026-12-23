@@ -358,6 +358,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	// Anything the registry learned of after this instant may be a channel the
 	// listing could not have shown.
 	snapshotStart := time.Now()
+	c.talking.beginRebuild()
 	payload, err := c.adapter.ShowChannels()
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -485,6 +486,13 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	} else {
 		log.Warn("channel listing was incomplete; no vanished channel is closed on its evidence")
 	}
+	// Every agent leg, owned or not: a bridge or its end may have been lost.
+	// A leg still listed stays unless it says its bridge is over: the module
+	// marks a leg bridged only some seconds after the bridge's start.
+	c.talking.rebuild(c.queueCallsOf(all), isComplete, func(channelID string) bool {
+		d, isRead := byID[channelID]
+		return listed[channelID] && (!isRead || d.variable("cc_agent_bridged") != "false")
+	})
 
 	log.Info("live channels adopted",
 		"listed", len(rows), "read", len(all), "ours", len(found), "adopted", len(adopted))

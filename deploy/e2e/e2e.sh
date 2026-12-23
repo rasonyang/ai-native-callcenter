@@ -23,6 +23,7 @@
 #   deploy/e2e/e2e.sh multi-waiting  run the #984 cases on the overlay: each instance's waiting line, and a resume point of the other instance
 #   deploy/e2e/e2e.sh multi-queues  the #985 cases on the overlay: a queue written through instance 1 reaches switch 2 when POST /queues/reload is called on instance 2; and the #1000 cases: a queue disabled through instance 2 under its waiting caller
 #   deploy/e2e/e2e.sh multi-agents  the #983 cases on the overlay: an agent signed in, changed and signed out through either instance reads the same on both
+#   deploy/e2e/e2e.sh multi-hold  the #980 cases on the overlay: an agent in a queue call on switch 1 is not offered a second call after switch 2 loads mod_callcenter
 #   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
 #   deploy/e2e/e2e.sh config  print the resolved compose configuration
 #
@@ -1389,6 +1390,77 @@ cmd_multi_agents() {
   say "multi-agents passed in $((SECONDS - t0)) s. Report: $RUN/$dir/report.json"
 }
 
+# multi_hold_action performs one action the driver of #980's cases asks for;
+# queue callers and instance 2's application are multi-queues' actions. $2 is
+# the run directory.
+multi_hold_action() {
+  local before i=0
+  case "$1" in
+    restart-freeswitch2)
+      say "multi-hold: restarting switch 2"
+      compose restart freeswitch2 >&2 || return 1
+      wait_switch_up freeswitch2
+      ;;
+    restart-aicc)
+      before="$(compose logs --no-color aicc 2>/dev/null | grep -c 'live channels reconciled' || true)"
+      say "multi-hold: restarting instance 1's application"
+      compose restart aicc >&2 || return 1
+      wait_ready "$APP_IP" "aicc (sw1) after restart" || return 1
+      until [ "$(compose logs --no-color aicc 2>/dev/null | grep -c 'live channels reconciled' || true)" -gt "$before" ]; do
+        i=$((i + 1))
+        if [ "$i" -ge 60 ]; then
+          say "aicc did not reconcile its switch's channels in 60s"
+          return 1
+        fi
+        sleep 1
+      done
+      ;;
+    dump-aicc-log) compose logs --no-color aicc > "$2/aicc.log" 2>&1 ;;
+    *) multi_queues_action "$1" ;;
+  esac
+}
+
+cmd_multi_hold() {
+  COMPOSE_OVERLAY="$MULTI_OVERLAY"
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  [ -n "$(compose ps -q aicc2 2>/dev/null)" ] || { say "the multi environment is not up; run: make e2e-multi-up"; exit 1; }
+  render
+  check_multi_switch_instance_ids || { collect_logs; exit 1; }
+
+  local id dir driver_pid action rc=0 t0=$SECONDS
+  id="multi-hold-$(date -u +%Y%m%dT%H%M%SZ)"
+  dir="$RUN/$id"
+  mkdir -p "$dir"
+  compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+      -test.v -test.run '^TestMultiHold$' -test.timeout 15m \
+      -e2e.api "http://$APP_IP:8080" -e2e.ready "http://$APP_IP:9090/readyz" \
+      -e2e.esl "$FS_IP:18021" -e2e.esl2 "$FS2_IP:18021" \
+      -e2e.compose-config /run/e2e/compose.json -e2e.username admin \
+      -e2e.out "/run/e2e/$id" > "$dir/driver.log" 2>&1 &
+  driver_pid=$!
+  while kill -0 "$driver_pid" 2>/dev/null; do
+    if [ -f "$dir/request" ]; then
+      action="$(tr -d '\r\n' < "$dir/request")"
+      if ! multi_hold_action "$action" "$dir"; then
+        rc=1
+        kill "$driver_pid" 2>/dev/null || true
+        break
+      fi
+      rm -f "$dir/request"
+      printf '%s\n' "$action" > "$dir/ack"
+    fi
+    sleep 0.2
+  done
+  wait "$driver_pid" || rc=1
+  cat "$dir/driver.log" >&2
+  collect_logs
+  if [ "$rc" -ne 0 ]; then
+    say "multi-hold FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit 1
+  fi
+  say "multi-hold passed in $((SECONDS - t0)) s. Report: $dir/report.json"
+}
+
 cmd_down() {
   # Include the overlay so volumes and services only it declares are removed
   # too; with the plain environment up the extra services have no containers.
@@ -1427,7 +1499,8 @@ case "${1:-}" in
   multi-waiting) cmd_multi_waiting ;;
   multi-queues) cmd_multi_queues ;;
   multi-agents) cmd_multi_agents ;;
+  multi-hold) cmd_multi_hold ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|multi-queues|multi-agents|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|multi-queues|multi-agents|multi-hold|down|config" >&2; exit 2 ;;
 esac

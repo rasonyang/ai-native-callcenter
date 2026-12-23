@@ -24,6 +24,8 @@ type fakeAdopter struct {
 	// failures is how many calls fail before one succeeds; -1 never succeeds.
 	failures int
 	live     []telephony.LiveChannel
+	// onHold is told of each pass over the queue calls.
+	onHold func()
 }
 
 func (f *fakeAdopter) AdoptLiveChannels(context.Context) ([]telephony.LiveChannel, error) {
@@ -34,6 +36,12 @@ func (f *fakeAdopter) AdoptLiveChannels(context.Context) ([]telephony.LiveChanne
 		return nil, errors.New("switch said no")
 	}
 	return f.live, nil
+}
+
+func (f *fakeAdopter) HoldQueueCalls(context.Context) {
+	if f.onHold != nil {
+		f.onHold()
+	}
 }
 
 func (f *fakeAdopter) callCount() int {
@@ -118,6 +126,26 @@ func TestOutboundOpensOnlyAfterTheChannelsAreSettled(t *testing.T) {
 	}
 	if !rec.sawBotFunc {
 		t.Error("recovery was not told how to ask whether a bot session exists")
+	}
+}
+
+// The queue calls are gone over once a reconcile has succeeded and settled its
+// channels, not after one that failed.
+func TestTheQueueCallsAreHeldAtTheEndOfASuccessfulReconcile(t *testing.T) {
+	t.Parallel()
+	adopter, rec := &fakeAdopter{failures: 1}, &fakeRecovery{}
+	held := make(chan int, 2)
+	adopter.onHold = func() { held <- rec.markCount() }
+
+	reconcileLive(adopter, rec, nil, linkUp, quiet(), time.Millisecond)(t.Context())
+
+	select {
+	case marked := <-held:
+		if marked != 1 {
+			t.Errorf("the pass ran after %d settled reconciles, want 1", marked)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no pass ran after the reconcile succeeded")
 	}
 }
 

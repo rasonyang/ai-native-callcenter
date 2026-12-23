@@ -153,9 +153,11 @@ Optional. The table is in `vars.xml` as `aicc_cc_instance_id`, and `aicc_xml.lua
 
 | Variable | Injected into | Description |
 |---|---|---|
-| `FS_CALLCENTER_INSTANCE_ID` | vars.xml `aicc_cc_instance_id`, rendered as `cc-instance-id` in `callcenter.conf` | The name `mod_callcenter` writes on callers waiting at this switch. With several switches sharing one `aicc_fs` database, give each switch its own value; giving every switch the same value means a switch starting abandons callers waiting on the others and its dispatcher picks up their members. Unset, the parameter is not rendered and the module uses `single_box`. Must match `[a-z0-9_-]{1,64}`; any other value stops the entrypoint with an error naming the variable. Do not change it while callers are waiting: rows written under the old name are no longer served or cleaned by this switch. |
+| `FS_CALLCENTER_INSTANCE_ID` | vars.xml `aicc_cc_instance_id`, rendered as `cc-instance-id` in `callcenter.conf` | The name `mod_callcenter` writes on callers waiting at this switch. With several switches sharing one `aicc_fs` database, give each switch its own value; giving every switch the same value means a switch starting abandons callers waiting on the others and its dispatcher picks up their members. Unset, the parameter is not rendered and the module uses `single_box`. Must match `[a-z0-9_-]{1,64}`; any other value stops the entrypoint with an error naming the variable. Do not change it while callers are waiting: rows written under the old name are no longer served or cleaned by this switch. On a shared call-centre database, starting a switch or reloading its mod_callcenter resets every agent's `state`, tiers and tracked-call count, not only this switch's; the instance id scopes waiting callers only. |
 
 Neither `FS_SOFIA_INTERNAL_DSN` nor `FS_CALLCENTER_INSTANCE_ID` makes several aicc instances on one database work (#464).
+
+After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` shortly afterwards (#980). Agents stay `Waiting` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
 
 ### RTP
 
