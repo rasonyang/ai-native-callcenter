@@ -191,6 +191,16 @@ fs_cli -x "shutdown restart"      # or: systemctl restart freeswitch
 fs_cli -x "reload mod_callcenter"
 ```
 
+Where several switches share one call-centre database, starting a switch or
+reloading its mod_callcenter resets every agent's `state`, tiers and
+tracked-call count, not only that switch's; `cc-instance-id` scopes waiting
+callers only. Each aicc instance puts the agents in a queue call on its own
+switch back to `In a queue call` within seconds. An agent whose switch died
+during a queue call is stuck in it, and nothing releases them: run
+`callcenter_config agent set state <agent> Waiting`, then
+`callcenter_config tier set state <queue> <agent> Ready` for each of their
+queues, on any switch of that database.
+
 Editing the Lua scripts afterwards needs no reload at all — the handler reads
 the file per request. Only the initial binding needs the restart.
 

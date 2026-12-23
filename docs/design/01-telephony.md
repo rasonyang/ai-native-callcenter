@@ -166,6 +166,15 @@ Live check 2026-08-13 confirmed this build's queue behavior fields, including `a
 
 **Events consumed** (`CUSTOM callcenter::info` → normalized): `member-queue-start/-end` (+cause), `agent-offering`, `bridge-agent-start/-end`, `agent-state-change`, `members-count`. These drive: wallboard waiting counts, `queue.*` SSE, per-call queue timings in CDR, RONA mirroring. Reconcile: periodic (30s) `callcenter_config queue list members|agents` diff against the registry (protects against missed events).
 
+**Amendment (2026-12-23, #980): a shared call-centre database and the reset at module load.** A switch that loads mod_callcenter (its start, or `reload mod_callcenter`) sets every agent row of the database to `Waiting` and every tier to `Ready`, whichever switch the agent is talking on, so the next waiting caller could be offered to a talking agent. The module is not changed; each instance repairs the calls of its own switch:
+
+- It keeps its live queue calls in memory: agent leg channel → callcenter name and call id. A leg enters at `bridge-agent-start` and leaves at the first of `bridge-agent-end` and the leg's hangup. Each reconcile rebuilds the set from the legs that carry `cc_agent` and `cc_agent_bridged` and are not the member's own.
+- While the set is not empty and the link is up, a pass every 2 s reads one `callcenter_config agent list`, and sends `agent set state_if_waiting <agent> 'In a queue call'` only for an agent of the set that the list shows `Waiting`. Reading first keeps the cost of a pass from growing with the number of calls on the one blocking command at a time of the event socket. A pass also runs at the end of each successful live-channel reconcile.
+- After a write that took effect, or one whose reply never came, the leg must still be in the set and up (`uuid_exists`); if not, the call ended around the write and `agent set state <agent> Waiting` is sent. A check the switch does not answer is made again on the next pass.
+- The pass runs with or without `AICC_INSTANCE_ID`. Tiers are not written: `state` alone keeps the dispatcher off the agent.
+
+What stays open: the agent can be offered between the reset and the next pass; an offer ringing at the reset is not held; `external_calls_count` is not restored; the agents of a switch that died during a queue call are released by hand (`freeswitch/README.md`).
+
 ## 5. Lua deliverables (`freeswitch/scripts/`, versioned in repo)
 
 | Script | Binding / entry | Function |

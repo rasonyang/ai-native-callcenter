@@ -28,6 +28,7 @@ make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campa
 make e2e-multi-waiting # each instance's waiting line holds its own switch's callers; a resume point of the other instance gets SYSTEM_RESET
 make e2e-multi-queues  # a queue written through instance 1 reaches switch 2 through POST /queues/reload on instance 2
 make e2e-multi-agents  # an agent signed in, changed and signed out through either instance reads the same on both
+make e2e-multi-hold    # an agent in a queue call on switch 1 is put back In a queue call after switch 2 loads mod_callcenter
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -212,6 +213,20 @@ registers here, so `READY` is asked for on both instances only to see it
 refused; the registration cases are Go tests
 (`internal/agents/twoinstances_test.go`, `cmd/aicc/phone_sweep_test.go`). The
 report is `multi-agents-<time>/report.json`.
+
+`make e2e-multi-hold` runs the cases of #980 on a running overlay
+(`internal/e2e/multihold.go`). The driver creates the agent `e2e-probe` through
+instance 1, so that a connect of instance 1 does not delete it from the shared
+call-centre database, gives it a wrap-up of 5 s and staffs a queue on switch 1
+with it alone. In each of the first three cases the probe answers a queue call,
+the reset follows, the probe must read `In a queue call` again, and a second
+caller must wait, unoffered, until the first call ends: then the probe is
+`Waiting` with its tier `Ready`, the second caller is answered, and instance 1's
+log names the repair. The resets are `reload mod_callcenter` on switch 2; a
+restart of switch 2, with instance 2's application stopped first and started
+afterwards; and the reload after instance 1's application was restarted during
+the call. The fourth case has no reset, and instance 1 logs no repair. The
+report is `multi-hold-<time>/report.json`.
 
 ## What the smoke checks
 
