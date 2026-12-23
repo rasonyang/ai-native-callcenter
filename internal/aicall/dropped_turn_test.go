@@ -190,9 +190,7 @@ func TestAStandingClaimAndAnUnansweredTurnWithWordsGetOneMergedCue(t *testing.T)
 		if got != want {
 			t.Errorf("merged cue = %q\nwant        %q", got, want)
 		}
-		if !strings.Contains(h.logs.String(), "trigger=NO_INPUT") {
-			t.Errorf("the claim cue was not logged with trigger NO_INPUT:\n%s", h.logs.String())
-		}
+		h.awaitLog(t, "trigger=NO_INPUT")
 		if n := noInputCount(t, h.runtime.Engine()); n != 0 {
 			t.Errorf("noInput.count = %d, want 0", n)
 		}
