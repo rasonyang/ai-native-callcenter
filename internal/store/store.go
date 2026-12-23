@@ -198,18 +198,42 @@ func (s *Store) Migrate(ctx context.Context, before, after func(context.Context)
 // migrate applies all embedded migrations. Callers hold the startup lock
 // through Migrate.
 func (s *Store) migrate(ctx context.Context) error {
+	migrations, err := fs.Sub(migrationFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("migrations directory: %w", err)
+	}
 	db := stdlib.OpenDBFromPool(s.Pool)
 	defer db.Close()
 
-	goose.SetBaseFS(migrationFS)
-	goose.SetLogger(goose.NopLogger())
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set goose dialect: %w", err)
+	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
+	if err != nil {
+		return fmt.Errorf("version store: %w", err)
 	}
-	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+	// A Provider holds its own settings. goose's package functions keep theirs
+	// in package variables, which two migrations in one process would share.
+	p, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(searchPathStore{versions}),
+		goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return fmt.Errorf("read migrations: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	return nil
+}
+
+// searchPathStore is goose's version store, asking whether its table exists the
+// way it reads it: anywhere on the search_path. goose's own answer looks in the
+// first schema only, so a Provider would find no table further down, create an
+// empty one in front of it and migrate the database again from the start.
+type searchPathStore struct{ database.Store }
+
+// TableExists is what a Provider asks before it creates the version table.
+func (s searchPathStore) TableExists(ctx context.Context, db database.DBTxConn) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.Tablename()).Scan(&exists)
+	return exists, err
 }
 
 // MigrationState is where the database's schema stands against the
