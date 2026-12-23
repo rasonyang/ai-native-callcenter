@@ -5,6 +5,318 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.10 - 2026-12-23
+
+### Security
+
+- Webhook deliveries now refuse link-local, cloud-metadata, unspecified, multicast and broadcast addresses, and hosts written as non-canonical IP addresses (`2130706433`, `0x7f.1`); the check is made at connect time on the resolved address. Loopback, private and public receivers are still delivered to, with no new setting, and a refused delivery is retried like any other failure. Delivery failure text stored in `lastError` is the server's own sentence and never contains bytes the receiver sent or the subscription URL (#947, thanks @tadatrolai).
+- Webhook deliveries no longer use `HTTP_PROXY` / `HTTPS_PROXY` from the environment, so the outbound host policy judges the receiver's address rather than the proxy's (#947).
+
+### Upgrade notes
+
+- Settings, release-wide: one added, optional, `AICC_INSTANCE_ID`. Leave it
+  unset: support for several instances on one database is not complete yet, and
+  with it set the server refuses the filesystem recording backend (#981). The
+  switch image takes two new optional variables, `FS_SOFIA_INTERNAL_DSN` (#917)
+  and `FS_CALLCENTER_INSTANCE_ID` (#922); unset, the switch keeps its databases
+  and its call-centre id as they were. None removed, and no default changed.
+- `AICC_TIME_ZONE` now also decides the date and weekday the bot is told (#153).
+  Unset it is UTC, so in China the bot is a day behind from midnight to 08:00.
+  Set the deployment's own zone, for example `Asia/Shanghai`; the call-record
+  export and the call records screen follow the same setting.
+- Webhook deliveries no longer go through `HTTP_PROXY` / `HTTPS_PROXY`, and a
+  receiver at a link-local address is refused (#947). A deployment that reaches
+  its receivers only through a proxy needs a direct route to them first.
+- Upgrade the switch image before agents get the web-sip-phone release that
+  drops the default Google STUN server (rasonyang/web-sip-phone#43). On an older
+  switch image every call of that phone ends right after the answer. Chrome
+  updates the extension by itself. A switch with a configuration of its own
+  needs `<param name="apply-candidate-acl" value="any_v4.auto"/>` in
+  `conf/sip_profiles/internal.xml` and a restart (#974).
+- Staff every supervisor on the queues they oversee before upgrading, or as soon
+  as you have: a supervisor who staffs no queue sees only their own calls, and
+  the AI calls and campaigns every supervisor sees, until they are staffed on
+  one (**Manage** / **Queues**, or `PUT /queues/{queueId}/agents`). A queue
+  offers a supervisor no call until they sign in to take calls and go ready.
+  Give somebody who must see every queue the administrator role, or staff them
+  on every queue (#979).
+- An integration that calls `GET /auth/me` with an API key gets `user: null`;
+  read `subject` instead (#920). Keys that hold `calls:read:all` or
+  `history:read:all` keep their access and need no change (#979).
+- Three migrations, 00056 to 00058, run at startup: a caller name on callbacks,
+  an owner on campaigns, and the last wrap-up call and phone registrations in
+  the database. They add columns and one table; the only rows rewritten are the
+  agents' states.
+- Upgrade both images together, as always. The switch image changed; FreeSWITCH
+  stays at v1.11.5. A native switch needs the `apply-candidate-acl` line above
+  and `scripts/aicc_xml.lua` copied in.
+
+### Breaking (API)
+
+- `GET /auth/me` answers `user: null` for an API key instead of an empty user
+  object (#920). A browser session's `user` is unchanged; the new `subject`,
+  `scopes`, `agentId` and `queueIds` fields are described under Added.
+- **A supervisor sees the queues they staff, not the whole floor** (#979). A
+  SUPERVISOR session holds `calls:read:queue` and `history:read:queue` in place
+  of `calls:read:all` and `history:read:all`. It covers the queues its own agent
+  staffs and every agent staffing one of them, on `GET /events`, `/calls`,
+  `/calls/waiting`, `/agents`, `/cdrs` with its totals, both exports, queue
+  events, recordings, transcripts, transcription and quality reviews. Listening
+  in on an agent, signing one out, and naming the phone a call is placed from
+  narrow in the same way, and answer 403 `FORBIDDEN` outside the set. A call that
+  crossed from one team to another is visible whole to both; an AI call that
+  reached no queue and no agent, campaigns, `/reports/*` and callbacks stay
+  visible to every supervisor. Administrators, and keys with the `:all` scopes,
+  see what they saw before.
+
+### Added
+
+- `take_message` accepts an optional `callerName` argument: the name the caller gives is trimmed and cut to 80 characters and stored on `callbacks.caller_name`, empty when none was given and never parsed out of the message. `Callback` in the API and the `CALLBACK_*` events carries `callerName` (absent when there is none), and both callback screens show it above the number (#135).
+- `global.callerFirstWaitMs` lets a flow that listens before opening (`global.isCallerFirst`) choose how long the opening waits for a callee who says nothing: 500 to 4000 ms, 2000 ms when left out. Load refuses a value outside the range and refuses the field without `isCallerFirst`. The bot screen shows the wait read-only (#603).
+- Webhook subscriptions now report their delivery state on the subscription itself: `lastDeliveredAt`, `failedDeliveryCount` and `lastError`, derived from the deliveries still kept. The console's list shows the failure count and last delivered time for a failing subscription without opening its deliveries (#705).
+- Mid-call `announce` lines of non-terminal phases now emit per-flow, per-phase
+  delivery and cut metrics without changing call behaviour:
+  `aicc_bot_phase_line_started_total{flow,node,provider}`,
+  `aicc_bot_phase_line_heard_total{flow,node,provider}`, and
+  `aicc_bot_phase_line_cuts_total{flow,node,position,utterance,provider}`
+  (`position`: `BEFORE_FINAL_CLAUSE` or `IN_FINAL_CLAUSE`; `utterance`:
+  `ACKNOWLEDGEMENT`, `GREETING`, `OTHER`, `BLANK`, or `MISSING`, counted on
+  engines that cut by themselves and excluded on `openai`, matching
+  `aicc_bot_turn_cuts_total`), plus one `"ai phase lines"` summary log line
+  carrying `callId` when a call with a mid-call announce ends (#758).
+- `GET /agent/sip-session` reports the live phone session of the caller's own
+  agent identity, or answers `404 NOT_FOUND` when there is none (never issued,
+  revoked, expired or this deployment issues no phone credentials). It needs
+  `agent:read`, works with a session cookie or a scoped API key, and answers
+  only the extension and expiry — never `a1Hash` or any other credential
+  (#772).
+- The switch image accepts optional `FS_SOFIA_INTERNAL_DSN`, injected into
+  the `internal` SIP profile's `odbc-dsn`, so `sip_registrations` and the
+  profile's other tables can live in PostgreSQL (for example `aicc_fs`). Unset,
+  the profile keeps its container-local SQLite database as before. The
+  `external` profile is left alone (#917).
+- `GET /auth/me` now tells any credential what it is and may do: `subject`
+  (`kind` `USER` for a session or `API_KEY` for a bearer key, `id` and `name`),
+  the effective `scopes`, the `agentId` the request acts as (null when none;
+  for a key, the agent named in `X-AICC-Agent-ID`), and the `queueIds` that
+  agent staffs, matching `GET /calls/waiting` (#920).
+- The switch image accepts optional `FS_CALLCENTER_INSTANCE_ID`, written to
+  `vars.xml` as `aicc_cc_instance_id` and rendered as mod_callcenter's
+  `cc-instance-id` (also into the static `callcenter.conf.xml` fallback). With
+  several switches sharing one call-centre database each switch needs its own
+  value, so a switch starting or dispatching no longer abandons callers waiting
+  on another; unset keeps `single_box`. Values must match `[a-z0-9_-]{1,64}`
+  or the entrypoint refuses to start (#922).
+- The request log now records the lifecycle of every accepted event stream: an
+  `event stream opened` line at DEBUG and one `event stream closed` line at INFO
+  with the subject, resume point, duration and why it ended (client gone, slow
+  consumer, credential ended, server shutdown). Refused requests to `/events`
+  get the ordinary request line. Request lines for `POST /calls` and operations
+  with `{callId}` in the path carry `callId` (#969).
+- Two API scopes, `calls:read:queue` and `history:read:queue`: the calls and the
+  history of the queues an agent staffs and of everybody staffing them. A key
+  holding them and acting for an agent (`X-AICC-Agent-ID`) sees exactly what that
+  supervisor's own session sees, on the event stream too. The operations that
+  asked for the `:all` scopes now ask for these, and a key with `:all` still
+  reaches them (#979).
+- `AICC_INSTANCE_ID` identifies an application process when several aicc
+  instances share one PostgreSQL database. Unset keeps the exclusive
+  single-instance lock; set, the lock is per id, a shared lock beside it, and
+  the id is also given to the switch as `FS_CALLCENTER_INSTANCE_ID`. With an
+  id the server refuses the file-system recording backend and requires S3
+  (#981).
+- Migrations and the demo seed are serialised by a startup advisory lock, so
+  two instances starting at once both succeed and apply each migration once.
+  A server whose binary is older than the database's schema refuses to start
+  and names both versions (#981).
+- Post-call transcription with an instance id resets only `RUNNING` runs older
+  than one hour at startup, and repeats that reset every hour while the
+  service runs, leaving another instance's fresh runs alone (#981).
+- The end-to-end environment has a two-instance overlay with two applications,
+  two switches sharing one image, one database and S3 recordings; it refuses
+  a switch image without `FS_CALLCENTER_INSTANCE_ID` support and checks each
+  switch's effective `cc-instance-id` (#981).
+- On a database shared by several instances, a campaign is dialled, recovered
+  and judged only by the instance that started or last resumed it, and its
+  periodic sweep settles leftover in-flight attempts after the switch's own
+  bound, including a cancelled campaign's attempts whatever their owner. A
+  single instance without `AICC_INSTANCE_ID` dials as before (#982).
+- The two-instance end-to-end overlay runs the campaign-ownership cases, and
+  the mock provider answers the lead judge's text-model requests (#982).
+- `POST /queues/reload` brings the queues an instance's switch has loaded in line
+  with the database: it reloads the ones the database has enabled, unloads the
+  rest, and keeps a deleted or disabled queue only while a caller is waiting in
+  it. It has a scope of its own, `queues:reload`, which cannot create, change or
+  delete a queue; administrators hold it. With several instances, call it on
+  each of the others after a queue change. If somebody was waiting in a queue
+  when it was deleted, call it later on the instance that served the delete too:
+  nothing unloads the queue there by itself (#985).
+
+### Changed
+
+- The `ringTimeoutSec` descriptions in the API contract, the
+  `AICC_OUTBOUND_RING_TIMEOUT` comment and the campaign design now state that a
+  ring timeout is an upper bound: the switch checks it once a second, so a call
+  may stop ringing up to one second earlier (#257).
+- A paused or cancelled campaign now reports its calls still in progress:
+  `inFlight` stays on the campaign resource and on `CAMPAIGN_UPDATED` while
+  calls placed before the pause or the cancel are ringing or talking, and the
+  event in which the last of them ends carries `0`, also when the campaign
+  was resumed and stopped again in between. A campaign resumed while those
+  calls are in progress carries them at once, before the dialer has looked at
+  it again. Before, `inFlight` was left out as soon as the campaign stopped
+  running, so nothing said when it had gone quiet. `activity` and
+  `nextDialAt` are still only for `RUNNING` (#919; thanks @KainanP).
+- Server shutdown now ends open event streams when it starts instead of waiting
+  for them to release it (#969).
+
+### Fixed
+
+- A carrier call whose caller id matches a signed-in agent's extension is no
+  longer treated as that agent's leg: the leg reaches no agent's stream, is in
+  no agent's call list, and agent-scoped operations refuse it instead of acting
+  on the customer's channel (#110).
+- The bot is told today's date, weekday and the deployment's time zone (`AICC_TIME_ZONE`) in its standing instructions, rendered from the runtime clock, and is told to say a tool date in the caller's language without inventing a weekday of its own. When a caller asks what weekday a date is, it reads the date list (31 days before to 13 days after today) rather than calculating; for a date outside the list it is told to give only the date. The reference mock backend now includes each appointment slot's weekday, and the flow-authoring guide says a tool that returns a date should give an ISO date or its weekday (#153).
+- Mutating API requests now run on a context detached from the client's
+  disconnect, so a write the client walked away from finishes and its status
+  and audit row match what changed. Reads keep the client's cancellation, and
+  the request timeout still bounds every write (#281).
+- A live call now names its queue as `queueId` from the join and the agent that
+  queue bridged it to as `queue.agentId`, both following the caller across
+  stays; call and leg events built by call control carry that `queueId` once
+  known (transcript and wrap-up-draft events do not). Call-scoped (`CALL_*`)
+  events reach the agents staffing the queue only while the caller is waiting
+  there — joined, not yet bridged or left — and after that only the agents on
+  the call; leg events stay with the agent whose leg they are. The CDR keeps
+  the first queue joined (#308).
+- The trunk dialplan example (`freeswitch/examples/00_pstn_gateway.xml`) now
+  ends a destination that does not match its 7-to-16-digit pattern as
+  `NO_ROUTE_DESTINATION` instead of `NORMAL_CLEARING`. Deployments that copied
+  it to `carrier/dialplan/00_pstn_gateway.xml` should take the new example
+  (#343).
+- A tool that runs longer than the dead-air timeout no longer gets a
+  silent-caller cue stacked on its answer: while a tool call is unanswered no
+  `NO_INPUT` is reported and `noInput.count` does not move, and the wait is
+  counted again from the answer (#449).
+- The agent cockpit now shows the transcript of the last call after a reload
+  or a new sign-in, matching the caller and wrap-up cards. An agent may read
+  the transcript of their own finished calls: `history:read:own` reaches a
+  call the agent's identity was on while it is live or after it ended, and a
+  colleague's call or one the ledger does not hold stays 403
+  `NOT_CALL_PARTY`. The panel keeps lines already on screen when a refetch
+  fails, stops following when the agent's own leg ends (a transfer keeps the
+  lines, shows "Call ended" and appends nothing from the colleague), resumes
+  and refetches if the same call is delivered back, and a finished call keeps
+  "Call ended" even when a closing recogniser publishes `STOPPED` afterwards
+  (#482).
+- An AI outbound call handed to a queue keeps its call type, its DID as
+  `fromNumber` and the dialled number as `toNumber` in every CDR write and
+  webhook revision after an application restart, whether an agent has answered
+  or the customer is still waiting in the queue (#533).
+- A `hangup` in a response whose only words announce the ending ("好的，我这就结束通话。", "Okay, I'll end the call now.") is no longer refused by the answer guard as an answer: words in which the bot itself ends the call do not count toward the substantive-answer floor, while an answer followed by them still does (#561, thanks @sanketpatel32).
+- The CDR transcript now marks what a measured cut took from each bot line, including several lines of one turn, an earlier turn's tail and a second bot session on one call: `heard=NONE` when none of it reached the caller and `heard=PARTIAL` with `playedMs` when it was cut mid-play; the console renders them distinctly (#579, thanks @sanketpatel32).
+- The browser phone now recovers by itself when the server dropped its phone
+  session: on a rejected credential (`registrationFailure:
+  "CREDENTIAL_REJECTED"`) it asks `GET /agent/sip-session`, and if the server
+  holds no live session it mints and provisions a new one once, without a
+  click. If the server still holds a live session (another browser took the
+  phone), or the cause is `SERVER_REFUSED` / `NOT_SENT`, or an older phone
+  does not report the cause for its own failed credential, it leaves the
+  decision to the agent's Retry (#772).
+- Output transcripts that are the provider's own error text (`[ERROR: …]`) are dropped instead of being passed on as the bot's words, and each occurrence is logged and counted (#788).
+- A tool call made by a response that was abandoned by its provider, or
+  cancelled by something other than the caller's speech, before any audible
+  frame reached the caller was answered without asking for a turn when the
+  call was in a caller-next phase, although the caller had heard none of the
+  response; the held answer is now sent the ordinary way, asking for a turn,
+  as for a response that said nothing. A response the caller's speech
+  cancelled still closes quietly, leaving the turn to the provider's reply
+  (#789).
+- First bot audio queued before the first inbound packet is logged at INFO
+  saying what was observed instead of warning that the caller cannot have
+  heard it, and the `aicc_bot_first_audio_ms` description and troubleshooting
+  guide say that this alone does not mean the caller missed the audio (#808).
+- An open event stream now ends when its credential loses the access it was
+  opened with: demoting a supervisor to agent ends that account's session
+  streams that see every call, and narrowing an API key to drop
+  `calls:read:all` or `calls:read:own` ends the streams that held it. The
+  stream closes at the action and on the credential recheck, so the client
+  reconnects and is scoped again, or is answered `403 INSUFFICIENT_SCOPE` if
+  its key no longer holds `calls:read:own`; a change that takes nothing away
+  leaves it open (#942).
+- A roster read (`GET /agents`) no longer writes a stored agent state back
+  over live presence while a sign-in or status change is being saved, so the
+  roster and the presence endpoint keep reporting the transition instead of
+  the old state. A server that cannot restore persisted agent presence at
+  startup now fails to start instead of serving with empty live presence (#946).
+- A caller cut off from the bot mid-conversation who then reached an agent through the fallback queue kept a bot-only CDR; the human path now writes the row with the queue, the agent, the talk time and the call's real end, carrying the bot's unbacked claims (#964).
+- The switch image's `internal` SIP profile accepts a browser phone's private
+  addresses as ICE candidates (`apply-candidate-acl` `any_v4.auto`). It set no
+  candidate ACL, and FreeSWITCH then refuses private addresses, so a phone with
+  no public candidate, for example where Google's STUN server cannot be reached,
+  was hung up with `INCOMPATIBLE_DESTINATION` right after it answered, even on
+  the switch's own LAN (#974, rasonyang/web-sip-phone#43).
+- Starting two S3-backed instances together on a fresh store no longer fails
+  when both create the bucket; the loser treats the bucket created by the other
+  as success (#981).
+- Several instances on one database give the same answer about an agent: their
+  state, the call of their last wrap-up and whether their phone is registered
+  are stored, and every instance decides and answers from there. An agent
+  signed in through one instance can be changed, given calls, wrapped up and
+  signed out through another. `isOnCall` and `currentCallId`, and so
+  `availability` `ON_CALL`, are still known only to the instance that carries
+  the call (#983).
+- After a restart, a wrap-up the agent had already left can still be filed
+  against its call, and a phone that went away while the application was not
+  connected to the switch is marked as not registered at the next connect.
+  With several instances this requires one registration table shared by every
+  switch (#983).
+- `GET /agent/presence`, `GET /agent/wrap-up`, `GET /auth/me`, signing in,
+  issuing a phone credential, listening in and placing a call from an agent's
+  phone answer `503 STORAGE_DOWN` when the database cannot be read, never
+  "signed out" or "no phone" (#983).
+- With several instances on one database, `GET /calls/waiting` and
+  `QUEUE_COUNT` on an instance cover the callers on its own switch only; an
+  instance with `AICC_INSTANCE_ID` no longer takes another switch's queue
+  members into its waiting line when it connects (#984).
+- A `Last-Event-ID` that this process did not issue, such as another
+  instance's, is answered with `SYSTEM_RESET` instead of silently losing
+  events. This holds for a single instance too: an id above the newest event
+  used to tail with no reset, and now gets `SYSTEM_RESET` (#984).
+- A deleted queue no longer stays loaded on the switch until it restarts:
+  deleting it unloads it, unless a caller is still waiting in it (#985).
+- A caller whose display name contains `|`, and every caller of a queue named
+  `queue`, are no longer missed when the switch's queue members are read, as
+  they were by the waiting line rebuilt after a restart (#985).
+- Disabling a queue no longer strands the callers waiting in it. They used to be
+  left on hold music with no agent, no maximum wait and no overflow; now they are
+  still offered to agents and overflow at the maximum wait, while new callers are
+  refused. A disabled queue nobody waits in is unloaded from the switch of the
+  instance that served the change; one kept for its callers stays loaded until
+  `POST /queues/reload` is called there once they have gone (#1000).
+
+### Docs and CI
+
+- Two aicall tests no longer judge by wall-clock margins: the session-limit
+  tests conduct their budgets on the manual clock and wait for the limit's
+  floor wait, and the arming-cap test reads `capDue` and `armedGeneration`
+  instead of elapsed time (#510, #512, #674; thanks @sanketpatel32).
+- The calleesim tests assert floors, counts against what was sent with a
+  deadline and orders read from one snapshot of the record, so a loaded
+  machine holding a goroutine for about a second no longer fails them (#852).
+- The callee simulator can hold a conversation: a scenario's `TURNS` uplink starts each turn when the bot is quiet, speaking or a set time passes, and plays a tone, a WAV, synthesised words from an on-demand speech cache or hangs up. `aicc-calleesim render` fills that cache with qwen speech for `zh`; a conversation end-to-end case and a guide for five Chinese conversation scripts cover it (#853).
+- The httpapi test fixture now seeds its accounts with a valid argon2id hash at
+  reduced test-only parameters, so its sign-in no longer exhausts the request
+  timeout under `make test-stress`; production password hashing is unchanged
+  (#869).
+- The callee simulator can keep a dialog's received audio when its behaviour sets `isDownlinkKept` and name the WAV on its record once complete; `aicc-e2e hear` recognises what was heard after the call, one request per stretch of audible runs, and judges given lines against the text (#990).
+- The e2e workflow's pick of the switch image takes only the registry's
+  `no such manifest` for an unpublished tag. Any other failure of
+  `docker manifest inspect`, Docker Hub out of reach or refusing, ends the
+  step at once with the registry's error; it used to read as every release
+  tag unpublished, after one try of each, and end 16 minutes later with
+  `no published rasonyang/freeswitch-aicc release tag found` (#997).
+
 ## v0.9.9 - 2026-12-16
 
 ### Upgrade notes
