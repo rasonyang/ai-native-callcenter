@@ -1,13 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Unit test for the agent-side maximum in scripts/aicc_queue.lua (#637). It
--- runs with a stock interpreter, no switch needed:
+-- Unit test for the agent-side maximum (#637) and the call identity (#1041) in
+-- scripts/aicc_queue.lua. It runs with a stock interpreter, no switch needed:
 --
 --   lua freeswitch/tests/aicc_queue_test.lua
 --
 -- The script is loaded with a fake `session`, `freeswitch` and `Dbh` and a
--- fixed clock; the queue lookup returns one row and the caller leaves the
--- session after the callcenter application, so the overflow branch never runs.
+-- fixed clock; the queue lookup returns one row. The caller leaves the session
+-- after the callcenter application, unless a case keeps them for the overflow.
 
 local script = arg and arg[0] and arg[0]:gsub("tests/[^/]*$", "scripts/aicc_queue.lua")
   or "freeswitch/scripts/aicc_queue.lua"
@@ -22,11 +22,13 @@ local function check(name, got, want)
   end
 end
 
+local MINTED = "01a2a7f3-adf4-7ecc-a196-67df4262fbcc"
 local NOW = 1795149000
 local real_time = os.time
 
 -- opts: now (the clock), vars (the channel's variables before the entry),
--- globals (the switch's global variables), queue (false for no queue).
+-- globals (the switch's global variables), queue (false for no queue, a table to
+-- change its columns), is_waiting (the caller comes back out of the queue).
 -- Returns the ordered steps (api commands and applications), the variables
 -- after the entry and the hangups.
 local function run(opts)
@@ -35,10 +37,14 @@ local function run(opts)
   for k, v in pairs(opts.vars or {}) do vars[k] = v end
   local queue = { name = "support", is_recording_enabled = "f", overflow_type = "ANNOUNCE_HANGUP" }
   if opts.queue == false then queue = nil end
+  for k, v in pairs(opts.queue or {}) do queue[k] = v end
   _G.argv = { "7001" }
   _G.freeswitch = {
     API = function()
-      return { executeString = function(_, cmd) steps[#steps + 1] = "api " .. cmd; return "+OK" end }
+      return { executeString = function(_, cmd)
+        steps[#steps + 1] = "api " .. cmd
+        return cmd == "create_uuid" and MINTED or "+OK"
+      end }
     end,
     consoleLog = function() end,
     getGlobalVariable = function(name)
@@ -59,7 +65,11 @@ local function run(opts)
     setVariable = function(_, name, value) vars[name] = value end,
     execute = function(_, app, data)
       steps[#steps + 1] = app .. " " .. tostring(data)
-      if app == "callcenter" then isInQueue = true end
+      if app == "callcenter" then isInQueue = not opts.is_waiting end
+      if app == "export" then
+        local name, value = data:match("^([^=]+)=(.*)$")
+        vars[name] = value
+      end
     end,
     hangup = function(_, cause) hangups[#hangups + 1] = cause end,
     -- Bridged to an agent and gone, as far as the script after the queue is
@@ -144,6 +154,31 @@ do
   check("no queue: nothing scheduled", #kills(steps), 0)
   check("no queue: nothing deleted", index_of(steps, "api sched_del"), nil)
   check("no queue: hung up", hangups[1], "UNALLOCATED_NUMBER")
+end
+
+-- The call's identity (#1041). A phone that dials the queue's extension itself
+-- has none: it is minted and exported before anything else happens to the call,
+-- and the file and the bot an overflow hands the caller to are given that id.
+local overflow = { is_recording_enabled = "t", overflow_type = "BOT_FLOW", overflow_target = "95001" }
+do
+  local steps, vars = run({ queue = overflow, is_waiting = true, globals = { aicc_recordings_dir = "/rec" } })
+  local exported, answered = index_of(steps, "export aicc_call_id=" .. MINTED), index_of(steps, "api sched_del")
+  check("no id: minted and exported", exported ~= nil, true)
+  check("no id: before the call goes on", exported ~= nil and answered ~= nil and exported < answered, true)
+  check("no id: the file carries it", index_of(steps, "record_session /rec/" .. os.date("!%Y/%m/%d") ..
+    "/" .. MINTED .. ".wav") ~= nil, true)
+  check("no id: the overflow's bot is told it", vars["sip_h_X-AICC-Call-ID"], MINTED)
+end
+
+do
+  local steps, vars = run({ queue = overflow, is_waiting = true, globals = { aicc_recordings_dir = "/rec" },
+    vars = { aicc_call_id = "known" } })
+  check("an id: kept", vars.aicc_call_id, "known")
+  check("an id: none is minted", index_of(steps, "api create_uuid"), nil)
+  check("an id: not exported again", index_of(steps, "export "), nil)
+  check("an id: the file carries it", index_of(steps, "record_session /rec/" .. os.date("!%Y/%m/%d") ..
+    "/known.wav") ~= nil, true)
+  check("an id: the overflow's bot is told it", vars["sip_h_X-AICC-Call-ID"], "known")
 end
 
 if failures > 0 then

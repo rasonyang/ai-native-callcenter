@@ -20,7 +20,8 @@
 -- $${pstn_gateway_caller_id}, which is a DID row like any other.
 --
 -- It also stamps that DID as aicc_did and exports it, so the trunk leg carries
--- it (see below, #160).
+-- it (see below, #160), and gives a call dialled on the phone itself the
+-- identity click-to-dial stamps on its own (#1041).
 --
 -- Nothing here may fail the call. This runs between the agent answering and
 -- the trunk leg being placed, on a call that is already up: an unreachable
@@ -69,6 +70,26 @@ local function with_exported(current, name)
   return current .. "," .. name
 end
 
+-- One call identity for the file, both legs and the CDR (#1041). Click-to-dial
+-- stamps aicc_call_id on the leg it originates; a phone's own INVITE carries
+-- none, so it is minted here as aicc_inbound.lua does for a caller, whether or
+-- not the call is recorded, and before anything below can return. A leg that
+-- has one keeps it.
+local call_id = session:getVariable("aicc_call_id")
+if call_id == nil or call_id == "" then
+  call_id = freeswitch.API():executeString("create_uuid")
+  session:setVariable("aicc_call_id", call_id)
+  session:setVariable("export_vars", with_exported(session:getVariable("export_vars"), "aicc_call_id"))
+  -- The application types a call from the first event that names its id, and
+  -- that is now an event of the phone's own leg, which untyped reads as
+  -- INTERNAL. A type already stamped is kept, as in the aicc dialplan's rule
+  -- for a platform number.
+  local call_type = session:getVariable("aicc_call_type")
+  if call_type == nil or call_type == "" then
+    session:setVariable("aicc_call_type", "OUTBOUND")
+  end
+end
+
 if did == nil or did == "" then
   log("debug", "no DID on this call; the trunk leg is not stamped")
 else
@@ -108,13 +129,6 @@ end
 -- expands in the switch's local time, and this deployment runs Asia/Shanghai,
 -- so every call placed between midnight and 08:00 local would be written under
 -- the following day and never found.
-local call_id = session:getVariable("aicc_call_id")
-if call_id == nil or call_id == "" then
-  -- The application stamps aicc_call_id on the leg it originates and exports
-  -- it; the channel uuid is the same fallback aicc_queue.lua uses.
-  call_id = session:getVariable("uuid")
-end
-
 local recordings = freeswitch.getGlobalVariable("aicc_recordings_dir") or
   freeswitch.getGlobalVariable("recordings_dir")
 if recordings == nil or recordings == "" then

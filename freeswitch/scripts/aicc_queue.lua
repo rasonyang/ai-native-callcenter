@@ -23,6 +23,17 @@ local function quote(value)
   return "'" .. tostring(value or ""):gsub("'", "''") .. "'"
 end
 
+-- One call identity, for the recording's file, the CDR and a bot this caller
+-- overflows to (#1041). A caller from aicc_inbound.lua and a call the
+-- application placed carry one; an agent's phone that dials the queue's
+-- extension itself does not, so it is minted here as aicc_inbound.lua does.
+-- export sets it and appends it to export_vars.
+local call_id = session:getVariable("aicc_call_id")
+if call_id == nil or call_id == "" then
+  call_id = freeswitch.API():executeString("create_uuid")
+  session:execute("export", "aicc_call_id=" .. call_id)
+end
+
 local dsn = freeswitch.getGlobalVariable("aicc_lua_dsn")
 local dbh = dsn and dsn ~= "" and freeswitch.Dbh(dsn) or nil
 if dbh == nil or not dbh:connected() then
@@ -84,7 +95,6 @@ session:execute("sched_transfer", string.format("+%d aicc_max_call_duration_agen
 -- the queue without a bot leg needs recording started here.
 if (queue.is_recording_enabled == "t" or queue.is_recording_enabled == true)
     and session:getVariable("aicc_recording_started") ~= "true" then
-  local call_id = session:getVariable("aicc_call_id") or session:getVariable("uuid")
   local recordings = freeswitch.getGlobalVariable("aicc_recordings_dir") or
     freeswitch.getGlobalVariable("recordings_dir")
   session:setVariable("RECORD_STEREO", "true")
@@ -121,13 +131,6 @@ if overflow == "BOT_FLOW" then
       target_dbh:query("SELECT language FROM luacc.dids WHERE number = " .. quote(target),
         function(row) language = row.language end)
       target_dbh:release()
-    end
-
-    local call_id = session:getVariable("aicc_call_id")
-    if call_id == nil or call_id == "" then
-      -- The caller reached the queue without a bot leg, so no call identity
-      -- was minted; the channel uuid serves as one.
-      call_id = session:getVariable("uuid")
     end
 
     session:setVariable("sip_h_X-AICC-Call-ID", call_id)
