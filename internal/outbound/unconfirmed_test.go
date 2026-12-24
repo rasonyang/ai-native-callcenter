@@ -587,6 +587,23 @@ func (m *manualTimers) lastDuration() time.Duration {
 	return m.timers[len(m.timers)-1].d
 }
 
+func (m *manualTimers) fireAt(i int) {
+	m.mu.Lock()
+	if i < 0 || i >= len(m.timers) {
+		m.mu.Unlock()
+		return
+	}
+	tm := m.timers[i]
+	m.mu.Unlock()
+	tm.mu.Lock()
+	isStopped := tm.isStopped
+	tm.isStopped = true
+	tm.mu.Unlock()
+	if !isStopped {
+		tm.f()
+	}
+}
+
 // fire runs the last timer started, as its expiry would, unless it was stopped.
 func (m *manualTimers) fire(t *testing.T) {
 	t.Helper()

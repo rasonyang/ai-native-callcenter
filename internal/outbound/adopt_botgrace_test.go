@@ -644,3 +644,178 @@ func TestHeldBotCallWhoseCallerBridgedToAnotherLegWhileBotLegStillUpIsLeftAlone(
 		})
 	}
 }
+
+// PR #1032 review 2 #1: if the customer leg's uuid_kill returns esl.ErrTimeout
+// (link closed after write, kill never ran) and the link is down, a reconnect
+// 1 s later must kill customer first and then bot — never the bot leg alone —
+// and no blind EndLeg follow-up may hang up a caller who moved on later.
+func TestUnconfirmedCustomerKillNeverKillsBotLegAlone(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run("reconnect kills customer then bot/"+dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// Customer kill is written as the link closes -> ErrTimeout (not
+			// run on the switch), and any subsequent switch command gets ErrDown.
+			var timedOut atomic.Bool
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if cmd == "uuid_kill "+cust+" "+ReconcileCause && timedOut.CompareAndSwap(false, true) {
+					rig.sw.setDown(true)
+					return "", esl.ErrTimeout, true
+				}
+				return "", nil, false
+			})
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("kills after unconfirmed customer kill = %v, want none", kills)
+			}
+
+			// Link is back 1 s later (well inside recentFor=30s): both legs
+			// must be hung up, customer first then bot, never bot alone.
+			rig.sw.setOnAPI(nil)
+			rig.sw.setDown(false)
+			rig.sw.isStubborn = true
+			rig.clock.advance(time.Second)
+			rig.reconcile(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want customer then bot (never bot alone): %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+
+		t.Run("no stray follow-up kills caller after move/"+dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			var timedOut atomic.Bool
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if cmd == "uuid_kill "+cust+" "+ReconcileCause && timedOut.CompareAndSwap(false, true) {
+					return "", esl.ErrTimeout, true
+				}
+				return "", nil, false
+			})
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			rig.sw.setOnAPI(nil)
+
+			// Before the retry fires, the bot leg ends and the caller moves on.
+			rig.hangup(t, bot, "NORMAL_CLEARING", rig.clock.now().Add(time.Second))
+
+			// Advance past HangupCheckAfter and fire any scheduled timer:
+			// caller must NOT be hung up.
+			rig.clock.advance(telephony.HangupCheckAfter + botSessionGrace)
+			for i := 0; i < rig.timers.count(); i++ {
+				rig.timers.fireAt(i)
+			}
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("stray follow-up hung up caller who had left the bot: %v", kills)
+			}
+
+			rig.hangup(t, cust, "NORMAL_CLEARING", rig.clock.now().Add(time.Second))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// PR #1032 review 2 #2: if kills return esl.ErrTimeout (never ran) and the
+// link is down past HangupCheckAfter, the call must stay held and be ended
+// once when the link comes back on a later reconnect.
+func TestUnconfirmedKillsStillEndCallAfterLinkOutage(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// Kills return ErrTimeout without running on the switch.
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if strings.HasPrefix(cmd, "uuid_kill ") {
+					return "", esl.ErrTimeout, true
+				}
+				return "", nil, false
+			})
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+
+			// Link is down past HangupCheckAfter (20 s) when follow-up fires.
+			rig.sw.setOnAPI(nil)
+			rig.sw.setDown(true)
+			rig.clock.advance(telephony.HangupCheckAfter + botSessionGrace)
+			rig.timers.fire(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("kills while link down = %v, want none", kills)
+			}
+
+			// Link comes back; three reconnects end the call once (customer
+			// then bot).
+			rig.sw.setDown(false)
+			rig.sw.isStubborn = true
+			rig.reconcile(t)
+			rig.reconcile(t)
+			rig.reconcile(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want once each (customer then bot): %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// PR #1032 review 2 #3: settleHeldBot must re-check that the caller is still
+// bridged to the bot leg before killing, not trust an earlier listing if the
+// bot leg ended between AdoptLiveChannels and Recover.
+func TestReconnectSettleRechecksBridgeBeforeKilling(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// Link down when grace ends -> hold stays due.
+			rig.sw.setDown(true)
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			rig.sw.setDown(false)
+
+			// Reconnect reads the listing while the bot leg is still up...
+			live, err := rig.coord.AdoptLiveChannels(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// ...then the bot leg ends before Recover runs.
+			rig.hangup(t, bot, "NORMAL_CLEARING", rig.clock.now().Add(100*time.Millisecond))
+
+			rig.svc.Recover(t.Context(), live, rig.hasBot, false)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("reconnect settle hung up a caller whose bot leg ended after the listing: %v", kills)
+			}
+
+			rig.hangup(t, cust, "NORMAL_CLEARING", rig.clock.now().Add(time.Second))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
