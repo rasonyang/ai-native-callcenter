@@ -434,9 +434,9 @@ func (s *Service) retryHeldBot(h *heldBotCall) {
 
 // endHeldBot hangs up a held bot call, customer leg first. Any dead session
 // carrying aicc_bot_started was already handed over (AbandonBot) when the call
-// was held, while a young bridge without that marker belongs to the telephony CDR path
-// on its own (and keeping IsBotAbandoned false lets it fill flowId from the
-// DID). It sends Hangup directly rather than through EndLeg/reap: an
+// was held, while a young bridge without that marker belongs to the telephony
+// CDR path on its own (and keeping IsBotAbandoned false lets it fill flowId from
+// the DID). It sends Hangup directly rather than through EndLeg/reap: an
 // unconfirmed kill (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the
 // customer leg returns false before touching the bot leg, so the bot leg is
 // never killed alone, no blind ChannelExists follow-up can later hang up a
