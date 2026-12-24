@@ -45,6 +45,8 @@ func (f *fakeLedger) InsertCDR(_ context.Context, cdr store.CDR) error {
 	return nil
 }
 
+func (f *fakeLedger) MarkRecordingStarted(context.Context, uuid.UUID) error { return nil }
+
 func (f *fakeLedger) InsertCallback(_ context.Context, callID, queueID *uuid.UUID, phone, message, callerName string) (store.Callback, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

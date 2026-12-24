@@ -236,6 +236,7 @@ func (c composition) connect() {
 	c.Coordinator.AttachQueues(c.Queues)
 
 	c.Coordinator.AttachCDR(c.CDR)
+	c.Registry.OnRecordingStarted = c.CDR.RecordingStarted
 	// After AttachCDR, because that is what sets OnCallFinished: this composes
 	// on top of the assembler rather than replacing it, and a CDR is not
 	// something to lose in order to free a goroutine.

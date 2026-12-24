@@ -29,6 +29,14 @@ type CDRLedger interface {
 	BookedRecordingCallIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 }
 
+// recordingStartLedger is a ledger that can also record, on a row already
+// written, that a recording started.
+type recordingStartLedger interface {
+	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
+}
+
+var _ recordingStartLedger = (*store.LedgerStore)(nil)
+
 // RecordingStorage is where call audio lives; nil disables recording ingestion.
 // The methods are recording.Storage's; see it for the contract.
 type RecordingStorage interface {
@@ -135,6 +143,25 @@ type RecordingOffer interface {
 // SetRecordingOffer attaches the recipient of booked recordings. Nil, the
 // default, offers them to nobody.
 func (a *CDRAssembler) SetRecordingOffer(o RecordingOffer) { a.offer = o }
+
+// RecordingStarted is told that the switch announced RECORD_START for a call;
+// safe to set as Registry.OnRecordingStarted. The call may have a row already:
+// the bot writes one as it hands the caller on, and the queue the caller reaches
+// may be what records.
+func (a *CDRAssembler) RecordingStarted(callID uuid.UUID) {
+	ledger, ok := a.ledger.(recordingStartLedger)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ledger.MarkRecordingStarted(ctx, callID); err != nil {
+			a.log.Error("could not note on the cdr that a recording started",
+				"callId", callID, "error", err)
+		}
+	}()
+}
 
 // CallFinished receives the final snapshot; safe to set as Registry.OnCallFinished.
 func (a *CDRAssembler) CallFinished(snap Snapshot) {
@@ -326,6 +353,8 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		DID:       snap.Bot.DID,
 		FlowID:    snap.Bot.FlowID,
 		BotSec:    snap.Bot.Sec,
+
+		IsRecordingStarted: snap.IsRecordingStarted,
 	}
 	if snap.EndedAt != nil {
 		cdr.EndedAt = *snap.EndedAt

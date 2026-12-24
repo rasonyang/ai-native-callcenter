@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package aicall
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
+	"github.com/rasonyang/ai-native-callcenter/internal/testdb"
+	"github.com/rasonyang/ai-native-callcenter/internal/voice"
+)
+
+// What the first read of a CDR says about its recording, whichever path wrote
+// the row (#538): the registry, the assembler and the bot's recorder, wired as
+// the running application wires them, into one real LedgerStore.
+//
+// Set AICC_TEST_DATABASE_URL (see internal/testdb) and these run; without it
+// they skip.
+
+// firstReadLedger is the real ledger, reading each row back the moment it is
+// written, before the writer does anything else.
+type firstReadLedger struct {
+	*store.LedgerStore
+	wrote  chan store.CDR
+	marked chan struct{}
+	// beforeInsert, when set, runs inside the next write, before the row
+	// exists.
+	beforeInsert func()
+}
+
+func (l *firstReadLedger) InsertCDR(ctx context.Context, cdr store.CDR) error {
+	if before := l.beforeInsert; before != nil {
+		l.beforeInsert = nil
+		before()
+	}
+	if err := l.LedgerStore.InsertCDR(ctx, cdr); err != nil {
+		return err
+	}
+	got, err := l.GetCDR(ctx, cdr.CallID)
+	l.wrote <- got
+	return err
+}
+
+func (l *firstReadLedger) MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error {
+	err := l.LedgerStore.MarkRecordingStarted(ctx, callID)
+	l.marked <- struct{}{}
+	return err
+}
+
+type recordingRig struct {
+	t      *testing.T
+	ledger *firstReadLedger
+	reg    *telephony.Registry
+}
+
+func newRecordingRig(t *testing.T) *recordingRig {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.ScratchDSN(t, "botrecording"), 4)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx, nil, nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	ledger := &firstReadLedger{LedgerStore: st.Ledger(),
+		wrote: make(chan store.CDR, 4), marked: make(chan struct{}, 4)}
+	reg := telephony.NewRegistry(nil)
+	t.Cleanup(reg.Shutdown)
+	asm := telephony.NewCDRAssembler(ledger, queueNames{}, nil, discard())
+	reg.OnCallFinished = asm.CallFinished
+	reg.OnRecordingStarted = asm.RecordingStarted
+	return &recordingRig{t: t, ledger: ledger, reg: reg}
+}
+
+// switchCall is the switch's side of one call: the originating leg and the one
+// dialled towards the bot.
+type switchCall struct {
+	id     uuid.UUID
+	caller string
+	bot    string
+}
+
+// call opens a call. callerExtension is set for one an agent's phone placed.
+func (r *recordingRig) call(callType events.CallType, callerExtension string) switchCall {
+	r.t.Helper()
+	c := switchCall{id: uuid.Must(uuid.NewV7())}
+	c.caller, c.bot = "caller-"+c.id.String(), "bot-"+c.id.String()
+	now := time.Now()
+	if _, err := r.reg.CreateCall(context.Background(), c.id, callType, "en", true, now); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, channel := range []string{c.caller, c.bot} {
+		if err := r.reg.BindChannel(channel, c.id); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if err := r.reg.Do(c.id, func(call *telephony.Call) {
+		call.AddParty(c.caller, "+15550100", now).ExtensionNumber = callerExtension
+		call.AddParty(c.bot, "95001", now).IsBotLeg = true
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return c
+}
+
+func (r *recordingRig) dispatch(kind telephony.SwitchEventKind, channel string, bot telephony.BotShare) {
+	r.reg.Dispatch(telephony.SwitchEvent{Kind: kind, ChannelID: channel, OccurredAt: time.Now(),
+		HangupCause: "NORMAL_CLEARING", Bot: bot})
+}
+
+func (r *recordingRig) answer(c switchCall) {
+	r.dispatch(telephony.KindChannelAnswer, c.caller, telephony.BotShare{})
+	r.dispatch(telephony.KindChannelAnswer, c.bot, telephony.BotShare{})
+}
+
+// record announces RECORD_START and returns once the call has taken it.
+func (r *recordingRig) record(c switchCall) {
+	r.t.Helper()
+	r.dispatch(telephony.KindRecordStart, c.caller, telephony.BotShare{})
+	if _, err := r.reg.Snapshot(c.id); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// hangUp releases both legs and returns once the registry has let go of the
+// call. share is what the caller's channel carried of the bot.
+func (r *recordingRig) hangUp(c switchCall, share telephony.BotShare) {
+	r.t.Helper()
+	r.dispatch(telephony.KindChannelHangup, c.bot, telephony.BotShare{})
+	r.dispatch(telephony.KindChannelHangup, c.caller, share)
+	deadline := time.Now().Add(10 * time.Second)
+	for r.reg.IsLive(c.id) {
+		if time.Now().After(deadline) {
+			r.t.Fatal("the registry never let go of the call")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (r *recordingRig) firstRead() store.CDR {
+	r.t.Helper()
+	select {
+	case got := <-r.ledger.wrote:
+		return got
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("no row was written")
+		return store.CDR{}
+	}
+}
+
+func (r *recordingRig) awaitMark() {
+	r.t.Helper()
+	select {
+	case <-r.ledger.marked:
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("the start of the recording was never noted on the ledger")
+	}
+}
+
+func (r *recordingRig) read(callID uuid.UUID) string {
+	r.t.Helper()
+	got, err := r.ledger.GetCDR(context.Background(), callID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return got.RecordingState
+}
+
+// botSession is a bot session on c, run by the orchestrator on a real UAS; the
+// returned func ends it, which is when the bot writes its row.
+func (r *recordingRig) botSession(c switchCall) (end func()) {
+	r.t.Helper()
+	spec, err := flow.Load([]byte(claimsFlow))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	flowID := uuid.Must(uuid.NewV7())
+	logs := &syncBuffer{}
+	uasCfg := voice.DefaultConfig()
+	uasCfg.SIPHost, uasCfg.SIPPort = "127.0.0.1", 0
+	o, err := NewOrchestrator(OrchestratorConfig{
+		Catalog: &fakeCatalog{dids: []catalog.DID{{ID: uuid.Must(uuid.NewV7()), Number: "95001",
+			Language: "en", FlowID: &flowID, IsEnabled: true}}},
+		Flows:    claimsFlows{spec},
+		Switch:   &fakeSwitch{},
+		Profile:  provider.OpenAIProfile(),
+		UAS:      uasCfg,
+		Ledger:   r.ledger,
+		Timeline: r.reg,
+		Sessions: func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) {
+			return newFakeModel(), nil
+		},
+		Logger: slog.New(newJSONHandler(logs)),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := o.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(o.Stop)
+	sendInviteWith(r.t, o.uas.LocalPort(), "sip-"+c.id.String(),
+		"X-Aicc-Did: 95001\r\nX-Aicc-Channel-Id: "+c.caller+"\r\nX-AICC-Call-ID: "+c.id.String()+"\r\n")
+	awaitLogLine(r.t, logs, "ai conversation started")
+	return o.Stop
+}
+
+// keptShare is what the caller's channel says of a call the bot kept.
+func keptShare() telephony.BotShare {
+	return telephony.BotShare{DID: "95001", IsSessionStarted: true}
+}
+
+func wantState(isRecorded bool) string {
+	if isRecorded {
+		return "PENDING"
+	}
+	return "NONE"
+}
+
+// The bot's row and the switch's account of the call end at the same moment, in
+// either order.
+func TestTheFirstReadOfACallTheBotKept(t *testing.T) {
+	for _, isRecorded := range []bool{true, false} {
+		for _, isCallGoneFirst := range []bool{true, false} {
+			name := "recorded"
+			if !isRecorded {
+				name = "not recorded"
+			}
+			if isCallGoneFirst {
+				name += "/written after the registry let go"
+			} else {
+				name += "/written before the registry let go"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newRecordingRig(t)
+				c := r.call(events.CallTypeInbound, "")
+				r.answer(c)
+				if isRecorded {
+					r.record(c)
+					r.awaitMark()
+				}
+				end := r.botSession(c)
+				if isCallGoneFirst {
+					r.hangUp(c, keptShare())
+					end()
+				} else {
+					end()
+				}
+				if got := r.firstRead(); got.RecordingState != wantState(isRecorded) || got.QueueID != nil ||
+					len(got.Legs) != 1 || got.Legs[0].Kind != "BOT" {
+					t.Errorf("first read = %s (legs %+v), want the bot's row saying %s",
+						got.RecordingState, got.Legs, wantState(isRecorded))
+				}
+				if !isCallGoneFirst {
+					r.hangUp(c, keptShare())
+				}
+			})
+		}
+	}
+}
+
+// A call handed to an agent has two writers: the bot's provisional row at the
+// hand-over and the human path's at the end. Either one's first read is right.
+func TestTheFirstReadOfACallHandedToAnAgent(t *testing.T) {
+	for _, isRecorded := range []bool{true, false} {
+		for _, isBotFirst := range []bool{true, false} {
+			name := "recorded"
+			if !isRecorded {
+				name = "not recorded"
+			}
+			if isBotFirst {
+				name += "/the bot's row first"
+			} else {
+				name += "/the human path's row alone"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newRecordingRig(t)
+				c := r.call(events.CallTypeInbound, "")
+				r.answer(c)
+				if isRecorded {
+					r.record(c)
+					r.awaitMark()
+				}
+				if isBotFirst {
+					recorder := newStartedRecorder(c.id, time.Now(), nil)
+					recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+					recorder.markTransferred("wants a person", "")
+					recorder.finish(r.ledger, testFacts(), discard())
+					if got := r.firstRead(); got.RecordingState != wantState(isRecorded) {
+						t.Errorf("bot's row = %s, want %s", got.RecordingState, wantState(isRecorded))
+					}
+				}
+				agent, agentID := "agent-"+c.id.String(), uuid.Must(uuid.NewV7())
+				if err := r.reg.BindChannel(agent, c.id); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.reg.Do(c.id, func(call *telephony.Call) {
+					p := call.AddParty(agent, "1008", time.Now())
+					p.AgentID, p.ExtensionNumber = &agentID, "1008"
+				}); err != nil {
+					t.Fatal(err)
+				}
+				r.dispatch(telephony.KindChannelAnswer, agent, telephony.BotShare{})
+				r.dispatch(telephony.KindChannelHangup, agent, telephony.BotShare{})
+				share := keptShare()
+				share.Sec, share.IsStamped = 1, true
+				r.hangUp(c, share)
+				got := r.firstRead()
+				if got.RecordingState != wantState(isRecorded) || len(got.AgentIDs) != 1 {
+					t.Errorf("human path's row = %s (agents %v), want %s", got.RecordingState,
+						got.AgentIDs, wantState(isRecorded))
+				}
+			})
+		}
+	}
+}
+
+// An agent's call to a bot number is the human path's row alone; so is a call
+// nobody answered, which was never recorded.
+func TestTheFirstReadOfACallOnlyTheHumanPathWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		callType               events.CallType
+		extension              string
+		isAnswered, isRecorded bool
+	}{
+		{"an agent's call to a bot number, recorded", events.CallTypeOutbound, "1008", true, true},
+		{"an agent's call to a bot number, not recorded", events.CallTypeOutbound, "1008", true, false},
+		{"nobody answered", events.CallTypeInbound, "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecordingRig(t)
+			c := r.call(tc.callType, tc.extension)
+			if tc.isAnswered {
+				r.answer(c)
+			}
+			if tc.isRecorded {
+				r.record(c)
+				r.awaitMark()
+			}
+			share := telephony.BotShare{}
+			if tc.isAnswered {
+				share = keptShare()
+			}
+			r.hangUp(c, share)
+			if got := r.firstRead(); got.RecordingState != wantState(tc.isRecorded) {
+				t.Errorf("first read = %s, want %s", got.RecordingState, wantState(tc.isRecorded))
+			}
+		})
+	}
+}
+
+// A queue may be what records: its RECORD_START comes after the bot's row was
+// written, and the row says so without waiting for the call to end.
+func TestARecordingStartedAfterTheBotsRowIsNotedOnIt(t *testing.T) {
+	r := newRecordingRig(t)
+	c := r.call(events.CallTypeInbound, "")
+	r.answer(c)
+	recorder := newStartedRecorder(c.id, time.Now(), nil)
+	recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+	recorder.markTransferred("wants a person", "")
+	recorder.finish(r.ledger, testFacts(), discard())
+	if got := r.firstRead(); got.RecordingState != "NONE" {
+		t.Fatalf("before the recording starts = %s, want NONE", got.RecordingState)
+	}
+	r.record(c)
+	r.awaitMark()
+	if got := r.read(c.id); got != "PENDING" {
+		t.Errorf("after the recording started = %s, want PENDING", got)
+	}
+}
+
+// A RECORD_START processed while the bot's row is being written finds no row to
+// mark, so the bot notes it once the row is there.
+func TestARecordingStartedWhileTheBotsRowIsBeingWrittenIsNotLost(t *testing.T) {
+	r := newRecordingRig(t)
+	c := r.call(events.CallTypeInbound, "")
+	r.answer(c)
+	recorder := newStartedRecorder(c.id, time.Now(), nil)
+	recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+	recorder.markHangup()
+	r.ledger.beforeInsert = func() {
+		r.record(c)
+		r.awaitMark() // on a row that does not exist yet
+	}
+	recorder.finish(r.ledger, testFacts(), discard())
+	r.firstRead()
+	if got := r.read(c.id); got != "PENDING" {
+		t.Errorf("after the write = %s, want PENDING", got)
+	}
+}

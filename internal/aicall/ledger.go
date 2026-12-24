@@ -25,6 +25,7 @@ import (
 type Ledger interface {
 	InsertCDR(ctx context.Context, cdr store.CDR) error
 	InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message, callerName string) (store.Callback, error)
+	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
 }
 
 // callRecorder accumulates what one AI call will leave behind: the transcript
@@ -62,6 +63,12 @@ type callRecorder struct {
 	// recorder posts to it rather than accumulating, so the bot phase is
 	// readable while it happens instead of only after hangup.
 	transcript *transcript.Actor
+
+	// isRecordingStarted reads whether the switch has announced RECORD_START
+	// for the call. It is taken as the session starts, while the call is
+	// certainly tracked, and still answers after the call is gone
+	// (TimelineSource.RecordingStartOf).
+	isRecordingStarted func() bool
 
 	mu sync.Mutex
 
@@ -116,6 +123,8 @@ func newCallRecorder(callID uuid.UUID, startedAt time.Time, actor *transcript.Ac
 		botSession = actor.NewBotSession()
 	}
 	return &callRecorder{
+		isRecordingStarted: func() bool { return false },
+
 		callID:        callID,
 		startedAt:     startedAt,
 		answeredAt:    startedAt, // a bot answers the moment the leg is up
@@ -555,10 +564,11 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 		IsContained: status == store.CDRStatusAnswered && endReason == "HANGUP" &&
 			!isSessionLimited,
 		// Never intent: only an ingested object (MarkRecorded) sets it.
-		HasRecording:   false,
-		UnbackedClaims: unbackedClaims,
-		UserData:       userData,
-		Tech:           tech,
+		HasRecording:       false,
+		IsRecordingStarted: r.isRecordingStarted(),
+		UnbackedClaims:     unbackedClaims,
+		UserData:           userData,
+		Tech:               tech,
 		Legs: []store.Leg{{
 			Kind:        "BOT",
 			Label:       call.flowSlug,
@@ -567,6 +577,14 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	}
 	if err := ledger.InsertCDR(ctx, cdr); err != nil {
 		log.Error("could not write the cdr", "error", err)
+		return
+	}
+	// A RECORD_START processed while the row was being written found no row to
+	// mark (CDRAssembler.RecordingStarted), and this write did not carry it.
+	if !cdr.IsRecordingStarted && r.isRecordingStarted() {
+		if err := ledger.MarkRecordingStarted(ctx, r.callID); err != nil {
+			log.Error("could not note on the cdr that a recording started", "error", err)
+		}
 	}
 }
 

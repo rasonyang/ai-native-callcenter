@@ -113,6 +113,9 @@ type TimelineSource interface {
 	// carrier-facing leg has not been answered, or is not known; a zero
 	// ringStartedAt that it has not sent a 180 or 183, or that is not known.
 	CallTimeline(callID uuid.UUID) (createdAt, answeredAt, ringStartedAt time.Time, ok bool)
+	// RecordingStartOf returns a reader of whether the switch has announced
+	// RECORD_START for the call, good after the call is gone.
+	RecordingStartOf(callID uuid.UUID) (isStarted func() bool)
 }
 
 // LeadSink stores the lead a campaign call has concluded so far on its attempt.
@@ -449,6 +452,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		if createdAt, answeredAt, ringStartedAt, ok := o.cfg.Timeline.CallTimeline(ledgerCallID); ok {
 			recorder.setTimeline(createdAt, answeredAt, ringStartedAt)
 		}
+		recorder.isRecordingStarted = o.cfg.Timeline.RecordingStartOf(ledgerCallID)
 	}
 	facts := &callFacts{
 		callType:           direction,
