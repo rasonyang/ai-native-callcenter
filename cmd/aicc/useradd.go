@@ -28,6 +28,9 @@ func runUserAdd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := refuseArguments(fs); err != nil {
+		return err
+	}
 	if *isPasswordStdin {
 		var err error
 		if *password, err = passwordFromStdin(fs); err != nil {
@@ -67,6 +70,16 @@ func runUserAdd(args []string) error {
 	}
 
 	fmt.Fprintf(os.Stdout, "created user %s (%s) with role %s\n", id.Username, id.UserID, id.Role)
+	return nil
+}
+
+// refuseArguments refuses an argument that belongs to no flag. Parsing stops at
+// it, so a -role after it would be ignored and the login made an ADMIN. The
+// error does not repeat the argument: it may be part of a password.
+func refuseArguments(fs *flag.FlagSet) error {
+	if fs.NArg() > 0 {
+		return errors.New("unexpected argument that belongs to no flag; quote a value that holds spaces, and give -password-stdin no value")
+	}
 	return nil
 }
 

@@ -24,6 +24,9 @@ func runPasswd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := refuseArguments(fs); err != nil {
+		return err
+	}
 	if *isPasswordStdin {
 		var err error
 		if *password, err = passwordFromStdin(fs); err != nil {

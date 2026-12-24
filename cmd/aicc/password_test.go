@@ -168,6 +168,8 @@ func TestPasswordStdinRefusals(t *testing.T) {
 		{"both flags", stdinFile(t, fromStdin+"\n"), []string{"-password", fromFlag, "-password-stdin"}, "not both"},
 		{"empty -password beside -password-stdin", stdinFile(t, fromStdin+"\n"), []string{"-password", "", "-password-stdin"}, "not both"},
 		{"neither flag", stdinFile(t, fromStdin+"\n"), nil, "password are required"},
+		{"value after -password-stdin", stdinFile(t, fromStdin+"\n"), []string{"-password-stdin", "true", "-role", "AGENT"}, "unexpected argument"},
+		{"unquoted -password", os.DevNull, []string{"-password", "unquoted", fromFlag, "-role", "AGENT"}, "unexpected argument"},
 	}
 	for _, command := range []string{"useradd", "passwd"} {
 		for i, c := range cases {
