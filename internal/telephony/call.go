@@ -680,7 +680,8 @@ func (c *Call) Involved() events.Involved {
 
 // AnsweredAt reports when any leg of the call first answered, the originator
 // and the bot included; the zero time when none did. It is the anchor a live
-// transcript measures its offsets from, the instant the recording starts.
+// transcript measures its offsets from, the instant the recording starts,
+// except on a call an agent placed to an outside number (tapAgentLeg).
 //
 // It is not the CDR's answeredAt. On a call an agent placed it is their own
 // phone's auto-answer, which the CDR does not count: the CDR and the CALL_CDR

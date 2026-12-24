@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Outbound recording. Starts the one stereo file a placement to the trunk is
+-- Outbound recording. Arranges the one stereo file a placement to the trunk is
 -- filed under, so a call the application places is recorded exactly like one
 -- it receives.
 --
@@ -20,7 +20,8 @@
 -- $${pstn_gateway_caller_id}, which is a DID row like any other.
 --
 -- It also stamps that DID as aicc_did and exports it, so the trunk leg carries
--- it (see below, #160).
+-- it (see below, #160), and gives a call dialled on the phone itself the
+-- identity click-to-dial stamps on its own (#1041).
 --
 -- Nothing here may fail the call. This runs between the agent answering and
 -- the trunk leg being placed, on a call that is already up: an unreachable
@@ -69,6 +70,25 @@ local function with_exported(current, name)
   return current .. "," .. name
 end
 
+-- One call identity for the file, both legs and the CDR (#1041). Click-to-dial
+-- stamps aicc_call_id on the leg it originates; a phone's own INVITE carries
+-- none, so it is minted here as aicc_inbound.lua does for a caller, whether or
+-- not the call is recorded, and before anything below can return. A leg that
+-- has one keeps it.
+local call_id = session:getVariable("aicc_call_id")
+if call_id == nil or call_id == "" then
+  call_id = freeswitch.API():executeString("create_uuid")
+  session:setVariable("aicc_call_id", call_id)
+  session:setVariable("export_vars", with_exported(session:getVariable("export_vars"), "aicc_call_id"))
+  -- The application types a call from the first event that names its id. An
+  -- event of the phone's own leg, untyped, reads as INTERNAL. A type already stamped is kept, as in the aicc dialplan's rule
+  -- for a platform number.
+  local call_type = session:getVariable("aicc_call_type")
+  if call_type == nil or call_type == "" then
+    session:setVariable("aicc_call_type", "OUTBOUND")
+  end
+end
+
 if did == nil or did == "" then
   log("debug", "no DID on this call; the trunk leg is not stamped")
 else
@@ -108,13 +128,6 @@ end
 -- expands in the switch's local time, and this deployment runs Asia/Shanghai,
 -- so every call placed between midnight and 08:00 local would be written under
 -- the following day and never found.
-local call_id = session:getVariable("aicc_call_id")
-if call_id == nil or call_id == "" then
-  -- The application stamps aicc_call_id on the leg it originates and exports
-  -- it; the channel uuid is the same fallback aicc_queue.lua uses.
-  call_id = session:getVariable("uuid")
-end
-
 local recordings = freeswitch.getGlobalVariable("aicc_recordings_dir") or
   freeswitch.getGlobalVariable("recordings_dir")
 if recordings == nil or recordings == "" then
@@ -124,13 +137,26 @@ end
 
 local path = string.format("%s/%s/%s.wav", recordings, os.date("!%Y/%m/%d"), call_id)
 
--- Stereo with the agent's channel recorded as placed and the far end opposite,
--- so both sides of the conversation survive the bridge rather than the mix.
--- recording_follow_transfer is set for symmetry with the other two paths: a
--- placement that is later transferred stays in one file.
-session:setVariable("RECORD_STEREO", "true")
-session:setVariable("recording_follow_transfer", "true")
+-- The recording runs on the trunk leg, from its answer, and not on this one: a
+-- transfer moves the customer and ends this leg, and recording_follow_transfer
+-- then keeps the one file going with them. Started here it would stop at the
+-- transfer, and a queue that records would start the file again over it. So
+-- ringing and early media are not in the file, and a call nobody answers has
+-- none.
+--
+-- The swap keeps this leg on the left, where the application expects the agent
+-- of a placed call; without it the recorded leg's own audio is on the left.
+-- nolocal: puts a variable on the trunk leg alone. aicc_recording_started is on
+-- both, so neither leg starts a second recording wherever it goes next.
 session:setVariable("aicc_recording_started", "true")
-session:execute("record_session", path)
+for _, assignment in ipairs({
+  "RECORD_STEREO=true",
+  "RECORD_STEREO_SWAP=true",
+  "recording_follow_transfer=true",
+  "aicc_recording_started=true",
+  "execute_on_answer=record_session " .. path,
+}) do
+  session:execute("export", "nolocal:" .. assignment)
+end
 
 log("info", string.format("recording %s as %s", tostring(call_id), path))

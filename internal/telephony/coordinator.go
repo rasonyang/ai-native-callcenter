@@ -134,6 +134,9 @@ type Coordinator struct {
 	// tap and addresses the transcript once.
 	bridgedMu sync.Mutex
 	bridged   map[string]string
+	// earlyMedia are the legs bridged for their early media, by the leg each is
+	// bridged to. Their tap waits for their answer. Guarded by handleMu.
+	earlyMedia map[string]string
 
 	// now and after are the clock and the timers of the settling of commands
 	// the switch did not confirm (transfer.go, EndLeg) and of a monitoring
@@ -270,7 +273,7 @@ func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {
 	return &Coordinator{registry: registry, adapter: adapter, agents: agents, pub: pub,
-		waiting: NewWaitingLine()}
+		waiting: NewWaitingLine(), earlyMedia: map[string]string{}}
 }
 
 // ReportRTPPortsExhausted answers the switch saying a leg found its RTP range
@@ -344,6 +347,11 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 
 	switch ev.Kind {
 	case KindChannelCreate:
+		// A leg the dialplan raises inherits the minted id and names the leg it
+		// was raised for. That leg may have nothing to say before its hangup (a
+		// call dialled on the phone, not recorded and not answered), so it is
+		// moved now, and first: it is the one that started the call (#1041).
+		c.reidentify(ctx, ev, ev.OtherChannelID)
 		c.adopt(ctx, ev)
 	case KindChannelBridge:
 		c.join(ctx, ev)
@@ -394,12 +402,15 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	}
 	if ev.Kind == KindChannelUnbridge || ev.Kind == KindChannelHangup {
 		c.forgetBridge(ev.ChannelID)
+		maps.DeleteFunc(c.earlyMedia, func(unanswered, peer string) bool {
+			return unanswered == ev.ChannelID || peer == ev.ChannelID
+		})
 	}
 
 	// The dialplan mints a call's identity after the channel already exists,
 	// so the first event arrives too early to carry it. The moment a later
 	// event does, the provisional call collapses into the minted one.
-	c.reidentify(ctx, ev)
+	c.reidentify(ctx, ev, ev.ChannelID)
 
 	// Who is waiting, for the agents staffing the queue. This runs before the
 	// dispatch below so that a hangup still finds its entry: the last leg's
@@ -444,6 +455,18 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// Everything, including the events above, still drives the state machines
 	// of whichever call owns the channel.
 	c.registry.Dispatch(ev)
+
+	// A far end that sends early media is bridged before it answers, and join
+	// leaves the tap to this answer, which is where the recording starts.
+	if ev.Kind == KindChannelAnswer {
+		if peer, ok := c.earlyMedia[ev.ChannelID]; ok {
+			delete(c.earlyMedia, ev.ChannelID)
+			if callID, ok := c.registry.CallForChannel(ev.ChannelID); ok {
+				c.tapAgentLeg(callID, ev.OccurredAt, ev.ChannelID, peer)
+				c.AnnounceAudience(callID)
+			}
+		}
+	}
 
 	// The stay's queue identity and the agent that queue bridged the caller
 	// to, from the lookups made before Dispatch. Dispatch and Do go through
@@ -590,8 +613,8 @@ func OutboundLineLeg(ev SwitchEvent) (did string, ok bool) {
 // once an event reveals it. The caller's CHANNEL_CREATE fires before the
 // dialplan runs, so the caller is always adopted provisionally first; the
 // minted id rides every event after the dialplan sets it.
-func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent) {
-	if ev.ChannelID == "" {
+func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent, channelID string) {
+	if channelID == "" {
 		return
 	}
 	raw := ev.Raw.Variable("aicc_call_id")
@@ -602,7 +625,7 @@ func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent) {
 	if err != nil {
 		return
 	}
-	bound, ok := c.registry.CallForChannel(ev.ChannelID)
+	bound, ok := c.registry.CallForChannel(channelID)
 	if !ok || bound == minted {
 		return
 	}
@@ -983,8 +1006,21 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 
 	// The tap goes on now, at the bridge, on a leg that may be milliseconds
 	// old — measured to survive, so there is no attach-on-answer-and-discard
-	// fallback to maintain.
-	c.tapAgentLeg(keep, ev.ChannelID, ev.OtherChannelID)
+	// fallback to maintain. Except when the other leg has not answered: it is
+	// bridged for its early media, and the tap goes on at its answer (handle).
+	// The switch copies that time before it fires the bridge, so an answer in
+	// between is handled first, and is on the call by now: the bridge itself
+	// has not been dispatched, so nothing else can have put one there.
+	isOtherAnswered := false
+	_ = c.registry.Do(keep, func(call *Call) {
+		other := call.PartyByChannel(ev.OtherChannelID)
+		isOtherAnswered = other != nil && !other.AnsweredAt.IsZero()
+	})
+	if ev.Raw.Get("Other-Leg-Channel-Answered-Time") == "0" && !isOtherAnswered {
+		c.earlyMedia[ev.OtherChannelID] = ev.ChannelID
+	} else {
+		c.tapAgentLeg(keep, time.Time{}, ev.ChannelID, ev.OtherChannelID)
+	}
 	// And who is on this call, for the same reason and at the same moment. A
 	// merge is one way the audience changes and not the only one: a delivery
 	// leg bound at its creation joins the call without anything moving, and
@@ -1126,13 +1162,31 @@ func (c *Coordinator) applyInboundUserData(ctx context.Context, callID uuid.UUID
 // not, so CONSULT — reserved for the consult-transfer roadmap and not emitted
 // yet (01 §CallType) — is excluded the day it starts arriving instead of
 // quietly acquiring a tap nobody asked for.
-func (c *Coordinator) tapAgentLeg(callID uuid.UUID, channels ...string) {
+//
+// The transcript and the recording share a timeline, so the transcript is
+// anchored at the instant the recording starts. anchor is that instant when the
+// caller knows it. When it is zero, it is the customer's answer on a call an
+// agent placed to an outside number, which is recorded from there (#1041), and
+// the earliest answer by anybody on any other call.
+func (c *Coordinator) tapAgentLeg(callID uuid.UUID, anchor time.Time, channels ...string) {
 	if c.taps == nil {
 		return
 	}
 	_ = c.registry.Do(callID, func(call *Call) {
 		if call.CallType != events.CallTypeInbound && call.CallType != events.CallTypeOutbound {
 			return
+		}
+		if anchor.IsZero() {
+			anchor = call.AnsweredAt()
+			snap := call.Snapshot()
+			originator, _ := split(snap)
+			if isAgentPlaced(originator) {
+				for _, customer := range dialledLegs(snap) {
+					if customer.AnsweredAt != nil {
+						anchor = *customer.AnsweredAt
+					}
+				}
+			}
 		}
 		for _, channelID := range channels {
 			if channelID == "" {
@@ -1149,13 +1203,10 @@ func (c *Coordinator) tapAgentLeg(callID uuid.UUID, channels ...string) {
 				// idempotent — and a call without one gets it here, which is
 				// the whole of what was missing.
 				//
-				// answeredAt is the earliest answer by anybody: the anchor the
-				// actor measures offsetMs from, and the same instant
-				// record_session starts, so the transcript and the recording
-				// share a timeline. A bot call anchored at its INVITE instead,
-				// and keeps the actor it made then.
+				// A bot call anchored at its INVITE instead, and keeps the
+				// actor it made then.
 				if c.transcripts != nil {
-					c.transcripts.Start(callID, call.CallType, call.AnsweredAt())
+					c.transcripts.Start(callID, call.CallType, anchor)
 				}
 				c.taps.Attach(callID, &agentID, &partyID, channelID, call.Language)
 			}
@@ -1166,7 +1217,7 @@ func (c *Coordinator) tapAgentLeg(callID uuid.UUID, channels ...string) {
 // merge folds one call into another: parties and facts move, channels rebind,
 // and the absorbed call retires without ever reaching the ledger.
 func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
-	var moved []*Party
+	var moved, live []*Party
 	var movedStays []QueueFacts
 	var movedBot BotShare
 	var movedUserData map[string]any
@@ -1175,6 +1226,11 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 	var movedIsAI, movedIsRecordingStarted bool
 	_ = c.registry.Do(absorb, func(call *Call) {
 		moved = append(moved, call.Parties...)
+		for _, p := range moved {
+			if p.AgentID != nil && p.State != PartyReleased {
+				live = append(live, p)
+			}
+		}
 		movedStays = slices.Clone(call.QueueStays)
 		movedBot = call.Bot
 		movedUserData = call.UserData
@@ -1245,6 +1301,12 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 		}
 	}
 	c.registry.Retire(absorb)
+	// The roster names the call an agent is on, and a supervisor listens in by
+	// that id. Not for a leg that has ended: nothing would take the agent off
+	// the call again.
+	for _, p := range live {
+		c.agents.SetOnCall(ctx, *p.AgentID, true, keep, p.ChannelID)
+	}
 	c.announceMerge(ctx, keep, moved)
 	slog.DebugContext(ctx, "calls merged", "callId", keep, "absorbed", absorb)
 }
