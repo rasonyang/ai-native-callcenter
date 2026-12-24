@@ -51,16 +51,40 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 		}
 		subscriptions[name] = sub.SubscriptionID
 	}
-	// deliverAll has every receiver acknowledge what is due.
+	// deliverAll has every receiver acknowledge every delivery queued. A delivery
+	// is due by the database's clock, which can step back (a VM's does), so it
+	// goes on until none is left and does not trust one claim.
 	deliverAll := func(t *testing.T) {
 		t.Helper()
-		due, err := hooks.ClaimDue(ctx, 100)
-		if err != nil {
-			t.Fatalf("claim: %v", err)
+		isPending := func() bool {
+			for _, id := range subscriptions {
+				deliveries, err := hooks.Deliveries(ctx, id, 100)
+				if err != nil {
+					t.Fatalf("deliveries: %v", err)
+				}
+				if slices.ContainsFunc(deliveries, func(d store.WebhookDelivery) bool {
+					return d.Status == store.DeliveryPending
+				}) {
+					return true
+				}
+			}
+			return false
 		}
-		for _, d := range due {
-			if err := hooks.MarkDelivered(ctx, d.DeliveryID, d.AttemptCount, 200); err != nil {
-				t.Fatalf("settle: %v", err)
+		for deadline := time.Now().Add(10 * time.Second); isPending(); {
+			if time.Now().After(deadline) {
+				t.Fatal("a delivery never came due")
+			}
+			due, err := hooks.ClaimDue(ctx, 100)
+			if err != nil {
+				t.Fatalf("claim: %v", err)
+			}
+			for _, d := range due {
+				if err := hooks.MarkDelivered(ctx, d.DeliveryID, d.AttemptCount, 200); err != nil {
+					t.Fatalf("settle: %v", err)
+				}
+			}
+			if len(due) == 0 {
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
 	}

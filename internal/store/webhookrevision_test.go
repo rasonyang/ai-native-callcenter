@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,6 +28,20 @@ func payloadOf(t *testing.T, d WebhookDelivery) CDR {
 	return cdr
 }
 
+// claimQueued claims what is queued once it is due. That is by the database's
+// clock, which can step back (a VM's does), so one empty claim is not the end.
+func claimQueued(ctx context.Context, w *WebhookStore) ([]WebhookDelivery, error) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		due, err := w.ClaimDue(ctx, 100)
+		if err != nil || len(due) > 0 {
+			return due, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("no delivery came due")
+		}
+	}
+}
+
 // firstDeliveryStates are the states a call's first delivery can be in when the
 // call's row is replaced; each settles whatever is due.
 var firstDeliveryStates = []struct {
@@ -37,11 +52,11 @@ var firstDeliveryStates = []struct {
 }{
 	{name: "never attempted", settle: func(context.Context, *WebhookStore) error { return nil }, isReplaced: true},
 	{name: "in flight", settle: func(ctx context.Context, w *WebhookStore) error {
-		_, err := w.ClaimDue(ctx, 100)
+		_, err := claimQueued(ctx, w)
 		return err
 	}},
 	{name: "delivered", settle: func(ctx context.Context, w *WebhookStore) error {
-		due, err := w.ClaimDue(ctx, 100)
+		due, err := claimQueued(ctx, w)
 		for _, d := range due {
 			if err := w.MarkDelivered(ctx, d.DeliveryID, d.AttemptCount, 200); err != nil {
 				return err
@@ -50,7 +65,7 @@ var firstDeliveryStates = []struct {
 		return err
 	}},
 	{name: "failed", settle: func(ctx context.Context, w *WebhookStore) error {
-		due, err := w.ClaimDue(ctx, 100)
+		due, err := claimQueued(ctx, w)
 		for _, d := range due {
 			if err := w.MarkFailed(ctx, d.DeliveryID, d.AttemptCount, 503, "HTTP 503"); err != nil {
 				return err
@@ -176,7 +191,7 @@ func TestTheFilterDecidesForASubscriptionNotToldOfTheCall(t *testing.T) {
 		revisionRow(callID, ended, CDRStatusNoAnswer, queueID, false)); err != nil {
 		t.Fatalf("InsertCDR: %v", err)
 	}
-	if _, err := hooks.ClaimDue(ctx, 100); err != nil {
+	if _, err := claimQueued(ctx, hooks); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	update(disabled, false, noAnswer)
