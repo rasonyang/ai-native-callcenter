@@ -390,21 +390,21 @@ func (s *Service) retryHeldBot(h *heldBotCall) {
 	h.timer = s.afterFunc(botSessionGrace, func() { s.checkHeldBot(h) })
 }
 
-// endHeldBot abandons and hangs up a held bot call, customer leg first. It
-// sends Hangup directly rather than through EndLeg/reap: an unconfirmed kill
-// (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the customer leg returns
-// false before touching the bot leg, so the bot leg is never killed alone, no
-// blind ChannelExists follow-up can later hang up a caller who moved on, and
-// the retry loop keeps watching while the bridge remains. Once the customer's
-// kill is confirmed, a later retry after a lost bot-leg kill sees the customer
-// leg gone via AreBridged and drops the hold (ending the customer leg tears
-// down its bridge on the switch).
+// endHeldBot hangs up a held bot call, customer leg first. Any dead session
+// carrying aicc_bot_started was already handed over (AbandonBot) at the cold
+// pass, while a bridge without that marker belongs to the telephony CDR path
+// on its own (and keeping IsBotAbandoned false lets it fill flowId from the
+// DID). It sends Hangup directly rather than through EndLeg/reap: an
+// unconfirmed kill (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the
+// customer leg returns false before touching the bot leg, so the bot leg is
+// never killed alone, no blind ChannelExists follow-up can later hang up a
+// caller who moved on, and the retry loop keeps watching while the bridge
+// remains. Once the customer's kill is confirmed, a later retry after a lost
+// bot-leg kill sees the customer leg gone via AreBridged and drops the hold
+// (ending the customer leg tears down its bridge on the switch).
 func (s *Service) endHeldBot(h *heldBotCall) bool {
 	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
 		"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg)
-	if s.abandonBot != nil {
-		s.abandonBot(h.callID)
-	}
 	if !s.killHeldLeg(h.customerLeg, h.callID, "a held bot call's customer leg") {
 		return false
 	}

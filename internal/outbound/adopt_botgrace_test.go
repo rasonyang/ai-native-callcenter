@@ -855,3 +855,39 @@ func TestReconnectDuringInFlightSecondLookDoesNotDoubleKill(t *testing.T) {
 		})
 	}
 }
+
+// If a bot session opens while the second look's AreBridged dumps are on the
+// wire, the final hasBot re-check before hanging up must save the call and
+// leave the CDR to the bot.
+func TestSessionOpeningDuringSecondLookCheckSavesTheCall(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, call, cust, bot := botCallRig(t, dir.inbound, age, false)
+
+			rig.reconcile(t)
+
+			// Session opens while AreBridged is reading the bot leg's dump
+			// (after the first hasBot check already returned false).
+			var opened atomic.Bool
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if cmd == "uuid_dump "+bot+" json" && opened.CompareAndSwap(false, true) {
+					rig.sessions[call] = true
+					rig.sw.setDumpVar(cust, "aicc_bot_started", "true")
+				}
+				return "", nil, false
+			})
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("second look hung up a session that opened during AreBridged: %v", kills)
+			}
+
+			end := rig.clock.now().Add(5 * time.Second)
+			rig.hangup(t, cust, "NORMAL_CLEARING", end)
+			rig.hangup(t, bot, "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 0)
+		})
+	}
+}
