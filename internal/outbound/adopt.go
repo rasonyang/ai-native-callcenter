@@ -5,10 +5,13 @@ package outbound
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
@@ -186,6 +189,7 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 	s.rebuildLines(live)
 
 	var rep RecoveryReport
+	var tried map[string]bool
 	for _, ch := range live {
 		if ctx.Err() != nil {
 			return rep
@@ -198,6 +202,10 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		// A customer leg on a bot with nobody behind it.
 		if ch.PeerChannelID != "" && ch.PeerIsBotLeg {
 			if !isColdStart {
+				if tried == nil {
+					tried = map[string]bool{}
+				}
+				tried[ch.ChannelID] = true
 				if !s.settleHeldBot(ch, hasBot, &rep) {
 					rep.Left++
 				}
@@ -229,10 +237,14 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 			rep.OrphanedBot++
 			continue
 		}
-		if !isColdStart {
-			s.dropHeldBotByChannel(ch.ChannelID)
-		}
 		if ch.PeerChannelID != "" {
+			// Mutually bridged to a non-bot leg (e.g. an agent): positive
+			// evidence the caller has left the bot leg. When PeerChannelID is
+			// empty, the bot leg's dump may simply have failed on this pass,
+			// so a held call is kept for its second look.
+			if !isColdStart {
+				s.dropHeldBotByChannel(ch.ChannelID)
+			}
 			rep.Left++ // bridged to a person or another leg of ours
 			continue
 		}
@@ -250,7 +262,7 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		rep.Left++
 	}
 	if !isColdStart {
-		s.checkDueHeldBots()
+		s.checkDueHeldBots(tried)
 	}
 	return rep
 }
@@ -264,9 +276,24 @@ type heldBotCall struct {
 	botLeg      string
 	hasBot      func(uuid.UUID) bool
 	dueAt       time.Time
-	// isDue and timer are guarded by Service.mu.
-	isDue bool
-	timer stopper
+	// isDue, inFlight, and timer are guarded by Service.mu.
+	isDue    bool
+	inFlight bool
+	timer    stopper
+}
+
+// bridgeChecker is an optional method of Switch (*telephony.Adapter implements
+// it) that checks whether two channels currently exist and are bridged to each
+// other. A switch without it falls back to ChannelExists on the bot leg.
+type bridgeChecker interface {
+	AreBridged(channelID, peerChannelID string) (bool, error)
+}
+
+func (s *Service) isStillOnBotLeg(customerLeg, botLeg string) (bool, error) {
+	if bc, ok := s.sw.(bridgeChecker); ok {
+		return bc.AreBridged(customerLeg, botLeg)
+	}
+	return s.sw.ChannelExists(botLeg)
 }
 
 // holdBotCall schedules the second look for a bot call held at the cold pass.
@@ -298,9 +325,10 @@ func (s *Service) holdBotCall(ch telephony.LiveChannel, wait time.Duration, hasB
 }
 
 // checkHeldBot is the second look once botSessionGrace has passed. It ends the
-// call only if it still has no session and its caller is still on that bot leg.
-// If the switch cannot be reached (e.g. ESL link down), the hold stays marked
-// due so the next reconnect finishes it once.
+// call only if it still has no session and its caller is still bridged to that
+// bot leg. If the switch question fails (timeout, link down) or a kill cannot
+// be sent, the hold stays marked due and retries on a timer as well as on the
+// next reconnect.
 func (s *Service) checkHeldBot(h *heldBotCall) {
 	s.mu.Lock()
 	if s.heldBots[h.customerLeg] != h {
@@ -308,35 +336,49 @@ func (s *Service) checkHeldBot(h *heldBotCall) {
 		return
 	}
 	h.isDue = true
+	if h.inFlight {
+		s.mu.Unlock()
+		return
+	}
+	h.inFlight = true
 	s.mu.Unlock()
 
 	if h.hasBot(h.callID) {
-		s.claimHeldBot(h)
+		s.finishHeldBot(h)
 		return
 	}
-	botUp, err := s.sw.ChannelExists(h.botLeg)
+	stillOnBot, err := s.isStillOnBotLeg(h.customerLeg, h.botLeg)
 	if err != nil {
-		s.log.Warn("recovery: could not check held bot leg; will retry on reconnect",
+		s.log.Warn("recovery: could not check held bot call; will retry",
 			"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg, "error", err)
+		s.retryHeldBot(h)
 		return
 	}
-	if !botUp {
-		s.claimHeldBot(h)
+	if !stillOnBot {
+		s.finishHeldBot(h)
 		return
 	}
 	// Asked again at the last moment before ending.
 	if h.hasBot(h.callID) {
-		s.claimHeldBot(h)
+		s.finishHeldBot(h)
 		return
 	}
-	if !s.claimHeldBot(h) {
+	s.mu.Lock()
+	stillHeld := s.heldBots[h.customerLeg] == h
+	s.mu.Unlock()
+	if !stillHeld {
 		return
 	}
-	s.endOrphanedBot(h.callID, h.customerLeg, h.botLeg)
+	if s.endOrphanedBot(h.callID, h.customerLeg, h.botLeg) {
+		s.finishHeldBot(h)
+		return
+	}
+	s.retryHeldBot(h)
 }
 
 // settleHeldBot resolves a held bot call on a reconnect when its customer leg
-// is still bridged to a bot leg. It reports whether the call was ended here.
+// is still mutually bridged to a bot leg. It reports whether the call was
+// ended here.
 func (s *Service) settleHeldBot(ch telephony.LiveChannel, hasBot func(uuid.UUID) bool, rep *RecoveryReport) bool {
 	s.mu.Lock()
 	h := s.heldBots[ch.ChannelID]
@@ -344,32 +386,55 @@ func (s *Service) settleHeldBot(ch telephony.LiveChannel, hasBot func(uuid.UUID)
 		s.mu.Unlock()
 		return false
 	}
+	if ch.PeerChannelID != h.botLeg {
+		// Mutually bridged to a different bot leg: caller left the old one.
+		delete(s.heldBots, h.customerLeg)
+		h.inFlight = false
+		if h.timer != nil {
+			h.timer.Stop()
+		}
+		s.mu.Unlock()
+		return false
+	}
 	isDue := h.isDue || !s.now().Before(h.dueAt)
-	s.mu.Unlock()
-
-	if ch.PeerChannelID != h.botLeg || hasBot(h.callID) {
-		s.claimHeldBot(h)
+	if h.inFlight {
+		s.mu.Unlock()
 		return false
 	}
 	if !isDue {
+		s.mu.Unlock()
+		if hasBot(h.callID) {
+			s.finishHeldBot(h)
+		}
 		return false
 	}
-	if !s.claimHeldBot(h) {
+	h.isDue = true
+	h.inFlight = true
+	s.mu.Unlock()
+
+	if hasBot(h.callID) {
+		s.finishHeldBot(h)
 		return false
 	}
-	s.endOrphanedBot(h.callID, h.customerLeg, h.botLeg)
-	rep.OrphanedBot++
-	return true
+	if s.endOrphanedBot(h.callID, h.customerLeg, h.botLeg) {
+		s.finishHeldBot(h)
+		rep.OrphanedBot++
+		return true
+	}
+	s.retryHeldBot(h)
+	return false
 }
 
 // checkDueHeldBots finishes any due second look whose customer leg was absent
-// from a reconnect listing (ended while the link was down, or cut off).
-func (s *Service) checkDueHeldBots() {
+// from a reconnect listing (ended while the link was down, or cut off) or had
+// an unreadable peer dump, skipping any channel settleHeldBot already tried on
+// this pass.
+func (s *Service) checkDueHeldBots(skip map[string]bool) {
 	s.mu.Lock()
 	var due []*heldBotCall
 	now := s.now()
 	for _, h := range s.heldBots {
-		if h.isDue || !now.Before(h.dueAt) {
+		if !skip[h.customerLeg] && !h.inFlight && (h.isDue || !now.Before(h.dueAt)) {
 			due = append(due, h)
 		}
 	}
@@ -379,17 +444,30 @@ func (s *Service) checkDueHeldBots() {
 	}
 }
 
-func (s *Service) claimHeldBot(h *heldBotCall) bool {
+func (s *Service) finishHeldBot(h *heldBotCall) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	h.inFlight = false
 	if s.heldBots[h.customerLeg] != h {
-		return false
+		return
 	}
 	delete(s.heldBots, h.customerLeg)
 	if h.timer != nil {
 		h.timer.Stop()
 	}
-	return true
+}
+
+func (s *Service) retryHeldBot(h *heldBotCall) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h.inFlight = false
+	if s.heldBots[h.customerLeg] != h {
+		return
+	}
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	h.timer = s.afterFunc(botSessionGrace, func() { s.checkHeldBot(h) })
 }
 
 func (s *Service) dropHeldBotByChannel(channelID string) {
@@ -397,6 +475,7 @@ func (s *Service) dropHeldBotByChannel(channelID string) {
 	h := s.heldBots[channelID]
 	if h != nil {
 		delete(s.heldBots, channelID)
+		h.inFlight = false
 		if h.timer != nil {
 			h.timer.Stop()
 		}
@@ -404,7 +483,7 @@ func (s *Service) dropHeldBotByChannel(channelID string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) endOrphanedBot(callID uuid.UUID, customerLeg, botLeg string) {
+func (s *Service) endOrphanedBot(callID uuid.UUID, customerLeg, botLeg string) bool {
 	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
 		"channelId", customerLeg, "callId", callID, "botChannelId", botLeg)
 	// The session that would have written this call's row died with
@@ -413,8 +492,13 @@ func (s *Service) endOrphanedBot(callID uuid.UUID, customerLeg, botLeg string) {
 	if s.abandonBot != nil {
 		s.abandonBot(callID)
 	}
-	s.reap(customerLeg, ReconcileCause)
-	s.reap(botLeg, ReconcileCause)
+	// Customer leg first: if its kill could not be sent, stop before touching
+	// the bot leg so an inbound caller with hangup_after_bridge=false is never
+	// sent to the fallback queue by a bot-only hangup.
+	if !s.reap(customerLeg, ReconcileCause) {
+		return false
+	}
+	return s.reap(botLeg, ReconcileCause)
 }
 
 // recoverParked decides an originated leg that is answered and still parked.
@@ -601,14 +685,44 @@ func (s *Service) noteAnswered(channelID string) {
 	s.answered[channelID] = now
 }
 
+// legKillObserver wraps Switch so reap can tell when Hangup failed without
+// reaching the switch (e.g. esl.ErrDown), as opposed to succeeding, timing out
+// (which EndLeg follows up), or finding the channel already gone.
+type legKillObserver struct {
+	Switch
+	mu       sync.Mutex
+	recorded bool
+	firstErr error
+}
+
+func (o *legKillObserver) Hangup(channelID, cause string) error {
+	err := o.Switch.Hangup(channelID, cause)
+	o.mu.Lock()
+	if !o.recorded {
+		o.recorded = true
+		o.firstErr = err
+	}
+	o.mu.Unlock()
+	return err
+}
+
+func (o *legKillObserver) initialErr() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.firstErr
+}
+
 // reap hangs a channel up once: a second ask inside the memory window is a
-// pass seeing a channel the switch has not finished clearing.
-func (s *Service) reap(channelID, cause string) {
+// pass seeing a channel the switch has not finished clearing. It reports
+// whether the kill reached the switch (succeeded, already gone, or timed out
+// and handed to EndLeg's follow-up); false means the kill was not sent (e.g.
+// esl.ErrDown), and the channel is removed from reaped so a retry can send it.
+func (s *Service) reap(channelID, cause string) bool {
 	s.mu.Lock()
 	now := s.now()
 	if at, ok := s.reaped[channelID]; ok && now.Sub(at) < recentFor {
 		s.mu.Unlock()
-		return
+		return true
 	}
 	if s.reaped == nil {
 		s.reaped = map[string]time.Time{}
@@ -621,5 +735,16 @@ func (s *Service) reap(channelID, cause string) {
 	s.reaped[channelID] = now
 	s.mu.Unlock()
 
-	s.endLeg(telephony.LegEnding{ChannelID: channelID, Cause: cause, What: "a leg recovery ended"})
+	obs := &legKillObserver{Switch: s.sw}
+	telephony.EndLeg(obs, func(d time.Duration, f func()) { s.afterFunc(d, f) },
+		telephony.LegEnding{ChannelID: channelID, Cause: cause, What: "a leg recovery ended"}, s.log)
+	if err := obs.initialErr(); err != nil && !errors.Is(err, esl.ErrTimeout) && !strings.Contains(err.Error(), "No such channel") {
+		s.mu.Lock()
+		if s.reaped[channelID].Equal(now) {
+			delete(s.reaped, channelID)
+		}
+		s.mu.Unlock()
+		return false
+	}
+	return true
 }

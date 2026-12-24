@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
@@ -357,4 +358,79 @@ func TestAdoptLiveChannelsReportsBotSessionStartedMarker(t *testing.T) {
 	if got[unstartedID] {
 		t.Errorf("unstarted channel IsBotSessionStarted = true, want false")
 	}
+}
+
+func TestAdapterAreBridged(t *testing.T) {
+	t.Parallel()
+	cust, bot, agent := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+
+	mk := func(dumps map[string]map[string]string, errs map[string]error) *Adapter {
+		return NewAdapter(&fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+			id := strings.Fields(cmd)[1]
+			if err := errs[id]; err != nil {
+				return "", err
+			}
+			if d, ok := dumps[id]; ok {
+				return jsonOf(t, d), nil
+			}
+			return "-ERR No such channel!\n", nil
+		}}, "aicc.test")
+	}
+
+	t.Run("mutually bridged", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+			bot:  {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || !ok {
+			t.Fatalf("AreBridged = (%v, %v), want (true, nil)", ok, err)
+		}
+	})
+
+	t.Run("caller moved to another leg while bot leg still up", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": agent},
+			bot:  {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("stale peer pointer with bot leg gone", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("caller gone", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			bot: {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("dump timeout returns error", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+		}, map[string]error{bot: esl.ErrTimeout})
+		ok, err := a.AreBridged(cust, bot)
+		if !errors.Is(err, esl.ErrTimeout) || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, ErrTimeout)", ok, err)
+		}
+	})
 }

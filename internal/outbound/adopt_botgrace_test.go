@@ -5,12 +5,15 @@ package outbound
 import (
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
@@ -428,6 +431,215 @@ func TestSecondLookRacingCallerHangupWritesOneCDR(t *testing.T) {
 			}()
 			wg.Wait()
 
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// PR #1032 review #1: when the second look's switch question fails (e.g.
+// esl.ErrTimeout) while the ESL link stays up, no reconnect need follow; the
+// second look must retry on a timer and end the call once the switch answers.
+func TestSecondLookRetriesOnTimerWhenSwitchCheckTimesOut(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+			if rig.timers.count() != 1 {
+				t.Fatalf("timers = %d, want 1", rig.timers.count())
+			}
+
+			var failedOnce atomic.Bool
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if (strings.HasPrefix(cmd, "uuid_dump ") || strings.HasPrefix(cmd, "uuid_exists ")) &&
+					failedOnce.CompareAndSwap(false, true) {
+					return "", esl.ErrTimeout, true
+				}
+				return "", nil, false
+			})
+
+			// First second look times out while link stays up: nothing killed,
+			// and a retry timer is scheduled.
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("kills after timeout = %v, want none", kills)
+			}
+			if got := rig.timers.count(); got != 2 {
+				t.Fatalf("timers after timeout = %d, want 2 (a retry timer scheduled)", got)
+			}
+
+			// Retry timer fires without any reconnect: switch answers now and
+			// both legs are hung up (customer then bot).
+			rig.clock.advance(botSessionGrace)
+			rig.timers.fire(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want customer then bot: %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// PR #1032 review #2: a reconnect during the grace whose bot-leg uuid_dump
+// fails leaves PeerChannelID empty on the customer leg, which is missing data,
+// not evidence that the caller moved on. The hold must survive it.
+func TestReconnectDuringGraceWithUnreadableBotDumpKeepsHold(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// 1 s into grace: reconnect where the bot leg's uuid_dump fails.
+			rig.clock.advance(time.Second)
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if cmd == "uuid_dump "+bot+" json" {
+					return "", esl.ErrTimeout, true
+				}
+				return "", nil, false
+			})
+			rig.reconcile(t)
+			rig.sw.setOnAPI(nil)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("reconnect during grace hung up %v", kills)
+			}
+
+			// After the grace: a normal reconnect ends the call once.
+			rig.clock.advance(age.wantGrace)
+			rig.sw.isStubborn = true
+			rig.reconcile(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want customer then bot: %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}
+
+// PR #1032 review #3: if the link drops between the second look's check and
+// its kills (Hangup returns esl.ErrDown) — whether from the timer or during a
+// reconnect settle — the hold is not lost and reap does not swallow the retry:
+// the call is ended once on the next reconnect or retry timer.
+func TestLinkDropBetweenSecondLookCheckAndKillsStillEndsCallOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		dropOnReconnect  bool
+		recoverViaReconn bool
+	}{
+		{name: "timer drop then reconnect", recoverViaReconn: true},
+		{name: "timer drop then retry timer", recoverViaReconn: false},
+		{name: "reconnect settle drop then reconnect", dropOnReconnect: true, recoverViaReconn: true},
+	} {
+		for _, dir := range bothBotDirections {
+			t.Run(tc.name+"/"+dir.name, func(t *testing.T) {
+				age := bothHeldAges[0]
+				rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+				rig.reconcile(t)
+
+				// Check/adopt succeeds, then link drops right as uuid_kill is sent.
+				var dropped atomic.Bool
+				rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+					if strings.HasPrefix(cmd, "uuid_kill ") && dropped.CompareAndSwap(false, true) {
+						rig.sw.setDown(true)
+						return "", esl.ErrDown, true
+					}
+					return "", nil, false
+				})
+
+				rig.clock.advance(age.wantGrace)
+				if tc.dropOnReconnect {
+					rig.reconcile(t)
+				} else {
+					rig.timers.fire(t)
+				}
+				if kills := rig.sw.killList(); len(kills) != 0 {
+					t.Fatalf("kills when link dropped before Hangup = %v, want none", kills)
+				}
+				if got := rig.timers.count(); got != 2 {
+					t.Fatalf("timers after failed kill = %d, want 2 (retry timer scheduled)", got)
+				}
+
+				// Switch is reachable again.
+				rig.sw.setOnAPI(nil)
+				rig.sw.setDown(false)
+				rig.sw.isStubborn = true
+				if tc.recoverViaReconn {
+					rig.reconcile(t)
+					rig.reconcile(t)
+				} else {
+					rig.clock.advance(botSessionGrace)
+					rig.timers.fire(t)
+					rig.reconcile(t)
+				}
+
+				kills := rig.sw.killList()
+				wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+				if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+					t.Fatalf("kills = %v, want once each (customer then bot): %v", kills, wantKills)
+				}
+
+				end := rig.clock.now()
+				rig.hangup(t, cust, ReconcileCause, end)
+				rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+				waitCDRs(t, book, 1)
+			})
+		}
+	}
+}
+
+// PR #1032 review #4: if the caller is now bridged to another leg (e.g. an
+// agent) while the old bot leg is still up in teardown, the second look must
+// leave the caller alone.
+func TestHeldBotCallWhoseCallerBridgedToAnotherLegWhileBotLegStillUpIsLeftAlone(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, call, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+
+			// Caller moves onto an agent leg while the bot leg has not cleared yet.
+			agent := uuid.Must(uuid.NewV7())
+			rig.sw.add(t0.Add(time.Second), chanSpec{
+				id: agent, callState: "ACTIVE", answered: true, application: "bridge",
+				age: time.Second, peer: cust,
+				vars: map[string]string{
+					"aicc_call_id":   call.String(),
+					"aicc_extension": "1007",
+					"aicc_dest":      "1007",
+				},
+			})
+			rig.sw.setDumpHeader(cust, "Other-Leg-Unique-ID", agent.String())
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+			if kills := rig.sw.killList(); len(kills) != 0 {
+				t.Fatalf("second look hung up a caller bridged to another leg: %v", kills)
+			}
+
+			// Call ends normally: 1 CDR.
+			end := rig.clock.now().Add(5 * time.Second)
+			rig.hangup(t, bot, "NORMAL_CLEARING", end)
+			rig.hangup(t, agent.String(), "NORMAL_CLEARING", end.Add(10*time.Millisecond))
+			rig.hangup(t, cust, "NORMAL_CLEARING", end.Add(20*time.Millisecond))
 			waitCDRs(t, book, 1)
 		})
 	}

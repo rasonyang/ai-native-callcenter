@@ -39,6 +39,9 @@ type liveSwitch struct {
 	commands []string
 	// down simulates a dropped ESL link: every command fails with esl.ErrDown.
 	down bool
+	// onAPI, when set, intercepts API commands before default handling; return
+	// handled=true to override the reply/error.
+	onAPI func(cmd string) (reply string, err error, handled bool)
 	// extraRows are listed verbatim, malformed or not.
 	extraRows []string
 	// isStubborn keeps killed channels in the listing, as a switch still
@@ -73,16 +76,26 @@ func (l *liveSwitch) end(id string) {
 	l.ended[id] = true
 }
 
-func (l *liveSwitch) setDumpVar(id, name, value string) {
+func (l *liveSwitch) setDumpHeader(id, name, value string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var h map[string]string
 	if err := json.Unmarshal([]byte(l.dumps[id]), &h); err != nil {
 		panic(err)
 	}
-	h["variable_"+name] = value
+	h[name] = value
 	raw, _ := json.Marshal(h)
 	l.dumps[id] = string(raw)
+}
+
+func (l *liveSwitch) setDumpVar(id, name, value string) {
+	l.setDumpHeader(id, "variable_"+name, value)
+}
+
+func (l *liveSwitch) setOnAPI(fn func(cmd string) (string, error, bool)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.onAPI = fn
 }
 
 func (l *liveSwitch) killList() []string {
@@ -102,6 +115,14 @@ func (l *liveSwitch) BgAPI(cmd string) (string, error) {
 }
 
 func (l *liveSwitch) API(cmd string) (string, error) {
+	l.mu.Lock()
+	onAPI := l.onAPI
+	l.mu.Unlock()
+	if onAPI != nil {
+		if reply, err, handled := onAPI(cmd); handled {
+			return reply, err
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.down {

@@ -137,6 +137,48 @@ func (a *Adapter) DumpChannel(channelID string) (string, error) {
 	return out, nil
 }
 
+// AreBridged reports whether two channels currently exist on the switch and
+// point to each other as bridge peers, using the same mutual-peer rule as
+// adoption. Either channel being gone (ErrChannelGone) returns (false, nil);
+// any other read failure returns an error so the caller does not act on
+// missing data.
+func (a *Adapter) AreBridged(channelID, peerChannelID string) (bool, error) {
+	aDump, err := a.dumpHeaders(channelID)
+	if errors.Is(err, ErrChannelGone) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if aDump.peer() != peerChannelID {
+		return false, nil
+	}
+	bDump, err := a.dumpHeaders(peerChannelID)
+	if errors.Is(err, ErrChannelGone) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return bDump.peer() == channelID, nil
+}
+
+func (a *Adapter) dumpHeaders(channelID string) (dumped, error) {
+	out, err := a.DumpChannel(channelID)
+	if err != nil {
+		return dumped{}, err
+	}
+	var headers map[string]string
+	if err := decodeStringMap(out, &headers); err != nil {
+		return dumped{}, fmt.Errorf("uuid_dump %s: %w", channelID, err)
+	}
+	if got := headers["Unique-ID"]; got != "" && got != channelID {
+		return dumped{}, fmt.Errorf("uuid_dump %s: unexpected channel %s", channelID, got)
+	}
+	headers["Unique-ID"] = channelID
+	return dumped{headers: headers}, nil
+}
+
 // listedChannel is one row of `show channels as json` that survived
 // validation.
 type listedChannel struct {
