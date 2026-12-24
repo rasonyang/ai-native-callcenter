@@ -19,9 +19,16 @@ import (
 func runPasswd(args []string) error {
 	fs := flag.NewFlagSet("passwd", flag.ExitOnError)
 	username := fs.String("username", "", "login name (required)")
-	password := fs.String("password", "", "new password, at least 8 characters (required)")
+	password := fs.String("password", "", "new password, at least 8 characters (this or -password-stdin)")
+	isPasswordStdin := fs.Bool("password-stdin", false, "read the new password from standard input")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *isPasswordStdin {
+		var err error
+		if *password, err = passwordFromStdin(fs); err != nil {
+			return err
+		}
 	}
 	if *username == "" || *password == "" {
 		fs.Usage()
