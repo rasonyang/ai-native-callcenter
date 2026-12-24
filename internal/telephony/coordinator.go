@@ -264,6 +264,8 @@ func (c *Coordinator) reportTap(what, channelID string, err error) {
 func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 	c.cdr = assembler
 	c.registry.OnCallFinished = assembler.CallFinished
+	// The bot writes its own rows and asks the registry what to put on them.
+	c.registry.hasNoRecordingStorage = assembler.storage == nil
 }
 
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {
@@ -1170,7 +1172,7 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 	var movedUserData map[string]any
 	var movedData UserDataChange
 	var movedTransfers map[string]transferClaim
-	var movedIsAI bool
+	var movedIsAI, movedIsRecordingStarted bool
 	_ = c.registry.Do(absorb, func(call *Call) {
 		moved = append(moved, call.Parties...)
 		movedStays = slices.Clone(call.QueueStays)
@@ -1178,6 +1180,7 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 		movedUserData = call.UserData
 		movedTransfers = maps.Clone(call.transfers)
 		movedIsAI = call.IsAI
+		movedIsRecordingStarted = call.IsRecordingStarted
 	})
 
 	err := c.registry.do(keep, func(a *actor) {
@@ -1195,6 +1198,11 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 		call.MergeQueueStays(movedStays)
 		call.Bot.Merge(movedBot)
 		call.IsAI = call.IsAI || movedIsAI
+		// The switch announced RECORD_START to the absorbed half once; a row
+		// the kept call already has is marked under the id that survives.
+		if movedIsRecordingStarted {
+			a.recordingStarted()
+		}
 		// A transfer on its way moves with its leg, or a second one could be
 		// sent the moment the leg changed calls.
 		for channelID, claim := range movedTransfers {

@@ -231,11 +231,19 @@ API_BREAKING_IGNORE ?= .oasdiff-breaking-ignore.txt
 api-breaking: ## Fail on undeclared breaking API changes vs BASE (default main)
 	@base_spec=$$(mktemp); \
 	if git show $(BASE):docs/openapi.json > $$base_spec 2>/dev/null; then \
-		go tool oasdiff breaking --fail-on ERR --err-ignore $(API_BREAKING_IGNORE) $$base_spec docs/openapi.json; status=$$?; \
+		scripts/api-breaking.sh $$base_spec docs/openapi.json $(API_BREAKING_IGNORE); status=$$?; \
 	else \
 		echo "no contract on $(BASE); nothing to compare"; status=0; \
 	fi; \
 	rm -f $$base_spec; exit $$status
+
+.PHONY: api-breaking-test
+api-breaking-test: ## Unit-test scripts/api-breaking.sh (shellcheck, then scripts/api-breaking_test.sh)
+	@command -v shellcheck >/dev/null 2>&1 || { \
+	  echo "api-breaking-test: shellcheck is not installed (apt-get install shellcheck, or brew install shellcheck)" >&2; \
+	  exit 1; }
+	shellcheck -s sh scripts/api-breaking.sh scripts/api-breaking_test.sh
+	sh scripts/api-breaking_test.sh
 
 .PHONY: build
 build: web-build ## Build the single executable with the SPA embedded

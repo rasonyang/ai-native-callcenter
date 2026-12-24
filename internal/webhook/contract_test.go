@@ -3,6 +3,7 @@
 package webhook
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/docs"
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
+	"github.com/rasonyang/ai-native-callcenter/internal/testdb"
 )
 
 // The contract is a large document: parse and resolve it once per process, not
@@ -75,9 +77,9 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 		AgentIDs: []uuid.UUID{agentID}, PrimaryAgentID: &agentID,
 		RingSec: 2, BotSec: 30, QueueWaitSec: 10, TalkSec: 50, BillSec: 93, TotalSec: 95,
 		Status: "ANSWERED", HangupCause: "NORMAL_CLEARING", Disposition: "RESOLVED",
-		HasRecording: true,
-		UserData:     map[string]any{"botReason": "SESSION_LIMIT"},
-		Legs:         []store.Leg{{Kind: "BOT", Label: "bot", DurationSec: 30}},
+		HasRecording: true, RecordingState: "STORED",
+		UserData: map[string]any{"botReason": "SESSION_LIMIT"},
+		Legs:     []store.Leg{{Kind: "BOT", Label: "bot", DurationSec: 30}},
 		// A campaign call's judged lead rides on the CDR too.
 		// A verdict that could not be reached carries its cause (the reason
 		// is absent then, as the contract says).
@@ -110,7 +112,8 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 	if ct := gotHeaders.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, the contract declares application/json", ct)
 	}
-	if err := media.Schema.Value.VisitJSON(body, openapi3.EnableFormatValidation()); err != nil {
+	if err := media.Schema.Value.VisitJSON(body, openapi3.VisitAsRequest(),
+		openapi3.EnableFormatValidation()); err != nil {
 		t.Errorf("the body on the wire does not match webhooks.cdrDelivery: %v\n%s", err, gotBody)
 	}
 
@@ -138,5 +141,59 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 	}
 	if op.Security == nil || len(*op.Security) == 0 {
 		t.Error("the contract declares no security for the delivery's bearer token")
+	}
+}
+
+// The delivery of a recorded call is written with its row, before the audio is
+// stored: it says PENDING, and matches the contract (#538). The ledger builds
+// the payload here, not the test.
+func TestTheDeliveryOfARecordedCallSaysPending(t *testing.T) {
+	t.Parallel()
+	op := cdrDeliveryOperation(t)
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.ScratchDSN(t, "webhookrec"), 4)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx, nil, nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	hooks := st.Webhooks()
+	if _, err := hooks.Create(ctx, store.WebhookSubscriptionWrite{Name: "crm", URL: srv.URL, IsEnabled: true}); err != nil {
+		t.Fatalf("create subscription: %v", err)
+	}
+
+	ended := time.Now().UTC()
+	if err := st.Ledger().InsertCDR(ctx, store.CDR{
+		CallID: uuid.Must(uuid.NewV7()), StartedAt: ended.Add(-30 * time.Second), EndedAt: ended,
+		CallType: "OUTBOUND", FromNumber: "95001", ToNumber: "+15550100", DID: "95001",
+		BotSec: 30, BillSec: 30, TotalSec: 30, Status: "ANSWERED",
+		Legs:               []store.Leg{{Kind: "BOT", Label: "bot", DurationSec: 30}},
+		IsRecordingStarted: true,
+	}); err != nil {
+		t.Fatalf("write the cdr: %v", err)
+	}
+	newWorker(t, hooks, nil).drain(ctx)
+
+	var body any
+	if err := json.Unmarshal(gotBody, &body); err != nil {
+		t.Fatalf("body is not JSON: %v (%s)", err, gotBody)
+	}
+	schema := op.RequestBody.Value.Content.Get("application/json").Schema.Value
+	if err := schema.VisitJSON(body, openapi3.VisitAsRequest(), openapi3.EnableFormatValidation()); err != nil {
+		t.Errorf("the body on the wire does not match webhooks.cdrDelivery: %v\n%s", err, gotBody)
+	}
+	cdr, _ := body.(map[string]any)["cdr"].(map[string]any)
+	if cdr["recordingState"] != "PENDING" || cdr["hasRecording"] != false {
+		t.Errorf("recordingState = %v, hasRecording = %v, want PENDING and false",
+			cdr["recordingState"], cdr["hasRecording"])
 	}
 }

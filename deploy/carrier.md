@@ -170,6 +170,89 @@ AICC_OUTBOUND_ENDPOINT=sofia/gateway/pstn_gateway/%s
   `docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD> -x "sofia profile external rescan"`
   (`<ESL_PASSWORD>` is that line's value in `.env`).
 
+## Place a first test call
+
+One AI call to a telephone of your own, through the API alone, once the trunk is up and
+`AICC_OUTBOUND_ENDPOINT` is set. **It rings a real telephone, and the bot spends your provider's
+quota.** Run the commands in one shell, in the install directory, on the host itself; the port is
+`HTTP_PORT` in `.env`.
+
+1. Make a setup key on the host. It only prepares the call: the number and the key that places it.
+   Each secret goes to a file only you can read and is never printed. On macOS, leave out `sudo`.
+
+   ```sh
+   API=http://127.0.0.1:8080/api/v1
+   SETUP="$HOME/.aicc-first-call-setup.key"
+   TEST="$HOME/.aicc-first-call.key"
+   keep='import json,os,sys; k=json.load(sys.stdin); fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,k["secret"].encode()); os.close(fd); print(k["id"])'
+   api() { key=$1; shift; printf 'Authorization: Bearer %s\n' "$(cat "$key")" | curl -sS -H @- -H 'Content-Type: application/json' "$@"; }
+   SETUP_ID=$(sudo docker compose exec -T aicc aicc apikey create -name first-call-setup \
+     -scopes keys:manage,config:read,config:write -json | python3 -c "$keep" "$SETUP")
+   ```
+
+2. You need a number that allows outbound, has recording on and runs a published flow. A published
+   flow has a `publishedRevisionId`. In the first list, look at `number`, `flowId`, `allowOutbound`
+   and `isRecordingEnabled`.
+
+   ```sh
+   api "$SETUP" "$API/dids" | python3 -m json.tool
+   api "$SETUP" "$API/flows" | python3 -m json.tool
+   ```
+
+   For a number that is not listed, create it with your number and flow in place of the two
+   placeholders. Change a listed one with `PUT /dids/{didId}`, sending the whole number: a field left
+   out takes its default.
+
+   ```sh
+   api "$SETUP" -d '{"number":"<your number>","flowId":"<flowId>","allowInbound":true,"allowOutbound":true,"isRecordingEnabled":true}' "$API/dids"
+   ```
+
+3. Issue the key that places the call and reads what happened:
+
+   ```sh
+   TEST_ID=$(api "$SETUP" -d '{"name":"first-call","scopes":["calls:create","calls:create:ai","history:read:all"]}' \
+     "$API/api-keys" | python3 -c "$keep" "$TEST")
+   ```
+
+4. Place the call. `callId` is a UUIDv7 you make, so sending the same request again does not dial
+   twice.
+
+   ```sh
+   DID='<your number>'
+   TO='<the telephone to ring>'
+   CALL_ID=$(python3 -c 'import os,time,uuid; b=bytearray(int(time.time()*1000).to_bytes(6,"big")+os.urandom(10)); b[6]=0x70|b[6]&15; b[8]=0x80|b[8]&63; print(uuid.UUID(bytes=bytes(b)))')
+   api "$TEST" -d "{\"callId\":\"$CALL_ID\",\"kind\":\"AI_OUTBOUND\",\"to\":\"$TO\",\"did\":\"$DID\"}" "$API/calls"
+   ```
+
+   An answer with an `error` means nothing was dialled: put it right before you go on.
+
+5. Answer the telephone, talk to the bot, and hang up. The CDR answers 404 until the call has ended.
+   A recorded call then reads `recordingState: PENDING` until its recording is stored, or `FAILED`
+   when that has not happened within 10 minutes of the call's end.
+
+   ```sh
+   until api "$TEST" "$API/cdrs/$CALL_ID" | grep -q '"recordingState"'; do sleep 5; done
+   while api "$TEST" "$API/cdrs/$CALL_ID" | grep -q '"recordingState":"PENDING"'; do sleep 10; done
+   ```
+
+6. Look at `status`, `hangupCause`, `billSec` and `recordingState`, then at what was said and, when
+   the state is `STORED`, at the recording:
+
+   ```sh
+   api "$TEST" "$API/cdrs/$CALL_ID" | python3 -m json.tool
+   api "$TEST" "$API/calls/$CALL_ID/transcript" | python3 -m json.tool
+   REC=$(api "$TEST" "$API/calls/$CALL_ID/recordings" | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["id"])')
+   api "$TEST" -L -o "$HOME/first-call.wav" "$API/recordings/$REC/audio"
+   ```
+
+7. Revoke both keys and remove their files:
+
+   ```sh
+   api "$SETUP" -X POST "$API/api-keys/$TEST_ID/revoke"
+   api "$SETUP" -X POST "$API/api-keys/$SETUP_ID/revoke"
+   rm "$SETUP" "$TEST"
+   ```
+
 ## Test numbers and the carrier's own limits
 
 A team that tests campaigns on its own phones can put those numbers on the list of test numbers

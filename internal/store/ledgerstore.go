@@ -37,6 +37,8 @@ type LedgerStore struct {
 	// onCallbackSettled announces a callback whose attempt just ended; see
 	// Store.OnCallbackSettled.
 	onCallbackSettled func(Callback)
+	// now is set by SetClock; nil is time.Now.
+	now func() time.Time
 	// attempts is the finish routine of the campaign attempt a CDR belongs to;
 	// onAttemptFinished announces it once the CDR's transaction holds.
 	attempts          attemptFinisher
@@ -125,6 +127,18 @@ type CDR struct {
 	Disposition  string `json:"disposition,omitempty"`
 	IsContained  bool   `json:"isContained"`
 	HasRecording bool   `json:"hasRecording"`
+	// IsRecordingStarted is that the switch announced RECORD_START for the
+	// call, on a deployment with storage to keep it in. It is the one thing the ledger keeps about a recording that is not
+	// stored; no wire carries it.
+	IsRecordingStarted bool `json:"-"`
+	// CallEndsByAt is set by a writer whose call was still up: the latest the
+	// call ends, by the maximum the switch holds for it. Zero is a row whose
+	// EndedAt is the call's end. MarkCallEnded brings it to the real end; no
+	// wire carries it.
+	CallEndsByAt time.Time `json:"-"`
+	// RecordingState (RecordingState*) is derived when the row is read or
+	// delivered, never written.
+	RecordingState string `json:"recordingState"`
 	// UnbackedClaims is what the bot told the caller it was doing, or had
 	// done, in a turn with no tool call behind it: each kind once
 	// (UnbackedClaim*), empty when it made none. Recording it does not change
@@ -176,6 +190,44 @@ type Leg struct {
 	Label       string `json:"label"`
 	DurationSec int    `json:"durationSec"`
 	Note        string `json:"note,omitempty"`
+}
+
+// Where a call's recording is: the contract's RecordingState.
+const (
+	RecordingStateNone    = "NONE"
+	RecordingStatePending = "PENDING"
+	RecordingStateStored  = "STORED"
+	RecordingStateFailed  = "FAILED"
+)
+
+// recordingWait is how long after a call ended a recording that is not stored
+// still reads as on its way. A call that is still up has not ended, however
+// long ago its row was written (CDR.CallEndsByAt). The spool sweep first touches a file 5 minutes
+// after it was last written (telephony's spoolMinAge), so an ordinary retry
+// finishes inside it.
+const recordingWait = 10 * time.Minute
+
+// callEnd is when the call of a row ended, or ends at the latest: the instant
+// the wait for its recording counts from.
+func callEnd(endedAt, callEndsByAt time.Time) time.Time {
+	if !callEndsByAt.IsZero() {
+		return callEndsByAt
+	}
+	return endedAt
+}
+
+// recordingStateAt derives a row's RecordingState as of now. A stored object
+// always wins: the sweep goes on retrying after the wait is over.
+func recordingStateAt(isStarted, hasRecording bool, endedAt, now time.Time) string {
+	switch {
+	case hasRecording:
+		return RecordingStateStored
+	case !isStarted:
+		return RecordingStateNone
+	case now.Sub(endedAt) <= recordingWait:
+		return RecordingStatePending
+	}
+	return RecordingStateFailed
 }
 
 // CDR statuses.
@@ -282,6 +334,10 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 		Legs:           legs,
 		UnbackedClaims: unbackedClaims,
 		ToNumberE164:   calleeE164,
+
+		IsRecordingStarted: cdr.IsRecordingStarted,
+		CallEndsByAt: pgtype.Timestamptz{
+			Time: cdr.CallEndsByAt, Valid: !cdr.CallEndsByAt.IsZero()},
 	}
 
 	// The row and the deliveries it owes go together. A CDR that exists with
@@ -294,8 +350,10 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	// queueing off a write that changed nothing would post the customer a
 	// duplicate of a CDR they already hold.
 	if l.pool == nil {
-		_, err := l.q.InsertCDR(ctx, params)
-		return err
+		if _, err := l.q.InsertCDR(ctx, params); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
 	}
 	// A callback that was dialled from learns how the call went in the same
 	// write. Announced only once the transaction holds: a screen told about
@@ -305,9 +363,17 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	var finished *campaign.Finished
 	err = txFor(ctx, l.pool, func(q *queries.Queries) error {
 		written, err := q.InsertCDR(ctx, params)
-		if err != nil || written == 0 {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // declined: the row there knows more of the call
+		}
+		if err != nil {
 			return err
 		}
+		// The delivery says what the row now says, which keeps an object or a
+		// start recorded before this write.
+		cdr.HasRecording = written.HasRecording
+		cdr.RecordingState = recordingStateAt(written.IsRecordingStarted, written.HasRecording,
+			cdr.EndedAt, l.clock())
 		// The outcome is read back from the row just written, by the statement
 		// a mark for this call runs too, and under the lock the mark takes:
 		// a mark written at the same moment is either seen here or sees this
@@ -583,7 +649,10 @@ func (l *LedgerStore) ListCDRs(ctx context.Context, filter CDRFilter) (CDRPage, 
 
 	out := make([]CDR, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, fromRow(row))
+		out = append(out, fromRow(row, l.clock()))
+	}
+	if err := restoreRecorded(ctx, l.q, out); err != nil {
+		return CDRPage{}, err
 	}
 	if err := l.attachWrapUps(ctx, out, filter.AgentID); err != nil {
 		return CDRPage{}, err
@@ -601,6 +670,7 @@ const cdrExportBatch = 1000
 // time; see ExportCDRs.
 type CDRExport struct {
 	q      *queries.Queries
+	now    func() time.Time
 	params queries.ListCDRsParams
 	isDone bool
 }
@@ -618,7 +688,7 @@ type CDRExport struct {
 func (l *LedgerStore) ExportCDRs(filter CDRFilter) *CDRExport {
 	params := filter.listParams()
 	params.PageLimit = cdrExportBatch
-	return &CDRExport{q: l.q, params: params}
+	return &CDRExport{q: l.q, now: l.clock, params: params}
 }
 
 // Next returns the next batch, newest first, and an empty one once every call
@@ -639,7 +709,10 @@ func (e *CDRExport) Next(ctx context.Context) ([]CDR, error) {
 	}
 	out := make([]CDR, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, fromRow(row))
+		out = append(out, fromRow(row, e.now()))
+	}
+	if err := restoreRecorded(ctx, e.q, out); err != nil {
+		return nil, err
 	}
 	if err := attachLeads(ctx, e.q, out); err != nil {
 		return nil, err
@@ -744,7 +817,10 @@ func (l *LedgerStore) GetSupervisedCDR(ctx context.Context, callID uuid.UUID, se
 
 // withFilings is a row with its primary agent's wrap-up and its campaign lead.
 func (l *LedgerStore) withFilings(ctx context.Context, row queries.Cdr) (CDR, error) {
-	out := []CDR{fromRow(row)}
+	out := []CDR{fromRow(row, l.clock())}
+	if err := restoreRecorded(ctx, l.q, out); err != nil {
+		return CDR{}, err
+	}
 	if err := l.attachWrapUps(ctx, out, nil); err != nil {
 		return CDR{}, err
 	}
@@ -754,7 +830,7 @@ func (l *LedgerStore) withFilings(ctx context.Context, row queries.Cdr) (CDR, er
 	return out[0], nil
 }
 
-func fromRow(row queries.Cdr) CDR {
+func fromRow(row queries.Cdr, now time.Time) CDR {
 	cdr := CDR{
 		CallID:         row.CallID,
 		StartedAt:      row.StartedAt.Time,
@@ -781,6 +857,11 @@ func fromRow(row queries.Cdr) CDR {
 		IsContained:    row.IsContained,
 		HasRecording:   row.HasRecording,
 		UnbackedClaims: row.UnbackedClaims,
+
+		IsRecordingStarted: row.IsRecordingStarted,
+		CallEndsByAt:       row.CallEndsByAt.Time,
+		RecordingState: recordingStateAt(row.IsRecordingStarted, row.HasRecording,
+			callEnd(row.EndedAt.Time, row.CallEndsByAt.Time), now),
 	}
 	if row.AnsweredAt.Valid {
 		cdr.AnsweredAt = row.AnsweredAt.Time
@@ -1495,6 +1576,58 @@ func reviewFromRow(row queries.QualityReview) QualityReview {
 // MarkRecorded flips the ledger row's recording flag once audio is stored.
 func (l *LedgerStore) MarkRecorded(ctx context.Context, callID uuid.UUID) error {
 	return l.q.UpdateCDRHasRecording(ctx, callID)
+}
+
+// MarkRecordingStarted records on a row already written that a recording
+// started. A call with no row yet is left alone: the row's writer carries the
+// fact (CDR.IsRecordingStarted).
+func (l *LedgerStore) MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error {
+	return l.q.MarkRecordingStarted(ctx, callID)
+}
+
+// restoreRecorded counts a stored object on a row that was never flagged for
+// it: the flag is written after the object is booked and is not retried, and it
+// matches no row when the object is booked first. The recording's own row is
+// what says an object was stored, so it is asked whenever the flag says no.
+func restoreRecorded(ctx context.Context, q *queries.Queries, cdrs []CDR) error {
+	var unflagged []uuid.UUID
+	for _, cdr := range cdrs {
+		if !cdr.HasRecording {
+			unflagged = append(unflagged, cdr.CallID)
+		}
+	}
+	if len(unflagged) == 0 {
+		return nil
+	}
+	booked, err := q.BookedRecordingCallIDs(ctx, unflagged)
+	if err != nil {
+		return err
+	}
+	for i := range cdrs {
+		if slices.Contains(booked, cdrs[i].CallID) {
+			cdrs[i].HasRecording = true
+			cdrs[i].RecordingState = RecordingStateStored
+		}
+	}
+	return nil
+}
+
+// MarkCallEnded records when the call of a row written while it was up did end
+// (CDR.CallEndsByAt). A call with no such row is left alone.
+func (l *LedgerStore) MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error {
+	return l.q.MarkCallEnded(ctx, queries.MarkCallEndedParams{CallID: callID,
+		EndedAt: pgtype.Timestamptz{Time: endedAt, Valid: true}})
+}
+
+// SetClock replaces the clock a row's RecordingState is derived with. For
+// tests.
+func (l *LedgerStore) SetClock(now func() time.Time) { l.now = now }
+
+func (l *LedgerStore) clock() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
 }
 
 // Queue event names.

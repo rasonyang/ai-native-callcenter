@@ -258,6 +258,7 @@ export function cdrFixture(overrides: Partial<CDR> = {}): CDR {
     status: 'ANSWERED',
     isContained: false,
     hasRecording: false,
+    recordingState: 'NONE',
     legs: [{ kind: 'QUEUE', label: 'support-zh', durationSec: 12 }],
     ...overrides,
   }

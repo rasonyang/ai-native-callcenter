@@ -224,6 +224,14 @@ func (failingLedger) InsertCDR(context.Context, store.CDR) error {
 	return errors.New("database is down")
 }
 
+func (failingLedger) MarkRecordingStarted(context.Context, uuid.UUID) error {
+	return errors.New("database is down")
+}
+
+func (failingLedger) MarkCallEnded(context.Context, uuid.UUID, time.Time) error {
+	return errors.New("the ledger is down")
+}
+
 func (failingLedger) InsertCallback(context.Context, *uuid.UUID, *uuid.UUID, string, string, string) (store.Callback, error) {
 	return store.Callback{}, errors.New("database is down")
 }
