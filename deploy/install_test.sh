@@ -903,14 +903,17 @@ START=0
 FIRST_INSTALL=1
 OS=linux
 final_output >"$TMP/output-no-demo.txt"
-ok 'final_output: no demo names the first-admin command' grep -q 'sudo docker compose exec aicc aicc useradd' "$TMP/output-no-demo.txt"
+# The whole command: the password goes to aicc on stdin, never on a command line.
+first_admin="cd /tmp/aicc && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' \"\$PW\" | sudo docker compose exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW"
+ok 'final_output: no demo names the first-admin command' grep -qxF "              $first_admin" "$TMP/output-no-demo.txt"
 notok 'final_output: no demo prints no seeded password' grep -q secret "$TMP/output-no-demo.txt"
 notok 'final_output: no demo drops the demo dial line' grep -q 'dial 95001' "$TMP/output-no-demo.txt"
 FIRST_INSTALL=0
 final_output >"$TMP/output-no-demo-rerun.txt"
-ok 'final_output: no demo rerun keeps the hint' grep -q 'sudo docker compose exec aicc aicc useradd' "$TMP/output-no-demo-rerun.txt"
+ok 'final_output: no demo rerun keeps the hint' grep -qxF "              $first_admin" "$TMP/output-no-demo-rerun.txt"
 OS=macos
 final_output >"$TMP/output-no-demo-macos.txt"
+ok 'final_output: macOS names the first-admin command' grep -qxF "              $(printf '%s' "$first_admin" | sed 's/sudo //')" "$TMP/output-no-demo-macos.txt"
 notok 'final_output: macOS first-admin command has no sudo' grep -q 'sudo docker' "$TMP/output-no-demo-macos.txt"
 
 env="$TMP/output-demo.env"

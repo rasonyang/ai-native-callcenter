@@ -48,35 +48,13 @@ import (
 func main() {
 	// Subcommands come before the server so an operator can bootstrap the
 	// first administrator against an empty database.
-	if len(os.Args) > 1 {
-		var handler func([]string) error
-		switch os.Args[1] {
-		case "useradd":
-			handler = runUserAdd
-		case "apikey":
-			handler = runAPIKey
-		case "passwd":
-			handler = runPasswd
-		case "flowadd":
-			handler = runFlowAdd
-		case "flowsim":
-			handler = runFlowSim
-		case "transcribe-recordings":
-			handler = runTranscribeRecordings
-		case "doctor":
-			handler = runDoctor
-		case "skill":
-			handler = runSkill
-		case "version", "-version", "--version":
-			handler = runVersion
-		}
-		if handler != nil {
-			if err := handler(os.Args[2:]); err != nil {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				os.Exit(1)
-			}
-			return
-		}
+	isServer, err := dispatch(os.Args[1:], os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if !isServer {
+		return
 	}
 
 	if err := run(); err != nil {

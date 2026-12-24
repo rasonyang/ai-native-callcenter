@@ -93,8 +93,9 @@ provider, the address or the demo data yourself.
 3. **Demo data** — default yes: the demo seed installs a team, two queues,
    published bilingual flows, a week of history and the `admin` account.
    `--no-demo` seeds nothing — the right answer for production, and it means
-   step 5 creates the first administrator with `aicc useradd` (or the first API
-   key with `aicc apikey create` for a headless deployment).
+   that in step 5 the person creates the first administrator with `aicc useradd`
+   (or you issue the first API key with `aicc apikey create` for a headless
+   deployment).
 4. **Docker (Linux only)** — if `command -v docker` failed in the preflight:
    may the agent install Docker Engine? `--install-docker` downloads
    get.docker.com and runs it as root; the downloaded script stays at
@@ -266,11 +267,24 @@ AICC_SEED_PASSWORD ~/.aicc/.env` on macOS; point the person there and never
 repeat the password in your reply); the browser phone is the
 [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
 extension with the host's address in its Allow Sites; dial `95001` (English)
-or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts — create the first administrator for a
-person:
+or `95002` (Chinese) for the bot. A `--no-demo` install has no accounts — hand
+the person the command that creates the first administrator, to run in a bash or
+zsh terminal of their own. Never ask for the password, choose it or type it, and
+do not run the command yourself. It waits at `Admin password:`; the person types
+at least 8 characters, which are not shown, and presses Enter. The password
+reaches `aicc` on standard input, so it is in no command line, output or
+transcript.
+
+Linux:
 
 ```sh
-cd /opt/aicc && sudo docker compose exec aicc aicc useradd -username admin -password '<password>' -role ADMIN   # macOS: cd ~/.aicc, no sudo
+cd /opt/aicc && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' "$PW" | sudo docker compose exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW
+```
+
+macOS:
+
+```sh
+cd ~/.aicc && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' "$PW" | docker compose exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW
 ```
 
 For a headless (API-only) deployment, no account is needed: issue the first API

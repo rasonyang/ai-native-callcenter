@@ -27,10 +27,11 @@ This skill covers *using* a deployment. Installing one is
   wrapper. From the install directory: `sudo docker compose exec aicc aicc
   <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
   `doctor`, `flowadd`, `flowsim`, `useradd`, `apikey`, `passwd`, `skill`,
-  `version`, `transcribe-recordings`. A subcommand that reads a file (`flowsim`,
-  `flowadd`) reads it inside the container: first `docker compose cp
-  ./flow.json aicc:/tmp/flow.json` (and the scenario file), then pass
-  `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
+  `version`, `transcribe-recordings`. `aicc` with no subcommand starts the
+  server; for the list of subcommands run `aicc help`. A subcommand that reads
+  a file (`flowsim`, `flowadd`) reads it inside the container: first `docker
+  compose cp ./flow.json aicc:/tmp/flow.json` (and the scenario file), then
+  pass `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
