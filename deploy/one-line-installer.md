@@ -124,14 +124,21 @@ The seed never overwrites an account that exists, so a password changed in the
 app stays changed; `.env` keeps the value the seed first used.
 
 An install made with `--no-demo` seeds no accounts. Create the first
-administrator inside the application container:
+administrator inside the application container, from a bash or zsh terminal. The
+command waits at `Admin password:`; type at least 8 characters, which are not
+shown, and press Enter. The password reaches `aicc` on standard input, so it is
+in neither the command line nor the output.
+
+Linux, where the install directory and `.env` belong to root:
 
 ```sh
-# Linux: the install directory and .env belong to root
-cd /opt/aicc && sudo docker compose exec aicc aicc useradd -username admin -password '<password>' -role ADMIN
+cd /opt/aicc && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' "$PW" | sudo docker compose exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW
+```
 
-# macOS
-cd ~/.aicc && docker compose exec aicc aicc useradd -username admin -password '<password>' -role ADMIN
+macOS:
+
+```sh
+cd ~/.aicc && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' "$PW" | docker compose exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW
 ```
 
 ## Supported platforms
