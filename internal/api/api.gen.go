@@ -1707,7 +1707,7 @@ type BusinessHours struct {
 	Weekday int `json:"weekday"`
 }
 
-// CDR One finished call. totalSec always equals the sum of its parts.
+// CDR One finished call, or one the bot has handed on: its row is written as the bot leaves, with the hand-over as its endedAt, and replaced when the call ends (CDRStatus). totalSec always equals the sum of its parts.
 type CDR struct {
 	AgentIDs *[]openapi_types.UUID `json:"agentIds,omitempty"`
 
@@ -1764,7 +1764,7 @@ type CDR struct {
 
 	// MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 	//
-	// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+	// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that, or a call the bot handed on that is not over yet (CDRStatus), and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field once the call is over and nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 	MissedReason   *MissedReason       `json:"missedReason,omitempty"`
 	PrimaryAgentID *openapi_types.UUID `json:"primaryAgentId,omitempty"`
 
@@ -1783,7 +1783,7 @@ type CDR struct {
 	RingSec   int       `json:"ringSec"`
 	StartedAt time.Time `json:"startedAt"`
 
-	// Status How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
+	// Status How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. The row the bot writes as it hands a caller on says NO_ANSWER with no missedReason: nobody has taken the call yet, and it is not missed yet. It stands until the call ends, also while a person who took the call is talking; the final row then replaces it, ANSWERED if a person took the call. A transfer that was announced and never made leaves the call ANSWERED, and a conversation that failed is FAILED while its caller waits in the fallback queue. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 	Status CDRStatus `json:"status"`
 
 	// TalkSec Seconds an agent had two-way media with the caller, measured from the bridges on the agent legs and unioned across them, so a call passed from one agent to another counts both stretches once. A leg that answered without a bridge — an auto-answer phone in front of nobody, a codec mismatch — contributes nothing. Hold counts as talk.
@@ -1810,7 +1810,7 @@ type CDR struct {
 
 // CDRDetail One finished call with everything it left behind, in one round trip.
 type CDRDetail struct {
-	// CDR One finished call. totalSec always equals the sum of its parts.
+	// CDR One finished call, or one the bot has handed on: its row is written as the bot leaves, with the hand-over as its endedAt, and replaced when the call ends (CDRStatus). totalSec always equals the sum of its parts.
 	CDR        CDR              `json:"cdr"`
 	Recordings []Recording      `json:"recordings"`
 	Transcript []TranscriptLine `json:"transcript"`
@@ -1832,7 +1832,7 @@ type CDRList struct {
 	Total int `json:"total"`
 }
 
-// CDRStatus How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
+// CDRStatus How the call concluded. There is no MISSED status. A call that went on towards a person (it joined a queue, or an agent's phone rang for it) is ANSWERED only when one took it. A call the bot answered that nobody the caller waited for took is NO_ANSWER with a missedReason, however long the bot spoke first and whichever way the call began (inbound, an agent's call to a bot number, an AI_OUTBOUND call the bot handed on); its answeredAt and botSec are still set. A call that stayed with the bot to its end is ANSWERED. The row the bot writes as it hands a caller on says NO_ANSWER with no missedReason: nobody has taken the call yet, and it is not missed yet. It stands until the call ends, also while a person who took the call is talking; the final row then replaces it, ANSWERED if a person took the call. A transfer that was announced and never made leaves the call ANSWERED, and a conversation that failed is FAILED while its caller waits in the fallback queue. BUSY is an unanswered outbound call whose callee released the dialled leg with USER_BUSY; every other unanswered call, including a decline reported as CALL_REJECTED, is NO_ANSWER. Count missed calls by missedReason, never by NO_ANSWER.
 type CDRStatus string
 
 // CallList defines model for CallList.
@@ -2900,7 +2900,7 @@ type MeResponse struct {
 
 // MissedReason Why the caller went unserved, decided from recorded facts rather than a hangup cause, caller's own phase first. Absent when the call was not missed — there is no empty member.
 //
-// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field when nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
+// It describes one journey: a caller who wanted a person. Every value is a place on that journey, so the field is deliberately absent on the calls that were never on it — an outbound call this platform placed that never went to a queue or an agent, a call between two extensions, and an inbound call that never reached a queue or an agent (a number this deployment does not serve, or a caller who hung up on a direct extension before it was picked up). Those did not go unserved; they did not go. Why they ended is hangupCause, which says it exactly, and a NO_ANSWER row with no missedReason is that, or a call the bot handed on that is not over yet (CDRStatus), and not a gap. A call the bot handed to a queue or an agent is on the journey whichever way it began, an agent's call to a bot number and an AI_OUTBOUND call included, and has this field once the call is over and nobody took it. Counting missed calls therefore means counting this field, never counting NO_ANSWER.
 type MissedReason string
 
 // MonitorMode LISTEN: the supervisor hears both sides and is heard by nobody. WHISPER: the agent also hears the supervisor. BARGE: both parties hear the supervisor.
@@ -2933,15 +2933,21 @@ type OverflowType string
 
 // Overview KPI aggregates over the report window.
 type Overview struct {
-	AbandonedCalls    int     `json:"abandonedCalls"`
-	AnsweredCalls     int     `json:"answeredCalls"`
+	AbandonedCalls int `json:"abandonedCalls"`
+	AnsweredCalls  int `json:"answeredCalls"`
+
+	// AnsweredWithinSLA Those of queueCalls that were answered after a wait of at most 20 seconds.
 	AnsweredWithinSLA int     `json:"answeredWithinSla"`
 	AvgBotSec         float32 `json:"avgBotSec"`
 	AvgTalkSec        float32 `json:"avgTalkSec"`
-	AvgWaitSec        float32 `json:"avgWaitSec"`
-	ContainedCalls    int     `json:"containedCalls"`
-	QueueCalls        int     `json:"queueCalls"`
-	TotalCalls        int     `json:"totalCalls"`
+
+	// AvgWaitSec The average wait of queueCalls.
+	AvgWaitSec     float32 `json:"avgWaitSec"`
+	ContainedCalls int     `json:"containedCalls"`
+
+	// QueueCalls Calls with a queue (CDR.queueId). A call the bot handed to a queue is left out until it is over, also while an agent talks to the caller; totalCalls counts it from the start. If the application was down when the call ended, it counts once the longest time a call may last has passed.
+	QueueCalls int `json:"queueCalls"`
+	TotalCalls int `json:"totalCalls"`
 }
 
 // PartyRole defines model for PartyRole.
@@ -3176,7 +3182,7 @@ type QueueReloadResult struct {
 	Unloaded []string `json:"unloaded"`
 }
 
-// QueueReport defines model for QueueReport.
+// QueueReport One queue's calls over the report window. A call the bot handed to the queue is in none of these figures until it is over, also while an agent talks to the caller. If the application was down when the call ended, it counts once the longest time a call may last has passed.
 type QueueReport struct {
 	AbandonedCalls    int     `json:"abandonedCalls"`
 	AnsweredCalls     int     `json:"answeredCalls"`
@@ -3756,7 +3762,7 @@ type WebhookCDRDelivery struct {
 	// Attempt Which attempt this is for this delivery, from 1; at most 7.
 	Attempt int `json:"attempt"`
 
-	// CDR One finished call. totalSec always equals the sum of its parts.
+	// CDR One finished call, or one the bot has handed on: its row is written as the bot leaves, with the hand-over as its endedAt, and replaced when the call ends (CDRStatus). totalSec always equals the sum of its parts.
 	CDR CDR `json:"cdr"`
 
 	// DeliveryID Identifies this delivery, and is the receiver's deduplication key. Repeated on every retry; also sent as the X-AICC-Webhook-Id header.
@@ -3799,7 +3805,7 @@ type WebhookDeliveryList struct {
 	Items []WebhookDelivery `json:"items"`
 }
 
-// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
 type WebhookFilter struct {
 	CallType *[]CallType `json:"callType,omitempty"`
 
@@ -3822,7 +3828,7 @@ type WebhookSubscription struct {
 	// FailedDeliveryCount How many FAILED deliveries still kept were created after the newest DELIVERED delivery still kept, or all FAILED deliveries still kept when none is DELIVERED. Covers only the deliveries still kept, because delivered and failed rows are swept after different retention windows. A PENDING delivery that has been attempted is not a failure yet and does not count. Read-only: derived when read, not stored.
 	FailedDeliveryCount int `json:"failedDeliveryCount"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
 	Filter WebhookFilter `json:"filter"`
 
 	// HasAuthToken Whether a token is configured. The token itself is never served; this says only whether there is one, so a screen can show a subscription that would reach an endpoint with no credential at all.
@@ -3856,7 +3862,7 @@ type WebhookSubscriptionWrite struct {
 	// AuthToken The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here (design 09 §8).
 	AuthToken *string `json:"authToken,omitempty"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
 	Filter    *WebhookFilter `json:"filter,omitempty"`
 	IsEnabled *bool          `json:"isEnabled,omitempty"`
 	Name      string         `json:"name"`

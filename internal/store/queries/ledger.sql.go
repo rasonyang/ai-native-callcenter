@@ -583,7 +583,20 @@ WHERE CASE
     -- ...and any other row replaces one, even though the real call ended
     -- before the job result that produced the placement failure arrived.
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
-    ELSE EXCLUDED.ended_at > cdrs.ended_at
+    ELSE (SELECT CASE
+            WHEN incoming.says > stored.says THEN true
+            WHEN incoming.says < stored.says AND cdrs.call_ends_by_at IS NULL THEN false
+            ELSE EXCLUDED.ended_at > cdrs.ended_at
+          END
+          FROM (SELECT CASE
+            WHEN jsonb_array_length(cdrs.legs) <> 1 OR cdrs.legs -> 0 ->> 'kind' <> 'BOT' THEN 2
+            WHEN cdrs.status = 'NO_ANSWER' AND cdrs.missed_reason IS NULL THEN 0
+            ELSE 1
+          END AS says) AS stored, (SELECT CASE
+            WHEN jsonb_array_length(EXCLUDED.legs) <> 1 OR EXCLUDED.legs -> 0 ->> 'kind' <> 'BOT' THEN 2
+            WHEN EXCLUDED.status = 'NO_ANSWER' AND EXCLUDED.missed_reason IS NULL THEN 0
+            ELSE 1
+          END AS says) AS incoming)
 END
 RETURNING (has_recording
            OR EXISTS (SELECT 1 FROM recordings r WHERE r.call_id = cdrs.call_id))::boolean AS has_recording,
@@ -647,6 +660,17 @@ type InsertCDRRow struct {
 // A later ending means more of the call is known, so that row wins. The rule
 // is monotone, which is what keeps this safe as an upsert: a row can only ever
 // be replaced by one that reaches further, never flip back.
+//
+// The ending alone does not decide between the bot's row and the final one: the
+// bot stamps its row with the moment it writes it, which can be just after the
+// call ended (#1042). What a row says of the call goes first, so the final row
+// stands whichever is written first: 2 for hops beyond the bot or a call no bot
+// served, 1 for the bot alone, 0 for a call handed on that nobody has taken yet
+// (the bot alone, NO_ANSWER with no missed_reason, which only the bot's path
+// writes). A row that says more always replaces one that says less. One that
+// says less never replaces a row written once the call was over
+// (call_ends_by_at is null); a row written while it was up may be that of an
+// earlier bot session, and there the later ending wins.
 //
 // :one rather than :exec, because the caller has to know whether the ledger
 // actually changed. A webhook delivery is queued off the back of this (design
@@ -1842,6 +1866,7 @@ SELECT
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8     AS avg_talk_sec
 FROM cdrs
 WHERE started_at >= $1 AND started_at < $2 AND queue_id IS NOT NULL
+  AND (call_ends_by_at IS NULL OR call_ends_by_at <= $3::timestamptz)
 GROUP BY queue_id
 ORDER BY total_calls DESC
 `
@@ -1849,6 +1874,7 @@ ORDER BY total_calls DESC
 type ReportByQueueParams struct {
 	StartedAt   pgtype.Timestamptz `json:"startedAt"`
 	StartedAt_2 pgtype.Timestamptz `json:"startedAt2"`
+	Now         pgtype.Timestamptz `json:"now"`
 }
 
 type ReportByQueueRow struct {
@@ -1863,7 +1889,7 @@ type ReportByQueueRow struct {
 }
 
 func (q *Queries) ReportByQueue(ctx context.Context, arg ReportByQueueParams) ([]ReportByQueueRow, error) {
-	rows, err := q.db.Query(ctx, reportByQueue, arg.StartedAt, arg.StartedAt_2)
+	rows, err := q.db.Query(ctx, reportByQueue, arg.StartedAt, arg.StartedAt_2, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -1952,19 +1978,22 @@ SELECT
         ('SHORT_ABANDONED', 'ABANDONED_RINGING', 'ABANDONED_WAITING')) AS abandoned_calls,
     count(*) FILTER (WHERE is_contained)                              AS contained_calls,
     count(*) FILTER (WHERE queue_wait_sec <= 20 AND status = 'ANSWERED'
-                     AND queue_id IS NOT NULL)                        AS answered_within_sla,
-    count(*) FILTER (WHERE queue_id IS NOT NULL)                      AS queue_calls,
-    coalesce(avg(queue_wait_sec) FILTER (WHERE queue_id IS NOT NULL), 0)::float8 AS avg_wait_sec,
+                     AND is_queue_call)                               AS answered_within_sla,
+    count(*) FILTER (WHERE is_queue_call)                             AS queue_calls,
+    coalesce(avg(queue_wait_sec) FILTER (WHERE is_queue_call), 0)::float8 AS avg_wait_sec,
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8    AS avg_talk_sec,
     coalesce(avg(bot_sec)  FILTER (WHERE bot_sec  > 0), 0)::float8    AS avg_bot_sec
 FROM cdrs
+CROSS JOIN LATERAL (SELECT queue_id IS NOT NULL
+    AND (call_ends_by_at IS NULL OR call_ends_by_at <= $3::timestamptz) AS is_queue_call) AS q
 WHERE started_at >= $1 AND started_at < $2
-  AND ($3::uuid IS NULL OR queue_id = $3)
+  AND ($4::uuid IS NULL OR queue_id = $4)
 `
 
 type ReportOverviewParams struct {
 	StartedAt   pgtype.Timestamptz `json:"startedAt"`
 	StartedAt_2 pgtype.Timestamptz `json:"startedAt2"`
+	Now         pgtype.Timestamptz `json:"now"`
 	QueueID     *uuid.UUID         `json:"queueId"`
 }
 
@@ -1980,8 +2009,19 @@ type ReportOverviewRow struct {
 	AvgBotSec         float64 `json:"avgBotSec"`
 }
 
+// A call that may still be up is in no queue figure, here and in
+// ReportByQueue: the bot's row names the queue the caller was handed to and
+// stands until the call ends, also while an agent talks (#1042), and counting
+// it unanswered lowers the share answered in time. call_ends_by_at is null on
+// a row written once the call was over. A row nobody finished, the application
+// being down, counts once the call cannot be up any more.
 func (q *Queries) ReportOverview(ctx context.Context, arg ReportOverviewParams) (ReportOverviewRow, error) {
-	row := q.db.QueryRow(ctx, reportOverview, arg.StartedAt, arg.StartedAt_2, arg.QueueID)
+	row := q.db.QueryRow(ctx, reportOverview,
+		arg.StartedAt,
+		arg.StartedAt_2,
+		arg.Now,
+		arg.QueueID,
+	)
 	var i ReportOverviewRow
 	err := row.Scan(
 		&i.TotalCalls,

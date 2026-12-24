@@ -205,8 +205,9 @@ func TestATransferredCallStillWritesTheRowItKnows(t *testing.T) {
 	if cdr.QueueID == nil || *cdr.QueueID != queueID {
 		t.Errorf("queueId = %v, want the queue the caller was handed to", cdr.QueueID)
 	}
-	if cdr.Status != store.CDRStatusAnswered {
-		t.Errorf("status = %s, want ANSWERED — the bot did answer this call", cdr.Status)
+	if cdr.Status != store.CDRStatusNoAnswer || cdr.MissedReason != "" {
+		t.Errorf("status = %s, missedReason = %q, want NO_ANSWER and none: nobody has taken it yet",
+			cdr.Status, cdr.MissedReason)
 	}
 	if cdr.IsContained {
 		t.Error("a call handed to a person was marked contained")

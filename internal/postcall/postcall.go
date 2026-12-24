@@ -698,9 +698,10 @@ func (s *Service) transcribe(ctx context.Context, job store.CallTranscription) (
 	// The stereo record puts the recorded leg's read stream on the left.
 	// Inbound calls and AI outbound are recorded on the customer's leg, so
 	// left is the customer. A call a phone places to the trunk is recorded on
-	// the phone's own leg: left is the person on the phone, right the customer.
-	// No agent is required, because a dial from a signed-out phone carries
-	// none and is still recorded on the phone's leg. Decided once per run.
+	// the trunk leg with the sides swapped (aicc_outbound.lua): left is the
+	// person on the phone, right the customer. No agent is required, because a
+	// dial from a signed-out phone carries none and is recorded the same way.
+	// Decided once per run.
 	left, right := store.ChannelCustomer, store.ChannelFarEnd
 	cdr, err := s.db.GetCDR(ctx, job.CallID)
 	switch {

@@ -286,6 +286,9 @@ func (a *callActions) TransferToAgent(ctx context.Context, request flow.Transfer
 		}
 		if err != nil {
 			a.log.Error("transfer failed", "queue", queue.Name, "error", err)
+			if a.recorder != nil {
+				a.recorder.markHandoverFailed()
+			}
 		}
 		// Our SIP leg's job is done either way; the caller's leg has moved on.
 		a.session.Close(context.Background())

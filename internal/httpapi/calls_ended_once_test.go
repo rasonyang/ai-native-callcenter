@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,8 +70,19 @@ func (f *signOutFloor) talking() (c keptCaller, leg string) {
 }
 
 // reconnect is the reading of the switch's channels a new ESL link makes,
-// finding these.
+// finding these, and the end of the wait it leaves for late hangups. The wait is
+// the real one: a caller who is gone from a second reading, made later, shows
+// that the first one's is over.
 func (f *signOutFloor) reconnect(listed ...string) {
+	f.t.Helper()
+	f.readChannels(listed...)
+	marker := f.callerIn(nil)
+	f.readChannels(listed...)
+	waitUntil(f.t, "the wait for late hangups ends", func() bool { return !f.registry.Owns(marker.caller) })
+}
+
+// readChannels is that reading alone: the wait goes on.
+func (f *signOutFloor) readChannels(listed ...string) {
 	f.t.Helper()
 	f.sw.list(listed...)
 	// A channel bound after the reading began is left alone.
@@ -241,5 +253,34 @@ func TestAHangupLostInAnOutageStillGivesAfterCallWorkAndACDR(t *testing.T) {
 	}
 	if cause != "CHANNEL_VANISHED" {
 		t.Errorf("CDR cause = %q, want CHANNEL_VANISHED", cause)
+	}
+}
+
+// The calls stored as this instance's are cleared after each reading of the
+// channels. A leg that is given time for its hangup is still a call of the
+// agent's, so theirs is cleared as the leg ends (#1048).
+func TestTheStoredCallOfALegThatVanishedIsClearedWhenTheLegEnds(t *testing.T) {
+	t.Parallel()
+	f := newSignOutFloor(t)
+	f.agentSvc.InstanceID = "one"
+	stored := func() []string {
+		t.Helper()
+		p, err := f.st.Agents().LoadPresence(context.Background(), f.wei.agentID)
+		if err != nil {
+			t.Fatalf("load presence: %v", err)
+		}
+		return p.OnCallInstanceIDs
+	}
+	c, _ := f.talking()
+
+	f.readChannels()
+	f.agentSvc.ClearEndedCalls(t.Context())
+	if got := stored(); !slices.Equal(got, []string{"one"}) {
+		t.Errorf("instances with a call of the agent's after the pass = %v, want [one]", got)
+	}
+
+	f.requireWrappingUp(f.wei, aCall{id: c.id})
+	if got := stored(); len(got) != 0 {
+		t.Errorf("instances with a call of the agent's after the leg ended = %v, want none", got)
 	}
 }
