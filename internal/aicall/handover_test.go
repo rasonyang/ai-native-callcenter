@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // handoverFlow is shaped like the seed novanet_support: transfer_to_agent is
@@ -396,6 +398,31 @@ func TestAHandoverThatCannotBeSettledClosesTheBotLeg(t *testing.T) {
 				t.Error("the model was cued on a call that is over")
 			}
 		})
+	}
+}
+
+// A transfer the switch refuses, with an answer and not a timeout, moved
+// nobody: the bot leg closes, and the row is that of a call the bot kept
+// (#1042).
+func TestATransferTheSwitchRefusesLeavesTheCallAnswered(t *testing.T) {
+	h := newHandoverCall(t)
+	h.sw.mu.Lock()
+	h.sw.transferErr = errors.New("-ERR No such channel!")
+	h.sw.mu.Unlock()
+	h.turn("", flow.ToolTransferToAgent,
+		`{"queue":"support","reason":"BILLING","summary":"wants a refund"}`)
+	h.toolResults(t, 1)
+	h.turn(transferLine, "", "")
+	h.awaitEnd(t)
+	if got := h.sw.recordedTransfers(); len(got) != 1 {
+		t.Fatalf("transfers = %v, want the one", got)
+	}
+	ledger := newFakeLedger()
+	h.recorder.finish(ledger, testFacts(), discard())
+	if cdr := ledger.rows()[0]; cdr.Status != store.CDRStatusAnswered || cdr.MissedReason != "" ||
+		cdr.QueueID != nil || cdr.IsContained {
+		t.Errorf("row = %s, reason %q, queue %v, contained %v, want ANSWERED, none, none, false",
+			cdr.Status, cdr.MissedReason, cdr.QueueID, cdr.IsContained)
 	}
 }
 

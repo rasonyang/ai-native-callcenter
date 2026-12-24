@@ -647,3 +647,44 @@ func TestALaterEndingReplacesTheRowThatSawLessOfTheCall(t *testing.T) {
 			"monotone or two writers trade the row back and forth", got.TalkSec)
 	}
 }
+
+// The row of a call handed on, which says the least of the call, never replaces
+// a row written once the call was over, though the bot wrote it later; it does
+// replace the row an earlier bot session wrote while the call was up (#1042).
+func TestTheRowOfACallHandedOnReplacesOnlyARowWrittenWhileTheCallWasUp(t *testing.T) {
+	ledger, _, _ := workspaceStore(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, first string
+		isUp        bool
+		want        string
+	}{
+		{"an earlier session failed, call up", CDRStatusFailed, true, CDRStatusNoAnswer},
+		{"an earlier session kept the caller, call up", CDRStatusAnswered, true, CDRStatusNoAnswer},
+		{"the final row, call over", CDRStatusAnswered, false, CDRStatusAnswered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callID := uuid.Must(uuid.NewV7())
+			ended := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			first := aCDR(callID, ended, 30)
+			first.Status, first.Legs = tc.first, []Leg{{Kind: "BOT"}}
+			if tc.isUp {
+				first.CallEndsByAt = ended.Add(time.Hour)
+			}
+			handedOn := aCDR(callID, ended.Add(20*time.Second), 50)
+			handedOn.Status, handedOn.Legs = CDRStatusNoAnswer, []Leg{{Kind: "BOT"}}
+			for _, cdr := range []CDR{first, handedOn} {
+				if err := ledger.InsertCDR(ctx, cdr); err != nil {
+					t.Fatalf("InsertCDR: %v", err)
+				}
+			}
+			got, err := ledger.GetCDR(ctx, callID)
+			if err != nil {
+				t.Fatalf("GetCDR: %v", err)
+			}
+			if got.Status != tc.want {
+				t.Errorf("status = %s, want %s", got.Status, tc.want)
+			}
+		})
+	}
+}

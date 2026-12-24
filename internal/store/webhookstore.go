@@ -357,7 +357,10 @@ func (w *WebhookStore) Sweep(ctx context.Context, deliveredBefore, failedBefore 
 }
 
 // enqueueFor queues this call for every enabled subscription that wants it,
-// inside the caller's transaction.
+// inside the caller's transaction. The filter chooses the calls a subscription
+// is told of, not the revisions: one that has a delivery for this call gets
+// every later row, matching or not, or it would keep a row that is no longer
+// true (#1042).
 //
 // Two outcomes per subscription (design 09 §2.1). A delivery that has never
 // been attempted is PENDING with attempt_count 0 and has its payload replaced,
@@ -374,7 +377,7 @@ func (w *WebhookStore) Sweep(ctx context.Context, deliveredBefore, failedBefore 
 // (design 10 section 11.1). Nil is now, which is also how a verdict releases
 // a held delivery.
 func enqueueFor(ctx context.Context, q *queries.Queries, cdr CDR, hold *time.Time) error {
-	subs, err := q.EnabledWebhookSubscriptions(ctx)
+	subs, err := q.EnabledWebhookSubscriptions(ctx, cdr.CallID)
 	if err != nil {
 		return fmt.Errorf("read subscriptions: %w", err)
 	}
@@ -400,7 +403,7 @@ func enqueueFor(ctx context.Context, q *queries.Queries, cdr CDR, hold *time.Tim
 				return fmt.Errorf("decode filter of %s: %w", sub.SubscriptionID, err)
 			}
 		}
-		if !filter.Matches(cdr) {
+		if !sub.HasDelivery && !filter.Matches(cdr) {
 			continue
 		}
 		replaced, err := q.ReplacePendingWebhookDelivery(ctx, queries.ReplacePendingWebhookDeliveryParams{
