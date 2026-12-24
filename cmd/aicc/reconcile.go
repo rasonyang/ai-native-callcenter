@@ -26,11 +26,13 @@ type liveAdopter interface {
 type liveRecovery interface {
 	Recover(ctx context.Context, live []telephony.LiveChannel,
 		hasBotSession func(uuid.UUID) bool, isColdStart bool) outbound.RecoveryReport
+	// HasUnreadChannels reports a channel of the first pass still to be read.
+	HasUnreadChannels() bool
 	MarkReconciled()
 }
 
-// Retry backoff when the switch's channels cannot be read: 2 s, doubling to a
-// cap of 30 s, for as long as the link stays up.
+// Retry backoff when the switch's channels, or one of them, cannot be read: 2 s,
+// doubling to a cap of 30 s, for as long as the link stays up.
 const (
 	reconcileBackoffMin = 2 * time.Second
 	reconcileBackoffMax = 30 * time.Second
@@ -50,8 +52,9 @@ const (
 //
 // Only the first success after the process started is a cold start: it ends
 // orphaned bot calls past the session grace and schedules a second look for
-// younger or unknown-age bridges (a later reconnect only finishes any such
-// second look whose grace elapsed while the link was down).
+// younger or unknown-age bridges. A channel it listed and could not read keeps
+// the same retry running, with the gate open, until a later pass has read it or
+// found it gone; when the link drops first, the next connect is that pass.
 func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession func(uuid.UUID) bool,
 	isLinkUp func() bool, log *slog.Logger, backoffMin time.Duration,
 	clearEndedCalls func(context.Context)) func(context.Context) {
@@ -60,6 +63,7 @@ func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession fun
 		generation atomic.Int64
 		hasSucceed atomic.Bool
 	)
+	// attempt is one pass; it reports whether no other is needed.
 	attempt := func(ctx context.Context) bool {
 		live, err := adopter.AdoptLiveChannels(ctx)
 		if err != nil {
@@ -77,7 +81,7 @@ func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession fun
 			"orphanedBot", rep.OrphanedBot, "unrecoverable", rep.Unrecoverable, "left", rep.Left)
 		// Now that the queue calls of this switch are known.
 		adopter.HoldQueueCalls(ctx)
-		return true
+		return !recovery.HasUnreadChannels()
 	}
 
 	return func(ctx context.Context) {
