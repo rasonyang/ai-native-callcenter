@@ -51,10 +51,6 @@ import (
 )
 
 const (
-	// eventBuffer is how far the consumer may fall behind. The consumer is a
-	// per-call actor forwarding to a paced send queue, so it should never come
-	// close.
-	eventBuffer = 256
 	// firstAudioTimeout bounds the wait between a turn being announced and the
 	// first of it arriving; deltaStallTimeout bounds a gap in the middle of one.
 	firstAudioTimeout = 3 * time.Second
@@ -233,7 +229,7 @@ func newSession(profile provider.Profile, log *slog.Logger, opts ...provider.Opt
 		log:     log.With("provider", profile.Name, "model", model),
 		quota:   provider.NewQuota(profile.Name, requestIDHeader, options.Meter, profile.DialBudget()),
 
-		events:   make(chan provider.Event, eventBuffer),
+		events:   make(chan provider.Event, provider.EventBuffer),
 		ready:    make(chan struct{}),
 		stopping: make(chan struct{}),
 		closed:   make(chan struct{}),

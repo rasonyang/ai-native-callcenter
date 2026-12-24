@@ -65,14 +65,14 @@ const flowWithOneSilentEnding = `{
 // the same document publishes on qwen, whose engine takes a text cue.
 func TestThePublishRuleFollowsTheDeploymentsEngine(t *testing.T) {
 	for _, tc := range []struct {
-		provider  string
+		profile   provider.Profile
 		isRefused bool
 	}{
-		{provider.NameDoubao, true},
-		{provider.NameQwen, false},
-		{provider.NameGrok, false},
+		{provider.DoubaoProfile(), true},
+		{provider.QwenProfile(), false},
+		{provider.GrokProfile(), false},
 	} {
-		t.Run(tc.provider, func(t *testing.T) {
+		t.Run(tc.profile.Name, func(t *testing.T) {
 			ctx := context.Background()
 			st, err := store.Open(ctx, testdb.ScratchDSN(t, "pubrule"), 4)
 			if err != nil {
@@ -82,13 +82,9 @@ func TestThePublishRuleFollowsTheDeploymentsEngine(t *testing.T) {
 			if err := st.Migrate(ctx, nil, nil); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
-			profile, err := provider.ProfileFor(tc.provider, provider.Override{})
-			if err != nil {
-				t.Fatalf("profile: %v", err)
-			}
 			// What cmd/aicc/wiring.go's flowPublishRules derives for a
 			// deployment with the AI leg on.
-			if profile.RequiresTerminalAnnounce {
+			if tc.profile.RequiresTerminalAnnounce {
 				st.FlowPublishRules = []flow.Rule{flow.RequireTerminalAnnounce}
 			}
 			s := &Server{flows: st.Flows()}
@@ -110,12 +106,12 @@ func TestThePublishRuleFollowsTheDeploymentsEngine(t *testing.T) {
 
 			if !tc.isRefused {
 				if rec.Code != http.StatusOK {
-					t.Fatalf("publish on %s: status = %d, want 200: %s", tc.provider, rec.Code, rec.Body.String())
+					t.Fatalf("publish on %s: status = %d, want 200: %s", tc.profile.Name, rec.Code, rec.Body.String())
 				}
 				return
 			}
 			if rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("publish on %s: status = %d, want 422: %s", tc.provider, rec.Code, rec.Body.String())
+				t.Fatalf("publish on %s: status = %d, want 422: %s", tc.profile.Name, rec.Code, rec.Body.String())
 			}
 			var body struct {
 				Error struct {

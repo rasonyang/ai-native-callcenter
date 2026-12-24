@@ -81,7 +81,7 @@ func playE2EScript(t *testing.T, isHeard bool) (string, *guardLeads) {
 	t.Cleanup(server.Close)
 
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"})
 	if err != nil {
 		t.Fatal(err)

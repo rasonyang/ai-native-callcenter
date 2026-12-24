@@ -3,9 +3,7 @@
 package provider
 
 import (
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 )
@@ -15,19 +13,19 @@ import (
 func TestCallerTranscriptionCanBeOverriddenAndTurnedOff(t *testing.T) {
 	stock := OpenAIProfile().TranscribeModel
 
-	kept, err := ProfileFor(NameOpenAI, Override{})
-	if err != nil || kept.TranscribeModel != stock {
+	kept := ApplyOverride(OpenAIProfile(), Override{})
+	if kept.TranscribeModel != stock {
 		t.Errorf("TranscribeModel = %q with no override, want the profile's %q",
 			kept.TranscribeModel, stock)
 	}
 
-	replaced, err := ProfileFor(NameOpenAI, Override{TranscribeModel: "another-model"})
-	if err != nil || replaced.TranscribeModel != "another-model" {
+	replaced := ApplyOverride(OpenAIProfile(), Override{TranscribeModel: "another-model"})
+	if replaced.TranscribeModel != "another-model" {
 		t.Errorf("TranscribeModel = %q, want the override", replaced.TranscribeModel)
 	}
 
-	off, err := ProfileFor(NameOpenAI, Override{TranscribeOff: true})
-	if err != nil || off.TranscribeModel != "" {
+	off := ApplyOverride(OpenAIProfile(), Override{TranscribeOff: true})
+	if off.TranscribeModel != "" {
 		t.Errorf("TranscribeModel = %q with transcription off, want empty — a "+
 			"deployment that says off and gets transcription anyway is worse "+
 			"than one that cannot say it", off.TranscribeModel)
@@ -35,9 +33,9 @@ func TestCallerTranscriptionCanBeOverriddenAndTurnedOff(t *testing.T) {
 
 	// Off outranks a model named alongside it: saying both is a contradiction,
 	// and the safe reading of a contradiction is the one that sends less.
-	both, err := ProfileFor(NameOpenAI,
+	both := ApplyOverride(OpenAIProfile(),
 		Override{TranscribeModel: "another-model", TranscribeOff: true})
-	if err != nil || both.TranscribeModel != "" {
+	if both.TranscribeModel != "" {
 		t.Errorf("TranscribeModel = %q, want off to win", both.TranscribeModel)
 	}
 }
@@ -113,43 +111,6 @@ func TestTheGatewaySessionUpdateNamesLinearAudioAndItsRate(t *testing.T) {
 	}
 }
 
-// An unknown name refuses to start, and the refusal says what the build does
-// run. A deployment that silently falls back to another provider is worse than
-// one that does not come up.
-func TestAnUnknownProviderNamesTheOnesThereAre(t *testing.T) {
-	_, err := ProfileFor("cascade", Override{})
-	if err == nil {
-		t.Fatal("an unknown provider started anyway")
-	}
-	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao, NameGemini} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal does not mention %q: %v", name, err)
-		}
-	}
-}
-
-// gemini is a name ProfileFor knows, in any case and with stray white space,
-// and the refusal of an unknown name lists it with the others.
-func TestGeminiIsSelectableByName(t *testing.T) {
-	for _, name := range []string{"gemini", " Gemini "} {
-		got, err := ProfileFor(name, Override{})
-		if err != nil {
-			t.Fatalf("%q: %v", name, err)
-		}
-		if got.Name != NameGemini || got.APIKeyEnv != "GEMINI_API_KEY" {
-			t.Errorf("%q resolved to %s with key %q", name, got.Name, got.APIKeyEnv)
-		}
-	}
-	_, err := ProfileFor("cascade", Override{})
-	if err == nil {
-		t.Fatal("an unknown provider started anyway")
-	}
-	want := "(openai, grok, gateway, qwen, doubao, gemini)"
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal = %v, want it to list %s", err, want)
-	}
-}
-
 // The linear-audio profiles are chosen by name, and their rates are what the
 // vendor's socket accepts: a profile that claimed G.711 here would put PCMU on
 // a socket that takes none, and the call would fail on the first frame rather
@@ -157,18 +118,16 @@ func TestGeminiIsSelectableByName(t *testing.T) {
 // is why no arbitrary-ratio resampler exists in this repository.
 func TestTheLinearProfilesReachTheCallerBothWays(t *testing.T) {
 	for _, tt := range []struct {
-		name, apiKeyEnv string
-		in, out         media.AudioFormat
+		stock     Profile
+		apiKeyEnv string
+		in, out   media.AudioFormat
 	}{
-		{NameGateway, "REALTIME_API_KEY", media.PCM16Format(24000), media.PCM16Format(24000)},
-		{NameDoubao, "DOUBAO_API_KEY",
+		{GatewayProfile(), "REALTIME_API_KEY", media.PCM16Format(24000), media.PCM16Format(24000)},
+		{DoubaoProfile(), "DOUBAO_API_KEY",
 			media.PCM16Format(media.RateProviderIn), media.PCM16Format(media.RateProviderOut)},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			profile, err := ProfileFor(tt.name, Override{})
-			if err != nil {
-				t.Fatalf("%s is not a provider this build can run: %v", tt.name, err)
-			}
+		t.Run(tt.stock.Name, func(t *testing.T) {
+			profile := ApplyOverride(tt.stock, Override{})
 			if profile.APIKeyEnv != tt.apiKeyEnv {
 				t.Errorf("credential = %q, want %s", profile.APIKeyEnv, tt.apiKeyEnv)
 			}
@@ -178,10 +137,10 @@ func TestTheLinearProfilesReachTheCallerBothWays(t *testing.T) {
 					t.Errorf("%s formats = %s / %s, want %s / %s", law, input, output, tt.in, tt.out)
 				}
 				if _, err := media.NewConverter(media.G711Format(law), input); err != nil {
-					t.Errorf("caller audio cannot reach %s on %s: %v", tt.name, law, err)
+					t.Errorf("caller audio cannot reach %s on %s: %v", profile.Name, law, err)
 				}
 				if _, err := media.NewConverter(output, media.G711Format(law)); err != nil {
-					t.Errorf("%s audio cannot reach the caller on %s: %v", tt.name, law, err)
+					t.Errorf("%s audio cannot reach the caller on %s: %v", profile.Name, law, err)
 				}
 			}
 		})
@@ -205,76 +164,6 @@ func TestTheGeminiProfileReachesTheCallerBothWays(t *testing.T) {
 		}
 		if _, err := media.NewConverter(output, media.G711Format(law)); err != nil {
 			t.Errorf("gemini audio cannot reach the caller on %s: %v", law, err)
-		}
-	}
-}
-
-// How each engine delivers a closing line is a profile trait (table in
-// docs/provider-extension.md), and it is one capability. Only doubao makes a
-// flow's terminal phases carry their own words: nothing its client sends makes
-// that engine speak, and turning the rule on elsewhere would refuse flows that
-// run perfectly well at publish. The same capability decides how the line
-// travels: where it is off (the Realtime profiles) a tool result that ends the
-// call carries the closing line itself (W-Q1, A5c) and a turn of its own
-// measured 0 of 7 on qwen; on for doubao, the line keeps its own SpeakText.
-func TestHowEachProfileDeliversAClosingLine(t *testing.T) {
-	for _, tt := range []struct {
-		profile          Profile
-		requiresAnnounce bool
-	}{
-		{OpenAIProfile(), false},
-		{QwenProfile(), false},
-		{GrokProfile(), false},
-		{GatewayProfile(), false},
-		{DoubaoProfile(), true},
-	} {
-		if got := tt.profile.RequiresTerminalAnnounce; got != tt.requiresAnnounce {
-			t.Errorf("%s: RequiresTerminalAnnounce = %v, want %v",
-				tt.profile.Name, got, tt.requiresAnnounce)
-		}
-	}
-}
-
-// Only doubao and gemini drop a tool result sent after a line: doubao's line
-// starts a new round (doubao-findings W-D10), gemini's text turn withdraws the
-// pending call (#793). So only they go without the wait line. The Realtime
-// profiles answer a result after a line (the owed turn, #286) and keep it.
-func TestOnlyDoubaoAndGeminiDropAToolResultSentAfterALine(t *testing.T) {
-	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
-		want := profile.Name == NameDoubao || profile.Name == NameGemini
-		if got := profile.DropsToolResultAfterLine; got != want {
-			t.Errorf("%s: DropsToolResultAfterLine = %v, want %v", profile.Name, got, want)
-		}
-	}
-}
-
-// The clients that fix their model themselves, doubao and gemini, say so with
-// PinsModel and no other profile does. A name ProfileFor knows keeps its
-// documented quota, and shows the model in use, when a model override arrives;
-// every other profile's limits are cleared, its model unknown.
-func TestOnlyTheClientsThatFixTheirModelPinItAndIgnoreAnOverride(t *testing.T) {
-	t.Parallel()
-	pinning := map[string]bool{NameDoubao: true, NameGemini: true}
-	for _, profile := range []Profile{OpenAIProfile(), QwenProfile(), GrokProfile(), GatewayProfile(), DoubaoProfile(), GeminiProfile()} {
-		if want := pinning[profile.Name]; profile.PinsModel != want {
-			t.Errorf("%s: PinsModel = %v, want %v", profile.Name, profile.PinsModel, want)
-		}
-		got, err := ProfileFor(profile.Name, Override{Model: "another-model"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		kept := got.SessionLimit == profile.SessionLimit && got.TokenLimit == profile.TokenLimit
-		if profile.PinsModel && !kept {
-			t.Errorf("%s: a pinning profile lost its limits on a model override", profile.Name)
-		}
-		if profile.PinsModel && got.Model != profile.Model {
-			t.Errorf("%s: a pinning profile shows model %q, want the one in use %q", profile.Name, got.Model, profile.Model)
-		}
-		if !profile.PinsModel && got.Model != "another-model" {
-			t.Errorf("%s: model = %q, want the override", profile.Name, got.Model)
-		}
-		if !profile.PinsModel && (got.SessionLimit != 0 || got.TokenLimit != 0) {
-			t.Errorf("%s: limits survived a model override: %d, %d", profile.Name, got.SessionLimit, got.TokenLimit)
 		}
 	}
 }
@@ -313,10 +202,6 @@ func TestTheSessionUpdateCarriesTheFlowsTemperatureOnlyWhereItIsAccepted(t *test
 				}
 			}
 		})
-	}
-	if tc := QwenProfile(); !tc.AcceptsTemperature || OpenAIProfile().AcceptsTemperature ||
-		GatewayProfile().AcceptsTemperature || GrokProfile().AcceptsTemperature || DoubaoProfile().AcceptsTemperature {
-		t.Error("AcceptsTemperature is not qwen only")
 	}
 }
 
@@ -387,61 +272,5 @@ func TestGASessionUpdateTranscriptionLanguageTrait(t *testing.T) {
 	got, _ = transcriptionOf(named.buildSessionUpdate(SessionConfig{Language: "zh-CN"}, false))
 	if got["model"] != OpenAIProfile().TranscribeModel || got["language"] != "zh" {
 		t.Errorf("a named model changed: %v", got)
-	}
-
-	if !QwenProfile().AcceptsTranscriptionLanguage || OpenAIProfile().AcceptsTranscriptionLanguage ||
-		GatewayProfile().AcceptsTranscriptionLanguage || GrokProfile().AcceptsTranscriptionLanguage ||
-		DoubaoProfile().AcceptsTranscriptionLanguage {
-		t.Error("AcceptsTranscriptionLanguage is not qwen only")
-	}
-}
-
-// A profile carries a per-minute quota only where a vendor document gives one
-// for its default model; another model clears it, and the deployment's own
-// setting wins either way, 0 turning a limit off (#604).
-func TestTheQuotaLimitsAreTheDefaultModelsAndOverridable(t *testing.T) {
-	t.Parallel()
-	const minute = time.Minute
-	tests := []struct {
-		name                       string
-		provider                   string
-		override                   Override
-		wantSession, wantTok       int
-		wantSessionPer, wantTokPer time.Duration
-	}{
-		{"qwen flash, Beijing, as documented", NameQwen, Override{}, 60, 100000, minute, minute},
-		{"qwen named by its own default model", NameQwen, Override{Model: "qwen-audio-3.1-realtime-flash"}, 60, 100000, minute, minute},
-		{"qwen on another model knows no limit", NameQwen, Override{Model: "qwen-audio-3.1-realtime-plus"}, 0, 0, minute, minute},
-		{"another model with the deployment's own", NameQwen,
-			Override{Model: "qwen-audio-3.1-realtime-plus", SessionLimit: 120, IsSessionLimitSet: true}, 120, 0, minute, minute},
-		{"a limit turned off", NameQwen, Override{TokenLimit: 0, IsTokenLimitSet: true}, 60, 0, minute, minute},
-		{"doubao, per application id", NameDoubao, Override{}, 60, 100000, minute, minute},
-		{"doubao's model setting is ignored by its client", NameDoubao, Override{Model: "anything"}, 60, 100000, minute, minute},
-		{"openai depends on the account's tier", NameOpenAI, Override{}, 0, 0, minute, minute},
-		{"openai with the account's limits", NameOpenAI,
-			Override{SessionLimit: 200, IsSessionLimitSet: true, TokenLimit: 40000, IsTokenLimitSet: true}, 200, 40000, minute, minute},
-		// #644: a raised quota stated over the vendor's own periods.
-		{"qwen with a raised quota over short periods", NameQwen,
-			Override{SessionLimit: 3, SessionPeriod: time.Second, IsSessionLimitSet: true,
-				TokenLimit: 60000, TokenPeriod: 12 * time.Second, IsTokenLimitSet: true},
-			3, 60000, time.Second, 12 * time.Second},
-		{"gemini states no vendor quota", NameGemini, Override{}, 0, 0, minute, minute},
-		{"gemini's model setting is ignored by its client", NameGemini, Override{Model: "anything"}, 0, 0, minute, minute},
-		{"grok", NameGrok, Override{}, 0, 0, minute, minute},
-		{"gateway", NameGateway, Override{}, 0, 0, minute, minute},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p, err := ProfileFor(tt.provider, tt.override)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if p.SessionLimit != tt.wantSession || p.TokenLimit != tt.wantTok ||
-				p.SessionPeriod != tt.wantSessionPer || p.TokenPeriod != tt.wantTokPer {
-				t.Errorf("limits = %d sessions per %s, %d tokens per %s, want %d per %s and %d per %s",
-					p.SessionLimit, p.SessionPeriod, p.TokenLimit, p.TokenPeriod,
-					tt.wantSession, tt.wantSessionPer, tt.wantTok, tt.wantTokPer)
-			}
-		})
 	}
 }

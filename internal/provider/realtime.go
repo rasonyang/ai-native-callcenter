@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -18,8 +17,6 @@ import (
 	syncatomic "sync/atomic"
 	"time"
 	"unicode"
-
-	"github.com/gorilla/websocket"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
@@ -34,10 +31,10 @@ const (
 	// deltaStallTimeout bounds a gap in the middle of a response. Audio has
 	// already arrived, so the right answer is to finish with what there is.
 	deltaStallTimeout = 2 * time.Second
-	// eventBuffer is how far the consumer may fall behind. The consumer is a
-	// per-call actor forwarding to a paced send queue, so it should never come
-	// close.
-	eventBuffer = 256
+	// EventBuffer is the room in every client's event channel: how far the
+	// consumer may fall behind. The consumer is a per-call actor forwarding to
+	// a paced send queue, so it should never come close.
+	EventBuffer = 256
 	// responseCreatedTimeout bounds the wait between this client sending a
 	// response.create and the provider creating the response. An engine may
 	// drop a request without a word (grok-findings 5.2: no response.created,
@@ -455,7 +452,7 @@ func New(profile Profile, log *slog.Logger, opts ...Option) (*Realtime, error) {
 		profile: profile,
 		apiKey:  apiKey,
 		log:     log.With("provider", profile.Name, "model", profile.Model),
-		events:  make(chan Event, eventBuffer),
+		events:  make(chan Event, EventBuffer),
 		ready:   make(chan struct{}),
 		quota:   NewQuota(profile.Name, requestIDHeader, options.Meter, profile.DialBudget()),
 
@@ -1903,7 +1900,7 @@ func (r *Realtime) readLoop() {
 			// and wait for a stall in progress, before the last events and the
 			// close of the channel; mu is not held, onResponseStalled takes it.
 			r.dog.Stop()
-			if !isNormalClosure(err) {
+			if !wsconn.IsNormalClosure(err) {
 				r.emit(Event{
 					Type: EventTypeError, Err: err, IsFatal: true,
 					Text: "provider connection lost",
@@ -3454,9 +3451,4 @@ func (r *Realtime) emitLate(event Event) {
 		return
 	}
 	r.emit(event)
-}
-
-func isNormalClosure(err error) bool {
-	return errors.Is(err, net.ErrClosed) ||
-		websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
 }

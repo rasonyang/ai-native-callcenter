@@ -513,6 +513,10 @@ commit as the second client would have mixed a refactor into an addition.
 > third client. That client was removed on 2026-10-15 (issue #224), so the item
 > is open again.
 
+> **2026-12-24 — done (#795).** `voiceProviders` in `cmd/aicc/providers.go`
+> registers each name with its profile and its client, and
+> `provider.ProfileFor` is gone. A name without an entry has no default client.
+
 **W-D2 — `internal/provider/realtime.go` can lose the final `CLOSED`.** Found
 while building this client, in the existing one: `emit` selects on the events
 channel and on the session being done, so a `Close` racing the read loop's last

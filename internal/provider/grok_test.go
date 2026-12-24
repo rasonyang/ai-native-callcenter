@@ -294,10 +294,7 @@ func TestGrokTraitsWorkInBothValues(t *testing.T) {
 }
 
 func TestTheGrokProfileIsTheMeasuredOne(t *testing.T) {
-	profile, err := ProfileFor(" Grok ", Override{})
-	if err != nil {
-		t.Fatalf("grok is not a provider this build can run: %v", err)
-	}
+	profile := ApplyOverride(GrokProfile(), Override{})
 	if profile.Name != NameGrok || profile.Endpoint != "wss://api.x.ai/v1/realtime" ||
 		profile.Model != "grok-voice-3.0" || profile.APIKeyEnv != "XAI_API_KEY" ||
 		profile.Style != styleGA || !profile.AcceptsG711 || profile.Voice == "" {

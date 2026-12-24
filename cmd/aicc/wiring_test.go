@@ -223,33 +223,27 @@ func TestAnUnknownProviderNameIsAStartupFailure(t *testing.T) {
 // the right address speaking the wrong protocol, and the first real call would
 // be the first thing to notice.
 func TestTheProviderNameChoosesTheClient(t *testing.T) {
-	for _, keyEnv := range []string{
-		"OPENAI_API_KEY", "ALIYUN_API_KEY", "REALTIME_API_KEY", "DOUBAO_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY",
-	} {
-		t.Setenv(keyEnv, "not-a-real-key")
+	for _, entry := range voiceProviders {
+		t.Setenv(entry.profile().APIKeyEnv, "not-a-real-key")
 	}
 
-	for _, tc := range []struct {
-		profile provider.Profile
-		want    provider.VoiceSession
-	}{
-		{provider.DoubaoProfile(), (*doubao.Session)(nil)},
-		{provider.GeminiProfile(), (*gemini.Session)(nil)},
-		{provider.OpenAIProfile(), (*provider.Realtime)(nil)},
-		{provider.QwenProfile(), (*provider.Realtime)(nil)},
-		{provider.GrokProfile(), (*provider.Realtime)(nil)},
-		{provider.GatewayProfile(), (*provider.Realtime)(nil)},
-	} {
-		t.Run(tc.profile.Name, func(t *testing.T) {
-			session, err := voiceSessions(ratemeter.New(nil, ratemeter.Config{}))(tc.profile, nil)
-			if err != nil {
-				t.Fatalf("voiceSessions: %v", err)
-			}
-			if got, want := reflect.TypeOf(session), reflect.TypeOf(tc.want); got != want {
-				t.Errorf("%s is answered by %v, want %v", tc.profile.Name, got, want)
-			}
-		})
+	clients := map[string]provider.VoiceSession{
+		provider.NameDoubao:  (*doubao.Session)(nil),
+		provider.NameGemini:  (*gemini.Session)(nil),
+		provider.NameOpenAI:  (*provider.Realtime)(nil),
+		provider.NameQwen:    (*provider.Realtime)(nil),
+		provider.NameGrok:    (*provider.Realtime)(nil),
+		provider.NameGateway: (*provider.Realtime)(nil),
 	}
+	forEachRegistered(t, clients, func(t *testing.T, profile provider.Profile, client provider.VoiceSession) {
+		session, err := voiceSessions(ratemeter.New(nil, ratemeter.Config{}))(profile, nil)
+		if err != nil {
+			t.Fatalf("voiceSessions: %v", err)
+		}
+		if got, want := reflect.TypeOf(session), reflect.TypeOf(client); got != want {
+			t.Errorf("%s is answered by %v, want %v", profile.Name, got, want)
+		}
+	})
 }
 
 // The startup line and aicc doctor say each limit with its period and the
@@ -326,10 +320,10 @@ func TestEverySessionStartIsCountedOnceOnTheMeter(t *testing.T) {
 // has nothing to be told.
 func TestAMissingProviderKeyIsReportedByTheNameItsClientReads(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen, provider.NameGateway, provider.NameDoubao, provider.NameGemini} {
+	for _, name := range voiceProviders.names() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			profile, err := provider.ProfileFor(name, provider.Override{})
+			profile, err := voiceProviders.profile(name, provider.Override{})
 			if err != nil {
 				t.Fatal(err)
 			}

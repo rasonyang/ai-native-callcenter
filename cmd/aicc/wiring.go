@@ -28,8 +28,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
-	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
-	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -534,7 +532,7 @@ func voiceProfile(cfg config.Config) (provider.Profile, error) {
 	if transcribeOff {
 		transcribeModel = ""
 	}
-	return provider.ProfileFor(cfg.Provider, provider.Override{
+	return voiceProviders.profile(cfg.Provider, provider.Override{
 		Endpoint:        cfg.ProviderEndpoint,
 		Model:           cfg.ProviderModel,
 		TranscribeModel: transcribeModel,
@@ -671,20 +669,10 @@ func botUAS(cfg config.Config, slots *voice.BotSlots) voice.Config {
 }
 
 // voiceSessions is how this process opens one conversation with the provider
-// this deployment runs.
-//
-// Which client answers is decided here, in the composition root, because it
-// cannot be decided anywhere lower: the clients that are not the Realtime one
-// live in sub-packages of internal/provider, and a package cannot import one of
-// its own children. This is the only place where all of them are already in
-// scope. It is still just a SessionFactory — the orchestrator keeps its own
-// default for the tests that never name a provider, and a test that wants a
+// this deployment runs, with the client voiceProviders registers for the
+// profile's name. It is still just a SessionFactory: the orchestrator keeps its
+// own default for the tests that never name a provider, and a test that wants a
 // fake still swaps this one out.
-//
-// Every other name is a dialect of the Realtime protocol and reaches the one
-// client that speaks it, which is the rule this file has always followed; the
-// switch has a case per protocol, not per vendor, and it has one because one
-// other protocol is spoken here.
 //
 // Every session is counted here, before it dials, inbound and outbound alike,
 // on aicc_provider_sessions_started_total. The rate meter campaign admission
@@ -701,14 +689,7 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 	}
 	return func(profile provider.Profile, log *slog.Logger) (provider.VoiceSession, error) {
 		obs.RecordProviderSessionStarted(profile.Name)
-		switch profile.Name {
-		case provider.NameDoubao:
-			return doubao.New(profile, log, opts...)
-		case provider.NameGemini:
-			return gemini.New(profile, log, opts...)
-		default:
-			return provider.New(profile, log, opts...)
-		}
+		return voiceProviders.session(profile, log, opts...)
 	}
 }
 
@@ -739,7 +720,7 @@ func reportMissingProviderKey(log *slog.Logger, profile provider.Profile, getenv
 // Logger is deliberately not a parameter: the orchestrator fills it with its
 // own default, and passing it from here would mean this process could disagree
 // with every test that builds one. Sessions used to be left the same way, and
-// is not any more — see voiceSessions for why the choice of client belongs to
+// is not any more — see voiceProviders for why the choice of client belongs to
 // the composition root.
 // botSwitch is the switch as the bot uses it: the adapter, with the caller's
 // transfer taken through the coordinator, so the bot's handover and an agent's
