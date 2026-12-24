@@ -3,6 +3,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 )
@@ -55,4 +56,14 @@ func printCommands(w io.Writer) {
 	for _, c := range commands {
 		fmt.Fprintf(w, "  %-22s %s\n", c.name, c.summary)
 	}
+}
+
+// refuseStrayArgument refuses, by name, an argument that belongs to no flag.
+// Parsing stops at it, so every flag after it would be ignored. A command that
+// takes a password uses refuseArguments, which does not repeat the argument.
+func refuseStrayArgument(fs *flag.FlagSet) error {
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q that belongs to no flag", fs.Arg(0))
+	}
+	return nil
 }

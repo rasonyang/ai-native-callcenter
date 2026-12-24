@@ -930,7 +930,8 @@ A ticket's first `plan_status` is `PROCESSING` with an `eta`; every later one is
 - **Scenarios (the flow simulator).** `aicc flowsim` replays a scripted call against your flow on the real `flow.Engine` and `flow.Runtime`, with the flow's real HTTP tools served by the mock backend, and needs no database, switch or model:
 
   ```sh
-  aicc flowsim -flow my_flow.json -scenario my_flow.scenarios.json      # add -v for every step, -only "name" for one scenario
+  # add -v for every step, -only "name" for one scenario
+  aicc flowsim -flow my_flow.json -scenario my_flow.scenarios.json
   go test -race ./internal/flowsim/                                   # every seed flow against internal/seed/scenarios/
   ```
 

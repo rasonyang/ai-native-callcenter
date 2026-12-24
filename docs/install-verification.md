@@ -118,10 +118,10 @@ fs() { sudo docker compose exec -T freeswitch sh -c "fs_cli -H 127.0.0.1 -P 1802
 fs 'sofia status profile internal reg'
 ```
 
-`aicc doctor`, from `<dir>`:
+`aicc doctor`, from `<dir>` (A; B and C without `sudo`):
 
 ```sh
-sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # A; B and C without sudo
+sudo docker compose exec aicc aicc doctor --host-addrs <ip>
 ```
 
 The installer, from the release under test (the URL of a pre-release, since
@@ -278,10 +278,10 @@ container that runs again on every `up`.
 ### 9. The host's address changes
 
 Change the target's LAN address (a new DHCP reservation, or a new static
-address). Then, before any rerun:
+address). Then, before any rerun (A; B and C without `sudo`):
 
 ```sh
-sudo docker compose exec aicc aicc doctor --host-addrs <new-ip>   # A; B and C without sudo
+sudo docker compose exec aicc aicc doctor --host-addrs <new-ip>
 ```
 
 Pass, before: a `FAIL  external_ip  EXTERNAL_IP_NOT_ON_HOST` line and exit

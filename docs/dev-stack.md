@@ -146,7 +146,8 @@ second boot with `demo` changes nothing.
 ```sh
 make dev-up                                       # PostgreSQL 18 + SeaweedFS containers
 deploy/dev/restart.sh                             # build web/dist and /tmp/aicc, restart, wait until it serves
-/tmp/aicc flowsim -flow internal/seed/flows/x.json -scenario internal/seed/scenarios/x.json   # deterministic scenario replay on the real engine (docs/flow-authoring.md section 8); go test ./internal/flowsim runs every seed flow
+# deterministic scenario replay on the real engine (docs/flow-authoring.md section 8); go test ./internal/flowsim runs every seed flow
+/tmp/aicc flowsim -flow internal/seed/flows/x.json -scenario internal/seed/scenarios/x.json
 cd web && npm run dev                             # Vite on 5173
 cd web && npm run test:browser                    # layout tests in headless Chromium (make test-browser; once: npx playwright install chromium)
 ```
