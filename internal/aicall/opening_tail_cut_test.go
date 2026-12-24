@@ -3,6 +3,8 @@
 package aicall
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -297,6 +299,126 @@ func TestAnEnginesCutOfTheOpeningsOwnTurnIsDatedAsBefore(t *testing.T) {
 	r.speechThenCut("u1")
 	r.assertNoLead(t, r.agrees(t, "u1", tailWords))
 	r.assertLine(t, 1, "guard=A", "verdict=OPENING_UNHEARD")
+}
+
+// drainsAtTheGuardsRead has the last of the queue leave the leg just after the
+// guard's n-th read of it (from 1). Other readers do not count.
+func (r tailRig) drainsAtTheGuardsRead(n int) {
+	reads := 0
+	r.leg.mu.Lock()
+	defer r.leg.mu.Unlock()
+	r.leg.afterPending = func() {
+		if !isCalledFrom("refusesInterest") {
+			return
+		}
+		if reads++; reads == n {
+			r.leg.play(r.openingFrames)
+		}
+	}
+}
+
+// isCalledFrom reports whether a function whose name ends in name is on the
+// calling goroutine's stack.
+func isCalledFrom(name string) bool {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, name) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// The opening's last frame plays while the guard decides: whenever it does, the
+// opening is on its way or heard, and is not said again.
+func TestTheOpeningDrainingUnderTheGuardIsNotSaidAgain(t *testing.T) {
+	for n := 1; n <= 2; n++ {
+		t.Run(fmt.Sprintf("after read %d", n), func(t *testing.T) {
+			r := newTailRig(t, provider.Profile{})
+			r.telling(t, 1, false)
+			r.saysInsideTheGuard(t, "u1", "好的")
+			r.started()
+			r.drainsAtTheGuardsRead(n)
+			r.assertRefusedWithoutAReplay(t, r.calls(t, movesToALead)[0], 0, 0)
+			r.ended()
+			if got := r.leg.Pending(); got != 0 {
+				t.Errorf("%d frames still queued, want them gone under the guard", got)
+			}
+		})
+	}
+}
+
+// A cut in the final clause leaves the opening owed until the words are in, and
+// heard all the same: a second utterance begun before then is an answer to it.
+func TestAYesAfterACutInTheFinalClauseRuns(t *testing.T) {
+	// speaking has the response to u2 queue a second of speech.
+	speaking := func(t *testing.T, r tailRig) {
+		r.audio(50)
+		waitFor(t, "the reply to be queued", func() bool { return r.leg.Pending() >= 48 })
+		r.guardPasses()
+	}
+	for _, where := range []struct {
+		name   string
+		isTail bool
+	}{{"the rest behind a later turn", true}, {"the opening's own turn", false}} {
+		for _, tc := range []struct {
+			name   string
+			second func(t *testing.T, r tailRig)
+			// isGivenTheEarlierWord says the engine reported the second cut
+			// before naming its speech, so the cut is taken for the first
+			// word's: the call is refused as an acknowledgement's, as for any
+			// two words in that order.
+			isGivenTheEarlierWord bool
+		}{
+			{"the reply to the first has said nothing", func(t *testing.T, r tailRig) {
+				r.callerSpoke("u3")
+				r.ended()
+			}, false},
+			{"the session cuts the reply to the first", func(t *testing.T, r tailRig) {
+				speaking(t, r)
+				r.callerSpoke("u3")
+			}, false},
+			{"the engine cuts the reply to the first", func(t *testing.T, r tailRig) {
+				speaking(t, r)
+				r.speechThenCut("u3")
+			}, false},
+			{"the engine reports that cut first", func(t *testing.T, r tailRig) {
+				speaking(t, r)
+				r.cutThenSpeech("u3")
+			}, true},
+		} {
+			t.Run(where.name+", "+tc.name, func(t *testing.T) {
+				r := newTailRig(t, provider.Profile{})
+				r.telling(t, 1, false)
+				if where.isTail {
+					r.probe(t)
+				}
+				r.leg.play(r.leg.Pending() - 90)
+				if where.isTail {
+					r.replies(t)
+					r.ended()
+				}
+				r.guardPasses()
+				r.callerSpoke("u2")
+				waitFor(t, "the first word to cut", func() bool { return r.leg.Pending() == 0 })
+				r.started()
+				tc.second(t, r)
+				r.final("u2", "嗯")
+				out := r.agrees(t, "u3", "可以，办吧。")
+				if tc.isGivenTheEarlierWord {
+					r.assertRefused(t, out, "只是应了一声")
+				} else {
+					r.assertAgreed(t, out)
+				}
+				r.probe(t)
+				r.assertReplays(t, 0)
+			})
+		}
+	}
 }
 
 // Words in the tail's final clause, or after the tail has drained, have heard

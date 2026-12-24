@@ -41,6 +41,9 @@ type fakeLeg struct {
 	// fake drains instantly, so it is zero unless a test says otherwise.
 	pendingFrames int
 	clearedCalls  int
+	// afterPending, when set, is called after each read of Pending, so a test
+	// can have audio leave between two reads.
+	afterPending func()
 	// isManual makes the leg a real queue (manualQueue): Send queues, play
 	// takes frames out as the wire would, ClearTx drops what is left.
 	isManual    bool
@@ -127,11 +130,15 @@ func (l *fakeLeg) ClearTx() int {
 
 func (l *fakeLeg) Pending() int {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	n, after := l.pendingFrames, l.afterPending
 	if l.isManual {
-		return l.manualQueue
+		n = l.manualQueue
 	}
-	return l.pendingFrames
+	l.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return n
 }
 
 // manual makes the leg a queue that only play drains, so a test decides how

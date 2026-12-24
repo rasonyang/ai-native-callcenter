@@ -22,12 +22,12 @@ import (
 //
 //   - A, the timing. If the caller words it answers began before the caller
 //     had heard the opening to its final clause (the opening line, its
-//     replay, or while a cut opening is owed; caller_turns.go), it is refused
-//     as a conversation, whatever the words were: a callee cannot agree to an
-//     offer they have not heard. That holds in whichever response the call
-//     comes, the reply to the cut, the replay's own or a later one with no new
-//     words: the cut refusals see only the first, and a cut judged as words
-//     not even that. The opening is said again on #610's budget,
+//     replay, or while a cut opening is owed and unheard; caller_turns.go),
+//     it is refused as a conversation, whatever the words were: a callee
+//     cannot agree to an offer they have not heard. That holds in whichever
+//     response the call comes, the reply to the cut, the replay's own or a
+//     later one with no new words: the cut refusals see only the first, and a
+//     cut judged as words not even that. The opening is said again on #610's budget,
 //     once per call (Session.SayOpeningAgain); once that is spent, the tool is
 //     refused and nothing is said again. Nor is it while the opening or a
 //     replay is still on its way to the caller (Session.isOpeningOnItsWay, as
@@ -265,8 +265,9 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		case verdict == interestOpeningUnheard:
 			isRefused = true
 			// A replay flushes the queue: none over a telling still on its way,
-			// and none of an opening since heard (#1024).
-			isSaidAgain = !isOpeningHeard && !session.isOpeningOnItsWay() &&
+			// and none of an opening since heard (#1024). Asked in this order:
+			// a tail that drains between the two is heard by the second.
+			isSaidAgain = !session.isOpeningOnItsWay() && !session.isOpeningHeard() &&
 				o.canSayOpeningAgain(session, runtime, actions)
 		case verdict == interestDeclined:
 			isRefused = true

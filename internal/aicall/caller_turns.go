@@ -120,6 +120,14 @@ func (c *callerTurns) markOpeningHeard() {
 	c.mu.Unlock()
 }
 
+// hasHeardOpening is callerTurns.isOpeningHeard as recorded so far. It takes
+// only mu, a leaf, so it may be called with bc.mu held.
+func (c *callerTurns) hasHeardOpening() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.isOpeningHeard
+}
+
 // isOpeningHeard reports whether the caller has heard the opening, or its
 // replay, to its final clause at least once (callerTurns.isOpeningHeard).
 // A call with no opening line never has. An opening whose audio has all left
@@ -207,7 +215,9 @@ func (s *Session) noteCallerStarted(itemID string) {
 // after the greeting, and words there have heard none of the offer. On an
 // engine that cuts by itself, speech while a cut opening is owed
 // (bc.isOpeningOwed: it was cut before it played in full and nothing has
-// answered it since) begins over it too, as any cut then is judged over it.
+// answered it since) and not yet heard to its final clause begins over it too:
+// a cut in that clause leaves it owed until the words are in, and heard all the
+// same.
 // The cut itself dates the same utterance by the same clause
 // (noteOpeningCut), so both of rule A's inputs agree. Speech that starts in the
 // final clause finds the opening heard to it, and the call records so
@@ -239,6 +249,10 @@ func (s *Session) isOverUnheardOpening() bool {
 	if s.isHolding() {
 		return false
 	}
+	// Owed or not, an opening since heard is not spoken over unheard.
+	if s.isOpeningHeard() {
+		return false
+	}
 	s.bc.mu.Lock()
 	defer s.bc.mu.Unlock()
 	return s.bc.isOpeningOwed
@@ -254,6 +268,11 @@ func (s *Session) isOverUnheardOpening() bool {
 // that. A cut there of the opening's rest behind a later turn, reported before
 // its speech, marks the next speech start as having heard it (isCutHeard).
 func (s *Session) noteOpeningCut(cut *openCut) {
+	// Another turn cut while the opening is owed, the opening since heard:
+	// nothing was spoken over unheard.
+	if !cut.isOpeningLine && s.ct.hasHeardOpening() {
+		return
+	}
 	_, isHeard := s.openingHeardToItsEnd(cut)
 	if isHeard && cut.words != openingWordsOther {
 		s.ct.markOpeningHeard()

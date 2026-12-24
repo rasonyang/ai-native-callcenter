@@ -196,7 +196,8 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    caller's speech and a cut are dated against that rest, and a flush that takes
    any of it is a cut of the opening: owed, judged on its words and said again
    as here, or heard if it fell in the final clause (#1024, design 02 section
-   6). On a flow that declares
+   6). On openai a greeting over that rest is taken as words and flushes it,
+   and nothing says it again for the cut (#1038). On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished
@@ -346,7 +347,9 @@ opening once more, as a greeting does:
   cut. The closing line keeps its final sentence (#465).
   An opening with no separator is one clause, so an acknowledgement anywhere
   in it owes the replay; a cut of an opening still being generated, or of
-  another turn while it is owed, is never dated. The exception is for
+  another turn while it is owed, is never dated; once the opening has been
+  heard to its final clause, such a cut of another turn owes no replay for an
+  acknowledgement and marks no words as unheard (#1024). The exception is for
   acknowledgements only: a greeting or words not known over the final clause
   are replayed as above.
 - Once the opening has been said again, or while an ending is armed, an

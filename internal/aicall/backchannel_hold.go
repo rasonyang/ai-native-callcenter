@@ -818,10 +818,11 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, isAckCut b
 	// An acknowledgement over the opening is no answer to an offer the callee
 	// has not heard either (#610), unless it fell in the opening's final
 	// clause (#598): then the callee heard all of it but the end, and it is the
-	// acknowledgement it always was.
+	// acknowledgement it always was. So it is over another turn while the
+	// opening is owed, once the opening has been heard.
 	var finalClause time.Duration
 	isHeardToEnd := false
-	if isAck && cut.isOpening && isReplayable {
+	if isAck && cut.isOpening && isReplayable && (cut.isOpeningLine || !s.ct.hasHeardOpening()) {
 		finalClause, isHeardToEnd = s.openingHeardToItsEnd(cut)
 		cut.isOpeningUnheard = !isHeardToEnd
 	}
