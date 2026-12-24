@@ -5,6 +5,138 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.9.11 - 2026-12-24
+
+### Upgrade notes
+
+- An integration that signs agents out: `POST /agent/logout` and
+  `POST /auth/logout` now answer `409 AGENT_ON_CALL` while the agent is on a
+  call, and nothing changes. Try again when the call has ended, or sign the agent
+  out with `POST /agents/{agentId}/force-logout`, which is not refused (#1006).
+- A script or service unit that starts the server with a word or a flag after
+  `aicc` started it anyway until now, and is refused from this release: start it
+  with `aicc` alone (#1033). A script that passes `aicc` commands an argument
+  belonging to no flag is refused too (#1033, #1037).
+- Settings: none added, none removed, and no default changed.
+- Two migrations, 00059 and 00060, run at startup. They add columns to the
+  agents' states and the call records and rewrite no row. A call from before the
+  upgrade reads `recordingState` `STORED` or `NONE`.
+- Upgrade both images together, as always. Nothing that goes into the switch
+  image changed since v0.9.10 (FreeSWITCH v1.11.5), so a native switch needs
+  nothing copied in.
+
+### Added
+
+- A CDR says whether its recording is still on its way: `recordingState` is
+  `NONE`, `PENDING`, `STORED` or `FAILED` (not stored within 10 minutes of the
+  call's end; a call that is still up never reads it, and it can still become
+  `STORED`). A deployment with no recording storage reads `NONE`. CDR webhook
+  deliveries carry the field too, normally `PENDING` for a recorded call.
+  `hasRecording` now counts every stored recording, including one whose CDR was
+  never flagged. `deploy/carrier.md` shows how to place a first test call with
+  the API alone (#538).
+- With `AICC_INSTANCE_ID` set, every switch connect compares it with the
+  `cc-instance-id` the switch is configured with
+  (`FS_CALLCENTER_INSTANCE_ID` on the switch image; unset is `single_box`)
+  and logs an error with both values when they differ, or a warning when the
+  switch's value cannot be read. It only reports: the server keeps running
+  (#1003).
+- `aicc useradd` and `aicc passwd` accept `-password-stdin`, which reads the
+  password from standard input, so it need not be on the command line. The
+  installation guides and the installer's closing text show this form (#1033).
+
+### Fixed
+
+- On a call-centre database shared by several switches, an agent talking on one
+  of them is no longer left open to a second queue call after another loads
+  mod_callcenter (its start, or `reload mod_callcenter`): each instance puts the
+  agents in a queue call on its own switch back to `In a queue call` shortly
+  afterwards, and logs each repair. The FreeSWITCH documents now describe the
+  reset and how to release an agent whose switch died (#980).
+- AI calls: a tool call that the provider finished after its response had been
+  given up, or whose response was replaced before it ended, was never answered
+  when it was one of the opening's own calls. It is now answered once: refused
+  when the caller had heard nothing of the opening, or when its response was
+  replaced, in which case the model is not told that the caller heard nothing.
+  A held answer to any other such late call is sent at once instead of waiting
+  for a later turn to end, and the reply to its result is no longer counted as
+  a claim nothing backs. A refused hangup of an answer the caller cut no longer
+  says they heard it (#998).
+- An agent can no longer sign out during a call. `POST /agent/logout` and
+  `POST /auth/logout` answer `409 AGENT_ON_CALL` and change nothing, on
+  whichever instance the request arrives, and both "Sign out" items are disabled
+  with the reason. A supervisor's force sign-out, a suspension and a password
+  reset still work. Migration 00059 adds `agent_states.on_call_instance_id`.
+  A call whose hangup event was lost no longer keeps the agent on it: reloading
+  `/agent` ends the legs the switch no longer has (#1006).
+- On an AI call, an opening that played nothing and was said again no longer
+  uses up the replay kept for a cut: when the callee speaks over that second
+  telling (a greeting, for one), the opening is said once more, under the same
+  conditions as any replay (#1016).
+- A leg that had already hung up is no longer ended a second time when the
+  switch link reconnects, or when its hangup arrives after the platform had
+  ended it itself. The agent stays ready or on their next call instead of being
+  put back into after-call work, and the leg keeps the cause and billing of its
+  first ending (#1017).
+- AI calls: a word said in the first moments of the opening, which the
+  barge-in guard ignores, no longer makes the bot cut its own opening and
+  start it over when the engine answers that word with a tool call that records
+  interest. The call is still refused, the opening plays on, and the replay
+  kept for a cut is not spent (#1024).
+- AI calls: while the rest of the opening is still playing behind a later
+  answer, what the callee says over it is judged as said over the opening: no
+  interest is recorded on words that came before its last clause, and on the
+  engines that cut speech by themselves the opening is said again when those
+  words cut it (on openai not yet: #1038) (#1024).
+- AI calls: once the callee has heard the opening to its last clause, a yes
+  said right after a one-word answer that cut its end is no longer refused as
+  said before the opening was heard (#1024).
+- `Store.MigrationStatus` now looks for `goose_db_version` across the full
+  PostgreSQL `search_path` instead of only the first schema, and passes the same
+  store to its goose provider. On databases where another schema precedes the
+  one holding `goose_db_version` (such as a role-named schema or a custom
+  `search_path`), startup schema checks, `aicc doctor` and `/readyz` now report
+  the real schema version and create no extra version table (#1025).
+- Recovery after a cold start now schedules a second look once the bot session
+  grace has passed for bot calls whose bridge was too young to judge on the
+  first pass or whose bridge age could not be read. A call that still has no
+  in-process session and whose caller is still bridged to that bot leg is
+  abandoned and ended with `RECOVERY_ON_TIMER_EXPIRE` (customer leg first, then
+  bot leg), retrying on a timer and on reconnect if the switch check or hangup
+  could not be completed, while a caller who has moved on or whose session
+  opened during the grace is left alone. A dead session already marked
+  `aicc_bot_started` at the cold pass has its CDR handed over immediately so a
+  hangup before the second look still writes its row (#1029).
+- `aicc` refuses a subcommand it does not know, a flag or an empty string
+  included: it names it, lists the subcommands and exits non-zero, before it
+  loads the configuration or opens the database. It started the server before.
+  `aicc help`, `-h` and `--help` print the list (#1033).
+- `aicc useradd` and `aicc passwd` refuse an argument that belongs to no flag.
+  They ignored it and every flag after it, so `useradd` could create an
+  administrator although `-role AGENT` was given (#1033).
+- `aicc transcribe-recordings`, `doctor`, `flowadd` and `flowsim` refuse an
+  argument that belongs to no flag and name it, before they load the
+  configuration or read a file. They ignored it and every flag after it, so
+  `transcribe-recordings -run false -limit 1` sent up to 10 recordings to the
+  paid transcription service. A comment pasted after one of these commands is
+  refused too, where the shell passes it on as arguments; the documented
+  commands no longer carry one (#1037).
+
+### Docs and CI
+
+- A test on a real switch's `uuid_dump` holds that an answered leg read back
+  after a restart keeps its ring start, and so its `ringSec`, when its hangup
+  is lost later (#591).
+- `deploy/dev/restart.sh` no longer starts two instances in the same second: it
+  waits for the old process to exit before the first start, starts another only
+  when the one before has exited, and stops only processes that run
+  `/tmp/aicc` (#790).
+- A flaky test of the merged claim cue waits for the log line that names the
+  cue's trigger (#1018).
+- Tests that migrate two databases at once in one process are no longer a data
+  race: the server's migration keeps no setting in goose's package variables
+  (#1019).
+
 ## v0.9.10 - 2026-12-23
 
 ### Security
