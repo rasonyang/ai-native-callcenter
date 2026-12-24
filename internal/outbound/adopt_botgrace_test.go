@@ -819,3 +819,39 @@ func TestReconnectSettleRechecksBridgeBeforeKilling(t *testing.T) {
 		})
 	}
 }
+
+// Deterministic test holding heldBotCall.inFlight: a reconnect landing while
+// the second look is in the middle of its first kill must not send a second
+// pair of kills.
+func TestReconnectDuringInFlightSecondLookDoesNotDoubleKill(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		t.Run(dir.name, func(t *testing.T) {
+			age := bothHeldAges[0]
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, age, true)
+
+			rig.reconcile(t)
+			rig.sw.isStubborn = true
+			var nested atomic.Bool
+			rig.sw.setOnAPI(func(cmd string) (string, error, bool) {
+				if strings.HasPrefix(cmd, "uuid_kill "+cust) && nested.CompareAndSwap(false, true) {
+					rig.reconcile(t)
+				}
+				return "", nil, false
+			})
+
+			rig.clock.advance(age.wantGrace)
+			rig.timers.fire(t)
+
+			kills := rig.sw.killList()
+			wantKills := []string{cust + " " + ReconcileCause, bot + " " + ReconcileCause}
+			if len(kills) != 2 || kills[0] != wantKills[0] || kills[1] != wantKills[1] {
+				t.Fatalf("kills = %v, want customer then bot once: %v", kills, wantKills)
+			}
+
+			end := rig.clock.now()
+			rig.hangup(t, cust, ReconcileCause, end)
+			rig.hangup(t, bot, ReconcileCause, end.Add(10*time.Millisecond))
+			waitCDRs(t, book, 1)
+		})
+	}
+}

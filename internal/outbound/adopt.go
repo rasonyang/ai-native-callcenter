@@ -188,7 +188,6 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 	s.rebuildLines(live)
 
 	var rep RecoveryReport
-	var tried map[string]bool
 	for _, ch := range live {
 		if ctx.Err() != nil {
 			return rep
@@ -201,10 +200,6 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		// A customer leg on a bot with nobody behind it.
 		if ch.PeerChannelID != "" && ch.PeerIsBotLeg {
 			if !isColdStart {
-				if tried == nil {
-					tried = map[string]bool{}
-				}
-				tried[ch.ChannelID] = true
 				if !s.settleHeldBot(ch, hasBot, &rep) {
 					rep.Left++
 				}
@@ -237,13 +232,6 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 			continue
 		}
 		if ch.PeerChannelID != "" {
-			// Mutually bridged to a non-bot leg (e.g. an agent): positive
-			// evidence the caller has left the bot leg. When PeerChannelID is
-			// empty, the bot leg's dump may simply have failed on this pass,
-			// so a held call is kept for its second look.
-			if !isColdStart {
-				s.dropHeldBotByChannel(ch.ChannelID)
-			}
 			rep.Left++ // bridged to a person or another leg of ours
 			continue
 		}
@@ -259,9 +247,6 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 			continue
 		}
 		rep.Left++
-	}
-	if !isColdStart {
-		s.checkDueHeldBots(tried)
 	}
 	return rep
 }
@@ -279,16 +264,6 @@ type heldBotCall struct {
 	isDue    bool
 	inFlight bool
 	timer    stopper
-}
-
-// bridgeChecker is implemented by *telephony.Adapter and checks whether two
-// channels currently exist and are mutually bridged to each other.
-type bridgeChecker interface {
-	AreBridged(channelID, peerChannelID string) (bool, error)
-}
-
-func (s *Service) isStillOnBotLeg(customerLeg, botLeg string) (bool, error) {
-	return s.sw.(bridgeChecker).AreBridged(customerLeg, botLeg)
 }
 
 // holdBotCall schedules the second look for a bot call held at the cold pass.
@@ -347,7 +322,7 @@ func (s *Service) settleDueHeldBot(h *heldBotCall, hasBot func(uuid.UUID) bool) 
 		s.finishHeldBot(h)
 		return false
 	}
-	stillOnBot, err := s.isStillOnBotLeg(h.customerLeg, h.botLeg)
+	stillOnBot, err := s.sw.AreBridged(h.customerLeg, h.botLeg)
 	if err != nil {
 		s.log.Warn("recovery: could not check held bot call; will retry",
 			"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg, "error", err)
@@ -363,12 +338,6 @@ func (s *Service) settleDueHeldBot(h *heldBotCall, hasBot func(uuid.UUID) bool) 
 		s.finishHeldBot(h)
 		return false
 	}
-	s.mu.Lock()
-	stillHeld := s.heldBots[h.customerLeg] == h
-	s.mu.Unlock()
-	if !stillHeld {
-		return false
-	}
 	if s.endHeldBot(h) {
 		s.finishHeldBot(h)
 		return true
@@ -377,59 +346,22 @@ func (s *Service) settleDueHeldBot(h *heldBotCall, hasBot func(uuid.UUID) bool) 
 	return false
 }
 
-// settleHeldBot resolves a held bot call on a reconnect when its customer leg
-// is still mutually bridged to a bot leg. It reports whether the call was
-// ended here.
+// settleHeldBot resolves a held bot call on a reconnect once its grace has
+// passed. It reports whether the call was ended here.
 func (s *Service) settleHeldBot(ch telephony.LiveChannel, hasBot func(uuid.UUID) bool, rep *RecoveryReport) bool {
 	s.mu.Lock()
 	h := s.heldBots[ch.ChannelID]
-	if h == nil {
+	if h == nil || (!h.isDue && s.now().Before(h.dueAt)) {
 		s.mu.Unlock()
 		return false
 	}
-	if ch.PeerChannelID != h.botLeg {
-		// Mutually bridged to a different bot leg: caller left the old one.
-		delete(s.heldBots, h.customerLeg)
-		h.inFlight = false
-		if h.timer != nil {
-			h.timer.Stop()
-		}
-		s.mu.Unlock()
-		return false
-	}
-	isDue := h.isDue || !s.now().Before(h.dueAt)
 	s.mu.Unlock()
 
-	if !isDue {
-		if hasBot(h.callID) {
-			s.finishHeldBot(h)
-		}
-		return false
-	}
 	if s.settleDueHeldBot(h, hasBot) {
 		rep.OrphanedBot++
 		return true
 	}
 	return false
-}
-
-// checkDueHeldBots finishes any due second look whose customer leg was absent
-// from a reconnect listing (ended while the link was down, or cut off) or had
-// an unreadable peer dump, skipping any channel settleHeldBot already tried on
-// this pass.
-func (s *Service) checkDueHeldBots(skip map[string]bool) {
-	s.mu.Lock()
-	var due []*heldBotCall
-	now := s.now()
-	for _, h := range s.heldBots {
-		if !skip[h.customerLeg] && !h.inFlight && (h.isDue || !now.Before(h.dueAt)) {
-			due = append(due, h)
-		}
-	}
-	s.mu.Unlock()
-	for _, h := range due {
-		s.checkHeldBot(h)
-	}
 }
 
 func (s *Service) finishHeldBot(h *heldBotCall) {
@@ -458,26 +390,15 @@ func (s *Service) retryHeldBot(h *heldBotCall) {
 	h.timer = s.afterFunc(botSessionGrace, func() { s.checkHeldBot(h) })
 }
 
-func (s *Service) dropHeldBotByChannel(channelID string) {
-	s.mu.Lock()
-	h := s.heldBots[channelID]
-	if h != nil {
-		delete(s.heldBots, channelID)
-		h.inFlight = false
-		if h.timer != nil {
-			h.timer.Stop()
-		}
-	}
-	s.mu.Unlock()
-}
-
 // endHeldBot abandons and hangs up a held bot call, customer leg first. It
 // sends Hangup directly rather than through EndLeg/reap: an unconfirmed kill
-// (esl.ErrTimeout) or unsent kill (esl.ErrDown) returns false so the caller's
-// leg is never left behind while the bot leg is killed alone, no blind
-// ChannelExists follow-up can later hang up a caller who moved on, and the
-// held-bot retry loop keeps watching until the legs are gone or both kills are
-// confirmed.
+// (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the customer leg returns
+// false before touching the bot leg, so the bot leg is never killed alone, no
+// blind ChannelExists follow-up can later hang up a caller who moved on, and
+// the retry loop keeps watching while the bridge remains. Once the customer's
+// kill is confirmed, a later retry after a lost bot-leg kill sees the customer
+// leg gone via AreBridged and drops the hold (ending the customer leg tears
+// down its bridge on the switch).
 func (s *Service) endHeldBot(h *heldBotCall) bool {
 	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
 		"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg)

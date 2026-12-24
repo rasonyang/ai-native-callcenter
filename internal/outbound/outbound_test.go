@@ -159,6 +159,8 @@ func (f *fakeSwitch) ChannelExists(channelID string) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeSwitch) AreBridged(string, string) (bool, error) { return false, nil }
+
 type recorded struct{ channelID, key string }
 
 func (f *fakeSwitch) StartCallRecording(channelID, key string) error {

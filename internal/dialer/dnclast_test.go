@@ -39,6 +39,7 @@ func (s *recordingSwitch) TransferToExtension(string, string, string) error { re
 func (s *recordingSwitch) Hangup(string, string) error                      { return nil }
 func (s *recordingSwitch) SetVariable(string, string, string) error         { return nil }
 func (s *recordingSwitch) ChannelExists(string) (bool, error)               { return true, nil }
+func (s *recordingSwitch) AreBridged(string, string) (bool, error)          { return false, nil }
 func (s *recordingSwitch) StartCallRecording(string, string) error          { return nil }
 func (s *recordingSwitch) Endpoint(ext string) string                       { return "user/" + ext }
 
