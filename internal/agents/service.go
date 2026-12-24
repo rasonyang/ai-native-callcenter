@@ -36,8 +36,8 @@ type Store interface {
 	AgentSignedInAt(ctx context.Context, extensionNumber string) (agentID uuid.UUID, ok bool, err error)
 	AgentNamed(ctx context.Context, callcenterName string) (agentID uuid.UUID, ok bool, err error)
 	SignedInAgents(ctx context.Context) ([]uuid.UUID, error)
-	// SaveCall stores that the instance carries the agent's call; ClearCall
-	// forgets it where it is still stored as that instance's, and
+	// SaveCall stores that the instance carries a call of the agent's, beside
+	// the other instances that do; ClearCall forgets that instance's alone, and
 	// ClearCallsExcept forgets all of an instance's but the agents' in onCall.
 	SaveCall(ctx context.Context, agentID uuid.UUID, instanceID string) error
 	ClearCall(ctx context.Context, agentID uuid.UUID, instanceID string) error
@@ -416,13 +416,13 @@ func (s *Service) Logout(ctx context.Context, agentID uuid.UUID) (Presence, erro
 }
 
 // SignOut is an agent signing themselves out, which is refused with ErrOnCall
-// while they are on a call, whichever instance carries it. An agent already
+// while they are on a call, whichever instances carry one. An agent already
 // signed out is told that, with a leg still up or not.
 func (s *Service) SignOut(ctx context.Context, agentID uuid.UUID) (Presence, error) {
 	p, err := s.change(ctx, agentID, func(p *Presence) error {
 		// What this instance stored about itself is left to its memory, which
 		// knows better.
-		isElsewhere := p.OnCallInstanceID != "" && p.OnCallInstanceID != s.InstanceID
+		isElsewhere := slices.ContainsFunc(p.OnCallInstanceIDs, func(id string) bool { return id != s.InstanceID })
 		if !p.IsLoggedOut() && (isElsewhere || s.isOnCallHere(agentID)) {
 			return ErrOnCall
 		}
@@ -701,8 +701,8 @@ func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool,
 	s.publish(ctx, events.TypeAgentAvailability, profile, p)
 }
 
-// storeCall stores, for the other instances, that this one carries the agent's
-// call or no longer does. A write that fails is logged and the event goes on.
+// storeCall stores, for the other instances, that this one carries a call of the
+// agent's or no longer does. A write that fails is logged and the event goes on.
 func (s *Service) storeCall(ctx context.Context, agentID uuid.UUID, onCall bool) {
 	if s.InstanceID == "" {
 		return

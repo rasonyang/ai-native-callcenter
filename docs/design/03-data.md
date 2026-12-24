@@ -40,8 +40,9 @@ agent_states(agent_id pk fk, state varchar check in ('LOGGED_OUT','NOT_READY','R
              extension_number text null, entered_at timestamptz,
              wrap_up_call_id uuid null,    -- the wrap-up under way
              last_wrap_up_call_id uuid null,   -- the last one begun, kept until sign-out so a late filing lands on its call (00058)
-             on_call_instance_id text null)    -- the AICC_INSTANCE_ID carrying the agent's call, which refuses their sign-out
-                                               -- elsewhere; cleared with the leg, by a sign-out and by that instance's reconcile (00059)
+             on_call_instance_ids text[] default '{}')   -- every AICC_INSTANCE_ID carrying a call of the agent's, each refusing their
+                                               -- sign-out elsewhere; an instance adds and removes only itself (with the leg, by its
+                                               -- reconcile), and a sign-out empties it (00061)
                                            -- THE row, written in-request under its lock; entered_at is what the cockpit counts up from
 extension_devices(extension_number text pk, is_registered bool, is_in_service bool,
                   updated_at timestamptz)  -- what a switch last said of a phone (00058); no row = nothing heard.

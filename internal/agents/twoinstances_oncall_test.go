@@ -35,12 +35,13 @@ func onCallFloor(t *testing.T) (*floor, uuid.UUID) {
 	return f, id
 }
 
-// storedCall is the instance stored as carrying the agent's call, or empty.
+// storedCall names the instances stored as carrying a call of the agent's, in
+// order and separated by commas, or is empty.
 func (f *floor) storedCall(t *testing.T, id uuid.UUID) string {
 	t.Helper()
 	var stored string
 	if err := f.db.QueryRow(context.Background(),
-		`SELECT COALESCE(on_call_instance_id, '') FROM agent_states WHERE agent_id = $1`, id).Scan(&stored); err != nil {
+		`SELECT array_to_string(ARRAY(SELECT unnest(on_call_instance_ids) ORDER BY 1), ',') FROM agent_states WHERE agent_id = $1`, id).Scan(&stored); err != nil {
 		t.Fatalf("read the stored call: %v", err)
 	}
 	return stored
@@ -369,4 +370,270 @@ func TestACallThatBeginsDuringAReconcileIsKept(t *testing.T) {
 	if got := f.storedCall(t, id); got != "two" {
 		t.Errorf("stored call = %q, want instance two's", got)
 	}
+}
+
+// busyPhone is Wei talking to a customer on one instance while Maria's call to
+// 1001, through the other's switch, finds the phone busy.
+func busyPhone(t *testing.T) (f *floor, id uuid.UUID, talk *call) {
+	t.Helper()
+	f, id = onCallFloor(t)
+	ctx := t.Context()
+	maria := f.agent(t, "maria", "1002")
+	f.two.svc.ObserveDevice(ctx, "1002", agents.SignalRegistered)
+	if _, err := f.two.svc.Login(ctx, maria); err != nil {
+		t.Fatal(err)
+	}
+	talk = newCall(t, f.one)
+	talk.offer(t, "1001")
+	talk.channel(t, "CHANNEL_ANSWER", "agent", "outbound", talk.vars)
+
+	ring := newCall(t, f.two)
+	own := map[string]string{"variable_aicc_extension": "1002", "Caller-Context": "aicc"}
+	offered := map[string]string{"variable_dialed_user": "1001", "variable_aicc_parent_channel": "maria",
+		"variable_aicc_call_type": "INTERNAL", "Caller-Context": "aicc"}
+	ring.channel(t, "CHANNEL_CREATE", "maria", "inbound", own)
+	ring.channel(t, "CHANNEL_CREATE", "wei", "outbound", offered)
+	requireStored(t, f, id, "with the second leg ringing", "one,two")
+	offered["Hangup-Cause"] = "USER_BUSY"
+	ring.channel(t, "CHANNEL_HANGUP_COMPLETE", "wei", "outbound", offered)
+	requireStored(t, f, id, "after the busy leg", "one")
+	requireStored(t, f, maria, "for the caller of the busy phone", "two")
+	return f, id, talk
+}
+
+func requireStored(t *testing.T, f *floor, id uuid.UUID, when, want string) {
+	t.Helper()
+	if got := f.storedCall(t, id); got != want {
+		t.Errorf("stored calls %s = %q, want %q", when, got, want)
+	}
+}
+
+// #1049: a busy phone is still rung, through another switch too, and that leg
+// ends while the conversation goes on.
+func TestABusyPhoneOnTheOtherInstanceDoesNotEndTheCall(t *testing.T) {
+	t.Parallel()
+	for _, through := range []string{"one", "two"} {
+		t.Run("signed out through "+through, func(t *testing.T) {
+			t.Parallel()
+			f, id, talk := busyPhone(t)
+			requireSignOut(t, f.one, id, agents.ErrOnCall)
+			requireSignOut(t, f.two, id, agents.ErrOnCall)
+
+			talk.talkAndHangUp(t)
+			requireStored(t, f, id, "after the customer hung up", "")
+			if p := presence(t, f.two, id); !p.IsInWrapUp() || p.WrapUpCallID == nil || *p.WrapUpCallID != talk.callID {
+				t.Errorf("after the call the agent is %s(%s) for %v, want after-call work for %s",
+					p.CurrentState(), p.Reason, p.WrapUpCallID, talk.callID)
+			}
+			server := map[string]*instance{"one": f.one, "two": f.two}[through]
+			requireSignOut(t, server, id, nil)
+		})
+	}
+}
+
+// The cases where the earlier leg ends first are a control: they pass on a
+// single stored id too.
+func TestASignOutWaitsForTheLastLegOnTheLastInstance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		earlier       string
+		isLaterEnding bool // the later leg ends first
+	}{
+		{"begun on one, the later leg ends first", "one", true},
+		{"begun on two, the later leg ends first", "two", true},
+		{"begun on one, the earlier leg ends first", "one", false},
+		{"begun on two, the earlier leg ends first", "two", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, id := onCallFloor(t)
+			ctx := t.Context()
+			first, last, left := f.two, f.one, "one"
+			if (tc.earlier == "one") != tc.isLaterEnding {
+				first, last, left = f.one, f.two, "two"
+			}
+			legs := map[*instance]*call{f.one: newCall(t, f.one), f.two: newCall(t, f.two)}
+			if tc.earlier == "one" {
+				legs[f.one].offer(t, "1001")
+				legs[f.two].offer(t, "1001")
+			} else {
+				legs[f.two].offer(t, "1001")
+				legs[f.one].offer(t, "1001")
+			}
+			requireSignOut(t, f.one, id, agents.ErrOnCall)
+			requireSignOut(t, f.two, id, agents.ErrOnCall)
+
+			legs[first].channel(t, "CHANNEL_HANGUP_COMPLETE", "agent", "outbound", nil)
+			requireStored(t, f, id, "with one leg left", left)
+			requireSignOut(t, f.one, id, agents.ErrOnCall)
+			requireSignOut(t, f.two, id, agents.ErrOnCall)
+
+			legs[last].channel(t, "CHANNEL_HANGUP_COMPLETE", "agent", "outbound", nil)
+			requireStored(t, f, id, "after the last leg", "")
+			requireSignOut(t, f.one, id, nil)
+			if _, err := f.one.svc.Login(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			requireSignOut(t, f.two, id, nil)
+		})
+	}
+}
+
+// The older of two legs ending stores the call of the newer one: the instance
+// is still named once, and until its last leg has ended.
+func TestAnInstanceWithTwoLegsIsStoredOnceAndUntilTheLastEnds(t *testing.T) {
+	t.Parallel()
+	f, id := onCallFloor(t)
+	c := newCall(t, f.one)
+	c.offer(t, "1001")
+	c.channel(t, "CHANNEL_CREATE", "second", "outbound", map[string]string{"variable_dialed_user": "1001"})
+	other := newCall(t, f.two)
+	other.offer(t, "1001")
+
+	c.channel(t, "CHANNEL_HANGUP_COMPLETE", "agent", "outbound", nil)
+	requireStored(t, f, id, "after the older leg on one", "one,two")
+	other.channel(t, "CHANNEL_HANGUP_COMPLETE", "agent", "outbound", nil)
+	requireStored(t, f, id, "after the leg on two", "one")
+	requireSignOut(t, f.two, id, agents.ErrOnCall)
+
+	c.channel(t, "CHANNEL_HANGUP_COMPLETE", "second", "outbound", nil)
+	requireStored(t, f, id, "after the last leg", "")
+	requireSignOut(t, f.two, id, nil)
+}
+
+// A later call elsewhere does not release the agent from an instance that went
+// away with a leg up: its return does, or a supervisor.
+func TestALaterCallDoesNotClearTheInstanceThatWentAway(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		release func(t *testing.T, f *floor, id uuid.UUID)
+	}{
+		{"it comes back to an empty switch", func(t *testing.T, f *floor, _ uuid.UUID) {
+			restart(f.two).ClearEndedCalls(t.Context())
+		}},
+		{"a supervisor signs the agent out", func(t *testing.T, f *floor, id uuid.UUID) {
+			if _, err := f.one.svc.Logout(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.one.svc.Login(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, id := onCallFloor(t)
+			newCall(t, f.two).offer(t, "1001")
+			c := newCall(t, f.one)
+			c.offer(t, "1001")
+			c.talkAndHangUp(t)
+			requireSignOut(t, f.one, id, agents.ErrOnCall)
+
+			tc.release(t, f, id)
+			requireStored(t, f, id, "after the release", "")
+			requireSignOut(t, f.one, id, nil)
+		})
+	}
+}
+
+// restart is the instance's process started again: the same id, no calls.
+func restart(on *instance) *agents.Service {
+	svc := agents.NewService(on.store, on.sw, on.pub)
+	svc.InstanceID = on.svc.InstanceID
+	return svc
+}
+
+func TestAReconcileRemovesOnlyItsOwnInstance(t *testing.T) {
+	t.Parallel()
+	f, id := onCallFloor(t)
+	ctx := t.Context()
+	maria := f.agent(t, "maria", "1002")
+	if _, err := f.one.svc.Login(ctx, maria); err != nil {
+		t.Fatal(err)
+	}
+	for _, inst := range f.both() {
+		for _, agent := range []uuid.UUID{id, maria} {
+			inst.svc.SetOnCall(ctx, agent, true, uuid.Must(uuid.NewV7()), agent.String())
+		}
+	}
+
+	restart(f.two).ClearEndedCalls(ctx)
+	for _, agent := range []uuid.UUID{id, maria} {
+		requireStored(t, f, agent, "after the reconcile", "one")
+		requireSignOut(t, f.two, agent, agents.ErrOnCall)
+	}
+}
+
+// A control: what the row says about the instance that is asked is left to its
+// memory, which after a restart has no call.
+func TestAnInstanceDoesNotRefuseForItsOwnStoredCall(t *testing.T) {
+	t.Parallel()
+	f, id := onCallFloor(t)
+	f.two.svc.SetOnCall(t.Context(), id, true, uuid.Must(uuid.NewV7()), "leg")
+	if _, err := restart(f.two).SignOut(t.Context(), id); err != nil {
+		t.Errorf("SignOut() error = %v, want none", err)
+	}
+}
+
+// Two instances write one agent's row at the same moment: both wait for it, and
+// the second works on what the first one wrote. Storing while the other clears is
+// a control: it passes on a single stored id too.
+func TestTwoInstancesWriteTheStoredCallsAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, before, want string
+		one, two           func(ctx context.Context, s *heldStore, id uuid.UUID) error
+	}{
+		{"both store", "", "one,two", save("one"), save("two")},
+		{"one stores while the other clears", "two", "one", save("one"), clearCall("two")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, id := onCallFloor(t)
+			ctx := t.Context()
+			if tc.before != "" {
+				if err := f.two.store.SaveCall(ctx, id, tc.before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := f.db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM agent_states WHERE agent_id = $1 FOR UPDATE`, id); err != nil {
+				t.Fatal(err)
+			}
+			written := make(chan error, 2)
+			go func() { written <- tc.one(ctx, f.one.store, id) }()
+			go func() { written <- tc.two(ctx, f.two.store, id) }()
+			deadline := time.Now().Add(30 * time.Second)
+			for f.count(t, `SELECT count(*) FROM pg_stat_activity
+			                WHERE datname = current_database() AND wait_event_type = 'Lock'`) < 2 {
+				if time.Now().After(deadline) {
+					t.Fatal("setup: the two writes do not both wait for the row")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := <-written; err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireStored(t, f, id, "after both writes", tc.want)
+		})
+	}
+}
+
+func save(instanceID string) func(context.Context, *heldStore, uuid.UUID) error {
+	return func(ctx context.Context, s *heldStore, id uuid.UUID) error { return s.SaveCall(ctx, id, instanceID) }
+}
+
+func clearCall(instanceID string) func(context.Context, *heldStore, uuid.UUID) error {
+	return func(ctx context.Context, s *heldStore, id uuid.UUID) error { return s.ClearCall(ctx, id, instanceID) }
 }

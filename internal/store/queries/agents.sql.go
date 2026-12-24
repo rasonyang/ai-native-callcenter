@@ -12,25 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const clearAgentCallInstance = `-- name: ClearAgentCallInstance :exec
-UPDATE agent_states SET on_call_instance_id = NULL
-WHERE agent_id = $1 AND on_call_instance_id = $2::text
+const addAgentCallInstance = `-- name: AddAgentCallInstance :exec
+UPDATE agent_states
+SET on_call_instance_ids = array_append(array_remove(on_call_instance_ids, $1::text), $1::text)
+WHERE agent_id = $2
 `
 
-type ClearAgentCallInstanceParams struct {
-	AgentID    uuid.UUID `json:"agentId"`
+type AddAgentCallInstanceParams struct {
 	InstanceID string    `json:"instanceId"`
+	AgentID    uuid.UUID `json:"agentId"`
 }
 
-// A call that ended. Another instance's newer call is left alone.
-func (q *Queries) ClearAgentCallInstance(ctx context.Context, arg ClearAgentCallInstanceParams) error {
-	_, err := q.db.Exec(ctx, clearAgentCallInstance, arg.AgentID, arg.InstanceID)
+// Adds an instance to those that carry a call of the agent's, for the others to
+// refuse the agent's sign-out by. One that is named already is named once.
+func (q *Queries) AddAgentCallInstance(ctx context.Context, arg AddAgentCallInstanceParams) error {
+	_, err := q.db.Exec(ctx, addAgentCallInstance, arg.InstanceID, arg.AgentID)
 	return err
 }
 
 const clearAgentCallsExcept = `-- name: ClearAgentCallsExcept :exec
-UPDATE agent_states SET on_call_instance_id = NULL
-WHERE on_call_instance_id = $1::text
+UPDATE agent_states SET on_call_instance_ids = array_remove(on_call_instance_ids, $1::text)
+WHERE $1::text = ANY (on_call_instance_ids)
   AND agent_id <> ALL ($2::uuid[])
 `
 
@@ -207,7 +209,7 @@ func (q *Queries) GetAgentByUserIDForUpdate(ctx context.Context, userID uuid.UUI
 
 const getAgentPresence = `-- name: GetAgentPresence :one
 SELECT s.state, s.reason, s.extension_number, s.entered_at,
-       s.wrap_up_call_id, s.last_wrap_up_call_id, s.on_call_instance_id,
+       s.wrap_up_call_id, s.last_wrap_up_call_id, s.on_call_instance_ids,
        e.number AS bound_extension_number,
        COALESCE(d.is_registered, false) AS is_registered,
        COALESCE(d.is_in_service, false) AS is_in_service
@@ -225,7 +227,7 @@ type GetAgentPresenceRow struct {
 	EnteredAt            pgtype.Timestamptz `json:"enteredAt"`
 	WrapUpCallID         *uuid.UUID         `json:"wrapUpCallId"`
 	LastWrapUpCallID     *uuid.UUID         `json:"lastWrapUpCallId"`
-	OnCallInstanceID     *string            `json:"onCallInstanceId"`
+	OnCallInstanceIds    []string           `json:"onCallInstanceIds"`
 	BoundExtensionNumber *string            `json:"boundExtensionNumber"`
 	IsRegistered         bool               `json:"isRegistered"`
 	IsInService          bool               `json:"isInService"`
@@ -243,7 +245,7 @@ func (q *Queries) GetAgentPresence(ctx context.Context, id uuid.UUID) (GetAgentP
 		&i.EnteredAt,
 		&i.WrapUpCallID,
 		&i.LastWrapUpCallID,
-		&i.OnCallInstanceID,
+		&i.OnCallInstanceIds,
 		&i.BoundExtensionNumber,
 		&i.IsRegistered,
 		&i.IsInService,
@@ -537,19 +539,19 @@ func (q *Queries) OpenAgentStateLog(ctx context.Context, arg OpenAgentStateLogPa
 	return i, err
 }
 
-const setAgentCallInstance = `-- name: SetAgentCallInstance :exec
-UPDATE agent_states SET on_call_instance_id = $1::text WHERE agent_id = $2
+const removeAgentCallInstance = `-- name: RemoveAgentCallInstance :exec
+UPDATE agent_states SET on_call_instance_ids = array_remove(on_call_instance_ids, $1::text)
+WHERE agent_id = $2
 `
 
-type SetAgentCallInstanceParams struct {
+type RemoveAgentCallInstanceParams struct {
 	InstanceID string    `json:"instanceId"`
 	AgentID    uuid.UUID `json:"agentId"`
 }
 
-// Which instance carries the agent's call, for the others to refuse the agent's
-// sign-out by.
-func (q *Queries) SetAgentCallInstance(ctx context.Context, arg SetAgentCallInstanceParams) error {
-	_, err := q.db.Exec(ctx, setAgentCallInstance, arg.InstanceID, arg.AgentID)
+// The agent's last leg on an instance ended. The other instances stay named.
+func (q *Queries) RemoveAgentCallInstance(ctx context.Context, arg RemoveAgentCallInstanceParams) error {
+	_, err := q.db.Exec(ctx, removeAgentCallInstance, arg.InstanceID, arg.AgentID)
 	return err
 }
 
@@ -590,9 +592,9 @@ const updateAgentState = `-- name: UpdateAgentState :one
 UPDATE agent_states
 SET state = $2, reason = $3, extension_number = $4, entered_at = $5,
     wrap_up_call_id = $6, last_wrap_up_call_id = $7,
-    on_call_instance_id = CASE WHEN $2::varchar = 'LOGGED_OUT' THEN NULL ELSE on_call_instance_id END
+    on_call_instance_ids = CASE WHEN $2::varchar = 'LOGGED_OUT' THEN '{}' ELSE on_call_instance_ids END
 WHERE agent_id = $1
-RETURNING agent_id, state, reason, extension_number, entered_at, wrap_up_call_id, last_wrap_up_call_id, on_call_instance_id
+RETURNING agent_id, state, reason, extension_number, entered_at, wrap_up_call_id, last_wrap_up_call_id, on_call_instance_ids
 `
 
 type UpdateAgentStateParams struct {
@@ -605,8 +607,8 @@ type UpdateAgentStateParams struct {
 	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
 }
 
-// A sign-out forgets the call with the session, whoever carries it. No other
-// change touches it.
+// A sign-out forgets the calls with the session, whoever carries them. No other
+// change touches them.
 func (q *Queries) UpdateAgentState(ctx context.Context, arg UpdateAgentStateParams) (AgentState, error) {
 	row := q.db.QueryRow(ctx, updateAgentState,
 		arg.AgentID,
@@ -626,7 +628,7 @@ func (q *Queries) UpdateAgentState(ctx context.Context, arg UpdateAgentStatePara
 		&i.EnteredAt,
 		&i.WrapUpCallID,
 		&i.LastWrapUpCallID,
-		&i.OnCallInstanceID,
+		&i.OnCallInstanceIds,
 	)
 	return i, err
 }
