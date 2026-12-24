@@ -99,11 +99,21 @@ local function minted(name, vars, recording, want_exported)
   return ran
 end
 
-local file = "record_session /rec/" .. os.date("!%Y/%m/%d") .. "/"
+-- Everything the script executes for a recorded call: the trunk leg, and it
+-- alone, records from its answer, follows its transfers, has the agent on the
+-- left, and is marked as recorded. Nothing records on the leg the script runs on.
+local function recorded(id)
+  return table.concat({
+    "export nolocal:RECORD_STEREO=true",
+    "export nolocal:RECORD_STEREO_SWAP=true",
+    "export nolocal:recording_follow_transfer=true",
+    "export nolocal:aicc_recording_started=true",
+    "export nolocal:execute_on_answer=record_session /rec/" .. os.date("!%Y/%m/%d") .. "/" .. id .. ".wav",
+  }, "\n")
+end
 executed = minted("recording on", { export_vars = "aicc_parent_channel" }, "t",
   "aicc_parent_channel,aicc_call_id,aicc_did")
-check("recording on: the file carries the minted id", executed[1], file .. MINTED .. ".wav")
-check("recording on: recorded once", #executed, 1)
+check("recording on: the trunk leg records under the minted id", table.concat(executed, "\n"), recorded(MINTED))
 executed = minted("recording off", {}, "f", "aicc_call_id,aicc_did")
 check("recording off: nothing is recorded", #executed, 0)
 executed = minted("no database", {}, nil, "aicc_call_id,aicc_did")
@@ -119,7 +129,8 @@ set, _, executed = run({ trunk_clid = "95001", uuid = "chan-1", aicc_call_id = "
   export_vars = "aicc_call_id" }, "t")
 check("an id: kept", set.aicc_call_id, nil)
 check("an id: not exported twice", set.export_vars, "aicc_call_id,aicc_did")
-check("an id: the file carries it", executed[1], file .. "known.wav")
+check("an id: the trunk leg records under it", table.concat(executed, "\n"), recorded("known"))
+check("an id: this leg starts no other recording later", set.aicc_recording_started, "true")
 -- A caller from the carrier whom a queue forwards out: an INBOUND call, with an
 -- id and no type.
 check("an id: the call is not typed here", set.aicc_call_type, nil)

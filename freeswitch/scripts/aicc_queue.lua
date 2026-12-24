@@ -32,6 +32,14 @@ local call_id = session:getVariable("aicc_call_id")
 if call_id == nil or call_id == "" then
   call_id = freeswitch.API():executeString("create_uuid")
   session:execute("export", "aicc_call_id=" .. call_id)
+  -- Typed as the application types it, so a bot this call overflows to does not
+  -- write it up as a customer's. Only one of our phones is: aicc_extension
+  -- comes from the directory.
+  local extension = session:getVariable("aicc_extension")
+  local call_type = session:getVariable("aicc_call_type")
+  if extension ~= nil and extension ~= "" and (call_type == nil or call_type == "") then
+    session:setVariable("aicc_call_type", "INTERNAL")
+  end
 end
 
 local dsn = freeswitch.getGlobalVariable("aicc_lua_dsn")

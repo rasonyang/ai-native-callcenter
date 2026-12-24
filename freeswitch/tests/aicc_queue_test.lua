@@ -181,6 +181,26 @@ do
   check("an id: the overflow's bot is told it", vars["sip_h_X-AICC-Call-ID"], "known")
 end
 
+-- The call's type. One of our phones that dials the queue itself is an agent's
+-- own call, and a bot it overflows to is told so; nobody else's leg is typed.
+for _, c in ipairs({
+  { "a phone's own call", { aicc_extension = "1002" }, "INTERNAL" },
+  { "a phone's call that has a type", { aicc_extension = "1002", aicc_call_type = "OUTBOUND" }, "OUTBOUND" },
+  { "not one of our phones", {}, nil },
+  { "not one of our phones, an empty extension", { aicc_extension = "" }, nil },
+}) do
+  local _, vars = run({ queue = overflow, is_waiting = true, globals = { aicc_recordings_dir = "/rec" }, vars = c[2] })
+  check(c[1] .. ": the type the overflow's bot is told", vars["sip_h_X-AICC-Call-Type"], c[3])
+end
+
+-- A call that already has a recording keeps it: starting the file again would
+-- write over the conversation before the transfer.
+do
+  local steps = run({ queue = overflow, globals = { aicc_recordings_dir = "/rec" },
+    vars = { aicc_call_id = "known", aicc_recording_started = "true" } })
+  check("already recorded: the file is not started again", index_of(steps, "record_session"), nil)
+end
+
 if failures > 0 then
   print(failures .. " failure(s)")
   os.exit(1)
