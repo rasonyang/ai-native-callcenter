@@ -211,6 +211,7 @@ type Cdr struct {
 	CampaignID         *uuid.UUID         `json:"campaignId"`
 	ToNumberE164       *string            `json:"toNumberE164"`
 	IsRecordingStarted bool               `json:"isRecordingStarted"`
+	CallEndsByAt       pgtype.Timestamptz `json:"callEndsByAt"`
 }
 
 type Contact struct {

@@ -274,7 +274,11 @@ func releaseJudgedDeliveries(ctx context.Context, q *queries.Queries, row querie
 	if err != nil {
 		return fmt.Errorf("read the CDR: %w", err)
 	}
-	cdr := fromRow(cdrRow)
+	rows := []CDR{fromRow(cdrRow, time.Now())}
+	if err := restoreRecorded(ctx, q, rows); err != nil {
+		return fmt.Errorf("read the CDR's recording: %w", err)
+	}
+	cdr := rows[0]
 	campaignID := row.CampaignID
 	cdr.CampaignID = &campaignID
 	setCDRLead(&cdr, row.LeadIntent, row.DeclaredLeadIntent, row.LeadVerdict, row.LeadVerdictReason,

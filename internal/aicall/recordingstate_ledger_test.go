@@ -5,6 +5,7 @@ package aicall
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,9 @@ type firstReadLedger struct {
 	*store.LedgerStore
 	wrote  chan store.CDR
 	marked chan struct{}
+	// ended receives one for each MarkCallEnded, dropped when nobody is
+	// waiting for that many.
+	ended chan struct{}
 	// beforeInsert, when set, runs inside the next write, before the row
 	// exists.
 	beforeInsert func()
@@ -57,11 +61,31 @@ func (l *firstReadLedger) MarkRecordingStarted(ctx context.Context, callID uuid.
 	return err
 }
 
+func (l *firstReadLedger) MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error {
+	err := l.LedgerStore.MarkCallEnded(ctx, callID, endedAt)
+	select {
+	case l.ended <- struct{}{}:
+	default:
+	}
+	return err
+}
+
+// switchMaximum is the rig's longest call once a bot has left it.
+const switchMaximum = time.Hour
+
 type recordingRig struct {
 	t      *testing.T
 	ledger *firstReadLedger
 	reg    *telephony.Registry
+	// ahead is how far the ledger's clock and the switch's events are moved on
+	// from the real one, by hand.
+	ahead atomic.Int64
 }
+
+// at moves the clock to the given time after now.
+func (r *recordingRig) at(after time.Duration) { r.ahead.Store(int64(after)) }
+
+func (r *recordingRig) now() time.Time { return time.Now().Add(time.Duration(r.ahead.Load())) }
 
 func newRecordingRig(t *testing.T) *recordingRig {
 	t.Helper()
@@ -74,14 +98,24 @@ func newRecordingRig(t *testing.T) *recordingRig {
 	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	ledger := &firstReadLedger{LedgerStore: st.Ledger(),
-		wrote: make(chan store.CDR, 4), marked: make(chan struct{}, 4)}
+	ledger := &firstReadLedger{LedgerStore: st.Ledger(), wrote: make(chan store.CDR, 4),
+		marked: make(chan struct{}, 4), ended: make(chan struct{}, 4)}
+	r := &recordingRig{t: t, ledger: ledger}
+	ledger.SetClock(r.now)
+	r.startApplication()
+	return r
+}
+
+// startApplication is a process on the rig's ledger that has seen no call yet:
+// a restart, when called again.
+func (r *recordingRig) startApplication() {
 	reg := telephony.NewRegistry(nil)
-	t.Cleanup(reg.Shutdown)
-	asm := telephony.NewCDRAssembler(ledger, queueNames{}, nil, discard())
+	r.t.Cleanup(reg.Shutdown)
+	reg.MaxCallSpan = switchMaximum
+	asm := telephony.NewCDRAssembler(r.ledger, queueNames{}, nil, discard())
 	reg.OnCallFinished = asm.CallFinished
 	reg.OnRecordingStarted = asm.RecordingStarted
-	return &recordingRig{t: t, ledger: ledger, reg: reg}
+	r.reg = reg
 }
 
 // switchCall is the switch's side of one call: the originating leg and the one
@@ -95,7 +129,13 @@ type switchCall struct {
 // call opens a call. callerExtension is set for one an agent's phone placed.
 func (r *recordingRig) call(callType events.CallType, callerExtension string) switchCall {
 	r.t.Helper()
-	c := switchCall{id: uuid.Must(uuid.NewV7())}
+	return r.track(uuid.Must(uuid.NewV7()), callType, callerExtension)
+}
+
+// track puts the call of an id on this process's registry.
+func (r *recordingRig) track(id uuid.UUID, callType events.CallType, callerExtension string) switchCall {
+	r.t.Helper()
+	c := switchCall{id: id}
 	c.caller, c.bot = "caller-"+c.id.String(), "bot-"+c.id.String()
 	now := time.Now()
 	if _, err := r.reg.CreateCall(context.Background(), c.id, callType, "en", true, now); err != nil {
@@ -116,7 +156,7 @@ func (r *recordingRig) call(callType events.CallType, callerExtension string) sw
 }
 
 func (r *recordingRig) dispatch(kind telephony.SwitchEventKind, channel string, bot telephony.BotShare) {
-	r.reg.Dispatch(telephony.SwitchEvent{Kind: kind, ChannelID: channel, OccurredAt: time.Now(),
+	r.reg.Dispatch(telephony.SwitchEvent{Kind: kind, ChannelID: channel, OccurredAt: r.now(),
 		HangupCause: "NORMAL_CLEARING", Bot: bot})
 }
 
@@ -295,7 +335,7 @@ func TestTheFirstReadOfACallHandedToAnAgent(t *testing.T) {
 				}
 				if isBotFirst {
 					recorder := newStartedRecorder(c.id, time.Now(), nil)
-					recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+					recorder.isRecordingStarted, recorder.callEndsBy = r.reg.RecordingFactsOf(c.id)
 					recorder.markTransferred("wants a person", "")
 					recorder.finish(r.ledger, testFacts(), discard())
 					if got := r.firstRead(); got.RecordingState != wantState(isRecorded) {
@@ -369,7 +409,7 @@ func TestARecordingStartedAfterTheBotsRowIsNotedOnIt(t *testing.T) {
 	c := r.call(events.CallTypeInbound, "")
 	r.answer(c)
 	recorder := newStartedRecorder(c.id, time.Now(), nil)
-	recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+	recorder.isRecordingStarted, recorder.callEndsBy = r.reg.RecordingFactsOf(c.id)
 	recorder.markTransferred("wants a person", "")
 	recorder.finish(r.ledger, testFacts(), discard())
 	if got := r.firstRead(); got.RecordingState != "NONE" {
@@ -389,7 +429,7 @@ func TestARecordingStartedWhileTheBotsRowIsBeingWrittenIsNotLost(t *testing.T) {
 	c := r.call(events.CallTypeInbound, "")
 	r.answer(c)
 	recorder := newStartedRecorder(c.id, time.Now(), nil)
-	recorder.isRecordingStarted = r.reg.RecordingStartOf(c.id)
+	recorder.isRecordingStarted, recorder.callEndsBy = r.reg.RecordingFactsOf(c.id)
 	recorder.markHangup()
 	r.ledger.beforeInsert = func() {
 		r.record(c)
@@ -400,4 +440,175 @@ func TestARecordingStartedWhileTheBotsRowIsBeingWrittenIsNotLost(t *testing.T) {
 	if got := r.read(c.id); got != "PENDING" {
 		t.Errorf("after the write = %s, want PENDING", got)
 	}
+}
+
+// recorder is a bot's recorder on c, with the registry's readers as a session
+// takes them at its start.
+func (r *recordingRig) recorder(c switchCall) *callRecorder {
+	recorder := newStartedRecorder(c.id, time.Now(), nil)
+	recorder.isRecordingStarted, recorder.callEndsBy = r.reg.RecordingFactsOf(c.id)
+	return recorder
+}
+
+func (r *recordingRig) awaitEnd() {
+	r.t.Helper()
+	select {
+	case <-r.ledger.ended:
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("the end of the call was never noted on the ledger")
+	}
+}
+
+type readAt struct {
+	after time.Duration
+	want  string
+}
+
+// reads checks what the row says at each time after now.
+func (r *recordingRig) reads(callID uuid.UUID, at ...readAt) {
+	r.t.Helper()
+	for _, read := range at {
+		r.at(read.after)
+		if got := r.read(callID); got != read.want {
+			r.t.Errorf("%s in = %s, want %s", read.after, got, read.want)
+		}
+	}
+}
+
+// A call handed to a queue or an agent reads PENDING for as long as it is up,
+// however long that is, and the ten minutes count from its real end, however
+// the caller was handed on.
+func TestACallHandedOnReadsPendingForAsLongAsItIsUp(t *testing.T) {
+	handedOver := keptShare()
+	handedOver.Sec, handedOver.IsStamped = 1, true
+	for _, tc := range []struct {
+		name  string
+		mark  func(*callRecorder)
+		share telephony.BotShare
+	}{
+		{"by the bot's transfer", func(r *callRecorder) {
+			r.markTransferred("wants a person", "")
+			r.markHandedOver(uuid.Must(uuid.NewV7()))
+		}, handedOver},
+		// The fallback queue: the bot's row is the only one until the call
+		// ends, and no handover was marked.
+		{"by the dialplan after the bot failed", func(r *callRecorder) {
+			r.markFailed(hangupCauseMediaOrProvider)
+		}, keptShare()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecordingRig(t)
+			c := r.call(events.CallTypeInbound, "")
+			r.answer(c)
+			r.record(c)
+			r.awaitMark()
+			recorder := r.recorder(c)
+			tc.mark(recorder)
+			recorder.finish(r.ledger, testFacts(), discard())
+			r.firstRead()
+			r.reads(c.id, readAt{0, "PENDING"}, readAt{11 * time.Minute, "PENDING"},
+				readAt{49 * time.Minute, "PENDING"})
+
+			r.at(50 * time.Minute)
+			r.hangUp(c, tc.share)
+			r.awaitEnd()
+			r.reads(c.id, readAt{59 * time.Minute, "PENDING"}, readAt{61 * time.Minute, "FAILED"})
+
+			if _, err := r.ledger.InsertRecording(context.Background(), store.Recording{CallID: c.id,
+				Backend: "FS", ObjectKey: c.id.String() + ".wav", SizeBytes: 16044, DurationSec: 1}); err != nil {
+				t.Fatal(err)
+			}
+			r.reads(c.id, readAt{61 * time.Minute, "STORED"})
+		})
+	}
+}
+
+// The application down when the call ended: no final row comes, and the wait
+// ends with the switch's maximum.
+func TestARowWrittenWhileTheCallWasUpStopsWaitingAtTheSwitchsMaximum(t *testing.T) {
+	r := newRecordingRig(t)
+	c := r.call(events.CallTypeInbound, "")
+	r.answer(c)
+	r.record(c)
+	r.awaitMark()
+	recorder := r.recorder(c)
+	recorder.markTransferred("wants a person", "")
+	recorder.markHandedOver(uuid.Must(uuid.NewV7()))
+	recorder.finish(r.ledger, testFacts(), discard())
+	r.firstRead()
+	r.reads(c.id, readAt{switchMaximum + 9*time.Minute, "PENDING"},
+		readAt{switchMaximum + 11*time.Minute, "FAILED"})
+}
+
+// A process that did not see the recording start, and adopts the call after a
+// restart, still says when it ended.
+func TestTheEndSeenAfterARestartStartsTheTenMinutes(t *testing.T) {
+	r := newRecordingRig(t)
+	c := r.call(events.CallTypeInbound, "")
+	r.answer(c)
+	r.record(c)
+	r.awaitMark()
+	recorder := r.recorder(c)
+	recorder.markFailed(hangupCauseMediaOrProvider)
+	recorder.finish(r.ledger, testFacts(), discard())
+	r.firstRead()
+
+	r.startApplication()
+	adopted := r.track(c.id, events.CallTypeInbound, "")
+	r.answer(adopted)
+	r.at(20 * time.Minute)
+	r.hangUp(adopted, keptShare())
+	r.awaitEnd()
+	r.reads(c.id, readAt{29 * time.Minute, "PENDING"}, readAt{31 * time.Minute, "FAILED"})
+}
+
+// A caller who hangs up during the closing line, with the transfer marked and
+// never made, gets a final state in the ordinary time, whether or not the
+// registry had let go of the call when the bot wrote its row.
+func TestATransferMarkedAndNeverMadeWaitsTheOrdinaryTime(t *testing.T) {
+	for _, isCallGoneFirst := range []bool{true, false} {
+		name := "written before the registry let go"
+		if isCallGoneFirst {
+			name = "written after the registry let go"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRecordingRig(t)
+			c := r.call(events.CallTypeInbound, "")
+			r.answer(c)
+			r.record(c)
+			r.awaitMark()
+			recorder := r.recorder(c)
+			recorder.markTransferred("wants a person", "")
+			if isCallGoneFirst {
+				r.hangUp(c, keptShare())
+				r.awaitEnd()
+				recorder.finish(r.ledger, testFacts(), discard())
+			} else {
+				recorder.finish(r.ledger, testFacts(), discard())
+				r.hangUp(c, keptShare())
+				r.awaitEnd()
+			}
+			r.firstRead()
+			r.reads(c.id, readAt{9 * time.Minute, "PENDING"}, readAt{11 * time.Minute, "FAILED"})
+		})
+	}
+}
+
+// A call that ends while the bot's row is being written finds no row to mark,
+// so the bot notes it once the row is there.
+func TestACallThatEndsWhileTheBotsRowIsBeingWrittenIsNotLeftWaiting(t *testing.T) {
+	r := newRecordingRig(t)
+	c := r.call(events.CallTypeInbound, "")
+	r.answer(c)
+	r.record(c)
+	r.awaitMark()
+	recorder := r.recorder(c)
+	recorder.markHangup()
+	r.ledger.beforeInsert = func() {
+		r.hangUp(c, keptShare())
+		r.awaitEnd() // on a row that does not exist yet
+	}
+	recorder.finish(r.ledger, testFacts(), discard())
+	r.firstRead()
+	r.reads(c.id, readAt{9 * time.Minute, "PENDING"}, readAt{11 * time.Minute, "FAILED"})
 }

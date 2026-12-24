@@ -274,7 +274,7 @@ func (q *Queries) ExpiredRecordings(ctx context.Context, arg ExpiredRecordingsPa
 }
 
 const getCDR = `-- name: GetCDR :one
-SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started FROM cdrs WHERE call_id = $1
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs WHERE call_id = $1
 `
 
 func (q *Queries) GetCDR(ctx context.Context, callID uuid.UUID) (Cdr, error) {
@@ -313,6 +313,7 @@ func (q *Queries) GetCDR(ctx context.Context, callID uuid.UUID) (Cdr, error) {
 		&i.CampaignID,
 		&i.ToNumberE164,
 		&i.IsRecordingStarted,
+		&i.CallEndsByAt,
 	)
 	return i, err
 }
@@ -356,7 +357,7 @@ func (q *Queries) GetRecording(ctx context.Context, id uuid.UUID) (Recording, er
 }
 
 const getSupervisedCDR = `-- name: GetSupervisedCDR :one
-SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started FROM cdrs
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs
 WHERE cdrs.call_id = $1
   AND ($2::uuid[] IS NULL
        OR primary_agent_id = ANY ($2::uuid[])
@@ -414,6 +415,7 @@ func (q *Queries) GetSupervisedCDR(ctx context.Context, arg GetSupervisedCDRPara
 		&i.CampaignID,
 		&i.ToNumberE164,
 		&i.IsRecordingStarted,
+		&i.CallEndsByAt,
 	)
 	return i, err
 }
@@ -523,7 +525,7 @@ INSERT INTO cdrs (
     ring_sec, bot_sec, queue_wait_sec, talk_sec, bill_sec, total_sec,
     status, hangup_cause, missed_reason, disposition,
     is_contained, has_recording, user_data, tech, legs, unbacked_claims, campaign_id,
-    to_number_e164, is_recording_started
+    to_number_e164, is_recording_started, call_ends_by_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
@@ -535,7 +537,8 @@ INSERT INTO cdrs (
     (SELECT a.campaign_id FROM campaign_attempts a WHERE a.call_id = $1),
     -- The callee in canonical form, for OUTBOUND rows that canonicalise (migration 00049).
     $30::text,
-    $31::boolean
+    $31::boolean,
+    $32::timestamptz
 ) ON CONFLICT (call_id) DO UPDATE SET
     started_at = EXCLUDED.started_at,
     answered_at = EXCLUDED.answered_at,
@@ -564,6 +567,8 @@ INSERT INTO cdrs (
     has_recording = cdrs.has_recording OR EXCLUDED.has_recording,
     -- ...and so does the fact that a recording started.
     is_recording_started = cdrs.is_recording_started OR EXCLUDED.is_recording_started,
+    -- Whether the call was still up is the new write's to say.
+    call_ends_by_at = EXCLUDED.call_ends_by_at,
     user_data = EXCLUDED.user_data,
     tech = EXCLUDED.tech,
     legs = EXCLUDED.legs,
@@ -580,7 +585,9 @@ WHERE CASE
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
     ELSE EXCLUDED.ended_at > cdrs.ended_at
 END
-RETURNING has_recording, is_recording_started
+RETURNING (has_recording
+           OR EXISTS (SELECT 1 FROM recordings r WHERE r.call_id = cdrs.call_id))::boolean AS has_recording,
+    is_recording_started
 `
 
 type InsertCDRParams struct {
@@ -615,6 +622,7 @@ type InsertCDRParams struct {
 	UnbackedClaims     []string           `json:"unbackedClaims"`
 	ToNumberE164       *string            `json:"toNumberE164"`
 	IsRecordingStarted bool               `json:"isRecordingStarted"`
+	CallEndsByAt       pgtype.Timestamptz `json:"callEndsByAt"`
 }
 
 type InsertCDRRow struct {
@@ -647,6 +655,8 @@ type InsertCDRRow struct {
 // clause declining; one is a real insert or a real replacement, and it says
 // what the row now holds about its recording, which can be more than this
 // write knew.
+// A stored object counts whether or not the row was flagged: see
+// BookedRecordingCallIDs.
 func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (InsertCDRRow, error) {
 	row := q.db.QueryRow(ctx, insertCDR,
 		arg.CallID,
@@ -680,6 +690,7 @@ func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (InsertCDR
 		arg.UnbackedClaims,
 		arg.ToNumberE164,
 		arg.IsRecordingStarted,
+		arg.CallEndsByAt,
 	)
 	var i InsertCDRRow
 	err := row.Scan(&i.HasRecording, &i.IsRecordingStarted)
@@ -998,7 +1009,7 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 }
 
 const listCDRs = `-- name: ListCDRs :many
-SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started FROM cdrs
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs
 WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce($2::timestamptz,   'infinity'::timestamptz)
   AND ($3::uuid IS NULL OR queue_id = $3)
@@ -1139,6 +1150,7 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 			&i.CampaignID,
 			&i.ToNumberE164,
 			&i.IsRecordingStarted,
+			&i.CallEndsByAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1550,6 +1562,24 @@ type LockCallAttemptParams struct {
 // pool locks. Transaction-scoped, released by commit or rollback.
 func (q *Queries) LockCallAttempt(ctx context.Context, arg LockCallAttemptParams) error {
 	_, err := q.db.Exec(ctx, lockCallAttempt, arg.LockClass, arg.LockKey)
+	return err
+}
+
+const markCallEnded = `-- name: MarkCallEnded :exec
+UPDATE cdrs SET call_ends_by_at = $1::timestamptz
+WHERE call_id = $2 AND call_ends_by_at IS NOT NULL
+`
+
+type MarkCallEndedParams struct {
+	EndedAt pgtype.Timestamptz `json:"endedAt"`
+	CallID  uuid.UUID          `json:"callId"`
+}
+
+// The call of a row written while it was up has ended: the wait for its
+// recording counts from now on from the real end. A row that did not say the
+// call was up is left alone.
+func (q *Queries) MarkCallEnded(ctx context.Context, arg MarkCallEndedParams) error {
+	_, err := q.db.Exec(ctx, markCallEnded, arg.EndedAt, arg.CallID)
 	return err
 }
 

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,7 +215,7 @@ func TestTheRecordingStartReaderOutlivesTheCall(t *testing.T) {
 			if tc.isTrackedFirst {
 				create()
 			}
-			isStarted := registry.RecordingStartOf(callID)
+			isStarted, _ := registry.RecordingFactsOf(callID)
 			if !tc.isTrackedFirst {
 				create()
 			}
@@ -227,6 +229,150 @@ func TestTheRecordingStartReaderOutlivesTheCall(t *testing.T) {
 			if !isStarted() {
 				t.Error("the reader forgot the start once the registry let go of the call")
 			}
+		})
+	}
+}
+
+// How long a call may still be up: the switch's maximum from now until the call
+// finishes, then not at all. A call the registry does not hold cannot be told
+// to have finished.
+func TestTheCallEndReaderSaysHowLongTheCallMayStillBeUp(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nil)
+	t.Cleanup(registry.Shutdown)
+	registry.MaxCallSpan = time.Hour
+	callID := uuid.Must(uuid.NewV7())
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+
+	_, endsBy := registry.RecordingFactsOf(callID)
+	if got := endsBy(now); !got.Equal(now.Add(time.Hour)) {
+		t.Errorf("a call not held yet ends by %s, want an hour from now", got)
+	}
+	if _, err := registry.CreateCall(t.Context(), callID, events.CallTypeInbound, "en", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.BindChannel("end-chan", callID); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Do(callID, func(c *Call) { c.AddParty("end-chan", "+15550100", now) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := endsBy(now); !got.Equal(now.Add(time.Hour)) {
+		t.Errorf("a live call ends by %s, want an hour from now", got)
+	}
+	registry.Dispatch(SwitchEvent{Kind: KindChannelHangup, ChannelID: "end-chan", OccurredAt: now})
+	waitFor(t, func() bool { return !registry.IsLive(callID) })
+	if got := endsBy(now); !got.IsZero() {
+		t.Errorf("a finished call ends by %s, want no time", got)
+	}
+}
+
+// Two calls that turn out to be one keep the fact that a recording started on
+// either half, and a row already written under the kept id is told.
+func TestAMergedCallKeepsThatARecordingStarted(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nullPublisher{})
+	t.Cleanup(registry.Shutdown)
+	var mu sync.Mutex
+	var noted []uuid.UUID
+	registry.OnRecordingStarted = func(callID uuid.UUID) {
+		mu.Lock()
+		defer mu.Unlock()
+		noted = append(noted, callID)
+	}
+	finished := make(chan Snapshot, 2)
+	registry.OnCallFinished = func(s Snapshot) { finished <- s }
+	c := NewCoordinator(registry, nil, oneAgent{}, nullPublisher{})
+	ctx := t.Context()
+
+	// A call an agent dials by hand: their leg, recorded from the dialplan, and
+	// the trunk leg arrive as two calls that the bridge makes one.
+	phone := map[string]string{"Caller-Context": "aicc", "variable_aicc_extension": agentExtension}
+	c.Handle(ctx, raw("CHANNEL_CREATE", "phone-chan", "inbound", phone))
+	c.Handle(ctx, raw("RECORD_START", "phone-chan", "inbound", phone))
+	absorbed, ok := registry.CallForChannel("phone-chan")
+	if !ok {
+		t.Fatal("the agent's leg is on no call")
+	}
+	c.Handle(ctx, raw("CHANNEL_CREATE", "trunk-chan", "outbound", nil))
+	c.Handle(ctx, raw("CHANNEL_BRIDGE", "phone-chan", "inbound",
+		merged(phone, map[string]string{"Other-Leg-Unique-ID": "trunk-chan"})))
+	kept, ok := registry.CallForChannel("phone-chan")
+	if !ok || kept == absorbed {
+		t.Fatalf("the two legs did not become one call: kept %s, absorbed %s", kept, absorbed)
+	}
+	isStarted, _ := registry.RecordingFactsOf(kept)
+	waitFor(t, isStarted)
+	mu.Lock()
+	isNoted := slices.Contains(noted, kept)
+	mu.Unlock()
+	if !isNoted {
+		t.Errorf("the recording was never noted under the kept id: %v", noted)
+	}
+
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "trunk-chan", "outbound", nil))
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "phone-chan", "inbound", phone))
+	select {
+	case snap := <-finished:
+		if snap.CallID != kept || !snap.IsRecordingStarted {
+			t.Errorf("finished %s isRecordingStarted=%v, want %s true", snap.CallID, snap.IsRecordingStarted, kept)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call never finished")
+	}
+}
+
+// unflaggingLedger takes every write but the recorded flag.
+type unflaggingLedger struct{ *store.LedgerStore }
+
+func (unflaggingLedger) MarkRecorded(context.Context, uuid.UUID) error {
+	return errors.New("the database is unavailable")
+}
+
+// A stored recording reads STORED however its booking and its row interleaved:
+// the flag's one write failing, or the object booked before the row exists.
+func TestAStoredRecordingReadsStoredWhateverOrderItWasBookedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		isBookedFirst bool
+	}{{"the flag's write fails", false}, {"booked before the row exists", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStateRig(t)
+			var ledger CDRLedger = r.st.Ledger()
+			if !tc.isBookedFirst {
+				ledger = unflaggingLedger{r.st.Ledger()}
+			}
+			a := NewCDRAssembler(ledger, staticQueues{}, r.storage, slog.New(&logCapture{}))
+			a.flushWait = 0
+			a.SetRecordingMetrics(r.metrics)
+			later := time.Now().Add(10 * time.Minute)
+			a.now = func() time.Time { return later }
+			callID := uuid.Must(uuid.NewV7())
+			r.spool(t, callID)
+
+			if tc.isBookedFirst {
+				a.SweepSpool(t.Context())
+				// The bot's row, written afterwards, knows nothing of the object.
+				now := time.Now()
+				if err := r.st.Ledger().InsertCDR(t.Context(), store.CDR{CallID: callID, StartedAt: now,
+					AnsweredAt: now, EndedAt: now, CallType: "INBOUND", Status: store.CDRStatusAnswered,
+					IsRecordingStarted: true}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				finishRecorded(a, callID)
+				waitFor(t, func() bool { return r.metrics.total() == 1 })
+			}
+			for range 5 {
+				a.SweepSpool(t.Context())
+			}
+
+			ledgerAfter := r.st.Ledger()
+			ledgerAfter.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+			waitFor(t, func() bool {
+				got, err := ledgerAfter.GetCDR(t.Context(), callID)
+				return err == nil && got.HasRecording && got.RecordingState == "STORED"
+			})
 		})
 	}
 }

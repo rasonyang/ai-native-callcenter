@@ -32,7 +32,7 @@ INSERT INTO cdrs (
     ring_sec, bot_sec, queue_wait_sec, talk_sec, bill_sec, total_sec,
     status, hangup_cause, missed_reason, disposition,
     is_contained, has_recording, user_data, tech, legs, unbacked_claims, campaign_id,
-    to_number_e164, is_recording_started
+    to_number_e164, is_recording_started, call_ends_by_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
@@ -44,7 +44,8 @@ INSERT INTO cdrs (
     (SELECT a.campaign_id FROM campaign_attempts a WHERE a.call_id = $1),
     -- The callee in canonical form, for OUTBOUND rows that canonicalise (migration 00049).
     sqlc.narg('to_number_e164')::text,
-    sqlc.arg('is_recording_started')::boolean
+    sqlc.arg('is_recording_started')::boolean,
+    sqlc.narg('call_ends_by_at')::timestamptz
 ) ON CONFLICT (call_id) DO UPDATE SET
     started_at = EXCLUDED.started_at,
     answered_at = EXCLUDED.answered_at,
@@ -73,6 +74,8 @@ INSERT INTO cdrs (
     has_recording = cdrs.has_recording OR EXCLUDED.has_recording,
     -- ...and so does the fact that a recording started.
     is_recording_started = cdrs.is_recording_started OR EXCLUDED.is_recording_started,
+    -- Whether the call was still up is the new write's to say.
+    call_ends_by_at = EXCLUDED.call_ends_by_at,
     user_data = EXCLUDED.user_data,
     tech = EXCLUDED.tech,
     legs = EXCLUDED.legs,
@@ -89,7 +92,11 @@ WHERE CASE
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
     ELSE EXCLUDED.ended_at > cdrs.ended_at
 END
-RETURNING has_recording, is_recording_started;
+-- A stored object counts whether or not the row was flagged: see
+-- BookedRecordingCallIDs.
+RETURNING (has_recording
+           OR EXISTS (SELECT 1 FROM recordings r WHERE r.call_id = cdrs.call_id))::boolean AS has_recording,
+    is_recording_started;
 
 -- name: GetCDR :one
 SELECT * FROM cdrs WHERE call_id = $1;
@@ -311,6 +318,13 @@ UPDATE cdrs SET has_recording = true WHERE call_id = $1;
 -- row yet is no work: the row's writer carries the fact.
 -- name: MarkRecordingStarted :exec
 UPDATE cdrs SET is_recording_started = true WHERE call_id = $1;
+
+-- The call of a row written while it was up has ended: the wait for its
+-- recording counts from now on from the real end. A row that did not say the
+-- call was up is left alone.
+-- name: MarkCallEnded :exec
+UPDATE cdrs SET call_ends_by_at = sqlc.arg('ended_at')::timestamptz
+WHERE call_id = sqlc.arg('call_id') AND call_ends_by_at IS NOT NULL;
 
 -- name: InsertQualityReview :one
 INSERT INTO quality_reviews (id, recording_id, call_id, reviewer_id, scores, total_score, notes)

@@ -116,3 +116,19 @@ func TestTheMaximumsAreTheFirstThingAConnectDoes(t *testing.T) {
 		t.Errorf("connect hooks %d with, %d without", len(f.link.onConnect), len(without.link.onConnect))
 	}
 }
+
+// The registry is told the longest a call can stay up once a bot has left it,
+// which is what bounds the wait for that call's recording: the larger of the
+// two maximums the switch is given.
+func TestTheRegistryKnowsTheLongestACallCanStayUp(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ botCap, agentCap, want time.Duration }{
+		{20 * time.Minute, 2 * time.Hour, 2 * time.Hour},
+		{time.Hour, time.Minute, time.Hour + time.Minute},
+	} {
+		f, _ := capsFixture(t, &capsSwitch{}, tc.botCap, tc.agentCap)
+		if got := f.registry.MaxCallSpan; got != tc.want {
+			t.Errorf("caps %s and %s: the longest call is %s, want %s", tc.botCap, tc.agentCap, got, tc.want)
+		}
+	}
+}

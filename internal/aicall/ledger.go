@@ -26,6 +26,7 @@ type Ledger interface {
 	InsertCDR(ctx context.Context, cdr store.CDR) error
 	InsertCallback(ctx context.Context, callID, queueID *uuid.UUID, phoneNumber, message, callerName string) (store.Callback, error)
 	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
+	MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error
 }
 
 // callRecorder accumulates what one AI call will leave behind: the transcript
@@ -65,10 +66,11 @@ type callRecorder struct {
 	transcript *transcript.Actor
 
 	// isRecordingStarted reads whether the switch has announced RECORD_START
-	// for the call. It is taken as the session starts, while the call is
-	// certainly tracked, and still answers after the call is gone
-	// (TimelineSource.RecordingStartOf).
+	// for the call, and callEndsBy how long the call may still be up. Both are
+	// taken as the session starts, while the call is certainly tracked, and
+	// still answer after the call is gone (TimelineSource.RecordingFactsOf).
 	isRecordingStarted func() bool
+	callEndsBy         func(now time.Time) time.Time
 
 	mu sync.Mutex
 
@@ -124,6 +126,7 @@ func newCallRecorder(callID uuid.UUID, startedAt time.Time, actor *transcript.Ac
 	}
 	return &callRecorder{
 		isRecordingStarted: func() bool { return false },
+		callEndsBy:         func(time.Time) time.Time { return time.Time{} },
 
 		callID:        callID,
 		startedAt:     startedAt,
@@ -566,9 +569,12 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 		// Never intent: only an ingested object (MarkRecorded) sets it.
 		HasRecording:       false,
 		IsRecordingStarted: r.isRecordingStarted(),
-		UnbackedClaims:     unbackedClaims,
-		UserData:           userData,
-		Tech:               tech,
+		// The bot leaving is not the call ending: the caller may be on their
+		// way to a queue, by this path's transfer or by the dialplan's.
+		CallEndsByAt:   r.callEndsBy(endedAt),
+		UnbackedClaims: unbackedClaims,
+		UserData:       userData,
+		Tech:           tech,
 		Legs: []store.Leg{{
 			Kind:        "BOT",
 			Label:       call.flowSlug,
@@ -584,6 +590,12 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	if !cdr.IsRecordingStarted && r.isRecordingStarted() {
 		if err := ledger.MarkRecordingStarted(ctx, r.callID); err != nil {
 			log.Error("could not note on the cdr that a recording started", "error", err)
+		}
+	}
+	// Likewise a call that finished while the row was being written.
+	if !cdr.CallEndsByAt.IsZero() && r.callEndsBy(endedAt).IsZero() {
+		if err := ledger.MarkCallEnded(ctx, r.callID, time.Now()); err != nil {
+			log.Error("could not note on the cdr that the call ended", "error", err)
 		}
 	}
 }

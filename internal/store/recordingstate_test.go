@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 )
 
 // A row's recordingState is derived from the fact that a recording started,
@@ -231,5 +233,193 @@ func TestMigrationLeavesEarlierCallsStoredOrNone(t *testing.T) {
 	}
 	if err := goose.DownToContext(ctx, db, "migrations", 59); err != nil {
 		t.Fatalf("rolling 60 back failed: %v", err)
+	}
+}
+
+// A row written while its call was up says when the call ends at the latest.
+// The wait for its recording counts from there, then from the real end once
+// that is seen, on whichever instance reads it.
+func TestTheWaitCountsFromTheCallsEndNotFromARowWrittenWhileItWasUp(t *testing.T) {
+	handedOn := time.Now().Truncate(time.Millisecond)
+	// provisional is a row written as the call is handed on, with a switch
+	// maximum of an hour; read reads it the given time after that.
+	provisional := func(t *testing.T) (callID uuid.UUID, ledger *LedgerStore,
+		read func(*LedgerStore, time.Duration) string, st *Store) {
+
+		t.Helper()
+		st, ctx := liveStore(t)
+		ledger = st.Ledger()
+		callID = uuid.Must(uuid.NewV7())
+		row := aCDR(callID, handedOn, 30)
+		row.IsRecordingStarted, row.CallEndsByAt = true, handedOn.Add(time.Hour)
+		if err := ledger.InsertCDR(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		read = func(l *LedgerStore, after time.Duration) string {
+			t.Helper()
+			l.SetClock(func() time.Time { return handedOn.Add(after) })
+			got, err := l.GetCDR(ctx, callID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got.RecordingState
+		}
+		return callID, ledger, read, st
+	}
+	type at struct {
+		after time.Duration
+		want  string
+	}
+	check := func(t *testing.T, ledger *LedgerStore, read func(*LedgerStore, time.Duration) string, reads ...at) {
+		t.Helper()
+		for _, r := range reads {
+			if got := read(ledger, r.after); got != r.want {
+				t.Errorf("%s after the hand-over = %s, want %s", r.after, got, r.want)
+			}
+		}
+	}
+
+	t.Run("no final row ever comes", func(t *testing.T) {
+		_, ledger, read, st := provisional(t)
+		reads := []at{{0, "PENDING"}, {11 * time.Minute, "PENDING"}, {70 * time.Minute, "PENDING"},
+			{70*time.Minute + time.Millisecond, "FAILED"}}
+		check(t, ledger, read, reads...)
+		// Another instance, or this one restarted, knows nothing of the call
+		// and answers the same.
+		check(t, st.Ledger(), read, reads...)
+	})
+
+	t.Run("the call is seen to end", func(t *testing.T) {
+		callID, ledger, read, _ := provisional(t)
+		if err := ledger.MarkCallEnded(context.Background(), callID, handedOn.Add(30*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ledger, read, at{40 * time.Minute, "PENDING"}, at{40*time.Minute + time.Millisecond, "FAILED"})
+	})
+
+	t.Run("the final row replaces it", func(t *testing.T) {
+		callID, ledger, read, _ := provisional(t)
+		final := aCDR(callID, handedOn.Add(30*time.Minute), 30)
+		if err := ledger.InsertCDR(context.Background(), final); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ledger, read, at{40 * time.Minute, "PENDING"}, at{40*time.Minute + time.Millisecond, "FAILED"})
+	})
+}
+
+// Seeing a call end says nothing about a row that was not written while the
+// call was up.
+func TestARowWrittenAsItsCallEndedKeepsItsOwnEnd(t *testing.T) {
+	st, ctx := liveStore(t)
+	ledger := st.Ledger()
+	callID := uuid.Must(uuid.NewV7())
+	if err := ledger.InsertCDR(ctx, aCDR(callID, time.Now(), 30)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.MarkCallEnded(ctx, callID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ledger.GetCDR(ctx, callID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CallEndsByAt.IsZero() {
+		t.Errorf("a final row was given a call end of its own: %s", got.CallEndsByAt)
+	}
+}
+
+// A stored object counts whether or not the row was flagged for it: the flag is
+// not written again when its write fails, and matches no row when the object is
+// booked first.
+func TestAStoredObjectCountsWithoutTheRowsFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		isBookedFirst bool
+	}{{"the row is never flagged", false}, {"the object is booked before the row exists", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, ctx := liveStore(t)
+			ledger := st.Ledger()
+			sub, err := st.Webhooks().Create(ctx, WebhookSubscriptionWrite{
+				Name: "crm", URL: "https://crm.example.com/cdr", IsEnabled: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			callID := uuid.Must(uuid.NewV7())
+			// Long past the wait, so that only the object can say STORED.
+			row := aCDR(callID, time.Now().Add(-time.Hour), 30)
+			row.IsRecordingStarted = true
+			book := func() {
+				t.Helper()
+				if _, err := ledger.InsertRecording(ctx, Recording{CallID: callID, Backend: "FS",
+					ObjectKey: callID.String() + ".wav", SizeBytes: 16044, DurationSec: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.isBookedFirst {
+				book()
+			}
+			if err := ledger.InsertCDR(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.isBookedFirst {
+				book()
+			}
+
+			check := func(where string, got CDR) {
+				t.Helper()
+				if !got.HasRecording || got.RecordingState != "STORED" {
+					t.Errorf("%s: hasRecording=%v recordingState=%s, want true STORED",
+						where, got.HasRecording, got.RecordingState)
+				}
+			}
+			one, err := ledger.GetCDR(ctx, callID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("one call", one)
+			page, err := ledger.ListCDRs(ctx, CDRFilter{})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatalf("list = %d items, %v", len(page.Items), err)
+			}
+			check("the listing", page.Items[0])
+			batch, err := ledger.ExportCDRs(CDRFilter{}).Next(ctx)
+			if err != nil || len(batch) != 1 {
+				t.Fatalf("export = %d items, %v", len(batch), err)
+			}
+			check("the export", batch[0])
+
+			if !tc.isBookedFirst {
+				return
+			}
+			queued, err := st.Webhooks().Deliveries(ctx, sub.SubscriptionID, 10)
+			if err != nil || len(queued) != 1 {
+				t.Fatalf("%d deliveries, %v", len(queued), err)
+			}
+			if got := deliveredRecording(t, st, callID); !got[0].HasRecording || got[0].RecordingState != "STORED" {
+				t.Errorf("delivery = %+v, want hasRecording and STORED", got[0])
+			}
+		})
+	}
+}
+
+// The delivery a lead judgement releases is rebuilt from the row, and counts
+// the stored object the same way.
+func TestAJudgedDeliveryCountsAStoredObjectWithoutTheRowsFlag(t *testing.T) {
+	e := openJudged(t, bothLeads)
+	_, contacts := e.campaign(t, "Recorded", "7", 1, nil)
+	ctx := context.Background()
+	a := e.call(t, contacts[0], campaign.LeadHigh, nil)
+	if _, err := e.ledger.InsertRecording(ctx, Recording{CallID: a.CallID, Backend: "FS",
+		ObjectKey: a.CallID.String() + ".wav", SizeBytes: 16044, DurationSec: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, applied, err := e.judges.ApplyLeadVerdict(ctx, a.CallID, campaign.VerdictConfirmed,
+		"yes", ""); err != nil || !applied {
+		t.Fatalf("apply: %v, %v", applied, err)
+	}
+	got := deliveredRecording(t, e.st, a.CallID)
+	if len(got) != 1 || !got[0].HasRecording || got[0].RecordingState != "STORED" {
+		t.Errorf("released delivery = %+v, want hasRecording and STORED", got)
 	}
 }

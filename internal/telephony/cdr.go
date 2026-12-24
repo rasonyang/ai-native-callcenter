@@ -29,13 +29,14 @@ type CDRLedger interface {
 	BookedRecordingCallIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 }
 
-// recordingStartLedger is a ledger that can also record, on a row already
-// written, that a recording started.
-type recordingStartLedger interface {
+// recordingWaitLedger is a ledger that can also record, on a row already
+// written, that a recording started and that the call has ended.
+type recordingWaitLedger interface {
 	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
+	MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error
 }
 
-var _ recordingStartLedger = (*store.LedgerStore)(nil)
+var _ recordingWaitLedger = (*store.LedgerStore)(nil)
 
 // RecordingStorage is where call audio lives; nil disables recording ingestion.
 // The methods are recording.Storage's; see it for the contract.
@@ -149,7 +150,7 @@ func (a *CDRAssembler) SetRecordingOffer(o RecordingOffer) { a.offer = o }
 // the bot writes one as it hands the caller on, and the queue the caller reaches
 // may be what records.
 func (a *CDRAssembler) RecordingStarted(callID uuid.UUID) {
-	ledger, ok := a.ledger.(recordingStartLedger)
+	ledger, ok := a.ledger.(recordingWaitLedger)
 	if !ok {
 		return
 	}
@@ -221,8 +222,26 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 			}
 			cancel()
 		}
+		a.noteCallEnded(snap)
 		a.ingestRecording(snap)
 	}()
+}
+
+// noteCallEnded tells a row written while the call was up that it has ended,
+// whichever path writes the call's last row and whether or not this one did: a
+// bot's row is written as the bot leaves, and the call can go on without a row
+// to follow it.
+func (a *CDRAssembler) noteCallEnded(snap Snapshot) {
+	ledger, ok := a.ledger.(recordingWaitLedger)
+	if !ok || snap.EndedAt == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ledger.MarkCallEnded(ctx, snap.CallID, *snap.EndedAt); err != nil {
+		a.log.Error("could not note on the cdr that the call ended",
+			"callId", snap.CallID, "error", err)
+	}
 }
 
 // isAgentPlaced reports whether an agent's phone placed the call, which is not

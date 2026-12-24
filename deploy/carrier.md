@@ -228,7 +228,7 @@ quota.** Run the commands in one shell, in the install directory, on the host it
 
 5. Answer the telephone, talk to the bot, and hang up. The CDR answers 404 until the call has ended.
    A recorded call then reads `recordingState: PENDING` until its recording is stored, or `FAILED`
-   when that has not happened within 10 minutes.
+   when that has not happened within 10 minutes of the call's end.
 
    ```sh
    until api "$TEST" "$API/cdrs/$CALL_ID" | grep -q '"recordingState"'; do sleep 5; done
