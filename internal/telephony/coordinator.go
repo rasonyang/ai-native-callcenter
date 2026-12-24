@@ -264,6 +264,8 @@ func (c *Coordinator) reportTap(what, channelID string, err error) {
 func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 	c.cdr = assembler
 	c.registry.OnCallFinished = assembler.CallFinished
+	// The bot writes its own rows and asks the registry what to put on them.
+	c.registry.hasNoRecordingStorage = assembler.storage == nil
 }
 
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {

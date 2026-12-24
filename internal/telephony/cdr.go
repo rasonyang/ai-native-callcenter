@@ -148,10 +148,11 @@ func (a *CDRAssembler) SetRecordingOffer(o RecordingOffer) { a.offer = o }
 // RecordingStarted is told that the switch announced RECORD_START for a call;
 // safe to set as Registry.OnRecordingStarted. The call may have a row already:
 // the bot writes one as it hands the caller on, and the queue the caller reaches
-// may be what records.
+// may be what records. With no storage there will be no recording to wait for,
+// so nothing is noted, here or on the rows this assembler writes.
 func (a *CDRAssembler) RecordingStarted(callID uuid.UUID) {
 	ledger, ok := a.ledger.(recordingWaitLedger)
-	if !ok {
+	if !ok || a.storage == nil {
 		return
 	}
 	go func() {
@@ -373,7 +374,7 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		FlowID:    snap.Bot.FlowID,
 		BotSec:    snap.Bot.Sec,
 
-		IsRecordingStarted: snap.IsRecordingStarted,
+		IsRecordingStarted: snap.IsRecordingStarted && a.storage != nil,
 	}
 	if snap.EndedAt != nil {
 		cdr.EndedAt = *snap.EndedAt

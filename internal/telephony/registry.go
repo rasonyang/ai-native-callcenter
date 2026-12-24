@@ -67,6 +67,10 @@ type Registry struct {
 	// Set it before the first call arrives.
 	MaxCallSpan time.Duration
 
+	// hasNoRecordingStorage is set by AttachCDR, before the first call: there is
+	// nowhere to store a recording, so no CDR waits for one.
+	hasNoRecordingStorage bool
+
 	mu        sync.RWMutex
 	byCall    map[uuid.UUID]*actor
 	byChannel map[string]*actor
@@ -242,7 +246,8 @@ func (r *Registry) CallTimeline(callID uuid.UUID) (createdAt, answeredAt, ringSt
 }
 
 // RecordingFactsOf returns readers of what a call's recording state is derived
-// from: whether the switch has announced RECORD_START for it, and how long it
+// from: whether a recording of it is to be waited for, which is that the switch
+// has announced RECORD_START and there is storage for one, and how long it
 // may still be up. They hold the call's own record, so they go on answering
 // after the registry has let go of the call, which is what a writer that runs
 // as the call ends needs: a lookup at that moment can find nothing. A call the
@@ -269,7 +274,7 @@ func (r *Registry) RecordingFactsOf(callID uuid.UUID) (isStarted func() bool,
 	}
 	isStarted = func() bool {
 		a := call()
-		return a != nil && a.isRecordingStarted.Load()
+		return a != nil && !r.hasNoRecordingStorage && a.isRecordingStarted.Load()
 	}
 	endsBy = func(now time.Time) time.Time {
 		if a := call(); a != nil && a.isEnded.Load() {

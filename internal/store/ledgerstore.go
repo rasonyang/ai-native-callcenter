@@ -128,7 +128,7 @@ type CDR struct {
 	IsContained  bool   `json:"isContained"`
 	HasRecording bool   `json:"hasRecording"`
 	// IsRecordingStarted is that the switch announced RECORD_START for the
-	// call. It is the one thing the ledger keeps about a recording that is not
+	// call, on a deployment with storage to keep it in. It is the one thing the ledger keeps about a recording that is not
 	// stored; no wire carries it.
 	IsRecordingStarted bool `json:"-"`
 	// CallEndsByAt is set by a writer whose call was still up: the latest the

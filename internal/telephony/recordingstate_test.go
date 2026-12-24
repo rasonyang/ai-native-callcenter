@@ -170,8 +170,9 @@ func TestARestartBetweenTheHangupAndTheBookingReadsPendingThenStored(t *testing.
 	r := newStateRig(t)
 	callID := uuid.Must(uuid.NewV7())
 	r.spool(t, callID)
-	// The first process writes the row and dies before it books anything.
-	dying, _ := r.assembler(nil)
+	// The first process writes the row and dies before it books anything: its
+	// storage never has the file.
+	dying, _ := r.assembler(&spoolStorage{root: t.TempDir()})
 	finishRecorded(dying, callID)
 	if got := r.state(t, callID); got != "PENDING" {
 		t.Errorf("first read = %s, want PENDING", got)
@@ -182,6 +183,22 @@ func TestARestartBetweenTheHangupAndTheBookingReadsPendingThenStored(t *testing.
 	restarted.SweepSpool(context.Background())
 	if got := r.state(t, callID); got != "STORED" {
 		t.Errorf("after the sweep = %s, want STORED", got)
+	}
+}
+
+// With no recording storage there will be no recording, so there is nothing to
+// wait for.
+func TestWithoutRecordingStorageACallReadsNone(t *testing.T) {
+	r := newStateRig(t)
+	a, _ := r.assembler(nil)
+	callID := uuid.Must(uuid.NewV7())
+	finishRecorded(a, callID)
+	if got := r.state(t, callID); got != "NONE" {
+		t.Errorf("first read = %s, want NONE", got)
+	}
+	r.endedEarlier(t, callID, time.Hour)
+	if got := r.state(t, callID); got != "NONE" {
+		t.Errorf("an hour on = %s, want NONE", got)
 	}
 }
 

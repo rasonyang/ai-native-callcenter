@@ -4,6 +4,7 @@ package aicall
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -70,6 +71,18 @@ func (l *firstReadLedger) MarkCallEnded(ctx context.Context, callID uuid.UUID, e
 	return err
 }
 
+// unbookedStorage is recording storage that never has the file: a deployment
+// that stores recordings, on which this call's is not booked yet.
+type unbookedStorage struct{}
+
+func (unbookedStorage) Backend() string                       { return "FS" }
+func (unbookedStorage) Bucket() string                        { return "" }
+func (unbookedStorage) Release(context.Context, string) error { return nil }
+func (unbookedStorage) Ingest(context.Context, string) (int64, error) {
+	return 0, errors.New("no file")
+}
+func (unbookedStorage) Pending(context.Context, time.Time) ([]string, error) { return nil, nil }
+
 // switchMaximum is the rig's longest call once a bot has left it.
 const switchMaximum = time.Hour
 
@@ -77,6 +90,8 @@ type recordingRig struct {
 	t      *testing.T
 	ledger *firstReadLedger
 	reg    *telephony.Registry
+	// storage is where the application stores recordings; nil is nowhere.
+	storage telephony.RecordingStorage
 	// ahead is how far the ledger's clock and the switch's events are moved on
 	// from the real one, by hand.
 	ahead atomic.Int64
@@ -100,7 +115,7 @@ func newRecordingRig(t *testing.T) *recordingRig {
 	}
 	ledger := &firstReadLedger{LedgerStore: st.Ledger(), wrote: make(chan store.CDR, 4),
 		marked: make(chan struct{}, 4), ended: make(chan struct{}, 4)}
-	r := &recordingRig{t: t, ledger: ledger}
+	r := &recordingRig{t: t, ledger: ledger, storage: unbookedStorage{}}
 	ledger.SetClock(r.now)
 	r.startApplication()
 	return r
@@ -112,8 +127,8 @@ func (r *recordingRig) startApplication() {
 	reg := telephony.NewRegistry(nil)
 	r.t.Cleanup(reg.Shutdown)
 	reg.MaxCallSpan = switchMaximum
-	asm := telephony.NewCDRAssembler(r.ledger, queueNames{}, nil, discard())
-	reg.OnCallFinished = asm.CallFinished
+	asm := telephony.NewCDRAssembler(r.ledger, queueNames{}, r.storage, discard())
+	telephony.NewCoordinator(reg, nil, nil, nil).AttachCDR(asm)
 	reg.OnRecordingStarted = asm.RecordingStarted
 	r.reg = reg
 }
@@ -611,4 +626,56 @@ func TestACallThatEndsWhileTheBotsRowIsBeingWrittenIsNotLeftWaiting(t *testing.T
 	recorder.finish(r.ledger, testFacts(), discard())
 	r.firstRead()
 	r.reads(c.id, readAt{9 * time.Minute, "PENDING"}, readAt{11 * time.Minute, "FAILED"})
+}
+
+// noMark checks that nothing notes a start on the ledger. The wait can only
+// miss a write, never invent one.
+func (r *recordingRig) noMark() {
+	r.t.Helper()
+	select {
+	case <-r.ledger.marked:
+		r.t.Error("a start of recording was noted on the ledger")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// With no recording storage there will be no recording, whatever the switch
+// records, so a recorded call reads NONE from the first read, whichever path
+// writes its row.
+func TestWithoutRecordingStorageARecordedCallReadsNone(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		isRecordedFirst bool
+	}{{"recording before the bot's row", true}, {"recording after the bot's row", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecordingRig(t)
+			r.storage = nil
+			r.startApplication()
+			c := r.call(events.CallTypeInbound, "")
+			r.answer(c)
+			if tc.isRecordedFirst {
+				r.record(c)
+			}
+			recorder := r.recorder(c)
+			recorder.markTransferred("wants a person", "")
+			recorder.finish(r.ledger, testFacts(), discard())
+			if got := r.firstRead(); got.RecordingState != "NONE" {
+				t.Errorf("bot's row = %s, want NONE", got.RecordingState)
+			}
+			if !tc.isRecordedFirst {
+				r.record(c)
+				r.noMark()
+				if got := r.read(c.id); got != "NONE" {
+					t.Errorf("after the recording started = %s, want NONE", got)
+				}
+			}
+			share := keptShare()
+			share.Sec, share.IsStamped = 1, true
+			r.hangUp(c, share)
+			if got := r.firstRead(); got.RecordingState != "NONE" {
+				t.Errorf("human path's row = %s, want NONE", got.RecordingState)
+			}
+			r.reads(c.id, readAt{time.Hour, "NONE"})
+		})
+	}
 }

@@ -112,7 +112,8 @@ func TestTheDeliveryOnTheWireMatchesTheContract(t *testing.T) {
 	if ct := gotHeaders.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, the contract declares application/json", ct)
 	}
-	if err := media.Schema.Value.VisitJSON(body, openapi3.EnableFormatValidation()); err != nil {
+	if err := media.Schema.Value.VisitJSON(body, openapi3.VisitAsRequest(),
+		openapi3.EnableFormatValidation()); err != nil {
 		t.Errorf("the body on the wire does not match webhooks.cdrDelivery: %v\n%s", err, gotBody)
 	}
 
@@ -187,7 +188,7 @@ func TestTheDeliveryOfARecordedCallSaysPending(t *testing.T) {
 		t.Fatalf("body is not JSON: %v (%s)", err, gotBody)
 	}
 	schema := op.RequestBody.Value.Content.Get("application/json").Schema.Value
-	if err := schema.VisitJSON(body, openapi3.EnableFormatValidation()); err != nil {
+	if err := schema.VisitJSON(body, openapi3.VisitAsRequest(), openapi3.EnableFormatValidation()); err != nil {
 		t.Errorf("the body on the wire does not match webhooks.cdrDelivery: %v\n%s", err, gotBody)
 	}
 	cdr, _ := body.(map[string]any)["cdr"].(map[string]any)

@@ -33,6 +33,9 @@ jobs:
       - name: Contract lints and generated code matches it
         run: make api-check
 
+      - name: The breaking-change gate accepts only what it says
+        run: make api-breaking-test
+
       - name: No undeclared breaking changes
         if: github.event_name == 'pull_request'
         run: |

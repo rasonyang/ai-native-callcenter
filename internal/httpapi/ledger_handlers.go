@@ -125,7 +125,7 @@ func cdrToAPI(c store.CDR) api.CDR {
 		Status:         api.CDRStatus(c.Status),
 		IsContained:    c.IsContained,
 		HasRecording:   c.HasRecording,
-		RecordingState: new(api.RecordingState(c.RecordingState)),
+		RecordingState: api.RecordingState(c.RecordingState),
 		Legs:           legs,
 	}
 	if !c.AnsweredAt.IsZero() {
