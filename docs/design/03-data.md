@@ -126,6 +126,8 @@ cdrs(call_id uuid pk, started_at, answered_at, ended_at,
                                        -- undecidable value is a promise to clients and two translations
                                        -- owed for a call that never comes. It returns with the feature.
      disposition text, is_contained bool, has_recording bool,
+     is_recording_started bool,  -- added 2026-12-24 (00060, #538): the switch announced RECORD_START for the
+                                 -- call. Never cleared by a later write. §3 recordingState is derived from it.
      user_data jsonb,      -- business context (ticketId, slots); merge-patched during the call
      tech jsonb,           -- CDR technical tab: sipCallId, codec, IPs; on a call placed to an outside number also sipStatus, ringStartedAt and endedBy (PEER or PLATFORM) of the carrier-facing leg (release cause is the hangup_cause column)
      legs jsonb,
@@ -309,6 +311,10 @@ webhook_subscriptions(…) / webhook_deliveries(…)                  -- 00026; 
 ## 3. CDR semantics (from cti-server, extended)
 
 `missed_reason` derived from recorded facts, precedence caller-phase-first — never parsed from cause strings. `bot_sec` / `queue_wait_sec` / `talk_sec` come from party-established and callcenter event timestamps (first-class AI/human split). `is_contained` = answered ∧ ended in bot leg ∧ no transfer ∧ no `SESSION_LIMIT` reason and not hung up as `SILENCE_LIMIT` (the platform ended a call that neither side could be heard on, #798). `CALL_CDR` (SSE) emitted exactly once; the `cdrs` row is the ledger that also backs outbound idempotency.
+
+**`recordingState` (#538).** The row keeps one fact about a recording that is not stored, `is_recording_started`; the state is derived when the row is read (`internal/store/ledgerstore.go`), so a crash, a lost write or a sweep that has given up cannot leave a call waiting: `STORED` when `has_recording`, else `NONE` without the fact, else `PENDING` until 10 minutes after `ended_at` and `FAILED` from then on. Nothing writes `FAILED`, and it can still become `STORED` (§5, the sweep). The bound is twice the sweep's 5-minute minimum age, so an ordinary retry finishes inside it. A webhook delivery carries the state at the moment its payload was written; storing the object sends no second delivery.
+
+Both writers of a row carry the fact. The assembler reads it off the call's final snapshot. The bot takes a reader of it from the registry as its session starts (`Registry.RecordingStartOf`), which still answers after the registry has let go of the call, so the two ending at the same moment loses nothing. A recording can also start after the bot's row is written (a queue that records, when the number does not): each `RECORD_START` marks an existing row (`CDRAssembler.RecordingStarted`), and the bot marks it itself when the announcement arrived while its row was being written. A call adopted after a restart mid-call never saw its `RECORD_START` and reads `NONE` until the sweep books the file. `endedAt` of the bot's provisional row is the hand-over, so a transferred call still in progress 10 minutes later reads `FAILED` until its final row replaces that one.
 
 ## 4. The Lua contract (`luacc` views)
 

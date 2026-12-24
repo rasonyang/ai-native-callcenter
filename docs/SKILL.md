@@ -162,6 +162,8 @@ This skill covers *using* a deployment. Installing one is
   conversation, bot phase and human phase together. The transcript is
   `/calls/{callId}/transcript`; recordings are listed by
   `/calls/{callId}/recordings` and fetched from `/recordings/{recordingId}/audio`.
+  A CDR's `recordingState` says whether to wait for one: read again while it is
+  `PENDING`.
 - Health: `aicc doctor` — each check prints PASS/FAIL/SKIP and a `fix:` line.
   Logs: `docker compose logs aicc freeswitch` from the install directory
   (with `sudo` on Linux).
