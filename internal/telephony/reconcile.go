@@ -558,7 +558,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	})
 
 	log.Info("live channels adopted",
-		"listed", len(rows), "read", len(all), "ours", len(found), "adopted", len(adopted))
+		"listed", len(rows), "read", len(all), "ours", len(found)-len(unread), "adopted", len(adopted))
 	return found, nil
 }
 
