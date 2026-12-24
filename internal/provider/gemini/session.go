@@ -63,11 +63,6 @@ const (
 	// turn ends). Short, because the turn's end gates the call's armed endings.
 	turnEndHold = 300 * time.Millisecond
 
-	// callerStartQueueDepth bounds the unmatched voice-activity starts kept for
-	// utterance transcripts. Eight concurrent caller utterances are already far
-	// beyond what a telephone call can mean.
-	callerStartQueueDepth = 8
-
 	// queueDepth is how many 20 ms frames of caller audio may wait for a stalled
 	// socket: two seconds. Uplink writes were once measured blocking for seconds
 	// (never reproduced on gemini-4-live, whose 20 minute probe saw no write over
@@ -217,12 +212,19 @@ type Session struct {
 	isTailPossible bool
 	isDropping     bool
 
-	// callerStartTimes are when voice activity reported the caller starting.
-	// Gemini has no item id to attach one to, so starts pair with the service's
-	// whole utterance transcripts in arrival order. The queue is short: starts
-	// whose utterance is never transcribed must not grow memory for the life of
-	// a call (#587).
-	callerStartTimes []time.Time
+	// callerStartedAt is when voice activity last reported the caller starting.
+	// Gemini names no item to attach it to, and the service sends one whole
+	// transcript when the utterance ends, so the latest start is the start of
+	// the next transcript. Cleared when a transcript carries it (#587).
+	//
+	// One slot, not a queue. A start that gets no transcript (a cough, line
+	// noise, an empty transcription) is replaced by the next start instead of
+	// leaving every later line one utterance off, marked as transcribed after
+	// a reaction that came before it was said. The limit: a second start that
+	// arrives before the first utterance's transcript gives the first line the
+	// second start and the second none. The service has not been seen sending
+	// frames in that order, and a wrong start on one line is the smaller error.
+	callerStartedAt time.Time
 
 	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
 	// that was cut (interrupted) or that ended in a tool call: they open nothing.

@@ -175,33 +175,42 @@ func TestCallerSpeechIsMappedFromVoiceActivity(t *testing.T) {
 	}
 }
 
-// Two activity starts can precede the first utterance's transcript. Gemini
-// names no item, so starts pair with whole transcripts in arrival order.
-func TestCallerStartsPairWithTranscriptsInOrder(t *testing.T) {
+// A voice-activity start that gets no transcript (a cough, line noise, an
+// empty transcription) is not an utterance. The next transcript carries its
+// own start, not the stray one's: a start from before the bot's turn would
+// stamp the line as said before it, and the actor marks it as transcribed
+// after a reaction that came before it was said (#587).
+func TestAStartWithNoTranscriptDoesNotShiftTheNextStart(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := startedSession(t, f)
 	var now atomic.Int64
 	session.clock = func() time.Time { return time.Unix(0, now.Load()).UTC() }
 
-	first := time.Unix(1_700_000_000, 0).UTC()
-	now.Store(first.UnixNano())
+	noise := time.Unix(1_700_000_000, 0).UTC()
+	now.Store(noise.UnixNano())
 	f.send(activityStartFrame)
 	awaitEvent(t, session, speech)
-	second := first.Add(2 * time.Second)
-	now.Store(second.UnixNano())
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+
+	// A bot turn in between: the stray start is before it, the utterance after.
+	f.send(audioFrame(pcm(1, 480), "Your order is on its way."))
+	f.send(generationCompleteFrame)
+	f.send(turnCompleteFrame)
+	expectEvents(t, session, started, audio, words, words, done)
+
+	said := noise.Add(4 * time.Second)
+	now.Store(said.UnixNano())
 	f.send(activityStartFrame)
 	awaitEvent(t, session, speech)
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+	f.send(callerWordsFrame("No"))
+	heardEvent := awaitEvent(t, session, heard)
 
-	f.send(callerWordsFrame("first"))
-	firstHeard := awaitEvent(t, session, heard)
-	f.send(callerWordsFrame("second"))
-	secondHeard := awaitEvent(t, session, heard)
-
-	if !firstHeard.StartedAt.Equal(first) {
-		t.Errorf("the first transcript StartedAt = %v, want %v", firstHeard.StartedAt, first)
-	}
-	if !secondHeard.StartedAt.Equal(second) {
-		t.Errorf("the second transcript StartedAt = %v, want %v", secondHeard.StartedAt, second)
+	if !heardEvent.StartedAt.Equal(said) {
+		t.Errorf("StartedAt = %v, want the utterance's own start %v, not the stray start %v",
+			heardEvent.StartedAt, said, noise)
 	}
 }
 

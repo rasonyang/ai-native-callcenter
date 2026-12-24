@@ -277,10 +277,7 @@ func (s *Session) onCallerStarted() {
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
-	s.callerStartTimes = append(s.callerStartTimes, s.now())
-	if len(s.callerStartTimes) > callerStartQueueDepth {
-		s.callerStartTimes = append([]time.Time(nil), s.callerStartTimes[len(s.callerStartTimes)-callerStartQueueDepth:]...)
-	}
+	s.callerStartedAt = s.now()
 	s.isLineOwed = false
 	s.isOwedByClient = false
 	s.isAnswerOwed.Store(false)
@@ -305,12 +302,8 @@ func (s *Session) onInputTranscript(text string) {
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
-	var startedAt time.Time
-	if len(s.callerStartTimes) > 0 {
-		startedAt = s.callerStartTimes[0]
-		copy(s.callerStartTimes, s.callerStartTimes[1:])
-		s.callerStartTimes = s.callerStartTimes[:len(s.callerStartTimes)-1]
-	}
+	startedAt := s.callerStartedAt
+	s.callerStartedAt = time.Time{}
 	s.mu.Unlock()
 	s.emit(provider.Event{Type: provider.EventTypeInputTranscript, Text: text, IsFinal: true,
 		StartedAt: startedAt})
