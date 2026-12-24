@@ -81,10 +81,6 @@ type callerTurns struct {
 	// final clause, came with no utterance under way: the speech start that
 	// follows within openingCutWindow began over the unheard opening.
 	openingCutAt time.Time
-	// isCutHeard says that cut fell in the final clause of the opening's rest
-	// queued behind a later turn: the speech start that follows it has heard
-	// the opening, whatever the cut left owed.
-	isCutHeard bool
 	// machineCategory is the kind of machine that marked the call as answered
 	// by one (obs.Machine*): its wording (machine_wording.go), or the
 	// assistant-shape rule (assistant_shape.go), whichever came first; empty
@@ -191,11 +187,8 @@ func (s *Session) noteCallerStarted(itemID string) {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	if !s.ct.openingCutAt.IsZero() {
-		if now.Sub(s.ct.openingCutAt) <= openingCutWindow {
-			// The cut's own speech: judged where the cut fell.
-			isUnheard = !s.ct.isCutHeard
-		}
-		s.ct.openingCutAt, s.ct.isCutHeard = time.Time{}, false
+		isUnheard = isUnheard || now.Sub(s.ct.openingCutAt) <= openingCutWindow
+		s.ct.openingCutAt = time.Time{}
 	}
 	s.ct.seq++
 	s.ct.add(&callerTurn{seq: s.ct.seq, itemID: itemID, isOpeningUnheard: isUnheard,
@@ -265,30 +258,26 @@ func (s *Session) isOverUnheardOpening() bool {
 // way, the engine cut before it reported the speech, and the next speech start
 // is marked (openingCutWindow). A cut inside the final clause finds the opening
 // heard to it, and the call records so (isOpeningHeard, #715); nothing clears
-// that. A cut there of the opening's rest behind a later turn, reported before
-// its speech, marks the next speech start as having heard it (isCutHeard).
+// that.
 func (s *Session) noteOpeningCut(cut *openCut) {
 	// Another turn cut while the opening is owed, the opening since heard:
 	// nothing was spoken over unheard.
 	if !cut.isOpeningLine && s.ct.hasHeardOpening() {
 		return
 	}
-	_, isHeard := s.openingHeardToItsEnd(cut)
-	if isHeard && cut.words != openingWordsOther {
-		s.ct.markOpeningHeard()
-	}
-	// The current turn's opening heard to its end leaves no speech to mark.
-	if isHeard && cut.event.openingTail == nil {
+	if _, isHeard := s.openingHeardToItsEnd(cut); isHeard {
+		if cut.words != openingWordsOther {
+			s.ct.markOpeningHeard()
+		}
 		return
 	}
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	if n := len(s.ct.list); n > 0 && !s.ct.list[n-1].isStopped {
-		// Speech under way was dated as it started.
-		s.ct.list[n-1].isOpeningUnheard = s.ct.list[n-1].isOpeningUnheard || !isHeard
+		s.ct.list[n-1].isOpeningUnheard = true
 		return
 	}
-	s.ct.openingCutAt, s.ct.isCutHeard = time.Now(), isHeard
+	s.ct.openingCutAt = time.Now()
 }
 
 // noteCallerStopped records the end of a caller utterance.
