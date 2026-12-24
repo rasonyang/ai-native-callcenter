@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
-
-	"path/filepath"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 )
@@ -37,7 +36,8 @@ type TranscriptLagConfig struct {
 	API string
 	// CalleeSim is the simulator's report endpoint base.
 	CalleeSim string
-	// MockProvider is the mock provider's HTTP base, for its session counters.
+	// MockProvider is the mock provider's HTTP base. Nothing here reads it; the
+	// shared e2e flags require it.
 	MockProvider string
 
 	Username string
@@ -65,10 +65,10 @@ type TranscriptLagReport struct {
 // delays the caller's completed transcription 500 ms past the tool call that
 // reacted to the words, then judges the stored transcript.
 func RunTranscriptLag(ctx context.Context, cfg TranscriptLagConfig) (*TranscriptLagReport, error) {
-	if err := os.MkdirAll(cfg.OutDir, 0o755); err != nil {
-		return nil, err
-	}
 	rep := &TranscriptLagReport{Script: transcriptLagScript}
+	if err := os.MkdirAll(cfg.OutDir, 0o755); err != nil {
+		return rep, err
+	}
 	col := &collector{}
 	c := &httpc{base: cfg.API, client: newClient()}
 	if err := c.signInWithKey(ctx, cfg.Username, cfg.Password, "e2e-transcriptlag", keyScopes); err != nil {
@@ -78,11 +78,6 @@ func RunTranscriptLag(ctx context.Context, cfg TranscriptLagConfig) (*Transcript
 	if _, err := c.publishFlowAndDID(ctx, cfg.FlowFile, "e2e-transcriptlag-"+did, "e2e transcript lag "+did, did, nil); err != nil {
 		return rep, err
 	}
-
-	var mockBefore struct {
-		Total int64 `json:"total"`
-	}
-	_ = c.getJSON(ctx, cfg.MockProvider+"/_stats", &mockBefore)
 
 	callID := uuid.Must(uuid.NewV7())
 	rep.CallID = callID.String()

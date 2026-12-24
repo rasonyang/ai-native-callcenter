@@ -48,9 +48,11 @@ to it.
 
 When the provider reports the speech start (`speech_started`'s `item_id` ↔
 the completed transcription's `item_id`; doubao has no speech-detect event,
-so its `input_audio_transcription.started` is the start), the caller's line
-carries `speechStartMs` beside `offsetMs` — the speaking time as the same
-kind of offset from the answer.
+so its `input_audio_transcription.started` is the start; gemini pairs the
+`voiceActivity` `ACTIVITY_START` with the whole-utterance
+`inputTranscription` that follows it), the caller's line carries
+`speechStartMs` beside `offsetMs` — the speaking time as the same kind of
+offset from the answer.
 
 `seq` is not reordered for this: it is the cursor a backfill resumes from,
 and a moved row is a missed line, so `seq` stays in receipt order. A caller

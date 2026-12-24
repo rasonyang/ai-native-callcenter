@@ -418,7 +418,7 @@ func (a *Actor) handle(line Line) {
 		offset = int(now.Sub(a.answeredAt).Milliseconds())
 	}
 	var speechStartMs *int32
-	if !line.SpokenAt.IsZero() && line.SpokenAt.Before(now) && !a.answeredAt.IsZero() {
+	if !line.SpokenAt.IsZero() && !line.SpokenAt.After(now) && !a.answeredAt.IsZero() {
 		ms := int32(line.SpokenAt.Sub(a.answeredAt).Milliseconds())
 		if ms < 0 {
 			ms = 0
