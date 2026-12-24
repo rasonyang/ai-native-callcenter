@@ -581,12 +581,18 @@ func (s *Session) openCut(cut Event) {
 	if s.isHolding() {
 		return
 	}
-	isOpeningLine := s.isOpeningTurn(cut.Turn)
+	// A cut of the opening's queued rest is a cut of that line, whatever turn
+	// was queued behind it.
+	openingTurn := cut.Turn
+	if cut.openingTail != nil {
+		openingTurn = cut.openingTail.turn
+	}
+	isOpeningLine := s.isOpeningTurn(openingTurn)
 	isOpening := isOpeningLine
 	// Asked with no lock held, before bc.mu: mu is taken first (#715).
 	words := openingWordsNone
 	if isOpeningLine {
-		words = s.openingWordsOfTurn(cut.Turn)
+		words = s.openingWordsOfTurn(openingTurn)
 	}
 	// Where the cut fell is fixed now, not when it is counted (#626). Asked
 	// with no lock held: the actions take their own (Config.IsClosingLine).
@@ -597,6 +603,11 @@ func (s *Session) openCut(cut Event) {
 	phaseLinePos := ""
 	if phaseLineNode != "" {
 		phaseLinePos = phaseLineCutPosition(phaseLineText, cut)
+	}
+	// From here the cut of an opening queued behind a later turn carries that
+	// line's times, which date it (openingHeardToItsEnd): it had been made whole.
+	if tail := cut.openingTail; tail != nil {
+		cut.Played, cut.Unplayed, cut.IsGenerating = tail.played, tail.unplayed, false
 	}
 	s.bc.mu.Lock()
 	if s.bc.isOpeningOwed {
@@ -807,10 +818,11 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, isAckCut b
 	// An acknowledgement over the opening is no answer to an offer the callee
 	// has not heard either (#610), unless it fell in the opening's final
 	// clause (#598): then the callee heard all of it but the end, and it is the
-	// acknowledgement it always was.
+	// acknowledgement it always was. So it is over another turn while the
+	// opening is owed, once the opening has been heard.
 	var finalClause time.Duration
 	isHeardToEnd := false
-	if isAck && cut.isOpening && isReplayable {
+	if isAck && cut.isOpening && isReplayable && (cut.isOpeningLine || !s.ct.hasHeardOpening()) {
 		finalClause, isHeardToEnd = s.openingHeardToItsEnd(cut)
 		cut.isOpeningUnheard = !isHeardToEnd
 	}

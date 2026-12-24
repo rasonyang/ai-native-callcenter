@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
@@ -600,4 +601,9 @@ func (r *openingRig) openingPlayed() {
 	r.started()
 	r.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(160 * 50)}
 	r.ended()
+	// Seen to have drained before a test holds frames on the leg: those would
+	// otherwise be the opening's own, still waiting.
+	for deadline := time.Now().Add(2 * time.Second); !r.session.isOpeningHeard() && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 }
