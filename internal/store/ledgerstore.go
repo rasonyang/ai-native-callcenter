@@ -125,6 +125,13 @@ type CDR struct {
 	Disposition  string `json:"disposition,omitempty"`
 	IsContained  bool   `json:"isContained"`
 	HasRecording bool   `json:"hasRecording"`
+	// IsRecordingStarted is that the switch announced RECORD_START for the
+	// call. It is the one thing the ledger keeps about a recording that is not
+	// stored; no wire carries it.
+	IsRecordingStarted bool `json:"-"`
+	// RecordingState (RecordingState*) is derived when the row is read or
+	// delivered, never written.
+	RecordingState string `json:"recordingState"`
 	// UnbackedClaims is what the bot told the caller it was doing, or had
 	// done, in a turn with no tool call behind it: each kind once
 	// (UnbackedClaim*), empty when it made none. Recording it does not change
@@ -176,6 +183,34 @@ type Leg struct {
 	Label       string `json:"label"`
 	DurationSec int    `json:"durationSec"`
 	Note        string `json:"note,omitempty"`
+}
+
+// Where a call's recording is: the contract's RecordingState.
+const (
+	RecordingStateNone    = "NONE"
+	RecordingStatePending = "PENDING"
+	RecordingStateStored  = "STORED"
+	RecordingStateFailed  = "FAILED"
+)
+
+// recordingWait is how long after a call ended a recording that is not stored
+// still reads as on its way. The spool sweep first touches a file 5 minutes
+// after it was last written (telephony's spoolMinAge), so an ordinary retry
+// finishes inside it.
+const recordingWait = 10 * time.Minute
+
+// recordingStateAt derives a row's RecordingState as of now. A stored object
+// always wins: the sweep goes on retrying after the wait is over.
+func recordingStateAt(isStarted, hasRecording bool, endedAt, now time.Time) string {
+	switch {
+	case hasRecording:
+		return RecordingStateStored
+	case !isStarted:
+		return RecordingStateNone
+	case now.Sub(endedAt) <= recordingWait:
+		return RecordingStatePending
+	}
+	return RecordingStateFailed
 }
 
 // CDR statuses.
@@ -282,6 +317,8 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 		Legs:           legs,
 		UnbackedClaims: unbackedClaims,
 		ToNumberE164:   calleeE164,
+
+		IsRecordingStarted: cdr.IsRecordingStarted,
 	}
 
 	// The row and the deliveries it owes go together. A CDR that exists with
@@ -294,8 +331,10 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	// queueing off a write that changed nothing would post the customer a
 	// duplicate of a CDR they already hold.
 	if l.pool == nil {
-		_, err := l.q.InsertCDR(ctx, params)
-		return err
+		if _, err := l.q.InsertCDR(ctx, params); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
 	}
 	// A callback that was dialled from learns how the call went in the same
 	// write. Announced only once the transaction holds: a screen told about
@@ -305,9 +344,17 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	var finished *campaign.Finished
 	err = txFor(ctx, l.pool, func(q *queries.Queries) error {
 		written, err := q.InsertCDR(ctx, params)
-		if err != nil || written == 0 {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // declined: the row there knows more of the call
+		}
+		if err != nil {
 			return err
 		}
+		// The delivery says what the row now says, which keeps an object or a
+		// start recorded before this write.
+		cdr.HasRecording = written.HasRecording
+		cdr.RecordingState = recordingStateAt(written.IsRecordingStarted, written.HasRecording,
+			cdr.EndedAt, time.Now())
 		// The outcome is read back from the row just written, by the statement
 		// a mark for this call runs too, and under the lock the mark takes:
 		// a mark written at the same moment is either seen here or sees this
@@ -781,6 +828,10 @@ func fromRow(row queries.Cdr) CDR {
 		IsContained:    row.IsContained,
 		HasRecording:   row.HasRecording,
 		UnbackedClaims: row.UnbackedClaims,
+
+		IsRecordingStarted: row.IsRecordingStarted,
+		RecordingState: recordingStateAt(row.IsRecordingStarted, row.HasRecording,
+			row.EndedAt.Time, time.Now()),
 	}
 	if row.AnsweredAt.Valid {
 		cdr.AnsweredAt = row.AnsweredAt.Time
@@ -1495,6 +1546,13 @@ func reviewFromRow(row queries.QualityReview) QualityReview {
 // MarkRecorded flips the ledger row's recording flag once audio is stored.
 func (l *LedgerStore) MarkRecorded(ctx context.Context, callID uuid.UUID) error {
 	return l.q.UpdateCDRHasRecording(ctx, callID)
+}
+
+// MarkRecordingStarted records on a row already written that a recording
+// started. A call with no row yet is left alone: the row's writer carries the
+// fact (CDR.IsRecordingStarted).
+func (l *LedgerStore) MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error {
+	return l.q.MarkRecordingStarted(ctx, callID)
 }
 
 // Queue event names.

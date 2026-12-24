@@ -4596,6 +4596,7 @@
                           "hangupCause": "NORMAL_CLEARING",
                           "isContained": false,
                           "hasRecording": true,
+                          "recordingState": "STORED",
                           "userData": {
                             "accountId": "ACC-2204",
                             "botReason": "caller asked for a person",
@@ -4667,6 +4668,7 @@
                           "hangupCause": "NORMAL_CLEARING",
                           "isContained": true,
                           "hasRecording": true,
+                          "recordingState": "STORED",
                           "userData": {
                             "botReason": "CALLER_GOODBYE"
                           },
@@ -5308,6 +5310,7 @@
                         "hangupCause": "NORMAL_CLEARING",
                         "isContained": false,
                         "hasRecording": true,
+                        "recordingState": "STORED",
                         "userData": {
                           "accountId": "ACC-2204",
                           "botReason": "caller asked for a person",
@@ -11836,6 +11839,10 @@
           "hasRecording": {
             "type": "boolean"
           },
+          "recordingState": {
+            "$ref": "#/components/schemas/RecordingState",
+            "description": "Whether there is, or will be, a recording of this call: NONE, the platform saw no recording start on it; PENDING, a recording started and is not stored yet, so read again; STORED, an object was stored, exactly when hasRecording is true; FAILED, a recording started and was not stored within 10 minutes of endedAt. It is derived when the row is read, so a PENDING row turns to FAILED with no write. FAILED can still become STORED: the platform goes on retrying, and a stored object always wins. A webhook delivery carries the state at the moment its row was written, so normally PENDING for a recorded call; no second delivery is sent when the object is stored, read GET /cdrs/{callId}. A call that was being recorded when the application restarted can read NONE until its recording is stored, then STORED. A row written before this field reads STORED or NONE."
+          },
           "unbackedClaims": {
             "type": "array",
             "description": "Each kind of claim the bot made with no tool call behind it, once. Absent when it made none. Recording one does not change whether the call counts as contained: a call can be contained and still carry one, and a containment figure that should not count a caller who was told something that never happened leaves such calls out.",
@@ -11905,8 +11912,19 @@
           "status",
           "isContained",
           "hasRecording",
+          "recordingState",
           "legs"
         ]
+      },
+      "RecordingState": {
+        "type": "string",
+        "enum": [
+          "NONE",
+          "PENDING",
+          "STORED",
+          "FAILED"
+        ],
+        "description": "Where a call's recording is (CDR.recordingState)."
       },
       "WrapUp": {
         "type": "object",
