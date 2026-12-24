@@ -283,6 +283,33 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 	}
 }
 
+// Two calls that merge leave one id, and the roster names it: a supervisor
+// listens in by the id it hands them. The leg is the same leg, so one ending
+// takes the agent off the call.
+func TestARosterNamesTheCallAMergeKept(t *testing.T) {
+	t.Parallel()
+	svc, _, _, _, agentID := newHookedService(t)
+	ctx := context.Background()
+	absorbed, kept := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	svc.SetOnCall(ctx, agentID, true, absorbed, "leg")
+	svc.SetOnCall(ctx, agentID, true, kept, "leg")
+	rows, err := svc.Roster(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Roster() = %d rows, error %v, want 1 row", len(rows), err)
+	}
+	if got := rows[0].CurrentCallID; got == nil || *got != kept {
+		t.Errorf("currentCallId = %v, want the kept call %s", got, kept)
+	}
+	svc.SetOnCall(ctx, agentID, false, kept, "leg")
+	rows, err = svc.Roster(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Roster() = %d rows, error %v, want 1 row", len(rows), err)
+	}
+	if rows[0].IsOnCall || rows[0].CurrentCallID != nil {
+		t.Errorf("after the leg ended the roster still has the agent on %v", rows[0].CurrentCallID)
+	}
+}
+
 // A roster read while after-call work is in flight, stored but not yet
 // answered, must report NOT_READY(AFTER_CALL_WORK) with its call id.
 func TestARosterDuringWrapUpReportsTheLiveWrapUpCallID(t *testing.T) {

@@ -344,6 +344,11 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 
 	switch ev.Kind {
 	case KindChannelCreate:
+		// A leg the dialplan raises inherits the minted id and names the leg it
+		// was raised for. That leg may have nothing to say before its hangup (a
+		// call dialled on the phone, not recorded and not answered), so it is
+		// moved now, and first: it is the one that started the call (#1041).
+		c.reidentify(ctx, ev, ev.OtherChannelID)
 		c.adopt(ctx, ev)
 	case KindChannelBridge:
 		c.join(ctx, ev)
@@ -399,7 +404,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// The dialplan mints a call's identity after the channel already exists,
 	// so the first event arrives too early to carry it. The moment a later
 	// event does, the provisional call collapses into the minted one.
-	c.reidentify(ctx, ev)
+	c.reidentify(ctx, ev, ev.ChannelID)
 
 	// Who is waiting, for the agents staffing the queue. This runs before the
 	// dispatch below so that a hangup still finds its entry: the last leg's
@@ -590,8 +595,8 @@ func OutboundLineLeg(ev SwitchEvent) (did string, ok bool) {
 // once an event reveals it. The caller's CHANNEL_CREATE fires before the
 // dialplan runs, so the caller is always adopted provisionally first; the
 // minted id rides every event after the dialplan sets it.
-func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent) {
-	if ev.ChannelID == "" {
+func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent, channelID string) {
+	if channelID == "" {
 		return
 	}
 	raw := ev.Raw.Variable("aicc_call_id")
@@ -602,7 +607,7 @@ func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent) {
 	if err != nil {
 		return
 	}
-	bound, ok := c.registry.CallForChannel(ev.ChannelID)
+	bound, ok := c.registry.CallForChannel(channelID)
 	if !ok || bound == minted {
 		return
 	}
@@ -1166,7 +1171,7 @@ func (c *Coordinator) tapAgentLeg(callID uuid.UUID, channels ...string) {
 // merge folds one call into another: parties and facts move, channels rebind,
 // and the absorbed call retires without ever reaching the ledger.
 func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
-	var moved []*Party
+	var moved, live []*Party
 	var movedStays []QueueFacts
 	var movedBot BotShare
 	var movedUserData map[string]any
@@ -1175,6 +1180,11 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 	var movedIsAI, movedIsRecordingStarted bool
 	_ = c.registry.Do(absorb, func(call *Call) {
 		moved = append(moved, call.Parties...)
+		for _, p := range moved {
+			if p.AgentID != nil && p.State != PartyReleased {
+				live = append(live, p)
+			}
+		}
 		movedStays = slices.Clone(call.QueueStays)
 		movedBot = call.Bot
 		movedUserData = call.UserData
@@ -1245,6 +1255,12 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 		}
 	}
 	c.registry.Retire(absorb)
+	// The roster names the call an agent is on, and a supervisor listens in by
+	// that id. Not for a leg that has ended: nothing would take the agent off
+	// the call again.
+	for _, p := range live {
+		c.agents.SetOnCall(ctx, *p.AgentID, true, keep, p.ChannelID)
+	}
 	c.announceMerge(ctx, keep, moved)
 	slog.DebugContext(ctx, "calls merged", "callId", keep, "absorbed", absorb)
 }

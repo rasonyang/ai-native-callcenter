@@ -642,7 +642,7 @@ func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence
 	return p, err
 }
 
-// callLeg is one of an agent's channels and the call it was on when it began.
+// callLeg is one of an agent's channels and the call it is on.
 type callLeg struct {
 	channelID string
 	callID    uuid.UUID
@@ -657,7 +657,8 @@ func currentCall(legs []callLeg) uuid.UUID {
 	return legs[0].callID
 }
 
-// SetOnCall records that one of an agent's legs began or ended. The agent is on
+// SetOnCall records that one of an agent's legs began or ended, or that a leg
+// already known is on another call since two calls merged. The agent is on
 // a call, which outranks their presence when the roster is read, until the last
 // of their legs ends: a busy phone is still rung, and that leg ends while the
 // conversation goes on. The call the roster hands a supervisor who wants to
@@ -672,6 +673,8 @@ func (s *Service) SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool,
 	switch {
 	case onCall && i < 0:
 		legs = append(legs, callLeg{channelID: channelID, callID: callID})
+	case onCall:
+		legs[i].callID = callID
 	case !onCall && i >= 0:
 		legs = slices.Delete(legs, i, i+1)
 	}

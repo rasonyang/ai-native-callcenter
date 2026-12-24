@@ -3,9 +3,12 @@
 package telephony
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,12 +17,37 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
+// currentCalls is a directory with one signed-in agent that keeps the call each
+// of their channels was last said to be on, as agents.Service does.
+type currentCalls struct {
+	oneAgent
+	mu   sync.Mutex
+	legs map[string]uuid.UUID
+}
+
+func (d *currentCalls) SetOnCall(_ context.Context, _ uuid.UUID, onCall bool, callID uuid.UUID, channelID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !onCall {
+		delete(d.legs, channelID)
+		return
+	}
+	d.legs[channelID] = callID
+}
+
+func (d *currentCalls) now() map[string]uuid.UUID {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.legs)
+}
+
 // A call an agent dials on the phone itself is one call from the moment the
 // dialplan names it, under the id of its recording's file (#1041). The phone's
 // CHANNEL_CREATE carries no id, because it fires before the dialplan runs;
 // aicc_outbound.lua then mints one, so RECORD_START and the trunk leg carry it.
-// Both endings are driven: a call nobody answers never bridges, so nothing but
-// the shared id makes its two legs one call.
+// A call nobody answers never bridges, so nothing but the shared id makes its
+// two legs one call; and when it is not recorded either, the phone's leg says
+// nothing at all between its creation and its hangup, which comes last.
 func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 	t.Parallel()
 	const (
@@ -28,11 +56,14 @@ func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name       string
+		isRecorded bool
 		isAnswered bool
 		wantStatus string
 	}{
-		{name: "answered", isAnswered: true, wantStatus: store.CDRStatusAnswered},
-		{name: "refused", isAnswered: false, wantStatus: store.CDRStatusNoAnswer},
+		{name: "recorded, answered", isRecorded: true, isAnswered: true, wantStatus: store.CDRStatusAnswered},
+		{name: "recorded, not answered", isRecorded: true, wantStatus: store.CDRStatusNoAnswer},
+		{name: "not recorded, answered", isAnswered: true, wantStatus: store.CDRStatusAnswered},
+		{name: "not recorded, not answered", wantStatus: store.CDRStatusNoAnswer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,7 +71,8 @@ func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 			t.Cleanup(registry.Shutdown)
 			finished := &finishedCollector{}
 			registry.OnCallFinished = finished.add
-			c := NewCoordinator(registry, nil, oneAgent{}, nullPublisher{})
+			agent := &currentCalls{legs: map[string]uuid.UUID{}}
+			c := NewCoordinator(registry, nil, agent, nullPublisher{})
 			ctx := t.Context()
 
 			minted := uuid.Must(uuid.NewV7())
@@ -69,15 +101,22 @@ func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 			file := at(0).Format("2006/01/02/") + minted.String() + ".wav"
 
 			c.Handle(ctx, raw("CHANNEL_CREATE", phoneChan, "inbound", stampedAt(0, born)))
-			c.Handle(ctx, raw("RECORD_START", phoneChan, "inbound",
-				stampedAt(0, merged(phone, map[string]string{"Record-File-Path": "/recordings/" + file}))))
-			c.Handle(ctx, raw("CHANNEL_CREATE", trunkChan, "outbound", stampedAt(0, trunk)))
+			if tc.isRecorded {
+				c.Handle(ctx, raw("RECORD_START", phoneChan, "inbound",
+					stampedAt(0, merged(phone, map[string]string{"Record-File-Path": "/recordings/" + file}))))
+			}
+			// The switch names the leg a dialplan's bridge raised this one for.
+			c.Handle(ctx, raw("CHANNEL_CREATE", trunkChan, "outbound",
+				stampedAt(0, merged(trunk, map[string]string{"Other-Leg-Unique-ID": phoneChan}))))
 			// Before any bridge: the agent's page and the CDR read the same id
 			// while the far end is still ringing.
 			for _, channelID := range []string{phoneChan, trunkChan} {
 				if got, ok := registry.CallForChannel(channelID); !ok || got != minted {
 					t.Errorf("%s is on call %s, want the minted %s", channelID, got, minted)
 				}
+			}
+			if got := agent.now(); len(got) != 1 || got[phoneChan] != minted {
+				t.Errorf("the agent's current call = %v, want %s on their own leg", got, minted)
 			}
 			if tc.isAnswered {
 				c.Handle(ctx, raw("CHANNEL_ANSWER", trunkChan, "outbound", stampedAt(3, trunk)))
@@ -102,8 +141,14 @@ func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 			if key := recordingKeyFor(snaps[0]); key != file {
 				t.Errorf("the hangup looks for %s, the switch wrote %s", key, file)
 			}
-			if !snaps[0].IsRecordingStarted {
-				t.Error("the call does not know its recording started")
+			if snaps[0].IsRecordingStarted != tc.isRecorded {
+				t.Errorf("isRecordingStarted = %v, want %v", snaps[0].IsRecordingStarted, tc.isRecorded)
+			}
+			if len(snaps[0].Parties) != 2 {
+				t.Errorf("the call has %d legs, want the phone's and the trunk's", len(snaps[0].Parties))
+			}
+			if got := agent.now(); len(got) != 0 {
+				t.Errorf("the agent is still on %v after the call", got)
 			}
 			if cdr.CallType != string(events.CallTypeOutbound) {
 				t.Errorf("CDR callType = %s, want OUTBOUND", cdr.CallType)
@@ -123,5 +168,38 @@ func TestAHandDialledCallIsOneCallUnderItsRecordingsID(t *testing.T) {
 				t.Errorf("the agent is not the call's originator: %+v", snaps[0].Parties)
 			}
 		})
+	}
+}
+
+// An agent who left a call before it took its minted id is not put back on it:
+// their leg has ended, so nothing would ever take them off again.
+func TestAnAgentWhoLeftIsNotPutBackOnAMergedCall(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nullPublisher{})
+	t.Cleanup(registry.Shutdown)
+	agent := &currentCalls{legs: map[string]uuid.UUID{}}
+	c := NewCoordinator(registry, nil, agent, nullPublisher{})
+	ctx := t.Context()
+
+	// The agent rings a colleague's phone, transfers it to an outside number
+	// and is gone; the colleague's leg then reaches aicc_outbound.lua.
+	c.Handle(ctx, raw("CHANNEL_CREATE", "agent-chan", "inbound", map[string]string{
+		"variable_aicc_extension": agentExtension, "Caller-Context": "aicc"}))
+	colleague := map[string]string{"variable_dialed_user": otherExtension,
+		"variable_aicc_parent_channel": "agent-chan", "Caller-Context": "aicc"}
+	c.Handle(ctx, raw("CHANNEL_CREATE", "colleague-chan", "outbound", colleague))
+	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "agent-chan", "inbound", nil))
+	if got := agent.now(); len(got) != 0 {
+		t.Fatalf("the agent is on %v after their leg ended", got)
+	}
+
+	minted := uuid.Must(uuid.NewV7())
+	c.Handle(ctx, raw("RECORD_START", "colleague-chan", "outbound",
+		merged(colleague, map[string]string{"variable_aicc_call_id": minted.String()})))
+	if got, _ := registry.CallForChannel("colleague-chan"); got != minted {
+		t.Fatalf("the colleague's leg is on call %s, want %s", got, minted)
+	}
+	if got := agent.now(); len(got) != 0 {
+		t.Errorf("the agent is back on %v", got)
 	}
 }
