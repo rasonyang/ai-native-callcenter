@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,6 +58,14 @@ type fakeRecovery struct {
 	sawBotFunc bool
 	cold       []bool
 	order      []string
+	// unreadPasses is how many passes leave a channel unread; -1 all of them.
+	unreadPasses int
+}
+
+func (f *fakeRecovery) HasUnreadChannels() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unreadPasses < 0 || f.recovered <= f.unreadPasses
 }
 
 func (f *fakeRecovery) Recover(_ context.Context, _ []telephony.LiveChannel,
@@ -237,6 +246,46 @@ func TestOnlyTheFirstSuccessIsAColdStart(t *testing.T) {
 	defer rec.mu.Unlock()
 	if len(rec.cold) != 3 || !rec.cold[0] || rec.cold[1] || rec.cold[2] {
 		t.Errorf("cold flags = %v, want [true false false]", rec.cold)
+	}
+}
+
+// A channel the cold pass could not read brings another pass by itself, with the
+// link up and outbound open, and none follows once every channel is read.
+func TestAnUnreadChannelIsReadAgainWithoutAReconnect(t *testing.T) {
+	t.Parallel()
+	adopter, rec := &fakeAdopter{}, &fakeRecovery{unreadPasses: 2}
+	reconcileLive(adopter, rec, nil, linkUp, quiet(), 20*time.Millisecond, noStoredCalls)(t.Context())
+	if adopter.callCount() != 1 || rec.markCount() != 1 {
+		t.Fatalf("after the hook: adopt=%d open=%d, want outbound open after the first pass",
+			adopter.callCount(), rec.markCount())
+	}
+	eventually(t, "the pass that reads the channel", func() bool { return adopter.callCount() == 3 })
+	time.Sleep(150 * time.Millisecond) // the next would come after 80 ms
+	if got := adopter.callCount(); got != 3 {
+		t.Errorf("%d passes, want none after the one that read every channel", got)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if !slices.Equal(rec.cold, []bool{true, false, false}) {
+		t.Errorf("cold flags = %v, want only the first pass cold", rec.cold)
+	}
+}
+
+// With the link down the next connect is the later pass.
+func TestTheRetryForAnUnreadChannelStopsWhenTheLinkGoesDown(t *testing.T) {
+	t.Parallel()
+	var up atomic.Bool
+	up.Store(true)
+	adopter, rec := &fakeAdopter{}, &fakeRecovery{unreadPasses: -1}
+	reconcileLive(adopter, rec, nil, up.Load, quiet(), time.Millisecond, noStoredCalls)(t.Context())
+	eventually(t, "a later pass", func() bool { return adopter.callCount() >= 3 })
+
+	up.Store(false)
+	time.Sleep(30 * time.Millisecond)
+	settled := adopter.callCount()
+	time.Sleep(100 * time.Millisecond)
+	if got := adopter.callCount(); got != settled {
+		t.Errorf("passes continued with the link down: %d -> %d", settled, got)
 	}
 }
 

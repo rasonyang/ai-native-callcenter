@@ -5,6 +5,7 @@ package outbound
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -155,14 +156,15 @@ type RecoveryReport struct {
 	WindowSpent int
 	// AnsweredParked: legs answered into silence.
 	AnsweredParked int
-	// OrphanedBot: customer legs bridged to a bot with no session.
+	// OrphanedBot: customer legs bridged to a bot with no session, whose
+	// hangup the switch confirmed.
 	OrphanedBot int
 	// Unrecoverable: legs of ours that could not be re-armed.
 	Unrecoverable int
 	// Resumed: legs answered while the link was down whose held continuation
 	// was run now, inside its window.
 	Resumed int
-	// Left: channels that were not for recovery to decide about.
+	// Left: channels that were not for recovery to decide about, or not yet.
 	Left int
 }
 
@@ -170,13 +172,14 @@ type RecoveryReport struct {
 // hasBotSession says whether an in-process bot conversation exists for a call.
 //
 // isColdStart is true for the first reconcile after the process started and
-// false for a reconnect. Only the cold pass initiates ending a call for want
+// false for any later pass. Only the cold pass initiates ending a call for want
 // of a bot session (immediately for bridges past botSessionGrace, or after
-// that grace on a second look for bridges younger than it or of unknown age);
-// a reconnect only finishes any such second look whose grace has passed while
-// the link was down. On a reconnect other sessions survived, a session that
-// ended hangs its own leg up over SIP, and the lists read here are not atomic
-// with a session opening.
+// that grace on a second look for bridges younger than it or of unknown age).
+// A leg it listed and could not read is not settled by it: the first later pass
+// that sees that leg's call whole judges it the same way. Otherwise a later
+// pass only finishes an ending that is due and was not confirmed. By then other
+// sessions have opened, a session that ended hangs its own leg up over SIP, and
+// the lists read here are not atomic with a session opening.
 //
 // It is idempotent: a leg it armed is held on the next pass, a leg it ended is
 // remembered for a while in case the switch still lists it, and a channel the
@@ -188,9 +191,15 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 	s.rebuildLines(live)
 
 	var rep RecoveryReport
+	unread := map[string]bool{}
 	for _, ch := range live {
 		if ctx.Err() != nil {
 			return rep
+		}
+		if ch.IsUnread {
+			unread[ch.ChannelID] = true
+			rep.Left++
+			continue
 		}
 		if ch.IsBotLeg {
 			rep.Left++ // ended with its customer leg, if it comes to that
@@ -199,7 +208,7 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 
 		// A customer leg on a bot with nobody behind it.
 		if ch.PeerChannelID != "" && ch.PeerIsBotLeg {
-			if !isColdStart {
+			if !isColdStart && !s.takeUnread(ch.ChannelID, ch.PeerChannelID) {
 				if !s.settleHeldBot(ch, hasBot, &rep) {
 					rep.Left++
 				}
@@ -221,14 +230,12 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 				rep.Held++
 				continue
 			}
-			// Asked again at the last moment: the session may have opened
-			// while the rest of the table was being read.
-			if hasBot(ch.CallID) {
+			// Past the grace: the second look is now.
+			if s.settleDueHeldBot(s.holdBotCall(ch, 0, hasBot), hasBot) {
+				rep.OrphanedBot++
+			} else {
 				rep.Left++
-				continue
 			}
-			s.endOrphanedBot(ch.CallID, ch.ChannelID, ch.PeerChannelID)
-			rep.OrphanedBot++
 			continue
 		}
 		if ch.PeerChannelID != "" {
@@ -248,12 +255,42 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		}
 		rep.Left++
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if isColdStart {
+		s.unread = unread
+	} else {
+		maps.DeleteFunc(s.unread, func(id string, _ bool) bool { return !unread[id] })
+	}
 	return rep
 }
 
-// heldBotCall is a bot call the cold pass deferred to a second look once
-// botSessionGrace has passed: either its bridge was younger than the grace, or
-// its bridge age could not be read.
+// HasUnreadChannels reports whether a channel the cold pass listed is still to
+// be read. Until none is, another pass is needed, and it does not wait for a
+// reconnect.
+func (s *Service) HasUnreadChannels() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.unread) > 0
+}
+
+// takeUnread reports whether the cold pass could not read one of a call's two
+// legs, so that this pass is the first to see the call whole. It is true once:
+// the pass that asked judges the call.
+func (s *Service) takeUnread(customerLeg, botLeg string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	isFirst := s.unread[customerLeg] || s.unread[botLeg]
+	delete(s.unread, customerLeg)
+	delete(s.unread, botLeg)
+	return isFirst
+}
+
+// heldBotCall is a bot call without a session that recovery is to end: at once
+// when its bridge was past botSessionGrace on the pass that judged it, else
+// (the bridge was younger, or its age could not be read) on a second look when
+// the grace has passed. It is held until the ending is confirmed.
 type heldBotCall struct {
 	callID      uuid.UUID
 	customerLeg string
@@ -266,16 +303,18 @@ type heldBotCall struct {
 	timer    stopper
 }
 
-// holdBotCall schedules the second look for a bot call held at the cold pass.
+// holdBotCall holds a bot call for a second look after wait. A wait of 0 sets no
+// timer: the caller makes the first attempt itself.
 //
 // If aicc_bot_started is already on the customer leg while this process has no
 // session for the call, the session that stamped it died with the old process.
 // Hand the CDR over right here so a caller who hangs up before the second look
 // still gets their row; a call without the marker may still open a session
 // during the grace and needs no hand-over (without the marker the telephony
-// path writes the row unless a session starts).
-func (s *Service) holdBotCall(ch telephony.LiveChannel, wait time.Duration, hasBot func(uuid.UUID) bool) {
-	if ch.IsBotSessionStarted && s.abandonBot != nil {
+// path writes the row unless a session starts). Past the grace no session will
+// come, marker or not.
+func (s *Service) holdBotCall(ch telephony.LiveChannel, wait time.Duration, hasBot func(uuid.UUID) bool) *heldBotCall {
+	if (ch.IsBotSessionStarted || wait == 0) && s.abandonBot != nil {
 		s.abandonBot(ch.CallID)
 	}
 	h := &heldBotCall{
@@ -290,8 +329,11 @@ func (s *Service) holdBotCall(ch telephony.LiveChannel, wait time.Duration, hasB
 		s.heldBots = map[string]*heldBotCall{}
 	}
 	s.heldBots[ch.ChannelID] = h
-	h.timer = s.afterFunc(wait, func() { s.checkHeldBot(h) })
+	if wait > 0 {
+		h.timer = s.afterFunc(wait, func() { s.checkHeldBot(h) })
+	}
 	s.mu.Unlock()
+	return h
 }
 
 // checkHeldBot is the second look once botSessionGrace has passed.
@@ -391,8 +433,8 @@ func (s *Service) retryHeldBot(h *heldBotCall) {
 }
 
 // endHeldBot hangs up a held bot call, customer leg first. Any dead session
-// carrying aicc_bot_started was already handed over (AbandonBot) at the cold
-// pass, while a bridge without that marker belongs to the telephony CDR path
+// carrying aicc_bot_started was already handed over (AbandonBot) when the call
+// was held, while a young bridge without that marker belongs to the telephony CDR path
 // on its own (and keeping IsBotAbandoned false lets it fill flowId from the
 // DID). It sends Hangup directly rather than through EndLeg/reap: an
 // unconfirmed kill (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the
@@ -429,19 +471,6 @@ func (s *Service) killHeldLeg(channelID string, callID uuid.UUID, what string) b
 			"channelId", channelID, "callId", callID, "cause", ReconcileCause, "error", err)
 		return false
 	}
-}
-
-func (s *Service) endOrphanedBot(callID uuid.UUID, customerLeg, botLeg string) {
-	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
-		"channelId", customerLeg, "callId", callID, "botChannelId", botLeg)
-	// The session that would have written this call's row died with
-	// the process it ran in; hand the row to the call's own ledger
-	// path before the hangups finish the call.
-	if s.abandonBot != nil {
-		s.abandonBot(callID)
-	}
-	s.reap(customerLeg, ReconcileCause)
-	s.reap(botLeg, ReconcileCause)
 }
 
 // recoverParked decides an originated leg that is answered and still parked.
@@ -510,7 +539,8 @@ func (s *Service) recoverRinging(ctx context.Context, ch telephony.LiveChannel, 
 		rep.Left++ // not an originate of ours, or one an older build did not stamp
 		return
 	}
-	if s.holdsLeg(ch.ChannelID) {
+	// Held, or answered since the switch was read and its continuation run.
+	if s.holdsLeg(ch.ChannelID) || s.wasJustAnswered(ch.ChannelID) {
 		rep.Held++
 		return
 	}

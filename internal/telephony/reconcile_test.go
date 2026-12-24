@@ -434,3 +434,56 @@ func TestAdapterAreBridged(t *testing.T) {
 		}
 	})
 }
+
+// A listed channel whose dump cannot be had or used is up and unread, which the
+// caller has to know; one that is gone, or was hanging up, is not.
+func TestAdoptLiveChannelsReportsTheChannelsItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	replies := []struct {
+		name, state, dump string
+		err               error
+		isUnread          bool
+	}{
+		{name: "timed out", dump: "", err: esl.ErrTimeout, isUnread: true},
+		{name: "link down", dump: "", err: esl.ErrDown, isUnread: true},
+		{name: "refused", dump: "-ERR no reply\n", isUnread: true},
+		{name: "not JSON", dump: "garbage", isUnread: true},
+		{name: "another channel's", dump: `{"Unique-ID":"` + uuid.Must(uuid.NewV7()).String() + `"}`, isUnread: true},
+		{name: "gone", dump: "-ERR No such channel!\n"},
+		{name: "hanging up", state: "HANGUP", err: esl.ErrTimeout},
+		{name: "somebody else's", dump: `{"Call-Direction":"inbound"}`},
+	}
+	var rows []string
+	ids, byID := make([]string, len(replies)), map[string]int{}
+	for i, r := range replies {
+		ids[i] = uuid.Must(uuid.NewV7()).String()
+		byID[ids[i]] = i
+		state := r.state
+		if state == "" {
+			state = "ACTIVE"
+		}
+		rows = append(rows, `{"uuid":"`+ids[i]+`","callstate":"`+state+`"}`)
+	}
+	cmd := &fakeCommander{up: true, replyFor: func(c string) (string, error) {
+		if c == "show channels as json" {
+			return `{"rows":[` + strings.Join(rows, ",") + `]}`, nil
+		}
+		r := replies[byID[strings.Fields(c)[1]]]
+		return r.dump, r.err
+	}}
+	reg := NewRegistry(nullPublisher{})
+	t.Cleanup(reg.Shutdown)
+	live, err := NewCoordinator(reg, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{}).AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, ch := range live {
+		got[ch.ChannelID] = ch.IsUnread
+	}
+	for i, r := range replies {
+		if got[ids[i]] != r.isUnread {
+			t.Errorf("%s: reported unread = %v, want %v", r.name, got[ids[i]], r.isUnread)
+		}
+	}
+}

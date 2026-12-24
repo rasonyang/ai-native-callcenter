@@ -64,8 +64,12 @@ const (
 // words. The channel variable names stop at this boundary.
 type LiveChannel struct {
 	ChannelID string
+	// IsUnread marks a listed channel the switch did not give a usable dump
+	// of: it is up, and nothing but its ChannelID is known, not even whether
+	// it is ours. A channel that was gone when it was read is not one of these.
+	IsUnread bool
 	// CallID is the identity the dialplan or the originator minted; never
-	// Nil in what AdoptLiveChannels returns.
+	// Nil in what AdoptLiveChannels returns, except on an unread channel.
 	CallID    uuid.UUID
 	CreatedAt time.Time
 	// IsInbound is the switch's direction: the leg arrived rather than being
@@ -398,7 +402,7 @@ func (d dumped) event(name string, at time.Time, extra map[string]string) *esl.E
 // supervisors' monitoring legs or scripted-test scaffolding.
 //
 // An error means the listing could not be had at all. Individual channels
-// that cannot be read are logged and skipped.
+// that cannot be read are logged and returned as IsUnread.
 func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, error) {
 	// Anything the registry learned of after this instant may be a channel the
 	// listing could not have shown.
@@ -414,7 +418,10 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	log := slog.Default()
 	rows, listed, isComplete := parseChannelList(payload, log)
 
-	var all []dumped
+	var (
+		all   []dumped
+		found []LiveChannel
+	)
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -427,6 +434,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		if row.callState == "HANGUP" {
 			continue
 		}
+		unread := LiveChannel{ChannelID: row.id.String(), IsUnread: true}
 		out, err := c.adapter.DumpChannel(row.id.String())
 		if errors.Is(err, ErrChannelGone) {
 			log.Info("skipping a listed channel that is gone by the time it is read",
@@ -435,16 +443,19 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		}
 		if err != nil {
 			log.Warn("skipping a channel that cannot be read", "channelId", row.id, "error", err)
+			found = append(found, unread)
 			continue
 		}
 		var headers map[string]string
 		if err := decodeStringMap(out, &headers); err != nil {
 			log.Warn("skipping a channel whose dump is unreadable", "channelId", row.id, "error", err)
+			found = append(found, unread)
 			continue
 		}
 		if got := headers["Unique-ID"]; got != "" && got != row.id.String() {
 			log.Warn("skipping a channel whose dump is of another channel",
 				"channelId", row.id, "dumpedId", got)
+			found = append(found, unread)
 			continue
 		}
 		headers["Unique-ID"] = row.id.String()
@@ -456,10 +467,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		byID[d.get("Unique-ID")] = d
 	}
 
-	var (
-		found   []LiveChannel
-		adopted []dumped
-	)
+	var adopted []dumped
 	for _, d := range all {
 		id := d.get("Unique-ID")
 		raw := d.variable("aicc_call_id")
@@ -501,7 +509,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 				extra["Caller-Destination-Number"] = to
 			}
 		}
-		c.replay(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
+		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
 		if d.isAnswered() {
 			at := d.micros("Caller-Channel-Answered-Time")
 			if at.IsZero() {
@@ -643,6 +651,25 @@ func (c *Coordinator) endIfStillActive(ctx context.Context, channelID string) {
 // call the registry does not hold.
 func (c *Coordinator) AbandonBot(callID uuid.UUID) {
 	_ = c.registry.Do(callID, func(call *Call) { call.IsBotAbandoned = true })
+}
+
+// replayCreate adopts a listed channel, unless its hangup was handled after the
+// pass began to read the switch: a pass can run beside the event stream, and a
+// call that is over must not come back. Looking and adopting are one step
+// against every other event.
+func (c *Coordinator) replayCreate(ctx context.Context, raw *esl.Event) {
+	ev, ok := Normalize(raw)
+	if !ok {
+		return
+	}
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	c.talking.mu.Lock()
+	hasEnded := c.talking.changed[ev.ChannelID]
+	c.talking.mu.Unlock()
+	if !hasEnded {
+		c.handle(ctx, ev)
+	}
 }
 
 func (c *Coordinator) replay(ctx context.Context, raw *esl.Event) {
