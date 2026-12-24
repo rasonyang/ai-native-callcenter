@@ -639,3 +639,109 @@ func TestAHandDialledLegsHangupRacingAPassFreesTheLine(t *testing.T) {
 		t.Errorf("%d lines in use after the leg ended, want 0", got)
 	}
 }
+
+// failExists makes the switch give no answer about whether a channel is up.
+func (r *recoveryRig) failExists() {
+	r.sw.setOnAPI(func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "uuid_exists ") {
+			return "", esl.ErrTimeout, true
+		}
+		return "", nil, false
+	})
+}
+
+// addPlaced puts on the switch an AI outbound leg that rings on 95099, and
+// returns its call and its channel.
+func addPlaced(rig *recoveryRig) (uuid.UUID, string) {
+	call, id := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	rig.sw.add(t0, chanSpec{id: id, callState: "RINGING", age: 5 * time.Second,
+		vars: aiVars(call, "95099", "en", "18688886666")})
+	return call, id.String()
+}
+
+// The hangup of a hand-dialled leg is lost and the switch does not answer the
+// question about it. The line is given back once it does, without another pass,
+// and a leg that turns out to be up keeps its line.
+func TestALegTheSwitchDidNotAnswerAboutIsAskedAboutAgain(t *testing.T) {
+	for _, isUp := range []bool{false, true} {
+		t.Run("up "+strconv.FormatBool(isUp), func(t *testing.T) {
+			rig := newRecoveryRig(t)
+			leg := addHandDialled(rig)
+			rig.reconcile(t)
+			if !isUp {
+				rig.sw.end(leg) // the hangup never arrives
+			}
+			rig.failExists()
+			// Two passes whose listing does not show the leg: the second meets
+			// the retry of the first.
+			for range 2 {
+				rig.svc.Recover(t.Context(), nil, rig.hasBot, false)
+			}
+			rig.fireAll()
+			if n := rig.timers.count(); n != 2 {
+				t.Errorf("%d timers, want one per question that is open: 2 in turn", n)
+			}
+			if got := rig.svc.LinesInUse("95011"); got != 1 {
+				t.Fatalf("%d lines in use without an answer, want 1", got)
+			}
+			rig.sw.setOnAPI(nil)
+			rig.fireAll()
+			want := 0
+			if isUp {
+				want = 1
+			}
+			if got := rig.svc.LinesInUse("95011"); got != want {
+				t.Errorf("%d lines in use after the answer, want %d", got, want)
+			}
+			if n := rig.timers.count(); n != 2 {
+				t.Errorf("the switch is asked again after its answer: %d timers, want 2", n)
+			}
+		})
+	}
+}
+
+// An AI outbound call that ends after the pass read its leg has given its line
+// back already, and nothing would give it back a second time. That holds also
+// when the switch does not answer the first question about the leg.
+func TestAPlacedCallThatEndedSinceItWasReadTakesNoLine(t *testing.T) {
+	for _, isAnswerLost := range []bool{false, true} {
+		t.Run("first answer lost "+strconv.FormatBool(isAnswerLost), func(t *testing.T) {
+			rig := newRecoveryRig(t)
+			ended, endedLeg := addPlaced(rig)
+			up, _ := addPlaced(rig)
+			live, err := rig.coord.AdoptLiveChannels(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.hangup(t, endedLeg, "NORMAL_CLEARING", rig.clock.now())
+			rig.svc.CallEnded(ended)
+			if isAnswerLost {
+				rig.failExists()
+			}
+			rig.svc.Recover(t.Context(), live, rig.hasBot, false)
+			rig.sw.setOnAPI(nil)
+			if isAnswerLost {
+				rig.fireLineChecks()
+			}
+			if rig.svc.lines.Holds(ended) || !rig.svc.lines.Holds(up) {
+				t.Errorf("the ended call holds a line = %v, the one that is up = %v; want false, true",
+					rig.svc.lines.Holds(ended), rig.svc.lines.Holds(up))
+			}
+			if got := rig.svc.LinesInUse("95099"); got != 1 {
+				t.Errorf("%d lines in use, want 1", got)
+			}
+		})
+	}
+}
+
+// fireLineChecks fires the timers that ask again about a line, and no other.
+func (r *recoveryRig) fireLineChecks() {
+	r.timers.mu.Lock()
+	timers := slices.Clone(r.timers.timers)
+	r.timers.mu.Unlock()
+	for i, timer := range timers {
+		if timer.d == lineRecheck {
+			r.timers.fireAt(i)
+		}
+	}
+}

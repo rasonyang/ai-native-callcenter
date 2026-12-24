@@ -222,7 +222,10 @@ type Service struct {
 	// a later pass sees their calls whole or finds them gone (adopt.go);
 	// guarded by mu.
 	unread map[string]bool
-	now    func() time.Time // the clock; replaced in tests
+	// lineChecks holds the channels the switch is to be asked about again, for
+	// their outbound line (lines.go); guarded by mu.
+	lineChecks map[string]bool
+	now        func() time.Time // the clock; replaced in tests
 	// onAnswered, when set, hears every answered AI outbound leg.
 	onAnswered func(callID uuid.UUID)
 	// callStart says when the registry's call began, the instant the
