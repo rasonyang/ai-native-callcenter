@@ -44,6 +44,9 @@ type queueCalls struct {
 	// changed holds the legs that entered or left since the reconcile began to
 	// read the switch: the switch's answer is older than what is known of them.
 	changed map[string]bool
+	// hungUp holds the channels, of any kind, whose hangup was handled since
+	// then. A leg can leave a queue call and stay up.
+	hungUp map[string]bool
 	// unsettled holds the writes still to be checked against their leg.
 	unsettled map[string]queueCall
 }
@@ -69,11 +72,29 @@ func (q *queueCalls) leave(channelID string) {
 	}
 }
 
+// hangup is leave for a channel that is over.
+func (q *queueCalls) hangup(channelID string) {
+	q.leave(channelID)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.hungUp != nil {
+		q.hungUp[channelID] = true
+	}
+}
+
+// hasHungUp reports a hangup handled since the reconcile began to read the
+// switch.
+func (q *queueCalls) hasHungUp(channelID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.hungUp[channelID]
+}
+
 // beginRebuild marks the moment the switch's answer is taken from.
 func (q *queueCalls) beginRebuild() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.changed = map[string]bool{}
+	q.changed, q.hungUp = map[string]bool{}, map[string]bool{}
 }
 
 // rebuild brings the set to what the switch holds: found are the agent legs
@@ -95,7 +116,7 @@ func (q *queueCalls) rebuild(found map[string]queueCall, isComplete bool, keeps 
 			q.live[channelID] = call
 		}
 	}
-	q.changed = nil
+	q.changed, q.hungUp = nil, nil
 }
 
 // snapshot is the set as it is now.
@@ -159,7 +180,7 @@ func (c *Coordinator) trackQueueCall(ev SwitchEvent) {
 	case KindQueueBridgeEnd:
 		c.talking.leave(ev.AgentChannelID)
 	case KindChannelHangup:
-		c.talking.leave(ev.ChannelID)
+		c.talking.hangup(ev.ChannelID)
 	}
 }
 

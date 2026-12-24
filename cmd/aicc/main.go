@@ -454,12 +454,8 @@ func run() error {
 			// A placement the switch has not confirmed counts as live: the
 			// customer may be ringing, and the backstop waits for what the
 			// switch does rather than settling the attempt as UNKNOWN (#221).
-			IsLive: func(callID uuid.UUID) bool {
-				if _, err := registry.Snapshot(callID); err == nil {
-					return true
-				}
-				return outboundSvc.IsPlacing(callID)
-			},
+			// So does every call while a channel is still unread (#1036).
+			IsLive:     outboundSvc.MayBeLive,
 			Reconciled: outboundSvc.Reconciled(),
 			Log:        slog.Default(),
 			OnChange:   campaignReporter.Touch,

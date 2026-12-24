@@ -10,6 +10,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -528,5 +529,85 @@ func TestOnlyABotLegWaitsForItsUnreadPeer(t *testing.T) {
 				t.Errorf("adopted = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A bot leg that came up while the link was down joins the call that is on the
+// books already, although its customer's leg cannot be read this time.
+func TestABotLegJoinsACallThatIsOpenThoughItsPeerIsUnread(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", memberA, "inbound",
+		map[string]string{"variable_aicc_call_id": callOf(memberA).String()}))
+	sw.channels = map[string]map[string]string{
+		memberA: {"Unique-ID": memberA},
+		legA: {"Unique-ID": legA, "Call-Direction": "outbound", "Answer-State": "answered",
+			"Other-Leg-Unique-ID": memberA, "Caller-Destination-Number": "95099",
+			"variable_aicc_did": "95099", "variable_aicc_call_id": callOf(memberA).String()},
+	}
+	sw.fail = map[string]error{"uuid_dump " + memberA: esl.ErrTimeout}
+	if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.registry.CallForChannel(legA); got != callOf(memberA) {
+		t.Errorf("the bot's leg is on call %s, want its customer's %s", got, callOf(memberA))
+	}
+}
+
+// An agent's leg that enters a queue bridge, or leaves one and stays up, while
+// the switch is being read is not over: it is adopted.
+func TestAnAgentLegBridgedDuringThePassIsAdopted(t *testing.T) {
+	t.Parallel()
+	for _, actions := range [][]string{{"bridge-agent-start"}, {"bridge-agent-start", "bridge-agent-end"}} {
+		t.Run(strings.Join(actions, " then "), func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			sw.bridged("agent-a", legA, memberA)
+			sw.before = func(cmd string) {
+				if strings.HasPrefix(cmd, "uuid_dump "+legA) {
+					for _, action := range actions {
+						c.Handle(t.Context(), bridgeEvent(action, "agent-a", legA, memberA))
+					}
+				}
+			}
+			if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !c.registry.Owns(legA) {
+				t.Error("the agent's leg is up and was not adopted")
+			}
+		})
+	}
+}
+
+// Each channel says how old its dump is when the pass returns.
+func TestAdoptLiveChannelsReportsHowLongAgoAChannelWasRead(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	sw.channels = map[string]map[string]string{}
+	for _, id := range []string{memberA, memberB} {
+		sw.channels[id] = map[string]string{"Unique-ID": id, "variable_aicc_call_id": callOf(id).String()}
+	}
+	const slow = 30 * time.Millisecond
+	first := ""
+	sw.before = func(cmd string) {
+		id, isDump := strings.CutPrefix(cmd, "uuid_dump ")
+		if isDump && first == "" {
+			first = strings.TrimSuffix(id, " json")
+		} else if isDump {
+			time.Sleep(slow)
+		}
+	}
+	live, err := c.AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 2 {
+		t.Fatalf("live = %+v, want both channels", live)
+	}
+	for _, ch := range live {
+		if ch.ChannelID == first && ch.ReadAge < slow {
+			t.Errorf("the first channel read is %s old, want at least the %s the second took", ch.ReadAge, slow)
+		}
 	}
 }

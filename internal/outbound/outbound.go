@@ -207,8 +207,8 @@ type Service struct {
 	mu      sync.Mutex
 	pending map[string]*pendingLeg // by channel id
 	// ready is the admission gate (adopt.go): nil is open. isReady records
-	// that it was opened. answered and reaped are short memories that keep a
-	// recovery pass from deciding twice about one channel.
+	// that it was opened. answered (until the leg hangs up) and reaped (for
+	// recentFor) keep a recovery pass from deciding twice about one channel.
 	ready   chan struct{}
 	isReady bool
 	// readyWait overrides reconcileWait; tests shorten it.
@@ -219,7 +219,8 @@ type Service struct {
 	// (adopt.go), keyed by customer channel id; guarded by mu.
 	heldBots map[string]*heldBotCall
 	// unread holds the channels the cold pass listed and could not read, until
-	// a later pass reads them or finds them gone (adopt.go); guarded by mu.
+	// a later pass sees their calls whole or finds them gone (adopt.go);
+	// guarded by mu.
 	unread map[string]bool
 	now    func() time.Time // the clock; replaced in tests
 	// onAnswered, when set, hears every answered AI outbound leg.
@@ -1556,6 +1557,7 @@ func (s *Service) HandleSwitchEvent(ev telephony.SwitchEvent) {
 		s.lines.Unobserve(ev.ChannelID)
 		s.mu.Lock()
 		delete(s.pending, ev.ChannelID)
+		delete(s.answered, ev.ChannelID)
 		h := s.holds[ev.ChannelID]
 		delete(s.holds, ev.ChannelID)
 		s.mu.Unlock()

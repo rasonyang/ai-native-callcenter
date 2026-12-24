@@ -5,7 +5,6 @@ package outbound
 import (
 	"context"
 	"errors"
-	"maps"
 	"strings"
 	"time"
 
@@ -188,10 +187,12 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 	hasBotSession func(uuid.UUID) bool, isColdStart bool) RecoveryReport {
 
 	hasBot := func(id uuid.UUID) bool { return hasBotSession != nil && hasBotSession(id) }
+	// When the pass returned: the ReadAge of its channels counts back from here.
+	returnedAt := s.now()
 	s.rebuildLines(live)
 
 	var rep RecoveryReport
-	unread := map[string]bool{}
+	unread, unreadPeer := map[string]bool{}, map[string]string{}
 	for _, ch := range live {
 		if ctx.Err() != nil {
 			return rep
@@ -201,6 +202,7 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 			rep.Left++
 			continue
 		}
+		unreadPeer[ch.ChannelID] = ch.UnreadPeerID
 		if ch.IsBotLeg {
 			rep.Left++ // ended with its customer leg, if it comes to that
 			continue
@@ -244,13 +246,13 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		}
 
 		if !ch.IsAnswered {
-			s.recoverRinging(ctx, ch, &rep)
+			s.recoverRinging(ctx, ch, returnedAt, &rep)
 			continue
 		}
 
 		// Answered and not bridged. Only a leg we originated waits in park.
 		if ch.IsParked && !ch.IsInbound {
-			s.recoverParked(ch, &rep)
+			s.recoverParked(ch, returnedAt, &rep)
 			continue
 		}
 		rep.Left++
@@ -261,18 +263,37 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 	if isColdStart {
 		s.unread = unread
 	} else {
-		maps.DeleteFunc(s.unread, func(id string, _ bool) bool { return !unread[id] })
+		for id := range s.unread {
+			if unread[id] {
+				continue
+			}
+			delete(s.unread, id)
+			// Read, but its call was not seen whole: the other leg could not
+			// be read this time, and is now the one to wait for.
+			if peerID := unreadPeer[id]; peerID != "" {
+				s.unread[peerID] = true
+			}
+		}
 	}
 	return rep
 }
 
-// HasUnreadChannels reports whether a channel the cold pass listed is still to
-// be read. Until none is, another pass is needed, and it does not wait for a
-// reconnect.
+// HasUnreadChannels reports whether a channel the cold pass could not read, or
+// the other leg of its call, is still to be read. Until none is, another pass is
+// needed, and it does not wait for a reconnect.
 func (s *Service) HasUnreadChannels() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.unread) > 0
+}
+
+// MayBeLive reports whether a call may be up: this process holds it or is
+// placing it, or a channel the switch had at the start is still unread, which
+// may be any call's. The dialer settles no attempt while it is true. The unread
+// channels are asked about first: a pass puts what it read on the books before
+// it forgets that it was unread.
+func (s *Service) MayBeLive(callID uuid.UUID) bool {
+	return s.HasUnreadChannels() || s.IsPlacing(callID) || s.isLiveCall(callID)
 }
 
 // takeUnread reports whether the cold pass could not read one of a call's two
@@ -485,7 +506,7 @@ func (s *Service) killHeldLeg(channelID string, callID uuid.UUID, what string) b
 // anything held, a leg whose continuation fired a moment ago is only parked
 // because the bridge command is on its way; any other has nobody to bring the
 // bot, and a clean hangup beats silence.
-func (s *Service) recoverParked(ch telephony.LiveChannel, rep *RecoveryReport) {
+func (s *Service) recoverParked(ch telephony.LiveChannel, returnedAt time.Time, rep *RecoveryReport) {
 	if leg := s.takePending(ch.ChannelID); leg != nil {
 		if !leg.answeredAt.IsZero() {
 			s.log.Info("recovery: leg was answered and its originate result was lost; running what was armed for it",
@@ -511,7 +532,7 @@ func (s *Service) recoverParked(ch telephony.LiveChannel, rep *RecoveryReport) {
 		rep.WindowSpent++
 		return
 	}
-	if s.wasJustAnswered(ch.ChannelID) {
+	if s.wasJustAnswered(ch, returnedAt) {
 		rep.Held++
 		return
 	}
@@ -521,7 +542,7 @@ func (s *Service) recoverParked(ch telephony.LiveChannel, rep *RecoveryReport) {
 	rep.AnsweredParked++
 }
 
-func (s *Service) recoverRinging(ctx context.Context, ch telephony.LiveChannel, rep *RecoveryReport) {
+func (s *Service) recoverRinging(ctx context.Context, ch telephony.LiveChannel, returnedAt time.Time, rep *RecoveryReport) {
 	// The leg of an unconfirmed placement already recorded as failed, created
 	// while the link was down: ended as noteChannel would have ended it, never
 	// armed again (unconfirmed.go).
@@ -540,7 +561,7 @@ func (s *Service) recoverRinging(ctx context.Context, ch telephony.LiveChannel, 
 		return
 	}
 	// Held, or answered since the switch was read and its continuation run.
-	if s.holdsLeg(ch.ChannelID) || s.wasJustAnswered(ch.ChannelID) {
+	if s.holdsLeg(ch.ChannelID) || s.wasJustAnswered(ch, returnedAt) {
 		rep.Held++
 		return
 	}
@@ -635,27 +656,22 @@ func (s *Service) markAnswered(channelID string) {
 	s.noteAnswered(channelID)
 }
 
-// wasJustAnswered reports an answer this process saw a moment ago. Asked only
-// once nothing is left armed for the leg, it means the continuation ran: the
-// leg is parked only because the bridge command is on its way.
-func (s *Service) wasJustAnswered(channelID string) bool {
+// wasJustAnswered reports an answer this process saw a moment before the
+// channel was read, or since. Asked only once nothing is left armed for the leg,
+// it means the continuation ran: the leg was parked only because the bridge
+// command was on its way.
+func (s *Service) wasJustAnswered(ch telephony.LiveChannel, returnedAt time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	at, ok := s.answered[channelID]
-	return ok && s.now().Sub(at) < recentFor
+	at, ok := s.answered[ch.ChannelID]
+	return ok && returnedAt.Add(-ch.ReadAge).Sub(at) < recentFor
 }
 
 func (s *Service) noteAnswered(channelID string) {
 	if s.answered == nil {
 		s.answered = map[string]time.Time{}
 	}
-	now := s.now()
-	for id, at := range s.answered {
-		if now.Sub(at) >= recentFor {
-			delete(s.answered, id)
-		}
-	}
-	s.answered[channelID] = now
+	s.answered[channelID] = s.now()
 }
 
 // reap hangs a channel up once: a second ask inside the memory window is a

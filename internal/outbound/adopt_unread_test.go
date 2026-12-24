@@ -476,3 +476,166 @@ func TestALaterPassRacingTheCallersHangupLeavesNothingBehind(t *testing.T) {
 		}
 	}
 }
+
+// The two legs fail on different passes: the call is still judged by the first
+// pass that sees it whole, and the retry runs until then.
+func TestABotCallWhoseLegsFailOnDifferentPassesIsEnded(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		for _, isBoth := range []bool{false, true} {
+			for _, isBotFirst := range []bool{false, true} {
+				name := dir.name + "/cold pass read neither " + strconv.FormatBool(isBoth) + "/bot unread first " + strconv.FormatBool(isBotFirst)
+				t.Run(name, func(t *testing.T) {
+					rig, book, _, cust, bot := botCallRig(t, dir.inbound, oldBridge, true)
+					first, second := cust, bot
+					if isBotFirst {
+						first, second = bot, cust
+					}
+					passes := [][]string{{first}, {second}, {first}}
+					if isBoth {
+						passes[0] = []string{cust, bot}
+					}
+					for i, fails := range passes {
+						rig.failDumps(fails...)
+						rig.reconcile(t)
+						mustNotBeHungUp(t, rig, "the call had not been seen whole")
+						if !rig.svc.HasUnreadChannels() {
+							t.Fatalf("no later pass is asked for after pass %d", i+1)
+						}
+					}
+					rig.sw.setOnAPI(nil)
+					rig.reconcile(t)
+					mustBeHungUpOnce(t, rig, cust, bot)
+					if rig.svc.HasUnreadChannels() {
+						t.Error("a later pass is still asked for")
+					}
+					endsWithOneRow(t, rig, book, cust, bot)
+				})
+			}
+		}
+	}
+}
+
+// While a channel is unread no call can be said to be over.
+func TestACallMayBeLiveWhileAChannelIsUnread(t *testing.T) {
+	for _, tc := range unreadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, _, call, cust, bot := botCallRig(t, false, oldBridge, true)
+			rig.svc.isLive = rig.registry.IsLive
+			tc.fail(rig, cust, bot)
+			rig.reconcile(t)
+			if !rig.svc.MayBeLive(call) {
+				t.Fatal("a call that is up was given up for lost after the cold pass")
+			}
+			rig.sw.setOnAPI(nil)
+			rig.sw.setDown(false)
+			rig.reconcile(t)
+			if !rig.svc.MayBeLive(call) || rig.svc.MayBeLive(uuid.Must(uuid.NewV7())) {
+				t.Error("with every channel read, the calls that may be live are not the registry's")
+			}
+		})
+	}
+}
+
+// addHandDialled puts on the switch a leg an agent dialled by hand on a DID.
+func addHandDialled(rig *recoveryRig) string {
+	id := uuid.Must(uuid.NewV7())
+	rig.sw.add(t0, chanSpec{id: id, callState: "ACTIVE", answered: true, age: 30 * time.Second,
+		vars: map[string]string{"aicc_call_id": uuid.Must(uuid.NewV7()).String(), "aicc_did": "95011", "aicc_dest": "13900000009"}})
+	return id.String()
+}
+
+// A hand-dialled leg that hangs up after the pass read it takes no line: its
+// hangup has come and gone, and nothing else would give the line back.
+func TestAHandDialledLegThatEndedSinceItWasReadTakesNoLine(t *testing.T) {
+	rig := newRecoveryRig(t)
+	ended, up := addHandDialled(rig), addHandDialled(rig)
+	live, err := rig.coord.AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.hangup(t, ended, "NORMAL_CLEARING", rig.clock.now())
+	rig.svc.Recover(t.Context(), live, rig.hasBot, false)
+	if got := rig.svc.LinesInUse("95011"); got != 1 {
+		t.Errorf("%d lines in use, want 1: the leg that is up", got)
+	}
+	rig.hangup(t, up, "NORMAL_CLEARING", rig.clock.now())
+	if got := rig.svc.LinesInUse("95011"); got != 0 {
+		t.Errorf("%d lines in use after both ended, want 0", got)
+	}
+}
+
+// A hand-dialled leg created after the listing keeps the line it was counted
+// for; one whose hangup was lost gives it back.
+func TestAHandDialledLegCreatedSinceTheListingKeepsItsLine(t *testing.T) {
+	rig := newRecoveryRig(t)
+	lost := addHandDialled(rig)
+	rig.reconcile(t)
+	rig.sw.end(lost) // the hangup never arrives
+	live, err := rig.coord.AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := addHandDialled(rig)
+	if !rig.svc.lines.Observe(created, uuid.Must(uuid.NewV7()), "95011") {
+		t.Fatal("setup: the new leg was not counted")
+	}
+	rig.svc.Recover(t.Context(), live, rig.hasBot, false)
+	if got := rig.svc.lines.Observed(); !slices.Equal(got, []string{created}) {
+		t.Errorf("counted legs = %v, want only the one that is up: %s", got, created)
+	}
+}
+
+// A pass can take longer than an answer is remembered for. A leg read while it
+// was parked, a moment after its answer, is on the bot by the time the pass
+// comes to it, and is left alone. One that had long been parked when it was
+// read is ended.
+func TestALegReadJustAfterItsAnswerIsNotHungUpByASlowPass(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		answeredBefore time.Duration
+		isEnded        bool
+	}{
+		{"parked for a moment", time.Second, false},
+		{"parked for long", recentFor, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRecoveryRig(t)
+			call, id := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+			rig.sw.add(t0, chanSpec{id: id, callState: "ACTIVE", answered: true, application: "park",
+				age: 40 * time.Second, vars: aiVars(call, "95099", "en", "18688886666")})
+			rig.svc.markAnswered(id.String())
+			rig.clock.advance(tc.answeredBefore)
+			live, err := rig.coord.AdoptLiveChannels(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Four dumps after this one timed out.
+			live[0].ReadAge = 40 * time.Second
+			rig.clock.advance(live[0].ReadAge)
+			rig.svc.markAnswered("another leg")
+
+			rig.svc.Recover(t.Context(), live, rig.hasBot, false)
+			if _, isKilled := rig.sw.killed(id.String()); isKilled != tc.isEnded {
+				t.Errorf("hung up = %v, want %v", isKilled, tc.isEnded)
+			}
+			rig.svc.HandleSwitchEvent(telephony.SwitchEvent{Kind: telephony.KindChannelHangup, ChannelID: id.String()})
+			if _, isKept := rig.svc.answered[id.String()]; isKept {
+				t.Error("the answer of a leg that hung up is still remembered")
+			}
+		})
+	}
+}
+
+// The hangup of a hand-dialled leg meets the pass at any point: the line is free
+// once both are done.
+func TestAHandDialledLegsHangupRacingAPassFreesTheLine(t *testing.T) {
+	rig := newRecoveryRig(t)
+	leg := addHandDialled(rig)
+	var wg sync.WaitGroup
+	wg.Go(func() { rig.reconcile(t) })
+	wg.Go(func() { rig.hangup(t, leg, "NORMAL_CLEARING", rig.clock.now()) })
+	wg.Wait()
+	if got := rig.svc.LinesInUse("95011"); got != 0 {
+		t.Errorf("%d lines in use after the leg ended, want 0", got)
+	}
+}

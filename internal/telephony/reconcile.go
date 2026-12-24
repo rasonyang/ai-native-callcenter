@@ -68,6 +68,12 @@ type LiveChannel struct {
 	// of: it is up, and nothing but its ChannelID is known, not even whether
 	// it is ours. A channel that was gone when it was read is not one of these.
 	IsUnread bool
+	// UnreadPeerID is the leg this one points to when that leg is unread, so
+	// that whether the two are bridged, and to what, is not known yet.
+	UnreadPeerID string
+	// ReadAge is how long before the pass returned the channel was read, on
+	// this process's clock: what it did since then is not in these fields.
+	ReadAge time.Duration
 	// CallID is the identity the dialplan or the originator minted; never
 	// Nil in what AdoptLiveChannels returns, except on an unread channel.
 	CallID    uuid.UUID
@@ -298,6 +304,7 @@ func parseChannelRow(raw json.RawMessage, log *slog.Logger) (listedChannel, bool
 // dumped is a channel read in full.
 type dumped struct {
 	row     listedChannel
+	readAt  time.Time
 	headers map[string]string
 }
 
@@ -437,6 +444,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		if row.callState == "HANGUP" {
 			continue
 		}
+		readAt := time.Now()
 		out, err := c.adapter.DumpChannel(row.id.String())
 		if errors.Is(err, ErrChannelGone) {
 			log.Info("skipping a listed channel that is gone by the time it is read",
@@ -461,7 +469,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 			continue
 		}
 		headers["Unique-ID"] = row.id.String()
-		all = append(all, dumped{row: row, headers: headers})
+		all = append(all, dumped{row: row, readAt: readAt, headers: headers})
 	}
 
 	byID := make(map[string]dumped, len(all))
@@ -492,15 +500,22 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		case raw == "" && !hasPointer:
 			continue
 		}
+		peerID := d.peer()
 		// The bot's leg waits for its customer's: adopted alone it would open the
-		// call, and give it the bot leg's type and numbers.
-		if !c.registry.Owns(id) && !(unread[d.peer()] && d.isBotLeg()) {
+		// call, and give it the bot leg's type and numbers. A call that is open
+		// already has its own.
+		isWaiting := unread[peerID] && !c.registry.Owns(peerID) && d.isBotLeg()
+		if !c.registry.Owns(id) && !isWaiting {
 			adopted = append(adopted, d)
 		}
 		if raw == "" {
 			continue // adopted by its pointer, but nothing to decide about it
 		}
-		found = append(found, liveChannelOf(d, callID, byID))
+		ch := liveChannelOf(d, callID, byID)
+		if unread[peerID] {
+			ch.UnreadPeerID = peerID
+		}
+		found = append(found, ch)
 	}
 
 	// Creation, then answer, for every channel; a bridge needs both of its
@@ -557,6 +572,11 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		return listed[channelID] && (!isRead || d.variable("cc_agent_bridged") != "false")
 	})
 
+	for i, ch := range found {
+		if !ch.IsUnread {
+			found[i].ReadAge = time.Since(byID[ch.ChannelID].readAt)
+		}
+	}
 	log.Info("live channels adopted",
 		"listed", len(rows), "read", len(all), "ours", len(found)-len(unread), "adopted", len(adopted))
 	return found, nil
@@ -674,10 +694,7 @@ func (c *Coordinator) replayCreate(ctx context.Context, raw *esl.Event) {
 	}
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
-	c.talking.mu.Lock()
-	hasEnded := c.talking.changed[ev.ChannelID]
-	c.talking.mu.Unlock()
-	if !hasEnded {
+	if !c.talking.hasHungUp(ev.ChannelID) {
 		c.handle(ctx, ev)
 	}
 }

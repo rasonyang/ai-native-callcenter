@@ -387,7 +387,7 @@ func TestAClickToDialIsCountedOnceWhenItsTrunkLegAppears(t *testing.T) {
 
 func TestRecoveryRebuildsTheLinesFromTheSwitch(t *testing.T) {
 	t.Parallel()
-	s, _ := limitedService(t, intp(5))
+	s, sw := limitedService(t, intp(5))
 	placed := uuid.Must(uuid.NewV7())
 	live := []telephony.LiveChannel{
 		{ChannelID: "cust-1", CallID: placed, PlacedBy: telephony.PlacedByDialAI, DID: "95012"},
@@ -412,6 +412,7 @@ func TestRecoveryRebuildsTheLinesFromTheSwitch(t *testing.T) {
 	// A call recovered that ends releases its line; a hand-dialled leg whose
 	// hangup was lost while the link was down is dropped by the next listing.
 	s.CallEnded(placed)
+	sw.channelUp = map[string]bool{"hand-1": false}
 	s.Recover(context.Background(), live[1:3], nil, false)
 	if s.LinesInUse("95012") != 1 || s.LinesInUse("95011") != 0 {
 		t.Fatalf("after the ending and the next listing: 95012=%d 95011=%d, want 1 and 0",

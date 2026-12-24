@@ -4,6 +4,8 @@ package outbound
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -176,24 +178,11 @@ func (l *Lines) Unobserve(channelID string) {
 	}
 }
 
-// KeepObserved drops every observed leg that is not among the live channels:
-// its hangup was lost while the link was down. Called with a complete listing
-// only.
-func (l *Lines) KeepObserved(live map[string]bool) int {
+// Observed lists the channels of the observed legs.
+func (l *Lines) Observed() []string {
 	l.mu.Lock()
-	n := 0
-	for ch, did := range l.observed {
-		if !live[ch] {
-			delete(l.observed, ch)
-			l.addLocked(did, -1)
-			n++
-		}
-	}
-	l.mu.Unlock()
-	if n > 0 {
-		l.freed()
-	}
-	return n
+	defer l.mu.Unlock()
+	return slices.Collect(maps.Keys(l.observed))
 }
 
 // InUse is the lines held on did: reserved plus observed.
@@ -267,6 +256,12 @@ func (s *Service) isInternalNumber(number string) bool {
 // under its call id, and a leg it did not place is observed. Everything is
 // idempotent, so a pass over channels already counted changes nothing. Observed
 // legs that the switch no longer lists lost their hangup and are dropped.
+//
+// The listing may be out of date, because calls start and end while it is read,
+// so the switch is asked again about each leg it would add or drop. A leg is
+// counted before it is asked about: one that ends after the answer has its
+// hangup still to come, which uncounts it. Without an answer a leg stays
+// counted, until its hangup or the next pass.
 func (s *Service) rebuildLines(live []telephony.LiveChannel) {
 	liveIDs := make(map[string]bool, len(live))
 	for _, ch := range live {
@@ -278,8 +273,21 @@ func (s *Service) rebuildLines(live []telephony.LiveChannel) {
 		case ch.PlacedBy == telephony.PlacedByDialAI && ch.DID != "":
 			s.lines.Adopt(ch.CallID, ch.DID)
 		case ch.PlacedBy == "" && ch.OutboundLineDID != "" && !s.isInternalNumber(ch.DialedNumber):
-			s.lines.Observe(ch.ChannelID, ch.CallID, ch.OutboundLineDID)
+			if s.lines.Observe(ch.ChannelID, ch.CallID, ch.OutboundLineDID) {
+				s.dropEndedLine(ch.ChannelID)
+			}
 		}
 	}
-	s.lines.KeepObserved(liveIDs)
+	for _, id := range s.lines.Observed() {
+		if !liveIDs[id] {
+			s.dropEndedLine(id)
+		}
+	}
+}
+
+// dropEndedLine uncounts an observed leg the switch says it does not have.
+func (s *Service) dropEndedLine(channelID string) {
+	if isUp, err := s.sw.ChannelExists(channelID); err == nil && !isUp {
+		s.lines.Unobserve(channelID)
+	}
 }
