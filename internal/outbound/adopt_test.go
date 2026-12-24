@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -32,9 +33,15 @@ type liveSwitch struct {
 	order    []string
 	rows     map[string]map[string]any // by channel id; what `show channels` lists
 	dumps    map[string]string         // by channel id; the raw reply of uuid_dump
+	ended    map[string]bool           // channels that hung up on the switch
 	kills    map[string]string         // channel id -> cause
 	killLog  []string
 	commands []string
+	// down simulates a dropped ESL link: every command fails with esl.ErrDown.
+	down bool
+	// onAPI, when set, intercepts API commands before default handling; return
+	// handled=true to override the reply/error.
+	onAPI func(cmd string) (reply string, err error, handled bool)
 	// extraRows are listed verbatim, malformed or not.
 	extraRows []string
 	// isStubborn keeps killed channels in the listing, as a switch still
@@ -46,28 +53,98 @@ type liveSwitch struct {
 
 func newLiveSwitch() *liveSwitch {
 	return &liveSwitch{
-		rows: map[string]map[string]any{}, dumps: map[string]string{}, kills: map[string]string{},
+		rows: map[string]map[string]any{}, dumps: map[string]string{},
+		ended: map[string]bool{}, kills: map[string]string{},
 	}
 }
 
-func (l *liveSwitch) IsUp() bool { return true }
+func (l *liveSwitch) IsUp() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.down
+}
+
+func (l *liveSwitch) setDown(down bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.down = down
+}
+
+func (l *liveSwitch) end(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ended[id] = true
+}
+
+func (l *liveSwitch) setDumpHeader(id, name, value string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var h map[string]string
+	if err := json.Unmarshal([]byte(l.dumps[id]), &h); err != nil {
+		panic(err)
+	}
+	h[name] = value
+	raw, _ := json.Marshal(h)
+	l.dumps[id] = string(raw)
+}
+
+func (l *liveSwitch) setDumpVar(id, name, value string) {
+	l.setDumpHeader(id, "variable_"+name, value)
+}
+
+func (l *liveSwitch) setOnAPI(fn func(cmd string) (string, error, bool)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.onAPI = fn
+}
+
+func (l *liveSwitch) killList() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.killLog...)
+}
 
 func (l *liveSwitch) BgAPI(cmd string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.down {
+		return "", esl.ErrDown
+	}
 	l.commands = append(l.commands, cmd)
 	return "job-1", nil
 }
 
 func (l *liveSwitch) API(cmd string) (string, error) {
 	l.mu.Lock()
+	onAPI := l.onAPI
+	l.mu.Unlock()
+	if onAPI != nil {
+		if reply, err, handled := onAPI(cmd); handled {
+			return reply, err
+		}
+	}
+	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.down {
+		return "", esl.ErrDown
+	}
 	switch {
 	case cmd == "show channels as json":
 		return l.listing(), nil
+	case strings.HasPrefix(cmd, "uuid_exists "):
+		id := strings.Fields(cmd)[1]
+		_, has := l.rows[id]
+		_, killed := l.kills[id]
+		if has && !l.ended[id] && (!killed || l.isStubborn) {
+			return "true", nil
+		}
+		return "false", nil
 	case strings.HasPrefix(cmd, "uuid_dump "):
 		id := strings.Fields(cmd)[1]
 		if d, ok := l.dumps[id]; ok {
+			if l.ended[id] {
+				return "-ERR No such channel!", nil
+			}
 			if _, killed := l.kills[id]; killed && !l.isStubborn {
 				return "-ERR No such channel!", nil
 			}
@@ -87,6 +164,9 @@ func (l *liveSwitch) API(cmd string) (string, error) {
 func (l *liveSwitch) listing() string {
 	var rows []string
 	for _, id := range l.order {
+		if l.ended[id] {
+			continue
+		}
 		if _, killed := l.kills[id]; killed && !l.isStubborn {
 			continue
 		}
@@ -284,6 +364,7 @@ type recoveryRig struct {
 	sw       *liveSwitch
 	pub      *eventLog
 	clock    *testClock
+	timers   *manualTimers
 	sessions map[uuid.UUID]bool
 	// flowID is the flow both numbers are served by.
 	flowID uuid.UUID
@@ -316,8 +397,10 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 	svc.SetBotAbandoner(coord.AbandonBot)
 	clock := &testClock{t: t0}
 	svc.now = clock.now
+	timers := &manualTimers{}
+	svc.timers = timers.after
 	return &recoveryRig{svc: svc, coord: coord, registry: registry, sw: sw, pub: pub,
-		clock: clock, sessions: map[uuid.UUID]bool{}, flowID: flowID, cold: true}
+		clock: clock, timers: timers, sessions: map[uuid.UUID]bool{}, flowID: flowID, cold: true}
 }
 
 func (r *recoveryRig) hasBot(id uuid.UUID) bool {

@@ -41,6 +41,9 @@ type Switch interface {
 	// ChannelExists asks the switch whether a channel is up: how a command it
 	// did not confirm is settled (telephony.EndLeg, bridge.go).
 	ChannelExists(channelID string) (bool, error)
+	// AreBridged asks the switch whether two channels currently exist and
+	// mutually point to each other as bridge peers (adopt.go).
+	AreBridged(channelID, peerChannelID string) (bool, error)
 	// StartCallRecording starts the call's stereo recording on an answered
 	// channel, filed under key (recording.Key).
 	StartCallRecording(channelID, key string) error
@@ -212,7 +215,10 @@ type Service struct {
 	readyWait time.Duration
 	answered  map[string]time.Time
 	reaped    map[string]time.Time
-	now       func() time.Time // the clock; replaced in tests
+	// heldBots tracks bot calls the cold pass deferred past botSessionGrace
+	// for a second look (adopt.go), keyed by customer channel id; guarded by mu.
+	heldBots map[string]*heldBotCall
+	now      func() time.Time // the clock; replaced in tests
 	// onAnswered, when set, hears every answered AI outbound leg.
 	onAnswered func(callID uuid.UUID)
 	// callStart says when the registry's call began, the instant the

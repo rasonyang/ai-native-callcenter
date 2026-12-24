@@ -48,8 +48,10 @@ const (
 // gate opens on the first success and never otherwise: admitting a call while
 // ignorant of those in flight is the failure the gate exists to prevent.
 //
-// Only the first success after the process started is a cold start, the only
-// pass that may end a call for want of a bot session.
+// Only the first success after the process started is a cold start: it ends
+// orphaned bot calls past the session grace and schedules a second look for
+// younger or unknown-age bridges (a later reconnect only finishes any such
+// second look whose grace elapsed while the link was down).
 func reconcileLive(adopter liveAdopter, recovery liveRecovery, hasBotSession func(uuid.UUID) bool,
 	isLinkUp func() bool, log *slog.Logger, backoffMin time.Duration,
 	clearEndedCalls func(context.Context)) func(context.Context) {

@@ -5,10 +5,12 @@ package outbound
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
@@ -168,10 +170,13 @@ type RecoveryReport struct {
 // hasBotSession says whether an in-process bot conversation exists for a call.
 //
 // isColdStart is true for the first reconcile after the process started and
-// false for a reconnect. Only a cold start may end a call for want of a bot
-// session: on a reconnect the sessions survived, a session that ended hangs
-// its own leg up over SIP, and the lists read here are not atomic with a
-// session opening.
+// false for a reconnect. Only the cold pass initiates ending a call for want
+// of a bot session (immediately for bridges past botSessionGrace, or after
+// that grace on a second look for bridges younger than it or of unknown age);
+// a reconnect only finishes any such second look whose grace has passed while
+// the link was down. On a reconnect other sessions survived, a session that
+// ended hangs its own leg up over SIP, and the lists read here are not atomic
+// with a session opening.
 //
 // It is idempotent: a leg it armed is held on the next pass, a leg it ended is
 // remembered for a while in case the switch still lists it, and a channel the
@@ -194,17 +199,25 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 
 		// A customer leg on a bot with nobody behind it.
 		if ch.PeerChannelID != "" && ch.PeerIsBotLeg {
-			if !isColdStart || hasBot(ch.CallID) {
+			if !isColdStart {
+				if !s.settleHeldBot(ch, hasBot, &rep) {
+					rep.Left++
+				}
+				continue
+			}
+			if hasBot(ch.CallID) {
 				rep.Left++
 				continue
 			}
 			if !ch.IsBridgeAgeKnown {
-				s.log.Warn("recovery: cannot tell how long the bot bridge has existed; leaving the call alone",
+				s.log.Warn("recovery: cannot tell how long the bot bridge has existed; checking again after grace",
 					"channelId", ch.ChannelID, "callId", ch.CallID)
+				s.holdBotCall(ch, botSessionGrace, hasBot)
 				rep.Left++
 				continue
 			}
 			if ch.BridgeAge < botSessionGrace {
+				s.holdBotCall(ch, botSessionGrace-ch.BridgeAge, hasBot)
 				rep.Held++
 				continue
 			}
@@ -214,16 +227,7 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 				rep.Left++
 				continue
 			}
-			s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
-				"channelId", ch.ChannelID, "callId", ch.CallID, "botChannelId", ch.PeerChannelID)
-			// The session that would have written this call's row died with
-			// the process it ran in; hand the row to the call's own ledger
-			// path before the hangups finish the call.
-			if s.abandonBot != nil {
-				s.abandonBot(ch.CallID)
-			}
-			s.reap(ch.ChannelID, ReconcileCause)
-			s.reap(ch.PeerChannelID, ReconcileCause)
+			s.endOrphanedBot(ch.CallID, ch.ChannelID, ch.PeerChannelID)
 			rep.OrphanedBot++
 			continue
 		}
@@ -245,6 +249,199 @@ func (s *Service) Recover(ctx context.Context, live []telephony.LiveChannel,
 		rep.Left++
 	}
 	return rep
+}
+
+// heldBotCall is a bot call the cold pass deferred to a second look once
+// botSessionGrace has passed: either its bridge was younger than the grace, or
+// its bridge age could not be read.
+type heldBotCall struct {
+	callID      uuid.UUID
+	customerLeg string
+	botLeg      string
+	hasBot      func(uuid.UUID) bool
+	dueAt       time.Time
+	// isDue, inFlight, and timer are guarded by Service.mu.
+	isDue    bool
+	inFlight bool
+	timer    stopper
+}
+
+// holdBotCall schedules the second look for a bot call held at the cold pass.
+//
+// If aicc_bot_started is already on the customer leg while this process has no
+// session for the call, the session that stamped it died with the old process.
+// Hand the CDR over right here so a caller who hangs up before the second look
+// still gets their row; a call without the marker may still open a session
+// during the grace and needs no hand-over (without the marker the telephony
+// path writes the row unless a session starts).
+func (s *Service) holdBotCall(ch telephony.LiveChannel, wait time.Duration, hasBot func(uuid.UUID) bool) {
+	if ch.IsBotSessionStarted && s.abandonBot != nil {
+		s.abandonBot(ch.CallID)
+	}
+	h := &heldBotCall{
+		callID:      ch.CallID,
+		customerLeg: ch.ChannelID,
+		botLeg:      ch.PeerChannelID,
+		hasBot:      hasBot,
+		dueAt:       s.now().Add(wait),
+	}
+	s.mu.Lock()
+	if s.heldBots == nil {
+		s.heldBots = map[string]*heldBotCall{}
+	}
+	s.heldBots[ch.ChannelID] = h
+	h.timer = s.afterFunc(wait, func() { s.checkHeldBot(h) })
+	s.mu.Unlock()
+}
+
+// checkHeldBot is the second look once botSessionGrace has passed.
+func (s *Service) checkHeldBot(h *heldBotCall) {
+	s.settleDueHeldBot(h, h.hasBot)
+}
+
+// settleDueHeldBot runs one second-look attempt for a due held bot call,
+// reporting whether it confirmed both kills and ended the call. It ends the
+// call only if it still has no session and its caller is still mutually
+// bridged to that bot leg. Any failed switch check or unconfirmed/unsent kill
+// keeps the hold due and retries on a timer as well as on reconnect.
+func (s *Service) settleDueHeldBot(h *heldBotCall, hasBot func(uuid.UUID) bool) bool {
+	s.mu.Lock()
+	if s.heldBots[h.customerLeg] != h {
+		s.mu.Unlock()
+		return false
+	}
+	h.isDue = true
+	if h.inFlight {
+		s.mu.Unlock()
+		return false
+	}
+	h.inFlight = true
+	s.mu.Unlock()
+
+	if hasBot(h.callID) {
+		s.finishHeldBot(h)
+		return false
+	}
+	stillOnBot, err := s.sw.AreBridged(h.customerLeg, h.botLeg)
+	if err != nil {
+		s.log.Warn("recovery: could not check held bot call; will retry",
+			"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg, "error", err)
+		s.retryHeldBot(h)
+		return false
+	}
+	if !stillOnBot {
+		s.finishHeldBot(h)
+		return false
+	}
+	// Asked again at the last moment before ending.
+	if hasBot(h.callID) {
+		s.finishHeldBot(h)
+		return false
+	}
+	if s.endHeldBot(h) {
+		s.finishHeldBot(h)
+		return true
+	}
+	s.retryHeldBot(h)
+	return false
+}
+
+// settleHeldBot resolves a held bot call on a reconnect once its grace has
+// passed. It reports whether the call was ended here.
+func (s *Service) settleHeldBot(ch telephony.LiveChannel, hasBot func(uuid.UUID) bool, rep *RecoveryReport) bool {
+	s.mu.Lock()
+	h := s.heldBots[ch.ChannelID]
+	if h == nil || (!h.isDue && s.now().Before(h.dueAt)) {
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Unlock()
+
+	if s.settleDueHeldBot(h, hasBot) {
+		rep.OrphanedBot++
+		return true
+	}
+	return false
+}
+
+func (s *Service) finishHeldBot(h *heldBotCall) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h.inFlight = false
+	if s.heldBots[h.customerLeg] != h {
+		return
+	}
+	delete(s.heldBots, h.customerLeg)
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+}
+
+func (s *Service) retryHeldBot(h *heldBotCall) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h.inFlight = false
+	if s.heldBots[h.customerLeg] != h {
+		return
+	}
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	h.timer = s.afterFunc(botSessionGrace, func() { s.checkHeldBot(h) })
+}
+
+// endHeldBot hangs up a held bot call, customer leg first. Any dead session
+// carrying aicc_bot_started was already handed over (AbandonBot) at the cold
+// pass, while a bridge without that marker belongs to the telephony CDR path
+// on its own (and keeping IsBotAbandoned false lets it fill flowId from the
+// DID). It sends Hangup directly rather than through EndLeg/reap: an
+// unconfirmed kill (esl.ErrTimeout) or unsent kill (esl.ErrDown) on the
+// customer leg returns false before touching the bot leg, so the bot leg is
+// never killed alone, no blind ChannelExists follow-up can later hang up a
+// caller who moved on, and the retry loop keeps watching while the bridge
+// remains. Once the customer's kill is confirmed, a later retry after a lost
+// bot-leg kill sees the customer leg gone via AreBridged and drops the hold
+// (ending the customer leg tears down its bridge on the switch).
+func (s *Service) endHeldBot(h *heldBotCall) bool {
+	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
+		"channelId", h.customerLeg, "callId", h.callID, "botChannelId", h.botLeg)
+	if !s.killHeldLeg(h.customerLeg, h.callID, "a held bot call's customer leg") {
+		return false
+	}
+	return s.killHeldLeg(h.botLeg, h.callID, "a held bot call's bot leg")
+}
+
+func (s *Service) killHeldLeg(channelID string, callID uuid.UUID, what string) bool {
+	err := s.sw.Hangup(channelID, ReconcileCause)
+	switch {
+	case err == nil:
+		return true
+	case strings.Contains(err.Error(), "No such channel"):
+		s.log.Info("hangup of "+what+": the leg was already gone",
+			"channelId", channelID, "callId", callID, "cause", ReconcileCause)
+		return true
+	case errors.Is(err, esl.ErrTimeout):
+		s.log.Warn("hangup of "+what+" sent and not confirmed; will re-check held bot call",
+			"channelId", channelID, "callId", callID, "cause", ReconcileCause, "error", err)
+		return false
+	default:
+		s.log.Error("hangup of "+what+" failed; will retry",
+			"channelId", channelID, "callId", callID, "cause", ReconcileCause, "error", err)
+		return false
+	}
+}
+
+func (s *Service) endOrphanedBot(callID uuid.UUID, customerLeg, botLeg string) {
+	s.log.Warn("recovery: customer leg is bridged to a bot that no longer exists; hanging up",
+		"channelId", customerLeg, "callId", callID, "botChannelId", botLeg)
+	// The session that would have written this call's row died with
+	// the process it ran in; hand the row to the call's own ledger
+	// path before the hangups finish the call.
+	if s.abandonBot != nil {
+		s.abandonBot(callID)
+	}
+	s.reap(customerLeg, ReconcileCause)
+	s.reap(botLeg, ReconcileCause)
 }
 
 // recoverParked decides an originated leg that is answered and still parked.
