@@ -98,7 +98,6 @@ func (r *stateRig) endedEarlier(t *testing.T, callID uuid.UUID, by time.Duration
 }
 
 func TestACallWhoseFileIsMissingReadsPendingThenFailed(t *testing.T) {
-	t.Parallel()
 	r := newStateRig(t)
 	a, now := r.assembler(r.storage)
 	callID := uuid.Must(uuid.NewV7())
@@ -123,7 +122,6 @@ func TestACallWhoseFileIsMissingReadsPendingThenFailed(t *testing.T) {
 }
 
 func TestACallTheStoreRefusesUntilTheSweepGivesUpReadsFailedAndCanStillBeStored(t *testing.T) {
-	t.Parallel()
 	r := newStateRig(t)
 	r.storage.ingestErr = errors.New("connection refused")
 	a, now := r.assembler(r.storage)
@@ -167,7 +165,6 @@ func TestACallTheStoreRefusesUntilTheSweepGivesUpReadsFailedAndCanStillBeStored(
 }
 
 func TestARestartBetweenTheHangupAndTheBookingReadsPendingThenStored(t *testing.T) {
-	t.Parallel()
 	r := newStateRig(t)
 	callID := uuid.Must(uuid.NewV7())
 	r.spool(t, callID)
