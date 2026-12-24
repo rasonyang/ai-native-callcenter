@@ -646,6 +646,7 @@ const (
 	ErrorCodeAGENTIMPERSONATIONNOTALLOWED   ErrorCode = "AGENT_IMPERSONATION_NOT_ALLOWED"
 	ErrorCodeAGENTNOTINWRAPUP               ErrorCode = "AGENT_NOT_IN_WRAP_UP"
 	ErrorCodeAGENTNOTLOGGEDIN               ErrorCode = "AGENT_NOT_LOGGED_IN"
+	ErrorCodeAGENTONCALL                    ErrorCode = "AGENT_ON_CALL"
 	ErrorCodeAGENTREQUIRED                  ErrorCode = "AGENT_REQUIRED"
 	ErrorCodeCALLNOTFOUND                   ErrorCode = "CALL_NOT_FOUND"
 	ErrorCodeCAMPAIGNDIDNOTOUTBOUND         ErrorCode = "CAMPAIGN_DID_NOT_OUTBOUND"
@@ -695,6 +696,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeAGENTNOTINWRAPUP:
 		return true
 	case ErrorCodeAGENTNOTLOGGEDIN:
+		return true
+	case ErrorCodeAGENTONCALL:
 		return true
 	case ErrorCodeAGENTREQUIRED:
 		return true
@@ -1063,6 +1066,30 @@ const (
 func (e RecordingFormat) Valid() bool {
 	switch e {
 	case RecordingFormatWAV:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecordingState.
+const (
+	RecordingStateFAILED  RecordingState = "FAILED"
+	RecordingStateNONE    RecordingState = "NONE"
+	RecordingStatePENDING RecordingState = "PENDING"
+	RecordingStateSTORED  RecordingState = "STORED"
+)
+
+// Valid indicates whether the value is a known member of the RecordingState enum.
+func (e RecordingState) Valid() bool {
+	switch e {
+	case RecordingStateFAILED:
+		return true
+	case RecordingStateNONE:
+		return true
+	case RecordingStatePENDING:
+		return true
+	case RecordingStateSTORED:
 		return true
 	default:
 		return false
@@ -1746,6 +1773,9 @@ type CDR struct {
 
 	// QueueWaitSec Seconds the caller waited in queue, from joining to being bridged to an agent, or to leaving if they never were. Ringing happens inside this window, so ringSec is a sub-interval of it rather than an addition to it. On a call that passed through several queues it is the first stay's wait, in the queue queueId names; the journey (legs) carries every stay's own wait.
 	QueueWaitSec int `json:"queueWaitSec"`
+
+	// RecordingState Whether there is, or will be, a recording of this call: NONE, there will be none: the platform saw no recording start on it, or this deployment has no recording storage to keep one in; PENDING, a recording started and is not stored yet, so read again; STORED, an object was stored, exactly when hasRecording is true; FAILED, a recording started and was not stored within 10 minutes of the call's end. A call that is still up never reads FAILED: a row written as the bot handed the caller on has the hand-over as its endedAt, and reads PENDING until 10 minutes after the call really ends. When that end is never seen, because the application was down as the call ended, it reads FAILED 10 minutes after the latest the switch's maximum call duration could have kept the call up. It is derived when the row is read, so a PENDING row turns to FAILED with no write. FAILED can still become STORED: the platform goes on retrying, and a stored object always wins. A webhook delivery carries the state at the moment its row was written, so normally PENDING for a recorded call; no second delivery is sent when the object is stored, read GET /cdrs/{callId}. A call that was being recorded when the application restarted, or whose RECORD_START was lost while the application's link to the switch was down, can read NONE until its recording is stored, then STORED. A row written before this field reads STORED or NONE.
+	RecordingState RecordingState `json:"recordingState"`
 
 	// RingSec Seconds spent ringing. On a call placed to an outside number (callType OUTBOUND), the ringing of the carrier-facing leg, the one dialled to the customer: from its first 180 or 183 provisional response to its answer when it answered, or to its release when it did not; 0 when that leg never sent a 180 or 183 (it answered, or ended, without ringing). This holds whichever way the call ended, so an AI outbound call that a person later took over still reports the customer's ringing, not the agent leg's. For an agent-placed call the carrier-facing leg is the dialled leg that answered, or, when none did, the one that began ringing first. On other calls: for a call a person answered, from the answering leg's creation to its bridge; for one nobody answered, from the first leg dialled to the last one released — a queue that re-offers dials a fresh leg each time, so no single leg holds the answer. For an inbound call the bot answered and that never reached a person, the ringing before the bot answered: from startedAt to answeredAt.
 	//
@@ -2855,7 +2885,7 @@ type MeResponse struct {
 	// IsDeviceRegistered Whether the switch currently holds a registration for this subject's agent extension. False for a subject with no agent identity.
 	IsDeviceRegistered bool `json:"isDeviceRegistered"`
 
-	// QueueIDs The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null.
+	// QueueIDs The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null. For a subject holding calls:read:queue or history:read:queue and not the :all range, these are the queues it supervises, with every agent staffing one of them.
 	QueueIDs []openapi_types.UUID `json:"queueIds"`
 
 	// Scopes The effective scopes of this request, sorted: what the account's role grants for a session, or what the key was issued with.
@@ -3134,6 +3164,18 @@ type QueueList struct {
 	Items []Queue `json:"items"`
 }
 
+// QueueReloadResult What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more.
+type QueueReloadResult struct {
+	// Kept Deleted or disabled queues that are still loaded because a caller is waiting in them.
+	Kept []string `json:"kept"`
+
+	// Reloaded Enabled queues, read again by the switch.
+	Reloaded []string `json:"reloaded"`
+
+	// Unloaded Deleted or disabled queues, removed from the switch.
+	Unloaded []string `json:"unloaded"`
+}
+
 // QueueReport defines model for QueueReport.
 type QueueReport struct {
 	AbandonedCalls    int     `json:"abandonedCalls"`
@@ -3217,6 +3259,9 @@ type RecordingFormat string
 type RecordingList struct {
 	Items []Recording `json:"items"`
 }
+
+// RecordingState Where a call's recording is (CDR.recordingState).
+type RecordingState string
 
 // Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
 type Role string
@@ -3417,7 +3462,7 @@ type SSEQueueLeftPayload struct {
 	WaitSec      *int    `json:"waitSec,omitempty"`
 }
 
-// SSESystemResetPayload Payload of SYSTEM_RESET: the resume point aged out of the ring; refetch snapshots before tailing again.
+// SSESystemResetPayload Payload of SYSTEM_RESET: this server does not hold the resume point, because it is too old or another process issued it; refetch snapshots before tailing again.
 type SSESystemResetPayload struct {
 	OldestSeq int64 `json:"oldestSeq"`
 }
@@ -4606,6 +4651,9 @@ type ServerInterface interface {
 	// CreateQueue Create a queue
 	// (POST /queues)
 	CreateQueue(w http.ResponseWriter, r *http.Request)
+	// ReloadQueues Bring the switch's loaded queues in line with the database
+	// (POST /queues/reload)
+	ReloadQueues(w http.ResponseWriter, r *http.Request)
 	// DeleteQueue Delete a queue
 	// (DELETE /queues/{queueId})
 	DeleteQueue(w http.ResponseWriter, r *http.Request, queueID openapi_types.UUID)
@@ -5248,6 +5296,12 @@ func (_ Unimplemented) ListQueues(w http.ResponseWriter, r *http.Request) {
 // CreateQueue Create a queue
 // (POST /queues)
 func (_ Unimplemented) CreateQueue(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReloadQueues Bring the switch's loaded queues in line with the database
+// (POST /queues/reload)
+func (_ Unimplemented) ReloadQueues(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8628,6 +8682,20 @@ func (siw *ServerInterfaceWrapper) CreateQueue(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ReloadQueues operation middleware
+func (siw *ServerInterfaceWrapper) ReloadQueues(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReloadQueues(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteQueue operation middleware
 func (siw *ServerInterfaceWrapper) DeleteQueue(w http.ResponseWriter, r *http.Request) {
 
@@ -9751,6 +9819,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/queues", wrapper.CreateQueue)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/queues/reload", wrapper.ReloadQueues)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/queues/{queueId}", wrapper.DeleteQueue)

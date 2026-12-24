@@ -103,6 +103,7 @@ function AppLayout() {
             streamStatus={status}
             pathname={pathname}
             deviceState={deviceState}
+            isOnCall={presence?.availability === 'ON_CALL'}
             // An agent carries their call controls with them on every page.
             softphone={hasCockpit ? <SoftphoneBar /> : undefined}
           >

@@ -21,13 +21,16 @@ the client goes away, when the server drops a slow client (see
 stops being valid (sign-out, a password reset, suspension, API-key revocation,
 or the session's expiry; API keys have no expiry today), or when that
 credential loses access it was opened with: a role change that removes
-`calls:read:all` from a session, or an API-key update that removes
-`calls:read:own` or `calls:read:all`. Ending rather than re-scoping in place
-means the client reconnects and is scoped again; a change that takes nothing
-away leaves the stream open. The stream rechecks its credential and the scopes
-it was opened with right after subscribing and on every 15-second heartbeat, so
-an ending or narrowing performed outside the server process (such as
-`aicc passwd`, or a role or key change applied directly in the database)
+`calls:read:all` or `calls:read:queue` from a session, or an API-key update
+that removes `calls:read:own`, `calls:read:queue` or `calls:read:all`. A
+supervised stream (`calls:read:queue`, see below) also ends when the staffing
+it was scoped by changes, whether that takes something away or adds something.
+Ending rather than re-scoping in place means the client reconnects and is
+scoped again; any other change that takes nothing away leaves the stream open.
+The stream rechecks its credential, the scopes it was opened with and who it
+supervises right after subscribing and on every 15-second heartbeat, so an
+ending or narrowing performed outside the server process (such as
+`aicc passwd`, or a role, key or staffing change applied directly in the database)
 closes the stream within one heartbeat. The lookup has its own short deadline
 and fails open (logs and retries on the next heartbeat), so a slow database
 does not hold up event delivery. The server closes the response cleanly; a
@@ -57,7 +60,9 @@ What the key then receives depends on its scopes and on whom it acts for:
 
 | Credential | Receives |
 | --- | --- |
-| Holds `calls:read:all` | Every event (everything below), exactly as a supervisor or administrator login does. |
+| Holds `calls:read:all` | Every event (everything below), exactly as an administrator login does. |
+| `calls:read:own`, `calls:read:queue` and `X-AICC-Agent-ID: <agentId>` | The stream of that agent as a supervisor, exactly as a supervisor login does: see [What a supervisor receives](#what-a-supervisor-receives). |
+| `calls:read:own` and `calls:read:queue`, no agent header | The broadcast events, and what belongs to every supervisor: AI calls no queue and no agent has had, and `CAMPAIGN_UPDATED`. |
 | `calls:read:own` and `X-AICC-Agent-ID: <agentId>` | The stream of that agent, as if the agent had opened it themselves: their own leg events, the `CALL_*` events of calls they are on, the queues they staff, and the broadcast events. |
 | `calls:read:own` alone, no agent header | Only the broadcast events: `SYSTEM_LINK`, `CALLBACK_CREATED` and `CALLBACK_UPDATED`. A key with no agent has no leg for an event to be about. |
 
@@ -172,10 +177,40 @@ widen it; `?types=` can only narrow it.
 - **Broadcast events** reach everyone who may open the stream: `SYSTEM_LINK`,
   `CALLBACK_CREATED`, `CALLBACK_UPDATED`.
 - **Supervision only:** `BOT_SESSION_STARTED` and `CAMPAIGN_UPDATED` are
-  delivered only to identities holding `calls:read:all`.
-- **`calls:read:all`** (granted to supervisor and administrator logins, and
-  available on a key) receives every event of every call, queue, agent and
-  campaign.
+  delivered only to identities holding `calls:read:all` or `calls:read:queue`.
+- **`calls:read:all`** (granted to administrator logins, and available on a key)
+  receives every event of every call, queue, agent and campaign.
+
+### What a supervisor receives
+
+`calls:read:queue` (granted to supervisor logins, and available on a key acting
+for an agent) covers the queues that identity staffs, every agent staffing one
+of them, and that identity itself. Its stream carries:
+
+- the `AGENT_*`, `DEVICE_*` and `QUEUE_AGENT_OFFERED` events of those agents,
+  and `QUEUE_JOINED`, `QUEUE_LEFT` and `QUEUE_COUNT` of those queues;
+- every `PARTY_*` and `CALL_*` event of a call from the moment one of those
+  queues or agents is involved in it, the customer's leg included, until the
+  call ends: also after it has moved on to another team. The events of the call
+  from before that moment are not sent; `GET /calls` has the whole call. **Queue
+  events do not follow the call:** when it moves on to another team's queue,
+  that queue's `QUEUE_JOINED` and `QUEUE_LEFT` go only to the supervisors of
+  that queue, and `QUEUE_AGENT_OFFERED` only to the supervisors of the agent it
+  was offered to;
+- every event of an AI call that has entered no queue and has had no agent on
+  it, `BOT_SESSION_STARTED` included, and `CAMPAIGN_UPDATED`. These belong to
+  every supervisor. The very first `PARTY_DIALING` of an inbound one can be
+  missing: the switch announces the leg before it knows that a bot will answer;
+- the broadcast events.
+
+When such an AI call is handed over to a queue, it becomes that queue's: the
+other supervisors receive nothing more about it, and **no event tells them so**.
+`GET /calls` no longer lists it for them. A client that keeps a list of live
+calls from the stream should therefore refresh it from `GET /calls` now and
+then, and must not wait for a `PARTY_RELEASED` to drop a call.
+
+A supervisor who staffs no queue receives their own events and the last two
+items. Staffing them on a queue ends the stream; the reconnect has the queue.
 
 Resuming applies the same rules to the replayed events as to live ones:
 reconnecting never reveals anything the identity could not have seen live.
@@ -205,16 +240,20 @@ parameter. The header wins if both are present.
   identity may see, then continues with the live tail. There is no gap and no
   duplicate between the replay and the live events.
 - With no resume point, the stream starts fresh at "now": nothing is replayed.
+- A resume point is good only while this server holds the event with exactly
+  that id. One that is too old, or that another process issued (another
+  instance on the same database, or this server before a restart), is answered
+  with `SYSTEM_RESET`.
 - A resume point that cannot be read (not an integer, empty, zero or negative)
   is not an error. It degrades to a fresh stream, so a mangled header can never
   turn into an endless reconnect loop. Such a client has no replay and no
   `SYSTEM_RESET`, so if it knows it missed events it must resync itself.
-- A resume point at or beyond the newest event replays nothing and tails.
+- The newest event's id replays nothing and tails.
 
 ### `SYSTEM_RESET`
 
-When the resume point is older than the oldest event still in memory, the
-server cannot replay the gap. It sends
+When the server does not hold the resume point, because it is too old or
+because another process issued it, the server cannot replay the gap. It sends
 
 ```
 event: SYSTEM_RESET
@@ -222,9 +261,9 @@ data: {"version":1,"seq":0,"type":"SYSTEM_RESET","occurredAt":"2026-11-02T08:14:
 
 ```
 
-(no `id:` line; `seq` is `0`) and then tails live events. The same happens
-after a server restart, because the replay memory is empty, in which case
-`oldestSeq` is `0`. `SseSystemResetPayload` is `{ "oldestSeq": <int64> }`.
+(no `id:` line; `seq` is `0`) and then tails live events. `oldestSeq` is `0`
+while the replay memory is empty, as it is just after a server restart.
+`SseSystemResetPayload` is `{ "oldestSeq": <int64> }`.
 
 On `SYSTEM_RESET` a client must treat everything it holds as possibly stale and
 refetch over REST before relying on further events. Typical refetches:
@@ -233,7 +272,7 @@ refetch over REST before relying on further events. Typical refetches:
 | --- | --- |
 | The agent's own calls | `GET /calls/mine` |
 | Callers waiting in queues | `GET /calls/waiting` |
-| Every live call (`calls:read:all`) | `GET /calls` |
+| Every live call the identity sees (`calls:read:queue` or `calls:read:all`) | `GET /calls` |
 | The agent's presence and phone | `GET /agent/presence` |
 | After-call record | `GET /agent/wrap-up` |
 | Agent roster (`agent:manage`) | `GET /agents` |

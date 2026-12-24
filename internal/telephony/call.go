@@ -349,6 +349,9 @@ type Call struct {
 	// Bot is the AI leg's share of the story, captured from the caller's
 	// channel when that leg hangs up.
 	Bot BotShare
+	// IsAI marks a call the bot serves or is about to (isAILeg). It stays when
+	// the bot has left: it says what the call is, not who is on it now.
+	IsAI bool
 	// IsBotAbandoned records that the bot session that owned this call's row
 	// is gone for good: the process that ran it died, and recovery is ending
 	// the call. The row then falls to this path.
@@ -656,6 +659,25 @@ func (c *Call) AgentIDs() []uuid.UUID {
 	return out
 }
 
+// Involved is everybody the call has touched, for the supervisors of any of
+// them: every agent who was ever on it and every queue it ever entered. A call
+// that crossed from one team to another is whole to both.
+//
+// An AI call that touched neither belongs to every supervisor. A stay whose
+// queue the catalogue does not know still ends that: the call is on its way to
+// people, and it is not known whose. A call with no agent, no queue and no AI,
+// from a phone nobody is signed in at, is nobody's to supervise.
+func (c *Call) Involved() events.Involved {
+	in := events.Involved{AgentIDs: c.AgentIDs()}
+	for _, stay := range c.QueueStays {
+		if stay.QueueID != nil && !slices.Contains(in.QueueIDs, *stay.QueueID) {
+			in.QueueIDs = append(in.QueueIDs, *stay.QueueID)
+		}
+	}
+	in.IsEverySupervisor = c.IsAI && len(in.AgentIDs) == 0 && len(c.QueueStays) == 0
+	return in
+}
+
 // AnsweredAt reports when any leg of the call first answered, the originator
 // and the bot included; the zero time when none did. It is the anchor a live
 // transcript measures its offsets from, the instant the recording starts.
@@ -853,6 +875,8 @@ type Snapshot struct {
 	Queue      QueueFacts   `json:"queue,omitzero"`
 	QueueStays []QueueFacts `json:"-"`
 	Bot        BotShare     `json:"-"`
+	// Involved: see Call.Involved.
+	Involved events.Involved `json:"-"`
 	// IsBotAbandoned: see Call.IsBotAbandoned.
 	IsBotAbandoned bool `json:"-"`
 	// IsRecordingStarted: see Call.IsRecordingStarted.
@@ -908,6 +932,7 @@ func (c *Call) Snapshot() Snapshot {
 		Queue:              c.CurrentQueue(),
 		QueueStays:         slices.Clone(c.QueueStays),
 		Bot:                c.Bot,
+		Involved:           c.Involved(),
 		CreatedAt:          c.CreatedAt,
 		IsBotAbandoned:     c.IsBotAbandoned,
 		IsRecordingStarted: c.IsRecordingStarted,

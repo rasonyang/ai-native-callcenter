@@ -15,6 +15,9 @@ import (
 // there is no way to learn it from events alone once an event has been missed.
 type QueueMember struct {
 	Queue string
+	// InstanceID is the cc-instance-id of the switch holding this member. A
+	// call-centre database shared by several switches lists all of them.
+	InstanceID string
 	// ChannelID is the caller's own channel — the switch's session_uuid, which
 	// is what every leg raised on their behalf points back to and the only
 	// identifier that survives the delivery.
@@ -92,10 +95,11 @@ func (a *Adapter) QueueMembers(queue string) ([]QueueMember, error) {
 }
 
 // Column positions in mod_callcenter's member listing. Named rather than
-// inlined because five of the seventeen are read and the header is the only
+// inlined because seven of the seventeen are read and the header is the only
 // thing that says which.
 const (
 	memberColQueue       = 0
+	memberColInstanceID  = 1
 	memberColSessionUUID = 3
 	memberColCIDNumber   = 4
 	memberColSystemEpoch = 6
@@ -107,7 +111,8 @@ const (
 // parseQueueMembers reads mod_callcenter's pipe-separated listing, in the same
 // spirit as parseTiers: the header line and the trailing +OK are not members,
 // and a row that does not carry the full column count is skipped rather than
-// guessed at.
+// guessed at. The caller's display name is printed as it is and may hold the
+// separator, so the columns after it are counted from the end of the row.
 //
 // joined_epoch is the switch's own answer to "since when", and it is the whole
 // point of reading this: restoring a caller with time.Now() would reset their
@@ -116,39 +121,54 @@ const (
 // them. A member with no usable join time is dropped, because a waiting time
 // invented here is worse than a caller the list rebuilds on the next event.
 func parseQueueMembers(out string) []QueueMember {
-	var members []QueueMember
+	members, _ := readQueueMembers(out)
+	return members
+}
+
+// readQueueMembers is parseQueueMembers with the number of rows it skipped that
+// may be somebody waiting, for a reader to whom that is not the same as nobody:
+// a row too short to hold a state, and a waiting one that makes no member.
+func readQueueMembers(out string) (members []QueueMember, unread int) {
 	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "+OK") || strings.HasPrefix(line, "queue|") {
+		// The whole start of the header: a queue may be called "queue".
+		if line == "" || strings.HasPrefix(line, "+OK") || strings.HasPrefix(line, "queue|instance_id|") {
 			continue
 		}
 		parts := strings.Split(line, "|")
 		if len(parts) < memberColCount {
+			unread++
 			continue
 		}
-		joined, err := strconv.ParseInt(parts[memberColJoinedEpoch], 10, 64)
-		if err != nil || joined <= 0 {
-			continue
-		}
+		// Indexed like parts, and right for every column after the name.
+		fromEnd := parts[len(parts)-memberColCount:]
+		state := strings.TrimSpace(fromEnd[memberColState])
+		joined, err := strconv.ParseInt(fromEnd[memberColJoinedEpoch], 10, 64)
 		channelID := strings.TrimSpace(parts[memberColSessionUUID])
-		if channelID == "" {
+		if err != nil || joined <= 0 || channelID == "" {
+			// The switch empties the channel of a caller who gave up, so
+			// only a row that says it is waiting counts.
+			if (QueueMember{State: state}).IsWaiting() {
+				unread++
+			}
 			continue
 		}
 		member := QueueMember{
-			Queue:     parts[memberColQueue],
-			ChannelID: channelID,
-			Number:    strings.TrimSpace(parts[memberColCIDNumber]),
-			JoinedAt:  time.Unix(joined, 0).UTC(),
-			State:     strings.TrimSpace(parts[memberColState]),
+			Queue:      parts[memberColQueue],
+			InstanceID: strings.TrimSpace(parts[memberColInstanceID]),
+			ChannelID:  channelID,
+			Number:     strings.TrimSpace(parts[memberColCIDNumber]),
+			JoinedAt:   time.Unix(joined, 0).UTC(),
+			State:      state,
 		}
 		// The call's own start, where the switch reports one. Unlike the join
 		// time this is not worth dropping a member over: a caller in a queue
 		// is worth knowing about even if their call has to be dated from the
 		// moment they joined it.
-		if started, err := strconv.ParseInt(parts[memberColSystemEpoch], 10, 64); err == nil && started > 0 {
+		if started, err := strconv.ParseInt(fromEnd[memberColSystemEpoch], 10, 64); err == nil && started > 0 {
 			member.StartedAt = time.Unix(started, 0).UTC()
 		}
 		members = append(members, member)
 	}
-	return members
+	return members, unread
 }

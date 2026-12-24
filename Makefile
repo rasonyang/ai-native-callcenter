@@ -144,6 +144,26 @@ e2e-multi-start-together: ## Start both overlay instances at once on an empty da
 e2e-multi-kill: ## Kill instance 2 while instance 1 has a call up, restart it, and check the post-call RUNNING boundary
 	deploy/e2e/e2e.sh multi-kill
 
+.PHONY: e2e-multi-campaign
+e2e-multi-campaign: ## Run the two-instance campaign-ownership cases (two campaigns, move, crash, breaker, turning ids on)
+	deploy/e2e/e2e.sh multi-campaign
+
+.PHONY: e2e-multi-waiting
+e2e-multi-waiting: ## Run the two-instance waiting-line and event-id cases (each instance answers for its own switch)
+	deploy/e2e/e2e.sh multi-waiting
+
+.PHONY: e2e-multi-queues
+e2e-multi-queues: ## Run the queue cases on the two-instance overlay (a queue change reaches switch 2 through POST /queues/reload)
+	deploy/e2e/e2e.sh multi-queues
+
+.PHONY: e2e-multi-agents
+e2e-multi-agents: ## Run the agent cases on the two-instance overlay (sign-in, state and sign-out through either instance read the same on both)
+	deploy/e2e/e2e.sh multi-agents
+
+.PHONY: e2e-multi-hold
+e2e-multi-hold: ## Run the queue-call cases on the two-instance overlay (another switch loading mod_callcenter does not free an agent who is talking)
+	deploy/e2e/e2e.sh multi-hold
+
 .PHONY: e2e-down
 e2e-down: ## Collect logs and remove the end-to-end environment, its volumes and its network
 	deploy/e2e/e2e.sh down
@@ -215,11 +235,19 @@ API_BREAKING_IGNORE ?= .oasdiff-breaking-ignore.txt
 api-breaking: ## Fail on undeclared breaking API changes vs BASE (default main)
 	@base_spec=$$(mktemp); \
 	if git show $(BASE):docs/openapi.json > $$base_spec 2>/dev/null; then \
-		go tool oasdiff breaking --fail-on ERR --err-ignore $(API_BREAKING_IGNORE) $$base_spec docs/openapi.json; status=$$?; \
+		scripts/api-breaking.sh $$base_spec docs/openapi.json $(API_BREAKING_IGNORE); status=$$?; \
 	else \
 		echo "no contract on $(BASE); nothing to compare"; status=0; \
 	fi; \
 	rm -f $$base_spec; exit $$status
+
+.PHONY: api-breaking-test
+api-breaking-test: ## Unit-test scripts/api-breaking.sh (shellcheck, then scripts/api-breaking_test.sh)
+	@command -v shellcheck >/dev/null 2>&1 || { \
+	  echo "api-breaking-test: shellcheck is not installed (apt-get install shellcheck, or brew install shellcheck)" >&2; \
+	  exit 1; }
+	shellcheck -s sh scripts/api-breaking.sh scripts/api-breaking_test.sh
+	sh scripts/api-breaking_test.sh
 
 .PHONY: build
 build: web-build ## Build the single executable with the SPA embedded

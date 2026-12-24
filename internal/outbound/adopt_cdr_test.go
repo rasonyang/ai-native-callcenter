@@ -52,11 +52,15 @@ func (b *cdrBook) all() []store.CDR {
 }
 
 // hangup delivers the switch's hangup for a channel it held, as the listing
-// described it.
+// described it, and marks the channel gone on the switch.
 func (r *recoveryRig) hangup(t *testing.T, id, cause string, at time.Time) {
 	t.Helper()
+	r.sw.mu.Lock()
+	raw := r.sw.dumps[id]
+	r.sw.ended[id] = true
+	r.sw.mu.Unlock()
 	var h map[string]string
-	if err := json.Unmarshal([]byte(r.sw.dumps[id]), &h); err != nil {
+	if err := json.Unmarshal([]byte(raw), &h); err != nil {
 		t.Fatal(err)
 	}
 	h["Event-Name"] = "CHANNEL_HANGUP_COMPLETE"
@@ -67,6 +71,7 @@ func (r *recoveryRig) hangup(t *testing.T, id, cause string, at time.Time) {
 		t.Fatalf("hangup of %s did not normalize", id)
 	}
 	r.coord.Handle(context.Background(), ev)
+	r.svc.HandleSwitchEvent(ev)
 }
 
 // A bot call that outlived the process has no session to write its row. The

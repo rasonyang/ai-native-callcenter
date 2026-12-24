@@ -25,16 +25,18 @@ type DialerStore struct {
 	q         *queries.Queries
 	campaigns *CampaignStore
 	attempts  *AttemptStore
+	// instanceID is the owner whose campaigns and attempts this dialer reads.
+	instanceID string
 }
 
 // Dialer returns the dialer's store.
 func (s *Store) Dialer() *DialerStore {
-	return &DialerStore{pool: s.Pool, q: s.Queries, campaigns: s.Campaigns(), attempts: s.Attempts()}
+	return &DialerStore{pool: s.Pool, q: s.Queries, campaigns: s.Campaigns(), attempts: s.Attempts(), instanceID: s.InstanceID}
 }
 
 // RunningCampaigns lists the campaigns that dial, oldest start first.
 func (d *DialerStore) RunningCampaigns(ctx context.Context) ([]campaign.Campaign, error) {
-	rows, err := d.q.ListRunningCampaigns(ctx)
+	rows, err := d.q.ListRunningCampaigns(ctx, optionalText(d.instanceID))
 	if err != nil {
 		return nil, fmt.Errorf("list running campaigns: %w", err)
 	}
@@ -368,11 +370,26 @@ func (d *DialerStore) MarkDialingDNC(ctx context.Context) error {
 	return err
 }
 
-// Dialing lists every attempt in flight.
+// Dialing lists the attempts in flight that this instance owns: what startup
+// recovery and the backstop watch.
 func (d *DialerStore) Dialing(ctx context.Context) ([]campaign.DialingAttempt, error) {
-	rows, err := d.q.ListDialingAttempts(ctx)
+	rows, err := d.q.ListDialingAttempts(ctx, optionalText(d.instanceID))
 	if err != nil {
 		return nil, fmt.Errorf("list dialing attempts: %w", err)
+	}
+	out := make([]campaign.DialingAttempt, len(rows))
+	for i, r := range rows {
+		out[i] = campaign.DialingAttempt{Attempt: attemptOf(r.CampaignAttempt), RingTimeoutSec: int(r.RingTimeoutSec)}
+	}
+	return out, nil
+}
+
+// SweepDialing lists the attempts in flight the periodic sweep settles: this
+// instance's own campaigns and every CANCELLED campaign's, whatever the owner.
+func (d *DialerStore) SweepDialing(ctx context.Context) ([]campaign.DialingAttempt, error) {
+	rows, err := d.q.ListSweepAttempts(ctx, optionalText(d.instanceID))
+	if err != nil {
+		return nil, fmt.Errorf("list sweep attempts: %w", err)
 	}
 	out := make([]campaign.DialingAttempt, len(rows))
 	for i, r := range rows {
@@ -448,7 +465,7 @@ func (a *AttemptStore) FinishFromLedger(ctx context.Context, callID uuid.UUID) (
 		if att.State != string(campaign.AttemptDialing) {
 			return nil
 		}
-		done, err = a.finish.apply(ctx, q, att, endingFromCDR(fromRow(row)))
+		done, err = a.finish.apply(ctx, q, att, endingFromCDR(fromRow(row, time.Now())))
 		return err
 	})
 	if err == nil && done != nil && a.onFinish != nil {

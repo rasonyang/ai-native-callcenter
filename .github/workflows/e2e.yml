@@ -154,17 +154,27 @@ jobs:
       # A release-preparation PR, and main between its merge and the tag push,
       # pin a switch tag the release workflow has not published yet. Run
       # against the newest published release tag instead; the working tree's
-      # freeswitch/scripts are mounted over the image's either way.
+      # freeswitch/scripts are mounted over the image's either way. Only the
+      # registry's "no such manifest" means a tag is not published (as in
+      # deploy/install.sh): any other failure, Docker Hub out of reach or
+      # refusing, ends the step with the registry's error, instead of reading
+      # as every release tag unpublished after one try of each.
       - name: Pick the switch image
         run: |
+          published() {
+            if err="$(docker manifest inspect "$1" 2>&1 >/dev/null)"; then return 0; fi
+            case "$err" in *'no such manifest'*) return 1 ;; esac
+            echo "::error::cannot read the manifest of $1 from its registry: $err"
+            exit 1
+          }
           pinned="$(sed -n 's/.*AICC_FS_IMAGE:-\(rasonyang\/freeswitch-aicc:[^}]*\)}.*/\1/p' deploy/docker-compose.yml)"
           if [ -z "$pinned" ]; then echo "no AICC_FS_IMAGE default in deploy/docker-compose.yml" >&2; exit 1; fi
-          if docker manifest inspect "$pinned" >/dev/null 2>&1; then
+          if published "$pinned"; then
             echo "switch image: $pinned"
             exit 0
           fi
           for tag in $(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | sort -rV); do
-            if docker manifest inspect "rasonyang/freeswitch-aicc:$tag" >/dev/null 2>&1; then
+            if published "rasonyang/freeswitch-aicc:$tag"; then
               echo "::notice::$pinned is not published yet; using rasonyang/freeswitch-aicc:$tag"
               echo "AICC_FS_IMAGE=rasonyang/freeswitch-aicc:$tag" >> "$GITHUB_ENV"
               exit 0

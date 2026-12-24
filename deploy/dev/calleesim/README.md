@@ -38,3 +38,30 @@ The report is served at `http://127.0.0.1:8779/report`. Place the calls as AI
 outbound calls through `POST /calls` with `kind` `AI_OUTBOUND`, the DID 95072
 and the numbers in the scenario file, one at a time. Each case also has a
 `byeAfterMs` backstop: 90 s, and 150 s for L3.
+
+## Recognise what the callee heard
+
+A behaviour with `isDownlinkKept: true` keeps its dialog's received audio as
+one 8 kHz mono 16-bit WAV, written when the dialog ends into the directory of
+the simulator's `-out` file and named on the dialog record as
+`downlinkAudioFile` once the file is complete. A dialog that ended before
+media started has none, and a scenario that asks for it needs `-out`. Only
+behaviours that ask keep it; `conversations.zh.json` asks on L1 to L5.
+
+After a call, `aicc-e2e hear` cuts the kept WAV at the record's audible runs
+into stretches (runs joined across gaps under 1000 ms), recognises each stretch
+with the product's batch recogniser, and judges the given lines against the
+text:
+
+```sh
+go build -o /tmp/e2e ./cmd/aicc-e2e
+/tmp/e2e hear -record /tmp/record.json -call '<dialog callId>' -language zh \
+  -line '<the opening>' -line '<the closing line>' -out /tmp/heard.json
+```
+
+`-wav <file>` recognises any 8 kHz mono 16-bit WAV instead of a record's
+dialog, measuring its runs by the simulator's rule. `hear` needs
+`ALIYUN_API_KEY` and `AICC_PROVIDER_ENDPOINT` in the shell (as `render` does)
+and is billed by audio minute; it never prints the key, the endpoint or a URL.
+`-out` writes the same stretches and line verdicts as JSON as the command
+prints, one line per stretch and one per line.

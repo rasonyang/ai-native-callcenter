@@ -185,7 +185,7 @@ func TestDeletingASignedInAgentConflictsUntilForceLogout(t *testing.T) {
 	if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: mina.cookie}); got.status != http.StatusOK {
 		t.Fatalf("agent login: %d %.200s", got.status, got.body)
 	}
-	if svc.Presence(mina.agentID).IsLoggedOut() {
+	if storedPresence(t, svc, mina.agentID).IsLoggedOut() {
 		t.Fatal("the agent is not signed in after login")
 	}
 
@@ -200,7 +200,7 @@ func TestDeletingASignedInAgentConflictsUntilForceLogout(t *testing.T) {
 	if _, err := f.st.Agents().AgentProfile(ctx, mina.agentID); err != nil {
 		t.Errorf("a refused delete removed the row: %v", err)
 	}
-	if svc.Presence(mina.agentID).IsLoggedOut() {
+	if storedPresence(t, svc, mina.agentID).IsLoggedOut() {
 		t.Error("a refused delete signed the agent out")
 	}
 	if !sw.hasAgent("agent-mina") || !sw.hasTiers("agent-mina") {
@@ -210,7 +210,7 @@ func TestDeletingASignedInAgentConflictsUntilForceLogout(t *testing.T) {
 	if got := f.do(call{method: http.MethodPost, path: "/agents/" + mina.agentID.String() + "/force-logout", cookie: admin}); got.status != http.StatusOK {
 		t.Fatalf("force-logout: %d %.200s", got.status, got.body)
 	}
-	if !svc.Presence(mina.agentID).IsLoggedOut() {
+	if !storedPresence(t, svc, mina.agentID).IsLoggedOut() {
 		t.Fatal("force-logout did not sign the agent out")
 	}
 	if got := f.do(call{method: http.MethodDelete, path: "/agents/" + mina.agentID.String(), cookie: admin}); got.status != http.StatusNoContent {

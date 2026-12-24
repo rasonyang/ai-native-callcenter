@@ -38,8 +38,8 @@ type recordingAgents struct {
 	endedWrapUp int
 }
 
-func (a *recordingAgents) WrapUpCall(uuid.UUID) (uuid.UUID, bool) {
-	return a.wrapUpCall, a.hasWrapUp
+func (a *recordingAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, bool, error) {
+	return a.wrapUpCall, a.hasWrapUp, nil
 }
 
 func (a *recordingAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {
@@ -75,6 +75,8 @@ func (staffedAgent) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) 
 func (s staffedAgent) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
 	return s.queues, nil
 }
+
+func (staffedAgent) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
 func agentRequest(method, target, body string) *http.Request {
 	var r *http.Request
@@ -225,7 +227,7 @@ func TestTheAgentWorkspaceOperationsAskForTheOwnScopedCapability(t *testing.T) {
 	}
 }
 
-// A supervisor works no line, so there is no staffing to scope the waiting
+// An administrator works no line, so there is no staffing to scope the waiting
 // list to — they watch every queue, which is the same split ListCalls makes.
 // Before this they were refused outright for not being an agent, which left
 // the one view of who is waiting available only to the people already busy.
@@ -241,7 +243,7 @@ func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 			{CallID: uuid.Must(uuid.NewV7()), QueueID: uuid.Must(uuid.NewV7()), QueueName: "support-zh", FromNumber: "18688886669"},
 		},
 	}
-	// A directory that would refuse: a supervisor is nobody's agent.
+	// A directory that would refuse: an administrator is nobody's agent.
 	srv := New(config.Config{}, Deps{
 		Agents: &recordingAgents{}, AgentDir: noAgentDir{}, Calls: calls,
 		Catalog: queueCatalogStub{queues: []catalog.Queue{
@@ -254,7 +256,7 @@ func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/calls/waiting", nil)
 	r = r.WithContext(contextWithIdentity(r.Context(),
-		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleSupervisor}))
+		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAdmin}))
 	srv.ListWaitingCalls(w, r)
 
 	if w.Code != http.StatusOK {
@@ -296,6 +298,8 @@ func (noAgentDir) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) {
 func (noAgentDir) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
 	return nil, errors.New("not an agent")
 }
+
+func (noAgentDir) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
 func (staffedAgent) UserIDForAgent(*http.Request, uuid.UUID) (uuid.UUID, error) {
 	return uuid.Must(uuid.NewV7()), nil

@@ -18,6 +18,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/mockprovider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
+	"github.com/rasonyang/ai-native-callcenter/internal/textllm"
 )
 
 // The mock is only worth anything if the application's own client accepts it.
@@ -230,12 +231,9 @@ func TestARefusalIsCodeColonText(t *testing.T) {
 func start(t *testing.T, url string) error {
 	t.Helper()
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
-	if err != nil {
-		t.Fatalf("profile: %v", err)
-	}
 	session, err := provider.New(profile, quietLog())
 	if err != nil {
 		t.Fatalf("new session: %v", err)
@@ -256,12 +254,9 @@ func dial(t *testing.T, url string) (*provider.Realtime, <-chan provider.Event) 
 	t.Helper()
 
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
-	if err != nil {
-		t.Fatalf("profile: %v", err)
-	}
 	session, err := provider.New(profile, quietLog())
 	if err != nil {
 		t.Fatalf("new session: %v", err)
@@ -334,4 +329,52 @@ func allSame(data []byte) bool {
 
 func quietLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// The lead judge's text-model stand-in: POST /v1/chat/completions answers one
+// fixed verdict the textllm client reads, and /_stats counts the requests.
+// The endpoint is built as textllm expects it, an http base without the path.
+func TestTheTextModelStandInAnswersAndCountsRequests(t *testing.T) {
+	server := mockprovider.New(mockprovider.Config{TurnEvery: time.Hour, Log: quietLog()})
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+
+	client, err := textllm.New(textllm.Config{
+		Endpoint: ts.URL + "/v1", Model: "mock", APIKey: "not-a-key",
+	}, ts.Client())
+	if err != nil {
+		t.Fatalf("textllm client: %v", err)
+	}
+	if stats := server.Stats(); stats.TextRequests != 0 {
+		t.Fatalf("textRequests before any request = %d, want 0", stats.TextRequests)
+	}
+	answer, err := client.Complete(t.Context(), textllm.Request{User: "judge this call", JSON: true})
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	var verdict struct {
+		Verdict string `json:"verdict"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(answer), &verdict); err != nil {
+		t.Fatalf("answer %q is not JSON: %v", answer, err)
+	}
+	if verdict.Verdict != "CONFIRMED" || verdict.Reason == "" {
+		t.Errorf("verdict = %+v, want a CONFIRMED verdict and a reason", verdict)
+	}
+	if got := server.Stats().TextRequests; got != 1 {
+		t.Errorf("Stats.TextRequests = %d, want 1", got)
+	}
+	resp, err := nethttp.Get(ts.URL + mockprovider.StatsPath)
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	defer resp.Body.Close()
+	var stats map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if got, ok := stats["textRequests"].(float64); !ok || got != 1 {
+		t.Errorf("stats textRequests = %v, want 1", stats["textRequests"])
+	}
 }

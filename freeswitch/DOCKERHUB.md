@@ -21,10 +21,12 @@ Nothing site-specific is baked in. The image carries no database credential, no 
 
 ## Tags
 
-Tags are aicc release tags, not FreeSWITCH versions: `rasonyang/freeswitch-aicc:v0.9.9` is the switch for `rasonyang/ai-native-callcenter:v0.9.9`, built from the same commit. Run the switch tag that matches the application's release — the two share the `luacc.*` views the Lua scripts read, and a mismatched pair breaks phone registration. Every tag is a multi-arch manifest (`linux/amd64` + `linux/arm64`), published by the aicc repository's release workflow together with the application image. Exact tags only; there is no `latest`. The FreeSWITCH version is in the `freeswitch.version` label.
+Tags are aicc release tags, not FreeSWITCH versions: `rasonyang/freeswitch-aicc:v0.9.11` is the switch for `rasonyang/ai-native-callcenter:v0.9.11`, built from the same commit. Run the switch tag that matches the application's release — the two share the `luacc.*` views the Lua scripts read, and a mismatched pair breaks phone registration. Every tag is a multi-arch manifest (`linux/amd64` + `linux/arm64`), published by the aicc repository's release workflow together with the application image. Exact tags only; there is no `latest`. The FreeSWITCH version is in the `freeswitch.version` label.
 
 | Tag | Description |
 |---|---|
+| `v0.9.11` | aicc v0.9.11, FreeSWITCH v1.11.5 |
+| `v0.9.10` | aicc v0.9.10, FreeSWITCH v1.11.5 |
 | `v0.9.9` | aicc v0.9.9, FreeSWITCH v1.11.5 |
 | `v0.9.8` | aicc v0.9.8, FreeSWITCH v1.11.5 |
 | `v0.9.7` | aicc v0.9.7, FreeSWITCH v1.11.4 |
@@ -63,7 +65,7 @@ docker run -d --name freeswitch --network host \
   -e AICC_BOT_HOST=10.0.0.6 \
   -e FS_ESL_PASSWORD="$(openssl rand -hex 16)" \
   -v fs-db:/usr/local/freeswitch/db -v fs-log:/usr/local/freeswitch/log \
-  rasonyang/freeswitch-aicc:v0.9.9
+  rasonyang/freeswitch-aicc:v0.9.11
 
 docker exec freeswitch fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x status
 ```
@@ -152,9 +154,11 @@ Optional. The table is in `vars.xml` as `aicc_cc_instance_id`, and `aicc_xml.lua
 
 | Variable | Injected into | Description |
 |---|---|---|
-| `FS_CALLCENTER_INSTANCE_ID` | vars.xml `aicc_cc_instance_id`, rendered as `cc-instance-id` in `callcenter.conf` | The name `mod_callcenter` writes on callers waiting at this switch. With several switches sharing one `aicc_fs` database, give each switch its own value; giving every switch the same value means a switch starting abandons callers waiting on the others and its dispatcher picks up their members. Unset, the parameter is not rendered and the module uses `single_box`. Must match `[a-z0-9_-]{1,64}`; any other value stops the entrypoint with an error naming the variable. Do not change it while callers are waiting: rows written under the old name are no longer served or cleaned by this switch. |
+| `FS_CALLCENTER_INSTANCE_ID` | vars.xml `aicc_cc_instance_id`, rendered as `cc-instance-id` in `callcenter.conf` | The name `mod_callcenter` writes on callers waiting at this switch. With several switches sharing one `aicc_fs` database, give each switch its own value; giving every switch the same value means a switch starting abandons callers waiting on the others and its dispatcher picks up their members. Unset, the parameter is not rendered and the module uses `single_box`. Must match `[a-z0-9_-]{1,64}`; any other value stops the entrypoint with an error naming the variable. Do not change it while callers are waiting: rows written under the old name are no longer served or cleaned by this switch. On a shared call-centre database, starting a switch or reloading its mod_callcenter resets every agent's `state`, tiers and tracked-call count, not only this switch's; the instance id scopes waiting callers only. |
 
 Neither `FS_SOFIA_INTERNAL_DSN` nor `FS_CALLCENTER_INSTANCE_ID` makes several aicc instances on one database work (#464).
+
+After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` shortly afterwards (#980). Agents stay `Waiting` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
 
 ### RTP
 

@@ -3,7 +3,6 @@
 package provider
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -246,13 +245,13 @@ type Profile struct {
 
 	// PinsModel means the client fixes the model itself (for doubao a protocol
 	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
-	// the engine. ProfileFor then ignores the setting: Model keeps the value
-	// in use and the documented quota, which belongs to it, stays. Read by
-	// ProfileFor only.
+	// the engine. ApplyOverride then ignores the setting: Model keeps the
+	// value in use and the documented quota, which belongs to it, stays. Read
+	// by ApplyOverride only.
 	PinsModel bool
 
 	// SessionLimit and TokenLimit are the provider's quota, each a count over
-	// its period (SessionPeriod, TokenPeriod; ProfileFor makes a zero period
+	// its period (SessionPeriod, TokenPeriod; ApplyOverride makes a zero period
 	// QuotaPeriod), where a vendor document states it for the profile's
 	// default model: session starts (WebSocket connection establishments;
 	// turns inside a session do not count, a reconnect does) and tokens, input
@@ -260,7 +259,7 @@ type Profile struct {
 	// then holds for nothing but a refusal (docs/design/10-campaigns.md section
 	// 6.3). They are the account's, not the call's: a deployment whose plan
 	// differs says so with the AICC_PROVIDER_SESSION_* and
-	// AICC_PROVIDER_TOKEN_* settings, and ProfileFor clears them when the
+	// AICC_PROVIDER_TOKEN_* settings, and ApplyOverride clears them when the
 	// deployment runs another model, whose limits this profile does not know
 	// (#604, #644, docs/provider-extension.md "Quota").
 	SessionLimit  int
@@ -668,32 +667,10 @@ type Override struct {
 	DialTimeout time.Duration
 }
 
-// ProfileFor returns the profile of the provider this deployment runs, with
-// its connection details applied.
-//
-// Which provider answers is a property of the deployment, not of the call: it
-// is resolved once at startup and every conversation uses it. A call's
-// language chooses what the model is told to speak, never who it speaks to
-// (phase1-decisions A1).
-func ProfileFor(name string, override Override) (Profile, error) {
-	var profile Profile
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case NameOpenAI:
-		profile = OpenAIProfile()
-	case NameQwen:
-		profile = QwenProfile()
-	case NameGrok:
-		profile = GrokProfile()
-	case NameGateway:
-		profile = GatewayProfile()
-	case NameDoubao:
-		profile = DoubaoProfile()
-	case NameGemini:
-		profile = GeminiProfile()
-	default:
-		return Profile{}, fmt.Errorf("provider: unknown provider %q (%s, %s, %s, %s, %s, %s)",
-			name, NameOpenAI, NameGrok, NameGateway, NameQwen, NameDoubao, NameGemini)
-	}
+// ApplyOverride returns the profile with the deployment's connection details,
+// quota and transcription settings applied. Which profile it is given is
+// decided by the registry in the composition root (cmd/aicc).
+func ApplyOverride(profile Profile, override Override) Profile {
 	if override.Endpoint != "" {
 		profile.Endpoint = override.Endpoint
 	}
@@ -728,7 +705,7 @@ func ProfileFor(name string, override Override) (Profile, error) {
 	case override.TranscribeModel != "":
 		profile.TranscribeModel = override.TranscribeModel
 	}
-	return profile, nil
+	return profile
 }
 
 // FormatsFor decides what audio this profile will exchange for a call whose

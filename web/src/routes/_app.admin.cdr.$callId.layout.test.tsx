@@ -37,6 +37,7 @@ function cdr(overrides: Partial<CDR> = {}): CDR {
     hangupCause: 'NORMAL_CLEARING',
     isContained: false,
     hasRecording: true,
+    recordingState: 'STORED',
     legs: [
       { kind: 'TRUNK', label: 'carrier', durationSec: 2 },
       { kind: 'BOT', label: 'novanet_support', durationSec: 40 },

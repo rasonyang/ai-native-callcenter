@@ -22,9 +22,11 @@ import (
 
 type noAgents struct{}
 
-func (noAgents) AgentAtExtension(string) (uuid.UUID, bool)                           { return uuid.Nil, false }
-func (noAgents) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
-func (noAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (noAgents) AgentAtExtension(context.Context, string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (noAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
+func (noAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (noAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (noAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 
@@ -205,13 +207,15 @@ const agentExtension = "1001"
 
 type oneAgent struct{}
 
-func (oneAgent) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (oneAgent) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	if ext == agentExtension {
 		return testAgentID, true
 	}
 	return uuid.Nil, false
 }
-func (oneAgent) AgentByCallcenterName(string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (oneAgent) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
 
 // twoAgents tells the two ends of an internal call apart: an agent owns one
 // extension, so a leg at somebody else's extension is not theirs.
@@ -221,7 +225,7 @@ var otherAgentID = uuid.MustParse("00000000-0000-4000-8000-00000000a002")
 
 type twoAgents struct{}
 
-func (twoAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (twoAgents) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	switch ext {
 	case agentExtension:
 		return testAgentID, true
@@ -230,11 +234,13 @@ func (twoAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
 	}
 	return uuid.Nil, false
 }
-func (twoAgents) AgentByCallcenterName(string) (uuid.UUID, bool)                      { return uuid.Nil, false }
-func (twoAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (twoAgents) AgentByCallcenterName(context.Context, string) (uuid.UUID, bool) {
+	return uuid.Nil, false
+}
+func (twoAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (twoAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (twoAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
-func (oneAgent) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)                {}
+func (oneAgent) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)        {}
 func (oneAgent) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID)  {}
 func (oneAgent) BenchForNoAnswer(context.Context, uuid.UUID)                          {}
 
@@ -616,16 +622,19 @@ func TestNoTapperMeansNoTranscriptionPath(t *testing.T) {
 type recordingAudiences struct {
 	mu  sync.Mutex
 	set map[uuid.UUID][]uuid.UUID
+	// involved is the last answer to whose supervisors may see it.
+	involved map[uuid.UUID]events.Involved
 }
 
 func newRecordingAudiences() *recordingAudiences {
-	return &recordingAudiences{set: map[uuid.UUID][]uuid.UUID{}}
+	return &recordingAudiences{set: map[uuid.UUID][]uuid.UUID{}, involved: map[uuid.UUID]events.Involved{}}
 }
 
-func (r *recordingAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID) {
+func (r *recordingAudiences) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID, involved events.Involved) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.set[callID] = append([]uuid.UUID(nil), agentIDs...)
+	r.involved[callID] = involved
 }
 
 func (r *recordingAudiences) forCall(callID uuid.UUID) ([]uuid.UUID, bool) {

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusDot } from '@/components/status-pill'
 import { Button } from '@/components/ui/button'
+import { signOutErrorText } from '@/lib/errors'
 import { optionsUrl, useExtensionInstalled, usePhoneBridge, webStoreUrl } from '@/lib/phone-bridge'
 import { useLogout } from '@/lib/session'
 
@@ -228,7 +229,7 @@ function SignOutButton() {
       </Button>
       {logout.isError && (
         <p role="alert" className="text-xs" style={{ color: 'var(--state-breach)' }}>
-          {t('common.signOutError')}
+          {signOutErrorText(logout.error, t)}
         </p>
       )}
     </div>

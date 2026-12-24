@@ -51,6 +51,13 @@ func supervisorSubject() AuthContext {
 	}
 }
 
+// adminSubject may dial from any extension, one nobody is signed in at included.
+func adminSubject() AuthContext {
+	ac := supervisorSubject()
+	ac.scopes = grantedScopes(auth.RoleAdmin)
+	return ac
+}
+
 // A placement the switch did not confirm in time answers 202 with the callId,
 // for both kinds: the customer (or the agent's phone) may still ring, so it is
 // never reported as SWITCH_DOWN, which invites a second call under a new id
@@ -130,7 +137,7 @@ func TestASwitchThatIsDownIsStillSwitchDown(t *testing.T) {
 				`{"kind":"AI_OUTBOUND","to":"18688886660","did":"95099"}`,
 				`{"kind":"AGENT_OUTBOUND","to":"18688886660","extensionNumber":"1009"}`,
 			} {
-				w := placeWith(t, erringOutbound{err: c.err}, supervisorSubject(), body)
+				w := placeWith(t, erringOutbound{err: c.err}, adminSubject(), body)
 				if w.Code != c.wantHTTP {
 					t.Fatalf("%s: http = %d, want %d: %s", body, w.Code, c.wantHTTP, w.Body)
 				}

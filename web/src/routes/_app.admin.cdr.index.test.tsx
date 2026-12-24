@@ -59,6 +59,7 @@ function cdr(n: number, overrides: Partial<CDR> = {}): CDR {
     status: 'ANSWERED',
     isContained: false,
     hasRecording: false,
+    recordingState: 'NONE',
     legs: [{ kind: 'BOT', label: 'collections', durationSec: 40 }],
     ...overrides,
   }

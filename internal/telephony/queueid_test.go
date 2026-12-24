@@ -22,17 +22,17 @@ type queueAgents struct {
 	byExtension map[string]uuid.UUID
 }
 
-func (a queueAgents) AgentAtExtension(ext string) (uuid.UUID, bool) {
+func (a queueAgents) AgentAtExtension(_ context.Context, ext string) (uuid.UUID, bool) {
 	id, ok := a.byExtension[ext]
 	return id, ok
 }
 
-func (a queueAgents) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+func (a queueAgents) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
 	id, ok := a.byName[name]
 	return id, ok
 }
 
-func (queueAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID)               {}
+func (queueAgents) SetOnCall(context.Context, uuid.UUID, bool, uuid.UUID, string)       {}
 func (queueAgents) BeginAfterCallWork(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) {}
 func (queueAgents) BenchForNoAnswer(context.Context, uuid.UUID)                         {}
 
@@ -58,9 +58,9 @@ type countingAgents struct {
 	byNameCalls int
 }
 
-func (a *countingAgents) AgentByCallcenterName(name string) (uuid.UUID, bool) {
+func (a *countingAgents) AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool) {
 	a.byNameCalls++
-	return a.queueAgents.AgentByCallcenterName(name)
+	return a.queueAgents.AgentByCallcenterName(ctx, name)
 }
 
 type countingQueueDir struct {
@@ -407,6 +407,9 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 	c := NewCoordinator(registry, nil, agents, hub)
 	c.AttachQueues(fakeQueues{})
 
+	// Prime the sequence: the replay below resumes from this event.
+	primed := hub.Publish(ctx, events.Event{Type: events.TypeSystemLink}, events.Scope{})
+
 	subAWho := events.Subscriber{UserID: uuid.Must(uuid.NewV7()), QueueIDs: []uuid.UUID{supportEN.ID}}
 	subBWho := events.Subscriber{UserID: uuid.Must(uuid.NewV7()), QueueIDs: []uuid.UUID{supportZH.ID}}
 	subA1Who := events.Subscriber{UserID: uuid.Must(uuid.NewV7()), AgentID: &a1, QueueIDs: []uuid.UUID{supportEN.ID}}
@@ -643,10 +646,6 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 	}
 
 	// Replay from Last-Event-ID answers exactly as live delivery did.
-	oldest := hub.OldestSeq()
-	if oldest <= 1 {
-		t.Fatalf("oldest seq = %d, want a positive resume point", oldest)
-	}
 	for name, tc := range map[string]struct {
 		who  events.Subscriber
 		live []events.Event
@@ -656,7 +655,7 @@ func TestCallScopedEventsReachTheCallsQueueAndLegEventsReachOnlyTheirAgent(t *te
 		"agent A1":   {subA1Who, liveA1},
 		"supervisor": {allWho, allEvents},
 	} {
-		replaySub, replay, reset := hub.Subscribe(tc.who, oldest-1)
+		replaySub, replay, reset := hub.Subscribe(tc.who, primed.Seq)
 		defer replaySub.Close()
 		if reset {
 			t.Errorf("%s: replay asked for a SYSTEM_RESET", name)
@@ -678,6 +677,9 @@ func TestQueueCallScopedEventsStopWhenTheCallerLeavesTheStay(t *testing.T) {
 	t.Cleanup(registry.Shutdown)
 	c := NewCoordinator(registry, nil, queueAgents{}, hub)
 	c.AttachQueues(fakeQueues{})
+
+	// Prime the sequence: the replay below resumes from this event.
+	primed := hub.Publish(ctx, events.Event{Type: events.TypeSystemLink}, events.Scope{})
 
 	subWho := events.Subscriber{UserID: uuid.Must(uuid.NewV7()), QueueIDs: []uuid.UUID{supportEN.ID}}
 	sub, _, _ := hub.Subscribe(subWho, 0)
@@ -724,11 +726,7 @@ func TestQueueCallScopedEventsStopWhenTheCallerLeavesTheStay(t *testing.T) {
 	}
 
 	// Replay from Last-Event-ID agrees.
-	oldest := hub.OldestSeq()
-	if oldest <= 1 {
-		t.Fatalf("oldest seq = %d, want a positive resume point", oldest)
-	}
-	replaySub, replay, reset := hub.Subscribe(subWho, oldest-1)
+	replaySub, replay, reset := hub.Subscribe(subWho, primed.Seq)
 	defer replaySub.Close()
 	if reset {
 		t.Error("replay asked for a SYSTEM_RESET")
@@ -829,9 +827,7 @@ func partyIDOf(snap Snapshot, channelID string) uuid.UUID {
 	return uuid.Nil
 }
 
-// offsetSeq starts the first handed-out id at 100001, so a resume point of
-// oldest-1 is a positive Last-Event-ID the hub replays from instead of treating
-// as a fresh stream.
+// offsetSeq starts the first handed-out id at 100001.
 type offsetSeq struct{ calls int64 }
 
 func (s *offsetSeq) ReserveSeqBlock(_ context.Context, _ string, size int64) (int64, error) {

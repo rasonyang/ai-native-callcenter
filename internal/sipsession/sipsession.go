@@ -48,7 +48,7 @@ type Store interface {
 // Directory answers which phone belongs to an agent, and whether the account
 // behind that agent may still use it. *agents.Service is it.
 type Directory interface {
-	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) string
+	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) (string, error)
 	UserStatusForAgent(ctx context.Context, agentID uuid.UUID) (string, error)
 }
 
@@ -127,7 +127,10 @@ func (s *Service) Issue(ctx context.Context, agentID uuid.UUID, expiresAt time.T
 	if err := s.requireActiveAccount(ctx, agentID); err != nil {
 		return Issued{}, err
 	}
-	extension := s.dir.BoundExtensionFor(ctx, agentID)
+	extension, err := s.dir.BoundExtensionFor(ctx, agentID)
+	if err != nil {
+		return Issued{}, fmt.Errorf("read bound extension: %w", err)
+	}
 	if extension == "" {
 		return Issued{}, ErrNoExtensionBound
 	}

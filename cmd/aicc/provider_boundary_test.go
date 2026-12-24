@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-// Issue #793's acceptance: no code outside the provider's package, the wiring
+// Issue #793's acceptance: no code outside the provider's package, the registry
 // and the profile table knows that provider by name. The gate reads the Go
 // syntax of every non-test file, so a name in an identifier, a string literal
 // or an import path is caught while a comment is not. A name leaking into the
@@ -33,7 +33,7 @@ const (
 // may spell the name.
 func boundaryAllowsName(rel string) bool {
 	return strings.HasPrefix(rel, "internal/provider/gemini/") ||
-		rel == "internal/provider/profile.go" || rel == "cmd/aicc/wiring.go"
+		rel == "internal/provider/profile.go" || rel == "cmd/aicc/providers.go"
 }
 
 // boundaryAllowsImport lists where the client package may be imported from.
@@ -136,7 +136,7 @@ func TestTheBoundaryGateReportsANameOrImportOutsideIt(t *testing.T) {
 	write("internal/aicall/x.go", "package aicall\n\nvar geminiThing = 1\n")
 	write("internal/aicall/y.go", "package aicall\n\nimport _ \"example.com/m/internal/provider/gemini\"\n")
 	write("internal/aicall/comment.go", "package aicall\n\n// gemini in a comment is not checked.\nvar fine = 1\n")
-	write("cmd/aicc/wiring.go", "package main\n\nimport _ \"example.com/m/internal/provider/gemini\"\n\nvar name = \"gemini\"\n")
+	write("cmd/aicc/providers.go", "package main\n\nimport _ \"example.com/m/internal/provider/gemini\"\n\nvar name = \"gemini\"\n")
 	write("internal/provider/gemini/client.go", "package gemini\n\nvar geminiClient = 1\n")
 
 	got := checkProviderBoundary(t, root)

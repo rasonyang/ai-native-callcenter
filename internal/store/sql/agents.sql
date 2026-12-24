@@ -44,26 +44,110 @@ SELECT a.id AS agent_id,
        s.reason,
        s.extension_number,
        COALESCE(s.entered_at, a.created_at) AS entered_at,
-       s.wrap_up_call_id
+       s.wrap_up_call_id,
+       COALESCE(d.is_registered, false) AS is_registered,
+       COALESCE(d.is_in_service, false) AS is_in_service
 FROM agents a
 JOIN users u ON u.id = a.user_id
 LEFT JOIN agent_states s ON s.agent_id = a.id
 LEFT JOIN extensions e ON e.id = a.default_extension_id
+LEFT JOIN extension_devices d ON d.extension_number = COALESCE(s.extension_number, e.number)
 ORDER BY u.display_name;
 
--- name: GetAgentState :one
-SELECT * FROM agent_states WHERE agent_id = $1;
+-- One agent's presence with their phone: the one they are signed in at, or the
+-- bound one when they are signed out.
+-- name: GetAgentPresence :one
+SELECT s.state, s.reason, s.extension_number, s.entered_at,
+       s.wrap_up_call_id, s.last_wrap_up_call_id, s.on_call_instance_ids,
+       e.number AS bound_extension_number,
+       COALESCE(d.is_registered, false) AS is_registered,
+       COALESCE(d.is_in_service, false) AS is_in_service
+FROM agents a
+LEFT JOIN agent_states s ON s.agent_id = a.id
+LEFT JOIN extensions e ON e.id = a.default_extension_id
+LEFT JOIN extension_devices d ON d.extension_number = COALESCE(s.extension_number, e.number)
+WHERE a.id = $1;
 
--- name: UpsertAgentState :one
-INSERT INTO agent_states (agent_id, state, reason, extension_number, entered_at, wrap_up_call_id)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (agent_id) DO UPDATE
-SET state            = excluded.state,
-    reason           = excluded.reason,
-    extension_number = excluded.extension_number,
-    entered_at       = excluded.entered_at,
-    wrap_up_call_id  = excluded.wrap_up_call_id
+-- Locks the agent before their state, the order a delete takes them in: the
+-- history row a change writes refers to the agent.
+-- name: EnsureAgentState :exec
+INSERT INTO agent_states (agent_id)
+SELECT a.id FROM agents a WHERE a.id = $1 FOR KEY SHARE
+ON CONFLICT (agent_id) DO NOTHING;
+
+-- The row a presence change is decided against: whoever else changes this
+-- agent waits until the change is written.
+-- name: LockAgentState :exec
+SELECT 1 FROM agent_states WHERE agent_id = $1 FOR UPDATE;
+
+-- Sign-ins at one extension wait for each other, whoever signs in.
+-- name: LockExtension :exec
+SELECT 1 FROM extensions WHERE number = $1 FOR NO KEY UPDATE;
+
+-- A sign-out forgets the calls with the session, whoever carries them. No other
+-- change touches them.
+-- name: UpdateAgentState :one
+UPDATE agent_states
+SET state = $2, reason = $3, extension_number = $4, entered_at = $5,
+    wrap_up_call_id = $6, last_wrap_up_call_id = $7,
+    on_call_instance_ids = CASE WHEN $2::varchar = 'LOGGED_OUT' THEN '{}' ELSE on_call_instance_ids END
+WHERE agent_id = $1
 RETURNING *;
+
+-- Adds an instance to those that carry a call of the agent's, for the others to
+-- refuse the agent's sign-out by. One that is named already is named once.
+-- name: AddAgentCallInstance :exec
+UPDATE agent_states
+SET on_call_instance_ids = array_append(array_remove(on_call_instance_ids, sqlc.arg(instance_id)::text), sqlc.arg(instance_id)::text)
+WHERE agent_id = sqlc.arg(agent_id);
+
+-- The agent's last leg on an instance ended. The other instances stay named.
+-- name: RemoveAgentCallInstance :exec
+UPDATE agent_states SET on_call_instance_ids = array_remove(on_call_instance_ids, sqlc.arg(instance_id)::text)
+WHERE agent_id = sqlc.arg(agent_id);
+
+-- The calls an instance stored and no longer carries.
+-- name: ClearAgentCallsExcept :exec
+UPDATE agent_states SET on_call_instance_ids = array_remove(on_call_instance_ids, sqlc.arg(instance_id)::text)
+WHERE sqlc.arg(instance_id)::text = ANY (on_call_instance_ids)
+  AND agent_id <> ALL (sqlc.arg(on_call)::uuid[]);
+
+-- Who is signed in at an extension.
+-- name: GetAgentSignedInAt :one
+SELECT agent_id FROM agent_states
+WHERE extension_number = $1 AND state <> 'LOGGED_OUT';
+
+-- name: ListSignedInAgents :many
+SELECT agent_id FROM agent_states WHERE state <> 'LOGGED_OUT';
+
+-- name: GetAgentByCallcenterName :one
+SELECT id FROM agents WHERE callcenter_name = $1;
+
+-- name: GetExtensionDevice :one
+SELECT * FROM extension_devices WHERE extension_number = $1;
+
+-- What a switch just said about a phone. updated_at moves even when nothing
+-- else does.
+-- name: UpsertExtensionDevice :exec
+INSERT INTO extension_devices (extension_number, is_registered, is_in_service)
+VALUES ($1, $2, $3)
+ON CONFLICT (extension_number) DO UPDATE
+SET is_registered = excluded.is_registered,
+    is_in_service = excluded.is_in_service,
+    updated_at    = now();
+
+-- name: GetDatabaseTime :one
+SELECT now()::timestamptz AS now;
+
+-- The phones a switch did not list. One observed since the listing was asked
+-- for is left alone: another switch may have taken its REGISTER meanwhile.
+-- name: MarkUnlistedDevices :many
+UPDATE extension_devices
+SET is_registered = false, is_in_service = false, updated_at = now()
+WHERE is_registered
+  AND updated_at < sqlc.arg(since)
+  AND extension_number <> ALL (sqlc.arg(listed)::text[])
+RETURNING extension_number;
 
 -- name: OpenAgentStateLog :one
 INSERT INTO agent_state_logs (agent_id, state, reason, entered_at)

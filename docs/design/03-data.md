@@ -38,7 +38,16 @@ agents(id uuid pk, user_id uuid unique fk,
 agent_states(agent_id pk fk, state varchar check in ('LOGGED_OUT','NOT_READY','READY'),
              reason varchar null,          -- 'LOGIN','BREAK','LUNCH','TRAINING','AFTER_CALL_WORK','SYSTEM','SUPERVISOR','DEVICE_LOST'
              extension_number text null, entered_at timestamptz,
-             wrap_up_call_id uuid null)   -- THE row, written in-request; entered_at is what the cockpit counts up from
+             wrap_up_call_id uuid null,    -- the wrap-up under way
+             last_wrap_up_call_id uuid null,   -- the last one begun, kept until sign-out so a late filing lands on its call (00058)
+             on_call_instance_ids text[] default '{}')   -- every AICC_INSTANCE_ID carrying a call of the agent's, each refusing their
+                                               -- sign-out elsewhere; an instance adds and removes only itself (with the leg, by its
+                                               -- reconcile), and a sign-out empties it (00061)
+                                           -- THE row, written in-request under its lock; entered_at is what the cockpit counts up from
+extension_devices(extension_number text pk, is_registered bool, is_in_service bool,
+                  updated_at timestamptz)  -- what a switch last said of a phone (00058); no row = nothing heard.
+                                           -- No fk: a phone may register before it is bound. updated_at moves on
+                                           -- every observation; the sweep at a switch connect skips newer rows
 agent_state_logs(id bigserial, agent_id, state, reason, entered_at, exited_at)        -- occupancy/reports
 ```
 
@@ -118,6 +127,12 @@ cdrs(call_id uuid pk, started_at, answered_at, ended_at,
                                        -- undecidable value is a promise to clients and two translations
                                        -- owed for a call that never comes. It returns with the feature.
      disposition text, is_contained bool, has_recording bool,
+     is_recording_started bool,  -- added 2026-12-24 (00060, #538): the switch announced RECORD_START for the
+                                 -- call, where there is recording storage. Never cleared by a later write.
+                                 -- §3 recordingState is derived from it.
+     call_ends_by_at timestamptz,  -- added with it: set on a row written while its call was still up, to the latest
+                                 -- the call can end by the switch's maximum, and then to when it did end.
+                                 -- NULL: ended_at is the call's end.
      user_data jsonb,      -- business context (ticketId, slots); merge-patched during the call
      tech jsonb,           -- CDR technical tab: sipCallId, codec, IPs; on a call placed to an outside number also sipStatus, ringStartedAt and endedBy (PEER or PLATFORM) of the carrier-facing leg (release cause is the hangup_cause column)
      legs jsonb,
@@ -301,6 +316,18 @@ webhook_subscriptions(…) / webhook_deliveries(…)                  -- 00026; 
 ## 3. CDR semantics (from cti-server, extended)
 
 `missed_reason` derived from recorded facts, precedence caller-phase-first — never parsed from cause strings. `bot_sec` / `queue_wait_sec` / `talk_sec` come from party-established and callcenter event timestamps (first-class AI/human split). `is_contained` = answered ∧ ended in bot leg ∧ no transfer ∧ no `SESSION_LIMIT` reason and not hung up as `SILENCE_LIMIT` (the platform ended a call that neither side could be heard on, #798). `CALL_CDR` (SSE) emitted exactly once; the `cdrs` row is the ledger that also backs outbound idempotency.
+
+**`recordingState` (#538).** The row keeps one fact about a recording that is not stored, `is_recording_started`; the state is derived when the row is read (`internal/store/ledgerstore.go`), so a crash, a lost write or a sweep that has given up cannot leave a call waiting: `STORED` when `hasRecording`, else `NONE` without the fact, else `PENDING` until 10 minutes after the call's end and `FAILED` from then on. Nothing writes `FAILED`, and it can still become `STORED` (§5, the sweep). The bound is twice the sweep's 5-minute minimum age, so an ordinary retry finishes inside it. A webhook delivery carries the state at the moment its payload was written; storing the object sends no second delivery.
+
+`hasRecording` is read as `has_recording` or the existence of the call's row in `recordings`, deleted or not. The column is written once after the booking and matches no row when the object is booked first, so on its own it could miss a stored object for good.
+
+**The call's end.** A call that is still up never reads `FAILED`. The bot writes its row as it leaves, and the caller may go on to a queue: by the bot's transfer, or by the fallback after a failed conversation. So a row the bot writes while the registry has not seen the call finish carries `call_ends_by_at`, the latest the switch can keep it up: now plus the larger of its two maximums (`AICC_AGENT_MAX_CALL_DURATION`, and `AICC_BOT_MAX_CALL_DURATION` plus the grace; 01-telephony). When the registry sees the call finish, the assembler moves it to the real end (`CDRAssembler.noteCallEnded`), whether or not it writes the call's last row, and a final row written over the bot's clears it. The bot does the same itself when the call finished while its row was being written. The instant is in the database, so any instance answers alike and a restart changes nothing: a process that adopts the call notes its end, and a call that ends with no application up keeps the switch's bound.
+
+Both writers of a row carry the fact that a recording started. The assembler reads it off the call's final snapshot; two calls that turn out to be one keep it from either half. The bot takes a reader of it from the registry as its session starts (`Registry.RecordingFactsOf`), which still answers after the registry has let go of the call, so the two ending at the same moment loses nothing. A recording can also start after the bot's row is written (a queue that records, when the number does not): each `RECORD_START` marks an existing row (`CDRAssembler.RecordingStarted`), and the bot marks it itself when the announcement arrived while its row was being written. A call adopted after a restart mid-call, or whose `RECORD_START` was lost with the switch link down, reads `NONE` until the sweep books the file.
+
+**No recording storage** (neither `AICC_RECORDING_DIR` nor S3). The switch may still record, but nothing is ever stored, so neither writer keeps the fact and such a call reads `NONE`: the assembler checks its storage, and `AttachCDR` tells the registry, which is where the bot reads the fact from.
+
+A CDR is also the body of the `cdrDelivery` webhook, so `recordingState` is not `readOnly`: a receiver that validates a delivery as a request would refuse it.
 
 ## 4. The Lua contract (`luacc` views)
 

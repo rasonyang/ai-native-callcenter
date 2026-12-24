@@ -25,8 +25,9 @@
     "calls:create": "Place a call.",
     "calls:create:ai": "Start the bot on a number: originate the customer leg and hand whoever answers to the flow published behind the DID. Required in addition to calls:create for kind=AI_OUTBOUND, because one operation carries one scope and this route serves two kinds of call with two different answers — click-to-dial is an agent's own work, starting a bot on a number is an operations decision.",
     "calls:monitor": "Listen in on, whisper to or barge into a call in progress. Separate from calls:control because it reaches a conversation the subject is not a party to.",
-    "calls:read:all": "Read every live call on the floor, and receive every call's events on the stream. Widens calls:read:own rather than replacing it.",
+    "calls:read:all": "Read every live call on the floor, and receive every call's events on the stream. Widens calls:read:queue. It does not widen calls:read:own, which an operation about the subject's own calls names.",
     "calls:read:own": "Read the live calls this subject is a party to. For a key, that is the calls of the agent named in X-AICC-Agent-ID.",
+    "calls:read:queue": "Read the live calls of the queues this subject's agent staffs and of every agent staffing one of them, with the AI calls that belong to nobody, and receive their events on the stream. The same set bounds the roster, monitoring and forced sign-out. A subject that also holds calls:read:all is not narrowed. For a key, the agent is the one named in X-AICC-Agent-ID; without it the set is empty.",
     "campaigns:read": "Read AI outbound campaigns and their contact lists.",
     "campaigns:write": "Create and change campaigns, start, pause, resume and cancel them, and import contacts. Separate from config:write because starting a campaign places calls to customers.",
     "config:read": "Read the platform's configuration: extensions, queues, numbers, flows, webhook subscriptions, accounts and system health.",
@@ -35,10 +36,12 @@
     "contacts:write": "Add, edit and remove customer records.",
     "dnc:read": "Read the do-not-call list.",
     "dnc:write": "Add numbers to the do-not-call list and take them off it. Separate from config:write because removing a number is what makes it dialable again, a compliance decision rather than a setting.",
-    "history:read:all": "Read what happened on every call, whoever took it. Widens history:read:own rather than replacing it.",
+    "history:read:all": "Read what happened on every call, whoever took it. Widens history:read:queue and history:read:own rather than replacing them.",
     "history:read:own": "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
+    "history:read:queue": "Read what happened on the calls of the queues this subject's agent staffs and of every agent staffing one of them, and on the AI calls that belong to nobody: CDRs, exports, queue events, recordings, transcripts and quality reviews. Staffing is today's, also for an older call. Widens history:read:own. A subject that also holds history:read:all is not narrowed.",
     "keys:manage": "Create, disable and revoke API keys.",
     "quality:review": "Read and write quality reviews of recorded calls.",
+    "queues:reload": "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
     "reports:read": "Read the floor's aggregates: overview, per-queue and daily.",
     "testnumbers:read": "Read the list of test numbers.",
     "testnumbers:write": "Add numbers to the list of test numbers and take them off it. Separate from campaigns:write because every entry gives up two protections for that number, the cross-campaign frequency window and the daily dial cap, which exist for customers: a compliance decision rather than a campaign setting.",
@@ -170,7 +173,7 @@
           "auth"
         ],
         "summary": "Sign out",
-        "description": "Revokes the calling session and clears the session cookie. Always succeeds for an authenticated caller: failures ending a monitoring leg, signing out presence, revoking the SIP session or deleting the web session are logged and do not fail the response.\n\nFor a caller with an agent identity, this operation also signs the agent out of their phone, in order: a monitoring leg still up at that phone is ended, then presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error), and then the agent's SIP session credential is revoked and its switch registration flushed. That phone is the seat the agent is signed in at, else the extension bound to them, and it is resolved before presence forgets the seat; when no monitoring leg is up there, nothing is sent to the switch, and no call the phone is a party to is touched.\n\nThis happens whichever of the agent's sessions asks. Only the calling session is revoked: the agent's other live web sessions stay valid for the API, while the agent's presence is LOGGED_OUT (off the queues) and their SIP session credential is revoked until they sign in at the phone again (POST /agent/login and, for a browser phone, POST /agent/sip-session).\n\nPOST /agent/logout is the operation that ends presence and keeps the web session.",
+        "description": "Revokes the calling session and clears the session cookie. It is refused with 409 AGENT_ON_CALL, and changes nothing, for an agent who is signed in and on a call: their presence, their SIP session credential, a monitoring leg at their phone, the web session and its cookie all stay. Every other failure, ending a monitoring leg, signing out presence, revoking the SIP session or deleting the web session, is logged and does not fail the response.\n\nFor a caller with an agent identity, this operation also signs the agent out of their phone, in order: presence moves to LOGGED_OUT (telling the queues and publishing AGENT_LOGGED_OUT; already being LOGGED_OUT is not an error, also while a leg is still up after a force sign-out), then a monitoring leg still up at that phone is ended, and then the agent's SIP session credential is revoked and its switch registration flushed. A refusal for being on a call is decided by the first of these, so nothing is undone by it. Being on a call is from the moment the agent's leg rings or dials until it ends; a supervisor's monitoring leg is not one. That phone is the seat the agent is signed in at, else the extension bound to them, and it is resolved before presence forgets the seat; when no monitoring leg is up there, nothing is sent to the switch, and no call the phone is a party to is touched.\n\nThis happens whichever of the agent's sessions asks. Only the calling session is revoked: the agent's other live web sessions stay valid for the API, while the agent's presence is LOGGED_OUT (off the queues) and their SIP session credential is revoked until they sign in at the phone again (POST /agent/login and, for a browser phone, POST /agent/sip-session).\n\nPOST /agent/logout is the operation that ends presence and keeps the web session.",
         "security": [
           {
             "cookieSession": [],
@@ -189,6 +192,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -359,7 +365,7 @@
           "agents"
         ],
         "summary": "Sign out of the phone",
-        "description": "Requires the AGENT role.",
+        "description": "Requires the AGENT role. 409 AGENT_ON_CALL while the agent is on a call, from the moment a leg of theirs rings or dials until their last leg ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.",
         "security": [
           {
             "cookieSession": [
@@ -794,7 +800,7 @@
           "agents"
         ],
         "summary": "The live roster",
-        "description": "Every agent with their presence, device registration and on-call flag.",
+        "description": "Agents with their presence, device registration and on-call flag: every agent, or, for a subject holding calls:read:queue and not calls:read:all, its own agent and every agent staffing one of the queues that agent staffs.",
         "responses": {
           "200": {
             "description": "The roster.",
@@ -1284,7 +1290,7 @@
           "agents"
         ],
         "summary": "Sign somebody else out",
-        "description": "How an abandoned phone stops absorbing calls.",
+        "description": "How an abandoned phone stops absorbing calls. A subject holding calls:read:queue and not calls:read:all may sign out only an agent of its supervised set (listAgents); any other agent, or one that does not exist, is 403 FORBIDDEN.",
         "security": [
           {
             "cookieSession": [
@@ -1348,7 +1354,7 @@
           "calls"
         ],
         "summary": "Every live call",
-        "description": "The supervision view.",
+        "description": "The supervision view: the calls this subject supervises.\n\ncalls:read:all sees every live call. calls:read:queue without it sees the calls of its supervised set: the queues its own agent staffs, every agent staffing one of those queues, and its own agent. A call is in the set when it entered one of those queues or has, or had, one of those agents on it, and is then listed whole, with all its legs. An AI call that entered no queue and has no agent on it is listed for every supervisor. A subject with no agent identity has an empty set.",
         "responses": {
           "200": {
             "description": "All live calls.",
@@ -1439,12 +1445,12 @@
         "security": [
           {
             "cookieSession": [
-              "calls:read:all"
+              "calls:read:queue"
             ]
           },
           {
             "apiKeyBearer": [
-              "calls:read:all"
+              "calls:read:queue"
             ]
           }
         ]
@@ -1455,7 +1461,7 @@
           "calls"
         ],
         "summary": "Place a call",
-        "description": "One entry point for every call the platform places, told apart by kind.\n\nAI_OUTBOUND originates the customer leg with the DID as caller id; on answer the call bridges to the bot running the DID's flow. AGENT_OUTBOUND is click-to-dial: an agent's own phone is raised first and the destination is dialled when that leg answers. A signed-in agent may omit extensionNumber and place it from the phone they are signed in at; a supervisor or an API-key caller must name the extension, and the phone at it has to be registered.\n\nIdempotent by client-minted callId either way: a retry with the same id answers isDuplicate instead of redialing.\n\nA placement the switch has not confirmed answers 202 instead of 201, with the same body. The originate reached the switch and its reply did not arrive in time, which a stalled switch does: it may still run the originate later, so the customer may still be called. The placement stays tracked under its callId for the answer window plus a margin. A channel the switch creates within it is the call, handled and recorded like any other. If the switch reports that the placement failed before any channel, a FAILED CDR with the switch's own cause is written as soon as it does; if it reports nothing and no channel appears, a FAILED CDR with hangupCause PLACEMENT_UNCONFIRMED is written when the window ends. A channel the switch creates after that is hung up, and its own record supersedes the failed one. Retrying with the same callId is safe and answers 200 with isDuplicate true. Placing it again under a new callId is a second call.\n\nAuthorization differs by kind. calls:create reaches the operation; AI_OUTBOUND additionally requires calls:create:ai, which an agent does not hold. A caller missing it is refused INSUFFICIENT_SCOPE naming calls:create:ai. The machine-readable form is x-body-scopes: scopes a credential of either kind must hold, beyond the security block, when the named request-body property has the listed value. A security block cannot say this, because its alternatives choose between credentials, not between request bodies.\n\nA destination on the do-not-call list is refused with 422 NUMBER_ON_DNC, for both kinds: no call is placed and no CDR is written (the CDR is the ledger of calls placed). The destination is compared as canonical E.164, completed with AICC_DEFAULT_COUNTRY_CODE when it is national (1 unless the deployment sets its own), and a number written with + or 00 is compared as written.\n\nAn AI_OUTBOUND request whose did is inbound-only (allowOutbound false on the DID) is refused with 422 DID_NOT_OUTBOUND: the number is never presented as caller id, no call is placed and no CDR is written. Set allowOutbound on the DID with updateDID (PUT /dids/{didId}) to allow it.\n\nA call whose DID is at its outbound line limit (maxOutboundChannels on the DID) is refused with 409 DID_CHANNELS_EXHAUSTED, for both kinds: no call is placed and no CDR is written. For AGENT_OUTBOUND the DID is the number the call goes out from (the default outbound number).\n\nAn AI_OUTBOUND request on a deployment with no outbound endpoint (AICC_OUTBOUND_ENDPOINT empty) is refused with 409 OUTBOUND_NOT_CONFIGURED: no call is placed and no CDR is written. The code names the cause, where 503 STORAGE_DOWN would send the operator to a database that is not at fault.",
+        "description": "One entry point for every call the platform places, told apart by kind.\n\nAI_OUTBOUND originates the customer leg with the DID as caller id; on answer the call bridges to the bot running the DID's flow. AGENT_OUTBOUND is click-to-dial: an agent's own phone is raised first and the destination is dialled when that leg answers. A signed-in agent may omit extensionNumber and place it from the phone they are signed in at; a subject with no signed-in phone must name the extension, and the phone at it has to be registered. Who may name which: calls:read:all, any; calls:read:queue without it, their own phone or one where an agent of their supervised set (listAgents) is signed in; an agent, their own only. Anything else is 403 FORBIDDEN.\n\nIdempotent by client-minted callId either way: a retry with the same id answers isDuplicate instead of redialing.\n\nA placement the switch has not confirmed answers 202 instead of 201, with the same body. The originate reached the switch and its reply did not arrive in time, which a stalled switch does: it may still run the originate later, so the customer may still be called. The placement stays tracked under its callId for the answer window plus a margin. A channel the switch creates within it is the call, handled and recorded like any other. If the switch reports that the placement failed before any channel, a FAILED CDR with the switch's own cause is written as soon as it does; if it reports nothing and no channel appears, a FAILED CDR with hangupCause PLACEMENT_UNCONFIRMED is written when the window ends. A channel the switch creates after that is hung up, and its own record supersedes the failed one. Retrying with the same callId is safe and answers 200 with isDuplicate true. Placing it again under a new callId is a second call.\n\nAuthorization differs by kind. calls:create reaches the operation; AI_OUTBOUND additionally requires calls:create:ai, which an agent does not hold. A caller missing it is refused INSUFFICIENT_SCOPE naming calls:create:ai. The machine-readable form is x-body-scopes: scopes a credential of either kind must hold, beyond the security block, when the named request-body property has the listed value. A security block cannot say this, because its alternatives choose between credentials, not between request bodies.\n\nA destination on the do-not-call list is refused with 422 NUMBER_ON_DNC, for both kinds: no call is placed and no CDR is written (the CDR is the ledger of calls placed). The destination is compared as canonical E.164, completed with AICC_DEFAULT_COUNTRY_CODE when it is national (1 unless the deployment sets its own), and a number written with + or 00 is compared as written.\n\nAn AI_OUTBOUND request whose did is inbound-only (allowOutbound false on the DID) is refused with 422 DID_NOT_OUTBOUND: the number is never presented as caller id, no call is placed and no CDR is written. Set allowOutbound on the DID with updateDID (PUT /dids/{didId}) to allow it.\n\nA call whose DID is at its outbound line limit (maxOutboundChannels on the DID) is refused with 409 DID_CHANNELS_EXHAUSTED, for both kinds: no call is placed and no CDR is written. For AGENT_OUTBOUND the DID is the number the call goes out from (the default outbound number).\n\nAn AI_OUTBOUND request on a deployment with no outbound endpoint (AICC_OUTBOUND_ENDPOINT empty) is refused with 409 OUTBOUND_NOT_CONFIGURED: no call is placed and no CDR is written. The code names the cause, where 503 STORAGE_DOWN would send the operator to a database that is not at fault.",
         "x-body-scopes": {
           "property": "kind",
           "values": {
@@ -1780,7 +1786,7 @@
           "calls"
         ],
         "summary": "Callers waiting in queue",
-        "description": "The live waiting line, longest wait first, together with the queues it is drawn from. Moves on QUEUE_JOINED, QUEUE_LEFT and QUEUE_COUNT. An agent sees the queues they are staffed on — the same rule that decides which queue events reach their event stream. A supervisor works no line and sees every queue, as they do on GET /calls. The queues are listed even when empty: an agent staffing a quiet line and an agent staffing none at all are different situations, and a list of waiting callers cannot tell them apart.",
+        "description": "The live waiting line, longest wait first, together with the queues it is drawn from. Moves on QUEUE_JOINED, QUEUE_LEFT and QUEUE_COUNT. An agent sees the queues they are staffed on — the same rule that decides which queue events reach their event stream. calls:read:all sees every queue, and calls:read:queue the queues its own agent staffs, which may be none. The queues are listed even when empty: an agent staffing a quiet line and an agent staffing none at all are different situations, and a list of waiting callers cannot tell them apart.",
         "responses": {
           "200": {
             "description": "Who is waiting, since when, and the queues they are waiting in.",
@@ -2383,7 +2389,7 @@
           "calls"
         ],
         "summary": "Listen to, whisper into or join an agent's call",
-        "description": "Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it appears in no event and no CDR, only in the audit log.",
+        "description": "Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it appears in no event and no CDR, only in the audit log. A subject holding calls:read:queue and not calls:read:all may monitor only an agent of its supervised set (listAgents); any other is 403 FORBIDDEN and nothing is sent to the switch.",
         "security": [
           {
             "cookieSession": [
@@ -2456,7 +2462,7 @@
           "recordings"
         ],
         "summary": "A call's audio artifacts",
-        "description": "Requires a signed-in user: supervisors may list any call's recordings, an agent only those of a call they were on.",
+        "description": "history:read:all lists any call's recordings; history:read:queue those of the calls it supervises (listCDRs); history:read:own those of a call the subject's agent was on. Any other call, or one that does not exist, is 403.",
         "parameters": [
           {
             "name": "callId",
@@ -2516,7 +2522,7 @@
           "calls"
         ],
         "summary": "A call's transcript, from a cursor",
-        "description": "What was said on the call, live or finished.\n\nhistory:read:own reaches the subject's own calls, including ones that have ended — a transcript is a record of a call, and which screen wanted it is not the contract's business. history:read:all reaches anybody's.\n\nSubscribe to the event stream before calling this: subscribing first can only duplicate lines, and duplicates are removable because seq is dense, while snapshotting first can lose them.\n\nAt most one of `sinceSeq > 0`, `beforeSeq`, or `isLatestPage=true` may be set; combining more than one returns 400 `VALIDATION_FAILED`. Every mode returns `items` in ascending `seq` order. Because `seq` is dense from 1, earlier lines exist if and only if the lowest `seq` held is greater than 1.\n\n`nextSinceSeq` holds the highest `seq` returned in `items`: on a forward (`sinceSeq`) page it stays at `sinceSeq` when `items` is empty; on an `isLatestPage=true` page it is the cursor from which to resume forward tailing with `sinceSeq` (or 0 if the call has no lines); on a `beforeSeq` page it is the highest `seq` in that earlier page (or 0 when `items` is empty).",
+        "description": "What was said on the call, live or finished.\n\nhistory:read:own reaches the subject's own calls, including ones that have ended — a transcript is a record of a call, and which screen wanted it is not the contract's business. history:read:queue also reaches the calls the subject supervises (listCDRs), and history:read:all reaches anybody's.\n\nSubscribe to the event stream before calling this: subscribing first can only duplicate lines, and duplicates are removable because seq is dense, while snapshotting first can lose them.\n\nAt most one of `sinceSeq > 0`, `beforeSeq`, or `isLatestPage=true` may be set; combining more than one returns 400 `VALIDATION_FAILED`. Every mode returns `items` in ascending `seq` order. Because `seq` is dense from 1, earlier lines exist if and only if the lowest `seq` held is greater than 1.\n\n`nextSinceSeq` holds the highest `seq` returned in `items`: on a forward (`sinceSeq`) page it stays at `sinceSeq` when `items` is empty; on an `isLatestPage=true` page it is the cursor from which to resume forward tailing with `sinceSeq` (or 0 if the call has no lines); on a `beforeSeq` page it is the highest `seq` in that earlier page (or 0 when `items` is empty).",
         "parameters": [
           {
             "name": "callId",
@@ -2748,7 +2754,7 @@
           "calls"
         ],
         "summary": "A call's post-call transcription",
-        "description": "The transcript of a call's recording, produced after the call by a batch recogniser (design 08 section 18). It is separate from GET /calls/{callId}/transcript, which is what was said live: the two can both exist for one call, and neither replaces the other.\n\nstatus says where the run is. PENDING and RUNNING mean segments is empty and will fill; DONE means segments is complete (and may legitimately be empty when nobody spoke); FAILED carries error. A call with no run, because post-call transcription is off, the recording was skipped by policy, or nobody asked, is 404 NOT_FOUND.\n\nhistory:read:own reaches the calls the subject's own agent identity was on; history:read:all reaches anybody's.",
+        "description": "The transcript of a call's recording, produced after the call by a batch recogniser (design 08 section 18). It is separate from GET /calls/{callId}/transcript, which is what was said live: the two can both exist for one call, and neither replaces the other.\n\nstatus says where the run is. PENDING and RUNNING mean segments is empty and will fill; DONE means segments is complete (and may legitimately be empty when nobody spoke); FAILED carries error. A call with no run, because post-call transcription is off, the recording was skipped by policy, or nobody asked, is 404 NOT_FOUND.\n\nhistory:read:own reaches the calls the subject's own agent identity was on; history:read:queue also the calls the subject supervises (listCDRs); history:read:all reaches anybody's.",
         "parameters": [
           {
             "name": "callId",
@@ -2809,7 +2815,7 @@
           "calls"
         ],
         "summary": "Transcribe a call's recording",
-        "description": "Asks for the call's recording to be transcribed after the fact, or transcribed again. It queues a run and returns at once; poll GET /calls/{callId}/transcription.\n\nThis is the manual path: it ignores the live-transcript rule and the minimum recording length that the automatic path applies, because a person asked. It keeps the maximum length and the daily audio cap, which exist for cost and memory. A run already PENDING or RUNNING is returned unchanged; a DONE or FAILED one starts over and its segments are replaced when the new run finishes.\n\nquality:review is the scope because the audience is a reviewer deciding that a call is worth the audio minutes it costs; it is not history:read:all, which only reads.\n\nRefusals: 409 TRANSCRIPTION_DISABLED when this deployment has post-call transcription off; 404 NOT_FOUND when the call has no recording; 422 VALIDATION_FAILED (params.maxDurationSec) when the recording is longer than the configured maximum; 429 RATE_LIMITED (params.dailyMaxAudioMin) when the daily audio cap is reached.",
+        "description": "Asks for the call's recording to be transcribed after the fact, or transcribed again. It queues a run and returns at once; poll GET /calls/{callId}/transcription.\n\nThis is the manual path: it ignores the live-transcript rule and the minimum recording length that the automatic path applies, because a person asked. It keeps the maximum length and the daily audio cap, which exist for cost and memory. A run already PENDING or RUNNING is returned unchanged; a DONE or FAILED one starts over and its segments are replaced when the new run finishes.\n\nquality:review is the scope because the audience is a reviewer deciding that a call is worth the audio minutes it costs; it is not a history:read scope, which only reads. A subject holding history:read:queue and not history:read:all may ask only for a call it supervises (listCDRs); any other is 403 FORBIDDEN.\n\nRefusals: 409 TRANSCRIPTION_DISABLED when this deployment has post-call transcription off; 404 NOT_FOUND when the call has no recording; 422 VALIDATION_FAILED (params.maxDurationSec) when the recording is longer than the configured maximum; 429 RATE_LIMITED (params.dailyMaxAudioMin) when the daily audio cap is reached.",
         "parameters": [
           {
             "name": "callId",
@@ -2889,6 +2895,7 @@
           "recordings"
         ],
         "summary": "A call's quality reviews",
+        "description": "Every review of the call's recordings. A subject holding history:read:queue and not history:read:all reads those of the calls it supervises (listCDRs); any other call, or one that does not exist, is 403 FORBIDDEN.",
         "parameters": [
           {
             "name": "callId",
@@ -3344,6 +3351,56 @@
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/queues/reload": {
+      "post": {
+        "operationId": "reloadQueues",
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Bring the switch's loaded queues in line with the database",
+        "description": "For the queues this instance's switch has loaded: one the database has enabled is reloaded, one it has disabled or does not have is unloaded. A queue the switch has not loaded is left alone, because the switch reads it on first use. A deleted or disabled queue with a caller still waiting in it is not unloaded and is named in `kept`: unloading it would leave that caller on hold for good. A later call unloads it once nobody waits. Repeating the call is safe. With several instances, call it on each of the others after a queue change, and on an instance that comes back. A delete made while somebody is waiting in the queue also leaves it loaded on the instance that served the delete, and nothing retries: call this on that instance too once they have gone.",
+        "security": [
+          {
+            "cookieSession": [
+              "queues:reload"
+            ],
+            "csrfHeader": []
+          },
+          {
+            "apiKeyBearer": [
+              "queues:reload"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, by queue name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueReloadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -4365,7 +4422,7 @@
           "cdrs"
         ],
         "summary": "Page the ledger",
-        "description": "Finished calls, newest first (ties by `callId`, newest first), with filters. A filter value its schema does not allow is refused with 400, never ignored. `total` and `billSecTotal` are over every call the filters select, not over the page.",
+        "description": "Finished calls, newest first (ties by `callId`, newest first), with filters. A filter value its schema does not allow is refused with 400, never ignored. `total` and `billSecTotal` are over every call the filters select, not over the page.\n\nhistory:read:all selects from every call. history:read:queue without it selects from the calls the subject supervises: the ones that entered a queue its own agent staffs, or that had its own agent or an agent staffing one of those queues on them, and the AI calls that entered no queue and had no agent on them. Staffing is today's, also for an older call. The totals count only those calls, and queueId and agentId narrow within them, never beyond.",
         "parameters": [
           {
             "name": "status",
@@ -4539,6 +4596,7 @@
                           "hangupCause": "NORMAL_CLEARING",
                           "isContained": false,
                           "hasRecording": true,
+                          "recordingState": "STORED",
                           "userData": {
                             "accountId": "ACC-2204",
                             "botReason": "caller asked for a person",
@@ -4610,6 +4668,7 @@
                           "hangupCause": "NORMAL_CLEARING",
                           "isContained": true,
                           "hasRecording": true,
+                          "recordingState": "STORED",
                           "userData": {
                             "botReason": "CALLER_GOODBYE"
                           },
@@ -4664,12 +4723,12 @@
         "security": [
           {
             "cookieSession": [
-              "history:read:all"
+              "history:read:queue"
             ]
           },
           {
             "apiKeyBearer": [
-              "history:read:all"
+              "history:read:queue"
             ]
           }
         ]
@@ -4682,7 +4741,7 @@
           "cdrs"
         ],
         "summary": "Export the ledger as a CSV file",
-        "description": "Every finished call the filters select, as one CSV file: the calls listCDRs pages through for the same filters, in the same order (newest first, ties by `callId`), with no page bound. The window is required and covers at most two calendar months in the deployment's time zone; anything wider is refused before a byte of the file is sent, never cut short.\n\nThe file is UTF-8 with a byte order mark, so a spreadsheet opens Chinese text as UTF-8, and CRLF line ends. One header row, then one row per call, in these columns: callId, start date, start time, callType, fromNumber, toNumber, status, hangupCause, ringSec, talkSec, billSec, totalSec, campaignId, leadIntent. The start date (YYYY-MM-DD) and start time (HH:MM:SS) are `startedAt` in the deployment's time zone (`CDRList.timeZone`), which their two header names state. Durations are whole seconds as recorded. An absent field is an empty cell.\n\nNumbers are written as an operator reads them: a canonical E.164 number of the deployment's default country code is written in national form, without the country code (a Chinese landline with its trunk 0), and every other number as recorded. A number cell starts with a tab, which a spreadsheet keeps as text, so a leading 0 and a long number survive; a cell that would start like a formula (=, +, -, @, a tab or a carriage return) and is not a number gets a leading apostrophe instead. A field holding a comma, a quote or a line break is quoted.\n\nThe file is streamed as it is read. A failure after the first byte aborts the transfer, so a client sees an incomplete download rather than a shorter file. Needs history:read:all, as listCDRs does.",
+        "description": "Every finished call the filters select, as one CSV file: the calls listCDRs pages through for the same filters, in the same order (newest first, ties by `callId`), with no page bound. The window is required and covers at most two calendar months in the deployment's time zone; anything wider is refused before a byte of the file is sent, never cut short.\n\nThe file is UTF-8 with a byte order mark, so a spreadsheet opens Chinese text as UTF-8, and CRLF line ends. One header row, then one row per call, in these columns: callId, start date, start time, callType, fromNumber, toNumber, status, hangupCause, ringSec, talkSec, billSec, totalSec, campaignId, leadIntent. The start date (YYYY-MM-DD) and start time (HH:MM:SS) are `startedAt` in the deployment's time zone (`CDRList.timeZone`), which their two header names state. Durations are whole seconds as recorded. An absent field is an empty cell.\n\nNumbers are written as an operator reads them: a canonical E.164 number of the deployment's default country code is written in national form, without the country code (a Chinese landline with its trunk 0), and every other number as recorded. A number cell starts with a tab, which a spreadsheet keeps as text, so a leading 0 and a long number survive; a cell that would start like a formula (=, +, -, @, a tab or a carriage return) and is not a number gets a leading apostrophe instead. A field holding a comma, a quote or a line break is quoted.\n\nThe file is streamed as it is read. A failure after the first byte aborts the transfer, so a client sees an incomplete download rather than a shorter file. Needs history:read:queue, as listCDRs does, and selects from the same calls.",
         "parameters": [
           {
             "name": "status",
@@ -4862,12 +4921,12 @@
         "security": [
           {
             "cookieSession": [
-              "history:read:all"
+              "history:read:queue"
             ]
           },
           {
             "apiKeyBearer": [
-              "history:read:all"
+              "history:read:queue"
             ]
           }
         ]
@@ -4880,7 +4939,7 @@
           "cdrs"
         ],
         "summary": "Export the recordings of the filtered calls as a zip archive",
-        "description": "The recordings of the calls the filters select, as one zip archive, streamed: the same filters as exportCDRs, with the same required window of at most two calendar months in the deployment's time zone. Nothing is buffered whole, no export job is created and no link is signed; the server reads each recording from storage, one at a time, as it writes the archive.\n\n\"Has a recording\" is read from the recordings that are still stored (retention removes them), never from `CDR.hasRecording`, which retention does not clear. `CDRList.recordingCount` is how many of them the same filters select, so a client shows the count against the limit before it asks for the archive.\n\nThe archive holds, in this order: `calls.csv`, byte for byte what exportCDRs answers for the same filters and language; one `<start>_<callId>.wav` per recording, where `<start>` is the call's start in the deployment's time zone as `YYYYMMDD-HHMMSS` (a call with more than one recording names the second and later `<start>_<callId>_2.wav`, `_3` and so on, oldest first); and `manifest.csv`, always the last entry, with one row per call the filters select (one per recording for a call with several) in the columns `callId`, `recordingId`, `file` and `status`. The manifest's header names are English whatever the language. `status` is INCLUDED (the audio is in the archive under `file`), NO_RECORDING (the call has no stored recording; `recordingId` and `file` are empty) or AUDIO_MISSING (the recording is listed but its audio is no longer in storage; it is skipped, `recordingId` is set, `file` is empty, and the export carries on). A cell that would start like a formula is guarded as in exportCDRs.\n\nAt most 150 recordings per archive. A filter that selects more is refused before a byte is sent, never cut short. The export is written to the audit log once, before the archive starts: who, the filters, the number of recordings and their total size.\n\nA failure after the first byte aborts the transfer, so a client sees an incomplete download and never a shorter archive taken for a whole one. Needs history:read:all, as exportCDRs does; there is no own-calls variant.",
+        "description": "The recordings of the calls the filters select, as one zip archive, streamed: the same filters as exportCDRs, with the same required window of at most two calendar months in the deployment's time zone. Nothing is buffered whole, no export job is created and no link is signed; the server reads each recording from storage, one at a time, as it writes the archive.\n\n\"Has a recording\" is read from the recordings that are still stored (retention removes them), never from `CDR.hasRecording`, which retention does not clear. `CDRList.recordingCount` is how many of them the same filters select, so a client shows the count against the limit before it asks for the archive.\n\nThe archive holds, in this order: `calls.csv`, byte for byte what exportCDRs answers for the same filters and language; one `<start>_<callId>.wav` per recording, where `<start>` is the call's start in the deployment's time zone as `YYYYMMDD-HHMMSS` (a call with more than one recording names the second and later `<start>_<callId>_2.wav`, `_3` and so on, oldest first); and `manifest.csv`, always the last entry, with one row per call the filters select (one per recording for a call with several) in the columns `callId`, `recordingId`, `file` and `status`. The manifest's header names are English whatever the language. `status` is INCLUDED (the audio is in the archive under `file`), NO_RECORDING (the call has no stored recording; `recordingId` and `file` are empty) or AUDIO_MISSING (the recording is listed but its audio is no longer in storage; it is skipped, `recordingId` is set, `file` is empty, and the export carries on). A cell that would start like a formula is guarded as in exportCDRs.\n\nAt most 150 recordings per archive. A filter that selects more is refused before a byte is sent, never cut short. The export is written to the audit log once, before the archive starts: who, the filters, the number of recordings and their total size.\n\nA failure after the first byte aborts the transfer, so a client sees an incomplete download and never a shorter archive taken for a whole one. Needs history:read:queue, as exportCDRs does, and selects from the same calls; there is no own-calls variant.",
         "parameters": [
           {
             "name": "status",
@@ -5061,12 +5120,12 @@
         "security": [
           {
             "cookieSession": [
-              "history:read:all"
+              "history:read:queue"
             ]
           },
           {
             "apiKeyBearer": [
-              "history:read:all"
+              "history:read:queue"
             ]
           }
         ]
@@ -5199,7 +5258,7 @@
           "cdrs"
         ],
         "summary": "One finished call, with everything it left behind",
-        "description": "CDR, transcript and recordings in one round trip.\n\nWho reads what: a subject holding `history:read:all` reads any call, and gets 404 when the ledger holds no call with this id. Without it, the subject reads only a call their agent identity was on, and any other id — including one the ledger does not hold — answers 403, so an agent cannot tell a colleague's call from one that does not exist.",
+        "description": "CDR, transcript and recordings in one round trip.\n\nWho reads what: a subject holding `history:read:all` reads any call, and gets 404 when the ledger holds no call with this id. With `history:read:queue` instead, the subject reads the calls it supervises (listCDRs); with neither, only a call their agent identity was on. For both, any other id — including one the ledger does not hold — answers 403, so the answer does not tell somebody else's call from one that does not exist.",
         "parameters": [
           {
             "name": "callId",
@@ -5251,6 +5310,7 @@
                         "hangupCause": "NORMAL_CLEARING",
                         "isContained": false,
                         "hasRecording": true,
+                        "recordingState": "STORED",
                         "userData": {
                           "accountId": "ACC-2204",
                           "botReason": "caller asked for a person",
@@ -5567,7 +5627,7 @@
           "recordings"
         ],
         "summary": "Stream one recording",
-        "description": "Serves the audio with HTTP range support, so players can seek. Conditional requests are honoured. Requires a signed-in user: supervisors may hear any recording, an agent only the calls they were on.",
+        "description": "Serves the audio with HTTP range support, so players can seek. Conditional requests are honoured. history:read:all hears any recording; history:read:queue those of the calls it supervises (listCDRs); history:read:own those of the calls the subject's agent was on.",
         "parameters": [
           {
             "name": "recordingId",
@@ -5642,7 +5702,7 @@
           "recordings"
         ],
         "summary": "Score a recording",
-        "description": "Records a quality review against the recording, attributed to the subject who wrote it.\n\n**The one operation with no apiKeyBearer branch.** A review is a person's judgement of another person's work, and reviewer_id has to name somebody who can be asked about it; a key acting for an agent would attribute the judgement to the agent being judged. This is not the web application being privileged — a supervisor's session token reaches it from curl exactly as it does from the browser. Reading reviews (GET /calls/{callId}/reviews) has a key branch like everything else.",
+        "description": "Records a quality review against the recording, attributed to the subject who wrote it.\n\n**The one operation with no apiKeyBearer branch.** A review is a person's judgement of another person's work, and reviewer_id has to name somebody who can be asked about it; a key acting for an agent would attribute the judgement to the agent being judged. This is not the web application being privileged — a supervisor's session token reaches it from curl exactly as it does from the browser. Reading reviews (GET /calls/{callId}/reviews) has a key branch like everything else. A subject holding history:read:queue and not history:read:all reviews only the recordings of the calls it supervises (listCDRs); any other is 403 FORBIDDEN.",
         "security": [
           {
             "cookieSession": [
@@ -8213,7 +8273,7 @@
           "events"
         ],
         "summary": "The ordered event stream",
-        "description": "Server-sent events, one SseEvent envelope per data: line, the type mirrored on the event: line and the global seq on the id: line. Scope comes from the authenticated identity; ?types= may only narrow what that identity would already receive. Reconnection resumes from Last-Event-ID (or ?lastEventId=); a resume point older than the replay ring triggers a SYSTEM_RESET event telling the client to refetch snapshots. A comment heartbeat (\": hb\") flows every 15 seconds. The connection has no timeout; it ends with the client, when the credential it was opened with stops being valid (sign-out, password reset, suspension, API-key revocation, or its expiry), or when that credential loses access it was opened with (a role change that removes calls:read:all, or an API-key update that removes calls:read:own or calls:read:all). After an ending the next connection is answered 401 or 403. After a narrowing it is accepted and scoped afresh while the credential still grants calls:read:own, and is answered 403 INSUFFICIENT_SCOPE once it does not. The event types, framing, scope and resume rules are written up in the events guide: https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/events.md.",
+        "description": "Server-sent events, one SseEvent envelope per data: line, the type mirrored on the event: line and the global seq on the id: line. Scope comes from the authenticated identity; ?types= may only narrow what that identity would already receive. Reconnection resumes from Last-Event-ID (or ?lastEventId=); a resume point this server does not hold, because it is too old or because another process issued it, triggers a SYSTEM_RESET event telling the client to refetch snapshots. A comment heartbeat (\": hb\") flows every 15 seconds. The connection has no timeout; it ends with the client, when the credential it was opened with stops being valid (sign-out, password reset, suspension, API-key revocation, or its expiry), or when that credential loses access it was opened with (a role change that removes calls:read:all or calls:read:queue, or an API-key update that removes calls:read:own, calls:read:queue or calls:read:all). A stream narrowed by calls:read:queue also ends when staffing changes the set it covers, in either direction. After an ending the next connection is answered 401 or 403. After a narrowing it is accepted and scoped afresh while the credential still grants calls:read:own, and is answered 403 INSUFFICIENT_SCOPE once it does not. The event types, framing, scope and resume rules are written up in the events guide: https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/events.md.",
         "parameters": [
           {
             "name": "types",
@@ -8291,7 +8351,7 @@
           "calls"
         ],
         "summary": "A call's journey through the queues",
-        "description": "Every movement the switch reported for this caller, oldest first: the queues joined, each agent offered the call, and how it left. The CDR answers how the call ended; this answers how routing behaved on the way there — a call offered thirty-three times and one offered once are the same abandoned row in the CDR.\n\nSupervision, not an agent's own view: these rows name colleagues who were offered the call and did not take it.",
+        "description": "Every movement the switch reported for this caller, oldest first: the queues joined, each agent offered the call, and how it left. The CDR answers how the call ended; this answers how routing behaved on the way there — a call offered thirty-three times and one offered once are the same abandoned row in the CDR.\n\nSupervision, not an agent's own view: these rows name colleagues who were offered the call and did not take it. With history:read:queue and not history:read:all, only a call the subject supervises (listCDRs) is answered; any other, or one that does not exist, is 403.",
         "parameters": [
           {
             "name": "callId",
@@ -8333,12 +8393,12 @@
         "security": [
           {
             "cookieSession": [
-              "history:read:all"
+              "history:read:queue"
             ]
           },
           {
             "apiKeyBearer": [
-              "history:read:all"
+              "history:read:queue"
             ]
           }
         ]
@@ -9462,7 +9522,7 @@
         }
       },
       "Conflict": {
-        "description": "The request collides with current state. Codes CONFLICT, EXTENSION_IN_USE, EXTENSION_ASSIGNED_TO_AGENT, EXTENSION_POOL_EXHAUSTED, LAST_ADMIN, AGENT_ALREADY_LOGGED_IN, AGENT_NOT_LOGGED_IN, AGENT_NOT_IN_WRAP_UP, DEVICE_NOT_REGISTERED, TRANSCRIPTION_DISABLED, OUTBOUND_NOT_CONFIGURED (the deployment has no AICC_OUTBOUND_ENDPOINT: createCall for AI_OUTBOUND, startCampaign and resumeCampaign). Holding, retrieving and transferring an INTERNAL call answer OPERATION_NOT_ALLOWED_FOR_CALL_TYPE; transferring a caller whose previous transfer the switch has not yet confirmed answers TRANSFER_IN_PROGRESS. Campaign operations answer CAMPAIGN_INVALID_TRANSITION (the operation does not exist in the campaign's status) or CAMPAIGN_FIELD_LOCKED (params.fields lists what cannot change in that status); publishing a flow revision or rebinding a DID that would give a campaign that has not finished a way to a person answers CAMPAIGN_FLOW_HAS_TRANSFER; clearing allowOutbound on a DID such a campaign dials from answers CAMPAIGN_DID_NOT_OUTBOUND. Adding a new number to a full list of test numbers answers TEST_NUMBER_LIMIT_REACHED.",
+        "description": "The request collides with current state. Codes CONFLICT, EXTENSION_IN_USE, EXTENSION_ASSIGNED_TO_AGENT, EXTENSION_POOL_EXHAUSTED, LAST_ADMIN, AGENT_ALREADY_LOGGED_IN, AGENT_NOT_LOGGED_IN, AGENT_NOT_IN_WRAP_UP, AGENT_ON_CALL (the agent's own sign-out, logout and agentLogout, while they are on a call), DEVICE_NOT_REGISTERED, TRANSCRIPTION_DISABLED, OUTBOUND_NOT_CONFIGURED (the deployment has no AICC_OUTBOUND_ENDPOINT: createCall for AI_OUTBOUND, startCampaign and resumeCampaign). Holding, retrieving and transferring an INTERNAL call answer OPERATION_NOT_ALLOWED_FOR_CALL_TYPE; transferring a caller whose previous transfer the switch has not yet confirmed answers TRANSFER_IN_PROGRESS. Campaign operations answer CAMPAIGN_INVALID_TRANSITION (the operation does not exist in the campaign's status) or CAMPAIGN_FIELD_LOCKED (params.fields lists what cannot change in that status); publishing a flow revision or rebinding a DID that would give a campaign that has not finished a way to a person answers CAMPAIGN_FLOW_HAS_TRANSFER; clearing allowOutbound on a DID such a campaign dials from answers CAMPAIGN_DID_NOT_OUTBOUND. Adding a new number to a full list of test numbers answers TEST_NUMBER_LIMIT_REACHED.",
         "content": {
           "application/json": {
             "schema": {
@@ -9584,6 +9644,7 @@
           "AGENT_ALREADY_LOGGED_IN",
           "AGENT_NOT_LOGGED_IN",
           "AGENT_NOT_IN_WRAP_UP",
+          "AGENT_ON_CALL",
           "DEVICE_NOT_REGISTERED",
           "TRANSCRIPTION_DISABLED",
           "CALL_NOT_FOUND",
@@ -9774,7 +9835,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null."
+            "description": "The queues that agent staffs, in the order GET /calls/waiting lists them. Empty when the subject acts as no agent; never null. For a subject holding calls:read:queue or history:read:queue and not the :all range, these are the queues it supervises, with every agent staffing one of them."
           },
           "isDeviceRegistered": {
             "type": "boolean",
@@ -11076,6 +11137,38 @@
           "items"
         ]
       },
+      "QueueReloadResult": {
+        "type": "object",
+        "description": "What one reload did to the switch's loaded queues. Each list holds queue names, sorted, and is empty when there is nothing: an unloaded queue has no id any more.",
+        "properties": {
+          "reloaded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Enabled queues, read again by the switch."
+          },
+          "unloaded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Deleted or disabled queues, removed from the switch."
+          },
+          "kept": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Deleted or disabled queues that are still loaded because a caller is waiting in them."
+          }
+        },
+        "required": [
+          "reloaded",
+          "unloaded",
+          "kept"
+        ]
+      },
       "QueueAgent": {
         "type": "object",
         "description": "One agent's place on a queue.",
@@ -11746,6 +11839,10 @@
           "hasRecording": {
             "type": "boolean"
           },
+          "recordingState": {
+            "$ref": "#/components/schemas/RecordingState",
+            "description": "Whether there is, or will be, a recording of this call: NONE, there will be none: the platform saw no recording start on it, or this deployment has no recording storage to keep one in; PENDING, a recording started and is not stored yet, so read again; STORED, an object was stored, exactly when hasRecording is true; FAILED, a recording started and was not stored within 10 minutes of the call's end. A call that is still up never reads FAILED: a row written as the bot handed the caller on has the hand-over as its endedAt, and reads PENDING until 10 minutes after the call really ends. When that end is never seen, because the application was down as the call ended, it reads FAILED 10 minutes after the latest the switch's maximum call duration could have kept the call up. It is derived when the row is read, so a PENDING row turns to FAILED with no write. FAILED can still become STORED: the platform goes on retrying, and a stored object always wins. A webhook delivery carries the state at the moment its row was written, so normally PENDING for a recorded call; no second delivery is sent when the object is stored, read GET /cdrs/{callId}. A call that was being recorded when the application restarted, or whose RECORD_START was lost while the application's link to the switch was down, can read NONE until its recording is stored, then STORED. A row written before this field reads STORED or NONE."
+          },
           "unbackedClaims": {
             "type": "array",
             "description": "Each kind of claim the bot made with no tool call behind it, once. Absent when it made none. Recording one does not change whether the call counts as contained: a call can be contained and still carry one, and a containment figure that should not count a caller who was told something that never happened leaves such calls out.",
@@ -11815,8 +11912,19 @@
           "status",
           "isContained",
           "hasRecording",
+          "recordingState",
           "legs"
         ]
+      },
+      "RecordingState": {
+        "type": "string",
+        "enum": [
+          "NONE",
+          "PENDING",
+          "STORED",
+          "FAILED"
+        ],
+        "description": "Where a call's recording is (CDR.recordingState)."
       },
       "WrapUp": {
         "type": "object",
@@ -12940,7 +13048,7 @@
       },
       "SseSystemResetPayload": {
         "type": "object",
-        "description": "Payload of SYSTEM_RESET: the resume point aged out of the ring; refetch snapshots before tailing again.",
+        "description": "Payload of SYSTEM_RESET: this server does not hold the resume point, because it is too old or another process issued it; refetch snapshots before tailing again.",
         "properties": {
           "oldestSeq": {
             "type": "integer",

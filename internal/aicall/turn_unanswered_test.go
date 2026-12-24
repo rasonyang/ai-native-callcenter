@@ -298,69 +298,52 @@ func TestACallerWhoSpeaksAgainBeforeAnyReplyRecordsNothing(t *testing.T) {
 }
 
 // A tool call answers the turn even though it makes no sound, so the wait that
-// follows is the tool's and is latency. The dead-air watch is scaled down: 100
-// ms stands for 8 s, so 50 ms is a 5 s tool and 400 ms a 12 s one.
+// follows is the tool's and is latency, and no dead air is reported during it
+// (#449). The dead-air watch is scaled down: 100 ms stands for 8 s, so 50 ms is
+// a 5 s tool and 400 ms a 12 s one.
 func TestASlowToolBeforeTheReplyIsLatencyNeverUnanswered(t *testing.T) {
 	for _, tool := range []struct {
 		name string
 		took time.Duration
-		// firesMidTool says the dead-air watch is expected to fire while the
-		// tool runs.
-		firesMidTool bool
 	}{
-		{"5s-scaled", 50 * time.Millisecond, false},
-		{"12s-scaled", 0, true},
+		{"5s-scaled", 50 * time.Millisecond},
+		{"12s-scaled", 400 * time.Millisecond},
 	} {
 		t.Run(tool.name, func(t *testing.T) {
 			eachProfile(t, func(t *testing.T, profile provider.Profile) {
 				rig := startTurnRig(t, profile, 100*time.Millisecond)
 				rig.reply(t)
 				awaitBridgeEvent(t, rig.session, EventTypePlaybackDone)
+				// The speech's start ends the dead-air watch of that reply,
+				// which would otherwise close the measurement if the
+				// response came a watch later.
+				rig.send(provider.EventTypeSpeechStarted)
 				rig.callerStops(t)
 
 				// The model's response: a tool call and no audio.
 				rig.send(provider.EventTypeResponseStarted)
+				rig.model.events <- provider.Event{Type: provider.EventTypeToolCall,
+					ToolCallID: "call-1", ToolName: "lookup", ToolArgs: `{}`}
 				rig.send(provider.EventTypeResponseDone)
 				awaitBridgeEvent(t, rig.session, EventTypeTurnDone)
 
 				// The tool runs. The orchestrator's event loop is blocked in
 				// answerToolCall meanwhile; the session goes on without it.
-				// A tool shorter than the watch ends before it can fire (it
-				// counts from the end of the tool-call turn, so a late
-				// scheduler cannot make it fire early). A longer one waits
-				// for the NO_INPUT itself, so load cannot make it flaky.
-				var noInput bool
-				if tool.firesMidTool {
-					awaitBridgeEvent(t, rig.session, EventTypeNoInput)
-					noInput = true
-				} else {
-					deadline := time.After(tool.took)
-				tool:
-					for {
-						select {
-						case event := <-rig.session.Events():
-							if event.Type == EventTypeNoInput {
-								noInput = true
-							}
-						case <-deadline:
-							break tool
+				deadline := time.After(tool.took)
+			tool:
+				for {
+					select {
+					case event := <-rig.session.Events():
+						if event.Type == EventTypeNoInput {
+							t.Fatal("NO_INPUT emitted while the tool call was unanswered")
 						}
-					}
-					if noInput {
-						t.Error("NO_INPUT emitted during a tool shorter than the dead-air watch")
+					case <-deadline:
+						break tool
 					}
 				}
 
 				if err := rig.session.AnswerTool("call-1", `{"ok":true}`); err != nil {
 					t.Fatal(err)
-				}
-				if noInput {
-					// What handleDeadAir does when the loop gets to the stale
-					// NO_INPUT after the tool: the cue goes out on top of the
-					// tool's answer. It must not turn the turn unanswered.
-					if err := rig.session.SendCue("(the caller has been silent)"); err != nil {
-						t.Fatal(err)
-					}
 				}
 				rig.reply(t)
 

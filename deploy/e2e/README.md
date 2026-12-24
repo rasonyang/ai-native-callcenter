@@ -25,6 +25,11 @@ make e2e-multi-up  # the two-instance overlay: two aicc and two switches, one da
 make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the overlay
 make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals
 make e2e-multi-kill # kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
+make e2e-multi-campaign # the campaign-ownership cases on the overlay (two campaigns, move, crash, breaker, turning ids on)
+make e2e-multi-waiting # each instance's waiting line holds its own switch's callers; a resume point of the other instance gets SYSTEM_RESET
+make e2e-multi-queues  # a queue written through instance 1 reaches switch 2 through POST /queues/reload on instance 2
+make e2e-multi-agents  # an agent signed in, changed and signed out through either instance reads the same on both
+make e2e-multi-hold    # an agent in a queue call on switch 1 is put back In a queue call after switch 2 loads mod_callcenter
 make e2e-down      # collect logs, remove containers, volumes and the network
 ```
 
@@ -139,6 +144,92 @@ it serves and the call ends normally with its CDR and no error in instance 1's
 log; then it leaves a fresh `RUNNING` `call_transcriptions` row, restarts
 instance 2 with post-call transcription enabled and an unreachable placeholder
 endpoint, and checks the row is untouched.
+
+`make e2e-multi-campaign` (and `deploy/e2e/e2e.sh multi-campaign [case]`) runs
+the campaign-ownership cases on the overlay: `two-campaigns`, `move`,
+`crash-restarted`, `crash-not-restarted`, `breaker` and `turning-ids-on`. Each
+case gets fresh application containers and a fresh simulator; the long
+`two-campaigns` case also restarts both switches first so its retry schedule is
+measured on a fresh switch clock. The simulator mounts a generated scenario in
+the run directory, over `/etc/e2e/scenario.json` in the overlay only: 5,000
+synthetic numbers in the fictional NANP `555-01xx` blocks and the
+harness-reserved Chinese `+86 139 0000 1000–3499` range, merged with
+`scenario.json` so the plain smoke numbers still answer. Both
+overlay applications run with the lead judge on, its text model pointed at the
+mock provider (`TEXT_LLM_API_KEY=not-a-key`) and `AICC_BOT_MAX_CALL_DURATION`
+60 s. The driver asserts the campaign, attempt, CDR, webhook-delivery, lead
+judgement, simulator-dialog and concurrency facts; `e2e.sh` performs the
+container actions (kill, restart, start without an instance id, swap both
+instances in) and checks `campaigns.owner_instance_id` with `psql`. Each case
+writes `report.json` under the run directory, with the measured settlement
+times in the crash-not-restarted case.
+
+`make e2e-multi-waiting` (issue #984, `internal/e2e/multiwaiting*.go`) runs on
+an environment that is up. It creates a queue with no agent staffed, puts two
+callers into it on switch 1 and three on switch 2 (`queue_caller` in
+`e2e.sh`), restarts both applications and not the switches, and waits for each
+to log its waiting-line reconcile. `GET /calls/waiting` on each instance must
+list its own switch's callers, by number, each with the call id it was given;
+after one hang-up on switch 2, instance 2 lists two and instance 1 still two.
+Then it reads an event id from each instance's stream: resuming on the other
+instance gets exactly one `SYSTEM_RESET`, in both directions, and resuming on
+the same instance replays the later events with none.
+
+`make e2e-multi-queues` runs the queue cases of #985 on a running overlay. The
+driver writes queues through instance 1, calls `POST /queues/reload` on
+instance 2 with a key that holds only `queues:reload`, and reads both switches'
+`callcenter_config` listings over the event socket. `e2e.sh` does what the
+driver cannot from inside the network: `queue_caller` puts a caller in a queue
+on a switch (an `originate` to a number the simulator answers, sent to the
+queue's extension), and instance 2's application is stopped and started. The
+cases: a new queue is entered on switch 2 without any call; a change shows
+there only after the operation; a waiting caller stays through it and is then
+bridged to `e2e-probe`, an agent added on the switch alone; a deleted queue
+leaves both switches; one deleted, or disabled, under a waiting caller is kept
+until the caller overflows at the maximum wait; and a change and a delete made while
+instance 2 is stopped are caught up by one call once it is back.
+
+It then runs the cases of #1000, where the queue is disabled through instance 2,
+whose own switch holds it, and nothing calls `POST /queues/reload`: the caller
+waiting in it stays and overflows at the maximum wait, a new call to its number
+is refused with `UNALLOCATED_NUMBER`, a second queue's caller is still bridged to
+`e2e-probe`, and a queue nobody waits in leaves switch 2 at once. One call to the
+operation then unloads the two queues that were kept.
+
+Where a case needs a queue loaded with nobody in it, `callcenter_config queue
+load` stands for its first caller. The report is
+`multi-queues-<time>/report.json`, beside the driver's `driver.log`.
+
+`make e2e-multi-agents` runs the agent cases of #983 on a running overlay
+(`internal/e2e/multiagents.go`). The driver creates an agent account and signs
+it in to both applications, then: signs in to presence through instance 1,
+changes the state through instance 2, signs out through instance 2, and signs
+in through instance 2 while `e2e.sh` restarts instance 1's application. After
+each step `GET /agent/presence` and `GET /agents` on both instances must give
+the same state, reason, extension and entry time. The call-centre database,
+read through each switch, must have the agent `On Break` before the sign-out,
+`Logged Out` or not at all after it, and `On Break` after the restart. The two
+switches of the overlay do not share a registration table and no phone
+registers here, so `READY` is asked for on both instances only to see it
+refused; the registration cases are Go tests
+(`internal/agents/twoinstances_test.go`, `cmd/aicc/phone_sweep_test.go`). The
+report is `multi-agents-<time>/report.json`.
+
+`make e2e-multi-hold` runs the cases of #980 on a running overlay
+(`internal/e2e/multihold.go`). The driver creates the agent `e2e-probe` through
+instance 1, so that a connect of instance 1 does not delete it from the shared
+call-centre database, gives it a wrap-up of 5 s and staffs a queue on switch 1
+with it alone. In each of the first three cases the probe answers a queue call,
+the reset follows, the probe must read `In a queue call` again, and a second
+caller must wait, unoffered, until the first call ends: then the probe is
+`Waiting` with its tier `Ready`, the second caller is answered, and instance 1's
+log names the repair. The resets are `reload mod_callcenter` on switch 2; a
+restart of switch 2, with instance 2's application stopped first and started
+afterwards; and the reload after instance 1's application was restarted during
+the call. The fourth case has no reset, and instance 1 logs no repair. In the
+fifth, switch 1, the probe's own, reloads mod_callcenter during the call; that
+hangs the queue call up, the probe stays `Waiting`, and instance 1 logs no
+repair. The report is `multi-hold-<time>/report.json`.
 
 ## What the smoke checks
 
@@ -875,7 +966,10 @@ terminal phase with no line, which ends the call.
 
 Five AI outbound calls, one after the other, through `POST /calls` on a DID of
 language `zh`, to direct numbers (`+1 202 555 0210` to `0214`). The callee
-answers at 300 ms and hangs up 10 s later, before the no-input prompt.
+answers at 300 ms and hangs up 10 s later, before the no-input prompt. In every
+call the record also names its kept downlink audio file, which the case checks
+is an 8 kHz mono 16-bit WAV that reaches the last run's end and has each run's
+span above silence.
 
 | call | the callee, and the mock's reply | the case asserts |
 | --- | --- | --- |

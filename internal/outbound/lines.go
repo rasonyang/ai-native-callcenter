@@ -4,6 +4,8 @@ package outbound
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,15 +111,16 @@ func (l *Lines) Reserve(callID uuid.UUID, did string, limit *int) bool {
 
 // Adopt records a line a call already holds, without a limit check: the call
 // exists whether or not the account has room for it (a restart rebuilding the
-// account from the switch). Idempotent.
-func (l *Lines) Adopt(callID uuid.UUID, did string) {
+// account from the switch). False when the call held its line already.
+func (l *Lines) Adopt(callID uuid.UUID, did string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.reserved[callID]; ok {
-		return
+		return false
 	}
 	l.reserved[callID] = &lineHold{did: did, since: l.now()}
 	l.addLocked(did, 1)
+	return true
 }
 
 // Release gives back the line callID holds. False when it held none.
@@ -176,24 +179,19 @@ func (l *Lines) Unobserve(channelID string) {
 	}
 }
 
-// KeepObserved drops every observed leg that is not among the live channels:
-// its hangup was lost while the link was down. Called with a complete listing
-// only.
-func (l *Lines) KeepObserved(live map[string]bool) int {
+// Observed lists the channels of the observed legs.
+func (l *Lines) Observed() []string {
 	l.mu.Lock()
-	n := 0
-	for ch, did := range l.observed {
-		if !live[ch] {
-			delete(l.observed, ch)
-			l.addLocked(did, -1)
-			n++
-		}
-	}
-	l.mu.Unlock()
-	if n > 0 {
-		l.freed()
-	}
-	return n
+	defer l.mu.Unlock()
+	return slices.Collect(maps.Keys(l.observed))
+}
+
+// IsObserved reports whether the channel is counted as an observed leg.
+func (l *Lines) IsObserved(channelID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.observed[channelID]
+	return ok
 }
 
 // InUse is the lines held on did: reserved plus observed.
@@ -267,6 +265,11 @@ func (s *Service) isInternalNumber(number string) bool {
 // under its call id, and a leg it did not place is observed. Everything is
 // idempotent, so a pass over channels already counted changes nothing. Observed
 // legs that the switch no longer lists lost their hangup and are dropped.
+//
+// The listing may be out of date, because calls start and end while it is read,
+// so the switch is asked again about each leg it would add or drop. A leg is
+// counted before it is asked about: one that ends after the answer has its
+// hangup still to come, which gives the line back.
 func (s *Service) rebuildLines(live []telephony.LiveChannel) {
 	liveIDs := make(map[string]bool, len(live))
 	for _, ch := range live {
@@ -276,10 +279,63 @@ func (s *Service) rebuildLines(live []telephony.LiveChannel) {
 		}
 		switch {
 		case ch.PlacedBy == telephony.PlacedByDialAI && ch.DID != "":
-			s.lines.Adopt(ch.CallID, ch.DID)
+			if s.lines.Adopt(ch.CallID, ch.DID) {
+				s.dropEndedLine(ch.ChannelID,
+					func() bool { return s.lines.Holds(ch.CallID) },
+					func() { s.lines.Release(ch.CallID) })
+			}
 		case ch.PlacedBy == "" && ch.OutboundLineDID != "" && !s.isInternalNumber(ch.DialedNumber):
-			s.lines.Observe(ch.ChannelID, ch.CallID, ch.OutboundLineDID)
+			if s.lines.Observe(ch.ChannelID, ch.CallID, ch.OutboundLineDID) {
+				s.dropEndedObserved(ch.ChannelID)
+			}
 		}
 	}
-	s.lines.KeepObserved(liveIDs)
+	for _, id := range s.lines.Observed() {
+		if !liveIDs[id] {
+			s.dropEndedObserved(id)
+		}
+	}
+}
+
+func (s *Service) dropEndedObserved(channelID string) {
+	s.dropEndedLine(channelID,
+		func() bool { return s.lines.IsObserved(channelID) },
+		func() { s.lines.Unobserve(channelID) })
+}
+
+// lineRecheck is how long after a question about a leg's line that got no
+// answer the switch is asked again.
+const lineRecheck = 5 * time.Second
+
+// dropEndedLine gives back the line of a leg the switch says it does not have.
+// Without an answer the line stays counted and the switch is asked again, until
+// it answers or the line has been given back: the leg's hangup may be lost, and
+// then nothing else would free it.
+func (s *Service) dropEndedLine(channelID string, isCounted func() bool, giveBack func()) {
+	isUp, err := s.sw.ChannelExists(channelID)
+	if err == nil {
+		if !isUp {
+			giveBack()
+		}
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lineChecks[channelID] {
+		return // a pass met the retry of an earlier one
+	}
+	if s.lineChecks == nil {
+		s.lineChecks = map[string]bool{}
+	}
+	s.lineChecks[channelID] = true
+	s.log.Warn("the switch did not say whether a leg on an outbound line is up; asking again",
+		"channelId", channelID, "error", err)
+	s.afterFunc(lineRecheck, func() {
+		s.mu.Lock()
+		delete(s.lineChecks, channelID)
+		s.mu.Unlock()
+		if isCounted() {
+			s.dropEndedLine(channelID, isCounted, giveBack)
+		}
+	})
 }

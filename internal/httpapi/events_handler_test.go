@@ -93,7 +93,7 @@ func TestEventStreamHeadersAndFraming(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 	callID := uuid.Must(uuid.NewV7())
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "", func() {
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "", func() {
 		hub.Publish(context.Background(), events.Event{
 			Type:     events.TypePartyRinging,
 			CallID:   &callID,
@@ -119,7 +119,8 @@ func TestEventStreamHeadersAndFraming(t *testing.T) {
 func TestEventStreamScopesByIdentity(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 
-	// An event whose audience nobody set reaches supervisors and no agent.
+	// An event whose audience nobody set reaches those who see every call and
+	// no agent.
 	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAgent}, "", func() {
 		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
 			events.Scope{})
@@ -128,20 +129,20 @@ func TestEventStreamScopesByIdentity(t *testing.T) {
 		t.Errorf("agent received an event addressed to nobody:\n%s", body)
 	}
 
-	// The same event reaches a supervisor.
-	body = serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "", func() {
+	// The same event reaches an administrator.
+	body = serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "", func() {
 		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
 			events.Scope{})
 	})
 	if !strings.Contains(body, "QUEUE_COUNT") {
-		t.Errorf("supervisor did not receive the event:\n%s", body)
+		t.Errorf("administrator did not receive the event:\n%s", body)
 	}
 }
 
 func TestEventStreamEmitsResetWhenResumePointIsGone(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor}, "999999", nil)
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "999999", nil)
 	if !strings.Contains(body, "event: SYSTEM_RESET") {
 		t.Errorf("stream did not tell the client to resync:\n%s", body)
 	}
@@ -157,7 +158,7 @@ func TestEventStreamReplaysAfterLastEventID(t *testing.T) {
 	first := hub.Publish(ctx, events.Event{Type: events.TypeAgentReady}, events.Scope{})
 	hub.Publish(ctx, events.Event{Type: events.TypeAgentNotReady}, events.Scope{})
 
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleSupervisor},
+	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin},
 		strconv.FormatInt(first.Seq, 10), nil)
 
 	if strings.Contains(body, "AGENT_READY") {
@@ -168,8 +169,57 @@ func TestEventStreamReplaysAfterLastEventID(t *testing.T) {
 	}
 }
 
+// An id above the newest event is another process's: the client is told to
+// resync once, and then tails.
+func TestAResumePointAboveTheNewestIsResetOnce(t *testing.T) {
+	t.Parallel()
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{Hub: hub})
+	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
+	held := hub.Publish(context.Background(), events.Event{
+		Type: events.TypeSystemLink, Payload: map[string]any{"marker": "before-the-stream"},
+	}, events.Scope{IsBroadcast: true})
+
+	// The response headers leave after Subscribe, so an open stream is
+	// subscribed.
+	stream := openHTTPStreamAfter(t, ts.URL, call{}, strconv.FormatInt(held.Seq+100_000, 10))
+	publishMarker(hub, "live")
+	stream.waitLine(t, `"marker":"live"`)
+
+	got := stream.transcript()
+	if n := strings.Count(got, "event: SYSTEM_RESET"); n != 1 {
+		t.Errorf("%d SYSTEM_RESET frames, want 1:\n%s", n, got)
+	}
+	if strings.Index(got, "SYSTEM_RESET") > strings.Index(got, `"marker":"live"`) {
+		t.Errorf("the reset did not come first:\n%s", got)
+	}
+	if strings.Contains(got, "before-the-stream") {
+		t.Errorf("replayed history after a reset:\n%s", got)
+	}
+}
+
+// The control: an EventSource retries a refused request with the same header
+// forever, so a mangled resume point is a fresh stream.
+func TestAMangledResumePointStartsAFreshStream(t *testing.T) {
+	t.Parallel()
+	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
+	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{Hub: hub})
+	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
+	publishMarker(hub, "before-the-stream")
+
+	// openHTTPStreamAfter fails on any status but 200.
+	stream := openHTTPStreamAfter(t, ts.URL, call{}, "12abc")
+	publishMarker(hub, "live")
+	stream.waitLine(t, `"marker":"live"`)
+
+	got := stream.transcript()
+	if strings.Contains(got, "SYSTEM_RESET") || strings.Contains(got, "before-the-stream") {
+		t.Errorf("not a fresh stream:\n%s", got)
+	}
+}
+
 // The stream and the REST handler must answer the same question the same way.
-// mayReadTranscript lets a supervisor read any call and an agent only the ones
+// mayReadTranscript lets an administrator read any call and an agent only the ones
 // they are on; this is that rule on the stream, end to end through the real hub
 // rather than through the scope predicate alone.
 //
@@ -194,7 +244,7 @@ func TestTranscriptOnTheStreamMatchesWhoMayReadItOverREST(t *testing.T) {
 			wantBot: false, wantHuman: true},
 		{name: "an agent on another call", role: auth.RoleAgent, agentID: &elsewhere,
 			wantBot: false, wantHuman: false},
-		{name: "a supervisor", role: auth.RoleSupervisor,
+		{name: "an administrator", role: auth.RoleAdmin,
 			wantBot: true, wantHuman: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,6 +279,8 @@ func (f fixedAgent) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) 
 func (fixedAgent) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
+
+func (fixedAgent) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
 // A callback is one of the few things that is genuinely everybody's: it
 // appears on every screen that can act on one. Under a default-deny hub that

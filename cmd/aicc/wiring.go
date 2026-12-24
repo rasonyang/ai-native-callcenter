@@ -28,8 +28,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
-	"github.com/rasonyang/ai-native-callcenter/internal/provider/doubao"
-	"github.com/rasonyang/ai-native-callcenter/internal/provider/gemini"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/ratemeter"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -70,7 +68,13 @@ type presenceWiring interface {
 	ObserveDevice(ctx context.Context, extensionNumber string, signal agents.DeviceSignal)
 	// NoteDevice records a phone without mirroring it, for the pass that has
 	// to happen before presence is sent to the switch.
-	NoteDevice(extensionNumber string, isRegistered, isInService bool)
+	NoteDevice(ctx context.Context, extensionNumber string, isRegistered, isInService bool) error
+	// BeginPhoneSweep, before the switch is asked for its registrations, and
+	// NoteMissingPhones, after, record the phones it no longer has. The ones
+	// returned are announced with AnnounceMissingPhone.
+	BeginPhoneSweep(ctx context.Context) (time.Time, error)
+	NoteMissingPhones(ctx context.Context, since time.Time, listed []string) ([]string, error)
+	AnnounceMissingPhone(ctx context.Context, extensionNumber string)
 }
 
 // staffingWiring is the catalog in its two roles: the thing agent presence
@@ -132,6 +136,9 @@ type composition struct {
 	// CallCaps gives the switch the deployment's maximum call durations on
 	// every connect (#637). Nil in tests that do not care.
 	CallCaps *switchCallCaps
+	// InstanceID compares AICC_INSTANCE_ID with the switch's cc-instance-id on
+	// every connect (#1003). Nil when AICC_INSTANCE_ID is unset.
+	InstanceID *switchInstanceIDCheck
 }
 
 // systemPublisher is the slice of the hub used to announce facts about the
@@ -183,6 +190,12 @@ func (c composition) connect() {
 		c.Link.OnConnect(c.CallCaps.onConnect)
 	}
 
+	// Before onSwitchConnected: that rebuilds the waiting line, which skips the
+	// callers queued under any other instance id, so a difference is said first.
+	if c.InstanceID != nil {
+		c.Link.OnConnect(c.InstanceID.onConnect)
+	}
+
 	// The switch forgets its agents when it restarts, and we are the source of
 	// truth, so every reconnect rebuilds its view.
 	c.Link.OnConnect(c.onSwitchConnected)
@@ -223,6 +236,10 @@ func (c composition) connect() {
 	c.Coordinator.AttachQueues(c.Queues)
 
 	c.Coordinator.AttachCDR(c.CDR)
+	c.Registry.OnRecordingStarted = c.CDR.RecordingStarted
+	if c.CallCaps != nil {
+		c.Registry.MaxCallSpan = c.CallCaps.longest()
+	}
 	// After AttachCDR, because that is what sets OnCallFinished: this composes
 	// on top of the assembler rather than replacing it, and a CDR is not
 	// something to lose in order to free a goroutine.
@@ -266,25 +283,20 @@ func (c composition) connect() {
 // announced to nobody, and no later event says it again. The switch has been
 // holding them the whole time.
 func (c composition) onSwitchConnected(ctx context.Context) {
-	// The phones first, and quietly. Presence comes back from the database
-	// with them unknown, unknown reads as unreachable, and an agent who is
-	// perfectly fine therefore computes as On Break. Mirroring that before
+	// The phones first, and quietly. A phone nobody has heard of yet, or that
+	// registered while the link was down, reads as unreachable, and an agent
+	// who is perfectly fine therefore computes as On Break. Mirroring that before
 	// learning better is not a harmless flicker: measured on 2026-08-23, the
 	// queue had already begun offering a caller to that agent, this set them
 	// On Break mid-delivery, and the caller waited out the queue's no-answer
 	// delay — eighty seconds — before anybody was tried again.
-	regs, err := c.Registrations()
-	isKnown := err == nil
+	missing, regs, err := c.readPhones(ctx)
 	if err != nil {
 		// Not fatal — the rest of the reconciliation still has to run, and an
 		// agent whose phone we could not ask about is better mirrored from
 		// what we know than left off the switch entirely. But a read that
 		// failed has told us nothing, whatever it handed back with the error.
 		c.Log.WarnContext(ctx, "could not read registrations", "error", err)
-		regs = nil
-	}
-	for _, reg := range regs {
-		c.Agents.NoteDevice(reg.Extension, true, reg.IsReachable)
 	}
 
 	// Only now, and only if we actually heard back, is "this agent's phone is
@@ -293,7 +305,7 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 	// means we do not know, and signing off the whole room on the strength of
 	// one failed ESL command is a far worse answer than leaving presence as it
 	// stands until the next connect.
-	if isKnown {
+	if err == nil {
 		c.Agents.ReleaseAgentsWithoutPhones(ctx)
 	}
 
@@ -314,7 +326,35 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 		}
 		c.Agents.ObserveDevice(ctx, reg.Extension, signal)
 	}
-	c.Log.InfoContext(ctx, "registrations reconciled", "endpoints", len(regs))
+	for _, extension := range missing {
+		c.Agents.AnnounceMissingPhone(ctx, extension)
+	}
+	c.Log.InfoContext(ctx, "registrations reconciled", "endpoints", len(regs), "missing", len(missing))
+}
+
+// readPhones asks the switch which phones are registered and records the
+// answer quietly: the ones it lists, and the ones it no longer does, which it
+// returns as missing. On an error what is stored of the phones is not the
+// switch's word on all of them, and none has been marked missing; regs is then
+// what the switch did list, if it answered.
+func (c composition) readPhones(ctx context.Context) (missing []string, regs []telephony.Registration, err error) {
+	since, err := c.Agents.BeginPhoneSweep(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	regs, err = c.Registrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]string, 0, len(regs))
+	for _, reg := range regs {
+		if err := c.Agents.NoteDevice(ctx, reg.Extension, true, reg.IsReachable); err != nil {
+			return nil, regs, err
+		}
+		listed = append(listed, reg.Extension)
+	}
+	missing, err = c.Agents.NoteMissingPhones(ctx, since, listed)
+	return missing, regs, err
 }
 
 // transcriptRetirer is the part of the transcript registry this file needs.
@@ -496,7 +536,7 @@ func voiceProfile(cfg config.Config) (provider.Profile, error) {
 	if transcribeOff {
 		transcribeModel = ""
 	}
-	return provider.ProfileFor(cfg.Provider, provider.Override{
+	return voiceProviders.profile(cfg.Provider, provider.Override{
 		Endpoint:        cfg.ProviderEndpoint,
 		Model:           cfg.ProviderModel,
 		TranscribeModel: transcribeModel,
@@ -633,20 +673,10 @@ func botUAS(cfg config.Config, slots *voice.BotSlots) voice.Config {
 }
 
 // voiceSessions is how this process opens one conversation with the provider
-// this deployment runs.
-//
-// Which client answers is decided here, in the composition root, because it
-// cannot be decided anywhere lower: the clients that are not the Realtime one
-// live in sub-packages of internal/provider, and a package cannot import one of
-// its own children. This is the only place where all of them are already in
-// scope. It is still just a SessionFactory — the orchestrator keeps its own
-// default for the tests that never name a provider, and a test that wants a
+// this deployment runs, with the client voiceProviders registers for the
+// profile's name. It is still just a SessionFactory: the orchestrator keeps its
+// own default for the tests that never name a provider, and a test that wants a
 // fake still swaps this one out.
-//
-// Every other name is a dialect of the Realtime protocol and reaches the one
-// client that speaks it, which is the rule this file has always followed; the
-// switch has a case per protocol, not per vendor, and it has one because one
-// other protocol is spoken here.
 //
 // Every session is counted here, before it dials, inbound and outbound alike,
 // on aicc_provider_sessions_started_total. The rate meter campaign admission
@@ -663,14 +693,7 @@ func voiceSessions(meter *ratemeter.Meter) aicall.SessionFactory {
 	}
 	return func(profile provider.Profile, log *slog.Logger) (provider.VoiceSession, error) {
 		obs.RecordProviderSessionStarted(profile.Name)
-		switch profile.Name {
-		case provider.NameDoubao:
-			return doubao.New(profile, log, opts...)
-		case provider.NameGemini:
-			return gemini.New(profile, log, opts...)
-		default:
-			return provider.New(profile, log, opts...)
-		}
+		return voiceProviders.session(profile, log, opts...)
 	}
 }
 
@@ -701,7 +724,7 @@ func reportMissingProviderKey(log *slog.Logger, profile provider.Profile, getenv
 // Logger is deliberately not a parameter: the orchestrator fills it with its
 // own default, and passing it from here would mean this process could disagree
 // with every test that builds one. Sessions used to be left the same way, and
-// is not any more — see voiceSessions for why the choice of client belongs to
+// is not any more — see voiceProviders for why the choice of client belongs to
 // the composition root.
 // botSwitch is the switch as the bot uses it: the adapter, with the caller's
 // transfer taken through the coordinator, so the bot's handover and an agent's
@@ -800,21 +823,24 @@ func botConfig(
 // actually begun on a call.
 //
 // Call-scoped and addressed to no agent, which under a default-deny hub means
-// supervisors and administrators — the whole audience there is, because a call
-// the bot is answering has nobody else on it. By the time a person joins, this
-// has already happened.
+// supervision — the whole audience there is, because a call the bot is
+// answering has nobody else on it. By the time a person joins, this has already
+// happened. Which supervisors is the call's own answer (involved), and the
+// transcript is told the same before its first line (announceAudience).
 //
 // It is the one thing the bot's half has to say that nothing else says. Its
 // leg answering is PARTY_ESTABLISHED, and the model session is opened after
 // that: it can fail, the caller is rescued to a queue, and from the stream
 // alone that was indistinguishable from a bot that talked and handed over.
-func announceBotSession(ctx context.Context, pub callbackPublisher) func(callID, flowID uuid.UUID) {
+func announceBotSession(ctx context.Context, pub callbackPublisher, involved func(uuid.UUID) events.Involved,
+	announceAudience func(uuid.UUID)) func(callID, flowID uuid.UUID) {
 	return func(callID, flowID uuid.UUID) {
+		announceAudience(callID)
 		pub.Publish(ctx, events.Event{
 			Type:    events.TypeBotSessionStarted,
 			CallID:  &callID,
 			Payload: map[string]any{"flowId": flowID},
-		}, events.Scope{})
+		}, events.Scope{Involved: involved(callID)})
 	}
 }
 
@@ -856,8 +882,8 @@ func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Cal
 
 // announceCampaign tells the live event stream how a campaign stands.
 //
-// Supervision only: the zero Scope reaches the subjects that see every call
-// (calls:read:all) and nobody else, so an agent's stream never carries it. It
+// Supervision only: the scope names no agent, so an agent's stream never
+// carries it, and says it is every supervisor's, whatever queues they staff. It
 // is called by campaign.Reporter, which publishes only when something moved
 // and at most once a second per campaign.
 func announceCampaign(ctx context.Context, pub callbackPublisher) func(campaign.Snapshot) {
@@ -865,7 +891,7 @@ func announceCampaign(ctx context.Context, pub callbackPublisher) func(campaign.
 		pub.Publish(ctx, events.Event{
 			Type:    events.TypeCampaignUpdated,
 			Payload: campaignUpdatedPayload(s),
-		}, events.Scope{})
+		}, events.Scope{Involved: events.Involved{IsEverySupervisor: true}})
 	}
 }
 

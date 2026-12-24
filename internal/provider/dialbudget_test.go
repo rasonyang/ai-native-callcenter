@@ -75,29 +75,6 @@ func TestTheSessionOpensWithinTheProfilesBudget(t *testing.T) {
 	})
 }
 
-func TestTheDialBudgetIsTheDeploymentsOrTheDefault(t *testing.T) {
-	t.Parallel()
-	if got := OpenAIProfile().DialBudget(); got != wsconn.DialTimeout {
-		t.Errorf("a profile with no budget gets %s, want the default %s", got, wsconn.DialTimeout)
-	}
-	for _, name := range []string{NameOpenAI, NameGrok, NameQwen, NameGateway, NameDoubao, NameGemini} {
-		kept, err := ProfileFor(name, Override{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := kept.DialBudget(); got != wsconn.DialTimeout {
-			t.Errorf("%s with no setting: budget %s, want %s", name, got, wsconn.DialTimeout)
-		}
-		set, err := ProfileFor(name, Override{DialTimeout: 8 * time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := set.DialBudget(); got != 8*time.Second {
-			t.Errorf("%s with the setting at 8s: budget %s", name, got)
-		}
-	}
-}
-
 // A session that did not open in time says, in its log line, what budget it
 // had and which setting sets it, so the operator does not have to read the
 // code to find it (#240). Other failures do not name it.

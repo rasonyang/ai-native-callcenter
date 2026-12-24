@@ -6,12 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
 )
 
 // readLoop is the only goroutine that reads the socket, and it owns the events
@@ -60,7 +58,7 @@ func (s *Session) readLoop() {
 // the socket in the same millisecond as an error frame, and one broken session
 // is one failure.
 func (s *Session) reportLostConnection(err error) {
-	if s.hasStopBegun() || s.outcome() != "" || isNormalClosure(err) {
+	if s.hasStopBegun() || s.outcome() != "" || wsconn.IsNormalClosure(err) {
 		return
 	}
 	s.setOutcome(outcomeConnectionLost)
@@ -455,9 +453,4 @@ func (s *Session) emit(event provider.Event) {
 	case <-s.conn.Done():
 		// The session is over and the consumer has stopped keeping up.
 	}
-}
-
-func isNormalClosure(err error) bool {
-	return errors.Is(err, net.ErrClosed) ||
-		websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
 }

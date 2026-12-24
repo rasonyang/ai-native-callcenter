@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +44,10 @@ type Config struct {
 	// Engines resolve the cache files of text turns; nil uses partysim's
 	// built-in engines.
 	Engines []partysim.Engine
+	// OutDir is the directory of the -out report file, where a dialog whose
+	// behaviour sets isDownlinkKept writes its kept downlink WAV. Empty
+	// refuses a scenario that asks for kept audio.
+	OutDir string
 	// CalledPrefix is the string the trunk's gateway puts in front of the
 	// user part of the Request-URI (the gateway parameter destination-prefix).
 	// When set, an INVITE's user must start with it; the prefix is removed
@@ -102,6 +108,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	for number, behaviours := range cfg.Scenario.Numbers {
 		for i, b := range behaviours {
+			if b.IsDownlinkKept && cfg.OutDir == "" {
+				return nil, fmt.Errorf("number %s attempt %d asks for kept downlink audio, but -out has no directory", number, i)
+			}
 			switch b.Uplink.Kind {
 			case UplinkWAV:
 				if _, err := s.loadWAV(b.Uplink.File); err != nil {
@@ -406,6 +415,9 @@ type dialog struct {
 	rtp          *voice.RTPSession
 	law          media.Law
 	party        *partysim.Conversation
+	kept         *partysim.KeptAudio
+	receiveDone  chan struct{}
+	keptOnce     sync.Once
 	localRTPPort int
 	localIP      string
 }
@@ -451,7 +463,7 @@ func (d *dialog) run(known bool) {
 			}
 			turns[i] = pt
 		}
-		party = partysim.NewConversation(turns, law, d.behaviour.Uplink.FrequencyHz, d.inviteAt)
+		party = partysim.NewConversation(turns, law, d.behaviour.Uplink.FrequencyHz, d.inviteAt, d.behaviour.IsDownlinkKept)
 	}
 	d.mu.Lock()
 	d.rec.Codec = law.String()
@@ -725,6 +737,7 @@ func (d *dialog) shutdown() { d.finish() }
 func (d *dialog) finish() {
 	d.cancel()
 	d.stopMedia()
+	d.writeKeptAudio()
 }
 
 func (d *dialog) stopMedia() {
@@ -734,6 +747,51 @@ func (d *dialog) stopMedia() {
 	if session != nil {
 		session.Stop()
 	}
+}
+
+// writeKeptAudio waits for receive to handle its last frame, then writes the
+// dialog's kept downlink audio and names the complete file on the record. It
+// runs once per dialog, from finish, so a dialog Serve ends at shutdown has
+// its file before Serve returns.
+func (d *dialog) writeKeptAudio() {
+	d.keptOnce.Do(func() {
+		d.mu.Lock()
+		done := d.receiveDone
+		d.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+
+		d.mu.Lock()
+		if !d.behaviour.IsDownlinkKept {
+			d.mu.Unlock()
+			return
+		}
+		party := d.party
+		kept := d.kept
+		number := d.rec.Number
+		inviteAt := d.rec.InviteAt
+		d.mu.Unlock()
+
+		var wav []byte
+		switch {
+		case party != nil:
+			wav = party.KeptWAV()
+		case kept != nil:
+			wav = kept.WAV()
+		}
+		if len(wav) == 0 {
+			return
+		}
+		path := filepath.Join(d.s.cfg.OutDir, fmt.Sprintf("%s-%s.wav", number, inviteAt.UTC().Format("20060102T150405.000Z")))
+		if err := os.WriteFile(path, wav, 0o644); err != nil {
+			d.s.log.Warn("kept downlink audio not written", "sipCallId", d.invite.CallID(), "error", err)
+			return
+		}
+		d.mu.Lock()
+		d.rec.DownlinkAudioFile = path
+		d.mu.Unlock()
+	})
 }
 
 func reasonFor(status int) string {

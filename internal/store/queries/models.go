@@ -21,12 +21,14 @@ type Agent struct {
 }
 
 type AgentState struct {
-	AgentID         uuid.UUID          `json:"agentId"`
-	State           string             `json:"state"`
-	Reason          *string            `json:"reason"`
-	ExtensionNumber *string            `json:"extensionNumber"`
-	EnteredAt       pgtype.Timestamptz `json:"enteredAt"`
-	WrapUpCallID    *uuid.UUID         `json:"wrapUpCallId"`
+	AgentID           uuid.UUID          `json:"agentId"`
+	State             string             `json:"state"`
+	Reason            *string            `json:"reason"`
+	ExtensionNumber   *string            `json:"extensionNumber"`
+	EnteredAt         pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID      *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID  *uuid.UUID         `json:"lastWrapUpCallId"`
+	OnCallInstanceIds []string           `json:"onCallInstanceIds"`
 }
 
 type AgentStateLog struct {
@@ -124,6 +126,7 @@ type Campaign struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updatedAt"`
 	StartedAt          pgtype.Timestamptz `json:"startedAt"`
 	FinishedAt         pgtype.Timestamptz `json:"finishedAt"`
+	OwnerInstanceID    *string            `json:"ownerInstanceId"`
 }
 
 type CampaignAttempt struct {
@@ -176,37 +179,39 @@ type CampaignContact struct {
 }
 
 type Cdr struct {
-	CallID         uuid.UUID          `json:"callId"`
-	StartedAt      pgtype.Timestamptz `json:"startedAt"`
-	AnsweredAt     pgtype.Timestamptz `json:"answeredAt"`
-	EndedAt        pgtype.Timestamptz `json:"endedAt"`
-	CallType       string             `json:"callType"`
-	Language       string             `json:"language"`
-	FromNumber     string             `json:"fromNumber"`
-	ToNumber       string             `json:"toNumber"`
-	Did            string             `json:"did"`
-	FlowID         *uuid.UUID         `json:"flowId"`
-	QueueID        *uuid.UUID         `json:"queueId"`
-	AgentIds       []uuid.UUID        `json:"agentIds"`
-	PrimaryAgentID *uuid.UUID         `json:"primaryAgentId"`
-	RingSec        int32              `json:"ringSec"`
-	BotSec         int32              `json:"botSec"`
-	QueueWaitSec   int32              `json:"queueWaitSec"`
-	TalkSec        int32              `json:"talkSec"`
-	TotalSec       int32              `json:"totalSec"`
-	Status         string             `json:"status"`
-	HangupCause    string             `json:"hangupCause"`
-	MissedReason   *string            `json:"missedReason"`
-	Disposition    string             `json:"disposition"`
-	IsContained    bool               `json:"isContained"`
-	HasRecording   bool               `json:"hasRecording"`
-	UserData       []byte             `json:"userData"`
-	Tech           []byte             `json:"tech"`
-	Legs           []byte             `json:"legs"`
-	BillSec        int32              `json:"billSec"`
-	UnbackedClaims []string           `json:"unbackedClaims"`
-	CampaignID     *uuid.UUID         `json:"campaignId"`
-	ToNumberE164   *string            `json:"toNumberE164"`
+	CallID             uuid.UUID          `json:"callId"`
+	StartedAt          pgtype.Timestamptz `json:"startedAt"`
+	AnsweredAt         pgtype.Timestamptz `json:"answeredAt"`
+	EndedAt            pgtype.Timestamptz `json:"endedAt"`
+	CallType           string             `json:"callType"`
+	Language           string             `json:"language"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Did                string             `json:"did"`
+	FlowID             *uuid.UUID         `json:"flowId"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	AgentIds           []uuid.UUID        `json:"agentIds"`
+	PrimaryAgentID     *uuid.UUID         `json:"primaryAgentId"`
+	RingSec            int32              `json:"ringSec"`
+	BotSec             int32              `json:"botSec"`
+	QueueWaitSec       int32              `json:"queueWaitSec"`
+	TalkSec            int32              `json:"talkSec"`
+	TotalSec           int32              `json:"totalSec"`
+	Status             string             `json:"status"`
+	HangupCause        string             `json:"hangupCause"`
+	MissedReason       *string            `json:"missedReason"`
+	Disposition        string             `json:"disposition"`
+	IsContained        bool               `json:"isContained"`
+	HasRecording       bool               `json:"hasRecording"`
+	UserData           []byte             `json:"userData"`
+	Tech               []byte             `json:"tech"`
+	Legs               []byte             `json:"legs"`
+	BillSec            int32              `json:"billSec"`
+	UnbackedClaims     []string           `json:"unbackedClaims"`
+	CampaignID         *uuid.UUID         `json:"campaignId"`
+	ToNumberE164       *string            `json:"toNumberE164"`
+	IsRecordingStarted bool               `json:"isRecordingStarted"`
+	CallEndsByAt       pgtype.Timestamptz `json:"callEndsByAt"`
 }
 
 type Contact struct {
@@ -261,6 +266,13 @@ type Extension struct {
 	IsEnabled   bool               `json:"isEnabled"`
 	CreatedAt   pgtype.Timestamptz `json:"createdAt"`
 	UpdatedAt   pgtype.Timestamptz `json:"updatedAt"`
+}
+
+type ExtensionDevice struct {
+	ExtensionNumber string             `json:"extensionNumber"`
+	IsRegistered    bool               `json:"isRegistered"`
+	IsInService     bool               `json:"isInService"`
+	UpdatedAt       pgtype.Timestamptz `json:"updatedAt"`
 }
 
 type Flow struct {

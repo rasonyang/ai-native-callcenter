@@ -1640,8 +1640,10 @@ final_output() {
         fi
         say "              read it with: $_fo_read"
     else
-        say "  Sign in:    no demo accounts were seeded; create the first one:"
-        say "              cd $DIR && $_fo_dc exec aicc aicc useradd -username admin -password '<password>' -role ADMIN"
+        say "  Sign in:    no demo accounts were seeded; create the first one. In a bash"
+        say "              or zsh terminal, run this and type the new admin password (8"
+        say "              characters or more, not shown), then press Enter:"
+        say "              cd $DIR && printf 'Admin password: ' && IFS= read -rs PW && echo && printf '%s' \"\$PW\" | $_fo_dc exec -T aicc aicc useradd -username admin -password-stdin -role ADMIN; unset PW"
     fi
     say "  Phone:      install the browser phone, $EXTENSION_URL"
     if [ "$_fo_loopback" = 1 ]; then

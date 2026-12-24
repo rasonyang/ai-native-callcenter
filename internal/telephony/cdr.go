@@ -29,6 +29,15 @@ type CDRLedger interface {
 	BookedRecordingCallIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 }
 
+// recordingWaitLedger is a ledger that can also record, on a row already
+// written, that a recording started and that the call has ended.
+type recordingWaitLedger interface {
+	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
+	MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error
+}
+
+var _ recordingWaitLedger = (*store.LedgerStore)(nil)
+
 // RecordingStorage is where call audio lives; nil disables recording ingestion.
 // The methods are recording.Storage's; see it for the contract.
 type RecordingStorage interface {
@@ -136,6 +145,26 @@ type RecordingOffer interface {
 // default, offers them to nobody.
 func (a *CDRAssembler) SetRecordingOffer(o RecordingOffer) { a.offer = o }
 
+// RecordingStarted is told that the switch announced RECORD_START for a call;
+// safe to set as Registry.OnRecordingStarted. The call may have a row already:
+// the bot writes one as it hands the caller on, and the queue the caller reaches
+// may be what records. With no storage there will be no recording to wait for,
+// so nothing is noted, here or on the rows this assembler writes.
+func (a *CDRAssembler) RecordingStarted(callID uuid.UUID) {
+	ledger, ok := a.ledger.(recordingWaitLedger)
+	if !ok || a.storage == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ledger.MarkRecordingStarted(ctx, callID); err != nil {
+			a.log.Error("could not note on the cdr that a recording started",
+				"callId", callID, "error", err)
+		}
+	}()
+}
+
 // CallFinished receives the final snapshot; safe to set as Registry.OnCallFinished.
 func (a *CDRAssembler) CallFinished(snap Snapshot) {
 	go func() {
@@ -194,8 +223,26 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 			}
 			cancel()
 		}
+		a.noteCallEnded(snap)
 		a.ingestRecording(snap)
 	}()
+}
+
+// noteCallEnded tells a row written while the call was up that it has ended,
+// whichever path writes the call's last row and whether or not this one did: a
+// bot's row is written as the bot leaves, and the call can go on without a row
+// to follow it.
+func (a *CDRAssembler) noteCallEnded(snap Snapshot) {
+	ledger, ok := a.ledger.(recordingWaitLedger)
+	if !ok || snap.EndedAt == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ledger.MarkCallEnded(ctx, snap.CallID, *snap.EndedAt); err != nil {
+		a.log.Error("could not note on the cdr that the call ended",
+			"callId", snap.CallID, "error", err)
+	}
 }
 
 // isAgentPlaced reports whether an agent's phone placed the call, which is not
@@ -326,6 +373,8 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		DID:       snap.Bot.DID,
 		FlowID:    snap.Bot.FlowID,
 		BotSec:    snap.Bot.Sec,
+
+		IsRecordingStarted: snap.IsRecordingStarted && a.storage != nil,
 	}
 	if snap.EndedAt != nil {
 		cdr.EndedAt = *snap.EndedAt

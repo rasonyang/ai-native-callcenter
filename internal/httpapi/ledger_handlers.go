@@ -19,7 +19,11 @@ import (
 
 // ListCDRs pages the ledger with filters.
 func (s *Server) ListCDRs(w http.ResponseWriter, r *http.Request, params api.ListCDRsParams) {
-	page, err := s.ledger.ListCDRs(r.Context(), cdrFilterOf(params))
+	filter, ok := s.supervisedFilter(w, r, cdrFilterOf(params))
+	if !ok {
+		return
+	}
+	page, err := s.ledger.ListCDRs(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot list calls", nil)
 		return
@@ -121,6 +125,7 @@ func cdrToAPI(c store.CDR) api.CDR {
 		Status:         api.CDRStatus(c.Status),
 		IsContained:    c.IsContained,
 		HasRecording:   c.HasRecording,
+		RecordingState: api.RecordingState(c.RecordingState),
 		Legs:           legs,
 	}
 	if !c.AnsweredAt.IsZero() {
@@ -245,7 +250,11 @@ func (s *Server) ExportCDRs(w http.ResponseWriter, r *http.Request, params api.E
 		return
 	}
 
-	export := s.ledger.ExportCDRs(cdrExportFilterOf(params))
+	filter, ok := s.supervisedFilter(w, r, cdrExportFilterOf(params))
+	if !ok {
+		return
+	}
+	export := s.ledger.ExportCDRs(filter)
 	batch, err := export.Next(r.Context())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "cannot export calls", "error", err)
@@ -627,6 +636,9 @@ func stringOr[T ~string](value *T) string {
 func (s *Server) ListCallQueueEvents(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
 	if s.ledger == nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the queue events", nil)
+		return
+	}
+	if !s.mayHearCall(w, r, callID) {
 		return
 	}
 	rows, err := s.ledger.QueueEventsByCall(r.Context(), callID)

@@ -793,6 +793,32 @@ func (r *Runtime) RefuseWhileOpening(name string) string {
 	return Failed(reason, "").asToolOutput()
 }
 
+// RefuseReplacedOpening is RefuseWhileOpening for a call of a response that was
+// replaced before its end was reported (#998). It is refused when a later turn
+// ends, and the caller may have heard that one, so it says nothing about what
+// they heard. It runs nothing and logs nothing, as RefuseWhileOpening does not.
+func (r *Runtime) RefuseReplacedOpening(name string) string {
+	reason := "the reply that called " + name + " was replaced before it finished, so " + name +
+		" was not carried out. Go on as the current phase instructs, and call " + name + " then if it still applies"
+	if r.engine.Lang() == LangZH {
+		reason = "调用 " + name + " 的那次回复没有说完就被后面的回复取代了,所以没有执行 " + name +
+			"。按当前环节的要求继续,届时如仍适用再调用 " + name
+	}
+	return Failed(reason, "").asToolOutput()
+}
+
+// RefuseWhileAnsweringCut is RefuseWhileAnswering(name, false) for an answer
+// the caller cut (#998): it does not say they heard it.
+func (r *Runtime) RefuseWhileAnsweringCut(name string) string {
+	reason := "the call was not ended: you were answering the caller in the same reply. " +
+		"Answer what they say next, and call " + name + " only after they say goodbye or that they need nothing more"
+	if r.engine.Lang() == LangZH {
+		reason = "通话没有结束：你在同一次回复里正在回答来电者。" +
+			"回应对方接下来说的话；对方道别或说没有其他需要之后，再调用 " + name
+	}
+	return Failed(reason, "").asToolOutput()
+}
+
 // RefuseWhileAnswering is the answer to a hangup made in a response that was
 // answering the caller (#484): a refusal as a conversation, with ok=0 and a
 // reason that tells the model the call goes on, not to repeat its answer, and

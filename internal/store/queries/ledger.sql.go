@@ -131,22 +131,34 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
        OR to_number LIKE '%' || $11 || '%')
   AND ($12::int IS NULL OR bill_sec >= $12)
   AND ($13::int IS NULL OR bill_sec <= $13)
+  AND ($14::uuid[] IS NULL
+       OR primary_agent_id = ANY ($14::uuid[])
+       OR agent_ids && $14::uuid[]
+       OR queue_id = ANY ($15::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($15::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
 `
 
 type CountCDRsParams struct {
-	FromAt      pgtype.Timestamptz `json:"fromAt"`
-	ToAt        pgtype.Timestamptz `json:"toAt"`
-	QueueID     *uuid.UUID         `json:"queueId"`
-	CampaignID  *uuid.UUID         `json:"campaignId"`
-	LeadIntents []string           `json:"leadIntents"`
-	AgentID     *uuid.UUID         `json:"agentId"`
-	Status      string             `json:"status"`
-	Did         string             `json:"did"`
-	FromNumber  string             `json:"fromNumber"`
-	ToNumber    string             `json:"toNumber"`
-	Number      string             `json:"number"`
-	BillSecMin  *int32             `json:"billSecMin"`
-	BillSecMax  *int32             `json:"billSecMax"`
+	FromAt             pgtype.Timestamptz `json:"fromAt"`
+	ToAt               pgtype.Timestamptz `json:"toAt"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	CampaignID         *uuid.UUID         `json:"campaignId"`
+	LeadIntents        []string           `json:"leadIntents"`
+	AgentID            *uuid.UUID         `json:"agentId"`
+	Status             string             `json:"status"`
+	Did                string             `json:"did"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Number             string             `json:"number"`
+	BillSecMin         *int32             `json:"billSecMin"`
+	BillSecMax         *int32             `json:"billSecMax"`
+	SupervisedAgentIds []uuid.UUID        `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID        `json:"supervisedQueueIds"`
 }
 
 type CountCDRsRow struct {
@@ -177,6 +189,8 @@ func (q *Queries) CountCDRs(ctx context.Context, arg CountCDRsParams) (CountCDRs
 		arg.Number,
 		arg.BillSecMin,
 		arg.BillSecMax,
+		arg.SupervisedAgentIds,
+		arg.SupervisedQueueIds,
 	)
 	var i CountCDRsRow
 	err := row.Scan(
@@ -260,7 +274,7 @@ func (q *Queries) ExpiredRecordings(ctx context.Context, arg ExpiredRecordingsPa
 }
 
 const getCDR = `-- name: GetCDR :one
-SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164 FROM cdrs WHERE call_id = $1
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs WHERE call_id = $1
 `
 
 func (q *Queries) GetCDR(ctx context.Context, callID uuid.UUID) (Cdr, error) {
@@ -298,6 +312,8 @@ func (q *Queries) GetCDR(ctx context.Context, callID uuid.UUID) (Cdr, error) {
 		&i.UnbackedClaims,
 		&i.CampaignID,
 		&i.ToNumberE164,
+		&i.IsRecordingStarted,
+		&i.CallEndsByAt,
 	)
 	return i, err
 }
@@ -336,6 +352,70 @@ func (q *Queries) GetRecording(ctx context.Context, id uuid.UUID) (Recording, er
 		&i.Format,
 		&i.CreatedAt,
 		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getSupervisedCDR = `-- name: GetSupervisedCDR :one
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs
+WHERE cdrs.call_id = $1
+  AND ($2::uuid[] IS NULL
+       OR primary_agent_id = ANY ($2::uuid[])
+       OR agent_ids && $2::uuid[]
+       OR queue_id = ANY ($3::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($3::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
+`
+
+type GetSupervisedCDRParams struct {
+	CallID             uuid.UUID   `json:"callId"`
+	SupervisedAgentIds []uuid.UUID `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID `json:"supervisedQueueIds"`
+}
+
+// One call, if the supervisor covers it, by ListCDRs' rule: no row for a call
+// they do not cover, as for one that does not exist.
+func (q *Queries) GetSupervisedCDR(ctx context.Context, arg GetSupervisedCDRParams) (Cdr, error) {
+	row := q.db.QueryRow(ctx, getSupervisedCDR, arg.CallID, arg.SupervisedAgentIds, arg.SupervisedQueueIds)
+	var i Cdr
+	err := row.Scan(
+		&i.CallID,
+		&i.StartedAt,
+		&i.AnsweredAt,
+		&i.EndedAt,
+		&i.CallType,
+		&i.Language,
+		&i.FromNumber,
+		&i.ToNumber,
+		&i.Did,
+		&i.FlowID,
+		&i.QueueID,
+		&i.AgentIds,
+		&i.PrimaryAgentID,
+		&i.RingSec,
+		&i.BotSec,
+		&i.QueueWaitSec,
+		&i.TalkSec,
+		&i.TotalSec,
+		&i.Status,
+		&i.HangupCause,
+		&i.MissedReason,
+		&i.Disposition,
+		&i.IsContained,
+		&i.HasRecording,
+		&i.UserData,
+		&i.Tech,
+		&i.Legs,
+		&i.BillSec,
+		&i.UnbackedClaims,
+		&i.CampaignID,
+		&i.ToNumberE164,
+		&i.IsRecordingStarted,
+		&i.CallEndsByAt,
 	)
 	return i, err
 }
@@ -436,7 +516,7 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 	return err
 }
 
-const insertCDR = `-- name: InsertCDR :execrows
+const insertCDR = `-- name: InsertCDR :one
 
 INSERT INTO cdrs (
     call_id, started_at, answered_at, ended_at, call_type, language,
@@ -445,7 +525,7 @@ INSERT INTO cdrs (
     ring_sec, bot_sec, queue_wait_sec, talk_sec, bill_sec, total_sec,
     status, hangup_cause, missed_reason, disposition,
     is_contained, has_recording, user_data, tech, legs, unbacked_claims, campaign_id,
-    to_number_e164
+    to_number_e164, is_recording_started, call_ends_by_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
@@ -456,7 +536,9 @@ INSERT INTO cdrs (
     -- The campaign whose attempt carries this call, else NULL (migration 00039).
     (SELECT a.campaign_id FROM campaign_attempts a WHERE a.call_id = $1),
     -- The callee in canonical form, for OUTBOUND rows that canonicalise (migration 00049).
-    $30::text
+    $30::text,
+    $31::boolean,
+    $32::timestamptz
 ) ON CONFLICT (call_id) DO UPDATE SET
     started_at = EXCLUDED.started_at,
     answered_at = EXCLUDED.answered_at,
@@ -483,6 +565,10 @@ INSERT INTO cdrs (
     is_contained = EXCLUDED.is_contained,
     -- An object stored by MarkRecorded outlives a later rewrite of the row.
     has_recording = cdrs.has_recording OR EXCLUDED.has_recording,
+    -- ...and so does the fact that a recording started.
+    is_recording_started = cdrs.is_recording_started OR EXCLUDED.is_recording_started,
+    -- Whether the call was still up is the new write's to say.
+    call_ends_by_at = EXCLUDED.call_ends_by_at,
     user_data = EXCLUDED.user_data,
     tech = EXCLUDED.tech,
     legs = EXCLUDED.legs,
@@ -499,39 +585,49 @@ WHERE CASE
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
     ELSE EXCLUDED.ended_at > cdrs.ended_at
 END
+RETURNING (has_recording
+           OR EXISTS (SELECT 1 FROM recordings r WHERE r.call_id = cdrs.call_id))::boolean AS has_recording,
+    is_recording_started
 `
 
 type InsertCDRParams struct {
-	CallID         uuid.UUID          `json:"callId"`
-	StartedAt      pgtype.Timestamptz `json:"startedAt"`
-	AnsweredAt     pgtype.Timestamptz `json:"answeredAt"`
-	EndedAt        pgtype.Timestamptz `json:"endedAt"`
-	CallType       string             `json:"callType"`
-	Language       string             `json:"language"`
-	FromNumber     string             `json:"fromNumber"`
-	ToNumber       string             `json:"toNumber"`
-	Did            string             `json:"did"`
-	FlowID         *uuid.UUID         `json:"flowId"`
-	QueueID        *uuid.UUID         `json:"queueId"`
-	AgentIds       []uuid.UUID        `json:"agentIds"`
-	PrimaryAgentID *uuid.UUID         `json:"primaryAgentId"`
-	RingSec        int32              `json:"ringSec"`
-	BotSec         int32              `json:"botSec"`
-	QueueWaitSec   int32              `json:"queueWaitSec"`
-	TalkSec        int32              `json:"talkSec"`
-	BillSec        int32              `json:"billSec"`
-	TotalSec       int32              `json:"totalSec"`
-	Status         string             `json:"status"`
-	HangupCause    string             `json:"hangupCause"`
-	MissedReason   *string            `json:"missedReason"`
-	Disposition    string             `json:"disposition"`
-	IsContained    bool               `json:"isContained"`
-	HasRecording   bool               `json:"hasRecording"`
-	UserData       []byte             `json:"userData"`
-	Tech           []byte             `json:"tech"`
-	Legs           []byte             `json:"legs"`
-	UnbackedClaims []string           `json:"unbackedClaims"`
-	ToNumberE164   *string            `json:"toNumberE164"`
+	CallID             uuid.UUID          `json:"callId"`
+	StartedAt          pgtype.Timestamptz `json:"startedAt"`
+	AnsweredAt         pgtype.Timestamptz `json:"answeredAt"`
+	EndedAt            pgtype.Timestamptz `json:"endedAt"`
+	CallType           string             `json:"callType"`
+	Language           string             `json:"language"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Did                string             `json:"did"`
+	FlowID             *uuid.UUID         `json:"flowId"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	AgentIds           []uuid.UUID        `json:"agentIds"`
+	PrimaryAgentID     *uuid.UUID         `json:"primaryAgentId"`
+	RingSec            int32              `json:"ringSec"`
+	BotSec             int32              `json:"botSec"`
+	QueueWaitSec       int32              `json:"queueWaitSec"`
+	TalkSec            int32              `json:"talkSec"`
+	BillSec            int32              `json:"billSec"`
+	TotalSec           int32              `json:"totalSec"`
+	Status             string             `json:"status"`
+	HangupCause        string             `json:"hangupCause"`
+	MissedReason       *string            `json:"missedReason"`
+	Disposition        string             `json:"disposition"`
+	IsContained        bool               `json:"isContained"`
+	HasRecording       bool               `json:"hasRecording"`
+	UserData           []byte             `json:"userData"`
+	Tech               []byte             `json:"tech"`
+	Legs               []byte             `json:"legs"`
+	UnbackedClaims     []string           `json:"unbackedClaims"`
+	ToNumberE164       *string            `json:"toNumberE164"`
+	IsRecordingStarted bool               `json:"isRecordingStarted"`
+	CallEndsByAt       pgtype.Timestamptz `json:"callEndsByAt"`
+}
+
+type InsertCDRRow struct {
+	HasRecording       bool `json:"hasRecording"`
+	IsRecordingStarted bool `json:"isRecordingStarted"`
 }
 
 // SPDX-License-Identifier: Apache-2.0
@@ -552,13 +648,17 @@ type InsertCDRParams struct {
 // is monotone, which is what keeps this safe as an upsert: a row can only ever
 // be replaced by one that reaches further, never flip back.
 //
-// :execrows rather than :exec, because the caller has to know whether the
-// ledger actually changed. A webhook delivery is queued off the back of this
-// (design 09 §2), and queueing one for a write that changed nothing would post
-// the customer a duplicate of a CDR they already hold. Zero rows is the
-// conflict clause declining; one is a real insert or a real replacement.
-func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertCDR,
+// :one rather than :exec, because the caller has to know whether the ledger
+// actually changed. A webhook delivery is queued off the back of this (design
+// 09 §2), and queueing one for a write that changed nothing would post the
+// customer a duplicate of a CDR they already hold. No row is the conflict
+// clause declining; one is a real insert or a real replacement, and it says
+// what the row now holds about its recording, which can be more than this
+// write knew.
+// A stored object counts whether or not the row was flagged: see
+// BookedRecordingCallIDs.
+func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (InsertCDRRow, error) {
+	row := q.db.QueryRow(ctx, insertCDR,
 		arg.CallID,
 		arg.StartedAt,
 		arg.AnsweredAt,
@@ -589,11 +689,12 @@ func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (int64, er
 		arg.Legs,
 		arg.UnbackedClaims,
 		arg.ToNumberE164,
+		arg.IsRecordingStarted,
+		arg.CallEndsByAt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i InsertCDRRow
+	err := row.Scan(&i.HasRecording, &i.IsRecordingStarted)
+	return i, err
 }
 
 const insertCallback = `-- name: InsertCallback :one
@@ -911,7 +1012,7 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 }
 
 const listCDRs = `-- name: ListCDRs :many
-SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164 FROM cdrs
+SELECT call_id, started_at, answered_at, ended_at, call_type, language, from_number, to_number, did, flow_id, queue_id, agent_ids, primary_agent_id, ring_sec, bot_sec, queue_wait_sec, talk_sec, total_sec, status, hangup_cause, missed_reason, disposition, is_contained, has_recording, user_data, tech, legs, bill_sec, unbacked_claims, campaign_id, to_number_e164, is_recording_started, call_ends_by_at FROM cdrs
 WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce($2::timestamptz,   'infinity'::timestamptz)
   AND ($3::uuid IS NULL OR queue_id = $3)
@@ -930,30 +1031,42 @@ WHERE started_at >= coalesce($1::timestamptz, '-infinity'::timestamptz)
        OR to_number LIKE '%' || $11 || '%')
   AND ($12::int IS NULL OR bill_sec >= $12)
   AND ($13::int IS NULL OR bill_sec <= $13)
-  AND ($14::uuid IS NULL
-       OR (started_at, call_id) < ($15::timestamptz, $14))
+  AND ($14::uuid[] IS NULL
+       OR primary_agent_id = ANY ($14::uuid[])
+       OR agent_ids && $14::uuid[]
+       OR queue_id = ANY ($15::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY ($15::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
+  AND ($16::uuid IS NULL
+       OR (started_at, call_id) < ($17::timestamptz, $16))
 ORDER BY started_at DESC, call_id DESC
-LIMIT $17 OFFSET $16
+LIMIT $19 OFFSET $18
 `
 
 type ListCDRsParams struct {
-	FromAt          pgtype.Timestamptz `json:"fromAt"`
-	ToAt            pgtype.Timestamptz `json:"toAt"`
-	QueueID         *uuid.UUID         `json:"queueId"`
-	CampaignID      *uuid.UUID         `json:"campaignId"`
-	LeadIntents     []string           `json:"leadIntents"`
-	AgentID         *uuid.UUID         `json:"agentId"`
-	Status          string             `json:"status"`
-	Did             string             `json:"did"`
-	FromNumber      string             `json:"fromNumber"`
-	ToNumber        string             `json:"toNumber"`
-	Number          string             `json:"number"`
-	BillSecMin      *int32             `json:"billSecMin"`
-	BillSecMax      *int32             `json:"billSecMax"`
-	BeforeCallID    *uuid.UUID         `json:"beforeCallId"`
-	BeforeStartedAt pgtype.Timestamptz `json:"beforeStartedAt"`
-	PageOffset      int32              `json:"pageOffset"`
-	PageLimit       int32              `json:"pageLimit"`
+	FromAt             pgtype.Timestamptz `json:"fromAt"`
+	ToAt               pgtype.Timestamptz `json:"toAt"`
+	QueueID            *uuid.UUID         `json:"queueId"`
+	CampaignID         *uuid.UUID         `json:"campaignId"`
+	LeadIntents        []string           `json:"leadIntents"`
+	AgentID            *uuid.UUID         `json:"agentId"`
+	Status             string             `json:"status"`
+	Did                string             `json:"did"`
+	FromNumber         string             `json:"fromNumber"`
+	ToNumber           string             `json:"toNumber"`
+	Number             string             `json:"number"`
+	BillSecMin         *int32             `json:"billSecMin"`
+	BillSecMax         *int32             `json:"billSecMax"`
+	SupervisedAgentIds []uuid.UUID        `json:"supervisedAgentIds"`
+	SupervisedQueueIds []uuid.UUID        `json:"supervisedQueueIds"`
+	BeforeCallID       *uuid.UUID         `json:"beforeCallId"`
+	BeforeStartedAt    pgtype.Timestamptz `json:"beforeStartedAt"`
+	PageOffset         int32              `json:"pageOffset"`
+	PageLimit          int32              `json:"pageLimit"`
 }
 
 // The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
@@ -971,6 +1084,13 @@ type ListCDRsParams struct {
 // call id breaks a tie of started_at, so the order is total and the two agree
 // row for row. CountCDRs carries the same filter, word for word up to the
 // cursor (TestTheCDRCountFiltersAsTheListDoes).
+//
+// supervised_agent_ids and supervised_queue_ids are what a supervisor covers
+// (events.Supervised). NULL is a reader who sees every call; an empty array is
+// a supervisor who covers nobody. A call is theirs when any agent on it or any
+// queue it entered is: cdrs.queue_id is only the first queue, queue_events has
+// them all. An AI call with no agent and no queue is every supervisor's
+// (events.Involved). GetSupervisedCDR asks the same of one call.
 func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, error) {
 	rows, err := q.db.Query(ctx, listCDRs,
 		arg.FromAt,
@@ -986,6 +1106,8 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 		arg.Number,
 		arg.BillSecMin,
 		arg.BillSecMax,
+		arg.SupervisedAgentIds,
+		arg.SupervisedQueueIds,
 		arg.BeforeCallID,
 		arg.BeforeStartedAt,
 		arg.PageOffset,
@@ -1030,6 +1152,8 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 			&i.UnbackedClaims,
 			&i.CampaignID,
 			&i.ToNumberE164,
+			&i.IsRecordingStarted,
+			&i.CallEndsByAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1447,6 +1571,24 @@ func (q *Queries) LockCallAttempt(ctx context.Context, arg LockCallAttemptParams
 	return err
 }
 
+const markCallEnded = `-- name: MarkCallEnded :exec
+UPDATE cdrs SET call_ends_by_at = $1::timestamptz
+WHERE call_id = $2 AND call_ends_by_at IS NOT NULL
+`
+
+type MarkCallEndedParams struct {
+	EndedAt pgtype.Timestamptz `json:"endedAt"`
+	CallID  uuid.UUID          `json:"callId"`
+}
+
+// The call of a row written while it was up has ended: the wait for its
+// recording counts from now on from the real end. A row that did not say the
+// call was up is left alone.
+func (q *Queries) MarkCallEnded(ctx context.Context, arg MarkCallEndedParams) error {
+	_, err := q.db.Exec(ctx, markCallEnded, arg.EndedAt, arg.CallID)
+	return err
+}
+
 const markCallbackAttempt = `-- name: MarkCallbackAttempt :one
 UPDATE callbacks
 SET last_attempt_call_id = $2, last_attempt_at = now(), last_attempt_status = NULL
@@ -1487,6 +1629,18 @@ UPDATE recordings SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL
 
 func (q *Queries) MarkRecordingDeleted(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markRecordingDeleted, id)
+	return err
+}
+
+const markRecordingStarted = `-- name: MarkRecordingStarted :exec
+UPDATE cdrs SET is_recording_started = true WHERE call_id = $1
+`
+
+// A recording that started after the call's row was written, or while it was
+// being written: a queue that records, after the bot handed the caller on. No
+// row yet is no work: the row's writer carries the fact.
+func (q *Queries) MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markRecordingStarted, callID)
 	return err
 }
 

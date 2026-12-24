@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 )
 
 // CatalogService is the configuration surface used by the API.
@@ -28,6 +29,7 @@ type CatalogService interface {
 	CreateQueue(ctx context.Context, q catalog.Queue, rangeLow, rangeHigh int) (catalog.Queue, error)
 	UpdateQueue(ctx context.Context, q catalog.Queue) (catalog.Queue, error)
 	DeleteQueue(ctx context.Context, id uuid.UUID) error
+	ReloadQueues(ctx context.Context) (catalog.QueueReload, error)
 
 	QueueAgents(ctx context.Context, queueID uuid.UUID) ([]catalog.QueueAgent, error)
 	StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, level, position int) error
@@ -112,7 +114,28 @@ func (s *Server) UpdateQueue(w http.ResponseWriter, r *http.Request, id uuid.UUI
 }
 
 func (s *Server) DeleteQueue(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
-	s.writeDeleted(w, r, s.catalog.DeleteQueue(r.Context(), id))
+	err := s.catalog.DeleteQueue(r.Context(), id)
+	if err == nil {
+		s.hub.EndSupervising(id, uuid.Nil)
+	}
+	s.writeDeleted(w, r, err)
+}
+
+// ReloadQueues brings the queues this instance's switch has loaded in line
+// with the database. A switch failure is told apart from a database one, and an
+// unconfirmed command is a failure too: nothing is reported as done, and the
+// caller calls again.
+func (s *Server) ReloadQueues(w http.ResponseWriter, r *http.Request) {
+	out, err := s.catalog.ReloadQueues(r.Context())
+	switch {
+	case errors.Is(err, esl.ErrDown):
+		writeError(w, http.StatusServiceUnavailable, CodeSwitchDown, "the switch is unreachable", nil)
+	case errors.Is(err, catalog.ErrSwitch):
+		slog.ErrorContext(r.Context(), "queues not reloaded", "error", err)
+		writeError(w, http.StatusInternalServerError, CodeInternal, "the switch did not reload the queues", nil)
+	default:
+		s.writeCatalog(w, r, out, err, http.StatusOK)
+	}
 }
 
 func (s *Server) ListQueueAgents(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
@@ -120,6 +143,9 @@ func (s *Server) ListQueueAgents(w http.ResponseWriter, r *http.Request, id uuid
 	s.writeList(w, r, items, err)
 }
 
+// StaffQueue puts an agent on a queue. Who supervises them changes with it, so
+// the event streams scoped by the staffing before it end and are opened again;
+// UnstaffQueue, DeleteQueue and DeleteAgent do the same.
 func (s *Server) StaffQueue(w http.ResponseWriter, r *http.Request, queueID uuid.UUID) {
 	var in struct {
 		AgentID  uuid.UUID `json:"agentId"`
@@ -135,11 +161,19 @@ func (s *Server) StaffQueue(w http.ResponseWriter, r *http.Request, queueID uuid
 	if in.Position == 0 {
 		in.Position = 1
 	}
-	s.writeDeleted(w, r, s.catalog.StaffQueue(r.Context(), queueID, in.AgentID, in.Level, in.Position))
+	err := s.catalog.StaffQueue(r.Context(), queueID, in.AgentID, in.Level, in.Position)
+	if err == nil {
+		s.hub.EndSupervising(queueID, in.AgentID)
+	}
+	s.writeDeleted(w, r, err)
 }
 
 func (s *Server) UnstaffQueue(w http.ResponseWriter, r *http.Request, queueID, agentID uuid.UUID) {
-	s.writeDeleted(w, r, s.catalog.UnstaffQueue(r.Context(), queueID, agentID))
+	err := s.catalog.UnstaffQueue(r.Context(), queueID, agentID)
+	if err == nil {
+		s.hub.EndSupervising(queueID, agentID)
+	}
+	s.writeDeleted(w, r, err)
 }
 
 //

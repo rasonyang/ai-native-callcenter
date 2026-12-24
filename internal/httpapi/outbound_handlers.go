@@ -196,7 +196,11 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 			return
 		}
 		agentID := ac.AgentID
-		presence := s.agents.Presence(agentID)
+		presence, err := s.agents.Presence(r.Context(), agentID)
+		if err != nil {
+			writePresenceUnread(w, r, err)
+			return
+		}
 		if presence.ExtensionNumber == "" {
 			writeError(w, http.StatusConflict, CodeConflict, "sign in to a phone first", nil)
 			return
@@ -208,27 +212,53 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 
 	default:
 		extension = *req.ExtensionNumber
-		// An agent naming a phone may only name their own. Somebody who may
-		// see the whole floor's calls is naming a phone on purpose and is
-		// taken at their word; that is the same line calls:read:all draws
-		// everywhere else, and it is the capability rather than the rank that
-		// draws it now.
-		if ac.IsAgent() && !ac.Has(api.ScopeCallsReadAll) {
+		// An agent naming a phone may only name their own, and a supervisor
+		// their own or one where an agent they supervise is signed in.
+		// Somebody who may see the whole floor's calls is naming a phone on
+		// purpose and is taken at their word; that is the same line
+		// calls:read:all draws everywhere else, and it is the capability
+		// rather than the rank that draws it now.
+		set, ok := s.supervisedLive(w, r, ac)
+		if !ok {
+			return
+		}
+		if set != nil {
+			isOwn := false
+			if ac.IsAgent() {
+				own, err := s.monitoringPhoneOf(r.Context(), ac.AgentID)
+				if err != nil {
+					writePresenceUnread(w, r, err)
+					return
+				}
+				isOwn = own == extension
+			}
+			agentID, isStaffed := s.agents.AgentAtExtension(r.Context(), extension)
+			if !isOwn && !(isStaffed && set.CoversAgent(agentID)) {
+				writeError(w, http.StatusForbidden, CodeForbidden,
+					"dial from your own phone, or from one where an agent you supervise is signed in", nil)
+				return
+			}
+		} else if ac.IsAgent() && !ac.Has(api.ScopeCallsReadAll) {
+			presence, err := s.agents.Presence(r.Context(), ac.AgentID)
+			if err != nil {
+				writePresenceUnread(w, r, err)
+				return
+			}
 			// Rejected rather than quietly redirected: a cockpit that sent
 			// the wrong extension has a bug, and dialling from the right one
 			// anyway would hide it.
-			if s.agents.Presence(ac.AgentID).ExtensionNumber != extension {
+			if presence.ExtensionNumber != extension {
 				writeError(w, http.StatusForbidden, CodeForbidden,
 					"an agent dials from their own phone", nil)
 				return
 			}
 		}
-		if !s.isPhoneReachable(w, extension) {
+		if !s.isPhoneReachable(w, r, extension) {
 			return
 		}
 		// Somebody may still be signed in at the named phone; if they are,
 		// their queues need telling just the same.
-		if agentID, ok := s.agents.AgentAtExtension(extension); ok {
+		if agentID, ok := s.agents.AgentAtExtension(r.Context(), extension); ok {
 			callcenterName = s.agents.CallcenterNameFor(r.Context(), agentID)
 		}
 	}
@@ -332,9 +362,12 @@ func (s *Server) keepCallback(r *http.Request, callbackID *uuid.UUID, callID, us
 // than as unregistered: the two are different mistakes — a typo in an
 // integration versus a phone that is switched off — and an operator reading
 // the error has to be able to tell them apart.
-func (s *Server) isPhoneReachable(w http.ResponseWriter, extension string) bool {
-	isRegistered, isInService, isKnown := s.agents.DeviceAtExtension(extension)
+func (s *Server) isPhoneReachable(w http.ResponseWriter, r *http.Request, extension string) bool {
+	isRegistered, isInService, isKnown, err := s.agents.DeviceAtExtension(r.Context(), extension)
 	switch {
+	case err != nil:
+		writePresenceUnread(w, r, err)
+		return false
 	case !isKnown:
 		writeError(w, http.StatusConflict, CodeConflict, "no such phone", nil)
 		return false

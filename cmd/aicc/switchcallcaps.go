@@ -43,3 +43,8 @@ func (c *switchCallCaps) onConnect(ctx context.Context) {
 	}
 	c.log.InfoContext(ctx, "the switch ends calls at the deployment's maximum call durations", attrs...)
 }
+
+// longest is the longest the switch lets a call stay up once a bot has left it:
+// the larger of the two maximums, since the bot's kill stays on a caller who
+// reached no queue.
+func (c *switchCallCaps) longest() time.Duration { return max(c.botKillAfter, c.agentCap) }

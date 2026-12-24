@@ -38,9 +38,13 @@ type deskedSupervisor struct {
 	bound string
 }
 
-func (deskedSupervisor) Presence(uuid.UUID) agents.Presence { return agents.Presence{} }
+func (deskedSupervisor) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
 
-func (d deskedSupervisor) BoundExtensionFor(context.Context, uuid.UUID) string { return d.bound }
+func (d deskedSupervisor) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.bound, nil
+}
 
 // oneAgentDirectory is an account with a fixed agent identity, so a test can
 // ask what happens when a supervisor names themselves.
@@ -51,6 +55,10 @@ func (d oneAgentDirectory) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, 
 }
 
 func (oneAgentDirectory) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
+func (oneAgentDirectory) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
 
@@ -67,7 +75,7 @@ func monitorAs(t *testing.T, srv *Server, callID uuid.UUID, body string) *httpte
 		}
 	}
 	r = r.WithContext(contextWithIdentity(r.Context(), auth.Identity{
-		UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleSupervisor,
+		UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAdmin,
 	}, agentID...))
 	w := httptest.NewRecorder()
 	srv.MonitorCall(w, r, callID)

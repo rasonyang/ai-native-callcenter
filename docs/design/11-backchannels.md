@@ -184,7 +184,20 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    (#612, design 02 section 6): words that began before the opening's final
    clause, dated as the acknowledgement's cut is below (`cutInFinalClause`,
    #598), refuse it whatever their verdict, on every engine, and the opening
-   is said again under the same once-per-call budget. On a flow that declares
+   is said again under the same once-per-call budget. Not while the opening or
+   a replay is still on its way to the caller (`Session.isOpeningOnItsWay`),
+   as after a word the barge-in guard ignored: the replay would cut it, so
+   none is asked for, nothing of the budget is spent and the refusal promises
+   none (#1024). Nor once the opening has been heard to its final clause, so a
+   later response on the same words does not have it said twice. The refusal
+   does not mute the turn that made the call, so anything it said plays after
+   the opening, as under the offer rule. Once a later response has started and
+   the rest of the opening, or of a replay, is still queued behind it, the
+   caller's speech and a cut are dated against that rest, and a flush that takes
+   any of it is a cut of the opening: owed, judged on its words and said again
+   as here, or heard if it fell in the final clause (#1024, design 02 section
+   6). On openai a greeting over that rest is taken as words and flushes it,
+   and nothing says it again for the cut (#1038). On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished
@@ -250,6 +263,10 @@ happened, so the damage is limited afterwards.
   created is taken for that reply. The replay's own turn is recognised as
   opening, so a greeting that cuts the replay is refused a moving tool but gets
   no third telling.
+- The once above is the budget for a cut. The replay of an opening that played
+  nothing, or was dropped as tool talk, stands in for a turn nobody heard and
+  spends none of it (design 02 section 6, #798, #1016): a greeting that cuts
+  such a replay gets the opening said again.
 - No replay when the flow has left the entry phase, when an ending is armed or
   under way, or when the words were words (an acknowledgement, and words no
   transcript makes known, are replayed too: #610, below). An opening cut before
@@ -281,8 +298,8 @@ a greeting is (`cutVerdictWordsUnknown`):
   and the opening is said again through `Session.SayOpeningAgain` under its
   rules. A blank final asks for it as a greeting's final does; a wait that runs
   out asks for it once the refusal is answered.
-- Only while the opening can still be said again: not yet said again this call,
-  the flow in its entry phase, no ending armed or under way. Otherwise the tool
+- Only while the opening can still be said again: not yet said again for a cut
+  this call, the flow in its entry phase, no ending armed or under way. Otherwise the tool
   runs as it always did. Once the opening has been said again, or while an
   ending is armed, the session judges the cut as before (a blank final is
   `content`, a wait that runs out settles nothing), as on any other turn; the
@@ -312,7 +329,8 @@ opening once more, as a greeting does:
   calls a tool, the reply muted as for a greeting. The acknowledgement leaves
   the opening owed until then (`noteCutVerdict`).
 - Except in the final clause: a cut of the opening line's own turn, made
-  after it finished generating, that falls in its final clause by the estimate
+  after it finished generating, or of its rest queued behind a later turn
+  (#1024), that falls in its final clause by the estimate
   #465 makes for an armed closing line (`cutInFinalClause`: the clause's share
   of the text, plus `finalSentenceSlack`, on the rendered opening) is heard as
   the end of it. Nothing is said again, the tool is refused as an
@@ -329,7 +347,9 @@ opening once more, as a greeting does:
   cut. The closing line keeps its final sentence (#465).
   An opening with no separator is one clause, so an acknowledgement anywhere
   in it owes the replay; a cut of an opening still being generated, or of
-  another turn while it is owed, is never dated. The exception is for
+  another turn while it is owed, is never dated; once the opening has been
+  heard to its final clause, such a cut of another turn owes no replay for an
+  acknowledgement and marks no words as unheard (#1024). The exception is for
   acknowledgements only: a greeting or words not known over the final clause
   are replayed as above.
 - Once the opening has been said again, or while an ending is armed, an
@@ -466,7 +486,7 @@ So the call keeps a second, separate state, `isOpeningHeard`
   the end of its generation, and once no more than those are left on the leg
   it has played (`settleOpeningTail`; a flush that takes only those frames
   finds it heard, one that takes any of the opening's own ends the tail
-  unheard).
+  unheard, unless it is a cut for speech that fell in the final clause).
 - Only from a turn whose own words are the opening's. The session takes the
   call's first turn for the opening and the first spoken-line turn after a
   replay is asked for as the replay, and neither is sure to say it: on a
@@ -510,7 +530,7 @@ nothing is asked for (a turn taken for it that made a bare tool call or said
 other words is not on its way, so a refused request or one such a turn took
 leaves the second replay and the closing text to come); otherwise the opening is said again on the
 once-per-call budget of this section, or a second time when that is spent
-(two per call in all, counting every path's replay); after that, or once the
+(two per call in all, counting the replay of every cut; one for an opening nobody heard is extra, #1016); after that, or once the
 call has left its entry phase, the model is told to stop calling the tool and
 close the call politely, and the call ends by the flow's ordinary endings
 with no lead. Every other path keeps the budget of one. A flow without the

@@ -5,7 +5,6 @@ package httpapi
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -55,6 +54,9 @@ func openHTTPStreamAfter(t *testing.T, baseURL string, c call, lastEventID strin
 	}
 	if c.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearer)
+	}
+	if c.actAs != "" {
+		req.Header.Set("X-AICC-Agent-ID", c.actAs)
 	}
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
@@ -434,22 +436,75 @@ func TestPasswordResetFromAnotherProcessEndsTheStreamOnTheHeartbeat(t *testing.T
 	}
 }
 
-func TestSessionExpiryEndsItsStream(t *testing.T) {
-	f, hub := fixtureWithHub(t)
-	ctx := context.Background()
-	// Make only this sign-in's session short-lived, then open the stream
-	// before it expires.
-	hash := sha256.Sum256([]byte(f.agent.cookie))
-	if _, err := f.st.Pool.Exec(ctx,
-		`UPDATE sessions SET expires_at = now() + interval '1 second' WHERE token_hash = $1`,
-		hash[:]); err != nil {
-		t.Fatalf("shorten session: %v", err)
+// movedClock is a hub clock that starts at the real time, which the session's
+// expiry is measured in, and moves only when the test moves it.
+type movedClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*movedTimer
+}
+
+type movedTimer struct {
+	clock *movedClock
+	at    time.Time
+	f     func() // nil once fired or stopped
+}
+
+func (c *movedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *movedClock) AfterFunc(d time.Duration, f func()) events.Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := &movedTimer{clock: c, at: c.now.Add(d), f: f}
+	c.timers = append(c.timers, timer)
+	return timer
+}
+
+// advance moves the clock and runs what came due, outside the clock's lock:
+// the callbacks take the hub's, under which the hub calls the clock.
+func (c *movedClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var due []func()
+	for _, timer := range c.timers {
+		if timer.f != nil && !timer.at.After(c.now) {
+			due = append(due, timer.f)
+			timer.f = nil
+		}
 	}
+	c.mu.Unlock()
+	for _, f := range due {
+		f()
+	}
+}
+
+func (t *movedTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	pending := t.f != nil
+	t.f = nil
+	return pending
+}
+
+func TestSessionExpiryEndsItsStream(t *testing.T) {
+	clock := &movedClock{now: time.Now()}
+	var hub *events.Hub
+	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
+		hub = events.NewHubWithClock(events.NewSequence(dbSeq{st}, "events"), clock)
+		d.Hub = hub
+	})
 	stream := openHTTPStream(t, f.server.URL, call{cookie: f.agent.cookie})
 	waitForSubscribers(t, hub, 1)
 
 	publishBroadcast(hub, events.TypeSystemLink)
 	stream.waitLine(t, "SYSTEM_LINK")
+	// Past the session's expiry. Only the hub's clock moves, so the stream can
+	// end only through the timer Subscribe armed.
+	clock.advance(2 * f.srv.cfg.SessionTTL)
 	stream.waitClosed(t)
 	waitForSubscribers(t, hub, 0)
 }

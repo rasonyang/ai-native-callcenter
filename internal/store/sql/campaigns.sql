@@ -11,8 +11,14 @@ INSERT INTO campaigns (id, name, did_id, status, time_zone, calling_window,
 VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10)
 RETURNING id;
 
+-- Every column of the campaign a reader needs, without owner_instance_id: the
+-- owner is the dialer's alone, and the listing stays readable on a schema
+-- that predates the owner column (#982).
 -- name: GetCampaign :one
-SELECT sqlc.embed(c), d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window,
+       c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy,
+       c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at,
+       d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.id = $1;
@@ -56,7 +62,8 @@ DELETE FROM campaigns WHERE id = $1 AND status = 'DRAFT';
 
 -- name: StartCampaign :execrows
 UPDATE campaigns
-SET status = 'RUNNING', started_at = now(), updated_at = now()
+SET status = 'RUNNING', started_at = now(),
+    owner_instance_id = sqlc.narg('owner_instance_id')::text, updated_at = now()
 WHERE id = $1 AND status = 'DRAFT';
 
 -- Contacts imported before the campaign started waited with no due time; from
@@ -73,7 +80,8 @@ WHERE id = $1 AND status = 'RUNNING';
 
 -- name: ResumeCampaign :execrows
 UPDATE campaigns
-SET status = 'RUNNING', pause_reason = NULL, updated_at = now()
+SET status = 'RUNNING', pause_reason = NULL,
+    owner_instance_id = sqlc.narg('owner_instance_id')::text, updated_at = now()
 WHERE id = $1 AND status = 'PAUSED';
 
 -- name: CancelCampaign :execrows

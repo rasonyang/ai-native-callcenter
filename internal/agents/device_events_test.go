@@ -153,7 +153,7 @@ func TestASignedOutAgentHearsAboutTheirOwnPhoneAndNobodyElseDoes(t *testing.T) {
 	if len(f.store.presence) != 0 {
 		t.Errorf("presence was written: %v", f.store.presence)
 	}
-	if !f.svc.Presence(f.a).IsLoggedOut() {
+	if !presenceOf(t, f.svc, f.a).IsLoggedOut() {
 		t.Error("the agent's presence moved")
 	}
 }
@@ -172,7 +172,7 @@ func TestAnExtensionBoundToNobodyReachesNoAgentAndKeepsNoBaseline(t *testing.T) 
 		t.Errorf("baseline kept for an unbound extension: %v", f.svc.announced)
 	}
 	// The device table still learns it: a click-to-dial reads it.
-	if reg, _, known := f.svc.DeviceAtExtension("1004"); !reg || !known {
+	if reg, _, known := deviceAt(t, f.svc, "1004"); !reg || !known {
 		t.Error("the device table did not learn the phone")
 	}
 }
@@ -231,9 +231,9 @@ func TestTheReconnectSweepAnnouncesOnlyWhatChanged(t *testing.T) {
 
 	// While the link was down 1001 went away and 1002 stayed; 1003 appeared.
 	sweep := map[string]DeviceSignal{"1001": SignalUnregistered, "1002": SignalReachable, "1003": SignalReachable}
-	f.svc.NoteDevice("1001", false, false)
-	f.svc.NoteDevice("1002", true, true)
-	f.svc.NoteDevice("1003", true, true)
+	noteDevice(t, f.svc, "1001", false, false)
+	noteDevice(t, f.svc, "1002", true, true)
+	noteDevice(t, f.svc, "1003", true, true)
 	for _, ext := range []string{"1001", "1002", "1003"} {
 		f.svc.ObserveDevice(ctx, ext, sweep[ext])
 	}
@@ -285,7 +285,7 @@ func TestLoggingOutOfARegisteredPhoneStillTellsTheTruthAndKeepsTelling(t *testin
 	if len(f.sw.commands) != commands {
 		t.Errorf("the signed-out path told the switch: %v", f.sw.commands[commands:])
 	}
-	if !f.svc.Presence(f.a).IsLoggedOut() {
+	if !presenceOf(t, f.svc, f.a).IsLoggedOut() {
 		t.Error("presence moved")
 	}
 }
@@ -335,11 +335,11 @@ func TestDeduplicationLeavesTheSignedInAgentsRoutingAlone(t *testing.T) {
 	// The stream was told "unregistered" already, through a quiet table
 	// write and an earlier announcement; the agent is READY regardless.
 	f.svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-	if st := f.svc.Presence(f.a); st.CurrentState() != StateNotReady || st.Reason != ReasonDeviceLost {
+	if st := presenceOf(t, f.svc, f.a); st.CurrentState() != StateNotReady || st.Reason != ReasonDeviceLost {
 		t.Fatalf("presence = %s/%s, want NOT_READY/DEVICE_LOST", st.CurrentState(), st.Reason)
 	}
 	f.svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if st := f.svc.Presence(f.a); st.CurrentState() != StateReady {
+	if st := presenceOf(t, f.svc, f.a); st.CurrentState() != StateReady {
 		t.Fatalf("presence = %s, want READY after the phone returned", st.CurrentState())
 	}
 	// A duplicate REGISTERED publishes nothing and changes nothing.
@@ -408,7 +408,7 @@ func TestASignedInAgentCannotBeRebound(t *testing.T) {
 		if got := f.store.profiles[f.a]; got.ExtensionNumber != "1001" || got.ExtensionID == nil || *got.ExtensionID != *prof.ExtensionID {
 			t.Errorf("%s: binding changed to %q", name, got.ExtensionNumber)
 		}
-		if got := f.svc.Presence(f.a); got.ExtensionNumber != "1001" || got.IsLoggedOut() {
+		if got := presenceOf(t, f.svc, f.a); got.ExtensionNumber != "1001" || got.IsLoggedOut() {
 			t.Errorf("%s: presence changed: %+v", name, got)
 		}
 	}
@@ -451,8 +451,8 @@ func TestRestoreSignsOutAPresenceAtAnExtensionThatIsNotTheBoundOne(t *testing.T)
 	if err := f.svc.Restore(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !f.svc.Presence(f.a).IsLoggedOut() {
-		t.Errorf("a stayed %s at a phone that is not theirs", f.svc.Presence(f.a).CurrentState())
+	if !presenceOf(t, f.svc, f.a).IsLoggedOut() {
+		t.Errorf("a stayed %s at a phone that is not theirs", presenceOf(t, f.svc, f.a).CurrentState())
 	}
 	if got := f.store.presence[f.a]; !got.IsLoggedOut() || got.ExtensionNumber != "" {
 		t.Errorf("persisted presence = %+v, want LOGGED_OUT without an extension", got)
@@ -460,7 +460,7 @@ func TestRestoreSignsOutAPresenceAtAnExtensionThatIsNotTheBoundOne(t *testing.T)
 	if !f.sw.seen("status agent-a Logged Out") {
 		t.Errorf("the switch was not told a is logged out: %v", f.sw.commands)
 	}
-	if st := f.svc.Presence(f.b); st.CurrentState() != StateReady || st.ExtensionNumber != "1002" {
+	if st := presenceOf(t, f.svc, f.b); st.CurrentState() != StateReady || st.ExtensionNumber != "1002" {
 		t.Errorf("b = %+v, want READY at 1002", st)
 	}
 	if n := len(f.pub.all()); n != 0 {
@@ -531,11 +531,11 @@ func TestEveryPublishedPayloadAgreesWithThePhoneAndGoesToItsOwnAgent(t *testing.
 				if s.ev.Type != deviceType(signal) {
 					t.Fatalf("step %d: %s, want %s", step, s.ev.Type, deviceType(signal))
 				}
-				reg, _ := signal.state()
+				reg := signal.state().IsRegistered
 				checkDevicePayload(t, s.ev, reg, bound)
 				continue
 			}
-			reg, _, _ := f.svc.DeviceAtExtension(bound)
+			reg, _, _ := deviceAt(t, f.svc, bound)
 			checkDevicePayload(t, s.ev, reg, bound)
 		}
 	}

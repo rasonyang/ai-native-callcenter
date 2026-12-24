@@ -4,6 +4,8 @@ package telephony
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,6 +246,12 @@ func TestCommandStrings(t *testing.T) {
 			name: "queue reload names the queue the switch knows",
 			act:  func(a *Adapter) error { return a.ReloadQueue("support-en") },
 			want: "callcenter_config queue reload support-en",
+		},
+		{
+			// The switch's own spelling, domain and all: it holds what it was told.
+			name: "queue unload names the queue as the switch holds it",
+			act:  func(a *Adapter) error { return a.UnloadQueue("support-en@192.0.2.10") },
+			want: "callcenter_config queue unload support-en@192.0.2.10",
 		},
 	}
 
@@ -556,4 +564,157 @@ func TestSpoolCommandsAndReplies(t *testing.T) {
 			t.Errorf("token %q, %v", tok, err)
 		}
 	})
+}
+
+func TestLoadedQueues(t *testing.T) {
+	t.Parallel()
+	const header = "name|strategy|moh_sound|time_base_score\n"
+
+	a, c := newTestAdapter()
+	c.reply = header +
+		"support-en|longest-idle-agent|$${hold_music}|queue\n" +
+		"sales_de@192.0.2.10|ring-all|$${hold_music}|queue\n" +
+		"+OK\n"
+	got, err := a.LoadedQueues()
+	if err != nil {
+		t.Fatalf("LoadedQueues() error = %v", err)
+	}
+	if want := []string{"support-en", "sales_de@192.0.2.10"}; !slices.Equal(got, want) {
+		t.Errorf("LoadedQueues() = %q, want %q", got, want)
+	}
+	if c.last() != "callcenter_config queue list" {
+		t.Errorf("command = %q", c.last())
+	}
+
+	// A listing that could not be read is not an empty one.
+	c.reply = "-ERR Invalid!\n"
+	if got, err := a.LoadedQueues(); err == nil {
+		t.Errorf("a refused listing read as %q", got)
+	}
+	c.err = errors.New("link lost")
+	if _, err := a.LoadedQueues(); !errors.Is(err, c.err) {
+		t.Errorf("error = %v, want the link's", err)
+	}
+}
+
+func TestHasWaitingCallers(t *testing.T) {
+	t.Parallel()
+	const header = "queue|instance_id|uuid|session_uuid|cid_number|cid_name|system_epoch|joined_epoch|" +
+		"rejoined_epoch|bridge_epoch|abandoned_epoch|base_score|skill_score|serving_agent|serving_system|state|score\n"
+	named := func(queue, name, state string) string {
+		return queue + "|sw1|member|chan|1001|" + name + "|1797900000|1797900000|0|0|0|0|0|||" + state + "|1\n"
+	}
+	row := func(state string) string { return named("support-en", "Caller", state) }
+	for _, tt := range []struct {
+		rows string
+		want bool
+	}{
+		{"", false},
+		{row("Waiting"), true},
+		// Being rung for an agent is still waiting.
+		{row("Trying"), true},
+		{row("Answered") + row("Abandoned"), false},
+		{row("Abandoned") + row("Waiting"), true},
+		// The switch prints a caller's name as it is, separator and all.
+		{named("support-en", "ACME | Sales", "Waiting"), true},
+		{named("support-en", "a|b|c", "Abandoned"), false},
+		// A queue's rows start the way the header does.
+		{named("queue", "Caller", "Waiting"), true},
+		// The switch empties the channel of a caller who gave up.
+		{"support-en|sw1|member||1001|Caller|1797900000|1797900000|0|0|1797900045|0|0|||Abandoned|4\n", false},
+	} {
+		a, c := newTestAdapter()
+		c.reply = header + tt.rows + "+OK\n"
+		got, err := a.HasWaitingCallers("support-en")
+		if err != nil || got != tt.want {
+			t.Errorf("HasWaitingCallers over %q = %v, %v, want %v", tt.rows, got, err, tt.want)
+		}
+	}
+}
+
+// A row that cannot be read may be a waiting caller, so it is never "nobody".
+func TestHasWaitingCallersRefusesAListingItCannotRead(t *testing.T) {
+	t.Parallel()
+	for name, reply := range map[string]string{
+		"a row broken by a line end": "support-en|sw1|member|chan|1001|Call\ner|1797900000|1797900000" +
+			"|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"waiting with no join time": "support-en|sw1|member|chan|1001|Caller|0|0|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"waiting with no channel": "support-en|sw1|member||1001|Caller|1797900000|1797900000" +
+			"|0|0|0|0|0|||Waiting|1\n+OK\n",
+		"the switch says no": "-ERR Invalid!\n",
+	} {
+		a, c := newTestAdapter()
+		c.reply = reply
+
+		isWaiting, err := a.HasWaitingCallers("support-en")
+		if err == nil {
+			t.Errorf("%s: HasWaitingCallers() = %v, nil, want an error", name, isWaiting)
+		}
+	}
+}
+
+// The listing as mod_callcenter prints it. The columns are read by their
+// header's names, and an agent's status is not their state.
+func TestTheAgentListingSaysWhoIsWaiting(t *testing.T) {
+	t.Parallel()
+	a, c := newTestAdapter()
+	c.reply = "name|instance_id|uuid|type|contact|status|state|max_no_answer\n" +
+		"waiting|single_box||callback|user/1001@aicc.test|Available|Waiting|3\n" +
+		"onbreak|single_box||callback|user/1002@aicc.test|On Break|Waiting|3\n" +
+		"talking|single_box|leg-1|callback|user/1003@aicc.test|Available|In a queue call|3\n" +
+		"+OK\n"
+
+	agents, err := a.CallcenterAgentStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]CallcenterAgent{
+		"waiting": {State: "Waiting"},
+		"onbreak": {State: "Waiting"},
+		"talking": {State: "In a queue call", UUID: "leg-1"},
+	}
+	if !maps.Equal(agents, want) {
+		t.Errorf("agents = %v, want %v", agents, want)
+	}
+	if c.last() != "callcenter_config agent list" {
+		t.Errorf("sent %q", c.last())
+	}
+
+	c.reply = "-ERR no"
+	if _, err := a.CallcenterAgentStates(); err == nil {
+		t.Error("a refused listing was read as nobody waiting")
+	}
+}
+
+// The two state writes, literally: the conditional one that puts a talking
+// agent back, and the unconditional one that undoes it.
+func TestTheQueueCallStateWrites(t *testing.T) {
+	t.Parallel()
+	a, c := newTestAdapter()
+
+	isPut, err := a.ResumeCallcenterQueueCall("agent-1")
+	if !isPut || err != nil {
+		t.Errorf("a write that took effect = %v, %v", isPut, err)
+	}
+	if want := "callcenter_config agent set state_if_waiting agent-1 'In a queue call'"; c.last() != want {
+		t.Errorf("sent %q, want %q", c.last(), want)
+	}
+
+	// The row was not Waiting, or the agent is not Available.
+	c.reply = "-ERR Agent not found!\n"
+	if isPut, err := a.ResumeCallcenterQueueCall("agent-1"); isPut || err != nil {
+		t.Errorf("a write that changed nothing = %v, %v; want false and no error", isPut, err)
+	}
+	c.reply = "-ERR Invalid Agent State!\n"
+	if isPut, err := a.ResumeCallcenterQueueCall("agent-1"); isPut || err == nil {
+		t.Errorf("a refused write = %v, %v; want false and an error", isPut, err)
+	}
+
+	c.reply = ""
+	if err := a.SetCallcenterAgentWaiting("agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "callcenter_config agent set state agent-1 Waiting"; c.last() != want {
+		t.Errorf("sent %q, want %q", c.last(), want)
+	}
 }

@@ -123,8 +123,9 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 // It used to be written by screen — "a supervisor or an administrator can see
 // any of them" — which is a sentence about who sits where, not about what a
 // credential may do, and it had no answer at all for a system holding a key.
-// The rule is a capability now: history:read:all reads any conversation, and
-// without it a subject reads a call their own agent identity was on, live or
+// The rule is a capability now: history:read:all reads any conversation,
+// history:read:queue one the subject supervises, and without either a subject
+// reads a call their own agent identity was on, live or
 // finished, by the same ownership rule /cdrs/mine and the recording download
 // use. A call id in the path is never authority on its own.
 func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
@@ -134,6 +135,14 @@ func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callI
 	}
 	if ac.Has(api.ScopeHistoryReadAll) {
 		return true
+	}
+	set, ok := s.supervisedHistory(w, r, ac)
+	if !ok {
+		return false
+	}
+	if set != nil {
+		_, _, ok := s.supervisedCall(w, r, *set, callID, CodeNotCallParty, "you are not on this call")
+		return ok
 	}
 	agentID, ok := requireAgent(w, r)
 	if !ok {

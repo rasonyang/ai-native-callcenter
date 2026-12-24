@@ -41,6 +41,9 @@ type Switch interface {
 	// ChannelExists asks the switch whether a channel is up: how a command it
 	// did not confirm is settled (telephony.EndLeg, bridge.go).
 	ChannelExists(channelID string) (bool, error)
+	// AreBridged asks the switch whether two channels currently exist and
+	// mutually point to each other as bridge peers (adopt.go).
+	AreBridged(channelID, peerChannelID string) (bool, error)
 	// StartCallRecording starts the call's stereo recording on an answered
 	// channel, filed under key (recording.Key).
 	StartCallRecording(channelID, key string) error
@@ -204,15 +207,25 @@ type Service struct {
 	mu      sync.Mutex
 	pending map[string]*pendingLeg // by channel id
 	// ready is the admission gate (adopt.go): nil is open. isReady records
-	// that it was opened. answered and reaped are short memories that keep a
-	// recovery pass from deciding twice about one channel.
+	// that it was opened. answered (until the leg hangs up) and reaped (for
+	// recentFor) keep a recovery pass from deciding twice about one channel.
 	ready   chan struct{}
 	isReady bool
 	// readyWait overrides reconcileWait; tests shorten it.
 	readyWait time.Duration
 	answered  map[string]time.Time
 	reaped    map[string]time.Time
-	now       func() time.Time // the clock; replaced in tests
+	// heldBots tracks the bot calls without a session that recovery is to end
+	// (adopt.go), keyed by customer channel id; guarded by mu.
+	heldBots map[string]*heldBotCall
+	// unread holds the channels the cold pass listed and could not read, until
+	// a later pass sees their calls whole or finds them gone (adopt.go);
+	// guarded by mu.
+	unread map[string]bool
+	// lineChecks holds the channels the switch is to be asked about again, for
+	// their outbound line (lines.go); guarded by mu.
+	lineChecks map[string]bool
+	now        func() time.Time // the clock; replaced in tests
 	// onAnswered, when set, hears every answered AI outbound leg.
 	onAnswered func(callID uuid.UUID)
 	// callStart says when the registry's call began, the instant the
@@ -1547,6 +1560,7 @@ func (s *Service) HandleSwitchEvent(ev telephony.SwitchEvent) {
 		s.lines.Unobserve(ev.ChannelID)
 		s.mu.Lock()
 		delete(s.pending, ev.ChannelID)
+		delete(s.answered, ev.ChannelID)
 		h := s.holds[ev.ChannelID]
 		delete(s.holds, ev.ChannelID)
 		s.mu.Unlock()

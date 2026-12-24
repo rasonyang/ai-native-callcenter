@@ -205,8 +205,10 @@ The installer ends by running `aicc doctor` inside the application container.
 Run it again at any time:
 
 ```sh
-cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # Linux
-cd ~/.aicc && docker compose exec aicc aicc doctor --host-addrs <ip>           # macOS
+# Linux
+cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>
+# macOS
+cd ~/.aicc && docker compose exec aicc aicc doctor --host-addrs <ip>
 ```
 
 `--host-addrs` is the host's address (comma-separated if several; an entry may
@@ -407,7 +409,7 @@ The fallback: the same stack from a git checkout, without the installer.
 **1. Get the stack and copy the example config.**
 
 ```sh
-git clone --depth 1 --branch v0.9.9 https://github.com/rasonyang/ai-native-callcenter
+git clone --depth 1 --branch v0.9.11 https://github.com/rasonyang/ai-native-callcenter
 cd ai-native-callcenter/deploy
 cp .env.example .env
 ```
@@ -445,8 +447,8 @@ first start builds the application from this checkout (a few minutes; later
 starts take seconds). To skip the build, uncomment these two lines in `.env`:
 
 ```ini
-AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.9
-AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.9
+AICC_IMAGE=rasonyang/ai-native-callcenter:v0.9.11
+AICC_FS_IMAGE=rasonyang/freeswitch-aicc:v0.9.11
 ```
 
 - The application image contains the executable with the SPA embedded;
@@ -592,8 +594,8 @@ is the password the seed gives the accounts and extensions it creates.
 | | |
 |---|---|
 | Accounts | `admin` (administrator), `supervisor` (supervisor), `wei` / `amy` / `ben` (agents). Password `AICC_SEED_PASSWORD` (`aicc@123`) |
-| Extensions | `amy` 1000, `wei` 1001, `ben` 1002, `supervisor` 1003 (in no queue: the phone to listen in, whisper and barge from). SIP password `AICC_SEED_PASSWORD` (`aicc@123`), readable through `GET /extensions/{id}/password`. A signed-in agent's browser phone gets its own credentials from the platform; the static password is for a hand-configured phone while nobody is signed in at that extension |
-| Queues | `support-en` on 7001 (`wei`, `amy`), `support-zh` on 7002 (`ben`) |
+| Extensions | `amy` 1000, `wei` 1001, `ben` 1002, `supervisor` 1003 (the phone to listen in, whisper and barge from). SIP password `AICC_SEED_PASSWORD` (`aicc@123`), readable through `GET /extensions/{id}/password`. A signed-in agent's browser phone gets its own credentials from the platform; the static password is for a hand-configured phone while nobody is signed in at that extension |
+| Queues | `support-en` on 7001 (`wei`, `amy`), `support-zh` on 7002 (`ben`). `supervisor` staffs both, because a supervisor sees the calls and agents of the queues they staff; no queue offers them a call until they sign in and go ready |
 | Customers | 18 numbers a SIP phone can register as: 13800000001–13800000009 and (212) 555-0101 – (212) 555-0109. Password `AICC_SEED_PASSWORD` (`aicc@123`), registrar `<FS_EXTERNAL_IP>:5060`, domain `<FS_EXTERNAL_IP>`. A number is unreachable until a phone registers as it |
 | History | Seven deterministic days of calls, queue events and presence, for the wallboard and reports |
 

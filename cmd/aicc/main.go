@@ -48,35 +48,13 @@ import (
 func main() {
 	// Subcommands come before the server so an operator can bootstrap the
 	// first administrator against an empty database.
-	if len(os.Args) > 1 {
-		var handler func([]string) error
-		switch os.Args[1] {
-		case "useradd":
-			handler = runUserAdd
-		case "apikey":
-			handler = runAPIKey
-		case "passwd":
-			handler = runPasswd
-		case "flowadd":
-			handler = runFlowAdd
-		case "flowsim":
-			handler = runFlowSim
-		case "transcribe-recordings":
-			handler = runTranscribeRecordings
-		case "doctor":
-			handler = runDoctor
-		case "skill":
-			handler = runSkill
-		case "version", "-version", "--version":
-			handler = runVersion
-		}
-		if handler != nil {
-			if err := handler(os.Args[2:]); err != nil {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				os.Exit(1)
-			}
-			return
-		}
+	isServer, err := dispatch(os.Args[1:], os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if !isServer {
+		return
 	}
 
 	if err := run(); err != nil {
@@ -143,6 +121,9 @@ func run() error {
 	// The ledger writes an outbound call's callee in canonical form (the daily
 	// dial cap counts ad-hoc calls by it), including the seed's.
 	st.DefaultCountryCode = cfg.DefaultCountryCode
+	// The owner this process writes on a campaign it starts or resumes, and
+	// whose campaigns it reads. Set before any store is built from st.
+	st.InstanceID = cfg.InstanceID
 
 	// The startup lock covers the schema check, migrations and the seed:
 	// another process starting at the same moment waits for this run and then
@@ -247,6 +228,7 @@ func run() error {
 	defer registry.Shutdown()
 
 	agentSvc := agents.NewService(st.Agents(), adapter, hub)
+	agentSvc.InstanceID = cfg.InstanceID
 	// The agent's phone credential. It needs the directory to know which
 	// extension is theirs and the switch to end a registration the previous
 	// session was holding, so it is built beside both.
@@ -260,6 +242,7 @@ func run() error {
 	}
 
 	coordinator := telephony.NewCoordinator(registry, adapter, agentSvc, hub)
+	coordinator.InstanceID = cfg.InstanceID
 	catalogSvc := catalog.NewService(st.Catalog(), adapter, st.Catalog())
 
 	// Live transcription of the human phase. The tap goes on the agent's own
@@ -447,6 +430,7 @@ func run() error {
 			OutboundHours:              cfg.OutboundHours,
 			DialForm:                   cfg.OutboundDialForm,
 			DefaultCountryCode:         cfg.DefaultCountryCode,
+			MaxCallDuration:            cfg.BotMaxCallDuration + telephony.MaxCallDurationGrace,
 			TrunkBreakerCount:          cfg.TrunkBreakerCount,
 			CarrierRefusalBreakerCount: cfg.CarrierRefusalBreakerCount,
 			ProviderBreakerCount:       cfg.ProviderBreakerCount,
@@ -470,12 +454,8 @@ func run() error {
 			// A placement the switch has not confirmed counts as live: the
 			// customer may be ringing, and the backstop waits for what the
 			// switch does rather than settling the attempt as UNKNOWN (#221).
-			IsLive: func(callID uuid.UUID) bool {
-				if _, err := registry.Snapshot(callID); err == nil {
-					return true
-				}
-				return outboundSvc.IsPlacing(callID)
-			},
+			// So does every call while a channel is still unread (#1036).
+			IsLive:     outboundSvc.MayBeLive,
 			Reconciled: outboundSvc.Reconciled(),
 			Log:        slog.Default(),
 			OnChange:   campaignReporter.Touch,
@@ -528,8 +508,9 @@ func run() error {
 		Spool:       spoolProbe,
 		CallCaps: newSwitchCallCaps(adapter.SetMaxCallDurations,
 			cfg.BotMaxCallDuration, cfg.AgentMaxCallDuration, slog.Default()),
+		InstanceID: newSwitchInstanceIDCheck(adapter.SwitchInstanceID, cfg.InstanceID, slog.Default()),
 		Reconcile: reconcileLive(coordinator, outboundSvc, hasBotSession,
-			link.IsUp, slog.Default(), reconcileBackoffMin),
+			link.IsUp, slog.Default(), reconcileBackoffMin, agentSvc.ClearEndedCalls),
 	}.connect()
 
 	// Business data a request attached to a call reaches the call itself here,
@@ -558,6 +539,7 @@ func run() error {
 
 	go link.Run(ctx)
 	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc)
+	coordinator.KeepQueueCalls(ctx)
 
 	// The AI voice leg: a SIP server the switch bridges bot calls to, and the
 	// orchestration that runs a conversation on each.
@@ -590,7 +572,7 @@ func run() error {
 			backend,
 			profile,
 			announceCallback(ctx, hub),
-			announceBotSession(ctx, hub),
+			announceBotSession(ctx, hub, registry.Involved, coordinator.AnnounceAudience),
 			outboundSvc.Data(),
 			registry,
 			st.Attempts(),
@@ -889,6 +871,10 @@ func (d agentDirectory) QueuesForAgent(r *http.Request, agentID uuid.UUID) ([]uu
 		ids[i] = row.ID
 	}
 	return ids, nil
+}
+
+func (d agentDirectory) AgentsForQueues(r *http.Request, queueIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return d.st.Queries.ListAgentIDsForQueues(r.Context(), queueIDs)
 }
 
 // queueCatalog turns a configured queue into what the waiting line needs, so

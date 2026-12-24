@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- name: InsertCDR :execrows
+-- name: InsertCDR :one
 --
 -- One row per call, written by whichever path saw the call end — and, where
 -- both did, by the one that saw more of it.
@@ -18,11 +18,13 @@
 -- is monotone, which is what keeps this safe as an upsert: a row can only ever
 -- be replaced by one that reaches further, never flip back.
 --
--- :execrows rather than :exec, because the caller has to know whether the
--- ledger actually changed. A webhook delivery is queued off the back of this
--- (design 09 §2), and queueing one for a write that changed nothing would post
--- the customer a duplicate of a CDR they already hold. Zero rows is the
--- conflict clause declining; one is a real insert or a real replacement.
+-- :one rather than :exec, because the caller has to know whether the ledger
+-- actually changed. A webhook delivery is queued off the back of this (design
+-- 09 §2), and queueing one for a write that changed nothing would post the
+-- customer a duplicate of a CDR they already hold. No row is the conflict
+-- clause declining; one is a real insert or a real replacement, and it says
+-- what the row now holds about its recording, which can be more than this
+-- write knew.
 INSERT INTO cdrs (
     call_id, started_at, answered_at, ended_at, call_type, language,
     from_number, to_number, did, flow_id, queue_id,
@@ -30,7 +32,7 @@ INSERT INTO cdrs (
     ring_sec, bot_sec, queue_wait_sec, talk_sec, bill_sec, total_sec,
     status, hangup_cause, missed_reason, disposition,
     is_contained, has_recording, user_data, tech, legs, unbacked_claims, campaign_id,
-    to_number_e164
+    to_number_e164, is_recording_started, call_ends_by_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
@@ -41,7 +43,9 @@ INSERT INTO cdrs (
     -- The campaign whose attempt carries this call, else NULL (migration 00039).
     (SELECT a.campaign_id FROM campaign_attempts a WHERE a.call_id = $1),
     -- The callee in canonical form, for OUTBOUND rows that canonicalise (migration 00049).
-    sqlc.narg('to_number_e164')::text
+    sqlc.narg('to_number_e164')::text,
+    sqlc.arg('is_recording_started')::boolean,
+    sqlc.narg('call_ends_by_at')::timestamptz
 ) ON CONFLICT (call_id) DO UPDATE SET
     started_at = EXCLUDED.started_at,
     answered_at = EXCLUDED.answered_at,
@@ -68,6 +72,10 @@ INSERT INTO cdrs (
     is_contained = EXCLUDED.is_contained,
     -- An object stored by MarkRecorded outlives a later rewrite of the row.
     has_recording = cdrs.has_recording OR EXCLUDED.has_recording,
+    -- ...and so does the fact that a recording started.
+    is_recording_started = cdrs.is_recording_started OR EXCLUDED.is_recording_started,
+    -- Whether the call was still up is the new write's to say.
+    call_ends_by_at = EXCLUDED.call_ends_by_at,
     user_data = EXCLUDED.user_data,
     tech = EXCLUDED.tech,
     legs = EXCLUDED.legs,
@@ -83,10 +91,31 @@ WHERE CASE
     -- before the job result that produced the placement failure arrived.
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
     ELSE EXCLUDED.ended_at > cdrs.ended_at
-END;
+END
+-- A stored object counts whether or not the row was flagged: see
+-- BookedRecordingCallIDs.
+RETURNING (has_recording
+           OR EXISTS (SELECT 1 FROM recordings r WHERE r.call_id = cdrs.call_id))::boolean AS has_recording,
+    is_recording_started;
 
 -- name: GetCDR :one
 SELECT * FROM cdrs WHERE call_id = $1;
+
+-- name: GetSupervisedCDR :one
+-- One call, if the supervisor covers it, by ListCDRs' rule: no row for a call
+-- they do not cover, as for one that does not exist.
+SELECT * FROM cdrs
+WHERE cdrs.call_id = sqlc.arg('call_id')
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)));
 
 -- name: ListCDRs :many
 -- The lead-intent filter reads campaign_attempts.lead_intent by call_id: the
@@ -104,6 +133,13 @@ SELECT * FROM cdrs WHERE call_id = $1;
 -- call id breaks a tie of started_at, so the order is total and the two agree
 -- row for row. CountCDRs carries the same filter, word for word up to the
 -- cursor (TestTheCDRCountFiltersAsTheListDoes).
+--
+-- supervised_agent_ids and supervised_queue_ids are what a supervisor covers
+-- (events.Supervised). NULL is a reader who sees every call; an empty array is
+-- a supervisor who covers nobody. A call is theirs when any agent on it or any
+-- queue it entered is: cdrs.queue_id is only the first queue, queue_events has
+-- them all. An AI call with no agent and no queue is every supervisor's
+-- (events.Involved). GetSupervisedCDR asks the same of one call.
 SELECT * FROM cdrs
 WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::timestamptz)
   AND started_at <  coalesce(sqlc.narg('to_at')::timestamptz,   'infinity'::timestamptz)
@@ -123,6 +159,16 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
        OR to_number LIKE '%' || sqlc.arg('number') || '%')
   AND (sqlc.narg('bill_sec_min')::int IS NULL OR bill_sec >= sqlc.narg('bill_sec_min'))
   AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'))
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)))
   AND (sqlc.narg('before_call_id')::uuid IS NULL
        OR (started_at, call_id) < (sqlc.narg('before_started_at')::timestamptz, sqlc.narg('before_call_id')))
 ORDER BY started_at DESC, call_id DESC
@@ -161,7 +207,17 @@ WHERE started_at >= coalesce(sqlc.narg('from_at')::timestamptz, '-infinity'::tim
   AND (sqlc.arg('number')::text = '' OR from_number LIKE '%' || sqlc.arg('number') || '%'
        OR to_number LIKE '%' || sqlc.arg('number') || '%')
   AND (sqlc.narg('bill_sec_min')::int IS NULL OR bill_sec >= sqlc.narg('bill_sec_min'))
-  AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'));
+  AND (sqlc.narg('bill_sec_max')::int IS NULL OR bill_sec <= sqlc.narg('bill_sec_max'))
+  AND (sqlc.narg('supervised_agent_ids')::uuid[] IS NULL
+       OR primary_agent_id = ANY (sqlc.narg('supervised_agent_ids')::uuid[])
+       OR agent_ids && sqlc.narg('supervised_agent_ids')::uuid[]
+       OR queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[])
+       OR EXISTS (SELECT 1 FROM queue_events e
+                  WHERE e.call_id = cdrs.call_id
+                    AND e.queue_id = ANY (sqlc.narg('supervised_queue_ids')::uuid[]))
+       OR (primary_agent_id IS NULL AND agent_ids = '{}' AND queue_id IS NULL
+           AND (flow_id IS NOT NULL OR campaign_id IS NOT NULL OR bot_sec > 0)
+           AND NOT EXISTS (SELECT 1 FROM queue_events e WHERE e.call_id = cdrs.call_id)));
 
 -- InsertTranscriptLine writes one line as it is spoken. The conflict target is
 -- the partial idempotency index, so a redelivered final is dropped rather than
@@ -257,6 +313,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
 
 -- name: UpdateCDRHasRecording :exec
 UPDATE cdrs SET has_recording = true WHERE call_id = $1;
+
+-- A recording that started after the call's row was written, or while it was
+-- being written: a queue that records, after the bot handed the caller on. No
+-- row yet is no work: the row's writer carries the fact.
+-- name: MarkRecordingStarted :exec
+UPDATE cdrs SET is_recording_started = true WHERE call_id = $1;
+
+-- The call of a row written while it was up has ended: the wait for its
+-- recording counts from now on from the real end. A row that did not say the
+-- call was up is left alone.
+-- name: MarkCallEnded :exec
+UPDATE cdrs SET call_ends_by_at = sqlc.arg('ended_at')::timestamptz
+WHERE call_id = sqlc.arg('call_id') AND call_ends_by_at IS NOT NULL;
 
 -- name: InsertQualityReview :one
 INSERT INTO quality_reviews (id, recording_id, call_id, reviewer_id, scores, total_score, notes)

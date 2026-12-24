@@ -30,16 +30,18 @@ type CallDataSource interface {
 }
 
 type AgentLookup interface {
-	AgentAtExtension(extensionNumber string) (uuid.UUID, bool)
-	AgentByCallcenterName(name string) (uuid.UUID, bool)
+	AgentAtExtension(ctx context.Context, extensionNumber string) (uuid.UUID, bool)
+	AgentByCallcenterName(ctx context.Context, name string) (uuid.UUID, bool)
 	// BenchForNoAnswer takes an agent out of routing after the switch benched
 	// them for letting delivered calls ring out. Fire and forget: the switch
 	// has already stopped offering to them, and what it means for their
 	// presence is ours to decide, not something to report back.
 	BenchForNoAnswer(ctx context.Context, agentID uuid.UUID)
-	// SetOnCall records whether an agent's leg is live, and on which call:
-	// the roster names the call so a supervisor can monitor it.
-	SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID)
+	// SetOnCall records that one of an agent's legs began or ended, and the
+	// call it was on: the roster names the call so a supervisor can monitor it.
+	// An agent may have several legs at once, and the channel tells them apart:
+	// a leg's call can change under it, its channel cannot.
+	SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID, channelID string)
 	// BeginAfterCallWork starts an agent's wrap-up for the call whose agent
 	// leg just ended. Fire and forget: a call is over whether or not presence
 	// could be recorded, so this reports nothing back to the switch path.
@@ -82,6 +84,11 @@ var (
 // rejected, which is also what makes the application safe to restart while
 // calls are up.
 type Coordinator struct {
+	// InstanceID is AICC_INSTANCE_ID, the cc-instance-id of the switch this
+	// process drives: the waiting line is rebuilt from that switch's members
+	// only. Empty keeps every member. Set before the ESL link runs.
+	InstanceID string
+
 	registry    *Registry
 	adapter     *Adapter
 	agents      AgentLookup
@@ -105,6 +112,8 @@ type Coordinator struct {
 	// knows: the switch reports a count, and a call in a queue looks like any
 	// other call from the registry's side.
 	waiting *WaitingLine
+	// talking is the agents on a queue call on this switch (queuecalls.go).
+	talking queueCalls
 
 	// observers are the supervisor legs listening in, keyed by the phone each
 	// one rings. They are no part of any call, so the registry cannot hold
@@ -142,7 +151,7 @@ type Coordinator struct {
 // are on a call and nothing else, and the transcript's ordering, storage and
 // delivery are not its business.
 type Audiences interface {
-	SetAudience(callID uuid.UUID, agentIDs []uuid.UUID)
+	SetAudience(callID uuid.UUID, agentIDs []uuid.UUID, involved events.Involved)
 }
 
 // TranscriptStarter opens a call's transcript actor, so that a call without a
@@ -201,7 +210,7 @@ func (c *Coordinator) AttachAudiences(a Audiences) { c.audiences = a }
 // AttachTranscripts points the bridge at the actor a tapped call writes to.
 func (c *Coordinator) AttachTranscripts(s TranscriptStarter) { c.transcripts = s }
 
-// announceAudience tells the transcript who is on this call.
+// AnnounceAudience tells the transcript who is on this call.
 //
 // Every agent with a party on the call, which is a superset of whoever is
 // bridged at this instant: a consulting agent and the agent they consulted
@@ -213,20 +222,25 @@ func (c *Coordinator) AttachTranscripts(s TranscriptStarter) { c.transcripts = s
 // carries no call id of its own, so it is adopted onto a provisional call that
 // has no transcript and is absorbed moments later. Addressing that one would
 // look like coverage and reach nobody.
-func (c *Coordinator) announceAudience(callID uuid.UUID) {
+//
+// Called at a queue join too, for the supervisors: an AI call every supervisor
+// could read belongs to that queue's from then on. And when a bot's session has
+// started: its actor opens as the bot answers, which can be after the bridge.
+func (c *Coordinator) AnnounceAudience(callID uuid.UUID) {
 	if c.audiences == nil {
 		return
 	}
 	var agentIDs []uuid.UUID
+	var involved events.Involved
 	if err := c.registry.Do(callID, func(call *Call) {
-		agentIDs = call.AgentIDs()
+		agentIDs, involved = call.AgentIDs(), call.Involved()
 	}); err != nil {
 		// A call we can no longer read is not evidence that its audience
 		// shrank, and clearing one on a failed read would take a live
 		// transcript off an agent's screen.
 		return
 	}
-	c.audiences.SetAudience(callID, agentIDs)
+	c.audiences.SetAudience(callID, agentIDs, involved)
 }
 
 // reportTap classifies what the tap said about a command it did not carry out.
@@ -250,6 +264,8 @@ func (c *Coordinator) reportTap(what, channelID string, err error) {
 func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 	c.cdr = assembler
 	c.registry.OnCallFinished = assembler.CallFinished
+	// The bot writes its own rows and asks the registry what to put on them.
+	c.registry.hasNoRecordingStorage = assembler.storage == nil
 }
 
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {
@@ -283,6 +299,11 @@ func (c *Coordinator) ReportRTPPortsExhausted(ctx context.Context, ev SwitchEven
 func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
+	c.handle(ctx, ev)
+}
+
+// handle is Handle for a caller that holds handleMu.
+func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// A harness leg is scaffolding around a scripted call — the loopback half
 	// that only exists to push audio at the system under test. It is not a
 	// party to any conversation and must never reach the ledger.
@@ -297,6 +318,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		}
 		return
 	}
+	c.trackQueueCall(ev)
 
 	// The switch speaks names on queue events; everything else speaks ids.
 	// Resolve both names once, before the waiting line, the ledger's
@@ -316,7 +338,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 			queue, hasQueue = c.queues.QueueByName(ctx, ev.Queue)
 		}
 		if ev.AgentName != "" {
-			agentID, hasAgent = c.agents.AgentByCallcenterName(ev.AgentName)
+			agentID, hasAgent = c.agents.AgentByCallcenterName(ctx, ev.AgentName)
 		}
 	}
 
@@ -429,12 +451,13 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 	// event opened, with nothing slow between the two.
 	switch ev.Kind {
 	case KindQueueMemberJoined:
-		if hasQueue {
-			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
+		if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
+			if hasQueue {
 				_ = c.registry.Do(callID, func(call *Call) {
 					call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
 				})
 			}
+			c.AnnounceAudience(callID)
 		}
 	case KindQueueBridgeStart:
 		if hasAgent {
@@ -450,7 +473,7 @@ func (c *Coordinator) Handle(ctx context.Context, ev SwitchEvent) {
 		// Off the call first: being on one outranks wrap-up when availability
 		// is derived, so the other order would show the agent as still
 		// talking to somebody who has hung up.
-		c.agents.SetOnCall(ctx, ended.agentID, false, ended.callID)
+		c.agents.SetOnCall(ctx, ended.agentID, false, ended.callID, ev.ChannelID)
 		// After-call work is for a conversation that happened. A leg that
 		// rang and was never answered — a decline, a phone nobody picked up —
 		// left the agent nothing to write up.
@@ -527,6 +550,19 @@ func isBotLeg(ev SwitchEvent) bool {
 	return ev.Direction == DirectionOutbound && did != "" && ev.DestinationNumber == did
 }
 
+// isAILeg recognizes a leg that makes its call an AI call: the bot's own, the
+// customer leg of an AI outbound call, which may never be answered, and a
+// caller the switch has answered on one of our DIDs. That last one is marked
+// before its bot leg exists: every external number answers with a bot
+// (aicc_inbound.lua, which stamps the DID). A phone of ours carries the same
+// variable on a call it places out through a DID (aicc_outbound.lua), so a leg
+// at a managed extension is not one; when it did dial the bot, the bot's leg
+// says so.
+func isAILeg(ev SwitchEvent) bool {
+	return isBotLeg(ev) || ev.PlacedBy == PlacedByDialAI ||
+		ev.Direction == DirectionInbound && ev.LegDID != "" && managedExtensionOf(ev) == ""
+}
+
 // OutboundLineLeg recognizes a created channel that takes a carrier line on a
 // DID without this application having placed it: an agent dialling by hand
 // through the dialplan (design 10 section 6.6). It is an outbound-direction leg
@@ -581,6 +617,7 @@ func (c *Coordinator) reidentify(ctx context.Context, ev SwitchEvent) {
 	if _, err := c.registry.CreateCall(ctx, minted, callTypeOf(ev),
 		ev.Raw.Variable("aicc_language"), true, ev.OccurredAt); err == nil {
 		slog.DebugContext(ctx, "minted call created on reidentify", "callId", minted)
+		c.noteAI(minted, ev)
 		// Here too: whichever of a call's legs names the minted id first is
 		// the one that brings the call into being, and both are equally
 		// likely. Attaching in only one of the two places would make the
@@ -611,7 +648,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 
 	// A leg dialed towards a signed-in agent belongs to that agent's call, not
 	// to a new one: it is the delivery of a call already in a queue.
-	agentID, agentExtension, isAgentLeg := c.agentForLeg(ev)
+	agentID, agentExtension, isAgentLeg := c.agentForLeg(ctx, ev)
 	// Either pointer answers the same question: which call is this leg the
 	// second half of. mod_callcenter supplies one for a queue delivery; our
 	// own dialplan supplies the other for one extension calling another.
@@ -660,6 +697,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 		return
 	}
 
+	c.noteAI(callID, ev)
 	// What the request asked this call to carry, if it was placed here. The
 	// call is minted from the switch's own event, so this is the first moment
 	// anything can hold it — and holding it on the call is what puts it on
@@ -675,6 +713,14 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 	c.addParty(ctx, callID, ev, agentID, agentExtension, isAgentLeg)
 }
 
+// noteAI marks a call just created from an AI leg, before anything about it is
+// published. A leg that joins later marks it in applySwitchEvent.
+func (c *Coordinator) noteAI(callID uuid.UUID, ev SwitchEvent) {
+	if isAILeg(ev) {
+		_ = c.registry.Do(callID, func(call *Call) { call.IsAI = true })
+	}
+}
+
 // addParty appends a leg to a call and announces it.
 func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchEvent, agentID uuid.UUID, agentExtension string, isAgentLeg bool) {
 	var (
@@ -687,6 +733,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		// Who the other end will see as the caller. Read off the call, not
 		// off the leg: see the PARTY_RINGING payload below.
 		originatorNumber string
+		involved         events.Involved
 	)
 
 	err := c.registry.Do(callID, func(call *Call) {
@@ -723,6 +770,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		if o := call.Originator(); o != nil {
 			originatorNumber = o.Number
 		}
+		involved = call.Involved()
 	})
 	if err != nil || partyID == uuid.Nil {
 		return
@@ -740,11 +788,11 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 	// nobody if the leg has no agent. A caller's own dialling leg is a
 	// supervisor's business, not another agent's.
 	if isOriginator {
-		scope := events.Scope{}
+		scope := events.Scope{Involved: involved}
 		var dialingAgent *uuid.UUID
 		if isAgentLeg {
 			dialingAgent = &agentID
-			scope = events.Scope{AgentIDs: []uuid.UUID{agentID}}
+			scope.AgentIDs = []uuid.UUID{agentID}
 		}
 		c.publish(ctx, events.Event{
 			Type:     events.TypePartyDialing,
@@ -804,12 +852,12 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 				"toNumber":        agentExtension,
 				"extensionNumber": agentExtension,
 			},
-		}, events.Scope{AgentIDs: []uuid.UUID{agentID}})
+		}, events.Scope{AgentIDs: []uuid.UUID{agentID}, Involved: involved})
 	}
 
 	// Whichever way the leg was raised, the agent is on a call now.
 	if isAgentLeg {
-		c.agents.SetOnCall(ctx, agentID, true, callID)
+		c.agents.SetOnCall(ctx, agentID, true, callID, ev.ChannelID)
 	}
 }
 
@@ -943,7 +991,7 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 	// announcing only on a merge left the transcript with no audience at all —
 	// written to the database, published to nobody, the agent's panel empty
 	// for the whole conversation.
-	c.announceAudience(keep)
+	c.AnnounceAudience(keep)
 }
 
 // noteBridge records a bridge and reports whether it was already recorded.
@@ -998,7 +1046,7 @@ func (c *Coordinator) agentDidNotAnswer(ctx context.Context, ev SwitchEvent) {
 	if !strings.EqualFold(strings.TrimSpace(ev.HangupCause), "NO_ANSWER") {
 		return
 	}
-	agentID, ok := c.agents.AgentByCallcenterName(ev.AgentName)
+	agentID, ok := c.agents.AgentByCallcenterName(ctx, ev.AgentName)
 	if !ok {
 		return
 	}
@@ -1124,12 +1172,15 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 	var movedUserData map[string]any
 	var movedData UserDataChange
 	var movedTransfers map[string]transferClaim
+	var movedIsAI, movedIsRecordingStarted bool
 	_ = c.registry.Do(absorb, func(call *Call) {
 		moved = append(moved, call.Parties...)
 		movedStays = slices.Clone(call.QueueStays)
 		movedBot = call.Bot
 		movedUserData = call.UserData
 		movedTransfers = maps.Clone(call.transfers)
+		movedIsAI = call.IsAI
+		movedIsRecordingStarted = call.IsRecordingStarted
 	})
 
 	err := c.registry.do(keep, func(a *actor) {
@@ -1146,6 +1197,12 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 		// halves had been through a queue (#283).
 		call.MergeQueueStays(movedStays)
 		call.Bot.Merge(movedBot)
+		call.IsAI = call.IsAI || movedIsAI
+		// The switch announced RECORD_START to the absorbed half once; a row
+		// the kept call already has is marked under the id that survives.
+		if movedIsRecordingStarted {
+			a.recordingStarted()
+		}
 		// A transfer on its way moves with its leg, or a second one could be
 		// sent the moment the leg changed calls.
 		for channelID, claim := range movedTransfers {
@@ -1213,9 +1270,11 @@ func (c *Coordinator) announceMerge(ctx context.Context, keep uuid.UUID, moved [
 		callType events.CallType
 		userData map[string]any
 		queueID  *uuid.UUID
+		involved events.Involved
 	)
 	if err := c.registry.Do(keep, func(call *Call) {
 		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
+		involved = call.Involved()
 	}); err != nil {
 		return
 	}
@@ -1233,7 +1292,7 @@ func (c *Coordinator) announceMerge(ctx context.Context, keep uuid.UUID, moved [
 			QueueID:  queueID,
 			UserData: userData,
 			Payload:  map[string]any{"reason": "CALL_MERGED"},
-		}, events.Scope{AgentIDs: []uuid.UUID{agentID}})
+		}, events.Scope{AgentIDs: []uuid.UUID{agentID}, Involved: involved})
 	}
 }
 
@@ -1277,7 +1336,9 @@ func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent, agentID 
 }
 
 // agentLegEnded reports which agent, if any, owned a leg, and what became of
-// it. Nil when the leg was nobody's.
+// it. Nil when the leg was nobody's, or had already ended: a reconnect infers a
+// hangup for every bound leg the switch no longer has, and a real one can follow
+// an inferred one, and neither is news about the agent (#1017).
 func (c *Coordinator) agentLegEnded(channelID string) *endedLeg {
 	callID, ok := c.registry.CallForChannel(channelID)
 	if !ok {
@@ -1286,7 +1347,7 @@ func (c *Coordinator) agentLegEnded(channelID string) *endedLeg {
 	var ended *endedLeg
 	_ = c.registry.Do(callID, func(call *Call) {
 		p := call.PartyByChannel(channelID)
-		if p == nil || p.AgentID == nil {
+		if p == nil || p.AgentID == nil || !p.IsActive() {
 			return
 		}
 		ended = &endedLeg{
@@ -1363,12 +1424,14 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 		callType events.CallType
 		userData map[string]any
 		queueID  *uuid.UUID
+		involved events.Involved
 	)
 	if err := c.registry.Do(callID, func(call *Call) {
 		if p := call.PartyByChannel(channelID); p != nil {
 			p.IsMuted = muted
 			changed = p
 		}
+		involved = call.Involved()
 		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
 	}); err != nil {
 		return err
@@ -1384,7 +1447,7 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 			QueueID:  queueID,
 			UserData: userData,
 			Payload:  map[string]any{"isMuted": muted},
-		}, events.Scope{AgentIDs: []uuid.UUID{agentID}})
+		}, events.Scope{AgentIDs: []uuid.UUID{agentID}, Involved: involved})
 	}
 	return nil
 }
@@ -1836,7 +1899,7 @@ func managedExtensionOf(ev SwitchEvent) string {
 // still carries the extension. The extension returned is the one it matched
 // on, which is what the agent's screen is told it is being rung at — never
 // the registration token.
-func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension string, ok bool) {
+func (c *Coordinator) agentForLeg(ctx context.Context, ev SwitchEvent) (agentID uuid.UUID, extension string, ok bool) {
 	if c.agents == nil {
 		return uuid.Nil, "", false
 	}
@@ -1851,7 +1914,7 @@ func (c *Coordinator) agentForLeg(ev SwitchEvent) (agentID uuid.UUID, extension 
 		if candidate == "" {
 			continue
 		}
-		if agentID, ok := c.agents.AgentAtExtension(candidate); ok {
+		if agentID, ok := c.agents.AgentAtExtension(ctx, candidate); ok {
 			return agentID, candidate, true
 		}
 	}

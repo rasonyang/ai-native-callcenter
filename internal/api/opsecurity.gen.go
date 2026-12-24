@@ -165,8 +165,8 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 	},
 	"GET /calls": {
 		OperationID:   "listCalls",
-		SessionScopes: []string{"calls:read:all"},
-		KeyScopes:     []string{"calls:read:all"},
+		SessionScopes: []string{"calls:read:queue"},
+		KeyScopes:     []string{"calls:read:queue"},
 	},
 	"GET /calls/mine": {
 		OperationID:   "listMyCalls",
@@ -180,8 +180,8 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 	},
 	"GET /calls/{callId}/queue-events": {
 		OperationID:   "listCallQueueEvents",
-		SessionScopes: []string{"history:read:all"},
-		KeyScopes:     []string{"history:read:all"},
+		SessionScopes: []string{"history:read:queue"},
+		KeyScopes:     []string{"history:read:queue"},
 	},
 	"GET /calls/{callId}/recordings": {
 		OperationID:   "listCallRecordings",
@@ -235,13 +235,13 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 	},
 	"GET /cdrs": {
 		OperationID:   "listCDRs",
-		SessionScopes: []string{"history:read:all"},
-		KeyScopes:     []string{"history:read:all"},
+		SessionScopes: []string{"history:read:queue"},
+		KeyScopes:     []string{"history:read:queue"},
 	},
 	"GET /cdrs/export": {
 		OperationID:   "exportCDRs",
-		SessionScopes: []string{"history:read:all"},
-		KeyScopes:     []string{"history:read:all"},
+		SessionScopes: []string{"history:read:queue"},
+		KeyScopes:     []string{"history:read:queue"},
 	},
 	"GET /cdrs/mine": {
 		OperationID:   "listMyCDRs",
@@ -250,8 +250,8 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 	},
 	"GET /cdrs/recordings/export": {
 		OperationID:   "exportCDRRecordings",
-		SessionScopes: []string{"history:read:all"},
-		KeyScopes:     []string{"history:read:all"},
+		SessionScopes: []string{"history:read:queue"},
+		KeyScopes:     []string{"history:read:queue"},
 	},
 	"GET /cdrs/{callId}": {
 		OperationID:   "getCDR",
@@ -635,6 +635,12 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 		OperationID:   "createQueue",
 		SessionScopes: []string{"config:write"},
 		KeyScopes:     []string{"config:write"},
+		NeedsCSRF:     true,
+	},
+	"POST /queues/reload": {
+		OperationID:   "reloadQueues",
+		SessionScopes: []string{"queues:reload"},
+		KeyScopes:     []string{"queues:reload"},
 		NeedsCSRF:     true,
 	},
 	"POST /recordings/{recordingId}/reviews": {

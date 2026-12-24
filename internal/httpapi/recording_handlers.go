@@ -22,9 +22,10 @@ type RecordingStreamer interface {
 }
 
 // mayReadCall authorizes reading a call's record or recordings, writing the
-// refusal itself. history:read:all reads any call; without it the subject
-// reads only a call their agent identity was on (agentWasOnCall), the same
-// line /cdrs/mine draws.
+// refusal itself. history:read:all reads any call and history:read:queue a call
+// the subject supervises, live or finished; without either the subject reads
+// only a call their agent identity was on (agentWasOnCall), the same line
+// /cdrs/mine draws.
 //
 // Every refusal for a subject without history:read:all — a colleague's call or
 // one the ledger does not hold — is the same 403, so an agent cannot tell one
@@ -40,6 +41,13 @@ func (s *Server) mayReadCall(w http.ResponseWriter, r *http.Request, callID uuid
 	}
 	if ac.Has(api.ScopeHistoryReadAll) {
 		return store.CDR{}, false, true
+	}
+	set, ok := s.supervisedHistory(w, r, ac)
+	if !ok {
+		return store.CDR{}, false, false
+	}
+	if set != nil {
+		return s.supervisedCall(w, r, *set, callID, CodeForbidden, "not one of your calls")
 	}
 	agentID, ok := requireAgent(w, r)
 	if !ok {
@@ -172,6 +180,10 @@ func (s *Server) CreateRecordingReview(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	if !s.mayReviewCall(w, r, rec.CallID) {
+		return
+	}
+
 	// A score is a person's judgement and reviewer_id must point at somebody
 	// who can be asked about it. The contract enforces that by giving this
 	// operation no bearer alternative at all — a key cannot reach it, whatever
@@ -197,6 +209,9 @@ func (s *Server) CreateRecordingReview(w http.ResponseWriter, r *http.Request, r
 
 // ListCallReviews lists a call's reviews.
 func (s *Server) ListCallReviews(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
+	if !s.mayReviewCall(w, r, callID) {
+		return
+	}
 	reviews, err := s.ledger.ReviewsByCall(r.Context(), callID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot list reviews", nil)

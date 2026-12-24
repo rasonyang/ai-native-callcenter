@@ -27,10 +27,11 @@ This skill covers *using* a deployment. Installing one is
   wrapper. From the install directory: `sudo docker compose exec aicc aicc
   <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
   `doctor`, `flowadd`, `flowsim`, `useradd`, `apikey`, `passwd`, `skill`,
-  `version`, `transcribe-recordings`. A subcommand that reads a file (`flowsim`,
-  `flowadd`) reads it inside the container: first `docker compose cp
-  ./flow.json aicc:/tmp/flow.json` (and the scenario file), then pass
-  `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
+  `version`, `transcribe-recordings`. `aicc` with no subcommand starts the
+  server; for the list of subcommands run `aicc help`. A subcommand that reads
+  a file (`flowsim`, `flowadd`) reads it inside the container: first `docker
+  compose cp ./flow.json aicc:/tmp/flow.json` (and the scenario file), then
+  pass `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
@@ -154,12 +155,15 @@ This skill covers *using* a deployment. Installing one is
   REST). Leg events are `PARTY_*`, call-scoped ones `CALL_*`; a leg event goes
   only to the agent whose leg it is, so a key (it needs `calls:read:own`) sees only
   broadcast events unless it holds `calls:read:all` or carries
-  `X-AICC-Agent-ID`. Reference:
+  `X-AICC-Agent-ID`. With `calls:read:queue` and that header it sees what that
+  agent supervises: the calls and agents of the queues the agent staffs. Reference:
   `docs/events.md`.
 - Afterwards: `GET /api/v1/cdrs` and `/cdrs/{callId}` — one CDR per
   conversation, bot phase and human phase together. The transcript is
   `/calls/{callId}/transcript`; recordings are listed by
   `/calls/{callId}/recordings` and fetched from `/recordings/{recordingId}/audio`.
+  A CDR's `recordingState` says whether to wait for one: read again while it is
+  `PENDING`.
 - Health: `aicc doctor` — each check prints PASS/FAIL/SKIP and a `fix:` line.
   Logs: `docker compose logs aicc freeswitch` from the install directory
   (with `sudo` on Linux).

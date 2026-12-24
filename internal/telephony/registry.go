@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,20 @@ type Registry struct {
 	// that always runs, not the one that usually does.
 	OnCallRetired func(callID uuid.UUID)
 
+	// OnRecordingStarted fires when the switch announces RECORD_START for a
+	// call, from the call's own goroutine. Set it before the first call
+	// arrives; it must not block.
+	OnRecordingStarted func(callID uuid.UUID)
+
+	// MaxCallSpan is the longest the switch lets a call stay up once the part
+	// a bot serves is over: the larger of the two maximums it is given (#637).
+	// Set it before the first call arrives.
+	MaxCallSpan time.Duration
+
+	// hasNoRecordingStorage is set by AttachCDR, before the first call: there is
+	// nowhere to store a recording, so no CDR waits for one.
+	hasNoRecordingStorage bool
+
 	mu        sync.RWMutex
 	byCall    map[uuid.UUID]*actor
 	byChannel map[string]*actor
@@ -89,6 +104,12 @@ type actor struct {
 	mailbox  chan command
 	quit     chan struct{}
 	once     sync.Once
+	// isRecordingStarted is Call.IsRecordingStarted, readable off the actor
+	// for as long as somebody holds the reader (RecordingFactsOf).
+	isRecordingStarted atomic.Bool
+	// isEnded says the call finished: its last party released. Set before
+	// OnCallFinished, so whoever that handler is too early for reads it.
+	isEnded atomic.Bool
 }
 
 // CreateCall registers a new call and starts its actor. The caller mints the
@@ -196,6 +217,13 @@ func (r *Registry) Snapshot(callID uuid.UUID) (Snapshot, error) {
 	return snap, nil
 }
 
+// Involved is everybody a live call has touched (Call.Involved); nobody for a
+// call this registry does not hold.
+func (r *Registry) Involved(callID uuid.UUID) (in events.Involved) {
+	_ = r.Do(callID, func(call *Call) { in = call.Involved() })
+	return in
+}
+
 // CallTimeline is when a call began, when its carrier-facing leg was answered
 // and when that leg first rang, read through the call's mailbox. The
 // carrier-facing leg is the one the ledger bills from (billedLeg): the
@@ -215,6 +243,56 @@ func (r *Registry) CallTimeline(callID uuid.UUID) (createdAt, answeredAt, ringSt
 		ringStartedAt = *originator.RingStartedAt
 	}
 	return snap.CreatedAt, answeredAt, ringStartedAt, true
+}
+
+// RecordingFactsOf returns readers of what a call's recording state is derived
+// from: whether a recording of it is to be waited for, which is that the switch
+// has announced RECORD_START and there is storage for one, and how long it
+// may still be up. They hold the call's own record, so they go on answering
+// after the registry has let go of the call, which is what a writer that runs
+// as the call ends needs: a lookup at that moment can find nothing. A call the
+// registry does not hold yet is looked up again each time a reader is asked.
+// The readers are for one goroutine.
+//
+// endsBy is zero for a call that has finished, and otherwise the latest it can
+// end counted from now. A call that cannot be told to have finished is one that
+// may still be up.
+func (r *Registry) RecordingFactsOf(callID uuid.UUID) (isStarted func() bool,
+	endsBy func(now time.Time) time.Time) {
+
+	lookup := func() *actor {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.byCall[callID]
+	}
+	held := lookup()
+	call := func() *actor {
+		if held == nil {
+			held = lookup()
+		}
+		return held
+	}
+	isStarted = func() bool {
+		a := call()
+		return a != nil && !r.hasNoRecordingStorage && a.isRecordingStarted.Load()
+	}
+	endsBy = func(now time.Time) time.Time {
+		if a := call(); a != nil && a.isEnded.Load() {
+			return time.Time{}
+		}
+		return now.Add(r.MaxCallSpan)
+	}
+	return isStarted, endsBy
+}
+
+// recordingStarted notes on the call that the switch records it. The caller is
+// the call's own goroutine.
+func (a *actor) recordingStarted() {
+	a.call.IsRecordingStarted = true
+	a.isRecordingStarted.Store(true)
+	if started := a.registry.OnRecordingStarted; started != nil {
+		started(a.call.CallID)
+	}
 }
 
 // SnapshotAll returns every live call.
@@ -430,6 +508,9 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	// A transfer on its way is settled by the leg moving or ending, whichever
 	// party the event is about (transfer.go).
 	a.call.settleTransfers(ev)
+	if isAILeg(ev) {
+		a.call.IsAI = true
+	}
 	party := a.call.PartyByChannel(ev.ChannelID)
 	if party == nil {
 		return
@@ -461,19 +542,24 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	case KindChannelUnhold:
 		a.transition(party, TriggerRetrieve, ev, events.TypePartyRetrieved)
 	case KindChannelHangup:
-		party.ReleaseCause = ev.HangupCause
-		// Whatever the leg was still bridged to, it is not any more.
-		party.CloseBridge(ev.OccurredAt)
-		party.BilledSec = ev.BilledSec
-		party.SIPStatus = ev.SIPStatus
-		party.EndedBy = ev.EndedBy
-		if party.RingStartedAt.IsZero() {
-			party.RingStartedAt = ev.RingStartedAt
+		// The first ending stands (#1017): a later one, inferred or heard,
+		// writes nothing on the leg, and transition rejects it.
+		if party.IsActive() {
+			party.ReleaseCause = ev.HangupCause
+			// Whatever the leg was still bridged to, it is not any more.
+			party.CloseBridge(ev.OccurredAt)
+			party.BilledSec = ev.BilledSec
+			party.SIPStatus = ev.SIPStatus
+			party.EndedBy = ev.EndedBy
+			if party.RingStartedAt.IsZero() {
+				party.RingStartedAt = ev.RingStartedAt
+			}
 		}
 		// The AI leg's share arrives as channel variables on hangup, and the
 		// legs carry different parts of it: each fills in what is still
 		// missing rather than claiming the whole share for whichever hung up
-		// first.
+		// first. It is the call's and not the leg's, so a later ending still
+		// brings it: only the real hangup of a leg closed as vanished has it.
 		a.call.Bot.Merge(ev.Bot)
 		a.transition(party, TriggerRelease, ev, events.TypePartyReleased)
 		if a.call.Finish(ev.OccurredAt) {
@@ -482,6 +568,7 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 			// answeredAt off the same view the CDR is assembled from.
 			snap := a.call.Snapshot()
 			a.publish(events.TypeCallCDR, nil, callCDRPayload(snap, a.call.EndedAt))
+			a.isEnded.Store(true)
 			if a.registry.OnCallFinished != nil {
 				// The handler must not block this goroutine.
 				a.registry.OnCallFinished(snap)
@@ -557,7 +644,7 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	// id when there is one to fetch. What a screen needs from this event is
 	// that it happened, and when — both of which the envelope already carries.
 	case KindRecordStart:
-		a.call.IsRecordingStarted = true
+		a.recordingStarted()
 		a.publish(events.TypeCallRecordingStarted, nil, nil)
 
 	case KindRecordStop:
@@ -710,7 +797,9 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 	// call and supervision and no longer the queue's staff. A leg event
 	// addressed to a queue would reach every agent staffing it, which is
 	// exactly the widening the rule above forbids.
-	scope := events.Scope{AgentIDs: a.call.AgentIDs()}
+	// Involved is not an address: it lets a supervisor of anybody the call has
+	// touched follow every leg of it, and admits no agent.
+	scope := events.Scope{AgentIDs: a.call.AgentIDs(), Involved: a.call.Involved()}
 	if p != nil {
 		partyID := p.PartyID
 		ev.PartyID = &partyID

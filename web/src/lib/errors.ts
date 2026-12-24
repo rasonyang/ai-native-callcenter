@@ -20,6 +20,16 @@ export function describeError(error: unknown, t: TFunction): string {
 }
 
 /**
+ * Why a sign-out failed: the call it was refused for, which the person can act
+ * on, else that it could not be done.
+ */
+export function signOutErrorText(error: unknown, t: TFunction): string {
+  return error instanceof ApiError && error.code === 'AGENT_ON_CALL'
+    ? describeError(error, t)
+    : t('common.signOutError')
+}
+
+/**
  * The field a VALIDATION_FAILED refusal belongs to, with its localized rule
  * copy — or undefined when the error is something else, names no field, or
  * names a different one. Forms pass each input's wire name and render the

@@ -352,29 +352,34 @@ func getMe(t *testing.T, s *Server, ac AuthContext) meAnswer {
 // for, at the extension bound to them.
 type registeredAgentPhone struct{ stubAgents }
 
-func (registeredAgentPhone) DeviceAtExtension(extension string) (bool, bool, bool) {
-	return extension == "1001", extension == "1001", extension == "1001"
+func (registeredAgentPhone) DeviceAtExtension(_ context.Context, extension string) (bool, bool, bool, error) {
+	return extension == "1001", extension == "1001", extension == "1001", nil
 }
-func (registeredAgentPhone) BoundExtensionFor(context.Context, uuid.UUID) string {
-	return "1001"
+func (registeredAgentPhone) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return "1001", nil
 }
 
-// phoneBook is an agent bound to 1001 whose presence is whatever the test set
-// and whose phone is whatever the switch last said, independent of each other
-// as they are in the real service.
+// phoneBook is an agent bound to 1001 whose state is whatever the test set and
+// whose phone is whatever the switch last said: as in the real service, every
+// read of presence joins the phone as it is stored then.
 type phoneBook struct {
 	stubAgents
 	presence   agents.Presence
 	registered map[string]bool
 }
 
-func (b *phoneBook) Presence(uuid.UUID) agents.Presence { return b.presence }
-func (b *phoneBook) BoundExtensionFor(context.Context, uuid.UUID) string {
-	return "1001"
+func (b *phoneBook) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	p := b.presence
+	p.BoundExtensionNumber = "1001"
+	p.IsRegistered = b.registered["1001"]
+	return p, nil
 }
-func (b *phoneBook) DeviceAtExtension(extension string) (bool, bool, bool) {
+func (b *phoneBook) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return "1001", nil
+}
+func (b *phoneBook) DeviceAtExtension(_ context.Context, extension string) (bool, bool, bool, error) {
 	r, known := b.registered[extension]
-	return r, r, known
+	return r, r, known, nil
 }
 
 // The phone is on the desk whether or not the agent has signed into presence.
@@ -631,7 +636,10 @@ func TestTheSIPSessionReadFollowsTheServerStateForPeopleAndKeys(t *testing.T) {
 	if cookieGet.status != http.StatusOK {
 		t.Fatalf("GET after issuing = %d (%s), want 200: %.200s", cookieGet.status, cookieGet.code, cookieGet.body)
 	}
-	ext := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+	ext, err := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+	if err != nil {
+		t.Fatalf("bound extension: %v", err)
+	}
 	var info struct {
 		Account   string    `json:"account"`
 		ExpiresAt time.Time `json:"expiresAt"`

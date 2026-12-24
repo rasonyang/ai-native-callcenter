@@ -49,11 +49,23 @@ func (a orderedAgents) Logout(context.Context, uuid.UUID) (agents.Presence, erro
 	return agents.Presence{}, a.rec.logoutErr
 }
 
-func (a orderedAgents) Presence(uuid.UUID) agents.Presence {
-	return agents.Presence{ExtensionNumber: a.rec.signedInAt}
+// SignOut answers as Logout does, under its own name: which of the two a
+// sign-out went through is part of what these tests assert.
+func (a orderedAgents) SignOut(context.Context, uuid.UUID) (agents.Presence, error) {
+	a.rec.calls = append(a.rec.calls, "agents.SignOut")
+	if a.rec.logoutErr == nil {
+		a.rec.signedInAt = ""
+	}
+	return agents.Presence{}, a.rec.logoutErr
 }
 
-func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return a.rec.bound }
+func (a orderedAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{ExtensionNumber: a.rec.signedInAt}, nil
+}
+
+func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return a.rec.bound, nil
+}
 
 type orderedCalls struct {
 	stubCalls
@@ -112,7 +124,7 @@ func TestWebSignOutEndsPresenceBeforeThePhone(t *testing.T) {
 		t.Fatalf("http = %d: %s", w.Code, w.Body)
 	}
 
-	want := []string{"agents.Logout", "sipSessions.Revoke"}
+	want := []string{"agents.SignOut", "sipSessions.Revoke"}
 	if !slices.Equal(rec.calls, want) {
 		t.Errorf("sign-out did %v, want %v — a flush before the presence "+
 			"sign-out lands the agent in NOT_READY/DEVICE_LOST", rec.calls, want)
@@ -122,9 +134,10 @@ func TestWebSignOutEndsPresenceBeforeThePhone(t *testing.T) {
 // A supervisor listening in hears the call over an established dialog, which
 // neither the presence sign-out nor the revoked credential ends: a signed-out
 // phone kept the call until it ended (#203). Signing out ends the monitoring
-// leg at the phone they listen from, before the credential goes. That phone is
-// the seat they are signed in at, read before presence forgets it, else the
-// one bound to them, which is all a supervisor who never signs in has.
+// leg at the phone they listen from, after presence has agreed to the sign-out
+// and before the credential goes. That phone is the seat they are signed in at,
+// read before presence forgets it, else the one bound to them, which is all a
+// supervisor who never signs in has.
 func TestWebSignOutEndsTheMonitoringLegAtTheirPhone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -142,20 +155,30 @@ func TestWebSignOutEndsTheMonitoringLegAtTheirPhone(t *testing.T) {
 			if w.Code != http.StatusNoContent {
 				t.Fatalf("http = %d: %s", w.Code, w.Body)
 			}
-			want := "calls.EndMonitoring:" + tc.want
-			var ended []string
-			for _, c := range rec.calls {
-				if strings.HasPrefix(c, "calls.EndMonitoring:") {
-					ended = append(ended, c)
-				}
-			}
-			if !slices.Equal(ended, []string{want}) {
-				t.Fatalf("sign-out did %v, want %q once", rec.calls, want)
-			}
-			if slices.Index(rec.calls, "sipSessions.Revoke") < slices.Index(rec.calls, want) {
-				t.Errorf("sign-out did %v, want the monitoring leg ended before the credential is revoked", rec.calls)
+			want := []string{"agents.SignOut", "calls.EndMonitoring:" + tc.want, "sipSessions.Revoke"}
+			if !slices.Equal(rec.calls, want) {
+				t.Errorf("sign-out did %v, want %v", rec.calls, want)
 			}
 		})
+	}
+}
+
+// An agent on a call is refused before anything is undone: no monitoring leg
+// ended, no credential revoked, and the cookie stays.
+func TestWebSignOutOfAnAgentOnACallTakesNoStep(t *testing.T) {
+	t.Parallel()
+	rec := &orderedSignOut{logoutErr: agents.ErrOnCall, signedInAt: "1008", bound: "1008"}
+	ac := agentWithSession(time.Now().Add(time.Hour))
+
+	w := webLogout(t, ac, rec)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"AGENT_ON_CALL"`) {
+		t.Errorf("http = %d: %s, want 409 AGENT_ON_CALL", w.Code, w.Body)
+	}
+	if want := []string{"agents.SignOut"}; !slices.Equal(rec.calls, want) {
+		t.Errorf("sign-out did %v, want %v", rec.calls, want)
+	}
+	if cookie := w.Header().Get("Set-Cookie"); cookie != "" {
+		t.Errorf("sign-out set a cookie: %s", cookie)
 	}
 }
 
@@ -288,7 +311,10 @@ func TestSecondSessionLogoutSignsAgentOutWhileFirstSessionStaysValid(t *testing.
 	if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: firstSession}); got.status != http.StatusOK {
 		t.Fatalf("agent login: status %d: %.200s", got.status, got.body)
 	}
-	ext := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
+	ext, err := agentSvc.BoundExtensionFor(ctx, f.agent.agentID)
+	if err != nil {
+		t.Fatalf("bound extension: %v", err)
+	}
 	if ext == "" {
 		t.Fatal("seeded agent has no bound extension")
 	}

@@ -118,10 +118,10 @@ fs() { sudo docker compose exec -T freeswitch sh -c "fs_cli -H 127.0.0.1 -P 1802
 fs 'sofia status profile internal reg'
 ```
 
-`aicc doctor`, from `<dir>`:
+`aicc doctor`, from `<dir>` (A; B and C without `sudo`):
 
 ```sh
-sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # A; B and C without sudo
+sudo docker compose exec aicc aicc doctor --host-addrs <ip>
 ```
 
 The installer, from the release under test (the URL of a pre-release, since
@@ -242,11 +242,11 @@ Pass:
 ### 7. Supervisor monitor on the live call
 
 Monitoring rings the supervisor's own phone, and the demo's `supervisor`
-account has one: extension `1003`, bound to the account and staffed in no
-queue. Sign in as `supervisor` in a separate Chrome profile with
+account has one: extension `1003`, bound to the account. The account staffs
+both demo queues, which is what lets it see and monitor their agents. Sign in as `supervisor` in a separate Chrome profile with
 web-sip-phone installed and `<ip>` allowed, and allow the microphone. The page
 registers the phone by itself. The supervisor does not sign in to take calls,
-so no queue call is ever offered to that phone.
+so no queue call is offered to that phone.
 
 Place the call of step 6 again. While wei and amy talk, the supervisor starts
 monitoring amy from **Supervise** / **Agents** in LISTEN mode, then WHISPER.
@@ -278,10 +278,10 @@ container that runs again on every `up`.
 ### 9. The host's address changes
 
 Change the target's LAN address (a new DHCP reservation, or a new static
-address). Then, before any rerun:
+address). Then, before any rerun (A; B and C without `sudo`):
 
 ```sh
-sudo docker compose exec aicc aicc doctor --host-addrs <new-ip>   # A; B and C without sudo
+sudo docker compose exec aicc aicc doctor --host-addrs <new-ip>
 ```
 
 Pass, before: a `FAIL  external_ip  EXTERNAL_IP_NOT_ON_HOST` line and exit

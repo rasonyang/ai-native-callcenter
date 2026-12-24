@@ -220,6 +220,14 @@ func (p *fakePlacer) drop(id uuid.UUID) {
 	}
 }
 
+// markLive makes the fake switch say the call is live, as the registry would
+// for a call whose channel this instance holds.
+func (p *fakePlacer) markLive(id uuid.UUID, to string, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.live[id] = placed{Req: outbound.AIDialRequest{CallID: id, To: to}, At: at}
+}
+
 // fakeSlots is the bot-capacity counter under the test's control.
 type fakeSlots struct {
 	mu sync.Mutex
@@ -255,8 +263,16 @@ type opts struct {
 	held bool
 	// start is the fake clock's first reading; default Monday 2026-06-01 10:00 New York.
 	start time.Time
+	// instanceID is AICC_INSTANCE_ID for this instance; empty is no id.
+	instanceID string
+	// maxCallDuration and safetyScan override the dialer's Config when set.
+	maxCallDuration time.Duration
+	safetyScan      time.Duration
 	// onChange receives the dialer's change hints.
 	onChange func(uuid.UUID)
+	// onFinished, when set, sees every attempt finish the store announces,
+	// revisions included, before the dialer does.
+	onFinished func(campaign.Finished)
 	// log, when set, is the dialer's logger; default discards.
 	log *slog.Logger
 }
@@ -264,6 +280,7 @@ type opts struct {
 type rig struct {
 	t      *testing.T
 	st     *store.Store
+	dsn    string
 	clock  *fakeClock
 	placer *fakePlacer
 	slots  *fakeSlots
@@ -298,14 +315,25 @@ func ny(t *testing.T, local string) time.Time {
 func newRig(t *testing.T, o opts) *rig {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.ScratchDSN(t, "dialer"), 16)
+	dsn := testdb.ScratchDSN(t, "dialer")
+	st, err := store.Open(ctx, dsn, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(st.Close)
 	if err := st.Migrate(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	r := newRigOn(t, st, nil, "95099", o)
+	r.dsn = dsn
+	return r
+}
+
+// newRigOn builds a rig on an already-open, migrated store. A nil clock makes
+// one at o.start; a second instance on the same database passes the first
+// rig's clock so both run on one timeline.
+func newRigOn(t *testing.T, st *store.Store, clock *fakeClock, didNumber string, o opts) *rig {
+	t.Helper()
+	t.Cleanup(st.Close)
 	if o.outer == "" {
 		o.outer = "08:00-21:00"
 	}
@@ -313,13 +341,19 @@ func newRig(t *testing.T, o opts) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.OutboundHours = outer
-	if o.start.IsZero() {
-		o.start = ny(t, "2026-06-01 10:00")
+	if clock == nil {
+		if o.start.IsZero() {
+			o.start = ny(t, "2026-06-01 10:00")
+		}
+		clock = &fakeClock{now: o.start}
 	}
-	clock := &fakeClock{now: o.start}
+	st.InstanceID = o.instanceID
+	st.OutboundHours = outer
 	r := &rig{t: t, st: st, clock: clock, placer: newPlacer(clock), slots: o.slots}
 	st.OnAttemptFinished = func(f campaign.Finished) {
+		if o.onFinished != nil {
+			o.onFinished(f)
+		}
 		if d := r.d.Load(); d != nil {
 			d.AttemptFinished(f)
 		}
@@ -337,6 +371,7 @@ func newRig(t *testing.T, o opts) *rig {
 	r.cfg = Config{
 		MaxRinging: o.maxRinging, Frequency: o.frequency, OutboundHours: outer, MaxDialsPerNumberPerDay: o.dailyCap,
 		TrunkBreakerCount: o.trunkN, ProviderBreakerCount: o.providerM, CarrierRefusalBreakerCount: o.refusalN,
+		MaxCallDuration: o.maxCallDuration, SafetyScan: o.safetyScan,
 	}
 	if o.refusalN == 0 {
 		r.cfg.CarrierRefusalBreakerCount = 100000
@@ -369,10 +404,22 @@ func newRig(t *testing.T, o opts) *rig {
 		r.placer.gate = r.gate
 		r.dep.Reconciled = r.gate
 	}
-	r.didID, r.didNum = r.newDID("95099")
+	r.didID, r.didNum = r.newDID(didNumber)
 	r.startDialer()
 	t.Cleanup(r.stopDialer)
 	return r
+}
+
+// secondInstance opens another instance on the same database and clock: its
+// own store, id, placer and dialer.
+func (r *rig) secondInstance(t *testing.T, instanceID, didNumber string, o opts) *rig {
+	t.Helper()
+	o.instanceID = instanceID
+	st, err := store.Open(context.Background(), r.dsn, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newRigOn(t, st, r.clock, didNumber, o)
 }
 
 func (r *rig) startDialer() {

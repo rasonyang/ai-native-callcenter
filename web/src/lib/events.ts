@@ -20,8 +20,9 @@ export type EventHandler = (event: AiccEvent) => void
 /**
  * Opens the stream and dispatches to handlers registered per type.
  *
- * A SYSTEM_RESET means the resume point aged out of the server ring: the
- * caller must refetch its snapshots before trusting incremental state again.
+ * A SYSTEM_RESET means the server does not hold the resume point, because it is
+ * too old or another process issued it: the caller must refetch its snapshots
+ * before trusting incremental state again.
  */
 export function connectEvents(handlers: {
   onEvent?: EventHandler

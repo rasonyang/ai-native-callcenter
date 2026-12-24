@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -207,4 +208,12 @@ func (c *Conn) Close() {
 		c.writeMu.Unlock()
 		_ = c.conn.Close()
 	})
+}
+
+// IsNormalClosure reports whether a read failed because the connection was
+// closed in the ordinary way: by this end, or with a normal or going-away
+// close from the other.
+func IsNormalClosure(err error) bool {
+	return errors.Is(err, net.ErrClosed) ||
+		websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
 }

@@ -10,22 +10,20 @@ import (
 	"github.com/google/uuid"
 )
 
-// A roster read while a sign-in is being persisted must report the in-flight
-// sign-in and leave it standing: the stored row still says LOGGED_OUT, and
-// copying it back would reject the agent's Ready as "not logged in".
+// A roster read while a sign-in is in flight, stored but not yet answered, must
+// report the sign-in and leave it standing.
 func TestARosterDuringLoginLeavesTheSignInStanding(t *testing.T) {
 	t.Parallel()
 	svc, hooked, _, _, agentID := newHookedService(t)
 	ctx := context.Background()
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 
 	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
-	hooked.saveHook = func(call int) error {
+	hooked.afterSave = func(call int) {
 		if call == 1 {
 			close(saveEntered)
 			<-releaseSave
 		}
-		return nil
 	}
 
 	loginDone := make(chan error, 1)
@@ -46,7 +44,7 @@ func TestARosterDuringLoginLeavesTheSignInStanding(t *testing.T) {
 	if row.State != StateNotReady || row.Reason != ReasonLogin ||
 		row.Extension != "1001" || row.EnteredAt.IsZero() ||
 		row.Availability != AvailNotReady {
-		t.Errorf("roster during sign-in = %+v, want the live NOT_READY(LOGIN) row", row)
+		t.Errorf("roster during sign-in = %+v, want the NOT_READY(LOGIN) row", row)
 	}
 
 	close(releaseSave)
@@ -59,7 +57,7 @@ func TestARosterDuringLoginLeavesTheSignInStanding(t *testing.T) {
 		t.Fatal("Login did not finish after the save hook released")
 	}
 
-	if p := svc.Presence(agentID); p.CurrentState() != StateNotReady {
+	if p := presenceOf(t, svc, agentID); p.CurrentState() != StateNotReady {
 		t.Errorf("presence after roster during Login = %+v, want NOT_READY", p)
 	}
 	if _, err := svc.Ready(ctx, agentID); err != nil {
@@ -67,21 +65,20 @@ func TestARosterDuringLoginLeavesTheSignInStanding(t *testing.T) {
 	}
 }
 
-// A roster read while Ready is being persisted must report READY and leave it
-// standing: the stored row still says NOT_READY.
+// A roster read while Ready is in flight, stored but not yet answered, must
+// report READY and leave it standing.
 func TestARosterDuringReadyLeavesReadyStanding(t *testing.T) {
 	t.Parallel()
 	svc, hooked, _, _, agentID := newHookedService(t)
 	ctx := context.Background()
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 
 	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
-	hooked.saveHook = func(call int) error {
+	hooked.afterSave = func(call int) {
 		if call == 2 {
 			close(saveEntered)
 			<-releaseSave
 		}
-		return nil
 	}
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatalf("Login() error = %v", err)
@@ -103,7 +100,7 @@ func TestARosterDuringReadyLeavesReadyStanding(t *testing.T) {
 	}
 	row := rows[0]
 	if row.State != StateReady || row.Availability != AvailReady {
-		t.Errorf("roster during Ready = %+v, want the live READY row", row)
+		t.Errorf("roster during Ready = %+v, want the READY row", row)
 	}
 
 	close(releaseSave)
@@ -116,25 +113,24 @@ func TestARosterDuringReadyLeavesReadyStanding(t *testing.T) {
 		t.Fatal("Ready did not finish after the save hook released")
 	}
 
-	if p := svc.Presence(agentID); p.CurrentState() != StateReady {
+	if p := presenceOf(t, svc, agentID); p.CurrentState() != StateReady {
 		t.Errorf("presence after roster during Ready = %+v, want READY", p)
 	}
 }
 
-// The other ordering: Roster reads its stored rows before the transition
-// starts and takes the lock after it finishes. The live state must still win,
-// both in memory and in the returned row.
+// The other ordering: Roster is asked for before the transition starts and
+// reads its rows after it finishes. The new state must win in the returned row.
 func TestARosterReadBeforeReadyReportsReady(t *testing.T) {
 	t.Parallel()
 	svc, hooked, _, _, agentID := newHookedService(t)
 	ctx := context.Background()
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
 
 	readEntered, releaseRead := make(chan struct{}), make(chan struct{})
-	hooked.afterRoster = func() {
+	hooked.onRoster = func() {
 		close(readEntered)
 		<-releaseRead
 	}
@@ -175,63 +171,54 @@ func TestARosterReadBeforeReadyReportsReady(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Roster did not finish after the read hook released")
 	}
-	if p := svc.Presence(agentID); p.CurrentState() != StateReady {
+	if p := presenceOf(t, svc, agentID); p.CurrentState() != StateReady {
 		t.Errorf("presence after Ready during paused Roster = %+v, want READY", p)
 	}
 }
 
-// Memory with no entry, or only a zero-value placeholder from an earlier
-// read, must not make the roster return an empty state: the stored row still
-// supplies everything about where the agent stands.
+// An agent this process has never heard of, or has only read once, must not
+// make the roster return an empty state: the stored row supplies everything
+// about where the agent stands, and reading it leaves nothing in memory.
 func TestARosterReportsStoredStateForAgentsMemoryDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	enteredAt := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 	callID := uuid.Must(uuid.NewV7())
 
+	nothingInMemory := func(t *testing.T, svc *Service, agentID uuid.UUID) {
+		t.Helper()
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		if _, present := svc.onCall[agentID]; present {
+			t.Error("Roster inserted an agent memory had not seen")
+		}
+		if len(svc.lastAtExtension) != 0 {
+			t.Errorf("Roster wrote the stored row into memory: %v", svc.lastAtExtension)
+		}
+	}
 	tests := []struct {
 		name  string
-		seed  func(svc *Service, agentID uuid.UUID)
+		seed  func(t *testing.T, svc *Service, agentID uuid.UUID)
 		check func(t *testing.T, svc *Service, agentID uuid.UUID)
 	}{
 		{
-			name: "not in memory",
-			seed: func(*Service, uuid.UUID) {},
-			check: func(t *testing.T, svc *Service, agentID uuid.UUID) {
-				t.Helper()
-				svc.mu.Lock()
-				_, present := svc.live[agentID]
-				svc.mu.Unlock()
-				if present {
-					t.Error("Roster inserted an agent memory had not seen")
-				}
-			},
+			name:  "not in memory",
+			seed:  func(*testing.T, *Service, uuid.UUID) {},
+			check: nothingInMemory,
 		},
 		{
 			name: "zero-value presence",
-			seed: func(svc *Service, agentID uuid.UUID) {
-				_ = svc.Presence(agentID)
+			seed: func(t *testing.T, svc *Service, agentID uuid.UUID) {
+				_ = presenceOf(t, svc, agentID)
 			},
-			check: func(t *testing.T, svc *Service, agentID uuid.UUID) {
-				t.Helper()
-				svc.mu.Lock()
-				p := svc.live[agentID]
-				var state State
-				if p != nil {
-					state = p.State
-				}
-				svc.mu.Unlock()
-				if state != "" {
-					t.Errorf("Roster wrote the stored row into the zero-value presence: %q", state)
-				}
-			},
+			check: nothingInMemory,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			svc, store, _, _, agentID := newHookedService(t)
-			svc.NoteDevice("1001", true, true)
+			noteDevice(t, svc, "1001", true, true)
 			store.mu.Lock()
 			store.presence[agentID] = Presence{
 				State: StateNotReady, Reason: ReasonBreak,
@@ -239,7 +226,7 @@ func TestARosterReportsStoredStateForAgentsMemoryDoesNotKnow(t *testing.T) {
 				WrapUpCallID: &callID,
 			}
 			store.mu.Unlock()
-			tc.seed(svc, agentID)
+			tc.seed(t, svc, agentID)
 
 			rows, err := svc.Roster(ctx)
 			if err != nil {
@@ -266,7 +253,7 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 	t.Parallel()
 	svc, store, _, _, agentID := newHookedService(t)
 	ctx := context.Background()
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 	enteredAt := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 	store.mu.Lock()
 	store.presence[agentID] = Presence{
@@ -274,9 +261,9 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 		ExtensionNumber: "1001", EnteredAt: enteredAt,
 	}
 	store.mu.Unlock()
-	_ = svc.Presence(agentID)
+	_ = presenceOf(t, svc, agentID)
 	callID := uuid.Must(uuid.NewV7())
-	svc.SetOnCall(ctx, agentID, true, callID)
+	svc.SetOnCall(ctx, agentID, true, callID, "leg")
 
 	rows, err := svc.Roster(ctx)
 	if err != nil {
@@ -296,21 +283,20 @@ func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 	}
 }
 
-// A roster read while after-call work is being persisted must report the live
-// NOT_READY(AFTER_CALL_WORK) with its call id, not the stored READY row.
+// A roster read while after-call work is in flight, stored but not yet
+// answered, must report NOT_READY(AFTER_CALL_WORK) with its call id.
 func TestARosterDuringWrapUpReportsTheLiveWrapUpCallID(t *testing.T) {
 	t.Parallel()
 	svc, hooked, _, _, agentID := newHookedService(t)
 	ctx := context.Background()
-	svc.NoteDevice("1001", true, true)
+	noteDevice(t, svc, "1001", true, true)
 
 	saveEntered, releaseSave := make(chan struct{}), make(chan struct{})
-	hooked.saveHook = func(call int) error {
+	hooked.afterSave = func(call int) {
 		if call == 3 {
 			close(saveEntered)
 			<-releaseSave
 		}
-		return nil
 	}
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatalf("Login() error = %v", err)

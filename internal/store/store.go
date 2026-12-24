@@ -92,6 +92,10 @@ type Store struct {
 	// national callee when the ledger writes an outbound call's canonical
 	// number (cdrs.to_number_e164), which the daily dial cap counts by.
 	DefaultCountryCode string
+	// InstanceID (AICC_INSTANCE_ID) is the owner this process writes on a
+	// campaign it starts or resumes, and the owner whose campaigns it reads:
+	// empty means no id, so campaigns with no owner are its own.
+	InstanceID string
 	// OutboundHours are the deployment's outer calling hours
 	// (AICC_OUTBOUND_HOURS). A campaign contact's retry is never scheduled
 	// outside them. The zero value means no outer limit.
@@ -194,18 +198,42 @@ func (s *Store) Migrate(ctx context.Context, before, after func(context.Context)
 // migrate applies all embedded migrations. Callers hold the startup lock
 // through Migrate.
 func (s *Store) migrate(ctx context.Context) error {
+	migrations, err := fs.Sub(migrationFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("migrations directory: %w", err)
+	}
 	db := stdlib.OpenDBFromPool(s.Pool)
 	defer db.Close()
 
-	goose.SetBaseFS(migrationFS)
-	goose.SetLogger(goose.NopLogger())
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set goose dialect: %w", err)
+	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
+	if err != nil {
+		return fmt.Errorf("version store: %w", err)
 	}
-	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+	// A Provider holds its own settings. goose's package functions keep theirs
+	// in package variables, which two migrations in one process would share.
+	p, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(searchPathStore{versions}),
+		goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return fmt.Errorf("read migrations: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	return nil
+}
+
+// searchPathStore is goose's version store, asking whether its table exists the
+// way it reads it: anywhere on the search_path. goose's own answer looks in the
+// first schema only, so a Provider would find no table further down, create an
+// empty one in front of it and migrate the database again from the start.
+type searchPathStore struct{ database.Store }
+
+// TableExists is what a Provider asks before it creates the version table.
+func (s searchPathStore) TableExists(ctx context.Context, db database.DBTxConn) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.Tablename()).Scan(&exists)
+	return exists, err
 }
 
 // MigrationState is where the database's schema stands against the
@@ -227,8 +255,9 @@ type MigrationState struct {
 // Provider's GetVersions and HasPending are not safe on their own for the
 // second case: both create goose_db_version when it is missing (v3.27.3,
 // Provider.initialize → ensureVersionTable). So the table's existence is
-// asked first, through goose's own query, and the Provider is only consulted
-// once there is a table for it to read — at which point it writes nothing.
+// asked first through searchPathStore, and the Provider is built with the same
+// store and consulted only once there is a table for it to read — at which
+// point it writes nothing.
 func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	migrations, err := fs.Sub(migrationFS, "migrations")
 	if err != nil {
@@ -237,7 +266,13 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	db := stdlib.OpenDBFromPool(s.Pool)
 	defer db.Close()
 
-	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations,
+	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
+	if err != nil {
+		return MigrationState{}, fmt.Errorf("version store: %w", err)
+	}
+	versionStore := searchPathStore{versions}
+	p, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(versionStore),
 		goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return MigrationState{}, fmt.Errorf("read migrations: %w", err)
@@ -245,15 +280,7 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	sources := p.ListSources()
 	state := MigrationState{LatestVersion: sources[len(sources)-1].Version}
 
-	versions, err := database.NewStore(database.DialectPostgres, goose.DefaultTablename)
-	if err != nil {
-		return MigrationState{}, fmt.Errorf("version store: %w", err)
-	}
-	lookup, ok := versions.(database.StoreExtender)
-	if !ok {
-		return MigrationState{}, errors.New("version store cannot look for its own table")
-	}
-	exists, err := lookup.TableExists(ctx, db)
+	exists, err := versionStore.TableExists(ctx, db)
 	if err != nil {
 		return MigrationState{}, fmt.Errorf("look for the version table: %w", err)
 	}

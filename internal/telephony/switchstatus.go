@@ -99,3 +99,10 @@ func statusField(out, key string) string {
 func (a *Adapter) SwitchConf() (string, error) {
 	return a.cmd.API("xml_locate configuration configuration name switch.conf")
 }
+
+// CallcenterConf is mod_callcenter's configuration (callcenter.conf) as XML, as
+// the switch's configuration lookup returns it now. It is the configured text:
+// the module may still run with an older one until it is loaded again.
+func (a *Adapter) CallcenterConf() (string, error) {
+	return a.cmd.API("xml_locate configuration configuration name callcenter.conf")
+}

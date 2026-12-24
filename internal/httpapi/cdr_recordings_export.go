@@ -95,7 +95,10 @@ func (s *Server) ExportCDRRecordings(w http.ResponseWriter, r *http.Request, par
 		return
 	}
 
-	filter := cdrExportFilterOf(csvParams)
+	filter, ok := s.supervisedFilter(w, r, cdrExportFilterOf(csvParams))
+	if !ok {
+		return
+	}
 	totals, err := s.ledger.CountCDRs(ctx, filter)
 	if err != nil {
 		slog.ErrorContext(ctx, "cannot count the recordings to export", "error", err)

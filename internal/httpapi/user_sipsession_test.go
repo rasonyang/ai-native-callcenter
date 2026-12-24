@@ -194,7 +194,9 @@ type staticSIPDirectory struct {
 	statuses  []string
 }
 
-func (d *staticSIPDirectory) BoundExtensionFor(context.Context, uuid.UUID) string { return d.ext }
+func (d *staticSIPDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
+	return d.ext, nil
+}
 
 func (d *staticSIPDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
 	if len(d.statuses) > 0 {
@@ -760,7 +762,10 @@ func TestPasswordResetAndSuspensionRevokeSIPSessionInStore(t *testing.T) {
 
 	makeReady := func(t *testing.T, f *fixture, ag seeded) string {
 		t.Helper()
-		ext := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+		ext, err := agentSvc.BoundExtensionFor(ctx, ag.agentID)
+		if err != nil {
+			t.Fatalf("bound extension: %v", err)
+		}
 		if got := f.do(call{method: http.MethodPost, path: "/agent/sip-session", cookie: ag.cookie}); got.status != http.StatusOK {
 			t.Fatalf("issue sip session: status %d: %.200s", got.status, got.body)
 		}
@@ -940,7 +945,10 @@ func TestASuspendedAccountRefusesKeyPhoneAndSignInInStore(t *testing.T) {
 			t.Fatalf("active other %s: status %d (%s): %.200s", path, got.status, got.code, got.body)
 		}
 	}
-	ext := agentSvc.BoundExtensionFor(ctx, f.other.agentID)
+	ext, err := agentSvc.BoundExtensionFor(ctx, f.other.agentID)
+	if err != nil {
+		t.Fatalf("bound extension: %v", err)
+	}
 	got := f.do(call{
 		method: http.MethodPut,
 		path:   "/users/" + f.other.userID.String(),

@@ -295,21 +295,28 @@ func (stubAgents) Login(context.Context, uuid.UUID) (agents.Presence, error) {
 func (stubAgents) Logout(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
+func (stubAgents) SignOut(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
 func (stubAgents) Ready(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
 func (stubAgents) NotReady(context.Context, uuid.UUID, agents.Reason) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
-func (stubAgents) Presence(uuid.UUID) agents.Presence                  { return agents.Presence{} }
-func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string { return "" }
-func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) string { return "" }
+func (stubAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return agents.Presence{}, nil
+}
+func (stubAgents) CallcenterNameFor(context.Context, uuid.UUID) string          { return "" }
+func (stubAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) { return "", nil }
 
 // A phone the switch has never mentioned, which is what an extension nobody
 // named looks like. Stubs that want a reachable one override this.
-func (stubAgents) DeviceAtExtension(string) (bool, bool, bool) { return false, false, false }
+func (stubAgents) DeviceAtExtension(context.Context, string) (bool, bool, bool, error) {
+	return false, false, false, nil
+}
 
-func (stubAgents) AgentAtExtension(string) (uuid.UUID, bool) { return uuid.Nil, false }
+func (stubAgents) AgentAtExtension(context.Context, string) (uuid.UUID, bool) { return uuid.Nil, false }
 
 func (stubAgents) Roster(context.Context) ([]agents.RosterEntry, error) { return nil, nil }
 func (stubAgents) CreateAgent(context.Context, agents.AgentConfig) (agents.AgentConfig, error) {
@@ -322,7 +329,9 @@ func (stubAgents) DeleteAgent(context.Context, uuid.UUID) error { return nil }
 func (stubAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
-func (stubAgents) WrapUpCall(uuid.UUID) (uuid.UUID, bool) { return uuid.Nil, false }
+func (stubAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, bool, error) {
+	return uuid.Nil, false, nil
+}
 
 type stubCalls struct{}
 
@@ -344,6 +353,7 @@ func (stubCalls) Transfer(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return nil
 }
 func (stubCalls) CallsForAgent(uuid.UUID) []telephony.Snapshot { return nil }
+func (stubCalls) CheckLegs(context.Context, uuid.UUID)         {}
 func (stubCalls) AllCalls() []telephony.Snapshot               { return nil }
 func (stubCalls) WaitingCalls([]uuid.UUID) []telephony.WaitingCall {
 	return nil
@@ -376,6 +386,9 @@ func (stubCatalog) UpdateQueue(context.Context, catalog.Queue) (catalog.Queue, e
 	return catalog.Queue{}, nil
 }
 func (stubCatalog) DeleteQueue(context.Context, uuid.UUID) error { return nil }
+func (stubCatalog) ReloadQueues(context.Context) (catalog.QueueReload, error) {
+	return catalog.QueueReload{Reloaded: []string{}, Unloaded: []string{}, Kept: []string{}}, nil
+}
 func (stubCatalog) QueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
 	return nil, nil
 }

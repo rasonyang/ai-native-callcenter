@@ -91,8 +91,13 @@ type DialogRecord struct {
 	UplinkFirstFrameSentAfterInviteMs *float64 `json:"uplinkFirstFrameSentAfterInviteMs,omitempty"`
 	// Turns is the record of every turn of a TURNS uplink that started, in
 	// order. Absent for the other uplink kinds and before any turn starts.
-	Turns    []TurnRecord `json:"turns,omitempty"`
-	Downlink Downlink     `json:"downlink"`
+	Turns []TurnRecord `json:"turns,omitempty"`
+	// DownlinkAudioFile is the path of the kept received audio (8 kHz mono
+	// 16-bit WAV), as written, present once the file is complete. Absent when
+	// the behaviour did not ask for it or the dialog ended before media
+	// started.
+	DownlinkAudioFile string   `json:"downlinkAudioFile,omitempty"`
+	Downlink          Downlink `json:"downlink"`
 }
 
 // ProvisionalRecord is a 1xx the simulator sent.

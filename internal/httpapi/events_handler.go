@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,9 +57,10 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 
 	// calls:read:own is what the contract asks for to open the stream at all;
 	// calls:read:all widens delivery from this subject's own leg events to
-	// every call on the floor. The hub is told the resolved answer and never
-	// the scope name — a leg event is private to its agent, and which subject
-	// that rule exempts is this package's decision to make.
+	// every call on the floor, and calls:read:queue to what they supervise. The
+	// hub is told the resolved answer and never the scope name — a leg event is
+	// private to its agent, and which subject that rule exempts is this
+	// package's decision to make.
 	who := events.Subscriber{
 		UserID:        ac.SubjectID,
 		SeesEveryCall: ac.Has(api.ScopeCallsReadAll),
@@ -71,6 +73,9 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 		// same expiry path applies by setting ExpiresAt here.
 		who.ExpiresAt = ac.SessionExpiresAt
 	}
+	if who.Supervised, ok = s.supervisedLive(w, r, ac); !ok {
+		return
+	}
 	// A subject's own call and queue events are scoped to their agent
 	// identity; without it the cockpit would receive nothing at all. Somebody
 	// with no agent identity needs none — either they see everything, or they
@@ -78,7 +83,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	if ac.IsAgent() {
 		agentID := ac.AgentID
 		who.AgentID = &agentID
-		if s.agentDir != nil {
+		if who.Supervised == nil && s.agentDir != nil {
 			if queueIDs, err := s.agentDir.QueuesForAgent(r, agentID); err == nil {
 				who.QueueIDs = queueIDs
 			} else {
@@ -149,7 +154,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	// middleware's authentication and the hub registration found no
 	// subscription to close, so it is caught here before any frame is
 	// written. The lookup runs off the select loop with its own deadline.
-	check := s.startCredentialRecheck(ctx, r, ac)
+	check := s.startCredentialRecheck(ctx, r, ac, who.Supervised)
 	verified := false
 	var queued []events.Event
 
@@ -158,7 +163,7 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			if ended() {
 				return false
 			}
-			// The resume point aged out of the ring: tell the client to resync
+			// The hub does not hold the resume point: tell the client to resync
 			// from collection snapshots before tailing again.
 			writeEvent(w, events.Event{
 				Version:    events.Version,
@@ -255,24 +260,27 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 			// the stream within one heartbeat. One lookup may be in flight at
 			// a time; a blocked lookup does not stop events being delivered.
 			if check == nil {
-				check = s.startCredentialRecheck(ctx, r, ac)
+				check = s.startCredentialRecheck(ctx, r, ac, who.Supervised)
 			}
 		}
 	}
 }
 
 // startCredentialRecheck runs one credential lookup in the background with
-// its own deadline, reporting true only when the credential is known gone. A
+// its own deadline, reporting true only when the credential is known gone or
+// the subject's supervised set is known to have changed. A
 // timeout or lookup error is treated like any other error: it fails open and
 // the next heartbeat tries again.
-func (s *Server) startCredentialRecheck(parent context.Context, r *http.Request, ac AuthContext) <-chan bool {
+func (s *Server) startCredentialRecheck(parent context.Context, r *http.Request, ac AuthContext, set *events.Supervised) <-chan bool {
 	result := make(chan bool, 1)
 	timeout := s.recheckTimeout()
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		done := make(chan bool, 1)
-		go func() { done <- s.streamCredentialGone(ctx, r, ac) }()
+		go func() {
+			done <- s.streamCredentialGone(ctx, r, ac) || s.supervisedSetChanged(ctx, r, ac, set)
+		}()
 		select {
 		case gone := <-done:
 			if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
@@ -341,11 +349,29 @@ func (s *Server) streamCredentialGone(ctx context.Context, r *http.Request, ac A
 	}
 }
 
-// streamScopeLost reports that a scope the stream holds — one of the two that
-// decide whether it may be open and whether it sees every call — is no longer
+// supervisedSetChanged reports that who the subject supervises is no longer the
+// set the stream was opened with. A staffing change made here ends the stream at
+// once (Hub.EndSupervising); this catches one another process made, and one
+// that raced the opening. A set that cannot be read fails open.
+func (s *Server) supervisedSetChanged(ctx context.Context, r *http.Request, ac AuthContext, opened *events.Supervised) bool {
+	if opened == nil {
+		return false
+	}
+	fresh, err := s.supervisedSet(r.WithContext(ctx), ac)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			slog.WarnContext(ctx, "cannot recheck what an event stream supervises", "error", err)
+		}
+		return false
+	}
+	return !slices.Equal(fresh.QueueIDs, opened.QueueIDs) || !slices.Equal(fresh.AgentIDs, opened.AgentIDs)
+}
+
+// streamScopeLost reports that a scope the stream holds — one of the three that
+// decide whether it may be open and how much of the floor it sees — is no longer
 // granted to the credential by a fresh lookup.
 func streamScopeLost(opened, fresh AuthContext) bool {
-	for _, scope := range []string{api.ScopeCallsReadOwn, api.ScopeCallsReadAll} {
+	for _, scope := range []string{api.ScopeCallsReadOwn, api.ScopeCallsReadQueue, api.ScopeCallsReadAll} {
 		if opened.Has(scope) && !fresh.Has(scope) {
 			return true
 		}

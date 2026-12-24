@@ -29,13 +29,15 @@ func (a phonelessAgents) Ready(context.Context, uuid.UUID) (agents.Presence, err
 	return a.presence, agents.ErrDeviceNotRegistered
 }
 
-func (a phonelessAgents) Presence(uuid.UUID) agents.Presence { return a.presence }
+func (a phonelessAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
+	return a.presence, nil
+}
 
 // The switch's answer for the presence's own extension, which is what a
 // signed-in agent's presence is rendered against.
-func (a phonelessAgents) DeviceAtExtension(ext string) (bool, bool, bool) {
+func (a phonelessAgents) DeviceAtExtension(_ context.Context, ext string) (bool, bool, bool, error) {
 	ok := ext == a.presence.ExtensionNumber
-	return ok && a.presence.IsRegistered, ok && a.presence.IsDeviceInService, ok
+	return ok && a.presence.IsRegistered, ok && a.presence.IsDeviceInService, ok, nil
 }
 
 func TestReadyWithoutARegisteredPhoneIsRefusedByName(t *testing.T) {

@@ -146,6 +146,7 @@ type Actor struct {
 	// that an agent joined, so it is guarded rather than owned.
 	mu       sync.RWMutex
 	agentIDs []uuid.UUID
+	involved events.Involved
 
 	// seq is owned by the actor goroutine alone. No lock, by construction.
 	seq int
@@ -220,20 +221,22 @@ func (a *Actor) CurrentState() string {
 // match, not an additional restriction. The same conversation served over REST
 // is guarded by "you are on this call" (httpapi.mayReadTranscript), and two
 // different answers to who may see a conversation is the defect this closes,
-// not a feature to keep one side of.
-func (a *Actor) SetAudience(agentIDs []uuid.UUID) {
+// not a feature to keep one side of. The queues the call entered are in
+// involved, which only a supervisor of them is asked about.
+func (a *Actor) SetAudience(agentIDs []uuid.UUID, involved events.Involved) {
 	a.mu.Lock()
 	a.agentIDs = append(a.agentIDs[:0], agentIDs...)
+	a.involved = involved
 	a.mu.Unlock()
 }
 
-// scope addresses a transcript event to the agents on the call, and to nobody
-// else.
+// scope addresses a transcript event to the agents on the call and the
+// supervisors of anybody it has touched, and to nobody else.
 //
 // The only fact stored is which agents those are. During the bot phase there
 // are none, and the empty scope that produces is not a second state needing a
-// name: the hub is default-deny, so it reaches supervisors and administrators
-// and no agent — the same answer httpapi.mayReadTranscript gives over REST.
+// name: the hub is default-deny, so it reaches supervision and no agent — the
+// same answer httpapi.mayReadTranscript gives over REST.
 //
 // The customer is a speaker in this transcript and never a member of its
 // audience. There is no customer subscriber; a caller is on the phone, not on
@@ -241,10 +244,7 @@ func (a *Actor) SetAudience(agentIDs []uuid.UUID) {
 func (a *Actor) scope() events.Scope {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if len(a.agentIDs) == 0 {
-		return events.Scope{}
-	}
-	return events.Scope{AgentIDs: append([]uuid.UUID(nil), a.agentIDs...)}
+	return events.Scope{AgentIDs: append([]uuid.UUID(nil), a.agentIDs...), Involved: a.involved}
 }
 
 // Post hands a line to the actor. It never blocks the caller: a producer is
@@ -587,12 +587,12 @@ func (r *Registry) Lookup(callID uuid.UUID) (*Actor, bool) {
 // actor. A call with none is not an error: an actor is opened either by a bot
 // phase or, once the call reaches an agent, by the same place that attaches the
 // tap — and a call with neither is one nothing transcribes.
-func (r *Registry) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID) {
+func (r *Registry) SetAudience(callID uuid.UUID, agentIDs []uuid.UUID, involved events.Involved) {
 	r.mu.Lock()
 	a, ok := r.actors[callID]
 	r.mu.Unlock()
 	if ok {
-		a.SetAudience(agentIDs)
+		a.SetAudience(agentIDs, involved)
 	}
 }
 

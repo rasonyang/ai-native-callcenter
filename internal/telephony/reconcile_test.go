@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
@@ -325,5 +328,286 @@ func TestAnAdoptedAILegRecordsTheSameNumberAsALiveCall(t *testing.T) {
 	}
 	if adoptedSnap.CallType != liveSnap.CallType {
 		t.Errorf("adopted callType = %q, live recorded %q", adoptedSnap.CallType, liveSnap.CallType)
+	}
+}
+
+func TestAdoptLiveChannelsReportsBotSessionStartedMarker(t *testing.T) {
+	t.Parallel()
+	startedID := uuid.Must(uuid.NewV7()).String()
+	unstartedID := uuid.Must(uuid.NewV7()).String()
+	_, live := adoptDumps(t, "bridge",
+		map[string]string{
+			"Unique-ID":                 startedID,
+			"Call-Direction":            "inbound",
+			"Answer-State":              "answered",
+			"variable_aicc_call_id":     uuid.Must(uuid.NewV7()).String(),
+			"variable_aicc_bot_started": "true",
+		},
+		map[string]string{
+			"Unique-ID":             unstartedID,
+			"Call-Direction":        "inbound",
+			"Answer-State":          "answered",
+			"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String(),
+		},
+	)
+	got := map[string]bool{}
+	for _, ch := range live {
+		got[ch.ChannelID] = ch.IsBotSessionStarted
+	}
+	if !got[startedID] {
+		t.Errorf("started channel IsBotSessionStarted = false, want true")
+	}
+	if got[unstartedID] {
+		t.Errorf("unstarted channel IsBotSessionStarted = true, want false")
+	}
+}
+
+func TestAdapterAreBridged(t *testing.T) {
+	t.Parallel()
+	cust, bot, agent := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+
+	mk := func(dumps map[string]map[string]string, errs map[string]error) *Adapter {
+		return NewAdapter(&fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+			id := strings.Fields(cmd)[1]
+			if err := errs[id]; err != nil {
+				return "", err
+			}
+			if d, ok := dumps[id]; ok {
+				return jsonOf(t, d), nil
+			}
+			return "-ERR No such channel!\n", nil
+		}}, "aicc.test")
+	}
+
+	t.Run("mutually bridged", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+			bot:  {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || !ok {
+			t.Fatalf("AreBridged = (%v, %v), want (true, nil)", ok, err)
+		}
+	})
+
+	t.Run("caller moved to another leg while bot leg still up", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": agent},
+			bot:  {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("stale peer pointer with bot leg gone", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("caller gone", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			bot: {"Unique-ID": bot, "Other-Leg-Unique-ID": cust},
+		}, nil)
+		ok, err := a.AreBridged(cust, bot)
+		if err != nil || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+
+	t.Run("dump timeout returns error", func(t *testing.T) {
+		t.Parallel()
+		a := mk(map[string]map[string]string{
+			cust: {"Unique-ID": cust, "Other-Leg-Unique-ID": bot},
+		}, map[string]error{bot: esl.ErrTimeout})
+		ok, err := a.AreBridged(cust, bot)
+		if !errors.Is(err, esl.ErrTimeout) || ok {
+			t.Fatalf("AreBridged = (%v, %v), want (false, ErrTimeout)", ok, err)
+		}
+	})
+}
+
+// A listed channel whose dump cannot be had or used is up and unread, which the
+// caller has to know; one that is gone, or was hanging up, is not.
+func TestAdoptLiveChannelsReportsTheChannelsItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	replies := []struct {
+		name, state, dump string
+		err               error
+		isUnread          bool
+	}{
+		{name: "timed out", dump: "", err: esl.ErrTimeout, isUnread: true},
+		{name: "link down", dump: "", err: esl.ErrDown, isUnread: true},
+		{name: "refused", dump: "-ERR no reply\n", isUnread: true},
+		{name: "not JSON", dump: "garbage", isUnread: true},
+		{name: "another channel's", dump: `{"Unique-ID":"` + uuid.Must(uuid.NewV7()).String() + `"}`, isUnread: true},
+		{name: "gone", dump: "-ERR No such channel!\n"},
+		{name: "hanging up", state: "HANGUP", err: esl.ErrTimeout},
+		{name: "somebody else's", dump: `{"Call-Direction":"inbound"}`},
+	}
+	var rows []string
+	ids, byID := make([]string, len(replies)), map[string]int{}
+	for i, r := range replies {
+		ids[i] = uuid.Must(uuid.NewV7()).String()
+		byID[ids[i]] = i
+		state := r.state
+		if state == "" {
+			state = "ACTIVE"
+		}
+		rows = append(rows, `{"uuid":"`+ids[i]+`","callstate":"`+state+`"}`)
+	}
+	cmd := &fakeCommander{up: true, replyFor: func(c string) (string, error) {
+		if c == "show channels as json" {
+			return `{"rows":[` + strings.Join(rows, ",") + `]}`, nil
+		}
+		r := replies[byID[strings.Fields(c)[1]]]
+		return r.dump, r.err
+	}}
+	reg := NewRegistry(nullPublisher{})
+	t.Cleanup(reg.Shutdown)
+	live, err := NewCoordinator(reg, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{}).AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, ch := range live {
+		got[ch.ChannelID] = ch.IsUnread
+	}
+	for i, r := range replies {
+		if got[ids[i]] != r.isUnread {
+			t.Errorf("%s: reported unread = %v, want %v", r.name, got[ids[i]], r.isUnread)
+		}
+	}
+}
+
+// With the customer's leg unread, the bot's leg is not adopted: alone it would
+// decide the call's type and numbers. An agent's leg is, or the agent would not
+// be on a call.
+func TestOnlyABotLegWaitsForItsUnreadPeer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		vars map[string]string
+		want bool
+	}{
+		{"bot", map[string]string{"variable_aicc_did": "95099", "Caller-Destination-Number": "95099"}, false},
+		{"agent", map[string]string{"variable_aicc_extension": "1007", "Caller-Destination-Number": "1007"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cust, leg := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+			dump := map[string]string{
+				"Unique-ID": leg, "Call-Direction": "outbound", "Answer-State": "answered",
+				"Other-Leg-Unique-ID": cust, "variable_aicc_call_id": uuid.Must(uuid.NewV7()).String(),
+			}
+			maps.Copy(dump, tc.vars)
+			cmd := &fakeCommander{up: true, replyFor: func(c string) (string, error) {
+				switch c {
+				case "show channels as json":
+					return `{"rows":[{"uuid":"` + leg + `","callstate":"ACTIVE"},{"uuid":"` + cust + `","callstate":"ACTIVE"}]}`, nil
+				case "uuid_dump " + leg + " json":
+					return jsonOf(t, dump), nil
+				}
+				return "", esl.ErrTimeout
+			}}
+			reg := NewRegistry(nullPublisher{})
+			t.Cleanup(reg.Shutdown)
+			if _, err := NewCoordinator(reg, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{}).AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := reg.Owns(leg); got != tc.want {
+				t.Errorf("adopted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A bot leg that came up while the link was down joins the call that is on the
+// books already, although its customer's leg cannot be read this time.
+func TestABotLegJoinsACallThatIsOpenThoughItsPeerIsUnread(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", memberA, "inbound",
+		map[string]string{"variable_aicc_call_id": callOf(memberA).String()}))
+	sw.channels = map[string]map[string]string{
+		memberA: {"Unique-ID": memberA},
+		legA: {"Unique-ID": legA, "Call-Direction": "outbound", "Answer-State": "answered",
+			"Other-Leg-Unique-ID": memberA, "Caller-Destination-Number": "95099",
+			"variable_aicc_did": "95099", "variable_aicc_call_id": callOf(memberA).String()},
+	}
+	sw.fail = map[string]error{"uuid_dump " + memberA: esl.ErrTimeout}
+	if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.registry.CallForChannel(legA); got != callOf(memberA) {
+		t.Errorf("the bot's leg is on call %s, want its customer's %s", got, callOf(memberA))
+	}
+}
+
+// An agent's leg that enters a queue bridge, or leaves one and stays up, while
+// the switch is being read is not over: it is adopted.
+func TestAnAgentLegBridgedDuringThePassIsAdopted(t *testing.T) {
+	t.Parallel()
+	for _, actions := range [][]string{{"bridge-agent-start"}, {"bridge-agent-start", "bridge-agent-end"}} {
+		t.Run(strings.Join(actions, " then "), func(t *testing.T) {
+			t.Parallel()
+			c, sw := queueCallFixture(t)
+			sw.bridged("agent-a", legA, memberA)
+			sw.before = func(cmd string) {
+				if strings.HasPrefix(cmd, "uuid_dump "+legA) {
+					for _, action := range actions {
+						c.Handle(t.Context(), bridgeEvent(action, "agent-a", legA, memberA))
+					}
+				}
+			}
+			if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !c.registry.Owns(legA) {
+				t.Error("the agent's leg is up and was not adopted")
+			}
+		})
+	}
+}
+
+// Each channel says how old its dump is when the pass returns.
+func TestAdoptLiveChannelsReportsHowLongAgoAChannelWasRead(t *testing.T) {
+	t.Parallel()
+	c, sw := queueCallFixture(t)
+	sw.channels = map[string]map[string]string{}
+	for _, id := range []string{memberA, memberB} {
+		sw.channels[id] = map[string]string{"Unique-ID": id, "variable_aicc_call_id": callOf(id).String()}
+	}
+	const slow = 30 * time.Millisecond
+	first := ""
+	sw.before = func(cmd string) {
+		id, isDump := strings.CutPrefix(cmd, "uuid_dump ")
+		if isDump && first == "" {
+			first = strings.TrimSuffix(id, " json")
+		} else if isDump {
+			time.Sleep(slow)
+		}
+	}
+	live, err := c.AdoptLiveChannels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 2 {
+		t.Fatalf("live = %+v, want both channels", live)
+	}
+	for _, ch := range live {
+		if ch.ChannelID == first && ch.ReadAge < slow {
+			t.Errorf("the first channel read is %s old, want at least the %s the second took", ch.ReadAge, slow)
+		}
 	}
 }

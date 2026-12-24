@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -41,6 +42,9 @@ type CallService interface {
 	EndMonitoring(ctx context.Context, extension string)
 	SendDTMF(ctx context.Context, callID, agentID uuid.UUID, digits string) error
 	CallsForAgent(agentID uuid.UUID) []telephony.Snapshot
+	// CheckLegs ends, in the background, the legs of the agent's calls that the
+	// switch no longer has: what repairs a lost hangup (#1006).
+	CheckLegs(ctx context.Context, agentID uuid.UUID)
 	AllCalls() []telephony.Snapshot
 	// WaitingCalls is the queue's own view: who has joined and not yet
 	// reached anybody. It cannot be derived from the calls above — a caller
@@ -172,16 +176,20 @@ func (s *Server) ListMyCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.CallsForAgent(agentID))})
+	calls := s.calls.CallsForAgent(agentID)
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(calls)})
+	// The agent's page reads this as it loads, so a reload gets them off a call
+	// that is over. The answer does not wait for the switch.
+	s.calls.CheckLegs(r.Context(), agentID)
 }
 
-// ListWaitingCalls lists the callers waiting in the queues this agent staffs,
-// or every queue for a supervisor, along with the queues themselves.
+// ListWaitingCalls lists the callers waiting in the queues this subject staffs,
+// or every queue for one that sees the whole floor, along with the queues
+// themselves.
 //
-// An agent's queues come from their staffing, not from the request: they work
-// the line they are on, and the same rule already decides which queue events
-// reach their event stream. A supervisor works no line and watches all of
-// them, which is the same split ListCalls already makes.
+// The queues come from the staffing, not from the request: an agent works the
+// line they are on and a supervisor covers the ones they staff, and the same
+// rule already decides which queue events reach their event stream.
 //
 // The queues ride along because the waiting callers cannot stand in for them.
 // An agent on a quiet line and an agent on no line at all both have nothing
@@ -210,15 +218,23 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agentID, ok := s.agentIDFor(w, r)
+	set, ok := s.supervisedLive(w, r, ac)
 	if !ok {
 		return
 	}
-	queueIDs, err := s.agentDir.QueuesForAgent(r, agentID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "cannot resolve staffed queues", "error", err, "agentId", agentID)
-		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
-		return
+	var queueIDs []uuid.UUID
+	if set != nil {
+		queueIDs = set.QueueIDs
+	} else {
+		agentID, ok := s.agentIDFor(w, r)
+		if !ok {
+			return
+		}
+		if queueIDs, err = s.agentDir.QueuesForAgent(r, agentID); err != nil {
+			slog.ErrorContext(r.Context(), "cannot resolve staffed queues", "error", err, "agentId", agentID)
+			writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read your queues", nil)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, api.WaitingCallList{
 		Items:  waitingCallsToAPI(s.calls.WaitingCalls(queueIDs)),
@@ -255,9 +271,22 @@ func staffedQueues(queues []catalog.Queue, only []uuid.UUID) []api.StaffedQueue 
 	return out
 }
 
-// ListCalls lists every live call, for supervision.
+// ListCalls lists the live calls, for supervision: every one, or those the
+// subject supervises.
 func (s *Server) ListCalls(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(s.calls.AllCalls())})
+	ac, ok := mustAuth(w, r)
+	if !ok {
+		return
+	}
+	set, ok := s.supervisedLive(w, r, ac)
+	if !ok {
+		return
+	}
+	snaps := s.calls.AllCalls()
+	if set != nil {
+		snaps = slices.DeleteFunc(snaps, func(snap telephony.Snapshot) bool { return !set.Covers(snap.Involved) })
+	}
+	writeJSON(w, http.StatusOK, api.CallList{Items: callSnapshotsToAPI(snaps)})
 }
 
 func callSnapshotsToAPI(snaps []telephony.Snapshot) []api.CallSnapshot {
@@ -494,7 +523,7 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		return
 	}
 	ac, ok := mustAuth(w, r)
-	if !ok {
+	if !ok || !s.maySuperviseAgent(w, r, ac, req.AgentID) {
 		return
 	}
 	// Listening in is done from a phone, and the phone is the one bound to
@@ -511,17 +540,21 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		writeError(w, http.StatusConflict, CodeConflict, "you cannot monitor your own call", nil)
 		return
 	}
-	extension := s.monitoringPhoneOf(r.Context(), supervisorID)
+	extension, err := s.monitoringPhoneOf(r.Context(), supervisorID)
+	if err != nil {
+		writePresenceUnread(w, r, err)
+		return
+	}
 	if extension == "" {
 		writeError(w, http.StatusConflict, CodeConflict,
 			"this account has no phone; bind one to it first", nil)
 		return
 	}
-	if !s.isPhoneReachable(w, extension) {
+	if !s.isPhoneReachable(w, r, extension) {
 		return
 	}
 
-	err := s.calls.Monitor(r.Context(), callID, req.AgentID, extension, string(req.Mode))
+	err = s.calls.Monitor(r.Context(), callID, req.AgentID, extension, string(req.Mode))
 	if errors.Is(err, telephony.ErrNoAgentLeg) {
 		writeError(w, http.StatusConflict, CodeConflict, "the agent is not on this call", nil)
 		return
@@ -534,9 +567,10 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 // where they are configured, because a supervisor who took a seat on the floor
 // is at that seat. Empty when they are signed in nowhere and no phone is bound
 // to them.
-func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) string {
-	if extension := s.agents.Presence(agentID).ExtensionNumber; extension != "" {
-		return extension
+func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) (string, error) {
+	p, err := s.agents.Presence(ctx, agentID)
+	if err != nil || p.ExtensionNumber != "" {
+		return p.ExtensionNumber, err
 	}
 	return s.agents.BoundExtensionFor(ctx, agentID)
 }
