@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,4 +108,84 @@ func TestVersionSpellingsPrintTheVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStrayArgumentIsRefusedBeforeConfiguration also runs each line without the
+// stray argument, as a control: it gets past the check.
+func TestStrayArgumentIsRefusedBeforeConfiguration(t *testing.T) {
+	const marker = "AICC_TEST_DOTENV_WAS_LOADED"
+	const scenario = "silence at the greeting closes the call"
+	seed, err := filepath.Abs("../../internal/seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flowFile := filepath.Join(seed, "flows", "plan_change.json")
+	scenarioFile := filepath.Join(seed, "scenarios", "plan_change.json")
+
+	// run also reports whether the configuration was loaded. Loading always
+	// fails, so that no command goes on to a database, a switch or a provider.
+	run := func(t *testing.T, args []string) (output string, isLoaded bool, err error) {
+		t.Setenv("AICC_TIME_ZONE", "not a time zone")
+		t.Setenv(marker, "")
+		if err := os.Unsetenv(marker); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(marker+"=yes\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		output, err = runWithStdin(t, os.DevNull, args...)
+		_, isLoaded = os.LookupEnv(marker)
+		return output, isLoaded, err
+	}
+
+	cases := []struct {
+		name   string
+		before []string
+		stray  string
+		after  []string
+	}{
+		{"transcribe-recordings", []string{"transcribe-recordings", "-run"}, "false", []string{"-limit", "1"}},
+		{"flowadd", []string{"flowadd", "-file", flowFile}, "extra", []string{"-did", "95001"}},
+		{"doctor", []string{"doctor"}, "extra", []string{"-skip-provider"}},
+		{"flowsim before a required flag", []string{"flowsim", "-flow", flowFile}, "extra", []string{"-scenario", scenarioFile}},
+		{"flowsim after the required flags", []string{"flowsim", "-flow", flowFile, "-scenario", scenarioFile}, "extra", []string{"-only", scenario}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			output, isLoaded, err := run(t, slices.Concat(c.before, []string{c.stray}, c.after))
+			if err == nil || !strings.Contains(err.Error(), "unexpected argument "+strconv.Quote(c.stray)) {
+				t.Errorf("error = %v, want one that names %q", err, c.stray)
+			}
+			if err != nil && strings.Contains(err.Error(), "-password-stdin") {
+				t.Errorf("error = %v, want nothing about -password-stdin", err)
+			}
+			if output != "" {
+				t.Errorf("output = %q, want nothing", output)
+			}
+			if isLoaded {
+				t.Error("the configuration was loaded")
+			}
+		})
+		t.Run(c.name+"/control", func(t *testing.T) {
+			output, isLoaded, err := run(t, slices.Concat(c.before, c.after))
+			if c.before[0] == "flowsim" {
+				if err != nil || !strings.Contains(output, "PASS  "+scenario) {
+					t.Errorf("error = %v, output = %q; want the scenarios run", err, output)
+				}
+				return
+			}
+			if !isLoaded || err == nil || !strings.HasPrefix(err.Error(), "load config:") {
+				t.Errorf("error = %v, configuration loaded = %t; want the refusal of the configuration", err, isLoaded)
+			}
+		})
+	}
+
+	t.Run("flowadd before the flow file is read", func(t *testing.T) {
+		_, _, err := run(t, []string{"flowadd", "-file", "missing.json", "extra"})
+		if err == nil || !strings.Contains(err.Error(), `unexpected argument "extra"`) {
+			t.Errorf("error = %v, want one that names \"extra\"", err)
+		}
+	})
 }

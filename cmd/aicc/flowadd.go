@@ -33,6 +33,9 @@ func runFlowAdd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := refuseStrayArgument(fs); err != nil {
+		return err
+	}
 	if *file == "" {
 		fs.Usage()
 		return errors.New("a flow file is required")

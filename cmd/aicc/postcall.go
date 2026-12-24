@@ -88,6 +88,9 @@ func runTranscribeRecordings(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := refuseStrayArgument(fs); err != nil {
+		return err
+	}
 
 	cfg, err := config.Load()
 	if err != nil {

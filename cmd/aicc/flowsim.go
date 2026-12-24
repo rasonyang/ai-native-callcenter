@@ -45,6 +45,9 @@ func runFlowSim(args []string) error {
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
+	if err := refuseStrayArgument(fs); err != nil {
+		return err
+	}
 	if *flowFile == "" || *scenarioFile == "" {
 		fs.Usage()
 		return fmt.Errorf("-flow and -scenario are required")

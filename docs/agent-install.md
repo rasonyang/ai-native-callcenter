@@ -230,10 +230,11 @@ host those warnings are expected.
 The installer already ran `aicc doctor --wait 5m`. There is no `aicc` on the
 host and the installer adds no wrapper: the binary lives in the `aicc`
 container, so every subcommand runs from the install directory (`/opt/aicc`
-on Linux, `~/.aicc` on macOS) through compose. To re-check later:
+on Linux, `~/.aicc` on macOS) through compose. To re-check later (on macOS,
+`cd ~/.aicc` and no `sudo`):
 
 ```sh
-cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # macOS: cd ~/.aicc, no sudo
+cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>
 ```
 
 The same form runs `aicc useradd`, `aicc apikey create`, `aicc passwd`,

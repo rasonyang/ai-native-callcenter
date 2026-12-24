@@ -205,8 +205,10 @@ The installer ends by running `aicc doctor` inside the application container.
 Run it again at any time:
 
 ```sh
-cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>   # Linux
-cd ~/.aicc && docker compose exec aicc aicc doctor --host-addrs <ip>           # macOS
+# Linux
+cd /opt/aicc && sudo docker compose exec aicc aicc doctor --host-addrs <ip>
+# macOS
+cd ~/.aicc && docker compose exec aicc aicc doctor --host-addrs <ip>
 ```
 
 `--host-addrs` is the host's address (comma-separated if several; an entry may
