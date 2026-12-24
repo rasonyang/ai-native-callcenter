@@ -65,6 +65,12 @@ func TestATranscriptIsAnchoredWhereTheRecordingStarts(t *testing.T) {
 			{answer, trunk, "outbound", 9, "", "", 0},
 			{bridge, phone, "outbound", 9, trunk, "", 1},
 		}, 9},
+		// The far leg's answer was lost: the earliest answer known is the anchor.
+		{"click-to-dial, a replayed bridge without the far leg's answer", "", []step{
+			{answer, phone, "outbound", 1, "", "", 0},
+			{create, trunk, "outbound", 1, phone, "", 0},
+			{bridge, phone, "outbound", 9, trunk, "", 1},
+		}, 1},
 		{"click-to-dial, the far leg has answered", "", []step{
 			{answer, phone, "outbound", 1, "", "", 0},
 			{create, trunk, "outbound", 1, phone, "", 0},
@@ -78,6 +84,12 @@ func TestATranscriptIsAnchoredWhereTheRecordingStarts(t *testing.T) {
 			{create, trunk, "outbound", 1, phone, "", 0},
 			{bridge, phone, "outbound", 2, trunk, early, 0},
 			{answer, trunk, "outbound", 9, "", "", 1},
+		}, 9},
+		{"click-to-dial, early media, answered before the bridge is handled", "", []step{
+			{answer, phone, "outbound", 1, "", "", 0},
+			{create, trunk, "outbound", 1, phone, "", 0},
+			{answer, trunk, "outbound", 9, "", "", 0},
+			{bridge, phone, "outbound", 10, trunk, early, 1},
 		}, 9},
 		{"click-to-dial, early media, never answered", "", []step{
 			{answer, phone, "outbound", 1, "", "", 0},

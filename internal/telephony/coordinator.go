@@ -1008,7 +1008,15 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 	// old — measured to survive, so there is no attach-on-answer-and-discard
 	// fallback to maintain. Except when the other leg has not answered: it is
 	// bridged for its early media, and the tap goes on at its answer (handle).
-	if ev.Raw.Get("Other-Leg-Channel-Answered-Time") == "0" {
+	// The switch copies that time before it fires the bridge, so an answer in
+	// between is handled first, and is on the call by now: the bridge itself
+	// has not been dispatched, so nothing else can have put one there.
+	isOtherAnswered := false
+	_ = c.registry.Do(keep, func(call *Call) {
+		other := call.PartyByChannel(ev.OtherChannelID)
+		isOtherAnswered = other != nil && !other.AnsweredAt.IsZero()
+	})
+	if ev.Raw.Get("Other-Leg-Channel-Answered-Time") == "0" && !isOtherAnswered {
 		c.earlyMedia[ev.OtherChannelID] = ev.ChannelID
 	} else {
 		c.tapAgentLeg(keep, time.Time{}, ev.ChannelID, ev.OtherChannelID)
