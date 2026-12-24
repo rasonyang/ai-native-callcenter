@@ -21,6 +21,9 @@ type playbackFlush struct {
 	hadQueued bool
 	cleared   int
 	marks     []PlaybackMark
+	// openingTail is where the flush cut the opening's queued rest behind a
+	// later turn, nil when it did not.
+	openingTail *openingTail
 }
 
 type txFrameMeta struct {

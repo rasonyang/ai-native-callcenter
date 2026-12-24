@@ -154,6 +154,10 @@ type Event struct {
 	// Only the orchestrator in this package reads it.
 	openingCut *openCut
 
+	// openingTail, on the cut handed to openCut, is where it fell in the
+	// opening's queued rest behind a later turn.
+	openingTail *openingTail
+
 	// isAckCut, on a final CUSTOMER_SAID from a self-cutting engine, says
 	// judgeCut found these words to be an acknowledgement that cut the bot: the
 	// open cut's, or that of a cut a later one replaced first. Not for a cut
@@ -547,6 +551,9 @@ type Session struct {
 	isOpeningTailQueued bool
 	framesBehindOpening int
 	openingTailTurn     int
+	// openingTailFrames is what that turn had queued: a speech start or a cut
+	// over the tail behind a later turn is dated by it (openingTailLocked).
+	openingTailFrames int
 	// openingWordsTurn and openingWordsOf keep what the latest turn taken for
 	// the opening or its replay said (#715, judgeOpeningWords), judged as the
 	// next turn starts: its words leave turnText then, and a hook that runs
@@ -1757,9 +1764,18 @@ func (s *Session) handleModelEvent(event provider.Event) {
 					IsGenerating: true, IsByProvider: true}
 				s.emit(cut)
 				if event.InterruptedBy == provider.InterruptReasonSpeech {
+					cut.openingTail = flush.openingTail
 					s.openCut(cut)
 				}
 			}
+		}
+		if flush.openingTail != nil && event.InterruptedBy == provider.InterruptReasonSpeech &&
+			!(hadQueued && isCurrent) {
+			// The cut took the opening's queued rest, and the turn it
+			// cancelled had queued nothing, or had already been replaced: no
+			// barge-in to report, and the opening was cut all the same.
+			s.openCut(Event{Type: EventTypeBargeIn, Text: string(event.InterruptedBy), Turn: turn,
+				IsByProvider: true, openingTail: flush.openingTail})
 		}
 		if !hadQueued && isCurrent && event.InterruptedBy == provider.InterruptReasonSpeech {
 			// The opening cut before any of it was queued: nothing was heard
@@ -1999,6 +2015,7 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 		Unplayed: unplayed, Played: played, IsGenerating: isGenerating}
 	s.emit(cut)
 	if reason == provider.InterruptReasonSpeech {
+		cut.openingTail = flush.openingTail
 		s.openCut(cut)
 	}
 }
@@ -2338,6 +2355,10 @@ func (s *Session) stopPlaybackLocked(endsTheTurn bool) playbackFlush {
 	// ordering semantics must not move under them.
 	flush.playedMs = max(s.framesQueued-cleared, 0) * frameDurationMs
 	flush.hadQueued = s.framesQueued > 0
+	// Asked before framesBehindOpening is judged below, which ends the tail.
+	if tail, ok := s.openingTailLocked(cleared); ok {
+		flush.openingTail = &tail
+	}
 	s.framer.reset()
 	// The opening's tail, if one was on its way: a flush that took only the
 	// frames queued behind it found it played in full (#715).
@@ -2828,6 +2849,7 @@ func (s *Session) finishTurn(isAbandoned bool) (marker playbackMarker, phaseLine
 		if hasAudio && words != openingWordsOther {
 			// After the framer's flush: every frame of the opening is queued.
 			s.isOpeningTailQueued, s.framesBehindOpening, s.openingTailTurn = true, 0, s.turnSeq
+			s.openingTailFrames = s.framesQueued
 		}
 		s.logOpeningWordsLocked(words, hasAudio)
 	}

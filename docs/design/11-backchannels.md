@@ -191,7 +191,12 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    none (#1024). Nor once the opening has been heard to its final clause, so a
    later response on the same words does not have it said twice. The refusal
    does not mute the turn that made the call, so anything it said plays after
-   the opening, as under the offer rule. On a flow that declares
+   the opening, as under the offer rule. Once a later response has started and
+   the rest of the opening, or of a replay, is still queued behind it, the
+   caller's speech and a cut are dated against that rest, and a flush that takes
+   any of it is a cut of the opening: owed, judged on its words and said again
+   as here, or heard if it fell in the final clause (#1024, design 02 section
+   6). On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished
@@ -323,7 +328,8 @@ opening once more, as a greeting does:
   calls a tool, the reply muted as for a greeting. The acknowledgement leaves
   the opening owed until then (`noteCutVerdict`).
 - Except in the final clause: a cut of the opening line's own turn, made
-  after it finished generating, that falls in its final clause by the estimate
+  after it finished generating, or of its rest queued behind a later turn
+  (#1024), that falls in its final clause by the estimate
   #465 makes for an armed closing line (`cutInFinalClause`: the clause's share
   of the text, plus `finalSentenceSlack`, on the rendered opening) is heard as
   the end of it. Nothing is said again, the tool is refused as an
@@ -477,7 +483,7 @@ So the call keeps a second, separate state, `isOpeningHeard`
   the end of its generation, and once no more than those are left on the leg
   it has played (`settleOpeningTail`; a flush that takes only those frames
   finds it heard, one that takes any of the opening's own ends the tail
-  unheard).
+  unheard, unless it is a cut for speech that fell in the final clause).
 - Only from a turn whose own words are the opening's. The session takes the
   call's first turn for the opening and the first spoken-line turn after a
   replay is asked for as the replay, and neither is sure to say it: on a
