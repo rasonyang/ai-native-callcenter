@@ -178,7 +178,7 @@ quota.** Run the commands in one shell, in the install directory, on the host it
 `HTTP_PORT` in `.env`.
 
 1. Make a setup key on the host. It only prepares the call: the number and the key that places it.
-   Each secret goes to a file only you can read and is never printed.
+   Each secret goes to a file only you can read and is never printed. On macOS, leave out `sudo`.
 
    ```sh
    API=http://127.0.0.1:8080/api/v1
@@ -187,14 +187,15 @@ quota.** Run the commands in one shell, in the install directory, on the host it
    keep='import json,os,sys; k=json.load(sys.stdin); fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,k["secret"].encode()); os.close(fd); print(k["id"])'
    api() { key=$1; shift; printf 'Authorization: Bearer %s\n' "$(cat "$key")" | curl -sS -H @- -H 'Content-Type: application/json' "$@"; }
    SETUP_ID=$(sudo docker compose exec -T aicc aicc apikey create -name first-call-setup \
-     -scopes keys:manage,config:read,config:write -json | python3 -c "$keep" "$SETUP")   # macOS: without sudo
+     -scopes keys:manage,config:read,config:write -json | python3 -c "$keep" "$SETUP")
    ```
 
 2. You need a number that allows outbound, has recording on and runs a published flow. A published
-   flow has a `publishedRevisionId`.
+   flow has a `publishedRevisionId`. In the first list, look at `number`, `flowId`, `allowOutbound`
+   and `isRecordingEnabled`.
 
    ```sh
-   api "$SETUP" "$API/dids"  | python3 -m json.tool   # number, flowId, allowOutbound, isRecordingEnabled
+   api "$SETUP" "$API/dids" | python3 -m json.tool
    api "$SETUP" "$API/flows" | python3 -m json.tool
    ```
 
