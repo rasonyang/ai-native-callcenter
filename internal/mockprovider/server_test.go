@@ -231,12 +231,9 @@ func TestARefusalIsCodeColonText(t *testing.T) {
 func start(t *testing.T, url string) error {
 	t.Helper()
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
-	if err != nil {
-		t.Fatalf("profile: %v", err)
-	}
 	session, err := provider.New(profile, quietLog())
 	if err != nil {
 		t.Fatalf("new session: %v", err)
@@ -257,12 +254,9 @@ func dial(t *testing.T, url string) (*provider.Realtime, <-chan provider.Event) 
 	t.Helper()
 
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
-	if err != nil {
-		t.Fatalf("profile: %v", err)
-	}
 	session, err := provider.New(profile, quietLog())
 	if err != nil {
 		t.Fatalf("new session: %v", err)

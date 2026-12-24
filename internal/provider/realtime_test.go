@@ -32,34 +32,10 @@ func basicConfig() SessionConfig {
 // Profiles.
 //
 
-// Which provider answers is a deployment setting. Nothing about a call — its
-// language least of all — may reach into this choice.
-func TestProfileIsChosenByNameNotLanguage(t *testing.T) {
-	openai, err := ProfileFor(NameOpenAI, Override{})
-	if err != nil || openai.Name != NameOpenAI {
-		t.Fatalf("ProfileFor(openai) = %q, %v", openai.Name, err)
-	}
-	qwen, err := ProfileFor(NameQwen, Override{})
-	if err != nil || qwen.Name != NameQwen {
-		t.Fatalf("ProfileFor(qwen) = %q, %v", qwen.Name, err)
-	}
-	// Spelling is an operator's input, so it is forgiving about case and space.
-	if got, err := ProfileFor("  QWEN ", Override{}); err != nil || got.Name != NameQwen {
-		t.Errorf("ProfileFor(\"  QWEN \") = %q, %v", got.Name, err)
-	}
-	// An empty name fails at startup rather than on the first call.
-	if _, err := ProfileFor("", Override{}); err == nil {
-		t.Error("an empty provider name was accepted")
-	}
-}
-
 // A deployment that cannot reach the vendor directly — a proxy, a regional
 // host, or a gateway that merely speaks the protocol — has to be able to say so.
 func TestConnectionDetailsCanBeOverridden(t *testing.T) {
-	endpoint, err := ProfileFor(NameOpenAI, Override{Endpoint: "wss://gateway.internal/realtime"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	endpoint := ApplyOverride(OpenAIProfile(), Override{Endpoint: "wss://gateway.internal/realtime"})
 	if endpoint.Endpoint != "wss://gateway.internal/realtime" {
 		t.Errorf("endpoint = %q, want the override", endpoint.Endpoint)
 	}
@@ -73,10 +49,7 @@ func TestConnectionDetailsCanBeOverridden(t *testing.T) {
 	if override == QwenProfile().Model {
 		t.Fatalf("the override %q is the default model, so it proves nothing", override)
 	}
-	model, err := ProfileFor(NameQwen, Override{Model: override})
-	if err != nil {
-		t.Fatal(err)
-	}
+	model := ApplyOverride(QwenProfile(), Override{Model: override})
 	if model.Model != override {
 		t.Errorf("model = %q, want the override", model.Model)
 	}

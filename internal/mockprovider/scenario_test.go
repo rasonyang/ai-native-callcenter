@@ -267,12 +267,9 @@ func TestScenarioDocumentsAreValidated(t *testing.T) {
 func dialWith(t *testing.T, url, instructions string) (*provider.Realtime, <-chan provider.Event) {
 	t.Helper()
 	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile, err := provider.ProfileFor(provider.NameOpenAI, provider.Override{
+	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
-	if err != nil {
-		t.Fatalf("profile: %v", err)
-	}
 	session, err := provider.New(profile, quietLog())
 	if err != nil {
 		t.Fatalf("new session: %v", err)
