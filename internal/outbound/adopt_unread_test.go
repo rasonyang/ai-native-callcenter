@@ -216,6 +216,35 @@ func TestABotCallTheColdPassCouldNotReadIsEndedByALaterPass(t *testing.T) {
 	}
 }
 
+// The row is the one the call gets when the cold pass reads both legs: a bot leg
+// read before its customer's must not decide the call's type or its numbers.
+func TestACallReadByALaterPassGetsTheRowOfTheColdPass(t *testing.T) {
+	for _, dir := range bothBotDirections {
+		rowOf := func(t *testing.T, fail func(rig *recoveryRig, cust, bot string)) [4]string {
+			rig, book, _, cust, bot := botCallRig(t, dir.inbound, oldBridge, true)
+			rig.sw.setDumpHeader(cust, "Caller-Caller-ID-Number", "18688886661")
+			fail(rig, cust, bot)
+			rig.reconcile(t)
+			rig.sw.setOnAPI(nil)
+			rig.sw.setDown(false)
+			rig.sw.isStubborn = true
+			rig.reconcile(t)
+			rig.hangup(t, cust, ReconcileCause, rig.clock.now())
+			rig.hangup(t, bot, ReconcileCause, rig.clock.now())
+			row := waitCDRs(t, book, 1)[0]
+			return [4]string{string(row.CallType), row.FromNumber, row.ToNumber, row.HangupCause}
+		}
+		for _, tc := range unreadCases {
+			t.Run(tc.name+"/"+dir.name, func(t *testing.T) {
+				want := rowOf(t, func(*recoveryRig, string, string) {})
+				if got := rowOf(t, tc.fail); got != want {
+					t.Errorf("row = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Both legs unread, and the switch gives them one at a time.
 func TestABotCallWhoseLegsAreReadOnePassApartIsEnded(t *testing.T) {
 	for _, dir := range bothBotDirections {

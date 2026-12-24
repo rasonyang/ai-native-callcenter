@@ -368,6 +368,11 @@ func (d dumped) isAnswered() bool {
 	return false
 }
 
+func (d dumped) isBotLeg() bool {
+	ev, ok := Normalize(d.event("CHANNEL_CREATE", time.Time{}, nil))
+	return ok && isBotLeg(ev)
+}
+
 func (d dumped) isParked() bool {
 	return d.row.application == "park" || d.variable("current_application") == "park"
 }
@@ -418,10 +423,8 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	log := slog.Default()
 	rows, listed, isComplete := parseChannelList(payload, log)
 
-	var (
-		all   []dumped
-		found []LiveChannel
-	)
+	var all []dumped
+	unread := map[string]bool{}
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -434,7 +437,6 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		if row.callState == "HANGUP" {
 			continue
 		}
-		unread := LiveChannel{ChannelID: row.id.String(), IsUnread: true}
 		out, err := c.adapter.DumpChannel(row.id.String())
 		if errors.Is(err, ErrChannelGone) {
 			log.Info("skipping a listed channel that is gone by the time it is read",
@@ -443,19 +445,19 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		}
 		if err != nil {
 			log.Warn("skipping a channel that cannot be read", "channelId", row.id, "error", err)
-			found = append(found, unread)
+			unread[row.id.String()] = true
 			continue
 		}
 		var headers map[string]string
 		if err := decodeStringMap(out, &headers); err != nil {
 			log.Warn("skipping a channel whose dump is unreadable", "channelId", row.id, "error", err)
-			found = append(found, unread)
+			unread[row.id.String()] = true
 			continue
 		}
 		if got := headers["Unique-ID"]; got != "" && got != row.id.String() {
 			log.Warn("skipping a channel whose dump is of another channel",
 				"channelId", row.id, "dumpedId", got)
-			found = append(found, unread)
+			unread[row.id.String()] = true
 			continue
 		}
 		headers["Unique-ID"] = row.id.String()
@@ -467,7 +469,13 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		byID[d.get("Unique-ID")] = d
 	}
 
-	var adopted []dumped
+	var (
+		found   []LiveChannel
+		adopted []dumped
+	)
+	for id := range unread {
+		found = append(found, LiveChannel{ChannelID: id, IsUnread: true})
+	}
 	for _, d := range all {
 		id := d.get("Unique-ID")
 		raw := d.variable("aicc_call_id")
@@ -484,7 +492,9 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		case raw == "" && !hasPointer:
 			continue
 		}
-		if !c.registry.Owns(id) {
+		// The bot's leg waits for its customer's: adopted alone it would open the
+		// call, and give it the bot leg's type and numbers.
+		if !c.registry.Owns(id) && !(unread[d.peer()] && d.isBotLeg()) {
 			adopted = append(adopted, d)
 		}
 		if raw == "" {
@@ -710,9 +720,7 @@ func liveChannelOf(d dumped, callID uuid.UUID, byID map[string]dumped) LiveChann
 		return ch
 	}
 	peer := byID[ch.PeerChannelID]
-	if ev, ok := Normalize(peer.event("CHANNEL_CREATE", time.Time{}, nil)); ok {
-		ch.PeerIsBotLeg = isBotLeg(ev)
-	}
+	ch.PeerIsBotLeg = peer.isBotLeg()
 	// When the bridge began: its own stamp on either leg, else when the peer
 	// answered, which is the earliest the bridge could have been made.
 	since := d.micros("Caller-Channel-Bridged-Time")

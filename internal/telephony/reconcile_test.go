@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 
@@ -485,5 +486,47 @@ func TestAdoptLiveChannelsReportsTheChannelsItCouldNotRead(t *testing.T) {
 		if got[ids[i]] != r.isUnread {
 			t.Errorf("%s: reported unread = %v, want %v", r.name, got[ids[i]], r.isUnread)
 		}
+	}
+}
+
+// With the customer's leg unread, the bot's leg is not adopted: alone it would
+// decide the call's type and numbers. An agent's leg is, or the agent would not
+// be on a call.
+func TestOnlyABotLegWaitsForItsUnreadPeer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		vars map[string]string
+		want bool
+	}{
+		{"bot", map[string]string{"variable_aicc_did": "95099", "Caller-Destination-Number": "95099"}, false},
+		{"agent", map[string]string{"variable_aicc_extension": "1007", "Caller-Destination-Number": "1007"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cust, leg := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+			dump := map[string]string{
+				"Unique-ID": leg, "Call-Direction": "outbound", "Answer-State": "answered",
+				"Other-Leg-Unique-ID": cust, "variable_aicc_call_id": uuid.Must(uuid.NewV7()).String(),
+			}
+			maps.Copy(dump, tc.vars)
+			cmd := &fakeCommander{up: true, replyFor: func(c string) (string, error) {
+				switch c {
+				case "show channels as json":
+					return `{"rows":[{"uuid":"` + leg + `","callstate":"ACTIVE"},{"uuid":"` + cust + `","callstate":"ACTIVE"}]}`, nil
+				case "uuid_dump " + leg + " json":
+					return jsonOf(t, dump), nil
+				}
+				return "", esl.ErrTimeout
+			}}
+			reg := NewRegistry(nullPublisher{})
+			t.Cleanup(reg.Shutdown)
+			if _, err := NewCoordinator(reg, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{}).AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := reg.Owns(leg); got != tc.want {
+				t.Errorf("adopted = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
