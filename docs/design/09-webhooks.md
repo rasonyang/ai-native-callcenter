@@ -150,9 +150,9 @@ call ends ──▶ one CDR ──┬──▶ subscription A  →  https://crm.
 ```
 
 One CDR therefore produces **N delivery rows, one per subscription whose filter matches or that
-was already told of the call** (§2.1), and each then lives its own life: A succeeds on the first attempt, B is four retries into a backoff
-because its endpoint is down, C was never enqueued. Nothing about B's outage touches A, and a
-correction (§2.1) fans out the same way.
+was already told of the call** (§2.1), and each then lives its own life: A succeeds on the first
+attempt, B is four retries into a backoff because its endpoint is down, C was never enqueued.
+Nothing about B's outage touches A, and a correction (§2.1) fans out the same way.
 
 This is why `subscription_id` is in the unique key alongside `call_id` and `revision`: the
 constraint prevents enqueueing the same revision of the same call **for one subscriber** twice,
