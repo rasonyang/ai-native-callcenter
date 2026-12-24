@@ -1860,6 +1860,7 @@ SELECT
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8     AS avg_talk_sec
 FROM cdrs
 WHERE started_at >= $1 AND started_at < $2 AND queue_id IS NOT NULL
+  AND (call_ends_by_at IS NULL OR call_ends_by_at <= $3::timestamptz)
 GROUP BY queue_id
 ORDER BY total_calls DESC
 `
@@ -1867,6 +1868,7 @@ ORDER BY total_calls DESC
 type ReportByQueueParams struct {
 	StartedAt   pgtype.Timestamptz `json:"startedAt"`
 	StartedAt_2 pgtype.Timestamptz `json:"startedAt2"`
+	Now         pgtype.Timestamptz `json:"now"`
 }
 
 type ReportByQueueRow struct {
@@ -1881,7 +1883,7 @@ type ReportByQueueRow struct {
 }
 
 func (q *Queries) ReportByQueue(ctx context.Context, arg ReportByQueueParams) ([]ReportByQueueRow, error) {
-	rows, err := q.db.Query(ctx, reportByQueue, arg.StartedAt, arg.StartedAt_2)
+	rows, err := q.db.Query(ctx, reportByQueue, arg.StartedAt, arg.StartedAt_2, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -1970,19 +1972,22 @@ SELECT
         ('SHORT_ABANDONED', 'ABANDONED_RINGING', 'ABANDONED_WAITING')) AS abandoned_calls,
     count(*) FILTER (WHERE is_contained)                              AS contained_calls,
     count(*) FILTER (WHERE queue_wait_sec <= 20 AND status = 'ANSWERED'
-                     AND queue_id IS NOT NULL)                        AS answered_within_sla,
-    count(*) FILTER (WHERE queue_id IS NOT NULL)                      AS queue_calls,
-    coalesce(avg(queue_wait_sec) FILTER (WHERE queue_id IS NOT NULL), 0)::float8 AS avg_wait_sec,
+                     AND is_queue_call)                               AS answered_within_sla,
+    count(*) FILTER (WHERE is_queue_call)                             AS queue_calls,
+    coalesce(avg(queue_wait_sec) FILTER (WHERE is_queue_call), 0)::float8 AS avg_wait_sec,
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8    AS avg_talk_sec,
     coalesce(avg(bot_sec)  FILTER (WHERE bot_sec  > 0), 0)::float8    AS avg_bot_sec
 FROM cdrs
+CROSS JOIN LATERAL (SELECT queue_id IS NOT NULL
+    AND (call_ends_by_at IS NULL OR call_ends_by_at <= $3::timestamptz) AS is_queue_call) AS q
 WHERE started_at >= $1 AND started_at < $2
-  AND ($3::uuid IS NULL OR queue_id = $3)
+  AND ($4::uuid IS NULL OR queue_id = $4)
 `
 
 type ReportOverviewParams struct {
 	StartedAt   pgtype.Timestamptz `json:"startedAt"`
 	StartedAt_2 pgtype.Timestamptz `json:"startedAt2"`
+	Now         pgtype.Timestamptz `json:"now"`
 	QueueID     *uuid.UUID         `json:"queueId"`
 }
 
@@ -1998,8 +2003,19 @@ type ReportOverviewRow struct {
 	AvgBotSec         float64 `json:"avgBotSec"`
 }
 
+// A call that may still be up is in no queue figure, here and in
+// ReportByQueue: the bot's row names the queue the caller was handed to and
+// stands until the call ends, also while an agent talks (#1042), and counting
+// it unanswered lowers the share answered in time. call_ends_by_at is null on
+// a row written once the call was over. A row nobody finished, the application
+// being down, counts once the call cannot be up any more.
 func (q *Queries) ReportOverview(ctx context.Context, arg ReportOverviewParams) (ReportOverviewRow, error) {
-	row := q.db.QueryRow(ctx, reportOverview, arg.StartedAt, arg.StartedAt_2, arg.QueueID)
+	row := q.db.QueryRow(ctx, reportOverview,
+		arg.StartedAt,
+		arg.StartedAt_2,
+		arg.Now,
+		arg.QueueID,
+	)
 	var i ReportOverviewRow
 	err := row.Scan(
 		&i.TotalCalls,

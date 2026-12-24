@@ -12539,13 +12539,16 @@
             "type": "integer"
           },
           "queueCalls": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Calls with a queue (CDR.queueId). A call the bot handed to a queue is left out until it is over, also while an agent talks to the caller; totalCalls counts it from the start. If the application was down when the call ended, it counts once the longest time a call may last has passed."
           },
           "answeredWithinSla": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Those of queueCalls that were answered after a wait of at most 20 seconds."
           },
           "avgWaitSec": {
-            "type": "number"
+            "type": "number",
+            "description": "The average wait of queueCalls."
           },
           "avgTalkSec": {
             "type": "number"
@@ -12626,6 +12629,7 @@
       },
       "QueueReport": {
         "type": "object",
+        "description": "One queue's calls over the report window. A call the bot handed to the queue is in none of these figures until it is over, also while an agent talks to the caller. If the application was down when the call ended, it counts once the longest time a call may last has passed.",
         "properties": {
           "queueId": {
             "type": [

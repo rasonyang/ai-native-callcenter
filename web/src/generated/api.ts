@@ -3221,8 +3221,11 @@ export interface components {
             answeredCalls: number;
             abandonedCalls: number;
             containedCalls: number;
+            /** @description Calls with a queue (CDR.queueId). A call the bot handed to a queue is left out until it is over, also while an agent talks to the caller; totalCalls counts it from the start. If the application was down when the call ended, it counts once the longest time a call may last has passed. */
             queueCalls: number;
+            /** @description Those of queueCalls that were answered after a wait of at most 20 seconds. */
             answeredWithinSla: number;
+            /** @description The average wait of queueCalls. */
             avgWaitSec: number;
             avgTalkSec: number;
             avgBotSec: number;
@@ -3250,6 +3253,7 @@ export interface components {
             /** @description wrapUpsConfirmed / wrapUpsOpened as a percentage — how much of the day's after-call work somebody actually looked at. 0 when nothing was opened. */
             confirmedPct: number;
         };
+        /** @description One queue's calls over the report window. A call the bot handed to the queue is in none of these figures until it is over, also while an agent talks to the caller. If the application was down when the call ended, it counts once the longest time a call may last has passed. */
         QueueReport: {
             /**
              * Format: uuid

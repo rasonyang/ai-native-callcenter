@@ -411,6 +411,13 @@ WHERE d.call_id = sqlc.arg('call_id')
 RETURNING c.*;
 
 -- name: ReportOverview :one
+--
+-- A call that may still be up is in no queue figure, here and in
+-- ReportByQueue: the bot's row names the queue the caller was handed to and
+-- stands until the call ends, also while an agent talks (#1042), and counting
+-- it unanswered lowers the share answered in time. call_ends_by_at is null on
+-- a row written once the call was over. A row nobody finished, the application
+-- being down, counts once the call cannot be up any more.
 SELECT
     count(*)                                                          AS total_calls,
     count(*) FILTER (WHERE status = 'ANSWERED')                       AS answered_calls,
@@ -418,12 +425,14 @@ SELECT
         ('SHORT_ABANDONED', 'ABANDONED_RINGING', 'ABANDONED_WAITING')) AS abandoned_calls,
     count(*) FILTER (WHERE is_contained)                              AS contained_calls,
     count(*) FILTER (WHERE queue_wait_sec <= 20 AND status = 'ANSWERED'
-                     AND queue_id IS NOT NULL)                        AS answered_within_sla,
-    count(*) FILTER (WHERE queue_id IS NOT NULL)                      AS queue_calls,
-    coalesce(avg(queue_wait_sec) FILTER (WHERE queue_id IS NOT NULL), 0)::float8 AS avg_wait_sec,
+                     AND is_queue_call)                               AS answered_within_sla,
+    count(*) FILTER (WHERE is_queue_call)                             AS queue_calls,
+    coalesce(avg(queue_wait_sec) FILTER (WHERE is_queue_call), 0)::float8 AS avg_wait_sec,
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8    AS avg_talk_sec,
     coalesce(avg(bot_sec)  FILTER (WHERE bot_sec  > 0), 0)::float8    AS avg_bot_sec
 FROM cdrs
+CROSS JOIN LATERAL (SELECT queue_id IS NOT NULL
+    AND (call_ends_by_at IS NULL OR call_ends_by_at <= sqlc.arg('now')::timestamptz) AS is_queue_call) AS q
 WHERE started_at >= $1 AND started_at < $2
   AND (sqlc.narg('queue_id')::uuid IS NULL OR queue_id = sqlc.narg('queue_id'));
 
@@ -440,6 +449,7 @@ SELECT
     coalesce(avg(talk_sec) FILTER (WHERE talk_sec > 0), 0)::float8     AS avg_talk_sec
 FROM cdrs
 WHERE started_at >= $1 AND started_at < $2 AND queue_id IS NOT NULL
+  AND (call_ends_by_at IS NULL OR call_ends_by_at <= sqlc.arg('now')::timestamptz)
 GROUP BY queue_id
 ORDER BY total_calls DESC;
 

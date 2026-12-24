@@ -2933,15 +2933,21 @@ type OverflowType string
 
 // Overview KPI aggregates over the report window.
 type Overview struct {
-	AbandonedCalls    int     `json:"abandonedCalls"`
-	AnsweredCalls     int     `json:"answeredCalls"`
+	AbandonedCalls int `json:"abandonedCalls"`
+	AnsweredCalls  int `json:"answeredCalls"`
+
+	// AnsweredWithinSLA Those of queueCalls that were answered after a wait of at most 20 seconds.
 	AnsweredWithinSLA int     `json:"answeredWithinSla"`
 	AvgBotSec         float32 `json:"avgBotSec"`
 	AvgTalkSec        float32 `json:"avgTalkSec"`
-	AvgWaitSec        float32 `json:"avgWaitSec"`
-	ContainedCalls    int     `json:"containedCalls"`
-	QueueCalls        int     `json:"queueCalls"`
-	TotalCalls        int     `json:"totalCalls"`
+
+	// AvgWaitSec The average wait of queueCalls.
+	AvgWaitSec     float32 `json:"avgWaitSec"`
+	ContainedCalls int     `json:"containedCalls"`
+
+	// QueueCalls Calls with a queue (CDR.queueId). A call the bot handed to a queue is left out until it is over, also while an agent talks to the caller; totalCalls counts it from the start. If the application was down when the call ended, it counts once the longest time a call may last has passed.
+	QueueCalls int `json:"queueCalls"`
+	TotalCalls int `json:"totalCalls"`
 }
 
 // PartyRole defines model for PartyRole.
@@ -3176,7 +3182,7 @@ type QueueReloadResult struct {
 	Unloaded []string `json:"unloaded"`
 }
 
-// QueueReport defines model for QueueReport.
+// QueueReport One queue's calls over the report window. A call the bot handed to the queue is in none of these figures until it is over, also while an agent talks to the caller. If the application was down when the call ended, it counts once the longest time a call may last has passed.
 type QueueReport struct {
 	AbandonedCalls    int     `json:"abandonedCalls"`
 	AnsweredCalls     int     `json:"answeredCalls"`

@@ -1621,8 +1621,8 @@ func (l *LedgerStore) MarkCallEnded(ctx context.Context, callID uuid.UUID, ended
 		EndedAt: pgtype.Timestamptz{Time: endedAt, Valid: true}})
 }
 
-// SetClock replaces the clock a row's RecordingState is derived with. For
-// tests.
+// SetClock replaces the clock a row's RecordingState is derived with, and the
+// one that says whether a reported call can still be up. For tests.
 func (l *LedgerStore) SetClock(now func() time.Time) { l.now = now }
 
 func (l *LedgerStore) clock() time.Time {
@@ -1722,7 +1722,7 @@ type DailyReport struct {
 // ReportOverview aggregates the period's headline numbers.
 func (l *LedgerStore) ReportOverview(ctx context.Context, from, to time.Time, queueID *uuid.UUID) (Overview, error) {
 	row, err := l.q.ReportOverview(ctx, queries.ReportOverviewParams{
-		StartedAt: stamp(from), StartedAt_2: stamp(to), QueueID: queueID,
+		StartedAt: stamp(from), StartedAt_2: stamp(to), QueueID: queueID, Now: stamp(l.clock()),
 	})
 	if err != nil {
 		return Overview{}, err
@@ -1743,7 +1743,7 @@ func (l *LedgerStore) ReportOverview(ctx context.Context, from, to time.Time, qu
 // ReportByQueue aggregates per queue.
 func (l *LedgerStore) ReportByQueue(ctx context.Context, from, to time.Time) ([]QueueReport, error) {
 	rows, err := l.q.ReportByQueue(ctx, queries.ReportByQueueParams{
-		StartedAt: stamp(from), StartedAt_2: stamp(to),
+		StartedAt: stamp(from), StartedAt_2: stamp(to), Now: stamp(l.clock()),
 	})
 	if err != nil {
 		return nil, err
