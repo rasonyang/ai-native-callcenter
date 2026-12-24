@@ -124,10 +124,9 @@ what the correction exists to prevent. The ordinary case is a call the bot hande
 row says `NO_ANSWER` with no `missedReason` (03 §3), and a subscription on `["NO_ANSWER"]` has to
 hear that a person took it.
 
-**Enqueue only when the row actually changed.** `InsertCDR` replaces only when the new row ends
-later, so the insert must report whether it replaced anything — `ON CONFLICT … WHERE
-cdrs.ended_at < excluded.ended_at … RETURNING call_id` — and the enqueue runs only for a
-returned row. Without that, every idempotent re-write would post a duplicate of a CDR the
+**Enqueue only when the row actually changed.** `InsertCDR` replaces only a row that knew less
+of the call (its rule: 03 §3), so the insert must report whether it replaced anything —
+`ON CONFLICT … WHERE … RETURNING` — and the enqueue runs only for a returned row. Without that, every idempotent re-write would post a duplicate of a CDR the
 customer already has and nothing would have changed.
 
 **`revision` is what makes the correction usable.** A second delivery for one `callId` is

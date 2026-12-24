@@ -95,7 +95,8 @@ func TestASubscriptionToldOfACallIsToldItsLaterRevisions(t *testing.T) {
 				if err != nil {
 					t.Fatalf("create: %v", err)
 				}
-				callID, ended := uuid.Must(uuid.NewV7()), time.Now().UTC().Add(-4*time.Minute)
+				// Microseconds: what the row read back keeps.
+				callID, ended := uuid.Must(uuid.NewV7()), time.Now().UTC().Add(-4*time.Minute).Truncate(time.Microsecond)
 				write := func(at time.Time, f facts) {
 					t.Helper()
 					if err := st.Ledger().InsertCDR(ctx,

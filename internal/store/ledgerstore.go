@@ -265,7 +265,9 @@ var UnbackedClaims = []string{
 // disagreed: a bot leg killed by a restart wrote the call off as ended, and
 // the four minutes the caller then spent with an agent had nowhere to go. The
 // rule is now that a row ending later replaces one ending earlier, because a
-// later ending means more of the call is known.
+// later ending means more of the call is known. What the two rows say
+// goes before their endings: the row of a call handed on never stands against
+// the final one (#1042, ledger.sql).
 func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	userData, err := marshalOr(cdr.UserData, "{}")
 	if err != nil {

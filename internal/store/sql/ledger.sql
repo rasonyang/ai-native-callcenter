@@ -18,6 +18,17 @@
 -- is monotone, which is what keeps this safe as an upsert: a row can only ever
 -- be replaced by one that reaches further, never flip back.
 --
+-- The ending alone does not decide between the bot's row and the final one: the
+-- bot stamps its row with the moment it writes it, which can be just after the
+-- call ended (#1042). What a row says of the call goes first, so the final row
+-- stands whichever is written first: 2 for hops beyond the bot or a call no bot
+-- served, 1 for the bot alone, 0 for a call handed on that nobody has taken yet
+-- (the bot alone, NO_ANSWER with no missed_reason, which only the bot's path
+-- writes). A row that says more always replaces one that says less. One that
+-- says less never replaces a row written once the call was over
+-- (call_ends_by_at is null); a row written while it was up may be that of an
+-- earlier bot session, and there the later ending wins.
+--
 -- :one rather than :exec, because the caller has to know whether the ledger
 -- actually changed. A webhook delivery is queued off the back of this (design
 -- 09 §2), and queueing one for a write that changed nothing would post the
@@ -90,7 +101,20 @@ WHERE CASE
     -- ...and any other row replaces one, even though the real call ended
     -- before the job result that produced the placement failure arrived.
     WHEN cdrs.tech ->> 'isPlacementFailure' = 'true' THEN true
-    ELSE EXCLUDED.ended_at > cdrs.ended_at
+    ELSE (SELECT CASE
+            WHEN incoming.says > stored.says THEN true
+            WHEN incoming.says < stored.says AND cdrs.call_ends_by_at IS NULL THEN false
+            ELSE EXCLUDED.ended_at > cdrs.ended_at
+          END
+          FROM (SELECT CASE
+            WHEN jsonb_array_length(cdrs.legs) <> 1 OR cdrs.legs -> 0 ->> 'kind' <> 'BOT' THEN 2
+            WHEN cdrs.status = 'NO_ANSWER' AND cdrs.missed_reason IS NULL THEN 0
+            ELSE 1
+          END AS says) AS stored, (SELECT CASE
+            WHEN jsonb_array_length(EXCLUDED.legs) <> 1 OR EXCLUDED.legs -> 0 ->> 'kind' <> 'BOT' THEN 2
+            WHEN EXCLUDED.status = 'NO_ANSWER' AND EXCLUDED.missed_reason IS NULL THEN 0
+            ELSE 1
+          END AS says) AS incoming)
 END
 -- A stored object counts whether or not the row was flagged: see
 -- BookedRecordingCallIDs.

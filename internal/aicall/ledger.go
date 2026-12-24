@@ -291,8 +291,9 @@ func (r *callRecorder) markHandedOver(queueID uuid.UUID) {
 }
 
 // markHandoverFailed records that the transfer the switch was told to make
-// never ran (handover.go): the caller did not go to the queue, and the
-// conversation goes on. The decision's summary and reason stay; the queue and
+// never ran, because the switch refused it or never got to it (handover.go):
+// the caller did not go to the queue. In the second case the conversation goes
+// on. The decision's summary and reason stay; the queue and
 // the TRANSFER ending go, so a later ending marks itself as it always does.
 func (r *callRecorder) markHandoverFailed() {
 	r.mu.Lock()
@@ -454,7 +455,8 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 
 	// A transferred call is normally the human path's row to write, and this
 	// one is provisional: it is replaced the moment that path writes, because
-	// the row that saw the call end later wins (see InsertCDR).
+	// the row that says more of the call wins, whichever is written first (see
+	// InsertCDR).
 	//
 	// It is written all the same, because "transferred" is decided when the
 	// bot calls the tool and the caller is not handed on until the closing

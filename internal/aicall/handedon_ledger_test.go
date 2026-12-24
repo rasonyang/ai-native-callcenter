@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,8 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 		{name: "handed to a queue, abandoned", mark: handOn, hasQueue: true,
 			waiting: row{status: store.CDRStatusNoAnswer},
 			final:   &row{store.CDRStatusNoAnswer, "ABANDONED_WAITING"}},
+		{name: "handed to a queue the caller never joins", mark: handOn, hasQueue: true, isKept: true,
+			waiting: row{status: store.CDRStatusNoAnswer}, final: &answered},
 		{name: "fallback queue after a failed conversation, an agent takes it", mark: fail,
 			waiting: row{status: store.CDRStatusFailed}, hasAgent: true, final: &answered},
 		{name: "fallback queue after a failed conversation, abandoned", mark: fail,
@@ -102,8 +105,9 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 			mark: func(r *callRecorder) { handOn(r); r.markHandoverFailed() }},
 	} {
 		for _, language := range []string{"en", "zh"} {
-			for _, order := range []string{"bot first", "human first", "no final row"} {
-				if order == "human first" && tc.final == nil {
+			for _, order := range []string{"bot first", "human first", "no final row",
+				"over, bot first", "over, human first", "over and not heard of, bot first"} {
+				if tc.final == nil && order != "bot first" && order != "no final row" {
 					continue
 				}
 				t.Run(tc.name+"/"+language+"/"+order, func(t *testing.T) {
@@ -111,6 +115,11 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 					base := time.Now().Add(-2 * time.Minute).Truncate(time.Millisecond)
 					// The caller's leg outlives the bot's session, which ends now.
 					end := time.Now().Add(90 * time.Second).Truncate(time.Millisecond)
+					isOver := strings.HasPrefix(order, "over")
+					if isOver {
+						// Or the call ended just before the bot writes its row.
+						end = time.Now().Add(-50 * time.Millisecond).Truncate(time.Millisecond)
+					}
 					snap := sessionLimitSnapshot(callID, base, end, "NORMAL_CLEARING", "wants a person",
 						tc.hasAgent, true)
 					snap.Language, snap.Bot.Reason = language, "BILLING"
@@ -118,6 +127,9 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 						snap.Queue, snap.Bot.Queue = telephony.QueueFacts{}, ""
 					}
 					recorder := newStartedRecorder(callID, base, nil)
+					if !isOver || order == "over and not heard of, bot first" {
+						recorder.callEndsBy = func(now time.Time) time.Time { return now.Add(time.Hour) }
+					}
 					tc.mark(recorder)
 					facts := testFacts()
 					facts.language = language
@@ -139,19 +151,28 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 						return got
 					}
 
+					// Both rows say the same of a call the bot kept, so there the
+					// later ending decides, and over a call that has ended that is
+					// the bot's.
+					isLaterBot := isOver && *tc.final == tc.waiting
 					var told []string // the status of each row the ledger took
 					writeBot := func() { recorder.finish(ledger, facts, discard()) }
 					writeHuman := func() {
 						asm.CallFinished(snap)
 						waitForHumanWrite(t, inserted, callID)
 						read(*tc.final)
-						told = append(told, tc.final.status)
+						if !isLaterBot || len(told) == 0 {
+							told = append(told, tc.final.status)
+						}
 						deliverAll(t)
 					}
-					if order == "human first" {
+					if strings.HasSuffix(order, "human first") {
 						writeHuman()
-						writeBot() // declined: it saw less of the call
+						writeBot() // declined when it says less of the call
 						read(*tc.final)
+						if isLaterBot {
+							told = append(told, tc.waiting.status)
+						}
 					} else {
 						writeBot()
 						waiting := read(tc.waiting)
@@ -160,7 +181,7 @@ func TestACallHandedOnIsNotAnsweredBeforeSomeoneTakesIt(t *testing.T) {
 						}
 						told = append(told, tc.waiting.status)
 						deliverAll(t)
-						if order == "bot first" && tc.final != nil {
+						if strings.HasSuffix(order, "bot first") && tc.final != nil {
 							writeHuman()
 						}
 					}
