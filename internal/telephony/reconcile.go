@@ -593,16 +593,25 @@ const VanishedCause = "CHANNEL_VANISHED"
 // the link was down otherwise leaves the call open for ever: its agent
 // stays on a call and no CDR is written.
 //
+// The hangup may also be on its way: the channel ended as the switch listed the
+// others. It carries the switch's own cause, so it gets lateHangupWait to
+// arrive. The wait is a timer, because on a connect the link delivers no event
+// until the pass has returned.
+//
 // A channel the registry learned of after the snapshot began is exempt: it
 // may have been created too late for the listing to show it.
 func (c *Coordinator) closeVanished(ctx context.Context, listed map[string]bool, snapshotStart time.Time) {
+	var gone []string
 	for id, boundAt := range c.registry.BoundChannels() {
-		if listed[id] || !boundAt.Before(snapshotStart) {
-			continue
+		if !listed[id] && boundAt.Before(snapshotStart) {
+			gone = append(gone, id)
 		}
-		slog.Warn("closing a channel the switch no longer has", "channelId", id, "cause", VanishedCause)
-		c.replay(ctx, vanishedHangup(id))
 	}
+	c.afterFunc(lateHangupWait, func() {
+		for _, id := range gone {
+			c.endIfStillActive(ctx, id)
+		}
+	})
 }
 
 // vanishedHangup is the hangup of a channel as this process infers it.
@@ -613,8 +622,8 @@ func vanishedHangup(channelID string) *esl.Event {
 	}, "")
 }
 
-// lateHangupWait is how long CheckLegs gives the hangup of a leg the switch no
-// longer has to arrive before it ends the leg itself.
+// lateHangupWait is how long closeVanished and CheckLegs give the hangup of a
+// leg the switch no longer has to arrive before they end the leg themselves.
 const lateHangupWait = 2 * time.Second
 
 // CheckLegs asks the switch, in the background, about every active leg of the
@@ -660,11 +669,12 @@ func (c *Coordinator) endIfStillActive(ctx context.Context, channelID string) {
 		return
 	}
 	isActive := false
-	_ = c.registry.Do(callID, func(call *Call) {
+	err := c.registry.Do(callID, func(call *Call) {
 		p := call.PartyByChannel(channelID)
 		isActive = p != nil && p.State != PartyReleased
 	})
-	if !isActive {
+	// An error is a call that is ending: its actor may still run the question.
+	if err != nil || !isActive {
 		return
 	}
 	slog.WarnContext(ctx, "closing a channel the switch no longer has",

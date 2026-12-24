@@ -45,6 +45,7 @@ func TestAnAnsweredLegReplayedFromItsDumpKeepsItsRingingWhenItsHangupIsLost(t *t
 	registry := NewRegistry(nullPublisher{})
 	t.Cleanup(registry.Shutdown)
 	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{})
+	waits := holdWaits(t, c)
 	ledger := &memoryLedger{}
 	c.AttachCDR(NewCDRAssembler(ledger, staticQueues{}, nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
 
@@ -70,6 +71,7 @@ func TestAnAnsweredLegReplayedFromItsDumpKeepsItsRingingWhenItsHangupIsLost(t *t
 	if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	waits.end()
 
 	var cdr store.CDR
 	waitFor(t, func() bool {

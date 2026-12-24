@@ -11,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
@@ -249,5 +251,64 @@ func TestAnAdoptedHandedOverAICallKeepsItsCDRTypeAndNumbers(t *testing.T) {
 					cdr.CallType, cdr.FromNumber, cdr.ToNumber)
 			}
 		})
+	}
+}
+
+// Two campaign calls whose legs the switch dropped as the pass listed its
+// channels. The hangup of one is handled after the pass and is its ending, with
+// the switch's cause; the other's never arrives, and its call is closed when the
+// wait for it ends. Each gives its line back once (#1048).
+func TestAPlacedCallThatEndsAsTheChannelsAreListedKeepsItsCauseAndGivesItsLineBackOnce(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveryRig(t)
+	book := &cdrBook{}
+	rig.coord.AttachCDR(telephony.NewCDRAssembler(book, nil, nil, slog.New(slog.DiscardHandler)))
+	// The hooks as the application composes them.
+	write := rig.registry.OnCallFinished
+	rig.registry.OnCallFinished = func(snap telephony.Snapshot) {
+		write(snap)
+		rig.svc.CallEnded(snap.CallID)
+	}
+	rig.registry.OnCallRetired = rig.svc.CallEnded
+	var freed atomic.Int32
+	rig.svc.SetLinesFreedObserver(func() { freed.Add(1) })
+	heard, heardLeg := addPlaced(rig)
+	lost, lostLeg := addPlaced(rig)
+	rig.reconcile(t)
+	if n := rig.svc.LinesInUse("95099"); n != 2 {
+		t.Fatalf("%d lines in use for two ringing calls, want 2", n)
+	}
+
+	rig.sw.end(heardLeg)
+	rig.sw.end(lostLeg)
+	time.Sleep(5 * time.Millisecond) // a channel bound after the reading began is left alone
+	rig.reconcile(t)
+	if n := rig.svc.LinesInUse("95099"); n != 2 {
+		t.Errorf("%d lines in use during the wait, want 2", n)
+	}
+	rig.hangup(t, heardLeg, "USER_BUSY", rig.clock.now())
+
+	// The wait is the real one.
+	for deadline := time.Now().Add(20 * time.Second); (len(book.all()) < 2 || freed.Load() < 2) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	want := map[uuid.UUID]struct {
+		cause   string
+		outcome campaign.Outcome
+	}{
+		heard: {"USER_BUSY", campaign.OutcomeBusy},
+		lost:  {telephony.VanishedCause, campaign.OutcomeUnknown},
+	}
+	for _, cdr := range waitCDRs(t, book, 2) {
+		outcome := campaign.Classify(campaign.CallEnd{CallID: cdr.CallID, HangupCause: cdr.HangupCause})
+		if w := want[cdr.CallID]; cdr.HangupCause != w.cause || outcome != w.outcome {
+			t.Errorf("a call ended %q, an attempt %s; want %q, %s", cdr.HangupCause, outcome, w.cause, w.outcome)
+		}
+	}
+	if n := rig.svc.LinesInUse("95099"); n != 0 {
+		t.Errorf("%d lines still in use, want 0", n)
+	}
+	if n := freed.Load(); n != 2 {
+		t.Errorf("lines given back %d times, want once for each call", n)
 	}
 }

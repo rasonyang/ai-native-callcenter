@@ -3,6 +3,7 @@
 package telephony
 
 import (
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,6 +28,11 @@ type keptCall struct {
 	caller   string
 	// listed are the channels the switch still has.
 	listed []string
+	// isListingCut cuts the listing off before its end.
+	isListingCut bool
+	waits        *heldWaits
+	ledger       *memoryLedger
+	sw           *fakeCommander
 }
 
 func newKeptCall(t *testing.T) *keptCall {
@@ -43,9 +49,17 @@ func newKeptCall(t *testing.T) *keptCall {
 		for i, id := range k.listed {
 			rows[i] = `{"uuid":"` + id + `","callstate":"ACTIVE"}`
 		}
-		return `{"rows":[` + strings.Join(rows, ",") + `]}`, nil
+		listing := `{"rows":[` + strings.Join(rows, ",") + `]}`
+		if k.isListingCut {
+			listing = strings.TrimSuffix(listing, `]}`)
+		}
+		return listing, nil
 	}}
+	k.sw = cmd
 	k.c = NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), k.presence, k.pub)
+	k.waits = holdWaits(t, k.c)
+	k.ledger = &memoryLedger{}
+	k.c.AttachCDR(NewCDRAssembler(k.ledger, staticQueues{}, nil, slog.New(slog.DiscardHandler)))
 	k.listed = []string{k.caller}
 	k.handle("CHANNEL_CREATE", k.caller, "inbound", nil)
 	k.handle("CHANNEL_ANSWER", k.caller, "inbound", nil)
@@ -70,8 +84,16 @@ func (k *keptCall) answer(leg string) {
 	k.handle("CHANNEL_BRIDGE", leg, "outbound", map[string]string{"Other-Leg-Unique-ID": k.caller})
 }
 
-// reconnect is the reading of the switch's channels a new ESL link makes.
+// reconnect is the reading of the switch's channels a new ESL link makes, and
+// the end of the wait it leaves for late hangups.
 func (k *keptCall) reconnect() {
+	k.t.Helper()
+	k.readChannels()
+	k.waits.end()
+}
+
+// readChannels is that reading alone: the wait goes on.
+func (k *keptCall) readChannels() {
 	k.t.Helper()
 	// A channel bound after the reading began is left alone.
 	time.Sleep(5 * time.Millisecond)
