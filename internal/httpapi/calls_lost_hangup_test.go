@@ -216,7 +216,7 @@ func (f *signOutFloor) storedCall(who seeded) string {
 	f.t.Helper()
 	var instance string
 	if err := f.st.Pool.QueryRow(context.Background(),
-		`SELECT COALESCE(on_call_instance_id, '') FROM agent_states WHERE agent_id = $1`,
+		`SELECT array_to_string(ARRAY(SELECT unnest(on_call_instance_ids) ORDER BY 1), ',') FROM agent_states WHERE agent_id = $1`,
 		who.agentID).Scan(&instance); err != nil {
 		f.t.Fatalf("read the stored call: %v", err)
 	}

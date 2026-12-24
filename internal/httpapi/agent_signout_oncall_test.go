@@ -463,26 +463,29 @@ func TestALegMovedToAnotherCallEndsTheAgentsCall(t *testing.T) {
 	f.requireBothSignOuts(f.wei)
 }
 
+// waysOut are the sign-outs that stay open during a call.
+var waysOut = []struct {
+	name   string
+	out    func(f *signOutFloor) reply
+	status int
+}{
+	{"force sign-out", func(f *signOutFloor) reply {
+		return f.do(call{method: http.MethodPost, path: "/agents/" + f.wei.agentID.String() + "/force-logout", cookie: f.admin})
+	}, http.StatusOK},
+	{"suspension", func(f *signOutFloor) reply {
+		return f.do(call{method: http.MethodPut, path: "/users/" + f.wei.userID.String(), cookie: f.admin,
+			body: map[string]any{"username": "wei", "displayName": "wei", "role": "AGENT", "status": "SUSPENDED", "locale": "en"}})
+	}, http.StatusOK},
+	{"password reset", func(f *signOutFloor) reply {
+		return f.do(call{method: http.MethodPost, path: "/users/" + f.wei.userID.String() + "/password", cookie: f.admin,
+			body: map[string]any{"password": "another-correct-horse"}})
+	}, http.StatusNoContent},
+}
+
 // A control: the three ways out that stay open during a call pass on main too.
 func TestTheWaysOutStayOpenDuringACall(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		out    func(f *signOutFloor) reply
-		status int
-	}{
-		{"force sign-out", func(f *signOutFloor) reply {
-			return f.do(call{method: http.MethodPost, path: "/agents/" + f.wei.agentID.String() + "/force-logout", cookie: f.admin})
-		}, http.StatusOK},
-		{"suspension", func(f *signOutFloor) reply {
-			return f.do(call{method: http.MethodPut, path: "/users/" + f.wei.userID.String(), cookie: f.admin,
-				body: map[string]any{"username": "wei", "displayName": "wei", "role": "AGENT", "status": "SUSPENDED", "locale": "en"}})
-		}, http.StatusOK},
-		{"password reset", func(f *signOutFloor) reply {
-			return f.do(call{method: http.MethodPost, path: "/users/" + f.wei.userID.String() + "/password", cookie: f.admin,
-				body: map[string]any{"password": "another-correct-horse"}})
-		}, http.StatusNoContent},
-	} {
+	for _, tc := range waysOut {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newSignOutFloor(t)
@@ -492,6 +495,35 @@ func TestTheWaysOutStayOpenDuringACall(t *testing.T) {
 			}
 			if state := f.stateOf(f.wei.agentID); state != agents.StateLoggedOut {
 				t.Errorf("state after the %s = %s, want LOGGED_OUT", tc.name, state)
+			}
+		})
+	}
+}
+
+// With a leg of the agent's on each of two instances they work too, and leave no
+// call stored.
+func TestTheWaysOutLeaveNoStoredCallOnAnyInstance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range waysOut {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSignOutFloor(t)
+			f.agentSvc.InstanceID = "app-a"
+			f.queueCall(true)
+			other := agents.NewService(f.agentsStore.Agents(), &logoutSwitchRecorder{}, f.stream)
+			other.InstanceID = "app-b"
+			other.SetOnCall(t.Context(), f.wei.agentID, true, uuid.Must(uuid.NewV7()), "leg")
+			if got := f.storedCall(f.wei); got != "app-a,app-b" {
+				t.Fatalf("stored calls before the %s = %q, want both instances", tc.name, got)
+			}
+			if got := tc.out(f); got.status != tc.status {
+				t.Fatalf("%s = %d, want %d: %.200s", tc.name, got.status, tc.status, got.body)
+			}
+			if state := f.stateOf(f.wei.agentID); state != agents.StateLoggedOut {
+				t.Errorf("state after the %s = %s, want LOGGED_OUT", tc.name, state)
+			}
+			if got := f.storedCall(f.wei); got != "" {
+				t.Errorf("stored calls after the %s = %q, want none", tc.name, got)
 			}
 		})
 	}

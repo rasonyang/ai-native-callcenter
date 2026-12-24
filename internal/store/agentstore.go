@@ -48,6 +48,7 @@ func loadPresence(ctx context.Context, q *queries.Queries, agentID uuid.UUID) (a
 		LastWrapUpCallID:  row.LastWrapUpCallID,
 		IsRegistered:      row.IsRegistered,
 		IsDeviceInService: row.IsInService,
+		OnCallInstanceIDs: row.OnCallInstanceIds,
 	}
 	if row.State != nil {
 		p.State = agents.State(*row.State)
@@ -60,9 +61,6 @@ func loadPresence(ctx context.Context, q *queries.Queries, agentID uuid.UUID) (a
 	}
 	if row.BoundExtensionNumber != nil {
 		p.BoundExtensionNumber = *row.BoundExtensionNumber
-	}
-	if row.OnCallInstanceID != nil {
-		p.OnCallInstanceID = *row.OnCallInstanceID
 	}
 	return p, nil
 }
@@ -163,9 +161,9 @@ func logStateChange(ctx context.Context, tx pgx.Tx, q *queries.Queries, agentID 
 	}
 }
 
-// SaveCall stores that the instance carries the agent's call.
+// SaveCall stores that the instance carries a call of the agent's.
 func (a *AgentStore) SaveCall(ctx context.Context, agentID uuid.UUID, instanceID string) error {
-	if err := a.q.SetAgentCallInstance(ctx, queries.SetAgentCallInstanceParams{
+	if err := a.q.AddAgentCallInstance(ctx, queries.AddAgentCallInstanceParams{
 		AgentID: agentID, InstanceID: instanceID,
 	}); err != nil {
 		return fmt.Errorf("%w: save the agent's call: %w", agents.ErrStorage, err)
@@ -173,9 +171,9 @@ func (a *AgentStore) SaveCall(ctx context.Context, agentID uuid.UUID, instanceID
 	return nil
 }
 
-// ClearCall forgets the agent's call where it is still stored as the instance's.
+// ClearCall forgets that the instance carries a call of the agent's.
 func (a *AgentStore) ClearCall(ctx context.Context, agentID uuid.UUID, instanceID string) error {
-	if err := a.q.ClearAgentCallInstance(ctx, queries.ClearAgentCallInstanceParams{
+	if err := a.q.RemoveAgentCallInstance(ctx, queries.RemoveAgentCallInstanceParams{
 		AgentID: agentID, InstanceID: instanceID,
 	}); err != nil {
 		return fmt.Errorf("%w: clear the agent's call: %w", agents.ErrStorage, err)

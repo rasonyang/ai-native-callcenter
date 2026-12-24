@@ -21,14 +21,14 @@ type Agent struct {
 }
 
 type AgentState struct {
-	AgentID          uuid.UUID          `json:"agentId"`
-	State            string             `json:"state"`
-	Reason           *string            `json:"reason"`
-	ExtensionNumber  *string            `json:"extensionNumber"`
-	EnteredAt        pgtype.Timestamptz `json:"enteredAt"`
-	WrapUpCallID     *uuid.UUID         `json:"wrapUpCallId"`
-	LastWrapUpCallID *uuid.UUID         `json:"lastWrapUpCallId"`
-	OnCallInstanceID *string            `json:"onCallInstanceId"`
+	AgentID           uuid.UUID          `json:"agentId"`
+	State             string             `json:"state"`
+	Reason            *string            `json:"reason"`
+	ExtensionNumber   *string            `json:"extensionNumber"`
+	EnteredAt         pgtype.Timestamptz `json:"enteredAt"`
+	WrapUpCallID      *uuid.UUID         `json:"wrapUpCallId"`
+	LastWrapUpCallID  *uuid.UUID         `json:"lastWrapUpCallId"`
+	OnCallInstanceIds []string           `json:"onCallInstanceIds"`
 }
 
 type AgentStateLog struct {
