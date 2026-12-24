@@ -121,9 +121,14 @@ FROM webhook_subscriptions s
 ORDER BY s.created_at;
 
 -- EnabledWebhookSubscriptions is what the enqueue consults on every finished
--- call, so it asks for exactly what matching needs and nothing else.
+-- call, so it asks for exactly what the choice needs and nothing else.
+-- has_delivery says the subscription was already told of this call, or is about
+-- to be: it gets the call's later rows whatever its filter says (#1042).
 -- name: EnabledWebhookSubscriptions :many
-SELECT subscription_id, filter FROM webhook_subscriptions WHERE is_enabled;
+SELECT s.subscription_id, s.filter,
+       EXISTS (SELECT 1 FROM webhook_deliveries d
+               WHERE d.subscription_id = s.subscription_id AND d.call_id = $1) AS has_delivery
+FROM webhook_subscriptions s WHERE s.is_enabled;
 
 -- EnqueueWebhookDelivery writes one delivery. The revision is computed from
 -- what is already there rather than passed in: the caller knows a CDR was

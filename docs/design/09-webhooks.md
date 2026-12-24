@@ -116,6 +116,14 @@ Settling is conditional on the attempt it settles: `MarkWebhookDelivered`,
 worker claimed, and `status = 'PENDING'`. A settle that matches nothing returns
 `store.ErrWebhookAttemptSuperseded`; the worker logs it at Warn and counts no metric.
 
+**The filter does not apply to a revision (#1042, owner decision 2026-12-24).** A subscription that
+has a delivery for a call gets that call's later rows whether or not they match its filter (§5):
+all four cases above hold for it, the replacement of a never-attempted payload included. A
+receiver that was told one thing and is not told that it changed holds a wrong ledger, which is
+what the correction exists to prevent. The ordinary case is a call the bot handed on: its first
+row says `NO_ANSWER` with no `missedReason` (03 §3), and a subscription on `["NO_ANSWER"]` has to
+hear that a person took it.
+
 **Enqueue only when the row actually changed.** `InsertCDR` replaces only when the new row ends
 later, so the insert must report whether it replaced anything — `ON CONFLICT … WHERE
 cdrs.ended_at < excluded.ended_at … RETURNING call_id` — and the enqueue runs only for a
@@ -141,8 +149,8 @@ call ends ──▶ one CDR ──┬──▶ subscription A  →  https://crm.
                         └──▶ subscription C  →  filtered out, nothing enqueued
 ```
 
-One CDR therefore produces **N delivery rows, one per subscription whose filter matches**, and
-each then lives its own life: A succeeds on the first attempt, B is four retries into a backoff
+One CDR therefore produces **N delivery rows, one per subscription whose filter matches or that
+was already told of the call** (§2.1), and each then lives its own life: A succeeds on the first attempt, B is four retries into a backoff
 because its endpoint is down, C was never enqueued. Nothing about B's outage touches A, and a
 correction (§2.1) fans out the same way.
 
@@ -265,6 +273,12 @@ type has no field for would otherwise decode to nothing and be stored as "every 
 422 names the first unknown key. `TestTheFilterKeysAreTheOnesTheContractDeclares` pins the list
 to the `WebhookFilter` schema in `docs/openapi.json`, which declares
 `additionalProperties: false`, so the two cannot drift apart.
+
+The filter chooses the calls a subscription is told of, not the revisions of a call. It decides
+for as long as the subscription has no delivery for the call: one made, changed or switched on
+after the first row is judged on the next row like any other. From its first delivery on, the
+subscription gets every later revision of the call (§2.1), for every key and in both directions. A
+disabled subscription gets nothing either way.
 
 A filter that matches nothing enqueues nothing. **No row is written for a non-match** — the
 outbox is a work queue, not an audit of calls that did not qualify.

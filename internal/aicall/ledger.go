@@ -463,10 +463,18 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// react to — no transfer was ever attempted. Declining to write here lost
 	// those calls from the ledger entirely: the bot answered, spoke, decided,
 	// and the call appeared nowhere at all.
+	//
+	// Such a caller went to nobody, so that row stays ANSWERED. Once the switch
+	// was told to move them (markHandedOver) they are waiting for a person and
+	// nobody has taken the call: NO_ANSWER, with no missedReason because they
+	// are not missed yet. The final row says which it became (#1042).
 	endedAt := time.Now()
 	status := store.CDRStatusAnswered
-	if endReason == "FAILED" {
+	switch {
+	case endReason == "FAILED":
 		status = store.CDRStatusFailed
+	case transferQueue != nil:
+		status = store.CDRStatusNoAnswer
 	}
 	if hangupCause == "" {
 		hangupCause = "NORMAL_CLEARING"

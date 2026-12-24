@@ -75,18 +75,24 @@ func (q *Queries) DeleteWebhookSubscription(ctx context.Context, subscriptionID 
 }
 
 const enabledWebhookSubscriptions = `-- name: EnabledWebhookSubscriptions :many
-SELECT subscription_id, filter FROM webhook_subscriptions WHERE is_enabled
+SELECT s.subscription_id, s.filter,
+       EXISTS (SELECT 1 FROM webhook_deliveries d
+               WHERE d.subscription_id = s.subscription_id AND d.call_id = $1) AS has_delivery
+FROM webhook_subscriptions s WHERE s.is_enabled
 `
 
 type EnabledWebhookSubscriptionsRow struct {
 	SubscriptionID uuid.UUID `json:"subscriptionId"`
 	Filter         []byte    `json:"filter"`
+	HasDelivery    bool      `json:"hasDelivery"`
 }
 
 // EnabledWebhookSubscriptions is what the enqueue consults on every finished
-// call, so it asks for exactly what matching needs and nothing else.
-func (q *Queries) EnabledWebhookSubscriptions(ctx context.Context) ([]EnabledWebhookSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, enabledWebhookSubscriptions)
+// call, so it asks for exactly what the choice needs and nothing else.
+// has_delivery says the subscription was already told of this call, or is about
+// to be: it gets the call's later rows whatever its filter says (#1042).
+func (q *Queries) EnabledWebhookSubscriptions(ctx context.Context, callID uuid.UUID) ([]EnabledWebhookSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, enabledWebhookSubscriptions, callID)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +100,7 @@ func (q *Queries) EnabledWebhookSubscriptions(ctx context.Context) ([]EnabledWeb
 	items := []EnabledWebhookSubscriptionsRow{}
 	for rows.Next() {
 		var i EnabledWebhookSubscriptionsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.Filter); err != nil {
+		if err := rows.Scan(&i.SubscriptionID, &i.Filter, &i.HasDelivery); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
