@@ -231,6 +231,29 @@ COPY assert-audio-stream.sh /usr/local/bin/assert-audio-stream.sh
 RUN chmod +x /usr/local/bin/assert-audio-stream.sh \
     && /usr/local/bin/assert-audio-stream.sh /usr/local/freeswitch/mod/mod_audio_stream.so
 
+# pg-login VAR: exit 0 if the pgsql:// DSN in that environment variable logs in.
+# docker-entrypoint.sh runs it for each database before the switch starts. The
+# runtime image has libpq and no client, and Debian's client package is far
+# larger than this. It takes the variable's name because a command line is
+# readable in the process list, and prints nothing because libpq's messages can
+# quote the password; a server's warning at login, which libpq writes to stderr,
+# names the database.
+COPY <<'EOF' /usr/src/pg-login.c
+#include <libpq-fe.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+  if (!freopen("/dev/null", "w", stderr)) return 1;
+  PGconn *db = PQconnectdb(getenv(argv[1]) + strlen("pgsql://"));
+  int ok = PQstatus(db) == CONNECTION_OK;
+  PQfinish(db);
+  return !ok;
+}
+EOF
+RUN gcc -O2 -Wall -I/usr/include/postgresql -o /usr/local/bin/pg-login /usr/src/pg-login.c -lpq
+
 # The configuration `make install` laid down is vanilla and is replaced
 # wholesale by this repository's tree in the runtime stage. Headers, libtool
 # archives and the module .la files are build residue.
@@ -295,6 +318,7 @@ RUN for lang in zh en; do \
       test -s "/usr/local/freeswitch/sounds/aicc/$lang/bot-unavailable.wav" \
         || { echo "missing or empty sounds/aicc/$lang/bot-unavailable.wav" >&2; exit 1; }; \
     done
+COPY --from=builder /usr/local/bin/pg-login /usr/local/bin/pg-login
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # Every module the shipped configuration loads must be a module this image

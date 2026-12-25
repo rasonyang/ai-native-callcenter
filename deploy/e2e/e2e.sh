@@ -701,7 +701,8 @@ switch_image() {
 # check_multi_switch_image refuses an image whose entrypoint does not understand
 # FS_CALLCENTER_INSTANCE_ID. v0.9.9 ignores it without a message, so both
 # switches would run as single_box; the first release with support is after
-# #922.
+# #922. The probe has no database, so its DSNs are not pgsql:// ones, which the
+# entrypoint would try to log in with (#1081).
 check_multi_switch_image() {
   local one two probe
   one="$(switch_image freeswitch)"
@@ -711,8 +712,8 @@ check_multi_switch_image() {
     return 1
   fi
   if ! probe="$(docker run --rm --network none --entrypoint /bin/bash \
-      -e AICC_LUA_DSN='pgsql://host=invalid' \
-      -e AICC_CC_DSN='pgsql://host=invalid' \
+      -e AICC_LUA_DSN=unchecked \
+      -e AICC_CC_DSN=unchecked \
       -e FS_CALLCENTER_INSTANCE_ID=probe \
       "$one" -c '/usr/local/bin/docker-entrypoint.sh true >/dev/null 2>&1 && grep -Fq "<param name=\"cc-instance-id\" value=\"probe\"/>" /usr/local/freeswitch/conf/autoload_configs/callcenter.conf.xml' 2>&1)"; then
     say "switch image $one does not support FS_CALLCENTER_INSTANCE_ID (or could not be run); both switches inherit it from deploy/docker-compose.yml. Until a release includes #922, build the switch from this tree and pass AICC_FS_IMAGE (for example: make fs-image; AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-up)"

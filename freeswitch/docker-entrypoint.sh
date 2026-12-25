@@ -23,6 +23,11 @@
 #   optional   unset leaves the shipped configuration alone, because the
 #              shipped value is already a working one
 #
+# It also logs in with every pgsql:// DSN it was given (AICC_LUA_DSN,
+# AICC_CC_DSN, FS_CORE_DB_DSN, FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN), and
+# ends with an error naming the variables if one of the logins fails. The
+# container's restart policy is what tries again.
+#
 # The environment-variable names are the ones the published image documents and
 # are not changed here: FS_LOCAL_IP, FS_EXTERNAL_IP, FS_DOMAIN,
 # FS_DEFAULT_PASSWORD, FS_ESL_LISTEN_IP, FS_ESL_PORT, FS_ESL_PASSWORD,
@@ -154,6 +159,54 @@ EOF
 fi
 set_var aicc_lua_dsn "$AICC_LUA_DSN"; note AICC_LUA_DSN
 set_var aicc_cc_dsn  "$AICC_CC_DSN";  note AICC_CC_DSN
+
+# ---- the databases let the switch in ---------------------------------------
+#
+# A switch that starts while one of its databases is away comes up without what
+# needed it (mod_callcenter, the queues, the internal profile), and nothing
+# loads that later: it stays incomplete, and healthy, until somebody restarts
+# it. So it is not started. A value that is not a pgsql:// DSN is not checked.
+#
+# pg-login (see the Dockerfile) prints nothing, and this script names variables
+# only: libpq's own message can quote a piece of the password.
+#
+# A DSN the switch can use must not be refused here. So the login is made as the
+# user the switch runs as, whose name is libpq's default user, and by setpriv
+# rather than gosu, which would change HOME, where libpq looks for .pgpass.
+# PGCONNECT_TIMEOUT is per host, and gets a DSN with several past a dead one; a
+# connect_timeout in the DSN overrides it. The outer timeout is only for what
+# has no bound of its own, connect_timeout=0 or a name server that does not
+# answer, and is long because several hosts may each take their time.
+#
+# The logins run in the background because bash, as the container's first
+# process, acts on docker stop's SIGTERM during `wait` but not while a command
+# runs in the foreground.
+trap 'exit 143' TERM
+as_switch=()
+[ "$(id -u)" != 0 ] || as_switch=(setpriv --reuid freeswitch --regid freeswitch --init-groups)
+dsn_vars=()
+logins=()
+for v in AICC_LUA_DSN AICC_CC_DSN FS_CORE_DB_DSN FS_CALLCENTER_DSN FS_SOFIA_INTERNAL_DSN; do
+  case "${!v:-}" in
+    pgsql://*)
+      PGCONNECT_TIMEOUT=5 timeout 120 "${as_switch[@]}" pg-login "$v" &
+      dsn_vars+=("$v"); logins+=($!)
+      ;;
+  esac
+done
+no_login=()
+for i in "${!logins[@]}"; do
+  wait "${logins[$i]}" || no_login+=("${dsn_vars[$i]}")
+done
+if [ "${#no_login[@]}" -gt 0 ]; then
+  cat >&2 <<EOF
+[entrypoint] refusing to start: cannot log in with ${no_login[*]}.
+             The database does not answer, or it refuses the user, the password
+             or the database name, or the DSN is malformed. The container's
+             restart policy tries again.
+EOF
+  exit 1
+fi
 
 # ---- addresses -------------------------------------------------------------
 #
@@ -298,10 +351,10 @@ fi
 
 # ---- callcenter ------------------------------------------------------------
 #
-# Optional. mod_callcenter keeps its own tables and defaults to SQLite inside
-# the container, which works and does not survive the container. A deployment
-# points it at the aicc_fs database — the module's tables are unqualified in
-# public and would collide with the application's.
+# Optional. Where mod_callcenter keeps its own tables when aicc_xml.lua gets no
+# answer from AICC_LUA_DSN and the static file counts; otherwise the module uses
+# AICC_CC_DSN. A deployment points both at the aicc_fs database — the module's
+# tables are unqualified in public and would collide with the application's.
 if [ -n "${FS_CALLCENTER_DSN:-}" ]; then put_param "$CC" odbc-dsn "$FS_CALLCENTER_DSN"; note FS_CALLCENTER_DSN; fi
 
 # Optional. The name mod_callcenter writes on members waiting at this switch
