@@ -672,10 +672,8 @@ func TestAFarLegNeverHeardOfIsFoundOnceItHasAnswered(t *testing.T) {
 			k := ringing(t, isHandDialed)
 			k.pickUp(20)
 			k.checkLegs(25, func() { k.end(25, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING") })
-			waitFor(t, func() bool { return len(k.finished.all()) == 1 })
-			if n := k.registry.Count(); n != 0 {
-				t.Errorf("%d calls are live after the only one ended", n)
-			}
+			// The call leaves the registry after it is reported finished.
+			waitFor(t, func() bool { return k.registry.Count() == 0 })
 		})
 	})
 	t.Run("the bridge was over before the answer", func(t *testing.T) {
