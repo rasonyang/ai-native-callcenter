@@ -1141,7 +1141,9 @@ host starts on the new database:
    database, **without uploading it**. A recording that was not copied is lost,
    and playing it answers `404`.
 4. Go on with steps 2 to 5, without creating the first administrator: the
-   accounts came with the database.
+   accounts came with the database. Accounts and extensions keep their
+   passwords, whatever `AICC_SEED_PASSWORD` says now: change any that still has
+   the published `aicc@123`.
 5. A campaign that was running before `INSTANCE_ID` was set is dialled by
    nobody. Pause it and resume it once.
 

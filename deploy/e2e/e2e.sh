@@ -716,7 +716,7 @@ check_multi_switch_image() {
       -e AICC_CC_DSN=unchecked \
       -e FS_CALLCENTER_INSTANCE_ID=probe \
       "$one" -c '/usr/local/bin/docker-entrypoint.sh true >/dev/null 2>&1 && grep -Fq "<param name=\"cc-instance-id\" value=\"probe\"/>" /usr/local/freeswitch/conf/autoload_configs/callcenter.conf.xml' 2>&1)"; then
-    say "switch image $one does not support FS_CALLCENTER_INSTANCE_ID (or could not be run); both switches inherit it from deploy/docker-compose.yml. Images before v0.9.10 do not: pass a later one as AICC_FS_IMAGE, or build the switch from this tree (for example: make fs-image; AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-up)"
+    say "switch image $one does not support FS_CALLCENTER_INSTANCE_ID (or could not be run); both switches inherit it from deploy/docker-compose.yml. Images before v0.9.10 do not: pass v0.9.10 or later as AICC_FS_IMAGE, or build the switch from this tree (for example: make fs-image; AICC_FS_IMAGE=aicc-freeswitch:dev make e2e-multi-up)"
     [ -z "$probe" ] || printf '%s\n' "$probe" >&2
     return 1
   fi
