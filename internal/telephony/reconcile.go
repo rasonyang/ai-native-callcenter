@@ -189,6 +189,75 @@ func (a *Adapter) dumpHeaders(channelID string) (dumped, error) {
 	return dumped{headers: headers}, nil
 }
 
+// replayBridge replays the bridge the switch has two legs in, and the queue's own
+// announcement of it, each only if both legs are up and the call does not have
+// it: one it has may have ended since, and must not come back. The caller holds
+// handleMu, so that looking and replaying are one step against every other event.
+func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped) {
+	// The far end is the leg created later.
+	if far.createdAt().Before(near.createdAt()) {
+		near, far = far, near
+	}
+	nearID, farID := near.get("Unique-ID"), far.get("Unique-ID")
+	if !c.isUp(nearID) || !c.isUp(farID) {
+		return
+	}
+	since := near.bridgedAt()
+	// A leg bridged on early media talks from its answer.
+	at := since
+	if far.isAnswered() && far.answeredAt().After(at) {
+		at = far.answeredAt()
+	}
+	queue, joinedAt := far.variable("cc_queue"), time.Time{}
+	if far.variable("cc_member_session_uuid") == nearID && c.isTrueOf(nearID, func(call *Call) bool {
+		stay := call.CurrentQueue()
+		joinedAt = stay.JoinedAt
+		return stay.Name == queue && stay.BridgedAt.IsZero()
+	}) {
+		c.handle(ctx, SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: since, JoinedAt: joinedAt, ChannelID: nearID,
+			MemberChannelID: nearID, AgentChannelID: farID, AgentName: far.variable("cc_agent"), Queue: queue})
+	}
+	if !c.lacksBridge(nearID, farID, since) || !c.lacksBridge(farID, nearID, since) {
+		return
+	}
+	if ev, ok := Normalize(near.event("CHANNEL_BRIDGE", at, map[string]string{
+		"Bridge-A-Unique-ID": nearID, "Bridge-B-Unique-ID": farID,
+	})); ok {
+		c.handle(ctx, ev)
+	}
+}
+
+// isUp reports whether a leg is on a call and has not ended.
+func (c *Coordinator) isUp(channelID string) bool {
+	return c.isTrueOf(channelID, func(call *Call) bool {
+		p := call.PartyByChannel(channelID)
+		return p != nil && p.IsActive()
+	})
+}
+
+// lacksBridge reports whether the call of a leg that is up has no stretch of it
+// with peerID that is open or ended after since.
+func (c *Coordinator) lacksBridge(channelID, peerID string, since time.Time) bool {
+	return c.isTrueOf(channelID, func(call *Call) bool {
+		return !slices.ContainsFunc(call.PartyByChannel(channelID).Bridges, func(b BridgeSpan) bool {
+			return b.OtherChannelID == peerID && (b.EndedAt.IsZero() || b.EndedAt.After(since))
+		})
+	})
+}
+
+// isTrueOf asks the call of a channel a question. One that is over, or ending,
+// answers no.
+func (c *Coordinator) isTrueOf(channelID string, question func(*Call) bool) bool {
+	callID, ok := c.registry.CallForChannel(channelID)
+	if !ok {
+		return false
+	}
+	answer := false
+	err := c.registry.Do(callID, func(call *Call) { answer = question(call) })
+	// An error is a call that is ending: its actor may still run the question.
+	return err == nil && answer
+}
+
 // listedChannel is one row of `show channels as json` that survived
 // validation.
 type listedChannel struct {
@@ -362,6 +431,16 @@ func (d dumped) bridgedTo(byID map[string]dumped) string {
 	return id
 }
 
+// isBridgedWith reports whether the switch has the two legs in a bridge now. The
+// pointers alone do not say so: a transfer leaves them on both legs and takes the
+// bridge's time from the leg that moved.
+func (d dumped) isBridgedWith(other dumped) bool {
+	return d.peer() == other.get("Unique-ID") && other.peer() == d.get("Unique-ID") &&
+		!d.bridgedAt().IsZero() && !other.bridgedAt().IsZero()
+}
+
+func (d dumped) bridgedAt() time.Time { return d.micros("Caller-Channel-Bridged-Time") }
+
 func (d dumped) peer() string {
 	for _, v := range []string{
 		d.get("Other-Leg-Unique-ID"), d.variable("signal_bond"), d.variable("bridge_uuid"),
@@ -415,8 +494,9 @@ func (d dumped) event(name string, at time.Time, extra map[string]string) *esl.E
 //
 // A channel the registry already owns is told of its answer, which it may have
 // given while the link was down and which changes nothing when it is known, and
-// is otherwise left exactly as it is: the live process holds it, and replaying
-// its history would publish states that did not change. A channel it does not
+// of its bridge when the call does not have it (replayBridge). It is otherwise
+// left exactly as it is: the live process holds it, and replaying its history
+// would publish states that did not change. A channel it does not
 // own is adopted with the facts the switch reports (creation, answer and
 // bridge times included), so a call that outlived a restart keeps its true
 // timings, and is announced for the first time rather than again. Channels that
@@ -560,29 +640,12 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
 		replayAnswer(d)
 	}
-	bridged := map[string]bool{}
-	for _, d := range adopted {
-		id, peerID := d.get("Unique-ID"), d.bridgedTo(byID)
-		if peerID == "" || bridged[id] || bridged[peerID] {
-			continue
+	for _, d := range slices.Concat(owned, adopted) {
+		if peer, ok := byID[d.peer()]; ok && d.isBridgedWith(peer) {
+			c.handleMu.Lock()
+			c.replayBridge(ctx, d, peer)
+			c.handleMu.Unlock()
 		}
-		if !c.registry.Owns(peerID) {
-			continue
-		}
-		bridged[id], bridged[peerID] = true, true
-		// The far end is the leg created later, whichever was listed first. One
-		// bridged on early media talks from its answer.
-		near, far := d, byID[peerID]
-		if far.createdAt().Before(near.createdAt()) {
-			near, far = far, near
-		}
-		at := near.micros("Caller-Channel-Bridged-Time")
-		if !at.IsZero() && far.isAnswered() && far.answeredAt().After(at) {
-			at = far.answeredAt()
-		}
-		c.replay(ctx, near.event("CHANNEL_BRIDGE", at, map[string]string{
-			"Bridge-A-Unique-ID": near.get("Unique-ID"), "Bridge-B-Unique-ID": far.get("Unique-ID"),
-		}))
 	}
 
 	if isComplete {
@@ -641,10 +704,10 @@ func (c *Coordinator) closeVanished(ctx context.Context, listed map[string]bool,
 }
 
 // vanishedHangup is the hangup of a channel as this process infers it.
-func vanishedHangup(channelID string) *esl.Event {
+func vanishedHangup(channelID string, at time.Time) *esl.Event {
 	return esl.NewEvent(map[string]string{
 		"Event-Name": "CHANNEL_HANGUP_COMPLETE", "Unique-ID": channelID, "Hangup-Cause": VanishedCause,
-		"Event-Date-Timestamp": strconv.FormatInt(time.Now().UnixMicro(), 10),
+		"Event-Date-Timestamp": strconv.FormatInt(at.UnixMicro(), 10),
 	}, "")
 }
 
@@ -656,8 +719,11 @@ const lateHangupWait = 2 * time.Second
 // agent's live calls, and ends those it no longer has. A hangup event dropped
 // while the link stayed up is otherwise repaired only by the next connect
 // (closeVanished), and until then the agent is on a call that is over. The same
-// goes for the answer a call bridged on early media waits for: until it is
-// known, the agent is dialling somebody they are talking to.
+// goes for the answer a call bridged on early media waits for, and for the
+// bridge of a leg of theirs that is in no conversation yet: until it is known,
+// the agent is dialling, or being rung by, somebody they are talking to. A leg of
+// theirs is also read while the call has its caller waiting in a queue: the
+// queue's own announcement of the bridge can be lost alone.
 //
 // Only what the switch says is believed: a command that is not answered, or a
 // link that is down, changes nothing.
@@ -668,12 +734,17 @@ func (c *Coordinator) CheckLegs(ctx context.Context, agentID uuid.UUID) {
 func (c *Coordinator) checkLegs(ctx context.Context, agentID uuid.UUID) {
 	var gone []string
 	for _, snap := range c.CallsForAgent(agentID) {
+		isWaiting := !snap.Queue.JoinedAt.IsZero() && snap.Queue.BridgedAt.IsZero()
 		for _, p := range snap.Parties {
 			if !p.IsActive() {
 				continue
 			}
 			if isUp, err := c.adapter.ChannelExists(p.ChannelID); err == nil && !isUp {
 				gone = append(gone, p.ChannelID)
+			}
+			if p.AgentID != nil && *p.AgentID == agentID &&
+				(p.State == PartyDialing || p.State == PartyRinging || isWaiting) {
+				c.checkBridge(ctx, p.ChannelID)
 			}
 		}
 		for far, near := range c.awaitedLegs(snap.CallID) {
@@ -690,6 +761,46 @@ func (c *Coordinator) checkLegs(ctx context.Context, agentID uuid.UUID) {
 			c.endIfStillActive(ctx, channelID)
 		}
 	})
+}
+
+// legReading is a reading of legs that runs beside the event stream: ended are
+// the channels whose bridge or life was heard to end since it began. What it read
+// of those is old.
+type legReading struct{ ended []string }
+
+// checkBridge replays the bridge the switch has a leg in, unless it ends while it
+// is read. A peer the registry does not hold, its creation having been lost as
+// well, is put on the call first.
+func (c *Coordinator) checkBridge(ctx context.Context, channelID string) {
+	reading := &legReading{}
+	c.handleMu.Lock()
+	c.readings[reading] = true
+	c.handleMu.Unlock()
+	leg, err := c.adapter.dumpHeaders(channelID)
+	var peer dumped
+	if err == nil && leg.peer() != "" {
+		peer, err = c.adapter.dumpHeaders(leg.peer())
+	}
+
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	delete(c.readings, reading)
+	if err != nil || !leg.isBridgedWith(peer) ||
+		slices.Contains(reading.ended, channelID) || slices.Contains(reading.ended, leg.peer()) {
+		return
+	}
+	if !c.registry.Owns(leg.peer()) {
+		events := []*esl.Event{peer.event("CHANNEL_CREATE", peer.createdAt(), nil)}
+		if peer.isAnswered() {
+			events = append(events, peer.event("CHANNEL_ANSWER", peer.answeredAt(), nil))
+		}
+		for _, raw := range events {
+			if ev, ok := Normalize(raw); ok {
+				c.handle(ctx, ev)
+			}
+		}
+	}
+	c.replayBridge(ctx, leg, peer)
 }
 
 // awaitedLegs are the legs whose answer a bridge of the call waits for, each
@@ -742,18 +853,12 @@ func (c *Coordinator) endIfStillActive(ctx context.Context, channelID string) {
 	if !ok {
 		return
 	}
-	isActive := false
-	err := c.registry.Do(callID, func(call *Call) {
-		p := call.PartyByChannel(channelID)
-		isActive = p != nil && p.State != PartyReleased
-	})
-	// An error is a call that is ending: its actor may still run the question.
-	if err != nil || !isActive {
+	if !c.isUp(channelID) {
 		return
 	}
 	slog.WarnContext(ctx, "closing a channel the switch no longer has",
 		"channelId", channelID, "callId", callID, "cause", VanishedCause)
-	if ev, ok := Normalize(vanishedHangup(channelID)); ok {
+	if ev, ok := Normalize(vanishedHangup(channelID, c.clock())); ok {
 		c.handle(ctx, ev)
 	}
 }
