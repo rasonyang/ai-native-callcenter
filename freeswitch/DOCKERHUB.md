@@ -59,7 +59,7 @@ Tags are aicc release tags, not FreeSWITCH versions: `rasonyang/freeswitch-aicc:
 ## Quick start
 
 ```bash
-docker run -d --name freeswitch --network host \
+docker run -d --name freeswitch --network host --restart unless-stopped \
   -e AICC_LUA_DSN="pgsql://hostaddr=10.0.0.5 dbname=aicc user=aicc_lua password='secret'" \
   -e AICC_CC_DSN="pgsql://hostaddr=10.0.0.5 dbname=aicc_fs user=aicc password='secret'" \
   -e AICC_BOT_HOST=10.0.0.6 \
@@ -78,10 +78,12 @@ Each variable is one of three things.
 
 | Variable | Injected into | Description |
 |---|---|---|
-| `AICC_LUA_DSN` | vars.xml `aicc_lua_dsn` | Business database, read by the `aicc_*.lua` scripts |
-| `AICC_CC_DSN` | vars.xml `aicc_cc_dsn` | Call center database |
+| `AICC_LUA_DSN` | vars.xml `aicc_lua_dsn` | Business database, read by the `aicc_*.lua` scripts: the directory on every lookup, the queues when `mod_callcenter` loads. Checked at startup. |
+| `AICC_CC_DSN` | vars.xml `aicc_cc_dsn` | Call center database: `mod_callcenter`'s own tables. `aicc_xml.lua` renders it into `callcenter.conf` as `odbc-dsn`, so this is the DSN the module uses. Its tables are unqualified in `public`, which is why aicc gives it a database of its own. Checked at startup. |
 
 DSN format: `pgsql://hostaddr=10.0.0.5 dbname=aicc user=aicc password='secret'`.
+
+**Checked at startup.** The entrypoint logs in with every `pgsql://` DSN it is given: these two, `FS_CORE_DB_DSN`, `FS_CALLCENTER_DSN` and `FS_SOFIA_INTERNAL_DSN`. If one login fails, FreeSWITCH is not started and the container exits with an error that names every failing variable and no value. Give the container a restart policy, which then tries again until the databases are there. Until then the switch serves nothing, the `external` profile included. A value that is not a `pgsql://` DSN is not checked. A database lost while the switch runs does not stop it.
 
 **Defaulted.** Unset gives a working self-contained switch, and the default is written into the configuration explicitly rather than left to whatever the file said.
 
@@ -144,9 +146,9 @@ All optional. Unset, each uses the SQLite database inside the container, which w
 
 | Variable | Injected into | Description |
 |---|---|---|
-| `FS_CORE_DB_DSN` | switch.conf.xml `core-db-dsn` | The core database. It must be reachable at startup or FreeSWITCH exits with `Cannot Initialize`. |
-| `FS_CALLCENTER_DSN` | callcenter.conf.xml `odbc-dsn` | `mod_callcenter`'s own tables. Unreachable, the module fails to load; the rest of the switch is unaffected. Its tables are unqualified in `public`, which is why aicc gives it a database of its own. |
-| `FS_SOFIA_INTERNAL_DSN` | sip_profiles/internal.xml `odbc-dsn` | The `internal` SIP profile's own tables, including `sip_registrations`. Point it at `aicc_fs`, whose unqualified `public` tables match mod_callcenter's. Unreachable at startup, the `internal` profile fails to load and is absent from `sofia status`; FreeSWITCH still starts healthy, with the `external` profile running, and phones cannot register until the profile loads. The `external` profile is left alone: it carries gateways, not phone registrations. |
+| `FS_CORE_DB_DSN` | switch.conf.xml `core-db-dsn` | The core database. Checked at startup. |
+| `FS_CALLCENTER_DSN` | callcenter.conf.xml `odbc-dsn` | `mod_callcenter`'s own tables in the static file, which counts only when `aicc_xml.lua` gets no answer from `AICC_LUA_DSN`; otherwise the module uses `AICC_CC_DSN`. Give both the same value. Checked at startup. |
+| `FS_SOFIA_INTERNAL_DSN` | sip_profiles/internal.xml `odbc-dsn` | The `internal` SIP profile's own tables, including `sip_registrations`. Point it at `aicc_fs`, whose unqualified `public` tables match mod_callcenter's. Checked at startup. The `external` profile is left alone: it carries gateways, not phone registrations. |
 
 ### Call center identity
 

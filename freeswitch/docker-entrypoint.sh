@@ -23,6 +23,11 @@
 #   optional   unset leaves the shipped configuration alone, because the
 #              shipped value is already a working one
 #
+# It also logs in to every PostgreSQL database it was given (AICC_LUA_DSN,
+# AICC_CC_DSN, FS_CORE_DB_DSN, FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN), and
+# ends with an error naming the variables if one of them does not let it in. The
+# container's restart policy is what tries again.
+#
 # The environment-variable names are the ones the published image documents and
 # are not changed here: FS_LOCAL_IP, FS_EXTERNAL_IP, FS_DOMAIN,
 # FS_DEFAULT_PASSWORD, FS_ESL_LISTEN_IP, FS_ESL_PORT, FS_ESL_PASSWORD,
@@ -154,6 +159,44 @@ EOF
 fi
 set_var aicc_lua_dsn "$AICC_LUA_DSN"; note AICC_LUA_DSN
 set_var aicc_cc_dsn  "$AICC_CC_DSN";  note AICC_CC_DSN
+
+# ---- the databases let the switch in ---------------------------------------
+#
+# A switch that starts while one of its databases is away comes up without what
+# needed it (mod_callcenter, the queues, the internal profile), and nothing
+# loads that later: it stays incomplete, and healthy, until somebody restarts
+# it. So it is not started. A value that is not a pgsql:// DSN is not checked.
+#
+# pg-login (see the Dockerfile) prints nothing, and this script names variables
+# only: libpq's own message can quote a piece of the password.
+# PGCONNECT_TIMEOUT is per host, so that a DSN with several gets past a dead
+# one; timeout bounds what that leaves open, such as a name server that does not
+# answer.
+#
+# The logins run in the background because bash, as the container's first
+# process, acts on docker stop's SIGTERM during `wait` but not while a command
+# runs in the foreground.
+trap 'exit 143' TERM
+dsn_vars=()
+logins=()
+for v in AICC_LUA_DSN AICC_CC_DSN FS_CORE_DB_DSN FS_CALLCENTER_DSN FS_SOFIA_INTERNAL_DSN; do
+  case "${!v:-}" in
+    pgsql://*) PGCONNECT_TIMEOUT=5 timeout 15 pg-login "$v" & dsn_vars+=("$v"); logins+=($!) ;;
+  esac
+done
+no_login=()
+for i in "${!logins[@]}"; do
+  wait "${logins[$i]}" || no_login+=("${dsn_vars[$i]}")
+done
+if [ "${#no_login[@]}" -gt 0 ]; then
+  cat >&2 <<EOF
+[entrypoint] refusing to start: cannot log in with ${no_login[*]}.
+             The database does not answer, or it refuses the user, the password
+             or the database name, or the DSN is malformed. The container's
+             restart policy tries again.
+EOF
+  exit 1
+fi
 
 # ---- addresses -------------------------------------------------------------
 #

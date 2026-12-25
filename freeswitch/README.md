@@ -32,8 +32,8 @@ tree onto a FreeSWITCH you built yourself.
 Nothing is patched at runtime. It used to be: a third-party image was turned
 into this project's switch by an entrypoint hook that applied design 01 §7's
 diffs with `sed` at every boot, against whatever that image happened to unpack.
-Those diffs now live in the files. The entrypoint substitutes values and does
-nothing else.
+Those diffs now live in the files. The entrypoint substitutes values, logs in to
+the databases it was given, and does nothing else.
 
 ## Prerequisites, either way
 
@@ -109,6 +109,16 @@ volumes. Two variables are required — `AICC_LUA_DSN` and `AICC_CC_DSN` — and
 the container refuses to start without them, because a switch that started
 without a database would look entirely healthy while telling every agent phone
 that its extension does not exist. Everything else is defaulted or optional.
+
+The container also ends, with an error, when it cannot log in with one of the
+PostgreSQL DSNs it was given: `AICC_LUA_DSN`, `AICC_CC_DSN`, `FS_CORE_DB_DSN`,
+`FS_CALLCENTER_DSN` and `FS_SOFIA_INTERNAL_DSN`. A switch started without its
+database would stay without `mod_callcenter`, its queues or the `internal`
+profile after the database is back. Run it with a restart policy
+(`--restart unless-stopped`), which starts it again until every database lets it
+in. Until then it serves nothing, the `external` profile included. The log names
+the variables and never a value. A database lost while the switch runs does not
+end it.
 
 `deploy/docker-compose.yml` is a worked example of the whole set.
 
