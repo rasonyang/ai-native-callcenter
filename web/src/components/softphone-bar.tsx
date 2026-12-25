@@ -13,8 +13,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
-  SELECTABLE_REASONS, myParty, otherParty, useCallActions, useElapsedSec,
-  useIsWrapUpPending, useMyCalls, usePresence, usePresenceActions,
+  SELECTABLE_REASONS, conversationStartedAt, myParty, otherParty, useCallActions,
+  useElapsedSec, useIsWrapUpPending, useMyCalls, usePresence, usePresenceActions,
 } from '@/lib/agent'
 import {
   callApi, type Availability, type CallSnapshot, type NotReadyReason, type PartyState, type Presence,
@@ -396,7 +396,9 @@ function CallInfo({ call }: { call?: CallSnapshot }) {
   const mine = call ? myParty(call, agentId) : undefined
   const other = call ? otherParty(call, agentId) : undefined
   const isEstablished = mine?.state === 'TALKING' || mine?.state === 'HELD'
-  const elapsedSec = useElapsedSec(isEstablished ? (mine?.answeredAt ?? mine?.createdAt) : undefined)
+  const elapsedSec = useElapsedSec(
+    call && isEstablished ? conversationStartedAt(call, agentId) : undefined,
+  )
 
   if (!call) return null
 
