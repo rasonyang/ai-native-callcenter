@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useNameThisPage } from '@/lib/breadcrumb'
 import { describeError, fieldErrorText } from '@/lib/errors'
+import { placeFlowLabels, sampleFlowRoute } from '@/lib/flow-label-layout'
 import {
   DEFAULT_MAX_DURATION_SEC,
   describeRule,
@@ -632,8 +633,9 @@ const NODE_W = 208
 // written, where it has any. The gap to the next row still clears LABEL_H.
 const NODE_H = 110
 const COL_GAP = 240
-const ROW_GAP = 168
+const ROW_GAP = 224
 const PAD = 20
+const LABEL_MARGIN = 112
 const LABEL_H = 18
 const GLOBAL_DROP = 28
 const MIN_AUTO_SCALE = 0.6
@@ -644,7 +646,7 @@ const MAX_SCALE = 3
 const ZOOM_FACTOR = 1.2
 const WHEEL_ZOOM_SPEED = 0.002
 const LABEL =
-  'absolute z-10 -translate-x-1/2 -translate-y-1/2 cursor-pointer whitespace-nowrap rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground focus-visible:z-30 focus-visible:outline-2 focus-visible:outline-ring'
+  'absolute z-10 -translate-x-1/2 -translate-y-1/2 w-max max-w-[200px] cursor-pointer whitespace-normal break-words rounded-md border bg-card px-1.5 text-xs leading-4 text-muted-foreground focus-visible:z-30 focus-visible:outline-2 focus-visible:outline-ring'
 
 type Edge = {
   /** null: a global rule, which every phase can fire. */
@@ -691,7 +693,7 @@ function globalEdges(
 }
 
 /** An edge as drawn: where its label sits and the SVG path of its arrow. */
-type Connection = { edge: Edge; x: number; y: number; path: string }
+type Connection = { edge: Edge; x: number; y: number; path: string; points: ReturnType<typeof sampleFlowRoute> }
 
 /**
  * How far above its dashed arrow the index-th global label into one phase
@@ -754,7 +756,7 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   const at: Record<string, { x: number; y: number }> = {}
   rows.forEach((row, rowIndex) =>
     row.forEach((id, columnIndex) => {
-      at[id] = { x: PAD + columnIndex * COL_GAP, y: PAD + stack + rowIndex * rowGap }
+      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * COL_GAP, y: PAD + stack + rowIndex * rowGap }
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
@@ -770,7 +772,8 @@ function layout(spec: FlowSpec, edges: Edge[]) {
       // before, as sibling node-edge labels do.
       const x = tx + edge.index * 40
       const y = ty - GLOBAL_DROP - globalLift(edge.index)
-      return [{ edge, x, y: y - LABEL_H / 2, path: `M ${x} ${y} L ${x} ${ty}` }]
+      return [{ edge, x, y: y - LABEL_H / 2,
+        points: sampleFlowRoute({ x, y }, { x, y: ty }), path: `M ${x} ${y} L ${x} ${ty}` }]
     }
     const from = at[edge.from]
     if (!from) return []
@@ -782,13 +785,14 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     // the order its arrow leaves the node.
     return [{
       edge, x: (sx + tx) / 2, y: (sy + to.y) / 2 + offset * (LABEL_H + 4),
+      points: sampleFlowRoute({ x: sx, y: sy }, { x: tx, y: ty }, [{ x: sx, y: sy + 40 }, { x: tx, y: ty - 40 }]),
       path: `M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`,
     }]
   })
   return {
     at,
     connections,
-    width: PAD * 2 + (widest - 1) * COL_GAP + NODE_W,
+    width: PAD * 2 + LABEL_MARGIN + (widest - 1) * COL_GAP + NODE_W,
     height: PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
   }
 }
@@ -834,7 +838,27 @@ function PhaseGraph({
     ),
     ...globalEdges(spec, t('bots.anyPhase'), t('bots.fallbackTarget'), t('bots.closingTarget')),
   ], [spec, t])
-  const board = useMemo(() => layout(spec, edges), [spec, edges])
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
+  const [labelSizes, setLabelSizes] = useState<{ width: number; height: number }[]>([])
+  const geometry = useMemo(() => layout(spec, edges), [spec, edges])
+  useLayoutEffect(() => {
+    if (!boxEl) return
+    const buttons = Array.from(boxEl.querySelectorAll<HTMLButtonElement>('[data-flow-label]'))
+    const measure = () => {
+      const next = buttons.map(({ offsetWidth, offsetHeight }) => ({ width: offsetWidth, height: offsetHeight }))
+      setLabelSizes((previous) => previous.length === next.length && previous.every((size, i) =>
+        size.width === next[i]?.width && size.height === next[i]?.height
+      ) ? previous : next)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    buttons.forEach((button) => observer.observe(button))
+    return () => observer.disconnect()
+  }, [boxEl, geometry])
+  const board = useMemo(() => {
+    const cards = Object.values(geometry.at).map(({ x, y }) => ({ x, y, width: NODE_W, height: NODE_H }))
+    return { ...geometry, ...placeFlowLabels(geometry.connections, labelSizes, cards, geometry) }
+  }, [geometry, labelSizes])
 
   const isSelectedEdge = (edge: Edge) => selectedTransition !== null && samePath(edge, selectedTransition)
   const selectEdge = (edge: Edge) => onSelectTransition(isSelectedEdge(edge) ? null : edge)
@@ -877,6 +901,7 @@ function PhaseGraph({
         opacity={hasSelection && !highlighted ? 0.23 : undefined}
         strokeLinejoin="round"
         strokeDasharray={edge.from === null ? '3 3' : undefined}
+        data-flow-route={i}
         markerEnd={incoming ? 'url(#phase-arrow-incoming)' : highlighted ? 'url(#phase-arrow-selected)' : 'url(#phase-arrow)'}
       />,
     )
@@ -888,7 +913,6 @@ function PhaseGraph({
   // legibly.
   // The viewport lives in the dialog's portal while expanded, which Radix
   // mounts after the render that opens it: effects follow the element itself.
-  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
   const box = useRef<HTMLDivElement | null>(null)
   const attachBox = useCallback((el: HTMLDivElement | null) => {
     box.current = el
@@ -1158,6 +1182,12 @@ function PhaseGraph({
               </marker>
             </defs>
             {normalArrows}
+            {board.labels.map(({ leader }, i) => leader && (
+              <g key={i} data-label-leader={i} stroke="var(--muted-foreground)" strokeDasharray="2 3">
+                <line x1={leader[0].x} y1={leader[0].y} x2={leader[1].x} y2={leader[1].y} />
+                <circle cx={leader[0].x} cy={leader[0].y} r={2} fill="var(--muted-foreground)" stroke="none" />
+              </g>
+            ))}
             {hitArrows}
           </svg>
           {/* The emphasised arrows sit above the base ones and under the phase
@@ -1188,6 +1218,7 @@ function PhaseGraph({
               <button
                 key={id}
                 type="button"
+                data-flow-phase={id}
                 onClick={() => onSelect(id)}
                 className={cn(
                   'absolute overflow-hidden rounded-md border bg-card p-2.5 text-left',
@@ -1248,11 +1279,13 @@ function PhaseGraph({
           {/* After the phases, so Tab reaches the phases first (main's order);
               stacked over them by z-index. */}
           {board.connections.map(({ edge, x, y }, i) => {
+            const position = board.labels[i] ?? { x, y }
             const isSelected = isSelectedEdge(edge)
             return (
               <button
                 key={`label-${i}`}
                 type="button"
+                data-flow-label={i}
                 aria-pressed={isSelected}
                 onClick={() => selectEdge(edge)}
                 className={cn(
@@ -1260,9 +1293,9 @@ function PhaseGraph({
                   edge.from === null && 'border-dashed',
                   // Only the border and the arrow fade: the words stay readable.
                   hasSelection && !isHighlighted(edge) && 'border-border/40 hover:border-border focus-visible:border-border',
-                  isSelected && 'z-20 border-primary font-medium text-foreground',
+                  isSelected && 'z-20 border-primary text-foreground',
                 )}
-                style={{ left: x, top: y }}
+                style={{ left: position.x, top: position.y }}
               >
                 {edge.label}
               </button>
