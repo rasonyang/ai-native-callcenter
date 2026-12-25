@@ -359,7 +359,7 @@ func (r *Runtime) EndToolBatch() { r.engine.EndToolBatch() }
 func (r *Runtime) Dispatch(ctx context.Context, name, arguments string) (output string, newNode string) {
 	args := parseArguments(arguments)
 
-	if name == ToolRecordLead && !r.isLeadOffered && !r.offersAPerson() {
+	if name == ToolRecordLead && !r.isLeadOffered && !r.mayReachAPerson() {
 		return r.refuseNoLeadCall(), ""
 	}
 	// A tool used outside its phase is answered, not failed. The model gets
@@ -980,8 +980,8 @@ func (r *Runtime) recordLead(ctx context.Context, args map[string]any) string {
 // the model calls it on a single call too, and used to go on as if the
 // follow-up had been arranged. The promise can come before the call, so the
 // refusal has the model take it back. It says that no call back can be
-// arranged, so it is only for a call that offers no way to a person
-// (offersAPerson); any other call gets the general refusal.
+// arranged, so it is only for a call with no tool that may get them one
+// (mayReachAPerson); any other call gets the general refusal.
 //
 // A refusal as a conversation, ok=0, carrying no hint, as in
 // RefuseAsOfferNeverHeard: the phase's instruction asks for record_lead again
@@ -1005,11 +1005,16 @@ func (r *Runtime) refuseNoLeadCall() string {
 	return Failed(reason, "").asToolOutput()
 }
 
-// offersAPerson reports whether the call offers the model a way to a person, in
-// any phase: take_message, which files a call back, or transfer_to_agent.
-func (r *Runtime) offersAPerson() bool {
-	return slices.ContainsFunc(r.Tools(), func(tool provider.ToolSpec) bool {
-		return tool.Name == ToolTakeMessage || tool.Name == ToolTransferToAgent
+// mayReachAPerson reports whether the call offers the model a tool, in any
+// phase, that may get the caller a person: take_message, which files a call
+// back, transfer_to_agent, or an HTTP tool of the flow's own. What an HTTP tool
+// does is not known here, and it may book the call back. A slot tool only
+// records a value.
+func (r *Runtime) mayReachAPerson() bool {
+	return slices.ContainsFunc(r.Tools(), func(offered provider.ToolSpec) bool {
+		tool, isDeclared := r.engine.Spec().Tools[offered.Name]
+		return offered.Name == ToolTakeMessage || offered.Name == ToolTransferToAgent ||
+			isDeclared && tool.Kind != ToolKindSlot
 	})
 }
 

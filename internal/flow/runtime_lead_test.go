@@ -198,8 +198,9 @@ func TestOtherRefusedToolsKeepTheGeneralRefusal(t *testing.T) {
 
 // #1040: the refusal that says no call back can be arranged is only for a call
 // that has no way to a person. One flow may serve campaign and single calls and
-// offer take_message or transfer_to_agent on the single ones, in this phase or
-// a later one; there record_lead keeps the general refusal, and the tool works.
+// offer take_message, transfer_to_agent or an HTTP tool that books the call back
+// on the single ones, in this phase or a later one; there record_lead keeps the
+// general refusal, and take_message works after it. A slot tool books nothing.
 func TestRecordLeadIsNotToldThereIsNoCallBackWhereTheCallOffersAPerson(t *testing.T) {
 	t.Parallel()
 	const general = "the tool record_lead is not available in the current phase"
@@ -209,6 +210,8 @@ func TestRecordLeadIsNotToldThereIsNoCallBackWhereTheCallOffersAPerson(t *testin
 	}
 	withTools := func(talk, later string) string {
 		return `{"id": "both", "specVersion": "v2", "entry": "both", "initialNode": "talk", "global": {"persona": "You call people."},
+			"tools": {"book": {"description": "Book a call back.", "http": {"method": "POST", "path": "/book"}},
+				"note": {"kind": "slot", "slot": "note", "description": "What they said."}},
 			"nodes": {"talk": {"instruction": "Talk.", "tools": [` + talk + `],
 				"transitions": [{"on": "NO_INPUT", "target": "later"}]},
 				"later": {"instruction": "Later.", "tools": [` + later + `]}}}`
@@ -220,6 +223,9 @@ func TestRecordLeadIsNotToldThereIsNoCallBackWhereTheCallOffersAPerson(t *testin
 		"take_message here":           {withTools(`"hangup", "take_message"`, `"hangup"`), true},
 		"take_message in a later one": {withTools(`"hangup"`, `"take_message"`), true},
 		"transfer_to_agent later":     {withTools(`"hangup"`, `"transfer_to_agent"`), true},
+		"an HTTP tool here":           {withTools(`"hangup", "book"`, `"hangup"`), true},
+		"an HTTP tool later":          {withTools(`"hangup"`, `"book"`), true},
+		"control: a slot tool":        {withTools(`"hangup", "note"`, `"hangup"`), false},
 		"control: the seeded flow":    {string(seeded), false},
 	} {
 		for _, lang := range []string{LangEN, LangZH} {
