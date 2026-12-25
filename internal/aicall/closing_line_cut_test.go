@@ -190,6 +190,10 @@ func TestACutInTheFinalSentenceLogsWhatItEstimated(t *testing.T) {
 	r := startCutRig(t, time.Minute)
 	r.lineTurn(t, lineFrames, lineFrames, cutLine)
 	r.interrupt(t, lineFrames-lineFrames*73/100, 1)
+	// The cut is counted before it is logged (onBargeIn).
+	r.await(t, "the cut to be logged", func() bool {
+		return strings.Contains(r.logs.String(), "counting it as said")
+	})
 	logs := r.logs.String()
 	for _, want := range []string{"unplayedMs=", "playedMs=", "finalSentenceMs="} {
 		if !strings.Contains(logs, "counting it as said") || !strings.Contains(logs, want) {
@@ -214,6 +218,10 @@ func TestTheClosingLineIsDatedByItsFinalSentenceNotItsFinalClause(t *testing.T) 
 	r := startCutRig(t, time.Minute)
 	r.lineTurn(t, lineFrames, lineFrames, cutLine)
 	r.interrupt(t, pending, 1)
+	// The cut is counted before it is logged (onBargeIn).
+	r.await(t, "the cut to be logged", func() bool {
+		return strings.Contains(r.logs.String(), "counting it as said")
+	})
 	if logs := r.logs.String(); !strings.Contains(logs, "the cut fell in the closing line's final sentence; counting it as said") {
 		t.Errorf("the cut was not counted in the final sentence:\n%s", logs)
 	}
