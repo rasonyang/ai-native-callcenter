@@ -38,6 +38,30 @@ heard it whole. It means only that no cut of it was recorded: the caller can
 hang up while a line is playing, ending the leg before its queue is measured,
 and rows written before this contract existed carry no mark either.
 
+## When a line happened
+
+A caller line's `occurredAt` — and so its `offsetMs` — is the line's arrival
+time: when the transcription reached the actor. Transcription trails speech,
+and a completed transcript can land after the bot's reaction to the words, so
+an arrival-stamped caller line can sit after a tool call that was a reaction
+to it.
+
+When the provider reports the speech start (`speech_started`'s `item_id` ↔
+the completed transcription's `item_id`; doubao has no speech-detect event,
+so its `input_audio_transcription.started` is the start; gemini pairs the
+`voiceActivity` `ACTIVITY_START` with the whole-utterance
+`inputTranscription` that follows it), the caller's line carries
+`speechStartMs` beside `offsetMs` — the speaking time as the same kind of
+offset from the answer.
+
+`seq` is not reordered for this: it is the cursor a backfill resumes from,
+and a moved row is a missed line, so `seq` stays in receipt order. A caller
+line whose speaking time precedes the start of a stored tool call or bot
+response carries `content.isTranscribedLate` (and the same key on the stream
+payload), so a reviewer reads the later line as the reaction it was, not an
+answer to nothing. Earlier caller lines and the bot turn the caller cut are
+not reactions and never produce the mark.
+
 ## The module guard (the old §B.5 — `freeswitch/docker-entrypoint.sh` refers here)
 
 The guarantee is deliberately **not** "the module is in the image" — that is a

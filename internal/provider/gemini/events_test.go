@@ -5,7 +5,9 @@ package gemini
 import (
 	"bytes"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
@@ -148,13 +150,67 @@ func TestCallerSpeechIsMappedFromVoiceActivity(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := startedSession(t, f)
 
+	beforeStart := time.Now()
 	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	afterStart := time.Now()
 	f.send(callerWordsFrame("Where is my order"))
+	heardEvent := awaitEvent(t, session, heard)
 	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
 
-	got := expectSequence(t, f, session, speech, heard, speechEnd)
-	if got[1].Text != "Where is my order" || !got[1].IsFinal {
-		t.Errorf("the transcript is %q (final %v)", got[1].Text, got[1].IsFinal)
+	if heardEvent.Text != "Where is my order" || !heardEvent.IsFinal {
+		t.Errorf("the transcript is %q (final %v)", heardEvent.Text, heardEvent.IsFinal)
+	}
+	if heardEvent.StartedAt.Before(beforeStart.Add(-time.Second)) || heardEvent.StartedAt.After(afterStart.Add(time.Second)) {
+		t.Errorf("StartedAt = %v, want the voice-activity start between %v and %v",
+			heardEvent.StartedAt, beforeStart, afterStart)
+	}
+
+	// A transcript with no activity start carries no invented one.
+	f.send(callerWordsFrame("no start reported"))
+	heardEvent = awaitEvent(t, session, heard)
+	if !heardEvent.StartedAt.IsZero() {
+		t.Errorf("StartedAt = %v without a voice-activity start, want zero", heardEvent.StartedAt)
+	}
+}
+
+// A voice-activity start that gets no transcript (a cough, line noise, an
+// empty transcription) is not an utterance. The next transcript carries its
+// own start, not the stray one's: a start from before the bot's turn would
+// stamp the line as said before it, and the actor marks it as transcribed
+// after a reaction that came before it was said (#587).
+func TestAStartWithNoTranscriptDoesNotShiftTheNextStart(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := startedSession(t, f)
+	var now atomic.Int64
+	session.clock = func() time.Time { return time.Unix(0, now.Load()).UTC() }
+
+	noise := time.Unix(1_700_000_000, 0).UTC()
+	now.Store(noise.UnixNano())
+	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+
+	// A bot turn in between: the stray start is before it, the utterance after.
+	f.send(audioFrame(pcm(1, 480), "Your order is on its way."))
+	f.send(generationCompleteFrame)
+	f.send(turnCompleteFrame)
+	expectEvents(t, session, started, audio, words, words, done)
+
+	said := noise.Add(4 * time.Second)
+	now.Store(said.UnixNano())
+	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+	f.send(callerWordsFrame("No"))
+	heardEvent := awaitEvent(t, session, heard)
+
+	if !heardEvent.StartedAt.Equal(said) {
+		t.Errorf("StartedAt = %v, want the utterance's own start %v, not the stray start %v",
+			heardEvent.StartedAt, said, noise)
 	}
 }
 

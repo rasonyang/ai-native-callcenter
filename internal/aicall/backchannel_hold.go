@@ -464,14 +464,14 @@ func (s *Session) onInputTranscript(event provider.Event) {
 		// Recorded as the caller's words, flagged; nothing else hears it: not
 		// the turn timer (#448's cue), not the flow, not the dead-air watch.
 		s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, IsBackchannel: true,
-			assistantShape: hit})
+			SpokenAt: event.StartedAt, assistantShape: hit})
 		return
 	}
 	s.mu.Lock()
 	s.timer.onCallerWords(event.Text)
 	s.mu.Unlock()
 	s.emit(Event{Type: EventTypeCustomerSaid, Text: event.Text, IsFinal: true, openingCut: openingCut,
-		assistantShape: hit, isAckCut: isAckCut})
+		SpokenAt: event.StartedAt, assistantShape: hit, isAckCut: isAckCut})
 }
 
 // holdPartial accumulates a partial transcript on its held utterance; words

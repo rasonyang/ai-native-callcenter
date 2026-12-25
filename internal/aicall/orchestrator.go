@@ -832,11 +832,11 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// nothing else. The flow, the farewell watch and the
 					// dead-air accounting never hear it. It is a turn of the
 					// callee's all the same, for the rule of #743.
-					recorder.say(store.SpeakerCustomer, event.Text)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
-					recorder.say(store.SpeakerCustomer, event.Text)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					runtime.OnCallerSpoke(event.Text)
 					fw.onCallerSpoke()
 					guard.onCallerWords(event.Text)
@@ -879,7 +879,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 						"turn", event.Turn, "text", event.Text)
 				}
 				if event.IsFinal && !isMuted {
-					recorder.sayBot(event.Turn, event.BotLine, event.Text, event.isUnheard || event.isLineUnheard)
+					recorder.sayBotAt(event.Turn, event.BotLine, event.Text,
+						event.isUnheard || event.isLineUnheard, event.TurnStartedAt)
 					// A turn the provider cancelled before any of its audio
 					// reached the leg (#754): the row stays (what the model
 					// wrote), and the words are judged for nothing: no claim,
@@ -1337,7 +1338,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	guard *answerGuard, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) {
 
-	recorder.toolCall(event.ToolName, event.ToolArgs)
+	recorder.toolCallAt(event.ToolName, event.ToolArgs, event.TurnStartedAt)
 	// Asked before the call runs: Dispatch can move the phase, and the tool is
 	// judged in the phase it was called in. So is whether this is a hangup the
 	// guard has no words to judge, counted if it runs (#553), and the phase the

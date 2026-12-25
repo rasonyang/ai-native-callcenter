@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { PageHeader } from '@/components/page-header'
 import { RecordingPlayer } from '@/components/recording-player'
+import { TranscribedLateHint } from '@/components/transcript-late-hint'
 import { useNameThisPage } from '@/lib/breadcrumb'
 import { ApiError } from '@/lib/api'
 import { describeError } from '@/lib/errors'
@@ -265,7 +266,10 @@ function TranscriptRow({ entry, startedAt }: { entry: TranscriptLine; startedAt:
       >
         {t(`cdr.speakers.${entry.speaker}`)}
       </span>
-      <span className="min-w-0 flex-1 wrap-anywhere">{body}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere">
+        {body}
+        {entry.content.isTranscribedLate === true && <TranscribedLateHint />}
+      </span>
     </li>
   )
 }

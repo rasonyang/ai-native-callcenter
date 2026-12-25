@@ -116,7 +116,7 @@ func (o *Orchestrator) settleOpeningCalls(ctx context.Context, w *owedOpening, d
 func (w *owedOpening) refuseOpeningCall(event Event, isReplaced bool, runtime *flow.Runtime,
 	recorder *callRecorder, log *slog.Logger) {
 
-	recorder.toolCall(event.ToolName, event.ToolArgs)
+	recorder.toolCallAt(event.ToolName, event.ToolArgs, event.TurnStartedAt)
 	msg := "the opening's own tool call is not run: nothing of the opening was heard"
 	refuse := runtime.RefuseWhileOpening
 	if isReplaced {

@@ -20,6 +20,7 @@ make e2e-callerfirst # AI outbound calls that listen to the callee's greeting be
 make e2e-assistant # a Chinese campaign call whose scripted callee repeats a question word for word: ended early, no lead kept, MACHINE_ANSWERED; and its control
 make e2e-greeting-cut # AI outbound calls whose callee says 喂 over the opening, on an engine that cuts by itself: the opening said again, the reply's move refused
 make e2e-conversation # one AI outbound call whose callee's turns follow the bot: a tone after the opening, a tone cutting the reply 800 ms in, then a hang-up
+make e2e-transcriptlag # a caller's transcription completed 500 ms after the tool call it caused: the line keeps its speaking time and is marked (#587)
 make e2e-multi-up  # the two-instance overlay: two aicc and two switches, one database, S3 recordings
 make e2e-multi-smoke # run the smoke against instance 1 and instance 2 of the overlay
 make e2e-multi-start-together # start both overlay instances together on an empty database and check the startup lock and refusals

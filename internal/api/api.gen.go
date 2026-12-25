@@ -3475,21 +3475,27 @@ type SSESystemResetPayload struct {
 
 // SSETranscriptPayload Payload of CALL_TRANSCRIPT: one line of the conversation, from either phase of the call. seq orders the transcript within the call and is unrelated to the envelope's transport seq. A partial carries isFinal false and no seq, because it has no place in the order until it is final.
 type SSETranscriptPayload struct {
-	AgentID  *openapi_types.UUID `json:"agentId,omitempty"`
-	IsFinal  bool                `json:"isFinal"`
-	Kind     TranscriptKind      `json:"kind"`
-	Language *string             `json:"language,omitempty"`
-	OffsetMs *int64              `json:"offsetMs,omitempty"`
-	PartyID  *openapi_types.UUID `json:"partyId,omitempty"`
-	Seq      *int64              `json:"seq,omitempty"`
+	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
+	IsFinal bool                `json:"isFinal"`
+
+	// IsTranscribedLate True when the line was transcribed after a reaction that already reached the ledger: seq stays in receipt order, so the mark — not the position — says this line was late. offsetMs is when the transcript arrived; speechStartMs is when the words were said.
+	IsTranscribedLate *bool               `json:"isTranscribedLate,omitempty"`
+	Kind              TranscriptKind      `json:"kind"`
+	Language          *string             `json:"language,omitempty"`
+	OffsetMs          *int64              `json:"offsetMs,omitempty"`
+	PartyID           *openapi_types.UUID `json:"partyId,omitempty"`
+	Seq               *int64              `json:"seq,omitempty"`
 
 	// Source Where a line came from. MODEL is the conversational engine's own transcript of the AI leg; ASR is a separate recognition of streamed audio.
 	Source TranscriptSource `json:"source"`
 
 	// Speaker Who said a line. CUSTOMER is the person who called, whichever leg carries them; BOT is the AI; HUMAN_AGENT is a logged-in agent answering after a transfer.
-	Speaker     Speaker `json:"speaker"`
-	Text        string  `json:"text"`
-	UtteranceID string  `json:"utteranceId"`
+	Speaker Speaker `json:"speaker"`
+
+	// SpeechStartMs When the caller's words were said, as an offset from the answer like offsetMs. Present only when the provider reported the speech start.
+	SpeechStartMs *int64 `json:"speechStartMs,omitempty"`
+	Text          string `json:"text"`
+	UtteranceID   string `json:"utteranceId"`
 }
 
 // SSETranscriptionStatePayload Payload of CALL_TRANSCRIPTION_STATE: whether the agent is seeing everything that is being said, and if not, which side is missing. reason is a stable code, never display text.
@@ -3591,11 +3597,11 @@ type TierRules struct {
 // TranscriptKind defines model for TranscriptKind.
 type TranscriptKind string
 
-// TranscriptLine One thing said or done on a call, in either phase. seq is dense per call and is both the sort key and the backfill cursor.
+// TranscriptLine One thing said or done on a call, in either phase. seq is dense per call and is both the sort key and the backfill cursor. occurredAt and offsetMs are the line's arrival time — a caller's transcription trails its speech, and speechStartMs, when present, is when the caller's words were said.
 type TranscriptLine struct {
 	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
 
-	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579).
+	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579). A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true.
 	Content    map[string]interface{} `json:"content"`
 	Kind       TranscriptKind         `json:"kind"`
 	Language   *string                `json:"language,omitempty"`
@@ -3609,8 +3615,11 @@ type TranscriptLine struct {
 	Source TranscriptSource `json:"source"`
 
 	// Speaker Who said a line. CUSTOMER is the person who called, whichever leg carries them; BOT is the AI; HUMAN_AGENT is a logged-in agent answering after a transfer.
-	Speaker     Speaker `json:"speaker"`
-	UtteranceID *string `json:"utteranceId,omitempty"`
+	Speaker Speaker `json:"speaker"`
+
+	// SpeechStartMs When the caller's words were said, as an offset from the answer like offsetMs, when the provider reported it. offsetMs is the line's arrival offset; a caller line can be transcribed after the bot's reaction to it, in which case speechStartMs is the earlier time.
+	SpeechStartMs *int64  `json:"speechStartMs,omitempty"`
+	UtteranceID   *string `json:"utteranceId,omitempty"`
 }
 
 // TranscriptSource Where a line came from. MODEL is the conversational engine's own transcript of the AI leg; ASR is a separate recognition of streamed audio.

@@ -15,6 +15,7 @@
 #   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
 #   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
 #   deploy/e2e/e2e.sh conversation  the conversation case: one AI outbound call whose callee's turns follow the bot, on gateway and the mock in VAD mode (#853)
+#   deploy/e2e/e2e.sh transcriptlag  the late-transcript case: the mock completes the caller's transcription 500 ms after the tool call it caused; the caller line is marked and keeps its speaking time (#587)
 #   deploy/e2e/e2e.sh multi-up    the two-instance overlay: two aicc and two switches, one database, S3 recordings
 #   deploy/e2e/e2e.sh multi-smoke run the smoke against instance 1 and instance 2 of the overlay
 #   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
@@ -562,6 +563,29 @@ cmd_assistant() {
   else
     collect_logs
     say "assistant case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
+    exit "$rc"
+  fi
+}
+
+cmd_transcriptlag() {
+  [ -n "$(compose ps -q aicc 2>/dev/null)" ] || { say "the environment is not up; run: make e2e-up"; exit 1; }
+  render
+  local id t0=$SECONDS
+  id="transcriptlag-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A fresh record: the simulator answers a number's n-th INVITE with the n-th
+  # behaviour, counted from its start, and the driver refuses one that has
+  # seen the number.
+  compose restart calleesim >&2
+  if compose run --rm -T --no-deps --entrypoint /usr/local/bin/aicc-e2e-campaign.test driver \
+      -test.v -test.run '^TestTranscriptLag$' -test.timeout 10m \
+      -e2e.api "http://$APP_IP:8080" -e2e.calleesim "http://$CALLEE_IP:8771" -e2e.mockprovider "http://$MOCK_IP:9099" \
+      -e2e.scenario /etc/e2e/scenario.json \
+      -e2e.flow /etc/e2e/flow.json -e2e.username admin -e2e.out "/run/e2e/$id" >&2; then
+    say "transcript-lag case passed in $((SECONDS - t0)) s. Results: $RUN/$id"
+  else
+    local rc=$?
+    collect_logs
+    say "transcript-lag case FAILED after $((SECONDS - t0)) s. Report and logs: $RUN"
     exit "$rc"
   fi
 }
@@ -1491,6 +1515,7 @@ case "${1:-}" in
   assistant) cmd_assistant ;;
   greeting-cut) cmd_greeting_cut ;;
   conversation) cmd_conversation ;;
+  transcriptlag) cmd_transcriptlag ;;
   multi-up) cmd_multi_up ;;
   multi-smoke) cmd_multi_smoke ;;
   multi-start-together) cmd_multi_start_together ;;
@@ -1502,5 +1527,5 @@ case "${1:-}" in
   multi-hold) cmd_multi_hold ;;
   down) cmd_down ;;
   config) build_tools; render; cat "$RUN/compose.json" ;;
-  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|multi-queues|multi-agents|multi-hold|down|config" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|campaign|capacity|frequency|dailycap|refusedrun|carrier-timeout|callerfirst|assistant|greeting-cut|conversation|transcriptlag|multi-up|multi-smoke|multi-start-together|multi-kill|multi-campaign|multi-waiting|multi-queues|multi-agents|multi-hold|down|config" >&2; exit 2 ;;
 esac

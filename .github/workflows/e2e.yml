@@ -110,7 +110,7 @@ jobs:
             save_cache: true
           - name: caller-first, conversation, greeting cut, assistant, carrier timeout, frequency
             slug: other
-            targets: e2e-callerfirst e2e-conversation e2e-greeting-cut e2e-assistant e2e-carrier-timeout e2e-frequency
+            targets: e2e-callerfirst e2e-conversation e2e-greeting-cut e2e-assistant e2e-carrier-timeout e2e-frequency e2e-transcriptlag
     steps:
       - uses: actions/checkout@v7
 

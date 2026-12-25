@@ -2,6 +2,8 @@
 
 package aicall
 
+import "time"
+
 // PlaybackMark is one bot line's playback at a flush of the leg's queue:
 // how many milliseconds of that line had gone out, and whether any audible
 // frame of it had. Only a line the flush actually cut gets one; a line whose
@@ -35,6 +37,9 @@ type txFrameMeta struct {
 type botOutputLineRef struct {
 	turn int
 	line int
+	// startedAt is the turn's response start, kept with the line because its
+	// final transcript can arrive after another response has begun (#587).
+	startedAt time.Time
 }
 
 type playbackLineStats struct {
@@ -59,7 +64,7 @@ type playbackLineStats struct {
 // turn is one line for playback marks. The caller holds mu.
 func (s *Session) botLineForAudioLocked(itemID string) botOutputLineRef {
 	if itemID == "" {
-		return botOutputLineRef{turn: s.turnSeq, line: 1}
+		return botOutputLineRef{turn: s.turnSeq, line: 1, startedAt: s.turnStartedAt}
 	}
 	if line, ok := s.botItemLines[itemID]; ok {
 		return line
@@ -68,7 +73,7 @@ func (s *Session) botLineForAudioLocked(itemID string) botOutputLineRef {
 	if s.botItemLines == nil {
 		s.botItemLines = map[string]botOutputLineRef{}
 	}
-	line := botOutputLineRef{turn: s.turnSeq, line: s.nextBotLine}
+	line := botOutputLineRef{turn: s.turnSeq, line: s.nextBotLine, startedAt: s.turnStartedAt}
 	s.botItemLines[itemID] = line
 	return line
 }

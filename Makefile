@@ -124,6 +124,10 @@ e2e-greeting-cut: ## Run the greeting-cut case (AI outbound calls whose callee s
 e2e-conversation: ## Run the conversation case (one AI outbound call whose callee's turns follow the bot) in the end-to-end environment
 	deploy/e2e/e2e.sh conversation
 
+.PHONY: e2e-transcriptlag
+e2e-transcriptlag: ## Run the late-transcript case (a caller line transcribed after the bot's reaction is marked and keeps its speaking time, #587) in the end-to-end environment
+	deploy/e2e/e2e.sh transcriptlag
+
 .PHONY: e2e-multi-up
 e2e-multi-up: ## Start the two-instance overlay (two aicc and two switches, one database, S3 recordings)
 	deploy/e2e/e2e.sh multi-up

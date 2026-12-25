@@ -32,6 +32,7 @@ export interface Line {
   seq?: number
   agentId?: string
   offsetMs?: number
+  isTranscribedLate?: boolean
 }
 
 export const TRANSCRIPT_KEY = (callId: string) => ['transcript', callId] as const
@@ -70,6 +71,7 @@ function lineFromRow(row: TranscriptLine): Line {
     seq: row.seq,
     agentId: row.agentId,
     offsetMs: row.offsetMs,
+    isTranscribedLate: row.content?.isTranscribedLate === true,
   }
 }
 
@@ -85,6 +87,7 @@ function lineFromEvent(event: AiccEvent): Line | null {
     seq: typeof payload.seq === 'number' ? payload.seq : undefined,
     agentId: typeof payload.agentId === 'string' ? payload.agentId : undefined,
     offsetMs: typeof payload.offsetMs === 'number' ? payload.offsetMs : undefined,
+    isTranscribedLate: payload.isTranscribedLate === true,
   }
 }
 

@@ -212,6 +212,20 @@ type Session struct {
 	isTailPossible bool
 	isDropping     bool
 
+	// callerStartedAt is when voice activity last reported the caller starting.
+	// Gemini names no item to attach it to, and the service sends one whole
+	// transcript when the utterance ends, so the latest start is the start of
+	// the next transcript. Cleared when a transcript carries it (#587).
+	//
+	// One slot, not a queue. A start that gets no transcript (a cough, line
+	// noise, an empty transcription) is replaced by the next start instead of
+	// leaving every later line one utterance off, marked as transcribed after
+	// a reaction that came before it was said. The limit: a second start that
+	// arrives before the first utterance's transcript gives the first line the
+	// second start and the second none. The service has not been seen sending
+	// frames in that order, and a wrong start on one line is the smaller error.
+	callerStartedAt time.Time
+
 	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
 	// that was cut (interrupted) or that ended in a tool call: they open nothing.
 	// Both end at the next boundary, stimulus or turn.
@@ -274,8 +288,7 @@ type Session struct {
 	// a test can fail it.
 	contextWrite func([]byte) error
 
-	// clock, when set, replaces time.Now for measuring Start's dial and
-	// confirmation steps in tests.
+	// clock, when set, replaces time.Now in tests.
 	clock func() time.Time
 }
 

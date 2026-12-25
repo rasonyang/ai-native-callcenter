@@ -163,10 +163,18 @@ func (r *callRecorder) setTimeline(createdAt, carrierAnsweredAt, ringStartedAt t
 
 // say records one line of conversation.
 func (r *callRecorder) say(speaker, text string) {
+	r.sayAt(speaker, text, time.Time{})
+}
+
+// sayAt records one line of conversation with the time the words were said,
+// when it is known: a caller line's transcript can arrive after the bot's
+// reaction to it, and the line stamped at arrival would read as if the bot
+// had answered words nobody had said yet (#587). Zero is the arrival time.
+func (r *callRecorder) sayAt(speaker, text string, spokenAt time.Time) {
 	if text == "" {
 		return
 	}
-	r.add(speaker, store.TranscriptKindText, text, nil, "", 0, 0)
+	r.add(speaker, store.TranscriptKindText, text, nil, "", 0, 0, spokenAt, time.Time{})
 }
 
 // sayBot records a bot line with the turn it belongs to, so a later cut can
@@ -176,6 +184,13 @@ func (r *callRecorder) say(speaker, text string) {
 // its mark: a stale cancellation can arrive after the next turn has begun,
 // when no cut event will ever report it (#754).
 func (r *callRecorder) sayBot(turn, lineInTurn int, text string, isUnheard bool) {
+	r.sayBotAt(turn, lineInTurn, text, isUnheard, time.Time{})
+}
+
+// sayBotAt is sayBot with the time the line's response began. That start, not
+// the final transcript's arrival, decides whether the turn can be a reaction
+// to caller speech (#587).
+func (r *callRecorder) sayBotAt(turn, lineInTurn int, text string, isUnheard bool, turnStartedAt time.Time) {
 	if text == "" {
 		return
 	}
@@ -189,7 +204,7 @@ func (r *callRecorder) sayBot(turn, lineInTurn int, text string, isUnheard bool)
 	}
 	r.add(store.SpeakerBot, store.TranscriptKindText, text, content,
 		"bot-"+strconv.Itoa(r.botSession)+"-"+strconv.Itoa(turn)+"-"+strconv.Itoa(lineSeq),
-		turn, lineInTurn)
+		turn, lineInTurn, time.Time{}, turnStartedAt)
 }
 
 // markBotHeard reports how much of one line of a turn the caller heard: the
@@ -222,8 +237,15 @@ func (r *callRecorder) markPlaybackMarks(marks []PlaybackMark) {
 // was empty reached the cockpit as "requested " and " answered" — the sentence
 // with the one word that carried its meaning missing.
 func (r *callRecorder) toolCall(name, args string) {
+	r.toolCallAt(name, args, time.Time{})
+}
+
+// toolCallAt is toolCall with the start of the response the model asked in,
+// so the transcript can tell a reaction that followed caller speech from a
+// response already under way when it did (#587).
+func (r *callRecorder) toolCallAt(name, args string, responseStartedAt time.Time) {
 	r.add(store.SpeakerBot, store.TranscriptKindToolCall, name,
-		map[string]any{"name": name, "args": args}, "", 0, 0)
+		map[string]any{"name": name, "args": args}, "", 0, 0, time.Time{}, responseStartedAt)
 }
 
 // toolResult records what the tool answered and the phase the call moved to,
@@ -238,27 +260,29 @@ func (r *callRecorder) toolResult(name, output, movedTo string) {
 	if movedTo != "" {
 		content["movedTo"] = movedTo
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0)
+	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0, time.Time{}, time.Time{})
 }
 
 // add hands the line to the call's transcript actor. The bot's transcript is
 // the model's own, not recognition of audio, so every line it writes is a
 // final from a MODEL source.
-func (r *callRecorder) add(speaker, kind, text string, content map[string]any, utteranceID string, turn, lineInTurn int) {
+func (r *callRecorder) add(speaker, kind, text string, content map[string]any, utteranceID string, turn, lineInTurn int, spokenAt, productionStartedAt time.Time) {
 	if r.transcript == nil {
 		return
 	}
 	r.transcript.Post(transcript.Line{
-		Speaker:     speaker,
-		Kind:        kind,
-		Text:        text,
-		Content:     content,
-		Source:      store.TranscriptSourceModel,
-		IsFinal:     true,
-		UtteranceID: utteranceID,
-		BotSession:  r.botSession,
-		Turn:        turn,
-		LineInTurn:  lineInTurn,
+		Speaker:             speaker,
+		Kind:                kind,
+		Text:                text,
+		Content:             content,
+		Source:              store.TranscriptSourceModel,
+		IsFinal:             true,
+		UtteranceID:         utteranceID,
+		BotSession:          r.botSession,
+		Turn:                turn,
+		LineInTurn:          lineInTurn,
+		SpokenAt:            spokenAt,
+		ProductionStartedAt: productionStartedAt,
 	})
 }
 

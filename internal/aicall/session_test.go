@@ -1491,6 +1491,27 @@ func TestTranscriptsAndToolCallsAreReported(t *testing.T) {
 	}
 }
 
+// The transcript lag judgement depends on when the response began, not on
+// when its final words landed. A final BOT_SAID carries that start with it.
+func TestABotFinalCarriesWhenItsTurnStarted(t *testing.T) {
+	session, _, model := startBridge(t, provider.OpenAIProfile())
+	awaitBridgeEvent(t, session, EventTypeReady)
+
+	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	waitFor(t, "the response to start", func() bool { return session.currentTurn() == 1 })
+	afterStart := time.Now().UTC()
+	model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: "Of course.", IsFinal: true}
+	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+
+	bot := awaitBridgeEvent(t, session, EventTypeBotSaid)
+	if bot.TurnStartedAt.IsZero() {
+		t.Fatal("the final carried no turn start")
+	}
+	if !bot.TurnStartedAt.Before(afterStart) {
+		t.Errorf("TurnStartedAt = %v, want before %v", bot.TurnStartedAt, afterStart)
+	}
+}
+
 //
 // Lifecycle.
 //

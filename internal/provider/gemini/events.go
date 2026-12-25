@@ -277,6 +277,7 @@ func (s *Session) onCallerStarted() {
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
+	s.callerStartedAt = s.now()
 	s.isLineOwed = false
 	s.isOwedByClient = false
 	s.isAnswerOwed.Store(false)
@@ -301,8 +302,11 @@ func (s *Session) onInputTranscript(text string) {
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
+	startedAt := s.callerStartedAt
+	s.callerStartedAt = time.Time{}
 	s.mu.Unlock()
-	s.emit(provider.Event{Type: provider.EventTypeInputTranscript, Text: text, IsFinal: true})
+	s.emit(provider.Event{Type: provider.EventTypeInputTranscript, Text: text, IsFinal: true,
+		StartedAt: startedAt})
 }
 
 //

@@ -696,6 +696,7 @@
     "unavailable": "转写不可用。",
     "jumpToLatest": "跳到最新",
     "loadEarlier": "加载更早内容",
+    "transcribedLate": "转写延迟",
     "speakers": {
       "BOT": "机器人",
       "CUSTOMER": "客户",
