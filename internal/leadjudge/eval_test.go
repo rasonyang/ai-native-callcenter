@@ -291,6 +291,10 @@ func TestEvalSetIsWellFormed(t *testing.T) {
 		// must not be confused with.
 		"assistant-question-run-1", "assistant-question-run-2", "assistant-repeat-1",
 		"person-one-question", "person-three-questions", "person-five-questions", "person-short-repeat",
+		// #1065: a callee who asks for a person to call back, and the deferral
+		// and the refusal it must not be confused with.
+		"callback-asked-first", "callback-interested", "callback-busy", "callback-after-person",
+		"busy-call-later", "declined-no-calls", "nolead-callback-asked",
 	} {
 		for _, lang := range []string{"zh", "en"} {
 			if !seen[lang+"-"+id] {
