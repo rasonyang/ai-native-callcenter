@@ -20,8 +20,8 @@ import { copyText, selectContents } from '@/lib/clipboard'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
 import {
-  myParty, otherParty, useCallActions, useCurrentWrapUp, useElapsedSec,
-  useIsWrapUpPending, useMyCalls, usePresence, usePresenceActions, useWaitingCalls,
+  conversationStartedAt, myParty, otherParty, useCallActions, useCurrentWrapUp,
+  useElapsedSec, useIsWrapUpPending, useMyCalls, usePresence, usePresenceActions, useWaitingCalls,
 } from '@/lib/agent'
 import {
   callApi, type CallSnapshot, type CurrentWrapUp, type SseWrapUpDraftPayload, type StaffedQueue, type WaitingCall,
@@ -173,7 +173,7 @@ function CallPanel({ call }: { call: CallSnapshot }) {
   const { data: presence } = usePresence(true)
   const mine = myParty(call, presence?.agentId)
   const other = otherParty(call, mine?.agentId)
-  const elapsedSec = useElapsedSec(mine?.answeredAt ?? mine?.createdAt)
+  const elapsedSec = useElapsedSec(conversationStartedAt(call, presence?.agentId))
 
   // Being rung and ringing somebody are opposite situations that share a
   // state name only by accident: RINGING is a call delivered to this agent,

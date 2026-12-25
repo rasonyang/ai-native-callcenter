@@ -112,7 +112,8 @@ export function useForceLogout() {
 }
 
 /**
- * Seconds elapsed since a timestamp, ticking once a second.
+ * Seconds elapsed since a timestamp, ticking on each whole second of it, so
+ * that two clocks of one timestamp change together.
  *
  * Durations are derived in the browser from the server's timestamp rather than
  * counted by the server, so a slow or reconnecting stream never makes a timer
@@ -122,9 +123,16 @@ export function useElapsedSec(since: string | undefined): number {
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(id)
-  }, [])
+    if (!since) return
+    const start = new Date(since).getTime()
+    let id: ReturnType<typeof setTimeout>
+    const tick = () => {
+      setNow(Date.now())
+      id = setTimeout(tick, 1_000 - ((Date.now() - start) % 1_000))
+    }
+    tick()
+    return () => clearTimeout(id)
+  }, [since])
 
   if (!since) return 0
   return Math.max(0, Math.floor((now - new Date(since).getTime()) / 1000))
@@ -250,4 +258,24 @@ export function myParty(call: CallSnapshot, agentId: string | undefined) {
 /** The other side of the conversation, for display. */
 export function otherParty(call: CallSnapshot, agentId: string | undefined) {
   return call.parties.find((p) => !p.agentId || p.agentId !== agentId)
+}
+
+/**
+ * When the agent's conversation on a call began: the first answer among the
+ * other parties, or the agent's own when that is later. The call clock counts
+ * from here, wherever it is shown.
+ *
+ * The agent's own answer alone is too early on a call placed from the page:
+ * their phone answers by itself, before the callee's has rung. The first
+ * other answer rather than that of whoever is on the line now, so the clock
+ * does not jump when a colleague takes over from the bot.
+ */
+export function conversationStartedAt(call: CallSnapshot, agentId: string | undefined) {
+  const own = myParty(call, agentId)?.answeredAt
+  if (!own) return undefined
+  const others = call.parties
+    .filter((p) => p.agentId !== agentId)
+    .flatMap((p) => (p.answeredAt ? [Date.parse(p.answeredAt)] : []))
+  const first = others.length > 0 ? Math.min(...others) : 0
+  return new Date(Math.max(Date.parse(own), first)).toISOString()
 }
