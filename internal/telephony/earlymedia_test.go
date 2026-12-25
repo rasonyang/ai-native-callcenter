@@ -49,6 +49,7 @@ type placedCall struct {
 	peer                               map[string]string
 	names                              map[string]string
 	at                                 []int
+	waits                              *heldWaits
 }
 
 const outsideNumber = "13900139000"
@@ -78,7 +79,7 @@ func (k *placedCall) start() {
 	k.t.Cleanup(k.registry.Shutdown)
 	k.registry.OnCallFinished = k.finished.add
 	k.c = NewCoordinator(k.registry, NewAdapter(k.cmd, "aicc.test"), k.agents, k.pub)
-	holdWaits(k.t, k.c)
+	k.waits = holdWaits(k.t, k.c)
 }
 
 func (k *placedCall) leg(id, name string, vars map[string]string) {

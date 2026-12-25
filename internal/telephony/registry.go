@@ -555,8 +555,14 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		// writes nothing on the leg, and transition rejects it.
 		if party.IsActive() {
 			party.ReleaseCause = ev.HangupCause
-			// Whatever the leg was still bridged to, it is not any more.
+			// Whatever the leg was still bridged to, it is not any more, and
+			// neither is that leg to it: the end of the bridge may be lost.
 			party.CloseBridge(ev.OccurredAt)
+			for _, p := range a.call.Parties {
+				if n := len(p.Bridges); n > 0 && p.Bridges[n-1].OtherChannelID == party.ChannelID {
+					p.CloseBridge(ev.OccurredAt)
+				}
+			}
 			party.BilledSec = ev.BilledSec
 			party.SIPStatus = ev.SIPStatus
 			party.EndedBy = ev.EndedBy
