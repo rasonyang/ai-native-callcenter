@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Archive, Check, Copy, CopyX, Download, Loader2, Play, Square } from 'lucide-react'
 
+import { isAwaitingResult } from '@/components/call-detail'
 import { PageHeader } from '@/components/page-header'
 import { Select } from '@/components/record-dialog'
 import { CellText, DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
@@ -436,6 +437,7 @@ function CDRExplorer() {
                   <StatusCell
                     status={row.status}
                     missedReason={row.missedReason}
+                    isAwaitingResult={isAwaitingResult(row)}
                     isContained={row.isContained}
                     hasRecording={row.hasRecording}
                   />
@@ -806,17 +808,26 @@ const STATUS_COLOR: Record<CDRStatus, string> = {
 function StatusCell(props: {
   status: CDRStatus
   missedReason?: MissedReason
+  isAwaitingResult: boolean
   isContained: boolean
   hasRecording: boolean
 }) {
   const { t } = useTranslation()
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-      <span
-        className="size-2 rounded-full"
-        style={{ backgroundColor: STATUS_COLOR[props.status] ?? 'var(--state-offline)' }}
-      />
-      {props.missedReason ? t(`cdr.missedReasons.${props.missedReason}`) : t(`cdr.statuses.${props.status}`)}
+      {/* From 1280 up the dot and the label are one item on one line, so a
+          long label does not drop below its dot; a 1024px card has no room. */}
+      <span className="contents xl:flex xl:items-center xl:gap-1.5 xl:whitespace-nowrap">
+        <span
+          className="size-2 rounded-full xl:shrink-0"
+          style={{ backgroundColor: STATUS_COLOR[props.status] ?? 'var(--state-offline)' }}
+        />
+        {props.isAwaitingResult
+          ? t('cdr.awaitingResult')
+          : props.missedReason
+            ? t(`cdr.missedReasons.${props.missedReason}`)
+            : t(`cdr.statuses.${props.status}`)}
+      </span>
       {props.isContained && (
         <span className="rounded-full border px-1.5 py-px text-[11px] text-muted-foreground">
           {t('cdr.contained')}

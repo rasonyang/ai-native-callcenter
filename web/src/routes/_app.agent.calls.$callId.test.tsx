@@ -169,6 +169,14 @@ describe('opening a call from My Calls', () => {
     expect(await screen.findAllByLabelText(i18n.t('player.seek'))).toHaveLength(2)
   })
 
+  it('reads a call the bot handed on as the supervisor page does (#1058)', async () => {
+    renderDetail(detail({
+      cdr: call({ status: 'NO_ANSWER', legs: [{ kind: 'BOT', label: 'novanet_support', durationSec: 26 }] }),
+    }))
+    expect(await screen.findByText('Transferred, no result yet')).toBeInTheDocument()
+    expect(screen.queryByText('NORMAL_CLEARING')).not.toBeInTheDocument()
+  })
+
   it('renders an unheard line and a partly heard line distinctly', async () => {
     renderDetail(detail({
       transcript: [

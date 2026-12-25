@@ -6,7 +6,7 @@ import type { CDR } from '@/lib/ledger'
 import { renderApp, waitForRows } from '@/test/app'
 import { asciiRun, chineseRun, digits, longUrl, mixedNote } from '@/test/hostile'
 import {
-  LayoutViolation, expectLayout, expectNumbersRead, expectOneLine, layoutTest, restoreLanguage,
+  LayoutViolation, countTextLineTops, expectLayout, expectNumbersRead, expectOneLine, layoutTest, restoreLanguage,
   type LayoutContext,
 } from '@/test/layout'
 
@@ -143,6 +143,24 @@ function expectTimesRead(ctx: LayoutContext) {
   expectStartsWhole(ctx)
 }
 
+/** From 1280 up the status label reads on one line, beside its dot and not under it. */
+function expectLabelsBesideDots(ctx: LayoutContext, text: string) {
+  if (ctx.viewport.width < 1280) return
+  for (const label of screen.getAllByText(text)) {
+    const range = document.createRange()
+    range.selectNodeContents(label.lastChild as Node)
+    const words = range.getBoundingClientRect()
+    const dot = (label.closest('td') as HTMLElement).querySelector('.size-2')?.getBoundingClientRect()
+    if (!dot || dot.bottom <= words.top || dot.right > words.left) {
+      throw new LayoutViolation(`${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: "${text}" is not beside its dot`)
+    }
+    const lines = countTextLineTops(label)
+    if (lines > 1) {
+      throw new LayoutViolation(`${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: "${text}" takes ${lines} lines`)
+    }
+  }
+}
+
 /** Types into the control labelled by that translation key, in the language under test. */
 function fill(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(i18n.t(label)), { target: { value } })
@@ -169,6 +187,41 @@ describe('CDR explorer with ordinary calls', () => {
       aiOutbound(4),
     ])
     await waitForRows(4)
+    await expectLayout(ctx)
+    expectTimesRead(ctx)
+    expectNumbersRead(ctx, 1)
+    expectNumbersRead(ctx, 2)
+  })
+})
+
+describe('CDR explorer with calls the bot handed on', () => {
+  // The longest label of the status column (#1058), alone and beside the
+  // recorded badge, next to ordinary calls.
+  layoutTest('cdr (handed on, no result yet)', async (ctx) => {
+    render([
+      cdr(1, {
+        legs: [
+          { kind: 'BOT', label: 'novanet_support', durationSec: 40 },
+          { kind: 'QUEUE', label: 'support-zh', durationSec: 12 },
+          { kind: 'AGENT', label: '1001', durationSec: 245 },
+        ],
+        hasRecording: true,
+      }),
+      cdr(2, { status: 'NO_ANSWER' }),
+      cdr(3, { status: 'NO_ANSWER', hasRecording: true }),
+      cdr(4, {
+        callType: 'OUTBOUND', status: 'NO_ANSWER', fromNumber: '1002', toNumber: '13800000000',
+        legs: [
+          { kind: 'AGENT', label: '1002', durationSec: 5 },
+          { kind: 'TRUNK', label: '13800000000', durationSec: 5 },
+          { kind: 'QUEUE', label: 'support-zh', durationSec: 5 },
+          { kind: 'TRUNK', label: '13800000000', durationSec: 5 },
+        ],
+      }),
+    ])
+    await waitForRows(4)
+    expect(screen.getAllByText(i18n.t('cdr.awaitingResult'))).toHaveLength(2)
+    expectLabelsBesideDots(ctx, i18n.t('cdr.awaitingResult'))
     await expectLayout(ctx)
     expectTimesRead(ctx)
     expectNumbersRead(ctx, 1)
