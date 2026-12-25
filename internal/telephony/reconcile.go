@@ -335,6 +335,15 @@ func (d dumped) createdAt() time.Time {
 	return time.Time{}
 }
 
+// answeredAt is when an answered channel was answered, or, failing that, when it
+// was created.
+func (d dumped) answeredAt() time.Time {
+	if t := d.micros("Caller-Channel-Answered-Time"); !t.IsZero() {
+		return t
+	}
+	return d.createdAt()
+}
+
 // switchNow is the switch's clock when the dump was made.
 func (d dumped) switchNow() time.Time { return d.micros("Event-Date-Timestamp") }
 
@@ -404,14 +413,16 @@ func (d dumped) event(name string, at time.Time, extra map[string]string) *esl.E
 // AdoptLiveChannels asks the switch what it holds and brings the registry up
 // to date with it, returning the channels of ours it found.
 //
-// A channel the registry already owns is left exactly as it is: the live
-// process holds it, and replaying its history would publish states that did
-// not change. A channel it does not own is adopted with the facts the switch
-// reports (creation, answer and bridge times included), so a call that
-// outlived a restart keeps its true timings, and is announced for the first
-// time rather than again. Channels that carry no aicc_call_id and no pointer
-// to a call of ours belong to somebody else and are not touched; neither are
-// supervisors' monitoring legs or scripted-test scaffolding.
+// A channel the registry already owns is told of its answer, which it may have
+// given while the link was down and which changes nothing when it is known, and
+// is otherwise left exactly as it is: the live process holds it, and replaying
+// its history would publish states that did not change. A channel it does not
+// own is adopted with the facts the switch reports (creation, answer and
+// bridge times included), so a call that outlived a restart keeps its true
+// timings, and is announced for the first time rather than again. Channels that
+// carry no aicc_call_id and no pointer to a call of ours belong to somebody else
+// and are not touched; neither are supervisors' monitoring legs or scripted-test
+// scaffolding.
 //
 // An error means the listing could not be had at all. Individual channels
 // that cannot be read are logged and returned as IsUnread.
@@ -478,14 +489,18 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	}
 
 	var (
-		found   []LiveChannel
-		adopted []dumped
+		found          []LiveChannel
+		owned, adopted []dumped
 	)
 	for id := range unread {
 		found = append(found, LiveChannel{ChannelID: id, IsUnread: true})
 	}
 	for _, d := range all {
 		id := d.get("Unique-ID")
+		isOwned := c.registry.Owns(id)
+		if isOwned {
+			owned = append(owned, d) // whatever it carries: it is on a call already
+		}
 		raw := d.variable("aicc_call_id")
 		callID, parseErr := uuid.Parse(raw)
 		hasPointer := d.variable("cc_member_session_uuid") != "" || d.variable("aicc_parent_channel") != ""
@@ -505,7 +520,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		// call, and give it the bot leg's type and numbers. A call that is open
 		// already has its own.
 		isWaiting := unread[peerID] && !c.registry.Owns(peerID) && d.isBotLeg()
-		if !c.registry.Owns(id) && !isWaiting {
+		if !isOwned && !isWaiting {
 			adopted = append(adopted, d)
 		}
 		if raw == "" {
@@ -518,6 +533,14 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		found = append(found, ch)
 	}
 
+	replayAnswer := func(d dumped) {
+		if d.isAnswered() {
+			c.replay(ctx, d.event("CHANNEL_ANSWER", d.answeredAt(), nil))
+		}
+	}
+	for _, d := range owned {
+		replayAnswer(d)
+	}
 	// Creation, then answer, for every channel; a bridge needs both of its
 	// legs on the books, so those come last.
 	for _, d := range adopted {
@@ -535,13 +558,7 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 			}
 		}
 		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
-		if d.isAnswered() {
-			at := d.micros("Caller-Channel-Answered-Time")
-			if at.IsZero() {
-				at = d.createdAt()
-			}
-			c.replay(ctx, d.event("CHANNEL_ANSWER", at, nil))
-		}
+		replayAnswer(d)
 	}
 	bridged := map[string]bool{}
 	for _, d := range adopted {
@@ -553,9 +570,18 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 			continue
 		}
 		bridged[id], bridged[peerID] = true, true
-		at := d.micros("Caller-Channel-Bridged-Time")
-		c.replay(ctx, d.event("CHANNEL_BRIDGE", at, map[string]string{
-			"Bridge-A-Unique-ID": id, "Bridge-B-Unique-ID": peerID,
+		// The far end is the leg created later, whichever was listed first. One
+		// bridged on early media talks from its answer.
+		near, far := d, byID[peerID]
+		if far.createdAt().Before(near.createdAt()) {
+			near, far = far, near
+		}
+		at := near.micros("Caller-Channel-Bridged-Time")
+		if !at.IsZero() && far.isAnswered() && far.answeredAt().After(at) {
+			at = far.answeredAt()
+		}
+		c.replay(ctx, near.event("CHANNEL_BRIDGE", at, map[string]string{
+			"Bridge-A-Unique-ID": near.get("Unique-ID"), "Bridge-B-Unique-ID": far.get("Unique-ID"),
 		}))
 	}
 

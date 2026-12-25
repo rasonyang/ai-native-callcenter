@@ -302,7 +302,7 @@ sends, may gain keys, and should be read defensively.
 | --- | --- | --- |
 | `PARTY_DIALING` | unstable | A leg is being dialled out (`role`, `state`). |
 | `PARTY_RINGING` | unstable | A leg is ringing (`role`, `state`). |
-| `PARTY_ESTABLISHED` | unstable | A leg is answered and talking (`role`, `state` `TALKING`). |
+| `PARTY_ESTABLISHED` | unstable | A leg is connected to an answered far end and talking (`role`, `state` `TALKING`). Not sent for early media: ringing or an announcement the carrier plays before the called party answers. |
 | `PARTY_HELD` | unstable | A leg was put on hold. |
 | `PARTY_RETRIEVED` | unstable | A leg came off hold. |
 | `PARTY_RELEASED` | unstable | A leg ended; `cause` is the hangup cause. |

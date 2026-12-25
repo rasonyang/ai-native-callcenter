@@ -527,15 +527,24 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		// own state now says the same thing.
 		//
 		// So record the answer and announce nothing: PARTY_ESTABLISHED waits
-		// for the bridge. Owner's rule (2026-08-24), from reading a live
-		// stream of a click-to-dial nobody picked up: the agent's own leg
-		// auto-answers a second after the click, and the cockpit was told
-		// TALKING while the colleague's phone rang for thirty seconds.
+		// for the bridge. Only a bridge made on this leg's early media, which
+		// waited for this answer, becomes a conversation here: the switch
+		// does not announce it again (#1055).
+		//
+		// Owner's rule (2026-08-24), from reading a live stream of a
+		// click-to-dial nobody picked up: the agent's own leg auto-answers a
+		// second after the click, and the cockpit was told TALKING while the
+		// colleague's phone rang for thirty seconds.
 		if party.AnsweredAt.IsZero() {
 			party.AnsweredAt = ev.OccurredAt
 		}
 		if party.RingStartedAt.IsZero() {
 			party.RingStartedAt = ev.RingStartedAt
+		}
+		for _, p := range a.call.Parties {
+			if p.AnswerBridge(party.ChannelID, party.AnsweredAt) {
+				a.establish(p, ev)
+			}
 		}
 	case KindChannelHold:
 		a.transition(party, TriggerHold, ev, events.TypePartyHeld)
@@ -581,14 +590,25 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		// started — answering does not, since a phone can answer with nobody
 		// in front of it and a leg whose codec cannot meet the caller's
 		// answers with no media at all.
+		//
+		// Not a bridge on early media: both legs keep the state they had, and
+		// the stretch waits for the far end's answer.
+		awaited := ""
+		if ev.IsEarlyMedia {
+			awaited = ev.OtherChannelID
+		}
 		if other := a.call.PartyByChannel(ev.OtherChannelID); other != nil {
 			party.OtherNumber = other.Number
 			other.OtherNumber = party.Number
-			other.OpenBridge(party.ChannelID, ev.OccurredAt)
-			a.establish(other, ev)
+			other.OpenBridge(party.ChannelID, awaited, ev.OccurredAt)
+			if !ev.IsEarlyMedia {
+				a.establish(other, ev)
+			}
 		}
-		party.OpenBridge(ev.OtherChannelID, ev.OccurredAt)
-		a.establish(party, ev)
+		party.OpenBridge(ev.OtherChannelID, awaited, ev.OccurredAt)
+		if !ev.IsEarlyMedia {
+			a.establish(party, ev)
+		}
 
 	case KindChannelUnbridge:
 		// A leg on hold has not left the conversation — the caller hears music
@@ -666,8 +686,8 @@ func callCDRPayload(snap Snapshot, endedAt time.Time) map[string]any {
 }
 
 // transition applies a party trigger and publishes the matching event.
-// establish moves a leg into the conversation, which is what a bridge means
-// and what answering does not.
+// establish moves a leg into the conversation, which is what a bridge to an
+// answered far end means and what answering alone does not.
 //
 // Only a leg still waiting to be connected has anywhere to go. A leg already
 // TALKING is being re-bridged — a transfer, a re-invite — and has nothing new

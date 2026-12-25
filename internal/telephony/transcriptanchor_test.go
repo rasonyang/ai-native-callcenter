@@ -193,8 +193,15 @@ func TestATranscriptIsAnchoredWhereTheRecordingStarts(t *testing.T) {
 				if audiences.announced == announced {
 					t.Errorf("the bridge announced no audience")
 				}
+				// A bridge that taps nobody is one on early media: the leg keeps
+				// its state, and its stretch waits for the trunk's answer.
+				wantState, wantAwaited := PartyTalking, ""
+				if s.taps == 0 {
+					wantState, wantAwaited = PartyDialing, trunk
+				}
 				if err := registry.Do(minted, func(call *Call) {
-					if p := call.PartyByChannel(s.channel); p == nil || p.State != PartyTalking || len(p.Bridges) != 1 {
+					if p := call.PartyByChannel(s.channel); p == nil || p.State != wantState ||
+						len(p.Bridges) != 1 || p.Bridges[0].AwaitedChannelID != wantAwaited {
 						t.Errorf("the bridge did not reach the leg: %+v", p)
 					}
 				}); err != nil {

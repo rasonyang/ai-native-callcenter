@@ -111,12 +111,28 @@ var partyTransitions = map[PartyState]map[PartyTrigger]PartyState{
 // OpenBridge records that this leg has become bridged to another, if it is not
 // already recorded as bridged. Idempotent: the switch can report the same
 // bridge from both legs, and a leg retrieved from hold re-bridges to a stretch
-// that was never closed.
-func (p *Party) OpenBridge(otherChannelID string, at time.Time) {
+// that was never closed. awaited is the leg whose answer the stretch waits for
+// (BridgeSpan.AwaitedChannelID), empty for a bridge with an answered far end.
+func (p *Party) OpenBridge(otherChannelID, awaited string, at time.Time) {
 	if n := len(p.Bridges); n > 0 && p.Bridges[n-1].EndedAt.IsZero() {
 		return
 	}
-	p.Bridges = append(p.Bridges, BridgeSpan{OtherChannelID: otherChannelID, StartedAt: at})
+	p.Bridges = append(p.Bridges, BridgeSpan{OtherChannelID: otherChannelID, StartedAt: at, AwaitedChannelID: awaited})
+}
+
+// AnswerBridge starts the stretch that waited for channelID's answer at that
+// answer, and reports whether it is still up. One that had ended by then stays
+// early media.
+func (p *Party) AnswerBridge(channelID string, at time.Time) (isUp bool) {
+	for i := range p.Bridges {
+		b := &p.Bridges[i]
+		if b.AwaitedChannelID != channelID || !b.EndedAt.IsZero() && !b.EndedAt.After(at) {
+			continue
+		}
+		b.StartedAt, b.AwaitedChannelID = at, ""
+		isUp = b.EndedAt.IsZero()
+	}
+	return isUp
 }
 
 // CloseBridge ends the open stretch, if there is one.
@@ -204,6 +220,11 @@ type BridgeSpan struct {
 	OtherChannelID string    `json:"otherChannelId,omitempty"`
 	StartedAt      time.Time `json:"startedAt"`
 	EndedAt        time.Time `json:"endedAt,omitzero"`
+	// AwaitedChannelID is the leg whose answer this stretch waits for: the
+	// switch bridges two legs on the far end's early media, which is ringing or
+	// an announcement and no conversation (#1055). Empty once that leg has
+	// answered. A snapshot leaves a stretch that still waits out.
+	AwaitedChannelID string `json:"-"`
 }
 
 type Party struct {
@@ -307,7 +328,8 @@ func (p *Party) IsActive() bool { return p.State != PartyReleased }
 //
 // TALKING rather than answeredAt is the test for "up", and the difference is
 // the auto-answer phone: it picks up in front of nobody, and a leg that
-// answered is not a conversation. A party reaches TALKING on the bridge.
+// answered is not a conversation. A party reaches TALKING on the bridge, or at
+// the far end's answer when that comes after it.
 func (p *Party) HangupCause() string {
 	switch {
 	case p.State == PartyTalking || p.State == PartyHeld:
@@ -957,10 +979,11 @@ func (c *Call) Snapshot() Snapshot {
 			ReleaseCause:    p.ReleaseCause,
 			IsBotLeg:        p.IsBotLeg,
 			IsMuted:         p.IsMuted,
-			Bridges:         slices.Clone(p.Bridges),
-			BilledSec:       p.BilledSec,
-			SIPStatus:       p.SIPStatus,
-			EndedBy:         p.EndedBy,
+			Bridges: slices.DeleteFunc(slices.Clone(p.Bridges),
+				func(b BridgeSpan) bool { return b.AwaitedChannelID != "" }),
+			BilledSec: p.BilledSec,
+			SIPStatus: p.SIPStatus,
+			EndedBy:   p.EndedBy,
 		}
 		if !p.RingStartedAt.IsZero() {
 			rang := p.RingStartedAt
