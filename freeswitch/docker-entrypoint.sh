@@ -23,9 +23,9 @@
 #   optional   unset leaves the shipped configuration alone, because the
 #              shipped value is already a working one
 #
-# It also logs in to every PostgreSQL database it was given (AICC_LUA_DSN,
+# It also logs in with every pgsql:// DSN it was given (AICC_LUA_DSN,
 # AICC_CC_DSN, FS_CORE_DB_DSN, FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN), and
-# ends with an error naming the variables if one of them does not let it in. The
+# ends with an error naming the variables if one of the logins fails. The
 # container's restart policy is what tries again.
 #
 # The environment-variable names are the ones the published image documents and
@@ -351,10 +351,10 @@ fi
 
 # ---- callcenter ------------------------------------------------------------
 #
-# Optional. mod_callcenter keeps its own tables and defaults to SQLite inside
-# the container, which works and does not survive the container. A deployment
-# points it at the aicc_fs database — the module's tables are unqualified in
-# public and would collide with the application's.
+# Optional. Where mod_callcenter keeps its own tables when aicc_xml.lua gets no
+# answer from AICC_LUA_DSN and the static file counts; otherwise the module uses
+# AICC_CC_DSN. A deployment points both at the aicc_fs database — the module's
+# tables are unqualified in public and would collide with the application's.
 if [ -n "${FS_CALLCENTER_DSN:-}" ]; then put_param "$CC" odbc-dsn "$FS_CALLCENTER_DSN"; note FS_CALLCENTER_DSN; fi
 
 # Optional. The name mod_callcenter writes on members waiting at this switch

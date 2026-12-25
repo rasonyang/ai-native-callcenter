@@ -142,7 +142,7 @@ These variables only feed the gateway file a deployment mounts into `conf/sip_pr
 
 ### Databases the switch keeps for itself
 
-All optional. Unset, each uses the SQLite database inside the container, which works and does not survive the container.
+All optional. Unset, `FS_CORE_DB_DSN` and `FS_SOFIA_INTERNAL_DSN` leave their tables in the SQLite database inside the container, which works and does not survive the container. `mod_callcenter` normally uses `AICC_CC_DSN`, whether `FS_CALLCENTER_DSN` is set or not.
 
 | Variable | Injected into | Description |
 |---|---|---|

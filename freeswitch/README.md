@@ -111,7 +111,7 @@ without a database would look entirely healthy while telling every agent phone
 that its extension does not exist. Everything else is defaulted or optional.
 
 The container also ends, with an error, when it cannot log in with one of the
-PostgreSQL DSNs it was given: `AICC_LUA_DSN`, `AICC_CC_DSN`, `FS_CORE_DB_DSN`,
+`pgsql://` DSNs it was given: `AICC_LUA_DSN`, `AICC_CC_DSN`, `FS_CORE_DB_DSN`,
 `FS_CALLCENTER_DSN` and `FS_SOFIA_INTERNAL_DSN`. A switch started without its
 database would stay without `mod_callcenter`, its queues or the `internal`
 profile after the database is back. Run it with a restart policy
