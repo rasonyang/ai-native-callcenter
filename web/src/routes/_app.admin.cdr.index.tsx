@@ -815,15 +815,19 @@ function StatusCell(props: {
   const { t } = useTranslation()
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-      <span
-        className="size-2 rounded-full"
-        style={{ backgroundColor: STATUS_COLOR[props.status] ?? 'var(--state-offline)' }}
-      />
-      {props.isAwaitingResult
-        ? t('cdr.awaitingResult')
-        : props.missedReason
-          ? t(`cdr.missedReasons.${props.missedReason}`)
-          : t(`cdr.statuses.${props.status}`)}
+      {/* From 1280 up the dot and the label are one item on one line, so a
+          long label does not drop below its dot; a 1024px card has no room. */}
+      <span className="contents xl:flex xl:items-center xl:gap-1.5 xl:whitespace-nowrap">
+        <span
+          className="size-2 rounded-full xl:shrink-0"
+          style={{ backgroundColor: STATUS_COLOR[props.status] ?? 'var(--state-offline)' }}
+        />
+        {props.isAwaitingResult
+          ? t('cdr.awaitingResult')
+          : props.missedReason
+            ? t(`cdr.missedReasons.${props.missedReason}`)
+            : t(`cdr.statuses.${props.status}`)}
+      </span>
       {props.isContained && (
         <span className="rounded-full border px-1.5 py-px text-[11px] text-muted-foreground">
           {t('cdr.contained')}
