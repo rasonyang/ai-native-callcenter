@@ -354,7 +354,17 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		c.reidentify(ctx, ev, ev.OtherChannelID)
 		c.adopt(ctx, ev)
 	case KindChannelBridge:
+		ev.IsEarlyMedia = c.isEarlyMedia(ev)
 		c.join(ctx, ev)
+	case KindChannelHangup:
+		// An answer whose event was lost is known at the latest here, and comes
+		// first: what the ending means depends on it. One already on the call
+		// changes nothing.
+		if !ev.AnsweredAt.IsZero() {
+			answer := ev
+			answer.Kind, answer.OccurredAt = KindChannelAnswer, ev.AnsweredAt
+			c.handle(ctx, answer)
+		}
 	case KindQueueBridgeFailed:
 		c.agentDidNotAnswer(ctx, ev)
 
@@ -1006,17 +1016,9 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 
 	// The tap goes on now, at the bridge, on a leg that may be milliseconds
 	// old — measured to survive, so there is no attach-on-answer-and-discard
-	// fallback to maintain. Except when the other leg has not answered: it is
-	// bridged for its early media, and the tap goes on at its answer (handle).
-	// The switch copies that time before it fires the bridge, so an answer in
-	// between is handled first, and is on the call by now: the bridge itself
-	// has not been dispatched, so nothing else can have put one there.
-	isOtherAnswered := false
-	_ = c.registry.Do(keep, func(call *Call) {
-		other := call.PartyByChannel(ev.OtherChannelID)
-		isOtherAnswered = other != nil && !other.AnsweredAt.IsZero()
-	})
-	if ev.Raw.Get("Other-Leg-Channel-Answered-Time") == "0" && !isOtherAnswered {
+	// fallback to maintain. Except on early media: the tap goes on at the other
+	// leg's answer (handle).
+	if ev.IsEarlyMedia {
 		c.earlyMedia[ev.OtherChannelID] = ev.ChannelID
 	} else {
 		c.tapAgentLeg(keep, time.Time{}, ev.ChannelID, ev.OtherChannelID)
@@ -1028,6 +1030,26 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 	// written to the database, published to nobody, the agent's panel empty
 	// for the whole conversation.
 	c.AnnounceAudience(keep)
+}
+
+// isEarlyMedia reports whether a bridge was made on the other leg's early media:
+// the switch bridges two legs then, before that leg has answered. It copies the
+// answer's time before it fires the bridge, so an answer in between is handled
+// first, and is on the call by now: the bridge itself has not been dispatched,
+// so nothing else can have put one there. A bridge that does not say is taken as
+// answered.
+func (c *Coordinator) isEarlyMedia(ev SwitchEvent) bool {
+	if ev.Raw.Get("Other-Leg-Channel-Answered-Time") != "0" {
+		return false
+	}
+	isAnswered := false
+	if callID, ok := c.registry.CallForChannel(ev.OtherChannelID); ok {
+		_ = c.registry.Do(callID, func(call *Call) {
+			other := call.PartyByChannel(ev.OtherChannelID)
+			isAnswered = other != nil && !other.AnsweredAt.IsZero()
+		})
+	}
+	return !isAnswered
 }
 
 // noteBridge records a bridge and reports whether it was already recorded.

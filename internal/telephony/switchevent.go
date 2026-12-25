@@ -376,6 +376,13 @@ type SwitchEvent struct {
 	// CHANNEL_PROGRESS subscription is needed. The switch's clock, like
 	// OccurredAt.
 	RingStartedAt time.Time
+	// AnsweredAt is when this leg was answered, read on
+	// CHANNEL_HANGUP_COMPLETE: the last word on an answer whose own event was
+	// lost. Zero when it never was.
+	AnsweredAt time.Time
+	// IsEarlyMedia is set on a CHANNEL_BRIDGE whose far leg has not answered:
+	// the switch made it for the leg's early media (Coordinator.isEarlyMedia).
+	IsEarlyMedia bool
 	// Bot carries the AI leg's share of the story, read from channel
 	// variables when the caller's leg hangs up. Zero when the call never
 	// met a bot.
@@ -619,6 +626,9 @@ func normalizeChannel(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 			out.BilledSec = int(sec)
 		}
 		out.RingStartedAt = ringStartedAt(ev)
+		if usec, ok := ev.GetInt("Caller-Channel-Answered-Time"); ok && usec > 0 {
+			out.AnsweredAt = time.UnixMicro(usec).UTC()
+		}
 		if status, ok := ev.GetInt("variable_sip_term_status"); ok && status > 0 {
 			out.SIPStatus = int(status)
 		}

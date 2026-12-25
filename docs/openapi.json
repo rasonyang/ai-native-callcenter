@@ -11809,7 +11809,7 @@
           },
           "talkSec": {
             "type": "integer",
-            "description": "Seconds an agent had two-way media with the caller, measured from the bridges on the agent legs and unioned across them, so a call passed from one agent to another counts both stretches once. A leg that answered without a bridge — an auto-answer phone in front of nobody, a codec mismatch — contributes nothing. Hold counts as talk."
+            "description": "Seconds an agent had two-way media with the caller, measured from the bridges on the agent legs and unioned across them, so a call passed from one agent to another counts both stretches once. Early media, the ringing or an announcement the carrier plays before the called party answers, does not count: such a bridge is measured from the answer. A leg that answered without a bridge — an auto-answer phone in front of nobody, a codec mismatch — contributes nothing. Hold counts as talk."
           },
           "billSec": {
             "type": "integer",
