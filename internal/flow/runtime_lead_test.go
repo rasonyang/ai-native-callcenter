@@ -5,6 +5,7 @@ package flow
 import (
 	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -191,6 +192,46 @@ func TestOtherRefusedToolsKeepTheGeneralRefusal(t *testing.T) {
 		if got["ok"] != "0" || got["error"] != "the tool "+c.tool+" is not available in the current phase" ||
 			!strings.Contains(asString(got["hint"]), "Talk.") {
 			t.Errorf("%s: %s, want the general refusal with the phase's instruction", c.tool, output)
+		}
+	}
+}
+
+// #1040: the refusal that says no call back can be arranged is only for a call
+// that has no way to a person. One flow may serve campaign and single calls and
+// offer take_message or transfer_to_agent on the single ones, in this phase or
+// a later one; there record_lead keeps the general refusal, and the tool works.
+func TestRecordLeadIsNotToldThereIsNoCallBackWhereTheCallOffersAPerson(t *testing.T) {
+	t.Parallel()
+	const general = "the tool record_lead is not available in the current phase"
+	seeded, err := os.ReadFile("../seed/flows/campaign_lead_followup.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withTools := func(talk, later string) string {
+		return `{"id": "both", "specVersion": "v2", "entry": "both", "initialNode": "talk", "global": {"persona": "You call people."},
+			"nodes": {"talk": {"instruction": "Talk.", "tools": [` + talk + `],
+				"transitions": [{"on": "NO_INPUT", "target": "later"}]},
+				"later": {"instruction": "Later.", "tools": [` + later + `]}}}`
+	}
+	for name, c := range map[string]struct {
+		flowJSON  string
+		isGeneral bool
+	}{
+		"take_message here":           {withTools(`"hangup", "take_message"`, `"hangup"`), true},
+		"take_message in a later one": {withTools(`"hangup"`, `"take_message"`), true},
+		"transfer_to_agent later":     {withTools(`"hangup"`, `"transfer_to_agent"`), true},
+		"control: the seeded flow":    {string(seeded), false},
+	} {
+		for _, lang := range []string{LangEN, LangZH} {
+			r, _ := declaredLeadRuntime(t, &fakeActions{}, false, c.flowJSON, lang, nil)
+			output, _ := r.Dispatch(t.Context(), ToolRecordLead, `{"intent":"HIGH"}`)
+			got := decodeOutput(t, output)
+			if got["ok"] != "0" || (got["error"] == general) != c.isGeneral || (got["hint"] != nil) != c.isGeneral {
+				t.Errorf("%s, %s: %s, want the general refusal: %v", name, lang, output, c.isGeneral)
+			}
+			if name == "take_message here" {
+				dispatchOK(t, r, ToolTakeMessage, `{"message":"call me back"}`)
+			}
 		}
 	}
 }
