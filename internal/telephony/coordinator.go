@@ -137,6 +137,9 @@ type Coordinator struct {
 	// earlyMedia are the legs bridged for their early media, by the leg each is
 	// bridged to. Their tap waits for their answer. Guarded by handleMu.
 	earlyMedia map[string]string
+	// readings are the readings of legs going on (checkBridge). Guarded by
+	// handleMu.
+	readings map[*legReading]bool
 
 	// now and after are the clock and the timers of the settling of commands
 	// the switch did not confirm (transfer.go, EndLeg) and of a monitoring
@@ -273,7 +276,8 @@ func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {
 	return &Coordinator{registry: registry, adapter: adapter, agents: agents, pub: pub,
-		waiting: NewWaitingLine(), earlyMedia: map[string]string{}}
+		waiting: NewWaitingLine(), earlyMedia: map[string]string{},
+		readings: map[*legReading]bool{}}
 }
 
 // ReportRTPPortsExhausted answers the switch saying a leg found its RTP range
@@ -319,6 +323,16 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		if ev.Kind == KindChannelHangup {
 			c.forgetObserver(ev.ChannelID)
 		}
+		return
+	}
+	// The queue announces a bridge just before the switch makes it, and one that
+	// was found by a reading carries the bridge's own time (replayBridge). A stay
+	// bridged at or after the announcement has had it.
+	if ev.Kind == KindQueueBridgeStart && c.isTrueOf(ev.MemberChannelID, func(call *Call) bool {
+		return slices.ContainsFunc(call.QueueStays, func(s QueueFacts) bool {
+			return s.Name == ev.Queue && !s.BridgedAt.Before(ev.OccurredAt)
+		})
+	}) {
 		return
 	}
 	c.trackQueueCall(ev)
@@ -415,6 +429,9 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		maps.DeleteFunc(c.earlyMedia, func(unanswered, peer string) bool {
 			return unanswered == ev.ChannelID || peer == ev.ChannelID
 		})
+		for reading := range c.readings {
+			reading.ended = append(reading.ended, ev.ChannelID)
+		}
 	}
 
 	// The dialplan mints a call's identity after the channel already exists,

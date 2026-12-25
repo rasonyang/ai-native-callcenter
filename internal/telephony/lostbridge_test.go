@@ -3,8 +3,13 @@
 package telephony
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -109,11 +114,49 @@ func (k *placedCall) talk(near, far string) {
 	k.bridge(20, 20, near, far)
 }
 
-// queueBridged is mod_callcenter's own announcement of the bridge.
+// queueBridged is mod_callcenter's own announcement of the bridge to the caller
+// who joined at 2 s.
 func (k *placedCall) queueBridged(sec int) {
 	k.c.Handle(k.t.Context(), SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: at(sec), ChannelID: k.trunk,
-		MemberChannelID: k.trunk, AgentChannelID: k.phone, Queue: "support"})
+		MemberChannelID: k.trunk, AgentChannelID: k.phone, Queue: "support", JoinedAt: at(2)})
 	k.note(sec)
+}
+
+// journeyLedger keeps the queue_events rows with their waits.
+type journeyLedger struct {
+	memoryLedger
+	rows []string
+}
+
+func (l *journeyLedger) InsertQueueEvent(_ context.Context, _ time.Time, _ *uuid.UUID, _ uuid.UUID,
+	event string, _ *uuid.UUID, waitMs int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rows = append(l.rows, fmt.Sprintf("%s %d", event, waitMs))
+	return nil
+}
+
+// written is the rows once none can still be on its way: the rows are written in
+// the background, and the time of the test's bubble costs nothing.
+func (l *journeyLedger) written() []string {
+	time.Sleep(time.Minute)
+	synctest.Wait()
+	return l.rows
+}
+
+type supportQueue struct{ fakeQueues }
+
+func (supportQueue) QueueByName(_ context.Context, name string) (QueueSummary, bool) {
+	return QueueSummary{ID: supportEN.ID, Name: name}, name == "support"
+}
+
+// keepJourney keeps the call's queue_events rows from now on.
+func (k *placedCall) keepJourney() *journeyLedger {
+	l := &journeyLedger{}
+	k.c.AttachQueues(supportQueue{})
+	k.c.AttachCDR(NewCDRAssembler(l, nil, nil, slog.Default()))
+	k.registry.OnCallFinished = k.finished.add
+	return l
 }
 
 // checkAgent is a check of one agent's legs with the link up, all of ids being on
@@ -233,7 +276,9 @@ func TestAReadingOfAnUnchangedCallChangesNothing(t *testing.T) {
 			}
 			_ = k.registry.Do(k.callID, func(call *Call) { call.claimTransfer(k.trunk, time.Now()) })
 			k.wantSilence("a reconnect", func() { k.adopt(100, near, far) })
-			k.wantSilence("a check", func() { k.checkAgent(101, testAgentID, nil, near, far) })
+			k.wantSilence("a check", func() {
+				k.checkAgent(101, testAgentID, func() { t.Error("the check read legs that need no repair") }, near, far)
+			})
 			if !isClaimed() {
 				t.Error("the transfer on its way is no longer claimed")
 			}
@@ -407,37 +452,202 @@ func TestATransferWhoseBridgeWasLostIsFound(t *testing.T) {
 	})
 }
 
-// What the check has read is old by the time it acts on it.
-func TestACheckDoesNotBringBackWhatEndedAsItRead(t *testing.T) {
+// With the link up, everything the switch says of the far leg up to the bridge can
+// be lost: the check of the agent's legs puts it on the call.
+func TestAFarLegNeverHeardOfIsFoundByTheCheck(t *testing.T) {
 	t.Parallel()
-	t.Run("the call", func(t *testing.T) {
+	// call is the agent's own leg, waiting for a far one the switch alone knows.
+	call := func(t *testing.T, isHandDialed bool) *placedCall {
+		k := newPlacedCall(t, isHandDialed)
+		k.create(0, k.phone, nil)
+		if !isHandDialed {
+			k.answer(1, k.phone)
+		}
+		k.created[k.trunk] = 1
+		return k
+	}
+	t.Run("talking", func(t *testing.T) {
 		t.Parallel()
-		eachAnsweredCall(t, func(t *testing.T, kind answeredCall) {
-			k, near, far := kind.call(t)
-			k.answer(20, far)
-			k.bridgeUnheard(20, near, far)
-			k.checkAgent(25, testAgentID, func() { k.end(25, k.trunk, normal, normal) }, near, far)
-			// The call leaves the registry after it is reported finished.
-			waitFor(t, func() bool { return k.registry.Count() == 0 })
-			if _, party := k.result(); strings.Contains(party, "ESTABLISHED") {
-				t.Errorf("events %s", party)
-			}
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := call(t, isHandDialed)
+			k.pickUpUnheard(k.trunk)
+			k.bridgeUnheard(20, k.phone, k.trunk)
+			k.checkAgent(25, testAgentID, nil, k.phone, k.trunk)
+			k.wantStates("after the check", "phone TALKING, trunk TALKING")
+			k.wantSilence("the second check", func() { k.checkAgent(26, testAgentID, nil, k.phone, k.trunk) })
+			k.end(300, k.trunk, normal, normal)
+			k.check(answeredCalls[0].wantRow("280"),
+				"0 phone DIALING, 25 trunk ESTABLISHED, 25 phone ESTABLISHED, 300 trunk RELEASED, 300 phone RELEASED")
 		})
 	})
-	t.Run("the agent's leg", func(t *testing.T) {
+	t.Run("ringing on early media", func(t *testing.T) {
 		t.Parallel()
-		eachAnsweredCall(t, func(t *testing.T, kind answeredCall) {
-			k, near, far := kind.call(t)
-			k.answer(20, far)
-			k.bridgeUnheard(20, near, far)
-			k.checkAgent(25, testAgentID, func() { k.hangup(25, k.phone, normal) }, near, far)
-			for _, state := range strings.Split(k.states(), ", ") {
-				if strings.HasSuffix(state, "TALKING") {
-					t.Errorf("%s with nobody", state)
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := call(t, isHandDialed)
+			k.rang[k.trunk] = 4
+			k.bridgeUnheard(4, k.phone, k.trunk)
+			k.checkAgent(10, testAgentID, nil, k.phone, k.trunk)
+			k.wantStates("after the check", "phone DIALING, trunk RINGING")
+			k.pickUp(20)
+			k.wantStates("after the answer", "phone TALKING, trunk TALKING")
+		})
+	})
+	for name, end := range map[string]func(k *placedCall){
+		"the call ends as it is read":    func(k *placedCall) { k.end(25, k.trunk, normal, normal) },
+		"the far leg ends as it is read": func(k *placedCall) { k.hangup(25, k.trunk, normal) },
+		"the bridge ends as it is read":  func(k *placedCall) { k.unbridge(25, k.phone, k.trunk) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+				k := call(t, isHandDialed)
+				k.pickUpUnheard(k.trunk)
+				k.bridgeUnheard(20, k.phone, k.trunk)
+				k.checkAgent(25, testAgentID, func() { end(k) }, k.phone, k.trunk)
+				if k.registry.Owns(k.trunk) {
+					t.Error("the far leg is on a call")
 				}
-			}
+				for _, ev := range k.pub.events {
+					if ev.Type == "PARTY_ESTABLISHED" {
+						t.Error("published PARTY_ESTABLISHED")
+					}
+				}
+			})
+		})
+	}
+}
+
+// What a reading says is old by the time it is acted on.
+func TestAReadingDoesNotBringBackWhatEndedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, reading := range []struct {
+		name string
+		run  func(k *placedCall, meanwhile func(), near, far string)
+	}{
+		{"a check", func(k *placedCall, meanwhile func(), near, far string) {
+			k.checkAgent(25, testAgentID, meanwhile, near, far)
+		}},
+		{"a reconnect", func(k *placedCall, meanwhile func(), near, far string) {
+			k.whileAdopting = meanwhile
+			k.adopt(25, near, far)
+		}},
+	} {
+		t.Run(reading.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("the call", func(t *testing.T) {
+				t.Parallel()
+				eachAnsweredCall(t, func(t *testing.T, kind answeredCall) {
+					k, near, far := kind.call(t)
+					k.answer(20, far)
+					k.bridgeUnheard(20, near, far)
+					reading.run(k, func() { k.end(25, k.trunk, normal, normal) }, near, far)
+					// The call leaves the registry after it is reported finished.
+					waitFor(t, func() bool { return k.registry.Count() == 0 })
+					if _, party := k.result(); strings.Contains(party, "ESTABLISHED") {
+						t.Errorf("events %s", party)
+					}
+				})
+			})
+			t.Run("the agent's leg", func(t *testing.T) {
+				t.Parallel()
+				eachAnsweredCall(t, func(t *testing.T, kind answeredCall) {
+					k, near, far := kind.call(t)
+					k.answer(20, far)
+					k.bridgeUnheard(20, near, far)
+					reading.run(k, func() { k.hangup(25, k.phone, normal) }, near, far)
+					for _, state := range strings.Split(k.states(), ", ") {
+						if strings.HasSuffix(state, "TALKING") {
+							t.Errorf("%s with nobody", state)
+						}
+					}
+					if k.c.talking.has(k.phone) {
+						t.Error("the agent's leg is among the live queue calls")
+					}
+				})
+			})
+		})
+	}
+	// Neither leg ends with it: a transfer took the other one away. Events are
+	// delivered beside the check only.
+	t.Run("the bridge", func(t *testing.T) {
+		t.Parallel()
+		eachAnsweredCall(t, func(t *testing.T, kind answeredCall) {
+			k, near, far := kind.call(t)
+			k.answer(20, far)
+			k.bridgeUnheard(20, near, far)
+			before := k.states()
+			k.checkAgent(25, testAgentID, func() { k.unbridge(25, near, far) }, near, far)
+			k.wantStates("after the check", before)
 		})
 	})
+}
+
+// A bridge gives the call's journey one row, with the caller's wait, however it
+// became known.
+func TestAQueuesBridgeIsOnTheJourneyOnce(t *testing.T) {
+	t.Parallel()
+	kind := answeredCalls[2]
+	for _, tc := range []struct {
+		name string
+		call func(k *placedCall, near, far string)
+		want []string
+	}{
+		{"everything heard", func(k *placedCall, near, far string) {
+			k.talk(near, far)
+			k.adopt(25, near, far)
+			k.checkAgent(26, testAgentID, nil, near, far)
+		}, []string{"BRIDGED 18000"}},
+		{"the link down over the answer and the bridge", func(k *placedCall, near, far string) {
+			k.pickUpUnheard(far)
+			k.bridgeUnheard(20, near, far)
+			k.adopt(25, near, far)
+			k.checkAgent(26, testAgentID, nil, near, far)
+		}, []string{"BRIDGED 18000"}},
+		{"the announcement delivered after the reconnect", func(k *placedCall, near, far string) {
+			k.pickUpUnheard(far)
+			k.bridgeUnheard(20, near, far)
+			k.adopt(25, near, far)
+			k.queueBridged(20)
+		}, []string{"BRIDGED 18000"}},
+		{"nothing lost, read before its events are handled", func(k *placedCall, near, far string) {
+			k.answer(20, far)
+			k.bridgeUnheard(20, near, far)
+			k.checkAgent(20, testAgentID, nil, near, far)
+			k.queueBridged(19)
+			k.bridge(20, 20, near, far)
+		}, []string{"BRIDGED 18000"}},
+		{"only the announcement lost, with the link up", func(k *placedCall, near, far string) {
+			k.answer(20, far)
+			k.bridge(20, 20, near, far)
+			k.checkAgent(25, testAgentID, nil, near, far)
+			k.checkAgent(26, testAgentID, nil, near, far)
+		}, []string{"BRIDGED 18000"}},
+		{"a bridge that failed, and the next one", func(k *placedCall, near, far string) {
+			k.queueBridged(15)
+			k.talk(near, far)
+		}, []string{"BRIDGED 13000", "BRIDGED 18000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				k, near, far := kind.call(t)
+				journey := k.keepJourney()
+				tc.call(k, near, far)
+				slices.Sort(journey.written())
+				if !slices.Equal(journey.rows, tc.want) {
+					t.Errorf("rows %q, want %q", journey.rows, tc.want)
+				}
+				k.wantStates("then", kind.talking)
+				if !k.c.talking.has(k.phone) {
+					t.Error("the agent's leg is not among the live queue calls")
+				}
+				k.end(300, k.trunk, normal, normal)
+				if cdr, _ := k.result(); cdr != kind.wantRow("280") {
+					t.Errorf("CDR\n got %s\nwant %s", cdr, kind.wantRow("280"))
+				}
+			})
+		})
+	}
 }
 
 // The queue's own announcement of a bridge is a second event, and the wait on
@@ -479,6 +689,23 @@ func TestTheQueuesWaitEndsAtABridgeItsAnnouncementOfWasLost(t *testing.T) {
 		k.end(300, k.trunk, normal, normal)
 		if cdr, _ := k.result(); !strings.Contains(cdr, "[QUEUE 18, AGENT 280, QUEUE 0]") {
 			t.Errorf("the row is %s", cdr)
+		}
+	})
+}
+
+// A process that started during the conversation knows of no wait, and has none
+// to write.
+func TestACallAdoptedAfterItsWaitGetsNoJourneyRow(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		k, near, far := answeredCalls[2].call(t)
+		k.talk(near, far)
+		k.start()
+		journey := k.keepJourney()
+		k.adopt(100, near, far)
+		k.wantStates("after the restart", "trunk TALKING, phone TALKING")
+		if len(journey.written()) != 0 {
+			t.Errorf("rows %q, want none", journey.rows)
 		}
 	})
 }

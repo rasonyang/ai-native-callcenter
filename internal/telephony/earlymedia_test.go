@@ -50,6 +50,8 @@ type placedCall struct {
 	names                              map[string]string
 	at                                 []int
 	waits                              *heldWaits
+	// whileAdopting happens once the last channel of the next adopt has been read.
+	whileAdopting func()
 }
 
 const outsideNumber = "13900139000"
@@ -257,7 +259,11 @@ func (k *placedCall) adopt(sec int, ids ...string) {
 		if cmd == "show channels as json" {
 			return fmt.Sprintf(`{"row_count":%d,"rows":[%s]}`, len(rows), strings.Join(rows, ",")), nil
 		}
-		return dumps[strings.TrimSuffix(strings.TrimPrefix(cmd, "uuid_dump "), " json")], nil
+		id := strings.TrimSuffix(strings.TrimPrefix(cmd, "uuid_dump "), " json")
+		if k.whileAdopting != nil && id == ids[len(ids)-1] {
+			k.whileAdopting()
+		}
+		return dumps[id], nil
 	}
 	if _, err := k.c.AdoptLiveChannels(k.t.Context()); err != nil {
 		k.t.Fatal(err)
