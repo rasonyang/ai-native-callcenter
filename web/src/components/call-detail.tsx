@@ -14,6 +14,18 @@ import {
 } from '@/lib/ledger'
 
 /**
+ * A call the bot handed to a person, with no final row yet: the row still has
+ * the bot's leg alone and says `NO_ANSWER` with no reason (#1042). The legs
+ * matter: an outbound call nobody answered has no reason either. The caller
+ * may be waiting, or talking to an agent, or long gone: the row stays like
+ * this for good when the application was down as the call ended.
+ */
+export function isAwaitingResult(cdr: CDR): boolean {
+  return cdr.status === 'NO_ANSWER' && !cdr.missedReason
+    && cdr.legs.length === 1 && cdr.legs[0].kind === 'BOT'
+}
+
+/**
  * One finished call: its facts, its recording, and the words spoken. Both the
  * supervisor's call page and the agent's own call page render this component,
  * so the two cannot drift; who may read the call is the server's answer, and a
@@ -51,6 +63,7 @@ export function CallDetail({ callId }: { callId: string }) {
   }
 
   const { cdr, transcript, recordings } = data
+  const awaitingResult = isAwaitingResult(cdr)
   const startFormat = new Intl.DateTimeFormat(i18n.language, {
     dateStyle: 'medium', timeStyle: 'medium',
   })
@@ -74,14 +87,17 @@ export function CallDetail({ callId }: { callId: string }) {
               <span className="tabular">{cdr.did || '—'}</span>
             </Fact>
             <Fact label={t('cdr.status')}>
-              {cdr.missedReason
-                ? t(`cdr.missedReasons.${cdr.missedReason}`)
-                : t(`cdr.statuses.${cdr.status}`)}
+              {awaitingResult
+                ? t('cdr.awaitingResult')
+                : cdr.missedReason
+                  ? t(`cdr.missedReasons.${cdr.missedReason}`)
+                  : t(`cdr.statuses.${cdr.status}`)}
             </Fact>
             <Fact label={t('cdr.duration')}>
               <span className="tabular">{formatDuration(cdr.totalSec)}</span>
             </Fact>
-            <Fact label={t('cdr.hangupCause')}>{cdr.hangupCause || '—'}</Fact>
+            {/* Before the final row the cause is the bot leg's, not the call's. */}
+            <Fact label={t('cdr.hangupCause')}>{(!awaitingResult && cdr.hangupCause) || '—'}</Fact>
             <Fact label={t('cdr.botTime')}>
               <span className="tabular">{formatDuration(cdr.botSec)}</span>
             </Fact>

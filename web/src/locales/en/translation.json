@@ -538,6 +538,7 @@
       "AGENTS_DID_NOT_ANSWER": "Agents did not answer",
       "NO_AVAILABLE_AGENT": "No agent available"
     },
+    "awaitingResult": "Transferred, no result yet",
     "contained": "contained",
     "recorded": "recorded",
     "unknownNumber": "Unknown",

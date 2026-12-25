@@ -533,6 +533,7 @@
       "AGENTS_DID_NOT_ANSWER": "坐席未应答",
       "NO_AVAILABLE_AGENT": "无可用坐席"
     },
+    "awaitingResult": "已转人工，尚无结果",
     "contained": "机器人闭环",
     "recorded": "有录音",
     "unknownNumber": "未知号码",

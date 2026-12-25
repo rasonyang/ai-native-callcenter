@@ -176,6 +176,25 @@ describe('CDR explorer with ordinary calls', () => {
   })
 })
 
+describe('CDR explorer with calls the bot handed on', () => {
+  // The longest label of the status column (#1058), alone and beside the
+  // recorded badge, next to ordinary calls.
+  layoutTest('cdr (handed on, no result yet)', async (ctx) => {
+    render([
+      cdr(1),
+      cdr(2, { status: 'NO_ANSWER' }),
+      cdr(3, { status: 'NO_ANSWER', hasRecording: true }),
+      aiOutbound(4),
+    ])
+    await waitForRows(4)
+    expect(screen.getAllByText(i18n.t('cdr.awaitingResult'))).toHaveLength(2)
+    await expectLayout(ctx)
+    expectTimesRead(ctx)
+    expectNumbersRead(ctx, 1)
+    expectNumbersRead(ctx, 2)
+  })
+})
+
 describe('CDR explorer with every filter in use', () => {
   // A date range (which enables the export and hides its hint), a number of
   // either end, the caller's and the called number, a status, a lead intent
