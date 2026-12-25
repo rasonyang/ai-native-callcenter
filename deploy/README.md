@@ -1140,7 +1140,8 @@ host starts on the new database:
    minutes of the start it deletes every file whose recording is in the
    database, **without uploading it**. A recording that was not copied is lost,
    and playing it answers `404`.
-4. Go on with steps 2 to 5.
+4. Go on with steps 2 to 5, without creating the first administrator: the
+   accounts came with the database.
 5. A campaign that was running before `INSTANCE_ID` was set is dialled by
    nobody. Pause it and resume it once.
 
