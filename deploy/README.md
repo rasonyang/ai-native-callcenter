@@ -1052,8 +1052,9 @@ INSTANCE_ID=sw1
   digits, `_` and `-`, at most 64. No two hosts share one; a second application
   with an id in use refuses to start. Do not change it later.
 
-Everything else is the same on every host. **Nothing compares it between
-hosts:**
+Everything else is the same on every host, except the
+[limits counted per host](#limits-counted-per-host). **Nothing compares it
+between hosts:**
 
 ```ini
 COMPOSE_FILE=docker-compose.yml:compose.linux.yml:compose.cluster.yml
@@ -1064,6 +1065,7 @@ POSTGRES_PASSWORD=<the password of step 1>
 LUA_PASSWORD=<a password>
 ESL_PASSWORD=<a password>
 AICC_SEED=
+AICC_SEED_PASSWORD=<a password>
 SWITCH_DOMAIN=cc.example.com
 SIP_WSS_URL=wss://<the edge>:7443/
 AICC_SECURE_COOKIES=true
@@ -1083,6 +1085,10 @@ OPENAI_API_KEY=<key>
 - `SWITCH_DOMAIN` is the domain phones register under. With another one on one
   host, that switch does not find the phones and its queues ring nobody.
 - `AICC_SEED` is empty: unset, it is `demo`.
+- `AICC_SEED_PASSWORD` is needed with an empty seed too. The switch itself has
+  18 SIP accounts, the simulated customers of the [demo data](#demo-data), and
+  this is their password. Unset, it is the published `aicc@123`, and anyone who
+  reaches the edge can register as one of them.
 - The provider, `AICC_TIME_ZONE`, `AICC_DEFAULT_COUNTRY_CODE`,
   `AICC_OUTBOUND_HOURS`, `AICC_CAMPAIGN_FREQUENCY_WINDOW`,
   `AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` and the trunk
@@ -1103,8 +1109,40 @@ docker compose exec aicc aicc useradd -username admin -password '<password>' -ro
 `switch: up`. There is no `postgres` service here: where this guide uses
 `docker compose exec postgres psql`, run `psql` against the server.
 
-**Moving a single host to this layout:** a campaign that was running before
-`INSTANCE_ID` was set is dialled by nobody. Pause it and resume it once.
+### Move a single host to this layout
+
+Its database and its recordings move with it. Do this after step 1, before any
+host starts on the new database:
+
+1. On the old host, still with its old `.env`, stop the calls, write the
+   database to a file and take the stack down. The volumes stay.
+
+   ```sh
+   docker compose stop aicc freeswitch
+   docker compose exec -T postgres pg_dump -U aicc --no-owner --no-acl aicc > aicc.sql
+   docker compose down
+   ```
+
+2. Load the file into the new, empty database:
+
+   ```sh
+   psql -h <DB_HOST> -U aicc -d aicc -v ON_ERROR_STOP=1 -f aicc.sql
+   ```
+
+3. **If the host kept its recordings on its own disk
+   (`AICC_RECORDING_BACKEND=FS`, the default), copy them into the bucket before
+   it starts with `S3`.** They are in the volume `aicc_recordings`
+   (`docker volume inspect aicc_recordings` shows where), as
+   `YYYY/MM/DD/<call id>.wav`. The object's key is that same path, with nothing
+   before it. Compare the number of files with the number of objects.
+
+   With `S3` the application takes this volume for its upload buffer: within
+   minutes of the start it deletes every file whose recording is in the
+   database, **without uploading it**. A recording that was not copied is lost,
+   and playing it answers `404`.
+4. Go on with steps 2 to 5.
+5. A campaign that was running before `INSTANCE_ID` was set is dialled by
+   nobody. Pause it and resume it once.
 
 ### What the front proxy must do
 
@@ -1113,11 +1151,16 @@ docker compose exec aicc aicc useradd -username admin -password '<password>' -ro
 - Keep a `callId` of `POST /calls` on one application, from the request until
   the call's record exists. Until then another one would dial it again.
 - Hold one event stream (`GET /events`) per application and distribute the
-  events to its clients. An application answers a `Last-Event-ID` that another
+  events to its clients, **to each client only what its own identity would
+  receive** ([Who receives what](../docs/events.md#who-receives-what)). A stream
+  opened with `calls:read:all` carries the events of every agent and every call,
+  and the application cannot filter them for the proxy's clients. An application
+  answers a `Last-Event-ID` that another
   one issued with `SYSTEM_RESET`.
 - Merge what each application answers about its own calls only: `GET /calls`,
-  `GET /calls/waiting`, `GET /calls/mine`, and in `GET /agents` whether an
-  agent is on a call (`isOnCall`, `currentCallId`, `availability`).
+  `GET /calls/waiting`, `GET /calls/mine`, and whether an agent is on a call:
+  `isOnCall`, `currentCallId` and `availability` in `GET /agents`,
+  `availability` in `GET /agent/presence`.
 - Choose the application for a campaign's start and resume, and send that
   campaign's other requests to the same one. **The application that serves the
   start or the last resume dials the campaign.** To move a campaign, pause it
@@ -1127,15 +1170,26 @@ docker compose exec aicc aicc useradd -username admin -password '<password>' -ro
   back, call `POST /queues/reload` on every other application, or on the one
   that came back. It needs an API key with the scope `queues:reload` and nothing
   else.
+- After a queue is deleted or disabled, call it on **every** application, the
+  one that served the change too. A switch keeps the queue while a caller waits
+  in it, the answer names it in `kept`, and nothing retries. Call it again on
+  that application until `kept` is empty.
 
 It is also the TLS and cookie proxy of the
 [production checklist](production-checklist.md).
 
 ### Limits counted per host
 
-A number's outbound line limit (`maxOutboundChannels`) and the provider's quota
-are counted by each application on its own, so two hosts can use twice what you
-set. Set each host's share.
+Each application counts these on its own, so two hosts together can use twice
+what you set:
+
+| Limit | Set it to |
+|---|---|
+| Calls ringing at once for campaigns: `AICC_OUTBOUND_MAX_RINGING` (default 100) | Each host's share, in its `.env` |
+| The provider's quota: `AICC_PROVIDER_SESSION_LIMIT` and `AICC_PROVIDER_TOKEN_LIMIT`, or their `_RPM` forms. Some providers have a default (`.env.example`) | Each host's share, in its `.env` |
+| A number's outbound lines: `maxOutboundChannels` | One stored value that every host applies: the number's lines divided by the hosts that dial from it |
+
+The shares may differ between hosts. Together they must not pass the total.
 
 ### Take a host out of service
 
@@ -1173,6 +1227,12 @@ callcenter_config tier set state <queue> <agent> Ready
 The third command is for each of the agent's queues
 (`callcenter_config tier list`). Starting a switch on this database releases
 them too.
+
+An agent who was in **any** call on that host, not only a queue call, cannot
+sign out: `409 AGENT_ON_CALL` from every application, also after the commands
+above. This ends when the host is back, or when a supervisor signs the agent out
+with `POST /agents/{agentId}/force-logout` on any other host (scope
+`agent:manage`). The agent can then sign in again.
 
 ## Upgrading
 

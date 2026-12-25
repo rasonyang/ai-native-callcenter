@@ -160,7 +160,7 @@ Optional. The table is in `vars.xml` as `aicc_cc_instance_id`, and `aicc_xml.lua
 
 Several switches on one database, each with its own aicc, need `FS_SOFIA_INTERNAL_DSN` and `FS_CALLCENTER_INSTANCE_ID` on every switch and one `FS_DOMAIN` for all of them. The [deployment guide](https://github.com/rasonyang/ai-native-callcenter/blob/main/deploy/README.md#several-hosts-on-one-database) has the whole setup.
 
-After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` shortly afterwards (#980). Agents stay `Waiting` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
+After such a reset each aicc instance puts the agents in a queue call on its own switch back to `In a queue call` shortly afterwards (#980). Agents stay `In a queue call` if their switch died during a queue call and is gone. Release each one by hand, on any switch of that database: `callcenter_config agent set state <agent> Waiting`, then `callcenter_config tier set state <queue> <agent> Ready` for each of their queues.
 
 ### RTP
 
