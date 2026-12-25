@@ -119,12 +119,12 @@ internal network, each with its own recordings volume as its spool. The plain
 the same configuration as before; `make e2e-down` removes the overlay's
 containers, volumes and network too.
 
-The published default image before #922 ignores
-`FS_CALLCENTER_INSTANCE_ID`, so `make e2e-multi-up` refuses an image whose
-entrypoint does not write `cc-instance-id`, and after startup it reads the
-effective `cc-instance-id` from the rendered `callcenter.conf` on each switch
-and requires `sw1` and `sw2`. Until a release includes #922, build the switch
-from this tree and pass its image whenever the overlay starts:
+Images before v0.9.10 ignore `FS_CALLCENTER_INSTANCE_ID`, so
+`make e2e-multi-up` refuses an image whose entrypoint does not write
+`cc-instance-id`, and after startup it reads the effective `cc-instance-id` from
+the rendered `callcenter.conf` on each switch and requires `sw1` and `sw2`. To
+run the overlay on this tree's entrypoint and configuration instead of the
+release's, build the switch and pass its image to every target:
 
 ```sh
 make fs-image                                          # aicc-freeswitch:dev
@@ -1121,9 +1121,7 @@ environment of its own, and uploads this directory as the artifact
   overrides it); for the plain environment it is pulled, never built. The
   working tree's `freeswitch/scripts` is mounted over the image's, so a Lua
   change is tested without rebuilding. Changes to `freeswitch/conf` need a new
-  image. The two-instance overlay needs a switch image that supports
-  `FS_CALLCENTER_INSTANCE_ID` (see "Two instances on one database" for the
-  build-from-tree requirement before #922 is released).
+  image, which `AICC_FS_IMAGE` passes (see "Two instances on one database").
 - The application image `aicc-e2e:<project>` and the harness image
   `aicc-e2e-tools:<project>` stay after `e2e-down` so the next build is warm.
   Remove them with `docker rmi` when done.

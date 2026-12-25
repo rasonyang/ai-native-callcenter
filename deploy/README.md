@@ -2,6 +2,8 @@
 
 This stack runs the whole product on one host: PostgreSQL, FreeSWITCH and the
 application, seeded with a demo dataset.
+[Several hosts on one database](#several-hosts-on-one-database) is a setup of
+its own.
 
 There are two ways to install it:
 
@@ -960,6 +962,218 @@ See [the provider notes](../docs/provider-extension.md).
   and retries every file in the spool from scratch. Leave the files in place;
   deleting one deletes the recording.
 
+## Several hosts on one database
+
+Several hosts can share one PostgreSQL database. Each host runs one application
+and its own switch; together they have one set of agents, queues, contacts,
+call records and reports. A call belongs to the host whose switch carries it.
+An agent belongs to none: a queue on any switch can ring any agent.
+
+```text
+phones, carriers ── edge (SBC) ──┬── host 1: switch + application ──┐
+                                 └── host 2: switch + application ──┼── PostgreSQL
+browsers, API clients ── front proxy ── every application           └── S3 store
+```
+
+The parts that are not in this stack, all of them required:
+
+- **A PostgreSQL 18 server** that every host reaches, in place of the bundled
+  container.
+- **An S3-compatible store** for the recordings ([Recordings](#recordings)),
+  with the bucket already created. The application refuses to start with an
+  instance id and `AICC_RECORDING_BACKEND=FS`.
+- **An edge** that phones and carriers come in through. A phone registers
+  through it, never on a switch's own WebSocket port, because only then can
+  every switch ring it. FreeSBC does this: list every switch in its
+  `edge.switch`
+  ([Multiple switches](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#multiple-switches-edgeswitch)).
+  It drops requests from a switch that is not listed. The rest of its
+  configuration is as in [the single-host guide](single-host-sbc.md).
+- **A front proxy** that API clients and browsers go through
+  ([what it must do](#what-the-front-proxy-must-do)). The applications do not
+  talk to each other.
+
+The hosts run Linux and use the [manual install](#manual-install-with-compose);
+the one-line installer sets up a single host with the bundled database.
+
+### Set it up
+
+**1. Create the databases, before any host starts.** `aicc_fs` holds the
+switches' queue and registration tables. A switch does not start without it.
+
+```sql
+CREATE ROLE aicc LOGIN CREATEROLE PASSWORD '<POSTGRES_PASSWORD>';
+CREATE DATABASE aicc OWNER aicc;
+CREATE DATABASE aicc_fs OWNER aicc;
+```
+
+`CREATEROLE` is for the `lua-role` job, which creates `aicc_lua`, the role the
+switches read with.
+
+**2. On every host, get the stack** as in [Quick start](#quick-start), step 1,
+with the same release tag everywhere, and save this beside `docker-compose.yml`
+as `compose.cluster.yml`:
+
+```yaml
+services:
+  postgres: !reset null
+  aicc:
+    depends_on: !reset null
+    environment:
+      AICC_DATABASE_URL: "host=${DB_HOST:?} port=5432 dbname=aicc user=aicc password='${POSTGRES_PASSWORD:?}'"
+      AICC_INSTANCE_ID: ${INSTANCE_ID:?}
+  lua-role:
+    depends_on: !override
+      aicc:
+        condition: service_started
+    extra_hosts: ["postgres:${DB_HOST:?}"]
+  freeswitch:
+    environment:
+      AICC_LUA_DSN: "pgsql://host=${DB_HOST:?} dbname=aicc user=aicc_lua password='${LUA_PASSWORD:?}'"
+      AICC_CC_DSN: &fs "pgsql://host=${DB_HOST:?} dbname=aicc_fs user=aicc password='${POSTGRES_PASSWORD:?}'"
+      FS_CALLCENTER_DSN: *fs
+      # One registration table for every switch.
+      FS_SOFIA_INTERNAL_DSN: *fs
+      FS_CALLCENTER_INSTANCE_ID: ${INSTANCE_ID:?}
+```
+
+**3. Write `.env` on every host.** These lines are the host's own:
+
+```ini
+FS_EXTERNAL_IP=192.0.2.11
+FS_LOCAL_IP=192.0.2.11
+HTTP_BIND=192.0.2.11
+INSTANCE_ID=sw1
+```
+
+- The three addresses are the host's own, on the network it shares with the
+  edge, the front proxy and the database.
+- `INSTANCE_ID` names the application and its switch: lower-case letters,
+  digits, `_` and `-`, at most 64. No two hosts share one; a second application
+  with an id in use refuses to start. Do not change it later.
+
+Everything else is the same on every host. **Nothing compares it between
+hosts:**
+
+```ini
+COMPOSE_FILE=docker-compose.yml:compose.linux.yml:compose.cluster.yml
+AICC_IMAGE=rasonyang/ai-native-callcenter:<tag>
+AICC_FS_IMAGE=rasonyang/freeswitch-aicc:<tag>
+DB_HOST=192.0.2.20
+POSTGRES_PASSWORD=<the password of step 1>
+LUA_PASSWORD=<a password>
+ESL_PASSWORD=<a password>
+AICC_SEED=
+SWITCH_DOMAIN=cc.example.com
+SIP_WSS_URL=wss://<the edge>:7443/
+AICC_SECURE_COOKIES=true
+AICC_RECORDING_BACKEND=S3
+AICC_S3_ENDPOINT=<host>:<port>
+AICC_S3_ACCESS_KEY=<key>
+AICC_S3_SECRET_KEY=<secret>
+AICC_S3_BUCKET=aicc-recordings
+AICC_S3_SSL=true
+AICC_PROVIDER=openai
+OPENAI_API_KEY=<key>
+```
+
+- `DB_HOST` is an IP address, because `extra_hosts` takes nothing else. For a
+  database that has only a name, write the name into the DSNs and its address
+  into `extra_hosts`.
+- `SWITCH_DOMAIN` is the domain phones register under. With another one on one
+  host, that switch does not find the phones and its queues ring nobody.
+- `AICC_SEED` is empty: unset, it is `demo`.
+- The provider, `AICC_TIME_ZONE`, `AICC_DEFAULT_COUNTRY_CODE`,
+  `AICC_OUTBOUND_HOURS`, `AICC_CAMPAIGN_FREQUENCY_WINDOW`,
+  `AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` and the trunk
+  ([carrier.md](carrier.md)) are the same too. With different values, two hosts
+  decide differently about the same contact.
+
+**4. Start every host**, in any order or together: `docker compose up -d`. One
+application applies the migrations and the others wait for it. A switch that
+shows `Restarting` cannot log in to its databases yet
+([Quick start](#quick-start), step 4). Create the first administrator on one
+host:
+
+```sh
+docker compose exec aicc aicc useradd -username admin -password '<password>' -role ADMIN
+```
+
+**5. Check every host.** `curl -s http://127.0.0.1:9090/readyz` says
+`switch: up`. There is no `postgres` service here: where this guide uses
+`docker compose exec postgres psql`, run `psql` against the server.
+
+**Moving a single host to this layout:** a campaign that was running before
+`INSTANCE_ID` was set is dialled by nobody. Pause it and resume it once.
+
+### What the front proxy must do
+
+- Send an operation on a call to the application whose switch carries it. The
+  others answer `404 CALL_NOT_FOUND`.
+- Keep a `callId` of `POST /calls` on one application, from the request until
+  the call's record exists. Until then another one would dial it again.
+- Hold one event stream (`GET /events`) per application and distribute the
+  events to its clients. An application answers a `Last-Event-ID` that another
+  one issued with `SYSTEM_RESET`.
+- Merge what each application answers about its own calls only: `GET /calls`,
+  `GET /calls/waiting`, `GET /calls/mine`, and in `GET /agents` whether an
+  agent is on a call (`isOnCall`, `currentCallId`, `availability`).
+- Choose the application for a campaign's start and resume, and send that
+  campaign's other requests to the same one. **The application that serves the
+  start or the last resume dials the campaign.** To move a campaign, pause it
+  and resume it through another application; this works when the first one is
+  gone.
+- After a queue is created, changed or deleted, and when an application comes
+  back, call `POST /queues/reload` on every other application, or on the one
+  that came back. It needs an API key with the scope `queues:reload` and nothing
+  else.
+
+It is also the TLS and cookie proxy of the
+[production checklist](production-checklist.md).
+
+### Limits counted per host
+
+A number's outbound line limit (`maxOutboundChannels`) and the provider's quota
+are counted by each application on its own, so two hosts can use twice what you
+set. Set each host's share.
+
+### Take a host out of service
+
+For maintenance, a restart or a changed setting. This is not a way to
+[upgrade](#upgrading).
+
+1. Pause the host's campaigns and resume them through another application.
+2. Take its switch out of the edge's pool:
+   `freesbc switch delete <ip:port> --apply`. New calls go to the other hosts.
+   Calls that are up go on, but this switch can no longer ring a phone through
+   the edge: a caller still in its queues, or handed over by the bot, reaches
+   no agent. Choose a moment when nobody is waiting.
+3. Wait until its calls have ended, then `docker compose down`.
+4. To bring it back: `docker compose up -d`, wait until `/readyz` says
+   `switch: up`, call `POST /queues/reload` on it, and add the switch to the pool
+   again (`freesbc switch add <ip:port> --apply`).
+
+A phone that registered through this host stays reachable from the others.
+
+### When a host dies
+
+Its calls end. Take its switch out of the edge's pool, because the edge goes on
+trying it, and pause and resume its campaigns through another application.
+
+An agent who was in a queue call on that switch stays `In a queue call` and gets
+no queue calls. Release them by hand on any other host, with the switch's
+command line (`docker compose exec freeswitch fs_cli -P 18021 -p <ESL_PASSWORD>`):
+
+```text
+callcenter_config agent list
+callcenter_config agent set state <agent> Waiting
+callcenter_config tier set state <queue> <agent> Ready
+```
+
+The third command is for each of the agent's queues
+(`callcenter_config tier list`). Starting a switch on this database releases
+them too.
+
 ## Upgrading
 
 An install made by the one-line installer upgrades with `--upgrade`
@@ -979,8 +1193,16 @@ A stack with a carrier ([carrier.md](carrier.md)) keeps it through `--upgrade`:
 the installer leaves `compose.carrier.yml` in `COMPOSE_FILE`, the `PSTN_GATEWAY_*`
 lines of `.env` and the operator's files in `carrier/` as they are.
 
-Migrations run at startup and are forward-only. A single-instance advisory lock
-prevents two from running at once.
+Migrations run at startup and are forward-only. Applications that start together
+take turns, so one of them migrates. Without `AICC_INSTANCE_ID`, a second
+application on the same database refuses to start.
+
+[Several hosts on one database](#several-hosts-on-one-database) are upgraded
+together, for a patch release too: `docker compose down` on every host, which
+ends every live call, then the new tag and `docker compose up -d` on every host.
+An application older than the database's schema refuses to start, but one that is
+still running when another migrates keeps running until its next restart.
+
 [freeswitch/README.md](../freeswitch/README.md) covers installing the switch by
 hand instead of pulling it.
 
