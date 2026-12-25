@@ -128,3 +128,26 @@ func TestOnlyGreetingsAndAcknowledgementSoundsAreDecidedInCode(t *testing.T) {
 		t.Error("a callee who says 好 must reach the model")
 	}
 }
+
+// #1065: a callee who asks for a person to call back about the offer is
+// CONFIRMED, said on the CONFIRMED line of all four prompts, and a deferral
+// stays on the REFUSED line.
+func TestEveryPromptConfirmsARequestToBeCalledBack(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, prompt, confirmed, refused string }{
+		{"en", systemPromptEN, `asks for a person to call them back about the offer ("have a colleague call me back") is CONFIRMED too`, `"I'm driving, call me later"`},
+		{"en, no lead", systemPromptNoLeadEN, `asks for a person to call them back about the offer ("have a colleague call me back") is CONFIRMED too`, `"I'm driving, call me later"`},
+		{"zh", systemPromptZH, `要求让人就这项推介给自己回电话的（"请让同事给我回个电话"），也是 CONFIRMED`, `"我在开车，晚点再说"`},
+		{"zh, no lead", systemPromptNoLeadZH, `要求让人就这项推介给自己回电话的（"请让同事给我回个电话"），也是 CONFIRMED`, `"我在开车，晚点再说"`},
+	} {
+		for verdict, want := range map[string]string{"- CONFIRMED": c.confirmed, "- REFUSED": c.refused} {
+			found := false
+			for l := range strings.Lines(c.prompt) {
+				found = found || strings.HasPrefix(l, verdict) && strings.Contains(l, want)
+			}
+			if !found {
+				t.Errorf("%s: the %s line lacks %q", c.name, verdict, want)
+			}
+		}
+	}
+}
