@@ -588,7 +588,7 @@ func TestAPhaseThatDeclaresALeadRefusesRecordLead(t *testing.T) {
 		dispatchOK(t, r, "classify", `{"value": "maybe"}`)
 		wantLeads(t, actions.leads, LeadRequest{Intent: LeadLow, Notes: "one"}, LeadRequest{Intent: LeadLow, Notes: "two"})
 	})
-	t.Run("a non-campaign call is refused as before", func(t *testing.T) {
+	t.Run("a non-campaign call records no lead, declared or not", func(t *testing.T) {
 		t.Parallel()
 		actions := &fakeActions{}
 		r, _ := declaredLeadRuntime(t, actions, false, declaredLeadFlow, LangEN, nil)
@@ -598,7 +598,7 @@ func TestAPhaseThatDeclaresALeadRefusesRecordLead(t *testing.T) {
 		}
 		output, _ := r.Dispatch(t.Context(), ToolRecordLead, `{"intent": "HIGH"}`)
 		got := decodeOutput(t, output)
-		if got["ok"] != "0" || !strings.Contains(got["error"].(string), "not available in the current phase") {
+		if got["ok"] != "0" || !strings.Contains(got["error"].(string), "this call records no lead") {
 			t.Errorf("output = %s", output)
 		}
 		wantLeads(t, actions.leads)
