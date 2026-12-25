@@ -1585,6 +1585,11 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   `MACHINE` and `NO_EVIDENCE` leave the call with no lead (`NONE`); `NOT_JUDGED` (no usable
   verdict in time) keeps it. `PENDING` is the row while the verdict is awaited.
   `campaign.LeadAfterVerdict` is the one table.
+- **A request for a person to call back about the offer is `CONFIRMED`** (#1065, owner decision
+  of 2026-12-25), so the callback the bot promised is filed. A deferral ("I'm driving, call me
+  later") stays `REFUSED`. What tells them apart is whether the callee asks for a person to call,
+  not whether a later time is named: a callee who is busy and asks for a colleague to call is
+  `CONFIRMED`. The callee's own words decide, never the bot's promise.
 - **Storage: the attempt row is the queue.** `declared_lead_intent` (the flow's intent, copied
   when the judgement becomes owed and never changed after), `lead_verdict`, `lead_verdict_reason`
   and `lead_judge_deadline_at` (migration 00051, a partial index on `PENDING`). `lead_intent`

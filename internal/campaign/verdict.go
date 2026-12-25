@@ -16,12 +16,14 @@ type LeadVerdict string
 const (
 	// VerdictPending: the judgement is owed and its deadline has not passed.
 	VerdictPending LeadVerdict = "PENDING"
-	// VerdictConfirmed: a callee line states acceptance in plain words.
+	// VerdictConfirmed: a callee line states acceptance in plain words, or asks
+	// for a person to call back about the offer.
 	VerdictConfirmed LeadVerdict = "CONFIRMED"
 	// VerdictUndecided: a live person talked about the offer and neither
 	// accepted nor refused it, or accepted in words that have to be inferred.
 	VerdictUndecided LeadVerdict = "UNDECIDED"
-	// VerdictRefused: the callee declined, deferred, or took an acceptance back.
+	// VerdictRefused: the callee declined, deferred without asking for a person
+	// to call back, or took an acceptance back.
 	VerdictRefused LeadVerdict = "REFUSED"
 	// VerdictMachine: a voicemail prompt, call assistant (also one that plays
 	// the customer), IVR or carrier announcement answered.
