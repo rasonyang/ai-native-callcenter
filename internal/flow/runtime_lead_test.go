@@ -131,3 +131,66 @@ func TestRecordLeadNotesAreCappedByRunes(t *testing.T) {
 		}
 	}
 }
+
+// #1040: on a call that records no lead, record_lead's refusal says so and
+// takes back a promise already made. It carries no hint, because the phase's
+// instruction asks for the tool and the promise again, and like any refusal it
+// moves nothing and counts nothing.
+func TestRecordLeadOnACallThatRecordsNoLeadIsRefusedWithoutAPromise(t *testing.T) {
+	t.Parallel()
+	for lang, want := range map[string][]string{
+		LangEN: {"this call records no lead", "nothing was stored", "Do not call record_lead again",
+			"anyone will call back or follow up", "their wish was noted", "will not be called again",
+			"correct it now in one short sentence", "say only that it cannot be arranged on this call",
+			"hangup still works"},
+		LangZH: {"这通电话不记录意向", "没有保存", "不要再调用 record_lead", "会有人回电或跟进", "已经记下对方的意愿",
+			"以后不会再来电", "用一句短话更正", "只说这通电话里安排不了", "hangup 仍然可以使用"},
+	} {
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, false, leadFlow, lang, nil)
+		r.OnNoInput() // one silence so far
+		node := r.Engine().NodeID()
+		output, moved := r.Dispatch(t.Context(), ToolRecordLead, `{"intent":"HIGH","notes":"call me back"}`)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || got["hint"] != nil {
+			t.Errorf("%s: %s, want ok 0 and no hint", lang, output)
+		}
+		for _, phrase := range want {
+			if !strings.Contains(asString(got["error"]), phrase) {
+				t.Errorf("%s: %s lacks %q", lang, output, phrase)
+			}
+		}
+		if moved != "" || r.Engine().NodeID() != node {
+			t.Errorf("%s: the refusal moved the call to %q", lang, r.Engine().NodeID())
+		}
+		slots := r.Engine().Slots()
+		if turns, ok := slots["turns"]; ok && turns != 0 {
+			t.Errorf("%s: the refusal counted as a turn: %v", lang, turns)
+		}
+		if count := slots["noInput.count"]; count != 1 {
+			t.Errorf("%s: noInput.count = %v after the refusal, want the silence still counted", lang, count)
+		}
+		wantLeads(t, actions.leads)
+		dispatchOK(t, r, ToolHangup, `{"reason":"CALLER_GOODBYE"}`)
+	}
+}
+
+// Control: any other tool outside its phase, and record_lead withdrawn from a
+// campaign call, keep the general refusal and its hint.
+func TestOtherRefusedToolsKeepTheGeneralRefusal(t *testing.T) {
+	t.Parallel()
+	single, _ := declaredLeadRuntime(t, &fakeActions{}, false, leadFlow, LangEN, nil)
+	denied, _ := declaredLeadRuntime(t, &fakeActions{}, true, leadFlow, LangEN, nil)
+	denied.Deny(ToolRecordLead)
+	for _, c := range []struct {
+		runtime *Runtime
+		tool    string
+	}{{single, ToolTakeMessage}, {denied, ToolRecordLead}} {
+		output, _ := c.runtime.Dispatch(t.Context(), c.tool, `{}`)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || got["error"] != "the tool "+c.tool+" is not available in the current phase" ||
+			!strings.Contains(asString(got["hint"]), "Talk.") {
+			t.Errorf("%s: %s, want the general refusal with the phase's instruction", c.tool, output)
+		}
+	}
+}

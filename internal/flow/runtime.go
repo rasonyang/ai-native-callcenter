@@ -107,8 +107,8 @@ func (r *Runtime) Deny(names ...string) {
 // OfferRecordLead makes this a campaign call. It adds record_lead to the
 // call's tools: the tool is bound to no phase, so Tools offers it and Dispatch
 // runs it whatever the phase's allowlist says, and a call that never asked for
-// it has no such tool (it is refused like a tool outside its phase and Tools
-// omits it).
+// it has no such tool (Tools omits it and Dispatch refuses it with
+// refuseNoLeadCall).
 //
 // It also makes the leads phases declare (Node.Lead) count: from here on,
 // entering a phase that declares one records it, and the phase the call is in
@@ -359,6 +359,9 @@ func (r *Runtime) EndToolBatch() { r.engine.EndToolBatch() }
 func (r *Runtime) Dispatch(ctx context.Context, name, arguments string) (output string, newNode string) {
 	args := parseArguments(arguments)
 
+	if name == ToolRecordLead && !r.isLeadOffered {
+		return r.refuseNoLeadCall(), ""
+	}
 	// A tool used outside its phase is answered, not failed. The model gets
 	// ok=0 and the current phase's instruction, which reads as being told it
 	// is getting ahead of itself — and it carries on talking to the caller
@@ -970,6 +973,35 @@ func (r *Runtime) recordLead(ctx context.Context, args map[string]any) string {
 		r.lastLead, r.lastLeadBy = intent, ToolRecordLead
 	}
 	return result.asToolOutput()
+}
+
+// refuseNoLeadCall is the answer to record_lead on a call that records no lead
+// (#1040). A flow written for campaigns names the tool in its instructions, so
+// the model calls it on a single call too, and used to go on as if the
+// follow-up had been arranged. The promise can come before the call, so the
+// refusal has the model take it back. It names no other way to reach a person:
+// the flow may have none, and that would be one more false promise.
+//
+// A refusal as a conversation, ok=0, carrying no hint, as in
+// RefuseAsOfferNeverHeard: the phase's instruction asks for record_lead again
+// and for the promise.
+func (r *Runtime) refuseNoLeadCall() string {
+	r.log.Info("lead refused: this call records none",
+		"tool", ToolRecordLead, "node", r.engine.NodeID())
+	reason := "this call records no lead: record_lead was not carried out, and nothing was stored or passed on. " +
+		"Do not call record_lead again on this call. Whatever your instructions say, do not tell the caller that " +
+		"anyone will call back or follow up, that their wish was noted, or that they will not be called again. " +
+		"If you have already said any of this, correct it now in one short sentence. If they want a call back, now or " +
+		"later in the call, say only that it cannot be arranged on this call, in place of what your instructions " +
+		"have you say, and do not hint at any later contact. Everything else goes on as before, and hangup still works"
+	if r.engine.Lang() == LangZH {
+		reason = "这通电话不记录意向，没有执行 record_lead，也没有保存或转达任何内容。这通电话不要再调用 record_lead。" +
+			"不管你的指示怎么写，都不要对来电者说会有人回电或跟进、说已经记下对方的意愿，或者说以后不会再来电。" +
+			"如果刚才已经这样说了，现在用一句短话更正。不论现在还是之后，对方希望回电时，只说这通电话里安排不了，" +
+			"用这句代替指示里让你说的话，也不要暗示以后会有人联系。" +
+			"其他照常进行，hangup 仍然可以使用"
+	}
+	return Failed(reason, "").asToolOutput()
 }
 
 // recordDeclaredLead records the lead the phase the call has just entered

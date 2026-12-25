@@ -222,6 +222,32 @@
       "expect": {"path": ["talk", "finish"], "ending": "hangup", "lead": {"intent": "DO_NOT_CALL"}}
     },
     {
+      "name": "not a campaign call: record_lead is refused with no lead stored, and the call still ends",
+      "description": "A single call through this flow records no lead (#1040). The refusal says so and carries no hint; the phase stays, and hangup still works.",
+      "lang": "en",
+      "caller": "18688886666",
+      "steps": [
+        {"say": "Have someone call me back."},
+        {"call": "record_lead", "args": {"intent": "HIGH", "notes": "wants a call back"}, "expect": {"isRefused": true, "phase": "talk",
+          "result": {"ok": "0", "error": "this call records no lead: record_lead was not carried out, and nothing was stored or passed on. Do not call record_lead again on this call. Whatever your instructions say, do not tell the caller that anyone will call back or follow up, that their wish was noted, or that they will not be called again. If you have already said any of this, correct it now in one short sentence. If they want a call back, now or later in the call, say only that it cannot be arranged on this call, in place of what your instructions have you say, and do not hint at any later contact. Everything else goes on as before, and hangup still works"}}},
+        {"say": "Okay, nothing else, bye."},
+        {"call": "hangup", "args": {"reason": "CALLER_GOODBYE"}, "expect": {"phase": "finish"}}
+      ],
+      "expect": {"path": ["talk", "finish"], "ending": "hangup", "toolsRun": ["hangup"]}
+    },
+    {
+      "name": "不是外呼活动的通话:record_lead 被拒绝,不保存意向,通话仍能正常结束",
+      "lang": "zh",
+      "caller": "18688886666",
+      "steps": [
+        {"say": "以后别再给我打电话了。"},
+        {"call": "record_lead", "args": {"intent": "DO_NOT_CALL", "notes": "要求不再来电"}, "expect": {"isRefused": true, "phase": "talk",
+          "result": {"ok": "0", "error": "这通电话不记录意向，没有执行 record_lead，也没有保存或转达任何内容。这通电话不要再调用 record_lead。不管你的指示怎么写，都不要对来电者说会有人回电或跟进、说已经记下对方的意愿，或者说以后不会再来电。如果刚才已经这样说了，现在用一句短话更正。不论现在还是之后，对方希望回电时，只说这通电话里安排不了，用这句代替指示里让你说的话，也不要暗示以后会有人联系。其他照常进行，hangup 仍然可以使用"}}},
+        {"call": "hangup", "args": {"reason": "FLOW_INSTRUCTED"}, "expect": {"phase": "finish"}}
+      ],
+      "expect": {"path": ["talk", "finish"], "ending": "hangup", "toolsRun": ["hangup"]}
+    },
+    {
       "name": "a customer who asks for a person gets no transfer and no message",
       "description": "transfer_to_agent and take_message are withdrawn on a campaign call: the bot declines, files the follow-up as a HIGH lead, and hangs up.",
       "lang": "en",
