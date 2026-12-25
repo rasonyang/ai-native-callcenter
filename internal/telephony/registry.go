@@ -586,13 +586,14 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		}
 	case KindChannelBridge:
 		// A bridge tells us who is talking to whom; it is not a state change.
-		// It is, though, the only moment that says a conversation actually
-		// started — answering does not, since a phone can answer with nobody
-		// in front of it and a leg whose codec cannot meet the caller's
-		// answers with no media at all.
+		// It is, though, what says a conversation actually started — answering
+		// alone does not, since a phone can answer with nobody in front of it
+		// and a leg whose codec cannot meet the caller's answers with no media
+		// at all.
 		//
-		// Not a bridge on early media: both legs keep the state they had, and
-		// the stretch waits for the far end's answer.
+		// A bridge on early media does not either: both legs keep the state
+		// they had, and the stretch waits for the far end's answer, which is
+		// then the start (KindChannelAnswer above).
 		awaited := ""
 		if ev.IsEarlyMedia {
 			awaited = ev.OtherChannelID

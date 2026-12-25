@@ -207,25 +207,49 @@ func (k *placedCall) end(sec int, first, cause, otherCause string) {
 	k.hangup(sec, other, otherCause)
 }
 
+// dump is what the switch says of a leg at sec.
+func (k *placedCall) dump(sec int, id string) string {
+	k.t.Helper()
+	state := "early"
+	if _, ok := k.answered[id]; ok {
+		state = "answered"
+	}
+	bridged, isBridged := k.bridgedAt[id]
+	return jsonOf(k.t, merged(k.facts(id), map[string]string{
+		"Unique-ID": id, "Call-Direction": k.direction(id), "Answer-State": state,
+		"Caller-Channel-Bridged-Time": micros(bridged, isBridged),
+		"Other-Leg-Unique-ID":         k.peer[id],
+		// The copy the switch took at the bridge.
+		"Other-Leg-Channel-Answered-Time": "0",
+		"Event-Date-Timestamp":            micros(sec, true),
+	}))
+}
+
+// checkLegs is the check a read of the agent's calls starts, with the link up
+// and both legs on the switch. meanwhile happens once the far leg has been read.
+func (k *placedCall) checkLegs(sec int, meanwhile func()) {
+	k.t.Helper()
+	trunk := k.dump(sec, k.trunk)
+	k.cmd.replyFor = func(cmd string) (string, error) {
+		if cmd != "uuid_dump "+k.trunk+" json" {
+			return "true", nil
+		}
+		if meanwhile != nil {
+			meanwhile()
+		}
+		return trunk, nil
+	}
+	k.c.checkLegs(k.t.Context(), testAgentID)
+	k.note(sec)
+}
+
 // adopt lets the process read the switch's channels, as on a connect.
 func (k *placedCall) adopt(sec int, ids ...string) {
 	k.t.Helper()
 	var rows []string
 	dumps := map[string]string{}
 	for _, id := range ids {
-		state := "early"
-		if _, ok := k.answered[id]; ok {
-			state = "answered"
-		}
-		bridged, isBridged := k.bridgedAt[id]
-		dumps[id] = jsonOf(k.t, merged(k.facts(id), map[string]string{
-			"Unique-ID": id, "Call-Direction": k.direction(id), "Answer-State": state,
-			"Caller-Channel-Bridged-Time": micros(bridged, isBridged),
-			"Other-Leg-Unique-ID":         k.peer[id],
-			// The copy the switch took at the bridge.
-			"Other-Leg-Channel-Answered-Time": "0",
-			"Event-Date-Timestamp":            micros(sec, true),
-		}))
+		dumps[id] = k.dump(sec, id)
 		rows = append(rows, `{"uuid":"`+id+`","callstate":"ACTIVE"}`)
 	}
 	k.cmd.replyFor = func(cmd string) (string, error) {
@@ -562,6 +586,15 @@ func TestALostAnswerIsFound(t *testing.T) {
 			k.adopt(25, k.phone, k.trunk)
 			k.end(30, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING")
 		}, "0 phone DIALING, 25 phone ESTABLISHED, 25 trunk ESTABLISHED" + released},
+		// The link stayed up, and only the event was dropped.
+		{"on a check of the agent's legs", func(k *placedCall) {
+			k.checkLegs(25, nil)
+			if got := k.states(); got != "phone TALKING, trunk TALKING" {
+				k.t.Errorf("after the check the legs are %s", got)
+			}
+			k.checkLegs(26, nil)
+			k.end(30, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING")
+		}, "0 phone DIALING, 25 phone ESTABLISHED, 25 trunk ESTABLISHED" + released},
 		// The conversation is over by then, and no event says it is up.
 		{"on the hangup", func(k *placedCall) {
 			k.end(30, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING")
@@ -588,6 +621,75 @@ func TestALostAnswerIsFound(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The far leg's creation was lost as well, so its answer has no call to go to.
+// The check puts the leg on the call, with a call id on it or without.
+func TestAFarLegNeverHeardOfIsFoundOnceItHasAnswered(t *testing.T) {
+	t.Parallel()
+	ringing := func(t *testing.T, isHandDialed bool) *placedCall {
+		k := newPlacedCall(t, isHandDialed)
+		k.create(0, k.phone, nil)
+		if !isHandDialed {
+			k.answer(1, k.phone)
+		}
+		k.created[k.trunk] = 1
+		k.ring(4)
+		return k
+	}
+	for _, tc := range []struct {
+		name  string
+		hasID bool
+	}{{"with the call's id", true}, {"with no call id", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+				k := ringing(t, isHandDialed)
+				if !tc.hasID {
+					delete(k.vars[k.trunk], "variable_aicc_call_id")
+				}
+				k.checkLegs(10, nil)
+				if got := k.states(); got != "phone DIALING" {
+					t.Errorf("before the answer the legs are %s", got)
+				}
+				k.pickUp(20)
+				k.checkLegs(25, nil)
+				if got := k.states(); got != "phone TALKING, trunk TALKING" {
+					t.Errorf("after the check the legs are %s", got)
+				}
+				k.end(30, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING")
+				if cdr, _ := k.result(); cdr != "ANSWERED answered 20 ring 16 talk 10 bill 10 NORMAL_CLEARING [TRUNK 10]" {
+					t.Errorf("CDR %s", cdr)
+				}
+			})
+		})
+	}
+
+	// What the check read is old by the time it acts on it.
+	t.Run("the call ends as the leg is read", func(t *testing.T) {
+		t.Parallel()
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := ringing(t, isHandDialed)
+			k.pickUp(20)
+			k.checkLegs(25, func() { k.end(25, k.trunk, "NORMAL_CLEARING", "NORMAL_CLEARING") })
+			waitFor(t, func() bool { return len(k.finished.all()) == 1 })
+			if n := k.registry.Count(); n != 0 {
+				t.Errorf("%d calls are live after the only one ended", n)
+			}
+		})
+	})
+	t.Run("the bridge was over before the answer", func(t *testing.T) {
+		t.Parallel()
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := ringing(t, isHandDialed)
+			k.unbridge(10, k.phone, k.trunk)
+			k.answered[k.trunk] = 20
+			k.checkLegs(25, nil)
+			if got := k.states(); got != "phone DIALING" {
+				t.Errorf("the legs are %s", got)
+			}
+		})
+	})
 }
 
 // A reconnect during early media adopts what it did not hear of and takes

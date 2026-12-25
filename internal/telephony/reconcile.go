@@ -655,33 +655,81 @@ const lateHangupWait = 2 * time.Second
 // CheckLegs asks the switch, in the background, about every active leg of the
 // agent's live calls, and ends those it no longer has. A hangup event dropped
 // while the link stayed up is otherwise repaired only by the next connect
-// (closeVanished), and until then the agent is on a call that is over.
+// (closeVanished), and until then the agent is on a call that is over. The same
+// goes for the answer a call bridged on early media waits for: until it is
+// known, the agent is dialling somebody they are talking to.
 //
-// Only a switch that says it has no such channel is believed: a command that is
-// not answered, or a link that is down, changes nothing.
+// Only what the switch says is believed: a command that is not answered, or a
+// link that is down, changes nothing.
 func (c *Coordinator) CheckLegs(ctx context.Context, agentID uuid.UUID) {
-	ctx = context.WithoutCancel(ctx)
-	go func() {
-		var gone []string
-		for _, snap := range c.CallsForAgent(agentID) {
-			for _, p := range snap.Parties {
-				if !p.IsActive() {
-					continue
-				}
-				if isUp, err := c.adapter.ChannelExists(p.ChannelID); err == nil && !isUp {
-					gone = append(gone, p.ChannelID)
+	go c.checkLegs(context.WithoutCancel(ctx), agentID)
+}
+
+func (c *Coordinator) checkLegs(ctx context.Context, agentID uuid.UUID) {
+	var gone []string
+	for _, snap := range c.CallsForAgent(agentID) {
+		for _, p := range snap.Parties {
+			if !p.IsActive() {
+				continue
+			}
+			if isUp, err := c.adapter.ChannelExists(p.ChannelID); err == nil && !isUp {
+				gone = append(gone, p.ChannelID)
+			}
+		}
+		for far, near := range c.awaitedLegs(snap.CallID) {
+			if d, err := c.adapter.dumpHeaders(far); err == nil && d.isAnswered() {
+				c.answerAwaited(ctx, snap.CallID, near, d)
+			}
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	c.afterFunc(lateHangupWait, func() {
+		for _, channelID := range gone {
+			c.endIfStillActive(ctx, channelID)
+		}
+	})
+}
+
+// awaitedLegs are the legs whose answer a bridge of the call waits for, each
+// with the leg it is bridged to.
+func (c *Coordinator) awaitedLegs(callID uuid.UUID) map[string]string {
+	near := map[string]string{}
+	_ = c.registry.Do(callID, func(call *Call) {
+		for _, p := range call.Parties {
+			for _, b := range p.Bridges {
+				if b.AwaitedChannelID != "" && b.AwaitedChannelID != p.ChannelID && b.EndedAt.IsZero() {
+					near[b.AwaitedChannelID] = p.ChannelID
 				}
 			}
 		}
-		if len(gone) == 0 {
-			return
+	})
+	return near
+}
+
+// answerAwaited replays the answer of a leg the call still waits for. A leg the
+// registry does not hold, its creation having been lost as well, is put on the
+// call first and bridged after. Looking and replaying are one step against every
+// other event, so a call that has ended meanwhile does not come back.
+func (c *Coordinator) answerAwaited(ctx context.Context, callID uuid.UUID, near string, far dumped) {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	id := far.get("Unique-ID")
+	if c.awaitedLegs(callID)[id] != near {
+		return
+	}
+	events := []*esl.Event{far.event("CHANNEL_ANSWER", far.answeredAt(), nil)}
+	if !c.registry.Owns(id) {
+		events = []*esl.Event{far.event("CHANNEL_CREATE", far.createdAt(), nil), events[0],
+			dumped{headers: map[string]string{"Unique-ID": near, "Other-Leg-Unique-ID": id}}.
+				event("CHANNEL_BRIDGE", far.answeredAt(), nil)}
+	}
+	for _, raw := range events {
+		if ev, ok := Normalize(raw); ok {
+			c.handle(ctx, ev)
 		}
-		c.afterFunc(lateHangupWait, func() {
-			for _, channelID := range gone {
-				c.endIfStillActive(ctx, channelID)
-			}
-		})
-	}()
+	}
 }
 
 // endIfStillActive ends a leg the switch no longer has through the ordinary
