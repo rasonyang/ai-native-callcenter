@@ -43,6 +43,10 @@ type fakeDoubao struct {
 	handshakeHeader http.Header
 
 	closeOnce sync.Once
+
+	// handler is the server's goroutine for the connection. Closing the server does
+	// not wait for it, because a WebSocket is a hijacked connection.
+	handler sync.WaitGroup
 }
 
 // newFakeDoubao starts an endpoint. reply is called for each client frame on
@@ -54,6 +58,8 @@ func newFakeDoubao(t *testing.T, reply func(f *fakeDoubao, message map[string]an
 	upgrader := websocket.Upgrader{}
 
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		f.handler.Add(1)
+		defer f.handler.Done()
 		f.recordHandshake(req.Header)
 		// The session's identity rides the upgrade response on this protocol.
 		header := http.Header{}
@@ -85,7 +91,10 @@ func newFakeDoubao(t *testing.T, reply func(f *fakeDoubao, message map[string]an
 		}
 	}))
 	t.Cleanup(func() {
+		// The server first: it waits for a request that is not a WebSocket yet.
 		f.closeOnce.Do(func() { f.server.Close() })
+		f.hangUp()
+		f.handler.Wait()
 	})
 	return f
 }

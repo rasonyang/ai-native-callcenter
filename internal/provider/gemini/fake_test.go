@@ -50,6 +50,10 @@ type fakeLive struct {
 	gate chan struct{}
 
 	closeOnce sync.Once
+
+	// handler is the server's goroutine for the connection. Closing the server does
+	// not wait for it, because a WebSocket is a hijacked connection.
+	handler sync.WaitGroup
 }
 
 // newFakeLive starts an endpoint. reply is called for each client frame on the
@@ -59,6 +63,8 @@ func newFakeLive(t *testing.T, reply func(f *fakeLive, frame map[string]json.Raw
 	f := &fakeLive{t: t, arrived: make(chan struct{}, 1024)}
 	upgrader := websocket.Upgrader{}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		f.handler.Add(1)
+		defer f.handler.Done()
 		f.mu.Lock()
 		f.header = req.Header.Clone()
 		f.mu.Unlock()
@@ -95,7 +101,12 @@ func newFakeLive(t *testing.T, reply func(f *fakeLive, frame map[string]json.Raw
 			}
 		}
 	}))
-	t.Cleanup(func() { f.closeOnce.Do(func() { f.server.Close() }) })
+	t.Cleanup(func() {
+		// The server first: it waits for a request that is not a WebSocket yet.
+		f.closeOnce.Do(func() { f.server.Close() })
+		f.hangUp()
+		f.handler.Wait()
+	})
 	return f
 }
 

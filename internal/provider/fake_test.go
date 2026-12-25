@@ -37,6 +37,10 @@ type fakeProvider struct {
 
 	connected chan struct{}
 	closeOnce sync.Once
+
+	// handler is the server's goroutine for the connection. Closing the server does
+	// not wait for it, because a WebSocket is a hijacked connection.
+	handler sync.WaitGroup
 }
 
 // newFakeProvider starts an endpoint. reply is called for each client message
@@ -48,6 +52,8 @@ func newFakeProvider(t *testing.T, reply func(f *fakeProvider, message map[strin
 	upgrader := websocket.Upgrader{}
 
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		f.handler.Add(1)
+		defer f.handler.Done()
 		f.recordHandshake(req.Header)
 		conn, err := upgrader.Upgrade(w, req, nil)
 		if err != nil {
@@ -78,7 +84,10 @@ func newFakeProvider(t *testing.T, reply func(f *fakeProvider, message map[strin
 		}
 	}))
 	t.Cleanup(func() {
+		// The server first: it waits for a request that is not a WebSocket yet.
 		f.closeOnce.Do(func() { f.server.Close() })
+		f.hangUp()
+		f.handler.Wait()
 	})
 	return f
 }
