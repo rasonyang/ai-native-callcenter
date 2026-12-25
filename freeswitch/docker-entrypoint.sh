@@ -169,19 +169,29 @@ set_var aicc_cc_dsn  "$AICC_CC_DSN";  note AICC_CC_DSN
 #
 # pg-login (see the Dockerfile) prints nothing, and this script names variables
 # only: libpq's own message can quote a piece of the password.
-# PGCONNECT_TIMEOUT is per host, so that a DSN with several gets past a dead
-# one; timeout bounds what that leaves open, such as a name server that does not
-# answer.
+#
+# A DSN the switch can use must not be refused here. So the login is made as the
+# user the switch runs as, whose name is libpq's default user, and by setpriv
+# rather than gosu, which would change HOME, where libpq looks for .pgpass.
+# PGCONNECT_TIMEOUT is per host, and gets a DSN with several past a dead one; a
+# connect_timeout in the DSN overrides it. The outer timeout is only for what
+# has no bound of its own, connect_timeout=0 or a name server that does not
+# answer, and is long because several hosts may each take their time.
 #
 # The logins run in the background because bash, as the container's first
 # process, acts on docker stop's SIGTERM during `wait` but not while a command
 # runs in the foreground.
 trap 'exit 143' TERM
+as_switch=()
+[ "$(id -u)" != 0 ] || as_switch=(setpriv --reuid freeswitch --regid freeswitch --init-groups)
 dsn_vars=()
 logins=()
 for v in AICC_LUA_DSN AICC_CC_DSN FS_CORE_DB_DSN FS_CALLCENTER_DSN FS_SOFIA_INTERNAL_DSN; do
   case "${!v:-}" in
-    pgsql://*) PGCONNECT_TIMEOUT=5 timeout 15 pg-login "$v" & dsn_vars+=("$v"); logins+=($!) ;;
+    pgsql://*)
+      PGCONNECT_TIMEOUT=5 timeout 120 "${as_switch[@]}" pg-login "$v" &
+      dsn_vars+=("$v"); logins+=($!)
+      ;;
   esac
 done
 no_login=()
