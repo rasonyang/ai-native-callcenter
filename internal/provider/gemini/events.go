@@ -789,7 +789,6 @@ func (s *Session) endTurn(isInterrupt bool, how endKind) {
 			s.oddByte, s.hasOddByte = 0, false
 		}
 	}
-	isOwed := s.isAnswerOwed.Load()
 	s.mu.Unlock()
 
 	// Whatever ended, the opening is over by now; the tools go ahead of the
@@ -797,9 +796,12 @@ func (s *Session) endTurn(isInterrupt bool, how endKind) {
 	s.releaseContext("a turn ended")
 
 	s.dog.Signal(provider.WatchResponseEnded)
-	if isOwed {
-		// A turn this client asked for is still owed after this one ended (a cue
-		// that replaced it): the watch goes on.
+	if s.isAnswerOwed.Load() {
+		// An answer is still owed after this turn ended (to a cue that replaced it,
+		// to a line said while it was ending): the watch goes on. Read after the
+		// signal above, never before: whoever asks marks the answer owed and then
+		// signals, so an ask that signal switched off is seen here, and a later one
+		// arms the watch itself.
 		s.dog.Signal(provider.WatchResponseStarted)
 	}
 	if !wasOpen {
