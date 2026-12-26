@@ -18,8 +18,8 @@ SELECT count(*) FROM users
 WHERE role = 'ADMIN' AND status = 'ACTIVE' AND id <> $1
 `
 
-// Guards the last way in. The count and the change are separate statements, so
-// two administrators demoting each other at the same moment are not stopped.
+// Guards the last way in. Read after LockAdminRemoval, in a statement of its
+// own: it then sees what the change that held the lock before has committed.
 func (q *Queries) CountOtherActiveAdmins(ctx context.Context, id uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countOtherActiveAdmins, id)
 	var count int64
@@ -257,19 +257,37 @@ func (q *Queries) ListUsers(ctx context.Context) ([]User, error) {
 	return items, nil
 }
 
-const lockUserForProvisioning = `-- name: LockUserForProvisioning :one
+const lockAdminRemoval = `-- name: LockAdminRemoval :exec
 
-SELECT role FROM users WHERE id = $1 FOR UPDATE
+SELECT pg_advisory_xact_lock($1::bigint)
 `
 
-// The account a phone is being provisioned for, locked for the transaction:
+// Serialises the changes that take an active administrator away. Without it two
+// administrators who suspend each other each count the other one, and both
+// succeed. Transaction-scoped, so commit or rollback releases it.
+func (q *Queries) LockAdminRemoval(ctx context.Context, lockKey int64) error {
+	_, err := q.db.Exec(ctx, lockAdminRemoval, lockKey)
+	return err
+}
+
+const lockUser = `-- name: LockUser :one
+
+SELECT role, status FROM users WHERE id = $1 FOR UPDATE
+`
+
+type LockUserRow struct {
+	Role   string `json:"role"`
+	Status string `json:"status"`
+}
+
+// An account about to be edited or given a phone, locked for the transaction:
 // two edits of one account at once give it one phone, not two, and its role
-// is read as it stands rather than as it stood a moment ago.
-func (q *Queries) LockUserForProvisioning(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, lockUserForProvisioning, id)
-	var role string
-	err := row.Scan(&role)
-	return role, err
+// and status are read as they stand rather than as they stood a moment ago.
+func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (LockUserRow, error) {
+	row := q.db.QueryRow(ctx, lockUser, id)
+	var i LockUserRow
+	err := row.Scan(&i.Role, &i.Status)
+	return i, err
 }
 
 const touchUserLogin = `-- name: TouchUserLogin :exec

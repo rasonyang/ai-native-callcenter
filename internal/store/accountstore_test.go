@@ -5,10 +5,16 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
 )
 
 // Provisioning against a real server. The whole design is one transaction, and
@@ -222,6 +228,274 @@ func TestTheLastAdministratorCannotBeDemotedOrSuspended(t *testing.T) {
 		Username: "boss", DisplayName: "Boss", Role: "AGENT", Status: "ACTIVE",
 	}); err != nil {
 		t.Errorf("demotion refused with a second administrator present: %v", err)
+	}
+}
+
+// userRows is every account as stored, to compare before and after a refusal.
+func userRows(t *testing.T, acc *AccountStore) string {
+	t.Helper()
+	var rows string
+	if err := acc.pool.QueryRow(context.Background(),
+		`SELECT jsonb_agg(u ORDER BY u.username)::text FROM users u`).Scan(&rows); err != nil {
+		t.Fatalf("read the accounts: %v", err)
+	}
+	return rows
+}
+
+// activeAdmins is the username of every active administrator.
+func activeAdmins(t *testing.T, acc *AccountStore) []string {
+	t.Helper()
+	var names []string
+	if err := acc.pool.QueryRow(context.Background(), `
+		SELECT coalesce(array_agg(username::text ORDER BY username), '{}') FROM users
+		WHERE role = 'ADMIN' AND status = 'ACTIVE'`).Scan(&names); err != nil {
+		t.Fatalf("read the active administrators: %v", err)
+	}
+	return names
+}
+
+// waitForBlocked returns once a session waits for a lock tx holds.
+func waitForBlocked(t *testing.T, acc *AccountStore, tx pgx.Tx) {
+	t.Helper()
+	pid := tx.Conn().PgConn().PID()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		var isBlocked bool
+		if err := acc.pool.QueryRow(context.Background(), `
+			SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid)))`,
+			pid).Scan(&isBlocked); err != nil {
+			t.Fatalf("read the waiting sessions: %v", err)
+		}
+		if isBlocked {
+			return
+		}
+	}
+	t.Fatal("no change waited for the transaction that is held open")
+}
+
+// Changes that start together (#1101): each of them alone is allowed, and all
+// of them would leave nobody who can administer the product.
+func TestAdministratorsChangedAtOnceLeaveOne(t *testing.T) {
+	const rounds = 200
+	type change struct{ username, role, status string }
+	for _, tc := range []struct {
+		name    string
+		admins  []string
+		changes []change
+		refused int
+	}{
+		{"both suspended", []string{"ada", "ben"},
+			[]change{{"ada", "ADMIN", "SUSPENDED"}, {"ben", "ADMIN", "SUSPENDED"}}, 1},
+		{"both demoted", []string{"ada", "ben"},
+			[]change{{"ada", "AGENT", "ACTIVE"}, {"ben", "AGENT", "ACTIVE"}}, 1},
+		{"one suspended, one demoted", []string{"ada", "ben"},
+			[]change{{"ada", "ADMIN", "SUSPENDED"}, {"ben", "SUPERVISOR", "ACTIVE"}}, 1},
+		{"three administrators", []string{"ada", "ben", "cyd"},
+			[]change{{"ada", "ADMIN", "SUSPENDED"}, {"ben", "AGENT", "ACTIVE"}, {"cyd", "ADMIN", "SUSPENDED"}}, 1},
+		{"the same one twice, another present", []string{"ada", "ben"},
+			[]change{{"ada", "ADMIN", "SUSPENDED"}, {"ada", "AGENT", "ACTIVE"}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			acc := accountStore(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			ids := map[string]uuid.UUID{}
+			for _, name := range tc.admins {
+				a, err := acc.Provision(ctx, newAccount(name, "ADMIN"))
+				if err != nil {
+					t.Fatalf("provision %s: %v", name, err)
+				}
+				ids[name] = a.UserID
+			}
+
+			for round := range rounds {
+				if _, err := acc.pool.Exec(ctx, `UPDATE users SET role = 'ADMIN', status = 'ACTIVE'`); err != nil {
+					t.Fatalf("round %d: reset: %v", round, err)
+				}
+				errs := make([]error, len(tc.changes))
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for i, c := range tc.changes {
+					wg.Go(func() {
+						<-start
+						_, errs[i] = acc.Update(ctx, ids[c.username], Changes{
+							Username: c.username, DisplayName: c.username, Role: c.role, Status: c.status,
+						})
+					})
+				}
+				close(start)
+				wg.Wait()
+
+				left := activeAdmins(t, acc)
+				if len(left) != 1 {
+					t.Fatalf("round %d: active administrators %v, want exactly one; answers %v", round, left, errs)
+				}
+				refused := 0
+				for i, err := range errs {
+					switch {
+					case errors.Is(err, ErrLastAdmin):
+						refused++
+						if tc.changes[i].username != left[0] {
+							t.Errorf("round %d: %s was refused and %s stayed", round, tc.changes[i].username, left[0])
+						}
+					case err != nil:
+						t.Fatalf("round %d: %s: %v", round, tc.changes[i].username, err)
+					}
+				}
+				if refused != tc.refused {
+					t.Fatalf("round %d: %d refused, want %d; answers %v", round, refused, tc.refused, errs)
+				}
+			}
+		})
+	}
+}
+
+// The account is judged by what it is when it is written (#1101). An agent's
+// account is saved, still as AGENT, while another transaction has promoted
+// that agent and suspended the only other administrator: the save would take
+// the last one away, and nothing it read before the wait says so.
+func TestAnAgentPromotedWhileTheirAccountIsSavedStaysTheLastAdministrator(t *testing.T) {
+	acc := accountStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	boss, err := acc.Provision(ctx, newAccount("boss", "ADMIN"))
+	if err != nil {
+		t.Fatalf("provision the administrator: %v", err)
+	}
+	wei, err := acc.Provision(ctx, newAccount("wei", "AGENT"))
+	if err != nil {
+		t.Fatalf("provision the agent: %v", err)
+	}
+
+	tx, err := acc.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, p := range []queries.UpdateUserParams{
+		{ID: wei.UserID, Username: "wei", DisplayName: "wei", Role: "ADMIN", Status: "ACTIVE"},
+		{ID: boss.UserID, Username: "boss", DisplayName: "boss", Role: "ADMIN", Status: "SUSPENDED"},
+	} {
+		if _, err := acc.q.WithTx(tx).UpdateUser(ctx, p); err != nil {
+			t.Fatalf("change %s: %v", p.Username, err)
+		}
+	}
+
+	saved := make(chan error, 1)
+	go func() {
+		_, err := acc.Update(ctx, wei.UserID, Changes{
+			Username: "wei", DisplayName: "Wei", Role: "AGENT", Status: "ACTIVE",
+		})
+		saved <- err
+	}()
+	waitForBlocked(t, acc, tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the promotion: %v", err)
+	}
+
+	if err := <-saved; !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("saving the promoted agent as AGENT: error = %v, want ErrLastAdmin", err)
+	}
+	if left := activeAdmins(t, acc); !slices.Equal(left, []string{"wei"}) {
+		t.Errorf("active administrators %v, want [wei]", left)
+	}
+}
+
+// Taking an active administrator away waits for another change that does the
+// same; no other edit does (#1101).
+func TestOnlyTakingAnAdministratorAwayWaitsForAnother(t *testing.T) {
+	acc := accountStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ids := map[string]uuid.UUID{}
+	for name, role := range map[string]string{"ada": "ADMIN", "ben": "ADMIN", "wei": "AGENT"} {
+		a, err := acc.Provision(ctx, newAccount(name, role))
+		if err != nil {
+			t.Fatalf("provision %s: %v", name, err)
+		}
+		ids[name] = a.UserID
+	}
+
+	tx, err := acc.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := acc.q.WithTx(tx).LockAdminRemoval(ctx, adminRemovalLockKey); err != nil {
+		t.Fatalf("take the lock: %v", err)
+	}
+	removed := make(chan error, 1)
+	go func() {
+		_, err := acc.Update(ctx, ids["ben"], Changes{
+			Username: "ben", DisplayName: "ben", Role: "ADMIN", Status: "SUSPENDED",
+		})
+		removed <- err
+	}()
+	waitForBlocked(t, acc, tx)
+
+	for _, tc := range []struct {
+		name, username string
+		to             Changes
+	}{
+		{"an agent's display name", "wei",
+			Changes{Username: "wei", DisplayName: "Wei", Role: "AGENT", Status: "ACTIVE"}},
+		{"an administrator's display name", "ada",
+			Changes{Username: "ada", DisplayName: "Ada", Role: "ADMIN", Status: "ACTIVE"}},
+		{"an agent's suspension", "wei",
+			Changes{Username: "wei", DisplayName: "Wei", Role: "AGENT", Status: "SUSPENDED"}},
+	} {
+		editCtx, cancelEdit := context.WithTimeout(ctx, 5*time.Second)
+		got, err := acc.Update(editCtx, ids[tc.username], tc.to)
+		cancelEdit()
+		if err != nil {
+			t.Errorf("%s while the lock is held: %v", tc.name, err)
+		} else if got.DisplayName != tc.to.DisplayName || got.Status != tc.to.Status {
+			t.Errorf("%s: account reads %+v, want %+v", tc.name, got, tc.to)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("release the lock: %v", err)
+	}
+	if err := <-removed; err != nil {
+		t.Errorf("suspending one of two administrators: %v", err)
+	}
+}
+
+// A refused edit changes no row, whatever refuses it.
+func TestARefusedEditChangesNoAccount(t *testing.T) {
+	acc := accountStore(t)
+	ctx := context.Background()
+	ids := map[string]uuid.UUID{"nobody": uuid.Must(uuid.NewV7())}
+	for name, role := range map[string]string{"ada": "ADMIN", "ben": "ADMIN", "wei": "AGENT"} {
+		a, err := acc.Provision(ctx, newAccount(name, role))
+		if err != nil {
+			t.Fatalf("provision %s: %v", name, err)
+		}
+		ids[name] = a.UserID
+	}
+	before := userRows(t, acc)
+
+	for _, tc := range []struct {
+		name, username string
+		to             Changes
+		want           error
+	}{
+		{"an agent takes a taken username", "wei",
+			Changes{Username: "ada", DisplayName: "Wei", Role: "AGENT", Status: "ACTIVE"}, ErrUsernameTaken},
+		{"a demoted administrator takes a taken username", "ben",
+			Changes{Username: "ada", DisplayName: "Ben", Role: "AGENT", Status: "ACTIVE"}, ErrUsernameTaken},
+		{"an unknown account is suspended", "nobody",
+			Changes{Username: "nobody", DisplayName: "Nobody", Role: "AGENT", Status: "SUSPENDED"}, ErrNoSuchAccount},
+		{"an unknown account becomes an administrator", "nobody",
+			Changes{Username: "nobody", DisplayName: "Nobody", Role: "ADMIN", Status: "ACTIVE"}, ErrNoSuchAccount},
+	} {
+		if _, err := acc.Update(ctx, ids[tc.username], tc.to); !errors.Is(err, tc.want) {
+			t.Errorf("%s: error = %v, want %v", tc.name, err, tc.want)
+		}
+		if after := userRows(t, acc); after != before {
+			t.Errorf("%s: accounts changed\nbefore %s\nafter  %s", tc.name, before, after)
+		}
 	}
 }
 

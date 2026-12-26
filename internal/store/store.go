@@ -44,9 +44,16 @@ const extensionPoolLockKey int64 = 0x414943430001 // "AICC" + 1
 
 // startupLockKey serialises migrations and the seed across processes. It is a
 // single-key lock, in the same keyspace as advisoryLockKey,
-// extensionPoolLockKey and testNumberLockKey, and distinct from all of them; it
-// can never meet either two-key lock (callAttemptLockClass or instanceLockClass).
+// extensionPoolLockKey, testNumberLockKey and adminRemovalLockKey, and distinct
+// from all of them; it can never meet either two-key lock (callAttemptLockClass
+// or instanceLockClass).
 const startupLockKey int64 = 0x414943430002 // "AICC" + 2
+
+// adminRemovalLockKey serialises the changes that take an active administrator
+// away (AccountStore.Update). It shares the keyspace of advisoryLockKey,
+// extensionPoolLockKey, startupLockKey and testNumberLockKey and must differ
+// from all of them.
+const adminRemovalLockKey int64 = 0x414943430004 // "AICC" + 4
 
 // callAttemptLockClass is the first of the two 32-bit keys of the lock that
 // serialises a callback attempt's mark with its call's CDR (lockCallAttempt);
