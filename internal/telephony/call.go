@@ -280,6 +280,9 @@ type Party struct {
 	// RingStartedAt is when the far end first signalled ringing on this leg
 	// (see SwitchEvent.RingStartedAt); zero when it never did.
 	RingStartedAt time.Time
+	// HasAfterCallWork records that the end of this leg has left its agent
+	// after-call work, which it does once.
+	HasAfterCallWork bool
 	// IsMuted tracks the switch-side mute on this leg. The switch reports no
 	// event for it and no channel variable survives a re-read, so this is the
 	// only record that the agent's microphone is off — which is precisely why

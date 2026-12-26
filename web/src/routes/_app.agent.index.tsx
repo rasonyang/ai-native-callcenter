@@ -879,7 +879,14 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   const { wrapUp } = usePresenceActions()
   const { data: vocabulary } = useDispositions()
   const { data: latest } = useCurrentWrapUp(signedIn)
-  const [draft, setDraft] = useState<{ callId?: string; note?: string; dispositionCode?: string }>({})
+  // What the agent has typed, kept by the call it is about: a note about one
+  // customer must never ride along onto another call's record.
+  const [drafts, setDrafts] = useState<Record<string, { note?: string; dispositionCode?: string }>>({})
+  // The last call that was up, as the page last saw it, until it is filed.
+  const [lastLive, setLastLive] = useState<CallSnapshot>()
+  useEffect(() => {
+    if (call) setLastLive(call)
+  }, [call])
   // The last AI draft the stream delivered. It is only used while its call is
   // the one being wrapped up, so a draft for another call is simply never read.
   const [streamedDraft, setStreamedDraft] = useState<AiDraft | undefined>()
@@ -918,10 +925,17 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // caller hanging up and presence saying "after-call work" there is a moment
   // where the platform names no call at all — a live gap of about a second —
   // and a form that emptied itself in it would take the note they were
-  // halfway through writing.
-  const isDraftOpen = Boolean(draft.callId)
-  const isPending = Boolean(open && !open.isConfirmed)
-  const showForm = Boolean(activeCallID) || isDraftOpen || isPending
+  // halfway through writing. A call that gets no record has nothing to wait
+  // for, and its sheet goes with it.
+  const awaitedCallID =
+    lastLive && getsWrapUp(lastLive, presence?.agentId) ? lastLive.callId : undefined
+  const pendingCallID = open && !open.isConfirmed ? open.callId : undefined
+  const sheetCallID = activeCallID ?? awaitedCallID ?? pendingCallID
+  const draft = (sheetCallID && drafts[sheetCallID]) || {}
+  const setDraft = (changed: typeof draft) => {
+    if (sheetCallID) setDrafts((all) => ({ ...all, [sheetCallID]: { ...all[sheetCallID], ...changed } }))
+  }
+  const showForm = Boolean(sheetCallID)
 
   // What was filed: the confirmed record for this call if there is one, then
   // the ledger's answer for the last one, which is what survives a reload.
@@ -944,24 +958,24 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     ((Boolean(aiDraft?.note) && !isNoteAI) || (Boolean(aiDraft?.dispositionCode) && !isDispositionAI))
   const useDraft = () => {
     if (!aiDraft) return
-    setDraft((current) => ({
-      ...current,
+    setDraft({
       ...(aiDraft.dispositionCode && isFileable ? { dispositionCode: aiDraft.dispositionCode } : {}),
       ...(aiDraft.note ? { note: aiDraft.note } : {}),
-    }))
+    })
   }
-
-  // A new call is a new sheet: a note written about the last customer must
-  // never ride along into the next conversation.
-  useEffect(() => {
-    if (!activeCallID) return
-    setDraft((current) => (current.callId === activeCallID ? current : { callId: activeCallID }))
-  }, [activeCallID])
 
   const complete = () => {
     // The sheet stops being the agent's the moment the server takes it: what
     // they changed is now on the record, and the card reads that back.
-    wrapUp.mutate({ dispositionCode, note }, { onSuccess: () => setDraft({}) })
+    wrapUp.mutate(
+      { dispositionCode, note },
+      {
+        onSuccess: () => {
+          setDrafts({})
+          setLastLive(undefined)
+        },
+      },
+    )
   }
 
   return (
@@ -998,7 +1012,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
             // The outcome belongs to a finished call. Offering it mid-call
             // would be asking how something ended while it is still going.
             disabled={!isFileable}
-            onChange={(next) => setDraft((current) => ({ ...current, dispositionCode: next }))}
+            onChange={(next) => setDraft({ dispositionCode: next })}
             options={[
               // Only where the platform has not chosen for us: with a record
               // open there is always a disposition, and an empty first option
@@ -1013,10 +1027,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
             aria-label={t('agent.wrapUpNote')}
             value={note}
             maxLength={4000}
-            onChange={(event) => {
-              const next = event.target.value
-              setDraft((current) => ({ ...current, note: next }))
-            }}
+            onChange={(event) => setDraft({ note: event.target.value })}
           />
           {/* Nothing is required: the record already carries a disposition,
               and pressing Done on it is the agent saying so. */}
@@ -1036,6 +1047,21 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
         </div>
       )}
     </Card>
+  )
+}
+
+/**
+ * Whether the platform opens an after-call record for a call the agent leaves,
+ * going by the page's last look at it: both ends of a customer's call answered.
+ * The agent's own answer says nothing on a call they placed, where their phone
+ * picks itself up. The server decides; this only says whether to wait for it.
+ */
+function getsWrapUp(call: CallSnapshot, agentId: string | undefined): boolean {
+  const answered = call.parties.filter((p) => p.answeredAt)
+  return (
+    call.callType !== 'INTERNAL' &&
+    answered.some((p) => p.agentId === agentId) &&
+    answered.some((p) => p.agentId !== agentId)
   )
 }
 
@@ -1124,8 +1150,9 @@ function TodayCard() {
             <span className="tabular font-semibold">{today.occupancyPct}%</span>
           </Row>
           {/* How much of the day's after-call work somebody actually looked
-              at. The platform files a record for every finished call, so the
-              denominator is the calls, not the agent's diligence. */}
+              at. The platform files a record for every call that owes after-call
+              work, so the denominator is those calls, not the agent's
+              diligence. */}
           <Row label={t('agent.wrapUpsConfirmed')}>
             <span className="tabular font-semibold">
               {today.confirmedPct}%
