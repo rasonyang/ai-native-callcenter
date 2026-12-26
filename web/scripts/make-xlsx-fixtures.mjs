@@ -287,9 +287,7 @@ function serial(year, month, day, hour = 0, minute = 0, second = 0) {
 // up as the same 11 digits: this is the case a naive `Number()` turns into
 // `13800138000` only by luck and into `1.3800138e10` for a longer number.
 
-// One grid, so the two files cannot drift: the columns that hold a number are
-// numeric cells in the workbook and bare text in the CSV, and both have to read
-// back as the same 11 digits.
+// One grid, so the two files cannot drift.
 const CONTACTS = [
   ['手机号', '姓名', '时区', '备注'],
   [13800138000, '王伟', 'Asia/Shanghai', '想了解套餐'],

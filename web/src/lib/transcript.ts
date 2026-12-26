@@ -37,7 +37,7 @@ export interface Line {
 
 export const TRANSCRIPT_KEY = (callId: string) => ['transcript', callId] as const
 
-/** The newest final rows kept in the live tail; history loaded on demand is never trimmed (§12.10). */
+/** The newest final rows kept in the live tail; history loaded on demand is never trimmed. */
 const WINDOW = 400
 
 export type TranscriptPageQuery =
@@ -172,12 +172,9 @@ export function statusFor(
   // A stream we cannot hear is indistinguishable from transcription that has
   // stopped, and saying "transcribing" while offline would be a lie.
   if (streamStatus !== 'connected') return 'ERROR'
-  // Whatever the server last said, and nothing invented in its place. This used
-  // to fall back to CONNECTING, which made a call nobody is transcribing
-  // indistinguishable from one whose stream is on its way — and the panel would
-  // sit at "Connecting…" for the life of a call that was never going to
-  // connect. The server says CONNECTING when a tap is attached; before that it
-  // says IDLE, and IDLE is the truth.
+  // Whatever the server last said, and nothing invented in its place. The
+  // server says CONNECTING when a tap is attached; before that it says IDLE,
+  // and IDLE is the truth.
   return reported
 }
 

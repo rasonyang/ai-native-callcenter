@@ -295,8 +295,7 @@ function ReloadButton({ children }: { children: ReactNode }) {
  * script, so these are anchors an agent clicks, never a navigation this code
  * performs.
  *
- * With no id to address — no extension has announced one and this build was
- * given none — there is no link to render. Chrome blocks a made-up
+ * With no id to address there is no link to render. Chrome blocks a made-up
  * `chrome-extension://` origin outright, so the honest answer is the route
  * that always works: the options page, opened from chrome://extensions.
  */

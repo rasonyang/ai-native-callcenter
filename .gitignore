@@ -54,7 +54,7 @@ logs/
 # local .env backups
 .env.bak-*
 
-# local ESL probe binary (go build ./cmd/... output), never committed
+# local ESL probe binary, never committed
 eslprobe
 
 # Playwright MCP debug output (browser console dumps)

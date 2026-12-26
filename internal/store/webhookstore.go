@@ -366,11 +366,10 @@ func (w *WebhookStore) Sweep(ctx context.Context, deliveredBefore, failedBefore 
 // been attempted is PENDING with attempt_count 0 and has its payload replaced,
 // so the customer only ever hears the corrected story. Anything else enqueues
 // the next revision under a new delivery_id: no row yet, one already DELIVERED
-// or FAILED, or one PENDING but attempted. A claimed row stays PENDING while
-// in flight and while waiting to retry, and may already have reached the
-// receiver, so its payload is never touched (#445). That earlier delivery is
-// not retired: it keeps its own retry schedule, and a receiver that follows
-// last-revision-wins discards the lower revision whatever order they arrive.
+// or FAILED, or one PENDING but attempted (ReplacePendingWebhookDelivery says
+// why, #445). That earlier delivery is not retired: it keeps its own retry
+// schedule, and a receiver that follows last-revision-wins discards the lower
+// revision whatever order they arrive.
 //
 // hold, when set, is when what is written is first due: a call whose lead a
 // text model is still judging waits for the verdict, at most until then

@@ -3,7 +3,7 @@
 @import '@fontsource-variable/inter';
 
 /*
- * Design tokens. The visual system is fixed (docs/design/05-frontend.md):
+ * Design tokens. The visual system is fixed (web/AGENTS.md):
  * a 13px base scale, one 6px radius, a single accent, borders instead of
  * shadows, and seven semantic state colors used only as dots, pills and thin
  * bars — never as filled backgrounds.

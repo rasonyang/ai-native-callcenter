@@ -191,8 +191,7 @@ func multiCampaignContactRows(index int) []MultiContactRow {
 }
 
 // WriteMultiCampaignScenario writes the generated scenario merged with the
-// hand-written plain one (the base wins on any overlap, which the ranges are
-// chosen to avoid), so the smoke numbers still answer.
+// hand-written plain one, so the smoke numbers still answer.
 func WriteMultiCampaignScenario(basePath, outPath string) error {
 	base, err := calleesim.LoadScenario(basePath)
 	if err != nil {

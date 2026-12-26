@@ -214,8 +214,8 @@ func TestTheAnswersOfABatchOwingALineAllGoQuietlyInOrder(t *testing.T) {
 }
 
 // An answer that went out with a turn before the move (a slot answer in a flow
-// that holds none) has asked for the batch's turn: the rest ride on it, as
-// today, and the line pre-empts it.
+// that holds none) has asked for the batch's turn: the rest ride on it,
+// and the line pre-empts it.
 func TestAnAnswerThatAlreadyAskedForATurnKeepsTheBatchOnTodaysPath(t *testing.T) {
 	h := newLineAfterQuietHarness(t, qwenLineProfile(), quietLineModel, lineAfterQuietFlow, "en", quietConfig())
 
@@ -355,7 +355,7 @@ func TestEnginesWithoutTheDirectedLineOrAQuietAnswerKeepTodaysPath(t *testing.T)
 }
 
 // A session sealed before the batch closes cannot say the line: the answers go
-// the ordinary way, as at the call before, and the line is refused as before.
+// the ordinary way, and the line is refused.
 func TestASessionSealedBeforeTheBatchClosesGoesTheOrdinaryWay(t *testing.T) {
 	h := newLineAfterQuietHarness(t, qwenLineProfile(), quietLineModel, lineAfterQuietFlow, "en", quietConfig())
 

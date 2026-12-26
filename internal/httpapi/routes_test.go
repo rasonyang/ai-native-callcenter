@@ -21,18 +21,13 @@ import (
 // EventSource retries a rejected request forever with the same header, so a
 // resume point the wrapper cannot parse must degrade to a fresh stream rather
 // than become a reconnect loop. It is still routed — see the /events line in
-// Handler.
+// router.
 var mountedElsewhere = []string{"StreamEvents"}
 
 // Every operation the contract declares is actually routed.
 //
 // The compile lock in api_server.go proves the Server has a *method* for each
-// operation. It does not prove anything calls it. GetCallTranscript had a
-// method, a handler file, unit-level coverage of its authorization rule and a
-// published contract entry, and no route — so in the running product the
-// transcript snapshot returned the SPA's index.html with a 200, the panel's
-// fetch failed to parse it, and the whole backfill half of the feature was
-// dead. Nothing failed. This is what would have failed.
+// operation. It does not prove anything calls it.
 func TestEveryContractOperationIsRouted(t *testing.T) {
 	t.Parallel()
 	iface := reflect.TypeOf((*api.ServerInterface)(nil)).Elem()

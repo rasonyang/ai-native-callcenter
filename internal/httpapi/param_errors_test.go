@@ -4,8 +4,7 @@ package httpapi
 
 // A parameter the generated binding refuses is answered 400 VALIDATION_FAILED
 // naming it, and the message says what is wrong with it: required, more than
-// one value, or a value that cannot be read. It said "invalid identifier" for
-// every one of them, a missing required `from` included (#720).
+// one value, or a value that cannot be read (#720).
 
 import (
 	"encoding/json"

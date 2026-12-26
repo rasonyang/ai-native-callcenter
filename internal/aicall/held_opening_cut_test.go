@@ -29,7 +29,7 @@ import (
 // refuses that tool; in production it ran, with no verdict in the log and no
 // CUSTOMER transcript row for the utterance: the engine's transcriber wrote
 // nothing for the word, and a blank final was judged words. Words over the
-// opening that no transcript makes known are now judged as a greeting is.
+// opening that no transcript makes known are judged as a greeting is.
 
 // heldOpeningLine is the call's opening, said as written: two sentences, the
 // second the offer, ending in a clause of its own, the question, so a cut can be
@@ -97,7 +97,7 @@ func newHeldOpeningRigWith(t *testing.T, line string) *heldOpeningRig {
 	r.actions = &callActions{orchestrator: o, log: log, callerChannel: "chan-9", recorder: recorder, facts: facts}
 	r.runtime = flow.NewRuntime(engine, r.actions, flow.NewBackend(""), nil, log)
 
-	// What handle builds for a campaign call on a flow with isCallerFirst
+	// What runCall builds for a campaign call on a flow with isCallerFirst
 	// (orchestrator.go): the session's logs go to the same buffer, so the
 	// verdict lines can be looked for.
 	session, err := New(r.leg, r.model, withoutToolTalkHold(profile), Config{
@@ -541,9 +541,9 @@ func TestABlankFinalOverTheReplayRunsTheTool(t *testing.T) {
 }
 
 // When the opening cannot be said again, words not known are not refused
-// either: the tool runs as it always did. An armed ending is the session's to
-// see, and it judges the cut as before; an ending decided otherwise (the time
-// limit) is the orchestrator's, which declines the refusal.
+// either: the tool runs. An armed ending is the session's to
+// see; an ending decided otherwise (the time limit) is the orchestrator's,
+// which declines the refusal.
 func TestWordsNotKnownOverTheOpeningRunWhenItCannotBeSaidAgain(t *testing.T) {
 	for _, tt := range []struct {
 		name, verdict string
@@ -574,8 +574,8 @@ func TestWordsNotKnownOverTheOpeningRunWhenItCannotBeSaidAgain(t *testing.T) {
 	}
 }
 
-// A cut of a later turn is judged as before: a blank final is content, and a
-// wait that runs out runs the tool as it always did.
+// A cut of a later turn: a blank final is content, and a
+// wait that runs out runs the tool.
 func TestACutOfALaterTurnWithNoWordsStillRunsTheTool(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -649,7 +649,7 @@ func TestAnAcknowledgementOverAHeldOpeningSaysItAgain(t *testing.T) {
 
 // An acknowledgement in the opening's final clause (#598), of an opening that
 // had finished generating, is heard as the end of it: nothing is said again,
-// the tool that would move the call is refused as an acknowledgement as before,
+// the tool that would move the call is refused as an acknowledgement,
 // and the opening is no longer owed. A slot tool that cannot move the call is
 // not judged by the cut: the reply records what it records.
 func TestAnAcknowledgementInTheOpeningsFinalClauseIsNotReplayed(t *testing.T) {
@@ -731,8 +731,8 @@ func TestAnAcknowledgementOverTheReplayIsNotReplayedAgain(t *testing.T) {
 	}
 }
 
-// An acknowledgement over a later turn is what it always was: the tool is
-// refused as an acknowledgement and nothing is said again.
+// An acknowledgement over a later turn: the tool is refused as an
+// acknowledgement and nothing is said again.
 func TestAnAcknowledgementOverALaterTurnIsUnchanged(t *testing.T) {
 	r := newOpeningRig(t)
 	r.openingPlayed()
@@ -791,7 +791,7 @@ const twoPartOpeningLine = "您好，我是套餐续约专员小安。给您来�
 // and none of the offer. Dated by the final sentence (#610) it fell in the
 // question's sentence and counted as an answer; dated by the final clause it
 // owes the opening, said again once, with the moving tool refused. One in the
-// last clause is the acknowledgement it always was.
+// last clause is an acknowledgement.
 func TestATwoPartOpeningIsDatedByItsFinalClause(t *testing.T) {
 	t.Run("3 s in, inside the offer's sentence", func(t *testing.T) {
 		r := newHeldOpeningRigWith(t, twoPartOpeningLine)

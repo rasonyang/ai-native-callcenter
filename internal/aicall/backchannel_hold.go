@@ -184,8 +184,7 @@ func (t *turnCutTally) add(words, line string) {
 }
 
 // backchannelState is everything the session keeps for backchannels. mu is
-// taken after Session.mu when both are needed, and nothing is called with it
-// held.
+// taken after Session.mu when both are needed.
 type backchannelState struct {
 	mu         sync.Mutex
 	utterances []*utterance
@@ -340,13 +339,13 @@ func (s *Session) onHoldCap(u *utterance) {
 	s.takeFloor(u, false)
 }
 
-// takeFloor gives the utterance the floor: today's path at this moment. The
-// dead-air watch is cancelled, the turn timer hears the speech start, the
-// bot's audio is flushed and the provider told (the played time is the last
-// frame heard), BARGE_IN and CALLER_SPEECH are published, and if the speech
-// has already stopped the caller's turn is answered now; otherwise at the stop.
-// isOnStart says the utterance has just started with nothing held: the 800 ms
-// guard applies as it always did.
+// takeFloor gives the utterance the floor. The dead-air watch is cancelled, the
+// turn timer hears the speech start, the bot's audio is flushed and the
+// provider told (the played time is the last frame heard), BARGE_IN and
+// CALLER_SPEECH are published, and if the speech has already stopped the
+// caller's turn is answered now; otherwise at the stop. isOnStart says the
+// utterance has just started with nothing held: the 800 ms guard applies as it
+// always did.
 func (s *Session) takeFloor(u *utterance, isOnStart bool) {
 	s.bc.mu.Lock()
 	if u.state == utteranceFloor && !isOnStart {

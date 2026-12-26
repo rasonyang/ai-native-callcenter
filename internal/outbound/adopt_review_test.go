@@ -68,7 +68,6 @@ func TestTheGraceRunsFromTheBridgeNotFromTheBotLegsCreation(t *testing.T) {
 	}
 }
 
-// Never reap on missing data.
 func TestABridgeWhoseAgeCannotBeToldIsLeftAloneWithAWarning(t *testing.T) {
 	rig := newRecoveryRig(t)
 	warns := &warnings{}

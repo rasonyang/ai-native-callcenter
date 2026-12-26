@@ -16,8 +16,7 @@ import (
 
 // A call-taking account whose identity has no phone (#268): accounts from
 // before a phone came with every account. Their agent cannot sign in, because
-// sign-in happens only at the bound extension, and until this nothing could
-// give them one.
+// sign-in happens only at the bound extension.
 
 // phonelessAccount provisions an account and then takes its phone away the way
 // the old rows look: the identity is there, default_extension_id is NULL and

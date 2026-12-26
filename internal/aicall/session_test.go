@@ -1127,10 +1127,8 @@ func TestACallerWhoSpeaksCancelsTheDeadAirWatch(t *testing.T) {
 }
 
 // Speech handled in the instant after PLAYBACK_DONE is published, before the
-// dead-air watch has started, still cancels that watch. The watch used to read
-// the idle generation only then, so it took the value the speech had already
-// moved and reported dead air over the caller; CI caught it as a flake of the
-// test above. The hook puts the speech in that instant every time.
+// dead-air watch has started, still cancels that watch.
+// The hook puts the speech in that instant every time.
 func TestSpeechAsPlaybackEndsCancelsTheDeadAirWatch(t *testing.T) {
 	const noInput = 150 * time.Millisecond
 

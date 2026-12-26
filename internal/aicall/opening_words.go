@@ -21,22 +21,21 @@ import (
 // turn whose own words are the opening's.
 //
 // The words are the turn's transcript as the session keeps it (turnText,
-// noteBotWords), complete once the turn has finished generating on every
-// engine here: the Realtime clients (openai, grok, qwen, gateway) report the
-// transcript deltas and their done before the response's done, qwen ahead of
-// its audio; doubao's client reports a line's text itself as the line's turn
-// starts. A turn with no transcript at all (an engine that sends none) is
-// judged by its audio, as before: the call is never left unable to hear its
-// opening for want of a transcript.
+// noteBotWords), complete once the turn has finished generating: the Realtime
+// clients (openai, grok, qwen, gateway) report the transcript deltas and their
+// done before the response's done, qwen ahead of its audio; doubao's client
+// reports a line's text itself as the line's turn starts. A turn with no
+// transcript at all (an engine that sends none) is judged by its audio: the
+// call is never left unable to hear its opening for want of a transcript.
 
 // openingWords is what a turn taken for the opening, or its replay, said.
 type openingWords int
 
 const (
 	// openingWordsNone: the turn has no transcript to judge; it counts by its
-	// audio and timing, as before #715 judged words.
+	// audio and timing.
 	openingWordsNone openingWords = iota
-	// openingWordsSaid: its words are the opening's (saysOpening).
+	// openingWordsSaid: its words are the opening's.
 	openingWordsSaid
 	// openingWordsOther: it said something else.
 	openingWordsOther

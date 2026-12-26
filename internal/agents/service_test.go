@@ -744,8 +744,7 @@ func TestLoginRollsBackWhenTheExtensionIsReboundDuringSignIn(t *testing.T) {
 
 // A client that disconnects after the sign-in write still gets its rollback
 // persisted: the post-write read fails on the cancelled request context, and
-// history must be reverted on its own uncancelled context so memory and the
-// database agree.
+// the sign-in must be undone on a context of its own that is not cancelled.
 func TestLoginRollbackSurvivesCancelledRequestContext(t *testing.T) {
 	t.Parallel()
 	base := newFakeStore()
@@ -910,8 +909,7 @@ func TestStorageFailureRollsBackAndReportsError(t *testing.T) {
 
 // A sign-in the store could not record never happened: the agent holds no
 // extension, nobody was told, and signing in again works once the store is
-// back. Kept in memory alone, it made every later sign-in answer "already
-// logged in" until the process restarted (#860).
+// back (#860).
 func TestASignInThatCouldNotBeRecordedLeavesTheAgentSignedOut(t *testing.T) {
 	t.Parallel()
 	svc, store, sw, pub, agentID := newTestService(t)
@@ -1022,24 +1020,8 @@ func TestWrapUpDoesNotEndByItself(t *testing.T) {
 	}
 }
 
-// A phone that stops answering has to reach the switch, or the queue keeps
-// choosing an agent whose number will not ring: every call rings out to
-// timeout, is offered again, and nothing on any screen says why. Knowing it in
-// the roster is not enough — mod_callcenter is what picks who gets the call.
-//
-// The event has to say what happened, too. Publishing the in-service type in
-// both directions meant a phone's death was announced as DEVICE_IN_SERVICE
-// carrying DEVICE_UNREACHABLE in its payload: anything filtering on type was
-// told the opposite of the truth.
-// A phone that goes away is announced, mirrored, and now also takes the agent
-// out of routing.
-//
-// READY used to stand through a lost registration — losing a phone says
-// nothing about the agent's intent — with only the switch mirror keeping the
-// queue off it. That left the agent reading READY on their own screen while
-// nothing could reach them, and no word anywhere saying why. The intent
-// argument survives in the reason: DEVICE_LOST is the platform saying what
-// happened, not an agent's own choice put in their mouth.
+// A phone that goes away is announced, mirrored, and also takes the agent out
+// of routing.
 func TestALostPhoneTakesTheAgentOutOfRoutingUnderItsOwnReason(t *testing.T) {
 	t.Parallel()
 	svc, store, sw, pub, agentID := newTestService(t)
@@ -1323,13 +1305,6 @@ func TestAPhoneThatStopsAnsweringIsNotAPhoneThatWentAway(t *testing.T) {
 }
 
 // The two axes have four names between them and each one says which axis moved.
-//
-// Before, four transitions shared three names and two of them lied: a phone
-// that registered was announced as DEVICE_IN_SERVICE — a claim about
-// reachability — and a registered phone that stopped answering the switch's
-// ping was announced as DEVICE_UNREGISTERED, which is a claim about the other
-// axis and is not true. The second is the one that matters: a dead browser tab
-// is still registered and looks exactly like a working one.
 func TestEachDeviceSignalIsAnnouncedUnderItsOwnName(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -1453,10 +1428,7 @@ func TestUnknownAgentIsRejected(t *testing.T) {
 }
 
 // Every one of the switch's own protections against an unanswered phone ships
-// disabled, and the queue's behaviour when they are is the failure this
-// campaign kept meeting: calls delivered to a handset nobody is holding, each
-// ringing to timeout before the next attempt, and a refusing phone retried
-// with no pause at all.
+// disabled.
 func TestAnAgentTheSwitchLearnsAboutComesWithItsRoutingGuards(t *testing.T) {
 	t.Parallel()
 	svc, _, sw, _, agentID := newTestService(t)
@@ -1535,11 +1507,10 @@ func TestBeingBenchedByTheSwitchIsReadAgainstWhatWeAlreadyKnow(t *testing.T) {
 		}
 	})
 
-	// The premise moved with the zero-config phone: a lost registration now
-	// takes the agent out of routing itself, under its own reason. What has
-	// not moved is that the On Break it mirrors must not come back as a missed
-	// call — that would restamp the reason as SYSTEM and blame the agent for a
-	// phone that went away on its own.
+	// A lost registration takes the agent out of routing under its own reason,
+	// and the On Break it mirrors must not come back as a missed call — that
+	// would restamp the reason as SYSTEM and blame the agent for a phone that
+	// went away on its own.
 	t.Run("a lost phone is not an ignored call", func(t *testing.T) {
 		t.Parallel()
 		svc, _, _, _, agentID := newTestService(t)

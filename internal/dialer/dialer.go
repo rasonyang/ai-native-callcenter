@@ -243,8 +243,8 @@ type Deps struct {
 	Placer Placer
 	Slots  Slots
 	Lines  Lines
-	// ProviderRate is the provider's quota as spent over the last minute
-	// (ratemeter.Meter); nil means the provider rule is not applied.
+	// ProviderRate is the provider's quota as spent (ratemeter.Meter); nil
+	// means the provider rule is not applied.
 	ProviderRate ProviderRate
 	// IsLive says whether the registry holds the call (a live call is never
 	// reconciled away).
@@ -304,11 +304,9 @@ type Dialer struct {
 	inflight  map[uuid.UUID]int     // per campaign
 	ringing   int
 	// unstarted is the answered legs whose provider session start is not
-	// counted yet (design 10 section 6.3, #640): between the answer and the
-	// count a leg is in none of the terms the admission rules read — not
-	// ringing, not reserved, not waiting, not the meter's starts. The term
-	// is taken as the answer is handled and released when the start is
-	// counted or the leg ends (sessionCountedMsg, drop).
+	// counted yet (design 10 section 6.3, #640). The term is taken as the
+	// answer is handled and released when the start is counted or the leg
+	// ends (sessionCountedMsg, drop).
 	unstarted int
 	talking   int
 	// ringingBy is the ringing legs of each campaign: the weights of the
@@ -327,7 +325,7 @@ type Dialer struct {
 	rateWake     time.Time
 	providerHeld string
 
-	halted map[uuid.UUID]bool      // paused by a breaker this pass, not yet re-read
+	halted map[uuid.UUID]bool      // paused by the dialer; only began() clears it
 	since  map[uuid.UUID]time.Time // breaker run starts
 	// rearm holds the campaigns whose waiting contacts are to be judged again
 	// against their calling schedule (see rearmWaiting), each with the last
@@ -362,8 +360,7 @@ type flight struct {
 	isAnswered bool
 	// isSessionCounted is set when the leg's provider session start was
 	// counted on the rate meter (#640): until then the leg stands in the
-	// dialer's unstarted term, since it is in none of the counts
-	// voice.Usage offers admission.
+	// dialer's unstarted term.
 	isSessionCounted bool
 }
 

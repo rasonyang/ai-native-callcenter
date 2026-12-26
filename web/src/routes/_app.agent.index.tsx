@@ -39,10 +39,7 @@ import { cn, formatDuration } from '@/lib/utils'
  *
  * Every panel is fed by an endpoint that exists. The live transcript is the
  * centre column's third card: it carries both phases of one conversation,
- * because to the agent reading it that is what it is. The reference design
- * also carries a live queue list and CRM tabs (orders, notes, interaction
- * history); the platform publishes no queue-depth events and has no contact
- * store, so those panels are deliberately absent rather than faked.
+ * because to the agent reading it that is what it is.
  */
 export const Route = createFileRoute('/_app/agent/')({
   beforeLoad: ({ context }) => requireRole(context.user, 'AGENT'),
@@ -480,7 +477,7 @@ function DialCard() {
 
 /**
  * The keypad composes a number before dialling. It does not send DTMF into a
- * live call: no endpoint carries digits to the switch.
+ * live call.
  */
 function KeypadButton({
   onDigit,
@@ -1109,9 +1106,7 @@ function FiledWrapUp({ wrapUp }: { wrapUp: { dispositionLabel: string; note: str
 }
 
 /**
- * The agent's own day. Presence used to sit here and said what the softphone
- * bar already says — the status, the extension, the time in state — so this is
- * the question the corner was not answering: how has the day gone.
+ * The agent's own day.
  *
  * Handle time is talk plus after-call work; occupancy is that against the time
  * signed in. Both come from the server, which has the ledger and the presence

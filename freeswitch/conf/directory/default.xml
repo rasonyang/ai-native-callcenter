@@ -48,9 +48,7 @@
 	is exactly the extension range an agent phone uses (dialplan/aicc.xml
 	matches ^(10[0-9][0-9])$), so a stale demo account would shadow a real
 	agent with a password of 1234 and the call would go to whoever
-	registered first. They are removed rather than left as a migration
-	fallback (design 01 §7 D3 kept them during the migration; the migration
-	is done).
+	registered first. They are removed.
 
 	Emptying the directory has a second effect worth naming, because it is
 	load-bearing rather than incidental: the "domains" ACL in acl.conf.xml

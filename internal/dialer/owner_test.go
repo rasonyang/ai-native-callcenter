@@ -254,8 +254,6 @@ func TestTwoDialersDialOnlyTheirOwnCampaignsAndACampaignMovesOnResume(t *testing
 	// Past the ring timeout plus BackstopMargin, but inside the switch's
 	// bound: the old owner's calls are talking on its switch, so the new
 	// owner's sweep must leave them alone.
-	// Advance past the ring timeout + BackstopMargin (60 s) and short of the
-	// sweep's bound (ring + MaxCallDuration + margin = 120 s).
 	r1.clock.Advance(90 * time.Second)
 	r1.settle()
 	r2.settle()

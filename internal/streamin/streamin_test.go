@@ -312,10 +312,6 @@ func (p *statePub) has(substr string) bool {
 	return false
 }
 
-// `uuid_audio_stream … start` returns +OK before the socket exists — an attach
-// to a port with nothing listening succeeds just as loudly. Without this the
-// panel would sit at "Connecting…" for the whole call, which reads exactly
-// like a call nobody is transcribing.
 func TestAnAttachThatNeverConnectsSaysSo(t *testing.T) {
 	t.Parallel()
 	pub := &statePub{}
@@ -524,12 +520,6 @@ func (r *rejectingSession) SendAudio([]byte) error { return r.err }
 
 // The utterance boundary belongs to the audio, not to the recogniser's
 // throughput.
-//
-// Before this, silence was observed only after a *successful* send, so a
-// session that was rejecting or merely slow stopped the level tracking dead —
-// and on an engine that will not end an utterance itself, that means no commit
-// is ever sent and no final ever arrives. The transcript simply stops, with the
-// audio still flowing and nothing reporting a fault.
 func TestSilenceStillEndsAnUtteranceWhenTheRecogniserIsRejectingAudio(t *testing.T) {
 	t.Parallel()
 	client := &rejectingSession{stallSession: *newStallSession(), err: errRejected}

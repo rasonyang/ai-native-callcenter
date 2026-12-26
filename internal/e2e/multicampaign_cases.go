@@ -193,7 +193,6 @@ func (d *multiDriver) caseTwoCampaigns(ctx context.Context) error {
 		return err
 	}
 
-	// Final contacts, attempts and CDRs.
 	contacts1, err := d.allContacts(ctx, d.c1, id1)
 	if err != nil {
 		return err
@@ -665,8 +664,6 @@ func tallyWebhookDeliveries(bodies [][]byte) deliveryTally {
 	return t
 }
 
-// jsonUnmarshal is a small indirection so the webhook parser has one import
-// point for encoding/json's error handling.
 func jsonUnmarshal(raw []byte, v any) error {
 	return json.Unmarshal(raw, v)
 }
@@ -762,7 +759,6 @@ func (d *multiDriver) caseMove(ctx context.Context) error {
 	if _, err := d.moveCampaign(ctx, d.c1, id, "start"); err != nil {
 		return err
 	}
-	// Wait for two answered calls up.
 	var oldCalls []api.CampaignAttempt
 	err = d.poll(ctx, "the move campaign's two answered calls", 2*time.Minute, func(ctx context.Context) (bool, error) {
 		att, err := d.allAttempts(ctx, d.c1, id)

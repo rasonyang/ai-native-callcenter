@@ -67,7 +67,7 @@ docker run -d --name freeswitch --network host --restart unless-stopped \
   -v fs-db:/usr/local/freeswitch/db -v fs-log:/usr/local/freeswitch/log \
   rasonyang/freeswitch-aicc:v0.9.11
 
-docker exec freeswitch fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x status
+docker exec freeswitch sh -c 'fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x status'
 ```
 
 ## Environment variables
@@ -125,8 +125,6 @@ There is no trunk in the image, and these variables do not create one: they only
 | `PSTN_GATEWAY_PROXY` | vars.xml `pstn_gateway_proxy`, the `host:port` the Request-URI names (the gateway's `proxy`) | `PSTN_GATEWAY_HOST:PSTN_GATEWAY_PORT` as resolved above, so the two are one address. Behind FreeSBC v2 set the carrier's directory entry here, port included (`<carrier-host>:16060`), and point HOST/PORT at the SBC's private socket (`<sbc-private>:5060`). |
 | `PSTN_GATEWAY_CALLER_ID` | vars.xml `pstn_gateway_caller_id` | empty, so the dialplan passes the call's own `effective_caller_id_number` through instead of stamping every outbound call with one number |
 
-These variables only feed the gateway file a deployment mounts into `conf/sip_profiles/external/`; the image ships none, and the simulated PSTN uses none.
-
 ### Recordings and S3
 
 | Variable | Injected into | Description |
@@ -172,7 +170,7 @@ After such a reset each aicc instance puts the agents in a queue call on its own
 
 | Variable | Description |
 |---|---|
-| `AICC_TRANSCRIPTION_ENABLED` | `true` loads `mod_audio_stream` and, if it is not in the image, refuses to start. This image builds the module, so the check looks redundant — it is kept because the guarantee that matters is not "the image has the module" but "a stack told to transcribe cannot start without it". Without it the switch cannot tap an agent's leg and nothing reports a fault: the application is healthy, calls connect, and the transcript panel says "Connecting..." for ever. |
+| `AICC_TRANSCRIPTION_ENABLED` | `true` refuses to start if `mod_audio_stream` is not in the image. This image builds the module, so the check looks redundant — it is kept because the guarantee that matters is not "the image has the module" but "a stack told to transcribe cannot start without it". Without it the switch cannot tap an agent's leg and nothing reports a fault: the application is healthy, calls connect, and the transcript panel says "Connecting..." for ever. |
 
 At startup the entrypoint prints one `[entrypoint] injected: ...` line naming the variables it used. Values are never printed.
 
@@ -208,11 +206,11 @@ The build fails if the shipped configuration loads a module the image does not c
 ## Image contents
 
 - `/usr/local/freeswitch/conf` — the aicc configuration tree, from the repository's `freeswitch/conf/`
-- `/usr/local/freeswitch/scripts` — `aicc_inbound.lua`, `aicc_did_route.lua`, `aicc_queue.lua`, `aicc_track.lua`, `aicc_xml.lua` (the `mod_lua` XML handler that serves the directory and the queues from PostgreSQL)
+- `/usr/local/freeswitch/scripts` — `aicc_inbound.lua`, `aicc_did_route.lua`, `aicc_outbound.lua`, `aicc_queue.lua`, `aicc_spool.lua`, `aicc_track.lua`, `aicc_xml.lua` (the `mod_lua` XML handler that serves the directory and the queues from PostgreSQL)
 - `/usr/local/freeswitch/sounds` — 8 kHz only: `freeswitch-sounds-en-us-callie-8000-1.0.53` and `freeswitch-sounds-music-8000-1.0.52`, downloaded from files.freeswitch.org during the build and verified by sha256. The wideband sets are another ~450MB and nothing here plays a prompt above narrowband. `SOUNDS=none` leaves these two packs out.
 - `/usr/local/freeswitch/sounds/aicc` — the product's own prompts (`zh/` and `en/bot-unavailable.wav`, 8 kHz mono), in every build including `SOUNDS=none`. `aicc_inbound.lua` plays one to a caller whose bot cannot take the call when the number has no fallback queue.
 
-FreeSWITCH runs in the foreground as the `freeswitch` user (`-nonat -nf -nc`); `HEALTHCHECK` is `fs_cli -x status`.
+FreeSWITCH runs in the foreground as the `freeswitch` user (`-nonat -nf`); `HEALTHCHECK` is `fs_cli -x status`.
 
 ## Build
 

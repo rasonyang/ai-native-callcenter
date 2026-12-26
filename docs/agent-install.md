@@ -166,8 +166,8 @@ tool and say which you are using.
 2. **The installer's hidden prompt.** When the person can be at the terminal
    for the run — the tool hands over mid-command, or the person pastes the
    install line into their own shell — omit `--yes` and pass every other
-   answer as a flag. The only prompt left is `PROVIDER_API_KEY (input
-   hidden)`, which reads `/dev/tty` and echoes nothing. An install with
+   answer as a flag. The only prompt left is the provider's variable, such as
+   `ALIYUN_API_KEY (input hidden)`, which reads `/dev/tty` and echoes nothing. An install with
    `--install-docker` also asks them to confirm running get.docker.com.
 
    If neither channel works for your tool, hand the person the full install
@@ -463,7 +463,7 @@ documented fix is reported, not retried.
 | an address the host does not own | `PREFLIGHT_EXTERNAL_IP_NOT_ON_HOST` | The address must be one of this host's own — ask the person which of its addresses phones reach. The usual cause is a cloud host's public or NAT'd address, which is not on any interface: that is the [public-network case](#host-on-the-public-network). **Stop** and take that section; never work around the check. A moved host also shows `FAIL external_ip` in `aicc doctor`: rerun with `--external-ip <new-ip>`. |
 | the registry cannot be reached, or a tag it does not have | `PREFLIGHT_IMAGE_UNAVAILABLE`, `docker compose pull failed` | `no such manifest` is a wrong tag — check `--version`. Any other failure defers to after the pull; a pull that then fails means the host cannot reach the registry. Without the DaoCloud mirror yet, that is [question 6](#2-ask-the-person--each-question-once-with-its-default): propose it, and on the person's yes set it as [Install](#4-install--non-interactively) says and rerun. With it, report the failure; the network (proxy, firewall) is the person's to change. Never fetch the images from another registry or mirror, or retag them, on your own. |
 | `no key for <provider>` | (installer error) | The variable was not in the installer's environment: export missing, or `sudo` without `--preserve-env=<NAME>`. Back to [the key channel](#3-the-provider-key--never-through-the-conversation). |
-| `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota. A rerun of the installer keeps it, so the fix is that line of `.env`: *Replacing a wrong key* in [Upgrade and remove](#7-upgrade-and-remove), then `cd <dir> && sudo docker compose up -d` and doctor once. Never ask for the key in chat. |
+| `aicc doctor` FAIL `provider_key` / `provider_session` | (doctor) | The key in `.env` is wrong, expired or out of quota. A rerun of the installer without `--provider` keeps it; the fix is *Replacing a wrong key* in [Upgrade and remove](#7-upgrade-and-remove). Never ask for the key in chat. |
 | an active firewall refuses the stack's ports | `PREFLIGHT_FIREWALL` | The fix line is the rules the stack needs. **Stop:** opening ports changes the person's firewall — present the rule set and let them run or approve it. |
 | too few CPUs / memory, Colima forwarder or `--network-address` | `PREFLIGHT_RESOURCES`, `PREFLIGHT_COLIMA_PORT_FORWARDER`, `PREFLIGHT_COLIMA_NETWORK_ADDRESS` | The person's runtime settings to change; the fix line prints the restart command. |
 | another `aicc` compose project or a leftover volume | `PREFLIGHT_STACK_COLLISION` | Another install lives here. **Stop:** never `down` or remove a stack or volume that is not this install's; report what holds the name. |

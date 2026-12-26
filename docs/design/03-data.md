@@ -4,7 +4,7 @@ Naming here follows [07-naming.md](07-naming.md) (mandatory): tables plural snak
 
 ## 1. Ownership & tooling
 
-One PostgreSQL 18 instance. App database `aicc` with schemas: `public` (app tables, owned by Go migrations) and `luacc` (**views only** — the FreeSWITCH/Lua read contract). mod_callcenter's runtime tables live in a **dedicated database `aicc_fs`** in the same instance (M0 finding: the module creates unqualified `public` tables named `agents`/`tiers`/`members`, which would collide with ours in a shared database; created/managed by FS, never by us). Migrations: **goose** (embedded SQL, run automatically at startup, `goose up` CLI escape hatch). All DB access through sqlc-generated code (`internal/store/sql/*.sql` → `internal/store/queries/*.go`, one generated package, `sqlc.yaml`); no raw SQL in services.
+One PostgreSQL 18 instance. App database `aicc` with schemas: `public` (app tables, owned by Go migrations) and `luacc` (**views only** — the FreeSWITCH/Lua read contract). mod_callcenter's runtime tables live in a **dedicated database `aicc_fs`** in the same instance (M0 finding: the module creates unqualified `public` tables named `agents`/`tiers`/`members`, which would collide with ours in a shared database; created/managed by FS, never by us). Migrations: **goose** (embedded SQL, run automatically at startup). DB access goes through sqlc-generated code (`internal/store/sql/*.sql` → `internal/store/queries/*.go`, one generated package, `sqlc.yaml`); no raw SQL in services.
 
 ## 2. Tables (condensed; authoritative DDL lives in migrations)
 
@@ -17,11 +17,7 @@ users(id uuid pk, username citext unique, password_hash text, display_name text,
 sessions(id uuid pk, user_id fk, token_hash bytea, ip inet, created_at, expires_at)   -- revocable cookie sessions
 api_keys(id uuid pk, name varchar(128), key_hash bytea unique, key_prefix varchar(16),
          status varchar check in ('ENABLED','REVOKED') default 'ENABLED',
-         scopes text[], created_at, created_by uuid, last_used_at, revoked_at)   -- 00029, 2026-08-31;
-                                   -- name widened from 120 to the contract's 128 by 00046 (#370)
-                                   -- the second credential (04 §2). What it replaces was one shared
-                                   -- secret in AICC_API_KEY, sent as X-AICC-Api-Key, reaching two
-                                   -- operations while standing in for a supervisor nobody could name.
+         scopes text[], created_at, created_by uuid, last_used_at, revoked_at)
                                    -- Only the SHA-256 is stored, so authentication is a lookup on
                                    -- key_hash and nothing here can produce the secret again: a lost
                                    -- key is revoked and reissued, never recovered. key_prefix is for
@@ -34,7 +30,7 @@ api_keys(id uuid pk, name varchar(128), key_hash bytea unique, key_prefix varcha
                                    -- a key that ever authenticated is named in the audit trail, and a
                                    -- row that can vanish makes that trail unreadable.
 agents(id uuid pk, user_id uuid unique fk,
-       is_auto_answer bool default false, default_extension_id uuid null fk)   -- wrap_up_time_sec dropped in 00012: after-call work has no deadline
+       is_auto_answer bool default false, default_extension_id uuid null fk)
 agent_states(agent_id pk fk, state varchar check in ('LOGGED_OUT','NOT_READY','READY'),
              reason varchar null,          -- 'LOGIN','BREAK','LUNCH','TRAINING','AFTER_CALL_WORK','SYSTEM','SUPERVISOR','DEVICE_LOST'
              extension_number text null, entered_at timestamptz,
@@ -53,8 +49,8 @@ agent_state_logs(id bigserial, agent_id, state, reason, entered_at, exited_at)  
 
 **Telephony config** (fields feeding Lua/callcenter marked ★)
 ```sql
-extensions(id uuid pk, number text unique ★, kind varchar check in ('AGENT','BOT','PLAIN') ★,
-           password text ★,               -- write-only via API; read by the Lua directory handler
+extensions(id uuid pk, number text unique ★,
+           password text ★,               -- in no list and not in the extension itself, read back only by GET /extensions/{extensionId}/password; read by the Lua directory handler
            display_name text, is_enabled bool ★, created_at)
 queues(id uuid pk, ext_number text unique ★,                 -- dialable 7xxx
        name text unique ★, display_name text,
@@ -63,50 +59,30 @@ queues(id uuid pk, ext_number text unique ★,                 -- dialable 7xxx
                    'AGENT_WITH_FEWEST_CALLS','RANDOM'),
        moh_sound text ★, max_wait_sec int ★, max_wait_no_agent_sec int ★,
        announce_sound text ★, announce_frequency_sec int ★,
-       tier_rules jsonb ★,                                   -- {"isApplied":bool,"waitSec":int,"noAgentSkip":bool}
+       tier_rules jsonb ★,                                   -- {"isApplied":bool,"waitSec":int}
        discard_abandoned_after_sec int ★, is_abandoned_resume_allowed bool ★,
        sla_threshold_sec int default 20, is_recording_enabled bool default true ★,
-       hours jsonb ★,                                        -- [{"weekday":1,"open":"09:00","close":"18:00"}]
+       hours jsonb,                                          -- [{"weekday":1,"open":"09:00","close":"18:00"}]
        overflow jsonb ★,                                     -- {"type":"BOT_FLOW"|"ANNOUNCE_HANGUP"|"FORWARD", …camelCase…}
        is_enabled bool ★)
-       -- rona_delay_sec was here and was removed (00025, 2026-08-25). mod_callcenter keeps
-       -- the RONA delay on the *agent* (no_answer_delay_time), because an agent tiered into
-       -- two queues can only have one; a per-queue column had nowhere to be delivered and
-       -- nothing ever read it. The delay itself rides agent registration (W2).
 queue_agents(queue_id fk, agent_id fk, level int default 1, position int default 1, pk(queue_id,agent_id))
 dids(id uuid pk, number text unique ★, language varchar ★,   -- BCP 47 lowercase 'en'/'zh' (external standard, see 07 §7)
-     flow_id uuid null → flows ON DELETE RESTRICT,            -- every external number answers with a bot flow; null only between `POST /dids` and `flowadd -did` (00003, 00008)
-                                                              -- target: NOT NULL; blocked on a DID form that can pick a flow (there is a /flows read endpoint)
+     flow_id uuid null → flows ON DELETE RESTRICT,            -- every inbound number answers with a bot flow (dids_inbound_answers_with_a_flow); null only on an outbound-only number
      fallback_queue_id uuid null ★,                           -- only for "the bot cannot run": provider outage, capacity
+     allow_inbound bool, allow_outbound bool, is_default_outbound bool,   -- one default outbound number at most (uq_dids_default_outbound)
      is_recording_enabled bool ★, description text, is_enabled bool ★)
--- trunks(...) was here and is GONE (00021, 2026-08-25). Zero rows in every deployment:
--- nothing ever wrote to it and nothing could have read it into effect. A gateway is
--- defined in the switch's own sofia profile XML and read when that profile loads, so
--- turning a row here into a gateway would have needed a luacc.trunks view, an aicc_xml.lua
--- that served the sofia section, and a profile rescan per edit — switch work for a thing a
--- single-host deployment has one of and configures once. What replaced it is the half that
--- was real: the trunk's *live state*, read from the switch and shown in /system/health.
--- Reading that needs no table.
 ```
 
 **Flows**
 ```sql
 flows(id uuid pk, slug text unique, name text, draft_spec jsonb,
-      published_revision_id uuid null, published_at, updated_at, updated_by)
-flow_revisions(id uuid pk, flow_id fk, spec jsonb, note text, created_by, created_at)  -- publish = insert + point
+      published_revision_id uuid null, published_at, updated_at)
+flow_revisions(id uuid pk, flow_id fk, spec jsonb, note text, created_at)  -- publish = insert + point
 ```
-Spec = **DSL v2** (v1 re-keyed to lowerCamelCase per 07 §7: `specVersion`, `initialNode`, `maxTurns`, …; enum-like values SCREAMING_SNAKE). A node carries `instruction` and, optionally, `announce` — a bilingual line the bot says as written on entering the phase (02 §6). Server-side validation mirrors the Designer's Validate (reachable nodes, defined targets, known tools, bilingual completeness). One further check runs on **publish** only, because it depends on the installation rather than the document: where the deployment's speech provider cannot be prompted to speak by text, a terminal node without an `announce` is refused (`TERMINAL_ANNOUNCE_REQUIRED`).
+Spec = **DSL v2** (keys and enum-like values per 07 §7). A node carries `instruction` and, optionally, `announce` — a bilingual line the bot says as written on entering the phase (02 §6). Server-side validation mirrors the Designer's Validate (reachable nodes, defined targets, known tools, bilingual completeness). One further check runs on **publish** only, because it depends on the installation rather than the document: where the deployment's speech provider cannot be prompted to speak by text, a terminal node without an `announce` is refused (`TERMINAL_ANNOUNCE_REQUIRED`).
 
 **Calls & artifacts**
 ```sql
-live_calls(call_id uuid pk, snapshot jsonb, updated_at)          -- DESIGNED, NEVER MIGRATED (see below)
-                                   -- Amended 2026-08-31: this table does not exist, and `rg live_calls .`
-                                   -- matches only this note.
-                                   -- The registry's snapshot
-                                   -- is in memory only, so a restart mid-call loses the in-flight
-                                   -- tail — accepted, and the same thing that happens to the bot
-                                   -- transcript. Left written down rather than deleted: it is a
-                                   -- design that was never built, not a table somebody dropped.
 cdrs(call_id uuid pk, started_at, answered_at, ended_at,
      -- answered_at: when the call became billable. Between two extensions it is the callee's
      -- answer; on an agent's call to a bot number, the bot's answer; absent when nobody beyond
@@ -116,16 +92,11 @@ cdrs(call_id uuid pk, started_at, answered_at, ended_at,
      language varchar,                                            -- 'en'/'zh'
      from_number text, to_number text, did text, flow_id uuid, queue_id uuid,
      agent_ids uuid[], primary_agent_id uuid,
-     ring_sec int, bot_sec int, queue_wait_sec int, talk_sec int, total_sec int,
+     ring_sec int, bot_sec int, queue_wait_sec int, talk_sec int, total_sec int, bill_sec int,
      status varchar check in ('ANSWERED','NO_ANSWER','BUSY','FAILED'),
      hangup_cause text,                                           -- FS Q.850 token (already SCREAMING_SNAKE upstream); platform tokens sit beside them: OVERFLOW, BOT_BRIDGE_UNCONFIRMED, SESSION_LIMIT, SILENCE_LIMIT, BOT_START_FAILED, MAX_CALL_DURATION (the switch ended the call at the deployment's maximum, #637)
      missed_reason varchar null check in ('SHORT_ABANDONED','ABANDONED_RINGING','ABANDONED_WAITING',
                                           'AGENTS_DID_NOT_ANSWER','NO_AVAILABLE_AGENT'),
-                                       -- amended 2026-08-25 (00023): OUT_OF_HOURS left the vocabulary.
-                                       -- Nothing decides it — there is no schedule on a queue for it to
-                                       -- read — and the contract now names this list as an enum, where an
-                                       -- undecidable value is a promise to clients and two translations
-                                       -- owed for a call that never comes. It returns with the feature.
      disposition text, is_contained bool, has_recording bool,
      is_recording_started bool,  -- added 2026-12-24 (00060, #538): the switch announced RECORD_START for the
                                  -- call, where there is recording storage. Never cleared by a later write.
@@ -181,8 +152,10 @@ cdrs(call_id uuid pk, started_at, answered_at, ended_at,
      -- reached was otherwise counted as a queue call answered inside the SLA.
   -- idx_cdrs_started_at (desc), idx_cdrs_queue_id_started_at, idx_cdrs_primary_agent_id_started_at, idx_cdrs_status
 transcripts(id bigserial pk, call_id, seq int, occurred_at timestamptz,
-            role varchar check in ('BOT','CALLER'),
-            kind varchar check in ('TEXT','TOOL_CALL','TOOL_RESULT'), content jsonb)   -- uq_transcripts_call_id_seq
+            speaker varchar check in ('CUSTOMER','BOT','HUMAN_AGENT'),
+            kind varchar check in ('TEXT','TOOL_CALL','TOOL_RESULT'), content jsonb,   -- uq_transcripts_call_id_seq
+            party_id uuid, agent_id uuid, offset_ms int, speech_start_ms int, language varchar,
+            source varchar check in ('MODEL','ASR'), provider varchar, utterance_id varchar)
 recordings(id uuid pk, call_id fk, backend varchar check in ('FS','S3'), bucket text,
            object_key text, size_bytes bigint, duration_sec int,
            format varchar default 'WAV', created_at, deleted_at)
@@ -195,14 +168,8 @@ quality_reviews(id uuid pk, recording_id fk, call_id, reviewer_id fk,
                                    -- from curl just as well, and reading the scores back
                                    -- (GET /calls/{callId}/reviews) has a Bearer alternative like
                                    -- everything else.
-                                   -- DECIDED 2026-08-20 (D1): the review UI is deferred to the
-                                   -- next phase. The API is complete and keeps its contract
-                                   -- (POST /recordings/{recordingId}/reviews, GET /calls/{callId}/reviews
-                                   -- → ListQualityReviewsByCall), and the frontend does not
-                                   -- reference it, so the scores are written and readable but
-                                   -- nobody looks at them yet — deliberately and with a date on it
-                                   -- rather than as an oversight somebody rediscovers. The read
-                                   -- path exists; the missing piece is the screen.
+                                   -- DECIDED 2026-08-20 (D1): the review UI is deferred; no screen
+                                   -- reads the scores yet.
 callbacks(id uuid pk, call_id, queue_id, phone_number text, message text,
           status varchar check in ('OPEN','CLAIMED','DONE','DISMISSED'),   -- CLAIMED added 00006
           created_at, handled_by, handled_at,
@@ -226,39 +193,25 @@ queue_events(id bigserial, occurred_at, call_id, queue_id,
                                    -- through the queues, served by GET /calls/{callId}/queue-events.
                                    -- The queue reports (service level, abandonment, waits) read
                                    -- cdrs, not this table.
-audit_logs(id bigserial, occurred_at, actor_id, action varchar,   -- 'QUEUE_UPDATED','FLOW_PUBLISHED','AGENT_FORCE_LOGOUT',…
+audit_logs(id bigserial, occurred_at, actor_id, action varchar,   -- the method and route pattern: 'PUT /api/v1/queues/{queueId}'
            target_kind text, target_id text, detail jsonb, ip inet,
            subject_kind varchar check in ('USER','API_KEY'), subject_id uuid,
-           subject_name text, agent_id uuid)                      -- 00030, 2026-08-31
-                                   -- actor_id still means what it always meant, the user account
-                                   -- behind a request, and was deliberately not repurposed: changing
-                                   -- what a shipped field means while keeping its name and type is a
-                                   -- break no diff tool can see. The four new columns say the two
-                                   -- things a key made possible — what authenticated, and the agent
-                                   -- identity it acted as. A row that once read "actor null, and the
-                                   -- word api-key buried in detail jsonb" now reads "the CRM put wei
-                                   -- ready". subject_name is a snapshot on purpose: a revoked key
-                                   -- must still be nameable, and joining to a table for a name is how
-                                   -- a trail turns into blanks.
-                                   -- Backfill: every pre-existing row was a person's (nothing else
-                                   -- could act); rows with a null actor keep a null subject, which is
-                                   -- the honest answer rather than an invented one.
--- Agent workspace (00010–00012, 2026-08-19)
-disposition_categories(code varchar pk, label text, position int)   -- RESOLVED / FOLLOW_UP / OTHER, seeded
-dispositions(code varchar pk, category_code fk, label text, position int, is_enabled bool)
-                                   -- seeded by the migration with the four the directive names
-                                   -- (RESOLVED, FOLLOW_UP_REQUIRED, NO_ANSWER, OTHER): an
-                                   -- installation with no vocabulary cannot complete a wrap-up at
-                                   -- all, and the disposition is required. One flat list — with a
-                                   -- handful of words there is nothing to group.
+           subject_name text, agent_id uuid)
+                                   -- actor_id is the user account behind a request; the subject_*
+                                   -- columns and agent_id say what authenticated and the agent
+                                   -- identity it acted as. subject_name is a snapshot on purpose: a
+                                   -- revoked key must still be nameable, and joining to a table for a
+                                   -- name is how a trail turns into blanks.
+-- Agent workspace
+dispositions(code varchar pk, label text, position int, is_enabled bool)
+                                   -- seeded by the migration with four words (RESOLVED,
+                                   -- FOLLOW_UP_REQUIRED, NO_ANSWER, OTHER).
                                    -- DECIDED 2026-08-20 (D4): the vocabulary is fixed and there is
                                    -- no CRUD for it. Four words a whole call centre agrees on are
                                    -- worth more than four hundred nobody can report across, and a
                                    -- list operators can extend becomes one every report has to
-                                   -- guess at. Because it is a product decision rather than an
-                                   -- implementation detail, "exactly these four" is a
-                                   -- contract-level assertion (VC-S4-03) and adding a fifth is a
-                                   -- decision to reopen, not a configuration change.
+                                   -- guess at. Adding a fifth is a decision to reopen, not a
+                                   -- configuration change.
 wrap_ups(call_id, agent_id, disposition_code text, disposition_label text,
          note text, is_confirmed bool, created_at, pk(call_id, agent_id))
                                    -- opened by the platform when after-call work begins (default
@@ -286,17 +239,9 @@ contacts(id uuid pk, phone_number text unique, name text, company text, email te
                                    -- identified, so two records for one number would make the
                                    -- cockpit's lookup a coin toss. last_call_at is read from cdrs
                                    -- (either side), never stored.
-agent_states.wrap_up_call_id uuid  -- which call the after-call work is for, so what an agent files
-                                   -- lands on that call and not on whichever one they take next
--- settings(key, value, updated_at) was here and is GONE (00022, 2026-08-25). Also never
--- written to. Configuration has one home in this product and it is not the database: every
--- setting is an AICC_* environment variable with .env.example as the registry. The one
--- entry with a designed reader, retentionDays, shipped in that same change as
--- AICC_RECORDING_RETENTION_DAYS. recordings.deleted_at is untouched and stays load-bearing.
 seq_blocks(name text pk, value bigint)                            -- SSE hi/lo blocks (100k)
 webhook_subscriptions(…) / webhook_deliveries(…)                  -- 00026; DDL and rationale in 09 §4
--- Added after this inventory was written; each is documented where it is designed rather than
--- restated here (internal/store/migrations is the authoritative list):
+-- Documented where they are designed:
 --   sip_sessions (00031)                    one active SIP credential per agent (01 §3, G4)
 --   call_transcriptions / call_transcription_segments (00035)
 --                                           post-call ASR of a recording, two channels
@@ -358,36 +303,24 @@ Rules: Lua role `aicc_lua` has SELECT on `luacc.*` only; **any migration touchin
 
 ## 5. Recording storage
 
-Key rule (both backends): `recordings/YYYY/MM/DD/<call_id>.wav` (UTC date of call start; stereo WAV: caller left / bot+agent right via `RECORD_STEREO=true`). Dev backend `FS`: `AICC_RECORDING_DIR` root; FreeSWITCH writes directly there (`record_session` path templated by Lua) — same-host assumption documented. Prod backend `S3`: FS records to a local spool; the hangup path (2 s after the last leg ends) uploads the file (minio-go `Core.PutObject`: one PUT signed with the file's SHA-256, never `FPutObject`, whose default is aws-chunked streaming over HTTP and multipart above 16 MiB; the client's 10 retries apply, the body being seekable), inserts the `recordings` row, flags the CDR and only then deletes the spool copy (`Storage.Ingest` makes the object durable, `Storage.Release` removes the copy). The switch creates the dated spool directories 0750 (`SWITCH_DEFAULT_DIR_PERMS`, not configurable; a umask can only remove bits and an ACL is masked by the mode), so the application, which mounts the volume read-only as a member of the switch's group, cannot unlink there. `Release` tries `os.Remove` first (a same-user native install needs nothing more) and on any other refusal asks the switch to remove its own file: `Adapter.ReleaseSpoolFile` sends `lua aicc_spool.lua release <key>` on the blocking `api` path (reply `+OK` or `-ERR <CAUSE> <detail>`), and the script, running as the switch's user, validates the key against the recording-key shape, removes the file and its empty dated parents, never the root. On the `FS` backend `Delete` uses the same local-first, ask-the-switch fallback for retention (#536). A probe pair (`probe-write` / `probe-remove`, a `.aicc-spool-probe-<token>` file at the root, which is not a recording key and so never swept) backs a connect-time self-check and `aicc doctor` (`recording_spool`: `RECORDING_SPOOL_NOT_CLEARABLE`, `RECORDING_SPOOL_NOT_SHARED`), on S3 with a spool and on FS when retention is on. A call that saw `RECORD_START` and cannot be ingested is logged at ERROR and counted (`aicc_recording_ingest_failures_total{reason}`); one that never recorded is an INFO line. A file that no row covers is retried by a spool sweep in `internal/telephony` (every minute, files older than 5 min, one batched ledger query per pass for which calls already have a row, backoff 1 min doubling to 1 h, 10 attempts per key per process); `aicc_recording_spool_unbooked` shows what is still stuck. The sweep and the hangup share one booking path and an in-flight key set, check the ledger for the call before booking, and skip live calls, since `recordings` has no unique key on `call_id`. Playback: `GET /api/v1/recordings/{recordingId}/audio` streams (filesystem read; on S3 the object is downloaded to an unlinked temporary file and served from it, so range requests seek). With a spool, start-up and `aicc doctor` (`recording_storage`) run a PUT/GET/DELETE probe under `_aicc/selfcheck/` through the same upload path. The docker-compose demo runs on the filesystem backend — no object store ships with it. Retention: an hourly sweeper, run once at startup, deletes storage objects and stamps `deleted_at` for rows older than `AICC_RECORDING_RETENTION_DAYS` (0 = keep forever, the default); transcripts and CDRs are retained independently.
+Key rule (both backends): `YYYY/MM/DD/<call_id>.wav` (UTC date of call start; stereo WAV: customer left / bot+agent right via `RECORD_STEREO=true`; on a call an agent's phone placed, agent left / customer right, `RECORD_STEREO_SWAP` in `aicc_outbound.lua`). Dev backend `FS`: `AICC_RECORDING_DIR` root; FreeSWITCH writes directly there (`record_session` path templated by Lua) — same-host assumption documented. Prod backend `S3`: FS records to a local spool; the hangup path (2 s after the last leg ends) uploads the file (minio-go `Core.PutObject`: one PUT signed with the file's SHA-256, never `FPutObject`, whose default is aws-chunked streaming over HTTP and multipart above 16 MiB; the client's 10 retries apply, the body being seekable), inserts the `recordings` row, flags the CDR and only then deletes the spool copy (`Storage.Ingest` makes the object durable, `Storage.Release` removes the copy). The switch creates the dated spool directories 0750 (`SWITCH_DEFAULT_DIR_PERMS`, not configurable; a umask can only remove bits and an ACL is masked by the mode), so the application, which mounts the volume read-only as a member of the switch's group, cannot unlink there. `Release` tries `os.Remove` first (a same-user native install needs nothing more) and on any other refusal asks the switch to remove its own file: `Adapter.ReleaseSpoolFile` sends `lua aicc_spool.lua release <key>` on the blocking `api` path (reply `+OK` or `-ERR <CAUSE> <detail>`), and the script, running as the switch's user, validates the key against the recording-key shape, removes the file and its empty dated parents, never the root. On the `FS` backend `Delete` uses the same local-first, ask-the-switch fallback for retention (#536). A probe pair (`probe-write` / `probe-remove`, a `.aicc-spool-probe-<token>` file at the root, which is not a recording key and so never swept) backs a connect-time self-check and `aicc doctor` (`recording_spool`: `RECORDING_SPOOL_NOT_CLEARABLE`, `RECORDING_SPOOL_NOT_SHARED`), on S3 with a spool and on FS when retention is on. A call that saw `RECORD_START` and cannot be ingested is logged at ERROR and counted (`aicc_recording_ingest_failures_total{reason}`); one that never recorded is an INFO line. A file that no row covers is retried by a spool sweep in `internal/telephony` (every minute, files older than 5 min, one batched ledger query per pass for which calls already have a row, backoff 1 min doubling to 1 h, 10 attempts per key per process); `aicc_recording_spool_unbooked` shows what is still stuck. The sweep and the hangup share one booking path and an in-flight key set, check the ledger for the call before booking, and skip live calls, since `recordings` has no unique key on `call_id`. Playback: `GET /api/v1/recordings/{recordingId}/audio` streams (filesystem read; on S3 the object is downloaded to an unlinked temporary file and served from it, so range requests seek). With a spool, start-up and `aicc doctor` (`recording_storage`) run a PUT/GET/DELETE probe under `_aicc/selfcheck/` through the same upload path. The docker-compose demo runs on the filesystem backend — no object store ships with it. Retention: an hourly sweeper, run once at startup, deletes storage objects and stamps `deleted_at` for rows older than `AICC_RECORDING_RETENTION_DAYS` (0 = keep forever, the default); transcripts and CDRs are retained independently.
 
 ## 6. Seed data (docker-compose demo)
 
-**M4.4 implementation notes (amended in-commit):** ingestion is centralised in the telephony CDR assembler's `CallFinished` — it runs for every finished call (bot-only, human, or both in turn), stats/uploads `recordings/YYYY/MM/DD/<call_id>.wav` two seconds after retirement, books the `recordings` row and flips `cdrs.has_recording`. `has_recording` means an object was stored: the bot ledger writes false and the CDR upsert never clears a true (#196). The AI outbound path has no Lua, so `outbound.Service` starts the recording itself on the answered customer leg, before the bridge to the bot (`Adapter.StartCallRecording`: `uuid_setvar_multi` with the same stereo/follow-transfer/`aicc_recording_started` variables, then `uuid_record` to `aicc_recordings_dir` or `recordings_dir`), keyed by the registry's call start so ingest finds it. Absence of a file is normal (recording is per number/queue) but the skip reason is logged at Info — a silent Debug skip cost a live debugging session. The S3 backend was verified against SeaweedFS (`weed mini`, signed V4 with identities config); an S3-compatible store that refuses `aws-chunked` streaming (#520) needed the single-PUT upload; backend switch is config-only (`AICC_RECORDING_BACKEND=FS|S3`). ⚠ **`export_vars` contract**: `aicc_inbound.lua` must export `aicc_call_id,aicc_did,aicc_language` — `setVariable` alone does not cross a bridge, so without the export the bot leg opens a second provisional call and the minted identity never exists in the registry (found live in M4.4; the M4.3 merge preference only works when some leg actually carries the minted id).
+**Recording ingestion** runs in the telephony CDR assembler's `CallFinished`, for every finished call (bot-only, human, or both in turn). `has_recording` means an object was stored: the bot ledger writes false and the CDR upsert never clears a true (#196). The AI outbound path has no Lua, so `outbound.Service` starts the recording itself on the answered customer leg, before the bridge to the bot (`Adapter.StartCallRecording`: `uuid_setvar_multi` with the same stereo/follow-transfer/`aicc_recording_started` variables, then `uuid_record` to `aicc_recordings_dir` or `recordings_dir`), keyed by the registry's call start so ingest finds it. The single-PUT upload of §5 is for the S3-compatible stores that refuse `aws-chunked` streaming (#520). ⚠ **`export_vars` contract**: `aicc_inbound.lua` must export `aicc_call_id,aicc_did,aicc_language` — `setVariable` alone does not cross a bridge, so without the export the bot leg opens a second provisional call and the minted identity never exists in the registry (found live in M4.4; the M4.3 merge preference only works when some leg actually carries the minted id).
 
-**M4.5 amendments — one CDR per conversation (live-verified with raw ESL captures):**
+**One CDR per conversation (M4.5, live-verified with raw ESL captures):**
 
-- **Reidentify.** The caller's `CHANNEL_CREATE` fires *before* the dialplan runs, so the caller is always adopted under a provisional id; the minted `variable_aicc_call_id` only rides events from `CHANNEL_ANSWER` on. The coordinator therefore *reidentifies*: the first event that reveals a minted id on a provisionally-bound channel merges the provisional call into the minted one (creating it if this is the first sighting). Relying on the bridge event alone was a coin toss — chi's `CHANNEL_BRIDGE` names an arbitrary side first, and the loser produced one phantom CDR per AI call (8 rows for 3 real calls, found live in M4.5).
-- **CDR ownership rule.** The bot writes the CDR of a call it kept; the switch-side assembler writes every other one. The bot stamps `aicc_bot_started=true` on the caller's channel (the `X-AICC-Channel-ID` one; the customer leg on an AI outbound call) once `session.Start` returns (`BotShare.IsSessionStarted`), and its own `finish` writes nothing for a session that never started. `CallFinished` writes when that marker is absent, when the bot handed the call over (the bot-share stamp `aicc_bot_sec`, `BotShare.IsStamped`), when the session had started and was cut and the caller joined a queue after the bot leg answered (a stay in `queueStays` whose `JoinedAt` is after the bot leg's `AnsweredAt`; compare with the answer, not the release, so a caller queued before the bot answered and then kept by it is still the bot's row), when one of our phones placed the call (`isAgentPlaced`), or when the bot session died with the process (`Call.IsBotAbandoned`, set by recovery; this closed the gap first noted here, a row lost when the bot process died mid-call). The bot's unbacked claims are stamped on the caller's channel as each claim is recorded and again at a handover, so the human path's later row carries them; both rows are written for this case as for a normal transfer, and `InsertCDR` keeps the final one (#1042 below). Recording ingestion still runs either way. If the marker's stamp is lost on a call the bot kept, both sides write and `InsertCDR`'s rule (the row that saw the call end later wins) picks one.
-  - A bot leg that was dialled and never answered never started, so it is the assembler's row: the bot's row comes from a session, which starts on the ACK of its 200 OK, so a customer who hung up before the bot answered, a late bridge refused 480 after its reservation was withdrawn, or an inbound call the bot refused (486 at capacity, a peer it drops) is written here; asking only whether a bot leg existed left those calls with no row at all (#313).
-  - A bot leg that answered and never started its session (#334, `isBotStartFailed`) is written here too. Until #334 the test was whether the bot joined (`botJoined`: its leg answered, or it stamped a share), which left such a call to a bot that wrote no row, or a 0–3 s BOT-only stub that hid the caller's queue stay and agent. The row has a BOT hop and the DID's flow. If nobody was sought it is `ANSWERED` (the carrier billed the answer) with `hangup_cause=BOT_START_FAILED`; if the caller went on to a queue or an agent, status, legs, waits, `talk_sec` and `missed_reason` follow the usual rules, `hangup_cause` is the final leg's, and `userData.botReason` is the stamped reason (`BOT_LEG_FAILED` on a rescued AI outbound call) or else `BOT_START_FAILED`: the `SESSION_LIMIT` rule. Rows of this shape written before #334 are left as they are.
-- **Containment.** Reaching a terminal flow phase marks the call contained exactly like the `hangup` tool does (`markHangup` in `afterMove`); before this every farewell-concluded call reported uncontained.
+- **Reidentify.** The caller's `CHANNEL_CREATE` fires *before* the dialplan runs, so the caller is always adopted under a provisional id; the minted `variable_aicc_call_id` only rides events from `CHANNEL_ANSWER` on. The coordinator therefore *reidentifies*: the first event that reveals a minted id on a provisionally-bound channel merges the provisional call into the minted one (creating it if this is the first sighting). Relying on the bridge event alone was a coin toss — FreeSWITCH's `CHANNEL_BRIDGE` names an arbitrary side first, and the loser produced one phantom CDR per AI call (8 rows for 3 real calls, found live in M4.5).
+- **CDR ownership rule.** The bot writes the CDR of a call it kept; the switch-side assembler writes every other one. The bot stamps `aicc_bot_started=true` on the caller's channel (the `X-AICC-Channel-ID` one; the customer leg on an AI outbound call) once `session.Start` returns (`BotShare.IsSessionStarted`), and its own `finish` writes nothing for a session that never started. `CallFinished` writes when that marker is absent, when the bot handed the call over (the bot-share stamp `aicc_bot_sec`, `BotShare.IsStamped`), when the session had started and was cut and the caller joined a queue after the bot leg answered (a stay in `queueStays` whose `JoinedAt` is after the bot leg's `AnsweredAt`; compare with the answer, not the release, so a caller queued before the bot answered and then kept by it is still the bot's row), when one of our phones placed the call (`isAgentPlaced`), or when the bot session died with the process (`Call.IsBotAbandoned`, set by recovery). The bot's unbacked claims are stamped on the caller's channel as each claim is recorded and again at a handover, so the human path's later row carries them; both rows are written for this case as for a normal transfer, and `InsertCDR` keeps the final one (#1042, §3). Recording ingestion still runs either way. If the marker's stamp is lost on a call the bot kept, both sides write and `InsertCDR`'s rule (the row that saw the call end later wins) picks one.
+  - A bot leg that was dialled and never answered never started, so it is the assembler's row: the bot's row comes from a session, which starts on the ACK of its 200 OK, so a customer who hung up before the bot answered, a late bridge refused 480 after its reservation was withdrawn, or an inbound call the bot refused (486 at capacity, a peer it drops) is written here (#313).
+  - A bot leg that answered and never started its session (#334, `isBotStartFailed`) is written here too. The row has a BOT hop and the DID's flow. If nobody was sought it is `ANSWERED` (the carrier billed the answer) with `hangup_cause=BOT_START_FAILED`; if the caller went on to a queue or an agent, status, legs, waits, `talk_sec` and `missed_reason` follow the usual rules, `hangup_cause` is the final leg's, and `userData.botReason` is the stamped reason (`BOT_LEG_FAILED` on a rescued AI outbound call) or else `BOT_START_FAILED`: the `SESSION_LIMIT` rule.
+- **Containment.** Reaching a terminal flow phase marks the call contained exactly like the `hangup` tool does (`markHangup` in `afterMove`).
 - **Harness marker.** Scripted verification/seed calls originate `{aicc_harness=true}loopback/<did>/public`. Loopback copies the variable to both halves, so the coordinator ignores only the `-a` half (pure scaffolding); the `-b` half plays the caller and is tracked normally. Seed calls that should survive to the flow's farewell need real media on the caller side — `&playback(local_stream://moh)`, not `&park()` (a silent caller trips the UAS's RTP-dead watchdog in ~5s).
 
-`deploy/seed/`: users `admin/supervisor/agent1000` (documented demo passwords, forced-change flag), extensions 1000–1009 (agents) + queue exts 7001/7002, queues `support-en`/`support-zh`, DIDs `95001→flow-en, 95002→flow-zh, 95011→queue direct`, two published demo flows (DSL v2, en+zh), and a deterministic synthetic history generator (seeded PRNG, last 7 days of `cdrs`+`queue_events`+`agent_state_logs`, no audio files) so wallboard/CDR/reports render alive. `AICC_SEED=fresh|demo` selects empty vs seeded.
+**The demo dataset** (`internal/seed`; what it creates: `docs/dev-stack.md`) is written at startup when `AICC_SEED=demo`, after migrations. **Existing data always wins**: entities insert with on-conflict-do-nothing on their natural keys, an account that already exists keeps its password and its role (owner decision D, 2026-09-28), and the 7-day history is generated only into an *empty* `cdrs`. Generation is a pure function of one pinned PRNG seed plus the day grid, separated from insertion so determinism and arithmetic coherence are unit-tested. Seeded rows carry `tech.isSeeded=true`.
 
-**M4.8 implementation notes (amended in-commit):** `internal/seed` runs at startup when `AICC_SEED=demo`, after migrations. **Existing data always wins**: entities (3 demo agents with extensions, 2 queues) insert with on-conflict-do-nothing on their natural keys, and the 7-day history is generated only into an *empty* `cdrs` — a second boot logs "history untouched" and changes nothing. Generation is a pure function of one pinned PRNG seed plus the day grid (deterministic ids via the seeded stream; `Date.now` only picks which 7 days), separated from insertion so determinism and arithmetic coherence are unit-tested. The mix: ~55% bot-contained, ~20% bot→queue→agent with matching `queue_events`, ~10% abandoned-in-queue, ~5% hung up on the bot within seconds, ~10% AI outbound; weekday shifts land in `agent_state_logs`. Two schema facts the first cut tripped on, now encoded: `cdrs.status` has no `MISSED` value — a caller the bot answered who gave up in the queue is `NO_ANSWER` with its `missed_reason`, `answered_at` and `bot_sec` still set, as the assembler writes it, and a caller who hung up on the bot is `ANSWERED` with none (amended for #809: the first cut wrote both as ANSWERED with a reason, rows the live code never produces); demo DIDs are named as text on the CDRs without touching the `dids` table (flows arrive via `flowadd`, so a seeded number would have none). Seeded rows carry `tech.isSeeded=true`. Verified live against a scratch database: 344 CDRs / 200 queue events / 60 state logs; `/reports/*` over the full window matches independent SQL exactly; re-boot leaves counts identical.
-
-**M5.1 amendments — the seed completes the demo (live-verified in the compose stack):**
-
-- **The flow ships inside the binary.** `internal/seed/flows/novanet_support.json` (moved from `deploy/seed/`, so `go:embed` can reach it) is published by the seeder and pointed at by **95001 (`en`) and 95002 (`zh`)**, each falling back to the queue of its language. This replaces the M4.8 note that seeded numbers stay out of the `dids` table: `dids.flow_id` is NOT NULL, so a number can only exist once a flow does — and a demo that cannot take a call is not a demo. The same file is still the one `aicc flowadd -file` reads. `95011→queue direct` from the original plan is not representable and is dropped.
-- **The cast grew by two.** Administration and supervision need accounts that hold those roles, so a demo seeded with agents only hid most of the product: `admin` (ADMIN) and `sam` (SUPERVISOR) join `amy`/`ben`/`cara`. Extensions carry the documented password as their SIP password rather than a random one — an unregisterable softphone is not a demo either. There is no forced-change flag: the schema has no such column, and the demo dataset is opt-in.
-
-**Amendment — the seed is a way back in (owner directive 2026-08-19).** The cast is now `admin` / `supervisor` / `wei` / `amy` / `ben`, the usernames are the roles, and one password opens all of them and their extensions: `aicc@12345`. Two changes of substance behind it:
-
-- **Accounts are reset, not skipped.** The password and the role are re-applied on every seed — the single place this seeder overrules existing data. A demo account whose password drifted was an account nobody could open and no way to fix it but SQL; "run the seed" is that way now. The display name is left alone: it is the operator's.
-- **A seeded agent can now actually take a call.** Twice the dataset produced agents who could not: no `agents.default_extension_id` (sign-in is refused outright — "no extension is bound to this agent") and no `queue_agents` row (Available, in no queue, offered nothing while the caller waits out the timeout). Both are seeded now, both fill gaps only — an agent who already has a phone or a queue keeps them — and both are asserted against a real server in `internal/seed/demo_test.go`, because neither is visible from reading the seeder.
-- **`AICC_SEED=fresh` implemented** (phase1-decisions O3's reset flag, previously inert). It removes exactly the seeder's own footprint — history identified by `tech.isSeeded`, then numbers, flow, queues, accounts, extensions, in foreign-key order — and nothing else, so real calls placed against the demo survive. Each step is best-effort: a foreign key that refuses (real work grown onto a demo entity) is logged and skipped rather than failing the boot. Re-seeding afterwards restores the entities but not the seven days, because history is only ever generated into an empty ledger.
-
-**Amendment — less to configure, less to type (owner directive 2026-09-12).** The one password became `aicc@123` (it was `aicc@12345` from 2026-08-19 until this date); it still opens every seeded account and every seeded extension, and eight characters is exactly the minimum `internal/auth` enforces. Each demo flow also gained a third number: besides 950N1 in English and 950N2 in Chinese, the Nth flow answers on `8005550N01` in English — the fictional 555-01XX block, falling back to the same `support-en` queue as its English number. `AICC_SEED=fresh` removes it with the rest, because it deletes whatever `demoNumbers()` lists. **Renumbered the same day (owner directive 2026-09-12, for compliance):** the toll-free numbers are the assigned block `8005550190` … `8005550199` rather than `8005550N01`, and `8005550199` — `novanet_support` — is the deployment's main line, the only seeded number that also carries `allow_outbound` and `is_default_outbound`, because an agent's outbound call has to present a caller id and the database allows exactly one number to be it (`uq_dids_default_outbound`).
-
-**Amendment — the deployment names the password; existing accounts win (owner decision D, 2026-09-28, one-line installer).** `AICC_SEED_PASSWORD` (default `aicc@123`, at least eight characters when `AICC_SEED=demo`) is the password the seed gives the accounts and the static extensions it creates. The reset rule of 2026-08-19 is withdrawn: an account that already exists keeps its password and its role (`ON CONFLICT (username) DO NOTHING`), like every other seeded row, so a password an operator changed survives the next boot.
+- **A seeded agent can take a call.** `agents.default_extension_id` (without it sign-in is refused outright) and `queue_agents` rows (without them an Available agent is offered nothing while the caller waits out the timeout) are both seeded, fill gaps only, and are asserted against a real server in `internal/seed/demo_test.go`, because neither is visible from reading the seeder.
+- **`AICC_SEED=fresh`** (phase1-decisions O3's reset flag) removes exactly the seeder's own footprint and nothing else, so real calls placed against the demo survive. Each step is best-effort: a foreign key that refuses (real work grown onto a demo entity) is logged and skipped rather than failing the boot. Re-seeding afterwards restores the entities but not the seven days, because history is only ever generated into an empty ledger.
+- **The seeded numbers** (owner directive 2026-09-12, for compliance): the toll-free ones are inside the fictional 555-01XX block, and `8005550199` is the deployment's main line, the only seeded number that is `is_default_outbound`, because an agent's outbound call has to present a caller id and the database allows exactly one number to be it.
+- **`AICC_SEED_PASSWORD`** (default `aicc@123`, at least eight characters when `AICC_SEED=demo`) is the password the seed gives the accounts and the static extensions it creates.

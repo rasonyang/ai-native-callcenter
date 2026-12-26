@@ -311,7 +311,7 @@ func TestASpeechInterruptionReportsWhetherItIsEchoLikelyAndStillCutsTheBot(t *te
 			v.session.mu.Unlock()
 			v.session.bargeIn(provider.InterruptReasonSpeech)
 
-			// The interruption happened exactly as before (the provider was
+			// The interruption happened (the provider was
 			// told), and the line carries the verdict only when there is one:
 			// with no bot audio to compare with, there is nothing to judge, and
 			// that is not "not echo".
@@ -338,8 +338,8 @@ func TestASpeechInterruptionReportsWhetherItIsEchoLikelyAndStillCutsTheBot(t *te
 
 // An engine with turn detection of its own cuts the bot by itself and says so
 // afterwards; the session never barged in. Its SPEECH cut carries the verdict
-// as the session's own does, and is otherwise the cut it always was. A cut for
-// any other reason was not speech, and carries none.
+// as the session's own does. A cut for any other reason was not speech, and
+// carries none.
 func TestTheProvidersOwnSpeechCutReportsWhetherItIsEchoLikelyAndStillCutsTheBot(t *testing.T) {
 	const slots = 160
 	bot := scriptedBot(slots)
@@ -372,7 +372,7 @@ func TestTheProvidersOwnSpeechCutReportsWhetherItIsEchoLikelyAndStillCutsTheBot(
 			}
 			v.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: tt.reason}
 
-			// The cut happened exactly as before: published as the provider's,
+			// The cut happened: published as the provider's,
 			// the turn ended cut short, the queue flushed, the provider told
 			// what was heard.
 			if tt.isCallersCut {

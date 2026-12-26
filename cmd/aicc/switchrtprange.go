@@ -14,10 +14,7 @@ import (
 // botRTPRangeCheck asserts, at every connect, that the bot's RTP port range and
 // the switch's share no port.
 //
-// Each side binds ports in its range as calls come and go: a port the bot
-// holds fails a switch leg that is given it, and a port the switch holds
-// narrows the bot's pool, so an overlap fails calls on either side at random
-// under load. Like the UUID check, a known violation fails /readyz; anything short of
+// Like the UUID check, a known violation fails /readyz; anything short of
 // an answer (never read, read failed, link lost, range invalid) is unknown,
 // which never does.
 //

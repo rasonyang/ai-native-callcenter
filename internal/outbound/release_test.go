@@ -14,9 +14,8 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
-// The originate owns a leg until it writes its +OK; a transfer that lands
-// earlier is overwritten by its &park() (#333). So an originated leg's
-// continuation runs only when the answer and the +OK are both in.
+// An originated leg's continuation runs only when the answer and the +OK are
+// both in (#333).
 
 func hasPending(s *Service, leg string) bool {
 	s.mu.Lock()

@@ -237,7 +237,7 @@ func TestAnAnswerThatAsksForATurnClaimsTheFloor(t *testing.T) {
 }
 
 // 2. A response that made only the call has said nothing: the follow-up turn is
-// the answer, as today. A call before the first audio of the same response is
+// the answer. A call before the first audio of the same response is
 // a response that answered around it: quiet.
 func TestAResponseThatSaidNothingGetsItsTurn(t *testing.T) {
 	h := newQuietHarness(t, quietFlow, true, quietConfig())
@@ -462,7 +462,7 @@ func TestABatchMovingOutOfCallerNextAsksForOneTurn(t *testing.T) {
 	}
 }
 
-// 12. A flow that does not declare the field behaves as it always did: each
+// 12. A flow that does not declare the field: each
 // answer goes out as the call arrives, before the response has ended.
 func TestAFlowWithoutTheFieldAnswersAsTheCallsArrive(t *testing.T) {
 	h := newQuietHarness(t, withoutCallerNext, true, quietConfig())
@@ -483,7 +483,7 @@ func TestAFlowWithoutTheFieldAnswersAsTheCallsArrive(t *testing.T) {
 	}
 }
 
-// 13. A model that cannot answer quietly (doubao) gets today's path, as the
+// 13. A model that cannot answer quietly (doubao) is answered as the
 // calls arrive, whatever the flow declares.
 func TestAModelWithoutAQuietAnswerKeepsTodaysPath(t *testing.T) {
 	h := newQuietHarness(t, quietFlow, false, quietConfig())
@@ -674,10 +674,9 @@ func TestABatchWithAnHTTPToolAsksForOneTurnInEitherOrder(t *testing.T) {
 }
 
 // An HTTP tool that runs past the wait line's clock, with a slot answer held
-// meanwhile: the wait line is decided as it always was (said once, the caller
-// hearing nothing else), the held answer stays held while the tool runs, and
-// the batch's answers then all go out the ordinary way, in the order of the
-// calls, behind the line.
+// meanwhile: the wait line is said once, the caller hearing nothing else, the
+// held answer stays held while the tool runs, and the batch's answers then all
+// go out the ordinary way, in the order of the calls, behind the line.
 func TestASlowHTTPToolInABatchWithAHeldSlotAnswerKeepsTodaysWaitLine(t *testing.T) {
 	backend := newSlowBackend(t)
 	clock := &waitClock{}

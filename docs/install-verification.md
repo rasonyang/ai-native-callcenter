@@ -16,7 +16,7 @@ What CI already covers, so that this checklist does not repeat it:
   `.github/workflows/release.yml`) on amd64 and arm64 Ubuntu 24.04 runners
   before the GitHub release is published: the stamped installer, from a bundle
   built in that run, against the just-pushed images, `--provider none`,
-  `aicc doctor` all PASS. It proves the release installs and the stack comes
+  `aicc doctor` with no `FAIL`. It proves the release installs and the stack comes
   up on a clean Linux host. It does not cover macOS, Docker Desktop, Colima, a
   second machine on the LAN, audio or a live call; those are this checklist.
 
@@ -168,8 +168,8 @@ Record in the run log: the elapsed time from the command's start to the
 sudo docker compose exec aicc aicc doctor --host-addrs <ip>; echo "exit $?"   # A; B and C without sudo
 ```
 
-Pass: no `FAIL` line, exit status 0. `SKIP` is allowed only for
-`provider_session` when run with `--skip-provider`.
+Pass: no `FAIL` line, exit status 0. `provider_session` may be `SKIP` only
+when run with `--skip-provider`.
 
 ### 3. Agent on the same host
 
@@ -293,9 +293,7 @@ curl -fsSL "$URL" | sudo sh -s -- --external-ip <new-ip>
 ```
 
 Pass, after: the installer exits 0; `aicc doctor --host-addrs <new-ip>` has no
-`FAIL`; with `<new-ip>` in Allow Sites (and the old address removed, see
-[#38](https://github.com/rasonyang/ai-native-callcenter/issues/38)), steps 4
-to 6 pass again.
+`FAIL`; with `<new-ip>` in Allow Sites, steps 4 to 6 pass again.
 
 ### 10. Upgrade from the previous release
 
@@ -306,9 +304,6 @@ script, then upgrade with the script of `<tag>`:
 curl -fsSL https://github.com/rasonyang/ai-native-callcenter/releases/download/<prev>/install.sh | sudo sh -s -- --provider qwen
 curl -fsSL "$URL" | sudo sh -s -- --upgrade
 ```
-
-When `<tag>` is the first release with an installer, `<prev>` is one of its
-release candidates.
 
 Pass:
 
@@ -386,11 +381,6 @@ printed, makes the next `--check` pass that check.
 
 ## Known issues to expect
 
-- [#38](https://github.com/rasonyang/ai-native-callcenter/issues/38): the
-  browser phone stays registered to another deployment with the same
-  extension number. Remove the old deployment's host from Allow Sites.
-- [rasonyang/web-sip-phone#13](https://github.com/rasonyang/web-sip-phone/issues/13):
-  Sign Out / Clear Account does not drop a provisioned credential.
 - A TUN proxy (mihomo, Clash) on the target or on the client: ICE candidates
   on `198.18.0.1` are harmless, and the installer ignores TUN routes when it
   infers the address. If the inferred address is wrong, pass

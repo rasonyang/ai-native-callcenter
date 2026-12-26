@@ -30,8 +30,8 @@ type Auditor interface {
 // actorId keeps its original meaning exactly — the signed-in account, absent
 // where there is none — because GET /audit-logs already returns it and
 // changing what a shipped field means while keeping its name and type is a
-// break no diff tool can see. The subject columns are the new information:
-// which credential asked, and which agent identity it acted as.
+// break no diff tool can see. The subject columns say which credential asked,
+// and which agent identity it acted as.
 func auditSubject(r *http.Request) store.AuditSubject {
 	ac, ok := authFrom(r.Context())
 	if !ok {
@@ -56,7 +56,8 @@ func auditSubject(r *http.Request) store.AuditSubject {
 	return who
 }
 
-// auditBodyLimit bounds how much of a request lands in the audit detail.
+// auditBodyLimit is the longest request that lands in the audit detail. A
+// longer one is cut here, no longer parses, and is left out (redactSecrets).
 const auditBodyLimit = 4 << 10
 
 // mutatingRequestContext detaches a mutating request from the client's
@@ -157,18 +158,13 @@ func (s *Server) auditWriteTimeout() time.Duration {
 // redactSecrets prepares a request body for the audit row, replacing the value
 // of any field whose name reads like a secret, at any depth.
 //
-// By field name rather than by path. The guard above this is a path prefix, and
-// a path prefix is the kind of thing that goes stale: it covers /auth/ because
-// that is where passwords were when it was written, and it silently failed to
-// cover POST /extensions, which carries the SIP registration password of a
-// phone. Four rows in the development database hold one in clear text — enough
-// to register as that extension and take its calls. A field-name rule covers
-// the endpoint nobody has written yet.
+// By field name rather than by path. The guard above this is a path prefix,
+// /auth/, and does not cover POST /extensions, which carries the SIP
+// registration password of a phone — enough to register as that extension and
+// take its calls. A field-name rule covers the endpoint nobody has written yet.
 //
 // A body that is not a JSON object is not stored at all. It cannot be
-// inspected, so it cannot be vouched for, and there is no such write endpoint
-// in the contract; a malformed body is answered 400 and never reaches an audit
-// row anyway.
+// inspected, so it cannot be vouched for.
 func redactSecrets(body []byte) (string, bool) {
 	if len(body) == 0 {
 		return "", false
@@ -327,14 +323,12 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-// Flush keeps SSE working through the wrapper.
 func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
 }
 
-// logAuditFailure is split out so the middleware body stays readable.
 // The subject goes in the line because the row that would have named it does
 // not exist.
 func (s *Server) logAuditFailure(r *http.Request, who store.AuditSubject, err error) {

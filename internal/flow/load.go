@@ -296,8 +296,8 @@ func (e *ValidationError) Error() string {
 // It is separate from validate for one reason: validate answers "is this a
 // flow", which is the same question everywhere, and a Rule answers "may this
 // flow run here", which is not. A deployment applies the rules its own
-// installation implies — today exactly one, and only on publish, because that
-// is the operation a caller can hear.
+// installation implies, on publish, because that is the operation a caller can
+// hear.
 type Rule func(*Spec) error
 
 // RequireTerminalAnnounce refuses a flow whose terminal phases have no line of
@@ -335,12 +335,12 @@ func RequireTerminalAnnounce(spec *Spec) error {
 // RequireMaxDurationWithin refuses a flow whose global.maxDurationSec is 0 or
 // above the deployment's cap, AICC_BOT_MAX_CALL_DURATION (#637).
 //
-// 0 used to turn the limit off, and nothing may: the cap is the most a bot
-// serves a call on this deployment, and the switch ends the leg shortly after
-// it whatever the flow says. A value above the cap is refused rather than
-// lowered, so what the author wrote is what the call does. A flow that leaves
-// the field out is accepted: it runs at DefaultMaxDurationSec, or at the cap
-// when that is shorter (Global.EffectiveMaxDuration).
+// Nothing may turn the limit off: the cap is the most a bot serves a call on
+// this deployment, and the switch ends the leg shortly after it whatever the
+// flow says. A value above the cap is refused rather than lowered, so what the
+// author wrote is what the call does. A flow that leaves the field out is
+// accepted: it runs at DefaultMaxDurationSec, or at the cap when that is
+// shorter (Global.EffectiveMaxDuration).
 //
 // A publish rule and not a load check, like RequireTerminalAnnounce: the cap is
 // a property of the deployment, and a revision already stored with such a

@@ -150,9 +150,9 @@
     <!-- Third party modules -->
     <!--<load module="mod_nibblebill"/>-->
     <!-- The queue engine. Vanilla ships it commented out; here it is the
-         thing agents are delivered calls by, and its queues and agents are
+         thing agents are delivered calls by, and its queues are
          rendered from PostgreSQL by aicc_xml.lua rather than written below.
-         It is loaded last, after mod_lua, because it reads its configuration
+         It is loaded after mod_lua, because it reads its configuration
          through that binding: loaded first it would find no queues and say
          nothing about why. -->
     <load module="mod_callcenter"/>
@@ -163,9 +163,8 @@
          build must declare libspeexdsp or the tap resamples at the wrong rate
          (freeswitch/assert-audio-stream.sh checks exactly that). Without the
          module the stack still comes up entirely healthy and transcribes
-         nothing at all, which is why it is loaded unconditionally here: a
-         missing module must be a boot failure, not a transcript panel that
-         says "Connecting..." until the call ends. -->
+         nothing at all, which is why it is loaded unconditionally here: the
+         image build fails when a module this file loads was not built. -->
     <load module="mod_audio_stream"/>
 
   </modules>

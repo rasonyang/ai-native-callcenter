@@ -16,7 +16,7 @@ const blockSize = 100_000
 // SeqReserver reserves sequence blocks durably.
 type SeqReserver interface {
 	// ReserveSeqBlock advances the named counter by size and returns the new
-	// value, i.e. the exclusive upper bound of the reserved block.
+	// value, i.e. the last id of the reserved block.
 	ReserveSeqBlock(ctx context.Context, name string, size int64) (int64, error)
 }
 
@@ -30,8 +30,8 @@ type Sequence struct {
 	name     string
 
 	mu   sync.Mutex
-	next int64 // next id to hand out
-	end  int64 // exclusive upper bound of the current block
+	next int64 // last id handed out
+	end  int64 // last id of the current block
 }
 
 // NewSequence builds a Sequence backed by reserver.

@@ -175,9 +175,8 @@ const switchReleasePace = 20 * time.Millisecond
 
 // Delete removes the recording itself first — all a deployment needs where
 // the application runs as the switch's user — and, when the operating system
-// refuses and a releaser is configured, asks the switch that owns the file
-// (the compose stack mounts the volume read-only, and the switch's dated
-// directories are 0750 besides). A refusal from both returns both causes.
+// refuses and a releaser is configured, asks the switch that owns the file.
+// A refusal from both returns both causes.
 //
 // The switch answers +OK for a key already gone under its own root, so after
 // +OK the application checks its own path: a volume the two do not share must

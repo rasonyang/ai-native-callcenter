@@ -286,7 +286,7 @@ func TestAnOnsetLeakIsSuppressedOnceLearned(t *testing.T) {
 	}
 }
 
-// openWithin reports the first slot from from on whose frame reached the
+// firstPassed reports the first slot from from on whose frame reached the
 // provider unchanged, or -1.
 func (r *suppressRun) firstPassed(from, to int) int {
 	for k := from; k < to; k++ {

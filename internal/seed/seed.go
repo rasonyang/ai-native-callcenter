@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package seed fills an empty installation with a deterministic demo: a small
-// team, two queues, six published bilingual flows each behind an English, a
-// Chinese and a toll-free number, and seven days of synthetic history so the
-// wallboard, the CDR explorer and the reports render alive on first sight.
+// team, two queues, the bundled bilingual flows published behind their numbers,
+// and seven days of synthetic history so the wallboard, the CDR explorer and
+// the reports render alive on first sight.
 package seed
 
 import (
@@ -39,25 +39,24 @@ const prngSeed = 20260814
 // sign in to. One password for both, so there is one thing to remember and one
 // thing to change. internal/config carries the same default.
 //
-// The dataset only exists where AICC_SEED=demo was set deliberately, and the
-// deployment doc says in as many words that it must not be a public host.
+// The dataset only exists where AICC_SEED is demo, which the compose stack
+// defaults to; the deployment doc says to empty it on a host others can reach.
 //
-// Shortened from aicc@12345 on 2026-09-12 (owner directive): a newcomer should
-// have as little to configure and as little to type as possible, and eight
-// characters is the floor auth.CreateUser enforces.
+// Short on purpose (owner directive 2026-09-12): a newcomer should have as
+// little to configure and as little to type as possible, and eight characters
+// is the floor auth.CreateUser enforces.
 const DefaultPassword = "aicc@123"
 
 // demoFlows are the bundled flows the demo publishes, each behind one number
-// per language plus a toll-free one. Every bundled flow carries English and
-// Chinese personas, so one flow serves all of its numbers — the number's
-// language picks the strings (phase1-decisions A1: language never selects a
-// provider).
+// per language plus, when it answers calls, a toll-free one. Every bundled flow
+// carries English and Chinese personas, so one flow serves all of its numbers —
+// the number's language picks the strings (phase1-decisions A1: language never
+// selects a provider).
 //
 // The per-language numbers follow a plan rather than a list: the Nth flow
-// answers on 950N1 in English and on 950N2 in Chinese. A number therefore says
-// which flow picks up and in which language without looking anything up, and a
-// seventh flow knows its own set before anybody assigns one. 95001 / 95002 keep
-// the meaning they have had since the first demo.
+// (from 0) answers on 950N1 in English and on 950N2 in Chinese. A number
+// therefore says which flow picks up and in which language without looking
+// anything up.
 //
 // The toll-free numbers are one block, 800-555-0190 … 800-555-0199, inside the
 // fictional 555-01XX plan, so no demo call can ever be placed to somebody's
@@ -67,10 +66,6 @@ const DefaultPassword = "aicc@123"
 // needs a number to present as caller id and a deployment has to name it.
 // 8005550190 and 0196–0198 are spare. The block is assigned, not computed —
 // a flow's index does not derive its toll-free number.
-//
-// Existing rows win (ON CONFLICT DO NOTHING), so a database seeded before this
-// renumbering keeps the 8005550N01 numbers it already has; nothing migrates
-// them, and AICC_SEED=fresh removes only what demoNumbers() now lists.
 var demoFlows = []demoFlow{
 	{"flows/novanet_support.json", "NovaNet support", "95001", "95002", "8005550199", true},
 	{"flows/mobile_support.json", "StarCom mobile after-sales", "95011", "95012", "8005550191", false},
@@ -85,7 +80,7 @@ var demoFlows = []demoFlow{
 	{"flows/campaign_lead_followup.json", "StarCom campaign lead follow-up", "95061", "95062", "", false},
 }
 
-// demoFlow is one bundled flow and the three numbers it answers on.
+// demoFlow is one bundled flow and its numbers.
 type demoFlow struct {
 	file, name   string // embedded spec, display name
 	en, zh, toll string // the English, the Chinese and the toll-free number
@@ -96,9 +91,7 @@ type demoFlow struct {
 // number, and its English and Chinese numbers only place calls.
 func (f demoFlow) isOutboundOnly() bool { return f.toll == "" }
 
-// demoNumber is one DID the demo owns. Every demo number takes inbound calls;
-// only the main line also places them, so the two outbound flags are the only
-// ones a number has to state.
+// demoNumber is one DID the demo owns.
 type demoNumber struct {
 	number, language, queue, description string
 	allowOutbound, isDefaultOutbound     bool
@@ -113,12 +106,12 @@ func (n demoNumber) allowInbound() bool { return !n.isOutboundOnly }
 // Chinese and toll-free. An outbound-only flow has two.
 const numbersPerFlow = 3
 
-// numbers are the three DIDs of a demo flow. The language decides the fallback
+// numbers are the DIDs of a demo flow. The language decides the fallback
 // queue — the demo has exactly one queue per language — and the description
 // names the flow, because that is what an operator reads in the DID list. The
 // toll-free number is the English one by another route, so it falls back to the
 // same queue. On the main line it is also the number the platform stamps on
-// outbound calls, which is why that one row carries the two outbound flags.
+// outbound calls.
 func (f demoFlow) numbers() []demoNumber {
 	if f.isOutboundOnly() {
 		return []demoNumber{
@@ -325,10 +318,8 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 		userID := uuid.Must(uuid.NewV7())
 		// An account that already exists keeps its password and its role,
 		// like every other seeded row: the seed runs on every boot, and an
-		// operator who changed a password must not have it put back. Until
-		// owner decision D (2026-09-28, one-line installer) the seed reset
-		// both on every run (directive of 2026-08-19); a deployment now names
-		// its own password in AICC_SEED_PASSWORD instead.
+		// operator who changed a password must not have it put back (owner
+		// decision D, 2026-09-28).
 		if _, err := st.Pool.Exec(ctx, `
 			INSERT INTO users (id, username, password_hash, display_name, role)
 			VALUES ($1, $2, $3, $4, $5)
@@ -378,11 +369,8 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 
 	for _, q := range demoQueues {
 		// Every column the demo depends on, named rather than left to the
-		// table's defaults: a queue created through the API without them comes
-		// out with zeros (C33), and one seeded queue already differed from the
-		// other for exactly that reason. Two queues that are meant to be alike
-		// should not be able to drift apart depending on which door they came
-		// through.
+		// table's defaults. Two queues that are meant to be alike should not
+		// be able to drift apart depending on which door they came through.
 		if _, err := st.Pool.Exec(ctx, `
 			INSERT INTO queues (id, name, ext_number, display_name,
 			                    sla_threshold_sec, discard_abandoned_after_sec)
@@ -395,9 +383,7 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 
 	// Staff the queues. An agent with a phone and no tier is Available, in no
 	// queue, and offered nothing: the caller waits out the timeout and
-	// abandons while somebody sits ready. Nothing in the demo said which
-	// queue anybody worked, so nothing routed — the other half of "the seed
-	// leaves an agent who cannot take a call".
+	// abandons while somebody sits ready.
 	//
 	// The switch learns of it when the agent signs in (presence reconciles
 	// tiers), so this is a database fact only.
@@ -459,10 +445,10 @@ func ensureEntities(ctx context.Context, st *store.Store, log *slog.Logger, pass
 	return agents, queues, nil
 }
 
-// ensureFlowAndNumbers publishes every bundled demo flow and points its three
+// ensureFlowAndNumbers publishes every bundled demo flow and points its
 // numbers at it. Without this a seeded install looks complete and still cannot
-// take a call: dids.flow_id is NOT NULL, so a number exists only once a flow
-// does.
+// take a call: a number callers can reach needs a flow
+// (dids_inbound_answers_with_a_flow).
 //
 // Existing data wins here too — an operator who has already published a flow
 // under one of these slugs, or who owns one of these numbers, keeps what they

@@ -64,7 +64,7 @@
       information on this topic.
   -->
   <!-- Left as vanilla computes it. The entrypoint rewrites this line from
-       AICC_DOMAIN when a deployment wants phones to register to a name rather
+       FS_DOMAIN when a deployment wants phones to register to a name rather
        than to whatever address the container was given. -->
   <X-PRE-PROCESS cmd="set" data="domain=$${local_ip_v4}"/>
   <X-PRE-PROCESS cmd="set" data="domain_name=$${domain}"/>
@@ -304,7 +304,7 @@
        third-party server on every boot, which a self-contained deployment did
        not ask for. The container's own address is right for a stack that talks
        to itself; a phone or a carrier outside this machine needs the host's,
-       which is what AICC_EXTERNAL_IP is for — the entrypoint rewrites this
+       which is what FS_EXTERNAL_IP is for — the entrypoint rewrites this
        line and the one below it from that variable. -->
   <X-PRE-PROCESS cmd="set" data="external_rtp_ip=$${local_ip_v4}"/>
 
@@ -495,13 +495,12 @@
 
   <!-- The confined role aicc_xml.lua reads the luacc.* views as. It has read
        access to those views and to nothing else (deploy/sql/lua_role.sql).
-       Host from AICC_DB_HOST, password from AICC_LUA_PASSWORD. -->
+       From AICC_LUA_DSN. -->
   <X-PRE-PROCESS cmd="set" data="aicc_lua_dsn=pgsql://host=127.0.0.1 dbname=aicc user=aicc_lua password='REPLACE_ME'"/>
 
   <!-- mod_callcenter's own tables. A separate database, not a separate schema:
        mod_callcenter creates its tables unqualified in public and they would
-       collide with the application's. Host from AICC_DB_HOST, password from
-       AICC_DB_PASSWORD. -->
+       collide with the application's. From AICC_CC_DSN. -->
   <X-PRE-PROCESS cmd="set" data="aicc_cc_dsn=pgsql://host=127.0.0.1 dbname=aicc_fs user=aicc password='REPLACE_ME'"/>
 
   <!-- Where the aicc_bot gateway sends its INVITEs: the application's own SIP

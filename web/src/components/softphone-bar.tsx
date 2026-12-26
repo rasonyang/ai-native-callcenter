@@ -439,10 +439,6 @@ function CallInfo({ call }: { call?: CallSnapshot }) {
 
 /**
  * Everything the agent can do to the call, as icon buttons.
- *
- * Mute is shown because the reference cockpit shows it and its absence reads
- * as a missing feature — but this platform has no endpoint that mutes a leg,
- * so it is disabled and says why rather than pretending.
  */
 function ActionBar({ call }: { call?: CallSnapshot }) {
   const { t } = useTranslation()

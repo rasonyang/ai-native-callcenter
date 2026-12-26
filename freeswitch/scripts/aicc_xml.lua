@@ -3,7 +3,7 @@
 -- Serves FreeSWITCH configuration from PostgreSQL.
 --
 -- Bound as an xml-handler for two sections:
---   directory     - SIP users (agents and the bot endpoint) for registration
+--   directory     - SIP users (the enabled extensions) for registration
 --                   and authentication
 --   configuration - callcenter.conf only; every other configuration key falls
 --                   through to the static files on disk
@@ -76,7 +76,7 @@ end
 -- credential and an entry offering two says nothing useful about which one the
 -- switch honoured.
 --
--- An entry with neither has to be refused explicitly. sofia_reg.c:3327-3335
+-- An entry with neither has to be refused explicitly. sofia_reg.c
 -- treats a directory user carrying neither password nor a1-hash as AUTH_OK — a
 -- user with no credential authenticates *anything* — unless the entry says
 -- allow-empty-password is false. So two things happen below and both matter:
@@ -135,7 +135,7 @@ local function directory_document(domain, row)
   -- state hook puts the count back when the leg ends, answered or not.
   --
   -- Only execute_on_ring. A leg that answers 183 with SDP and never sends 180
-  -- goes down mark_pre_answered and this never fires (sofia.c:7607); adding
+  -- goes down mark_pre_answered and this never fires (sofia.c); adding
   -- execute_on_pre_answer to cover it would run callcenter_track twice on the
   -- ordinary 180-then-183, because switch_channel_execute_on does not clear
   -- the variable and CF_RING_READY only guards a second 180. The count would
@@ -198,7 +198,7 @@ local function handle_directory(params)
   -- found nothing. extensions.password is NOT NULL, so this needs a session to
   -- be absent and the password to be empty — but returning the user without a
   -- credential would authenticate every REGISTER for that extension
-  -- (sofia_reg.c:3327-3335), and returning nothing makes the switch answer
+  -- (sofia_reg.c), and returning nothing makes the switch answer
   -- 403, which is the true answer.
   local has_session = found.a1_hash ~= nil and found.a1_hash ~= ""
   local has_password = found.password ~= nil and found.password ~= ""
@@ -250,11 +250,9 @@ local function handle_callcenter()
       escape(cc_instance_id)))
   end
   -- How long a delivered call rings an agent before the queue gives up on
-  -- them. Unset it is sixty seconds, and sixty seconds is what one missed
-  -- call costs the caller: they hear hold music for a full minute while a
-  -- phone nobody is holding rings out, and only then does the queue try
-  -- somebody else. Fifteen is long enough to reach a headset and short
-  -- enough that a miss is not a minute.
+  -- them. Unset it is sixty seconds. Rings lasted sixty with this set too
+  -- (C41); what bounds a ring is leg_timeout on the agent's contact
+  -- (agentRingSec in internal/telephony/adapter.go).
   table.insert(parts, '        <param name="agent-originate-timeout" value="15"/>')
   table.insert(parts, "      </settings>\n      <queues>")
 
@@ -272,13 +270,8 @@ local function handle_callcenter()
     table.insert(parts, string.format('          <param name="strategy" value="%s"/>',
       STRATEGY[row.strategy] or "longest-idle-agent"))
     table.insert(parts, string.format('          <param name="moh-sound" value="%s"/>', escape(row.moh_sound)))
-    -- Also here, not only in <settings>. The settings block is demonstrably
-    -- read — odbc-dsn arrives from it and the queues persist because of it —
-    -- and the switch is demonstrably given this parameter, yet rings kept
-    -- lasting the default sixty seconds (C41). Since the module reads a
-    -- number of its globals as defaults for per-object values, naming it on
-    -- the object costs nothing and is the one remaining thing that can be
-    -- tried without guessing at source we do not have.
+    -- mod_callcenter reads this parameter in <settings> only; it has no effect
+    -- here.
     table.insert(parts, '          <param name="agent-originate-timeout" value="15"/>')
     table.insert(parts, string.format('          <param name="max-wait-time" value="%s"/>', escape(row.max_wait_sec)))
     table.insert(parts, string.format('          <param name="max-wait-time-with-no-agent" value="%s"/>',

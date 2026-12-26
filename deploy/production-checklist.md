@@ -14,7 +14,7 @@ faces anyone.
       once with `AICC_SEED=fresh` to remove exactly what the seed created.
 - [ ] Put TLS in front; this stack does not provide it. Proxy all of `/` (API,
       event stream and interface share one origin) and set
-      `AICC_SECURE_COOKIES=true`, or the session cookie is never sent back.
+      `AICC_SECURE_COOKIES=true`, or the session cookie also goes over plain HTTP.
       Turn response buffering **off** and set a read timeout longer than a quiet
       stream: with buffering, Server-Sent Events arrive in batches; with a short
       timeout, browsers reconnect endlessly.
@@ -42,7 +42,9 @@ faces anyone.
 - [ ] Keep `AICC_METRICS_ADDR` reachable only inside the stack. It has no
       authentication; the compose file publishes no port for it.
 - [ ] Firewall SIP and the RTP range so only the phones that need them can
-      reach them. The AI leg's SIP and RTP are not published and need no rule.
+      reach them. The AI leg's SIP and RTP need no rule: on Linux they are on the
+      host's interfaces and answer only the addresses in
+      `AICC_BOT_ALLOWED_PEERS`, and on macOS they are not published.
 - [ ] Name every API key after the integration that holds it and give it only
       the scopes it needs, so a leaked key can be revoked on its own.
 - [ ] Keep provider keys in the environment, never in the database or a flow.

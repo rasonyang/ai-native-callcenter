@@ -123,7 +123,7 @@ UPDATE campaign_contacts
 SET next_attempt_at = $2, retry_at = NULL, is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
 WHERE id = $1 AND status = 'ACTIVE' AND next_attempt_at IS NULL;
 
--- A campaign's finished attempts, newest first: what the breakers read.
+-- A campaign's finished attempts, newest first.
 -- name: RecentAttemptOutcomes :many
 SELECT outcome FROM campaign_attempts
 WHERE campaign_id = $1 AND state = 'FINISHED'

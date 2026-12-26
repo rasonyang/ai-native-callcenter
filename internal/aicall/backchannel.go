@@ -17,7 +17,7 @@ const (
 	// verdictContent is words that are not an acknowledgement and cannot become
 	// one by saying more: the caller took the floor.
 	verdictContent backchannelVerdict = iota
-	// verdictAckSoFar is a partial transcript that is, or is a prefix of, an
+	// verdictAckSoFar is a partial transcript that is a prefix of an
 	// acknowledgement. It may still turn into content, so the hold goes on.
 	verdictAckSoFar
 	// verdictAck is a complete acknowledgement: "mm-hmm", "嗯", "好的好的".
@@ -25,7 +25,7 @@ const (
 	// verdictGreeting is a complete pickup greeting: "喂", "喂，您好", "hello?"
 	// (classifyGreeting).
 	verdictGreeting
-	// verdictGreetingSoFar is a partial transcript that is, or is a prefix of,
+	// verdictGreetingSoFar is a partial transcript that is a prefix of
 	// a greeting. It may still turn into words, so the hold goes on.
 	verdictGreetingSoFar
 )
@@ -99,7 +99,7 @@ func classifyBackchannel(language, text string) backchannelVerdict {
 }
 
 // ackSegments splits a transcript at its clause punctuation and compacts each
-// piece: lower case, letters and Han characters only. Empty pieces go.
+// piece (compactAck). Empty pieces go.
 func ackSegments(text string) []string {
 	pieces := strings.FieldsFunc(text, func(r rune) bool {
 		switch r {
@@ -117,7 +117,7 @@ func ackSegments(text string) []string {
 	return out
 }
 
-// compactAck keeps the letters (lower-cased) and Han characters of a piece, so
+// compactAck keeps the letters (lower-cased), digits and Han characters of a piece, so
 // "Mm-hmm", "mm hmm" and "MMHMM" compare equal.
 func compactAck(piece string) string {
 	var b strings.Builder

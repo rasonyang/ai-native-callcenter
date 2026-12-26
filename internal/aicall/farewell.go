@@ -10,11 +10,8 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 )
 
-// The model's own goodbye (#453). A model that closes the conversation in words
-// and never calls hangup used to be answered twice: the dead-air backstop
-// waited for the full silence timer and then said the flow's closing line on
-// top of it, and a caller who answered the goodbye re-opened a conversation the
-// model could only close again, in words. Two rules end such a call, both
+// The model's own goodbye (#453): a model that closes the conversation in words
+// and never calls hangup. Two rules end such a call, both
 // without the closing target's announce (the model's goodbye was heard; a
 // second one is the defect):
 //
@@ -23,7 +20,7 @@ import (
 //   - Shape C. A second unhung FAREWELL in a row that played in full ends the
 //     call as soon as its playback does, whatever the caller does next.
 //
-// The 8 s dead-air backstop (handleDeadAir) stays as the fallback for what the
+// The dead-air backstop (handleDeadAir) is the fallback for what the
 // grace did not catch, and closes the same way.
 //
 // An armed ending, a handover settling, a time limit waiting for the floor and

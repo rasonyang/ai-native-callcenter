@@ -211,9 +211,9 @@ func TestLiveOpenAIPassthrough(t *testing.T) {
 	}
 }
 
-// TestLiveQwenLinear closes the open question from the verification spike: the
-// vendor never echoes audio formats, so only real audio proves the documented
-// 16 kHz in / 24 kHz out is what it actually speaks.
+// TestLiveQwenLinear is needed because the vendor never echoes audio formats,
+// so only real audio proves the documented 16 kHz in / 24 kHz out is what it
+// actually speaks.
 func TestLiveQwenLinear(t *testing.T) {
 	profile := liveProfile(QwenProfile())
 	requireLive(t, profile)

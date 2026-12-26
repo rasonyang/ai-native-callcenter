@@ -60,9 +60,9 @@ func (s *session) run() (graceful bool) {
 	if err := s.startPumps(); err != nil {
 		s.log.Error("transcription could not start", "callId", s.claim.CallID, "error", err)
 		// A recogniser that accepted the connection and never started its task
-		// is its own failure, and it is the one that used to be invisible: the
-		// socket is open, nothing errors, and every frame is discarded. It gets
-		// its own code so the panel is not told the generic thing.
+		// is its own failure: the socket is open, nothing errors, and every
+		// frame is discarded. It gets its own code so the panel is not told the
+		// generic thing.
 		reason := "ASR_START_FAILED"
 		if errors.Is(err, transcribe.ErrTaskNeverStarted) {
 			reason = "ASR_NEVER_STARTED"
@@ -105,12 +105,11 @@ const startSessionTimeout = 25 * time.Second
 
 // startPumps opens both recognisers, concurrently.
 //
-// Concurrently because Start now blocks until the service says the task
-// exists, and that handshake was measured at ~5s against the Beijing MaaS host
+// Concurrently because Start blocks until the service says the task exists,
+// and that handshake was measured at ~5s against the Beijing MaaS host
 // (2026-08-18). Sequentially that is ten seconds of a live conversation before
 // the first frame is recognised; in parallel it is one handshake for both
-// speakers. Neither is free, and the alternative — not waiting — is what threw
-// away five seconds of audio per call and reported LIVE while doing it.
+// speakers.
 func (s *session) startPumps() error {
 	clients := make([]transcribe.Session, len(s.pumps))
 	errs := make([]error, len(s.pumps))

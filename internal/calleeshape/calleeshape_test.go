@@ -20,7 +20,7 @@ func say(rows ...string) []Line {
 }
 
 // The limits the tests below are written against. postCall are the lead
-// judge's; inCall are the lower ones the in-call rule (#743) is to use.
+// judge's; inCall are the lower ones of the in-call rule (#743).
 var (
 	inCall   = ShapeLimits{MinTurns: 5, MinQuestions: 3, MinMedian: 10, MaxShortReplies: 1, GreetingTurns: 2}
 	postCall = ShapeLimits{MinTurns: 6, MinQuestions: 4, MinMedian: 10, MaxShortReplies: 1, GreetingTurns: 2}

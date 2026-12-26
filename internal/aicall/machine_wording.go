@@ -8,7 +8,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 )
 
-// Machine wording (#409, phase 1). A call the platform places to a customer
+// Machine wording (#409). A call the platform places to a customer
 // may be answered by a machine: a voicemail prompt, a phone's or a carrier's
 // call assistant, a carrier announcement. A call assistant answers in natural
 // sentences and reacts to what the bot says ("好的，我会转告他"), so a model asked
@@ -19,7 +19,7 @@ import (
 // call as answered by a machine for the rest of its life (noteMachineWording,
 // told of each final before anything waiting for it is). The lead guard
 // (lead_guard.go) then refuses every tool call that would record the
-// customer's interest. The call goes on; ending it is a later phase's.
+// customer's interest. The call goes on.
 //
 // Only a call placed to a customer is judged (Config.IsPlacedToCustomer): a
 // caller who dials in and asks to leave a message is a person. A call with no

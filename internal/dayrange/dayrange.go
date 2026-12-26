@@ -89,7 +89,7 @@ func Format(minutes int) string {
 	return fmt.Sprintf("%02d:%02d", minutes/60, minutes%60)
 }
 
-// Start and End as the text they were written in.
+// Start and End as text.
 func (r Range) StartText() string { return Format(r.Start) }
 func (r Range) EndText() string   { return Format(r.End) }
 

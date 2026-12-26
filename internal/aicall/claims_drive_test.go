@@ -222,7 +222,7 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 	go func() {
 		defer close(h.done)
 		o.drive(ctx, session, h.runtime, h.actions, h.recorder, h.budget, log)
-		// What handle does once drive returns: whatever was waiting for a
+		// What runCall does once drive returns: whatever was waiting for a
 		// closing line will never hear it.
 		h.actions.disarm()
 	}()

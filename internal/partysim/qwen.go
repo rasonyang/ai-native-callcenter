@@ -30,7 +30,6 @@ type QwenEngine struct {
 	client  *http.Client
 }
 
-// NewQwen prepares the qwen engine.
 func NewQwen(cfg QwenConfig) *QwenEngine {
 	return &QwenEngine{baseURL: strings.TrimRight(cfg.BaseURL, "/"), key: cfg.Key, client: cfg.Client}
 }

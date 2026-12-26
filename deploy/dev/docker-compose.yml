@@ -1,6 +1,6 @@
 # Dev infrastructure for ai-native-callcenter.
 # PostgreSQL runs here (never via host package managers); FreeSWITCH runs natively on the host.
-# The full environment (app + FreeSWITCH + seed) lives in deploy/ (M5).
+# The full environment (app + FreeSWITCH + seed) lives in deploy/.
 services:
   postgres:
     image: postgres:18-alpine

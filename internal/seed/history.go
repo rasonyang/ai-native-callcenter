@@ -79,8 +79,7 @@ var demoContacts = []struct{ name, company, tag, note string }{
 // screens read: who the callers are, and what the agent wrote up afterwards.
 //
 // It runs after the calls are laid out and draws from the same stream, so the
-// calls themselves are byte-identical to what this generator produced before
-// either existed.
+// calls themselves do not depend on it.
 func (p *Plan) seedContactsAndWrapUps(dispositions []string, rng *rand.Rand) {
 	seen := map[string]bool{}
 	for _, cdr := range p.CDRs {
@@ -153,8 +152,7 @@ var demoNotes = map[string][]string{
 	},
 }
 
-// The demo numbering plan. DIDs are plain text on a CDR, so the history can
-// name them without the dids table existing yet.
+// The numbers the seeded calls use. DIDs are plain text on a CDR.
 var demoDIDs = []struct {
 	number   string
 	language string
@@ -354,8 +352,7 @@ func withPhones(agents []AgentRef) []AgentRef {
 // handedOnDialOut is an agent's own call that they passed on: they dialled a
 // customer, talked, and transferred them to a colleague, to a queue or to an
 // outside number — or to a colleague who never picked up, and the customer
-// gave up waiting. These are the rows whose journey once dropped the agent
-// who placed them (#267), so the detail page has to be shown one of each.
+// gave up waiting (#267).
 //
 // The row is what the assembler writes for such a call: from the placer's
 // extension to the customer, billed from the customer answering, the placer
@@ -510,8 +507,7 @@ func digits(rng *rand.Rand, n int) string {
 // every install.
 func deterministicUUIDv7(at time.Time, rng *rand.Rand) uuid.UUID {
 	var b [16]byte
-	// All 16 bytes are drawn, as the v4 version did, so the rest of the
-	// history's stream is unchanged; the first six are then replaced.
+	// All 16 bytes are drawn; the first six are then replaced.
 	for i := range b {
 		b[i] = byte(rng.Intn(256))
 	}

@@ -51,11 +51,6 @@ function renderTable() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('queue service level', () => {
-  // C27: the supervisor's wallboard divided by answered calls and the admin
-  // report by total calls, both labelled only "SLA". A supervisor saw 100%
-  // where an administrator saw 47%, on one queue on one day. Worse than a
-  // disagreement: the fewer calls a queue answers, the smaller the denominator
-  // gets with them, so the worse it does the better it looks.
   it('is measured over every call offered, not over the ones that were answered', async () => {
     renderTable()
 

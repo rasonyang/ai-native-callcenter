@@ -8,12 +8,11 @@ opinion — it was derived mechanically from who could reach what before scopes
 existed — and a derivation is worth nothing unless it can be re-checked and
 re-run.
 
-The load-bearing fact: a role guard was a *lower bound*, not a match
-(auth.Role.AtLeast compares rank), so requireAgentRole turned nobody away who
-held a valid session. The input to the derivation is therefore reachability,
-not the guard's label. A role -> scopes map built this way is behaviour-
-preserving by construction, and every departure from it is enumerated by the
-self-check below.
+The load-bearing fact: a role guard was a *lower bound*, not a match, so an
+agent guard turned nobody away who held a valid session. The input to the
+derivation is therefore reachability, not the guard's label. A role -> scopes
+map built this way is behaviour-preserving by construction, and every departure
+from it is enumerated by the self-check below.
 
     python3 docs/auth/scopemap.py     # prints the vocabulary, role -> scopes,
                                       # and every widening and narrowing; exits
@@ -60,7 +59,7 @@ VOCAB = {
     "config:read":      "Read the platform's configuration: extensions, queues, numbers, flows, webhook subscriptions, accounts and system health.",
     "config:write":     "Change the platform's configuration, and reveal an extension's SIP password.",
     "users:write":      "Create and edit accounts, set roles and reset passwords. Separate from config:write because it is the one path to privilege.",
-    "keys:manage":      "Create, disable and revoke API keys.",
+    "keys:manage":      "Create, change and revoke API keys.",
     "audit:read":       "Read the audit trail.",
 }
 
@@ -107,10 +106,7 @@ OPS = {
     "hangupCall":               (["calls:control"], N, True),
     # AI_OUTBOUND additionally requires calls:create:ai, and that half of the
     # check lives in the handler: one operation carries one scope, and this
-    # route serves two kinds of call. The first draft recorded the floor as N,
-    # which missed the in-handler decision — createAICall asked for SUPERVISOR
-    # on the baseline, and this script only reads the routing table's guards,
-    # so it could not see it. (Owner ruling 2026-08-31, adding the 20th scope.)
+    # route serves two kinds of call (HANDLER_CHECKS).
     "createCall":               (["calls:create"], N, True),
     "monitorCall":              (["calls:monitor"], S, True),
 
@@ -141,7 +137,7 @@ OPS = {
 
     # Quality review.
     "listCallReviews":          (["quality:review"], S, True),
-    "createRecordingReview":    (["quality:review"], S, False),  # P8: a human judgement is attributed to a human
+    "createRecordingReview":    (["quality:review"], S, False),  # a human judgement is attributed to a human
     "requestPostCallTranscription": (["quality:review"], S, True),
 
     # Contacts.
@@ -184,7 +180,7 @@ OPS = {
     "createAgent":              (["config:write"], D, True),
     "updateAgent":              (["config:write"], D, True),
     "deleteAgent":              (["config:write"], D, True),
-    "createWebhookSubscription":(["config:write"], D, True),   # P5 lifted
+    "createWebhookSubscription":(["config:write"], D, True),
     "updateWebhookSubscription":(["config:write"], D, True),
     "deleteWebhookSubscription":(["config:write"], D, True),
 
@@ -225,10 +221,10 @@ OPS = {
     # Audit.
     "listAuditLogs":            (["audit:read"], D, True),
 
-    # New: the contract serves itself.
+    # The contract serves itself.
     "getOpenAPI":               ([], ANON, False),
 
-    # New: key management.
+    # Key management.
     "listAPIKeys":              (["keys:manage"], D, True),
     "createAPIKey":             (["keys:manage"], D, True),
     "getAPIKey":                (["keys:manage"], D, True),
@@ -240,9 +236,7 @@ OPS = {
 #
 # One operation carries one scope, but some routes serve two things with two
 # different answers. Those decisions are not on the routing table, so this
-# script's self-check *cannot see them* — which is how the SUPERVISOR check in
-# createAICall was missed on 2026-08-31, nearly handing every agent the ability
-# to launch outbound bot campaigns. They are listed here so the derivation
+# script's self-check *cannot see them*. They are listed here so the derivation
 # includes them, and so that the next person adding one of these asks first
 # whether it needs a line here too.
 #

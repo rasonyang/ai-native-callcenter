@@ -224,7 +224,7 @@ macos_candidate_ifaces() {
     printf '%s\n' "$2" | awk '$1 == "Device:" { print $2 }' | grep -vx "${_mc_if:-/}" || true
 }
 
-# yaml_top VALUE-OF KEY FILE: a top-level scalar from a flat YAML file such as
+# yaml_top KEY FILE: a top-level scalar from a flat YAML file such as
 # colima.yaml, without quotes or a trailing comment.
 yaml_top() {
     [ -f "$2" ] || return 0
@@ -625,7 +625,7 @@ detect_platform() {
     ENV_FILE="$DIR/.env"
     # Present from the moment a first install starts until a run completes it.
     FIRST_INSTALL_MARK="$DIR/.first-install-pending"
-    # The digest of the provider, its key and the gateway's endpoint whose
+    # The digest of the provider, its key, the endpoint and the model whose
     # provider session the last run proved. It is a digest, never the key.
     PROVIDER_FP_FILE="$DIR/.provider-fingerprint"
 }

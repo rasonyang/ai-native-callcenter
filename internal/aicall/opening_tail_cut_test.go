@@ -118,10 +118,9 @@ func (r tailRig) assertNoLead(t *testing.T, out string) {
 	r.assertRefused(t, out, `"ok":"0"`)
 }
 
-// The second review's cases: after rule A has refused a call over the opening,
-// whatever the callee says while the opening is still unheard records no lead,
-// a real cut has the opening said again once, and words that cut nothing ask
-// for no replay.
+// After rule A has refused a call over the opening, whatever the callee says
+// while the opening is still unheard records no lead, a real cut has the
+// opening said again once, and words that cut nothing ask for no replay.
 func TestWordsOverTheOpeningsQueuedTailRecordNoLead(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -289,7 +288,7 @@ func TestACutOfAReplaysQueuedTailRecordsNoLead(t *testing.T) {
 	r.assertReplays(t, 2)
 }
 
-// Control: with no later turn the opening is dated as before. An engine's cut of
+// Control: with no later turn, an engine's cut of
 // its own turn is judged as made while generating, so speech in its final clause
 // still finds it unheard.
 func TestAnEnginesCutOfTheOpeningsOwnTurnIsDatedAsBefore(t *testing.T) {

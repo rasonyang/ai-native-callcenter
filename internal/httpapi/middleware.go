@@ -43,9 +43,8 @@ const csrfHeader = "X-AICC-Csrf"
 // and that is not a capability this product has.
 const actAsAgentHeader = "X-AICC-Agent-ID"
 
-// bearerPrefix is the one credential presentation an API key uses. There is
-// no X-AICC-Api-Key header any more: a bearer token is what every HTTP client
-// already knows how to send, and the contract declares it as http/bearer.
+// bearerPrefix is the one credential presentation an API key uses: the
+// contract declares it as http/bearer.
 const bearerPrefix = "Bearer "
 
 // KeySubject is an authenticated API key: who it is and what it may do.
@@ -64,20 +63,16 @@ type KeySubject struct {
 // because "revoked" and "never existed" are the same answer to whoever is
 // holding a secret they should not have.
 //
-// Nil until commit ④ installs the store-backed implementation. A deployment
-// without one simply has no keys, and says so with the same 401.
+// A deployment without one simply has no keys, and says so with the same 401.
 type KeyAuthenticator interface {
 	AuthenticateKey(ctx context.Context, secret string) (KeySubject, error)
 }
 
 // authenticate resolves the request's credential into an AuthContext.
 //
-// One middleware for both kinds. The old pair — requireSession, and a
-// requireSessionOrAPIKey bolted onto the two routes a machine was allowed to
-// reach — encoded "which credentials may reach this route" in the routing
-// table, where the contract could not see it. It is the contract's answer
-// now (enforceContract), and this function's only job is to say who is
-// asking.
+// One middleware for both kinds. Which credentials may reach a route is the
+// contract's answer (enforceContract); this function's only job is to say who
+// is asking.
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if secret, ok := bearerSecret(r); ok {
@@ -136,9 +131,9 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) (ac
 
 	// A person acts as themselves. The header is a key's way of naming the
 	// agent it works for; a session sending it is asking to be somebody else,
-	// and it is refused loudly rather than ignored. Ignoring it is what the
-	// baseline did, and a silently discarded authorization header is the kind
-	// of thing that is harmless until the day something reads it.
+	// and it is refused loudly rather than ignored: a silently discarded
+	// authorization header is the kind of thing that is harmless until the
+	// day something reads it.
 	if r.Header.Get(actAsAgentHeader) != "" {
 		writeError(w, http.StatusForbidden, CodeAgentImpersonationNotAllowed,
 			"a signed-in account acts as itself; "+actAsAgentHeader+" belongs to an API key",
@@ -156,8 +151,6 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) (ac
 		ActorUserID:      id.UserID,
 		scopes:           grantedScopes(id.Role),
 	}
-	// The agent identity behind the account, resolved once. Thirteen call
-	// sites used to look it up for themselves; a handler now reads a field.
 	// An account with no agent keeps uuid.Nil, which is not an error here —
 	// only an operation that acts as an agent refuses it, and it says
 	// AGENT_REQUIRED when it does.
@@ -230,11 +223,11 @@ func (s *Server) authenticateKey(w http.ResponseWriter, r *http.Request, secret 
 // What each parameter allows is the contract's, generated into
 // api.QueryBoundsByRoute, api.QueryEnumsByRoute, api.QueryEnumArraysByRoute
 // and api.QueryDateTimesByRoute: stated once, enforced here, never per
-// handler. An empty value (status=, from=) is not checked, as it was not
-// before: the binding and the handlers read it as no filter and no bound,
-// which is what the contract says of an empty callback status. Each table is
-// checked in name order, bounds first, so a request with several wrong values
-// is always refused for the same one.
+// handler. An empty value (status=, from=) is not checked: the binding and
+// the handlers read it as no filter and no bound, which is what the contract
+// says of an empty callback status. Each table is checked in name order,
+// bounds first, so a request with several wrong values is always refused for
+// the same one.
 func (s *Server) enforceQueryParams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, path := contractRoute(r)
@@ -326,9 +319,9 @@ func unknownValueRule(name string) string {
 // must carry, whether the cookie needs a CSRF header) comes from
 // docs/openapi.json, generated into api.OperationSecurityByRoute.
 //
-// That is the whole point of the change: the contract is the product, so the
-// contract is what the server obeys. A route whose authorization lives in
-// server.go is a rule the published API cannot state.
+// The contract is the product, so the contract is what the server obeys. A
+// route whose authorization lives in server.go is a rule the published API
+// cannot state.
 func (s *Server) enforceContract(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		want, ok := api.SecurityForRoute(contractRoute(r))
@@ -471,11 +464,9 @@ func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
 // requireAgent resolves the agent identity a request acts as, writing the
 // refusal itself when there is none.
 //
-// This replaced agentIDFor, which asked the database on every call site. The
-// answer is in the AuthContext now; what is left is the refusal, and it says
-// AGENT_REQUIRED rather than FORBIDDEN — the caller is not being denied a
-// capability, they are being told this operation works through an agent
-// identity and the credential has none.
+// The refusal says AGENT_REQUIRED rather than FORBIDDEN — the caller is not
+// being denied a capability, they are being told this operation works through
+// an agent identity and the credential has none.
 func requireAgent(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	ac, ok := authFrom(r.Context())
 	if !ok {

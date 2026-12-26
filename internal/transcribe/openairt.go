@@ -21,7 +21,7 @@ import (
 // base64 audio, and deltas that are *increments* to accumulate rather than the
 // cumulative text DashScope sends.
 //
-// Two measured constraints shape this client (design 08, B.2):
+// Two measured constraints shape this client:
 //   - the session refuses any rate below 24000
 //   - it refuses turn_detection, and silence alone never produces a final,
 //     so the utterance boundary is ours to send

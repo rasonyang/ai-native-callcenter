@@ -320,7 +320,7 @@ func TestASecondGoodbyeAfterOneSaidInReplyToAToolResultHangsUpAtItsPlaybackEnd(t
 
 // 6. A goodbye in reply to a tool result whose turn also calls hangup is the
 // hangup's: backed, and the call ends on the armed hangup once the reply to it
-// has played, as before. None of the rules of #453 acts.
+// has played. None of the rules of #453 acts.
 func TestAGoodbyeThatCallsHangupInReplyToAToolResultEndsTheCallOnTheHangup(t *testing.T) {
 	eachToolResult(t, refusedAndSaved, func(t *testing.T, profile provider.Profile, c toolResultCase, lang string) {
 		r := newToolReplyRig(t, profile, toolReplyFlow, lang, "")

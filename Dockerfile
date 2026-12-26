@@ -2,16 +2,16 @@
 #
 # The whole product in one image: the SPA is compiled, embedded into the Go
 # binary, and the binary is all that ships. No web server, no interpreter, no
-# package manager — the runtime layer is a static base with a CA bundle,
-# because the provider connection is the only thing that needs one.
+# package manager — the runtime layer is a static base with a CA bundle.
 #
 #   docker build -t aicc:dev .
 #   docker build --build-arg VERSION=v0.1.0 -t aicc:v0.1.0 .
 #
-# Two build arguments exist for hosts that cannot reach the defaults, which is
+# Three build arguments exist for hosts that cannot reach the defaults, which is
 # the case on the mainland-China network: BASE_IMAGE names the runtime layer
-# (gcr.m.daocloud.io mirrors gcr.io, same digests) and GOPROXY the Go module
-# proxy (goproxy.cn). deploy/.env carries both into `docker compose up`.
+# (gcr.m.daocloud.io mirrors gcr.io, same digests), GOPROXY the Go module proxy
+# (goproxy.cn) and NPM_REGISTRY the npm registry. deploy/.env carries all three
+# into `docker compose up`.
 ARG BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
 # The two build stages run on the builder's own architecture and only their

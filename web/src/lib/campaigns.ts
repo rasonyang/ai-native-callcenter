@@ -913,7 +913,6 @@ export function describeState(
 
 // --- Errors --------------------------------------------------------------------
 
-/** Every error code the campaign and do-not-call operations can answer with. */
 export const CAMPAIGN_ERROR_CODES: ErrorCode[] = [
   'NUMBER_ON_DNC', 'DID_CHANNELS_EXHAUSTED', 'CAMPAIGN_FLOW_HAS_TRANSFER',
   'CAMPAIGN_DID_NOT_OUTBOUND', 'CAMPAIGN_RING_TIMEOUT_TOO_LONG', 'CAMPAIGN_WINDOW_OUTSIDE_LIMIT',

@@ -9,8 +9,7 @@ import (
 
 // A hole in a transcript reads the same whichever way the audio was lost, and
 // the three ways want opposite fixes. These pin that the accounting can tell
-// them apart, because the first thing anyone will do with C14 is read this log
-// line and decide what to change.
+// them apart.
 func TestTheAccountingSaysHowTheAudioWasLost(t *testing.T) {
 	t.Parallel()
 	t.Run("one stall shows as one run of drops", func(t *testing.T) {

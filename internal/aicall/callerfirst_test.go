@@ -537,7 +537,7 @@ func (r *listenRig) opening(n int) {
 }
 
 // The opening is requested as soon as the provider is ready: the wait to open
-// no longer holds the request, only the downlink.
+// holds only the downlink.
 func TestTheOpeningIsRequestedBeforeTheGreetingEnds(t *testing.T) {
 	leg := newFakeLeg(media.LawMu)
 	r := newListenRig(t, Config{}, newGatedModel(), leg)

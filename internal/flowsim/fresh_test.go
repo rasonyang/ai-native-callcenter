@@ -48,8 +48,7 @@ func bookingBot(lookups *[]string) *fakeChat {
 }
 
 // A booking one run makes must not be found by the next: every run starts from
-// the same facts, which is the mock backend's contract. Before each run had its
-// own mock, run 2 found run 1's booking and went down the manage branch.
+// the same facts, which is the mock backend's contract.
 func TestEveryModelRunStartsFromFreshBackendState(t *testing.T) {
 	sc := scenarioOf(t, `{"name":"books","caller":"13600001111","callerPersona":{"goal":"book a visit"},
 		"model":{"visits":["done_book"]}}`)

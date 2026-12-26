@@ -103,7 +103,6 @@ func TestADIDAtItsLimitRefusesTheSingleCallAndSendsNothing(t *testing.T) {
 	if s.callData.CallData(extra) != nil {
 		t.Error("the refused call left its business data behind")
 	}
-	// The other number is a different account.
 	// 95011 is a different account and holds nothing.
 	if _, err := s.Dial(context.Background(), AgentDialRequest{AgentExtension: "1008", To: "13912345678"}); err != nil {
 		t.Fatalf("click-to-dial from the other DID = %v, want it placed", err)

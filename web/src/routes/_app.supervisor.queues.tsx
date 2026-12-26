@@ -10,9 +10,8 @@ import { requireRole } from '@/lib/guards'
 import { formatDuration } from '@/lib/utils'
 
 /**
- * The queues as configured, with who staffs each one. Waiting-caller depth
- * would need queue-count events the platform does not publish yet, so this
- * answers coverage rather than live load.
+ * The queues as configured, with who staffs each one. This answers coverage
+ * rather than live load.
  */
 export const Route = createFileRoute('/_app/supervisor/queues')({
   beforeLoad: ({ context }) => requireRole(context.user, 'SUPERVISOR'),
@@ -90,9 +89,7 @@ function QueueRow({ queue, staffedCount }: { queue: Queue; staffedCount?: number
       </Td>
       {/* Zero is not a duration here, it is the absence of one. Formatted
           like any other number it read "0:00" — a queue that waits no time at
-          all, which is the exact opposite of the queue that waits forever.
-          The administrator's own list has always said so; this one did not,
-          and the two pages disagreed about the same row. */}
+          all, which is the exact opposite of the queue that waits forever. */}
       <Td align="right" className="tabular">
         {queue.maxWaitSec > 0 ? formatDuration(queue.maxWaitSec) : t('admin.noLimit')}
       </Td>

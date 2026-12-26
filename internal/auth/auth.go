@@ -20,7 +20,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
 )
 
-// Role is the authorization level of a user.
+// Role is the role of a user account.
 type Role string
 
 // Roles, ordered by privilege.
@@ -88,7 +88,6 @@ type Service struct {
 	onSessionEnd func(SessionEnd)
 }
 
-// NewService builds a Service.
 func NewService(q *queries.Queries, sessionTTL time.Duration) *Service {
 	return &Service{q: q, sessionTTL: sessionTTL}
 }
@@ -204,13 +203,6 @@ func (s *Service) AuthenticateSessionInfo(ctx context.Context, token string) (Au
 
 // AuthenticateSession is Authenticate plus when the session stops being
 // accepted.
-//
-// A sibling rather than a wider Authenticate, so no existing caller has to
-// care. The expiry exists because a credential minted *for* a session must
-// not outlive it: a phone's SIP session follows the browser's, and the only
-// place that knows when the browser's ends is the row this query already
-// reads. Deriving it from "now plus the TTL" at the point of issue would hand
-// a phone a fresh twelve hours in the eleventh hour of a session.
 func (s *Service) AuthenticateSession(ctx context.Context, token string) (Identity, time.Time, error) {
 	info, err := s.AuthenticateSessionInfo(ctx, token)
 	if err != nil {

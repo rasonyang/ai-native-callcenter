@@ -139,8 +139,7 @@ func sessionLimitSnapshot(callID uuid.UUID, base, end time.Time, cause, summary 
 // A call the time limit handed to a person is the human path's row, whichever
 // write lands first: its hangupCause is how the whole call ended (the caller
 // leg's release cause), never SESSION_LIMIT, and the reason is
-// userData.botReason beside the summary. Option B of #230: nothing about how
-// the row is written changes; this pins what it is.
+// userData.botReason beside the summary (#230).
 func TestASessionLimitTransferKeepsTheFinalLegsCause(t *testing.T) {
 	ledger, asm, inserted, queueID := sessionLimitLedger(t)
 	ctx := context.Background()

@@ -96,9 +96,6 @@ func expectedAnswered(v *RunView) int {
 // (the bot refused the INVITE) was answered and met no bot either, so it is
 // counted with OVERFLOW; and a direct call marked IsExpectedNoBot is answered
 // and opens no session, and its CDR must show no BOT leg.
-//
-// The campaign scenarios have no OVERFLOW, no direct call and both kinds of
-// call, so for them it is the check it was.
 func CheckProviderSessions(_ context.Context, v *RunView, c *Checks) {
 	answered := answeredDialogs(v.Dialogs)
 	want := expectedAnswered(v)

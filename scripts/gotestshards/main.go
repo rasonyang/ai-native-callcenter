@@ -43,8 +43,7 @@ type shard struct {
 
 // shards balances the jobs by measured time (the go job of #774: dialer 380 s,
 // httpapi 172 s, store 168 s, aicall 131 s, provider 99 s, echoprobe 96 s) and
-// by what needs the database. The dialer's in-memory simulations run in
-// parallel subtests, so that shard is far shorter than the package's old time.
+// by what needs the database.
 // Move a package between the lists when the job summaries show one shard
 // slower than the others by a wide margin.
 var shards = []shard{

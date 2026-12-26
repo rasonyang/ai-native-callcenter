@@ -105,7 +105,7 @@ func (h *mutedPath) botLines() string {
 	return strings.Join(all, "\n")
 }
 
-// goodbyeFrames is how many frames of audio n milliseconds are.
+// frames is how many frames of audio n milliseconds are.
 func frames(n int) []byte { return make([]byte, n/frameDurationMs*media.FrameSamples) }
 
 // callAndAwait has the model start a response that calls the tool, and waits
@@ -447,7 +447,7 @@ func TestMuteTurnTouchesOnlyItsOwnTurn(t *testing.T) {
 	}
 }
 
-// A stray isFarewellSpoken from a model that still believes in it is ignored.
+// A stray argument beside the reason is ignored.
 func TestAStrayFarewellArgumentIsIgnored(t *testing.T) {
 	for _, arg := range []string{`{"reason":"CALLER_GOODBYE","isFarewellSpoken":true}`, `{"isFarewellSpoken":false,"reason":"CALLER_DECLINED_MORE_HELP"}`} {
 		h := startMutedPath(t, provider.OpenAIProfile(), "en", owedLineFlow)

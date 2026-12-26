@@ -230,8 +230,8 @@ func TestAFullerCDRBeforeDeliveryReplacesWhatIsQueued(t *testing.T) {
 }
 
 // The bot's row and the human path's row for a call whose session was cut and
-// fell back to a queue: InsertCDR keeps the one that saw the call end later,
-// with its unbackedClaims, whichever order they arrive. In either order the
+// fell back to a queue: InsertCDR keeps the human path's, which says more of the
+// call, with its unbackedClaims, whichever order they arrive. In either order the
 // customer gets one queued delivery, revision 1, carrying the human path's row.
 func TestTheHumanRowReplacesTheBotsRowInEitherOrder(t *testing.T) {
 	flowID, queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())

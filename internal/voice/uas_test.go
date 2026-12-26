@@ -313,9 +313,6 @@ func TestAudioFlowsBothWays(t *testing.T) {
 	}
 }
 
-// A retransmitted INVITE means our answer was lost. Re-answering identically is
-// what the caller is waiting for; dropping it as a duplicate leaves the call
-// ringing until it times out.
 func TestRetransmittedInviteIsAnsweredIdentically(t *testing.T) {
 	uas, _, p := startUAS(t, nil)
 
@@ -334,8 +331,6 @@ func TestRetransmittedInviteIsAnsweredIdentically(t *testing.T) {
 	}
 }
 
-// Nothing below the UAS retransmits a 200 OK to an INVITE, so a single lost
-// packet would otherwise leave the caller in silence on a call we think is up.
 func TestAnswerIsRetransmittedUntilAcked(t *testing.T) {
 	_, _, p := startUAS(t, func(c *Config) {
 		c.AckTimeout = 5 * time.Second // long enough to observe a retransmission
@@ -422,8 +417,6 @@ func TestCancelTerminatesTheInvite(t *testing.T) {
 	}
 }
 
-// Answering a BYE with a BYE is a protocol error, and some proxies react to it
-// by tearing down something else.
 func TestRemoteByeEndsTheCallWithoutSendingOurOwn(t *testing.T) {
 	uas, hooks, p := startUAS(t, nil)
 	p.connect(hooks)
@@ -545,8 +538,7 @@ func TestHangingUpSendsTheByeToTheTopOfTheRouteSet(t *testing.T) {
 }
 
 // A top entry this process cannot send to (here, TCP) does not keep the BYE
-// from going out: it goes to the INVITE's source, as it did before the route
-// set was followed.
+// from going out: it goes to the INVITE's source.
 func TestAByeWhoseTopRouteIsNotUDPGoesToTheInviteSource(t *testing.T) {
 	_, hooks, p := startUAS(t, nil)
 	_, dialog := p.connect(hooks, "Record-Route: <sip:127.0.0.1:9;transport=tcp;lr>")
@@ -638,8 +630,6 @@ func sendCallerFrame(t *testing.T, p *peer, answer *sipMessage) {
 	}
 }
 
-// A dialog can stay up long after the media path breaks, and the caller hears
-// nothing at all while it does.
 func TestDeadMediaEndsTheCall(t *testing.T) {
 	_, hooks, p := startUAS(t, func(c *Config) {
 		c.RTPDeadTimeout = 300 * time.Millisecond
@@ -658,9 +648,7 @@ func TestDeadMediaEndsTheCall(t *testing.T) {
 	}
 }
 
-// Media that has not started is not media that stopped: a carrier may open its
-// path seconds after the answer. The short dead timeout must not end the call;
-// the first-media timeout does.
+// The short dead timeout must not end the call; the first-media timeout does.
 func TestACallWithNoMediaYetOutlivesTheDeadTimeout(t *testing.T) {
 	_, hooks, p := startUAS(t, func(c *Config) {
 		c.RTPDeadTimeout = 150 * time.Millisecond

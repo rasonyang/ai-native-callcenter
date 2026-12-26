@@ -41,7 +41,8 @@ const ackLoopFloorWait = actionGraceCap
 // caller words (a cut judged as words, or any other final with words in it, a
 // cooperating "好的" said after the bot finished included), a keypress, an
 // allowed tool call that succeeded or moved the call
-// (toolBatch.hasToolProgress), a NO_INPUT silence. A blank final neither counts
+// (toolBatch.hasToolProgress). A NO_INPUT silence starts the run over too, but
+// takes an ending that waits. A blank final neither counts
 // nor resets. A phase change comes with one of these, or is a move into a
 // terminal phase, where no ending is decided or taken.
 //

@@ -397,7 +397,7 @@ func TestAnAgentMayNameTheirOwnPhone(t *testing.T) {
 	}
 }
 
-// Placing an AI call is an operations decision, and the route no longer guards
+// Placing an AI call is an operations decision, and the route does not guard
 // it — one path serves two kinds with two different answers, so the check
 // lives in the handler and this is what keeps it there.
 //
@@ -505,13 +505,11 @@ func (dialerPresence) AgentAtExtension(_ context.Context, extension string) (uui
 // The bounds are written down twice — once in the contract, once as the Go
 // constants the merge enforces — and nothing but this joins them.
 //
-// The contract states them per request schema: the key bound as
-// `maxProperties`, the value bound in the description, because it is in bytes
-// and JSON Schema's `maxLength` counts characters (#371).
-// telephony.MergeUserData is where they are actually applied, to every source
-// of business data and not only to these two endpoints. Change one and the
-// other goes quietly out of step: a client told it may send 64 keys would have
-// half of them dropped without being refused.
+// The contract states the key bound as `maxProperties`, the value bound in the
+// description, because it is in bytes and JSON Schema's `maxLength` counts
+// characters (#371). telephony.MergeUserData applies them to every source of
+// business data and not only to these two endpoints. Change one and the other
+// goes quietly out of step.
 func TestTheUserDataBoundsAreTheOnesTheContractStates(t *testing.T) {
 	t.Parallel()
 	for _, c := range userDataValuesAtTheBound {
@@ -596,7 +594,7 @@ func TestTheUserDataBoundsAreTheOnesTheContractStates(t *testing.T) {
 	}
 
 	// And the endpoints point at those components rather than carrying their
-	// own copy — the drift this extraction exists to end.
+	// own copy.
 	for _, ref := range []struct{ schema, want string }{
 		{"CreateCallRequest", "#/components/schemas/UserData"},
 		{"PatchUserDataRequest", "#/components/schemas/UserDataPatch"},

@@ -350,8 +350,7 @@ func (a *AgentStore) UpdateAgent(ctx context.Context, cfg agents.AgentConfig) (a
 }
 
 // DeleteAgent removes an agent identity. Removing nothing is reported as
-// pgx.ErrNoRows, which is this package's word for a 404 — deleting an agent
-// that is not there used to answer 204 (C34).
+// pgx.ErrNoRows, which is this package's word for a 404.
 func (a *AgentStore) DeleteAgent(ctx context.Context, agentID uuid.UUID) error {
 	rows, err := a.q.DeleteAgent(ctx, agentID)
 	if err != nil {

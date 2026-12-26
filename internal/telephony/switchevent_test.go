@@ -213,10 +213,8 @@ func TestNormalizeSofiaRegistration(t *testing.T) {
 
 	// A registration that simply lapses is the same outcome and the commoner
 	// one: a phone says goodbye by sending REGISTER with Expires: 0, and a
-	// browser tab that is killed says nothing at all. Unsubscribed, the
-	// registration axis went on believing that phone was there and only the
-	// OPTIONS ping ever caught up — on the other axis, under another name.
-	// The subclass carries from-user rather than username.
+	// browser tab that is killed says nothing at all. The subclass carries
+	// from-user rather than username.
 	got, ok = Normalize(event(map[string]string{
 		"Event-Name":     "CUSTOM",
 		"Event-Subclass": "sofia::expire",
@@ -423,11 +421,7 @@ func TestNormalizeHandlesNilAndUnknown(t *testing.T) {
 	}
 }
 
-// The media tap's own account of itself. Until these were subscribed to, the
-// module was something this application commanded and never heard from: a
-// stream that never connected, one the far end dropped, and one that errored
-// were indistinguishable from a working one — which is how a whole call's
-// audio went nowhere with nothing anywhere reporting a fault.
+// The media tap's own account of itself.
 func TestTheMediaTapsOwnEventsAreUnderstood(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -462,10 +456,8 @@ func TestTheMediaTapsOwnEventsAreUnderstood(t *testing.T) {
 	}
 }
 
-// Where the module's complaint actually is. The reader took it from a header
-// while its own comment said the module puts it in the body, so every tap
-// failure was reported as error="" — the one field an operator would act on,
-// empty on every occurrence (found live 2026-08-26, three click-to-dial calls).
+// Where the module's complaint actually is: in the body (found live
+// 2026-08-26).
 func TestTheMediaTapsComplaintIsReadFromWhereTheModulePutsIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the body, which is what the module sends", func(t *testing.T) {
@@ -573,8 +565,7 @@ func TestNormalizeReadsTheQueueDeliveryStamp(t *testing.T) {
 
 // The dialplan exports the DID to the leg dialled towards the bot, and that
 // leg hangs up the moment a transfer moves the caller on — long before the
-// caller's own leg delivers what the bot actually did. Taking the first
-// non-empty share whole let the DID-only half shut the rest out.
+// caller's own leg delivers what the bot actually did.
 func TestBotShareMergesAcrossLegs(t *testing.T) {
 	t.Parallel()
 	flow := uuid.Must(uuid.NewV7())

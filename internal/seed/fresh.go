@@ -20,9 +20,9 @@ import (
 // it, and this is that something.
 //
 // Removal is best-effort per step: if real work has grown onto a demo entity
-// (an agent taking calls in a demo queue, a number moved onto another flow),
-// the foreign key refuses, and refusing to boot over that would be worse than
-// leaving the row. Every skip is logged.
+// (a campaign on a demo number, another number on a demo flow), the foreign key
+// refuses, and refusing to boot over that would be worse than leaving the row.
+// Every skip is logged.
 func Fresh(ctx context.Context, st *store.Store, log *slog.Logger) error {
 	usernames := make([]string, 0, len(demoPeople))
 	extensions := make([]string, 0, len(demoPeople))

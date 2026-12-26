@@ -28,7 +28,8 @@ package aicall
 //     played, and which has not ended, is held here (pendingFinals) and
 //     published when the turn's fate is known: at once when an audible frame
 //     of it has been sent (checked at each audio delta), flagged unheard when
-//     the turn is cancelled or flushed without one, as heard when the turn ends
+//     the turn is cancelled or flushed without one, or abandoned by the
+//     provider's watchdog with none queued either, as heard when the turn ends
 //     any other way (a response that ends having sent only silence, or nothing
 //     yet, included), a new turn begins that the old one cannot be still open
 //     for, or the model session closes. The hold is bounded by the response:
@@ -43,8 +44,8 @@ package aicall
 // those still pending, the source of a cut's played time. A frame of an earlier
 // turn's tail ahead of the turn's own counts only as ahead of it.
 //
-// A turn an audible frame of which was played is the consumer's: it is judged
-// as before, a cut that played part of it included. Open edge: a response that
+// A turn an audible frame of which was played is the consumer's: it is judged,
+// a cut that played part of it included. Open edge: a response that
 // has ended (the final is out as heard) before its first audible frame was
 // sent, and is cut in that window, is judged as heard.
 
@@ -87,8 +88,8 @@ func (s *Session) deliverBotFinal(said Event) {
 type pendingFate int
 
 const (
-	// fateAudible: an audible frame of the turn reached the leg, so it is
-	// heard (in part at least) and judged as ever.
+	// fateAudible: an audible frame of the turn was sent toward the caller, so it
+	// is heard (in part at least) and judged as ever.
 	fateAudible pendingFate = iota
 	// fateEnded: the turn's response ended some other way than a cancellation.
 	fateEnded
@@ -161,8 +162,8 @@ func (s *Session) settlePendingFinals(fate pendingFate) (isUnheard bool) {
 	return isUnheard
 }
 
-// isTurnUnheard reports whether the turn was cancelled with no audible frame
-// played.
+// isTurnUnheard reports whether the turn was cancelled, or abandoned, with no
+// audible frame played.
 func (s *Session) isTurnUnheard(turn int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

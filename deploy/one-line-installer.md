@@ -96,9 +96,9 @@ changed since the last run that passed it; a run that changes nothing prints
 
 ## What you get
 
-The stack comes up seeded with a team, two queues, six published bilingual
-flows (each behind an English, a Chinese and a US number, the main line being
-800-555-0199), eighteen simulated customer telephones and a week of history,
+The stack comes up seeded with a team, two queues, seven published bilingual
+flows (six behind an English, a Chinese and a US number, the main line being
+800-555-0199, and one for outbound campaigns only), eighteen simulated customer telephones and a week of history,
 so the wallboard is not empty and a softphone can ring the bot straight away.
 Install the [web-sip-phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp)
 extension, sign in as an agent and dial 95001 (English) or 95002 (Chinese).

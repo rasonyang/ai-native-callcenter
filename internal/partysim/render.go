@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 )
 
-// Text is one text turn to render.
 type Text struct {
 	Text     string
 	Language string

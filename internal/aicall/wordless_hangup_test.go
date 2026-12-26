@@ -21,7 +21,7 @@ import (
 
 // Issue #553: a hangup made in a response with no words, in reply to a
 // caller's question, ended the call; the answer guard of #484 had no words to
-// judge. FLOW_INSTRUCTED is now refused in a phase that does not declare
+// judge. FLOW_INSTRUCTED is refused in a phase that does not declare
 // isFlowHangupAllowed, and a wordless hangup that runs is counted by what the
 // caller last said, whenever their transcript arrives.
 
@@ -346,7 +346,7 @@ func TestAWordlessFlowHangupOverAnEndingUnderwayIsLeftToTheClosingPaths(t *testi
 }
 
 // In a phase that lets the flow order a hangup, a wordless FLOW_INSTRUCTED
-// hangup runs as before, and is counted like any other.
+// hangup runs, and is counted like any other.
 func TestAWordlessFlowHangupWhereTheFlowOrdersOneRuns(t *testing.T) {
 	h := newGuardHarnessWith(t, provider.QwenProfile(), declaredGuardFlow, "zh", true, quietConfig())
 	h.callerTurnThenWordlessHangup(t, "我不是机主。", wordsBefore, `{"reason":"FLOW_INSTRUCTED"}`)

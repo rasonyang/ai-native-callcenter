@@ -32,12 +32,8 @@ func (signedInDirectory) BenchForNoAnswer(context.Context, uuid.UUID)           
 
 // A call from the carrier whose caller id happens to be an extension number
 // is a customer's call, whoever is signed in at that number (#105, #110).
-// Presence used to match the leg to that agent for the screen pop, and #108
-// let that match decide that "an agent's phone placed the call", so the human
-// path and the bot ledger both wrote the one row and timing picked the winner.
-// #110 closed the rest: the customer's leg is nobody's agent leg, so it is on
-// no agent's stream, in no CallsForAgent, and no agent-scoped operation can
-// act on its channel.
+// The customer's leg is nobody's agent leg, so it is on no agent's stream, in
+// no CallsForAgent, and no agent-scoped operation can act on its channel.
 //
 // Every case here is driven as the switch would send it, through the
 // coordinator and into the assembler, and judged on the two questions that

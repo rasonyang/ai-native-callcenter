@@ -16,9 +16,8 @@ export interface NavItem {
    * A rank ("SUPERVISOR and above") gave every administrator the agent
    * cockpit and the wallboard as well, so the sidebar grew with seniority
    * instead of describing a job. An administrator configures the platform; a
-   * supervisor watches the floor; an agent takes calls. The two pages both
-   * senior roles genuinely share — the call ledger and the reports — say so by
-   * naming both.
+   * supervisor watches the floor; an agent takes calls. A page both
+   * senior roles share says so by naming both.
    */
   roles: Role[]
   /** Built pages only. Anything unbuilt stays out of the sidebar. */
@@ -41,7 +40,7 @@ export function roleHomeFor(role: Role): string {
 
 /**
  * The sidebar, and the source the breadcrumb resolves against: every page must
- * be reachable from a nav item so "Role / Section" can be derived rather than
+ * be reachable from a nav item so "Group / Section" can be derived rather than
  * hand-written (web/AGENTS.md).
  */
 export const NAV: NavGroup[] = [
@@ -77,7 +76,7 @@ export const NAV: NavGroup[] = [
       { to: '/admin/bots', labelKey: 'nav.bots', icon: Bot, roles: ['ADMIN'], isReady: true },
       // Outbound lists the bot works through. Supervisors run them (the scope
       // map grants campaigns:read and :write from the supervisor floor up), so
-      // the pair belongs to both senior roles, like the ledger.
+      // they belong to both senior roles, like the ledger.
       { to: '/admin/campaigns', labelKey: 'nav.campaigns', icon: Megaphone, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/callbacks', labelKey: 'nav.callbacks', icon: PhoneForwarded, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/dnc', labelKey: 'nav.dnc', icon: PhoneOff, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
@@ -89,8 +88,8 @@ export const NAV: NavGroup[] = [
     labelKey: 'nav.system',
     roleHome: '/admin',
     items: [
-      // Finished calls and the reports over them are the one place the two
-      // senior roles look at the same screen: a supervisor reviews the floor's
+      // Finished calls and the reports over them are for both senior roles: a
+      // supervisor reviews the floor's
       // day, an administrator answers for the platform's.
       { to: '/admin/cdr', labelKey: 'nav.cdr', icon: FileClock, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/reports', labelKey: 'nav.reports', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },

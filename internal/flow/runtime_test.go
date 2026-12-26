@@ -453,12 +453,6 @@ func contains(values []string, want string) bool {
 }
 
 // The model is told which queues exist, so it cannot invent one.
-//
-// transfer_to_agent's queue argument was a bare string described as "which
-// queue to transfer to", and nothing anywhere named the deployment's queues.
-// Asked to put a caller through, a model wrote "customer_service" — entirely
-// plausible, and present in no call centre this code has ever run in. Design
-// 02 §6 specified the enum from the start.
 func TestTheModelIsOfferedOnlyTheQueuesThatExist(t *testing.T) {
 	t.Parallel()
 	engine := NewEngine(loadTestFlow(t), "en", nil,

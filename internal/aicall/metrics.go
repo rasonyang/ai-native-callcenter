@@ -76,7 +76,7 @@ const (
 	turnUnansweredNoInput = "NO_INPUT"
 	// turnUnansweredCue: a text cue went to the model (SendCue).
 	turnUnansweredCue = "CUE"
-	// turnUnansweredLine: a line was said as written (Speak, SpeakAside).
+	// turnUnansweredLine: a line was said as written.
 	turnUnansweredLine = "LINE"
 )
 

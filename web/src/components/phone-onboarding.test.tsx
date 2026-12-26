@@ -135,12 +135,6 @@ describe('an agent with no extension', () => {
     expect(screen.queryByText(/lost contact with this page/i)).toBeNull()
   })
 
-  /**
-   * A link into an extension is only as good as the id in it. Chrome blocks
-   * `chrome-extension://replace_with_web_store_id/…` outright — that shipped
-   * and an agent hit ERR_BLOCKED_BY_CLIENT — so with no id to address, the
-   * card says how to get there by hand instead of offering a dead button.
-   */
   it('addresses the published extension when the build was told nothing', async () => {
     // `web/.env.local` may say otherwise on a developer's machine, so the
     // test states the case it is about: no override, the published id.

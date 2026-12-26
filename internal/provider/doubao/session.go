@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package doubao is a second speech-to-speech client, for an engine whose wire
-// protocol is not the Realtime one.
+// Package doubao is a speech-to-speech client of its own, for an engine whose
+// wire protocol is not the Realtime one.
 //
-// The rule this repository has held to — a new engine is a new profile, never a
-// second client — is about dialects of one protocol. This is a different
-// protocol, and the difference is lifecycle rather than vocabulary: the session
-// is bootstrapped with session.create and confirmed before anything may be
-// sent; there is no way to ask for a turn, because the engine answers audio and
+// The difference is lifecycle rather than vocabulary: the session is
+// bootstrapped with session.create and confirmed before anything may be sent;
+// there is no way to ask for a turn, because the engine answers audio and
 // nothing else; no event announces the caller starting or stopping speaking,
 // only the transcript of it; a tool result is an item with role "tool" rather
 // than a function-call output; the session ends with a handshake; and the
@@ -55,8 +53,8 @@ const (
 	// first of it arriving; deltaStallTimeout bounds a gap in the middle of one.
 	firstAudioTimeout = 3 * time.Second
 	deltaStallTimeout = 2 * time.Second
-	// closeTimeout bounds the close handshake. Every caller passes a context
-	// with no deadline in it, so the bound has to be this client's own.
+	// closeTimeout bounds the close handshake. A caller may pass a context with
+	// no deadline in it, so the bound has to be this client's own.
 	closeTimeout = 2 * time.Second
 	// ttsTypeSpokenLine marks a turn that is speaking words this client handed
 	// the engine rather than words the model wrote.
@@ -433,7 +431,7 @@ func (s *Session) SendAudio(audio []byte) error {
 }
 
 // SendUserText refuses. See ErrTextCueUnsupported: there is no frame on this
-// protocol that would do it, and both callers log and carry on.
+// protocol that would do it.
 func (s *Session) SendUserText(string) error { return ErrTextCueUnsupported }
 
 // SpeakText says a line the flow chose.
@@ -674,9 +672,6 @@ func (s *Session) Close(ctx context.Context) error {
 		s.awaitClosed(ctx)
 
 		s.conn.Close()
-		// The logid is already on this logger, put there when the socket was
-		// opened: it is what a support ticket is answered from, so every line
-		// of the session carries it rather than only this one.
 		stats := s.Stats()
 		s.log.Info("provider session finished", "outcome", s.outcome(),
 			"framesSent", stats.FramesSent, "framesDropped", stats.FramesDropped,
@@ -759,8 +754,6 @@ func (s *Session) awaitPacer() {
 }
 
 // awaitClosed waits for the provider to confirm, on this client's own bound.
-// Every caller passes a context with no deadline in it, so a provider that
-// stops answering must not be able to hold the call open.
 func (s *Session) awaitClosed(ctx context.Context) {
 	timer := time.NewTimer(s.closeWait)
 	defer timer.Stop()

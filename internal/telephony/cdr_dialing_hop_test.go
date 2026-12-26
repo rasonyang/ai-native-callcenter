@@ -12,11 +12,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
-// When an agent's call reached nobody, its one DIALING hop was labelled with
-// the originator's number, which on a call one of our phones placed is the
-// agent's own extension: an agent who dialled a wrong number read as having
-// dialled themselves, while the number they did dial sat in toNumber on the
-// same row. DIALING is the number being rung (the contract's LegKind), so its
+// DIALING is the number being rung (the contract's LegKind), so its
 // label is toNumber on every shape; the placer stays in fromNumber (#331).
 // TestAnUnansweredCallIsStillDialingAndAReachedBotIsStillTheJourney pins the
 // gateway-down, internal and bot shapes; this one pins the rest of the issue's
@@ -100,8 +96,7 @@ func TestADialingHopWithNoDestinationFallsBackToTheOriginator(t *testing.T) {
 
 // The rule is not only an agent's: an inbound caller who hung up before the
 // switch answered was ringing the number they dialled, so the hop names that
-// number and the caller stays in fromNumber. It used to name the caller, the
-// same contradiction from the other side (#331).
+// number and the caller stays in fromNumber (#331).
 func TestTheDialingHopOfAnUnansweredInboundCallNamesTheNumberTheCallerDialled(t *testing.T) {
 	t.Parallel()
 	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), Snapshot{

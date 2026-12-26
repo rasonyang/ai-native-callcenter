@@ -7,7 +7,7 @@
 #
 # One line in .env has no default: FS_EXTERNAL_IP, the address phones reach
 # this host at. Everything else already works, passwords included, and the
-# database comes up seeded with a team, six published bilingual flows, their
+# database comes up seeded with a team, seven published bilingual flows, their
 # numbers and a week of history. README.md is the procedure from an empty host
 # to a call, and the list of what is in that dataset.
 
@@ -97,8 +97,8 @@ services:
       AICC_SIP_DOMAIN: ${SIP_DOMAIN:-${SWITCH_DOMAIN:-${FS_EXTERNAL_IP}}}
       AICC_SIP_WSS_URL: ${SIP_WSS_URL:-ws://${FS_EXTERNAL_IP}:5066/}
 
-      # The gateway dials this container by name; the SDP address is probed
-      # toward the peer, which on a compose network is this container's own.
+      # The gateway dials this container's fixed address (AICC_BOT_HOST below);
+      # the SDP carries the address the INVITE was sent to.
       AICC_BOT_SIP_HOST: 0.0.0.0
       AICC_BOT_SIP_PORT: "6060"
 

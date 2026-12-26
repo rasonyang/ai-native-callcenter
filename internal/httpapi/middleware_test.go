@@ -19,12 +19,10 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
-// stubKeys is the key store the authentication middleware talks to. It is a
-// stand-in for what commit ④ installs; the seam is what these tests exercise,
-// because the rules under test — a bearer is answered on its own terms, a key
-// never falls through to the session path, a key cannot reach an operation the
-// contract gives it no alternative on — are the middleware's and not the
-// store's.
+// stubKeys is the key store the authentication middleware talks to. The rules
+// under test — a bearer is answered on its own terms, a key never falls through
+// to the session path, a key cannot reach an operation the contract gives it no
+// alternative on — are the middleware's and not the store's.
 type stubKeys struct {
 	secret  string
 	subject KeySubject
@@ -188,11 +186,6 @@ func TestWithoutAKeyTheSessionRulesStillApply(t *testing.T) {
 // The key is not a person, so the audit row carries no user id — a made-up
 // one would look like somebody to a reader chasing who placed a call. It says
 // what it actually was in columns of its own.
-//
-// Those columns are the point. Before them the only way to record "a key did
-// this" was a word buried in the detail jsonb, which is a fact stored where
-// nothing can filter on it: an operator asking "what has the CRM been doing"
-// had a full-text search and a hope.
 func TestTheKeyIsAuditedAsItselfRatherThanAsAUser(t *testing.T) {
 	t.Parallel()
 	recorder := &recordingAuditor{}
@@ -285,10 +278,8 @@ func (noAgents) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) { 
 
 func (noAgents) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
-// A system that dials must be able to stop what it started. Nothing else can:
-// the call it placed carries no agent id, so every agent is NOT_CALL_PARTY on
-// it, and before this the only way to end one was fs_cli (measured live
-// 2026-08-26 while verifying third-party dialling).
+// A system that dials must be able to stop what it started: the call it placed
+// carries no agent id, so every agent is NOT_CALL_PARTY on it.
 func TestASystemCanEndTheCallItPlaced(t *testing.T) {
 	t.Parallel()
 	callID := uuid.Must(uuid.NewV7())
@@ -306,9 +297,7 @@ func TestASystemCanEndTheCallItPlaced(t *testing.T) {
 	}
 }
 
-// The same rule reaches the supervisor, whose refusal was the same defect wearing
-// different clothes: hangup asked for an agent profile, and supervision is not
-// staffed on the floor.
+// The same rule reaches a supervisor with no agent identity.
 func TestASupervisorCanEndACallTheyAreNotOn(t *testing.T) {
 	t.Parallel()
 	callID := uuid.Must(uuid.NewV7())
@@ -363,17 +352,13 @@ func TestAnAgentStillEndsOnlyTheirOwnLeg(t *testing.T) {
 
 // A machine is never told to refresh a session it cannot have.
 //
-// An API key reaching a session-only endpoint used to be answered
-// SESSION_EXPIRED, which to an integration reads as "log in again" — and it
-// has nothing to log in with, so it retries that forever. The boundary itself
-// is the point of the 401 and does not move: a key that can place calls must
-// not reach the configuration saying where call records are sent.
+// SESSION_EXPIRED reads to an integration as "log in again" — and it has
+// nothing to log in with, so it would retry that forever.
 func TestAKeyIsNotToldToRefreshASessionItCannotHave(t *testing.T) {
 	t.Parallel()
-	// Logging out is the operation the contract gives no bearer alternative:
-	// a key has no session to end. It is the standing example of "this
-	// credential does not reach this operation", which is a different answer
-	// from "you lack a scope".
+	// Logging out is an operation the contract gives no bearer alternative:
+	// a key has no session to end. "This credential does not reach this
+	// operation" is a different answer from "you lack a scope".
 	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{
 		Keys: aKey("the-key", api.AllScopes...),
 	})

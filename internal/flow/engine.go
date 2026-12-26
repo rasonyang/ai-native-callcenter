@@ -397,7 +397,7 @@ func (e *Engine) OnNoInput() string {
 // and the engine respects that rule set exactly as written rather than
 // layering a second one behind it. Without a closing target there is nowhere
 // to send the call, so re-prompting forever is what the flow gets until it
-// names one — which is the behaviour before this existed, not a regression.
+// names one.
 func (e *Engine) defaultNoInput() string {
 	if e.current.IsTerminal || e.spec.Global.ClosingTarget == "" || e.hasDeclaredNoInputRule() {
 		return ""

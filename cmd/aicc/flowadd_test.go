@@ -13,8 +13,7 @@ import (
 
 // A number nobody has created yet is the ordinary case on a fresh deployment:
 // after useradd, flowadd is the second and last command before the product can
-// answer a call. Before this, it stopped at "no rows" and the operator had to
-// reach for the API.
+// answer a call.
 func TestAMissingNumberIsCreatedPointingAtTheFlow(t *testing.T) {
 	t.Parallel()
 	flowID := uuid.Must(uuid.NewV7())
@@ -108,8 +107,7 @@ func TestAnExistingNumberOnlyChangesItsFlow(t *testing.T) {
 }
 
 // The checks are the ones the HTTP CreateDID operation applies
-// (catalog.DID.validate): digits only, and a short language subtag that
-// defaults to en.
+// (catalog.DID.validate): digits only, and a language that defaults to en.
 func TestTheNumberAndLanguageAreCheckedAsTheAPIChecksThem(t *testing.T) {
 	t.Parallel()
 	flowID := uuid.Must(uuid.NewV7())

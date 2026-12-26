@@ -45,8 +45,7 @@ func isUUIDv7(id uuid.UUID) bool {
 // Both kinds create an OUTBOUND call and both are idempotent by a
 // client-minted callId, so what actually differs is who is raised first — the
 // customer, to be handed to the bot, or an agent's phone, to be joined to the
-// customer once they pick up. That is a parameter, not an endpoint, which is
-// what design 04 said before the click-to-dial path grew one of its own.
+// customer once they pick up. That is a parameter, not an endpoint.
 func (s *Server) CreateCall(w http.ResponseWriter, r *http.Request) {
 	var req api.CreateCallRequest
 	if !decode(w, r, &req) {
@@ -115,13 +114,9 @@ func (s *Server) CreateCall(w http.ResponseWriter, r *http.Request) {
 // 2026-08-31), and it is applied here, where the kind first exists, from the
 // generated table rather than from a literal.
 //
-// The scope exists because the baseline's rule was a SUPERVISOR check inside
-// this handler — exactly the shape docs/auth/scopemap.py cannot see, since it
-// reads the routing table's guards and this one was never there. Letting
-// calls:create alone through would have handed every agent the ability to
-// launch outbound bot campaigns, an escalation nobody ruled on. The script
-// now carries a HANDLER_CHECKS table so the next one of these is in the
-// derivation rather than outside it.
+// Letting calls:create alone through would hand every agent the ability to
+// launch outbound bot calls. docs/auth/scopemap.py carries this check in its
+// HANDLER_CHECKS table.
 func (s *Server) createAICall(w http.ResponseWriter, r *http.Request, req api.CreateCallRequest) {
 	ac, ok := mustAuth(w, r)
 	if !ok {
@@ -174,8 +169,8 @@ func (s *Server) createAICall(w http.ResponseWriter, r *http.Request, req api.Cr
 // Who may name which phone is the whole of the authorization here. An agent
 // dials from the phone they signed in at and may name no other, which is the
 // same rule their call-control operations follow — a signed-in identity acts
-// as itself. A supervisor and the API key have no phone of their own, so they
-// must say which one to raise, and the phone is checked against the switch
+// as itself. A credential with no agent identity has no phone of its own, so it
+// must say which one to raise. A named phone is checked against the switch
 // rather than against presence: a system integrating with this places calls
 // for agents who are on the floor with a registered phone and never signed
 // into this application at all, and presence has nothing to say about them.
@@ -214,10 +209,8 @@ func (s *Server) createAgentCall(w http.ResponseWriter, r *http.Request, req api
 		extension = *req.ExtensionNumber
 		// An agent naming a phone may only name their own, and a supervisor
 		// their own or one where an agent they supervise is signed in.
-		// Somebody who may see the whole floor's calls is naming a phone on
-		// purpose and is taken at their word; that is the same line
-		// calls:read:all draws everywhere else, and it is the capability
-		// rather than the rank that draws it now.
+		// Somebody who may see the whole floor's calls, or a key that works for
+		// no agent, is naming a phone on purpose and is taken at their word.
 		set, ok := s.supervisedLive(w, r, ac)
 		if !ok {
 			return
@@ -399,9 +392,8 @@ func writeUnconfirmed(w http.ResponseWriter, callID uuid.UUID) {
 }
 
 // The bounds are the call's, not this layer's: telephony.MergeUserData holds
-// the same two numbers, because every other way business data reaches a call —
-// an inbound channel variable, a REFER, a tool the bot calls — goes through
-// there and never through here.
+// the same two numbers, because business data an inbound channel variable
+// carries goes through there and never through here.
 //
 // What differs is the answer. A request can be refused, so this checks first
 // and returns 400 with nothing written; a phone call cannot be refused, so the
@@ -420,9 +412,7 @@ const (
 // Chinese value is three bytes a character where an English one is one.
 //
 // It counts the keys in the request, which is the resulting call's key count
-// only because both endpoints here place a new call. A write against a call
-// that already carries data would have to check the total instead, or it would
-// answer 201 to a patch the merge then silently trimmed.
+// only because createCall places a new call.
 func checkUserData(data map[string]string) error {
 	if len(data) > userDataMaxKeys {
 		return fmt.Errorf("userData has %d keys, at most %d are accepted",

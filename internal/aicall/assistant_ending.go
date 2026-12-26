@@ -19,7 +19,7 @@ import (
 // same terminal path as any other ending: the target's announce is said, or a
 // target with none ends in silence (#739, afterMove), and the ending is then
 // locked like the time limit's, so nothing the model does replaces it. Only
-// this rule ends a call: one marked by wording alone (#409) runs on as before.
+// this rule ends a call: one marked by wording alone (#409) runs on.
 //
 // The ending never cuts in on a reply. It acts at once when the bot does not
 // hold the floor, else at the next PLAYBACK_DONE or NO_INPUT with the floor
@@ -38,8 +38,7 @@ import (
 // muted and its words kept out of the transcript, nothing but the line is asked
 // for, the ending runs when the line has played whatever a muted turn is doing
 // (callActions.runLineEnding), and a callee who cuts the line ends the call at
-// once, unanswered (onBargeIn). Every other ending with a line keeps answering a
-// caller who talks over it.
+// once, unanswered (onBargeIn).
 //
 // It changes nothing over an ending under way (the call closed, an ending armed
 // or decided, a terminal phase): that ending stands. A transfer under way (one
@@ -157,9 +156,7 @@ func (o *Orchestrator) endForAssistant(e *assistantEnding, isForced bool, afterT
 	}
 	log.Warn("a call assistant playing the customer answered; ending the call through the flow's closing target",
 		"rule", e.hit.rule, "node", moved, "isSilent", runtime.Engine().IsSilentTerminal(), "isForced", isForced)
-	// A closing phase with a line makes the line the last thing the caller
-	// hears (Session.sealAfterClosingLine): every turn after it is muted, none
-	// is asked for, and the ending runs when the line has played.
+
 	if !runtime.Engine().IsSilentTerminal() {
 		session.sealAfterClosingLine(afterTurn)
 	}

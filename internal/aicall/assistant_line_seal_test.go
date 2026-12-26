@@ -109,7 +109,7 @@ func TestAnOwedTurnAfterTheClosingLineIsMutedAndDoesNotDelayTheEnding(t *testing
 }
 
 // A muted turn that has ended with nothing to play leaves the line to end the
-// call as before: no delay, no second ending.
+// call: no delay, no second ending.
 func TestAMutedTurnThatEndedBeforeTheLinePlayedChangesNothing(t *testing.T) {
 	r := newShapeRig(t, leadRigOptions{})
 	sent := r.lineAsked(t)

@@ -149,17 +149,12 @@ type Config struct {
 }
 
 func (c Config) withDefaults() Config {
-	// No default, deliberately. It used to be loopback/%s/aicc/XML, which
-	// routed the call through the dialplan and looked like it worked — and on
-	// an AI call it did not: origination_uuid pins the loopback's own A leg,
-	// the customer is reached on the B leg bridged out beyond it, and the A
-	// leg is gone by the time the bot has anything to say about the caller.
-	// Every stamp and every transfer then came back "No such channel!", so an
-	// AI outbound call could never be handed to a person (C47).
-	//
-	// Which endpoint reaches a carrier is a fact about the deployment and
-	// there is no value that is right for two of them. Rather than ship one
-	// that is wrong quietly, an unset endpoint refuses the call and says so.
+	// No default for EndpointFormat, deliberately. loopback/%s/aicc/XML, which
+	// routes the call through the dialplan, cannot carry an AI call:
+	// origination_uuid pins the loopback's own A leg, the customer is reached
+	// on the B leg bridged out beyond it, and the A leg is gone by the time the
+	// bot has anything to say about the caller, so every stamp and every
+	// transfer comes back "No such channel!" (C47).
 	if c.BotGateway == "" {
 		c.BotGateway = "aicc_bot"
 	}
@@ -468,14 +463,10 @@ func (s *Service) checkCanonicalDNC(ctx context.Context, number string) error {
 var (
 	ErrBadNumber = fmt.Errorf("outbound: not a dialable number")
 	// ErrNoOutboundEndpoint means nobody has said how this deployment reaches
-	// a carrier. There is no default worth guessing: the one that used to be
-	// here routed through the dialplan by loopback and left every AI outbound
-	// call unable to reach a person (C47).
+	// a carrier.
 	ErrNoOutboundEndpoint = fmt.Errorf("outbound: AICC_OUTBOUND_ENDPOINT is not set")
 	// ErrNoDefaultOutbound means no number is marked as the one calls go out
-	// from. Refused rather than defaulted: the alternative is every call
-	// presenting whatever the gateway carries, which nobody chose and nothing
-	// records.
+	// from.
 	ErrNoDefaultOutbound = fmt.Errorf("outbound: no number is marked as the default outbound one")
 	// ErrUnknownDID means no DID has the number asked for: an id, a number
 	// written with a + or spaces, and an empty one included.
@@ -596,9 +587,7 @@ type AgentDialRequest struct {
 // The agent's phone auto-answers, whoever asked for the call. That is
 // obviously right when the agent clicked, and it is a deliberate choice when a
 // system placed the call for them (owner directive 2026-08-26): this is
-// preview dialing, where the phone going live is the notification. An agent
-// whose phone should ring instead would need a second mode, and there is no
-// call for one yet.
+// preview dialing, where the phone going live is the notification.
 func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, error) {
 	agentExtension, destination := req.AgentExtension, req.To
 	userData, callcenterName := req.UserData, req.CallcenterName
@@ -700,7 +689,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 		// directory resolves that to the contact the browser registered
 		// under, and the leg is created with Caller-Destination-Number
 		// = "6p2g7hjk" — the registration token, not a number anyone dialled
-		// (measured live, artifacts/C61). PARTY_DIALING is right to refuse a
+		// (measured live, C61). PARTY_DIALING is right to refuse a
 		// token, and was therefore announcing an agent dialling nobody. The
 		// destination was never in doubt here — it is the request's own
 		// argument — so it travels with the leg instead of being guessed off
@@ -736,9 +725,9 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 	// talking. The phone then says no — 486, which costs a busy delay, or 480
 	// on its slot race, which the module counts as a call the agent failed to
 	// answer. external_calls_count is the field it keeps for exactly this and
-	// skip-agents-with-external-calls reads it by default; nothing was filling
-	// it in. callcenter_track owns the increment, the decrement on hangup and
-	// the state hook behind it — we only have to name the agent.
+	// skip-agents-with-external-calls reads it by default. callcenter_track
+	// owns the increment, the decrement on hangup and the state hook behind
+	// it — we only have to name the agent.
 	//
 	// On ring, not on answer: a phone that is ringing is already engaged, and
 	// the window this closes is a queue offering a second call into it — which
@@ -748,7 +737,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 	// A leg that rings out and is never answered costs nothing: the decrement
 	// hangs off CS_HANGUP, so an abandoned ring puts the count back like any
 	// other ending. execute_on_media would not do — with early media ignored
-	// on this path it fires at answer anyway (switch_channel.c:3900), which is
+	// on this path it fires at answer anyway (switch_channel.c), which is
 	// the same moment under a different name.
 	//
 	// The value has a space in it and is escaped on the way into the block; an
@@ -757,24 +746,6 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 	if callcenterName != "" {
 		vars["execute_on_ring"] = "callcenter_track " + callcenterName
 	}
-	// Tell mod_callcenter this agent is on a call, so its queues stop offering
-	// them one.
-	//
-	// A call the agent placed themselves is invisible to the module: it only
-	// tracks what it dispatched, so agents.state stays Waiting and the queue
-	// happily rings a phone that is already talking. The phone then answers
-	// 486, which is correct and costs the agent a busy delay — and 480 on the
-	// slot race, which mod_callcenter counts as a call they failed to answer.
-	// external_calls_count is the field the module keeps for exactly this, and
-	// skip-agents-with-external-calls consults it by default; nothing was
-	// filling it in.
-	//
-	// callcenter_track takes the increment, the decrement on hangup and the
-	// state hook that guarantees it — we only have to say the name. On answer
-	// rather than on origination, because a leg that never answered is not a
-	// call the agent is on. An unknown name logs a warning inside the module
-	// and changes nothing, so the dial goes out either way.
-
 	// Presented onward when the dialplan bridges out; the agent's own display
 	// above is the origination_* pair.
 	//
@@ -967,7 +938,7 @@ func (s *Service) CanPlaceAI() bool {
 }
 
 // PlaceAI is DialAI that also says which originate job it started. On an error
-// the CallID is set only for ErrAlreadyPlaced and ErrPlacementUnconfirmed.
+// the CallID is set for ErrAlreadyPlaced and ErrPlacementUnconfirmed.
 func (s *Service) PlaceAI(ctx context.Context, req AIDialRequest) (Placement, error) {
 	if !s.CanPlaceAI() {
 		return Placement{}, ErrNoOutboundEndpoint
@@ -1406,9 +1377,7 @@ func (s *Service) transferOnAnswer(callID uuid.UUID, agentLeg, destination strin
 // defaultOutboundNumber is the number a call this platform places comes from.
 //
 // The database allows at most one (uq_dids_default_outbound), so this is a
-// lookup and not a choice. Refused rather than defaulted: a caller id nobody
-// chose is worse than a call that does not go out, because the second one says
-// so and the first one does not.
+// lookup and not a choice.
 func (s *Service) defaultOutboundNumber(ctx context.Context) (string, error) {
 	// Configuration still wins where a deployment has set it: the env var
 	// predates the flag and removing it silently would change what a working

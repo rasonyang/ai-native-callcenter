@@ -55,7 +55,7 @@ type Event struct {
 	Language string
 	// StartedAtMs and EndedAtMs are stream-relative and optional: DashScope
 	// reports them, OpenAI does not. They are enrichment, never the ordering
-	// mechanism — two streams' clocks share no origin (D2).
+	// mechanism — two streams' clocks share no origin.
 	StartedAtMs int
 	EndedAtMs   int
 	Err         error
@@ -94,7 +94,7 @@ type Profile struct {
 	// Model names the engine.
 	Model string
 	// SampleRate is the rate the tap must be asked for. The switch resamples,
-	// so this is the rate we request rather than one we produce (D15).
+	// so this is the rate we request rather than one we produce.
 	SampleRate int
 	// APIKeyEnv names the environment variable holding the credential.
 	APIKeyEnv string

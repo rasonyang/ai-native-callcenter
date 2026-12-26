@@ -7,9 +7,7 @@
 // This package knows nothing about HTTP and nothing about SQL. It owns the
 // meaning (validation, field locks, which transitions exist, how a contact list
 // row becomes a contact) and reaches persistence through Repository, the
-// dialer through Controller. The dialer itself is a later slice: until it
-// exists the controller is a plain database update (RepoController); when it
-// does, the API still asks and the dialer actor decides.
+// dialer through Controller.
 package campaign
 
 import (
@@ -106,8 +104,6 @@ const (
 	OutcomeOriginateFailed Outcome = "ORIGINATE_FAILED"
 	OutcomeInvalidNumber   Outcome = "INVALID_NUMBER"
 	OutcomeDNCSkipped      Outcome = "DNC_SKIPPED"
-	// Last, after the twelve outcomes before it, so that their positions in
-	// the contract's enum and the outcome summary do not move.
 	OutcomeMachineAnswered Outcome = "MACHINE_ANSWERED"
 )
 
@@ -167,13 +163,13 @@ type Campaign struct {
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	Contacts           ContactCounts
-	// Progress is the dialer's read-only account of a RUNNING campaign; the
-	// zero value when it is not running or the dialer has no view.
+	// Progress is the dialer's read-only account of the campaign; the zero
+	// value when the dialer has no view.
 	Progress Progress
 	// FlowFields are the business-data names the DID's flow reads
 	// (flow.UserDataNames): the vocabulary an imported column may map to. Read
-	// from the published revision on every read, never stored; empty when the
-	// number has no published flow.
+	// from the published revision, never stored; empty when the number has no
+	// published flow.
 	FlowFields []string
 }
 

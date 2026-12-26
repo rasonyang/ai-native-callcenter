@@ -625,8 +625,6 @@ func TestACampaignWhoseEveryThirdBotLegIsRefusedGoesOnAndSettlesEveryCall(t *tes
 	}
 	r.noViolations()
 
-	// Not r.contacts: it asks for 100000 rows and ListContacts, which caps a
-	// page at 1000, answers a default page of 50.
 	all, _, err := r.st.Campaigns().ListContacts(context.Background(), c.ID, campaign.ContactFilter{Limit: 1000})
 	if err != nil {
 		t.Fatal(err)

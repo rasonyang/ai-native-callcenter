@@ -16,8 +16,7 @@ import { Route } from './_app.admin.bots.$flowId'
  * A refused Publish says what the server named (#361): the loader's problems
  * when the stored draft no longer loads, the phases a deployment rule finds at
  * fault, and the campaigns that stand in the way of a revision that can
- * transfer. Before, the notice and the dialog both showed the code's sentence
- * and dropped the rest.
+ * transfer.
  */
 
 const FlowDesigner = Route.options.component as () => ReactElement
@@ -314,7 +313,6 @@ describe('a publish the loader refuses', () => {
 })
 
 describe('a save the loader refuses', () => {
-  // The rendering a publish now shares: unchanged for the save it came from.
   it('still lists every problem verbatim above the editor', async () => {
     stubServer([], VALIDATION_FAILED)
     const { user } = renderEditor()
@@ -401,7 +399,7 @@ describe('the same refusals in Chinese', () => {
 })
 
 describe('a publish that fails for any other reason', () => {
-  // Unchanged: the code's own sentence, and never an empty list.
+  // The code's own sentence, and never an empty list.
   it.each<[string, Answer, string]>([
     [
       'STORAGE_DOWN',

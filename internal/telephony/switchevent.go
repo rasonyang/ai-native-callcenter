@@ -103,14 +103,12 @@ type BotShare struct {
 	// handover, and the human path's row carries them there too.
 	UnbackedClaims []string
 	// IsStamped records that the bot wrote its duration (aicc_bot_sec) onto
-	// the caller's channel, which it does when it hands the call to a person
-	// and at no other time: the bot handed the call over. It is no longer the
-	// only thing that decides who writes the row (IsSessionStarted, and a
-	// queue stay joined after the bot leg answered while the session started,
-	// are the others). It is not the same as any field being set: the dialplan
-	// exports the DID and the language to the leg it dials towards the bot, so
-	// every bot call carries those whether or not a person was ever asked for
-	// — and a transfer decided inside the first second stamps a duration of 0.
+	// the caller's channel, which it does when it hands the call to a person,
+	// and as it ends a call an agent placed (HandedOver). It is not the same
+	// as any field being set: the dialplan exports the DID and the language to
+	// the leg it dials towards the bot, so every bot call carries those
+	// whether or not a person was ever asked for — and a transfer decided
+	// inside the first second stamps a duration of 0.
 	IsStamped bool
 	// IsSessionStarted records that the bot's conversation started
 	// (aicc_bot_started, stamped on the caller's channel once the session is
@@ -148,9 +146,8 @@ func (b BotShare) IsZero() bool {
 // what it learned, is stamped on the caller's channel and only arrives a
 // conversation later, when that leg finally hangs up.
 //
-// Taking the first non-empty share whole let the bot leg's DID shut the
-// caller's leg out, and every transferred call reached the ledger with
-// bot_sec 0, no flow and no summary.
+// Taking the first non-empty share whole would let the bot leg's DID shut the
+// caller's leg out.
 func (b *BotShare) Merge(other BotShare) {
 	if b.Sec == 0 {
 		b.Sec = other.Sec
@@ -198,14 +195,7 @@ func botShare(ev *esl.Event) BotShare {
 // but no event will ever carry them again, and read only from events the bot's
 // whole phase vanishes from that call's ledger row (C58).
 //
-// IsStamped follows aicc_bot_sec alone. The dialplan exports the DID and the
-// language to every leg it dials towards the bot, so those say only that a
-// call met one; the duration is written when the caller is handed to a person
-// and at no other time, which is the question this answers.
-//
-// IsSessionStarted follows aicc_bot_started: the bot stamps it once its
-// session is up, so its absence on a bot leg that answered means the bot never
-// had a conversation to write a row from.
+// IsStamped follows aicc_bot_sec alone, and IsSessionStarted aicc_bot_started.
 func botShareFrom(get func(string) string) BotShare {
 	var out BotShare
 	if raw := get("aicc_bot_sec"); raw != "" {
@@ -472,8 +462,7 @@ var Subscriptions = []string{
 //     switch, on the receiving leg, which is a different channel from the one
 //     that sent it.
 //   - inboundVarPrefix is what our own dialplan put there, after looking the
-//     caller up. Set by aicc_inbound.lua, or by anything else in the dialplan
-//     that knows something about this call.
+//     caller up.
 //
 // Case survives both, so the key is the name with the prefix taken off and
 // nothing else: aicc_ud_orderId is orderId, not orderid.
@@ -671,16 +660,11 @@ func ringStartedAt(ev *esl.Event) time.Time {
 	return time.UnixMicro(first).UTC()
 }
 
-// transferredAway reports whether a leg ended because the call was transferred
-// rather than dropped. A successful handoff must not be reported as a lost
-// call, so both the SIP disposition and the transfer history are consulted.
 func normalizeCustom(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	switch ev.Subclass() {
 	// expire is the same outcome as unregister and the more common one: a
 	// phone says goodbye by sending REGISTER with Expires: 0, and a browser
 	// tab that is killed says nothing at all — its registration simply lapses.
-	// Without this the registration axis went on believing that phone was
-	// there, and only the OPTIONS ping caught up, on the other axis.
 	case "sofia::register", "sofia::unregister", "sofia::expire":
 		out.Kind = KindDeviceRegistered
 		out.Registered = true
@@ -714,11 +698,9 @@ func normalizeCustom(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	case "mod_audio_stream::error":
 		out.Kind = KindAudioStreamError
 		// The module puts its complaint in the body; the header carries only
-		// which channel it was about. Which this read the header for anyway,
-		// and reported every tap failure as error="" — the one field an
-		// operator would act on, empty on every occurrence (found live
-		// 2026-08-26). Headers first because a future subclass may grow one,
-		// body as what the module actually sends today.
+		// which channel it was about (found live 2026-08-26). Headers first
+		// because a future subclass may grow one, body as what the module
+		// actually sends today.
 		out.Cause = ev.GetFirst("Error", "error", "Reply-Text")
 		if out.Cause == "" {
 			out.Cause = strings.TrimSpace(ev.Body)

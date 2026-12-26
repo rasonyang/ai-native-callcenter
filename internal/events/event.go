@@ -2,9 +2,9 @@
 
 // Package events defines the server-sent event contract and the fan-out hub.
 //
-// The wire contract is documented in docs/design/04-api-sse.md: one ordered
-// stream per browser session, a global monotonic seq, resume via
-// Last-Event-ID, and identity-derived scoping.
+// The wire contract is documented in docs/design/04-api-sse.md: one stream per
+// credential, a global monotonic seq, resume via Last-Event-ID, and
+// identity-derived scoping.
 package events
 
 import (
@@ -64,12 +64,9 @@ const (
 	// REACHABLE/UNREACHABLE say whether the registered phone still answers the
 	// switch's OPTIONS ping.
 	//
-	// IN_SERVICE used to stand where REACHABLE stands, and it had no opposite:
-	// a phone that stopped answering was announced as UNREGISTERED, which was
-	// a claim about the other axis and not true. That is the failure that
-	// matters most here — a dead browser tab is still registered and looks
-	// exactly like a working one, so its agent sits in ready while every call
-	// rings out — and it now says what it is.
+	// The failure that matters most here is on the second: a dead browser tab
+	// is still registered and looks exactly like a working one, so its agent
+	// sits in ready while every call rings out.
 	TypeDeviceRegistered   Type = "DEVICE_REGISTERED"
 	TypeDeviceUnregistered Type = "DEVICE_UNREGISTERED"
 	TypeDeviceReachable    Type = "DEVICE_REACHABLE"
@@ -138,9 +135,7 @@ type Event struct {
 // The zero value delivers only to subscribers that see every call. That is the
 // deliberate default: an event whose scope nobody set is an event nobody
 // decided the audience of, and the safe reading of an undecided audience is
-// the one that already sees everything. It used to be the opposite — an empty
-// scope fell through to every subscriber — which meant "nobody is on this call
-// yet" and "everyone may see this" were the same value.
+// the one that already sees everything.
 type Scope struct {
 	// AgentIDs receive the event because they are a party to it or it is
 	// about them. Empty means no agent in particular, not every agent.
@@ -151,8 +146,7 @@ type Scope struct {
 	QueueID *uuid.UUID
 	// IsBroadcast marks the few events that are genuinely everybody's — a
 	// callback appearing on every screen, a system notice. Stated rather than
-	// inferred from an empty scope, because those two used to be the same
-	// value and one of them was a mistake.
+	// inferred from an empty scope.
 	IsBroadcast bool
 	// Involved says whose call the event belongs to, for a subscriber that
 	// supervises some agents and queues. It admits nobody else: an agent on

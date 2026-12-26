@@ -10,8 +10,7 @@ import (
 )
 
 // peerACL is the set of addresses allowed to talk to the bot: its SIP
-// listener and the RTP and RTCP ports of every call. Empty allows everyone,
-// which is what a deployment that has not configured one has always done.
+// listener and the RTP and RTCP ports of every call. Empty allows everyone.
 type peerACL []netip.Prefix
 
 // allows reports whether addr may send to the bot. It does not allocate: the

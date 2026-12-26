@@ -2,8 +2,7 @@
 
 package httpapi
 
-// Nine assertions about the unified authorization model, written before the
-// implementation and failing on the baseline exactly as predicted.
+// Assertions about the unified authorization model.
 //
 // They run against a **real PostgreSQL and the real routing tree**: sessions,
 // scopes and act-as all go through the real middleware, with no mock anywhere
@@ -627,14 +626,9 @@ func (d dbDirectory) UserIDForAgent(r *http.Request, agentID uuid.UUID) (uuid.UU
 // Revocation is terminal, and terminal means nothing about the key changes after.
 // ---------------------------------------------------------------------------
 
-// The contract says "A revoked key cannot be edited"; the server edited them
-// anyway. One PATCH rewrote a revoked key's capability from calls:* to
-// users:write + keys:manage and answered 200.
-//
-// That is not cosmetic. An audit row says this key did something, and if the
-// capability it records can be rewritten afterwards, rows from months ago
-// describe a key that never existed — in the one table that must not be
-// forgeable.
+// An audit row says this key did something, and if the capability it records
+// can be rewritten afterwards, rows from months ago describe a key that never
+// existed — in the one table that must not be forgeable.
 func TestARevokedKeyCannotBeEdited(t *testing.T) {
 	f := newFixture(t)
 	admin := f.seedAdmin()

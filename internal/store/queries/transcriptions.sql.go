@@ -148,7 +148,7 @@ type EnqueueCallTranscriptionParams struct {
 
 // SPDX-License-Identifier: Apache-2.0
 // Post-call transcription: one run row per call (also the work queue) and the
-// segments it produced. See migration 00035 and design 08 section 18.
+// segments it produced. See migration 00035.
 // Idempotent: a call that already has a run keeps it. Returns the row only
 // when this call inserted it.
 func (q *Queries) EnqueueCallTranscription(ctx context.Context, arg EnqueueCallTranscriptionParams) (CallTranscription, error) {

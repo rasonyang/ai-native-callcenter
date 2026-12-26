@@ -15,8 +15,8 @@ import { useCatalogMutations, useDIDs, useQueues, withMaxOutboundChannels, type 
 /**
  * External numbers.
  *
- * Every number answers with a bot; the queue named here is only where the
- * caller goes when the bot cannot take the call at all.
+ * Every inbound number answers with a bot; the queue named here is where the
+ * caller goes when the bot cannot take the call.
  */
 export const Route = createFileRoute('/_app/admin/numbers')({
   beforeLoad: ({ context }) => requireRole(context.user, 'ADMIN'),
@@ -55,7 +55,7 @@ function NumbersPage() {
             // simply never mentioned the field had a number the operator saw
             // unticked saved as one callers can reach — and refused for want
             // of the flow that answers it, naming a field the form said was
-            // off. The checkbox now starts where the server does.
+            // off.
             onClick={() =>
               setEditing({
                 language: 'en',
@@ -112,7 +112,7 @@ function NumbersPage() {
                 {row.allowOutbound ? (row.maxOutboundChannels ?? t('admin.noChannelLimit')) : '—'}
               </Td>
               <Td className="text-xs text-muted-foreground">
-                {/* Named, not an id fragment: the flow catalogue exists now. */}
+                {/* Named, not an id fragment. */}
                 <CellText maxWidth="max-w-40" minWidth="min-w-upto-24">{flowName(row.flowId)}</CellText>
               </Td>
               <Td className="text-xs text-muted-foreground">

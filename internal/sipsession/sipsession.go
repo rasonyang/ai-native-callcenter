@@ -2,12 +2,10 @@
 
 // Package sipsession mints the credential an agent's phone registers with.
 //
-// A softphone used to be configured: somebody was told an extension and a
-// password, typed both into a browser extension, and the pair outlived every
-// reason it existed. This package replaces that with a session. Signing in
-// issues a fresh random password, hands the phone the digest of it, and keeps
-// only the digest; signing out revokes it and flushes the registration it was
-// holding. Nobody ever sees the password, here or anywhere else.
+// Signing in issues a fresh random password, hands the phone the digest of it,
+// and keeps only the digest; signing out revokes it and flushes the
+// registration it was holding. Nobody ever sees the password, here or anywhere
+// else.
 //
 // One session per agent, which is what makes "my phone" a single thing: the
 // second browser to ask replaces the first, and the first stops ringing.
@@ -111,9 +109,7 @@ func New(store Store, dir Directory, sw Switch, cfg Config, logger *slog.Logger,
 	return &Service{store: store, dir: dir, sw: sw, cfg: cfg, logger: logger, now: now}
 }
 
-// passwordBytes is the entropy behind one phone credential. It matches the
-// session token's, because the two are the same kind of thing: a bearer secret
-// that is generated, used, and never chosen by a person.
+// passwordBytes is the entropy behind one phone credential.
 const passwordBytes = 24
 
 // Issue mints the credential for an agent's phone, replacing whatever they

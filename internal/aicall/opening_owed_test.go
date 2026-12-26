@@ -263,8 +263,7 @@ func TestTheOpeningIsNotSaidAgainOnceTheCallHasMovedOnOrIsEnding(t *testing.T) {
 		r.started() // the response that answers the cut calls nothing
 		r.ended()
 		// A later response is past the cut's window: its move runs, whatever
-		// the verdict. (A cut of the opening with no verdict in time no longer
-		// runs as it always did, #610.)
+		// the verdict.
 		r.started()
 		r.toolCall("fc_1", "classify", `{"value":"maybe"}`)
 		r.ended()

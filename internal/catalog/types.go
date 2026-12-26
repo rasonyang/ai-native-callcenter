@@ -27,7 +27,6 @@ type Extension struct {
 	// it back is a separate, audited request.
 	Password string `json:"password,omitempty"`
 
-	//
 	// AgentID is read-only here: the binding is written from the agent's side,
 	// where the database can still refuse to delete a phone somebody works at.
 	AgentID *uuid.UUID `json:"agentId,omitempty"`
@@ -36,14 +35,13 @@ type Extension struct {
 // NewExtension is the shape a create or update body is decoded into: the
 // server's defaults, already applied.
 //
-// A boolean cannot be defaulted after the fact. Every other default in this
-// file is applied in validate, which cannot tell a field the operator omitted
-// from one they sent as false — both arrive as Go's zero value. So the
-// defaults that are booleans are seeded before the decoder runs, and JSON
-// leaves an absent field untouched: omitted keeps the default, an explicit
-// false still wins. Decoding into a bare struct is how extensions came to be
-// created disabled — invisible to the directory view the switch reads, so the
-// phone simply never registered and nothing in the API said why.
+// A boolean cannot be defaulted after the fact: validate cannot tell a field
+// the operator omitted from one they sent as false — both arrive as Go's zero
+// value. So the defaults that are booleans are seeded before the decoder runs,
+// and JSON leaves an absent field untouched: omitted keeps the default, an
+// explicit false still wins. Decoding into a bare struct would create
+// extensions disabled — invisible to the directory view the switch reads, so
+// the phone simply never registers and nothing in the API says why.
 func NewExtension() Extension {
 	return Extension{IsEnabled: true}
 }
@@ -158,23 +156,17 @@ type Queue struct {
 // NewExtension for why the boolean defaults are seeded rather than applied in
 // validate. isAbandonedResumeAllowed is left false, which is its default.
 //
-// The three integers are here for exactly the same reason, and it took a
-// second incident to see it (C33): a default that is not the zero value cannot
-// be applied afterwards either, because validate cannot tell a field the
-// operator omitted from one they sent as 0. The INSERT names every column, so
-// the column defaults never got a turn, and a queue created through the API
-// came out with no RONA wait, an SLA threshold of zero seconds and abandoned
-// callers discarded at once.
+// The integers are here for exactly the same reason (C33): a default that is
+// not the zero value cannot be applied afterwards either, because validate
+// cannot tell a field the operator omitted from one they sent as 0. The INSERT
+// names every column, so the column defaults never get a turn.
 //
-// That half is worse than the boolean half was. A queue created disabled does
+// That half is worse than the boolean half. A queue created disabled does
 // not work, and not working gets reported. A queue created with a zero SLA
-// threshold runs perfectly and measures the wrong thing — support-zh sat at
-// 0|0|0 in this database, so every SLA figure ever taken from it was against a
-// threshold of zero rather than the twenty seconds the schema says.
+// threshold runs perfectly and measures the wrong thing.
 //
 // The same seeding also stops an update from abrading them: a PUT that leaves
-// these fields out now restores the default instead of writing zero, which is
-// how support-zh is believed to have been flattened in the first place.
+// these fields out restores the default instead of writing zero.
 func NewQueue() Queue {
 	return Queue{
 		IsEnabled:                true,
@@ -277,7 +269,7 @@ type DID struct {
 	ID     uuid.UUID `json:"id"`
 	Number string    `json:"number"`
 	// Language is a lowercase BCP 47 subtag, consumed verbatim by the
-	// frontend. It sets the greeting, the prompt language and the voice; the
+	// frontend. It sets the greeting and the prompt language; the
 	// provider is a deployment-wide setting and this never selects it.
 	Language string `json:"language"`
 	// FlowID is the conversation the bot runs. A number callers can reach must

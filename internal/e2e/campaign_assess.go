@@ -28,9 +28,7 @@ const inviteSlack = time.Second
 
 // switchTime marks a check that reads the switch's clock: a call's CDR endedAt
 // and the contact's nextAttemptAt are stamped from the switch's event
-// timestamps (since #704 an attempt's finishedAt is clamped to at least
-// startedAt, the application's clock, so the checks read the CDR's unclamped
-// endedAt when one exists; issues #707, #708). That clock follows the kernel's
+// timestamps (callEndAt). That clock follows the kernel's
 // monotonic clock and does not step, while the host's wall clock does (on
 // Colima the VM's is stepped every 10 s), so the two part ways (issues #504,
 // #506). Every other check anchors on the simulator. A duration or an order
@@ -97,11 +95,7 @@ func assessRetryInterval(col *Checks, af *api.CampaignContact, attempts []api.Ca
 
 // setSwitchOffset records the attempt's measured switch-clock offset: the
 // call's end (its CDR's endedAt, else finishedAt) minus the end of its dialog
-// (simulator time). Reading the CDR's endedAt avoids the #704 clamp that holds
-// finishedAt at startedAt on a call that ends sooner than the switch's clock is
-// behind (#707). Note: a placement-failure CDR stamps EndedAt on the
-// application's clock rather than the switch's, though such a failure normally
-// has no dialog.
+// (simulator time).
 func setSwitchOffset(ar *AttemptResult, a api.CampaignAttempt, cdrs []api.CDR, d *calleesim.DialogRecord) {
 	end, hasSim := simDialogEnd(d)
 	swEnd, hasSw := callEndAt(cdrs, a.FinishedAt)
@@ -759,13 +753,10 @@ func assessDialog(col *Checks, pre string, rv RegionView, cs Case, a api.Campaig
 	if !cancelled {
 		return
 	}
-	// The ring is read on the simulator's monotonic clock: the host's wall
-	// clock steps (on Colima by as much as a few seconds), so two wall-clock stamps can misstate
-	// a 5 s ring by that much. The switch checks the ring timeout in whole
-	// seconds from the start of the originate, which the INVITE trails, so a
-	// true ring is 4 to 5 s from the originate and the lower bound allows
-	// RingInviteLagAllowance below that. The wall-clock readings are reported
-	// beside it; the gap between them is the step.
+	// The switch checks the ring timeout in whole seconds from the start of
+	// the originate, which the INVITE trails, so a true ring is 4 to 5 s from
+	// the originate and the lower bound allows RingInviteLagAllowance below
+	// that.
 	ring := time.Duration(d.End.AfterInviteMs * float64(time.Millisecond))
 	ms := d.End.AfterInviteMs
 	ar.CancelAfterInviteMs = &ms

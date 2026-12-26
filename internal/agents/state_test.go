@@ -13,9 +13,9 @@ var now = time.Date(2026, 8, 13, 9, 0, 0, 0, time.UTC)
 
 // signedInAtAWorkingPhone is the ordinary starting point: an agent signed in,
 // with the registration the switch reports for their extension already applied
-// to their presence — which is what Login does in the service. READY needs it,
-// so a test that reaches READY without it is testing a presence production
-// never holds.
+// to their presence — which is what the store does in the service. READY
+// needs it, so a test that reaches READY without it is testing a presence
+// production never holds.
 func signedInAtAWorkingPhone(p *Presence) {
 	_ = p.Login("1001", now)
 	p.IsRegistered, p.IsDeviceInService = true, true
@@ -231,8 +231,8 @@ func TestAvailabilityPrecedence(t *testing.T) {
 
 func TestCallcenterStatusMapping(t *testing.T) {
 	t.Parallel()
-	// A signed-in agent always carries an observed device: Login applies what
-	// the switch already said about the phone, so "ready with no device" is a
+	// A signed-in agent always carries an observed device: presence is read with
+	// what the switch already said about the phone, so "ready with no device" is a
 	// presence production never holds — Availability() reads it as unreachable
 	// for the same reason.
 	live := func(st State, rs Reason) Presence {

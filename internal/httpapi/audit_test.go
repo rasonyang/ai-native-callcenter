@@ -432,14 +432,6 @@ func (stubOutbound) DialAI(context.Context, outbound.AIDialRequest) (uuid.UUID, 
 	return uuid.Nil, nil
 }
 
-// The audit trail stored request bodies verbatim, and one of those bodies is a
-// phone's SIP registration password. Four rows in the development database hold
-// one in clear text — enough to register as that extension and take its calls.
-//
-// The guard that was there is a path prefix covering /auth/, which is where
-// passwords were when it was written. It said nothing about POST /extensions.
-// A read path over this table would have turned a dormant leak into a
-// browsable one, which is why this is fixed with W4 rather than after it.
 func TestTheAuditTrailKeepsNoSecrets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -497,9 +489,7 @@ func TestTheAuditTrailKeepsNoSecrets(t *testing.T) {
 		})
 	}
 
-	// A body that cannot be inspected is not stored. There is no such write
-	// endpoint in the contract, and a body we cannot read is one we cannot
-	// vouch for.
+	// A body that cannot be inspected is not stored.
 	for _, body := range []string{``, `not json`, `["a","b"]`, `"scalar"`} {
 		if _, ok := redactSecrets([]byte(body)); ok {
 			t.Errorf("stored a body it could not inspect: %q", body)
@@ -611,10 +601,6 @@ func checkAuditRow(t *testing.T, rows []auditRow, want store.AuditSubject, queue
 	}
 }
 
-// #273: the row was written on the request's context after the handler had
-// answered, so a client that had already gone (a navigation, an aborted
-// fetch, a closed tab) cancelled the insert, and an action that took effect
-// left no record of who took it.
 func TestAnAuditRowOutlivesTheClient(t *testing.T) {
 	t.Parallel()
 	for _, id := range auditIdentities() {
@@ -647,7 +633,7 @@ func TestAnAuditRowOutlivesTheClient(t *testing.T) {
 	}
 }
 
-// The same, over a real connection: the client reads the answer's headers and
+// Over a real connection: the client reads the answer's headers and
 // hangs up, the server notices the connection close, and only then does the
 // trail write.
 func TestAnAuditRowOutlivesAClosedConnection(t *testing.T) {

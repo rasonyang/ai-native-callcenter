@@ -198,8 +198,6 @@ func (e *exportFixture) pageThrough(t *testing.T, query url.Values) []int {
 
 // The list answers the totals of the whole filter on every page, and the zone
 // a client must turn its days into windows in.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordListCarriesTheFilteredTotalsAndTheZone(t *testing.T) {
 	e := newExportFixture(t)
 
@@ -242,8 +240,6 @@ func TestTheCallRecordListCarriesTheFilteredTotalsAndTheZone(t *testing.T) {
 
 // The file holds exactly the calls listCDRs pages through for the same
 // filter, in the same order, dated in the deployment's zone.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordExportHoldsWhatTheListPagesThrough(t *testing.T) {
 	e := newExportFixture(t)
 
@@ -338,8 +334,6 @@ func TestTheCallRecordExportHoldsWhatTheListPagesThrough(t *testing.T) {
 // Who may download it: what reads every call record reads the file, whether a
 // person or a key, and it is the same file; an agent and a key without the
 // scope are refused.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordExportNeedsTheScopeThatReadsEveryCall(t *testing.T) {
 	e := newExportFixture(t)
 	query := url.Values{"from": {e.day(2026, time.December, 1)}, "to": {e.day(2027, time.January, 1)}}
@@ -372,8 +366,6 @@ func TestTheCallRecordExportNeedsTheScopeThatReadsEveryCall(t *testing.T) {
 
 // The window is required and two calendar months at most, in the deployment's
 // zone, and a refusal is the error envelope, never a file.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordExportWindowIsBoundedToTwoMonths(t *testing.T) {
 	e := newExportFixture(t)
 	from := e.day(2026, time.December, 1)
@@ -435,8 +427,6 @@ func TestTheCallRecordExportWindowIsBoundedToTwoMonths(t *testing.T) {
 }
 
 // The header row is in the request's language; nothing else is translated.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordExportHeaderFollowsTheRequestLanguage(t *testing.T) {
 	e := newExportFixture(t)
 	query := url.Values{"from": {e.day(2026, time.December, 1)}, "to": {e.day(2026, time.December, 2)}}
@@ -485,8 +475,6 @@ func TestTheCallRecordExportHeaderFollowsTheRequestLanguage(t *testing.T) {
 // come out national, a long number and a leading zero stay text, a field with
 // a comma, a quote or a line break is quoted, and a caller id that is a
 // formula is not run.
-//
-// Needs a real server (AICC_TEST_DATABASE_URL).
 func TestTheCallRecordExportWritesCellsASpreadsheetKeeps(t *testing.T) {
 	e := newExportFixture(t)
 	at := time.Date(2026, time.October, 15, 10, 0, 0, 0, e.zone)

@@ -43,12 +43,8 @@ import (
 //
 // The guard judges the bot's own words and never the caller's: what the
 // caller meant is not something to work out from a transcript. That rule is the
-// hangup's, and it stands. One guard departs from it, for its own tools only:
-// a call that would record the customer's interest is refused when the
-// caller's final transcript is only a refusal, or is not known (#612,
-// lead_guard.go; owner decision 2026-11-19), because a lead's transcripts
-// carried the refusal and a wrong HIGH costs a callback to someone who said
-// no. Its evidence is
+// hangup's, and it stands. One guard departs from it, for its own tools only
+// (#612, lead_guard.go). Its evidence is
 // the response's transcript as it stood when the call arrived on the wire
 // (Event.soFar, read at emit like the cut of #403). Its blind spot is a
 // response whose call arrives before any of its words: there is nothing to

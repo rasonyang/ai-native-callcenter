@@ -218,7 +218,7 @@ func (r *turnRig) want(t *testing.T, latency, unanswered int, reasons ...string)
 	}
 }
 
-// profiles runs a scenario on an engine that cancels its own response and on
+// eachProfile runs a scenario on an engine that cancels its own response and on
 // one that does not.
 func eachProfile(t *testing.T, run func(t *testing.T, profile provider.Profile)) {
 	t.Helper()
@@ -299,8 +299,8 @@ func TestACallerWhoSpeaksAgainBeforeAnyReplyRecordsNothing(t *testing.T) {
 
 // A tool call answers the turn even though it makes no sound, so the wait that
 // follows is the tool's and is latency, and no dead air is reported during it
-// (#449). The dead-air watch is scaled down: 100 ms stands for 8 s, so 50 ms is
-// a 5 s tool and 400 ms a 12 s one.
+// (#449). The dead-air watch is scaled down to 100 ms: 50 ms is a tool inside
+// it and 400 ms one past it.
 func TestASlowToolBeforeTheReplyIsLatencyNeverUnanswered(t *testing.T) {
 	for _, tool := range []struct {
 		name string

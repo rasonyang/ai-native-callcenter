@@ -31,11 +31,8 @@ const EXTENSION_SOURCE = 'web-sip-phone'
  * `VITE_WEB_SIP_PHONE_ID` at build time.
  *
  * Neither is the first answer. An extension that has said hello announces its
- * own `chrome.runtime.id`, and that is the one a link is built from: an
- * unpacked build has an id nobody could have put in the bundle, and a page
- * that guessed instead sent the agent to
- * `chrome-extension://replace_with_web_store_id/…`, which Chrome blocks
- * outright (seen live).
+ * own `chrome.runtime.id`, and that is the one a link is built from: Chrome
+ * blocks a link to an id that is not installed (seen live).
  */
 export const WEB_SIP_PHONE_EXTENSION_ID = 'dkhaojcfjdcdpldokeokajkmambkbacp'
 
@@ -130,8 +127,7 @@ export function useExtensionInstalled(isWatching = true): boolean {
 
 /**
  * The id to address the extension by: what it announced about itself first,
- * what this build was told second, and nothing at all if neither exists. A
- * link that cannot be built is not rendered — a dead one teaches the agent
+ * the configured one second. A link that cannot be built is not rendered — a dead one teaches the agent
  * that the instructions are wrong.
  */
 export function extensionIdFor(announced: string | null): string | null {
@@ -351,8 +347,8 @@ export interface PhoneBridge {
   /** The server's refusal of the last attempt to mint a session, if any. */
   provisionErrorCode: ErrorCode | null
   /**
-   * The setup card. The platform opens it while setup is incomplete; this is
-   * the agent asking for it themselves, which is the only case they may also
+   * The setup card. The agent cockpit opens it while setup is incomplete; this
+   * is somebody asking for it themselves, which is the only case they may also
    * close it.
    */
   isOnboardingForced: boolean
@@ -808,8 +804,7 @@ export function usePhoneBridgeValue(
  * The page fixes three readings on its own: a phone with no credentials at
  * all (just installed or emptied), a manually configured one (the thing this
  * feature retires — an agent typing an extension and a password into a
- * handset is what zero-config replaces, so a provisioned session always
- * wins), and a provisioned session for somebody else's extension or another
+ * handset is what zero-config replaces), and a provisioned session for somebody else's extension or another
  * deployment's domain (a phone that was rebound while this page was not
  * looking, or left over).
  *
@@ -895,12 +890,7 @@ export function isForeignDomain(state: ExtensionState, mySipDomain?: string): bo
  * deployment) and when the agent asks. A provisioned credential at this
  * agent's own extension and SIP domain that the server refused
  * (`registrationFailure: "CREDENTIAL_REJECTED"`) is first checked with
- * `GET /agent/sip-session`: 404 means the server holds no live session (it
- * was dropped, revoked or expired) and the page mints one; 200 means another
- * browser holds a live session, or something a new session would not cure, so
- * the page leaves the decision to the agent and the chip's Retry still
- * provisions; 401 already ran the page's session-expired handling in
- * `request()`; any other failure does nothing. After one automatic provision
+ * `GET /agent/sip-session`. After one automatic provision
  * the page makes no second automatic one until the phone reports
  * `registration: "REGISTERED"` for this account, so repeated rejections never
  * loop. The agent's Retry is never limited by that and never sends the read.

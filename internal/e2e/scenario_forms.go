@@ -45,9 +45,8 @@ const (
 	// keyCampaign is a campaign contact's number: the dialer applies the
 	// deployment's dial form to it.
 	keyCampaign scenarioKeyKind = iota + 1
-	// keyDirect is a number the driver dials through POST /calls (K1's slot
-	// holders, K3's direct calls) or the smoke dials: it is dialled exactly as
-	// sent, in every form.
+	// keyDirect is a number the driver dials through POST /calls or the smoke
+	// dials: it is dialled exactly as sent, in every form.
 	keyDirect
 )
 
@@ -58,8 +57,7 @@ type campaignKeyOwner struct {
 }
 
 // scenarioKeyClasses classifies every number the harness's runs dial, keyed
-// on the canonical number: every contact of every campaign (the campaign
-// table, the capacity scenarios' campaigns, K3's campaign) and every direct
+// on the canonical number: every contact of every campaign and every direct
 // call. A number that is both, or a campaign number two regions share, is an
 // error: the file could not be rewritten without guessing.
 func scenarioKeyClasses() (campaign map[string]campaignKeyOwner, direct map[string]string, err error) {

@@ -296,7 +296,7 @@ func TestAnUnreadableAgentAccountIsStorageDownNotASilentPass(t *testing.T) {
 	}
 }
 
-// Added case from #929: a request authenticated before the suspension commits
+// #929: a request authenticated before the suspension commits
 // reaches Issue with a context that still says it is allowed to ask. The
 // service's own status reads refuse it and leave no credential. The second
 // subtest suspends between the pre-write and post-write reads, proving the
@@ -358,8 +358,8 @@ func TestIssuingASessionForASuspendedAccountIsForbidden(t *testing.T) {
 	wantReplyCode(t, w, http.StatusForbidden, CodeUserSuspended)
 }
 
-// The existing fake store still exposes "no such agent" as forbidden rather
-// than turning an absent identity into a suspension or a storage failure.
+// The fake store exposes "no such agent" as forbidden rather than turning an
+// absent identity into a suspension or a storage failure.
 func TestAgentLoginForAnUnknownAgentIsForbidden(t *testing.T) {
 	t.Parallel()
 	f := newSuspendedFloor(t)

@@ -245,8 +245,8 @@ func benchFrame(pcmBytes int) []byte {
 		`"outputTranscription":{"text":"is one."}}}`)
 }
 
-// BenchmarkDecodeAudioServerContentGeneral is the old path, kept to show what
-// the fast one saves.
+// BenchmarkDecodeAudioServerContentGeneral is the general decoder on the same
+// frame, to show what the fast one saves.
 func BenchmarkDecodeAudioServerContentGeneral(b *testing.B) {
 	frame := benchFrame(11520)
 	b.ReportAllocs()

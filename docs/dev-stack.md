@@ -32,21 +32,16 @@ onto a native switch and which placeholders a copy leaves to fill in. The demo
 runs the same tree inside this repository's own image; the dev box does not run
 that container.
 
-A native macOS switch must be started through `startup.sh`. FreeSWITCH lowers its
-own threads' priority at creation, macOS applies that, and the lowered threads
-run only on the efficiency cores, so a plain start stalls ESL and chops or
-silences the bot's audio whenever those cores are busy, as they are during
-`make test-stress`. Its ESL reader also calls `sched_yield` after every byte,
-which on macOS drops the thread's priority for a moment, so each command waits
-behind the same load. `startup.sh` loads a small library (built by `install.sh`)
-that keeps the threads at the default priority and yields without dropping it.
-Before a live call round, run `deploy/dev/freeswitch/check-priority.sh`: it
-fails if any thread of the running switch is below priority 4 (#451).
+A native macOS switch must be started through `startup.sh`: a plain start leaves
+its threads on the efficiency cores, which stalls ESL and chops or silences the
+bot's audio whenever those cores are busy, as they are during
+`make test-stress`. Before a live call round, run
+`deploy/dev/freeswitch/check-priority.sh`: it fails if any thread of the running
+switch is below priority 4 (#451).
 
 The container image carries the product's own prompts; a native switch does
-not, so copy them in once, and install the updated `scripts/aicc_inbound.lua`
-with the rest of `freeswitch/scripts/`. The bot-unavailable prompt is read when
-a call needs it, so neither step needs a reload:
+not, so copy them in once. The bot-unavailable prompt is read when a call needs
+it, so this needs no reload:
 
 ```sh
 sudo mkdir -p /usr/local/freeswitch/sounds/aicc/zh /usr/local/freeswitch/sounds/aicc/en
@@ -237,8 +232,8 @@ AICC_TRANSCRIBE_PROVIDER=qwen     # say it: the gateway is not a recogniser
 ```
 
 Two things bite here. The gateway is a conversation endpoint and not a
-recognition client, so `AICC_TRANSCRIBE_PROVIDER` has to be named explicitly or
-the server refuses to start looking for one that does not exist. And a gateway
+recognition client, so with transcription on `AICC_TRANSCRIBE_PROVIDER` has to
+be named explicitly or the server refuses to start. And a gateway
 on `9090` collides with the metrics listener above — move one of them.
 
 Switching back is not only `AICC_PROVIDER`: leave `AICC_PROVIDER_ENDPOINT` set

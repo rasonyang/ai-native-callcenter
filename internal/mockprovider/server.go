@@ -8,11 +8,9 @@
 // handshake, the same JSON, the same base64 audio path. Nothing in the
 // application knows it is under test.
 //
-// That is deliberately different from the in-process fake design 06 §7
-// imagined. A fake VoiceSession would have skipped exactly the layers a load
-// test is meant to stress, and the endpoint override already exists as a
-// documented extension point. What both designs share is the point of it: two
-// hundred concurrent conversations with no wide-area network and no bill.
+// A fake VoiceSession would skip exactly the layers a load test is meant to
+// stress, and the endpoint override already exists as a documented
+// extension point.
 package mockprovider
 
 import (
@@ -433,9 +431,8 @@ func (s *session) run() {
 		case "response.cancel":
 			s.stopTurn()
 		default:
-			// input_audio_buffer.append, conversation.item.*: the uplink is
-			// read and dropped. Counting it would be the only reason to keep
-			// it, and the socket read already did the work that costs.
+			// input_audio_buffer.append, conversation.item.*: the meter above
+			// has read them.
 		}
 	}
 }

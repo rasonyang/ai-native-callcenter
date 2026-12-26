@@ -14,10 +14,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
-// The queue's waiting list is the one thing about a queue no other part of the
-// system knows: the switch reports a bare count, and a caller listening to
-// hold music looks exactly like a caller talking to somebody from the call
-// registry's side. These pin what the coordinator makes of the queue events.
+// These pin what the coordinator makes of the queue events.
 
 var (
 	supportEN = QueueSummary{ID: uuid.Must(uuid.NewV7()), Name: "support-en",

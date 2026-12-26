@@ -81,11 +81,6 @@ func parseChannelVariable(out string) string {
 }
 
 // QueueMembers asks the switch who is queued for one queue.
-//
-// The events that announce a join can be missed — they are missed for the
-// whole of a restart, which is the case that matters, because a caller
-// transferred to a queue while this process was down is announced to nobody
-// and would wait unseen until an agent happened to answer them.
 func (a *Adapter) QueueMembers(queue string) ([]QueueMember, error) {
 	out, err := a.ListQueueMembers(queue)
 	if err != nil {
@@ -119,7 +114,7 @@ const (
 // wait to zero, so a call that had been queued for two minutes would report as
 // new and the queue's service level would improve for having lost track of
 // them. A member with no usable join time is dropped, because a waiting time
-// invented here is worse than a caller the list rebuilds on the next event.
+// invented here is worse.
 func parseQueueMembers(out string) []QueueMember {
 	members, _ := readQueueMembers(out)
 	return members

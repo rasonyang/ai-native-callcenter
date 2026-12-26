@@ -15,7 +15,7 @@ import (
 type scriptedActions struct {
 	sc       Scenario
 	transfer *flow.TransferRequest
-	// lead is the last lead record_lead stored, nil if none was.
+	// lead is the last lead stored, nil if none was.
 	lead *flow.LeadRequest
 	// last is the name of the last built-in that succeeded.
 	last string

@@ -55,7 +55,7 @@ func (q providerQuota) backoff() time.Duration {
 // backoffFor is how long admission holds after a refusal of limit (#652): a
 // REQUESTS refusal clears with the session period and a TOKENS refusal with the
 // token period, each falling back to backoff when its own limit is not in
-// force. An UNKNOWN refusal holds for backoff, as every refusal did before.
+// force. An UNKNOWN refusal holds for backoff.
 func (q providerQuota) backoffFor(limit ratemeter.Limit) time.Duration {
 	switch limit {
 	case ratemeter.LimitRequests:
@@ -121,7 +121,7 @@ func backoffReason(limit ratemeter.Limit) string {
 // seconds when the period is shorter, with the limit scaled to it, because
 // the answers E stands for land over seconds, not at once; the start gate
 // (ratemeter.Meter.Pace) keeps every shorter period inside the limit. A
-// per-minute limit is judged over its minute, as in v0.9.0. T is the token
+// per-minute limit is judged over its minute. T is the token
 // period: tokens are spent all along by the sessions in progress, so their
 // period is the vendor's own. starts_W and tokens_T are the meter's. E is the
 // sum over campaigns of p_c x ringing_c, the answers the ringing legs are

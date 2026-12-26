@@ -266,9 +266,8 @@ func TestAHangupTurnWaitsForTheAnswer(t *testing.T) {
 }
 
 // A caller that sends a tone without a pause gets no BOT_QUIET turn. afterMs
-// is 2 s so a stalled test goroutine, which the brief allows about a second
-// of, cannot open a gap long enough to fire it; 120 frames take at least
-// 2.4 s of real time at one frame per 20 ms tick.
+// is 2 s so a stalled test goroutine cannot open a gap long enough to fire it;
+// 120 frames take at least 2.4 s of real time at one frame per 20 ms tick.
 func TestContinuousToneNeverFiresABotQuietTurn(t *testing.T) {
 	const (
 		afterMs = 2000

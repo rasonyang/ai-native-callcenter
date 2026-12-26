@@ -32,9 +32,8 @@ type Profile struct {
 	Style sessionStyle
 	Voice string
 	// TranscribeModel asks the conversation session to transcribe what the
-	// caller says, under audio.input.transcription. Empty leaves it to the
-	// provider, which is not the same as off: one vendor here transcribes
-	// unasked and the other does not.
+	// caller says. Empty leaves it to the provider, which is not the same as
+	// off: some vendors here transcribe unasked.
 	TranscribeModel string
 
 	// AcceptsG711 means telephone audio can be passed through untouched, with
@@ -59,8 +58,7 @@ type Profile struct {
 	// With it set the provider never answers the caller by itself, so this
 	// client asks for that turn (CallerTurnController) and sends the
 	// response.cancel of an interruption whatever CancelsResponseItself says.
-	// Measured on openai alone; the other engines accept the fields and ignore
-	// them, or have no control, and keep their own interruption.
+	// Measured on openai alone; the other engines keep their own interruption.
 	ControlsInterruption bool
 
 	// NeedsCueForFirstTurn means the provider refuses to speak into an empty
@@ -110,18 +108,16 @@ type Profile struct {
 	// follows (docs/design/grok-findings.md section 5.2). The opening line is
 	// unaffected: on an empty conversation the override alone works.
 	//
-	// Where it is true, every mid-call line asked for with SpeakText, closing or
-	// not, puts its direction in the conversation first, the mechanism
-	// NeedsDirectedLineInConversation applies to closing lines only. The item
-	// stays in the history; a silent drop is worse than that cost. It reaches
-	// no transcript: the caller-side transcript is built from input audio
+	// Where it is true, every mid-call line asked for with SpeakText, closing
+	// or not, puts its direction in the conversation first. The item stays in
+	// the history; a silent drop is worse than that cost. It reaches no
+	// transcript: the caller-side transcript is built from input audio
 	// transcription events, which a text item never produces.
 	//
 	// Not NeedsDirectedLineInConversation: that one records that the override
 	// loses to the conversation (the model answers the last caller message
-	// instead) and is applied to closing lines because a call that is ending has
-	// no later turns to spoil. This one records that the override is not heard
-	// at all, so no line can do without the item.
+	// instead). This one records that the override is not heard at all, so no
+	// line can do without the item.
 	IgnoresOverrideOnceTalking bool
 
 	// RequiresTerminalAnnounce says the engine speaks only words it is handed:
@@ -154,10 +150,8 @@ type Profile struct {
 
 	// AcceptsTemperature means the session configuration has a sampling
 	// temperature field and this client sends SessionConfig.Temperature in it.
-	// Where it is false the value is ignored: the OpenAI GA session object has
-	// no such field, the gateway's is not documented, and Doubao's session has
-	// no sampling parameter at all. Sending it anyway risks a rejected
-	// session.update, which costs the whole session.
+	// Where it is false the value is ignored. Sending it anyway risks a
+	// rejected session.update, which costs the whole session.
 	AcceptsTemperature bool
 
 	// AcceptsTranscriptionLanguage means that, when this client names no
@@ -166,9 +160,7 @@ type Profile struct {
 	// call's language, alone and with no model. True on qwen only, where
 	// the default transcriber varies per session and, left to guess per
 	// utterance, wrote a one-syllable Chinese reply in Korean (qwen-findings
-	// W-Q19, #602). Grok, the gateway, OpenAI and Doubao leave it false:
-	// unmeasured, or not applicable (OpenAI names a model and sends the
-	// language with it). It is optional, so the reduced retry drops it, and a
+	// W-Q19, #602). It is optional, so the reduced retry drops it, and a
 	// mid-call update never carries it.
 	AcceptsTranscriptionLanguage bool
 
@@ -179,14 +171,10 @@ type Profile struct {
 	// requests carry none: the turn that answers a tool result or a caller must
 	// still be able to call one.
 	//
-	// A line asked for while a tool's call is unanswered was answered with a
-	// second, identical call to the same tool on qwen: 4 calls of 4 in the
-	// #286 live round, and 3 of 3 sessions of TestLiveQwenLineCallsNoTool, one
-	// without the field, one with tool_choice "none", one with an empty tools
-	// list (qwen-findings W-Q8). Whatever the profile, the client never hands
-	// such a call out and takes it back out of the conversation (onLineCall);
-	// this field is what lets an engine that obeys it say the line instead of
-	// spending the turn on a call.
+	// Whatever the profile, the client never hands a call made in a line's turn
+	// out and takes it back out of the conversation (onLineCall); this field is
+	// what lets an engine that obeys it say the line instead of spending the
+	// turn on a call.
 	//
 	// Where it is false the field is not sent: an engine that ignores it gains
 	// nothing, and one that refuses it costs the line (the Realtime gateway
@@ -225,7 +213,7 @@ type Profile struct {
 	// before it was answered 1 of 1 and after a line 0 of 3, whether the line
 	// went out as SayHello or ChatTTSText and whether a turn was then forced
 	// with an audio commit. Unlike the traits above it is read by the
-	// orchestrator, not by a client, so it is set on doubao's profile.
+	// orchestrator, not by a client.
 	DropsToolResultAfterLine bool
 
 	// TranscriptLeadsAudio means the transcript of the model's own speech
@@ -243,11 +231,10 @@ type Profile struct {
 	// Unlike the traits above it is read by aicall, not by a client.
 	TranscriptLeadsAudio bool
 
-	// PinsModel means the client fixes the model itself (for doubao a protocol
-	// version constant in its client), so AICC_PROVIDER_MODEL does not reach
-	// the engine. ApplyOverride then ignores the setting: Model keeps the
-	// value in use and the documented quota, which belongs to it, stays. Read
-	// by ApplyOverride only.
+	// PinsModel means the client fixes the model itself, so AICC_PROVIDER_MODEL
+	// does not reach the engine. ApplyOverride then ignores the setting: Model
+	// keeps the value in use and the documented quota, which belongs to it,
+	// stays. Read by ApplyOverride only.
 	PinsModel bool
 
 	// SessionLimit and TokenLimit are the provider's quota, each a count over
@@ -294,7 +281,7 @@ func (p Profile) DialBudget() time.Duration {
 // RPM settings.
 const QuotaPeriod = time.Minute
 
-// OpenAIProfile is the provider used outside mainland China.
+// OpenAIProfile is a provider used outside mainland China.
 //
 // Both companding laws were verified accepted and stored in each direction,
 // which makes this leg a pure byte passthrough: no decode, no resample, no law
@@ -308,11 +295,8 @@ func OpenAIProfile() Profile {
 		Style:     styleGA,
 		Voice:     "marin",
 		// Without this the caller is not transcribed during the bot phase at
-		// all: this vendor does not transcribe input unless asked, so the
-		// "transcript" of a bot call was the bot's own words and its tool
-		// traces, with nothing the caller said in it. The model name and the
-		// field it goes in are both measured (design 08 §Appendix, the
-		// transcription session's audio.input.transcription.model).
+		// all: this vendor does not transcribe input unless asked. The model
+		// name and the field it goes in are both measured.
 		TranscribeModel: "gpt-live-transcribe",
 		AcceptsG711:     true,
 		LinearInput:     media.PCM16Format(media.RateProviderOut),
@@ -332,7 +316,7 @@ func OpenAIProfile() Profile {
 	}
 }
 
-// QwenProfile is the provider used inside mainland China.
+// QwenProfile is a provider used inside mainland China.
 //
 // Its audio-format fields are never echoed back, so acceptance of anything
 // other than the documented rates cannot be confirmed from the handshake. The
@@ -343,8 +327,7 @@ func QwenProfile() Profile {
 		Name:     "qwen",
 		Endpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
 		// Flash since 2026-11-03 (#463, qwen-findings "Model:
-		// qwen-audio-3.1-realtime-flash"); it was plus before (qwen-findings
-		// §2026-09-24, which found no flash then). Plus stays selectable with
+		// qwen-audio-3.1-realtime-flash"). Plus stays selectable with
 		// AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-plus.
 		Model:     "qwen-audio-3.1-realtime-flash",
 		APIKeyEnv: "ALIYUN_API_KEY",
@@ -459,34 +442,9 @@ func GatewayProfile() Profile {
 	}
 }
 
-// DoubaoProfile is the one provider here that is not reached over the Realtime
-// protocol at all.
-//
-// It is therefore the one profile whose values do not all mean what they mean
-// above: everything the Realtime client alone reads — Style,
-// TranscribeModel, AcceptsTranscriptionLanguage, CancelsResponseItself,
-// NeedsCueForFirstTurn, NeedsDirectedLineInConversation,
-// AcceptsResponseToolChoice, NeedsToolFreeLineDirection — is left at zero,
-// because the client that answers for this name
-// (internal/provider/doubao) reads none of them. What it does read is the name,
-// the endpoint, the credential, the voice and the two audio
-// formats.
-// Model is informational for the same reason: that protocol's version is a
-// constant inside its client and AICC_PROVIDER_MODEL cannot move it.
-//
-// Two capabilities had to be said out loud, because the orchestrator reads
-// them, not the client.
-//
-// RequiresTerminalAnnounce: this engine answers audio and nothing else — no
-// text this client sends makes it take a turn — so a phase the call never
-// leaves has to carry its own words or the caller hears silence, and a flow
-// without them is refused at publish. The words a phase does carry are given
-// to the engine as text to synthesise, not as a direction to a model, so they
-// keep their own SpeakText.
-//
-// DropsToolResultAfterLine: a line committed while a tool call is owed starts
-// a new round, and the call's result is dropped (doubao-findings W-D10), so a
-// slow tool gets no wait line.
+// DoubaoProfile is not reached over the Realtime protocol: everything the
+// Realtime client alone reads is left at zero, because the client that answers
+// for this name (internal/provider/doubao) reads none of it.
 func DoubaoProfile() Profile {
 	return Profile{
 		Name:     NameDoubao,
@@ -505,8 +463,7 @@ func DoubaoProfile() Profile {
 		LinearInput:  media.PCM16Format(media.RateProviderIn),
 		LinearOutput: media.PCM16Format(media.RateProviderOut),
 		// SpeakText commits the line as text the engine synthesises
-		// (speech_text_buffer.commit), so it is said as written; a tool result
-		// keeps the phase's instruction and the line keeps SpeakText.
+		// (speech_text_buffer.commit), so it is said as written.
 		RequiresTerminalAnnounce: true,
 		DropsToolResultAfterLine: true,
 		PinsModel:                true,
@@ -514,9 +471,8 @@ func DoubaoProfile() Profile {
 		// omission: this engine transcribes the caller unprompted, and its
 		// session payload has no field to ask for it in.
 		TranscribeModel: "",
-		// Documented per application id: 60 session.create and 100k tokens
-		// per minute (doubao-findings section 9, DOC-A). The protocol version
-		// is pinned in the client, so AICC_PROVIDER_MODEL does not clear them.
+		// Documented per application id: 60 session.create and 100k tokens per
+		// minute (doubao-findings section 9, DOC-A).
 		SessionLimit: 60, SessionPeriod: time.Minute,
 		TokenLimit: 100000, TokenPeriod: time.Minute,
 	}
@@ -626,10 +582,10 @@ const (
 	// NameGateway is not a vendor but a service of our own composing one
 	// behind this protocol; it is chosen the same way for the same reason.
 	NameGateway = "gateway"
-	// NameDoubao is the one name here that selects a different client as well
-	// as a different profile, because it is a different wire protocol. The
-	// choice is made in the composition root, not here: a client in a
-	// sub-package of this one cannot be built from inside it.
+	// NameDoubao selects a different client as well as a different profile,
+	// because it is a different wire protocol. The choice is made in the
+	// composition root, not here: a client in a sub-package of this one cannot
+	// be built from inside it.
 	NameDoubao = "doubao"
 	// NameGemini is Google's Gemini Live API, a client of its own like
 	// doubao's (internal/provider/gemini, chosen in the composition root).

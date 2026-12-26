@@ -54,7 +54,7 @@ func allocate(t *testing.T, cat *CatalogStore, low, high int) catalog.Extension 
 // while most of it is free.
 //
 // Reuse is safe only because no history is keyed by an extension: every
-// historical row names the agent's uuid, which is never reused (F12).
+// historical row names the agent's uuid, which is never reused.
 func TestTheLowestFreeNumberIsReused_NotTheNextOneUp(t *testing.T) {
 	cat := poolStore(t, 4)
 	ctx := context.Background()
@@ -78,13 +78,12 @@ func TestTheLowestFreeNumberIsReused_NotTheNextOneUp(t *testing.T) {
 	}
 }
 
-// A queue's number and the bot endpoint live in the same table and outside the
-// pool. The allocator must neither hand them out nor be pushed past them.
+// The allocator must neither hand out numbers outside the pool nor be pushed
+// past them.
 func TestNumbersOutsideThePoolAreLeftAlone(t *testing.T) {
 	cat := poolStore(t, 4)
 	ctx := context.Background()
 
-	// A queue's number: in the same table, outside the pool.
 	outside := catalog.Extension{
 		ID: uuid.Must(uuid.NewV7()), Number: "7002",
 		Password: "lobby-secret", DisplayName: "Lobby", IsEnabled: true,

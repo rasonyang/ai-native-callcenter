@@ -265,7 +265,7 @@ func TestWithTokenPreservesExistingQuery(t *testing.T) {
 	}
 }
 
-// --- B2: an attachment is not a channel -------------------------------------
+// --- An attachment is not a channel ------------------------------------------
 
 // The convergence guarantee. CHANNEL_UNBRIDGE and CHANNEL_HANGUP are not owed
 // to us — a leg transferred away, an ESL link that reconnected across the
@@ -415,11 +415,7 @@ func TestAStaleAttachmentCannotEvictItsSuccessor(t *testing.T) {
 
 // A stream the module ended is a stream we must not then ask it to stop.
 //
-// Observed on every tapped call (2026-08-18): the channel goes away, the module
-// closes the socket, and ~20ms later our Detach issues
-// `uuid_audio_stream <uuid> stop` for a channel FreeSWITCH has already
-// destroyed — which mod_audio_stream logs at ERR. One per tapped call. A log
-// where teardown is always an error is a log where a real error is invisible.
+// Observed on every tapped call (2026-08-18); Tap.streamEnded says why.
 func TestAStreamTheModuleEndedIsNotStoppedAgain(t *testing.T) {
 	t.Parallel()
 	tap, sw, callID := tapFixture(t)

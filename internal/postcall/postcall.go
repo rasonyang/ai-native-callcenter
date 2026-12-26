@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package postcall transcribes a finished call's recording (issue #27, design
-// 08 section 18).
+// Package postcall transcribes a finished call's recording (issue #27).
 //
 // It is a work queue over two tables, not a hook in the call path. A finished
 // recording is offered here after it is booked; the offer is judged (is it
@@ -48,9 +47,9 @@ type Config struct {
 	// LanguageHints narrows recognition; empty lets the model decide.
 	LanguageHints []string
 	// InstanceID is AICC_INSTANCE_ID. Empty means this process may be alone
-	// with the database and resets every RUNNING run at Start, as before.
-	// Set, a RUNNING run younger than StaleRunBound belongs to another
-	// instance and is left alone.
+	// with the database and resets every RUNNING run at Start. Set, a RUNNING
+	// run younger than StaleRunBound belongs to another instance and is left
+	// alone.
 	InstanceID string
 }
 
@@ -147,11 +146,11 @@ func New(cfg Config, db Ledger, audio Audio, rec transcribe.BatchRecognizer, log
 func (s *Service) Model() string { return s.rec.Model() }
 
 // Start returns stranded runs to the queue and launches the workers. With no
-// instance id it resets every RUNNING run, as before. With an id it resets
-// only runs older than StaleRunBound, because another instance may be
-// transcribing a fresh one, and repeats the same reset every StaleRunBound
-// until Stop so a run whose instance died without returning is not left
-// RUNNING for ever. It is safe on a nil service.
+// instance id it resets every RUNNING run. With an id it resets only runs
+// older than StaleRunBound, because another instance may be transcribing a
+// fresh one, and repeats the same reset every StaleRunBound until Stop so a
+// run whose instance died without returning is not left RUNNING for ever. It
+// is safe on a nil service.
 func (s *Service) Start(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -247,8 +246,7 @@ const (
 )
 
 // Judge decides whether a recording is worth sending. The live-transcript rule
-// is the one the owner chose to save money, and it is stated exactly in design
-// 08 section 18.4:
+// is the one the owner chose to save money:
 //
 //   - the left (CUSTOMER) channel is covered when the call has at least one
 //     CUSTOMER line in its live transcript, written by either source;
@@ -303,10 +301,9 @@ func liveCovers(speakers []string, hadBot, hadHuman bool) bool {
 // answeredSides reports who answered on a call's far end from its CDR row: a
 // bot when it held the call for any time, a person when an agent answered.
 // AgentIDs also lists agents who were only rung and never picked up, so the
-// person side is PrimaryAgentID. A missing or unreadable row means neither,
-// which is how Plan has always treated it. Plan and OfferRecordingFromCDR
-// share this so the offer and the backfill cannot disagree about the
-// live-transcript rule.
+// person side is PrimaryAgentID. A missing or unreadable row means neither.
+// Plan and OfferRecordingFromCDR share this so the offer and the backfill
+// cannot disagree about the live-transcript rule.
 func (s *Service) answeredSides(ctx context.Context, callID uuid.UUID) (hadBot, hadHuman bool) {
 	cdr, err := s.db.GetCDR(ctx, callID)
 	if err != nil {

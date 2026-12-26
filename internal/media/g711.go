@@ -43,9 +43,9 @@ func (l Law) Silence() byte {
 	return 0xFF
 }
 
-// Encoding and decoding go through tables built once at startup. The µ-law
-// encode table is indexed by the full 16-bit sample space, which costs 64 KiB
-// once and removes all branching from the hot path.
+// Encoding and decoding go through tables built once at startup. The encode
+// tables are indexed by the full 16-bit sample space, which costs 64 KiB each
+// and removes all branching from the hot path.
 var (
 	muEncode   [65536]byte
 	muDecode   [256]int16

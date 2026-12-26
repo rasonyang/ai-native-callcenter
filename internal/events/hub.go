@@ -50,8 +50,7 @@ type Subscriber struct {
 	// It is a resolved capability, deliberately not a role. The httpapi
 	// package decides it from the subject's scopes (calls:read:all) and hands
 	// the answer over; this package has no business knowing that a product
-	// with roles exists, and when it did — as IsSupervisor — a rule about
-	// authorization lived where the authorization code could not see it.
+	// with roles exists.
 	SeesEveryCall bool
 	// Supervised, when set, admits what belongs to these agents and queues:
 	// their own events, and every event of a call one of them is or was
@@ -404,7 +403,7 @@ func (h *Hub) appendRing(ev Event, scope Scope) {
 	}
 }
 
-// snapshotLocked returns ring contents in sequence order.
+// snapshotLocked returns ring contents, oldest first.
 func (h *Hub) snapshotLocked() []ringEntry {
 	if len(h.ring) < ringCapacity {
 		return h.ring
@@ -418,10 +417,8 @@ func (h *Hub) snapshotLocked() []ringEntry {
 // wants reports whether this subscriber should receive ev.
 //
 // Default-deny. Every branch below is a reason to deliver; falling off the end
-// means nobody named this subscriber and the answer is no. The previous
-// version ended in `return true` for an event with no scope set, which made an
-// undecided audience indistinguishable from a deliberate broadcast — and an
-// undecided audience is exactly what a caller who forgot to set one produces.
+// means nobody named this subscriber and the answer is no. An undecided
+// audience is exactly what a caller who forgot to set one produces.
 func (s Subscriber) wants(ev Event, scope Scope) bool {
 	if len(s.Types) > 0 && !containsType(s.Types, ev.Type) {
 		return false

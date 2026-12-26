@@ -555,8 +555,7 @@ func withStatus(c Campaign, s Status) Campaign {
 	return c
 }
 
-// A deployment with nowhere to dial is refused while somebody is looking: left
-// to the dialer, every attempt would be a system failure retried for hours.
+// A deployment with nowhere to dial is refused while somebody is looking.
 func TestStartIsRefusedWhenTheDeploymentCannotDial(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, Env{})
@@ -668,7 +667,7 @@ func TestFlowFieldsAreForASingleCampaignAndNilWhenUnknown(t *testing.T) {
 }
 
 // The field names a contact's columns may map to are the flow's own, read out
-// of its published revision on every read. Read-only advice: it is what the
+// of its published revision. Read-only advice: it is what the
 // import screen offers instead of asking an operator to type a name and find
 // out per row that the flow does not read it.
 func TestACampaignNamesTheFieldsItsFlowReads(t *testing.T) {
@@ -708,10 +707,6 @@ func TestACampaignNamesTheFieldsItsFlowReads(t *testing.T) {
 	}
 }
 
-// The dialer's own read leaves the flow's field names out. The reporter asks for
-// a campaign up to once a second for every running campaign and never looks at
-// them, so paying a lookup — and, worse, dropping the report when that lookup
-// failed — would be a cost with no reader.
 func TestTheDialersReadDoesNotLoadTheFlowsFieldNames(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, Env{})

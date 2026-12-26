@@ -36,7 +36,7 @@ Normative for all code, schema, and contracts in this repo. Source: project owne
 
 ## 4. Database (PostgreSQL)
 
-- Table names: snake_case, **plural**: `calls`, `call_events`, `agent_sessions`.
+- Table names: snake_case, **plural**: `cdrs`, `queue_events`, `agent_states`.
 - Column names: snake_case, singular: `call_id`, `conn_id`, `created_at`. camelCase columns forbidden.
 - Primary key: always `id`. Foreign keys: `<singular_table>_id`: `agent_id`, `queue_id`.
 - Boolean columns: `is_`/`has_` prefix: `is_muted`.
@@ -63,16 +63,16 @@ Normative for all code, schema, and contracts in this repo. Source: project owne
 
 ## 7. Project applications & boundary rulings
 
-Concrete consequences already applied across docs 01–10 (each ruling below is an *application* of the spec; the flagged items are interpretations awaiting owner veto):
+Concrete consequences applied across the design docs (each ruling below is an *application* of the spec; the flagged items are interpretations awaiting owner veto):
 
 | Area | Ruling |
 |---|---|
-| SSE event types | Enum values → SCREAMING_SNAKE, prefixed by scope: party-scoped `PARTY_RINGING`, call-scoped `CALL_CDR`, plus `QUEUE_*`, `AGENT_*`, `BOT_*`, `DEVICE_*`, `SYSTEM_*` (catalog in 04 §4). |
+| SSE event types | Enum values → SCREAMING_SNAKE, prefixed by scope: party-scoped `PARTY_RINGING`, call-scoped `CALL_CDR`, plus `QUEUE_*`, `AGENT_*`, `BOT_*`, `DEVICE_*`, `CALLBACK_*`, `CAMPAIGN_*`, `SYSTEM_*` (catalog in 04 §4). |
 | API error codes | Enum values → SCREAMING_SNAKE — the vocabulary is the contract's `ErrorCode` enum and nothing else defines it: `NOT_FOUND`, `SWITCH_DOWN`; i18n keys `errors.<CODE>`. |
-| Audit actions | SCREAMING_SNAKE verbs: `QUEUE_UPDATED`, `FLOW_PUBLISHED`, `AGENT_FORCE_LOGOUT`. |
+| Audit actions | Not an enum: the request's method and route pattern, `PUT /api/v1/queues/{queueId}` (`internal/httpapi/audit.go`). |
 | mod_callcenter strategy | DB/JSON store our enum (`LONGEST_IDLE_AGENT`, `ROUND_ROBIN`, …); Lua/Go boundary maps to callcenter tokens (`longest-idle-agent`). Upstream tokens never leave `freeswitch/` and the telephony adapter. |
 | JSONB payloads | Keys inside jsonb columns are JSON → lowerCamelCase (`{"type":"BOT_FLOW"}`, `[{"weekday":1,"open":"09:00"}]`). |
-| Flow DSL | **Spec v2**: keys are lowerCamelCase (`specVersion`, `initialNode`, `maxTurns`); enum-like values SCREAMING_SNAKE. The reference flows in `internal/seed/flows/` are v2; the ui-test v1 files were converted once and are not kept in this tree. |
+| Flow DSL | **Spec v2**: keys are lowerCamelCase (`specVersion`, `initialNode`, `maxTurns`); enum-like values SCREAMING_SNAKE. |
 | LLM tool names | `transfer_to_agent`, `take_message`, `hangup` stay snake_case — provider-ecosystem convention and explicitly specified in the project brief; treated as a boundary contract (provider wire), not domain naming. ⚠ flagged interpretation. |
 | Locale codes | `en` / `zh` stay lowercase BCP 47 — external data standard consumed verbatim by i18next/Intl, not a project enum. ⚠ flagged interpretation. |
 | `userData` / `switchData` | `userData` = business context (never mixed with switch concerns). `switchData` (**designed, not implemented** — no contract field or code carries it) = the Genesys **Extensions** analog, deliberately narrow: a request-side structure for switch-specific features not describable by the request's other parameters; allowed **only** on `POST /calls` and in Lua leg-creation scripts — never on events, the envelope, the CDR, or other endpoints (owner directive). Named `switchData` (not "extensions") per §5/§6 — `extension` = phone extension here. ⚠ flagged naming only. |
@@ -83,7 +83,7 @@ Concrete consequences already applied across docs 01–10 (each ruling below is 
 
 **Enforcement** — what actually exists, so a reader knows where a violation is caught:
 
-- **Go** — `go vet` and `gofmt -l` run in CI and `make lint`; the contract gate (`internal/httpapi/contract_gate_test.go`) holds error codes and route authorization; `internal/store/naming_test.go` marshals the API and ledger structs and fails on a JSON key that is not lowerCamelCase. There is no staticcheck, golangci-lint or revive run — naming on Go identifiers is PR review.
+- **Go** — `go vet` and `gofmt -l` run in CI and `make lint`; the contract gate (`internal/httpapi/contract_gate_test.go`) holds error codes and route authorization; `internal/store/naming_test.go` marshals the ledger structs and fails on a JSON key that is not lowerCamelCase. There is no staticcheck, golangci-lint or revive run — naming on Go identifiers is PR review.
 - **TypeScript** — `npx oxlint .` in CI and `make lint` (`web/.oxlintrc.json`: correctness, no-explicit-any, consistent type imports, jsx-key, no-console). Wire types are generated, so they cannot drift; naming on hand-written code is review.
 - **Database** — migration review against §4. There is no migration linter.
 - **API** — the contract is the reference and `make api-check` fails when the generated Go/TS does not match it; PR review checks JSON tags against §1.

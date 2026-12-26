@@ -64,7 +64,7 @@ type detacher struct{ calls []uuid.UUID }
 
 func (d *detacher) DetachCall(id uuid.UUID) { d.calls = append(d.calls, id) }
 
-// Nothing has to be listening first — and nothing is, today.
+// Nothing has to be listening first.
 func TestDetachingTapsWorksWithNoPredecessor(t *testing.T) {
 	t.Parallel()
 	taps := &detacher{}
@@ -102,11 +102,11 @@ func TestAPlacedCallsLineIsReleasedOnFinishAndOnRetire(t *testing.T) {
 //
 // Every deployment that answers calls demands that a flow's tool secrets are
 // set and that its time limit lies inside AICC_BOT_MAX_CALL_DURATION (two
-// rules, #637). The three engines reached over the Realtime protocol can all
-// be prompted into a turn, so they demand nothing more. Doubao cannot be,
-// so every ending a call can stop at has to carry its own words — and a
-// deployment with the AI leg switched off demands nothing at all, whatever
-// provider its configuration names: there is no session to have shortcomings.
+// rules, #637). An engine that can be prompted into a turn demands nothing
+// more. Doubao cannot be, so every ending a call can stop at has to carry its
+// own words — and a deployment with the AI leg switched off demands nothing
+// at all, whatever provider its configuration names: there is no session to
+// have shortcomings.
 func TestWhatAPublishMustSatisfyFollowsFromWhatAnswersTheCalls(t *testing.T) {
 	t.Parallel()
 	speaksOnDemand := provider.DoubaoProfile()

@@ -28,9 +28,7 @@ func stampedAt(sec int, vars map[string]string) map[string]string {
 // The live call of 2026-10-22 (01a1618d): wei (1008) click-dialled
 // 18688886666, talked, and transferred the customer to 1020, whose agent test1
 // was signed out with the phone still registered. The leg the switch raised at
-// user/1020 carries the directory's dialed_user and none of our own stamps, so
-// it had no extension, and the CDR drew it as a carrier leg:
-// [AGENT 1008, TRUNK 18688886666, TRUNK 1020 "did not answer"].
+// user/1020 carries the directory's dialed_user and none of our own stamps.
 //
 // Driven as the switch sends it, through the coordinator and into the
 // assembler: the agent's leg our originate raises at user/1008, the trunk leg

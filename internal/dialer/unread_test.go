@@ -17,7 +17,7 @@ import (
 )
 
 // A campaign call outlives a crash and the first pass over the switch cannot
-// read it (#1036). The dialer starts after that pass, as it does today, and does
+// read it (#1036). The dialer starts after that pass and does
 // not write the attempt off: it follows the call once it has been read, and the
 // attempt gets the call's own outcome. A call that is gone by then is UNKNOWN.
 func TestACampaignCallTheFirstPassCouldNotReadKeepsItsAttempt(t *testing.T) {

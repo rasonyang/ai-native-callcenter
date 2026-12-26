@@ -315,7 +315,7 @@ func TestAMovingToolWaitsForALateVerdict(t *testing.T) {
 	}
 }
 
-// No verdict within the wait: the call runs as it always did.
+// No verdict within the wait: the call runs.
 func TestAMovingToolRunsWhenTheVerdictNeverComes(t *testing.T) {
 	r := newDamageRig(t)
 	r.botSpeaksUntilCut(t, "u1")

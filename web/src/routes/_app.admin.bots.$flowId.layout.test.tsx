@@ -147,8 +147,8 @@ function ordinarySpec(): FlowSpec {
 /**
  * Three revisions. `unbreakableNote` gives the newest one a note at the
  * contract's 200-character limit with no break opportunity, which is a
- * separate screen below: it overflows today, and keeping it out of the others
- * lets them guard what they are about (the opened spec, the other tabs).
+ * separate screen below: keeping it out of the others lets them guard what
+ * they are about (the opened spec, the other tabs).
  */
 function revisions(unbreakableNote: boolean): FlowDetail['revisions'] {
   return [
@@ -251,8 +251,6 @@ describe('bot editor, History tab with every revision closed', () => {
 })
 
 describe('bot editor, History tab with a 200-character revision note and no spaces', () => {
-  // The note cell has no width bound and nothing to break an unbroken run at,
-  // so the table outgrows its card and View / Roll back sit off screen.
   layoutTest('bots/$flowId History (unbreakable note)', async (ctx) => {
     const { user } = renderEditor({ unbreakableNote: true })
     await openTab(user, 'bots.tabs.history')
@@ -278,7 +276,7 @@ describe('bot editor, Tools tab', () => {
   })
 
   // A 2,000-character URL as a tool's path, a 6,000-character token in its
-  // description: the HTTP call and description cells size the table.
+  // description.
   layoutTest('bots/$flowId Tools (unbreakable values)', async (ctx) => {
     const { user } = renderEditor({ unbreakable: true })
     await openTab(user, 'bots.tabs.tools')

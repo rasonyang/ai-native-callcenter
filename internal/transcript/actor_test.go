@@ -301,8 +301,7 @@ func TestTheRegistryReturnsOneActorPerCall(t *testing.T) {
 
 // A snapshot must be told the same thing the stream would have told it, so the
 // state lives where it is published. IDLE until something says otherwise: a
-// call nobody is transcribing is not connecting, and the panel used to invent
-// CONNECTING in exactly this gap.
+// call nobody is transcribing is not connecting.
 func TestCurrentStateIsIdleUntilSomethingSaysOtherwise(t *testing.T) {
 	t.Parallel()
 	actor, _, _, flush := newFixture(t)

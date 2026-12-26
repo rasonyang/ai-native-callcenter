@@ -19,12 +19,10 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
 )
 
-// The carrier's 408 case of issue #576, as data. A carrier that ends an
-// unanswered call itself, with a SIP 408 some seconds after it sent 180, used
-// to leave the attempt TRANSIENT (a system outcome that spends
-// maxSystemRetries and retries after the transient backoff, and that the trunk
-// breaker counts as a trunk fault). It is now NO_ANSWER: the phone rang, so the
-// attempt spends one of maxAttempts and waits the NO_ANSWER interval.
+// The carrier's 408 case of issue #576, as data. When a carrier ends an
+// unanswered call itself, with a SIP 408 some seconds after it sent 180, the
+// attempt is NO_ANSWER: the phone rang, so the attempt spends one of
+// maxAttempts and waits the NO_ANSWER interval.
 //
 // The case needs a campaign of its own, which the shared campaign tables
 // cannot give it: the callee takes 25 s to send its 408, so the ring timeout
@@ -107,7 +105,7 @@ var (
 
 var carrierTimeoutScopes = campaignScopes
 
-// carrierTimeoutProbeBound is how long the CDR may take to appear after the
+// carrierTimeoutCDRBound is how long the CDR may take to appear after the
 // attempt finished, and carrierTimeoutSettle how long the run waits after that
 // for a late revision of the attempt, the CDR or the contact (a fuller CDR may
 // replace the first), and for a stray second INVITE.
@@ -229,11 +227,6 @@ func assessCarrierTimeout(o carrierTimeoutObservation) (CheckList, CarrierTimeou
 			mine = append(mine, c)
 		}
 	}
-	// nextAttemptAt and the CDR's endedAt are both stamped from the switch's
-	// event timestamps (unlike finishedAt, which #704 clamps to at least
-	// startedAt), so their difference reads one clock (#708). The dialer adds
-	// the interval exactly; retryTolerance (2 s) covers the two stamps being
-	// written apart, as in every campaign check of the same kind.
 	if end, has := callEndAt(mine, att.FinishedAt); o.AfterFirst != nil && o.AfterFirst.NextAttemptAt != nil && has {
 		gap := o.AfterFirst.NextAttemptAt.Sub(end)
 		m.IntervalSec = gap.Seconds()
@@ -415,9 +408,8 @@ func RunCarrierTimeout(ctx context.Context, cfg CampaignConfig) (*CarrierTimeout
 	}
 	r := CarrierTimeoutRegion
 	key := r.DialKey(CarrierTimeoutCase, pre.form)
-	// preflight checks the case's responses, not its timing: the 180 must come
-	// at 2 s and the 408 at 25 s, or the 23 s ring the CDR is held to is not
-	// what the simulator plays.
+	// The 180 must come at 2 s and the 408 at 25 s, or the 23 s ring the CDR
+	// is held to is not what the simulator plays.
 	if err := checkCarrierScenarioTiming(pre.scenario, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}

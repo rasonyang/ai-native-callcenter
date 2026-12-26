@@ -509,9 +509,9 @@ func TestTheBudgetCountsFromTheAnswer(t *testing.T) {
 	}
 }
 
-// There is no off (#637): a flow that sets 0, which used to turn the limit
-// off, or more than the deployment's cap runs at the cap, and one that leaves
-// the field out runs at 300 s, or at the cap when that is shorter.
+// There is no off (#637): a flow that sets 0 or more than the deployment's cap
+// runs at the cap, and one that leaves the field out runs at 300 s, or at the
+// cap when that is shorter.
 func TestEveryCallHasABudgetInsideTheDeploymentsCap(t *testing.T) {
 	zero, nineHundred, sixHundred := 0, 900, 600
 	for _, tc := range []struct {

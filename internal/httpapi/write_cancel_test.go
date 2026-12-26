@@ -199,7 +199,7 @@ func assertWriteSurvivesDisconnect(t *testing.T, f *fixture, admin, table, path,
 
 	req.cancel()
 	// A handler still on the client's context returns here; wait for it so the
-	// release cannot complete the write under a 2xx answer. The fixed handler
+	// release cannot complete the write under a 2xx answer. A detached handler
 	// stays blocked, bounded by the 30-second middleware timeout.
 	select {
 	case <-req.done:

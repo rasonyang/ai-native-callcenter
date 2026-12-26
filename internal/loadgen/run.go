@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// RunConfig is a whole load run.
 type RunConfig struct {
 	Call CallConfig
 
@@ -32,7 +31,6 @@ type RunConfig struct {
 	Progress func(Report)
 }
 
-// Report aggregates a run.
 type Report struct {
 	Elapsed time.Duration
 
@@ -54,7 +52,6 @@ type Report struct {
 	MaxGapMs       float64
 }
 
-// Run places the load and reports it.
 func Run(ctx context.Context, cfg RunConfig) Report {
 	if cfg.Calls <= 0 {
 		cfg.Calls = 1

@@ -61,7 +61,7 @@ func TestSetupMatchesTheAcceptedShape(t *testing.T) {
 	assertJSONEqual(t, string(got), want)
 }
 
-// The first client frame of the S1 recording: the Kore voice and two BLOCKING
+// The first client frame of a recording: the Kore voice and two BLOCKING
 // tools, accepted. The recording prints keys sorted; the struct order differs,
 // so the comparison is structural.
 func TestSetupWithVoiceAndTwoToolsIsTheRecordedFrame(t *testing.T) {

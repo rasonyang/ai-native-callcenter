@@ -24,7 +24,7 @@ import (
 // it; events.go is what the service says back and how that becomes the call's
 // vocabulary.
 //
-// Goroutines, and what ends them. There are four, and nothing else:
+// Goroutines, and what ends them. The long-lived ones:
 //
 //	goroutine    | owner        | started by         | stops on                 | in-flight work on stop
 //	-------------|--------------|--------------------|--------------------------|------------------------
@@ -41,19 +41,16 @@ const (
 	// tool result being sent) and the first of it arriving; deltaStallTimeout
 	// bounds a gap in the middle of one.
 	//
-	// The first is 4 s. A round through a tunnelling proxy once suggested 20 s
-	// because its answers looked slow (0.7 to 13.9 s); that was the proxy. On a
-	// direct route (2026-12-04) every ask this client makes was answered in
-	// 0.5 to 1.3 s (the opening, a cue, a line, a tool result), so 4 s is a
-	// generous bound there. The mid-turn gap was at most 3.0 s over 54 turns,
-	// so that bound stays.
+	// The first is 4 s: on a direct route (2026-12-04) every ask this client
+	// makes (the opening, a cue, a line, a tool result) was answered in 0.5 to
+	// 1.3 s. The mid-turn gap was at most 3.0 s over 54 turns.
 	firstAudioTimeout = 4 * time.Second
 	deltaStallTimeout = 4 * time.Second
 
 	// closeTimeout bounds the whole of Close: the uplink stopping, the socket
-	// closing and the read loop ending, together. Every caller passes a context
-	// with no deadline in it, so the bound has to be this client's own, whatever
-	// a socket write is doing.
+	// closing and the read loop ending, together. A caller may pass a context
+	// with no deadline in it, so the bound has to be this client's own,
+	// whatever a socket write is doing.
 	closeTimeout = 2 * time.Second
 
 	// turnEndHold is how long a turn whose generation has finished waits for the
@@ -80,11 +77,9 @@ const (
 
 	// requestIDHeader is where an upgrade answer may carry the request id the
 	// vendor's support answers from. A live round (2026-12-03) found the
-	// service sends none on this endpoint: the answer's header names were Alt-Svc,
-	// Connection, Date, Sec-Websocket-Accept, Server-Timing, Set-Cookie, Upgrade
-	// and X-Client-Wire-Protocol. An absent header is an empty id and harmless,
-	// so a failed start is logged without one. Set-Cookie and Server-Timing are
-	// deliberately not read.
+	// service sends none on this endpoint. An absent header is an empty id and
+	// harmless, so a failed start is logged without one. Set-Cookie and
+	// Server-Timing are deliberately not read.
 	requestIDHeader = "X-Goog-Request-Id"
 )
 
@@ -162,16 +157,17 @@ type Session struct {
 	readDone chan struct{}
 
 	// loopMu serialises everything that turns what the service said into
-	// events: the read loop's dispatch of one frame, and the watchdog's stall.
-	// It is held while emitting, so the two never interleave their events. The
-	// methods the call actor calls never take it (they run on the goroutine
-	// that drains Events, and the emitter may be waiting for it to drain).
+	// events: the read loop's dispatch of one frame, the watchdog's stall and
+	// the hold's timer. It is held while emitting, so they never interleave
+	// their events. The methods the call actor calls never take it (they run on
+	// the goroutine that drains Events, and the emitter may be waiting for it
+	// to drain).
 	loopMu sync.Mutex
 
 	// isTurnOpen is true between the first output of a turn and it ending,
-	// however it ended. isAnswerOwed is true between a tool result going out and
-	// the model producing anything in reply. Together they are what the
-	// watchdog asks about.
+	// however it ended. isAnswerOwed is true between a tool result or a request
+	// for a turn (the opening, a cue, a line) going out and the model producing
+	// anything in reply. Together they are what the watchdog asks about.
 	isTurnOpen   atomic.Bool
 	isAnswerOwed atomic.Bool
 
@@ -390,7 +386,7 @@ func (s *Session) Start(ctx context.Context, cfg provider.SessionConfig) error {
 	// removed it said it as written in every one. So the setup carries a neutral
 	// one-line instruction, and the flow's instructions and tools follow in one
 	// contextUpdate when the opening turn is over (releaseContext). A flow with
-	// no line, or with no tools, is set up as it always was.
+	// no line, or with no tools, is set up with both.
 	setupTools, setupInstructions := cfg.Tools, cfg.Instructions
 	s.mu.Lock()
 	s.cfg = cfg
@@ -828,14 +824,15 @@ func openingInstructions(language string) string {
 
 // releaseContext sends what was withheld during the opening, once, in one
 // contextUpdate: the flow's instructions (the newest, if UpdateInstructions
-// replaced them meanwhile) and its tools. It is called from the read loop and the
-// watchdog (loopMu held) at the first of: the opening turn ending on any path
-// (endTurn: completed, held and elapsed, cut, fenced, replaced; and
-// onTurnStalled: abandoned), the caller starting to speak or being transcribed
-// (the opening may never have produced anything, and the reply to the caller's
-// words needs its tools). It goes out BEFORE the event that reports the end, so
-// the call never reacts to an ended opening ahead of the tools. It is a no-op
-// for a session that withheld nothing and after the first release.
+// replaced them meanwhile) and its tools. It is called with loopMu held (the
+// read loop, the watchdog, the hold's timer) at the first of: the opening turn
+// ending on any path (endTurn: completed, held and elapsed, cut, fenced,
+// replaced; and onTurnStalled: abandoned), the caller starting to speak or
+// being transcribed (the opening may never have produced anything, and the
+// reply to the caller's words needs its tools). It goes out BEFORE the event
+// that reports the end, so the call never reacts to an ended opening ahead of
+// the tools. It is a no-op for a session that withheld nothing and after the
+// first release.
 //
 // A failed write fails the call loudly, as a lost connection does: a call never
 // goes on with its tools silently missing. A session that is ending says
@@ -1167,8 +1164,7 @@ func (s *Session) withdrawCallsLocked() {
 }
 
 // isResponseDue is what the watchdog asks: whether the model owes the caller
-// anything, a turn it is in the middle of or the answer to a tool result it has
-// not begun.
+// anything, a turn it is in the middle of or an answer it has not begun.
 func (s *Session) isResponseDue() bool {
 	return s.isTurnOpen.Load() || s.isAnswerOwed.Load()
 }

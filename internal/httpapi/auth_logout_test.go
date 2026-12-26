@@ -107,14 +107,6 @@ func webLogout(t *testing.T, ac AuthContext, rec *orderedSignOut) *httptest.Resp
 	return w
 }
 
-// Presence goes out before the phone does, and the order is not cosmetic.
-//
-// Revoking the credential flushes the registration; the switch answers with
-// sofia::unregister; and a READY agent whose phone disappears is moved to
-// NOT_READY with reason DEVICE_LOST. That is the right story for a phone that
-// died and the wrong one for a person who pressed Sign out — found on a live
-// run. Signing presence out first leaves the unregister with nobody READY to
-// report on.
 func TestWebSignOutEndsPresenceBeforeThePhone(t *testing.T) {
 	t.Parallel()
 	rec := &orderedSignOut{}
@@ -131,13 +123,11 @@ func TestWebSignOutEndsPresenceBeforeThePhone(t *testing.T) {
 	}
 }
 
-// A supervisor listening in hears the call over an established dialog, which
-// neither the presence sign-out nor the revoked credential ends: a signed-out
-// phone kept the call until it ended (#203). Signing out ends the monitoring
-// leg at the phone they listen from, after presence has agreed to the sign-out
-// and before the credential goes. That phone is the seat they are signed in at,
-// read before presence forgets it, else the one bound to them, which is all a
-// supervisor who never signs in has.
+// Signing out ends the monitoring leg at the phone they listen from, after
+// presence has agreed to the sign-out and before the credential goes (#203).
+// That phone is the seat they are signed in at, read before presence forgets
+// it, else the one bound to them, which is all a supervisor who never signs in
+// has.
 func TestWebSignOutEndsTheMonitoringLegAtTheirPhone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

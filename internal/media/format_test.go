@@ -18,8 +18,6 @@ func TestConverterRejectsRatesThatAreNotIntegerMultiples(t *testing.T) {
 	}
 }
 
-// The provider path that accepts G.711 must not pay for conversion it does not
-// need — that is the whole reason the RTP session keeps audio encoded.
 func TestSameFormatIsPassthrough(t *testing.T) {
 	t.Parallel()
 	c, err := NewConverter(G711Format(LawMu), G711Format(LawMu))

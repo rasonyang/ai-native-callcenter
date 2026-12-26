@@ -21,11 +21,8 @@ import (
 
 // Accounts, as an administrator manages them.
 //
-// Creating one is the only place three things are written together: the
-// account, the ACD identity of somebody who takes calls, and the phone they
-// take them at. Until this existed the only way to make an account was the
-// `aicc useradd` command, which is why the administration screens could
-// configure a call centre but not staff one.
+// Creating one writes three things together: the account, the ACD identity of
+// somebody who takes calls, and the phone they take them at.
 
 // AccountService is the account surface the API writes through.
 type AccountService interface {
@@ -239,9 +236,8 @@ func (s *Server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	}
 
 	// A call-taking account without a phone gets one: a promotion out of
-	// ADMIN, which never had an identity, and an identity that never had a
-	// phone (accounts from before a phone came with every account). Saving
-	// the account unchanged is how an operator asks for it. The reverse has no
+	// ADMIN, which never had an identity, and an identity with no phone.
+	// Saving the account unchanged is how an operator asks for it. The reverse has no
 	// counterpart: demotion leaves the agent row alone, because the person's
 	// state history and filed wrap-ups hang off it.
 	if account.ExtensionNumber == "" && (account.Role == "AGENT" || account.Role == "SUPERVISOR") {
@@ -393,7 +389,7 @@ func deref(s *string) string {
 // RevealExtensionPassword answers what a phone was given, and records that it
 // was asked.
 //
-// The password is stored in clear (D4), so this endpoint is the whole of the
+// The password is stored in clear, so this endpoint is the whole of the
 // exposure and the whole of the control. It is audited from the handler rather
 // than by the middleware: that middleware guarantees coverage of *mutations*,
 // structurally, and a read that discloses a credential is a different category

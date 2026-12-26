@@ -9,7 +9,7 @@ import {
 
 /**
  * The flows screen's own reading of a spec. The server owns what may be saved;
- * these are the four judgements the screen makes on its own, and each of them
+ * these are the judgements the screen makes on its own, and each of them
  * is wrong in a way that is invisible on the page.
  */
 

@@ -11,7 +11,6 @@ import (
 )
 
 // unknownFieldSpec is a NovaNet closing phase whose line was keyed "anounce".
-// Before #362 it saved, published, and the caller never heard the line.
 func unknownFieldSpec(extra string) json.RawMessage {
 	return json.RawMessage(`{
 	  "id": "novanet_upgrade", "specVersion": "v2", "initialNode": "offer",

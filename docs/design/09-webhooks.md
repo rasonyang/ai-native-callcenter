@@ -1,9 +1,6 @@
 # CDR Webhooks — Design
 
-Date: 2026-08-26 · Status: **built**, in commit `03efe73` (2026-08-26) — migration
-`internal/store/migrations/00026_a_finished_call_can_be_told_to_somebody_else.sql`, package
-`internal/webhook`, six contract operations. Requirement 3 of the customer API set (1 outbound
-and 2 hangup shipped on `feat/one-post-calls`). · Author: agent session
+Package `internal/webhook`, tables in migration `00026`.
 
 > ## Scope, settled by the owner on 2026-08-26
 >
@@ -11,14 +8,6 @@ and 2 hangup shipped on `feat/one-post-calls`). · Author: agent session
 > subscription**: `PARTY_*`, `QUEUE_*`, `AGENT_*` and the rest stay on the SSE stream where
 > they already are. **Nothing here subscribes to `events.Hub` and no `Hub` subscriber is
 > added.**
->
-> That decision is what this design is built on rather than a restriction bolted onto it,
-> and it removes three problems the generic version had — see §1.
->
-> Also settled: retry schedule as proposed (§6); a failed delivery raises a metric **and** a
-> WARN (§6); failed deliveries are kept **30 days** and successful ones **7** (§6); the
-> enqueue is **written to the database in the same transaction as the CDR** (§2); and when a
-> fuller CDR replaces one already delivered, **the correction is sent** (§2.1).
 >
 > "One per call" therefore means *one per call as recorded*. A call whose stored row is later
 > replaced produces a second delivery carrying the corrected row, and the payload says which
@@ -28,38 +17,17 @@ and 2 hangup shipped on `feat/one-post-calls`). · Author: agent session
 
 ## 1. The source is the ledger write, not the event stream
 
-An earlier draft routed deliveries off `events.Hub`. Dropping that is not a simplification
-of the same design; it is a different and better one, for three reasons.
-
-**The hub disconnects slow consumers.** `Publish` drops subscribers whose buffer is full
-(`hub.go:88-104`) — right for a stalled browser tab, fatal for an HTTP delivery to somebody
-else's server, which is slow by definition and would be dropped exactly when load is highest.
-Not subscribing means never being that consumer.
+**The hub disconnects slow consumers.** `Publish` drops subscribers whose buffer is full —
+right for a stalled browser tab, fatal for an HTTP delivery to somebody else's server, which is
+slow by definition and would be dropped exactly when load is highest.
 
 **The event stream is not durable.** Events live only in the in-memory ring that serves
 `Last-Event-ID`; there is no events table. Anything undelivered at a restart is gone. The
 ledger, by contrast, *is* the durable record — so taking the CDR from where it is stored
 rather than from a notification about it closes the window instead of documenting it.
 
-**`CALL_CDR` is not a CDR.** `registry.go:416` publishes it with a payload of
-`{answeredAt, endedAt}` — a notification that a call finished, correct for a browser that
-will refetch, useless to a customer who wanted the record. Delivering the stored row sidesteps
-this entirely; no event payload has to be widened and no browser on the floor receives a full
-CDR it does not read.
-
-The seam is exact:
-
-```
-call ends ──▶ CDRAssembler.CallFinished (cdr.go:95)
-                  │  assembles the row
-                  ▼
-              LedgerStore.InsertCDR ──┐ one transaction
-              enqueue webhook rows  ──┘
-                                       │
-                         delivery worker│drains
-                                       ▼
-                            customer's HTTPS endpoint
-```
+**`CALL_CDR` is not a CDR.** Its payload is a notification that a call finished, correct for a
+browser that will refetch, useless to a customer who wanted the record.
 
 ---
 
@@ -70,18 +38,11 @@ CDR.** Either both land or neither does. A CDR that exists with no delivery queu
 the customer never hears about, with nothing anywhere recording the omission — the failure
 mode this decision exists to prevent.
 
-`InsertCDR` (`ledgerstore.go:118`) is a single statement today, so this needs a transaction
-around the pair. That is a change to a path every finished call takes, and it deserves the
-caution such paths get here: the enqueue must not be able to fail the CDR write for a reason
-of its own. It is an insert into a table with no foreign key to anything volatile and no
-computation, so the realistic failures are the ones that would fail the CDR write anyway.
-
 ### 2.1 When a fuller CDR replaces one already sent
 
-`InsertCDR`'s contract is **"writes the row, or replaces one that saw less of the call"**
-(`ledgerstore.go:109-117`): a bot leg killed by a restart can write the call off as ended, and
-the four minutes the caller then spent with an agent arrive in a later, fuller row. Two writes,
-one call.
+`InsertCDR`'s contract is **"writes the row, or replaces one that saw less of the call"**:
+a bot leg killed by a restart can write the call off as ended, and the four minutes the caller
+then spent with an agent arrive in a later, fuller row. Two writes, one call.
 
 **Owner decision (A), 2026-08-26: send the correction.** The customer's ledger being right
 outranks the tidiness of exactly one HTTP post per call.
@@ -95,26 +56,14 @@ Four cases, and only the first is not a second delivery:
 | `FAILED` | a fresh revision is enqueued under a new `delivery_id`. |
 | already `DELIVERED` | **a new delivery row** is enqueued carrying the corrected CDR. |
 
-*Amended 2026-11-02 (#445).* The first row used to read "still `PENDING`". The claim leaves a
-row `PENDING` while it is in flight and while it waits to retry, so replacing it there lost the
-correction: the receiver's 2xx for the old body marked the row `DELIVERED`, and nothing newer was
-ever sent. A row in backoff may also have reached the receiver unacknowledged, and replacing it
-reused its `deliveryId` and `revision` for a different body, which a receiver deduplicating on
-`X-AICC-Webhook-Id` discards. So only a row nobody has claimed is replaced. The claim raises
-`attempt_count` in the same `UPDATE` that hands the row out, and under `READ COMMITTED` the row
-lock orders the two: a row claimed first no longer matches the replace, and a row replaced first
-is skipped by the claim's `FOR UPDATE SKIP LOCKED` until the CDR transaction commits. One
-`deliveryId` therefore always carries one body.
+Only a row nobody has claimed is replaced, so one `deliveryId` always carries one body (#445;
+how the claim and the replacement exclude each other is at `ReplacePendingWebhookDelivery` in
+`internal/store/sql/webhooks.sql`).
 
 The superseded, attempted row is **not retired**. An in-flight row cannot be told from one in
 backoff by its columns, retiring it would race its own settle, and retiring needs a new status
 value across the database and the contract. It keeps retrying; a receiver that follows
 last-revision-wins discards the lower revision whatever order the two arrive in.
-
-Settling is conditional on the attempt it settles: `MarkWebhookDelivered`,
-`RescheduleWebhookDelivery` and `MarkWebhookFailed` match `delivery_id`, the `attempt_count` the
-worker claimed, and `status = 'PENDING'`. A settle that matches nothing returns
-`store.ErrWebhookAttemptSuperseded`; the worker logs it at Warn and counts no metric.
 
 **The filter does not apply to a revision (#1042, owner decision 2026-12-24).** A subscription that
 has a delivery for a call gets that call's later rows whether or not they match its filter (§5):
@@ -123,11 +72,6 @@ receiver that was told one thing and is not told that it changed holds a wrong l
 what the correction exists to prevent. The ordinary case is a call the bot handed on: its first
 row says `NO_ANSWER` with no `missedReason` (03 §3), and a subscription on `["NO_ANSWER"]` has to
 hear that a person took it.
-
-**Enqueue only when the row actually changed.** `InsertCDR` replaces only a row that knew less
-of the call (its rule: 03 §3), so the insert must report whether it replaced anything —
-`ON CONFLICT … WHERE … RETURNING` — and the enqueue runs only for a returned row. Without that, every idempotent re-write would post a duplicate of a CDR the
-customer already has and nothing would have changed.
 
 **`revision` is what makes the correction usable.** A second delivery for one `callId` is
 useless if the receiver cannot tell it from the first, or tell which is newer. Each delivery
@@ -157,7 +101,7 @@ This is why `subscription_id` is in the unique key alongside `call_id` and `revi
 constraint prevents enqueueing the same revision of the same call **for one subscriber** twice,
 while the same CDR reaching three subscribers is three rows and always was.
 
-It is also why the resource has full CRUD (§10) rather than being a pair of environment
+It is also why the resource has full CRUD rather than being a pair of environment
 variables: subscriptions are added, disabled and removed at different times by different
 operators, and `is_enabled` exists so one failing endpoint can be silenced without disturbing
 the others.
@@ -232,33 +176,24 @@ somebody is asking about. The only in-place update is of a row that has never be
 (§2.1), which nobody has been told about yet.
 
 `call_id` is deliberately **not** a foreign key to `cdrs`: the delivery records what was sent and
-must survive the CDR being swept. No `event_seq` — there is no event, and ordering is §6.
+must survive the CDR being swept.
 
 **The payload is frozen at enqueue, not rendered at delivery.** A retry two hours later must
 send the call as it was recorded, not re-read a row a sweeper may have removed.
-
-**Migration**: two new tables, no back-fill. `internal/store/migrate_test.go` still requires
-the migration to run against a database that already holds rows, so the fixture is small but
-must exist.
 
 ---
 
 ## 5. Filters
 
-CDR-only scope makes filters both simpler and more useful than the generic version: the fields
-are the CDR's own, which are far richer than the SSE envelope's.
+The fields are the CDR's own.
 
 ```json
 { "callType": ["OUTBOUND"], "did": ["95001"], "status": ["ANSWERED"] }
 ```
 
 A key present means the CDR's field must be in the list; keys are ANDed; an absent key does
-not constrain. Filterable, first cut: `callType`, `did`, `queueId`, `status`, `isContained`, and since campaigns `campaignId` (a call placed for none matches no campaign filter) —
-all real columns on `store.CDR` (`ledgerstore.go:31-63`).
-
-> Note against the previous draft, which listed `did` as filterable on the SSE envelope: it is
-> not an envelope field and that was an error. Under CDR scope it *is* a real field, so the key
-> returns for a different and now-correct reason.
+not constrain. Filterable: `callType`, `did`, `queueId`, `status`, `isContained` and `campaignId`
+(a call placed for none matches no campaign filter).
 
 **No expression language** — no JSONPath, no CEL, no `"talkSec > 30"`. The repository's stated
 taste is that everything checkable is validated at load rather than mid-flight; an expression
@@ -273,10 +208,7 @@ type has no field for would otherwise decode to nothing and be stored as "every 
 to the `WebhookFilter` schema in `docs/openapi.json`, which declares
 `additionalProperties: false`, so the two cannot drift apart.
 
-The filter chooses the calls a subscription is told of, not the revisions of a call. It decides
-for as long as the subscription has no delivery for the call: one made, changed or switched on
-after the first row is judged on the next row like any other. From its first delivery on, the
-subscription gets every later revision of the call (§2.1), for every key and in both directions. A
+The filter chooses the calls a subscription is told of, not the revisions of a call (§2.1). A
 disabled subscription gets nothing either way.
 
 A filter that matches nothing enqueues nothing. **No row is written for a non-match** — the
@@ -286,30 +218,14 @@ outbox is a work queue, not an audit of calls that did not qualify.
 
 ## 6. Delivery
 
-**Ordering is not a constraint here**, and that is a direct dividend of the CDR-only scope.
-Each CDR is a complete, independent record of a finished call; a customer who receives
-yesterday's before this morning's can still file both. The generic design needed strict
-per-subscription serialisation because `PARTY_ESTABLISHED` after `PARTY_RELEASED` is unusable
-— none of that applies. The worker delivers concurrently, capped at
-`PerSubscriptionConcurrency = 4` (`internal/webhook/webhook.go`): every goroutine takes a slot
-from its own subscription's semaphore before it sends, so a batch that happens to be all one
-customer's still arrives four at a time, while other subscriptions are not held up behind it.
-One drain claims a global batch of 20 on a 5s tick, and `ClaimDueWebhookDeliveries`
-(`internal/store/sql/webhooks.sql`, `FOR UPDATE SKIP LOCKED`) leases each claimed row for an
-hour by pushing `next_attempt_at` forward. Waiting for a slot costs nothing against that lease —
-a full batch of 20 for one subscription, every attempt burning the whole 10s timeout, drains in
-about 50s — and the drain blocks the run loop, so ticks never overlap and a second batch cannot
-be claimed while the first is still queued behind the cap.
+**Ordering is not a constraint here.** Each CDR is a complete, independent record of a finished
+call; a customer who receives yesterday's before this morning's can still file both. The worker
+delivers concurrently, capped at `PerSubscriptionConcurrency = 4` (`internal/webhook/webhook.go`)
+so that other subscriptions are not held up behind one customer's batch.
 
-Because delivery is concurrent, **the customer must order by `revision`, not by arrival**.
-Revision 2 of a call can land before revision 1 of the same call; the rule they implement is
-last-revision-wins per `callId`, and the contract must say so in as many words.
-
-**Retry (Q2, accepted as proposed; schedule clarified by #446):** seven attempts, which is the
-first try and six retries. The waits after failed attempts 1 to 6 are 10s, 1m, 5m, 30m, 2h and
-6h (about 8.6 hours in all); the seventh failure marks the delivery `FAILED` and nothing is sent
-after it. The wait is indexed by the attempt that just failed (`Backoff[attempt_count-1]`);
-indexing it by the already-incremented count had skipped the 10s step.
+**Retry (Q2; schedule clarified by #446):** seven attempts, which is the first try and six
+retries. The waits after failed attempts 1 to 6 are 10s, 1m, 5m, 30m, 2h and 6h (about 8.6 hours
+in all); the seventh failure marks the delivery `FAILED` and nothing is sent after it.
 Per-request timeout 10s. A 2xx is success; everything else, timeouts included, retries. 4xx
 other than 408/429 is arguably permanent, but telling "your payload is malformed" from "our WAF
 hiccuped" by status code is guesswork, so all failures are treated alike and the attempt cap
@@ -353,14 +269,11 @@ AICC_WEBHOOK_RETENTION_DELIVERED_DAYS=7
 AICC_WEBHOOK_RETENTION_FAILED_DAYS=30
 ```
 
-`0` disables either sweep for a deployment that wants to keep everything. Both go in
-`.env.example`, which is the registry.
+`0` disables either sweep for a deployment that wants to keep everything.
 
-A sweeper on the model of `recording.NewSweeper` (`main.go:367`), but **on by default**, unlike
-that one — and the difference is worth stating because it inverts an existing precedent.
-Recordings are irreplaceable customer audio, so deleting any unasked would be wrong; delivery
-rows are operational exhaust that grows with every call forever, and a table nobody ever prunes
-is a defect waiting on a busy month.
+The sweeps are **on by default**, unlike recording retention. Recordings are irreplaceable
+customer audio, so deleting any unasked would be wrong; delivery rows are operational exhaust
+that grows with every call forever.
 
 `PENDING` rows are never swept. A delivery still owed is work, not history; the retry schedule
 (§6) is what ends it, by reaching `DELIVERED` or `FAILED`.
@@ -391,10 +304,6 @@ Sending our inbound key outward would hand a working credential to a third party
 their access logs. The column is theirs, they choose the value, and nothing in the platform ever
 populates it from a key of ours.
 
-(Amended 2026-08-31: the inbound side used to be the single `AICC_API_KEY` shared secret in
-`X-AICC-Api-Key`. It is now a per-integration key with its own scopes, presented as
-`Authorization: Bearer`. The direction rule is unchanged and is the point of the table.)
-
 ### What is given up, said plainly
 
 A static bearer token proves **who is sending**, not **what was sent**. An HMAC over
@@ -417,9 +326,7 @@ because "secrets are hashed here" is otherwise a fair assumption: passwords use 
 (`internal/auth`) precisely because verification only needs a comparison, and this is the
 opposite case.
 
-Audit redaction is covered, and was checked rather than assumed: `isSecretField`
-(`internal/httpapi/audit.go:156`) matches the substrings `password`, `secret`, `token`,
-`apikey`, `credential`; `authToken` contains `token`.
+The audit trail redacts `authToken` (`isSecretField`, `internal/httpapi/audit.go`).
 
 **Write-only.** The customer supplied the token and already has it, so there is nothing to hand
 back: `POST`/`PUT` accept it, `GET` never returns it, replacing it is another `PUT`. That
@@ -453,53 +360,23 @@ payload, until the verdict replaces and releases it or the hold ends (design 10 
 
 `cdr`, not `event` — the two are different things, and naming the field for what it carries
 keeps a future generic-event webhook from having to reuse a field that means something else.
-The shape is `store.CDR` (`ledgerstore.go:31`), already a wire type guarded by
-`TestLedgerTypesMarshalPerTheNamingSpec`, so it needs no second definition and cannot drift
-from what the API serves.
+The shape is `store.CDR`, a wire type guarded by `TestLedgerTypesMarshalPerTheNamingSpec`, so it
+needs no second definition.
 
 ---
 
 ## 10. API surface
 
-Spec-first: `docs/openapi.json` before any code.
+The operations are `docs/openapi.json`'s.
 
-| | |
-|---|---|
-| `GET /webhook-subscriptions` | list |
-| `POST /webhook-subscriptions` | create; `authToken` write-only, never echoed |
-| `GET /webhook-subscriptions/{subscriptionId}` | read; `authToken` omitted |
-| `PUT /webhook-subscriptions/{subscriptionId}` | update |
-| `DELETE /webhook-subscriptions/{subscriptionId}` | delete, cascading its deliveries |
-| `GET /webhook-subscriptions/{subscriptionId}/deliveries` | recent attempts, for diagnosis |
-
-**Scope: `config:read` to look, `config:write` to change, either credential (amended
-2026-08-31).** The three reads — `listWebhookSubscriptions`, `getWebhookSubscription`,
-`listWebhookDeliveries` — require `config:read`; `createWebhookSubscription`,
-`updateWebhookSubscription` and `deleteWebhookSubscription` require `config:write`, and their
-cookie variant additionally `csrfHeader`. That is the split `docs/design/04-api-sse.md` already
-states for the whole configuration group, webhooks included; it also records that `config:read`
-is deliberately coarse, so a supervisor who reads queues for the wallboard reads these
-subscriptions too — there is no credential in what they see (§8: `authToken` is never served).
-
-This section previously read: *"ADMIN, and deliberately not reachable by `AICC_API_KEY`"* — the
-key being the credential for placing and ending calls, and letting the dialling credential also
-redirect outbound data meaning a leaked key could exfiltrate every finished call to an endpoint of
-the attacker's choosing.
-
-**That reasoning assumed one all-powerful key, and the unified auth model removed the assumption.**
-Every key now carries exactly the scopes it was issued with; a key issued for dialling holds
-`calls:create` and cannot reach these operations at all. The risk did not disappear — it moved from
-*"can the key reach it"* to *"was this key granted `config:write`"*, which is the question a scope
-exists to answer. Under **UI is optional, API is the product**, choosing where a deployment sends
-its own finished calls is exactly the kind of thing an integration configures.
-
-Historical note: the ban lived in
-three places — this section, the table in §12, and the operation descriptions in `docs/openapi.json`
-— and all three were rewritten together, because leaving one behind would make the code look like
-a bug to the next reader.
-
-Naming per 07: `subscriptionId` / `subscription_id`, `isEnabled`, `authToken`, `createdAt`,
-SCREAMING_SNAKE for `status`.
+**Scope: `config:read` to look, `config:write` to change, either credential.** That is the split
+[`04-api-sse.md`](04-api-sse.md) states for the whole configuration group. `config:read` is
+deliberately coarse, so a supervisor who reads queues for the wallboard reads these subscriptions
+too — there is no credential in what they see (§8: `authToken` is never served). A key issued for
+dialling holds `calls:create` and cannot reach these operations at all; under **UI is optional,
+API is the product**, choosing where a deployment sends its own finished calls is exactly the
+kind of thing an integration configures. The risk is in the grant: a leaked key that holds
+`config:write` can send every finished call to an endpoint of somebody else's choosing.
 
 ---
 
@@ -507,8 +384,7 @@ SCREAMING_SNAKE for `status`.
 
 **Owner decision, 2026-08-26: the screen lives under the System group, and it is read-only.**
 
-`/admin/webhooks`, ADMIN, alongside `/admin/cdr`, `/admin/reports` and `/admin/audit`
-(`web/src/lib/nav.ts:80-92`). It belongs there rather than under Manage for the same reason the
+`/admin/webhooks`, ADMIN. It belongs there rather than under Manage for the same reason the
 audit trail does: Manage is where an operator changes how calls are handled — queues, numbers,
 extensions, bots — and a webhook subscription changes nothing about a call. It is an account of
 what the platform is doing and whether it is working.
@@ -522,75 +398,11 @@ What it shows:
 - `authToken` **never**, on any screen. It is write-only at the contract (§8) and the UI cannot
   display what it is not served.
 
-What it does not do: create, edit, enable, disable or delete. Those go through the API by an
-administrator's session. This mirrors flows, where `internal/httpapi` serves the resource and
-the repository is content that `aicc flowadd` was the only way in for a while — a read-only
-screen that tells the truth ships sooner than an editor, and nothing about the editor is harder
-to add later.
-
-> **The consequence, stated so nobody discovers it in a demo:** with no editor, the first
-> subscription of a deployment is created by an API call an operator makes themselves. If that
-> proves awkward, the cheap answer is a CLI subcommand on the model of `aicc flowadd` rather
-> than rushing the editor.
-
-Design-system rules apply as written in `web/AGENTS.md` — 13px base, borders not shadows,
-tabular-nums for the attempt counts and status codes, `nav.webhooks` in both `en` and `zh`, no
-hardcoded user-facing strings.
-
----
-
-## 12. What this design no longer needs
-
-Recorded because the previous draft carried them and their absence is the point:
-
-- **No `Hub` subscriber, no fan-out matcher, no `event_seq` ordering, no per-subscription
-  serialisation.** All of it existed to make a firehose survivable.
-- **No lossy `Publish → outbox` window.** The enqueue is in the CDR's transaction.
-- **No enrichment of `CALL_CDR`**, and no widening of the SSE envelope.
-- **No `correlationId` interaction.** That design (settled by the owner 2026-08-24)
-  ties a request to *the event it produced* and belongs to the
-  generic-event surface. A CDR webhook is not a response to a request. Listed only so the next
-  reader does not go looking for a link that was never made.
-
----
-
-## 13. Sizing, honestly
-
-Smaller than the generic design by a wide margin, and still not a patch. The estimate was two
-tables with a migration exercised against a populated database, a new sqlc file, a six-operation
-contract resource, a transactional change to the path every finished call takes, a delivery
-worker with retry semantics, a retention sweeper, and a read-only screen — a milestone's worth
-of work, where the generic version was two. That is what `03efe73` landed, item for item; §15
-records where the implementation went past this document rather than short of it.
-
----
-
-## 14. Nothing is open
-
-Every question this design raised has been answered by the owner on 2026-08-26:
-
-| | |
-|---|---|
-| Scope | CDR only; no generic event subscription, no `events.Hub` subscriber |
-| Enqueue durability | in the same transaction as the CDR write |
-| A fuller CDR replacing a delivered one | **send the correction**, ordered by `revision` |
-| Retry | 7 attempts (6 retries), waits 10s → 6h, 10s per-request timeout |
-| Failure signal | a metric **and** a WARN |
-| Retention | `FAILED` 30 days, `DELIVERED` 7, `PENDING` never |
-| Authentication outward | the customer's own bearer token, no HMAC |
-| Configuration scope | `config:read` to read, `config:write` to change; either credential, cookie mutations also `csrfHeader` (amended 2026-08-31, §10) |
-| Screen | `/admin/webhooks`, under the System group |
-| Screen scope | read-only; creation and editing go through the API |
-
-Every one of those answers is in the code, and the order held: `docs/openapi.json` first, then
-the migration, then the package. What the build decided for itself is §15.
+What it does not do: create, edit, enable, disable or delete. Those go through the API.
 
 ---
 
 ## 15. As built — where the code went beyond this document
-
-Each of these was settled during implementation rather than here, and each is recorded because
-the next reader will otherwise take this document for the whole story.
 
 - **`hasAuthToken` on `WebhookSubscription`** (`apiWebhookSubscription`,
   `internal/httpapi/webhook_handlers.go`). §8 makes the token write-only, which left the
@@ -610,16 +422,14 @@ the next reader will otherwise take this document for the whole story.
   delivered or older than the retention window. Get and List derive them in one query each,
   never one query per subscription; Update re-reads the row, and Create has no deliveries yet.
   `WebhookSubscriptionWrite` does not carry the three fields.
-- **`limit` on `listWebhookDeliveries`** — integer, 1–200, default 50. A subscription accumulates
-  a delivery per finished call forever, and a diagnosis screen wants the recent ones; a client
-  that says nothing gets a page rather than the whole history.
 - **`api.WebhookDelivery` omits `subscriptionId`.** The only way to a delivery is through its
   subscription's own listing, so the field would repeat the path parameter on every item. The
   store type (`store.WebhookDelivery`) still carries it, because the worker delivers from it.
 - **The claim leases the row for an hour.** `ClaimDueWebhookDeliveries` pushes `next_attempt_at`
   to `now() + interval '1 hour'` as it claims. A worker killed mid-attempt would otherwise leave
   its rows `PENDING` and never due again; instead they come back on their own, and the hour is
-  long enough that a slow batch cannot have a row claimed twice (§6).
+  long enough that a slow batch cannot have a row claimed twice (the arithmetic is on `drain`,
+  `internal/webhook/webhook.go`).
 - **The URL and the token are read fresh at delivery time**, while only the payload is frozen
   (`Endpoint`, `internal/store/webhookstore.go`). The two are frozen for opposite reasons: a
   retry must send the call as it was recorded, but an operator correcting a mistyped URL must
@@ -631,10 +441,6 @@ the next reader will otherwise take this document for the whole story.
 - **Retention is measured from `created_at`, not from `delivered_at`.** A `FAILED` row has no
   delivery timestamp to measure from, so one column dates both windows and the two sweeps read
   the same way (`SweepWebhookDeliveries`).
-- **`ListWebhookDeliveries` returns 404 for an unknown subscription** rather than an empty list:
-  it reads the subscription first. "This subscriber has never been told anything" and "there is
-  no such subscriber" are different answers, and a screen that cannot tell them apart shows the
-  operator a typo as a working configuration.
 - **Config refuses a negative retention window.** `AICC_WEBHOOK_RETENTION_DELIVERED_DAYS` and
   `AICC_WEBHOOK_RETENTION_FAILED_DAYS` must be 0 or more or the server does not start
   (`internal/config/config.go`); `0` still means "keep for good", per §7.

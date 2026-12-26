@@ -16,8 +16,6 @@ import (
 // rows — back to OPEN, the work queue the older vocabulary has, with the
 // claimant cleared — before it can install the older CHECK at all, or
 // PostgreSQL refuses it with "is violated by some row".
-//
-// The helpers come from migrate_test.go: scratchDB, openScratch and gooseFor.
 func TestMigrationsRollBackAClaimedCallbackToOpen(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)

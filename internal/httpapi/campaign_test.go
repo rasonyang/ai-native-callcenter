@@ -756,7 +756,7 @@ func TestCampaignContactsAreListedByStatusAndLead(t *testing.T) {
 	if r.status != 200 {
 		t.Fatalf("import: %d %s", r.status, r.body)
 	}
-	// What the dialer and the lead recorder will write, set directly.
+	// What the dialer and the lead recorder write, set directly.
 	if _, err := f.st.Pool.Exec(context.Background(), `
 		UPDATE campaign_contacts SET status = 'DONE', next_attempt_at = NULL, attempts = 1, last_outcome = 'ANSWERED',
 		       lead_intent = CASE WHEN number_e164 < '+8613800130005' THEN 'HIGH' ELSE 'LOW' END, lead_notes = 'asked for a quote'
@@ -1248,8 +1248,6 @@ func TestPublishingATransferUnderALiveCampaignIsRefusedOverHTTP(t *testing.T) {
 		t.Fatalf("a refused publish went live: %v %v", spec, err)
 	}
 
-	// The campaign's own start also re-checks, for a flow that changed some
-	// other way: nothing to do here, the guard above is what keeps it true.
 	f.post(admin, "/campaigns/"+c.ID+"/cancel", nil)
 	wantReply(t, "publish after cancel", publish(), http.StatusOK, "")
 	if spec, err := f.st.Flows().PublishedSpec(ctx, flowID); err != nil || !flow.CanTransfer(spec) {

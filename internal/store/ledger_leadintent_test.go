@@ -2,8 +2,8 @@
 
 package store
 
-// The lead-intent filter on the call ledger (listCDRs, countCDRs and
-// exportCDRs): the field it reads is campaign_attempts.lead_intent, the same
+// The lead-intent filter on the call ledger (ListCDRs, CountCDRs and
+// ExportCDRs): the field it reads is campaign_attempts.lead_intent, the same
 // effective lead CDR.LeadIntent and the CSV export's leadIntent column carry.
 // A call with no lead intent matches only when the filter is absent, and a
 // lead the judge withdrew after recognising a machine no longer matches the

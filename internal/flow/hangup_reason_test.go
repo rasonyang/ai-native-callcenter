@@ -287,8 +287,7 @@ func TestEveryReasonIsAcceptedAndReachesTheApplication(t *testing.T) {
 	}
 }
 
-// A stray argument beside the reason is ignored, as isFarewellSpoken has been
-// since #441.
+// A stray argument beside the reason is ignored.
 func TestAStrayArgumentBesideTheReasonIsIgnored(t *testing.T) {
 	t.Parallel()
 	actions := &fakeActions{}
@@ -303,8 +302,8 @@ func TestAStrayArgumentBesideTheReasonIsIgnored(t *testing.T) {
 	}
 }
 
-// The closing paths answer a hangup as before: over an ending under way, or in
-// a terminal phase, nothing about the reason is judged.
+// The closing paths answer a hangup: over an ending under way, or in a
+// terminal phase, nothing about the reason is judged.
 func TestTheReasonIsNotJudgedOnceTheEndingIsUnderwayOrInATerminalPhase(t *testing.T) {
 	t.Parallel()
 	t.Run("an ending under way", func(t *testing.T) {
@@ -399,7 +398,7 @@ func TestRefuseWhileAnsweringIsAConversation(t *testing.T) {
 	}
 }
 
-// The action-claim rule no longer endorses announcing the end of the call in
+// The action-claim rule does not endorse announcing the end of the call in
 // the reply that calls hangup.
 func TestTheActionClaimRuleDoesNotEndorseAnnouncingTheEnd(t *testing.T) {
 	t.Parallel()

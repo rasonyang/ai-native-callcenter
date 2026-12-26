@@ -100,8 +100,8 @@ func IsRetryable(err error) bool {
 const noWordsMessage = "ASR_RESPONSE_HAVE_NO_WORDS"
 
 // DashScopeBatch is the synchronous HTTP client for the DashScope
-// multimodal-generation endpoint (design 08 section 18, issue #27). One clip
-// per request, at most five minutes.
+// multimodal-generation endpoint (issue #27). One clip per request, at most
+// five minutes.
 type DashScopeBatch struct {
 	endpoint string
 	apiKey   string
@@ -208,12 +208,12 @@ func logBatchResponse(status int, raw []byte) {
 
 // batchWireResponse is the part of a successful response this client reads.
 //
-// Measured 2026-10-12 (design 08 section 18.1): the body carries `text` and
-// `sentence` at the top level and the same two again under `output`; this
-// reads `output`, the documented place. `sentence` is ONE object, not a list,
-// with times in milliseconds from the start of the clip and a `words` array
-// that is ignored. With diarization the vendor documents `sentences`, a list
-// of the same objects. The response names no language.
+// Measured 2026-10-12: the body carries `text` and `sentence` at the top
+// level and the same two again under `output`; this reads `output`, the
+// documented place. `sentence` is ONE object, not a list, with times in
+// milliseconds from the start of the clip and a `words` array that is
+// ignored. With diarization the vendor documents `sentences`, a list of the
+// same objects. The response names no language.
 type batchWireResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`

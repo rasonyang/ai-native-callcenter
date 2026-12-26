@@ -300,8 +300,8 @@ sends, may gain keys, and should be read defensively.
 
 | Type | Payload schema | Meaning |
 | --- | --- | --- |
-| `PARTY_DIALING` | unstable | A leg is being dialled out (`role`, `state`). |
-| `PARTY_RINGING` | unstable | A leg is ringing (`role`, `state`). |
+| `PARTY_DIALING` | unstable | A leg is being dialled out (`role`, `state`, `fromNumber`, and `toNumber` when the destination is a number). |
+| `PARTY_RINGING` | unstable | A leg is ringing (`fromNumber`, `toNumber`, `extensionNumber`). |
 | `PARTY_ESTABLISHED` | unstable | A leg is connected to an answered far end and talking (`role`, `state` `TALKING`). Not sent for early media: ringing or an announcement the carrier plays before the called party answers. |
 | `PARTY_HELD` | unstable | A leg was put on hold. |
 | `PARTY_RETRIEVED` | unstable | A leg came off hold. |
@@ -342,7 +342,7 @@ reporting.
 
 ## Example: a queued call, answered and finished
 
-The raw text below is what an agent's stream (or any stream holding
+The raw text below is an abridged copy of what an agent's stream (or any stream holding
 `calls:read:all`, which would additionally carry the customer's own leg events)
 carries while an inbound call waits in a queue, is offered to the agent,
 answered, recorded and ended. The agent is `019a1f00-4c2d-7e55-a1b3-6d9f20c8e714`, the
@@ -360,19 +360,19 @@ data: {"version":1,"seq":48213902,"type":"QUEUE_COUNT","occurredAt":"2026-11-02T
 
 id: 48213903
 event: QUEUE_AGENT_OFFERED
-data: {"version":1,"seq":48213903,"type":"QUEUE_AGENT_OFFERED","occurredAt":"2026-11-02T08:15:46.870Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"queue":"Support","fromNumber":"4155550142"}}
+data: {"version":1,"seq":48213903,"type":"QUEUE_AGENT_OFFERED","occurredAt":"2026-11-02T08:15:46.870Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"queue":"Support","fromNumber":"4155550142"}}
 
 id: 48213904
 event: PARTY_RINGING
-data: {"version":1,"seq":48213904,"type":"PARTY_RINGING","occurredAt":"2026-11-02T08:15:47.102Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","partyId":"019a3c2e-9d02-7f13-b6a4-0e7c58d2f391","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"role":"TARGET","state":"RINGING"}}
+data: {"version":1,"seq":48213904,"type":"PARTY_RINGING","occurredAt":"2026-11-02T08:15:47.102Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","partyId":"019a3c2e-9d02-7f13-b6a4-0e7c58d2f391","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"fromNumber":"4155550142","toNumber":"1002","extensionNumber":"1002"}}
 
 id: 48213905
-event: PARTY_ESTABLISHED
-data: {"version":1,"seq":48213905,"type":"PARTY_ESTABLISHED","occurredAt":"2026-11-02T08:15:51.644Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","partyId":"019a3c2e-9d02-7f13-b6a4-0e7c58d2f391","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"role":"TARGET","state":"TALKING"}}
+event: QUEUE_LEFT
+data: {"version":1,"seq":48213905,"type":"QUEUE_LEFT","occurredAt":"2026-11-02T08:15:51.644Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","payload":{"queueName":"Support","fromNumber":"4155550142","waitSec":10}}
 
 id: 48213906
-event: QUEUE_LEFT
-data: {"version":1,"seq":48213906,"type":"QUEUE_LEFT","occurredAt":"2026-11-02T08:15:51.650Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","payload":{"queueName":"Support","fromNumber":"4155550142","waitSec":10}}
+event: PARTY_ESTABLISHED
+data: {"version":1,"seq":48213906,"type":"PARTY_ESTABLISHED","occurredAt":"2026-11-02T08:15:51.650Z","callId":"019a3c2e-7b10-7c4e-9a52-3f1d8e6b2a07","callType":"INBOUND","queueId":"019a1f00-8a31-7b62-9c07-d41e5a63f2b8","partyId":"019a3c2e-9d02-7f13-b6a4-0e7c58d2f391","agentId":"019a1f00-4c2d-7e55-a1b3-6d9f20c8e714","payload":{"role":"TARGET","state":"TALKING"}}
 
 id: 48213907
 event: CALL_RECORDING_STARTED

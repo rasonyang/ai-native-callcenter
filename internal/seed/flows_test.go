@@ -99,9 +99,8 @@ func TestEveryShippedFlowIsSeeded(t *testing.T) {
 // The toll-free numbers are a compliance boundary and a single main line, so
 // the table is checked before any of it reaches a database: US demo numbers
 // stay inside the fictional 800-555-01XX block (owner directive 2026-09-12),
-// and exactly one number carries the outbound flags — the database allows one
-// default outbound row, and a second entry setting isMainLine would make the
-// seed unapplicable rather than merely wrong.
+// and exactly one number is the default outbound one — the database allows one
+// default outbound row.
 func TestOneTollFreeNumberIsTheMainLine(t *testing.T) {
 	t.Parallel()
 	var mainLines, defaults []string
@@ -168,10 +167,8 @@ func TestTheSeedWritesOnlyWhatTheAPIWouldAccept(t *testing.T) {
 // closing line. Both languages, because the same flow answers an English
 // number and a Chinese one.
 //
-// The demo is where this bites first. It publishes six flows at boot, and a
-// seed that will not apply is an installation that comes up empty — with no
-// accounts, no numbers and no history either, because the flows are seeded
-// before any of it.
+// The demo is where this bites first. It publishes every flow at boot, and a
+// seed that will not apply fails the start.
 func TestEveryShippedFlowSpeaksItsOpeningAndItsEndings(t *testing.T) {
 	t.Parallel()
 	for file, spec := range shippedFlows(t) {
@@ -196,7 +193,7 @@ func TestEveryShippedFlowSpeaksItsOpeningAndItsEndings(t *testing.T) {
 // Every shipped flow publishes under the default AICC_BOT_MAX_CALL_DURATION
 // and runs at 300 seconds (#637): the campaign flow sets exactly that, the
 // others leave the field out. The seed publishes through the deployment's
-// rules, so a flow above the cap would leave a default installation empty.
+// rules, so a flow above the cap would fail a default installation's start.
 func TestEveryShippedFlowPublishesUnderTheDefaultCallCap(t *testing.T) {
 	t.Parallel()
 	rule := flow.RequireMaxDurationWithin(config.DefaultBotMaxCallDuration)
@@ -258,10 +255,9 @@ func TestEveryShippedFlowCanCloseACallOnItsOwn(t *testing.T) {
 	}
 }
 
-// The greeting used to be prose inside the entry instruction — "Open with:
-// ..." — and the model obliged by saying it. Now that the phase carries the
-// line, an instruction still asking for it would have the caller greeted
-// twice: once as written, once again in the model's own words.
+// The entry phase carries the greeting line, so an instruction asking for it
+// too would have the caller greeted twice: once as written, once again in the
+// model's own words.
 func TestNoEntryInstructionStillAsksForTheGreeting(t *testing.T) {
 	t.Parallel()
 	for file, spec := range shippedFlows(t) {
@@ -395,7 +391,7 @@ func TestNovanetWelcomeOpensWithAMistakenCall(t *testing.T) {
 				t.Errorf("%s: the welcome instruction's first sentence lacks %q: %q", lang, want, first)
 			}
 		}
-		// Said once: the old closing sentence on the same case is gone.
+		// Said once.
 		if n := strings.Count(instruction, flow.HangupCallerAskedToEnd); n != 1 {
 			t.Errorf("%s: the welcome instruction names %s %d times, want once", lang,
 				flow.HangupCallerAskedToEnd, n)
@@ -505,10 +501,9 @@ func TestCampaignTalkDoesNotHangUpRightAfterRecordingAStance(t *testing.T) {
 	}
 }
 
-// The greet instruction once told the model to "mention only the last 4 digits"
-// of a number it was never given, and it made digits up (#491). The tail is in
-// the opening line, which is said as written; nothing the model writes from
-// carries a digit.
+// Told to "mention only the last 4 digits" of a number it was never given, the
+// model made digits up (#491). The tail is in the opening line, which is said as
+// written; nothing the model writes from carries a digit.
 func TestEarlyCollectionsGreetNeverHandsTheModelDigits(t *testing.T) {
 	t.Parallel()
 	spec := shippedFlows(t)["early_collections.json"]

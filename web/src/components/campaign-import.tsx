@@ -75,8 +75,7 @@ export function CampaignImportDialog({
   /**
    * The business-data names the campaign's flow reads (the campaign's
    * flowFields). Undefined means the server could not say, which is not the same
-   * as an empty list: the field name is then typed, as it was before the server
-   * offered any.
+   * as an empty list: the field name is then typed.
    */
   flowFields: string[] | undefined
   open: boolean
@@ -101,7 +100,7 @@ export function CampaignImportDialog({
   // ignored. Three cases for the names: known and non-empty, the dropdown of
   // them; known and empty, none, since any name typed would be SLOT_UNKNOWN on
   // every row; unknown (the server could not read the flow), the free-typed
-  // "Flow field" as before, with the server's per-row SLOT_UNKNOWN as the check.
+  // "Flow field", with the server's per-row SLOT_UNKNOWN as the check.
   const isFieldNameTyped = flowFields === undefined
   const hasNoFlowFields = flowFields !== undefined && flowFields.length === 0
   const roleOptions = useMemo(

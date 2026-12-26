@@ -148,5 +148,5 @@ var K2 = CapacityScenario{
 // (refusal.go): its calls are not all a campaign's.
 
 // CapacityScenarios are the runs `make e2e-capacity` makes for the campaign
-// runner, by ID; K3 is RunRefusal's.
+// runner, by ID.
 var CapacityScenarios = map[string]CapacityScenario{"K1": K1, "K2": K2}

@@ -1,19 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The end-to-end tests in the isolated compose environment of deploy/e2e
-# (internal network, callee simulator, mock provider): the smoke, one AI
-# outbound call checked against the simulator's record and the call ledger;
-# then the campaign tests, two campaigns (US and CN numbers) running the
-# unanswered scenarios and the SIP-response probes of issue #245, the answered
-# scenarios of issue #246 (no redial after an answer, a HIGH lead's callback)
-# and the run-wide invariants checked after every run; then the capacity
-# scenarios of issue #247 (bot-slot overflow, the DID outbound line limit),
-# each in an application start of its own; then the cases that recreate the
-# application with their own setting and restore the defaults: the caller who
-# speaks first of issue #594, the greeting over the opening of issue #596, the
-# carrier's 408 of issue #576, the test-number frequency window of issue #578
-# and the day's dial cap of issue #577; and the call assistant that plays the
-# customer of issue #743.
+# (internal network, callee simulator, mock provider). The cases are described
+# in deploy/e2e/README.md.
 #
 # The cases run in three jobs, each in an environment of its own on its own
 # runner (the jobs cannot collide: no port is published and the project name

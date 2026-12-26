@@ -47,7 +47,7 @@ type SIPHeader struct {
 }
 
 // ValidateOutboundEndpoint checks AICC_OUTBOUND_ENDPOINT. Empty is allowed
-// (placing an AI outbound call is then refused, as it always was). Otherwise
+// (placing an AI outbound call is then refused). Otherwise
 // the value must be a sofia/ dial string with exactly one %s, the number, and
 // no other % verb: loopback cannot carry this path (C47), and a stray verb
 // would corrupt every dial string at call time.

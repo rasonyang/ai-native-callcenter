@@ -152,9 +152,7 @@ func TestAFlowKnowsWhetherItsDraftIsWhatCallersHear(t *testing.T) {
 }
 
 // A draft that cannot publish is a spec nobody can use, and storing it only
-// moves the failure to whoever presses Publish. The update path used to skip
-// this check while create enforced it, so an invalid file could be written
-// over a working flow through the CLI's update branch.
+// moves the failure to whoever presses Publish.
 func TestAnUnpublishableDraftIsRefusedRatherThanStored(t *testing.T) {
 	ctx := context.Background()
 	dsn := scratchDB(t)

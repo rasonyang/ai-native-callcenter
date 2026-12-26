@@ -125,9 +125,9 @@ type Repository interface {
 }
 
 // Controller moves a campaign between statuses. The API asks, the controller
-// decides: today it is RepoController, a conditional database update; the
-// dialer replaces it so that the actor owning a campaign's in-flight calls is
-// the one to stop or start them (design 10 section 4.1). The service never
+// decides: the dialer, so that the actor owning a campaign's in-flight calls is
+// the one to stop or start them (design 10 section 4.1), or RepoController, a
+// conditional database update, where the AI path is off. The service never
 // touches status any other way.
 type Controller interface {
 	Start(ctx context.Context, id uuid.UUID) (Campaign, error)
@@ -299,10 +299,9 @@ func (s *Service) annotate(list []Campaign) {
 }
 
 // attachFlowFields fills FlowFields on every campaign in list from the
-// published revision of the number it dials from: one lookup for the whole
-// page, because several campaigns usually dial from the same number. A number
-// with no published flow, or one the repository does not know, leaves an empty
-// list rather than a nil one, so the field is always an array on the wire.
+// published revision of the number it dials from. A number with no published
+// flow, or one the repository does not know, leaves an empty list rather than a
+// nil one, so the field is always an array on the wire.
 func (s *Service) attachFlowFields(ctx context.Context, list []Campaign) error {
 	if len(list) == 0 {
 		return nil
@@ -675,11 +674,6 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 // Start moves DRAFT to RUNNING. The campaign is checked once more first: its
 // DID may have lost its flow or been disabled since it was written, and the
 // outer calling hours may have been narrowed.
-//
-// The deployment is checked too: with no outbound endpoint every attempt is
-// refused inside the application, classified as a system failure and retried
-// for hours, so a campaign that cannot possibly place a call is refused here
-// instead of started.
 func (s *Service) Start(ctx context.Context, id uuid.UUID) (Campaign, error) {
 	cur, err := s.repo.Get(ctx, id)
 	if err != nil {
@@ -844,7 +838,7 @@ func (s *Service) validate(ctx context.Context, c Campaign, touched changes) (Ca
 	return c, nil
 }
 
-// CountryCode is the country code that completes this campaign's national
+// countryCode is the country code that completes this campaign's national
 // numbers: its own, else the deployment's.
 func (s *Service) countryCode(c Campaign) string {
 	if c.DefaultCountryCode != "" {

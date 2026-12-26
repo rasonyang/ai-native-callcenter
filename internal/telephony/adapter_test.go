@@ -60,11 +60,6 @@ func newTestAdapter() (*Adapter, *fakeCommander) {
 	return NewAdapter(c, "aicc.test"), c
 }
 
-// The exact command strings are the contract with FreeSWITCH: several of them
-// encode failures that are silent at runtime, so they are asserted literally.
-// Every dynamic value entering an originate's {…} block goes through
-// escapeOriginateValue, and nothing is concatenated raw. The rules are the
-// switch's own, read from separate_string_char_delim.
 func TestEscapeOriginateValue(t *testing.T) {
 	t.Parallel()
 	// The switch's escape character, spelled once so the table below reads.
@@ -80,21 +75,14 @@ func TestEscapeOriginateValue(t *testing.T) {
 			in:   "agent-wei", want: "agent-wei",
 		},
 		{
-			// The one that took production down: unquoted, the space ends the
-			// block and the call dies before it routes.
 			name: "a space is quoted",
 			in:   "callcenter_track agent-wei", want: "'callcenter_track agent-wei'",
 		},
 		{
-			// A comma is the separator between pairs, so an unquoted one
-			// splits a value into a pair that means nothing.
 			name: "a comma is quoted",
 			in:   "PCMU,PCMA", want: "'PCMU,PCMA'",
 		},
 		{
-			// Escaped, not wrapped: a lone quote with a partner later opens a
-			// quoted run and swallows the comma that ends the pair. A
-			// backslash makes the switch copy it verbatim instead.
 			name: "a quote is escaped rather than quoted around",
 			in:   "O'Brien", want: "O" + BS + "'Brien",
 		},
@@ -103,14 +91,10 @@ func TestEscapeOriginateValue(t *testing.T) {
 			in:   "Sean O'Brien", want: "'Sean O" + BS + "'Brien'",
 		},
 		{
-			// Bare, the pair has no "=" half to split on and the switch drops
-			// the key without a word. Empty and present beats absent.
 			name: "an empty value still arrives",
 			in:   "", want: "''",
 		},
 		{
-			// Removed, not escaped: the block's extent is found by counting
-			// braces before any of this is consulted, so no escape helps.
 			name: "braces are removed because nothing can escape them",
 			in:   "a{b}c", want: "abc",
 		},
@@ -125,6 +109,8 @@ func TestEscapeOriginateValue(t *testing.T) {
 	}
 }
 
+// The exact command strings are the contract with FreeSWITCH: several of them
+// encode failures that are silent at runtime, so they are asserted literally.
 func TestCommandStrings(t *testing.T) {
 	t.Parallel()
 	partyID := uuid.MustParse("019ffa1d-0dc1-7b9e-b124-cffb41e90a3d")
@@ -152,8 +138,6 @@ func TestCommandStrings(t *testing.T) {
 		{
 			name: "contact is a registered endpoint",
 			act:  func(a *Adapter) error { return a.SetCallcenterAgentContact("agent-1001", "1001", false) },
-			// The ring is bounded on the agent's own dial string: the queue's
-			// own setting for it does not work on this module (C41).
 			want: "callcenter_config agent set contact agent-1001 '{leg_timeout=30}user/1001@aicc.test'",
 		},
 		{
@@ -167,8 +151,6 @@ func TestCommandStrings(t *testing.T) {
 			want: "callcenter_config agent set status agent-1001 'Available'",
 		},
 		{
-			// uuid_answer reports success while a browser phone does nothing;
-			// remote control is the only thing that actually rings it.
 			name: "answering an agent uses remote phone control",
 			act:  func(a *Adapter) error { return a.Answer("chan-1") },
 			want: "uuid_phone_event chan-1 talk",
@@ -187,9 +169,6 @@ func TestCommandStrings(t *testing.T) {
 			want: "uuid_transfer chan-1 7001 XML aicc",
 		},
 		{
-			// Never originate plus uuid_bridge: bridging needs media up on one
-			// leg, which a caller hearing ringback does not have, and the
-			// failure is silent.
 			name: "bridging is a transfer into an inline bridge",
 			act: func(a *Adapter) error {
 				return a.BridgeToEndpoint("chan-1", partyID, "user/1001@aicc.test", nil)
@@ -197,10 +176,6 @@ func TestCommandStrings(t *testing.T) {
 			want: "uuid_transfer chan-1 'm:^:bridge:{origination_uuid=019ffa1d-0dc1-7b9e-b124-cffb41e90a3d}user/1001@aicc.test' inline",
 		},
 		{
-			// The m:^: delimiter prefix is what lets a comma-joined variable
-			// list survive the inline parser: with the default delimiter the
-			// action list splits inside {…} and bridge receives a truncated
-			// argument (found live).
 			name: "bridge variables are sorted so the command is reproducible",
 			act: func(a *Adapter) error {
 				return a.BridgeToEndpoint("chan-1", partyID, "sofia/gateway/aicc_bot/95011",
@@ -209,11 +184,6 @@ func TestCommandStrings(t *testing.T) {
 			want: "uuid_transfer chan-1 'm:^:bridge:{absolute_codec_string=PCMU,origination_uuid=019ffa1d-0dc1-7b9e-b124-cffb41e90a3d,sip_h_X-AICC-Call-ID=abc}sofia/gateway/aicc_bot/95011' inline",
 		},
 		{
-			// A value with a space is single-quoted, or the space ends the
-			// block: the switch answers Parse Error and the call dies with
-			// DESTINATION_OUT_OF_ORDER before it routes. Shipped once,
-			// exactly like this, and every unit test passed because they
-			// asserted the map and not the line.
 			name: "an originate value holding a space is quoted",
 			act: func(a *Adapter) error {
 				_, err := a.Originate(partyID, "user/1008@aicc.test",

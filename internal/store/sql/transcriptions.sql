@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Post-call transcription: one run row per call (also the work queue) and the
--- segments it produced. See migration 00035 and design 08 section 18.
+-- segments it produced. See migration 00035.
 
 -- name: EnqueueCallTranscription :one
 -- Idempotent: a call that already has a run keeps it. Returns the row only

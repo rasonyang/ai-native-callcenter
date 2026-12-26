@@ -9,11 +9,7 @@ set -e
 cd "$(dirname "$0")/../.."
 
 # The SPA first, because it is served from inside the binary (go:embed
-# web/dist) and go build will happily embed a stale one. Skipping this step
-# costs a debugging session rather than a compile error: on 2026-08-26 a
-# removed endpoint had already been replaced everywhere in web/src, and the
-# browser went on calling the old one from a bundle built the day before —
-# the failure looked like a bug in the new code and was not.
+# web/dist) and go build will happily embed a stale one.
 #
 # Set AICC_SKIP_WEB_BUILD=1 to leave web/dist alone, for the loop where the
 # Vite dev server is serving the frontend and only Go is changing.

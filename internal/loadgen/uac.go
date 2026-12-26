@@ -31,7 +31,6 @@ import (
 // frameInterval is the packetisation of every G.711 leg in this project.
 const frameInterval = 20 * time.Millisecond
 
-// CallResult is what one call reported.
 type CallResult struct {
 	Err error
 
@@ -47,7 +46,6 @@ type CallResult struct {
 	MaxGapMs   float64
 }
 
-// CallConfig is one call's shape.
 type CallConfig struct {
 	// Target is the application's SIP address, host:port.
 	Target string

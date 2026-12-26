@@ -42,7 +42,7 @@ func TestCallerTranscriptionCanBeOverriddenAndTurnedOff(t *testing.T) {
 
 // What actually goes on the wire, for both dialects, with the stock profiles.
 // The profile field is only half the answer: the Beta branch of
-// buildSessionUpdate never reads it, which is why setting one there would be
+// buildSessionUpdate never sends it, which is why setting one there would be
 // dead configuration rather than a fix.
 func TestTheSessionUpdateAsksForCallerTranscriptionOnlyWhereItIsRead(t *testing.T) {
 	openai := &Realtime{profile: OpenAIProfile()}
@@ -168,10 +168,10 @@ func TestTheGeminiProfileReachesTheCallerBothWays(t *testing.T) {
 	}
 }
 
-// The flow's temperature reaches only the profiles whose session object has a
-// field for it. The GA dialect has none, so sending it there would risk a
-// rejected session.update; the retry after a rejection drops it with the other
-// optional fields; an unset temperature changes nothing anywhere.
+// The flow's temperature reaches only the profiles that accept it: sending it
+// elsewhere would risk a rejected session.update; the retry after a rejection
+// drops it with the other optional fields; an unset temperature changes
+// nothing anywhere.
 func TestTheSessionUpdateCarriesTheFlowsTemperatureOnlyWhereItIsAccepted(t *testing.T) {
 	temperature := 0.3
 	cases := []struct {

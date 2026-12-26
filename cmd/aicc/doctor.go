@@ -37,8 +37,8 @@ import (
 // the recording store (S3 with a spool only) or a probe file in the switch's
 // recordings directory (recording_spool), which it deletes again.
 //
-// Each check prints one line: its state, its name and a message, and a failed
-// check also its code and a second line with what to do about it. The exit
+// Each check prints one line: its state, its name and a message, and a failed or
+// warned check also its code and a second line with what to do about it. The exit
 // status is 1 if and only if a check failed; a WARN is a deployment that works
 // but will not do what its operator expects, and never changes the exit
 // status; SKIP means the check could not be
@@ -88,10 +88,10 @@ const (
 	DoctorCheckBotRTPEphemeral      DoctorCheck = "bot_rtp_ephemeral"
 )
 
-// DoctorCode names a failure. The values are stable: an installer matches on
-// them. A code appears only on a failed check. SWITCH_DOWN means what it means
-// in the API's error codes — the application has no working link to the
-// switch.
+// DoctorCode names a failure or a warning. The values are stable: an installer
+// matches on them. A code appears only on a failed or warned check. SWITCH_DOWN
+// means what it means in the API's error codes — the application has no working
+// link to the switch.
 type DoctorCode string
 
 const (

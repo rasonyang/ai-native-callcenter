@@ -429,7 +429,7 @@ func TestInboundReserveKeepsTheLastSlotsForInbound(t *testing.T) {
 	}
 }
 
-// With nothing reserved, behaviour is the old one: capacity, then refusal.
+// With nothing reserved: capacity, then refusal.
 func TestWithoutReservationsTheCounterIsAPlainCap(t *testing.T) {
 	b := newSlots(t, 3, 0, nil)
 	for i := 0; i < 3; i++ {

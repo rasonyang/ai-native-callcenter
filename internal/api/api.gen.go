@@ -1585,7 +1585,7 @@ type AgentToday struct {
 	// AvgHandleSec (talkSec + wrapUpSec) / callsHandled — the average handle time. 0 when no call was handled.
 	AvgHandleSec int `json:"avgHandleSec"`
 
-	// AvgWrapUpSec wrapUpSec / the number of wrap-ups begun in the window. 0 when there were none.
+	// AvgWrapUpSec wrapUpSec / the number of wrap-ups in the window. 0 when there were none.
 	AvgWrapUpSec int `json:"avgWrapUpSec"`
 
 	// CallsHandled Calls this agent answered, counted from the ledger's primary agent.
@@ -1646,14 +1646,14 @@ type AuditEntry struct {
 	// Detail What the request carried. Fields whose name reads like a secret are stored as "[redacted]" — a marker rather than an omission, because a field that was sent and not kept is a different fact from one that was never sent.
 	Detail map[string]interface{} `json:"detail"`
 
-	// IP The peer address the request came from. Absent where it could not be determined.
+	// IP The address the request came from. Absent where it could not be determined.
 	IP         *string   `json:"ip,omitempty"`
 	OccurredAt time.Time `json:"occurredAt"`
 
 	// SubjectID The subject within its kind: a user id, or a key id. The two are different spaces, which is why subjectKind is read with it and never inferred from it.
 	SubjectID *openapi_types.UUID `json:"subjectId,omitempty"`
 
-	// SubjectKind What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential, where the old shared secret had no identity to name.
+	// SubjectKind What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential.
 	SubjectKind *AuditEntrySubjectKind `json:"subjectKind,omitempty"`
 
 	// SubjectName The account name or the key name, snapshotted when the row was written. Snapshotted rather than joined, because a revoked key and a deleted account must both still be nameable here.
@@ -1666,7 +1666,7 @@ type AuditEntry struct {
 	TargetKind string `json:"targetKind"`
 }
 
-// AuditEntrySubjectKind What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential, where the old shared secret had no identity to name.
+// AuditEntrySubjectKind What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential.
 type AuditEntrySubjectKind string
 
 // AuditEntryList defines model for AuditEntryList.
@@ -2010,7 +2010,7 @@ type CampaignAttempt struct {
 	// LeadVerdict The text model's verdict on the call. Absent on an attempt that was not judged.
 	LeadVerdict *CampaignLeadVerdict `json:"leadVerdict,omitempty"`
 
-	// LeadVerdictCause Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
+	// LeadVerdictCause Why the call was NOT_JUDGED. Present only when leadVerdict is NOT_JUDGED and the cause was recorded.
 	LeadVerdictCause *CampaignLeadVerdictCause `json:"leadVerdictCause,omitempty"`
 
 	// LeadVerdictReason The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none.
@@ -2022,7 +2022,7 @@ type CampaignAttempt struct {
 	// Number Canonical E.164 number dialled.
 	Number string `json:"number"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+	// Outcome How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 	Outcome *CampaignOutcome `json:"outcome,omitempty"`
 
 	// SIPStatus The final SIP status the far end ended the call with, such as 402 or 603: the CDR's tech.sipStatus, kept on the attempt. Present only when the switch reported one; a ring this platform cancelled at its ring timeout and a placement failure have none.
@@ -2090,7 +2090,7 @@ type CampaignContact struct {
 	// LastCallID The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. A HIGH lead's callback is found with listCallbacks?callId=.
 	LastCallID *openapi_types.UUID `json:"lastCallId"`
 
-	// LastOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+	// LastOutcome How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 	LastOutcome *CampaignOutcome `json:"lastOutcome,omitempty"`
 
 	// LeadIntent What a call concluded about the customer. Absent on a contact no call has recorded a lead for, which is not the same as NONE.
@@ -2248,14 +2248,14 @@ type CampaignOptOutCounts struct {
 	SaidInConversation int `json:"saidInConversation"`
 }
 
-// CampaignOutcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+// CampaignOutcome How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 type CampaignOutcome string
 
 // CampaignOutcomeCount How many attempts or contacts of a campaign have one outcome.
 type CampaignOutcomeCount struct {
 	Count int `json:"count"`
 
-	// Outcome How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+	// Outcome How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
 	Outcome CampaignOutcome `json:"outcome"`
 }
 
@@ -2330,7 +2330,7 @@ type CampaignRetryPolicyWrite struct {
 	TransientBackoff *CampaignBackoffWrite `json:"transientBackoff,omitempty"`
 }
 
-// CampaignSettings The rules the server applies when a campaign is written, read from the values it validates against (docs/design/10-campaigns.md section 14). Nothing here is a second copy: change the deployment's configuration and this changes with it.
+// CampaignSettings The rules the server applies when a campaign is written, read from the values it validates against.
 type CampaignSettings struct {
 	// Defaults What a create applies to the fields it leaves out.
 	Defaults struct {
@@ -2448,7 +2448,7 @@ type CreateCallRequest struct {
 	// Examples: 95001
 	DID *string `json:"did,omitempty"`
 
-	// ExtensionNumber AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one.
+	// ExtensionNumber AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A subject with no signed-in phone must name one.
 	ExtensionNumber *string `json:"extensionNumber,omitempty"`
 
 	// Kind AI_OUTBOUND hands the answered customer to the bot; AGENT_OUTBOUND rings an agent's phone first and dials the destination when they pick up. Both produce a call of type OUTBOUND. Left out, it is AGENT_OUTBOUND: a plain {to} is a click-to-dial.
@@ -2530,7 +2530,7 @@ type DID struct {
 	// IsCampaignReady Whether a campaign can be created on this number right now: it is enabled, allows outbound calls, has a published flow, and that flow cannot transfer the caller to a person. Computed from the published revision on every read, so republishing the flow flips it. It is advice for a form: the server checks the same rule again on every campaign write and refuses with CAMPAIGN_DID_NOT_OUTBOUND, CAMPAIGN_FLOW_HAS_TRANSFER or VALIDATION_FAILED (DID_DISABLED, DID_HAS_NO_PUBLISHED_FLOW). Ignored when sent in a write.
 	IsCampaignReady *bool `json:"isCampaignReady,omitempty"`
 
-	// IsDefaultOutbound The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this, enforced by the database rather than by whoever remembers to clear the last one.
+	// IsDefaultOutbound The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this.
 	IsDefaultOutbound  bool `json:"isDefaultOutbound"`
 	IsEnabled          bool `json:"isEnabled"`
 	IsRecordingEnabled bool `json:"isRecordingEnabled"`
@@ -2561,7 +2561,7 @@ type DIDWrite struct {
 	FallbackQueueID *openapi_types.UUID `json:"fallbackQueueId,omitempty"`
 	FlowID          *openapi_types.UUID `json:"flowId,omitempty"`
 
-	// IsDefaultOutbound The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this, enforced by the database rather than by whoever remembers to clear the last one.
+	// IsDefaultOutbound The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this.
 	IsDefaultOutbound  *bool `json:"isDefaultOutbound,omitempty"`
 	IsEnabled          *bool `json:"isEnabled,omitempty"`
 	IsRecordingEnabled *bool `json:"isRecordingEnabled,omitempty"`
@@ -2667,7 +2667,7 @@ type ErrorResponse struct {
 //
 // Nothing else: a queue is dialled rather than registered as, and reaches its callers through queues.extNumber, which this table never touches.
 type Extension struct {
-	// AgentID The agent whose phone this is. Read here and written by binding the agent to it: the binding lives on the agent so the database can still refuse to delete a phone somebody works at, which is a guard an incident put there.
+	// AgentID The agent whose phone this is. Read here and written by binding the agent to it: the binding lives on the agent so the database can still refuse to delete a phone somebody works at.
 	AgentID     *openapi_types.UUID `json:"agentId,omitempty"`
 	CreatedAt   time.Time           `json:"createdAt"`
 	DisplayName string              `json:"displayName"`
@@ -2683,7 +2683,7 @@ type ExtensionList struct {
 
 // ExtensionSecret A phone's SIP registration password, in clear.
 //
-// It is stored in clear deliberately (D4): the a1-hash alternative is bound to the SIP realm, this deployment's realm follows the host address, and that address has already moved twice — a hash cannot be recomputed, so every phone would need a new password and every registered agent would be knocked off mid-shift. The cost of that choice is this endpoint, and the price of this endpoint is that reading it is recorded.
+// It is stored in clear, and every read of it is recorded.
 //
 // It is what a manually configured phone registers with. An agent signed in to the panel is issued a SIP session instead (POST /agent/sip-session), and while that session is live its credential is the one the switch is given.
 type ExtensionSecret struct {
@@ -2847,7 +2847,7 @@ type Identity struct {
 	// Locale The user's preferred UI locale (lowercase BCP 47 subtag), `en` when the account never chose one. The same value `User.locale` reads.
 	Locale string `json:"locale"`
 
-	// Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+	// Role An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
 	Role     Role               `json:"role"`
 	UserID   openapi_types.UUID `json:"userId"`
 	Username string             `json:"username"`
@@ -3019,7 +3019,7 @@ type PostCallTranscription struct {
 
 // PostCallTranscriptionSegment One recognised stretch of speech.
 type PostCallTranscriptionSegment struct {
-	// Channel Which side of the stereo recording a segment came from. CUSTOMER is the left channel, the caller. FAR_END is the right channel: the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs.
+	// Channel Which side of the call a segment came from. CUSTOMER is the customer. FAR_END is the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs. In the stereo file the customer is the left channel, except on a call an agent's phone placed, where the agent is.
 	Channel RecordedChannel `json:"channel"`
 
 	// EndMs Where it ends.
@@ -3191,7 +3191,7 @@ type QueueReport struct {
 	AvgWaitSec        float32 `json:"avgWaitSec"`
 	MaxWaitSec        int     `json:"maxWaitSec"`
 
-	// QueueID The queue these calls were counted under (CDR.queueId): a call that passed through several queues counts once, under the first queue it joined, and a call the bot handed to a queue the caller never joined counts under that queue. Calls with no queue have no row in this report; the overview counts them. Never null in practice.
+	// QueueID The queue these calls were counted under (CDR.queueId): a call that passed through several queues counts once, under the first queue it joined, and a call the bot handed to a queue the caller never joined counts under that queue. Calls with no queue have no row in this report; the overview counts them. Never null.
 	QueueID    *openapi_types.UUID `json:"queueId"`
 	TotalCalls int                 `json:"totalCalls"`
 }
@@ -3236,7 +3236,7 @@ type QueueWrite struct {
 	TierRules *TierRules `json:"tierRules,omitempty"`
 }
 
-// RecordedChannel Which side of the stereo recording a segment came from. CUSTOMER is the left channel, the caller. FAR_END is the right channel: the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs.
+// RecordedChannel Which side of the call a segment came from. CUSTOMER is the customer. FAR_END is the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs. In the stereo file the customer is the left channel, except on a call an agent's phone placed, where the agent is.
 type RecordedChannel string
 
 // Recording One stored audio artifact of a call.
@@ -3269,7 +3269,7 @@ type RecordingList struct {
 // RecordingState Where a call's recording is (CDR.recordingState).
 type RecordingState string
 
-// Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+// Role An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
 type Role string
 
 // RosterEntry One agent on the supervisor roster.
@@ -3350,7 +3350,7 @@ type SIPSessionInfo struct {
 // Speaker Who said a line. CUSTOMER is the person who called, whichever leg carries them; BOT is the AI; HUMAN_AGENT is a logged-in agent answering after a transfer.
 type Speaker string
 
-// SSEAgentPresencePayload Payload of the AGENT_* events: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.
+// SSEAgentPresencePayload Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.
 type SSEAgentPresencePayload struct {
 	// Availability The single word that answers: could this agent take a call, and if not, why.
 	Availability Availability `json:"availability"`
@@ -3377,7 +3377,7 @@ type SSEAgentPresencePayload struct {
 
 // SSEBotSessionStartedPayload Payload of BOT_SESSION_STARTED: the conversation is running, which is not the same as the bot's leg being up. The leg answers first and the model session is opened afterwards, and it can fail — the caller is then rescued to a queue. Until this arrives, a caller on an answered bot leg may be talking to nothing.
 type SSEBotSessionStartedPayload struct {
-	// FlowID The published flow revision answering this call. Not otherwise knowable while the call is running; the ledger only says so afterwards.
+	// FlowID The flow answering this call. Not otherwise knowable while the call is running; the ledger only says so afterwards.
 	FlowID openapi_types.UUID `json:"flowId"`
 }
 
@@ -3396,7 +3396,7 @@ type SSECallbackEventPayload struct {
 	Callback Callback `json:"callback"`
 }
 
-// SSECampaignUpdatedPayload Payload of CAMPAIGN_UPDATED: the campaign's state as the dialer sees it, published when a campaign is created (status DRAFT, zero contacts) and whenever something in it changes, at most once per second per campaign (the latest state wins, so a campaign created and started inside one second is announced once, as RUNNING; a final status is never dropped). A create that fails publishes nothing. Delivered to subjects that hold calls:read:all, never to an agent's own stream. After a SYSTEM_RESET, read GET /campaigns/{campaignId} for the same fields.
+// SSECampaignUpdatedPayload Payload of CAMPAIGN_UPDATED: the campaign's state as the dialer sees it, published when a campaign is created (status DRAFT, zero contacts) and whenever something in it changes, at most once per second per campaign (the latest state wins, so a campaign created and started inside one second is announced once, as RUNNING; a final status is never dropped). A create that fails publishes nothing. Delivered to subjects that hold calls:read:queue or calls:read:all, never to an agent's own stream. After a SYSTEM_RESET, read GET /campaigns/{campaignId} for the same fields.
 type SSECampaignUpdatedPayload struct {
 	// Activity What a RUNNING campaign is doing right now, computed by the dialer and never stored. DIALING: calls are in flight. WAITING_WINDOW: every pending contact is outside its calling window (the campaign stays RUNNING; the window reopens by itself). WAITING_RETRY: no pending contact is due yet. WAITING_FREQUENCY: nothing is in flight and the earliest pending contact is held by the cross-campaign frequency window: another campaign reached its number lately, so this one waits until that touch plus AICC_CAMPAIGN_FREQUENCY_WINDOW, moved to the next opening of the contact's calling window when it falls outside one (nextDialAt), also when the contact's own retry time comes earlier. No attempt is made for those contacts while they are held. Adding the number to the list of test numbers lifts the hold. When a closed calling window opens later than the hold ends, the activity is WAITING_WINDOW; when both end at the same time, WAITING_FREQUENCY. WAITING_DAILY_CAP: nothing is in flight and the earliest pending contact is held by the daily dial cap: its number has been dialled the deployment's maximum of times (AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY) in the contact's local day, counting every campaign and ad-hoc calls, so this one waits for the start of the contact's calling window on the next local day (nextDialAt), also when the contact's own retry time comes earlier. No attempt is made for those contacts while they are held, and no attempt or system-retry budget is spent on them. Adding the number to the list of test numbers lifts the hold. The hold that ends latest names the activity: when a closed calling window or the frequency window ends later than the cap's hold, the activity is WAITING_WINDOW or WAITING_FREQUENCY; when the cap ends at the same time as either, WAITING_DAILY_CAP. When the frequency window and the cap both hold a contact, nextDialAt is the end of the one the activity names. AT_CAPACITY: due contacts are held back by a limit (the campaign's maxConcurrent, the deployment's ringing cap, or bot capacity).
 	Activity   *CampaignActivity  `json:"activity,omitempty"`
@@ -3428,20 +3428,20 @@ type SSEEvent struct {
 	OccurredAt time.Time           `json:"occurredAt"`
 	PartyID    *openapi_types.UUID `json:"partyId,omitempty"`
 
-	// Payload Type-specific body. Stable shapes are named Sse*Payload in this document; the rest are registered as they harden.
+	// Payload Type-specific body. Stable shapes are named Sse*Payload in this document.
 	Payload *map[string]interface{} `json:"payload,omitempty"`
 	QueueID *openapi_types.UUID     `json:"queueId,omitempty"`
 
 	// Seq Global order. Echo the last seen value as Last-Event-ID to resume.
 	Seq int64 `json:"seq"`
 
-	// Type Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* stream-control. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
+	// Type Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* describe the server itself. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
 	Type     SSEEventType            `json:"type"`
 	UserData *map[string]interface{} `json:"userData,omitempty"`
 	Version  int                     `json:"version"`
 }
 
-// SSEEventType Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* stream-control. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
+// SSEEventType Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* describe the server itself. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
 type SSEEventType string
 
 // SSEQueueCountPayload Payload of QUEUE_COUNT: how many callers are waiting in the queue named on the envelope's queueId, published whenever that number moves.
@@ -3507,7 +3507,7 @@ type SSETranscriptionStatePayload struct {
 	State TranscriptionState `json:"state"`
 }
 
-// SSEWrapUpDraftPayload Payload of AGENT_WRAP_UP_DRAFTED: the AI wrote a draft of this agent's after-call record. Sent once per record, only to the agent whose record it is (supervisors and administrators see every event, as for every AGENT_* event), and never for a record the agent has already confirmed. The same draft is on the record (CurrentWrapUp, WrapUp), so a client that missed the event reads it from there.
+// SSEWrapUpDraftPayload Payload of AGENT_WRAP_UP_DRAFTED: the AI wrote a draft of this agent's after-call record. Sent once per record, only to the agent whose record it is (and to subjects that supervise that agent or hold calls:read:all, as for every AGENT_* event), and never for a record the agent has already confirmed. The same draft is on the record (CurrentWrapUp, WrapUp), so a client that missed the event reads it from there.
 type SSEWrapUpDraftPayload struct {
 	CallID openapi_types.UUID `json:"callId"`
 
@@ -3530,7 +3530,7 @@ type StaffQueueRequest struct {
 	Position *int `json:"position,omitempty"`
 }
 
-// StaffedQueue A queue the reader works, whether or not anybody is waiting in it. An agent's own line; every queue for a supervisor.
+// StaffedQueue A queue the reader works, whether or not anybody is waiting in it. With calls:read:all, every queue.
 type StaffedQueue struct {
 	DisplayName string `json:"displayName"`
 
@@ -3601,7 +3601,7 @@ type TranscriptKind string
 type TranscriptLine struct {
 	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
 
-	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579). A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true.
+	// Content TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks. A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true.
 	Content    map[string]interface{} `json:"content"`
 	Kind       TranscriptKind         `json:"kind"`
 	Language   *string                `json:"language,omitempty"`
@@ -3655,10 +3655,10 @@ type UnbackedClaim string
 
 // User An account, with the agent identity and phone that belong to it when it has them.
 type User struct {
-	// AgentID The ACD identity, present for an account that takes calls. An administrator has none — they are a user but not an agent, and the two are not the same thing.
+	// AgentID The ACD identity, present for an account that takes calls. An account created as ADMIN has none until it is given one; a change of role does not remove it.
 	AgentID *openapi_types.UUID `json:"agentId,omitempty"`
 
-	// CallcenterName How the switch names this agent. Stamped when the identity is created and never renamed afterwards: it is what mod_callcenter, its tiers and every historical record know them by.
+	// CallcenterName How the switch names this agent. Stamped when the identity is created; only updateAgent renames it.
 	CallcenterName *string `json:"callcenterName,omitempty"`
 	DisplayName    string  `json:"displayName"`
 
@@ -3668,7 +3668,7 @@ type User struct {
 	// Locale The account's preferred UI locale (lowercase BCP 47 subtag), `en` when the account never chose one. Send it back in `UserUpdate`, which replaces the whole account.
 	Locale string `json:"locale"`
 
-	// Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+	// Role An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
 	Role Role `json:"role"`
 
 	// Status Whether the account may sign in. A suspended account is refused on its next request, not at its next login: the session check reads the account, so suspending takes hold at once.
@@ -3686,7 +3686,7 @@ type UserCreate struct {
 	// Password The initial password. The account can be given a new one at any time by an administrator; nothing here can read it back.
 	Password string `json:"password"`
 
-	// Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+	// Role An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
 	Role Role `json:"role"`
 
 	// Username Letters, digits, dot, underscore and hyphen. Narrower than the column, because an agent's switch-side name is derived from it and mod_callcenter cannot hold a space, an @ or a quote.
@@ -3723,7 +3723,7 @@ type UserUpdate struct {
 	// Locale Preferred UI locale (lowercase BCP 47 subtag). Part of the whole replacement like every other field, so send back the value `User.locale` read to keep it. Absent stores no preference, which then reads as `en`.
 	Locale *string `json:"locale,omitempty"`
 
-	// Role Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+	// Role An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
 	Role Role `json:"role"`
 
 	// Status Whether the account may sign in. A suspended account is refused on its next request, not at its next login: the session check reads the account, so suspending takes hold at once.
@@ -3805,7 +3805,7 @@ type WebhookDeliveryList struct {
 	Items []WebhookDelivery `json:"items"`
 }
 
-// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 type WebhookFilter struct {
 	CallType *[]CallType `json:"callType,omitempty"`
 
@@ -3821,14 +3821,14 @@ type WebhookFilter struct {
 	Status *[]string `json:"status,omitempty"`
 }
 
-// WebhookSubscription A place finished calls are delivered to. authToken is never returned: the customer supplied it and already has it, so there is nothing to hand back (design 09 §8).
+// WebhookSubscription A place finished calls are delivered to. authToken is never returned: the customer supplied it and already has it, so there is nothing to hand back.
 type WebhookSubscription struct {
 	CreatedAt time.Time `json:"createdAt"`
 
 	// FailedDeliveryCount How many FAILED deliveries still kept were created after the newest DELIVERED delivery still kept, or all FAILED deliveries still kept when none is DELIVERED. Covers only the deliveries still kept, because delivered and failed rows are swept after different retention windows. A PENDING delivery that has been attempted is not a failure yet and does not count. Read-only: derived when read, not stored.
 	FailedDeliveryCount int `json:"failedDeliveryCount"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 	Filter WebhookFilter `json:"filter"`
 
 	// HasAuthToken Whether a token is configured. The token itself is never served; this says only whether there is one, so a screen can show a subscription that would reach an endpoint with no credential at all.
@@ -3859,10 +3859,10 @@ type WebhookSubscriptionList struct {
 
 // WebhookSubscriptionWrite Create or update a subscription. authToken is write-only: send it to set or replace it, omit it to leave it as it is, send an empty string to clear it.
 type WebhookSubscriptionWrite struct {
-	// AuthToken The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here (design 09 §8).
+	// AuthToken The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here.
 	AuthToken *string `json:"authToken,omitempty"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5).
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 	Filter    *WebhookFilter `json:"filter,omitempty"`
 	IsEnabled *bool          `json:"isEnabled,omitempty"`
 	Name      string         `json:"name"`

@@ -97,7 +97,7 @@ func TestTheBridgeCarriesTheContinuationTheNumberCalls(t *testing.T) {
 	}
 }
 
-// A DID source that cannot list queues (a fake, an old build) never sends a
+// A DID source that cannot list queues (a fake) never sends a
 // call to a person it cannot name: the prompt.
 func TestWithoutAQueueSourceTheBridgePlaysThePrompt(t *testing.T) {
 	t.Parallel()

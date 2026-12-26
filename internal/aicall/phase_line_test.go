@@ -487,7 +487,7 @@ func TestDriveFollowsTheProvidersSecondAskOfAPhaseLine(t *testing.T) {
 	}
 }
 
-// F2: SAID is counted when the caller has heard the turn, not at its end.
+// SAID is counted when the caller has heard the turn, not at its end.
 func TestAPhaseLineSaidIsCountedOnceTheCallerHeardIt(t *testing.T) {
 	t.Parallel()
 	r := newLineRig(t, talkProfile(provider.OpenAIProfile(), false))
@@ -534,9 +534,9 @@ func TestAPhaseLineSaidWithNoAudioIsCountedAtOnce(t *testing.T) {
 	}
 }
 
-// F1, the live sequence: the flow's line says "已经为您登记", the model made no
+// The live sequence: the flow's line says "已经为您登记", the model made no
 // take_message call, and the claim watch must not judge the flow's own words.
-// With other words in the turn, the model's claim is judged as before.
+// With other words in the turn, the model's claim is judged.
 func TestTheFlowsPhaseLineIsNotJudgedAsTheModelsClaim(t *testing.T) {
 	const zhLine = "好的，已经为您登记在今晚升级。升级生效的时候，您放心就好。"
 	flowJSON := strings.Replace(phaseLineFlow, `"alwaysAllowedTools": ["hangup"]`,

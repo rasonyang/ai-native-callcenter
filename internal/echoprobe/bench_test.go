@@ -10,7 +10,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 )
 
-// frames makes a ring of loud noise frames, so every iteration has bot speech
+// benchFrames makes a ring of loud noise frames, so every iteration has bot speech
 // in it and the estimate schedule fires as it would on a call.
 func benchFrames() [][]byte {
 	r := rand.New(rand.NewSource(1))
@@ -54,8 +54,8 @@ func BenchmarkFeedUplink(b *testing.B) {
 	}
 }
 
-// BenchmarkEstimate is one cross-correlation, the heaviest thing the monitor
-// does and one that runs about every five seconds of bot speech.
+// BenchmarkEstimate is one envelope cross-correlation, which runs about every
+// five seconds of bot speech.
 func BenchmarkEstimate(b *testing.B) {
 	r := rand.New(rand.NewSource(2))
 	var up, ref [envBins]float32

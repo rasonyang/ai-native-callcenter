@@ -333,8 +333,8 @@ func TestSecondLookWhileLinkIsDownEndsCallOnceOnReconnect(t *testing.T) {
 	}
 }
 
-// Control: a bridge older than the grace is ended on the cold pass itself, as
-// today, and gets one CDR (passes on main as well).
+// Control: a bridge older than the grace is ended on the cold pass itself, and
+// gets one CDR.
 func TestControlOldBotBridgeIsEndedOnColdPass(t *testing.T) {
 	for _, dir := range bothBotDirections {
 		t.Run(dir.name, func(t *testing.T) {

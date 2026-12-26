@@ -131,7 +131,7 @@ done
 #
 # aicc_xml.lua answers mod_lua's directory and configuration bindings out of
 # PostgreSQL: which SIP accounts exist and what their passwords are, which
-# queues exist and who is in them. Without a DSN it answers nothing, and a
+# queues exist. Without a DSN it answers nothing, and a
 # switch in that state is the failure this project keeps having to design
 # against — it starts, it is healthy, fs_cli says UP, and every agent phone is
 # told its extension does not exist. Refusing to start says what is wrong once,
@@ -242,8 +242,8 @@ fi
 
 # Optional. aicc accounts come from PostgreSQL with their own passwords, so
 # this only affects directory entries read from files — of which the shipped
-# tree has none. Unset leaves vanilla's value, which is a stock default and
-# grants access to nothing.
+# tree has none. Unset leaves the shipped REPLACE_ME, which grants
+# access to nothing.
 if [ -n "${FS_DEFAULT_PASSWORD:-}" ]; then set_var default_password "$FS_DEFAULT_PASSWORD"; note FS_DEFAULT_PASSWORD; fi
 
 # ---- the voice bot ---------------------------------------------------------
@@ -274,8 +274,7 @@ esac
 
 # ---- PSTN trunk ------------------------------------------------------------
 #
-# There is no trunk in the image. The development one that used to be baked in
-# is exactly the sort of thing this entrypoint exists to keep out.
+# There is no trunk in the image.
 #
 # Unset, the gateway host is set to 192.0.2.1 — TEST-NET-1, reserved by
 # RFC 5737 for documentation and routable from nowhere. An outbound PSTN call

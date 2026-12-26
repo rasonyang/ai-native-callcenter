@@ -15,9 +15,6 @@ import { formatDuration, useOverview } from '@/lib/ledger'
  * Supervisor wallboard.
  *
  * Every number here is computed from something the system actually knows.
- * Live queue depth and longest-wait need queue-count events the platform does
- * not publish yet; the per-queue panel therefore reports the finished-call
- * ledger for the window rather than inventing a live figure.
  */
 export const Route = createFileRoute('/_app/supervisor/')({
   beforeLoad: ({ context }) => requireRole(context.user, 'SUPERVISOR'),
@@ -49,12 +46,6 @@ function Wallboard() {
     <>
       <PageHeader title={t('nav.wallboard')} />
 
-      {/* The fourth card used to count live event streams, read from
-          /system/health — ADMIN-only, so on the one page whose only reader is
-          a supervisor it answered 403 and showed an em dash to everybody,
-          always. Callers waiting took its place: that is the floor, it moves
-          minute to minute, and it is the number a supervisor opens this page
-          for. */}
       <div className="mb-4 grid grid-cols-4 gap-4">
         <KpiCard
           label={t('wallboard.agentsAvailable')}

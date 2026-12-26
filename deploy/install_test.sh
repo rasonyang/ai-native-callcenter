@@ -1444,7 +1444,7 @@ notok 'upgrade, resumed without --upgrade: prints no password (an existing insta
 # ---------------------------------------------- --provider on a rerun ----
 
 # g: --provider on an existing install, and the digest over the provider, its
-# key variable, its key and the gateway's endpoint that decides whether a
+# key variable, its key, the endpoint and the model that decides whether a
 # rerun opens a provider session at all. Every scenario below starts from an
 # install an earlier release left: .env, the database volume, and no digest.
 ir_existing() { # scenario provider [LINE...]
@@ -1479,7 +1479,7 @@ ir_files_with() {
 unset OPENAI_API_KEY XAI_API_KEY ALIYUN_API_KEY DOUBAO_API_KEY GEMINI_API_KEY \
     REALTIME_API_KEY AICC_PROVIDER_ENDPOINT
 
-# The digest itself: a sha256 of all four values, so a change in any of them is
+# The digest itself: a sha256 of all five values, so a change in any of them is
 # a different digest.
 eq 'provider_fingerprint: the same values give the same digest' \
     "$(provider_fingerprint qwen ALIYUN_API_KEY sk-a '' '')" \

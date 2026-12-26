@@ -40,8 +40,8 @@ import (
 // can tell: a callee line for every final caller transcript with words, an
 // acknowledgement the session held and declined included (it is recorded as
 // the caller's words), and a bot line for every final bot transcript of a turn
-// that is not muted when it is emitted (emit sites: the OutputTranscript case
-// and emitDueBotFinals). Keypresses never reach here: they are no transcript,
+// that is neither unheard nor muted when it is emitted
+// (deliverBotFinal). Keypresses never reach here: they are no transcript,
 // and calleeshape would not count their rows anyway. One known divergence: a
 // bot turn muted after its final was emitted (drive mutes the turn that made a
 // move into a closing phase with a line) counts here as a line between two

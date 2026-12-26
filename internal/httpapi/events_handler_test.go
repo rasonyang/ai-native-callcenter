@@ -27,9 +27,7 @@ func (s *stubReserver) ReserveSeqBlock(context.Context, string, int64) (int64, e
 	return s.n, nil
 }
 
-// serveEvents runs the stream through the generated wrapper until it produces
-// the wanted number of
-// data frames or the deadline passes, and returns the raw response body.
+// serveEvents runs the stream around publish and returns the raw response body.
 func serveEvents(t *testing.T, hub *events.Hub, id auth.Identity, lastEventID string, publish func()) string {
 	t.Helper()
 	return serveEventsWith(t, hub, id, nil, lastEventID, publish)
@@ -223,9 +221,8 @@ func TestAMangledResumePointStartsAFreshStream(t *testing.T) {
 // they are on; this is that rule on the stream, end to end through the real hub
 // rather than through the scope predicate alone.
 //
-// The bot phase is the case that was wrong: with no agent on the call the
-// transcript actor publishes an empty scope, which used to reach every agent
-// in the building.
+// In the bot phase, with no agent on the call, the transcript actor publishes
+// a scope that names no agent.
 func TestTranscriptOnTheStreamMatchesWhoMayReadItOverREST(t *testing.T) {
 	onTheCall, elsewhere := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	botPhase := events.Event{Type: events.TypeCallTranscript,

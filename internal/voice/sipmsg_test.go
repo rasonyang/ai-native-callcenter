@@ -135,8 +135,6 @@ func TestExistingToTagIsNotDuplicated(t *testing.T) {
 	}
 }
 
-// A 487 belongs to the INVITE transaction. Answering with the CANCEL's own
-// CSeq leaves the caller waiting for a final response that never comes.
 func Test487CarriesTheInviteCSeq(t *testing.T) {
 	t.Parallel()
 	invite, _ := parseSIP([]byte(inviteFromSwitch))
@@ -241,14 +239,7 @@ func TestByeEmitsEachRouteAsItsOwnHeaderInOrder(t *testing.T) {
 	}
 }
 
-// A restart is not the caller hanging up and not the bot finishing, and the
-// switch has no way to tell those apart unless it is told.
-//
-// aicc_inbound.lua keeps a caller alive when the bot leg vanishes and hands
-// them to a person, and logs which vanishing it was from what the switch
-// recorded — "unknown" being what it gets when the BYE says nothing.
-// FreeSWITCH maps the Q.850 reason onto the hangup cause, so this is also what
-// makes the ledger able to tell a restart from a goodbye.
+// A restart is not the caller hanging up and not the bot finishing.
 func TestAByeSentBecauseWeAreRestartingSaysSo(t *testing.T) {
 	t.Parallel()
 	msg, _ := parseSIP([]byte(inviteFromSwitch))

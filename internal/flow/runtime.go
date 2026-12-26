@@ -434,10 +434,10 @@ func ParseHangupReason(arguments string) string {
 
 // isHangupReasonJudged reports whether a hangup made now has its reason judged:
 // the call is not in a terminal phase, and its ending is not already under way
-// (EndingState). Either way the closing paths answer a hangup as they did
-// before the reason existed: a repeat of an armed hangup, the refusals while
-// the closing line is owed, a goodbye over an interruption (#465), an ending
-// the time limit has decided. A refusal there would only get in their way.
+// (EndingState). Either way the closing paths answer a hangup: a repeat of an
+// armed hangup, the refusals while the closing line is owed, a goodbye over an
+// interruption (#465), an ending the time limit has decided. A refusal there
+// would only get in their way.
 func (r *Runtime) isHangupReasonJudged() bool {
 	if r.engine.IsTerminal() {
 		return false
@@ -470,8 +470,7 @@ func (r *Runtime) IsHangupReasonRefused(arguments string) bool {
 // and the current phase's instruction as the way on. It runs nothing: no ending
 // is armed, no transition reads it and no turn is counted, so a flow whose rule
 // moves to the goodbye on any hangup result does not move on a refused one. A
-// stray argument beside the reason (isFarewellSpoken, from a model that still
-// believes in it) is ignored.
+// stray argument beside the reason is ignored.
 //
 // FLOW_INSTRUCTED is refused the same way in a phase that does not declare
 // isFlowHangupAllowed (#553, refuseFlowInstructed). It is judged in the phase
@@ -977,9 +976,9 @@ func (r *Runtime) recordLead(ctx context.Context, args map[string]any) string {
 
 // refuseNoLeadCall is the answer to record_lead on a call that records no lead
 // (#1040). A flow written for campaigns names the tool in its instructions, so
-// the model calls it on a single call too, and used to go on as if the
-// follow-up had been arranged. The promise can come before the call, so the
-// refusal has the model take it back. It says that no call back can be
+// the model calls it on a single call too, and without the refusal goes on as
+// if the follow-up had been arranged. The promise can come before the call, so
+// the refusal has the model take it back. It says that no call back can be
 // arranged, so it is only for a call with no tool that may get them one
 // (mayReachAPerson); any other call gets the general refusal.
 //
@@ -1157,15 +1156,15 @@ func (r *Runtime) confidentialityRule() string {
 // because both leave the caller waiting, and it carries an example because on
 // qwen the concrete wording is what held (confidentialityRule).
 //
-// The example is phrased as a prohibition. The earlier one endorsed saying
-// "let me check" together with the tool call, and on qwen flash that filler,
-// said in the tool-call turn, was repeated as a later lookup's result turn
-// instead of the result (#466); see lookupSilenceRule.
+// The example is phrased as a prohibition: endorsing "let me check" together
+// with the tool call had qwen flash repeat that filler, said in the tool-call
+// turn, as a later lookup's result turn instead of the result (#466); see
+// lookupSilenceRule.
 //
-// Ending the call is not in the list any more. The rule used to name it with
-// the others, which endorsed announcing the end in the reply that calls
-// hangup, and the hangup tool says the opposite: no goodbye before the call,
-// and never in the same reply as an answer (#484). So the rule says so.
+// Ending the call is not in the list: naming it with the others endorses
+// announcing the end in the reply that calls hangup, and the hangup tool says
+// the opposite: no goodbye before the call, and never in the same reply as an
+// answer (#484). So the rule says so.
 func (r *Runtime) actionClaimRule() string {
 	if r.engine.Lang() == LangZH {
 		return "不要对来电者说你正在或已经做某件需要工具完成的事——" +

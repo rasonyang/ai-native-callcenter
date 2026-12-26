@@ -204,11 +204,6 @@ func TestMergeUserData(t *testing.T) {
 
 // What a merge reports is what a screen will be told, so it has to be movement
 // and not merely a patch having arrived.
-//
-// The case that matters is the transfer merge: two calls become one and the
-// data of the absorbed half is merged into the kept half, which on a
-// consultation transfer is very often the same data it already holds. Reported
-// as changes, every one of those would announce a change nobody made.
 func TestAMergeReportsOnlyWhatMoved(t *testing.T) {
 	t.Parallel()
 	c := NewCall(uuid.Must(uuid.NewV7()), events.CallTypeInbound, testTime)
@@ -272,9 +267,7 @@ func TestAnOversizeValueIsDroppedAndTheOldOneStands(t *testing.T) {
 	}
 }
 
-// Which additions survive a full call has to be the same every run. Left to
-// map iteration the same patch against the same call keeps a different pair
-// each time, and nobody outside could tell why.
+// Which additions survive a full call has to be the same every run.
 func TestTheKeysThatSurviveAFullCallAreAlwaysTheSameOnes(t *testing.T) {
 	t.Parallel()
 	fill := func() *Call {
@@ -332,14 +325,8 @@ func TestAFullCallStillTakesADeleteAndAReplacement(t *testing.T) {
 	}
 }
 
-// Ending a leg says why, and the three whys are not interchangeable.
-//
-// Measured against this switch: mod_callcenter reads a cause it does not
-// recognise as a leg that failed to answer, so an agent declining a ringing
-// call under NORMAL_CLEARING had no_answer_count incremented and, at
-// max_no_answer 2, was benched after two declines as though they had ignored
-// the phone. CALL_REJECTED leaves the count at 0; ORIGINATOR_CANCEL costs
-// nothing at all.
+// Ending a leg says why, and the three whys are not interchangeable
+// (Party.HangupCause).
 func TestALegSaysWhyItIsEnding(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -372,11 +359,9 @@ func TestALegSaysWhyItIsEnding(t *testing.T) {
 	}
 }
 
-// An auto-answer phone picks up in front of nobody, so answering is not the
-// test for whether a conversation is up — being bridged is, which is what
-// TALKING means. A click-to-dial leg answers itself the moment it is
-// originated; the agent hanging up before the far end picks up is cancelling
-// their own call, not ending a conversation.
+// A click-to-dial leg answers itself the moment it is originated; the agent
+// hanging up before the far end picks up is cancelling their own call, not
+// ending a conversation.
 func TestALegThatAnsweredItselfHasNotStartedAConversation(t *testing.T) {
 	t.Parallel()
 	p := &Party{Role: RoleOriginator, State: PartyDialing, AnsweredAt: testTime}

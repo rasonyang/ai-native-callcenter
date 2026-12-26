@@ -33,10 +33,6 @@ import (
 // this file exists for — two producers that could each have found their own
 // transcript actor and numbered from 1, colliding on nothing and erroring
 // nowhere.
-//
-// That last failure was proven absent by two calls placed by hand. This makes
-// it a test, because the next silent break will not have somebody standing
-// next to a phone.
 
 // fakeASR is a DashScope-speaking server. Each connection answers with one
 // final whose text is fixed per connection, so the two speakers are

@@ -303,17 +303,16 @@ type Config struct {
 	NoInput time.Duration
 
 	// IsGreetingGated holds the request for the opening turn until the
-	// caller's media path is up. False is the original behaviour: the greeting
-	// is asked for the moment the model session is ready. GreetingMediaWait is
-	// the grace once gated: zero waits for the first inbound RTP however long
-	// (the UAS's first-media timeout still ends a call whose media never
-	// starts), positive opens the gate at the first inbound RTP or after this
-	// long, whichever is first.
+	// caller's media path is up. False asks for the greeting the moment the
+	// model session is ready. GreetingMediaWait is the grace once gated: zero
+	// waits for the first inbound RTP however long (the UAS's first-media
+	// timeout still ends a call whose media never starts), positive opens the
+	// gate at the first inbound RTP or after this long, whichever is first.
 	IsGreetingGated   bool
 	GreetingMediaWait time.Duration
 
-	// IsCallerFirst makes the call listen before it opens (#594): the request
-	// for the opening turn waits until the callee's greeting has ended, a
+	// IsCallerFirst makes the call listen before it opens (#594): the opening
+	// is held on its way to the caller until the callee's greeting has ended, a
 	// fixed wait has passed or the hard cap is reached, and the uplink only
 	// listens meanwhile (nothing is sent to the model). The orchestrator sets
 	// it for a call this platform placed to a customer whose flow asks for it
@@ -467,9 +466,7 @@ type Session struct {
 	// mu guards everything to do with playback. Two goroutines reach it: the
 	// model pump queues speech, and the digit pump cuts it off mid-sentence.
 	mu sync.Mutex
-	// framesQueued counts frames handed to the leg for the current turn. It is
-	// how much the caller has heard, which is the one thing a provider cannot
-	// work out for itself.
+	// framesQueued counts frames handed to the leg for the current turn.
 	framesQueued int
 	// audioTurns counts the turns that finished generating with audio queued
 	// for the caller. A turn that only carried a tool call has none.
@@ -612,7 +609,7 @@ type Session struct {
 	// said anything?" — speech changes that. Sharing one counter was a live
 	// bug: the caller murmuring over the tail of a goodbye cancelled the
 	// drain watch, PLAYBACK_DONE never fired, and every call ended on the
-	// grace cap, five silent seconds late.
+	// grace cap.
 	drainGeneration uint64
 	idleGeneration  uint64
 	// turnSeq numbers model turns, so events can say which turn they belong to.
@@ -632,8 +629,9 @@ type Session struct {
 	// The fate of a turn's words (unheard_turn.go, #754). A turn is heard
 	// once an audible frame of it was played (beginTurn resets
 	// it; a flush does not). endedTurn is the latest turn whose response has
-	// ended, unheardTurn the turn cancelled with no audio queued, and
-	// pendingFinals the final BOT_SAIDs held until the turn's fate is known.
+	// ended, unheardTurn the turn cancelled or abandoned with no audible frame
+	// played, and pendingFinals the final BOT_SAIDs held until the turn's fate
+	// is known.
 	// prevTurn and prevTurnHadAudio are the turn before the one in progress,
 	// for a cancellation reported after the next turn began.
 	// isTurnPlayed says an audible frame of the turn has been sent toward the
@@ -733,11 +731,10 @@ type Session struct {
 	// settled (hush): nothing passes between the caller and the model.
 	isHushed atomic.Bool
 
-	// isListening is set from Start until the model has been started on a
-	// call that listens first (Config.IsCallerFirst): the uplink pump judges
-	// each slot for the listener and sends nothing, fills included, because no
-	// caller audio may reach the provider ahead of its opening request. The
-	// slots still pass on the clock, so sending resumes on a slot boundary
+	// isListening is set from Start until the grace after the wait has ended
+	// (listenToSlot) on a call that listens first (Config.IsCallerFirst): the
+	// uplink pump judges each slot for the listener and sends nothing, fills
+	// included. The slots still pass on the clock, so sending resumes on a slot boundary
 	// with no catch-up. listener is the pump's alone.
 	isListening atomic.Bool
 	listener    *greetingListener
@@ -1041,10 +1038,7 @@ func (s *Session) Close(ctx context.Context) {
 // hush stops the conversation, or lets it go on again, while a transfer the
 // switch has not confirmed is settled (handover.go). Hushed, the caller's
 // audio does not reach the model and nothing the model says reaches the
-// caller: the caller has been told they are being put through, and the bot
-// must not talk to them meanwhile, nor hear something to answer. The leg and
-// the model's session both stay up, because the switch may not have run the
-// transfer, and then the conversation goes on.
+// caller. The leg and the model's session both stay up.
 func (s *Session) hush(isHushed bool) { s.isHushed.Store(isHushed) }
 
 // isClosed reports whether Close has been called.
@@ -1118,9 +1112,9 @@ func (s *Session) SendCue(text string) error {
 	return s.sendCue(text)
 }
 
-// errEndingInSilence refuses a request for a turn on a call that is ending in
-// a terminal phase with no line of its own (sealAfter, #739): nothing more is
-// said on it, so nothing is asked of the model.
+// errEndingInSilence refuses a request for a turn on a call that is sealed
+// (sealAfter, #739; sealAfterClosingLine, #743, which lets the closing line
+// itself through): nothing more is said on it, so nothing is asked of the model.
 var errEndingInSilence = errors.New("aicall: the call is ending in a phase that says nothing; no turn is asked for")
 
 // sendCue is SendCue without the unanswered-turn rule, for a cue that is the
@@ -1182,8 +1176,7 @@ func (s *Session) Reinstruct(text string) error {
 // two turns later.
 //
 // The opening line of a call is not sent through here. It travels in the
-// session configuration, because the first turn is asked for while the session
-// is being started and there is no mid-call moment to catch.
+// session configuration.
 //
 // isClosing says the line ends the call (provider.VoiceSession.SpeakText).
 //
@@ -1229,8 +1222,7 @@ func (s *Session) speak(text string, isClosing bool) error {
 // (isRetry). A new start (!isRetry) records the owed node, text and sequence
 // ahead of SpeakText so a turn starting synchronously binds them in beginTurn
 // without altering phaseLineTurn or an in-flight turn's identity; on send
-// failure isPhaseLineOwed is cleared to false as on main, and no start is
-// counted.
+// failure isPhaseLineOwed is cleared to false, and no start is counted.
 func (s *Session) speakPhaseLine(node, text string, isRetry bool) error {
 	s.mu.Lock()
 	isRefused := s.isSealed || s.isLineSealed
@@ -1539,8 +1531,7 @@ func (s *Session) playChunkLocked(audio []byte, line botOutputLineRef) {
 	s.framer.push(s.playBuffer, s.queueFrame)
 }
 
-// queueFrame hands one frame to the leg and counts it as heard. The caller
-// holds mu.
+// queueFrame hands one frame to the leg and counts it. The caller holds mu.
 //
 // A frame the leg refuses means the model is producing faster than real time
 // by more than the queue can hold — several seconds of audio. That is a
@@ -1762,7 +1753,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 				args = s.withEchoVerdict(args)
 			}
 			s.log.Info("the provider took the floor back", args...)
-			// A provider with turn detection of its own (qwen, grok, doubao)
+			// A provider with turn detection of its own
 			// cancels the turn the moment it hears the caller, before it says
 			// so: the speech_started that follows finds the queue already
 			// flushed here, and bargeIn has nothing left to take. This was the
@@ -2008,17 +1999,12 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 	// out of it either way — otherwise the next turn is built on the model
 	// believing it said something nobody received.
 	//
-	// This used to be gated on generation still being in progress, to avoid
-	// cancelling a response that had already ended. That protection now lives
-	// where the truth is (Realtime.Interrupt knows whether a response is
-	// open), because the two are not the same question: speech over the tail
-	// of a finished turn still needs the history trimmed.
+	// Not gated on generation still being in progress: a response that has
+	// already ended is not cancelled (Realtime.Interrupt knows whether one is
+	// open), and speech over the tail of a finished turn still needs the
+	// history trimmed.
 	s.tellTheModelWhatWasHeard(reason, playedMs)
-	// Said out loud here and nowhere else. The line above this one used to be
-	// the only place an interruption was mentioned, and it was the *ignored*
-	// case — a Debug line for speech that turned out to be echo — so the
-	// interruptions that happened left no trace at all and the ones that did
-	// not left one.
+
 	args := []any{"reason", string(reason), "playedMs", playedMs, "wasGenerating", isGenerating}
 	if reason == provider.InterruptReasonSpeech {
 		// Measurement only: whether what the detector heard is the bot's own
@@ -2180,7 +2166,7 @@ func (s *Session) unseal() {
 	s.mu.Unlock()
 }
 
-// isSealedNow reports whether sealAfter is in force.
+// isSealedNow reports whether sealAfter or sealAfterClosingLine is in force.
 func (s *Session) isSealedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2188,14 +2174,15 @@ func (s *Session) isSealedNow() bool {
 }
 
 // sealAfterClosingLine makes the closing line the call asks for next the last
-// thing the caller hears (#743): the ending of a call whose callee is a call
-// assistant, through a closing target that has an announce. Every turn that
-// starts after turn, the one the ending was decided in, other than the turn
-// that says the line, is muted as sealAfter mutes one, and nothing but the
-// line (Speak with isClosing) asks the model for a turn: no caller turn, cue or
-// aside. The line is told from the rest by the provider's word that a turn
-// says a spoken line (beginTurn), never by its place in the order, so a turn
-// the provider makes by itself ahead of it is muted and the line is not.
+// thing the caller hears: the ending of a call whose callee is a call
+// assistant (#743) or that loops on acknowledgement cuts (#635), through a
+// closing target that has an announce. Every turn that starts after turn, the
+// one the ending was decided in, other than the turn that says the line, is
+// muted as sealAfter mutes one, and nothing but the line (Speak with isClosing)
+// asks the model for a turn: no caller turn, cue or aside. The line is told
+// from the rest by the provider's word that a turn says a spoken line
+// (beginTurn), never by its place in the order, so a turn the provider makes by
+// itself ahead of it is muted and the line is not.
 //
 // A turn that has already begun after turn is muted as sealAfter mutes it. It
 // is not the line: the line has not been asked for yet.
@@ -2257,7 +2244,7 @@ func (s *Session) isPlayedOut() bool {
 // whenPlayedOut runs f, on a goroutine of its own, once isPlayedOut has held
 // for one more frame interval (the last frame is on the wire, not merely off
 // the queue, as awaitDrained waits). It never runs f once the session has
-// closed. The turn's end and its playback are told apart (02 §4): a turn
+// closed. The turn's end and its playback are told apart (02 §6): a turn
 // still being generated when this is asked for finishes, and is heard, first.
 func (s *Session) whenPlayedOut(f func()) {
 	go func() {
@@ -2747,28 +2734,20 @@ func (s *Session) currentTurn() int {
 // endResponse closes out the turn whose response the provider has finished, in
 // the one order drive depends on: generation ends (finishTurn), the turn's
 // TURN_DONE goes on the events channel, and only then is its marker handed to
-// the playback watcher. Nothing else hands the watcher a marker, so a turn's
-// PLAYBACK_DONE is never published before its TURN_DONE, however long this
-// goroutine is held up in between (#627). Every consumer of PLAYBACK_DONE in
-// drive (the turns-without-a-tool wall, an armed ending, the claim re-ask, the
-// unhung-farewell grace) judges the playback with the facts TURN_DONE recorded.
-// Both events are built from the one marker, so they name the same turn.
+// the playback watcher, so a turn's PLAYBACK_DONE is never published before its
+// TURN_DONE, however long this goroutine is held up in between (#627). Every
+// consumer of PLAYBACK_DONE in drive judges the playback with the facts
+// TURN_DONE recorded. Both events are built from the one marker, so they name
+// the same turn.
 //
 // A call that listens first holds its ResponseDone with the rest of the opening
 // and replays it through here at the release (pumpModelEvents). An interrupted
 // turn's TURN_DONE hands over no marker: its flush retires any that is still
 // draining (stopPlaybackLocked), so no PLAYBACK_DONE follows it.
 //
-// The tool-talk gate gives the turn its verdict first (tool_talk.go): what it
-// held plays before the turn's end, or, for a turn that was only tool talk, is
-// dropped. A dropped turn is one the caller heard none of. Its finals are
-// emitted muted, its turn timer is put back as for an abandoned response that
-// queued nothing (none of it reached queueFrame), and its TURN_DONE is an
-// interrupted one with no audio (and IsDropped), so drive takes it for a turn
-// cut before anything was heard, but asks again for a closing line that was
-// owed in it. Its marker publishes no PLAYBACK_DONE and still arms the
-// dead-air watch once an earlier turn's tail has drained (watchPlayback), so
-// the call is never left without one; a dropped opening is said again.
+// The tool-talk gate gives the turn its verdict first: what it held plays
+// before the turn's end, or is dropped, with all that means for a dropped turn
+// (tool_talk.go).
 func (s *Session) endResponse(isAbandoned bool) {
 	talk := s.settleToolTalk(true, isAbandoned)
 	s.emitDueBotFinals()
@@ -3227,8 +3206,7 @@ func (s *Session) watchLeg() {
 // does nothing: the call is over, and an error that follows is the close's own
 // (a send to a model that Close just shut, #500), not a failure. This is
 // deterministic because Close closes done before it closes the model, so a
-// send that fails because of the close always finds done closed here. An error
-// on a session that is still open reaches the log, FAILED and Close as before.
+// send that fails because of the close always finds done closed here.
 func (s *Session) fail(reason string, err error) {
 	if s.isClosed() {
 		s.log.Debug("ai call failure ignored, the call was already closed",

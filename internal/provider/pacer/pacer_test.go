@@ -300,8 +300,7 @@ func TestNothingQueuedBeforeTheQuietSurvivesIt(t *testing.T) {
 	u.counted(1, 0)
 }
 
-// A client with nothing to say about silence is never asked about it. On the
-// protocol this repository had first, an uplink that goes quiet is simply quiet.
+// A client with nothing to say about silence is never asked about it.
 func TestAClientThatNamesNoQuietIsNeverToldOfOne(t *testing.T) {
 	t.Parallel()
 	u := newUplink(t, Config{Depth: 3, MaxPerTick: 1})

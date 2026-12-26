@@ -4,11 +4,11 @@
 //
 // It is a listener of its own rather than a route under /api/v1, for four
 // reasons that are all about what the API surface is for: every API route sits
-// behind a session cookie and a CSRF header, which FreeSWITCH cannot present;
-// request routes carry a 30-second timeout, which a media stream must not; the
-// project already separates an unauthenticated operational listener by address;
-// and a path carrying fifty binary frames a second per call has no business
-// behind the audit trail and tracing that wrap the API.
+// behind the API's authentication, which FreeSWITCH cannot present; request
+// routes carry a 30-second timeout, which a media stream must not; the project
+// already separates an unauthenticated operational listener by address; and a
+// path carrying fifty binary frames a second per call has no business behind
+// the audit trail and tracing that wrap the API.
 //
 // The stream is stereo by construction: left is the agent's microphone, right
 // is the customer. That is measured, not assumed — a two-tone loopback and then
@@ -420,10 +420,8 @@ func (s *Server) serve(conn *websocket.Conn, claim Claim, token string) {
 
 	if sess.run() && s.onStreamEnded != nil {
 		// The module closed the stream itself, which it does when the channel
-		// goes away. Telling the tap now is what keeps the teardown quiet: the
-		// Detach that follows a hangup would otherwise issue a stop against a
-		// channel FreeSWITCH has already destroyed, and mod_audio_stream logs
-		// that at ERR — once per tapped call, which buries a real one.
+		// goes away. Telling the tap now keeps the Detach that follows a hangup
+		// from stopping a stream that is over (Tap.streamEnded).
 		//
 		// It names the stream's token, not just its channel: the channel may
 		// already carry the next attachment, and only the token says which

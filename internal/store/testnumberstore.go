@@ -25,8 +25,8 @@ const MaxTestNumbers = 100
 const MaxTestNumberNote = 200
 
 // testNumberLockKey serialises the adds to the list. It shares the advisory
-// lock keyspace with advisoryLockKey and extensionPoolLockKey and must differ
-// from both.
+// lock keyspace with advisoryLockKey, extensionPoolLockKey and startupLockKey
+// and must differ from all of them.
 const testNumberLockKey int64 = 0x414943430003 // "AICC" + 3
 
 // TestNumberStore is the list of test numbers: numbers neither the

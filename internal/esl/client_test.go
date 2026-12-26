@@ -208,12 +208,8 @@ func TestAPIAndBgAPI(t *testing.T) {
 	}
 }
 
-// A command is one line ended by a blank one. A value with a line break in it
-// would end the command early, and a blank line inside it would have the
-// switch run the rest as a command of its own and answer twice, so every
-// later reply would be matched to the wrong command. Such a command is refused
-// before a byte of it is written, and the link goes on as if it had never
-// been asked.
+// A command with a line break in it is refused before a byte of it is written
+// (ErrUnframable), and the link goes on as if it had never been asked.
 func TestACommandWithALineBreakIsNeverWritten(t *testing.T) {
 	t.Parallel()
 	f := newFakeSwitch(t, "ClueCon")

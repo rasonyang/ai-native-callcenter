@@ -34,7 +34,7 @@ type urlParts struct {
 	// path is the path template with any literal query and fragment removed.
 	path string
 	// rawQuery is a literal query written in the path with no reference in
-	// it. It is sent exactly as written, as it always was.
+	// it. It is sent exactly as written.
 	rawQuery string
 	// isQueryForced keeps a path that ends in a bare "?" sending it.
 	isQueryForced bool
@@ -94,9 +94,9 @@ func (h *HTTPCall) urlParts() (urlParts, []string) {
 }
 
 // escapeLiteralPath is the wire form of a literal stretch of a path, as the
-// URL parser has always produced it: a valid escape is kept, a space or a
-// non-ASCII character is escaped. It fails only on what the parser refuses,
-// such as a malformed % escape, which never reached a backend.
+// URL parser produces it: a valid escape is kept, a space or a non-ASCII
+// character is escaped. It fails only on what the parser refuses, such as a
+// malformed % escape, which never reached a backend.
 func escapeLiteralPath(literal string) (string, error) {
 	if literal == "" {
 		return "", nil

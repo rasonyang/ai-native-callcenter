@@ -43,10 +43,7 @@ import (
 // point of this file is to be able to hand the composition fakes and see what
 // it did to them. A connection that is only made in run() is a connection
 // nothing can observe: it compiles whether or not it is there, no test names
-// it, and CI is green with it deleted. That is how a media tap came to be
-// attached with nothing retiring it, how staffing came to be reconciled on
-// registration but not on reconnect, and how the transcript panel came to be
-// told a state nothing published.
+// it, and CI is green with it deleted.
 type switchWiring interface {
 	AttachTaps(telephony.Tapper)
 	AttachCDR(*telephony.CDRAssembler)
@@ -61,9 +58,6 @@ type presenceWiring interface {
 	AttachWrapUps(agents.WrapUpLedger)
 	AttachDrafter(agents.WrapUpDrafter)
 	SyncSwitch(ctx context.Context)
-	// ReleaseAgentsWithoutPhones signs off every READY agent whose phone the
-	// switch does not have registered. It is separate from SyncSwitch because
-	// it is only truthful when the registrations were actually read.
 	ReleaseAgentsWithoutPhones(ctx context.Context)
 	ObserveDevice(ctx context.Context, extensionNumber string, signal agents.DeviceSignal)
 	// NoteDevice records a phone without mirroring it, for the pass that has
@@ -92,12 +86,11 @@ type connectHook interface {
 	OnLost(fn func())
 }
 
-// composition is every connection between the parts, in one place that can be
+// composition is the connections between the parts, in one place that can be
 // driven without a database, a switch or a listening socket.
 //
 // It holds no construction: run() builds the parts, this joins them. Taps is
-// nil when transcription is disabled, which is the one connection that is
-// conditional.
+// nil when transcription is disabled.
 type composition struct {
 	Registry    *telephony.Registry
 	Coordinator switchWiring
@@ -108,14 +101,13 @@ type composition struct {
 	Queues      telephony.QueueCatalog
 	WrapUps     agents.WrapUpLedger
 	// Drafter writes the AI draft of a wrap-up. Nil when the text model is not
-	// configured or live transcription is off, which is the second conditional
-	// connection the composition has: after-call work is then what it was.
+	// configured or live transcription is off.
 	Drafter     agents.WrapUpDrafter
 	Transcripts transcriptRegistry
 	Audiences   telephony.Audiences
 	Taps        telephony.Tapper
 	// Lines gives back the outbound line a placed call held when the call ends.
-	// Nil is allowed: the AI path may be off.
+	// Nil is allowed.
 	Lines         lineReleaser
 	Registrations func() ([]telephony.Registration, error)
 	Events        systemPublisher
@@ -151,10 +143,7 @@ type systemPublisher interface {
 //
 // Broadcast, not scoped: an agent whose switch has gone cannot take a call,
 // place one, or be told why their buttons have stopped working, and that is
-// not a fact about any one call or queue. The type has been in the contract
-// with nothing producing it, so a panel could only ever guess — and the hook
-// to hang it on was written and never called, like several others found this
-// week.
+// not a fact about any one call or queue.
 func (c composition) announceLink(ctx context.Context, isUp bool) {
 	if c.Events == nil {
 		return
@@ -165,19 +154,11 @@ func (c composition) announceLink(ctx context.Context, isUp bool) {
 	}, events.Scope{IsBroadcast: true})
 }
 
-// connect makes every connection. Order is load-bearing in one place and
-// stated there.
+// connect makes every connection. Where order is load-bearing, it is stated
+// there.
 func (c composition) connect() {
-	// An agent becoming addressable is the first moment a tier for them can
-	// succeed, so registration reconciles their staffing. Without this, an
-	// agent staffed while signed out stays unroutable until the next reconnect
-	// — Available, in a queue, offered nothing.
 	c.Agents.AttachStaffing(c.Catalog)
 
-	// After-call work opens a record the moment it begins, so a finished call
-	// always has one. Without this the ledger only ever hears about the calls
-	// somebody remembered to write up, and "nobody filed this" and "nobody
-	// finished typing" are the same absence.
 	c.Agents.AttachWrapUps(c.WrapUps)
 	if c.Drafter != nil {
 		c.Agents.AttachDrafter(c.Drafter)
@@ -196,13 +177,8 @@ func (c composition) connect() {
 		c.Link.OnConnect(c.InstanceID.onConnect)
 	}
 
-	// The switch forgets its agents when it restarts, and we are the source of
-	// truth, so every reconnect rebuilds its view.
 	c.Link.OnConnect(c.onSwitchConnected)
 
-	// And the screens are told either way. Losing the switch is the one
-	// failure an agent can neither see nor work around, and until now the
-	// only sign of it was that nothing happened any more.
 	c.Link.OnConnect(func(ctx context.Context) { c.announceLink(ctx, true) })
 	c.Link.OnLost(func() { c.announceLink(context.Background(), false) })
 
@@ -226,8 +202,7 @@ func (c composition) connect() {
 	}
 
 	// Who may see a call's live transcript is decided from who is on the call,
-	// which only this side knows. Without it every transcript event falls
-	// through the hub's scope check as an unscoped system notice.
+	// which only this side knows.
 	c.Coordinator.AttachAudiences(c.Audiences)
 
 	// The switch names a queue; every screen names an id, a display name and
@@ -241,8 +216,7 @@ func (c composition) connect() {
 		c.Registry.MaxCallSpan = c.CallCaps.longest()
 	}
 	// After AttachCDR, because that is what sets OnCallFinished: this composes
-	// on top of the assembler rather than replacing it, and a CDR is not
-	// something to lose in order to free a goroutine.
+	// on top of the assembler rather than replacing it.
 	c.Registry.OnCallFinished = retireTranscriptWithCall(c.Registry.OnCallFinished, c.Transcripts)
 
 	// A line on a DID is held until the call's last leg is gone, on whichever
@@ -262,8 +236,6 @@ func (c composition) connect() {
 		// transcription off has no tap and therefore wants no actor — which is
 		// why this is inside the same branch rather than beside it.
 		c.Coordinator.AttachTranscripts(transcriptStarter{reg: c.Transcripts})
-		// Switch events start and stop the tap in the ordinary case; the
-		// call's own retirement is what makes it converge in every other one.
 		c.Registry.OnCallRetired = detachTapsWithCall(c.Registry.OnCallRetired, c.Taps)
 	}
 }
@@ -278,10 +250,10 @@ func (c composition) connect() {
 // either — the queue has nobody to offer to and the caller abandons — and
 // presence and staffing are both ours, so both are rebuilt here.
 //
-// Who is waiting is the third such fact and the one that was missing. A queue
-// join is announced once; a caller who joined while this process was down was
-// announced to nobody, and no later event says it again. The switch has been
-// holding them the whole time.
+// Who is waiting is the third such fact. A queue join is announced once; a
+// caller who joined while this process was down was announced to nobody, and
+// no later event says it again. The switch has been holding them the whole
+// time.
 func (c composition) onSwitchConnected(ctx context.Context) {
 	// The phones first, and quietly. A phone nobody has heard of yet, or that
 	// registered while the link was down, reads as unreachable, and an agent
@@ -464,11 +436,11 @@ func detachTapsWithCall(prior func(uuid.UUID), taps callTapper) func(uuid.UUID) 
 //
 // A keyed struct literal may omit any field and still compile, so dropping one
 // line disables a dependency silently — httpapi.Deps.Transcripts is how the
-// snapshot learns what state transcription is in, and it is one line in a
-// twelve-line literal. Parameters cannot be omitted: leaving one out is a
-// compile error, which is a stronger guarantee than any test. The reflection
-// tests beside these cover the other half, that every field of the result is
-// populated, so a field added to either config fails until it is plumbed.
+// snapshot learns what state transcription is in. Parameters cannot be
+// omitted: leaving one out is a compile error, which is a stronger guarantee
+// than any test. The reflection tests beside these cover the other half, that
+// every field of the result is populated, so a field added to either config
+// fails until it is plumbed.
 
 // apiDeps assembles what the HTTP server is given.
 func apiDeps(
@@ -649,12 +621,10 @@ func toolBackend(cfg config.Config) (*flow.Backend, error) {
 // botUAS is the AI leg's SIP listener, which starts from the deployment's
 // defaults and overrides only what configuration supplies.
 //
-// It used to be a literal that copied four fields out of voice.DefaultConfig()
-// by hand. A field added to that default reaches this process only if somebody
-// remembers to copy it too, and a field dropped from the copy silently becomes
-// the zero value — which for RTPDeadTimeout means the dead-media check is off
-// and for RTCPInterval means no reporting at all. Overriding a default cannot
-// fail that way.
+// In a literal copied from voice.DefaultConfig() by hand, a field left out
+// silently becomes the zero value — which for RTPDeadTimeout means the
+// dead-media check is off and for RTCPInterval means no reporting at all.
+// Overriding a default cannot fail that way.
 func botUAS(cfg config.Config, slots *voice.BotSlots) voice.Config {
 	uas := voice.DefaultConfig()
 	uas.SIPHost = cfg.BotSIPHost
@@ -719,13 +689,6 @@ func reportMissingProviderKey(log *slog.Logger, profile provider.Profile, getenv
 	return true
 }
 
-// botConfig assembles what the AI voice leg is given.
-//
-// Logger is deliberately not a parameter: the orchestrator fills it with its
-// own default, and passing it from here would mean this process could disagree
-// with every test that builds one. Sessions used to be left the same way, and
-// is not any more — see voiceProviders for why the choice of client belongs to
-// the composition root.
 // botSwitch is the switch as the bot uses it: the adapter, with the caller's
 // transfer taken through the coordinator, so the bot's handover and an agent's
 // transfer of the same leg share one guard and cannot race (#303).
@@ -738,6 +701,11 @@ func (b botSwitch) TransferToExtension(channelID, extension, dialplanContext str
 	return b.coordinator.TransferLeg(channelID, extension, dialplanContext)
 }
 
+// botConfig assembles what the AI voice leg is given.
+//
+// Logger is deliberately not a parameter: the orchestrator fills it with its
+// own default, and passing it from here would mean this process could disagree
+// with every test that builds one.
 func botConfig(
 	uas voice.Config,
 	catalogSvc aicall.Catalog,
@@ -793,8 +761,8 @@ func botConfig(
 		Timeline: timeline,
 		// record_lead on a campaign call writes the attempt's lead.
 		Leads: leads,
-		// Unset is false and zero, which is today's behaviour; the pair is
-		// the deployment's AICC_BOT_GREETING_MEDIA_WAIT.
+		// Unset is false and zero; the pair is the deployment's
+		// AICC_BOT_GREETING_MEDIA_WAIT.
 		IsGreetingGated:   isGreetingGated,
 		GreetingMediaWait: greetingMediaWait,
 		// Dead air before NO_INPUT: the deployment's AICC_BOT_NO_INPUT_TIMEOUT.
@@ -868,8 +836,7 @@ type callbackPublisher interface {
 // A callback is one of the few things that is genuinely everybody's — it
 // appears on every screen that can act on one — and under a default-deny hub
 // that has to be said rather than left to an empty scope. It is a named
-// function so the saying of it is something a test can observe; as a closure
-// in run() it was neither reachable nor asserted.
+// function so the saying of it is something a test can observe.
 func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Callback) {
 	return func(callback store.Callback) {
 		pub.Publish(ctx, events.Event{
@@ -922,10 +889,9 @@ func campaignUpdatedPayload(s campaign.Snapshot) map[string]any {
 // Nil is the whole of "off": the text model is not configured, its key is
 // missing, the feature is switched off, or live transcription is disabled (the
 // agent's part of a call is only transcribed by the live tap, so there would
-// be nothing to read). The caller then attaches nothing and after-call work is
-// exactly what it was. A configured model with a missing key is logged, because
-// a deployment that meant to turn the feature on should not find out from the
-// absence of drafts.
+// be nothing to read). The caller then attaches nothing. A configured model
+// with a missing key is logged, because a deployment that meant to turn the
+// feature on should not find out from the absence of drafts.
 func wrapUpDrafter(cfg config.Config, st wrapupdraft.Store, pub wrapupdraft.Publisher,
 	getenv func(string) string, log *slog.Logger) agents.WrapUpDrafter {
 	if !cfg.IsWrapUpDraftEnabled || cfg.TextLLMEndpoint == "" || cfg.TextLLMModel == "" {

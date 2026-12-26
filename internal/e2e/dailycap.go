@@ -416,7 +416,6 @@ func (r *dailyCapRun) run(ctx context.Context, zone string, loc *time.Location) 
 	r.note("started campaign %s (zone %s, ring %d s, NO_ANSWER interval %d s, maxAttempts %d, cap %d) for %s, dialled as %s",
 		id, zone, camp.RingTimeoutSec, DailyCapRetryIntervalSec, camp.RetryPolicy.MaxAttempts, DailyCapMax, reg.Number(DailyCapCase), r.key)
 
-	// Wait for the cap to show.
 	deadline := time.Now().Add(dailyCapReachBound)
 	for {
 		var cur api.Campaign

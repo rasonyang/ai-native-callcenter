@@ -2,7 +2,7 @@
 
 // Package obs wires structured logging, tracing and metrics.
 //
-// Logs are slog JSON records; every record produced inside a traced context
+// Logs are slog records; every record produced inside a traced context
 // carries traceId/spanId so a log line can be joined to its span. Metrics are
 // exposed in Prometheus format on the separate metrics listener.
 package obs
@@ -46,7 +46,7 @@ type Providers struct {
 // Logs go to stderr, and additionally to a file in logDir when it is set. That
 // file is named by start time, so each run of the process leaves one
 // self-contained record that can be read and analysed after the fact —
-// including by tooling — without having captured stdout.
+// including by tooling — without having captured stderr.
 func Setup(ctx context.Context, serviceName, logLevel, otlpEndpoint, logDir string, dev bool) (*Providers, error) {
 	logWriter := io.Writer(os.Stderr)
 	if logDir != "" {

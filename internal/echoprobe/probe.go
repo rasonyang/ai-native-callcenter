@@ -61,8 +61,8 @@ type Monitor struct {
 	txCount   int
 	txDropped int64
 
-	// mu guards everything below. The uplink goroutine takes it once per
-	// slot, Judge and Summary take it briefly (Judge's computation runs on
+	// mu guards everything below. The uplink goroutine takes it every slot,
+	// Judge and Summary take it briefly (Judge's computation runs on
 	// copies, outside it).
 	mu     sync.Mutex
 	failed bool

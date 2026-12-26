@@ -1,7 +1,7 @@
 # FreeSWITCH
 
 Everything FreeSWITCH needs from this project is in this directory: a complete
-configuration tree, four Lua scripts that read the switch's configuration out
+configuration tree, the Lua scripts that read the switch's configuration out
 of PostgreSQL, and a Dockerfile that builds the switch itself. Adding an
 extension, a queue or a DID afterwards is a database change — FreeSWITCH is
 never edited again.
@@ -13,7 +13,7 @@ tree onto a FreeSWITCH you built yourself.
 
 | Path | Purpose |
 |---|---|
-| `conf/` | The complete FreeSWITCH configuration tree, 184 files. Its baseline is `git archive v1.11.5 conf/vanilla`; this project's changes are made in the files themselves |
+| `conf/` | The complete FreeSWITCH configuration tree. Its baseline is `git archive v1.11.5 conf/vanilla`; this project's changes are made in the files themselves |
 | `CONF-DEVIATIONS.md` | The file-by-file record of every difference from that baseline, and of what was left vanilla that could still surprise a deployment. Read it before changing anything under `conf/` |
 | `scripts/aicc_xml.lua` | Serves the `directory` section (SIP users) and `callcenter.conf` from the database |
 | `scripts/aicc_inbound.lua` | Inbound entry point: answers every external number with a bot, and schedules the switch's own end to the part of the call the bot serves (#637). Test: `lua freeswitch/tests/aicc_inbound_test.lua` |
@@ -28,12 +28,6 @@ tree onto a FreeSWITCH you built yourself.
 | `assert-audio-stream.sh` | Fails the build if the built `mod_audio_stream` does not declare SpeexDSP |
 | `build.sh` | Builds `rasonyang/freeswitch-aicc` by hand, tagged with the application's release tag. A release is published by `.github/workflows/release.yml`, not by this script |
 | `DOCKERHUB.md` | The image's own documentation: every environment variable, port and volume |
-
-Nothing is patched at runtime. It used to be: a third-party image was turned
-into this project's switch by an entrypoint hook that applied design 01 §7's
-diffs with `sed` at every boot, against whatever that image happened to unpack.
-Those diffs now live in the files. The entrypoint substitutes values, logs in to
-the databases it was given, and does nothing else.
 
 ## Prerequisites, either way
 
@@ -216,8 +210,9 @@ Editing the Lua scripts afterwards needs no reload at all — the handler reads
 the file per request. Only the initial binding needs the restart.
 
 Verify (on the image, each of these is
-`docker exec <container> fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x "…"`, because
-the event socket wants its password and the shell is inside the container):
+`docker exec <container> sh -c 'fs_cli -P 18021 -p "$FS_ESL_PASSWORD" -x "…"'`,
+because the event socket wants its password and the variable is set inside the
+container):
 
 ```sh
 fs_cli -x "callcenter_config queue list"                 # queues from the database
@@ -324,15 +319,9 @@ when it is a URL.
 ### Live transcription
 
 `mod_audio_stream` is in the image, so the human phase can be transcribed. The
-switch still refuses to start when `AICC_TRANSCRIPTION_ENABLED` is true and the
-module is not found, and that guard stays even though this image has it. The
-guarantee it makes is not "the image has the module" — that is a property of
-whatever built the image, and a future one can drop it without anybody noticing
-— but "a stack told to transcribe cannot start without it". The failure it
-prevents is the quiet one: the application healthy, the switch healthy, calls
-connecting, agents answering, and the transcript panel saying "Connecting…" for
-ever while nothing anywhere reports a fault. The guard is
-`freeswitch/docker-entrypoint.sh`.
+switch refuses to start when `AICC_TRANSCRIPTION_ENABLED` is true and the module
+is not found. The guard, and why it stays although this image has the module, is
+in `freeswitch/docker-entrypoint.sh`.
 
 If you build the module yourself, run `assert-audio-stream.sh` against the
 result.

@@ -49,8 +49,8 @@ type Account struct {
 	Role        string
 	Status      string
 	Locale      *string
-	// AgentID and the two fields below are absent for an account that does not
-	// take calls. An administrator is a user but not an agent.
+	// AgentID and the two fields below are absent for an account that never had
+	// a call-taking role. An administrator is a user but not an agent.
 	AgentID         *uuid.UUID
 	CallcenterName  string
 	ExtensionNumber string
@@ -246,8 +246,7 @@ func provisionAgentTx(ctx context.Context, qtx *queries.Queries, userID uuid.UUI
 		ID:             uuid.Must(uuid.NewV7()),
 		UserID:         userID,
 		CallcenterName: in.CallcenterName,
-		// Off for everyone now: the setting left the account form (W11.3) and
-		// the column stays for the deployments that had it on.
+		// Off: creating an account has no such setting.
 		IsAutoAnswer:       false,
 		DefaultExtensionID: &phone.ID,
 	})
@@ -274,7 +273,7 @@ type Changes struct {
 //
 // It never removes an ACD identity. An account demoted out of a call-taking
 // role keeps its agent row, because that row is what its state history and its
-// filed wrap-ups hang off — the foreign keys cascade, so deleting it is
+// filed wrap-ups hang off — the state history cascades with it, so deleting it is
 // destroying the record of what the person did, which is not what "change this
 // person's role" asks for.
 func (a *AccountStore) Update(ctx context.Context, userID uuid.UUID, in Changes) (Account, error) {

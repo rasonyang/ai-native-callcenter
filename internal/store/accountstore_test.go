@@ -115,9 +115,10 @@ func TestARejectedUsernameBurnsNoNumber(t *testing.T) {
 	}
 }
 
-// Demotion must not take the identity away with the role: agent_state_logs and
-// wrap_ups cascade off the agents row, so deleting it destroys the record of
-// what the person did. "Change this person's role" does not ask for that.
+// Demotion must not take the identity away with the role: agent_state_logs
+// cascades off the agents row and wrap_ups names it, so deleting it destroys
+// the record of what the person did. "Change this person's role" does not ask
+// for that.
 func TestDemotingAnAgentKeepsTheirIdentityAndTheirHistory(t *testing.T) {
 	acc := accountStore(t)
 	ctx := context.Background()

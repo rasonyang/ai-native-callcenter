@@ -26,8 +26,7 @@ import (
 )
 
 // LedgerStore persists what calls leave behind: the CDR, the transcript, the
-// artifacts. It is written once per call at retirement and read by everything
-// after the fact — the explorer, reports, the wallboard's history.
+// artifacts.
 type LedgerStore struct {
 	q *queries.Queries
 	// pool is here for the writes that are not a single statement: a CDR and
@@ -116,8 +115,9 @@ type CDR struct {
 	BotSec       int `json:"botSec"`
 	QueueWaitSec int `json:"queueWaitSec"`
 	TalkSec      int `json:"talkSec"`
-	// BillSec is what the carrier bills: the caller's own leg answering
-	// through to the end of the call, whoever did or did not take it.
+	// BillSec is what the carrier bills: the leg facing the carrier answering
+	// through to the end of the call, whoever did or did not take it. 0 between
+	// two extensions.
 	BillSec  int `json:"billSec"`
 	TotalSec int `json:"totalSec"`
 
@@ -239,8 +239,9 @@ const (
 )
 
 // What a bot can claim without a tool call behind it: the whole vocabulary of
-// cdrs.unbacked_claims, held to the contract's UnbackedClaim enum and the
-// column's CHECK by TestEveryUnbackedClaimIsOneTheContractNames.
+// cdrs.unbacked_claims, held to the contract's UnbackedClaim enum by
+// TestEveryUnbackedClaimIsOneTheContractNames and to the column's CHECK by
+// TestTheUnbackedClaimsColumnTakesTheWholeVocabulary.
 const (
 	// UnbackedClaimTransfer: transferring or connecting the caller.
 	UnbackedClaimTransfer = "TRANSFER"
@@ -260,14 +261,9 @@ var UnbackedClaims = []string{
 // InsertCDR writes the ledger row, or replaces one that saw less of the call.
 //
 // Retirement runs from more than one place, so a second write for the same
-// call has to be safe. It used to be safe by being a no-op — first writer
-// wins — and that discarded the truth in the one case where the two writers
-// disagreed: a bot leg killed by a restart wrote the call off as ended, and
-// the four minutes the caller then spent with an agent had nowhere to go. The
-// rule is now that a row ending later replaces one ending earlier, because a
-// later ending means more of the call is known. What the two rows say
-// goes before their endings: the row of a call handed on never stands against
-// the final one (#1042, ledger.sql).
+// call has to be safe. What the two rows say goes before their endings: the
+// row of a call handed on never stands against the final one (#1042,
+// ledger.sql).
 func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	userData, err := marshalOr(cdr.UserData, "{}")
 	if err != nil {
@@ -783,8 +779,7 @@ func pickWrapUp(candidates []WrapUp, forAgent, primaryAgent *uuid.UUID) *WrapUp 
 	return &candidates[0]
 }
 
-// HasCDR reports whether a call already finished into the ledger; outbound
-// idempotency reads it before ever redialing.
+// HasCDR reports whether a call already finished into the ledger.
 func (l *LedgerStore) HasCDR(ctx context.Context, callID uuid.UUID) (bool, error) {
 	_, err := l.q.GetCDR(ctx, callID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1139,7 +1134,7 @@ func (l *LedgerStore) ConfirmWrapUp(ctx context.Context, callID, agentID uuid.UU
 	return wrapUpFromRow(row), nil
 }
 
-// defaultDisposition is what a record is opened with: the configured default
+// defaultDisposition is what a record is opened with: DefaultDispositionCode
 // where the installation still has it, otherwise the first word on its own
 // list. A vocabulary somebody emptied leaves the code blank rather than
 // blocking the call from being recorded at all.
@@ -1948,9 +1943,9 @@ type AuditEntry struct {
 // action rather than being derived from it: by the time the row is written,
 // the request has finished and there is nothing left to ask.
 type AuditSubject struct {
-	// ActorID is the user account, and keeps its original meaning exactly —
-	// nil where no signed-in account made the request. Ruling 3: this column
-	// is not repurposed, because GET /audit-logs already returns it.
+	// ActorID is the user account, nil where no signed-in account made the
+	// request. This column is not repurposed, because GET /audit-logs already
+	// returns it.
 	ActorID *uuid.UUID
 
 	Kind    string
@@ -2027,8 +2022,7 @@ func stampOrNull(t time.Time) pgtype.Timestamptz {
 }
 
 // ExpiredRecordings lists recordings past their retention period, oldest
-// first. Already-swept rows are excluded, so a sweep that failed halfway
-// resumes rather than reconsidering what it has already deleted.
+// first.
 func (s *LedgerStore) ExpiredRecordings(ctx context.Context, retentionDays, limit int) (
 	[]recording.Expired, error) {
 	rows, err := s.q.ExpiredRecordings(ctx, queries.ExpiredRecordingsParams{

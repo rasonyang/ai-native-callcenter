@@ -5,12 +5,8 @@ import { useQueues } from '@/lib/catalog'
 import { formatDuration, useQueueReport } from '@/lib/ledger'
 
 /**
- * Per-queue performance for today.
- *
- * The reference wallboard shows live depth and longest current wait; the
- * platform publishes no queue-count events, so this reports what the ledger
- * knows — volume, abandonment, service level and waits — rather than a live
- * figure it cannot compute.
+ * Per-queue performance for today: what the ledger knows — volume,
+ * abandonment, service level and waits.
  */
 export function QueuePerformance() {
   const { t } = useTranslation()
@@ -59,10 +55,8 @@ export function QueuePerformance() {
             // looks, because the calls nobody took leave the denominator with
             // them. A queue where every call rings out approaches 100%.
             //
-            // The admin report divides the same count by total calls, so a
-            // supervisor and an administrator were reading one queue on one
-            // day and seeing 100% and 47% (C27). One definition, named in the
-            // header, so the number says which question it answers.
+            // The admin report divides the same count by total calls (C27).
+            // One definition, named in the header, so the number says which question it answers.
             const sla =
               row.totalCalls > 0
                 ? Math.round((row.answeredWithinSla / row.totalCalls) * 100)

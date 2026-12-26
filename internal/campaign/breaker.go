@@ -64,7 +64,7 @@ type DialErrorKinds struct {
 	NumberOnDNC error
 	BadNumber   error
 	// LineLimit: the DID's outbound line limit is reached (design 10 section
-	// 6.6); the placer cannot return it before that slice exists.
+	// 6.6).
 	LineLimit error
 	// Unconfirmed: the originate reached the switch and its reply did not come
 	// back, in time or before the link closed, so the call may still be placed

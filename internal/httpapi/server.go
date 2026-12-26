@@ -44,8 +44,6 @@ type AgentService interface {
 	// commands that have to name them the way mod_callcenter knows them.
 	CallcenterNameFor(ctx context.Context, agentID uuid.UUID) string
 	// BoundExtensionFor is the phone configuration binds to an agent identity.
-	// A supervisor is not signed in anywhere, so this is the only phone that
-	// is theirs to be reached at.
 	BoundExtensionFor(ctx context.Context, agentID uuid.UUID) (string, error)
 	// DeviceAtExtension and AgentAtExtension ask about a phone rather than
 	// about a person. Registration is a fact about the phone and outlives its
@@ -61,8 +59,6 @@ type AgentService interface {
 	EndWrapUp(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
 	WrapUpCall(ctx context.Context, agentID uuid.UUID) (callID uuid.UUID, ok bool, err error)
 
-	// EndWrapUp completes after-call work; WrapUpCall names the call it was
-	// for, which is what a filing is recorded against.
 	// Configuration, as administration edits it.
 	CreateAgent(ctx context.Context, cfg agents.AgentConfig) (agents.AgentConfig, error)
 	// MirrorAgent tells the switch about an agent provisioned around this
@@ -147,8 +143,7 @@ type Deps struct {
 	Agents   AgentService
 	AgentDir AgentDirectory
 	Calls    CallService
-	// Transcripts answers what state a call's transcription is in. Nil means
-	// the snapshot cannot say, which is honest rather than invented.
+	// Transcripts answers what state a call's transcription is in.
 	Transcripts TranscriptStates
 	Catalog     CatalogService
 	// Contacts is the customer record book; nil hides the contact endpoints.
@@ -173,7 +168,7 @@ type Deps struct {
 	Recordings RecordingStreamer
 	// Auditor records mutating requests; nil disables the trail.
 	Auditor Auditor
-	// Outbound places calls; nil hides the dial endpoints.
+	// Outbound places calls; nil hides the dial endpoint.
 	Outbound OutboundService
 	// Webhooks tells a customer's own system about finished calls; nil hides
 	// the subscription endpoints.
@@ -184,8 +179,7 @@ type Deps struct {
 	// mounted — the same shape every other optional dependency here has.
 	Keys KeyService
 	// SIPSessions mints an agent's phone credential. Nil leaves a deployment
-	// with no zero-config phone, which is how one that predates this feature
-	// keeps working.
+	// with no zero-config phone.
 	SIPSessions SIPSessionService
 	// SPA may be nil during development, when the Vite dev server serves the
 	// frontend instead.
@@ -300,10 +294,8 @@ func (s *Server) router() chi.Router {
 		// /api/v1 path with index.html and a 200 — which a client library
 		// cannot tell from success: it either dies parsing HTML as JSON,
 		// with an error that names nothing real, or believes the call
-		// worked. This repository has been bitten once already, by a
-		// contract operation that had no route (see routes_test.go).
-		// Claiming the handlers here means the propagation skips this
-		// subtree, and the SPA keeps every path outside it.
+		// worked. Claiming the handlers here means the propagation skips
+		// this subtree, and the SPA keeps every path outside it.
 		v1.NotFound(func(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, CodeNotFound,
 				"no such endpoint", map[string]any{"path": r.URL.Path})
@@ -330,9 +322,6 @@ func (s *Server) router() chi.Router {
 			// operation, and what it must carry, is the contract's answer and
 			// is applied by enforceContract inside the generated wrapper — so
 			// this routing table says only what exists, never who may use it.
-			// That is why there is one group here where there used to be a
-			// nest of role groups: a route's authorization is no longer a
-			// property of where it is mounted.
 			short.Group(func(private chi.Router) {
 				private.Use(s.authenticate)
 				private.Use(s.auditTrail)
@@ -374,11 +363,6 @@ func (s *Server) router() chi.Router {
 					private.Patch("/calls/{callId}/user-data", op.PatchUserData)
 					private.Get("/calls", op.ListCalls)
 					private.Post("/calls/{callId}/monitor", op.MonitorCall)
-					// Ending a call: a system that dials must be able to stop
-					// what it started, and the call it placed has no agent on
-					// it for an agent's rule to reach. The handler decides
-					// which leg goes, because an agent ends their own and
-					// everybody else ends the call.
 					private.Post("/calls/{callId}/hangup", op.HangupCall)
 				}
 
@@ -389,8 +373,6 @@ func (s *Server) router() chi.Router {
 					private.Post("/extensions", op.CreateExtension)
 					private.Put("/extensions/{extensionId}", op.UpdateExtension)
 					private.Delete("/extensions/{extensionId}", op.DeleteExtension)
-					// The one way to learn a phone's credential, and the one
-					// place that reading it is recorded.
 					private.Get("/extensions/{extensionId}/password", op.RevealExtensionPassword)
 
 					private.Get("/queues", op.ListQueues)
@@ -402,8 +384,6 @@ func (s *Server) router() chi.Router {
 					private.Put("/queues/{queueId}/agents", op.StaffQueue)
 					private.Delete("/queues/{queueId}/agents/{agentId}", op.UnstaffQueue)
 
-					// Who changed what: the trail names accounts and carries
-					// what their requests contained.
 					private.Get("/audit-logs", op.ListAuditLogs)
 
 					private.Post("/users", op.CreateUser)
@@ -430,8 +410,6 @@ func (s *Server) router() chi.Router {
 					private.Get("/dispositions", op.ListDispositions)
 					private.Get("/reports/me", op.GetMyDay)
 
-					// A recording is heard by whoever may hear the call. The
-					// handlers draw that line against the call's agent list.
 					private.Get("/calls/{callId}/recordings", op.ListCallRecordings)
 					private.Get("/recordings/{recordingId}/audio", op.GetRecordingAudio)
 
@@ -492,13 +470,6 @@ func (s *Server) router() chi.Router {
 					private.Post("/campaigns/{campaignId}/contacts", op.ImportCampaignContacts)
 				}
 
-				// Where finished calls are sent is configuration, the same kind
-				// of decision as defining a queue or a number — and it is
-				// reachable by a properly scoped key like every other
-				// configuration operation. The old rule shut the API key out of
-				// it entirely; that was a rule about credentials written where
-				// the contract could not state it, and it is now config:write
-				// like the rest.
 				if s.webhooks != nil {
 					private.Get("/webhook-subscriptions", op.ListWebhookSubscriptions)
 					private.Post("/webhook-subscriptions", op.CreateWebhookSubscription)
@@ -565,13 +536,13 @@ func (s *Server) router() chi.Router {
 
 // Readiness is what the ops listener's /readyz asks of the process.
 //
-// Only Ping decides the status code, with one exception. The switch link and
+// Only Ping decides the status code, with two exceptions. The switch link and
 // the schema version are reported beside it, one "name: value" line each, so
 // an installer or an operator can read why a deployment is unhealthy without
 // the probe that restarts containers acting on it: an app whose switch is down
 // still serves its API, and restarting it would not bring the switch back.
 //
-// The exception is SwitchUUID, the one switch fact that fails readiness. A
+// The exceptions are BotRTPRange (below) and SwitchUUID. A
 // switch that mints a UUID of any version but 7 is a configuration fault, not
 // an outage: every inbound DID call takes its call id from the switch, the
 // database refuses a call id that is not v7, and so every inbound CDR would be
@@ -664,7 +635,7 @@ const readyzTimeout = 3 * time.Second
 //
 // The /readyz body is plain text with stable lines, which `aicc doctor` reads:
 //
-//	ready                  (or the database error)
+//	ready                  (or what fails readiness)
 //	database: ok           (or the database error)
 //	switch: up|down
 //	migrations: <db>/<latest>  (or "unknown")

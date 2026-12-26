@@ -466,7 +466,7 @@ func (r *leadRig) cutOpeningWithWords(t *testing.T, heard int, words string) {
 	r.final("u1", words)
 }
 
-// 5. Words ("好吧。", judged WORDS: no cut refusal and, before #612, no replay)
+// 5. Words ("好吧。", judged WORDS: no cut refusal)
 // cut the opening before its final clause, as on production calls at 1.1 to
 // 3.4 s of play, and the reply calls the agreement: the callee has not heard
 // the offer, so it is refused and the opening is said again, the reply muted.
@@ -1152,7 +1152,7 @@ func TestOnOpenAIATwoPartOpeningIsHeardFromItsFinalClause(t *testing.T) {
 
 // An opening whose long last sentence has no separator is one clause there,
 // as it was one sentence (#598): words 3 s in, inside that sentence, are past
-// A as before, and B lets "好吧。" run.
+// A, and B lets "好吧。" run.
 func TestAnOpeningWithNoCommaInItsLastSentenceIsHeardAsBefore(t *testing.T) {
 	r := newLeadRig(t, leadRigOptions{opening: noCommaOpeningLine})
 	r.cutOpeningWithWords(t, openingHeardRows[3].heard, "好吧。")
@@ -1412,7 +1412,7 @@ func TestOverAnEndingUnderwayAMachinesMarkDoesNotRefuse(t *testing.T) {
 }
 
 // A person on a call placed to them is not marked, though they name the line's
-// owner: the agreement runs and records its lead as before.
+// owner: the agreement runs and records its lead.
 func TestAPersonOnACallPlacedToThemIsNotMarked(t *testing.T) {
 	r := newLeadRig(t, leadRigOptions{})
 	r.callerSpoke("u1")
@@ -1581,8 +1581,7 @@ func (r *leadRig) assertReplays(t *testing.T, n int) {
 // heard in full, the callee confirms the line, and the agreement follows. The
 // callee has not heard the offer: refused under the offer rule, the opening
 // said again, no lead. A record_lead HIGH in the same response shares the
-// verdict and asks for no second replay. Before the rule this ran under B
-// (verdict WORDS) and wrote HIGH.
+// verdict and asks for no second replay.
 func TestALineConfirmationAfterTheOpeningWasCutRecordsNoLead(t *testing.T) {
 	r := newOfferRig(t, true)
 	r.cutOpeningWithWords(t, offerCutFrames, "你说什么？")
@@ -1604,7 +1603,7 @@ func TestALineConfirmationAfterTheOpeningWasCutRecordsNoLead(t *testing.T) {
 	}
 }
 
-// 6. The same call on the same flow without isOfferInOpening: as before, B
+// 6. The same call on the same flow without isOfferInOpening: B
 // judges the confirmation as words and the agreement runs; the line says the
 // opening was not heard.
 func TestWithoutTheFieldALineConfirmationAfterACutOpeningRunsAsBefore(t *testing.T) {
@@ -2141,7 +2140,7 @@ func TestAGuardedCallOverTheReplayOfAnUnplayedOpeningCutsNothing(t *testing.T) {
 }
 
 // Control: over the replay that follows a cut the budget is spent, and nothing
-// was asked for before #1024 either.
+// is asked for.
 func TestAGuardedCallOverTheReplayAfterACutAsksForNothing(t *testing.T) {
 	answersOverTheTelling(t, func(t *testing.T, r *guardedOpeningRig) {
 		r.tells(t, 1, false, r.opening)

@@ -95,11 +95,8 @@ function KeysPage() {
           {rows.map((key) => {
             const revoked = key.status === 'REVOKED'
             return (
-            // A revoked key is a fact about the whole row, not about one cell.
-            // Before this the only signals were a small pill and a missing
-            // icon, so a dead credential and a live one read identically at a
-            // glance — which is the wrong way round: the list is scanned to
-            // find what is still working.
+            // A revoked key is a fact about the whole row, not about one cell:
+            // the list is scanned to find what is still working.
             //
             // Receding rather than shouting. It is not an error and not a
             // deletion: no red, no strikethrough, no tinted background (all
@@ -244,7 +241,7 @@ function KeysPage() {
  * not know and refuses the ones it does.
  *
  * The grouping is derived the same way, from the names themselves: a scope is
- * `resource:action[:range]` (docs/auth/TASKS.md §4 N1), so its first segment is
+ * `resource:action[:range]`, so its first segment is
  * the resource and no list of groups has to be maintained here either. A
  * resource nobody has written a label for still gets a group, headed by its own
  * name — a new capability must never be one that quietly fails to appear.
@@ -252,7 +249,7 @@ function KeysPage() {
  * There is no select-all across groups, and that is deliberate. A key holding
  * every scope can issue further keys (keys:manage) and reset passwords
  * (users:write): it is the master credential this whole model exists to
- * replace, and putting it one click away would bring AICC_API_KEY back. Per
+ * replace. Per
  * group is a different question — "does this integration touch calls at all?" —
  * and that one is worth answering in one click.
  */
@@ -277,8 +274,7 @@ function ScopePicker({
   }, [])
 
   // Open where there is something to see. A form being edited starts showing
-  // what the key already holds; a new one starts closed, which is what turns
-  // twenty rows into ten.
+  // what the key already holds; a new one starts closed.
   const [open, setOpen] = useState<string[]>(() =>
     groups.filter((g) => g.scopes.some((s) => selected.includes(s))).map((g) => g.resource),
   )
@@ -404,7 +400,7 @@ function rank(resource: string): number {
  * A group's own checkbox, which is three-valued: none, some, all.
  *
  * "Some" has to look different from "none" or a collapsed group with two of
- * its six scopes ticked reads as untouched, and the reader opens it to find
+ * its scopes ticked reads as untouched, and the reader opens it to find
  * out — which is the scanning this grouping exists to save.
  */
 function GroupToggle({

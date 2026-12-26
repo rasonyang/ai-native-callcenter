@@ -1422,8 +1422,7 @@ function ToolTable({ spec, lang }: { spec: FlowSpec; lang: SpecLang }) {
 
 /**
  * The tool's arguments as the schema states them — name, type, whether the
- * model must supply it, what it means, which values it may take. Listing only
- * the names sent the reader back into the JSON for everything that mattered.
+ * model must supply it, what it means, which values it may take.
  */
 function Parameters({ tool }: { tool: FlowTool }) {
   const { t } = useTranslation()

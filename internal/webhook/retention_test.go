@@ -19,9 +19,6 @@ func (s *sweepRecorder) Sweep(_ context.Context, deliveredBefore, failedBefore t
 	return 0, nil
 }
 
-// Two windows, because the rows are read at different ages: a delivered one
-// within hours of a customer asking "did you send it", a failed one weeks later
-// by somebody reconciling a month and finding a gap.
 func TestTheTwoWindowsAreCutSeparately(t *testing.T) {
 	t.Parallel()
 	rec := &sweepRecorder{}

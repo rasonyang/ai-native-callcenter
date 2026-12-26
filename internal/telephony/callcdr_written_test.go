@@ -278,8 +278,7 @@ func (r *writtenRig) finishAs(t *testing.T, callID uuid.UUID, c writtenCall) {
 }
 
 // Whoever reads the ledger on CALL_CDR gets the call's final row: the event
-// waits for the write. It used to go out before the write had begun, so an open
-// screen kept the row of the hand-over, or none (#1063).
+// waits for the write (#1063).
 func TestTheCDREventIsSentOnceTheRowIsThereToBeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range writtenCalls() {

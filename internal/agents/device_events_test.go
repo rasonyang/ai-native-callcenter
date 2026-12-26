@@ -332,8 +332,6 @@ func TestDeduplicationLeavesTheSignedInAgentsRoutingAlone(t *testing.T) {
 	if _, err := f.svc.Ready(ctx, f.a); err != nil {
 		t.Fatal(err)
 	}
-	// The stream was told "unregistered" already, through a quiet table
-	// write and an earlier announcement; the agent is READY regardless.
 	f.svc.ObserveDevice(ctx, "1001", SignalUnregistered)
 	if st := presenceOf(t, f.svc, f.a); st.CurrentState() != StateNotReady || st.Reason != ReasonDeviceLost {
 		t.Fatalf("presence = %s/%s, want NOT_READY/DEVICE_LOST", st.CurrentState(), st.Reason)
@@ -443,8 +441,7 @@ func TestRestoreSignsOutAPresenceAtAnExtensionThatIsNotTheBoundOne(t *testing.T)
 	f := newPhones(t)
 	ctx := context.Background()
 	now := f.svc.now()
-	// a is signed in at a colleague's phone (the override that no longer
-	// exists); b is signed in at their own.
+	// a is signed in at a colleague's phone; b is signed in at their own.
 	f.store.presence[f.a] = Presence{State: StateReady, ExtensionNumber: "1002", EnteredAt: now}
 	f.store.presence[f.b] = Presence{State: StateReady, ExtensionNumber: "1002", EnteredAt: now}
 

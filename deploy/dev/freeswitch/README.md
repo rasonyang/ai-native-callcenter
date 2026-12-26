@@ -5,8 +5,7 @@ the container image. This directory holds what *this development laptop* adds
 on top of it: a route out to the simulated PSTN peer, and the gateway
 definition that names that peer.
 
-It is version controlled so it stops being rebuilt from memory — it has been
-reconstructed by hand at least twice — and it is kept out of `freeswitch/` so
+It is version controlled so it stops being rebuilt from memory, and it is kept out of `freeswitch/` so
 it is never shipped.
 
 ## Why it is not in `freeswitch/`
@@ -26,8 +25,8 @@ could only ever change half of it. The other half is a file on the host. This
 directory is that file, under version control, which is as close as the
 repository can get to owning it without pretending it owns the switch.
 
-What the product reads from the database — accounts, dialplan for aicc
-extensions, queues — is unaffected. This is the part that was never a database
+What the product reads from the database — accounts, number
+routes, queues — is unaffected. This is the part that was never a database
 question.
 
 ## What is in here
@@ -52,8 +51,7 @@ The dialplan file is an `<include>` fragment, not a `<context>`. It has to be.
 and that include point is where a deployment adds what only it has. Two files
 that both open `<context name="aicc">` do not merge: the first is used and the
 second is silently ignored, so its rules are visible to `xml_locate` and
-unreachable to a call. That cost an afternoon of `NO_ROUTE_DESTINATION` once
-already. Anything added here goes in as `<include><extension>…`.
+unreachable to a call. Anything added here goes in as `<include><extension>…`.
 
 ## Install
 
@@ -101,12 +99,7 @@ and the bot's audio turns choppy or silent (#451).
 threads keep the default (31) and can use any core. Calls that raise the
 priority pass through. Nothing in `freeswitch/` or in any image changes.
 
-It also replaces `sched_yield`. On macOS that call depresses the caller's
-priority for a scheduling quantum, where Linux only lets the thread's peers run
-first. FreeSWITCH yields after every byte it reads from an ESL socket, so with
-the efficiency cores busy every command waited behind the load once per byte,
-even with the priorities fixed. The replacement yields with
-`thread_switch(SWITCH_OPTION_NONE)`, which does not depress the priority.
+It also replaces `sched_yield`; the file's header says why.
 
 1. Install: `install.sh` builds the library with `cc` (the Xcode Command Line
    Tools) and installs it as `$FS_ROOT/lib/libaicc_keep_priority.dylib`. It
@@ -167,7 +160,7 @@ send … INVITE sip:1888…@<peer>:5080
 recv … SIP/2.0 100 Trying
 recv … SIP/2.0 180 Ringing
 recv … SIP/2.0 200 OK
-[DEBUG] switch_core_media.c:3730 Set Codec sofia/external/1888… PCMU/8000 20 ms
+[DEBUG] switch_core_media.c Set Codec sofia/external/1888… PCMU/8000 20 ms
 ```
 
 Three things in that sequence are the ones worth checking:

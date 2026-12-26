@@ -12,11 +12,8 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 )
 
-// Exactly one number is the default outbound one, and claiming it takes it
-// from whoever had it. Before this, a second claim hit
-// uq_dids_default_outbound and came back as "that identifier is already in
-// use" — a conflict report about the number, when nothing was wrong with the
-// number.
+// At most one number is the default outbound one, and claiming it takes it
+// from whoever had it.
 //
 // This needs a real server: the whole behaviour is a partial unique index and
 // the transaction that satisfies it. Set AICC_TEST_DATABASE_URL to run it

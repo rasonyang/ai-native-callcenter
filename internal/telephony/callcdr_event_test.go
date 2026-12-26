@@ -247,11 +247,7 @@ func placingLeg() cdrEventLeg {
 }
 
 // CALL_CDR's answeredAt is the CDR's answeredAt, sent from the call's actor.
-// It used to be the earliest answer of any leg, which on an agent-placed call
-// is the agent's own phone picking up: an answer on a call to a queue nobody
-// took, the phone's instead of the callee's or the bot's, and the zero time
-// (0001-01-01T00:00:00Z) when the placing phone itself refused the call. The
-// shapes the issue reproduced on the demo stack, and the ones that must not
+// The shapes the issue reproduced on the demo stack, and the ones that must not
 // move (#832).
 func TestTheCDREventCarriesTheCDRsAnswer(t *testing.T) {
 	t.Parallel()

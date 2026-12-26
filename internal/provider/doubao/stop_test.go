@@ -174,7 +174,7 @@ func TestAnAbruptSocketDropIsFatal(t *testing.T) {
 }
 
 // A provider that takes the close request and never answers it cannot hold the
-// call open: the wait is this client's own, because every caller passes a
+// call open: the wait is this client's own, because a caller may pass a
 // context with no deadline in it.
 func TestACloseThatIsNeverAnsweredStillEnds(t *testing.T) {
 	defer noGoroutinesLeft(t)()

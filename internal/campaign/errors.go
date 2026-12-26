@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// The kinds of refusal. Each is one error code of the API (CAMPAIGN_...);
-// the transport maps them, this package only says which one it is.
+// The kinds of refusal. The transport maps them to the API's error codes;
+// this package only says which one it is.
 var (
 	// ErrNotFound: no such campaign.
 	ErrNotFound = errors.New("campaign: not found")

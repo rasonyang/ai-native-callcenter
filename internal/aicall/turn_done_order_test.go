@@ -16,12 +16,12 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
 
-// A turn's PLAYBACK_DONE can reach drive before its TURN_DONE when the
-// playback watcher wins the race between the marker handoff and the event
-// emit (#627): every playback consumer then judges the turn without the facts
-// TURN_DONE recorded — the wall waits one reply too many, an armed ending can
-// run without the closing line, the claim re-ask is skipped and the unhung
-// farewell closes late. The marker is now handed over only after TURN_DONE is
+// A turn's PLAYBACK_DONE could reach drive before its TURN_DONE when the
+// playback watcher won the race between the marker handoff and the event
+// emit (#627): every playback consumer then judged the turn without the facts
+// TURN_DONE recorded — the wall waited one reply too many, an armed ending could
+// run without the closing line, the claim re-ask was skipped and the unhung
+// farewell closed late. The marker is handed over only after TURN_DONE is
 // on the channel (Session.endResponse), so the watcher cannot publish first by
 // construction.
 //
@@ -68,8 +68,7 @@ func TestATurnsPlaybackDoneFollowsItsTurnDone(t *testing.T) {
 
 // The failure the ordering caused: with a one-turn wall, two caller turns each
 // answered tool-lessly and heard must close the call through the closing
-// line. On the old order a PLAYBACK_DONE that won the race judged the turn
-// without crossedInTurn, and the wall waited one more reply (#627).
+// line (#627).
 func TestDriveClosesAfterTwoToolLessTurnsWithAWallOfOne(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}
@@ -110,9 +109,7 @@ func TestDriveClosesAfterTwoToolLessTurnsWithAWallOfOne(t *testing.T) {
 
 // An armed hangup whose next turn says something other than the closing line
 // waits for the line (#262): the turn's TURN_DONE judges its words and asks for
-// the line again, and that turn's playback does not run the ending. On the old
-// order the turn's PLAYBACK_DONE could come first, before the turn was judged
-// (notLineThrough), and ran the hangup: the caller never heard the line (#627).
+// the line again, and that turn's playback does not run the ending (#627).
 func TestAnArmedHangupIsNotRunOnThePlaybackOfATurnThatIsNotTheLine(t *testing.T) {
 	h, sink := startOwedLinePath(t, provider.QwenProfile(), "en", 0)
 	line := owedLines["en"]
@@ -153,10 +150,9 @@ func TestAnArmedHangupIsNotRunOnThePlaybackOfATurnThatIsNotTheLine(t *testing.T)
 
 // An unhung goodbye (the model says goodbye in words and calls nothing) closes
 // the call ownFarewellGrace after its playback (#453): the grace starts at the
-// goodbye's PLAYBACK_DONE, from the verdict its TURN_DONE recorded. On the old
-// order a PLAYBACK_DONE that won the race found no goodbye to start it for, and
-// only the dead-air backstop ended the call, seconds late (#627). The backstop
-// is on here, at its default, so the test tells the two closes apart.
+// goodbye's PLAYBACK_DONE, from the verdict its TURN_DONE recorded (#627). The
+// dead-air backstop is on here, at its default, so the test tells the two closes
+// apart.
 func TestAnUnhungFarewellClosesAfterTheGraceNotAtTheBackstop(t *testing.T) {
 	clock := &graceClock{}
 	h := newClaimsHarnessSetup(t, provider.OpenAIProfile(), farewellFlow, "en", "",

@@ -163,9 +163,7 @@ func (w *Worker) Run(ctx context.Context) {
 //
 // Deliveries run concurrently and that is a dividend of the CDR-only scope: a
 // CDR is a complete, independent record of a finished call, so one arriving
-// before another rearranges nothing. The generic-event design this replaced
-// needed strict per-subscription ordering, because PARTY_ESTABLISHED after
-// PARTY_RELEASED cannot be read.
+// before another rearranges nothing.
 //
 // Concurrency is global across the batch but capped per subscription: every
 // goroutine takes a slot from its subscription's semaphore before it sends,

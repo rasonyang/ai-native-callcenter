@@ -14,7 +14,7 @@ import (
 // once. The numbers exist only inside deploy/e2e: the environment's network
 // is internal and its one gateway is the callee simulator.
 
-// The policy every e2e campaign carries: the validated minimums (ring timeout
+// The policy of the campaign scenarios and probes: the validated minimums (ring timeout
 // config.MinOutboundRingTimeout, intervals campaign.minIntervalSec), so a
 // retry is observable within a minute. Both budgets are 2, so the second
 // attempt of a retried outcome spends its budget and the contact ends

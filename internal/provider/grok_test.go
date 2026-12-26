@@ -259,8 +259,8 @@ func TestAGenericErrorCodeIsNotSwallowedWithoutOurCancel(t *testing.T) {
 	awaitEvent(t, session, EventTypeError)
 }
 
-// The traits that are not measured yet are profile values; each value has to
-// work, so flipping one is a one-line change and a golden regeneration.
+// The traits are profile values; each value has to work, so flipping one is a
+// one-line change and a golden regeneration.
 func TestGrokTraitsWorkInBothValues(t *testing.T) {
 	temperature := 0.4
 	for _, isAccepted := range []bool{false, true} {

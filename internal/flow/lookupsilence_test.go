@@ -90,7 +90,7 @@ func TestAPhaseWithoutAnHTTPToolHasNoSilenceRule(t *testing.T) {
 	}
 }
 
-// The action-claim rule's example no longer endorses a filler with the call.
+// The action-claim rule's example does not endorse a filler with the call.
 func TestTheActionClaimExampleDoesNotEndorseAFiller(t *testing.T) {
 	t.Parallel()
 	zh := lookupRuntime(t, factsFlow, LangZH).actionClaimRule()

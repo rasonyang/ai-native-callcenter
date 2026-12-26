@@ -85,8 +85,7 @@ func (a assemblerUnderTest) assemble(ctx context.Context, snap Snapshot) store.C
 
 // The bot writes the CDR for calls it finished; this path writes for calls a
 // person finished, including bot calls that were handed over (the bot-share
-// stamp marks the handover). Writing both sides doubled every contained call
-// in the reports.
+// stamp marks the handover).
 func TestTheBotOwnsItsFinishedCalls(t *testing.T) {
 	t.Parallel()
 	contained := Snapshot{
@@ -100,9 +99,7 @@ func TestTheBotOwnsItsFinishedCalls(t *testing.T) {
 	}
 	// The live shape of a contained call: the dialplan exports the DID to the
 	// leg it dials towards the bot, so a share is present without a handover
-	// ever having happened. Reading "non-empty" as "handed over" made both
-	// paths race for this row, settled silently by whichever insert lost the
-	// primary key (C21).
+	// ever having happened (C21).
 	contained.Bot = BotShare{DID: "95012", IsSessionStarted: true}
 
 	// A real handover: the bot stamped the caller's channel on its way out.
@@ -182,10 +179,7 @@ func idPtr(id uuid.UUID) *uuid.UUID { return &id }
 //
 // Ringing happens *inside* the queue's window — mod_callcenter dials agents
 // while the member waits — so ring is a sub-interval of wait rather than a
-// segment after it. The test used to be called "SplitsTheDurations", which
-// claimed the opposite of what its own numbers say, and a query built on that
-// claim (total − bot − wait − ring − talk > 20, hunting for legs torn down
-// early) returned four perfectly ordinary calls (C57).
+// segment after it (C57).
 //
 // So the assertion below is deliberate: the four exceed the whole. Anyone
 // making them add up has changed what these fields mean and should say so
@@ -264,14 +258,6 @@ func TestTheDurationsMeasureTheCallRatherThanPartitionIt(t *testing.T) {
 
 // A call that never sought a person has no missed reason, and the silence is
 // the answer.
-//
-// The vocabulary describes one journey — an inbound caller who wanted a person
-// — and an outbound call, a call between two extensions, or an inbound call to
-// a number nobody serves was never on it. Why those ended is the hangup cause,
-// which says it exactly; a second, vaguer answer beside a precise one is not
-// an improvement, and naming a caller who abandoned a direct extension would
-// collide with SHORT_ABANDONED and ABANDONED_WAITING, which already mean the
-// caller left.
 func TestACallThatNeverSoughtAPersonHasNoMissedReason(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -324,9 +310,7 @@ func TestMissedReasons(t *testing.T) {
 	}{
 		{
 			// No BridgedAt: a caller who hangs up mid-ring never gets as far
-			// as a bridge, which is why requiring one made this reason
-			// unreachable for the case it names and filed every such caller
-			// under AGENTS_DID_NOT_ANSWER instead.
+			// as a bridge.
 			name: "abandoned while the agent's phone rang",
 			snap: Snapshot{
 				Queue: QueueFacts{JoinedAt: at(0), LeftAt: at(15), Cause: "Cancel"},
@@ -368,10 +352,10 @@ func TestMissedReasons(t *testing.T) {
 			want: "ABANDONED_WAITING",
 		},
 		{
-			// The queue never said why they left — the departure event is one
-			// this campaign has watched go missing (C36). Phones rang and
-			// nobody picked up, and that much is recorded, so the row says so
-			// rather than inventing a choice the caller may not have made.
+			// The queue never said why they left — the departure event can go
+			// missing (C36). Phones rang and nobody picked up, and that much
+			// is recorded, so the row says so rather than inventing a choice
+			// the caller may not have made.
 			name: "the queue never said why they left, but phones rang",
 			snap: Snapshot{
 				Queue: QueueFacts{JoinedAt: at(0), LeftAt: at(120)},
@@ -512,14 +496,6 @@ func TestAnAbandonedMemberIsRecordedAsAbandoned(t *testing.T) {
 // application: the phone is on the desk and registered, presence has never
 // heard of them.
 //
-// The ledger's question is whether an agent's phone placed the call, and it
-// was reading whether the originator is an agent it can name. Those coincided
-// until third-party dialling existed. When they came apart the row lost its
-// talk time and its leg record — 86 answered seconds written as talkSec 0,
-// with a DIALING leg at the agent's own extension in place of the trunk it
-// actually reached (measured live 2026-08-26). Every such call would report as
-// no conversation at all.
-//
 // Attribution is a separate question and stays unanswered here, which is the
 // decision: agentIds is empty because presence genuinely does not know who was
 // on this phone. What must not be empty is what the call itself did.
@@ -560,8 +536,7 @@ func TestACallPlacedForAnAgentWhoNeverSignedInIsStillTheirPhonesCall(t *testing.
 			"read as nobody's", got.Legs)
 	}
 	// Not knowing who was on the phone is the v1 answer and must not become a
-	// panic: the branch this now enters used to dereference the agent id it
-	// was guaranteed by the very condition that let it in.
+	// panic.
 	if len(got.AgentIDs) != 0 {
 		t.Errorf("agentIds = %v, want none — presence cannot say who was at that phone",
 			got.AgentIDs)
@@ -573,8 +548,7 @@ func TestACallPlacedForAnAgentWhoNeverSignedInIsStillTheirPhonesCall(t *testing.
 
 // A call the agent placed is still their call, and whether it was answered is
 // decided on the leg dialled out: the agent's own leg auto-answers in front of
-// them, and reading that as an answer recorded every unanswered dial-out as a
-// conversation, with no agent, no ring and no talk time (found live).
+// them (found live).
 func TestAssembleAttributesCallsTheAgentPlaced(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -645,9 +619,8 @@ func journey(legs []store.Leg) []string {
 // An agent who places a call and hands it on is a hop of its journey, first,
 // with their own stretch of the conversation. Modelled on the live call of
 // 2026-10-19 (01a15229): wei (1008) click-dialled 18688886666, talked for
-// about 20 seconds and transferred the customer to 1020, who talked for 22.
-// The row read [AGENT 1020 22s, TRUNK 43s] — wei absent from the journey,
-// and the colleague listed before the customer wei had dialled (#267).
+// about 20 seconds and transferred the customer to 1020, who talked for 22
+// (#267).
 //
 // The shape is the switch's: the transfer moves the customer's leg (the one
 // with no agent on it), so wei's own leg is released at the transfer and a
@@ -713,8 +686,6 @@ func TestAnAgentWhoPlacedACallAndHandedItOnIsInItsJourney(t *testing.T) {
 			want: []string{"AGENT:1008:20", "TRUNK:18688886666:64", "QUEUE:support-en:14", "AGENT:1002:30"},
 		},
 		{
-			// Two TRUNK legs, which is all the row used to say: who dialled the
-			// first one was nowhere in it.
 			name: "to an external number",
 			snap: Snapshot{
 				CallType: events.CallTypeOutbound, CreatedAt: at(0), EndedAt: atPtr(60),
@@ -797,8 +768,7 @@ func ms(sec, milli int) *time.Time {
 // The hangup cause of a call its placer handed on is how the call ended, not
 // how the placer's leg did (#282). The shape is the live call of 2026-10-19
 // (01a15229): wei (1008) click-dials 18688886666, talks, and transfers at 26.
-// The transfer releases wei's leg with NORMAL_CLEARING whatever happens next,
-// and that was the row's cause every time.
+// The transfer releases wei's leg with NORMAL_CLEARING whatever happens next.
 //
 // The causes differ between legs where the switch can make them differ, so
 // each case can tell which leg the answer came from: a carrier commonly
@@ -999,11 +969,9 @@ func TestTheCauseOfAHandedOnCallIsTheLegThatEndedIt(t *testing.T) {
 }
 
 // A leg at one of our own phones is an agent's leg in the journey whether or
-// not anybody is signed in there (#284). It used to read TRUNK whenever no
-// agent was, so wei's transfer to an unattended 1020 drew 1020 as an outside
-// number. TRUNK stays for what went out through a carrier, including a number
-// that only looks like an extension: the leg's own ExtensionNumber is the
-// witness, never the digits.
+// not anybody is signed in there (#284). TRUNK stays for what went out through
+// a carrier, including a number that only looks like an extension: the leg's
+// own ExtensionNumber is the witness, never the digits.
 func TestALegAtOneOfOurPhonesIsAnAgentsLeg(t *testing.T) {
 	t.Parallel()
 	wei, test1 := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -1066,12 +1034,9 @@ func TestALegAtOneOfOurPhonesIsAnAgentsLeg(t *testing.T) {
 	}
 }
 
-// An inbound call passed between agents names the same legs it always did,
-// now in the order they joined. The two orders agree on the usual journey
-// (queue, then the agents it reached) and part where an agent who took the
-// caller directly passed them to a queue: by kind the queue came first,
-// although the agent had been talking to the caller for half a minute
-// before it existed.
+// An inbound call passed between agents names its legs in the order they
+// joined, also where an agent who took the caller directly passed them to a
+// queue.
 func TestAnInboundJourneyIsInTheOrderItHappened(t *testing.T) {
 	t.Parallel()
 	wei, ben := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -1131,10 +1096,7 @@ func TestAnInboundJourneyIsInTheOrderItHappened(t *testing.T) {
 
 // The live RONA shape (2026-08-21, call 01a02299): the bot answered and handed
 // the caller to a queue, the switch dialled one agent twenty-three times over
-// 159 seconds, nobody picked up, and the caller gave up. Reading the bot's own
-// answer as the call's made this ANSWERED with no missed reason — and since
-// every inbound call here meets the bot first, that hid queue abandonment
-// across the board.
+// 159 seconds, nobody picked up, and the caller gave up.
 func TestACallNobodyAnsweredIsNotAnsweredByTheBotHavingSpoken(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1189,8 +1151,7 @@ func TestACallNobodyAnsweredIsNotAnsweredByTheBotHavingSpoken(t *testing.T) {
 
 // A transferred call's BOT leg names the flow, exactly as the bot names it on
 // the row it writes for a call it kept. One flow, one label, whichever path
-// wrote the row — the walkthrough found the same flow reading "mobile_support"
-// on one call and "" on the next.
+// wrote the row.
 func TestTheBotLegOfATransferredCallNamesTheFlow(t *testing.T) {
 	t.Parallel()
 	flow := uuid.Must(uuid.NewV7())
@@ -1258,8 +1219,7 @@ func TestATransferredCallKeepsTheBotsUnbackedClaims(t *testing.T) {
 
 // A call passed from one agent to another is one conversation carried by two
 // people, and both stretches are work. Modelled on the live transfer of
-// 2026-08-21 (call 01a021f5): wei held it for 58 seconds, ben for 35, and the
-// ledger booked 58 because it read only the first leg that answered.
+// 2026-08-21 (call 01a021f5): wei held it for 58 seconds, ben for 35.
 func TestTalkTimeCountsEveryAgentTheCallReached(t *testing.T) {
 	t.Parallel()
 	wei, ben := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -1442,11 +1402,8 @@ func TestBillableTimeIsCheckedAgainstTheSwitch(t *testing.T) {
 	}
 }
 
-// The live regression of 2026-08-21: an agent dialled another extension and
-// the row came back billed for 23 seconds of a 21-second call. The agent's own
-// leg auto-answers in front of them two seconds before the call exists as far
-// as the ledger is concerned, and anchoring the money there produced a bill
-// longer than the thing it was for.
+// The agent's own leg auto-answers in front of them, and nobody bills for that
+// (billedLeg; live 2026-08-21).
 func TestBillingIgnoresTheAgentsOwnAutoAnsweredLeg(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1504,14 +1461,7 @@ func TestBillingIgnoresTheAgentsOwnAutoAnsweredLeg(t *testing.T) {
 }
 
 // A DID on a call this platform placed is the number the call went out *from*,
-// not a number anybody dialled. Written as though every call carrying a DID
-// were inbound, the row the human path writes came out reversed — from the
-// customer, to our own DID — and no AI outbound call could be found by the
-// number it actually rang. The bot's own writer had the identical bug and was
-// fixed first (C43), which is why only a call that reached an agent still
-// showed it: after a transfer this assembler owns the row, not the bot's.
-// Live, 2026-08-23: 95002 → 18688886669, transferred, landed as
-// from=18688886669 to=95002.
+// not a number anybody dialled (C43).
 func TestAssembleGivesAnOutboundCallOnADIDItsRealDirection(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1552,10 +1502,7 @@ func TestAssembleGivesAnOutboundCallOnADIDItsRealDirection(t *testing.T) {
 
 // An agent's click-to-dial to a DID is OUTBOUND and carries the DID from the
 // bot leg, like a call this platform placed to a customer — but the originator
-// is the agent and the DID is what they dialled. Once the bot handed the call
-// to a queue, this assembler owned the row and swapped its ends as though the
-// platform had placed it. Live, v0.3.0 fresh install: 1000 dialled 95001, the
-// bot transferred to support-en, and the row read 95001 → 1000 (#80).
+// is the agent and the DID is what they dialled (#80).
 func TestAssembleKeepsAnAgentsCallToABotNumberInItsDirection(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1589,13 +1536,8 @@ func TestAssembleKeepsAnAgentsCallToABotNumberInItsDirection(t *testing.T) {
 	}
 }
 
-// Which leg faces whoever charges for the call depends on who placed it. An
-// agent dialling out sits on the originator, so the carrier's leg is the one
-// dialled — and the agent's own auto-answering phone must never be read as the
-// call becoming billable. On a call this platform placed, the leg towards the
-// carrier *is* the originator, because we created it; looking past it for a
-// dialled trunk that does not exist billed every AI outbound call at zero.
-// Live, 2026-08-23: bill_sec 0 against the switch's own 21 on that same leg.
+// Which leg faces whoever charges for the call depends on who placed it
+// (billedLeg).
 func TestAssembleBillsTheLegFacingTheCarrierOnEitherKindOfOutboundCall(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1638,7 +1580,7 @@ func TestAssembleBillsTheLegFacingTheCarrierOnEitherKindOfOutboundCall(t *testin
 	}
 }
 
-// warnings captures what the assembler said, so an alarm can be tested for
+// assemblerLogging captures what the assembler said, so an alarm can be tested for
 // silence as well as for sounding.
 func assemblerLogging(t testing.TB, buf *bytes.Buffer) assemblerUnderTest {
 	return assemblerUnderTest{
@@ -1648,15 +1590,8 @@ func assemblerLogging(t testing.TB, buf *bytes.Buffer) assemblerUnderTest {
 	}
 }
 
-// The drift warning compared our figure for one leg against the switch's for
-// another, so it fired on every unanswered click-to-dial — a thing that
-// happens all day — with the ledger right every time (C54).
-//
-// An alarm that also rings when nothing is wrong is worse than no alarm, and
-// this one had already cost what the pattern threatens: C49 announced itself
-// in this exact line for two days and went unread, because the same line was
-// firing on calls that were fine. So the fix is to compare like with like, not
-// to quieten it.
+// The drift warning compares like with like: our figure against the switch's
+// for the leg we billed (C54).
 func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1707,10 +1642,8 @@ func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 	t.Run("the leg C49 was about is still watched", func(t *testing.T) {
 		t.Parallel()
 		// An AI outbound this platform placed: the billed leg *is* the
-		// originator, so the alarm still covers the leg C49 was about. C49's
-		// own numbers cannot be replayed — it is fixed and the two now agree —
-		// so the disagreement is made on that same leg: ours is the 21 seconds
-		// since it answered, and the switch is made to say 40.
+		// originator (C49). The disagreement is made on that leg: ours is the
+		// 21 seconds since it answered, and the switch is made to say 40.
 		var buf bytes.Buffer
 		cdr := assemblerLogging(t, &buf).assemble(t.Context(), Snapshot{
 			CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
@@ -1730,10 +1663,9 @@ func TestTheBillingAlarmRingsForTheLegItActuallyBilled(t *testing.T) {
 	})
 }
 
-// Both halves of one defect: a call that never connected still has to say who
-// it was between. A rejected caller had dialled something and the row did not
-// say what (C31); an AI outbound nobody answered had been dialled to somebody
-// and the row did not say who (C53).
+// A call that never connected still has to say who it was between: a rejected
+// caller had dialled something (C31), and an AI outbound nobody answered had
+// been dialled to somebody (C53).
 func TestACallThatNeverConnectedStillRecordsWhoItWasBetween(t *testing.T) {
 	t.Parallel()
 	t.Run("a rejected caller's row says what they dialled", func(t *testing.T) {
@@ -1787,10 +1719,8 @@ func TestACallThatNeverConnectedStillRecordsWhoItWasBetween(t *testing.T) {
 }
 
 // An agent who dials a platform number and has the bot hang up on them has
-// made a call of their own. The bot's row for it had the bot as its only leg,
-// no agent, a containment it did not earn and a bill for the whole call
-// (#76, #104); the human path writes it now, with the bot's share taken from
-// the agent's channel.
+// made a call of their own (#76, #104): the human path writes it, with the
+// bot's share taken from the agent's channel.
 func TestAnAgentsCallThatTheBotEndedIsTheAgentsCall(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -1986,9 +1916,7 @@ func finishCall(t *testing.T, snap Snapshot) []store.CDR {
 
 // A bot leg the switch dialled and the bot never answered is not a bot
 // session, and only a session writes the bot's row (internal/aicall: the
-// recorder's finish is deferred inside a conversation the ACK starts). Left to
-// the bot because a bot leg existed, each of these calls reached the ledger
-// from neither side (#313).
+// recorder's finish is deferred inside a conversation the ACK starts) (#313).
 func TestABotThatNeverAnsweredLeavesTheRowToThisPath(t *testing.T) {
 	t.Parallel()
 	flow := uuid.Must(uuid.NewV7())
@@ -2068,7 +1996,7 @@ func TestABotThatNeverAnsweredLeavesTheRowToThisPath(t *testing.T) {
 		},
 		{
 			// The same refusal on a number with a fallback queue: the caller
-			// reached a person, and that call was missing from the ledger.
+			// reached a person.
 			name: "an inbound call the bot refused, answered from the fallback queue",
 			snap: withQueue(refusedInbound(60, "NORMAL_CLEARING", PartySnapshot{
 				Role: RoleTarget, Number: "1007", AgentID: &agentID, ChannelID: "agent",
@@ -2168,10 +2096,9 @@ func TestABotThatAnsweredStillDecidesWhoWritesTheRow(t *testing.T) {
 	}
 }
 
-// A callee who is busy or declines releases the leg we dialled with USER_BUSY,
-// and the ledger used to file that with the calls nobody picked up (#180).
-// Only that one cause counts, only for an unanswered outbound call, and only
-// on the leg that went out towards the callee: an agent's own leg
+// A callee who is busy or declines releases the leg we dialled with USER_BUSY
+// (#180). Only that one cause counts, only for an unanswered outbound call,
+// and only on the leg that went out towards the callee: an agent's own leg
 // auto-answers and says nothing about the far end.
 func TestAnUnansweredOutboundCallToABusyCalleeIsBusy(t *testing.T) {
 	t.Parallel()
@@ -2316,15 +2243,9 @@ func TestAnUnansweredOutboundCallToABusyCalleeIsBusy(t *testing.T) {
 }
 
 // An AI outbound call the customer answered and nothing on our side ever
-// joined used to get the journey of a call nobody picked up: DIALING at the
-// customer's number, 0 s. Beside its own answered_at and bill_sec that is a row
-// contradicting itself — the customer answered, the carrier billed, and the
-// journey says the phone was still ringing.
-//
-// Live 2026-10-22 (#313): two calls whose bridge to the bot never ran, billed
-// 30 and 35 seconds, both read [DIALING 18688886666 0s]. How each of them
-// ended is a case below; the shape of the journey is the same for all, because
-// the customer was answered on the trunk whatever failed after that.
+// joined (#313). How it ended is a case below; the shape of the journey is the
+// same for all, because the customer was answered on the trunk whatever failed
+// after that.
 func TestAnAnsweredCallThatReachedNobodyIsTheTrunkItWasAnsweredOn(t *testing.T) {
 	t.Parallel()
 	flow := uuid.Must(uuid.NewV7())

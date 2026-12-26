@@ -600,8 +600,8 @@ func TestALoginCannotLandWhileARenameIsInFlight(t *testing.T) {
 	}
 }
 
-// Login reads the profile before taking s.mu. A rename that finishes in that
-// gap must not let the agent sign in under the replaced name.
+// Login reads the profile before marking its transition. A rename that finishes
+// in that gap must not let the agent sign in under the replaced name.
 func TestLoginRacingWithARenameIsRefused(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, sw, agentID := newHookedService(t)
@@ -652,8 +652,8 @@ func TestLoginRacingWithARenameIsRefused(t *testing.T) {
 	}
 }
 
-// A delete that commits after Login's first profile read but before Login
-// takes the lock is caught by the foreign key when presence is persisted, and
+// A delete that commits after Login's first profile read but before Login marks
+// its transition is caught by the foreign key when presence is persisted, and
 // the sign-in answers ErrStorage without mirroring the deleted agent.
 func TestLoginRacingWithACommittedDeleteAnswersStorageFailure(t *testing.T) {
 	t.Parallel()
@@ -842,8 +842,8 @@ func TestLoginDoesNotHoldThePresenceLockAcrossItsProfileReRead(t *testing.T) {
 	}
 }
 
-// A state rollback must not restore a transition marker that was active when
-// the change captured its before-snapshot.
+// A failed state change must not restore a transition marker that was active
+// when it began.
 func TestAStateRollbackDoesNotRestoreAnUpdateTransitionMarker(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, _, agentID := newHookedService(t)
@@ -963,9 +963,9 @@ func TestALoginRollbackReleasesItsTransitionMarker(t *testing.T) {
 	}
 }
 
-// A roster poll between Login's unlock and persist must leave the in-flight
-// sign-in standing, and the sign-in's transition must still keep a delete out
-// until the sign-in finishes.
+// A roster poll while Login is in flight must leave the sign-in standing, and
+// the sign-in's transition must still keep a delete out until the sign-in
+// finishes.
 func TestARosterDuringSignInCannotLetADeleteThrough(t *testing.T) {
 	t.Parallel()
 	svc, hooked, store, sw, agentID := newHookedService(t)

@@ -288,7 +288,7 @@ func TestAHeldRefusalThatCannotGoQuietAsksForATurn(t *testing.T) {
 // Qwen's other order: the call comes before any of the response's words. The
 // guard has nothing to judge and lets it through: this is its blind spot, and
 // the pass is logged whether or not the response had already queued audio
-// (#553: before, a response with no audio left no line at all).
+// (#553).
 func TestAHangupBeforeAnyWordsPasses(t *testing.T) {
 	for name, hasAudio := range map[string]bool{"with audio queued": true, "with nothing yet": false} {
 		t.Run(name, func(t *testing.T) {

@@ -45,8 +45,8 @@ export function usePresence(enabled: boolean) {
       try {
         return await agentApi.presence()
       } catch (error) {
-        // An account with no agent identity (an administrator, a supervisor
-        // nobody gave one) is not an error: it just has no phone.
+        // An account with no agent identity (an administrator)
+        // is not an error: it just has no phone.
         if (error instanceof ApiError && error.status === 403) return null
         throw error
       }

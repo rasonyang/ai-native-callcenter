@@ -17,9 +17,7 @@ import (
 )
 
 // The leg of an AI outbound call that this process neither placed, armed nor
-// remembers as late is hung up when its channel is created (#573). Before it,
-// such a leg sat in park() with nothing to bridge it, and a customer who
-// answered heard silence.
+// remembers as late is hung up when its channel is created (#573).
 
 // restarted is a service as it is after a restart: a fresh process in front of
 // a switch that answers every command, with the same kind of ledger and clock

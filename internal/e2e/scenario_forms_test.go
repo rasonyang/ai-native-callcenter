@@ -97,8 +97,7 @@ func TestScenarioForFormRefusesWhatItCannotClassify(t *testing.T) {
 }
 
 // The Request-URI user parts, written out: the US campaign's country code is 1
-// and the Chinese one's 86, which is also the e2e deployment's own
-// (AICC_OUTBOUND_DEFAULT_COUNTRY_CODE), so NATIONAL covers both sides of #477.
+// and the Chinese one's 86.
 func TestRequestURIUserPartsPerForm(t *testing.T) {
 	want := map[phonenum.DialForm][2]string{
 		phonenum.FormE164:       {"+12025550103", "+8613988886603"},

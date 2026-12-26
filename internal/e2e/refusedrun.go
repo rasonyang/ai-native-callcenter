@@ -364,7 +364,6 @@ func (r *refusedRun) run(ctx context.Context, pre *prepared) (refusedRunObservat
 	}
 	r.note("started campaign %s with %d contacts, breaker %d, one call at a time", id, len(rows), RefusedRunBreaker)
 
-	// Wait for the pause.
 	if obs.CampaignAtPause, err = r.waitFor(ctx, id, refusedRunPauseBound, func(c api.Campaign) bool { return c.Status != api.CampaignStatusRUNNING }); err != nil {
 		return obs, fmt.Errorf("the campaign did not pause: %w", err)
 	}

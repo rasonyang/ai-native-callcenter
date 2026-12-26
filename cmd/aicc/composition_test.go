@@ -282,10 +282,6 @@ func (nullPub) Publish(context.Context, events.Event, events.Scope) events.Event
 }
 
 // Every connection, asserted by identity rather than by "something happened".
-//
-// This is the test that would have caught three shipped defects, all of the
-// same shape: a line in run() that nothing named, so deleting it left the
-// build green, the suite green and the system quietly missing a behaviour.
 func TestConnectMakesEveryConnection(t *testing.T) {
 	t.Parallel()
 	f := newWiringFixture(t)
@@ -471,12 +467,6 @@ func TestReconnectRebuildsPresenceStaffingAndDevices(t *testing.T) {
 }
 
 // The half of the reconnect that a failed read must *not* cost us either way.
-//
-// "This agent's phone is not registered" is a fact only when the switch
-// answered. A read that errored hands back nothing, and treating nothing as
-// "no phones" signs off every READY agent in the room — mid-call deliveries
-// included — because one ESL command failed. An empty list from a switch that
-// did answer is the opposite: it means exactly what it says.
 func TestDeviceReleaseOnlyRunsWhenTheRegistrationsWereRead(t *testing.T) {
 	t.Parallel()
 	t.Run("the read failed: nobody is released", func(t *testing.T) {
@@ -546,12 +536,6 @@ func zeroFields(v any, allowed ...string) []string {
 }
 
 // Every dependency the HTTP server has is populated.
-//
-// The literal this replaced could drop any of its twelve lines and still
-// compile: Deps.Transcripts is how the transcript snapshot learns what state
-// transcription is in, and losing it degrades the panel rather than failing
-// anything. Parameters cannot be dropped — that is a compile error — and this
-// covers the other direction, a field added to Deps and never plumbed.
 func TestEveryHTTPDependencyIsPlumbed(t *testing.T) {
 	t.Parallel()
 	deps := apiDeps(
@@ -588,8 +572,7 @@ func TestEveryHTTPDependencyIsPlumbed(t *testing.T) {
 
 // Same for the AI voice leg. Logger is the orchestrator's own default and is
 // named here so that the exemption is a decision on the record rather than a
-// gap. Sessions was exempt for the same reason until there was a second client
-// to choose between, which only this file can do.
+// gap.
 func TestEveryBotDependencyIsPlumbed(t *testing.T) {
 	t.Parallel()
 	cfg := botConfig(
@@ -624,8 +607,8 @@ func TestEveryBotDependencyIsPlumbed(t *testing.T) {
 		time.UTC,
 	)
 
-	// The greeting gate is exempt only when unset, which is a real setting
-	// (today's behaviour); here it is set, so it has to arrive.
+	// The greeting gate is exempt only when unset, which is a real setting;
+	// here it is set, so it has to arrive.
 	if missing := zeroFields(cfg, "Logger"); len(missing) > 0 {
 		t.Errorf("aicall.OrchestratorConfig fields left unset: %v", missing)
 	}
@@ -659,7 +642,7 @@ func TestBotUASCarriesTheConfiguredMediaTimeouts(t *testing.T) {
 }
 
 // The greeting gate must come from configuration: unset has to stay unset
-// (no gate, today's behaviour) and 0 has to stay distinct from it.
+// (no gate) and 0 has to stay distinct from it.
 func TestBotConfigCarriesTheGreetingMediaWait(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -778,10 +761,6 @@ func (r *recordingPublisher) Publish(_ context.Context, ev events.Event, sc even
 }
 
 // The bot's callback announcement is a broadcast, said rather than inferred.
-//
-// Under the old hub an empty scope reached everyone, so this worked by
-// accident and would have stopped working silently the moment the hub became
-// default-deny. It is stated now, and this is what holds it stated.
 func TestABotCallbackIsAnnouncedToEveryone(t *testing.T) {
 	t.Parallel()
 	pub := &recordingPublisher{}
@@ -869,8 +848,7 @@ func TestABotCallbackEventCarriesTheCallersNameOnlyWhenOneWasGiven(t *testing.T)
 }
 
 // The start of a conversation is the call's, and nobody on the call is an
-// agent — so it goes to whoever sees everything, which is the whole audience
-// there is at that moment.
+// agent — so it goes to the supervisors the call involves.
 //
 // Not a broadcast, unlike a callback: a callback appears on every screen that
 // can act on one, and this is a fact about one call that supervision watches.
@@ -920,13 +898,6 @@ func TestTheStartOfAConversationIsAnnouncedToSupervision(t *testing.T) {
 }
 
 // Presence must never be mirrored to the switch before the phones are known.
-//
-// Presence comes back from the database with them unknown, unknown reads as
-// unreachable, and an agent who is perfectly fine therefore computes as On
-// Break. Sending that is not a flicker: measured live on 2026-08-23, the queue
-// had already begun offering a caller to that agent, the mirror set them On
-// Break mid-delivery, and the caller then waited out the queue's no-answer
-// delay — eighty seconds — before anybody was tried again.
 func TestThePhonesAreKnownBeforePresenceIsMirrored(t *testing.T) {
 	t.Parallel()
 	f := newWiringFixture(t)
@@ -956,10 +927,7 @@ func TestThePhonesAreKnownBeforePresenceIsMirrored(t *testing.T) {
 }
 
 // Losing the switch is the one failure an agent can neither see nor work
-// around: nothing rings, nothing they press does anything, and until now the
-// only sign of it was that nothing happened any more. SYSTEM_LINK has been in
-// the contract with nothing producing it, and the hook to hang it on was
-// written and never called.
+// around: nothing rings and nothing they press does anything.
 func TestTheScreensAreToldWhenTheSwitchGoesAndComesBack(t *testing.T) {
 	t.Parallel()
 	f := newWiringFixture(t)
@@ -984,9 +952,8 @@ func TestTheScreensAreToldWhenTheSwitchGoesAndComesBack(t *testing.T) {
 	}
 }
 
-// A campaign's progress goes to supervision only: the zero Scope, which the
-// hub reads as "subjects that see every call". Not a broadcast, so an agent's
-// stream never carries it.
+// A campaign's progress goes to supervision only. Not a broadcast, so an
+// agent's stream never carries it.
 func TestACampaignUpdateIsAnnouncedToSupervisionOnly(t *testing.T) {
 	t.Parallel()
 	pub := &recordingPublisher{}

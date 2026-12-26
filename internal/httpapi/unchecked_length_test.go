@@ -14,16 +14,15 @@ import (
 )
 
 // #370: a limit the contract states, on a value the server stores in a bounded
-// column, is checked by the server and refused with 422 naming the field.
-// Before, the column was the only bound and a breach came back as a 5xx
-// STORAGE_DOWN, which tells an integrator the platform is down and to retry.
-// Worse, an API key name of 121 to 128 characters was valid by the contract
-// and could never be stored.
+// column, is checked by the server and refused with 422 naming the field. A
+// breach left to the column would come back as a 5xx STORAGE_DOWN, which tells
+// an integrator the platform is down and to retry.
 //
-// Both run through the real routes against a real database, so the column
-// itself shows that nothing accepted is too wide for it. The fixtures (chars,
-// hanChar, emojiChar) are in text_length_test.go; the account helpers
-// (createUser, putUser, storedLocale, decodeUser) in user_locale_test.go.
+// Both tests (an API key's name, a user's locale) run through the real routes
+// against a real database, so the column itself shows that nothing accepted is
+// too wide for it. The fixtures (chars, hanChar, emojiChar) are in
+// text_length_test.go; the account helpers (createUser, putUser, storedLocale,
+// decodeUser) in user_locale_test.go.
 
 // wantReplyRefused is wantFieldRefused for a reply from the running server.
 func wantReplyRefused(t *testing.T, label string, got reply, field, rule string) {
@@ -58,7 +57,7 @@ func wantNo5xx(t *testing.T, label string, got reply) {
 }
 
 // An API key's name is at most 128 characters (APIKeyWrite.name and
-// APIKeyUpdate.name), and the column now holds 128.
+// APIKeyUpdate.name), and the column holds 128.
 func TestAnAPIKeyNameIsCheckedAgainstTheContractsLimit(t *testing.T) {
 	f := newFixture(t)
 	admin := f.seedAdmin()
