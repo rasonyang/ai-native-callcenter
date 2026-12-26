@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,6 +79,12 @@ type Registry struct {
 	// what lets a reconcile tell a channel that vanished during an outage from
 	// one that appeared after its snapshot was taken.
 	boundAt map[string]time.Time
+	// cdrEvents is the CALL_CDR of each finished call whose last row is still
+	// being written (sendCDREvent). AttachCDR makes it, before the first call;
+	// nil says nobody writes rows, and the event waits for nothing.
+	cdrEvents map[uuid.UUID]func()
+	// botSessions is the bot sessions running on each call (BotSessionRuns).
+	botSessions map[uuid.UUID]*botSessions
 
 	wg sync.WaitGroup
 }
@@ -88,6 +95,63 @@ func NewRegistry(pub Publisher) *Registry {
 		pub:       pub,
 		byCall:    make(map[uuid.UUID]*actor),
 		byChannel: make(map[string]*actor),
+
+		botSessions: make(map[uuid.UUID]*botSessions),
+	}
+}
+
+// botSessions counts the bot sessions running on one call; over is closed when
+// the last of them ends.
+type botSessions struct {
+	running int
+	over    chan struct{}
+}
+
+// BotSessionRuns says that a bot session runs on a call, until the returned
+// func is called: once, when the session has written its row or is not going to.
+// The call's CALL_CDR waits for it (CDRAssembler.CallFinished). It is kept apart
+// from the call's actor, which can be gone before the session is. A call can
+// have two for a moment: a caller sent back to the bot while the first is still
+// writing.
+func (r *Registry) BotSessionRuns(callID uuid.UUID) (ended func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.botSessions[callID]
+	if s == nil {
+		s = &botSessions{over: make(chan struct{})}
+		r.botSessions[callID] = s
+	}
+	s.running++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s.running--; s.running == 0 {
+			delete(r.botSessions, callID)
+			close(s.over)
+		}
+	}
+}
+
+// botSessionsOver is closed once no bot session runs on the call; nil when none
+// does.
+func (r *Registry) botSessionsOver(callID uuid.UUID) <-chan struct{} {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if s := r.botSessions[callID]; s != nil {
+		return s.over
+	}
+	return nil
+}
+
+// sendCDREvent sends the CALL_CDR of a finished call, whose last row has been
+// written or is not going to be.
+func (r *Registry) sendCDREvent(callID uuid.UUID) {
+	r.mu.Lock()
+	send := r.cdrEvents[callID]
+	delete(r.cdrEvents, callID)
+	r.mu.Unlock()
+	if send != nil {
+		send()
 	}
 }
 
@@ -582,7 +646,7 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 			// consistent view. One snapshot for both: the event reads its
 			// answeredAt off the same view the CDR is assembled from.
 			snap := a.call.Snapshot()
-			a.publish(events.TypeCallCDR, nil, callCDRPayload(snap, a.call.EndedAt))
+			a.announceCDR(callCDRPayload(snap, a.call.EndedAt))
 			a.isEnded.Store(true)
 			if a.registry.OnCallFinished != nil {
 				// The handler must not block this goroutine.
@@ -677,6 +741,25 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	case KindRecordStop:
 		a.publish(events.TypeCallRecordingStopped, nil, nil)
 	}
+}
+
+// announceCDR sends CALL_CDR, once the call's last row can be read when an
+// assembler writes it (sendCDREvent). The event is put together here all the
+// same: what it says and who gets it are the call's as it ended, and by the time
+// it is sent the actor is gone. The user data is a copy, because the call's own
+// map can still be written to.
+func (a *actor) announceCDR(payload map[string]any) {
+	ev, scope := a.compose(events.TypeCallCDR, nil, payload)
+	ev.UserData = maps.Clone(ev.UserData)
+	r := a.registry
+	send := func() { r.send(ev, scope) }
+	if r.cdrEvents == nil {
+		send()
+		return
+	}
+	r.mu.Lock()
+	r.cdrEvents[a.call.CallID] = send
+	r.mu.Unlock()
 }
 
 // callCDRPayload is what CALL_CDR carries: endedAt, and answeredAt when the
@@ -784,9 +867,18 @@ func orEmpty(keys []string) []string {
 }
 
 func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
-	if a.registry.pub == nil {
-		return
+	a.registry.send(a.compose(t, p, payload))
+}
+
+func (r *Registry) send(ev events.Event, scope events.Scope) {
+	if r.pub != nil {
+		r.pub.Publish(context.Background(), ev, scope)
 	}
+}
+
+// compose puts an event together from the call as it is now, with who is to
+// receive it.
+func (a *actor) compose(t events.Type, p *Party, payload map[string]any) (events.Event, events.Scope) {
 	callID := a.call.CallID
 	current := a.call.CurrentQueue()
 	queueID := current.QueueID
@@ -839,5 +931,5 @@ func (a *actor) publish(t events.Type, p *Party, payload map[string]any) {
 		current.BridgedAt.IsZero() && current.LeftAt.IsZero() {
 		scope.QueueID = queueID
 	}
-	a.registry.pub.Publish(context.Background(), ev, scope)
+	return ev, scope
 }

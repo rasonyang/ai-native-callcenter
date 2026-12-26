@@ -311,7 +311,7 @@ sends, may gain keys, and should be read defensively.
 | `CALL_USER_DATA` | `SseCallUserDataPayload` | The call's business data changed; names the keys that moved. The data itself is on the envelope's `userData`. |
 | `CALL_RECORDING_STARTED` | unstable | The call is now being recorded (no payload). List the recordings with `GET /calls/{callId}/recordings`. |
 | `CALL_RECORDING_STOPPED` | unstable | Recording stopped (no payload). |
-| `CALL_CDR` | unstable | The call is over and its CDR is being written (`answeredAt`, `endedAt`); read it with `GET /cdrs/{callId}`. `answeredAt` is the CDR's `answeredAt` and is absent when the CDR has none. |
+| `CALL_CDR` | unstable | The call is over and its CDR has been written (`answeredAt`, `endedAt`); read it with `GET /cdrs/{callId}`. Sent once per call. `answeredAt` is the CDR's `answeredAt` and is absent when the CDR has none. |
 | `CALL_TRANSCRIPT` | `SseTranscriptPayload` | One line of the live transcript; partials have `isFinal` false and no `seq`. |
 | `CALL_TRANSCRIPTION_STATE` | `SseTranscriptionStatePayload` | Whether live transcription is complete or degraded, and which speaker is missing. |
 | `QUEUE_JOINED` | `SseQueueJoinedPayload` | A caller entered the queue named by `queueId`. |
@@ -400,8 +400,13 @@ data: {"version":1,"seq":48213917,"type":"CALL_CDR","occurredAt":"2026-11-02T08:
 
 The ids jump (`48213907` to `48213911`, ...) because other events on the floor
 were not addressed to this identity; that is expected. After `CALL_CDR`, read the
-CDR with `GET /cdrs/{callId}`. The payload's `answeredAt` is the CDR's
-`answeredAt`; when the CDR has none, as on a call an agent placed that nobody
-answered, the payload carries `endedAt` alone.
+CDR with `GET /cdrs/{callId}`: the event is sent once the finished call's row has
+been written, so no delay or retry is needed for it. It is also sent when that
+write failed, because it is what says that the call is over; the read then finds
+no CDR, or the one from before the call ended. The recording, the transcription
+and the agent's after-call record are added to the CDR later, with no second
+`CALL_CDR`. The payload's `answeredAt` is the CDR's `answeredAt`; when the CDR
+has none, as on a call an agent placed that nobody answered, the payload carries
+`endedAt` alone.
 
 The one-off `: hb` line is the 15-second heartbeat.

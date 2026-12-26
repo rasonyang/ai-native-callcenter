@@ -270,6 +270,9 @@ func (c *Coordinator) reportTap(what, channelID string, err error) {
 func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 	c.cdr = assembler
 	c.registry.OnCallFinished = assembler.CallFinished
+	// CALL_CDR waits for the row this assembler, or the bot, writes.
+	assembler.registry = c.registry
+	c.registry.cdrEvents = map[uuid.UUID]func(){}
 	// The bot writes its own rows and asks the registry what to put on them.
 	c.registry.hasNoRecordingStorage = assembler.storage == nil
 }
