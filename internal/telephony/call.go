@@ -344,7 +344,8 @@ type Call struct {
 	Parties []*Party
 
 	// UserData is business context (ticketId, collected slots). It survives
-	// transfers and lands in the CDR. Switch facts never live here.
+	// transfers and lands in the CDR. Switch facts never live here. The map is
+	// replaced, never written to: events share it (MergeUserData).
 	UserData map[string]any
 
 	// QueueStays is every passage through a queue, in the order the caller
@@ -758,17 +759,22 @@ func (u UserDataChange) IsEmpty() bool {
 // customer's order number on a screen, with no sign the other half was ever
 // sent, is worse than a gap. A replacement that is dropped leaves the old
 // value standing.
+//
+// The result is a new map in place of the old one, which is never written to
+// again. Every event of the call carries the map as it was when the event was
+// put together, and streams render it on their own goroutines, at once or much
+// later on a resume (#1092).
 func (c *Call) MergeUserData(patch map[string]any) UserDataChange {
-	if c.UserData == nil {
-		c.UserData = map[string]any{}
-	}
 	plan := c.planUserDataMerge(patch)
+	merged := make(map[string]any, len(c.UserData)+len(plan.Changed))
+	maps.Copy(merged, c.UserData)
 	for _, k := range plan.Deleted {
-		delete(c.UserData, k)
+		delete(merged, k)
 	}
 	for _, k := range plan.Changed {
-		c.UserData[k] = patch[k]
+		merged[k] = patch[k]
 	}
+	c.UserData = merged
 	return plan
 }
 
