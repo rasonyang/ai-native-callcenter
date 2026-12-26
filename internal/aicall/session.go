@@ -1058,7 +1058,9 @@ func (s *Session) isClosed() bool {
 	}
 }
 
-// Wait blocks until every pump has stopped.
+// Wait blocks until every pump has stopped and no cap of a held utterance is
+// armed or running (armCap). Never call it from what a cap runs: the cap is
+// counted until that returns.
 func (s *Session) Wait() { s.wg.Wait() }
 
 //
