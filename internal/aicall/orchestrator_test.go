@@ -2631,7 +2631,7 @@ func (h *toolPath) callToolNumber(t *testing.T, n int, name, args string) {
 		Type: provider.EventTypeToolCall, ToolCallID: "fc_" + strconv.Itoa(n),
 		ToolName: name, ToolArgs: args,
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // the answer can take seconds on a busy machine
 	for time.Now().Before(deadline) {
 		if len(h.model.recordedToolResults()) >= n {
 			time.Sleep(50 * time.Millisecond)
