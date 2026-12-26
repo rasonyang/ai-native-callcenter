@@ -53,6 +53,12 @@ type RecordingStorage interface {
 // reads a half-written size.
 const recordingFlushWait = 2 * time.Second
 
+// botRowWait is how long a finished call's CALL_CDR waits for the bot's session
+// on the call to end, which is when the bot has written its row. The session
+// ends with its leg and gives the write 5 s; the rest is for whatever it was
+// doing at that moment.
+const botRowWait = 10 * time.Second
+
 // QueueDirectory resolves a queue's name to its identity. The switch speaks in
 // names; the ledger speaks in ids.
 type QueueDirectory interface {
@@ -109,6 +115,12 @@ type CDRAssembler struct {
 	// flushWait is how long ingestion waits for the switch to close the file;
 	// shortened in tests.
 	flushWait time.Duration
+	// registry holds the CALL_CDR of the calls this assembler finishes, and
+	// knows the bot sessions still running on them. Set by AttachCDR; nil is
+	// an assembler with nobody to tell.
+	registry *Registry
+	// after is time.After; replaced in tests.
+	after func(time.Duration) <-chan time.Time
 
 	// The spool sweep's state (recordingsweep.go).
 	metrics RecordingMetrics
@@ -130,7 +142,7 @@ func NewCDRAssembler(ledger CDRLedger, queues QueueDirectory, storage RecordingS
 		log = slog.Default()
 	}
 	return &CDRAssembler{ledger: ledger, queues: queues, storage: storage,
-		log: log, flushWait: recordingFlushWait, metrics: noRecordingMetrics{},
+		log: log, flushWait: recordingFlushWait, after: time.After, metrics: noRecordingMetrics{},
 		now: time.Now, inflight: map[string]struct{}{}, attempts: map[string]*spoolAttempt{}}
 }
 
@@ -166,6 +178,11 @@ func (a *CDRAssembler) RecordingStarted(callID uuid.UUID) {
 }
 
 // CallFinished receives the final snapshot; safe to set as Registry.OnCallFinished.
+//
+// The call's CALL_CDR is sent from here, once the call's last row has been
+// written or the write has failed, whichever path writes it, so whoever reads
+// the ledger on that event gets the final row (#1063). It comes before the
+// recording is booked, which can take long.
 func (a *CDRAssembler) CallFinished(snap Snapshot) {
 	go func() {
 		// The ledger follows the call. A call the bot answered and kept is the
@@ -223,9 +240,34 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 			}
 			cancel()
 		}
+		a.awaitBotSessions(snap.CallID)
 		a.noteCallEnded(snap)
+		if a.registry != nil {
+			a.registry.sendCDREvent(snap.CallID)
+		}
 		a.ingestRecording(snap)
 	}()
+}
+
+// awaitBotSessions waits until no bot session runs on the call, for botRowWait at
+// the most. It does not matter whose row the call's last one is meant to be: the
+// bot also writes one for a call it was handed back (a transfer the switch never
+// ran), and any session's row can still be the one that stands (InsertCDR). A
+// session that writes none ends all the same.
+func (a *CDRAssembler) awaitBotSessions(callID uuid.UUID) {
+	if a.registry == nil {
+		return
+	}
+	over := a.registry.botSessionsOver(callID)
+	if over == nil {
+		return
+	}
+	select {
+	case <-over:
+	case <-a.after(botRowWait):
+		a.log.Error("the bot's session has not ended; CALL_CDR is sent without waiting for its row",
+			"callId", callID, "waitSec", int(botRowWait.Seconds()))
+	}
 }
 
 // noteCallEnded tells a row written while the call was up that it has ended,

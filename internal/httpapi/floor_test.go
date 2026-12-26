@@ -97,6 +97,19 @@ func (h *keepingHub) Publish(ctx context.Context, ev events.Event, scope events.
 	return ev
 }
 
+// count is how many events of a type have been sent.
+func (h *keepingHub) count(typ events.Type) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, ev := range h.sent {
+		if ev.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
 // lockedSwitch records what reaches the switch.
 type lockedSwitch struct {
 	mu   sync.Mutex
@@ -559,8 +572,9 @@ func (w *floor) queued(call, from, queue string) string {
 	return ch
 }
 
-// callsEnd hangs up every leg, waits for the ledger, and gives each call what
-// a finished call has: a recording, a transcript line and a transcription.
+// callsEnd hangs up every leg, waits for the ledger and each call's CALL_CDR,
+// and gives each call what a finished call has: a recording, a transcript line
+// and a transcription.
 func (w *floor) callsEnd() {
 	w.t.Helper()
 	ctx := context.Background()
@@ -596,12 +610,14 @@ func (w *floor) callsEnd() {
 			Scan(&rows, &moves); err != nil {
 			w.t.Fatal(err)
 		}
-		if rows == len(everyCall) && moves == w.queueEvents {
+		// CALL_CDR follows the row, so the last of them comes after it (#1063).
+		told := w.pub.count(events.TypeCallCDR)
+		if rows == len(everyCall) && moves == w.queueEvents && told == len(everyCall) {
 			break
 		}
 		if time.Now().After(deadline) {
-			w.t.Fatalf("the ledger holds %d calls and %d queue events, want %d and %d",
-				rows, moves, len(everyCall), w.queueEvents)
+			w.t.Fatalf("the ledger holds %d calls and %d queue events, and %d CALL_CDR were sent; want %d, %d and %d",
+				rows, moves, told, len(everyCall), w.queueEvents, len(everyCall))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

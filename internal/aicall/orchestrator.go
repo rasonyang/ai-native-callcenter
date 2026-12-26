@@ -118,6 +118,9 @@ type TimelineSource interface {
 	// can end, zero once it has.
 	RecordingFactsOf(callID uuid.UUID) (isStarted func() bool,
 		endsBy func(now time.Time) time.Time)
+	// BotSessionRuns says that a bot session runs on the call until ended is
+	// called; the call's CALL_CDR is not sent before.
+	BotSessionRuns(callID uuid.UUID) (ended func())
 }
 
 // LeadSink stores the lead a campaign call has concluded so far on its attempt.
@@ -456,6 +459,9 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		}
 		recorder.isRecordingStarted, recorder.callEndsBy =
 			o.cfg.Timeline.RecordingFactsOf(ledgerCallID)
+		// Deferred before finish is, so it runs after it, whether finish wrote
+		// a row or had none to write.
+		defer o.cfg.Timeline.BotSessionRuns(ledgerCallID)()
 	}
 	facts := &callFacts{
 		callType:           direction,
