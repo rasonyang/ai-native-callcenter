@@ -804,6 +804,142 @@ describe('after-call work', () => {
     )
   })
 
+  // A call gets no record when nobody beyond the agent's own phone answered it,
+  // or when it was a colleague's (#1059). Its sheet goes when it does, and the
+  // card is as it was before the call.
+  describe('a call that gets no record', () => {
+    const at = new Date().toISOString()
+    /** A call the agent placed: their phone has answered by itself. */
+    const placed = (callType: 'OUTBOUND' | 'INTERNAL', isAnswered: boolean) => ({
+      ...callFixture(isAnswered ? 'TALKING' : 'DIALING'),
+      callId: NEXT_CALL_ID,
+      callType,
+      queue: undefined,
+      parties: [
+        { ...callFixture('DIALING').parties[1], role: 'ORIGINATOR' as const, answeredAt: at },
+        { ...callFixture('RINGING').parties[0], role: 'TARGET' as const, answeredAt: isAnswered ? at : undefined },
+      ],
+    })
+    /** A customer the switch answered, ringing the agent's phone. */
+    const queued = {
+      ...callFixture('RINGING'),
+      callId: NEXT_CALL_ID,
+      parties: [callFixture('TALKING').parties[0], callFixture('RINGING').parties[1]],
+    }
+    const previous = { dispositionCode: 'OTHER', dispositionLabel: 'Other', note: 'previous customer note' }
+    const ready = presenceFixture({ availability: 'READY' })
+    const onBreak = presenceFixture({ state: 'NOT_READY', availability: 'NOT_READY', reason: 'BREAK' })
+
+    /** The dialler takes the call's place once the page has seen it go. */
+    const callIsGone = () => screen.findByRole('button', { name: /^dial$/i })
+
+    /** Everything the card shows but its clock. */
+    const shown = () => {
+      const card = screen.getByRole('heading', { name: 'After-call work' }).closest('section')!
+      const field = (label: RegExp) => within(card).queryByLabelText<HTMLSelectElement>(label)
+      return {
+        text: card.textContent?.replace(/\d+:\d\d/, ''),
+        note: field(/wrap-up note/i)?.value,
+        disposition: field(/^disposition$/i)?.value,
+        canFile: field(/^disposition$/i)?.disabled === false,
+      }
+    }
+
+    const calls = [
+      ['a call nobody answered', placed('OUTBOUND', false)],
+      ['a colleague who did not answer', placed('INTERNAL', false)],
+      ['a colleague who answered', placed('INTERNAL', true)],
+      ['a queue call the agent did not answer', queued],
+    ] as const
+    const before = [
+      ['no earlier record', { presence: ready }, /wrap-up starts when a call ends/i],
+      ['a confirmed one', { presence: ready, currentWrapUp: openWrapUpFixture({ ...previous, isConfirmed: true }) }, 'previous customer note'],
+      ['an unconfirmed one', { presence: inWrapUp(), currentWrapUp: openWrapUpFixture(previous) }, 'previous customer note'],
+      ['an unconfirmed one, on break', { presence: onBreak, currentWrapUp: openWrapUpFixture(previous) }, 'previous customer note'],
+    ] as const
+
+    describe.each(before)('with %s', (_, backend, settled) => {
+      it.each(calls)('shows what it showed before %s', async (_name, call) => {
+        const { api, user, refetch } = await renderCockpit({ ...backend, dispositions: dispositionsFixture() })
+        await screen.findByText(settled)
+        const wasShown = shown()
+
+        api.calls = [call]
+        await refetch()
+        await screen.findByRole('button', { name: /hang up|decline/i })
+        await user.type(screen.getByLabelText(/wrap-up note/i), 'typed during the call')
+
+        api.calls = []
+        await refetch()
+
+        await callIsGone()
+        await waitFor(() => expect(shown()).toEqual(wasShown), { timeout: 2_000 })
+      })
+    })
+
+    // A colleague's call reaches an agent who is writing up the last customer.
+    it('gives back what was typed on the record before', async () => {
+      const { api, user, refetch } = await renderCockpit({
+        presence: inWrapUp(),
+        currentWrapUp: openWrapUpFixture(previous),
+        dispositions: dispositionsFixture(),
+      })
+      await user.type(await screen.findByLabelText(/wrap-up note/i), ', half written')
+
+      api.calls = [placed('INTERNAL', true)]
+      await refetch()
+      await settledOnNewCall()
+      expect(screen.getByLabelText(/wrap-up note/i)).toHaveValue('')
+      await user.type(screen.getByLabelText(/wrap-up note/i), 'typed during the call')
+
+      api.calls = []
+      await refetch()
+      await callIsGone()
+      expect(screen.getByLabelText(/wrap-up note/i)).toHaveValue('previous customer note, half written')
+      await user.click(screen.getByRole('button', { name: /^done$/i }))
+
+      await waitFor(() => expect(api.commands).toHaveLength(1))
+      expect(api.commands[0]).toMatchObject({
+        path: '/agent/wrap-up',
+        body: { dispositionCode: 'OTHER', note: 'previous customer note, half written' },
+      })
+    })
+
+    // The page's last look at a call can be older than its answer, and the
+    // platform can learn of an answer after the agent has left.
+    it.each([
+      ['an answered call', placed('OUTBOUND', true)],
+      ['a call the page never saw answered', placed('OUTBOUND', false)],
+    ])('has the note again once after-call work begins for %s', async (_, call) => {
+      const { api, user, refetch } = await renderCockpit({
+        calls: [call],
+        presence: presenceFixture({ availability: 'ON_CALL' }),
+        currentWrapUp: openWrapUpFixture({ ...previous, isConfirmed: true }),
+        dispositions: dispositionsFixture(),
+      })
+      await settledOnNewCall()
+      await user.type(screen.getByLabelText(/wrap-up note/i), 'promised a callback')
+
+      api.calls = []
+      api.presence = ready
+      await refetch()
+      await callIsGone()
+      if (call.parties[1].answeredAt) {
+        expect(screen.getByLabelText(/wrap-up note/i)).toHaveValue('promised a callback')
+      }
+
+      api.presence = inWrapUp({ wrapUpCallId: NEXT_CALL_ID })
+      api.currentWrapUp = openWrapUpFixture({ callId: NEXT_CALL_ID })
+      await refetch()
+      await waitFor(() => expect(screen.getByLabelText(/^disposition$/i)).toBeEnabled())
+      expect(screen.getByLabelText(/wrap-up note/i)).toHaveValue('promised a callback')
+
+      await user.click(screen.getByRole('button', { name: /^done$/i }))
+      await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull(), { timeout: 2_000 })
+      expect(screen.getByText('promised a callback')).toBeInTheDocument()
+    })
+  })
+
   // An agent can be on a new call while the last one is still unfiled: a
   // direct call reaches them in after-call work. Filing then would put this
   // conversation's note on the previous conversation.

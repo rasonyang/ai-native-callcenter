@@ -365,6 +365,13 @@ func TestAfterCallWorkFollowsTheCallType(t *testing.T) {
 			wrapped: []uuid.UUID{testAgentID},
 		},
 		{
+			name: "OUTBOUND click-to-dial nobody answered",
+			place: func(t *testing.T, c *Coordinator) uuid.UUID {
+				return clickToDial(t, c, events.CallTypeOutbound, customerNumber, false)
+			},
+			onCall: []uuid.UUID{testAgentID},
+		},
+		{
 			name: "INTERNAL click-to-dial answered",
 			place: func(t *testing.T, c *Coordinator) uuid.UUID {
 				return clickToDial(t, c, events.CallTypeInternal, otherExtension, true)
@@ -637,4 +644,255 @@ func jsonOf(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+// A call an agent placed is theirs to write up once somebody beyond their own
+// phone has answered it (#1059): a click-to-dial's phone answers by itself,
+// before the customer's has rung.
+func TestAPlacedCallOwesAfterCallWorkOnceItIsAnswered(t *testing.T) {
+	t.Parallel()
+	const normal = "NORMAL_CLEARING"
+	placer := []uuid.UUID{testAgentID}
+	for _, tc := range []struct {
+		name string
+		call func(k *placedCall)
+		want []uuid.UUID
+	}{
+		{"no answer", func(k *placedCall) {
+			k.hangup(30, k.trunk, "NO_ANSWER")
+			k.hangup(30, k.phone, normal)
+		}, nil},
+		{"no answer after early media", func(k *placedCall) {
+			k.ring(4)
+			k.end(30, k.trunk, "NO_ANSWER", normal)
+		}, nil},
+		{"busy", func(k *placedCall) {
+			k.hangup(3, k.trunk, "USER_BUSY")
+			k.hangup(3, k.phone, "USER_BUSY")
+		}, nil},
+		{"rejected", func(k *placedCall) {
+			k.hangup(3, k.trunk, "CALL_REJECTED")
+			k.hangup(3, k.phone, "CALL_REJECTED")
+		}, nil},
+		{"the trunk fails at once", func(k *placedCall) {
+			k.hangup(1, k.trunk, "NORMAL_TEMPORARY_FAILURE")
+			k.hangup(1, k.phone, "NORMAL_TEMPORARY_FAILURE")
+		}, nil},
+		{"the agent gives up while it rings", func(k *placedCall) {
+			k.hangup(15, k.phone, "ORIGINATOR_CANCEL")
+			k.hangup(15, k.trunk, "ORIGINATOR_CANCEL")
+		}, nil},
+		{"the agent gives up during early media", func(k *placedCall) {
+			k.ring(4)
+			k.end(15, k.phone, "ORIGINATOR_CANCEL", "ORIGINATOR_CANCEL")
+		}, nil},
+		{"the customer answers just after the agent has left", func(k *placedCall) {
+			k.hangup(20, k.phone, "ORIGINATOR_CANCEL")
+			k.answer(21, k.trunk)
+			k.hangup(21, k.trunk, normal)
+		}, nil},
+		{"the customer hangs up", func(k *placedCall) {
+			k.pickUp(20)
+			k.bridge(20, 20, k.phone, k.trunk)
+			k.end(30, k.trunk, normal, normal)
+		}, placer},
+		{"the agent hangs up", func(k *placedCall) {
+			k.pickUp(20)
+			k.bridge(20, 20, k.phone, k.trunk)
+			k.end(30, k.phone, normal, normal)
+		}, placer},
+		{"after a long ring", func(k *placedCall) {
+			k.ring(4)
+			k.pickUp(115)
+			k.end(130, k.trunk, normal, normal)
+		}, placer},
+		{"for a second", func(k *placedCall) {
+			k.pickUp(20)
+			k.bridge(20, 20, k.phone, k.trunk)
+			k.end(21, k.trunk, normal, normal)
+		}, placer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+				k := newPlacedCall(t, isHandDialed)
+				k.dial()
+				tc.call(k)
+				if !slices.Equal(k.agents.began, tc.want) {
+					t.Errorf("after-call work began for %v, want %v", k.agents.began, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// The agent's part of an answered call ends with their own leg, and their
+// after-call work begins there: the customer they transferred talks on. The
+// colleague who takes over has a part of their own.
+func TestAfterCallWorkOfATransferredCallBeginsWithTheAgentsOwnHangup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		transferee map[string]string
+		want       []uuid.UUID
+	}{
+		{"to a queue", map[string]string{"variable_dialed_user": otherExtension},
+			[]uuid.UUID{testAgentID, otherAgentID}},
+		{"to an outside number", map[string]string{"Caller-Destination-Number": "14000140000"},
+			[]uuid.UUID{testAgentID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+				k := newPlacedCall(t, isHandDialed)
+				next := uuid.NewString()
+				k.leg(next, "next", merged(tc.transferee, map[string]string{
+					"variable_aicc_call_id": k.callID.String(), "Caller-Context": "aicc",
+					"variable_cc_member_session_uuid": k.trunk}))
+				k.dial()
+				k.pickUp(20)
+				k.bridge(20, 20, k.phone, k.trunk)
+				k.unbridge(30, k.phone, k.trunk)
+				k.hangup(30, k.phone, "NORMAL_CLEARING")
+				if want := []uuid.UUID{testAgentID}; !slices.Equal(k.agents.began, want) {
+					t.Errorf("at the agent's hangup after-call work had begun for %v, want %v", k.agents.began, want)
+				}
+				k.create(31, next, nil)
+				k.answer(35, next)
+				k.bridge(35, 35, k.trunk, next)
+				k.unbridge(45, k.trunk, next)
+				k.hangup(45, next, "NORMAL_CLEARING")
+				k.hangup(45, k.trunk, "NORMAL_CLEARING")
+				if !slices.Equal(k.agents.began, tc.want) {
+					t.Errorf("after-call work began for %v, want %v", k.agents.began, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// The customer answered, the event was lost, and the agent's leg ended first.
+// Their after-call work begins, once, when the answer becomes known.
+func TestAfterCallWorkBeginsWhenALostAnswerIsFoundAfterTheAgentLeft(t *testing.T) {
+	t.Parallel()
+	// left is the agent gone at second 30 from a customer who answered at 20.
+	left := func(t *testing.T, isHandDialed bool) *placedCall {
+		k := newPlacedCall(t, isHandDialed)
+		k.dial()
+		k.ring(4)
+		k.answered[k.trunk] = 20
+		if isHandDialed {
+			k.answered[k.phone] = 20
+		}
+		k.unbridge(30, k.phone, k.trunk)
+		k.hangup(30, k.phone, "NORMAL_CLEARING")
+		if len(k.agents.began) != 0 {
+			t.Fatalf("after-call work began for %v before anything said the customer had answered", k.agents.began)
+		}
+		return k
+	}
+	once := func(k *placedCall, when string) {
+		k.t.Helper()
+		if want := []uuid.UUID{testAgentID}; !slices.Equal(k.agents.began, want) {
+			k.t.Errorf("%s after-call work had begun for %v, want %v", when, k.agents.began, want)
+		}
+	}
+	t.Run("on the customer's hangup", func(t *testing.T) {
+		t.Parallel()
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := left(t, isHandDialed)
+			k.hangup(30, k.trunk, "NORMAL_CLEARING")
+			once(k, "at the customer's hangup")
+		})
+	})
+	t.Run("on a reconnect, with the customer transferred", func(t *testing.T) {
+		t.Parallel()
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := left(t, isHandDialed)
+			colleague := uuid.NewString()
+			k.leg(colleague, "colleague", map[string]string{"variable_dialed_user": otherExtension,
+				"variable_aicc_call_id": k.callID.String(), "Caller-Context": "aicc"})
+			k.create(31, colleague, nil)
+			k.answer(35, colleague)
+			k.bridge(35, 35, k.trunk, colleague)
+			k.adopt(40, k.trunk, colleague)
+			once(k, "after the reconnect")
+			k.adopt(41, k.trunk, colleague)
+			once(k, "after a second reconnect")
+			k.hangup(45, k.trunk, "NORMAL_CLEARING")
+			once(k, "at the customer's hangup")
+		})
+	})
+}
+
+// Controls: calls whose after-call work does not depend on anybody beyond the
+// agent's own phone answering, or that a bot answers.
+func TestWhoElseOwesAfterCallWorkIsUnchanged(t *testing.T) {
+	t.Parallel()
+	newFloor := func(t *testing.T) (*Coordinator, *wrapUps) {
+		agents := &wrapUps{}
+		registry := NewRegistry(nullPublisher{})
+		t.Cleanup(registry.Shutdown)
+		return NewCoordinator(registry, nil, agents, nullPublisher{}), agents
+	}
+	type sendEvent func(sec int, event, channel, direction string, extra map[string]string)
+	const caller, phone = "caller-chan", "agent-chan"
+	want := []uuid.UUID{testAgentID}
+
+	t.Run("a bot answers the agent's call to a platform number", func(t *testing.T) {
+		t.Parallel()
+		eachWayToPlace(t, func(t *testing.T, isHandDialed bool) {
+			k := newPlacedCall(t, isHandDialed)
+			k.leg(k.trunk, "bot", map[string]string{"variable_aicc_call_id": k.callID.String(),
+				"variable_aicc_did": "95012", "Caller-Destination-Number": "95012", "Caller-Context": "aicc"})
+			k.dial()
+			k.pickUp(2)
+			k.bridge(2, 2, k.phone, k.trunk)
+			k.end(30, k.phone, "NORMAL_CLEARING", "NORMAL_CLEARING")
+			if !slices.Equal(k.agents.began, want) {
+				t.Errorf("after-call work began for %v, want %v", k.agents.began, want)
+			}
+		})
+	})
+	// A queue call goes by the agent's own answer, whatever is known of the
+	// caller's: they may be gone when the phone answers, and nothing may have
+	// said that the switch had answered them.
+	offered := map[string]string{"variable_dialed_user": agentExtension, "variable_cc_member_session_uuid": caller}
+	for name, call := range map[string]func(send sendEvent){
+		"a queue call": func(send sendEvent) {
+			send(1, "CHANNEL_ANSWER", caller, "inbound", nil)
+			send(5, "CHANNEL_CREATE", phone, "outbound", offered)
+			send(10, "CHANNEL_ANSWER", phone, "outbound", offered)
+			send(10, "CHANNEL_BRIDGE", phone, "outbound", merged(offered, map[string]string{"Other-Leg-Unique-ID": caller}))
+			send(20, "CHANNEL_HANGUP_COMPLETE", phone, "outbound", offered)
+		},
+		"a queue call whose caller is gone when the phone answers": func(send sendEvent) {
+			send(1, "CHANNEL_ANSWER", caller, "inbound", nil)
+			send(5, "CHANNEL_CREATE", phone, "outbound", offered)
+			send(9, "CHANNEL_HANGUP_COMPLETE", caller, "inbound", nil)
+			send(10, "CHANNEL_ANSWER", phone, "outbound", offered)
+			send(10, "CHANNEL_HANGUP_COMPLETE", phone, "outbound", offered)
+		},
+		"a queue call whose caller leaves as the phone answers, their answer lost": func(send sendEvent) {
+			send(5, "CHANNEL_CREATE", phone, "outbound", offered)
+			send(10, "CHANNEL_ANSWER", phone, "outbound", offered)
+			send(10, "CHANNEL_HANGUP_COMPLETE", phone, "outbound", offered)
+			send(10, "CHANNEL_HANGUP_COMPLETE", caller, "inbound", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, agents := newFloor(t)
+			vars := map[string]string{"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String()}
+			send := func(sec int, event, channel, direction string, extra map[string]string) {
+				t.Helper()
+				c.Handle(t.Context(), raw(event, channel, direction, stampedAt(sec, merged(vars, extra))))
+			}
+			send(0, "CHANNEL_CREATE", caller, "inbound", nil)
+			call(send)
+			if !slices.Equal(agents.began, want) {
+				t.Errorf("after-call work began for %v, want %v", agents.began, want)
+			}
+		})
+	}
 }

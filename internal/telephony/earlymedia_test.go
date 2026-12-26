@@ -367,9 +367,9 @@ func TestEarlyMediaIsNotAnAnswer(t *testing.T) {
 		call      func(k *placedCall)
 		wantCDR   string
 		wantParty string
-		// The agent's own phone answered or not, which is what after-call work
-		// goes by: a click-to-dial's always has.
-		isHandDialedWrittenUp bool
+		// After-call work goes by the far end's answer, however the call was
+		// placed (#1059).
+		isWrittenUp bool
 	}{
 		{"no answer", func(k *placedCall) {
 			k.ring(4)
@@ -443,9 +443,9 @@ func TestEarlyMediaIsNotAnAnswer(t *testing.T) {
 				k.dial()
 				tc.call(k)
 				k.check(tc.wantCDR, tc.wantParty)
-				wantWrapUps := 1
-				if isHandDialed && !tc.isHandDialedWrittenUp {
-					wantWrapUps = 0
+				wantWrapUps := 0
+				if tc.isWrittenUp {
+					wantWrapUps = 1
 				}
 				if len(k.agents.began) != wantWrapUps {
 					t.Errorf("after-call work began %d times, want %d", len(k.agents.began), wantWrapUps)

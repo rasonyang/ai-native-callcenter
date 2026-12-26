@@ -42,12 +42,12 @@ type AgentLookup interface {
 	// An agent may have several legs at once, and the channel tells them apart:
 	// a leg's call can change under it, its channel cannot.
 	SetOnCall(ctx context.Context, agentID uuid.UUID, onCall bool, callID uuid.UUID, channelID string)
-	// BeginAfterCallWork starts an agent's wrap-up for the call whose agent
-	// leg just ended. Fire and forget: a call is over whether or not presence
+	// BeginAfterCallWork starts an agent's wrap-up for a call their leg of
+	// which has ended. Fire and forget: a call is over whether or not presence
 	// could be recorded, so this reports nothing back to the switch path.
-	// Which legs owe it is decided by the caller: an answered leg of any call
-	// that is not INTERNAL. partyID is the party of the leg that ended: the
-	// transcript tap stamped it on every line of that leg, whoever spoke.
+	// Which legs owe it is decided by the caller (owesAfterCallWork). partyID
+	// is the party of the leg that ended: the transcript tap stamped it on
+	// every line of that leg, whoever spoke.
 	BeginAfterCallWork(ctx context.Context, agentID, callID, partyID uuid.UUID)
 }
 
@@ -474,11 +474,19 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// marked on a call forever.
 	var ended *endedLeg
 	if ev.Kind == KindChannelHangup {
-		ended = c.agentLegEnded(ev.ChannelID)
+		ended = c.agentLegEnded(ev)
 		// Before the dispatch for the same reason: the last hangup retires
 		// the call, and the log line names it.
 		if ev.MaxCallDurationSide != "" {
 			c.reportMaxCallDuration(ctx, ev)
+		}
+	}
+
+	// An answer whose event was lost can become known after the agent who placed
+	// the call has left it. Their after-call work then starts here.
+	if ev.Kind == KindChannelAnswer {
+		if placer := c.placerOwing(ev); placer != nil {
+			c.agents.BeginAfterCallWork(ctx, placer.agentID, placer.callID, placer.partyID)
 		}
 	}
 
@@ -527,16 +535,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		// is derived, so the other order would show the agent as still
 		// talking to somebody who has hung up.
 		c.agents.SetOnCall(ctx, ended.agentID, false, ended.callID, ev.ChannelID)
-		// After-call work is for a conversation that happened. A leg that
-		// rang and was never answered — a decline, a phone nobody picked up —
-		// left the agent nothing to write up.
-		//
-		// Nor is it for one colleague calling another (#272): that is not a
-		// customer's call, and writing it up would cost both of them a
-		// disposition and hold both out of the queue. The stamped type
-		// decides, so an internal call later transferred out to a customer
-		// still owes nobody a wrap-up: the type says what the call was.
-		if ended.wasAnswered && ended.callType != events.CallTypeInternal {
+		if ended.owesAfterCallWork {
 			c.agents.BeginAfterCallWork(ctx, ended.agentID, ended.callID, ended.partyID)
 		}
 	}
@@ -569,13 +568,38 @@ func (c *Coordinator) reportMaxCallDuration(ctx context.Context, ev SwitchEvent)
 }
 
 // endedLeg is what an agent's hangup means for that agent: which call it was,
-// what kind of call, and whether they ever spoke on it.
+// and whether it leaves them after-call work.
 type endedLeg struct {
-	agentID     uuid.UUID
-	callID      uuid.UUID
-	partyID     uuid.UUID
-	callType    events.CallType
-	wasAnswered bool
+	agentID           uuid.UUID
+	callID            uuid.UUID
+	partyID           uuid.UUID
+	owesAfterCallWork bool
+}
+
+// owesAfterCallWork reports whether an agent's leg that ended at endedAt leaves
+// them after-call work, which is for a conversation that happened. A leg that
+// rang and was never answered — a decline, a phone nobody picked up — left the
+// agent nothing to write up.
+//
+// Nor is it for one colleague calling another (#272): that is not a customer's
+// call, and writing it up would cost both of them a disposition and hold both
+// out of the queue. The stamped type decides, so an internal call later
+// transferred out to a customer still owes nobody a wrap-up: the type says what
+// the call was.
+//
+// The leg that placed the call says nothing by its own answer: a click-to-dial's
+// phone picks itself up before the customer's has rung. It owes when the call
+// has the CDR's answer (cdrAnsweredAt), given while the agent was still there
+// (#1059).
+func owesAfterCallWork(snap Snapshot, p *Party, endedAt time.Time) bool {
+	if p.AnsweredAt.IsZero() || snap.CallType == events.CallTypeInternal {
+		return false
+	}
+	if p.Role != RoleOriginator {
+		return true
+	}
+	answeredAt, ok := cdrAnsweredAt(snap)
+	return ok && !answeredAt.After(endedAt)
 }
 
 // isHarnessLeg recognizes scaffolding channels: scripted test calls originate
@@ -1443,26 +1467,59 @@ func (c *Coordinator) offerToAgent(ctx context.Context, ev SwitchEvent, agentID 
 // it. Nil when the leg was nobody's, or had already ended: a reconnect infers a
 // hangup for every bound leg the switch no longer has, and a real one can follow
 // an inferred one, and neither is news about the agent (#1017).
-func (c *Coordinator) agentLegEnded(channelID string) *endedLeg {
-	callID, ok := c.registry.CallForChannel(channelID)
+func (c *Coordinator) agentLegEnded(ev SwitchEvent) *endedLeg {
+	callID, ok := c.registry.CallForChannel(ev.ChannelID)
 	if !ok {
 		return nil
 	}
 	var ended *endedLeg
 	_ = c.registry.Do(callID, func(call *Call) {
-		p := call.PartyByChannel(channelID)
+		p := call.PartyByChannel(ev.ChannelID)
 		if p == nil || p.AgentID == nil || !p.IsActive() {
 			return
 		}
+		p.HasAfterCallWork = owesAfterCallWork(call.Snapshot(), p, ev.OccurredAt)
 		ended = &endedLeg{
-			agentID:     *p.AgentID,
-			callID:      call.CallID,
-			partyID:     p.PartyID,
-			callType:    call.CallType,
-			wasAnswered: !p.AnsweredAt.IsZero(),
+			agentID:           *p.AgentID,
+			callID:            call.CallID,
+			partyID:           p.PartyID,
+			owesAfterCallWork: p.HasAfterCallWork,
 		}
 	})
 	return ended
+}
+
+// placerOwing is the agent who placed the call of a leg, when they have left it
+// and the leg's answer is what leaves them after-call work; nil otherwise.
+func (c *Coordinator) placerOwing(answer SwitchEvent) *endedLeg {
+	callID, ok := c.registry.CallForChannel(answer.ChannelID)
+	if !ok {
+		return nil
+	}
+	var placer *endedLeg
+	err := c.registry.Do(callID, func(call *Call) {
+		p := call.Originator()
+		if p == nil || p.AgentID == nil || p.IsActive() || p.HasAfterCallWork {
+			return
+		}
+		// The switch's own time of the answer. The call may have a later one, a
+		// bridge to whoever took the customer over.
+		snap := call.Snapshot()
+		for i := range snap.Parties {
+			if snap.Parties[i].ChannelID == answer.ChannelID {
+				snap.Parties[i].AnsweredAt = &answer.OccurredAt
+			}
+		}
+		if !owesAfterCallWork(snap, p, p.ReleasedAt) {
+			return
+		}
+		p.HasAfterCallWork = true
+		placer = &endedLeg{agentID: *p.AgentID, callID: call.CallID, partyID: p.PartyID}
+	})
+	if err != nil {
+		return nil // the call is ending: its actor may still run the question
+	}
+	return placer
 }
 
 //
