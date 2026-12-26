@@ -169,7 +169,6 @@ func TestCarrierRefusalIsDerivedFromTheCauseTable(t *testing.T) {
 	}
 }
 
-// The trunk breaker is unchanged: a carrier refusal still breaks its run.
 func TestACarrierRefusalStillBreaksTheTrunkBreakersRun(t *testing.T) {
 	recent := slices.Concat(repeat(OutcomeTransient, 2), []Outcome{OutcomeInvalidNumber}, repeat(OutcomeTransient, 5))
 	if TrunkBreakerTrips(recent, 3) {

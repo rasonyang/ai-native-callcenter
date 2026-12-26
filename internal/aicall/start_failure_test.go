@@ -202,7 +202,7 @@ func newStartRig(t *testing.T, exit startExit, spec *flow.Spec) *startRig {
 	return &startRig{o: o, sw: sw, ledger: ledger, logs: logs}
 }
 
-// nonStampOps is what the switch was told to do about the caller, without the
+// nonVariableOps is what the switch was told to do about the caller, without the
 // channel variables.
 func (r *startRig) nonVariableOps() []string {
 	return slices.DeleteFunc(r.sw.recorded(), func(op string) bool { return strings.HasPrefix(op, "set ") })

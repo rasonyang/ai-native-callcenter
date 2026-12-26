@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package auth implements password hashing, session issuance and the
-// authorization model (AGENT < SUPERVISOR < ADMIN).
+// Package auth implements password hashing, accounts and session issuance. A
+// role only picks the scopes a login holds (internal/httpapi/grants.go).
 package auth
 
 import (

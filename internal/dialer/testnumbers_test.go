@@ -91,7 +91,6 @@ func TestACampaignHeldByTheFrequencyWindowSaysSoAndTheListLiftsIt(t *testing.T) 
 	r.noViolations()
 }
 
-// A frequency window of zero never holds anything, so never says so.
 func TestNoFrequencyWindowNeverWaitsForIt(t *testing.T) {
 	r := newRig(t, opts{frequency: time.Nanosecond})
 	specs := numbers("49", 1)

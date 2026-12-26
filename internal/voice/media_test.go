@@ -96,8 +96,6 @@ func TestSDPAnswer(t *testing.T) {
 		"a=rtpmap:8 PCMA/8000",
 		"a=rtpmap:96 telephone-event/8000",
 		"a=fmtp:96 0-16",
-		// Stated explicitly so the peer does not fall back to its own default
-		// packetisation, which the send loop is not paced for.
 		"a=ptime:20",
 		"a=sendrecv",
 	} {
@@ -223,8 +221,6 @@ func TestJitterResyncsRatherThanFloodingSilence(t *testing.T) {
 	j := newJitterBuffer(media.LawMu)
 	j.push(100, frameOf(0))
 
-	// A gap this large is the stream restarting, not packet loss. Filling it
-	// would play half a second of silence before catching up.
 	out := j.push(100+maxSilenceGapFrames+10, frameOf(1))
 	if got := markersOf(out); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("got %d frames %v, want a single resynchronised frame", len(got), got)
@@ -307,8 +303,6 @@ func TestParseDTMFEvent(t *testing.T) {
 	}
 }
 
-// One keypress produces many packets and three copies of the end packet. The
-// timestamp identifies the event, so one digit must reach the consumer.
 func TestOneKeypressYieldsOneDigit(t *testing.T) {
 	t.Parallel()
 	session := NewRTPSession(0, media.LawMu, 101, nil)
@@ -378,8 +372,6 @@ func TestClearTxDropsQueuedAudio(t *testing.T) {
 	}
 }
 
-// The consumer is a live conversation: when it falls behind, the newest audio
-// matters and the oldest must go.
 func TestInboundQueueDropsTheOldestWhenFull(t *testing.T) {
 	t.Parallel()
 	session := NewRTPSession(0, media.LawMu, -1, nil)

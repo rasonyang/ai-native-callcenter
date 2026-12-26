@@ -349,16 +349,8 @@ func waitBridges(t *testing.T, sw *fakeSwitch, want int) {
 	t.Fatalf("bridge count never reached %d", want)
 }
 
-// Click-to-dial rings the agent first and bridges out only on their answer,
-// with the minted call id riding every leg.
 // A call the agent placed themselves has to be visible to mod_callcenter, or
 // its queues go on offering them calls while they are already talking.
-//
-// The module only tracks what it dispatched: agents.state stays Waiting for
-// anything else, and the phone is left to say no — 486, which costs a busy
-// delay, or 480 on the slot race, which the module counts as a call the agent
-// failed to answer. external_calls_count is the field it keeps for this and
-// skip-agents-with-external-calls reads it by default; nothing was writing it.
 //
 // The name is asserted, not just that something was tracked: callcenter_track
 // logs a warning and does nothing for an agent it cannot find, so a wrong name
@@ -584,10 +576,8 @@ func TestAClickToDialWithoutAnIDStillGoesOut(t *testing.T) {
 func TestCodecPinNeverRidesLoopbackLegs(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}
-	// Named rather than defaulted: there is no loopback default any more, and
-	// no deployment should choose one (C47). The rule under test is about the
-	// pin, which may only ride a leg that leaves through sofia whatever the
-	// endpoint happens to be.
+	// The rule under test is about the pin, which may only ride a leg that
+	// leaves through sofia whatever the endpoint happens to be.
 	s := testServiceWithEndpoint(t, sw, nil, "loopback/%s/aicc/XML")
 
 	_, err := s.DialAI(context.Background(), AIDialRequest{To: "13912345678", DIDNumber: "95012"})
@@ -625,9 +615,7 @@ func TestDialAIRejectsUnknownAndFlowlessNumbers(t *testing.T) {
 
 // The callee decides the type: a provisioned extension or a queue's extension
 // number is INTERNAL; a platform DID, an external number, or a four-digit
-// number nobody provisioned is OUTBOUND (found live: an extension-to-extension
-// dial recorded as OUTBOUND, and the old length rule typed unprovisioned
-// four-digit numbers INTERNAL).
+// number nobody provisioned is OUTBOUND.
 func TestDialStampsInternalVersusOutbound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ destination, want string }{
@@ -665,12 +653,6 @@ func TestDialIsRefusedWhenTheNumberPlanCannotBeRead(t *testing.T) {
 	}
 }
 
-// The agent's leg is raised at user/<ext>@domain, and the directory resolves
-// that to whatever contact their browser registered under — so the created
-// channel's destination is a registration token, and PARTY_DIALING, right to
-// refuse a token as a number, announced an agent dialling nobody. The
-// destination was never in doubt on this path: it is this call's own
-// argument, so it rides the leg rather than being read back off it (C61).
 func TestDialPutsTheNumberItDialledOnTheLeg(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}
@@ -684,10 +666,6 @@ func TestDialPutsTheNumberItDialledOnTheLeg(t *testing.T) {
 	}
 }
 
-// A call nobody answers never reaches the bridge to the bot, and the DID was
-// only stamped there. So an AI outbound that rang out was written down with
-// neither the number dialled nor the number it was dialled from, and an
-// outbound campaign ringing out looked exactly like one that never ran (C53).
 func TestDialAIStampsTheDIDOnTheLegThatMayNeverBeAnswered(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}
@@ -712,11 +690,6 @@ func TestDialAIStampsTheDIDOnTheLegThatMayNeverBeAnswered(t *testing.T) {
 }
 
 // With no number to call from, the call does not go out.
-//
-// The alternative is what happened before: effective_caller_id_number left
-// unset, and the trunk presenting whatever the gateway is configured with — a
-// number the operator never chose, on every call, discoverable only by asking
-// somebody who was rung what they saw. A refusal says so; a fallback does not.
 func TestAClickToDialWithNoDefaultNumberIsRefusedRatherThanGuessed(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}

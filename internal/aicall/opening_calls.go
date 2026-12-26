@@ -41,7 +41,7 @@ import (
 // A response that became audible after its first call (it spoke after calling)
 // runs its held calls at its TURN_DONE, in order, as they would have run: it is
 // not a response that said nothing. A call made after the response was already
-// audible runs at once, as before: the opening was said.
+// audible runs at once: the opening was said.
 //
 // Two calls have no TURN_DONE of their own to wait for (#998), and are refused
 // all the same:

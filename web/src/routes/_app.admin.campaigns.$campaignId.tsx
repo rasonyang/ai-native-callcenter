@@ -304,8 +304,8 @@ function CampaignDetail() {
 }
 
 /**
- * Why a campaign is paused. A person's pause says who and how to continue; a
- * breaker's says what failed and that nothing will resume it but a person.
+ * Why a campaign is paused. A breaker's pause says what failed and that
+ * nothing will resume it but a person.
  */
 function PauseNotice({ campaign, onResume }: { campaign: Campaign; onResume: () => void }) {
   const { t } = useTranslation()

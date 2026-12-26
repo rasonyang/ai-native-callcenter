@@ -71,7 +71,7 @@ var ConversationCases = []ConversationCase{
 const ConversationFlowSlug = "e2e-conversation"
 
 // ConversationConfig is what the run needs of its environment: the
-// greeting-cut case's, with the conversation flow.
+// greeting-cut case's.
 type ConversationConfig = GreetingCutConfig
 
 // ConversationResult is the call's measurements.

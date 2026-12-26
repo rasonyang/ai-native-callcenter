@@ -124,9 +124,6 @@ func assessSteppedContact(rv RegionView, cv ContactView, key string, dialogs []c
 		res.Attempts[1].RetryLatenessMs = &ms
 		col.That(late >= -inviteSlack, "the retry did not start before nextAttemptAt (it started %s after it)"+switchTime, late)
 		if len(dialogs) >= 2 {
-			// Read on the simulator's monotonic timeline: a step of the wall
-			// clock between the two INVITEs would move a wall-clock gap by
-			// its size (issue #515).
 			second, first := inviteMoment(dialogs[1]), inviteMoment(dialogs[0])
 			gapMs, wallMs := second.sinceMs(first), second.wallSinceMs(first)
 			res.Attempts[1].InviteGapMs, res.Attempts[1].InviteGapWallMs = &gapMs, &wallMs
@@ -380,13 +377,10 @@ func FirstAudioTable(rows []FirstAudioRow) string {
 // #506); those two are only printed, marked as switch time. Orders between
 // two of the simulator's events (the control's INVITE and the record's read
 // against the retry's due moment) are read on the simulator's monotonic
-// timeline (issue #515). That the listing came after the final response, and
-// after the INVITE, is not read on a clock at all: the driver lists only once
-// it has read attempt 1 finished, and the listing keeps what it read
-// (Listing.FirstAttempt); a finish with the cause the switch gives the
-// callee's response cannot precede that response. Whether the listing came
-// before the retry was due is read on the wall clock the driver and the
-// simulator share, with a minute of margin. A dialog with no final response
+// timeline (issue #515). That the listing came after the final response is not
+// read on a clock (listedAfterFinal). Whether the listing came before the
+// retry was due is read on the wall clock the driver and the simulator share,
+// with a minute of margin. A dialog with no final response
 // fails each check that needs it; nothing is skipped.
 func assessListedMidRun(rv RegionView, cv ContactView, key string, dialogs, control []calleesim.DialogRecord,
 	cdrs map[string][]api.CDR, calleeReadAt time.Time, calleeTakenMs float64) ScenarioResult {

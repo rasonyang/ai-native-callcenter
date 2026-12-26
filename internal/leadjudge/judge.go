@@ -6,10 +6,11 @@
 // The lead a campaign call records is the realtime model's hearing of one
 // moment of audio. After a call the bot handled alone ends with a lead the
 // deployment judges (AICC_LEAD_JUDGE_INTENTS: HIGH unless it lists MEDIUM
-// too), the CDR's transaction marks a judgement owed (PENDING, with a
-// deadline) and holds the call's webhook deliveries; this package then makes
-// one text-model request over the transcript and writes the verdict, which
-// decides the lead and releases the deliveries. It never runs during a call.
+// too), or was billed for at least AICC_LEAD_JUDGE_MIN_DURATION, the CDR's
+// transaction marks a judgement owed (PENDING, with a deadline) and holds the
+// call's webhook deliveries; this package then makes a text-model request over
+// the transcript and writes the verdict, which decides the lead and releases
+// the deliveries. It never runs during a call.
 //
 // Every way a job can fail ends in NOT_JUDGED, the declared lead standing: the
 // worker writes it when it gives up in time, and a sweep writes it for every

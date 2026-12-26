@@ -7,8 +7,8 @@
 // public host nobody operating the deployment agreed to send call data to.
 //
 // The policy is the deployment's (issue #286): the LAN is open, the public
-// internet needs an allowlist (AICC_TOOL_ALLOWED_HOSTS), and link-local and
-// unspecified addresses are never reached. It is decided on the address the
+// internet needs an allowlist (AICC_TOOL_ALLOWED_HOSTS), and link-local,
+// cloud-metadata, unspecified and multicast addresses are never reached. It is decided on the address the
 // connection is about to be made to, after resolution, so a name that changes
 // what it resolves to between two calls cannot slip through.
 package egress

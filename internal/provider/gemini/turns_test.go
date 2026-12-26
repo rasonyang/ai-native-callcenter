@@ -88,8 +88,8 @@ func TestHeldWordsDoNotSurviveWhatTheCallerSays(t *testing.T) {
 }
 
 // After a call ended its turn, the words the service sends for it open nothing:
-// the reviewer's phantom turn, which made the reply to the result the second
-// turn of one answer.
+// a phantom turn would make the reply to the result the second turn of one
+// answer.
 func TestWordsAfterAToolCallOpenNoTurn(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := startedSession(t, f)
@@ -305,7 +305,7 @@ func TestACallEndsAFinishedTurnAheadOfItself(t *testing.T) {
 
 // A turn that ends at its generation, because the bound ran out, still gets its
 // turnComplete from the service. When a line has been said meanwhile, that one
-// must not end the line in half: the reviewer's sequence.
+// must not end the line in half.
 func TestALateTurnCompleteDoesNotEndTheLineThatReplacedTheTurn(t *testing.T) {
 	f := newFakeLive(t, acceptSetup)
 	session := slowEnd(t, f, 30*time.Millisecond)

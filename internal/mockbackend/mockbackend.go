@@ -3,8 +3,8 @@
 // Package mockbackend serves the business APIs the reference flows call,
 // so a bot can be walked end to end without a real CRM behind it.
 //
-// The five flows ported from the reference set (internal/seed/flows) all reach
-// a backend for their facts — a repair order, an overdue bill, an appointment
+// The seed flows (internal/seed/flows) that declare HTTP tools reach a
+// backend for their facts — a repair order, an overdue bill, an appointment
 // slot. Without one every tool fails, and a failing tool is the *correct*
 // behaviour for a bot that must not invent facts, which makes it useless for
 // checking whether the bot can hold a conversation. This supplies the facts.

@@ -71,7 +71,7 @@ func TestACallsLanguageIsALanguageTag(t *testing.T) {
 		}
 	}
 
-	// Empty or absent: the number's own language, as before.
+	// Empty or absent: the number's own language.
 	for _, body := range []string{
 		callBody(t, "AI_OUTBOUND", ""),
 		`{"kind":"AI_OUTBOUND","to":"18600000000"}`,

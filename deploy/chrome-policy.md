@@ -27,8 +27,7 @@ The payload is the same:
 | `runtime_allowed_hosts` | Pre-approves the platform's origin; the extension's Allow Sites list needs no visit |
 | `AudioCaptureAllowedUrls` | Grants the microphone without a prompt |
 
-- `<extension-id>` is the Chrome Web Store ID. An unpacked development build has
-  a per-machine ID that policy cannot address.
+- `<extension-id>` is the Chrome Web Store ID.
 - The origin is the URL agents open. Behind a TLS proxy, that is the proxy's
   name, not this host's address.
 - Check the policy names against your fleet's Chrome version. Chrome renames and

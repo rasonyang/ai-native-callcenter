@@ -4,14 +4,14 @@
 (`internal/provider/realtime.go`) — a name, an endpoint, a model and a dialect,
 exactly as `docs/provider-extension.md` describes a profile. There is no
 `internal/provider/qwen`, and `internal/provider/pacer` is **not** on this path:
-it is imported by `internal/provider/doubao/pacer.go` and by nothing else.
+the doubao and gemini clients use it.
 
 So this document is not a peer to [doubao-findings](doubao-findings.md),
-which records what a protocol turned out to be (as did a record for a Google
-Live client, since removed). This one records what happened on one afternoon of telephone
-calls against a profile that already existed, and nothing else.
+which records what a protocol turned out to be. Sections 1 to 8 record one
+afternoon of telephone calls against a profile that already existed; the dated
+sections after them are later measurements.
 
-**Every figure in this document stays in this document.** Eight calls, one
+**Every figure in this document stays in this document.** Sections 1 to 8 are eight calls, one
 afternoon, one machine, one region, one network path. They are the record of
 what was verified and what it did, not a statement about how fast or how large
 this product is, and the repository still publishes no performance claim before
@@ -29,21 +29,8 @@ started — enough to say the live endpoint accepts the new `OpeningText` frames
 That is the whole of what was known to work on this provider: one call that
 never got past the greeting, on a caller who never spoke.
 
-Since that check (`92227bc..667c1dc`) the product code qwen executes changed in
-four files and no others:
-
-- `internal/provider/realtime.go`, **+12 lines** — the rename and export of
-  `SayExactly`, and nothing behavioural.
-- `internal/aicall/orchestrator.go`, **+22 lines** — `FailureCause`.
-- `internal/aicall/session.go`, **+65 lines** — the `243b6d0` playback fix, plus
-  `FailureCause`.
-- `internal/provider/profile.go` and `cmd/aicc/wiring.go` — new profiles and new
-  clients for other engines, which qwen does not enter.
-
-The `announce` feature set (`28e4215`, `cc8e7df`, `34467bd`, `ee878c3`,
-`9149539`) predates the 2026-09-18 check, but only its **greeting** had ever
-been exercised on this provider. Everything a phase change does with a line, and
-everything the playback fix changed about how a call ends, was unverified here.
+Only the **greeting** of the `announce` feature set had ever been exercised on
+this provider. Everything a phase change does with a line was unverified here.
 
 ## 2. The run
 
@@ -152,108 +139,70 @@ the two in §6 — one expected `transfer refused: the queue is disabled`, and o
 
 ## 5. Confirmed non-regressions
 
-**`243b6d0` is confirmed live on qwen for the first time.** The trailing-silence
-figures in §4 are the evidence: the ending is bounded by the drain, not by a
-timer. Before the fix, doubao measured 1.3–5.1 s of silence there and the
-pre-existing qwen behaviour was 8.000 s parks (`doubao-findings.md` §10, W-D5).
+**The ending is bounded by the drain, not by a timer**: the trailing-silence
+figures in §4 are the evidence (`doubao-findings.md` W-D5).
 
-**The four pure-motion refactors show no observable effect.** `681913d`
-(`wsconn`), `94e6b44` (`Watchdog`), `08795f9` (`MergeHint`) and `07911de`
-(`SayExactly`): 8 of 8 calls bridged with `isPassthrough=false`,
+8 of 8 calls bridged with `isPassthrough=false`,
 `toProvider=PCM16@16000`, `fromProvider=PCM16@24000`; no socket fault and no
-watchdog misfire. Those four are exactly what this client shared with the
-Google Live one, and `wsconn`, `Watchdog` and `MergeHint` are what it shares with
-doubao as well, so each piece those commits moved has now been exercised over
-real calls from both sides of the move. The pacer is the one shared component
-qwen never takes, and it stays covered by doubao alone.
-
-**`518130a` is unreachable on qwen by design — a confirmed negative.** No
-Realtime-client code sets a `FailureCause`, so a failure on this profile would
-still record `MEDIA_OR_PROVIDER_FAILURE`, and
-The Google Live client's lifetime-cap failure never appeared, as expected on a profile that cannot produce it.
-
-**The highest-risk path held.** The feared sequence was `SpeakText` pre-empting a
-turn, `handleResponseDone` emitting `INTERRUPTED{SYSTEM}`, and `Realtime.Interrupt`
-then sending a `response.cancel` because qwen is the only Realtime profile with
-`CancelsResponseItself: false` — cancelling the terminal announce on its way out.
-It did not happen on call 4. No `reason=SYSTEM` floor-back was logged, so the
-model's ad-lib ("正在为您转接人工") finished playing before the announce turn
-began, the announce played in full, and the `uuid_transfer` fired after it.
+watchdog misfire.
 
 ## 6. Defects
 
-**W-Q1 — a phase's `announce` is not reliably said as written on qwen: 4 of 7.**
-The mechanism is visible in the code. `speakRequest`
-(`internal/provider/realtime.go:339-344`) sends the direction **only** as
-`response.instructions`. The opening turn (`realtime.go:205-227`) sends the same
+**W-Q1 — a phase's `announce` was not reliably said as written on qwen: 4 of 7.**
+The direction went **only** as `response.instructions`; the opening turn sends the same
 direction **twice** — once as the override and once as a fake caller message,
 because qwen is `NeedsCueForFirstTurn`. Single steering measured 4 of 7; double
 steering measured 8 of 8. The worst observed consequence is call 5: the closing
 line was replaced by a repeat of the previous check-in, and the caller was
 released **0.2 s** after being asked "您好，您还在吗？" — hung up on in the middle
-of a question. `docs/provider-extension.md` calls this path best effort on the
-Realtime client; this is the first number attached to it. **The fix is not decided.**
-Injecting the direction as a conversation item would buy the opening path's
-reliability at the cost the opening path already pays — the direction enters the
-history as caller speech — and whether that trade is worth making mid-call is
-open.
+of a question.
 
-*Update 2026-09-23.* The tool-result half was since fixed by carrying the line
-in the result (A5c, then the profile capability `PutsTerminalAnnounceInToolResult`, since collapsed into the negation of `RequiresTerminalAnnounce`, #225). The half with no tool
-result to carry it — a dead-air move into a terminal phase, and the
-`maxTurnsWithoutTool` wall — still went through `SpeakText` with the override
-alone, and failed again on live call `01a0cbb9-3f93-702d-8c62-7536378c1b93`
+*Update 2026-09-23.* The override alone failed again on live call
+`01a0cbb9-3f93-702d-8c62-7536378c1b93`
 (`mobile_support`, DID 95012, `logs/aicc-20260923-084400.log`): after the third
 silence the flow moved to `finish` and armed the ending, `SpeakText` asked for
 "感谢来电,再见。", and the turn it produced was a third "您好，请问您还在线吗？…" —
 the two dead-air check-ins already in the conversation as caller messages won
 over the override. The ending fired on that turn's playback, so the caller was
-released without a goodbye. `novanet_support`'s declared `NO_INPUT → farewell`
-rule takes the same path and has the same exposure. The trade is now taken, for
-lines that end the call only: the qwen profile sets
-`NeedsDirectedLineInConversation`, and `SpeakText(text, isClosing=true)` — the
-orchestrator sets `isClosing` for a terminal phase's `announce` — sends the same
-`SayExactly` direction as a user `conversation.item.create` strictly before the
-`response.create` that still carries it as the override, both when the floor is
-free and after a pre-empted turn ends: the opening turn's double steering,
-applied to a closing line. A line in a phase the call goes on from keeps the
-override alone, because the item stays in the history and what it does to the
-turns after it is unmeasured; a call that is ending has none. Pre-emption is
-unchanged; openai and gateway stay on the override alone; doubao is
+released without a goodbye. What ships: a closing line that a tool result brings
+rides in that result (A5c, below), on every Realtime profile
+(`RequiresTerminalAnnounce` false); any other line, on a profile with
+`NeedsDirectedLineInConversation` (qwen) and except the wait line (W-Q8), also goes as a user
+`conversation.item.create` strictly before the `response.create` that still
+carries it as the override. A closing line's item stays; another line's is there
+for its own turn (W-Q22). openai and gateway stay on the override alone; doubao is
 another client. **Confirmed on two live calls**, 2026-09-23, both
 `mobile_support` on DID 95012 — three silences, the move to `finish`, then
-"感谢来电,再见。" said and the BYE: `01a0cbc9-ad0f-7797-b98b-6edab0eec8fe`
-(before the item was scoped to closing lines) and
-`01a0cc44-a4d4-73ec-9906-869749760eb6` (after it, `isClosing=true`,
-`logs/aicc-20260923-110845.log`). That is two calls, not a reliability figure;
-the 8 of 8 the approach borrows from was measured on the opening turn, not
-mid-call.
+"感谢来电,再见。" said and the BYE: `01a0cbc9-ad0f-7797-b98b-6edab0eec8fe` and
+`01a0cc44-a4d4-73ec-9906-869749760eb6`. That is two calls, not a reliability
+figure.
 
-*Update 2026-12-06.* Every mid-call line now goes this way, and a line the call goes on from keeps its item for one turn only (W-Q10's form): see W-Q22. The "keeps the override alone" and "unmeasured" statements above are the 2026-09 state.
-
-**W-Q2 — a no-input move into a phase that carries an announce asks for two
-turns at once.** Provider-agnostic; qwen only makes it audible as an error.
-`handleDeadAir` (`internal/aicall/orchestrator.go:505-527`) calls `afterMove`
-first, which speaks the new phase's line, and then calls `SendUserText`
-unconditionally with the re-engagement cue — two `response.create` frames
-**38 ms** apart. qwen rejects the second: `invalid_value: Cannot create response
-while another response is in progress` (12:51:12.870). Today the harm is
-contained, because the rejected frame is always the later, redundant cue, and
-that cue contradicts the farewell the flow has just decided on. But it is a WARN
-on every such call, and the ordering is load-bearing rather than reasoned:
-nothing states that the announce must win, it wins because it is written first.
-After `9149539` every seeded flow's terminal phases carry an announce, so every
-no-input path into them reaches this. Like W-D4 and W-D5, it is a defect one
-engine surfaced that belongs to the shared path.
+**W-Q2 — a no-input move into a phase that carries an announce asked for two
+turns at once.** Provider-agnostic; qwen only made it audible as an error:
+the phase's line and then the re-engagement cue, two `response.create` frames
+**38 ms** apart. qwen rejected the second: `invalid_value: Cannot create response
+while another response is in progress` (12:51:12.870); other engines take the
+second request and talk over themselves. The cue is sent only when no move
+carried words of its own: `afterMove` reports whether it settled the turn, and
+`handleDeadAir` returns without the cue when it did. A move into a phase without a
+line, and silence that moves nothing, still send the cue. Covered by
+`TestSilenceThatMovesIntoALineAsksForOneTurnOnly` and its two counterparts in
+`internal/aicall/orchestrator_test.go`.
 
 **W-Q3 — the barge-in cancel is a live race.** One of the six interruptions with
 `wasGenerating=true` produced `invalid_value: Conversation has no active
 response` **74 ms** after the flush (12:48:59.868). The local `isResponseOpen`
 was still true when `Interrupt` ran; the provider's response had already ended.
-The invariant in `AGENTS.md` anticipates this class — "never send the provider a
-cancel once generation ended; Qwen errors on it". What is new is that it is a
-**race**, which cannot be closed from this side, is recoverable, and cost
-nothing audible in this run.
+It is a **race**, which cannot be closed from this side, is recoverable, and cost
+nothing audible in this run. So every `response.cancel` goes through
+`sendCancel`, which records when, and a refusal that says `no active response`
+within five seconds of one is logged at debug and emits nothing
+(`isAnsweredCancel`). The same words with no cancel behind them, and any other
+error after one, are reported. A time bound, because the error event names
+neither the frame it refuses nor the response it concerns. Covered by
+`TestARefusedCancelThatLostTheRaceIsNotAnError` and
+`TestOnlyTheRefusalOfOurOwnCancelIsSwallowed` in
+`internal/provider/realtime_test.go`.
 
 **W-Q4 — a tool result answered while the response that called the tool is
 still open asks for a turn the provider refuses.** Found after the run, on
@@ -265,11 +214,7 @@ once, a `response.create`, and qwen refused the second: `invalid_value: Cannot
 create response while another response is in progress` (call `d31ad143-…`, DID
 95002, 13:33:38.588 in `logs/aicc-20260921-130714.log`, 86 ms after
 `transfer_to_agent` ran). OpenAI refuses the same request while a response is
-active. The same refusal is in `logs/aicc-20260921-104426.log` at 10:45:25.548,
-on the path before A5c, where it cost nothing audible: the phase's line was
-asked for by `SpeakText`, which cancelled the ad-libbed response and requested
-the line when that response ended ("the provider took the floor back",
-`reason=SYSTEM`). Under A5c it is not harmless. The tool result carries the
+active. The tool result carries the
 closing line and the turn it produces *is* the line; no `SpeakText` follows. The
 refused request was the only request for that turn, so the line was never said:
 the caller heard only the ad-libbed fragment, and the armed transfer waited for a
@@ -294,7 +239,7 @@ the WARN count of a healthy call stopped meaning anything. Fixed in
 `Realtime.SendToolResult`: a turn that is already asked for and not yet started
 covers the results that follow it, so one batch asks for exactly one response
 (`TestSeveralToolResultsAfterTheResponseEndedAskForOneTurn`). The flag is
-cleared when the response is created (as before) and now also when the provider
+cleared when the response is created and also when the provider
 refuses a request for any reason but a response already running, so a refused
 request never swallows a later legitimate turn. What this does not prove: a
 later result in the batch reaches the provider after the `response.create` that
@@ -321,13 +266,6 @@ for a turn, so that turn is not made under the previous phase.
 
 ## 7. Observations that are not defects
 
-**The doubled goodbye.** Even when the announce is said correctly, the caller
-hears two farewells: the flow's own rules tell the model to say goodbye after
-the `hangup` tool returns, and the `farewell` phase then carries an announce
-saying the same thing. That is a flow-authoring overlap introduced by `9149539`
-adding announces to phases whose instructions already put the model in motion.
-It is not a code defect.
-
 **Call 7's model invented a keypad menu the flow does not have** — "您按了 1，请
 问这是选择宽带安装服务吗？". Model behaviour, not a regression.
 
@@ -348,33 +286,21 @@ before it.
 
 ## Follow-ups
 
-Four items, filed here because this document is what created them. W-Q2 is not
-qwen's, and W-Q4 applies to every Realtime profile.
-
-**W-Q1 — make a phase's `announce` as reliable mid-call as it is at the
-greeting.** Measured at 4 of 7 against 8 of 8 (§4, §6). The difference between
-the two paths is one frame: the opening turn puts the say-exactly direction in
-front of the model twice, `speakRequest` puts it there once. The candidate
-remedy is to make the mid-call path do what the opening path does, and its known
-cost is the one the opening path already pays — the direction enters the
-conversation history as caller speech. Whether that cost is acceptable on every
-phase change, on a provider where the flow's closing line is the last thing the
-caller hears, is a decision and not a patch. Until it is taken, a flow author on
-qwen should assume a mid-call `announce` is a strong suggestion.
+**W-Q1 — why the line is missed, and what carries it.**
 
 *Probe (2026-09-21), outside the call path.* A script against the same endpoint
 and model — no audio, no tools, no cancels — asked for a mid-call line two ways.
 With the direction added as a `role:"system"` conversation item on top of the
 `response.instructions` override, en said the line 3 of 3 and zh 0 of 3, and in
 two of the zh attempts the model spoke as though it were the caller. With the
-override alone — exactly the frame `speakRequest` sends today — zh said the line
+override alone zh said the line
 3 of 3. Samples of three in a clean context, not the live call path, so this is
-no rate. What it does settle is the premise above: a lone override is honoured
+no rate. What it does settle: a lone override is honoured
 on a quiet conversation, so single against double steering is not by itself the
 difference, and a second steering frame cost more in zh than it bought. The
 system-role approach is dropped.
 
-*Cause, as far as the logs reach (2026-09-21) — analysis, not a fix.* Rebuilt
+*Cause, as far as the logs reach (2026-09-21).* Rebuilt
 from the process log (INFO only), the stored transcripts and the recordings, for
 the seven announces of §2 and for the four qwen calls made on 2026-09-21 with
 `dd040be` and `dab56cc` in, one of them logged at debug.
@@ -406,9 +332,8 @@ recordings agree: after the caller's last words each call has exactly one bot
 run in a miss and the line's two clauses in a hit. The hang-up fired after that
 turn's playback — 2.2 s after the move in the misses, 3.8–4.3 s in the hits. So
 the ad-lib playing in the line's place, and the line being dropped, cancelled or
-refused, are both excluded for the run. §5's reading that call 4's ad-lib "finished playing" and
-§7's that the caller "hears two farewells" do not survive this: the second
-goodbye is in the model's history, not in the caller's ear. The one ordering
+refused, are both excluded for the run.
+The stopped goodbye is in the model's history, not in the caller's ear. The one ordering
 that does refuse a frame — the tool-call turn still open when the result is
 answered — appeared only on 2026-09-21 at 10:45, and there it was the tool
 result's request that qwen refused while the line was said.
@@ -417,40 +342,6 @@ result's request that qwen refused while the line was said.
 frame was the cue's; the words were neither the cue's goodbye nor the line. The
 10:41 call on 2026-09-21, with the W-Q2 fix in and no cue sent at all, missed
 the same way. The fix removed the refused frame and did not change the words.
-
-**What the misses share: the line's turn reproduced the model's own last
-words.** It repeated them (calls 1 and 5, both 2026-09-21 misses) or finished
-them ("Good" → "Goodbye."). On the tool path those words are the goodbye the
-flow's own rule asks for after `hangup` returns (§7): stopped before anyone
-heard them, but left whole in the conversation, because history is trimmed only
-when `playedMs > 0`. On the no-input path they are the model's previous
-check-ins, and the line's request adds no item of its own — nothing but the
-override tells it apart from "go on" — and it missed 2 of 2. The clean probe had
-neither. It is a tendency, not a rule: the tool-path hits carried the same kind
-of stopped ad-lib and said the line, 6 of 9 on that path across both days. The
-INFO log cannot say whether in a miss qwen ignored the override or received it
-and was outweighed by the history.
-
-**What would decide it.** At debug: each outbound `response.create` with
-whether it carries an override; `response.created` with its id and the raw
-`response` object, in case qwen echoes the instructions it applied; the status
-and final transcript per response id; and every `conversation.item.created` with
-id, role and status, so the history at the moment of the line's request is on
-record. And a probe that replays the live shape rather than a quiet one: the
-override after a cancelled assistant goodbye, and after two check-ins with no
-new item — each again with the stopped item removed (`conversation.item.delete`),
-and as an out-of-band response (`conversation: "none"` with an explicit
-`input`), if qwen accepts one.
-
-**Directions, none taken.** On the tool path, not making the ad-lib at all: when
-the move a tool result causes carries a line, answer the tool without asking for
-a turn and let the line be that turn — W-Q2's rule applied to the other path. It
-removes the cancel, the 10:45 race and the stopped goodbye in one step, and it
-needs a way to answer a tool without asking for a turn, which the provider seam
-does not offer today. Short of that, remove a stopped, unheard turn from the
-history before asking for the line. On the no-input path neither applies; the
-request needs something that makes it differ from "go on", and the cheapest
-candidate, the out-of-band response, is unverified on qwen.
 
 *Probe of the live shapes (2026-09-21), outside the call path.* A script against
 the same endpoint and model, text only, replayed the two shapes above with the
@@ -469,11 +360,11 @@ sessions.
 
 | Path | Treatment | zh | en | What was said instead |
 |---|---|---|---|---|
-| A | none (today) | 0 / 5 | 0 / 2 | "再见！" 5 of 5; "Goodbye." |
+| A | none (the override alone) | 0 / 5 | 0 / 2 | "再见！" 5 of 5; "Goodbye." |
 | A | the cancelled turn deleted first | 0 / 5 | 0 / 2 | "再见。"; "Goodbye." |
 | A | out-of-band (`conversation: "none"`, explicit `input`) | 0 / 3 | 0 / 1 | "再见！"; "Goodbye." |
 | A | no tool-result turn: the result answered without `response.create` | 0 / 3 | 0 / 1 | "再见。"; "Goodbye." |
-| B | none (today) | 0 / 5 | 0 / 2 | the check-in again, e.g. "您好，您还在吗？感谢致电 NovaNet，请问有什么可以帮您？"; "Are you still there? How can I help you today?" |
+| B | none (the override alone) | 0 / 5 | 0 / 2 | the check-in again, e.g. "您好，您还在吗？感谢致电 NovaNet，请问有什么可以帮您？"; "Are you still there? How can I help you today?" |
 | B | the two cue items deleted first | 0 / 3 | — | the greeting and both check-ins recited back to back, or the greeting alone |
 | B | out-of-band | 0 / 3 | 0 / 1 | the check-in again |
 | A | the direction also as a caller item | 3 / 3 | 1 / 1 | — |
@@ -483,7 +374,7 @@ sessions.
 above, these contexts are the live ones, so the baselines are the finding: a
 lone override loses to the conversation on both paths. The cancelled turn's
 `response.done` carried `status: "cancelled"` and its full transcript
-("再见！"), so the stopped goodbye is in history whole, as §6's analysis read.
+("再见！"), so the stopped goodbye is in history whole.
 But deleting it — `conversation.item.delete` is accepted, `conversation.item.deleted`
 comes back — changes the punctuation and not the answer: the model says goodbye
 because the last thing on the caller's side is a tool result whose hint says
@@ -509,9 +400,9 @@ system prompt that tells it otherwise — not the override being dropped.
 
 **What worked is the opening path's shape.** Adding the same direction as a
 caller item before the same request said the line 8 of 8, on both paths and in
-both languages. That is the remedy §6 named and whose cost it named: the
-direction enters the history as caller speech. It is the only shape in the
-table that changed the answer. Of the directions above, deleting the unheard turn and
+both languages, at the cost that the direction enters the history as caller
+speech. It is the only shape in the
+table that changed the answer. Deleting the unheard turn and
 answering the tool without asking for a turn are both measured and neither
 works — with the tool result still the last caller-side item the model says its
 own goodbye — and the out-of-band response does not exist on qwen.
@@ -563,11 +454,11 @@ of the table above — the `hangup` result's `hint` replaced by `SayExactly(line
 the farewell instructions applied, the tool-result turn left to run, no line
 requested — against today's sequence, with each client's own session setup and
 frames and the same rendered `novanet_support` text. openai: the Realtime client
-under `ProfileFor("openai")` (GA, `gpt-realtime-2.1`), `buildSessionUpdate` with
+under `OpenAIProfile()` (GA, `gpt-realtime-2.1`), `buildSessionUpdate` with
 `output_modalities: ["text"]` added, and one audio session per treatment; the
 caller's "拜拜。"/"Bye." a text item, as on qwen; today's sequence the qwen probe's
 (turn asked, cancelled on `response.created`, `speakRequest` on `response.done`).
-The Google Live client (since removed) and doubao: each package's own `Session`, opened by `Start` with the
+The Google Live client of that time and doubao: each package's own `Session`, opened by `Start` with the
 welcome line, fed room noise and a synthesised "拜拜。"/"Bye." as caller audio,
 since doubao takes no text turn; the tool answered through `SendToolResult` and
 then `UpdateInstructions`, and today's sequence adds `SpeakText(line)` right
@@ -595,8 +486,7 @@ override on qwen does not outweigh it on `gpt-realtime-2.1`.
 **openai.** Those three cancels were refused with `response_cancel_not_active`,
 "Cancellation failed: no active response found". A text turn ends inside the
 round trip; in the audio session and the en one the cancel landed ("好的，",
-"Goodbye, and"). W-Q3's filter matches qwen's code, `invalid_value`, so on
-openai the same race would still be logged at WARN. In 2 of 13 sessions the
+"Goodbye, and"). In 2 of 13 sessions the
 model spoke before calling `hangup`, in the same response ("好的，我处理一下结束通话的流程。",
 "好的，我先按流程结束通话。").
 
@@ -604,9 +494,7 @@ model spoke before calling `hangup`, in the same response ("好的，我处理�
 response, and one turn followed, the line — no interrupted turn, no audio from a
 continuation of the tool response. So on this client today's path and A5c
 produce the same single turn; A5c differs only in not adding the direction to
-the history as caller speech. On both paths the farewell phase text never
-reaches the model: `UpdateInstructions` writes no frame, and only
-`SendUserText` carries the pending phase.
+the history as caller speech.
 
 **doubao.** The turn after the result was the model's own (`tts_type`
 `default`, not `chat_tts_text`) and said the line in 7 of 7, so the engine
@@ -625,110 +513,49 @@ counted en sessions the model's
 `response.output_text.done` arrived 8 ms before its `response.output_audio.started`,
 so the client reports the line's final transcript with no turn open.
 
-Samples of seven per client, so no rate. For a later implementation: on openai
-and Google Live, like qwen, the line is a direction to a model whichever path carries
-it, and A5c said it as often as today's path while sending one request fewer and
-no cancel. On doubao, today's `speech_text_buffer.commit` is the only path that
+Samples of seven per client, so no rate. On doubao,
+`speech_text_buffer.commit` is the only path that
 is verbatim by construction, and 7 of 7 does not make the model's continuation
 equivalent to it.
 
-*Implemented (2026-09-21), verified on live calls on qwen.* A5c, on the tool
+*What ships (2026-09-21), verified on live calls on qwen.* A5c, on the tool
 path only. When a tool result moves the call into a terminal phase that carries
 an `announce`, `answerToolCall` (`internal/aicall/orchestrator.go`) replaces the
 result's hint — the new phase's preamble and instruction — with
 `provider.SayExactly(line, language)`, re-pins the instructions and arms the
 ending, and only then answers the tool; no `SpeakText` follows, so the turn the
-result produces is the line. The gate is a new profile capability,
-`PutsTerminalAnnounceInToolResult` (since collapsed into the negation of `RequiresTerminalAnnounce`, #225): true on the Realtime profiles only — openai,
-qwen and gateway. Doubao and Google Live (then a client) kept today's path exactly (the phase's
-instruction as the hint, the answer, the instructions, then `SpeakText`), for
-different reasons. Doubao's `SpeakText` is exact by construction, which a
-direction to a model is not. Google Live was excluded pending its own W-G6: its
-model sometimes never answers a tool result (6 times on 4 live calls), today's
-`SpeakText` right after the tool response still produces the line then, and under
-A5c such a silent continuation would complete with no audio and the armed ending
-would release the caller without the line. A
-phase with a line that is not terminal, a phase with no line, the opening line
-and the no-input path (`handleDeadAir`, as of `dd040be`) are unchanged on every
-client. The armed ending still waits for the playback of a turn later than the
+result produces is the line (`isLineTheToolAnswer`: every profile without
+`RequiresTerminalAnnounce`). Doubao has that trait and says the line with
+`SpeakText`, which is exact by construction, as a
+direction to a model is not. The armed ending still waits for the playback of a turn later than the
 one the tool call arrived in, and arming before the answer guarantees the line's
-turn is such a turn. One gap in that binding is closed with it: a turn reported
-done because it was cut short no longer counts as the closing line, so a caller
-speaking can no longer fire the ending while the line is still to come; that
-applies on every client. Covered by
+turn is such a turn. A turn reported
+done because it was cut short does not count as the closing line, so a caller
+speaking cannot fire the ending while the line is still to come, on every client. Covered by
 `TestAToolThatEndsTheCallCarriesTheClosingLineOnARealtimeProfile`,
 `TestAClosingLineCutShortEndsTheCallOnlyAtTheCap`,
-`TestAToolThatEndsTheCallOnDoubaoSpeaksTheLineAsBefore` (since renamed),
+`TestAToolThatEndsTheCallOnDoubaoSpeaksTheLineAsItsOwnTurn`,
 `TestAToolThatMovesIntoALineThatIsNotTheEndIsUnchanged` and
-`TestACutShortTurnIsNotTheClosingLine` in `internal/aicall/orchestrator_test.go`,
-and `TestOnlyTheRealtimeProfilesPutTheClosingLineInTheToolResult` in
-`internal/provider/profile_test.go`. On eleven zh calls to 95002 on qwen that
+`TestACutShortTurnIsNotTheClosingLine` in `internal/aicall/orchestrator_test.go`.
+On eleven zh calls to 95002 on qwen that
 ended through a tool — six `hangup` and five `transfer_to_agent`, over two runs
 (logs `aicc-20260921-130714` and `aicc-20260921-134821`) — the line was said as
 written ten times, and every ending ran after the line had played, none on the
 cap. The one miss is W-Q4: the result's request for the line's turn was refused
 while the tool call's own response was still speaking.
 
-**W-Q2 — the no-input path must not ask for two turns at once.** In
-`internal/aicall/orchestrator.go`, `handleDeadAir` speaks the new phase's
-announce and then unconditionally sends the re-engagement cue, 38 ms apart
-(§6). The cue is redundant exactly when a move happened — the flow has already
-chosen the next words — and contradicts them when the new phase is terminal. The
-fix is to send the cue only when no move carried words of its own, which makes
-the ordering a stated rule instead of an accident of line order. It is
-provider-agnostic: qwen returns an error, other engines take the second request
-and talk over themselves.
-
-*Fixed (2026-09-21), verified on one live call.* `afterMove` now reports whether it
-asked for the new phase's line, and `handleDeadAir` returns without the cue when
-it did; the comment there states the rule. A move into a phase without a line,
-and silence that moves nothing, still send the cue. Covered by
-`TestSilenceThatMovesIntoALineAsksForOneTurnOnly` and its two counterparts in
-`internal/aicall/orchestrator_test.go`. On a 95002 call left silent
-throughout, two no-input prompts moved nothing and sent the cue; the third moved
-into `farewell`, whose line was the only turn asked for, and the call logged no
-WARN before the BYE.
-
-**W-Q3 — accept the cancel race rather than close it.** `Realtime.Interrupt`
-sends `response.cancel` on a profile with `CancelsResponseItself: false` when
-the local `isResponseOpen` is true, and the provider's response can end in the
-window between that read and the frame arriving (§6). No local state can close
-that window; the provider's view is the only authority and it is one round trip
-away. The work is therefore to stop treating it as an error: recognise
-`Conversation has no active response` as the benign outcome it is and log it at
-debug, so that the WARN count of a healthy call means something.
-
-*Fixed (2026-09-21), verified on one live call.* Every `response.cancel` the client
-sends now goes through `sendCancel`, which records when. `handleError` drops an
-error whose code is `invalid_value` and whose message contains `no active
-response` if it arrives within five seconds of such a cancel, logging it at
-debug; it emits no event, so nothing is logged at WARN and no failure is
-recorded. The same words with no cancel behind them, and any other error after
-one, are reported as before. A time bound, because the error event names
-neither the frame it refuses nor the response it concerns. The invariant is
-unchanged: `Interrupt` still sends no cancel once `response.done` has been
-handled. Covered by `TestARefusedCancelThatLostTheRaceIsNotAnError` and
-`TestOnlyTheRefusalOfOurOwnCancelIsSwallowed` in
-`internal/provider/realtime_test.go`. On a 95002 call run at debug, one
-interruption with `wasGenerating=true` lost the race: the refusal arrived 39 ms
-after the flush and was logged only at debug, with no WARN and the call
-continuing normally.
-
 **W-Q4 — a tool result's turn waits for the response that holds the floor.**
-`Realtime.SendToolResult` must not ask for a response while one is open (§6).
-
-*Fixed (2026-09-21), not yet exercised on a live call.* In
-`internal/provider/realtime.go` only; `VoiceSession` is unchanged.
-`SendToolResult` sends the `function_call_output` item at once and then, if a
+It applies to every Realtime profile (§6). `SendToolResult` sends the `function_call_output` item at once and then, if a
 response is open (`isResponseOpen`) or a tool turn is already owed, records the
 turn as owed (`isTurnOwed`) instead of sending `response.create`; the
 decision is taken after the item is sent, so a released request can never
-precede the output it answers. `handleResponseDone` (and the watchdog's
-`onResponseStalled`) calls `releaseOwedTurn` after `dispatchPendingSpeak`, which
+precede the output it answers. `handleResponseDone` (and the end of an abandoned
+response's hold, `freeStallHold`) calls `releaseOwedTurn` after `dispatchPendingSpeak`, which
 asks for the owed turn. Several results in one response owe one turn. Any
 request the client makes discharges the owed turn (`requestResponse`), and so
 does any `response.created`, whoever asked for it, because every later response
-is made with the output in the conversation. Three consequences follow. A line
+is made with the output in the conversation (except a turn owed past a line's
+request already in flight, whose turn answers no result). Three consequences follow. A line
 that was waiting for the floor takes the owed turn: one request, for the line.
 While the turn is owed, `SpeakText` treats the floor as taken, as it does for a
 request in flight. And a caller who barges in on the open response is answered
@@ -740,25 +567,19 @@ the output, and a request on top of it would be refused. After `speech_stopped`
 the turn is no longer held: a provider that heard speech while a response was
 open may never answer it, and a refused request costs a WARN where a stranded
 turn costs the call its line. Deferral, hold and release are logged at debug.
-No cancel is added, and W-Q3's handling is untouched. Covered by
+Covered by
 `TestAToolResultSentWhileTheResponseIsOpenAsksForItsTurnWhenItEnds`,
-`TestAToolResultWithTheFloorFreeAsksAtOnce`,
 `TestSeveralToolResultsForOneResponseAskForOneTurn`,
 `TestACallerWhoBargesInIsAnsweredByTheProviderAloneAfterTheDone`,
 `TestAResponseTheProviderStartsBeforeTheDoneDischargesTheOwedTurn`,
 `TestALineAskedForWhileAToolTurnWaitsIsTheOneTurnAskedFor` and
 `TestALineAskedForWhileTheToolTurnIsHeldWaitsForTheProvidersReply` in
-`internal/provider/realtime_test.go`; all but the second fail against the
-previous client. Six qwen calls on the fixed build (log
-`aicc-20260921-134821`, three transfers and three hangups) logged no WARN and
-said every line as written, but in none of them did the model keep speaking
-after its tool call, so the deferral was never taken: they show the ordinary path
-unharmed, not the fix at work.
+`internal/provider/realtime_test.go`.
 
 ## Model: qwen-audio-3.1-realtime-plus (2026-09-24)
 
-The profile's model is `qwen-audio-3.1-realtime-plus`, with the voice
-`longanqian_v3.1`.
+The profile's model from 2026-09-24 until 2026-11-03, when flash replaced it
+(below).
 
 **What the vendor documents.** Sources: the Model Studio guide for
 Qwen-Audio-Realtime,
@@ -766,7 +587,7 @@ Qwen-Audio-Realtime,
 and <https://help.aliyun.com/en/model-studio/qwen-audio-realtime-user-guides>,
 read 2026-09-24.
 
-- Model id: `qwen-audio-3.1-realtime-plus`. There is no 3.1 flash.
+- Model id: `qwen-audio-3.1-realtime-plus`.
 - The model is selected by the `model` query parameter.
 - Voices: eight `_v3.1` voices (`longanqian_v3.1`, `longanhuan_v3.1`,
   `longanlingxin_v3.1`, `longanfengyue_v3.1`, `xunanchuan_v3.1`, `beth_v3.1`,
@@ -803,13 +624,12 @@ the decision below — one function tool). **MEASURED:**
 | `smart_turn` with `silence_duration_ms 500` | echoed back as 2000 |
 | `voice longanqian_v3.1` / `beth_v3.1` | accepted |
 | `voice nosuchvoice` | `error "Unsupported voice"`, listing the accepted names |
-| `model qwen-audio-3.1-realtime-flash` | `session.created`, then `close 1007 "Model not found (qwen-audio-3.1-realtime-flash)!"` |
 
 **Consequences.**
 
 - Every qwen trait in `QwenProfile` holds on this model: `NeedsCueForFirstTurn`,
-  instructions-only mid-call updates, `server_vad` at 500 ms, the `smart_turn`
-  hold of 2000 ms, `CancelsResponseItself false`, 16 kHz in / 24 kHz out.
+  instructions-only mid-call updates, `server_vad` at 500 ms,
+  `CancelsResponseItself false`, 16 kHz in / 24 kHz out.
 - **Owner decision, 2026-09-24: the profile's fallback voice is the vendor's
   default, `longanqian_v3.1`** (was `longanqian`). The shipped flows name no
   voice, so they get `longanqian_v3.1`. `global.voice` (A7) is a free string:
@@ -917,9 +737,7 @@ final `EventTypeOutputTranscript`s of each turn.
 | **Tools**: tool declared at start; the update adds the marker rule and "call `lookup_order` on an order question" | tool called **3 of 3**; the reply after the tool result carries the marker **3 of 3** |
 
 Every `session.update` was answered with `session.updated`; no error frame, no
-close, no turn-detection complaint in any of the 15 sessions. The server
-returned no session id that the client surfaces (`session.created` is dropped by
-`handle`), so there are none to quote.
+close, no turn-detection complaint in any of the 15 sessions.
 
 Quoted. Control, third question: `资费会根据您选择的套餐带宽和签约时长有所不同，
 通常每月在几十到几百元不等。` Idle #1, before the update: `我们的客服工作时间是早上
@@ -977,7 +795,7 @@ the model calls the tool, and with that call unanswered the test asks for
 
 | Line request | Line's turn |
 |---|---|
-| `response.instructions` only (as shipped) | said the line, then called `lookup_order {"orderId": "12345"}` again |
+| `response.instructions` only | said the line, then called `lookup_order {"orderId": "12345"}` again |
 | plus `response.tool_choice: "none"` | the same: no error, the field ignored |
 | plus `response.tools: []` | the same: no error, the field ignored |
 
@@ -1049,7 +867,8 @@ result is sent 3 s after it, as on the call. One session per run:
 | `plain`: SayExactly, as on the call | **0 of 3** | 3 of 3 (kept back) | 3 of 3 |
 | `direction`, then `shipped`: the direction below | **6 of 6** (3 + 3), first audio 1.6–2.0 s after the call | **0 of 6** | 6 of 6 |
 
-The direction (`sayExactlyWithoutTools`): "这一轮只做一件事：一字不差地说出下面这句
+The direction as measured (`sayExactlyWithoutTools`; reworded since, #623, so that
+it never says "工具调用" and the demand comes last): "这一轮只做一件事：一字不差地说出下面这句
 话，不要添加任何其它内容，也不要调用任何工具。这句话提到的工具已经在运行或已经运行
 过，结果会另外交给你，所以说这句话不违反关于工具调用的规则：" and the line; the
 English twin says the same. It is the bar in words, and the second sentence is
@@ -1070,8 +889,7 @@ opening line and a tool result's hint keep SayExactly. The guard stays on every
 profile.
 
 **NOT MEASURED**: how often qwen makes the call with the new direction over many
-calls (6 sessions here), a phase announce mid-call with it, the English
-direction, and the openai, grok and gateway behaviour (the openai bar rests on
+calls (6 sessions here), and the openai, grok and gateway behaviour (the openai bar rests on
 its documentation; grok and the gateway keep SayExactly and the guard).
 
 ## W-Q9: an answer cut before its audio stays in the history as said (2026-10-22)
@@ -1285,11 +1103,10 @@ ask. The wait line asked again stays an aside (`Event.IsLineAskedAgain`).
 Covered by `internal/provider/line_asked_again_test.go` and
 `TestAnAsideAskedAgainMarksTheTurnThatSaysIt`.
 
-**Seen on the way, not fixed here.** In 18 of 300 sessions the turn the slot
+**Seen on the way.** In 18 of 300 sessions the turn the slot
 tool's result asks for (requested when the tool's response ends, before the
 batch closes and the line is asked for) called `hangup` before the line's
-cancel reached it. The orchestrator would run that call: the flow would move to
-its goodbye with the line still waiting for the floor.
+cancel reached it. That call is kept back now (#357, `onCancelledCall`, W-Q8).
 
 **NOT MEASURED**: a live call; the second ask on openai, grok and the gateway;
 the call's own flow in English; a conversation that goes on for more than one
@@ -1525,11 +1342,8 @@ answered it; other flows than
 ## Model: qwen-audio-3.1-realtime-flash (2026-11-03)
 
 Issue #463. Everything above was measured on `qwen-audio-3.1-realtime-plus`.
-The 2026-09-24 section recorded `close 1007 "Model not found
-(qwen-audio-3.1-realtime-flash)!"`. This section re-measures on flash. It
-was written before the profile changed. The profile's model became flash the
-same day (owner decision, #463), together with the `required` fix below; the
-traits themselves are unchanged.
+This section re-measures on flash, the profile's model since the same day (owner
+decision, #463).
 
 **Method.** `AICC_PROVIDER_MODEL` now reaches the live tests (`liveProfile` in
 `internal/provider/live_test.go`): it replaces the model of the profile whose
@@ -1584,19 +1398,17 @@ the same result both times):
 | `required: ["orderId"]`, with or without a property description | completed |
 | `required: []`, with or without properties | completed |
 
-`provider.Realtime.buildTools` sends `parameters` as the flow supplied it, and
-substitutes `{"type":"object","properties":{}}` when there is none, so a tool
-without `required` fails the first response of any session that declares it.
-Run as the repository stands, 30 of 30 runs of the tool-declaring tests failed
+`provider.Realtime.buildTools` sent `parameters` as the flow supplied it, so a tool
+without `required` failed the first response of any session that declared it:
+30 of 30 runs of the tool-declaring tests failed
 this way (`MidCallInstructions` tools arms, `LineAfterMove`, `LineCallsNoTool`,
 `WaitLine`, `ClosingLine`, `SpeechOverTheAnswer`, `SpeechOverTheLineTail`,
 `UnheardResultNote`); `Linear`, `AcceptsATemperature`, `Truncate` and the no-tool
 arms of `MidCallInstructions` passed.
 
-The rows below were measured with a working-tree-only patch to `buildTools`
-that adds `"required": []` to a `parameters` object that lacks one. That patch
-is now `withRequired` in `buildTools`, applied to every Realtime profile. Plus
-was measured without it; a later run of ClosingLine and WaitLine on plus with
+`withRequired` in `buildTools` now adds `"required": []` to a `parameters` object
+that lacks one, on every Realtime profile, and the rows below were measured with
+it. Plus was measured without it; a later run of ClosingLine and WaitLine on plus with
 `withRequired` is recorded at the end of this section.
 
 ### Results
@@ -1654,12 +1466,11 @@ No live test covers these, on either model; none was written here.
   treatments, `stop2`, `bye`, the other offsets, the controls) were not
   re-measured on flash. A first attempt at the full matrix was stopped at the
   15-minute test timeout.
-- The open qwen defects (#197, #310, #387, #403, #448, #453) were not retested.
+- The qwen defects open then (#197, #310, #387, #403, #448, #453) were not retested.
 
 ### After the fix (2026-11-03)
 
-`withRequired` in `buildTools` now gives every tool of every Realtime profile a
-top-level `required`. One run each, `-count=1`, the model taken from the
+One run each, `-count=1`, the model taken from the
 profile (flash) or from `AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-plus`:
 
 | Test | Flash (default) | Plus |
@@ -1690,7 +1501,7 @@ There were 9 calls per model on the same build (`591b18a`), with the same script
 
 The failures shared by both models are platform defects (#465, #403). The flash-only one is #466.
 
-Owner decision, 2026-11-03: flash stays the default, for cost. #466 tracks the lookup weakness, and a lookup-heavy deployment can stay on plus with `AICC_PROVIDER_MODEL`.
+Owner decision, 2026-11-03: flash stays the default, for cost. #466 is the lookup weakness (W-Q12), and a lookup-heavy deployment can stay on plus with `AICC_PROVIDER_MODEL`.
 
 ## W-Q12: a later lookup's result turn repeats the tool-call turn's filler (2026-11-04)
 
@@ -1758,7 +1569,7 @@ The A arm (a per-response direction on the result turn) also measured 0 of 10 an
 
 **What the client does now** (`onResponseStalled`, `armTurnWatchLocked`):
 
-- An abandoned response is cancelled (`response.cancel`, reason SYSTEM), and the floor stays held for it (`isResponseOpen` stays true) until its `response.done`, a refused cancel ("no active response"), a new `response.created`, or a 3 s cap. The consumer is told the turn is over at once (`ResponseDone` with `IsAbandoned`); the response's late audio is dropped and its done only frees the floor.
+- An abandoned response is cancelled (`response.cancel`, reason SYSTEM), and the floor stays held for it (`isResponseOpen` stays true) until its `response.done`, a refused cancel ("no active response"), a new `response.created`, or a 3 s cap. The consumer is told the turn is over at once (`RESPONSE_DONE` with `IsAbandoned`); the response's late audio is dropped and its done only frees the floor.
 - A response nothing of which was heard owes the caller's turn, asked for once the hold ends: not for a line's or the opening's turn, and once per caller turn (reset by the caller's next speech), so a model that abandons every turn is not asked in a loop.
 - After the cap, a request refused because the abandoned response still runs is settled and stays owed, instead of being retried into the same refusal and dropped.
 - A caller turn with words that no `response.created` follows within 3 s of `speech_stopped` is asked for once (`the provider never answered the caller's turn; asking for it`). New speech ends the watch; a blank transcript is a silence.
@@ -1850,9 +1661,9 @@ These are single calls on the development box, not a benchmark.
 
 - the built-in's description, the action-claim rule and the shipped flows say *when* to hang up (the caller said goodbye, asked to end the call, or declined more help after being asked), never in the same reply as an answer and never in reply to a question;
 - `hangup` takes a required `reason` (`CALLER_GOODBYE`, `CALLER_DECLINED_MORE_HELP`, `CALLER_ASKED_TO_END`, `FLOW_INSTRUCTED`); a hangup without one is refused and runs nothing;
-- the answer guard refuses, once per caller turn, a `hangup` in a response whose transcript deltas before the call already hold an answer (four words or more, a Chinese character counting as half, and no goodbye). The answer keeps playing.
+- the answer guard refuses, once per caller turn, a `hangup` in a response whose transcript deltas before the call already hold an answer (four words or more, a Chinese character counting as half, and no goodbye; words that announce the ending do not count, #561). The answer keeps playing.
 
-The guard can only judge words that arrived before the call. A `hangup` that passes with audio of its own queued and no words yet is logged (`a hangup arrived before any words of its response`), which counts how often flash puts the call first.
+The guard can only judge words that arrived before the call. A `hangup` that passes with no words yet is logged (`a hangup arrived before any words of its response`), which counts how often flash puts the call first.
 
 **Live set, 2026-11-12** (owner-placed, flash only, `novanet_support`, provider events at DEBUG). The same 20 calls before and after the change: 10 on 95001 (en) and 10 on 95002 (zh); question openers ("What service do you offer?", "你们提供什么服务？", "你们深圳能装吗？", a question after a pause, one ending in "thanks"), then a goodbye, a goodbye phrased as a question, a hang-up mid-answer, a mixed turn ("好的谢谢，那宽带多少钱？") and a wrong number at the greeting. Plus was not measured.
 
@@ -1961,7 +1772,7 @@ The model followed the probe in 7 of 12 answers. Those 7 hangups were all refuse
 - `novanet_support` had the case mid-list in global rule 6 and as the last sentence of the `welcome` instruction, which opened "Understand what the caller needs".
 - The zh text gave phrasings ("说打错电话或拨错号码了"); the caller of call 8 said "拨错电话".
 - The greeting ends in a question, and the miss mirrors it.
-- Known, left alone: the platform's confidentiality rule (`flow.Runtime.confidentialityRule`) gives as its example reply "What can I help you with today?" ("请问有什么可以帮您？"), the miss's words. It governs questions about the bot's instructions and is outside #554; it is the next candidate if the live set still shows the re-ask.
+- Known, left alone: the platform's confidentiality rule (`flow.Runtime.confidentialityRule`) gives as its example reply "What can I help you with today?" ("请问有什么可以帮您？"), the miss's words. It governs questions about the bot's instructions and is outside #554.
 
 **The decision** (owner, 2026-11-13). Text only, stating the intent rather than phrasings. No engine rule on the caller's words (a per-language phrase list for a caller's intent is what a flow's text is for), no new `reason` value, no API contract change.
 
@@ -2007,7 +1818,7 @@ Eleven calls on flash, 95002, with this change deployed and provider events at D
 | 11 | 我是不是打错了？你们是 NovaNet 吗？ | **no** | answered | n/a | the same answer; ended the same way |
 
 - **The model called `hangup` at the first saying in nine of nine mistaken calls**, each with `CALLER_ASKED_TO_END`, and in neither of the two questions. No response asked again how it could help, the defect of calls 5 and 8 in the table above.
-- **Eight of the nine ended there.** In call 8 the response said "好的，我这就结束通话。" before its `hangup`. The answer guard (W-Q16) took those eleven characters for an answer: they hold no goodbye its claim patterns know and are over its floor, so it refused the `hangup` (`textRunes=11`). The line stayed open through the silent-caller prompts and closed on the third `NO_INPUT`. A sentence that announces the ending is not an answer; W-Q16 had already met "好的，那我先挂了。", which passed only for being one character under the floor. Left to #561 (owner, 2026-11-13): this change is the wording only.
+- **Eight of the nine ended there.** In call 8 the response said "好的，我这就结束通话。" before its `hangup`. The answer guard (W-Q16) took those eleven characters for an answer: they hold no goodbye its claim patterns know and are over its floor, so it refused the `hangup` (`textRunes=11`). The line stayed open through the silent-caller prompts and closed on the third `NO_INPUT`. A sentence that announces the ending is not an answer; W-Q16 had already met "好的，那我先挂了。", which passed only for being one character under the floor. Fixed by #561 (live check below).
 - Call 6 shows a pause inside the sentence being taken as a turn; the call still ended at the whole sentence.
 
 The en half (95001: "Wrong number, sorry.", "Sorry, I called by mistake.", "Oh, I dialled the wrong number.", "I was trying to reach someone else.", and "Is this the right number for billing?", which must not end the call) waits with the other en live rounds.
@@ -2094,11 +1905,10 @@ quota limit.`
 
 **What changed (#604).** The refusal is classified (`CLOSE_1007`, `QUOTA_EXCEEDED`), counted on
 `aicc_provider_dial_failures_total` and logged with the `x-request-id`; `response.done` usage is
-counted on `aicc_provider_tokens_total`; the qwen profile carries the documented 60 / 100000
-(`Profile.SessionRPM`, `Profile.TokenRPM`, for flash only, overridable); and campaign admission paces
-itself by both and holds for a minute after any quota refusal (design 10 §6.3, design 06 §4). The
-refusal stays a `BOT_START_FAILED` call and a `BOT_FAILED` outcome. Later: the limits became a count
-over the vendor's period (#644), and the two refusal texts are told apart (#652): "Requests rate
+counted on `aicc_provider_tokens_total`; the qwen profile carries the documented 60 / 100000 per 60 s
+(`Profile.SessionLimit`, `Profile.TokenLimit`, for flash only, overridable); and campaign admission paces
+itself by both and holds after a quota refusal (design 10 §6.3, design 06 §4). The
+refusal stays a `BOT_START_FAILED` call and a `BOT_FAILED` outcome. The two refusal texts are told apart (#652): "Requests rate
 limit exceeded" is `limit="REQUESTS"` and holds for the session period, "Allocated quota exceeded"
 is `limit="TOKENS"` and holds for the token period.
 
@@ -2110,7 +1920,7 @@ Whether a connection the vendor refuses counts towards its RPM. Other models and
 
 **W-Q21 — a line asked for with the per-response override alone (`SpeakText`, not closing) is refused with
 `Cannot create response: conversation has no messages or no user message.` when the conversation holds no
-caller message.** It is the refusal of §7's empty conversation, reached mid-call: the opening's say-exactly
+caller message.** It is the refusal of an empty conversation (the plus model's table), reached mid-call: the opening's say-exactly
 direction is the only caller message of a call whose callee never speaks, and W-Q11 takes it out when the
 opening turn ends. A flow's `NO_INPUT` move into a phase with an `announce` then asks for that line with the
 override alone, and the provider refuses it. From the application log of one deployment (issue #798, call A):
@@ -2128,7 +1938,7 @@ as a closing line does, and the message is taken out when the line's turn ends, 
 A refusal with that text for a line sent without one (the client believed a caller message was there and the
 provider never named it) is asked once more the same way, and the belief is dropped; the vendor's wording is
 matched in the provider package only. The caller's own speech, a keypress cue or a kept bare greeting cue is a
-caller message, so a call that has one keeps the override alone.
+caller message.
 
 **Confirmed live, 2026-12-04, `qwen-audio-3.1-realtime-flash`** (`TestLiveQwenRefusesALineWithNoCallerMessage`,
 `TestLiveQwenLineWithNoCallerMessageCarriesItsDirection`): the override-only line is refused on the raw wire once the
@@ -2186,7 +1996,6 @@ Every line turn was logged as the flow's own words and judged by neither watch (
 - The production rate of the line after the change: no run on the reporting deployment's flow or any call of it.
 - English.
 - The re-ask on openai, grok and gateway: the check runs there, but no live run drove it.
-- A quiet tool result followed by a caller message (W-Q1 measured only "quiet result plus override alone", 0 of 3). Answering the results of a batch whose last move owes a line without asking for a turn is not done; it would remove the cancelled result turn and its fragment. *Update 2026-12-11:* done on qwen and measured, W-Q24.
 - What a leaked direction left in the history does to later turns.
 
 Long term, #382 (render the fixed line in the call's voice and play it) is the only path that does not depend on the model at all.

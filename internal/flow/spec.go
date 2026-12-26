@@ -313,8 +313,8 @@ type HTTPCall struct {
 	// Path is appended to the base URL's path. It starts with a literal "/" and
 	// may reference {args.x} (an argument the tool's schema requires) and
 	// {slots.y}; every substituted value is escaped into a single path segment.
-	// A literal "?query" in it is sent as written and a "#fragment" dropped,
-	// as before templates existed (HTTPCall.urlParts).
+	// A literal "?query" in it is sent as written and a "#fragment" dropped
+	// (HTTPCall.urlParts).
 	Path string `json:"path"`
 	// Method defaults to POST, which is what the reference backends expect.
 	Method string `json:"method,omitempty"`
@@ -331,8 +331,8 @@ type HTTPCall struct {
 	// refused rather than read as absent.
 	TimeoutMs *int `json:"timeoutMs,omitempty"`
 	// Body is a template: string values may reference {args.x} and {slots.y}.
-	// Absent sends "{}" for POST, PUT and PATCH, as it always has, and no body
-	// for any other method.
+	// Absent sends "{}" for POST, PUT and PATCH, and no body for any other
+	// method.
 	Body map[string]any `json:"body,omitempty"`
 	// SuccessWhen decides success; absent means any 2xx counts.
 	SuccessWhen *SuccessTest `json:"successWhen,omitempty"`
@@ -496,19 +496,17 @@ type Global struct {
 	//
 	// Voice names belong to the provider that answers, and a deployment runs
 	// one of those (phase1-decisions A1), so a flow names a voice its own
-	// deployment offers. It is deliberately not per language: both providers
-	// offer voices that carry Chinese and English equally well, and one bot
-	// should not change its voice mid-catalogue. Empty uses the provider's
-	// default.
+	// deployment offers. It is deliberately not per language: one bot should
+	// not change its voice mid-catalogue. Empty uses the provider's default.
 	Voice string `json:"voice,omitempty"`
 	// Temperature is the model's sampling temperature, a property of the
 	// persona and so published with the flow for the same reason as Voice
 	// (A7). It pins the variance of what the model writes freely, such as the
 	// summary handed to an agent. Absent leaves the provider's default.
 	//
-	// The range 0 <= t < 2 is what both engines that take one accept; a
-	// provider without the setting (openai, gateway, doubao) ignores it and
-	// says so once per process.
+	// The range 0 <= t < 2 is what the engines that take one accept
+	// (Profile.AcceptsTemperature); a deployment on any other says once per
+	// process that it is ignored.
 	Temperature *float64 `json:"temperature,omitempty"`
 	// FallbackTarget is where a conversation goes when it has run too long or
 	// lost its way.
@@ -578,9 +576,9 @@ type Global struct {
 	// bot's transcript, compared loosely; another line, or a turn meant for the
 	// opening that said something else, never counts); the opening is said
 	// again at most twice per call, and
-	// after that the model is told to close the call. Absent is false, and the
-	// guard judges as before. Load refuses it on a flow whose entry phase has no
-	// announce: there is no opening line to hear.
+	// after that the model is told to close the call. Absent is false. Load
+	// refuses it on a flow whose entry phase has no announce: there is no
+	// opening line to hear.
 	IsOfferInOpening bool `json:"isOfferInOpening,omitempty"`
 	// ToolWaitLine replaces the words of the wait line: what the caller hears
 	// when an HTTP tool has not returned ToolWaitLineAfter after it started
@@ -594,8 +592,8 @@ type Global struct {
 	// or hanging up, should never be blocked by whatever phase the caller
 	// happens to be in.
 	AlwaysAllowedTools []string `json:"alwaysAllowedTools,omitempty"`
-	// APIBaseEnv names the environment variable holding the backend base URL,
-	// so a flow file carries no environment-specific address.
+	// APIBaseEnv is accepted and read by nothing: a tool's base URL is its own
+	// baseUrl, or the deployment's AICC_BOT_BACKEND_BASE.
 	APIBaseEnv string `json:"apiBaseEnv,omitempty"`
 	// Transitions apply in every non-terminal phase, after the node's own.
 	Transitions []Transition `json:"transitions,omitempty"`

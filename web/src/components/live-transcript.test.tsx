@@ -133,10 +133,6 @@ describe('statusFor', () => {
   })
 
   it('reports exactly what the server said, inventing nothing', () => {
-    // It used to fall back to CONNECTING when the server had said nothing,
-    // which made a call nobody is transcribing indistinguishable from one whose
-    // stream is on its way — and left the panel at "Connecting…" for the life
-    // of a call that was never going to connect.
     expect(statusFor(true, 'connected', 'IDLE', true)).toBe('IDLE')
     expect(statusFor(true, 'connected', 'CONNECTING', true)).toBe('CONNECTING')
     expect(statusFor(true, 'connected', 'DEGRADED', true)).toBe('DEGRADED')
@@ -171,9 +167,7 @@ describe('LiveTranscript', () => {
     expect(rows[2]).toContain('third')
   })
 
-  // A tool line's content holds the tool's name, not text. Reading only text
-  // rendered the row as "requested " — the sentence with the one word that
-  // carried its meaning missing, twice per transfer.
+  // A tool line's content holds the tool's name, not text.
   it('names the tool a bot line called, from the snapshot and from the stream', async () => {
     const { emit } = renderPanel({ items: [
       { seq: 1, occurredAt: new Date().toISOString(), speaker: 'BOT', kind: 'TOOL_CALL',
@@ -281,8 +275,7 @@ describe('LiveTranscript', () => {
 
 // Every state the server can publish must actually reach the screen.
 //
-// Each was reachable in code and none had ever been seen rendered, which is the
-// same standard of evidence as "it compiles". A status line that silently shows
+// A status line that silently shows
 // nothing for DEGRADED is worse than none: the agent reads the absence as fine.
 describe('every transcription state renders', () => {
   it.each([
@@ -361,8 +354,7 @@ describe('a call ending', () => {
 // The snapshot may seed and may never overwrite. It is a past answer, and the
 // shell refetches every query on each stream reconnect, so a mid-call refetch
 // landing on top of streamed lines is the ordinary path rather than an edge
-// case. Before this, that refetch dropped every partial and every final the
-// server had not yet persisted.
+// case.
 describe('a refetched snapshot', () => {
   it('merges into what the stream delivered instead of replacing it', async () => {
     const { emit, options, client } = renderPanel({ items: [row(1, 'from the bot phase')] })

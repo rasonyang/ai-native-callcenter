@@ -13,11 +13,11 @@ import (
 )
 
 // PROVIDER_SESSION_EXPIRED was the hangup cause of a call whose voice
-// provider's session ran out (the removed Gemini provider). No code produces it
-// any more, but past calls keep it in the ledger and on their campaign
-// attempts. hangup_cause is free text in both tables, with no CHECK and no
-// enum behind it, so those rows must keep reading: the CDR listing, the
-// campaign's attempt listing and counters, and the ledger reports.
+// provider's session ran out. No code produces it any more, but past calls keep
+// it in the ledger and on their campaign attempts. hangup_cause is free text in
+// both tables, with no CHECK and no enum behind it, so those rows must keep
+// reading: the CDR listing, the campaign's attempt listing and counters, and
+// the ledger reports.
 //
 // Several hundred campaign calls, a third of them ended that way, mixed with
 // ordinary causes.

@@ -4,7 +4,7 @@ All four checks ran against the live dev environment (FreeSWITCH 1.11.1 @ ESL 12
 
 | # | Check | Result |
 |---|---|---|
-| M0.1 | Live ESL event shapes | ✅ verified (one item deferred to M2: `sip_hangup_disposition` needs real SIP legs) |
+| M0.1 | Live ESL event shapes | ✅ verified |
 | M0.2 | mod_callcenter `odbc-dsn` → `pgsql://` | ✅ works on 1.11.1 — **with a schema-collision finding** (design amended: dedicated `aicc_fs` database) |
 | M0.3 | OpenAI `audio/pcmu` / `audio/pcma` | ✅✅ both laws accepted **and stored**, both directions, on `gpt-realtime-2.1` — zero-resample path for the whole OpenAI leg |
 | M0.4 | Lua `freeswitch.Dbh("pgsql://…")` | ✅ queried PostgreSQL 18.4 from mod_lua, no ODBC |
@@ -25,7 +25,7 @@ Verified header facts (samples in the capture digest; raw log was session-scratc
   - `agent-offering`: `CC-Agent, CC-Agent-System, CC-Member-Session-UUID` — the screen-pop correlation key.
   - `bridge-agent-fail`: `CC-Hangup-Cause` (`USER_NOT_REGISTERED` captured), called/aborted times — RONA raw material.
   - `agent-state-change` (`CC-Agent-State: Receiving`), `agent-status-change` (`CC-Agent-Status: Available`), `agent-add`, `agent-contact-change`, `members-count` (`CC-Count`).
-- **Deferred to M2** (needs real SIP legs, e.g. the two live extensions): `sip_hangup_disposition` values (`recv_refer`/transfer dispositions), `CHANNEL_UNHOLD` shape (loopback `uuid_hold off` returns `-ERR Operation failed`), sofia `sip_user_state` ping events.
+- **Hold on a loopback leg**: `uuid_hold off` returns `-ERR Operation failed`, so this capture holds no `CHANNEL_UNHOLD`.
 
 Environment quirks recorded: with colima running, FS event headers report `FreeSWITCH-IPv4: 198.18.0.1` (colima's shared interface wins core auto-detection) — cosmetic here because `vars.xml` pins `local_ip_v4`, but a reason to keep that pin forever.
 
@@ -33,7 +33,7 @@ Environment quirks recorded: with colima running, FS event headers report `FreeS
 
 `odbc-dsn` = `pgsql://hostaddr=127.0.0.1 dbname=… user=… password='…'` works on FS 1.11.1 + mod_pgsql: after `reload mod_callcenter` the module **created tables `agents`, `tiers`, `members`** and queue operations kept working.
 
-**Finding that changed the design**: the tables are created **unqualified in the `public` schema** — in a shared database they would collide with our own `agents` table. Resolution (03 §1 amended): mod_callcenter gets a **dedicated database `aicc_fs`** in the same PostgreSQL instance (not a schema). Applied to the live dev box: `callcenter.conf.xml` now carries the `aicc_fs` DSN (original backed up as `callcenter.conf.xml.m0bak`); spike tables dropped from the app database. The repo's `freeswitch/` deliverable formalizes this in M2 (design diff D4).
+**Finding that changed the design**: the tables are created **unqualified in the `public` schema** — in a shared database they would collide with our own `agents` table. Resolution (03 §1 amended): mod_callcenter gets a **dedicated database `aicc_fs`** in the same PostgreSQL instance (not a schema).
 
 ## M0.3 — OpenAI Realtime G.711 passthrough
 
@@ -41,7 +41,7 @@ GA WebSocket (`wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1`), GA ses
 
 Consequences (02 §2 amended): the OpenAI leg is a pure RTP-payload passthrough for **both PCMU and PCMA** — no decode, no resample, no A↔µ transmap; the 24k PCM contingency path is retained but not needed. Capacity: the all-OpenAI WAN figure (~0.12 Mbps/call) is now verified engineering, not hope (06 §1).
 
-Also observed (GA defaults on session.created): input/output default `audio/pcm` @ 24000; `turn_detection` default `server_vad {threshold: 0.5, prefix_padding_ms: 300, silence_duration_ms: 500, create_response: true, interrupt_response: true, idle_timeout_ms: null}` — the 500ms default silence matches the latency-budget assumption in 02 §8; `idle_timeout_ms` is a new knob worth evaluating for dead-air handling; default voice `marin`; `output.speed` exists.
+Also observed (GA defaults on session.created): input/output default `audio/pcm` @ 24000; `turn_detection` default `server_vad {threshold: 0.5, prefix_padding_ms: 300, silence_duration_ms: 500, create_response: true, interrupt_response: true, idle_timeout_ms: null}` — the 500ms default silence matches the latency-budget assumption in 02 §8; default voice `marin`; `output.speed` exists.
 
 ## M0.4 — Lua → PostgreSQL
 
@@ -53,7 +53,7 @@ Endpoint `wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-r
 
 - **Session defaults** (`session.created`): `turn_detection = server_vad {silence_duration_ms: 800, threshold: 0.5}`, `voice: longanqian`, `modalities: [text, audio]`.
 - **Our contract is accepted verbatim**: `session.update` with instructions, `modalities`, `input/output_audio_format: pcm`, and an OpenAI-shaped `tools` array (`transfer_to_agent` with a JSON-schema `parameters`) → `session.updated` echoes the tool definition unchanged. The provider abstraction's tool path needs no Qwen-specific shaping.
-- **⚠ `smart_turn` forces a 2000 ms hold.** Selecting `smart_turn` rewrites `silence_duration_ms` to **2000**, and an explicit `silence_duration_ms: 500` is *ignored* (echoed back as 2000). `server_vad` accepts tuning normally (500 ms echoed as 500). **Design consequence (02 §5/§8 amended)**: the ≤1.2 s p50 budget is unreachable with `smart_turn`; the default for both languages is `server_vad @ 500 ms`, and `smart_turn` becomes an opt-in per-flow setting for backchannel-heavy scenarios, documented as costing ≈+1.5 s of turn latency.
+- **⚠ `smart_turn` forces a 2000 ms hold.** Selecting `smart_turn` rewrites `silence_duration_ms` to **2000**, and an explicit `silence_duration_ms: 500` is *ignored* (echoed back as 2000). `server_vad` accepts tuning normally (500 ms echoed as 500). **Design consequence (02 §5/§8 amended)**: the ≤1.2 s p50 budget is unreachable with `smart_turn`; every call uses `server_vad @ 500 ms`, and `smart_turn` (≈+1.5 s of turn latency) cannot be chosen (#225).
 - **Validation is selective**: a bogus `turn_detection.type` returns a proper `error` (`invalid_request_error/invalid_value`, listing `server_vad, smart_turn, null`), but bogus *audio format* strings are silently accepted and never echoed. Therefore the `g711_ulaw` probe is **inconclusive, treated as unsupported** — the Qwen path keeps the documented 16 kHz-in / 24 kHz-out PCM16 conversion (02 §2 unchanged). Session audio-format fields are never echoed, so acceptance can only be confirmed with real audio (M3).
 
 ## M3 addendum — both providers verified with real audio (2026-08-13)
@@ -70,18 +70,18 @@ The open item from M0.5 was that Qwen never echoes audio-format fields, so accep
 
 Both byte counts convert to a plausible one-sentence greeting under the declared format, which is the proof that was missing: **M0.3 confirmed with real audio (G.711 passthrough works, not merely accepted), and M0.5's inconclusive item closed — Qwen's documented 16 k/24 k PCM16 is what it actually speaks.**
 
-**New finding, design-affecting**: Qwen **rejects `response.create` on an empty conversation** — `invalid_value: Cannot create response: conversation has no messages or no user message`. Our bot answers the phone and greets first, so the opening turn must be prompted with a synthetic user text item. This is the same wall the java-bot reference hit. Implemented as a profile trait (`NeedsCueForFirstTurn`) with a language-appropriate cue overridable per flow (`SessionConfig.GreetingCue`), **not** as a vendor branch, and **not** sent to providers that greet unprompted — injecting a fake user turn there would put words in the caller's mouth and into the recorded transcript. Design 02 §4 amended.
+**New finding, design-affecting**: Qwen **rejects `response.create` on an empty conversation** — `invalid_value: Cannot create response: conversation has no messages or no user message`. Our bot answers the phone and greets first, so the opening turn must be prompted with a synthetic user text item. This is the same wall the java-bot reference hit. Implemented as a profile trait (`NeedsCueForFirstTurn`) with a language-appropriate cue, **not** as a vendor branch, and **not** sent to providers that greet unprompted — injecting a fake user turn there would put words in the caller's mouth and into the recorded transcript. Design 02 §4 amended.
 
-Latency note for 02 §8: OpenAI's ~1.95 s handshake is session setup, not per-turn, but it sits between answer and greeting. The Qwen route (Beijing) is an order of magnitude faster to set up. Neither figure is a turn-latency measurement; those come from the M3 gate.
+Latency note for 02 §8: OpenAI's ~1.95 s handshake is session setup, not per-turn, but it sits between answer and greeting. The Qwen route (Beijing) is an order of magnitude faster to set up. Neither figure is a turn-latency measurement.
 
 ## M4.5 addendum — channel-event timing facts (2026-08-14, raw ESL capture)
 
 Captured with the M0 eslcap tool against a live AI call (`loopback/<did>/public` → `aicc_inbound.lua` → bridge to `sofia/external/<did>`):
 
-- **The caller's `CHANNEL_CREATE` never carries `variable_aicc_call_id`** — channel creation precedes the dialplan. The minted id first appears on the caller's `CHANNEL_ANSWER` (set by Lua) and rides every event after. Any design that binds identity at CREATE must therefore re-bind later (implemented as the coordinator's *reidentify*, design 03 §6).
-- **`export_vars` does put the minted vars on the bot leg's `CHANNEL_CREATE`** (`variable_aicc_call_id` + `variable_aicc_did` present at create), so the exported leg binds correctly from its first event. The export fix (M4.4) and this finding together make the AI call one registry call from the bridge onward.
+- **The caller's `CHANNEL_CREATE` never carries `variable_aicc_call_id`** — channel creation precedes the dialplan. The minted id first appears on the caller's `CHANNEL_ANSWER` (set by Lua) and rides every event after. Any design that binds identity at CREATE must therefore re-bind later (the coordinator's *reidentify*, design 03 §6).
+- **`export_vars` does put the minted vars on the bot leg's `CHANNEL_CREATE`** (`variable_aicc_call_id` + `variable_aicc_did` present at create), so the exported leg binds correctly from its first event. That makes the AI call one registry call from the bridge onward.
 - **`CHANNEL_BRIDGE` names an arbitrary side as `Unique-ID`** (the other in `Other-Leg-Unique-ID`). Merge preference must not depend on which side the event names first.
-- **The bot DIDs live in the `public` dialplan context** (`dialplan/public/05_aicc.xml`); `default` only has the queue extensions (`7xxx`). Scripted calls must originate `loopback/<did>/public` — `/default` lands on stock demo extensions (MOH).
+- **The bot DIDs live in the `public` dialplan context** (`dialplan/public/05_aicc.xml`). Scripted calls must originate `loopback/<did>/public` — `/default` lands on stock demo extensions (MOH).
 - **Loopback copies originate-time variables onto both halves**, so a scaffolding marker cannot distinguish them by itself; the `-a`/`-b` name suffix does (the `-a` half is always the originate side).
 - **A caller leg that sends no RTP is dropped by the UAS's RTP-dead watchdog in ~5 s** (since #97 only once it has sent a first packet; a leg that never sends is ended by `FirstMediaTimeout`, 30 s) — scripted calls that should live to the farewell need `&playback(local_stream://moh)`, not `&park()`.
 
@@ -89,14 +89,6 @@ Captured with the M0 eslcap tool against a live AI call (`loopback/<did>/public`
 
 Two parser facts cost three failed AI-outbound attempts (each died `DESTINATION_OUT_OF_ORDER` within 50 ms):
 
-- **The `uuid_transfer … inline` action list splits on commas** — including commas inside a `{var=v,var=v}` block. `bridge:{a=1,b=2}target` reaches bridge as the truncated `{a=1` and the originate is cancelled (`switch_ivr_originate.c: Parse Error!`). The fix is the alternate-delimiter prefix: `uuid_transfer <uuid> 'm:^:bridge:{…}target' inline`. The M3-era form without `m:^:` only ever worked because no call site passed more than one variable. `Adapter.BridgeToEndpoint` now always renders the `m:^:` form.
+- **The `uuid_transfer … inline` action list splits on commas** — including commas inside a `{var=v,var=v}` block. `bridge:{a=1,b=2}target` reaches bridge as the truncated `{a=1` and the originate is cancelled (`switch_ivr_originate.c: Parse Error!`). The fix is the alternate-delimiter prefix: `uuid_transfer <uuid> 'm:^:bridge:{…}target' inline`. `Adapter.BridgeToEndpoint` now always renders the `m:^:` form.
 - **`absolute_codec_string=PCMU,PCMA` cannot ride a shared inline var block anyway** (the value's own comma), and **a codec pin on a loopback leg kills it before routing** (loopback runs L16). Rule now encoded in `outbound.pinCodecs`: pin only endpoints that leave through `sofia/`, and pin a single codec (`PCMU`). The Lua dialplan bridges keep `PCMU,PCMA` — the dialplan `bridge` application parses its own argument and is not the inline parser.
 
-AI outbound itself (design F4, 689d09e reversed) verified live end to end: `POST /api/v1/calls {kind:AI_OUTBOUND, to:9664, did:95012}` → originate `loopback/9664/default` (answers into hold music) → on answer, inline bridge to `sofia/gateway/aicc_bot/95012` with the full X-AICC header set plus `X-AICC-Call-Type: OUTBOUND` → Qwen conversation → farewell → one CDR: OUTBOUND, contained, bot_sec=40, recording booked, under the client-minted call id. A retry with the same call id answers `isDuplicate` and never redials.
-
-## Environment state after M0 (dev box)
-
-- PostgreSQL 18.4 runs via `deploy/dev/docker-compose.yml` (`aicc-postgres`, 127.0.0.1:5432, user/db `aicc` + callcenter db `aicc_fs`). **Never via brew** (owner directive; the transient brew install was reverted).
-- FreeSWITCH config deltas now live: `callcenter.conf.xml` odbc-dsn (backup `.m0bak`). Still pending from D1: `modules.conf.xml` (mod_callcenter uncomment + stale custom-TTS line removal — the module remains runtime-loaded only).
-- Go toolchain on the box is **1.25.7**; the stack pins Go 1.26 — install/bump at M1 module init.
-- Provider keys: `OPENAI_API_KEY` present; no DashScope key yet → Qwen connect smoke happens when one is provided (Qwen formats are documented fixed 16k-in/24k-out, so no design ambiguity blocks on it).

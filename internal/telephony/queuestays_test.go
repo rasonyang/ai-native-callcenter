@@ -14,11 +14,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
-// A call that passes through more than one queue (#283). The call kept one
-// queue record, so a second join overwrote the first one's name and join time
-// and kept its bridge and cause: a caller answered in one queue and
-// transferred to another came out with one QUEUE leg, the second queue's, and
-// a wait measured from the second join to the first bridge — negative.
+// A call that passes through more than one queue (#283).
 //
 // These play the switch's events through the registry, in the order and with
 // the stamps mod_callcenter sends them, and assemble the CDR from the
@@ -414,9 +410,8 @@ func TestARequeuedCallerHasTwoStaysInOneQueue(t *testing.T) {
 	noNegativeDuration(t, cdr)
 }
 
-// One queue, answered: the row and journey read exactly as they did before
-// stays, and the same as a snapshot that carries only the current stay (the
-// shape every older test builds).
+// One queue, answered: the row and journey read the same as those of a
+// snapshot that carries only the current stay.
 func TestASingleQueueCallReadsAsItAlwaysDid(t *testing.T) {
 	t.Parallel()
 	wei := uuid.Must(uuid.NewV7())
@@ -458,8 +453,7 @@ func TestASingleQueueCallReadsAsItAlwaysDid(t *testing.T) {
 
 // Two halves of one conversation merged: each had been through a queue, and
 // both had heard about one stay. Every stay survives, in join order, and the
-// shared stay is one stay with what either half knew about it. The merge used
-// to copy the absorbed half's queue only when the kept half had none.
+// shared stay is one stay with what either half knew about it.
 //
 // The halves heard the shared stay the way live events allow: the kept half
 // from its member-queue-start (the event's microsecond clock), the absorbed
@@ -535,8 +529,7 @@ func TestAMergedCallKeepsBothHalvesQueueStays(t *testing.T) {
 // The switch announcing one join twice on a single-queue call is one stay
 // (TestAReannouncedMemberIsNotASecondCaller is the queue panel's side of
 // it). member-queue-start carries no joined time, so the two announcements
-// differ by the event clock alone; matching stays by that clock opened a
-// second stay, and the call came out with two QUEUE legs, one of them 0 s.
+// differ by the event clock alone.
 func TestAReannouncedJoinIsOneStay(t *testing.T) {
 	t.Parallel()
 	wei := uuid.Must(uuid.NewV7())
@@ -577,8 +570,7 @@ func TestAReannouncedJoinIsOneStay(t *testing.T) {
 // Put back into the queue that answered them, the caller gives up in the
 // second stay, and the first stay's member-queue-end (Terminated) arrives
 // after that. It names the second the first stay joined, so it closes the
-// first stay; it used to land on the latest stay in that queue and overwrite
-// the caller's abandonment with Terminated.
+// first stay.
 func TestALateEndOfAnEarlierStayLeavesTheLaterOneAlone(t *testing.T) {
 	t.Parallel()
 	wei := uuid.Must(uuid.NewV7())

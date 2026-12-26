@@ -53,8 +53,7 @@ type agentsDriver struct {
 
 // RunMultiAgents runs the cases of #983 on the two-instance overlay: an agent
 // signed in, changed and signed out through either instance reads the same on
-// both. No phone registers, so READY is asked for once to see it refused.
-// e2e.sh restarts instance 1's application when asked.
+// both. e2e.sh restarts instance 1's application when asked.
 func RunMultiAgents(ctx context.Context, cfg MultiAgentsConfig) error {
 	composeJSON, err := os.ReadFile(cfg.ComposeConfig)
 	if err != nil {

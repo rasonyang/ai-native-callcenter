@@ -40,11 +40,6 @@ func (s *Store) Catalog() *CatalogStore { return &CatalogStore{q: s.Queries, poo
 // lock makes the search and the insert atomic against each other, so parallel
 // callers queue instead of colliding on uq_extensions_number — where the
 // symptom would be a failed request rather than a duplicate row.
-//
-// The lowest free number rather than MAX+1: a number a departing agent gave
-// back is handed out again. That is safe here and only here — no historical
-// row is keyed by an extension, every one names the agent's uuid, and a uuid
-// is never reused (verification F12).
 func (c *CatalogStore) AllocateExtension(ctx context.Context, e catalog.Extension,
 	rangeLow, rangeHigh int) (catalog.Extension, error) {
 	tx, err := c.pool.Begin(ctx)
@@ -169,9 +164,7 @@ func (c *CatalogStore) SetExtensionPassword(ctx context.Context, id uuid.UUID, p
 
 // deleted turns a delete's row count into an answer to the question the API
 // asks: was there anything there? DELETE removing nothing is not an error to
-// PostgreSQL, so without this every delete reported success and the 404 the
-// contract declares was unreachable — an operator who mistyped an id was told
-// the extension was gone (C34).
+// PostgreSQL.
 func deleted(rows int64, err error) error {
 	if err != nil {
 		return err
@@ -499,7 +492,7 @@ func (c *CatalogStore) UpdateDID(ctx context.Context, d catalog.DID) (catalog.DI
 // first.
 //
 // Marking a number the default one is a choice among numbers, not a property
-// of this one alone: there is exactly one, and the partial unique index says
+// of this one alone: there is at most one, and the partial unique index says
 // so. Left to the operator, claiming it means remembering to go and clear the
 // number that has it — and forgetting reads as "that identifier is already in
 // use", which points at the number rather than at the flag. So the claim moves

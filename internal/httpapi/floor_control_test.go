@@ -12,9 +12,9 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
-// A control for #979, green before it and after: an administrator and a key
-// with the :all scopes see the whole floor, on the stream and in every read,
-// and an agent on a call receives their own legs of it and nobody else's.
+// An administrator and a key with the :all scopes see the whole floor, on the
+// stream and in every read, and an agent on a call receives their own legs of
+// it and nobody else's (#979).
 func TestTheWholeFloorAndAnAgentsOwnLegsAreAsBefore(t *testing.T) {
 	w := newFloor(t)
 	_, key := w.issueKey(w.admin, "calls:read:own", "calls:read:all", "history:read:own", "history:read:all",

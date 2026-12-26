@@ -12,7 +12,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/testdb"
 )
 
-// twoDemoSeedsStartedTogether leaves exactly the rows of one demo seed,
+// Two demo seeds started together leave exactly the rows of one demo seed,
 // because the startup lock makes the second wait and then find the work done.
 func TestTwoDemoSeedsStartedTogetherLeaveOneSeed(t *testing.T) {
 	ctx := context.Background()

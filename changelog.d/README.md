@@ -1,8 +1,7 @@
 # Changelog fragments
 
 A change adds its changelog entry as a file in this directory. It never edits
-`CHANGELOG.md`: two pull requests that add different files cannot conflict,
-which two entries under the same heading of one file did on most merges.
+`CHANGELOG.md`: two pull requests that add different files cannot conflict.
 `CHANGELOG.md` is the record of every release and is written once per release
 from the fragments (`scripts/changelog.sh release <tag>`).
 
@@ -37,8 +36,7 @@ changelog.d/<number>.<section>.<n>.md
 ## Content
 
 The markdown of the entry as it is written in `CHANGELOG.md`: one or more `- `
-list items, wrapped lines indented by two spaces. The wording rules are the
-same as ever. A fragment is never empty.
+list items, wrapped lines indented by two spaces. A fragment is never empty.
 
 ## Commands
 

@@ -17,9 +17,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
-// After-call work is started by the switch path and nothing else. Before this
-// existed, `StartWrapUp` had no caller at all: the state the whole cockpit is
-// built around could be reached in a unit test and never on a real call.
+// After-call work is started by the switch path and nothing else.
 
 // presenceCalls records what call control told the agent service, in order,
 // because the order is load-bearing: an agent still marked on a call derives
@@ -167,9 +165,7 @@ func TestAnAnsweredAgentLegEndingStartsAfterCallWork(t *testing.T) {
 	if agentParty != uuid.Nil && gotParty != agentParty {
 		t.Errorf("wrap-up party = %s, want the agent's party %s", gotParty, agentParty)
 	}
-	// Off the call first. The other order shows the agent as still talking to
-	// somebody who has hung up, because being on a call outranks wrap-up when
-	// availability is derived.
+	// Off the call first (presenceCalls).
 	offCall, wrapUp := indexOf(steps, "offCall:"+testAgentID.String()), indexOf(steps, "wrapUp:"+testAgentID.String())
 	if offCall < 0 || wrapUp < 0 {
 		t.Fatalf("steps = %v, want the agent taken off the call and put into wrap-up", steps)
@@ -334,9 +330,7 @@ func callTypeOfChannel(t *testing.T, registry *Registry, channelID string) (uuid
 }
 
 // After-call work is owed by an answered agent leg of any call that is not
-// INTERNAL (#272). One colleague calling another is not a customer's call:
-// opening a wrap-up there cost both of them a disposition and held both out of
-// the queue. Every agent whose leg ended is still taken off the call.
+// INTERNAL (#272). Every agent whose leg ended is still taken off the call.
 func TestAfterCallWorkFollowsTheCallType(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -20,8 +20,6 @@ sounds/aicc/*.*
 README.md
 DOCKERHUB.md
 
-# The overlay for the stock third-party image, which this Dockerfile does not
-# use: it builds FreeSWITCH itself and ships docker-entrypoint.sh instead.
 entrypoint.d/
 
 # Editor and OS residue, and the backup files a live switch accumulates.

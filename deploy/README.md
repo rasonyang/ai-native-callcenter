@@ -631,7 +631,7 @@ Six published bilingual flows, each on an English, a Chinese and a US number (a 
 
 **A campaign needs a carrier**, even on this stack. It dials its contacts
 through a gateway the switch has, so it needs a gateway file in
-`freeswitch/conf/sip_profiles/external/` and `AICC_OUTBOUND_ENDPOINT` set to the
+the switch's `conf/sip_profiles/external/` and `AICC_OUTBOUND_ENDPOINT` set to the
 dial string that renders a number into that gateway, such as
 `sofia/gateway/pstn_gateway/%s`. With the endpoint empty, `POST
 /campaigns/{id}/start` answers `409 OUTBOUND_NOT_CONFIGURED` and dials nothing:
@@ -838,8 +838,8 @@ AICC_TRANSCRIBE_ENDPOINT=wss://<workspace-id>.cn-beijing.maas.aliyuncs.com/api-w
   container cannot reach. The port is not published.
 - On `qwen`, `AICC_TRANSCRIBE_ENDPOINT` is required: the workspace id is part
   of the hostname, so there is no default. On other providers it is optional.
-- `AICC_TRANSCRIPTION_ENABLED` also tells the switch to load
-  mod_audio_stream, so it must be a line in `deploy/.env`, not only in the
+- `AICC_TRANSCRIPTION_ENABLED` also tells the switch to refuse to start
+  without mod_audio_stream, so it must be a line in `deploy/.env`, not only in the
   application's environment.
 
 **Voice provider.** One provider answers every call, chosen at startup. A
@@ -899,7 +899,7 @@ See [the provider notes](../docs/provider-extension.md).
 - Default (`AICC_RECORDING_BACKEND=FS`): the switch writes to the shared
   `recordings` volume and the application serves from it.
 - Files are `recordings/YYYY/MM/DD/<call_id>.wav`, stereo: caller left, bot or
-  agent right.
+  agent right; on a call an agent placed, agent left, customer right.
 - Retention is a product setting, applied by an hourly job that sweeps at
   startup and then hourly.
 - S3-compatible storage: set `AICC_RECORDING_BACKEND=S3` and the `AICC_S3_*`
@@ -1391,14 +1391,6 @@ hand instead of pulling it.
 - **`… API_KEY is not set` in the logs.** The key is not in the container's
   environment. Put it in `deploy/.env` and run `docker compose up -d`
   (`restart` is not enough).
-- **The browser phone registers to an old deployment, or cannot register
-  after moving to a new one.** The extension keeps registering to a previous
-  deployment that used the same extension number
-  ([#38](https://github.com/rasonyang/ai-native-callcenter/issues/38)), and
-  Sign Out / Clear Account does not drop a credential the platform provisioned
-  ([rasonyang/web-sip-phone#13](https://github.com/rasonyang/web-sip-phone/issues/13)).
-  Remove the old deployment's host from the extension's Allow Sites, then sign
-  in again on the new one.
 - **Calls fail with `DESTINATION_OUT_OF_ORDER`, or the callee answers, hears
   silence and is dropped, when many calls are up.** The switch ran out of RTP
   ports (`No audio RTP ports available!` in its log). Look for the ERROR

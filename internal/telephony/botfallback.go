@@ -105,7 +105,7 @@ func (f BotFallback) actions() string {
 // BridgeToBot connects an answered customer to the bot gateway with a
 // continuation for a bridge that never comes up.
 //
-// It is BridgeToEndpoint with three inline actions in front of the bridge and
+// It is BridgeToEndpoint with two inline actions in front of the bridge and
 // the fallback's after it:
 //
 //	set:continue_on_fail=true       the dialplan goes on when the bridge fails

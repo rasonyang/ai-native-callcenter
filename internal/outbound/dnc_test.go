@@ -54,8 +54,8 @@ func TestBothDialPathsRefuseAListedNumberBeforeTheSwitchHearsOfIt(t *testing.T) 
 	}
 }
 
-// With no country code a national number cannot be completed. That is the
-// documented gap: it goes through, and the list is not even asked.
+// With no country code a national number cannot be completed: it goes through,
+// and the list is not even asked.
 func TestANationalNumberWithNoCountryCodeIsNotChecked(t *testing.T) {
 	t.Parallel()
 	sw := &fakeSwitch{}

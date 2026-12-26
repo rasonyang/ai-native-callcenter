@@ -261,7 +261,7 @@ func TestAHangupInTheTurnThePhasesLineCancelsDoesNotEndTheCall(t *testing.T) {
 }
 
 // A terminal target carries its line in the tool's answer: no turn is asked
-// for by SpeakText and so no cancel is sent, as before.
+// for by SpeakText and so no cancel is sent.
 func TestATerminalPhasesLineRidesTheToolAnswerAndCancelsNothing(t *testing.T) {
 	s, _ := startCancelledTurnCall(t, cancelledTurnFlow(true))
 	callSlotToolInR1(t, s)

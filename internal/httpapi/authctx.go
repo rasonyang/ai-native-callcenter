@@ -34,12 +34,9 @@ const (
 // asks about authorization: no handler reads a role, and none re-derives an
 // agent identity.
 //
-// Roles have not disappeared from the product — an account still has one, and
-// /auth/me still reports it — but a role is now only the map that turns a
-// login into scopes (grantedScopes). Nothing downstream of this type branches
-// on one.
+// An account has a role, and /auth/me reports it, but a role is only the map
+// that turns a login into scopes (grantedScopes).
 type AuthContext struct {
-	// Kind is USER or KEY.
 	Kind SubjectKind
 
 	// SubjectID identifies the subject within its kind: a user id, or a key
@@ -74,24 +71,21 @@ type AuthContext struct {
 
 	// AgentID is the agent identity this request acts as, or uuid.Nil when
 	// the subject acts as no agent. For a session it is the agent bound to
-	// the account, resolved once here rather than thirteen times downstream.
-	// For a key it is the agent named in X-AICC-Agent-ID.
+	// the account. For a key it is the agent named in X-AICC-Agent-ID.
 	//
-	// It is separate from SubjectID on purpose: a supervisor is a subject
+	// It is separate from SubjectID on purpose: an administrator is a subject
 	// with no agent, and a key acting for an agent is one subject working as
-	// somebody else's identity. Collapsing the two is what made "is this
-	// call yours?" ask about the account instead of the agent.
+	// somebody else's identity.
 	AgentID uuid.UUID
 
 	// ActorUserID is the person this request's work is recorded against.
 	//
-	// Three columns predate keys and mean "a user did this":
-	// callbacks.handled_by, contacts.updated_by, quality_reviews.reviewer_id.
-	// A key working as an agent writes that agent's person into them, so the
-	// columns keep meaning exactly what they always meant and no key id ever
-	// enters the user id space (ruling 2). It is uuid.Nil for a key naming no
-	// agent, which those columns take as "nobody" — they are provenance, not
-	// authorization.
+	// The columns that mean "a user did this" take it: callbacks.handled_by,
+	// contacts.updated_by, quality_reviews.reviewer_id, and created_by of the
+	// number lists. A key working as an agent writes that agent's person into
+	// them, so no key id ever enters the user id space. It is uuid.Nil for a
+	// key naming no agent: the nullable columns take that as "nobody"
+	// (actorOrNil), and an operation on a callback is refused.
 	//
 	// For a session it is the signed-in account, which is SubjectID. The
 	// separate field is not redundancy: it is the difference between "who
@@ -139,13 +133,11 @@ const (
 	requestNoteKey
 )
 
-// authFrom returns the AuthContext carried by ctx.
 func authFrom(ctx context.Context) (AuthContext, bool) {
 	ac, ok := ctx.Value(authKey).(AuthContext)
 	return ac, ok
 }
 
-// contextWithAuth attaches an AuthContext to ctx.
 func contextWithAuth(ctx context.Context, ac AuthContext) context.Context {
 	noteSubject(ctx, ac)
 	return context.WithValue(ctx, authKey, ac)

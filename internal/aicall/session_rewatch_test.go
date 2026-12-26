@@ -16,7 +16,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
 
-// A silent caller is never closed (#228): an engine that takes no text cue
+// A silent caller was never closed (#228): an engine that takes no text cue
 // fails the reprompt, no turn follows, no playback ends, and nothing watched
 // the silence again.
 

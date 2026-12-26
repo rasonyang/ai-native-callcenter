@@ -23,12 +23,6 @@ import {
   type FakeExtension,
 } from '@/test/harness'
 
-/**
- * The topbar softphone. Every assertion below is about the request that leaves
- * the browser, because that is the contract the switch sees — a control that
- * renders but no longer calls its endpoint must fail here.
- */
-
 /** When a spied call happened, relative to every other spied call. */
 function orderOf(spy: MockInstance, matches: (call: unknown[]) => boolean): number | null {
   const index = spy.mock.calls.findLastIndex((call) => matches(call as unknown[]))
@@ -298,10 +292,7 @@ describe('call controls', () => {
 
 /**
  * A call this agent placed themselves, and an internal call where the other
- * party is an agent too. The bar used to read the first party carrying an
- * agentId as "me", and to treat DIALING as ringing — together that put an
- * Answer button on the screen of whoever had just dialled, and showed the
- * person being rung their caller's leg instead of their own.
+ * party is an agent too.
  */
 const OTHER_AGENT_ID = '00000000-0000-4000-8000-0000000000a2'
 
@@ -578,8 +569,6 @@ function LogoutButton() {
  * of every clean sign-out.
  */
 describe('signing out of everything', () => {
-  // Revoking the registration is the server's, after it has signed the agent
-  // out; a DELETE from here reported a phone lost by an agent still READY.
   it('deprovisions the phone after the web session ends, and revokes nothing itself', async () => {
     const api = installBackend()
     extension = installFakeExtension()

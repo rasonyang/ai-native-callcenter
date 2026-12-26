@@ -25,7 +25,6 @@ import (
 
 const allowedMethods = "INVITE, ACK, BYE, CANCEL, OPTIONS, INFO"
 
-// Config is the simulator's settings.
 type Config struct {
 	// Addr is the SIP UDP address to bind, host:port. It is bound as given;
 	// nothing here assumes loopback.
@@ -61,7 +60,6 @@ type Config struct {
 	Log      *slog.Logger
 }
 
-// Server is the simulator.
 type Server struct {
 	cfg      Config
 	log      *slog.Logger
@@ -178,7 +176,6 @@ func (s *Server) loadWAV(path string) ([]int16, error) {
 	return samples, nil
 }
 
-// Addr is the bound SIP address.
 func (s *Server) Addr() *net.UDPAddr { return s.conn.LocalAddr().(*net.UDPAddr) }
 
 // Serve answers calls until ctx ends, then ends every dialog still open and
@@ -470,9 +467,6 @@ func (d *dialog) run(known bool) {
 	d.party = party
 	d.mu.Unlock()
 
-	// Every response is scheduled from d.inviteAt, which keeps its monotonic
-	// reading, so sleepUntil runs on the clock a wall-clock step cannot move.
-	// rec.InviteAt is a reported wall stamp only.
 	start := d.inviteAt
 	for _, p := range d.behaviour.sortedProvisionals() {
 		if !d.sleepUntil(start.Add(ms(p.AtMs))) {
@@ -626,7 +620,6 @@ func (d *dialog) hangUpAfterFinal() {
 	}
 }
 
-// hangUp sends the callee's BYE.
 func (d *dialog) hangUp() {
 	d.mu.Lock()
 	if d.ended {

@@ -80,9 +80,8 @@ var phoneSeparators = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".
 // separators are stripped rather than refused — "186-8888 6666" is a number,
 // just a decorated one. What remains must be +?digits: uniqueness, the
 // caller-card lookup and click-to-dial all compare this column literally, and
-// a letter in it can never match or ring anything. (No +86 folding: this
-// machine's trunk presents bare national numbers; folding is a per-deployment
-// question and belongs where the trunk is configured.)
+// a letter in it can never match or ring anything. (No +86 folding: it is a
+// per-deployment question and belongs where the trunk is configured.)
 func (w ContactWrite) normalize() (ContactWrite, error) {
 	w.PhoneNumber = phoneSeparators.Replace(strings.TrimSpace(w.PhoneNumber))
 	if w.PhoneNumber == "" {

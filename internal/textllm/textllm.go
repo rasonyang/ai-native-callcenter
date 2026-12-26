@@ -5,9 +5,9 @@
 //
 // The voice engine (AICC_PROVIDER, decision A1) speaks a realtime wire
 // protocol and is chosen once per deployment. Work that is plain text in, text
-// out (a wrap-up draft, a conversation summary) has nothing to do with it, so
-// it gets its own endpoint, model and key, and this narrow interface that a
-// test can fake.
+// out (a wrap-up draft, a lead's judgement) has nothing to do with it, so it
+// gets its own endpoint, model and key, and this narrow interface that a test
+// can fake.
 package textllm
 
 import (

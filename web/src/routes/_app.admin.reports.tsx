@@ -126,8 +126,7 @@ function ReportsPage() {
                 <Td align="right" className="tabular">{row.totalCalls}</Td>
                 <Td align="right" className="tabular">{row.answeredCalls}</Td>
                 {/* Over every call offered — the same denominator the
-                    supervisor's wallboard uses, since C27 found the two
-                    disagreeing on one queue on one day. */}
+                    supervisor's wallboard uses. */}
                 <Td align="right" className="tabular">
                   {row.totalCalls > 0
                     ? `${Math.round((row.answeredWithinSla / row.totalCalls) * 100)}%`

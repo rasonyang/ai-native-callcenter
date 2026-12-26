@@ -78,7 +78,7 @@ func TestTheNumberFilterReachesBothCDRListings(t *testing.T) {
 			}
 		})
 	}
-	// The caller-only filter is unchanged: the customer's number is not a caller.
+	// The caller-only filter: the customer's number is not a caller.
 	if got := ids(f.do(call{method: http.MethodGet, path: "/cdrs?fromNumber=13800000000", bearer: secret})); len(got) != 0 {
 		t.Fatalf("fromNumber=13800000000 returned %v, want none", got)
 	}

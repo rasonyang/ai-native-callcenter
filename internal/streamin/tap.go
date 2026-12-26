@@ -37,9 +37,7 @@ type SwitchTap interface {
 // stop command lands on a stream somebody else owns.
 //
 // callID + channel is the same composite the ingest already keys its sessions
-// and expectations on (Server.sessions, Server.pending); epoch distinguishes
-// two attachments of the same pair, which is the case those two never see
-// because the switch dials back only once per attach.
+// on (Server.sessions); epoch distinguishes two attachments of the same pair.
 type tapKey struct {
 	callID  uuid.UUID
 	channel string
@@ -143,10 +141,7 @@ func (t *Tap) streamEnded(channelID, token string) {
 // was written, and a stalled switch runs what it read when it recovers (#302).
 // So the attachment and its expectation are kept, and the connect grace decides
 // whether the stream ever arrived; only a command the switch cannot have read
-// (esl.ErrDown) or refused (-ERR) forgets the tap. Before this, a timeout threw
-// the attachment away and the stream that came up 41 seconds later was
-// tracked by nothing — no detach could stop it, and no state was ever published
-// for it (#312).
+// (esl.ErrDown) or refused (-ERR) forgets the tap (#312).
 func (t *Tap) Attach(callID uuid.UUID, agentID, partyID *uuid.UUID, channelID, language string) {
 	if t == nil || t.sw == nil || !t.sw.IsUp() || t.publicURL == "" {
 		return

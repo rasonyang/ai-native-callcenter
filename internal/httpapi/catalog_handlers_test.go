@@ -159,11 +159,9 @@ func (c *deletingCatalog) UnstaffQueue(context.Context, uuid.UUID, uuid.UUID) er
 // driver error — teaches them to retry, and retrying will never work.
 func TestDeletingAnExtensionAnAgentWorksAtIsRefusedAsAConflict(t *testing.T) {
 	t.Parallel()
-	// 23001 verbatim from a live delete, because the first version of this
-	// test guessed 23503 and passed while the server returned 503: an
-	// explicit ON DELETE RESTRICT raises restrict_violation, not
-	// foreign_key_violation. 23503 is here too — NO ACTION and the insert
-	// side use it — but it is the one that was never the problem.
+	// 23001 verbatim from a live delete: an explicit ON DELETE RESTRICT raises
+	// restrict_violation, not foreign_key_violation. 23503 is here too: NO
+	// ACTION and the insert side use it.
 	for _, code := range []string{"23001", "23503"} {
 		c := &deletingCatalog{err: &pgconn.PgError{
 			Code:           code,
@@ -200,9 +198,6 @@ func TestAnUnrelatedDeleteFailureIsNotTheBindingConflict(t *testing.T) {
 	}
 }
 
-// Deleting something that was never there answered 204, and the 404 the
-// contract declares for all five catalogue deletes was unreachable code
-// (C34). An operator who mistypes an id is told the extension is gone.
 func TestDeletingSomethingThatIsNotThereIsNotFound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -237,16 +232,13 @@ func TestDeletingSomethingThatIsNotThereIsNotFound(t *testing.T) {
 	}
 }
 
-// The integer half of the same defect (C33). A default that is not the zero
-// value cannot be applied in validate either — an omitted field and an
-// explicit 0 arrive identically — and the insert names every column, so the
-// column defaults never fire.
+// A default that is not the zero value cannot be applied in validate either —
+// an omitted field and an explicit 0 arrive identically — and the insert names
+// every column, so the column defaults never fire.
 //
-// This half is the worse one. A queue created disabled does not work, and not
-// working gets reported. A queue created with a zero SLA threshold works
-// perfectly and measures the wrong thing: support-zh sat at 0|0|0 in the live
-// database, so every SLA figure taken from it was against zero seconds rather
-// than the twenty the schema declares.
+// A queue created disabled does not work, and not working gets reported. A
+// queue created with a zero SLA threshold works perfectly and measures the
+// wrong thing.
 func TestAnOmittedIntegerTakesTheDeclaredDefault(t *testing.T) {
 	t.Parallel()
 	t.Run("a queue created without them gets the schema's numbers", func(t *testing.T) {
@@ -284,8 +276,6 @@ func TestAnOmittedIntegerTakesTheDeclaredDefault(t *testing.T) {
 	})
 
 	t.Run("an update that leaves them out no longer flattens them", func(t *testing.T) {
-		// How support-zh is believed to have gone to 0|0|0: the seed wrote it
-		// correctly and a later write through the API left the fields out.
 		c := &recordingCatalog{}
 		s := &Server{catalog: c}
 

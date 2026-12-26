@@ -97,11 +97,7 @@ func (s *APIKeyStore) Issue(ctx context.Context, name string, scopes []string,
 // Authenticate resolves a presented secret into the key that holds it, and
 // records the use.
 //
-// The lookup is by digest, directly (GetAPIKeyByHash), which is the shape
-// GetSessionByTokenHash already uses: the digest is the only thing both sides
-// can compute, so there is nothing to scan and nothing to compare here. The
-// query also inlines the status condition, so a revoked key is not a row that
-// came back and was then rejected — it does not come back, and its
+// A revoked key does not come back from the lookup (GetAPIKeyByHash), and its
 // last_used_at is therefore never touched by a request it refused.
 func (s *APIKeyStore) Authenticate(ctx context.Context, secret string) (APIKey, error) {
 	if secret == "" {
@@ -151,10 +147,7 @@ func (s *APIKeyStore) List(ctx context.Context) ([]APIKey, error) {
 // and it has an operation of its own — a PATCH that could also flip a key
 // back on would make "revoked" a state rather than an ending.
 //
-// A revoked key is refused with ErrKeyAlreadyRevoked. Terminal has to mean
-// that nothing about the key changes afterwards: its scopes are what audit
-// rows from months ago refer to, and rewriting them would make those rows
-// describe a key that never existed.
+// A revoked key is refused with ErrKeyAlreadyRevoked.
 func (s *APIKeyStore) Update(ctx context.Context, id uuid.UUID, name *string, scopes *[]string) (APIKey, error) {
 	arg := queries.UpdateAPIKeyParams{ID: id, Name: name}
 	if scopes != nil {

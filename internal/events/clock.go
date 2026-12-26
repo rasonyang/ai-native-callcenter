@@ -4,7 +4,7 @@ package events
 
 import "time"
 
-// nowFunc is the clock used to stamp envelopes; tests replace it.
+// nowFunc is the clock used to stamp envelopes.
 var nowFunc = func() time.Time { return time.Now().UTC() }
 
 // Timer is the part of a scheduled expiry the hub uses; *time.Timer satisfies

@@ -91,7 +91,7 @@ func TestTheSameGoodbyeInATurnThatPlayedIsStillAClaim(t *testing.T) {
 	}
 }
 
-// A cut that played part of the turn is the barge-in it always was.
+// A cut that played part of the turn is a barge-in.
 func TestAGoodbyeCutAfterSomeAudioIsJudgedAsBefore(t *testing.T) {
 	h, transcripts, callID := unheardCall(t)
 	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
@@ -133,7 +133,7 @@ func TestUnheardWordsAreNotHeldAgainstAnOwedClosingLine(t *testing.T) {
 }
 
 // The goodbye of a turn that queued only silence before it was cut is a row and
-// no claim, in either order; the same turn with a tone in it is judged as before.
+// no claim, in either order; the same turn with a tone in it is judged.
 func TestAGoodbyeOverSilenceOnlyIsARowAndNoClaimInEitherOrder(t *testing.T) {
 	final := provider.Event{Type: provider.EventTypeOutputTranscript, Text: unheardGoodbye, IsFinal: true}
 	started := provider.Event{Type: provider.EventTypeResponseStarted}
@@ -181,7 +181,7 @@ func TestSilenceOnlyWordsAreNotHeldAgainstAnOwedClosingLine(t *testing.T) {
 // The 6714 shape through the drive loop: a silent lead-in went out, audible
 // frames wait behind it, the provider cancels. A row, no claim, nothing held
 // against an owed closing line; the same cut after an audible frame went out
-// is the claim it was.
+// is a claim.
 func TestAGoodbyeCutBeforeItsFirstAudibleFrameWasSentIsARowAndNoClaim(t *testing.T) {
 	final := provider.Event{Type: provider.EventTypeOutputTranscript, Text: unheardGoodbye, IsFinal: true}
 	cut := provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}

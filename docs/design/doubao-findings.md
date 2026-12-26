@@ -85,7 +85,8 @@ hangup behind a delay the caller can hear, because those fire on the turn after
 the one that armed them.
 
 So `RESPONSE_DONE` is raised on **`output_audio.done`**, and the wire's
-`response.done` is logged for its usage figures and otherwise ignored. Its
+`response.done` is logged and counted for its usage figures and, with no turn
+open, otherwise ignored. Its
 field names are known (**MEASURED**: total, input and output tokens with a
 breakdown of each) and they arrive after the turn they describe has already
 ended above the boundary, which is why they are logged rather than carried on
@@ -138,19 +139,12 @@ words in front of this engine and have it take a turn.
 
 Consequences, in order of how far they travel:
 
-- `SendUserText` returns `ErrTextCueUnsupported`, a typed error. Both callers
-  above the boundary — the keypress report and the dead-air re-engagement cue —
-  already log and continue, so nothing above changed. Those two features are
-  simply **unavailable on this provider**. A consequence found later (issue #9,
-  2026-09-23): the engine's NO_INPUT default for a flow with
-  `global.closingTarget` (`noInput.count GTE 3 → closingTarget`) never fires
-  here. Dead air is reported once per bot turn's playback; the refused cue
-  produces no turn, so no second NO_INPUT follows and the count stops at 1
-  until the caller speaks. An authored rule at `GTE 1` is the only silence
-  rule that can end a doubao call (02-ai-voice §6). Since #228 that no longer
-  holds: a refused cue restarts the dead-air watch, so the next silence is
-  reported one timeout later and the count reaches 3, or an authored rule's
-  count, with no prompt between the silences.
+- `SendUserText` returns `ErrTextCueUnsupported`, a typed error. The keypress
+  report and the dead-air re-engagement cue log it and continue: both are
+  simply **unavailable on this provider**. A refused cue restarts the dead-air
+  watch (#228), so the next silence is reported one timeout later and
+  `noInput.count` reaches the 3 of the closing default (02-ai-voice §6), or an
+  authored rule's count, with no prompt between the silences.
 - A phase the call does not leave must carry its own words. The profile says so
   with `RequiresTerminalAnnounce`, and a flow whose terminal phases have no
   `announce` is **refused at publish**, with a reason, rather than discovered by
@@ -198,14 +192,10 @@ sending frames it **must** send `input_audio_mute.commit`, and
 timeout is documented. The vendor's own demo sends neither.
 
 Nothing above this package has a concept of muting, and the RTP path upstream is
-arrival-driven rather than clocked, so the pacer is this client's own:
-
-> **2026-09-19**: the *mechanism* is no longer this client's own — the queue,
-> the ticker, the drop-oldest policy and the idle hook moved to
-> `internal/provider/pacer` when a second client (since removed) needed the same loop with the
-> opposite policy. The numbers below are unchanged
-> and are now this client's parameters; the mute and unmute frames, being the
-> only things in this list that are about what the frames *say*, stayed here.
+arrival-driven rather than clocked, so this client paces its own uplink. The
+queue, the ticker, the drop-oldest policy and the idle hook are
+`internal/provider/pacer`'s; the numbers below are this client's parameters, and
+the mute and unmute frames are its own:
 
 - `SendAudio` never blocks; it pushes into a queue of **at most three frames**,
   dropping the oldest on overflow and counting the drop.
@@ -228,8 +218,7 @@ shared with the Realtime client unchanged.
 
 **DOC**: send `session.close`, wait for `session.closed`, then close the socket;
 a socket dropped without it is recorded against the account. No wait is
-documented, so the client's bound is its own (two seconds — every caller above
-passes a context with no deadline in it).
+documented, so the client's bound is its own (two seconds).
 
 **MEASURED**: the handshake completes quickly and well inside that bound, and
 the server does **not** close the socket afterwards in 27 of 28 sessions. The
@@ -245,8 +234,8 @@ application id. The server keeps 20 rounds of history, and instructions plus
 context are capped at 12K tokens.
 
 The first of those is why `aicc_provider_sessions_started_total` exists
-(`internal/obs/callmetrics.go`). The limit is on *opening* sessions, and nothing
-else this process measures would show it being approached: `aicc_calls_active`
+(`internal/obs/callmetrics.go`). The limit is on *opening* sessions:
+`aicc_calls_active`
 counts how many are up, not how fast they were created, and a deployment can sit
 well inside its concurrency and still be turned away at the door.
 
@@ -340,25 +329,14 @@ and there was no WARN or ERROR — the live qwen endpoint accepts the new
 
 **A defect this verification found, and it is not in the doubao client.** After
 the bridging or farewell line finished playing, the caller heard 1.3–5.1 s of
-silence before the transfer or the BYE. An instrumented build preserved the
-timeline: `aicall.Session.watchPlayback` runs the drain watch and the dead-air
-watch on one goroutine, and `awaitCallerOrDeadAir` (`internal/aicall/session.go`)
-waits out the whole no-input timeout — 8 s — without listening for the next
-playback marker. The marker sits in the buffered channel until that wait expires,
-so an armed action fires on the timer rather than when the line's audio ended.
-It is provider-agnostic and pre-existing: the same 8.000 s parks are there on
-qwen. Doubao only makes it audible, because its tool turn carries no audio and
-its speech arrives about five times faster than real time, so the line has long
-finished playing before the wait is over. Every session test sets `NoInput: -1`,
-which is exactly why the suite is blind to it. Filed as **W-D5**, and fixed in
-this branch — the description above stays as the record of what was found.
+silence before the transfer or the BYE: the dead-air watch waited out its whole
+timeout without listening for the next playback marker, on every provider.
+Fixed as **W-D5**.
 
 ## 11. Live regression, 2026-09-20
 
-**Why.** A second client (since removed) landed after §10 and touched what every client
-shares — `provider.Event.FailureCause`, `aicall.Session.fail`, the
-orchestrator's hangup cause, `ProfileFor`, `cmd/aicc/wiring.go` — so the doubao
-path was walked again on `main` at `667c1dc`.
+**Why.** A second client landed after §10 and touched code every client shares,
+so the doubao path was walked again on `main` at `667c1dc`.
 
 **Method.** Twelve calls with a human caller over the simulated PSTN trunk into
 the development FreeSWITCH, 531 s of bot-phase audio in all: nine on DID 95002
@@ -482,10 +460,9 @@ and the three after it closed clean, as did all twelve human calls, and the code
 appears in no log from 2026-09-18. One occurrence; the cause is **not known**.
 
 **What the shared-code changes did to this client.** Nothing a caller can hear.
-Two things an operator can read, filed together as **W-D8**: this client names no
-`FailureCause`, so every fatal ending — the ten-minute release included — is
-`MEDIA_OR_PROVIDER_FAILURE` in the CDR with
-no lifetime-cap cause; and the one failed call above
+Two things an operator can read, filed together as **W-D8**: every fatal ending
+— the ten-minute release included — is
+`MEDIA_OR_PROVIDER_FAILURE` in the CDR; and the one failed call above
 counted **twice** in `aicc_provider_ws_errors_total`, because a provider error
 frame and the session end that follows it are both fatal events and
 `aicall.Session` counts at the one place both arrive.
@@ -498,24 +475,7 @@ measurement was not made.
 
 ## Follow-ups
 
-Eight items, filed here because this document is what created them.
-
-**W-D1 — one provider registry.** A provider name is registered in two places
-today: `provider.ProfileFor` for its profile and `cmd/aicc/wiring.go` for its
-client. Two registration points for one concept is how a name comes to have a
-profile and no client, or a client no `.env.example` line. The replacement is a
-single registry of name → `Profile` + factory, which the composition root reads;
-it is deferred rather than done because the right shape of it is clearer with a
-third protocol in hand than with a second, and because doing it in the same
-commit as the second client would have mixed a refactor into an addition.
-
-> **2026-09-19 — the condition was met and this item moved** to the record of a
-> third client. That client was removed on 2026-10-15 (issue #224), so the item
-> is open again.
-
-> **2026-12-24 — done (#795).** `voiceProviders` in `cmd/aicc/providers.go`
-> registers each name with its profile and its client, and
-> `provider.ProfileFor` is gone. A name without an entry has no default client.
+Filed here because this document is what created them.
 
 **W-D2 — `internal/provider/realtime.go` can lose the final `CLOSED`.** Found
 while building this client, in the existing one: `emit` selects on the events
@@ -524,8 +484,7 @@ send can win the select and the terminal `CLOSED` event is dropped instead of
 delivered. The Doubao client is written so that its read loop is the sole closer
 of the channel and `CLOSED` is its last act, which is the shape the Realtime
 client should have too. It needs its own test — one that loses the race
-deterministically — and then the fix. Not done here: it is a bug in a different
-client, and a fix smuggled into this commit would be a fix nobody reviewed.
+deterministically — and then the fix.
 
 **W-D3 — in-package voice activity detection. REQUIRED.** The gate it was
 contingent on has run and failed on misses (§4, §10): 3 of 17 overlaps were never
@@ -558,14 +517,10 @@ the provider is content — so this is the leg's problem, not the client's. The 
 `flowing`), and hold should become its `suspended` state (see `mediaState` in
 `internal/voice/uas.go`) rather than a special case beside it.
 
-**W-D5 — the dead-air wait must be interruptible by the next playback marker.
-DONE.** In `internal/aicall/session.go`, `awaitCallerOrDeadAir` now selects on
-`s.playbackDone` as well as the timer and returns the marker it received, and
-`watchPlayback` processes it on the next iteration of the loop instead of
-letting it wait out the whole no-input timeout in the channel (§10). Pinned by
-`TestASecondTurnsPlaybackIsNotHeldByTheDeadAirWatch`, with the no-input timeout
-**enabled** — every pre-existing session test sets `NoInput: -1`, which is why
-the suite never saw this — and by
+**W-D5 — the dead-air wait is interruptible by the next playback marker. DONE.**
+In `internal/aicall/session.go`, `awaitCallerOrDeadAir` selects on
+`s.playbackDone` as well as the timer and returns the marker it received (§10).
+Pinned by `TestASecondTurnsPlaybackIsNotHeldByTheDeadAirWatch` and by
 `TestDeadAirIsReportedOnceAfterTheLastTurn`, which holds the other half: a turn
 that interrupts the watch re-arms it, so the caller who then says nothing is
 still told so, once and no earlier than the timeout.
@@ -582,15 +537,9 @@ engine pre-empted its own hand-over line 180 ms in, the caller was never told of
 the transfer, and the transfer ran several seconds late behind two turns of
 small talk. The armed action waits for a closing line to be heard; on a provider
 that decides interruptions itself, that line can be replaced without the call
-path having interrupted anything. Two questions to settle before a fix: whether
-a turn opened while an action is armed should be allowed to play at all, and
-whether the hand-over line belongs in an `announce` on the `handoff` phase — said
-as written through `SpeakText`, which pre-empts rather than is pre-empted (§5) —
-instead of being left to the model. The second is a flow change and costs
-nothing on the other providers. It needs a test that loses the line
-deterministically first.
+path having interrupted anything.
 
-> **2026-09-20, later the same day — the flow half is done and measured.**
+> **2026-09-20, later the same day — the line moved into the flow, and was measured.**
 > Five of the six seeded flows already ended a transfer in a terminal
 > `finish_transfer` with an `announce`; `novanet_support` was the one that left
 > the line to the model, and every transfer in §11 was on it. It now has the
@@ -605,9 +554,9 @@ deterministically first.
 > - The model's own turn after the tool result never appeared. Every call has
 >   exactly one turn after `transfer_to_agent` — 131–183 tokens, the announce —
 >   and no `the provider took the floor back`. Uninterrupted, the line played
->   whole (4.30–4.47 s) and queue music followed 0.47–0.61 s later. So the
->   orchestration change this item contemplated — withholding the tool result
->   while an action is armed — is **not needed**.
+>   whole (4.30–4.47 s) and queue music followed 0.47–0.61 s later. So an
+>   orchestration change — withholding the tool result while an action is
+>   armed — is **not needed**.
 > - A caller who speaks over the line is transferred at once: `the caller took
 >   the floor back` → `caller spoke after the closing line; running the armed
 >   action now`, 0.7–1.2 s after the caller's onset, with the line cut where it
@@ -615,15 +564,13 @@ deterministically first.
 >   of seven. That is `onBargeIn` doing what it was written for, and it can,
 >   because the announce's `TURN_DONE` arrives about 0.4 s after its first
 >   frame.
-> - **Still open, and smaller:** those first ~0.4 s. The earliest barge-in
->   recorded was 0.88 s into the line, so an interruption landing before
->   `TURN_DONE` — the 180 ms case of §11 — was **not reproduced** and not ruled
->   out. The `actions.go` half of this item stands for that window alone: a turn
->   later than the arming one that ends `INTERRUPTED` should run the action
->   rather than wait for a line that will not finish.
+> - Those first ~0.4 s: the earliest barge-in recorded was 0.88 s into the line,
+>   so an interruption landing before `TURN_DONE` — the 180 ms case of §11 — was
+>   **not reproduced** and not ruled out. It counts as an interruption of the
+>   line, and the ending waits for a later turn or the cap (#493).
 
 **W-D8 — what an operator reads about a doubao failure.** Two small things from
-§11. The client sets no `provider.Event.FailureCause`; whether code `45000003`
+§11. Whether code `45000003`
 (§6) should get a cause of its own is a judgement — it is an idle release and not a
 lifetime cap — but today the CDR cannot tell it from a fault.
 And `aicc_provider_ws_errors_total` counts a failed doubao session twice, once

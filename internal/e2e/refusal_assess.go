@@ -74,7 +74,6 @@ func assessRefused(c *Checks, pre string, dlg *calleesim.DialogRecord, cdrs []ap
 	return cdr
 }
 
-// endedBy reports whether the dialog ended by who with a BYE.
 func endedByBye(dlg *calleesim.DialogRecord, who string) bool {
 	return dlg != nil && dlg.End != nil && dlg.End.By == who && dlg.End.Method == calleesim.EndedWithBye
 }
@@ -177,8 +176,8 @@ func AssessRefusal(v *RunView, sc RefusalScenario, f RefusalFacts, c *Checks) ([
 	}
 	normalAfter := false
 	if n1.Dialog != nil && holder.Dialog != nil {
-		// A holder that never ended counts as ended before everything, as it
-		// always has here; the precondition above fails that run.
+		// A holder that never ended counts as ended before everything; the
+		// precondition above fails that run.
 		holderEnd, ended := dialogEnd(*holder.Dialog)
 		normalAfter = !ended || holderEnd.before(inviteMoment(*n1.Dialog))
 	}
@@ -361,8 +360,6 @@ func transferTo(line, ext string) bool {
 
 // EvaluateSwitchLog judges the switch's log file against the probes. Every
 // leg must have lines in it (a count, so an empty log fails), and then:
-//
-// Only executed playbacks (lines with "playback(") are read for prompts.
 //
 //	QUEUE_TRANSFER  a line shows the transfer to the queue's extension, and no
 //	                line plays a bot-unavailable file;

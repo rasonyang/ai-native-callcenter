@@ -51,9 +51,7 @@ type Downlink struct {
 	// AudioRuns are the stretches of frames above silence, in order, on the
 	// monotonic clock counted from the INVITE: a run goes on while the next
 	// such frame is handled within AudioRunGapMs of the last one. One
-	// continuous line of speech is one run. The stamps are taken when the
-	// simulator handles each frame; on a starved simulator a frame is handled
-	// later than it arrived.
+	// continuous line of speech is one run.
 	AudioRuns []AudioRun `json:"audioRuns"`
 }
 

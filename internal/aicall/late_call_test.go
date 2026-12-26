@@ -363,8 +363,7 @@ func TestALateCallOfAHeardOpeningRuns(t *testing.T) {
 // The cancellation of an older response, reported after the next one began,
 // ends a turn under the open one's number. A call of the open response is not
 // late for that: its answer is held for the response's end as any other. A
-// control: it passes before #998, and fails when lateness is worked out from
-// turn numbers.
+// control: it fails when lateness is worked out from turn numbers.
 func TestALateCancellationOfAnOlderTurnDoesNotMakeACallLate(t *testing.T) {
 	h := newQuietHarness(t, quietFlow, true, quietConfig())
 	h.started()

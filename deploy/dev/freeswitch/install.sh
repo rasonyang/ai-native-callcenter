@@ -41,9 +41,8 @@ die() {
 [ -d "$FS_CONF/dialplan" ] || die "$FS_CONF has no dialplan directory"
 [ -d "$FS_CONF/sip_profiles/external" ] || die "$FS_CONF has no sip_profiles/external directory"
 
-# dialplan/aicc/ is the include point aicc.xml opens with
-# <X-PRE-PROCESS cmd="include" data="aicc/*.xml"/>. It exists only once
-# something has been dropped into it, so create it if it is absent.
+# dialplan/aicc/ is the include point aicc.xml ends with
+# <X-PRE-PROCESS cmd="include" data="aicc/*.xml"/>. Create it if it is absent.
 [ -d "$FS_CONF/dialplan/aicc" ] || mkdir -p "$FS_CONF/dialplan/aicc"
 
 install_file() {

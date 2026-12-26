@@ -247,8 +247,8 @@ func TestARosterReportsStoredStateForAgentsMemoryDoesNotKnow(t *testing.T) {
 	}
 }
 
-// A zero-value placeholder can still hold observed call facts, which the
-// database row never carries; using the row for state must keep them.
+// The call an agent is on is observed by this instance and the roster's stored
+// row does not carry it; using the row for state must keep it.
 func TestARosterKeepsObservedCallFactsOnAZeroValuePresence(t *testing.T) {
 	t.Parallel()
 	svc, store, _, _, agentID := newHookedService(t)

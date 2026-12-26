@@ -24,9 +24,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Connection hygiene the reference implementations lacked. Without it a
-// half-open socket looks like a model that has simply stopped talking, and the
-// caller sits in silence until they hang up.
+// Without this hygiene a half-open socket looks like a model that has simply
+// stopped talking, and the caller sits in silence until they hang up.
 const (
 	// keepaliveInterval is how often a ping goes out.
 	keepaliveInterval = 15 * time.Second
@@ -114,8 +113,6 @@ type HandshakeError struct {
 // vendor's error code and message, never a page.
 const maxRefusalBody = 512
 
-// Error is the text a refused dial has always had, so logs and records that
-// carry it read as before.
 func (e *HandshakeError) Error() string {
 	return fmt.Sprintf("dial %s: %v (http %d)", e.Endpoint, e.Err, e.StatusCode)
 }
@@ -136,7 +133,7 @@ func refusal(endpoint string, response *http.Response, err error) *HandshakeErro
 	return refused
 }
 
-// Done closes when the session has ended, however it ended.
+// Done closes when Close is called.
 func (c *Conn) Done() <-chan struct{} { return c.done }
 
 // Send writes one already-encoded message. It blocks until the frame is on the

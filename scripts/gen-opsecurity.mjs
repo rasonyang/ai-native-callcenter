@@ -18,7 +18,7 @@
 // two alternatives — a cookie one (with csrfHeader on mutating operations) and
 // a bearer one — and a scheme a request does not satisfy simply does not open
 // that alternative. A credential with no alternative of its own cannot reach
-// the operation whatever scopes it holds; that asymmetry is P9's whitelist and
+// the operation whatever scopes it holds; that asymmetry
 // has to survive into the table, which is why a flat scope list will not do.
 import { readFileSync, writeFileSync } from 'node:fs'
 

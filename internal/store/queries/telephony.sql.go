@@ -667,10 +667,10 @@ type LowestFreeExtensionNumberParams struct {
 // a departing agent gave back is handed out again, and the pool does not drift
 // upwards until it runs out of range. Reuse is safe because no history is
 // keyed by an extension — every historical row names the agent's uuid, which
-// is never reused (verification F12).
+// is never reused.
 //
 // generate_series walks only the configured range, so extensions outside it
-// (a queue's number, the bot endpoint) are neither returned nor disturbed.
+// are neither returned nor disturbed.
 func (q *Queries) LowestFreeExtensionNumber(ctx context.Context, arg LowestFreeExtensionNumberParams) (string, error) {
 	row := q.db.QueryRow(ctx, lowestFreeExtensionNumber, arg.RangeLow, arg.RangeHigh)
 	var number string

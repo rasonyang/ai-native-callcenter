@@ -31,6 +31,6 @@ output-options:
     - SSE
 compatibility:
   # LOGGED_OUT and NOT_READY exist in two enums each; uniform type-prefixed
-  # constants (AgentStateLoggedOut, AvailabilityLoggedOut) keep additions from
+  # constants (AgentStateLOGGEDOUT, AvailabilityLOGGEDOUT) keep additions from
   # ever colliding.
   always-prefix-enum-values: true

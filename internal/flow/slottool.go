@@ -121,8 +121,6 @@ func scalarSlotValue(v any) (any, bool) {
 //	userData.<k>         business data the call was placed with (read-only;
 //	                     the model cannot write it). A nested object is
 //	                     flattened with dots, an array is skipped.
-//
-// A start-of-call lookup (issue #84) adds its mapped fields here too.
 func SeedSlots(caller, entry, did string, userData map[string]any) map[string]any {
 	slots := map[string]any{"caller": caller, "entry": entry, "did": did}
 	seedUserData(slots, "userData", userData)

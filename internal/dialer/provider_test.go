@@ -42,8 +42,7 @@ func perMinute(sessions, tokens int) providerQuota {
 }
 
 // The provider rule's arithmetic, one condition at a time (#604), with limits
-// per minute: what the RPM settings and the profiles' defaults give, the same
-// as in v0.9.0.
+// per minute: what the RPM settings and the profiles' defaults give.
 func TestTheProviderRuleArithmetic(t *testing.T) {
 	t0 := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) time.Time { return t0.Add(d) }
@@ -308,7 +307,7 @@ func TestTheMeterAndTheHoldRuleHoldForTheRefusingLimit(t *testing.T) {
 		{"TOKENS with the token limit off holds for the longer period in force",
 			providerQuota{sessionLimit: 3, sessionPeriod: time.Second, tokenPeriod: 12 * time.Second},
 			[]refusal{{0, ratemeter.LimitTokens}}, time.Second, obs.DialerBlockedProviderBackoffTokens},
-		// Per-minute limits and no limits: a minute for every kind, as in v0.9.1.
+		// Per-minute limits and no limits: a minute for every kind.
 		{"per minute, REQUESTS", perMinute(60, 100000), []refusal{{0, ratemeter.LimitRequests}},
 			time.Minute, obs.DialerBlockedProviderBackoffRequests},
 		{"per minute, TOKENS", perMinute(60, 100000), []refusal{{0, ratemeter.LimitTokens}},
@@ -430,8 +429,7 @@ func TestARefusalHoldsAdmissionForAMinuteAndTheDialerWakesForItsEnd(t *testing.T
 
 // The same hold in the dialer's own simulation, on its fake clock (#652): at 3
 // per 1 s and 60,000 per 12 s a REQUESTS refusal ends with the session window
-// — a call the old minute-long rule would still hold dials a session period
-// after it — and a TOKENS refusal keeps it held for the token window.
+// and a TOKENS refusal keeps it held for the token window.
 func TestARefusalEndsWithTheWindowItsLimitCarries(t *testing.T) {
 	ctx := context.Background()
 	newSimFor := func(kind ratemeter.Limit) (*sim, time.Time, context.CancelFunc, <-chan struct{}) {
@@ -871,14 +869,10 @@ type providerScenario struct {
 	capacity              int
 	quota                 providerQuota
 	isGated, isStartGated bool
-	// startWindow is how long an answered leg stands between the answer and
-	// its counted session start (#640); hangupInWindow is the share of
-	// answered calls whose callee hangs up inside it; isWindowJittered draws each
-	// call's span in [startWindow/2, 3·startWindow/2) instead of fixing it.
-	startWindow      time.Duration
-	hangupInWindow   float64
-	isWindowJittered bool
-	warmUp, d        time.Duration
+	startWindow           time.Duration
+	hangupInWindow        float64
+	isWindowJittered      bool
+	warmUp, d             time.Duration
 }
 
 func runAgainstProvider(t *testing.T, isGated bool, prov simProvider, capacity, sessionRPM, tokenRPM int, warmUp, d time.Duration) providerRun {
@@ -1050,8 +1044,7 @@ func TestTheStartGateKeepsRefusalsNearZeroOverShortPeriods(t *testing.T) {
 
 // The window of #640 between an answer and its counted session start — the
 // reservation, the INVITE, +OK, the provider session: production's dialer
-// hears of the answer first, and for that span the leg was in none of the
-// counts either rule read. With the unstarted term covering it, the
+// hears of the answer first. With the unstarted term covering it, the
 // connect-rate gate keeps refusals within the windowless bound at every
 // window a deployment measures, callees hanging up inside it included; the
 // rate is still used. Over these runs it passes without the term as well, so

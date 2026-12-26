@@ -14,12 +14,8 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
 )
 
-// silenceRMS is the level at or below which a frame counts as silence; the
-// rule lives in partysim.
 const silenceRMS = partysim.SilenceRMS
 
-// frameRMS is the root-mean-square level of one G.711 frame; the measurement
-// lives in partysim.
 func frameRMS(law media.Law, frame []byte) float64 {
 	return partysim.FrameRMS(law, frame)
 }
@@ -29,7 +25,6 @@ type audioSource interface {
 	next() []byte
 }
 
-// toneSource loops a sine.
 type toneSource struct {
 	pcm []byte
 	pos int

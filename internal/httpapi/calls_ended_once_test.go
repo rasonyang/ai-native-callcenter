@@ -165,8 +165,8 @@ func (f *signOutFloor) queueNotice(c keptCaller, action string, at time.Time, jo
 	})
 }
 
-// A control: an inbound call's row takes nothing from an agent's leg that a
-// second ending overwrites, so it passes without the change too.
+// An inbound call's row takes nothing from an agent's leg that a second ending
+// overwrites.
 func TestReconnectsDoNotChangeTheRowOfAQueueCall(t *testing.T) {
 	t.Parallel()
 	f := newSignOutFloor(t)

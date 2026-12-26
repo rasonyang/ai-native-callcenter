@@ -10,7 +10,7 @@ import (
 // NewSIPPassword mints a phone credential nobody has to invent.
 //
 // It is never returned by any write: an operator reads it back through the
-// extension's own reveal endpoint, which is ADMIN-only and audited (D5). Long
+// extension's own reveal endpoint, which needs config:write and is audited (D5). Long
 // enough that it is not worth guessing, and unpadded base32 so it survives
 // being typed into a phone's configuration by hand. Shared by every path that
 // gives a person a phone — creating an account, editing one that lacks a

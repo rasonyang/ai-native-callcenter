@@ -21,7 +21,7 @@ import (
 //
 // Instruments live here rather than in the packages that feed them because
 // their names are a contract with whatever scrapes them, and a contract spread
-// across five packages is one nobody can read. Every name carries the aicc_
+// across packages is one nobody can read. Every name carries the aicc_
 // prefix.
 var (
 	turnLatency        metric.Int64Histogram
@@ -526,10 +526,10 @@ func RecordUplinkClock(received, sent, filled, droppedBacklog, droppedRx int64) 
 	}
 }
 
-// RecordTurnLatency publishes one turn's whole wait: the caller falling silent
-// to the first reply frame reaching the RTP queue. A turn the engine never
-// answered before the application stepped in is not recorded here; see
-// RecordTurnUnanswered.
+// RecordTurnLatency publishes one turn's whole wait: the provider reporting the
+// caller stopped to the first reply frame reaching the RTP queue. A turn the
+// engine never answered before the application stepped in is not recorded here;
+// see RecordTurnUnanswered.
 func RecordTurnLatency(provider string, ms int64) {
 	if turnLatency == nil {
 		return
@@ -618,11 +618,11 @@ func RecordBotTurnCut(provider, words, line string) {
 // A rate rather than an occurrence, which is why it is here and not on the
 // event stream: what an operator asks is whether interruptions are climbing —
 // a bot that has grown too talkative, a turn detector that has grown too
-// eager — and no single interruption answers that. It is also the only
-// evidence that exists for whether the barge-in guard is set right: speech
-// inside the guard is line echo and is ignored before this is reached, so a
-// guard set too wide shows up here as interruptions that stopped being
-// counted, and one set too narrow as a bot interrupting itself.
+// eager — and no single interruption answers that. It is also evidence for
+// whether the barge-in guard is set right: speech inside the guard is line echo
+// and is ignored before this is reached, so a guard set too wide shows up here
+// as interruptions that stopped being counted, and one set too narrow as a bot
+// interrupting itself.
 func RecordBotInterruption(reason string) {
 	if botInterruptions == nil {
 		return
@@ -854,9 +854,7 @@ func RecordLeadGuard(reason, provider string) {
 // the call by its repetition or the shape of its turns, and the call is ended.
 // A counter of its own rather than a label on the machine mark's: the mark
 // counts a call once, by whatever marked it first, while this one says which
-// rule decided and whether the call was ended. Kept in one block, its
-// instrument registered by an init of its own, so the registry above stays as
-// it was.
+// rule decided and whether the call was ended.
 var botAssistantShape metric.Int64Counter
 
 func init() {
@@ -913,8 +911,7 @@ func RecordAssistantShapeCall(rule, outcome, provider string) {
 }
 
 // Tool talk (#623): a bot turn whose words are a tool's name, "工具调用" or
-// "tool call". Kept in one block, its instrument registered by an init of its
-// own, so the registry above stays as it was.
+// "tool call".
 var botToolTalk metric.Int64Counter
 
 func init() {
@@ -1067,8 +1064,7 @@ func RecordPhaseLine(outcome, provider string) {
 
 // Mid-call phase announces (#758, step 0): how often a non-terminal phase's
 // announce is started, heard to its end, and cut by caller speech on engines
-// that cut by themselves, per flow slug and phase node. Kept in one block beside
-// aicc_bot_phase_line_total without changing its labels or meaning.
+// that cut by themselves, per flow slug and phase node.
 var (
 	botPhaseLineStarted metric.Int64Counter
 	botPhaseLineHeard   metric.Int64Counter
@@ -1345,9 +1341,7 @@ func RecordResponseUnanswered(provider, kind, outcome string) {
 }
 
 // RecordTranscribeAudio publishes one recognition session's frame accounting
-// when it ends, in the same shape and for the same reason as RecordRTPHealth:
-// these are counters the session already keeps, and reading them once at
-// teardown costs nothing on a path that runs fifty times a second.
+// when it ends, in the same shape and for the same reason as RecordRTPHealth.
 //
 // The dropped count is the one that matters. A bounded queue that discards the
 // oldest frame is right for a media path — stalling the switch to keep audio
@@ -1454,8 +1448,8 @@ const (
 	// tokens over their periods would pass its quota, or it refused a session
 	// for its quota within the backoff of the limit the refusal named (#652):
 	// _REQUESTS the session period, _TOKENS the token period, and
-	// PROVIDER_QUOTA_BACKOFF, the value from before #652, a refusal that named
-	// neither (the longer of the periods in force).
+	// PROVIDER_QUOTA_BACKOFF a refusal that named neither (the longer of the
+	// periods in force).
 	DialerBlockedProviderSessions        = "PROVIDER_SESSION_RATE"
 	DialerBlockedProviderTokens          = "PROVIDER_TOKEN_RATE"
 	DialerBlockedProviderBackoff         = "PROVIDER_QUOTA_BACKOFF"

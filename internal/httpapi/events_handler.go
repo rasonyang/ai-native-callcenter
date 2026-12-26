@@ -32,7 +32,7 @@ const heartbeatInterval = 15 * time.Second
 // streams as slow consumers: a timeout is a lookup error and fails open.
 const credentialRecheckTimeout = 2 * time.Second
 
-// StreamEvents serves the ordered event stream for one browser session.
+// StreamEvents serves the ordered event stream for one credential.
 //
 // Scope comes from the authenticated identity, never from client parameters;
 // ?types= may only narrow what that identity would already receive.
@@ -69,8 +69,6 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.Stre
 	}
 	if ac.Kind == SubjectUser {
 		who.Credential = events.Credential{Kind: events.CredentialSession, ID: ac.SessionID}
-		// A key has no expiry in the key model today; when it gains one, the
-		// same expiry path applies by setting ExpiresAt here.
 		who.ExpiresAt = ac.SessionExpiresAt
 	}
 	if who.Supervised, ok = s.supervisedLive(w, r, ac); !ok {

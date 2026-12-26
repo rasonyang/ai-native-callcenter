@@ -255,7 +255,6 @@ func (s *Service) QueueIDByName(ctx context.Context, name string) (uuid.UUID, bo
 	return q.ID, true
 }
 
-// CreateQueue adds a queue and tells the switch to read it.
 // CreateQueue adds a queue, allocating its number when none was named.
 //
 // The caller supplies the pool because it is deployment configuration
@@ -468,9 +467,6 @@ func (s *Service) ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID) {
 
 // converge makes the switch agree with desired for one agent, and reports what
 // it had to change.
-//
-// Zero queues is a legitimate answer, not a fault: plenty of agents staff
-// nothing. The invariant is desired against actual, not desired above zero.
 func (s *Service) converge(ctx context.Context, name string,
 	desired map[string]QueueAgent, actual map[string]struct{}) reconcileResult {
 
@@ -512,9 +508,8 @@ func (s *Service) converge(ctx context.Context, name string,
 	//     callcenter_config tier del does-not-exist agent-wei  → +OK
 	//     callcenter_config tier del support-en agent-nobody   → +OK
 	//
-	// so counting a nil error as a removal made `removed=` a claim nothing
-	// stood behind (C1). It said 1 for a tier that had not existed since the
-	// machine changed address, which is a report of work done where none was.
+	// so counting a nil error as a removal would make `removed=` a claim
+	// nothing stands behind (C1).
 	//
 	// So ask the switch again and count the difference. Only when something
 	// was attempted: the ordinary case is that nothing changed, and that case
@@ -552,9 +547,9 @@ func (s *Service) converge(ctx context.Context, name string,
 // sent it.
 //
 // A failed re-read is reported as unverified rather than swallowed: falling
-// back to the attempted counts silently would put us back where we started,
-// with a number nothing stands behind. The counts are still the best available
-// answer, so they are returned — labelled.
+// back to the attempted counts silently would report a number nothing stands
+// behind. The counts are still the best available answer, so they are returned
+// — labelled.
 func (s *Service) recount(ctx context.Context, name string, before map[string]struct{},
 	attemptedAdd, attemptedRemove int) (added, removed int, verified bool) {
 
@@ -642,8 +637,7 @@ func (s *Service) desiredTiers(ctx context.Context, agentID uuid.UUID) (map[stri
 //
 // It is the same convergence sign-in performs, over every agent either side
 // knows about — including agents the switch holds tiers for and this system
-// does not, which is the only place those can be found. Before this it added
-// and never removed, so it could not correct that half at all.
+// does not, which is the only place those can be found.
 func (s *Service) SyncTiers(ctx context.Context) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return

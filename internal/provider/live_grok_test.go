@@ -377,7 +377,7 @@ var grokToolDef = map[string]any{
 	},
 }
 
-// open dials and configures a session: pcmu in and out, server_vad, the
+// grokOpen dials and configures a session: pcmu in and out, server_vad, the
 // persona, optional tools and input transcription.
 func grokOpen(t *testing.T, key, label string, instructions string, withTool bool, extra map[string]any) *grokConn {
 	g := grokDial(t, key, label)
@@ -649,7 +649,7 @@ func firstNonEmpty(a, b string) string {
 // ---------------------------------------------------------------------------
 // Trait probes (issue #226). Each arm opens 3 sessions. Assertions are limited
 // to "the session worked"; what the server did is logged, and recorded in
-// docs/design/grok-findings.md section 6.
+// docs/design/grok-findings.md section 5.
 // ---------------------------------------------------------------------------
 
 const (

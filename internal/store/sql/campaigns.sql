@@ -12,8 +12,7 @@ VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10)
 RETURNING id;
 
 -- Every column of the campaign a reader needs, without owner_instance_id: the
--- owner is the dialer's alone, and the listing stays readable on a schema
--- that predates the owner column (#982).
+-- owner is the dialer's alone (#982).
 -- name: GetCampaign :one
 SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window,
        c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy,

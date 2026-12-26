@@ -107,8 +107,7 @@ session:setVariable("absolute_codec_string", "PCMU,PCMA")
 session:setVariable("hangup_after_bridge", "false")
 session:setVariable("continue_on_fail", "true")
 
--- Business context travels to the bot in SIP headers, the same mechanism the
--- reference implementation proved in production.
+-- Business context travels to the bot in SIP headers.
 session:setVariable("sip_h_X-AICC-Call-ID", call_id)
 session:setVariable("sip_h_X-AICC-DID", route.number)
 session:setVariable("sip_h_X-AICC-Language", route.language)

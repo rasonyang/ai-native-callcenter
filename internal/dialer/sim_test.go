@@ -268,7 +268,7 @@ type simCall struct {
 	isRefused bool
 }
 
-// sim wires the pieces; it implements dialer.Placer, Slots and Lines.
+// sim wires the pieces; it implements dialer.Placer and Slots.
 type sim struct {
 	t     *testing.T
 	clock *fakeClock
@@ -289,11 +289,8 @@ type sim struct {
 	capacity, outboundReserve int
 	inUse                     int
 	// inbound is the bot sessions inbound calls hold, set by the test.
-	inbound int
-	hold    time.Duration
-	// startWindow and hangupInWindow model the production window between an
-	// answer and the leg's counted session start (#640); isWindowJittered draws
-	// each call's span instead of fixing it.
+	inbound          int
+	hold             time.Duration
 	startWindow      time.Duration
 	hangupInWindow   float64
 	isWindowJittered bool
@@ -863,7 +860,7 @@ func (s *sim) settle() {
 	}
 }
 
-// run drives the simulation for d of simulated time. The dialer's timers do
+// run drives the simulation until d after its start. The dialer's timers do
 // not fire while it does: a pass follows every event (step), at the event's
 // time, which is when a timer that came due since the last one would have
 // fired, and a timer firing on its own could wake the dialer while the next

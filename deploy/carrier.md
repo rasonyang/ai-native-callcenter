@@ -28,6 +28,10 @@ leaves them alone.
    cp freeswitch/examples/00_pstn_gateway.xml carrier/dialplan/00_pstn_gateway.xml
    ```
 
+   A checkout has no `freeswitch/examples/`: copy
+   `dev/freeswitch/sip_profiles/external/pstn_gateway.xml` and
+   `dev/freeswitch/dialplan/aicc/00_pstn_gateway.xml` instead.
+
    The gateway file is usable as it is: it reads the next hop from the
    settings of step 2, registers nowhere and sets no ping. Edit it when your
    carrier needs a registration, credentials or a `destination-prefix` (below).
@@ -277,8 +281,7 @@ Set the application's own limits to match the line's, so a campaign waits instea
   retry after a system failure, an attempt in flight) and ad-hoc outbound calls. A campaign contact
   whose number has reached it is not dialled: it waits for its calling window on the next local day
   and spends no attempt. Set it to the lowest per-callee daily limit the carrier enforces; a
-  development setup that dials one phone repeatedly needs `0`. Ad-hoc dials made before the cap
-  existed are not counted.
+  development setup that dials one phone repeatedly needs `0`.
 
 ## A called-number prefix
 
@@ -358,18 +361,12 @@ ends such a call in one of two ways:
 
 How the application treats them:
 
-- A call that rang and then ended with a 408 from the carrier counts as
-  `NO_ANSWER` from the release after v0.8.6; one that rang and then ended with
-  the carrier's own 487 counts as `NO_ANSWER` from the release after v0.8.7. A
+- A call that rang and then ended with a 408 from the carrier, or with the
+  carrier's own 487, counts as `NO_ANSWER`. A
   campaign retries it by the campaign's usual rules and counts it against
   `maxAttempts`, exactly like a call the application itself cancelled at its
   ring timeout, and a run of them does not pause the campaign. Nothing needs to
   be configured.
-- Before those releases such calls were treated as a system failure. A campaign
-  retried them within minutes without spending `maxAttempts`, and a long run of
-  them could pause the campaign as a trunk outage. Lowering the campaign's ring
-  timeout below the carrier's own timer, so that the application's cancel came
-  first, worked around the 408; it is no longer needed and can be removed.
 - The call detail shows what the carrier did: `ringSec` counts from the first
   180 or 183 the carrier sent, and the call's `tech` carries `sipStatus` (the
   status the carrier ended the call with), `ringStartedAt` (when it first rang)

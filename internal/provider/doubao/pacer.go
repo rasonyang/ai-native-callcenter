@@ -15,8 +15,7 @@ import (
 // This provider reads the upstream stream as a clock — "strictly at real time;
 // too fast OR too slow is an error" — and as a keepalive: stop feeding it
 // without saying so and the model stops answering altogether. Neither is true
-// of the other protocol in this repository, where audio is written straight
-// through from whatever drives the telephone leg.
+// of the other protocols in this repository.
 //
 // So the cadence is this client's own, and the shared pacer is the mechanism it
 // is spelled with: one frame every 20 ms, three frames of jitter absorbed, the
@@ -46,10 +45,6 @@ type Stats struct {
 }
 
 // pacer is the one goroutine that writes caller audio.
-//
-// SendAudio hands it a frame and returns; nothing on the call path ever blocks
-// on this socket, because the thing feeding it is the media path and a stalled
-// write there is audio lost in both directions.
 //
 // The cadence itself is shared. What is here is this protocol's half of it: the
 // frames, and the count of how often the hold was declared and lifted — which

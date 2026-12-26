@@ -42,7 +42,6 @@ type Report struct {
 	Dialogs      []DialogRecord `json:"dialogs"`
 }
 
-// WriteFile saves the report as indented JSON.
 func (r Report) WriteFile(path string) error {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
@@ -105,9 +104,7 @@ type ProvisionalRecord struct {
 	Status        int       `json:"status"`
 	SentAt        time.Time `json:"sentAt"`
 	HasEarlyMedia bool      `json:"hasEarlyMedia"`
-	// AfterInviteMs and AfterStartMs are as on FinalRecord: the monotonic
-	// clock's reading, which SentAt minus the dialog's InviteAt can differ
-	// from when the wall clock stepped in between.
+	// AfterInviteMs and AfterStartMs are as on FinalRecord.
 	AfterInviteMs float64 `json:"afterInviteMs"`
 	AfterStartMs  float64 `json:"afterStartMs"`
 }
@@ -118,8 +115,7 @@ type FinalRecord struct {
 	SentAt time.Time `json:"sentAt"`
 	// AfterInviteMs is how long after the INVITE the response was sent, and
 	// AfterStartMs how long after the simulator started, both on its monotonic
-	// clock. SentAt minus the dialog's InviteAt is the wall clock's reading of
-	// the first; the two differ when the wall clock stepped in between.
+	// clock.
 	AfterInviteMs float64 `json:"afterInviteMs"`
 	AfterStartMs  float64 `json:"afterStartMs"`
 }
@@ -132,8 +128,7 @@ type EndRecord struct {
 	At     time.Time `json:"at"`
 	// AfterInviteMs is how long after the INVITE this request arrived, and
 	// AfterStartMs how long after the simulator started, both on its monotonic
-	// clock. At minus the dialog's InviteAt is the wall clock's reading of the
-	// first; the two differ when the wall clock stepped in between.
+	// clock.
 	AfterInviteMs float64 `json:"afterInviteMs"`
 	AfterStartMs  float64 `json:"afterStartMs"`
 }
@@ -142,17 +137,12 @@ type EndRecord struct {
 // partysim; this type keeps the record's field names and JSON byte for byte.
 type Downlink partysim.Downlink
 
-// TurnRecord is one started turn's record.
 type TurnRecord = partysim.TurnRecord
 
-// AudioRun is one stretch of audio above silence.
 type AudioRun = partysim.AudioRun
 
-// EnergyBucket is the level of the frames received in one window.
 type EnergyBucket = partysim.EnergyBucket
 
-// addFrame and addAudio keep the package's measurement entry points while the
-// rules live in partysim.
 func (d *Downlink) addFrame(sinceInvite time.Duration, rms float64) {
 	(*partysim.Downlink)(d).AddFrame(sinceInvite, rms)
 }

@@ -19,8 +19,7 @@ import (
 // the voice path takes it: Runtime.Instructions as the system prompt (platform
 // rules included), Runtime.Tools as the tool list, Runtime.Announce as the
 // line said as written, and every tool call goes through Runtime.Dispatch, so
-// phase moves, hints, allowlist refusals and the guards are the real ones. The
-// voice path uses these same public methods; nothing was extracted from it.
+// phase moves, hints, allowlist refusals and the guards are the real ones.
 //
 // What differs from a call: text, not audio, so there is no barge-in, no
 // playback and no turn-end versus playback-end distinction, and the model is a

@@ -1433,8 +1433,7 @@ function path(from: ExtensionPresence[]): ExtensionPresence[] {
  * A content script writes its marker as it is injected, and Chrome injects it
  * no later than just after `load`. A page still unmarked one task after that
  * has no content script, so it is told so after one short hello rather than a
- * whole run: an agent without the extension used to look at a cockpit that
- * seemed to work for six seconds before the setup card came up. A marked page
+ * whole run. A marked page
  * keeps the whole run, which is what a busy or just-woken tab needs.
  */
 describe('the first verdict on a page nothing has marked', () => {

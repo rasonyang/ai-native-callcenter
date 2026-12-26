@@ -93,8 +93,7 @@ const wavHeaderSize = 44
 // DurationSec estimates a recording's length from its byte size.
 //
 // The switch writes stereo 16-bit PCM at the telephone rate, so the arithmetic
-// is exact for its own files; anything else gets a floor of zero rather than
-// an invented number.
+// is exact for its own files.
 func DurationSec(sizeBytes int64) int {
 	const bytesPerSecond = 8000 * 2 * 2 // rate × 16-bit × stereo
 	if sizeBytes <= wavHeaderSize {

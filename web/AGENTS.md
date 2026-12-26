@@ -71,11 +71,6 @@ re-implement a variant.
   (`roles: Role[]`), never a floor. An administrator configures the platform,
   a supervisor watches the floor, an agent takes calls — the sidebar is a job
   description, not a seniority ladder.
-- ADMIN: Overview, Users, Extensions, Queues & Routing, Numbers,
-  Bot Flows / CDR, Reports, Audit Log, Webhooks, API Keys.
-  SUPERVISOR: Wallboard, Agents, Queues / CDR, Reports.
-  AGENT: Dashboard, My Calls, Contacts, Callbacks.
-  CDR and Reports are the only overlap, and only between the two senior roles.
 - The route guard uses the same sets (`requireRole(user, ...roles)`): a page
   hidden from the menu but reachable by URL is half a rule. A refused visitor
   is sent to their own `roleHomeFor(role)` — never towards the door that just

@@ -71,9 +71,9 @@ type Provisional struct {
 
 // Uplink selects the callee's audio.
 type Uplink struct {
-	// Kind is SILENCE (the default), TONE, WAV or BURSTS.
+	// Kind is SILENCE (the default), TONE, WAV, BURSTS or TURNS.
 	Kind string `json:"kind,omitempty"`
-	// FrequencyHz of the tone (TONE and BURSTS); 440 when zero.
+	// FrequencyHz of the tone; 440 when zero.
 	FrequencyHz int `json:"frequencyHz,omitempty"`
 	// Bursts are the tone's bursts for BURSTS, each timed from media start
 	// (the moment the simulator opens its RTP path, recorded as
@@ -114,7 +114,6 @@ type Burst struct {
 	DurationMs int `json:"durationMs"`
 }
 
-// ParseScenario reads and validates a scenario.
 func ParseScenario(data []byte) (*Scenario, error) {
 	var s Scenario
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -126,7 +125,6 @@ func ParseScenario(data []byte) (*Scenario, error) {
 	return &s, nil
 }
 
-// LoadScenario reads a scenario file.
 func LoadScenario(path string) (*Scenario, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

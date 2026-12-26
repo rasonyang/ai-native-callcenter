@@ -11,8 +11,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/provider/wsconn"
 )
 
-// errSessionClosed is returned by every send once the session has ended. The
-// socket owns it; this is the name the client has always known it by.
+// errSessionClosed is returned by every send once the session has ended.
 var errSessionClosed = wsconn.ErrSessionClosed
 
 // wireEvent is the provider protocol's event shape.
@@ -57,7 +56,7 @@ type wireItem struct {
 	CallID string `json:"call_id"`
 	// Role and Content are a message's, as conversation.item.created (or
 	// .added) reports one: what lets the client recognise an item it put in
-	// the conversation itself (askForLineAgain).
+	// the conversation itself (noteCreatedItem).
 	Role    string            `json:"role"`
 	Content []wireItemContent `json:"content"`
 }

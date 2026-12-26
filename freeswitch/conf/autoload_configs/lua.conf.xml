@@ -5,8 +5,8 @@
 
   Binding the handler is what makes PostgreSQL the switch's configuration:
   the directory section (which SIP accounts exist, their passwords, the
-  context they land in) and the callcenter.conf section (which queues exist
-  and who is in them) are both answered by aicc_xml.lua instead of being read
+  context they land in) and the callcenter.conf section (which queues
+  exist) are both answered by aicc_xml.lua instead of being read
   from files under this tree. Nothing here has to be edited to add an agent or
   a queue.
 

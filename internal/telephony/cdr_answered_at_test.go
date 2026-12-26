@@ -75,12 +75,8 @@ func checkAnsweredAt(t *testing.T, tc answeredAtCase) {
 }
 
 // An agent's phone auto-answers every call it places, so the originator's
-// answer says nothing about the far end. answeredAt used to fall back to it
-// whenever no leg was billed: a click-to-dial that never reached anybody was
-// stored NO_ANSWER with billSec 0 and an answeredAt, and one that did reach an
-// extension or a bot recorded the phone's own pick-up instead of theirs. The
-// row contradicted itself (#330). These are the shapes the issue lists, and
-// the control rows that must keep answeredAt exactly as it was.
+// answer says nothing about the far end (#330). These are the shapes the issue
+// lists, and the control rows that must keep answeredAt exactly as it was.
 func TestAnAgentsCallRecordsTheFarSidesAnswerNotTheirOwnPhones(t *testing.T) {
 	t.Parallel()
 	agent1 := uuid.MustParse("00000000-0000-0000-0000-000000001008")

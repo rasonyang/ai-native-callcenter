@@ -55,8 +55,8 @@ Measured on 2026-12-03:
 - **Quota.** No vendor number is set on the profile (`SessionLimit` and
   `TokenLimit` stay 0). Thoughts tokens appear in the usage report and not in the
   total the client meters.
-- **Transcription.** The conversation session asks for the caller's words with the
-  call's language as a hint. The separate transcriber (`transcribe.ProfileFor`)
+- **Transcription.** The conversation session asks for the caller's words, with a
+  language hint on a Chinese call only (`cmn-CN`, #807). The separate transcriber (`transcribe.ProfileFor`)
   knows only openai and qwen, so a deployment with live transcription on says
   `AICC_TRANSCRIBE_PROVIDER` explicitly, as doubao deployments are told; left
   empty it follows `AICC_PROVIDER` and the server refuses to start.
@@ -91,7 +91,8 @@ opening produced nothing), when a keypress or a line fences it, and when the
 watchdog abandons it. An `UpdateInstructions` meanwhile replaces the withheld
 instructions and sends nothing; no verb changes the tools mid-call, so the
 withheld list is always the newest. A failed write is a fatal error event. A flow
-with no line, or with no tools, is set up as before and sends no extra frame.
+with no line, or with no tools, is set up with its instructions and tools and
+sends no extra frame.
 
 Measured with that design (7 seed flows, en and zh; N is sessions):
 

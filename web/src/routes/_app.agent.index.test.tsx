@@ -34,9 +34,7 @@ import {
 } from '@/test/clipboard'
 
 /**
- * The agent cockpit page. The control grid must keep six cells: the three the
- * platform can execute stay wired, the three it cannot stay visible and
- * disabled — neither silently dropped nor faked.
+ * The agent cockpit page.
  */
 
 const Cockpit = Route.options.component as () => ReactElement
@@ -89,8 +87,8 @@ function mutedCall() {
 }
 
 describe('control grid', () => {
-  // The grid used to carry a sixth, disabled key for conferencing. The product
-  // does not want conferencing, so the grid offers nothing the agent cannot use.
+  // The product does not want conferencing, so the grid offers nothing the
+  // agent cannot use.
   it('shows the five controls, every one of them enabled', async () => {
     await renderCockpit(onCall)
     const grid = await screen.findByRole('group', { name: /call controls/i })
@@ -314,11 +312,8 @@ function placedCall() {
 }
 
 /**
- * An internal call between two agents. Both parties carry an agentId, which is
- * the case the cockpit used to get wrong: it took the first party that had one
- * as "me", and the placer is listed first, so the person being rung was shown
- * the caller's leg — Calling out, Dialling, and an Answer button that answered
- * nothing. Who "I" am has to come from the session.
+ * An internal call between two agents. Both parties carry an agentId.
+ * Who "I" am has to come from the session.
  */
 const OTHER_AGENT_ID = '00000000-0000-4000-8000-0000000000a2'
 
@@ -480,7 +475,7 @@ function inWrapUp(overrides: Partial<ReturnType<typeof presenceFixture>> = {}) {
 /**
  * After-call work is where a call becomes reportable. The form files against
  * the call the *server* says it was for — nothing in the request names one —
- * and it stays available after the timer has run out, because an agent still
+ * and it stays available after the agent has moved on, because an agent still
  * typing has not forfeited what they typed.
  */
 describe('after-call work', () => {
@@ -1388,9 +1383,7 @@ describe('the caller card', () => {
  *
  * live-transcript.test.tsx renders LiveTranscript with a call id handed to it.
  * That proves the panel works; it cannot prove the cockpit gives it the right
- * call id, or that the app shell's event stream reaches it. Every other defect
- * this week lived in exactly that gap — a component that worked, wired to
- * nothing, with no test naming the connection.
+ * call id, or that the app shell's event stream reaches it.
  */
 describe('live transcript', () => {
   it('shows the call transcript the agent is on', async () => {

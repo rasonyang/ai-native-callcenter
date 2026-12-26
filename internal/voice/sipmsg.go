@@ -14,8 +14,7 @@ import (
 	"strings"
 )
 
-// The UAS handles exactly this much of SIP. Anything else is answered with a
-// method-not-allowed rather than half-implemented.
+// The UAS handles exactly this much of SIP. Anything else is ignored.
 type method string
 
 const (
@@ -318,10 +317,6 @@ func appendTag(header, tag string) string {
 // byeReason is why a dialog is being ended, carried on the BYE as RFC 3326
 // Reason headers.
 //
-// Without it a BYE says only that the call is over, and every way a bot leg
-// can end looks identical on the wire: the conversation reaching its goodbye,
-// the process being restarted, a crash.
-//
 // The reader these are for is the capture, not the switch (owner directive
 // 2026-08-25). A SIP capture — Homer or anything else recording the
 // signalling — has the BYE and nothing else: it cannot see this process's
@@ -336,14 +331,13 @@ func appendTag(header, tag string) string {
 // does not act on them. The bot leg still hangs up NORMAL_CLEARING, and
 // aicc_inbound.lua's warning reads originate_disposition, which reports how
 // the dial went and says SUCCESS. What tells a restart from a bot that
-// finished, inside this system, is the aicc_bot_finished stamp, and that
-// already existed. Nothing here depends on the switch reading Reason.
+// finished, inside this system, is the aicc_bot_finished stamp. Nothing here
+// depends on the switch reading Reason.
 type byeReason struct {
 	// SIPCause and SIPText are the protocol's own answer (503, 480…).
 	SIPCause int
 	SIPText  string
-	// Q850Cause and Q850Text are the telephony answer, which is the one the
-	// switch turns into a hangup cause. 41 is temporary failure.
+	// Q850Cause and Q850Text are the telephony answer. 41 is temporary failure.
 	Q850Cause int
 	Q850Text  string
 }
@@ -384,30 +378,21 @@ func (r byeReason) headers() string {
 // UAC reverses (§12.1.2), because its list came back in the response, which a
 // proxy builds by prepending as the request travels — the response's order is
 // the request's reversed, so reversing again restores the path outward. Doing
-// that here walked a multi-proxy path backwards, from the proxy nearest the
-// caller toward the one nearest us; the far end never saw the BYE and the call
-// stayed up until a timer cleared it. Nothing in this deployment's topology put
-// more than one Record-Route in the request, which is why it took a second
-// proxy to notice (issue #250).
+// that here walks a multi-proxy path backwards, and the far end never sees the
+// BYE (issue #250).
 //
 // Each value is written as its own header. The parser has already split the
 // comma-joined ones and joined the folded ones, so however the INVITE grouped
-// them the BYE carries one Route header per entry, in order. When the first
-// entry is a loose router (`;lr`) the Request-URI is the peer's Contact and
-// every entry is a Route. When it is a strict router (no `;lr`), §12.2.1.1
-// puts its URI in the Request-URI, the remaining entries in the Route headers,
-// and the Contact last among them; routeRequest does both. No peer on this
-// path record-routes strictly, but a strict router handed the loose form
-// would forward on the Request-URI, the Contact, and skip every entry after it.
+// them the BYE carries one Route header per entry, in order. routeRequest
+// addresses the request for a loose or a strict first entry.
 //
 // Where the BYE is sent is not decided here: with a route set it is the first
 // entry's address (Dialog.byeNextHop), whichever form the request took.
 //
 // Every BYE is a new transaction, so it carries a branch of its own and the
-// Max-Forwards every request needs (§8.1.1). The branch used to be the
-// Call-ID's first eight characters, which repeats across calls whose Call-IDs
-// share a prefix; a transaction-stateful proxy can absorb the second such BYE
-// as a retransmission of the first (issue #325).
+// Max-Forwards every request needs (§8.1.1). A transaction-stateful proxy can
+// absorb a second BYE with the same branch as a retransmission of the first
+// (issue #325).
 func buildBye(callID, fromHeader, toHeader, localTag, localIP string,
 	localPort int, routeSet []string, remoteContact string, reason byeReason) []byte {
 

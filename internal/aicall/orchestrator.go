@@ -163,8 +163,7 @@ type OrchestratorConfig struct {
 	// Ledger receives finished calls; nil disables writing.
 	Ledger Ledger
 	// CallData answers what business data a placed call was asked to carry.
-	// Nil leaves the bot's ledger row without it, which is what happened
-	// before there was anywhere to ask.
+	// Nil leaves the bot's ledger row without it.
 	CallData CallDataSource
 	// Timeline answers when a call began and was answered at the carrier. Nil
 	// keeps the bot session's own start for both.
@@ -193,8 +192,7 @@ type OrchestratorConfig struct {
 	// Nil leaves those tools without a backend, so each call of one fails.
 	Backend *flow.Backend
 	// IsGreetingGated and GreetingMediaWait hold each call's greeting until
-	// the caller's inbound media has started; see Config. False is the
-	// original behaviour, greeting the moment the model session is ready.
+	// the caller's inbound media has started; see Config.
 	IsGreetingGated   bool
 	GreetingMediaWait time.Duration
 	// NoInput is how long a call waits after the caller has heard the bot's
@@ -477,10 +475,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 			"remoteRtpAddr": dialog.RemoteRTPAddr.String(),
 		},
 	}
-	// A call this application placed may have been asked to carry business
-	// data. On a call the bot finishes alone this row is the only one written,
-	// so without this the data would reach the agent's screen on a transfer
-	// and vanish from the ledger on every call that never needed one.
+
 	if o.cfg.CallData != nil {
 		facts.userData = o.cfg.CallData.CallData(ledgerCallID)
 	}
@@ -1272,15 +1267,15 @@ const hangupCauseMediaOrProvider = "MEDIA_OR_PROVIDER_FAILURE"
 //
 // One move is answered differently: into a terminal phase that has a line of
 // its own, on a profile that puts that line in the tool result (any profile
-// without Profile.RequiresTerminalAnnounce — the Realtime ones). There the
-// tool result's hint IS the line — SayExactly in place of the new phase's
-// instruction — and the turn the result produces is the line's turn; nothing
-// else is asked for. Asking for the line in a turn of its own on top of the
-// result, as every other move does, lost to the result on qwen every time it
-// was measured (0 of 7): the model answers the last thing on the caller's side
-// of the conversation, which is the tool result, over a per-response override.
-// With the line in the result it was said 7 of 7 on qwen, and as often as the
-// other path on openai (docs/design/qwen-findings.md, W-Q1).
+// without Profile.RequiresTerminalAnnounce). There the tool result's hint IS
+// the line — SayExactly in place of the new phase's instruction — and the turn
+// the result produces is the line's turn; nothing else is asked for. Asking for
+// the line in a turn of its own on top of the result, as every other move does,
+// lost to the result on qwen every time it was measured (0 of 7): the model
+// answers the last thing on the caller's side of the conversation, which is the
+// tool result, over a per-response override. With the line in the result it was
+// said 7 of 7 on qwen, and as often as the other path on openai
+// (docs/design/qwen-findings.md, W-Q1).
 //
 // A line in the result is a request the model may not follow. In a batch that
 // ends the call (record_lead and hangup in one response) the single turn that
@@ -1623,15 +1618,14 @@ func (o *Orchestrator) isAnswerHeld(isSlotTool bool, output string, batch *toolB
 // response ends because the batch owes a phase's line (#797): this call or an
 // earlier one of the batch moved the call into a phase it goes on from, with
 // a line of its own (toolBatch.lineOwedIn). Any answer, whatever the tool and
-// whatever its result: the line's turn is the one that follows them, as it
-// was when the turn an answer asked for was cancelled for the line.
+// whatever its result: the line's turn is the one that follows them.
 // closeToolBatch sends them without a turn, then asks for the line, if the
 // line is still owed then; otherwise the ordinary way.
 //
 // Only where the line is asked for with its direction in the conversation as a
 // caller message (answersAheadOfLine). Not when an answer of the batch has
-// already asked for a turn (the rest ride on it, and the line pre-empts it,
-// as before) or an ending is armed (an armed ending keeps its path).
+// already asked for a turn (the rest ride on it, and the line pre-empts it)
+// or an ending is armed (an armed ending keeps its path).
 func (o *Orchestrator) isHeldForLine(batch *toolBatch, session *Session, actions *callActions) bool {
 	return batch.lineOwedIn != "" &&
 		!batch.isTurnAsked &&
@@ -1696,12 +1690,11 @@ func (o *Orchestrator) releaseHeld(batch *toolBatch, session *Session, recorder 
 // the tool's alone while it runs and the call's again once the result has
 // been received: the single-owner rule holds, handed over twice through the
 // result channel. What the wait touches — the session, the armed ending, the
-// log — is safe from any goroutine. The model's own events queue up behind it
-// exactly as they did when the tool ran on this goroutine.
+// log — is safe from any goroutine. The model's own events queue up behind it.
 //
 // Once a batch has said its wait line, the rest of it runs here: a second line
 // would only repeat the first. So does every tool on a provider that drops a
-// tool result sent after a line (Profile.DropsToolResultAfterLine, doubao):
+// tool result sent after a line (Profile.DropsToolResultAfterLine):
 // there the caller would hear the line and then nothing.
 func (o *Orchestrator) dispatch(ctx context.Context, event Event, batch *toolBatch,
 	session *Session, runtime *flow.Runtime, actions *callActions,
@@ -1757,8 +1750,8 @@ func (o *Orchestrator) startToolWait() (<-chan time.Time, func()) {
 //
 // Unlike a phase's line (closeToolBatch), this one cannot wait for the batch:
 // it is said precisely because a call of the batch is still owed. An engine
-// that drops the owed call's result once a line has been spoken (doubao,
-// doubao-findings W-D10) never gets here: dispatch keeps its tools synchronous.
+// that drops the owed call's result once a line has been spoken (doubao-findings
+// W-D10) never gets here: dispatch keeps its tools synchronous.
 func (o *Orchestrator) sayWaitLine(line, tool string, batch *toolBatch, session *Session,
 	actions *callActions, log *slog.Logger) {
 
@@ -1895,9 +1888,9 @@ type toolBatch struct {
 	// asked for a turn.
 	held []heldAnswer
 	// isHeldForLine says an answer was held because the batch owed a phase's
-	// line (isHeldForLine, #797); before #797 it went out at once, asking for a
-	// turn. Such a batch goes without a turn only if the line follows it; when
-	// a later move took the line back, it goes the ordinary way, as it did then.
+	// line (isHeldForLine, #797). Such a batch goes without a turn only if the
+	// line follows it; when a later move took the line back, it goes the
+	// ordinary way.
 	isHeldForLine bool
 	// isTurnAsked says an answer of this batch has gone out with a request for
 	// a turn (answerNow): the batch is answered the ordinary way.
@@ -1978,14 +1971,9 @@ type heldAnswer struct {
 //
 // A quiet close followed by the line reports isQuiet too, and no refusals.
 // isQuiet, because the turn that follows is the line's, not a reply to the
-// results: before #797 the result's own turn came first and was cancelled for
-// the line, which took the same skip back (an interrupted turn, flow.Engine.
-// OnBotTurnDone; the claim watch's turn after the tool call), so the line's turn
-// and the caller's reply after it are counted and judged as they were. No
-// refusals, because the anything-else cue is owed to a dead air after the
-// response's answer, and here the line is the last thing the caller hears (its
-// TURN_DONE drops the cue anyway, answerGuard.onTurnDone); a refusal held over
-// a line went the ordinary way before, and owed no cue either.
+// results. No refusals, because the anything-else cue is owed to a dead air
+// after the response's answer, and here the line is the last thing the caller
+// hears (its TURN_DONE drops the cue anyway, answerGuard.onTurnDone).
 //
 // isAnswerCut says the caller cut the answer the response gave: a refusal sent
 // quietly then does not say they heard it (#998).
@@ -2140,8 +2128,7 @@ func (o *Orchestrator) armTheEnding(moved string, isSilent bool, session *Sessio
 // handleDeadAir asks the model to re-engage a silent caller, or moves the flow
 // on when its rules treat silence as an answer.
 //
-// The order, after the event loop has let a settling handover and a time limit
-// waiting for the floor go first:
+// The order:
 //
 //  1. A caller turn the engine dropped, with words in it (callerWords, #448),
 //     beats the flow's NO_INPUT rules, the unhung-farewell backstop and the
@@ -2412,7 +2399,6 @@ func (o *Orchestrator) findDID(ctx context.Context, number string) (catalog.DID,
 	return catalog.DID{}, fmt.Errorf("no enabled number %q", number)
 }
 
-// findQueue resolves a flow's queue name to the queue.
 // queueNames is what a transfer on this number may name, offered to the model
 // as an enum.
 //
@@ -2684,10 +2670,8 @@ func (o *Orchestrator) openingReplayRefusal(session *Session, runtime *flow.Runt
 
 // sayOpeningAgain says the opening line once more after a greeting cut it,
 // words no transcript made known, or an acknowledgement before its final
-// clause (docs/design/11-backchannels.md, #610, #598): only
-// while the call is still in its entry phase, no ending is armed or under way
-// and the call has not been recognised as a call assistant (#743), and only
-// once per call.
+// clause (docs/design/11-backchannels.md, #610, #598), only where
+// canSayOpeningAgain allows it, once per call.
 func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
 	o.sayOpeningAgainWithin(cut, 1, session, runtime, actions, log)

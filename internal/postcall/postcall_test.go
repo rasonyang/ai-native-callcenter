@@ -308,7 +308,7 @@ func (f *fakeLedger) status(id uuid.UUID) string {
 
 var defaultCfg = Config{MinDurationSec: 10, MaxDurationSec: 3600, Concurrency: 2, MaxAttempts: 3}
 
-// The live-transcript rule, exactly as design 08 section 18.4 states it.
+// The live-transcript rule, as Judge states it.
 func TestTheLiveTranscriptRule(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -735,8 +735,8 @@ func TestARunInterruptedByARestartGoesBackInTheQueue(t *testing.T) {
 }
 
 // Start with an instance id resets only RUNNING rows past StaleRunBound, and
-// keeps their attempt count; without an id it resets every RUNNING row, as
-// before. PENDING, DONE and FAILED rows are never touched.
+// keeps their attempt count; without an id it resets every RUNNING row.
+// PENDING, DONE and FAILED rows are never touched.
 func TestStartResetsRunningRunsByInstanceID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1161,7 +1161,7 @@ func channelsOf(t *testing.T, cdr *store.CDR, speechLeft bool) []string {
 	return out
 }
 
-// A call a phone places to the trunk is recorded on the phone's leg, so the
+// A call a phone places to the trunk is recorded with the sides swapped, so the
 // left channel is the person on the phone, not the customer.
 func TestTheChannelsFollowTheRecordedLeg(t *testing.T) {
 	t.Parallel()

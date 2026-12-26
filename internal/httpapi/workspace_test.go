@@ -89,7 +89,7 @@ func agentRequest(method, target, body string) *http.Request {
 		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAgent}, uuid.Must(uuid.NewV7())))
 }
 
-// Nothing is required any more: the record already exists with a disposition
+// Nothing is required: the record already exists with a disposition
 // the platform filed, and pressing Done without touching anything is an agent
 // saying the defaults are right. What must still hold is that there is a call
 // to confirm against.
@@ -205,7 +205,7 @@ func (q queueCatalogStub) Queues(context.Context) ([]catalog.Queue, error) { ret
 // subject's own agent identity, so each asks for an own-scoped capability and
 // none of them asks for a floor-wide one. An operation that answered from the
 // caller's agent identity while demanding the floor-wide scope would be a
-// screen only supervisors could open to see nothing.
+// screen only administrators could open to see nothing.
 func TestTheAgentWorkspaceOperationsAskForTheOwnScopedCapability(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
@@ -229,8 +229,6 @@ func TestTheAgentWorkspaceOperationsAskForTheOwnScopedCapability(t *testing.T) {
 
 // An administrator works no line, so there is no staffing to scope the waiting
 // list to — they watch every queue, which is the same split ListCalls makes.
-// Before this they were refused outright for not being an agent, which left
-// the one view of who is waiting available only to the people already busy.
 func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 	t.Parallel()
 	staffed := []uuid.UUID{uuid.Must(uuid.NewV7())}
@@ -282,8 +280,8 @@ func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
 	if len(body.Items) != 2 {
 		t.Errorf("items = %+v, want both queues", body.Items)
 	}
-	// Every queue there is, not only the ones with somebody in them: a
-	// supervisor watches the floor, and an empty line is part of it.
+	// Every queue there is, not only the ones with somebody in them: an
+	// administrator watches the floor, and an empty line is part of it.
 	if len(body.Queues) != 3 {
 		t.Errorf("queues = %+v, want every queue in the catalogue", body.Queues)
 	}

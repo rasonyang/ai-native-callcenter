@@ -15,10 +15,8 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 )
 
-// Deleting a row that is not there is not an error to PostgreSQL, so every
-// catalogue delete reported success and the 404 the contract declares was
-// unreachable code (C34). An operator who mistyped an id was told the
-// extension was gone.
+// Deleting a row that is not there is not an error to PostgreSQL, and the
+// contract declares a 404 for it.
 //
 // This needs a real server: the whole defect is what `DELETE … WHERE id = $1`
 // does when it matches nothing, which no fake reproduces. Set
@@ -66,7 +64,7 @@ func TestDeletingWhatIsNotThereSaysSoRatherThanReportingSuccess(t *testing.T) {
 	})
 }
 
-// C7's read path, against a real server: the index is partial and the ordering
+// Against a real server: the index is partial and the ordering
 // is (occurred_at, id), neither of which a fake reproduces. The rows in this
 // fixture are the shape that made the read worth building — one call offered
 // to three agents in turn before being abandoned, which the CDR would record
@@ -157,7 +155,7 @@ func TestACallCanBeAskedForItsQueueJourney(t *testing.T) {
 	}
 }
 
-// W4's read path, against a real server: the filters are SQL, the actor's name
+// Against a real server: the filters are SQL, the actor's name
 // comes from a LEFT JOIN, and "newest first" has to survive rows that share a
 // timestamp — none of which a fake reproduces.
 func TestTheAuditTrailCanBeSearched(t *testing.T) {

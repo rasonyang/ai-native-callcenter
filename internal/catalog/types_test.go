@@ -356,7 +356,7 @@ func TestAQueueRefusesWhatTheSwitchWouldReadAsSyntax(t *testing.T) {
 
 // The refusal names its field and rule, which is what lets a form highlight
 // the input instead of printing a sentence at the bottom about nothing in
-// particular (walkthrough step 11).
+// particular.
 func TestAValidationFailureNamesItsFieldAndRule(t *testing.T) {
 	t.Parallel()
 	d := DID{Number: "95001", AllowInbound: false, AllowOutbound: false}

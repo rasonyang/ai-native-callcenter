@@ -16,9 +16,10 @@ Two directories, both mounted read-only onto the switch by
 Together they let the whole product be exercised on one machine with no
 carrier. A real deployment replaces these files with its trunk in the same two
 directories, and mounts its gateway into `conf/sip_profiles/external/` as a
-third. On a stack installed by `install.sh`, `compose.carrier.yml` does all
-three from the files in `carrier/` ([carrier.md](../carrier.md)); the examples
-are in `examples/` of this directory. The image ships no gateway, and the `PSTN_GATEWAY_*` variables only feed
+third. On a stack installed by `install.sh`, `compose.carrier.yml` replaces
+the dialplan and mounts the gateway from the files in `carrier/`
+([carrier.md](../carrier.md)); the examples are in `examples/` of this directory
+there, and in `deploy/dev/freeswitch/` in a checkout. The image ships no gateway, and the `PSTN_GATEWAY_*` variables only feed
 the gateway file a deployment mounts: setting them alone gives the switch no
 way out. A LAN-only deployment needs no SBC: it keeps these files, or mounts a
 gateway and an outbound route and names one IP trunk address with

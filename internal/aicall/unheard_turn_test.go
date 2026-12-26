@@ -223,8 +223,7 @@ func TestATurnThatQueuedOnlySilenceAndWasCutIsUnheardInEitherOrder(t *testing.T)
 	}
 }
 
-// A turn that ends normally having queued only silence is published as heard,
-// as before.
+// A turn that ends normally having queued only silence is published as heard.
 func TestATurnThatEndsHavingQueuedOnlySilenceIsPublishedAsHeard(t *testing.T) {
 	session, model := startBridgeLaw(t, provider.OpenAIProfile(), media.LawMu)
 	got := collectBotFinals(session)

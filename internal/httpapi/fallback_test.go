@@ -21,14 +21,8 @@ func stubSPA() http.Handler {
 	})
 }
 
-// The SPA fallback must not answer for the API.
-//
-// chi propagates a parent's NotFound into every subrouter that has none of its
-// own, so mounting the application at the root once meant an unknown /api/v1
-// path came back as index.html with a 200. A client library cannot tell that
-// from success: it either dies parsing HTML as JSON, with an error naming
-// nothing real, or believes the call worked. The contract says a path it does
-// not declare is 404 in the error envelope, and this is what proves it.
+// The SPA fallback must not answer for the API. The contract says a path it
+// does not declare is 404 in the error envelope, and this is what proves it.
 func TestTheAPIAnswersItsOwnMisses(t *testing.T) {
 	t.Parallel()
 	s := New(config.Config{SessionCookie: "aicc_session"}, Deps{SPA: stubSPA()})

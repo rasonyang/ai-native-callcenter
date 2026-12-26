@@ -16,8 +16,8 @@ import (
 // (#644): campaign admission paces the calls it places, but their sessions
 // open when callees answer, and callees answer together. The wait is FIFO among
 // campaign calls and ends when the oldest start leaves the window, or at
-// ratemeter.StartWaitBound, past which the start is made as it was before the
-// gate and the provider decides. An inbound or internal call, or a call placed
+// ratemeter.StartWaitBound, past which the start is made anyway and the
+// provider decides. An inbound or internal call, or a call placed
 // by anything other than a campaign, is counted and never waits: a caller who
 // dialled in is never held. It returns ctx's error when the call ended while
 // it waited; nothing was counted then.

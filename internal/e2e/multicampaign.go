@@ -45,7 +45,7 @@ type MultiCampaignConfig struct {
 	Switch1IP, Switch2IP string
 	OutDir               string
 	Wait                 time.Duration
-	// SafetyScan is the dialer's AICC SafetyScan default: the sweep period
+	// SafetyScan is the dialer's SafetyScan default: the sweep period
 	// the breaker and turning-ids cases wait out.
 	SafetyScan time.Duration
 	// SinceUnix is read before the simulator was restarted for this case; the

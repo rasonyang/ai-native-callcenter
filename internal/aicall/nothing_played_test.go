@@ -452,7 +452,7 @@ type unplayedOpeningCall struct {
 }
 
 // unplayedOpeningRig is a call on the seed campaign flow in zh on the qwen
-// profile, built as handle builds it (orchestrator.go) and driven by the
+// profile, built as runCall builds it (orchestrator.go) and driven by the
 // orchestrator's loop, with an uplink clock the test owns: the wait for the
 // callee's greeting and its grace end only on the slots the test plays.
 type unplayedOpeningRig struct {

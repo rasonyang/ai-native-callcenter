@@ -213,11 +213,6 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 		//   - the bot's session died with the process (a call recovery adopted
 		//     and ended), so no one is left to write the row.
 		//
-		// "A non-empty share" was never that test: the dialplan exports the DID
-		// to the leg it dials towards the bot, so a share was never empty and
-		// both paths raced for every contained call, settled silently by
-		// whichever insert lost the primary key.
-		//
 		// The bot's own path writes nothing for a session that never started
 		// (callRecorder.finish), so exactly one side writes. If the marker's
 		// stamp is lost (an ESL error) on a call the bot kept, both write and
@@ -288,14 +283,10 @@ func (a *CDRAssembler) noteCallEnded(snap Snapshot) {
 }
 
 // isAgentPlaced reports whether an agent's phone placed the call, which is not
-// the same as whether the originator is an agent we can name. They coincided
-// until a system could place a call for an agent who never signed into this
-// application: presence then has nothing to say about them, the originator
-// carries no agent id, and the call was recorded with talk_sec zero and a
-// DIALING leg at the agent's own extension instead of the trunk it actually
-// reached — every third-party call reading as no conversation at all
-// (measured live 2026-08-26, 86 answered seconds recorded as 0). The
-// extension is the fact that survives the logout.
+// the same as whether the originator is an agent we can name. A system can
+// place a call for an agent who never signed into this application: presence
+// then has nothing to say about them and the originator carries no agent id.
+// The extension is the fact that survives the logout.
 //
 // The extension, and only the extension: it is what the originating leg itself
 // said (aicc_extension, stamped by our own originate and by the directory for
@@ -427,9 +418,7 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 
 	// How long the caller was actually with the bot is the bot leg's own
 	// bridge, which ends when they are transferred away — after the closing
-	// sentence has finished playing. The channel variable the bot stamps is
-	// written when it decides to transfer, several seconds earlier, and those
-	// seconds were landing in no column at all.
+	// sentence has finished playing.
 	//
 	// Only a stamped figure is compared. An agent who hangs up on a bot they
 	// dialled leaves it no moment to stamp one, and a 0 against the bridge
@@ -468,10 +457,9 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 			// A DID on a call this platform placed is the number the call
 			// went out from, not one anybody dialled — and the leg the
 			// registry calls the originator is the customer's, because we
-			// created it. Both ends were landing in the other's column.
-			// An agent's call to a DID is OUTBOUND too and carries the DID
-			// from the bot leg, but there the originator is the agent and
-			// the DID is what they dialled (#80).
+			// created it. An agent's call to a DID is OUTBOUND too and carries
+			// the DID from the bot leg, but there the originator is the agent
+			// and the DID is what they dialled (#80).
 			cdr.FromNumber, cdr.ToNumber = cdr.DID, originator.Number
 		default:
 			cdr.ToNumber = cdr.DID
@@ -497,8 +485,7 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	// and the reports group by it, so a call that passed through two queues
 	// counts once, under the queue it first reached; the journey lists every
 	// stay. Each stay's wait is its own: the first queue's bridge, never a
-	// later queue's join, which is how a two-queue call used to come out
-	// with a negative wait. A call the bot handed to a queue the caller never
+	// later queue's join. A call the bot handed to a queue the caller never
 	// joined (gone before the queue took them in) has no stay and is counted
 	// under the bot's queue, with no wait; the contract's CDR.queueId says so.
 	stays := queueStays(snap)
@@ -524,8 +511,7 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	for _, leg := range agentLegs {
 		// One agent, however many times the queue dialled them. A delivery
 		// the switch cancels and retries is the same person being tried
-		// again, and every retry used to be appended here — a caller nobody
-		// picked up left twenty-three copies of one agent on the row.
+		// again.
 		if leg.AgentID != nil && !slices.Contains(cdr.AgentIDs, *leg.AgentID) {
 			cdr.AgentIDs = append(cdr.AgentIDs, *leg.AgentID)
 		}
@@ -709,20 +695,10 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		// different one whenever an agent dialled out: their own phone
 		// auto-answers in front of them, so the switch bills their leg for the
 		// whole time the far end rang, while we bill the leg facing the
-		// carrier — nothing, if nobody picked up. Comparing our figure for one
-		// leg against the switch's for another made this warning fire on every
-		// unanswered click-to-dial, with the ledger right every time (C54).
+		// carrier — nothing, if nobody picked up (C54).
 		//
-		// It was the third alarm in a week that also rings when nothing is
-		// wrong, and this one had already done the damage the pattern
-		// threatens: C49 — every AI outbound billed at zero — announced itself
-		// in this exact line for two days and went unread, because the same
-		// line was firing on calls that were fine.
-		//
-		// Comparing like with like keeps that alarm rather than muting it: on
-		// an AI outbound the billed leg *is* the originator, so C49 would still
-		// have been caught here. Where nobody is billed at all — two
-		// extensions talking — there is no claim to check.
+		// Where nobody is billed at all — two extensions talking — there is no
+		// claim to check.
 		if billed != nil && billed.BilledSec > 0 {
 			cdr.Tech["switchBillSec"] = billed.BilledSec
 			if drift := cdr.BillSec - billed.BilledSec; drift > billDriftTolerance || drift < -billDriftTolerance {
@@ -736,10 +712,9 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 }
 
 // isBotStartFailed reports whether the bot leg answered and its session never
-// started, on a call this path writes for that reason and no other: a call an
-// agent placed or one the bot's session was lost on keep the row they always
-// had. Whoever handed the call over proves a session, so the stamp
-// (HandedOver) excludes it too.
+// started, on a call this path writes for that reason and no other: not a call
+// an agent placed or one the bot's session was lost on. Whoever handed the
+// call over proves a session, so the stamp (HandedOver) excludes it too.
 func isBotStartFailed(snap Snapshot, originator *PartySnapshot) bool {
 	bot := botLeg(snap)
 	return bot != nil && bot.AnsweredAt != nil &&
@@ -778,9 +753,7 @@ func botJoined(snap Snapshot, botSec int) bool {
 
 // checkDurations says so when the row's own numbers cannot all be true.
 //
-// The five durations are each derived separately and nothing used to compare
-// them, which is how a bill longer than the call it was for reached the ledger
-// and stayed there: arithmetically impossible, and silent. This does not
+// The five durations are each derived separately. This does not
 // correct anything — a number quietly adjusted to look consistent is worse
 // than one that is visibly wrong — it reports, and puts what it saw where a
 // later reader can find it.
@@ -859,11 +832,8 @@ func billedLeg(snap Snapshot, originator *PartySnapshot, dialled []*PartySnapsho
 	case events.CallTypeInternal:
 		return nil
 	case events.CallTypeOutbound:
-		// Which leg faces the carrier depends on who placed the call. On a
-		// call this platform placed, it *is* the originator — we created that
-		// leg towards the trunk. An agent dialling out sits on the originator
-		// themselves, so theirs is the one dialled, and their own phone
-		// auto-answering in front of them is not the call becoming billable.
+		// On a call this platform placed, the leg facing the carrier *is* the
+		// originator — we created that leg towards the trunk.
 		if !isAgentPlaced {
 			return originator
 		}
@@ -978,9 +948,8 @@ func ringSpan(agentLegs []*PartySnapshot) int {
 
 // queueStays is every queue stay the call made, in the order joined, leaving
 // out a stay whose join was never seen: with no start there is no wait to
-// measure and no place in the journey, which is how the single record was
-// read too. A snapshot built with only the current stay (Snapshot.Queue) and
-// no history is read as that one stay.
+// measure and no place in the journey. A snapshot built with only the current
+// stay (Snapshot.Queue) and no history is read as that one stay.
 func queueStays(snap Snapshot) []QueueFacts {
 	stays := snap.QueueStays
 	if len(stays) == 0 {
@@ -1033,13 +1002,8 @@ func (a *CDRAssembler) missedReason(stays []QueueFacts, agentLegs []*PartySnapsh
 	// did not stay bridged, and the phase the caller was in when they gave up
 	// is what the reason names.
 	//
-	// A phone was ringing when they went. The condition used to require that
-	// the queue *had* bridged, which is the opposite of what the sentence
-	// above it says and made the branch unreachable for the case it describes:
-	// a caller who hangs up mid-ring never got as far as a bridge. Left that
-	// way, every one of them was filed under AGENTS_DID_NOT_ANSWER — the
-	// agent's fault rather than the caller's choice, on the very report a
-	// supervisor reads to tell those apart.
+	// A phone was ringing when they went: a caller who hangs up mid-ring never
+	// got as far as a bridge.
 	if queue.BridgedAt.IsZero() && isCallerGone(queue) {
 		for _, leg := range agentLegs {
 			// Ringing *at the moment they went*, which is not the same as
@@ -1084,16 +1048,14 @@ func (a *CDRAssembler) missedReason(stays []QueueFacts, agentLegs []*PartySnapsh
 	// person. A call that never queued and never rang an agent was never on
 	// it — an outbound call this platform placed, a call between two
 	// extensions, an inbound call to a number nobody serves, a caller who hung
-	// up on a direct extension before it was picked up. Of the 171 such rows
-	// in the live ledger, 148 are outbound or internal.
+	// up on a direct extension before it was picked up.
 	//
 	// They did not go unserved; they did not go. Why they ended is the hangup
 	// cause, which says it exactly — USER_BUSY, NO_ANSWER, ORIGINATOR_CANCEL,
 	// UNALLOCATED_NUMBER — and inventing a missedReason for them would put a
 	// second, vaguer answer beside a precise one. Naming the caller who
 	// abandoned a direct extension would be worse still: SHORT_ABANDONED and
-	// ABANDONED_WAITING already mean "the caller left", and a vocabulary with
-	// two ways to say one thing is the defect DEVICE_IN_SERVICE was.
+	// ABANDONED_WAITING already mean "the caller left".
 	return ""
 }
 
@@ -1135,8 +1097,7 @@ func placerIsAHop(dialled []*PartySnapshot, metBot, handedOver bool) bool {
 // were all created before that, so they never count.
 //
 // Any queue stay joined after the placer's conversation began is somebody
-// new: the placer passed the customer to a queue. With one record per call
-// that was the latest join, so asking of every stay is the same question.
+// new: the placer passed the customer to a queue.
 func placerHandedOver(snap Snapshot, originator *PartySnapshot, end time.Time) bool {
 	if originator.ReleasedAt == nil || !originator.ReleasedAt.Before(end) {
 		return false
@@ -1352,12 +1313,7 @@ func joinedAt(snap Snapshot, p *PartySnapshot) time.Time {
 // other. withPlacer adds the hop of the agent who placed the call
 // (placerIsAHop).
 //
-// In order of time, not of kind. The list used to be bot, queue, then the
-// parties in the order they were handed in, which is the order of time on an
-// inbound call that goes bot → queue → agent and on nothing else: an agent's
-// call they transferred to a colleague listed the colleague before the
-// customer the agent had dialled (#267), and an agent who passed a caller to
-// a queue appeared after it.
+// In order of time, not of kind (#267).
 //
 // One QUEUE leg per stay (#283), each with its own wait and its own cancel
 // reason: a caller answered in one queue and transferred to another passed
@@ -1374,8 +1330,6 @@ func buildLegs(snap Snapshot, stays []QueueFacts, originator *PartySnapshot, par
 	}
 	if botJoined(snap, botSec) {
 		// Labelled with the flow, as the bot labels the row it writes itself.
-		// Unlabelled, the same flow read one way on a contained call and
-		// another on a transferred one.
 		//
 		// Only a bot that joined is a hop (botJoined): neither the flow the
 		// call was placed for nor a bot leg nobody answered says the journey
@@ -1465,14 +1419,11 @@ func journeyHop(snap Snapshot, p *PartySnapshot) (kind, label string) {
 // nobody on this side joined it.
 //
 // DIALING is the number being rung and nobody answering. It is not a state an
-// answered call can be in, and writing it on one produced a row that
-// contradicted the answered_at and bill_sec beside it: an AI outbound call the
-// customer answered, whose bridge to the bot never ran, read as still dialling
-// the number it had been billed thirty seconds for (2026-10-22). answered is
-// the row's status, never the originator's own answer: an agent's phone
-// auto-answers in front of them, so a click-to-dial whose trunk leg never came
-// up (a gateway down, the agent hanging up first) was answered on nobody's
-// side, and is NO_ANSWER and DIALING both.
+// answered call can be in: it would contradict the answered_at and bill_sec
+// beside it. answered is the row's status, never the originator's own answer:
+// an agent's phone auto-answers in front of them, so a click-to-dial whose
+// trunk leg never came up (a gateway down, the agent hanging up first) was
+// answered on nobody's side, and is NO_ANSWER and DIALING both.
 //
 // An answered call's one hop is the leg it was answered on (journeyHop), for
 // as long as it lasted: the trunk facing the carrier — the caller of an
@@ -1573,12 +1524,12 @@ func split(snap Snapshot) (originator *PartySnapshot, agentLegs []*PartySnapshot
 
 // QueueEvent records one member movement into the ledger.
 //
-// Not for the reports — those read cdrs, and this comment used to claim
-// otherwise (C7). These rows are the call's journey rather than its outcome:
-// which queues it crossed, which agents were offered it and declined, how long
-// the caller had been waiting each time. A CDR keeps one queue id and one
-// missed reason, so a call offered once and a call offered thirty-three times
-// are the same row there. Read back by GET /calls/{callId}/queue-events.
+// Not for the reports — those read cdrs. These rows are the call's journey
+// rather than its outcome: which queues it crossed, which agents were offered
+// it and declined, how long the caller had been waiting each time. A CDR keeps
+// one queue id and one missed reason, so a call offered once and a call
+// offered thirty-three times are the same row there. Read back by GET
+// /calls/{callId}/queue-events.
 func (a *CDRAssembler) QueueEvent(ctx context.Context, ev SwitchEvent, callID *uuid.UUID, agentID *uuid.UUID) {
 	if a.queues == nil {
 		return
@@ -1630,5 +1581,3 @@ func (a *CDRAssembler) queueEvent(ctx context.Context, ev SwitchEvent, queueID u
 		}
 	}()
 }
-
-// Interface conformance documented where it is relied on.

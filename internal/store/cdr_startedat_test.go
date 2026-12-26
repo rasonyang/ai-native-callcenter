@@ -11,11 +11,12 @@ import (
 )
 
 // Both paths can write one call's row (a bot transfer the caller hung up on, a
-// restart that orphaned the bot). The row that ended later wins as a whole, so
-// the call's start follows the row that reaches furthest: a bot row that began
-// at the call's creation (#181) is replaced by the human path's row with the
-// same start, and a bot row that ended earlier, started when its own session
-// did, never pulls the start of the stored row later.
+// restart that orphaned the bot). Of two that say as much of the call, the row
+// that ended later wins as a whole, so the call's start follows the row that
+// reaches furthest: a bot row that began at the call's creation (#181) is
+// replaced by the human path's row with the same start, and a bot row that
+// ended earlier, started when its own session did, never pulls the start of the
+// stored row later.
 func TestTheLaterEndingRowKeepsTheCallsEarlierStart(t *testing.T) {
 	ledger, _, _ := workspaceStore(t)
 	ctx := context.Background()

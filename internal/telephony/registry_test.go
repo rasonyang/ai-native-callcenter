@@ -360,17 +360,10 @@ func TestRetirementFiresOnEveryEndingAndFinishOnlyOnTheExpectedOne(t *testing.T)
 // The customer hangs up and the agent's softphone clears — on the agent's own
 // release, which is the event their screen is about.
 //
-// This was once written the other way round. A live call on 2026-08-18 left an
-// agent's bar up after the customer left, and the fix widened every party event
-// to all agents on the call so the customer's release would reach the agent
-// too. That masked the real defect: ending the customer's leg ends the agent's,
-// so the agent's own release is always coming, and if it does not arrive that
-// is the bug to find. Widening also gave both parties of an agent-to-agent call
-// the same audience, which is how an agent being rung came to be shown their
-// caller's leg (owner directive 2026-08-22).
-//
-// So the test now hangs up both legs, as the switch does, and asks what the
-// agent is told about their own.
+// Ending the customer's leg ends the agent's, so the agent's own release is
+// always coming, and if it does not arrive that is the bug to find (owner
+// directive 2026-08-22). The test hangs up both legs, as the switch does, and
+// asks what the agent is told about their own.
 func TestTheAgentIsToldTheirOwnLegEnded(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
@@ -449,9 +442,7 @@ type seqStub struct{}
 func (seqStub) ReserveSeqBlock(context.Context, string, int64) (int64, error) { return 1, nil }
 
 // Whether a conversation is being recorded is a fact about the call, so it
-// reaches everyone on the call rather than one leg's agent. The signal was
-// normalized long before anything published it: RECORD_START and RECORD_STOP
-// arrived, were understood, and went nowhere (W7 group one).
+// reaches everyone on the call rather than one leg's agent.
 func TestTheCallSaysWhenItIsBeingRecorded(t *testing.T) {
 	t.Parallel()
 	pub := &capturingPublisher{}

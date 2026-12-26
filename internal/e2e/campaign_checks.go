@@ -50,7 +50,6 @@ func (c *Checks) That(ok bool, format string, args ...any) {
 	}
 }
 
-// Failed reports whether any assertion failed.
 func (c *Checks) Failed() bool { return len(c.failures) > 0 }
 
 func (c *Checks) list() CheckList {
@@ -68,9 +67,8 @@ type RunView struct {
 	Dialogs []calleesim.DialogRecord
 	Callee  calleesim.Report
 	// Direct are the calls the run placed itself through POST /calls,
-	// outside any campaign (issue #247's K1 slot holders); empty for the
-	// campaign scenarios. Each holds a bot slot and opens a provider session
-	// like a campaign call, and the invariants count them where they apply.
+	// outside any campaign; empty for the campaign scenarios. The invariants
+	// count them where they apply.
 	Direct []DirectCall
 	// Provider is the mock provider's session counters around the run.
 	Provider ProviderCount

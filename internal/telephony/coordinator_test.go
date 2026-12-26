@@ -48,10 +48,7 @@ func raw(name, channelID, direction string, extra map[string]string) SwitchEvent
 		"Hangup-Cause":              "NORMAL_CLEARING",
 		// The context a carrier's call really arrives in. Without it an
 		// inbound leg computes as INTERNAL (callTypeOf), which no caller off a
-		// trunk ever is — the fixture was simply quieter about it than
-		// production, and the day transcription began asking what kind of call
-		// it was, every tap test started modelling a colleague ringing a
-		// colleague.
+		// trunk ever is.
 		"Caller-Context": "public",
 	}
 	for k, v := range extra {
@@ -86,8 +83,7 @@ func (f *finishedCollector) all() []Snapshot {
 // channel is created before the dialplan mints the call id, so it is adopted
 // provisionally; the id then arrives on CHANNEL_ANSWER, and the bot leg is
 // created already carrying it. One conversation must leave exactly one
-// finished call under the minted identity — the provisional duplicate was
-// worth one phantom CDR per call in production.
+// finished call under the minted identity.
 func TestAProvisionalCallCollapsesIntoItsMintedIdentity(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -312,14 +308,9 @@ func (r *recordingTapper) snapshot() ([]string, []string, []string, []string) {
 		append([]string(nil), r.resumed...), append([]string(nil), r.detached...)
 }
 
-// The same bridge, with the delivery leg shaped the way mod_callcenter really
+// A bridge with the delivery leg shaped the way mod_callcenter really
 // sends it: carrying the caller's channel, so the leg is bound to the caller's
 // call the moment it is created and there is nothing left to merge.
-//
-// That binding landed on 2026-08-21, one day after VC-S9-01 last ran, and the
-// tap lived inside the merge branch. For two days every queue-delivered call
-// went untranscribed and the test above kept passing, because it models a
-// delivery leg with no member pointer — the shape production stopped sending.
 func TestTheTapGoesOnEvenWhenThereIsNothingToMerge(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -374,21 +365,10 @@ func TestTheTapGoesOnEvenWhenThereIsNothingToMerge(t *testing.T) {
 // serves, so a call with no customer on it is not transcribed (owner directive
 // 2026-08-26).
 //
-// Before this, every bridged agent leg was tapped whatever the call was. Two
-// colleagues ringing each other opened an ingest stream, and because a
-// transcript actor is only ever created by the bot path, that stream was
-// refused for want of one and reported three times over — as a warning, as a
-// module error and, twelve seconds later, as a tap that never connected. None
-// of which was true of the call: nothing was wrong with it, it simply had
-// nothing to transcribe.
-//
 // The gate is written as the two types that carry a customer rather than as
 // the one that does not, so CONSULT is covered the day it starts being
 // emitted. It cannot be exercised here: callTypeOf accepts only the first
-// three as a hint (design 01 reserves CONSULT for the consult-transfer
-// roadmap), so a CONSULT hint falls through to the direction guess and the
-// call is created INBOUND. Asserting it would be asserting on a value this
-// coordinator cannot currently produce.
+// three as a hint, so a CONSULT hint falls through to the direction guess.
 func TestOnlyACallWithACustomerOnItIsTranscribed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -581,10 +561,7 @@ func TestHoldPausesTheTapAndUnholdResumesIt(t *testing.T) {
 	c.AttachTaps(taps)
 
 	ctx := t.Context()
-	// The tap has to exist before hold means anything. This used to run
-	// against a coordinator that had never attached one, and passed, because
-	// the tap swallowed a pause on a channel it did not hold — the swallow was
-	// the whole of what the test proved.
+	// The tap has to exist before hold means anything.
 	agentChan := bridgeAnAgentLeg(t, c, taps)
 	vars := map[string]string{"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String()}
 	c.Handle(ctx, raw("CHANNEL_HOLD", agentChan, "outbound", vars))
@@ -674,9 +651,7 @@ func (r *recordingTranscripts) forCall(callID uuid.UUID) (time.Time, bool) {
 }
 
 // Who may see a call's live transcript comes from who is on the call, and only
-// this side knows that. The alternative is what shipped: nobody ever said, the
-// transcript actor's scope stayed empty, and the hub reads an empty scope as an
-// unscoped system notice bound for every subscriber.
+// this side knows that.
 func TestAnAgentLegAddressesTheTranscriptToThatAgent(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -716,13 +691,9 @@ func TestAnAgentLegAddressesTheTranscriptToThatAgent(t *testing.T) {
 // An agent whose leg is folded into another call must be told, or their client
 // keeps a call id that no longer exists.
 //
-// Observed live on 2026-08-18. The agent's leg was adopted as its own OUTBOUND
-// call, the bridge merged it into the INBOUND one, and every CALL_TRANSCRIPT
-// afterwards carried the kept id while the cockpit was still holding the
-// absorbed one — so the panel dropped every line as belonging to another call.
-// The transcript was published correctly and shown to nobody. The merge was
-// silent: the absorbed call is retired without a word and nothing is published
-// for the kept call after it.
+// Observed live on 2026-08-18: every CALL_TRANSCRIPT after the merge carried
+// the kept id while the cockpit was still holding the absorbed one, so the
+// panel dropped every line as belonging to another call.
 func TestAMergeTellsTheMovedAgentTheCallHasANewIdentity(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -876,8 +847,7 @@ func TestTheCallIsToldWhenItsBusinessDataMoves(t *testing.T) {
 	}
 	// Asserted on the wire, not on the map. A nil []string type-asserts as
 	// []string and has length zero, so an in-process check passes while the
-	// subscriber receives "deletedKeys": null — which is what a real one got
-	// until VC-S15-01 was run against a live call. The contract requires both
+	// subscriber receives "deletedKeys": null. The contract requires both
 	// lists on every one of these, and a client iterating one should not have
 	// to check it first.
 	wire, err := json.Marshal(ev.Payload)
@@ -888,9 +858,7 @@ func TestTheCallIsToldWhenItsBusinessDataMoves(t *testing.T) {
 		t.Errorf("payload on the wire is %s, want deletedKeys as an empty array", wire)
 	}
 
-	// And a write that changes nothing says nothing. A consultation transfer
-	// merges the same data back onto the call it came from; reported, every
-	// one of those would announce a change nobody made.
+	// And a write that changes nothing says nothing.
 	before := len(pub.all())
 	if _, err := registry.MergeUserData(minted, map[string]any{"orderId": "A-4471"}); err != nil {
 		t.Fatal(err)
@@ -905,10 +873,7 @@ func TestTheCallIsToldWhenItsBusinessDataMoves(t *testing.T) {
 // The kept call's agents are the ones with no other way of knowing: the moved
 // agents are told their call has a new identity by PARTY_CHANGED, which
 // carries the whole resulting map, but nobody who was already on the surviving
-// call hears anything unless this fires. And on a consultation transfer the
-// absorbed half very often carries the same data it was given from this call
-// in the first place — announced, every consultation would report a change
-// nobody made.
+// call hears anything unless this fires.
 func TestAMergeAnnouncesTheBusinessDataItBroughtAndNothingElse(t *testing.T) {
 	t.Parallel()
 	newlyMerged := func(t *testing.T, keptData, absorbedData map[string]any) *capturingPublisher {
@@ -1075,8 +1040,7 @@ func TestOnlyAnAgentOnTheCallMayAttachDataToIt(t *testing.T) {
 
 // A call can arrive already knowing what it is about.
 //
-// Two ways in, both measured against this switch before any of this was
-// written: an upstream puts X-AICC-UD-<key> on the INVITE and FreeSWITCH
+// Two ways in: an upstream puts X-AICC-UD-<key> on the INVITE and FreeSWITCH
 // parses it into sip_h_X-AICC-UD-<key> on the receiving leg, or our own
 // dialplan sets aicc_ud_<key> after looking the caller up. Either way it is a
 // channel variable on CHANNEL_CREATE by the time this application sees it, and
@@ -1175,8 +1139,7 @@ func TestACallCanArriveCarryingBusinessData(t *testing.T) {
 //
 // The cockpit's one button says "decline" while a call rings and "hang up"
 // once it is up, but both press the same endpoint — and a client is not the
-// authority on what the switch saw anyway. Sending NORMAL_CLEARING for a
-// decline is what had mod_callcenter counting it as a call the agent ignored.
+// authority on what the switch saw anyway.
 func TestTheCauseSentToTheSwitchIsTheOneTheLegDeserves(t *testing.T) {
 	t.Parallel()
 	adapter, cmd := newTestAdapter()
@@ -1219,12 +1182,8 @@ func TestTheCauseSentToTheSwitchIsTheOneTheLegDeserves(t *testing.T) {
 // A call begins when the switch says it did, on the same clock as everything
 // measured against it.
 //
-// answeredAt and endedAt have always come from the event that reported them.
-// startedAt came from time.Now() at the moment this process got round to
-// creating the record, which put the one timestamp the others are measured
-// against on a different clock — and on an inbound call the switch answers the
-// caller before its event reaches us, so the call answered before it started.
-// Sixty-four rows in the live ledger, and every total_sec carried the skew.
+// On an inbound call the switch answers the caller before its event reaches
+// us, so by our own clock the call would be answered before it started.
 func TestACallBeginsWhenTheSwitchSaysItDid(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -1679,9 +1638,8 @@ func TestTheBotShareSurvivesTheLegThatHangsUpFirst(t *testing.T) {
 
 // A browser softphone registers under a random contact user, so the switch's
 // destination for a leg dialled at it is a token like "g7bih4lv". The leg is
-// still attributed to the right agent — the directory's dialed_user says so —
-// but the event that puts the call on their screen was quoting the token back
-// at them as the extension they were being rung at (found live, 2026-08-20).
+// still attributed to the right agent — the directory's dialed_user says so
+// (found live, 2026-08-20).
 func TestARingingLegNamesTheExtensionNotTheContactToken(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -1771,9 +1729,7 @@ func TestInternalCallsRefuseTheControlsThatMeanNothingOnThem(t *testing.T) {
 
 // Having once had a leg on a call is not the same as being on it. After a
 // transfer the first agent's leg is released and the conversation is somebody
-// else's, but the call stayed on their screen until the whole thing ended —
-// showing them a call they had passed on, with controls for a leg the switch
-// had already hung up (found live, 2026-08-21).
+// else's (found live, 2026-08-21).
 func TestACallPassedOnLeavesTheFirstAgentsScreen(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -1813,11 +1769,7 @@ func TestACallPassedOnLeavesTheFirstAgentsScreen(t *testing.T) {
 	}
 }
 
-// The signal has to be one our own mirror cannot produce. Status was the first
-// choice, and a live run showed why it was wrong: this application mirrors
-// presence to the switch with the same word the switch uses to bench an agent,
-// the echo comes straight back, and every restart read it as calls the agents
-// had ignored.
+// The signal has to be one our own mirror cannot produce (agentDidNotAnswer).
 func TestOnlyACallThatRangOutTakesAnAgentOutOfRouting(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -1860,11 +1812,8 @@ func TestOnlyACallThatRangOutTakesAnAgentOutOfRouting(t *testing.T) {
 	}
 }
 
-// The leg that starts a call is created dialling and said so to nobody: on the
-// stream a party's first appearance was PARTY_ESTABLISHED, so it arrived
-// already talking and the state machine's own starting point was invisible.
-// The owner found it by reading a live stream of one extension calling
-// another (2026-08-22).
+// The leg that starts a call is created dialling, and its first appearance on
+// the stream says so.
 func TestTheLegThatStartsACallAnnouncesThatItIsDialling(t *testing.T) {
 	t.Parallel()
 	t.Run("an agent placing a call sees their own leg before it is answered", func(t *testing.T) {
@@ -1894,8 +1843,7 @@ func TestTheLegThatStartsACallAnnouncesThatItIsDialling(t *testing.T) {
 				"cockpit cannot tell whose leg it is being shown", scope.AgentIDs)
 		}
 		// The same event published from the FSM carries role and state
-		// (registry.go transition()); this one did not, so a subscriber reading
-		// payload.state had to know which code path raised its event.
+		// (registry.go transition()).
 		if got := ev.Payload["role"]; got != string(RoleOriginator) {
 			t.Errorf("role = %v, want %s", got, RoleOriginator)
 		}
@@ -1927,11 +1875,8 @@ func TestTheLegThatStartsACallAnnouncesThatItIsDialling(t *testing.T) {
 		}
 	})
 
-	// Two live internal calls on 2026-08-23 caught the payload facing the wrong
-	// way: 1008 dialling 1002 announced {from:1002, to:1008}, and 1002
-	// dialling 1008 announced {from:1002, to:1002}. Both came of borrowing the
-	// pair PARTY_RINGING renders, which is the callee's view — who is ringing
-	// you — and is backwards on the leg doing the ringing.
+	// The pair PARTY_RINGING renders is the callee's view — who is ringing
+	// you — and is backwards on the leg doing the ringing (live, 2026-08-23).
 	t.Run("it reads from the dialling leg's own point of view", func(t *testing.T) {
 		t.Parallel()
 		registry := NewRegistry(nullPublisher{})
@@ -1982,9 +1927,7 @@ func TestTheLegThatStartsACallAnnouncesThatItIsDialling(t *testing.T) {
 	// A click-to-dial leg is raised at user/<ext>@domain and the directory
 	// resolves that to the contact the browser registered under, so the
 	// created channel's destination is a registration token — and the token
-	// is rightly refused, which left the event announcing an agent dialling
-	// nobody. Verbatim from the live call in artifacts/C61: wei's leg came up
-	// as sofia/internal/6p2g7hjk@… with wei dialling 1002.
+	// is refused.
 	t.Run("a call this application placed says what it dialled", func(t *testing.T) {
 		t.Parallel()
 		registry := NewRegistry(nullPublisher{})
@@ -2051,10 +1994,7 @@ func TestTheLegThatStartsACallAnnouncesThatItIsDialling(t *testing.T) {
 // rung on carries the wrong answer twice over: a click-to-dial sets
 // origination_caller_id_number to the destination so the placing agent's phone
 // displays who they are dialling, and the callee's own directory entry puts
-// their effective_caller_id_number on the leg raised towards them. On the live
-// 1008→1002 call in artifacts/C61 both pointed at 1002 and the payload read
-// {"fromNumber":"1002","toNumber":"1002","extensionNumber":"1002"} — the agent
-// being rung was told they were being rung by themselves (C61).
+// their effective_caller_id_number on the leg raised towards them (C61).
 func TestTheRungAgentIsToldWhoIsActuallyCallingThem(t *testing.T) {
 	t.Parallel()
 	t.Run("the caller is the leg that started the call", func(t *testing.T) {
@@ -2209,10 +2149,7 @@ func TestAnInboundCallCarriesNoBusinessDataOfItsOwn(t *testing.T) {
 }
 
 // The contract says a call event repeats callType and userData so a screen-pop
-// needs no further request. Two PARTY_CHANGED publishes did not: on a live
-// call carrying business data, eight of ten events had it and these two came
-// through empty. Nothing broke, because the panel reads its cache — but the
-// promise was only true of the events that happened to keep it.
+// needs no further request.
 func TestEveryCallEventRepeatsTheContextTheEnvelopePromises(t *testing.T) {
 	t.Parallel()
 	minted := uuid.Must(uuid.NewV7())
@@ -2291,14 +2228,7 @@ func TestALegTheAgentPlacedIsNotAlsoAnnouncedAsRinging(t *testing.T) {
 }
 
 // A call the agent placed keeps the identity the dialplan minted for it, and
-// the agent is never told it changed — because it does not.
-//
-// At the moment such a call bridges it holds nothing but the agent's own leg,
-// which read as "provisional, give way" — a rule written for a queue delivery,
-// where the agent's leg really did arrive on a call of its own. So the minted
-// identity was discarded in favour of the far end's, and reidentify put it
-// back milliseconds later. Live, that told the agent their call id twice
-// within twelve milliseconds, the first one already on its way out (C46).
+// the agent is never told it changed — because it does not (C46).
 func TestACallTheAgentPlacedKeepsItsMintedIdentityInOneMove(t *testing.T) {
 	t.Parallel()
 	minted := uuid.Must(uuid.NewV7())
@@ -2328,8 +2258,7 @@ func TestACallTheAgentPlacedKeepsItsMintedIdentityInOneMove(t *testing.T) {
 	pub.mu.Unlock()
 
 	// None at all, which is better than one: the agent's own party never
-	// moved, so there is nothing to tell them. Before this, it moved out of
-	// the minted call and back again, and they were told twice.
+	// moved, so there is nothing to tell them.
 	if len(merges) != 0 {
 		ids := make([]string, 0, len(merges))
 		for _, ev := range merges {
@@ -2345,13 +2274,11 @@ func TestACallTheAgentPlacedKeepsItsMintedIdentityInOneMove(t *testing.T) {
 	}
 }
 
-// C24's closure turned this up in the ledger: three internal calls nobody
-// answered, each written down with the caller in both columns. Every agent leg
-// read its far end off the ANI, which is the caller on a leg the switch
-// delivers and the agent themselves on a leg the agent's own phone raised.
-// A bridge overwrites the field the moment two legs meet, so only a call that
-// never connected ever kept the wrong answer — and that is exactly the call
-// whose record has nothing else to say who was dialled.
+// The ANI is the caller on a leg the switch delivers and the agent themselves
+// on a leg the agent's own phone raised (C24). A bridge overwrites the field
+// the moment two legs meet, so only a call that never connected keeps what is
+// read here — and that is exactly the call whose record has nothing else to
+// say who was dialled.
 func TestALegKnowsWhoItFacesBeforeAnythingHasBridged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2446,8 +2373,7 @@ func TestALegKnowsWhoItFacesBeforeAnythingHasBridged(t *testing.T) {
 // TALKING while ben's phone rang for thirty seconds and was never answered.
 //
 // Owner's rule: ESTABLISHED means both ends are on the call, and it comes off
-// the switch's bridge event. Answering is a leg's own fact — the ledger has
-// always kept the two apart, and now so does the party.
+// the switch's bridge event. Answering is a leg's own fact.
 func TestAnAgentIsNotToldTheyAreTalkingUntilSomebodyIsThere(t *testing.T) {
 	t.Parallel()
 	pub := &capturingPublisher{}
@@ -2509,8 +2435,7 @@ func TestAnAgentIsNotToldTheyAreTalkingUntilSomebodyIsThere(t *testing.T) {
 	if state == PartyTalking {
 		t.Error("the agent's party is TALKING with nobody on the other end")
 	}
-	// The answer is still recorded: it is what the carrier bills, and dropping
-	// it would have moved bill_sec, which is a different question entirely.
+	// The answer is still recorded.
 	if answered.IsZero() {
 		t.Error("the leg's own answer was not recorded; bill_sec asks that question")
 	}
@@ -2546,11 +2471,8 @@ func TestAnAgentIsNotToldTheyAreTalkingUntilSomebodyIsThere(t *testing.T) {
 	}
 }
 
-// The one leg with nobody to ask about its far end is the one that needed it
-// most: a call to a number this system does not serve is rejected before a
-// second leg exists, so the row said somebody had been turned away without
-// saying what they had dialled. Eleven such rows in the ledger, while the
-// switch logged "unknown number 95009 from …" as it rejected each one (C31).
+// A call to a number this system does not serve is rejected before a second
+// leg exists (C31).
 func TestARejectedCallersLegKnowsWhatTheyDialled(t *testing.T) {
 	t.Parallel()
 	registry := NewRegistry(nullPublisher{})
@@ -2589,7 +2511,7 @@ func TestARejectedCallersLegKnowsWhatTheyDialled(t *testing.T) {
 	}
 }
 
-// The DID now rides the customer's leg of an AI outbound from creation (C53).
+// The DID rides the customer's leg of an AI outbound from creation (C53).
 // It must not make that leg look like the bot's: isBotLeg asks whether the leg
 // was dialled *at* the DID, and this one is dialled at the customer.
 func TestTheCustomerLegOfAnAIOutboundIsNotMistakenForTheBots(t *testing.T) {

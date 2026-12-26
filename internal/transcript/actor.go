@@ -192,8 +192,7 @@ const (
 	// transcript handler when the call is no longer live and no actor remains
 	// to ask. It stays in this mirror so the mirror is complete — a reader
 	// comparing it against the contract enum must not find a value missing and
-	// conclude the contract has one nothing produces. (C4 filed it as dead; it
-	// is not, and the compile lock said so.)
+	// conclude the contract has one nothing produces.
 	StateEnded = "ENDED"
 )
 
@@ -219,10 +218,9 @@ func (a *Actor) CurrentState() string {
 // agent staffed on that queue, whether or not they are on the call — see
 // events.Subscriber.wants, where a queue match is an alternative to an agent
 // match, not an additional restriction. The same conversation served over REST
-// is guarded by "you are on this call" (httpapi.mayReadTranscript), and two
-// different answers to who may see a conversation is the defect this closes,
-// not a feature to keep one side of. The queues the call entered are in
-// involved, which only a supervisor of them is asked about.
+// is guarded by "you are on this call" (httpapi.mayReadTranscript). The queues
+// the call entered are in involved, which only a supervisor of them is asked
+// about.
 func (a *Actor) SetAudience(agentIDs []uuid.UUID, involved events.Involved) {
 	a.mu.Lock()
 	a.agentIDs = append(a.agentIDs[:0], agentIDs...)

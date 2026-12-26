@@ -413,7 +413,7 @@ func TestAnUtteranceWithNoTranscriptTakesTheFloorAtTheCap(t *testing.T) {
 	waitFor(t, "the stopped speech answered", func() bool { return len(r.model.answers()) == 1 })
 }
 
-// A keypress during a hold takes the floor at once, as it always did.
+// A keypress during a hold takes the floor at once.
 func TestAKeypressDuringAHoldTakesTheFloor(t *testing.T) {
 	r := startHold(t, "en", Config{BargeGuard: -1, NoInput: -1})
 	r.botSpeaks()
@@ -426,7 +426,7 @@ func TestAKeypressDuringAHoldTakesTheFloor(t *testing.T) {
 	}
 }
 
-// A cough: an empty final takes the floor, as today; an empty partial is no
+// A cough: an empty final takes the floor; an empty partial is no
 // information.
 func TestAnEmptyFinalTakesTheFloor(t *testing.T) {
 	r := startHold(t, "en", Config{BargeGuard: -1, NoInput: -1})
@@ -569,7 +569,7 @@ func TestSpeechWithNothingPlayingIsNotHeld(t *testing.T) {
 }
 
 // Speech over a response that is being made and has not been heard: nothing
-// cancels it any more, so the session does, as the provider's own detection did.
+// else cancels it, so the session does.
 func TestSpeechOverASilentResponseCancelsIt(t *testing.T) {
 	r := startHold(t, "en", Config{BargeGuard: -1, NoInput: -1})
 	r.send(provider.Event{Type: provider.EventTypeResponseStarted})

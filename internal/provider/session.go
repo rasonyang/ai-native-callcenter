@@ -5,7 +5,7 @@
 // calls, interruption and instructions — nothing about recognition, synthesis
 // or any particular vendor's protocol.
 //
-// There is one wire protocol here, OpenAI Realtime, and one client for it,
+// The client in this package speaks one wire protocol, OpenAI Realtime,
 // parameterised by a Profile for each vendor's dialect. That protocol is the
 // extension point: anything that speaks it — a vendor, a regional host, a
 // gateway that composes recognition, a language model and synthesis behind the
@@ -122,8 +122,8 @@ type VoiceSession interface {
 // already owed or requested still happens, and the output is not counted as a
 // result the caller is waiting to hear.
 //
-// *Realtime implements it (openai, grok, qwen, gateway). doubao does not, so
-// the rule is off there until it has been measured.
+// *Realtime implements it (openai, grok, qwen, gateway). doubao and gemini do
+// not, so the rule is off there until it has been measured.
 type QuietToolAnswerer interface {
 	// SendToolResultQuietly is SendToolResult without the turn.
 	SendToolResultQuietly(toolCallID, output string) error
@@ -139,11 +139,8 @@ var _ QuietToolAnswerer = (*Realtime)(nil)
 // The caller's utterance is named by the id the speech events carry
 // (Event.ItemID). An empty id means the latest utterance.
 type CallerTurnController interface {
-	// AnswerCallerTurn asks for the turn that answers the utterance: one
-	// response.create, released only once the provider has committed the
-	// audio buffer for it, and riding the same owed-turn flag a tool result or
-	// a cue uses, so it is one request however much else is owed and it waits
-	// for a response that still holds the floor.
+	// AnswerCallerTurn asks for the turn that answers the utterance, once the
+	// provider has committed its audio.
 	AnswerCallerTurn(itemID string) error
 	// DeclineCallerTurn takes the utterance out of the conversation
 	// (conversation.item.delete) and cancels an answer still waiting for its
@@ -161,8 +158,7 @@ type SessionConfig struct {
 	Instructions string
 	Voice        string
 	// Temperature is the sampling temperature the flow asked for. Nil leaves
-	// the provider's own default, which is what every call did before there
-	// was a place to say it. A profile that cannot take one
+	// the provider's own default. A profile that cannot take one
 	// (Profile.AcceptsTemperature) ignores it.
 	Temperature *float64
 	// Language sets the prompt language and the default greeting cue. It never
@@ -173,8 +169,7 @@ type SessionConfig struct {
 	Tools    []ToolSpec
 	// OpeningText is what the bot says at the start of the call: not a brief
 	// for a greeting but the greeting, in the words the flow chose. Empty
-	// leaves the opening to the model, which is what every call did before
-	// there was anywhere to put a line.
+	// leaves the opening to the model.
 	//
 	// How close to verbatim it lands is the provider's to decide. The client
 	// here can only direct a model to repeat a sentence, which is best effort;
@@ -182,8 +177,7 @@ type SessionConfig struct {
 	OpeningText string
 	// OpeningGate holds back the request for the opening turn. The session
 	// still dials and finishes its handshake at call start; only the ask for
-	// the first turn waits until the gate is closed. Nil asks immediately,
-	// which is what every call did before there was a gate.
+	// the first turn waits until the gate is closed. Nil asks immediately.
 	//
 	// The contract every client honours: after the handshake is ready and
 	// before it asks for the first turn, wait for the gate, for ctx to end or
@@ -217,17 +211,16 @@ func AwaitOpeningGate(ctx context.Context, gate <-chan struct{}, closed <-chan s
 	}
 }
 
-// TurnDetection configures turn taking. Every call ends a caller's turn after
-// a fixed silence (server-side VAD): it is the only mode that meets the latency
-// budget. Semantic turn detection was removed with no flow field or setting
-// asking for it; it comes back with a measured reason.
+// TurnDetection configures turn taking. Every call ends a caller's turn after a
+// fixed silence (server-side VAD): it is the only mode that meets the latency
+// budget.
 type TurnDetection struct {
 	// SilenceMs is how long a pause ends a turn. It is the single biggest
 	// knob in the response-latency budget.
 	SilenceMs int
 }
 
-// DefaultTurnDetection is what a flow gets unless it says otherwise.
+// DefaultTurnDetection is what every call gets.
 func DefaultTurnDetection() TurnDetection {
 	return TurnDetection{SilenceMs: 500}
 }
@@ -318,9 +311,9 @@ type Event struct {
 
 	// IsSpokenLine says, on EventTypeResponseStarted, that the turn is a line
 	// SpeakText asked for rather than one the model writes on its own: the
-	// response this client requested for the line (Realtime), or the engine
-	// speaking the committed text (doubao). It is this client's belief, as
-	// sure as its knowledge of which request a response answers.
+	// response this client requested for the line (Realtime, gemini), or the
+	// engine speaking the committed text (doubao). It is this client's belief,
+	// as sure as its knowledge of which request a response answers.
 	IsSpokenLine bool
 	// IsLineAskedAgain says, with IsSpokenLine, that the turn is the line of
 	// the spoken-line turn just before it, asked for once more because that
@@ -335,11 +328,10 @@ type Event struct {
 	// consumer must not ask for the line itself meanwhile.
 	IsLineAskedAgain bool
 	// IsAbandoned says, on EventTypeResponseDone, that the watchdog gave the
-	// response up (Realtime): the provider stopped producing it, or never
-	// started, and the client has asked it to cancel. The turn is over for the
-	// consumer now; whatever the provider sends for it later is not reported
-	// again. The consumer knows from its own frame count whether any of it was
-	// heard.
+	// response up (Realtime, gemini): the provider stopped producing it, or
+	// never started. The turn is over for the consumer now; whatever the
+	// provider sends for it later is not reported again. The consumer knows
+	// from its own frame count whether any of it was heard.
 	IsAbandoned bool
 
 	// Err is set on EventTypeError. IsFatal means the session cannot continue:

@@ -283,7 +283,7 @@ func (s *Server) ExportCDRs(w http.ResponseWriter, r *http.Request, params api.E
 
 // ListMyCDRs pages the caller's own finished calls.
 //
-// The agent identity comes from the session, never from a parameter: "my
+// The agent identity comes from the credential, never from a parameter: "my
 // calls" that took an agentId would be every agent's calls to anyone who can
 // type a UUID. The wrap-up attached to each row is the caller's own filing for
 // that call, not whatever a colleague wrote.
@@ -329,8 +329,8 @@ func (s *Server) ListDispositions(w http.ResponseWriter, r *http.Request) {
 
 // GetMyDay serves the caller's own numbers for the day.
 //
-// The agent is the session. Somebody else's day is supervision, and the
-// aggregates for that live under /reports with a supervisor's guard on them.
+// The agent is the credential's. Somebody else's day is supervision, and the
+// aggregates for that live under /reports and need reports:read.
 func (s *Server) GetMyDay(w http.ResponseWriter, r *http.Request, params api.GetMyDayParams) {
 	agentID, ok := s.agentIDFor(w, r)
 	if !ok {
@@ -452,10 +452,6 @@ func (s *Server) ClaimCallback(w http.ResponseWriter, r *http.Request, id uuid.U
 	if !ok {
 		return
 	}
-	// handled_by has always held a user id and still does. A key working as
-	// an agent writes that agent's person, so a promise is kept by somebody a
-	// colleague can go and ask — that a key placed the request is the audit
-	// trail's business, not this column's (ruling 2).
 	if !ac.IsActingForAPerson() {
 		writeError(w, http.StatusForbidden, CodeAgentRequired,
 			"a callback is claimed by a person; name the agent this key works for", nil)
@@ -624,11 +620,7 @@ func stringOr[T ~string](value *T) string {
 //
 // The CDR says how a call ended. It cannot say how it got there: it holds one
 // queue id where a caller may have crossed several, and one missed reason
-// where the caller may have been offered to a dozen agents in turn. Those
-// movements have been written since the beginning and read by nothing (C7),
-// so the questions they answer had no answer — and one of them is open.
-// Seven calls in this database were offered between ten and thirty-three
-// times; the worst reads ABANDONED_WAITING, 220 seconds, one agent id.
+// where the caller may have been offered to a dozen agents in turn.
 //
 // Supervision rather than an agent's own view, and deliberately so: these
 // rows name the colleagues a call was offered to and who did not take it,
@@ -666,14 +658,9 @@ func (s *Server) ListCallQueueEvents(w http.ResponseWriter, r *http.Request, cal
 
 // ListAuditLogs pages the audit trail.
 //
-// The table has been written since the beginning and read by nothing (W4/D5):
-// every mutating request that succeeded is in it, recorded by middleware rather
-// than by each handler, and until now the only way to see any of it was psql.
-// A trail nobody can read is not an answer to "who changed this", it is only a
-// promise that the answer exists somewhere.
-//
-// ADMIN only. The trail names accounts and carries what their requests
-// contained, which is a wider view than supervision needs.
+// It has a scope of its own, audit:read, which a supervisor does not hold: the
+// trail names accounts and carries what their requests contained, which is a
+// wider view than supervision needs.
 func (s *Server) ListAuditLogs(w http.ResponseWriter, r *http.Request, params api.ListAuditLogsParams) {
 	if s.ledger == nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot read the audit trail", nil)

@@ -90,8 +90,7 @@ function AgentRoster() {
         }
       />
 
-      {/* Said once, before anybody clicks: the switch refusing a monitor
-          call was the first sign of a missing phone. A phone that is bound
+      {/* Said once, before anybody clicks. A phone that is bound
           but not registered is the supervisor's to fix, and the setup card
           never opens by itself on their screens, so the softphone bar's phone
           chip follows the line: what is wrong with the phone, and the one

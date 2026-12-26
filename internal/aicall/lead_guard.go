@@ -18,7 +18,7 @@ import (
 // offer had been heard. So a tool call that would record that the customer is
 // interested (flow.Runtime.ClaimsInterest: a move into a phase that declares a
 // HIGH or MEDIUM lead, or record_lead with one) is judged before it runs, on
-// every engine, by two rules:
+// every engine, by these rules:
 //
 //   - A, the timing. If the caller words it answers began before the caller
 //     had heard the opening to its final clause (the opening line, its
@@ -78,8 +78,7 @@ import (
 //     model is told to stop calling the tool and close the call politely
 //     (Runtime.RefuseAsOfferNeverHeard), and the call ends by the flow's
 //     ordinary endings with no lead. Not over an ending under way or in a
-//     terminal phase, where A and B judge as on any flow; a flow without the
-//     field is judged as before.
+//     terminal phase, where A and B judge as on any flow.
 //
 // B judges the caller's words, which the answer guard of #484 and #553 never
 // does (answer_guard.go): there a hangup is judged on the bot's own words,

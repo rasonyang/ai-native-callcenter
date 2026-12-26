@@ -12,10 +12,9 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
 
-// A flow with an opening line and tools is set up without its tools: a model
-// offered a tool its instructions say to call first never said the line (18 of
-// 18 sessions, 2026-12-04). The tools follow in one contextUpdate when the
-// opening turn is over, on every path that can end it.
+// A flow with an opening line and tools is set up without its tools (Start says
+// why). The tools follow in one contextUpdate when the opening turn is over, on
+// every path that can end it.
 
 const openingLine = "Thanks for calling NovaNet."
 

@@ -434,9 +434,8 @@ func (r *callRecorder) markFailed(cause string) {
 // finish writes what this call leaves behind.
 //
 // The transcript is always the bot's to write — no one else saw the
-// conversation. The CDR is written only when the call ended here; a transfer
-// means the human path owns the single CDR, with the bot's share stamped onto
-// the caller's channel before the leg moved.
+// conversation. The CDR is the final one only when the call ended here; for a
+// transferred call the row written is provisional (below).
 //
 // A call whose session never started writes no row at all: the bot answered
 // but never ran a conversation, so a row from here would be a 0-3 s BOT-only
@@ -513,10 +512,7 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// is what they dialled. On a call the bot placed to a customer, the far
 	// side is the person answering and the DID is the number shown to them.
 	// A call an agent placed to a DID is not written here at all (finish).
-	//
-	// Written as though every call were inbound, an outbound row came out
-	// reversed — and its to_number was always the DID, so no AI outbound call
-	// could be found by the number it actually called (C43).
+
 	fromNumber, toNumber := call.fromNumber, call.did
 	if call.isPlacedToCustomer {
 		fromNumber, toNumber = call.did, call.fromNumber
@@ -588,9 +584,7 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 		QueueID:    transferQueue,
 		BotSec:     botSec,
 		// The carrier bills a call the bot answered exactly as it bills one a
-		// person answered — from the answer to the end. This path writes the
-		// row for calls that never reached a person, and those are billed too;
-		// leaving it at zero told the ledger they were free.
+		// person answered — from the answer to the end.
 		BillSec:     max(0, int(endedAt.Sub(r.answeredAt).Seconds())),
 		TotalSec:    int(endedAt.Sub(r.startedAt).Seconds()),
 		RingSec:     ringSec,

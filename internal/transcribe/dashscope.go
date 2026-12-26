@@ -23,9 +23,9 @@ import (
 // result-generated / finish-task, a header+payload envelope carrying a
 // task_id, and audio as raw binary frames rather than base64 in JSON.
 //
-// Everything here was measured against the live service (design 08, B.3b)
-// rather than taken from the reference documentation, which describes the
-// OpenAI-compatible interface this model is *not* served on.
+// Everything here was measured against the live service rather than taken
+// from the reference documentation, which describes the OpenAI-compatible
+// interface this model is *not* served on.
 
 const (
 	dsKeepalive   = 15 * time.Second
@@ -34,25 +34,21 @@ const (
 	dsDialTimeout = 5 * time.Second
 	// dsStartTimeout bounds the wait for task-started.
 	//
-	// Measured at ~5s against the Beijing MaaS host on 2026-08-18, which is
-	// most of this budget — it is a bound on a service that is slow, not on
-	// one that is broken, so it is generous rather than tight. A task that
-	// never starts is an error state, and the alternative to waiting is what
-	// this replaced: streaming audio into a task that does not exist yet.
+	// Measured at ~5s against the Beijing MaaS host on 2026-08-18: it is a
+	// bound on a service that is slow, not on one that is broken, so it is
+	// generous rather than tight.
 	dsStartTimeout = 20 * time.Second
 	// dsFinishTimeout bounds the wait for task-finished after finish-task.
 	//
 	// finish-task asks the service to flush whatever it is still holding — the
 	// last sentence of a call is usually mid-utterance when the caller hangs
 	// up, and it arrives *after* the request. Closing the socket immediately
-	// throws it away, which is what this replaced.
+	// throws it away.
 	//
 	// Two seconds, and on expiry the socket is closed anyway: this runs on the
 	// call teardown path, and a recogniser that will not say goodbye must not
 	// hold a call's cleanup open. What is lost when it expires is at most the
-	// trailing utterance, which is the same thing that was lost unconditionally
-	// before — so the timeout degrades to the old behaviour rather than to
-	// something worse.
+	// trailing utterance.
 	dsFinishTimeout = 2 * time.Second
 	// dsSentenceSilence is how long a pause must be before the server closes a
 	// sentence. The documented default is 1300ms; a call transcript wants to
@@ -168,8 +164,7 @@ func (d *dashscope) Events() <-chan Event { return d.events }
 
 // ErrTaskNeverStarted reports that the recogniser accepted the connection and
 // never started the task. Distinct from a dial or a protocol failure: the
-// socket is fine and the service simply has not answered, which is the case
-// that used to be indistinguishable from a healthy session.
+// socket is fine and the service simply has not answered.
 var ErrTaskNeverStarted = errors.New("transcribe: the recognition task never started")
 
 // markStarted releases Start. err non-nil means the task failed instead.
@@ -223,8 +218,7 @@ func (d *dashscope) Start(ctx context.Context, cfg Config) error {
 	// language_hints is listed in the message family's run-task parameters too
 	// (it applies to finals only; partials are unaffected):
 	// https://www.alibabacloud.com/help/en/model-studio/qwen-asr-message-client-events
-	// Design 08 recorded it as unsupported after #26, and without it the
-	// recognised language drifted within a call (#127).
+	// Without it the recognised language drifted within a call (#127).
 	if cfg.Language != "" {
 		params["language_hints"] = []string{cfg.Language}
 	}
@@ -262,8 +256,7 @@ func (d *dashscope) Start(ctx context.Context, cfg Config) error {
 	// every frame is thrown away. Measured live on 2026-08-18 — 245 frames,
 	// 4.9 seconds, no result ever returned.
 	//
-	// This is also what makes LIVE mean the recogniser is running rather than
-	// "we wrote run-task", which is why a total failure read green.
+	// This is also what makes LIVE mean the recogniser is running.
 	select {
 	case <-d.started:
 		if d.startFail != nil {
@@ -431,10 +424,8 @@ func (d *dashscope) onSentence(s *dsSentence) {
 		return
 	}
 	// An empty final is real — leading silence produces one — and it must not
-	// reach the transcript actor, because the actor allocates a seq for what it
-	// accepts and a seq spent on silence puts a permanent hole between an
-	// agent's snapshot and their live tail. Dropped here as well as there: the
-	// actor is the last guard, this is the first.
+	// reach the transcript actor. Dropped here as well as there: the actor is
+	// the last guard, this is the first.
 	if s.Text == "" {
 		return
 	}
@@ -496,8 +487,6 @@ func (d *dashscope) Close(ctx context.Context) error {
 	return err
 }
 
-// finish closes the event channel exactly once, so a consumer ranging over it
-// terminates however the session ended.
 // awaitFinish gives the service its bounded chance to flush.
 //
 // The read loop is still running and still emitting, so a result that arrives

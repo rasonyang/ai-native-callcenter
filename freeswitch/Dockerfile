@@ -12,25 +12,9 @@
 # downloaded at pinned versions and checked by sha256, and the configuration
 # comes from conf/ and scripts/ in this repository.
 #
-# That last part is the reason this file exists rather than the recipe it was
-# ported from. The published v1.11.3 image staged its build context by rsyncing
-# the *build host's* /usr/local/freeswitch/{conf,scripts,sounds} into it, which
-# put three real credentials, one office's ACL subnets, a developer's LAN
-# address and a development PSTN trunk inside a public image. Everything
-# environment-specific now arrives at container start through the environment
-# variables docker-entrypoint.sh reads, and the image carries only defaults
-# that are unmistakably defaults.
-#
-# What is kept from the published recipe is kept because it was verified on the
-# live switch and in the published image: the spandsp commit pin (the packages
-# branch of spandsp is 3.0.0 and fails FreeSWITCH's >= 3.1.1 check), the module
-# list in modules.conf, the two-stage build onto debian:bookworm-slim, the OCI
-# labels, the fs_cli healthcheck, the multi-arch build and the entrypoint's
-# environment-variable contract. The FreeSWITCH tag and the sofia-sip pin it
-# carried (v1.11.3, sofia-sip v1.13.18) have since moved to v1.11.4 and
-# sofia-sip v1.13.19 (#709), then to v1.11.5 and sofia-sip v1.13.20 (#861).
-# From v1.11.5 SRTP comes from the distribution's libsrtp2: upstream removed
-# the copy its source tree used to build (libs/srtp).
+# Everything environment-specific arrives at container start through the
+# environment variables docker-entrypoint.sh reads, and the image carries only
+# defaults that are unmistakably defaults.
 
 # --- pins ---------------------------------------------------------------------
 #
@@ -198,8 +182,8 @@ RUN git clone "$MOD_AUDIO_STREAM_REPO" mod_audio_stream && cd mod_audio_stream \
 # resolve anyway from the copy FreeSWITCH already has mapped, so the module
 # builds, loads and registers — and then silently does not resample, handing a
 # stream requested at 24000 the channel's own 8000 wearing a 24000 label. The
-# fork that fixed this in CMakeLists is unpushed (see the pin above), so the
-# fix is made here on the link line instead.
+# pinned fork leaves CMakeLists as upstream has it, so the fix is made here on
+# the link line.
 #
 # Plain `-lspeexdsp` does not work: gcc on Debian defaults to --as-needed and
 # CMake puts CMAKE_SHARED_LINKER_FLAGS *before* the object files, so the
@@ -376,8 +360,6 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # -nc is deliberately absent. It suppresses the console, and mod_logfile is
 # then the only place anything is written — so `docker logs` shows the
 # entrypoint's few lines and nothing else, and diagnosing a switch means
-# exec-ing in to read a file. That cost real time the first time this image
-# was run: a failing database query was invisible from outside the
-# container. With the console attached the log reaches stdout, where a
+# exec-ing in to read a file. With the console attached the log reaches stdout, where a
 # container's log belongs, and log/freeswitch.log still gets its copy.
 CMD ["freeswitch", "-u", "freeswitch", "-g", "freeswitch", "-nonat", "-nf"]

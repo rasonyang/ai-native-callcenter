@@ -41,11 +41,13 @@ the page's own script has run and a single read at startup would report "not
 installed" for an extension that is.
 
 The page also reads the marker's removal. An extension instance that stops
-running removes it (R8), and the page then treats the extension as not
-detected until a later `hello` is answered. A `hello` the page sends — on
-mount, when the marker appears, when the tab becomes visible — that is not
-answered within 2 seconds has the same effect. That is one timer per `hello`,
-cancelled by its reply, not a poll.
+running removes it (R8), and the page then asks again. The page asks — on
+mount, when the marker appears or goes, when the tab becomes visible or the
+window gains focus — with up to three `hello`s 2 seconds apart, and treats the
+extension as not detected only when the last goes unanswered; until then what
+it believed stands. On mount, a page that has loaded and still has no marker
+concludes 500 ms after one more `hello`. While the extension is silent the page
+asks again every 10 seconds.
 
 The marker answers *installed*; only a `state` message answers *working*.
 
@@ -104,16 +106,12 @@ outstanding question can tell the answers apart.
 
 `extensionId` is the extension's own `chrome.runtime.id`. It is optional and
 recommended: the page deep-links into `chrome-extension://<id>/options.html`
-to send an agent to the site list and the microphone permission, and an
-unpacked build has an id that no bundle could have carried — it differs per
-machine. A page that guesses instead sends the agent to a
-`chrome-extension://` origin Chrome blocks outright (`ERR_BLOCKED_BY_CLIENT`,
+to send an agent to the site list and the microphone permission, and a
+differently keyed build (R4) has another id. A page that guesses instead sends
+the agent to a `chrome-extension://` origin Chrome blocks outright (`ERR_BLOCKED_BY_CLIENT`,
 seen live on 2026-09-12). The page prefers the announced id, falls back to its
-build-time `VITE_WEB_SIP_PHONE_ID`, and where neither exists renders no link
-at all — it tells the agent to open the options page from
-`chrome://extensions` instead, because a dead button teaches them the
-instructions are wrong. An id is believed only when it looks like one: 32
-letters in `a`-`p`.
+build-time `VITE_WEB_SIP_PHONE_ID`, then to the published id (R4). An id is
+believed only when it looks like one: 32 letters in `a`-`p`.
 
 | Field | Values |
 |---|---|
@@ -185,8 +183,8 @@ once. A page reads an unknown value of either field as absent.
    `registration: REGISTERED`, `credentialSource: PROVISIONED` and
    `registrationFailure: null`.
 5. FreeSWITCH emits `sofia::register`. The platform sets `isDeviceRegistered`
-   and `deviceAccount` for the agent, and the change reaches every subscriber
-   as an `AGENT_*` event (`SseAgentPresencePayload`).
+   and `deviceAccount` for the agent, and the change reaches the agent and
+   their supervisors as `DEVICE_REGISTERED` (`SseAgentPresencePayload`).
 6. The phone chip in the softphone bar shows ready, and `POST /agent/ready` is
    now something the platform will accept.
 
@@ -223,12 +221,12 @@ override (`provisionStatus: OVERRIDDEN`) and a signed-out page do not read or
 provision either. The agent's Retry is never limited by the one-automatic-
 provision rule and never sends the read.
 
-`DELETE /agent/sip-session` reverses it: the credentials stop being accepted,
-the registration is flushed from the switch, and the page posts `deprovision`.
+`DELETE /agent/sip-session` reverses it: the credentials stop being accepted
+and the registration is flushed from the switch.
 
 Signing out of the page does the same, with presence first. `POST /auth/logout`
 signs the agent out of presence, then revokes the SIP session and flushes the
-registration, then ends the web session. An agent on a call is refused with
+registration, then ends the web session, and the page posts `deprovision`. An agent on a call is refused with
 `409 AGENT_ON_CALL` before any of it: the credentials, the registration and the
 web session stay, and the page posts no `deprovision`. The order is not cosmetic: the flush
 makes the switch emit `sofia::unregister`, and an agent who is READY when their
@@ -279,13 +277,13 @@ longer valid.
 | # | Requirement | Why |
 |---|---|---|
 | R1 | The content script sets the presence marker and answers `hello` on **every** site it is allowed to run on. | A page cannot detect an extension that only answers on some of them; a silent site is indistinguishable from a missing extension, and the onboarding card would tell a person to install what they already have. |
-| R2 | `state` is sent once after `hello` and again on **every** change. | The page holds no timer and polls nothing. A state that is only sent on request means a chip that is right when the page loads and wrong for the rest of the shift. |
+| R2 | `state` is sent once after `hello` and again on **every** change. | The page does not poll for `state`. A state that is only sent on request means a chip that is right when the page loads and wrong for the rest of the shift. |
 | R3 | `options.html` is a `web_accessible_resource`, together with the deep links `?site=<hostname>` — the Allow Sites section, pre-filled with that hostname — and `#microphone`, the microphone test. | Without it a page cannot link to the extension's own options at all, and the onboarding card's two remaining steps ("allow this site", "allow the microphone") become instructions to go and find a settings page. |
 | R4 | A stable extension ID: a `key` in the manifest, or a Web Store listing. | The ID is part of every `chrome-extension://` deep link. Done 2026-09-12: the manifest carries the Web Store public key, so the store copy and an unpacked build share the id `dkhaojcfjdcdpldokeokajkmambkbacp`, which is the SPA's build constant; `VITE_WEB_SIP_PHONE_ID` overrides it for a differently keyed build. Chrome refuses to run the store copy and an unpacked copy side by side. |
 | R5 | Provisioned credentials are not persisted beyond the session, and `PROVISIONED` wins over `MANUAL`. | The credential is session-bound by design (§5); an extension that wrote it to disk would outlive the expiry it was given. Preferring the provisioned one means an agent who once typed credentials in by hand still gets the phone the platform issued, without being asked to clear anything. The exception is deliberate and is reported: saving a manual account in Options while a provision is held applies the manual one and reports `provisionStatus: OVERRIDDEN`, which is how the page knows to leave it alone rather than mint over it. |
 | R6 | Registration uses the a1-hash against realm `sipDomain`, taking the realm from what was provisioned rather than deriving it from the WebSocket URL. | The WebSocket host and the SIP domain are the same value in the default deployment and different ones behind a proxy; the hash only verifies against the realm it was computed for. |
 | R7 | No call control arrives over this channel, and none is accepted. | The extension's `design.md` §20. Answer, hangup and hold stay the platform's, driven over ESL, and a page that could dial would be a second authority over the same phone. |
-| R8 | The extension injects its content script into already-open allowed tabs after a site is allowed or the extension is installed or updated, and an invalidated instance (an update, a reload, a disable) removes its presence marker and its host element. | Chrome runs a content script only in pages loaded after the fact, so without it the onboarding card could only be completed by reloading the page. The page watches the marker (§2): it appearing makes the page say `hello`, and it disappearing — or a `hello` unanswered within 2 seconds — takes the extension back to not detected, so steps 1 and 2 tick and untick without a refresh. An invalidated instance that leaves its marker behind is only noticed on the next unanswered `hello`, and one that leaves its host behind leaves a dead widget on the page. Until every installed build does this, the card keeps a Reload button on both steps. |
+| R8 | The extension injects its content script into already-open allowed tabs after a site is allowed or the extension is installed or updated, and an invalidated instance (an update, a reload, a disable) removes its presence marker and its host element. | Chrome runs a content script only in pages loaded after the fact, so without it the onboarding card could only be completed by reloading the page. The page watches the marker (§2): it appearing or disappearing makes the page say `hello`, and a run of `hello`s left unanswered takes the extension back to not detected, so steps 1 and 2 tick and untick without a refresh. An invalidated instance that leaves its marker behind is only noticed on the next unanswered run of `hello`s, and one that leaves its host behind leaves a dead widget on the page. Until every installed build does this, the card keeps a Reload button on both steps. |
 | R9 | A page carrying `<meta name="web-sip-phone" content="widget=page">` gets the widget only after its `hello`, until its `deprovision`, and whenever a call is dialing, ringing, active or held (1.1.1 and later, §2). | Without it, an administrator with no phone and the sign-in page show a "Not connected / Not configured" card that reads as a broken phone. The page cannot fix this itself: it does not know its role when the content script injects, and hiding the extension's element would be a workaround for the extension's defect. |
 | R10 | A page that Chrome prerendered keeps its content script, presence marker and widget once it is activated. While `document.prerendering` is true the extension answers `hello` itself and asks the service worker nothing until `prerenderingchange`. A `provision` or `deprovision` posted meanwhile is held, latest wins, and sent once on activation; the page never resends it (1.1.2 and later, [web-sip-phone#30](https://github.com/rasonyang/web-sip-phone/issues/30)). | Chrome prerenders a URL typed into the omnibox before Enter is pressed, and the page says `hello` while still invisible. Up to 1.1.1 the worker answered a prerendered sender with a decline, which the content script read as "site no longer allowed": it removed the marker and detached for good, so the activated page read the extension as absent and kept the setup card up with step 2 unticked until a reload. The page has no part in the fix: it only mints on a `state` that says the phone holds nothing usable (§4), so a prerendered page flushes no registration the agent is holding. Verified on the real cockpit with omnibox prerender (`activationStart` > 0) on 1.1.2. |
 

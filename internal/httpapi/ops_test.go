@@ -113,8 +113,8 @@ func uuidReadiness(st SwitchUUIDStatus) Readiness {
 	}
 }
 
-// The one switch fact that fails readiness: a switch minting anything but v7
-// would lose every inbound CDR to the database's call id check.
+// A switch minting anything but v7 would lose every inbound CDR to the
+// database's call id check.
 func TestASwitchThatMintsANonV7UUIDIsNotReady(t *testing.T) {
 	code, body := readyz(t, uuidReadiness(SwitchUUIDStatus{Checked: true, Version: 4}))
 	if code != http.StatusServiceUnavailable {

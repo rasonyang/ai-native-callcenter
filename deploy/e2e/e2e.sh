@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# The end-to-end environment: up, smoke, down. See deploy/e2e/README.md.
+# The end-to-end environment. See deploy/e2e/README.md.
 #
 #   deploy/e2e/e2e.sh up      fresh database, application built from this tree
 #   deploy/e2e/e2e.sh smoke   place one AI outbound call and check the result
@@ -79,7 +79,8 @@ APP_FREQUENCY_WINDOW=""
 # the environment's 0 (off). Only cmd_dailycap sets it.
 APP_DAILY_CAP=""
 # The carrier-refusal breaker's count for the application's next start; empty
-# is the application's default. Only cmd_refusedrun sets it.
+# is the application's default. Only cmd_refusedrun and cmd_multi_campaign's
+# breaker case set it.
 APP_REFUSAL_BREAKER=""
 
 # The application's provider profile and the mock provider's mode for their
@@ -129,11 +130,11 @@ compose() {
 }
 
 # resolve_dial_form sets DIAL_FORM and SCENARIO_FILE. The caller's
-# E2E_OUTBOUND_DIAL_FORM must be a form (empty is unset); `up` takes it (E164
-# when unset), every other command takes the form `up` recorded and refuses a
-# different explicit one, since the application was started in the recorded
-# form and the scenario file the simulator mounted follows it. `down` never
-# refuses: it has to be able to clean up whatever is there.
+# E2E_OUTBOUND_DIAL_FORM must be a form (empty is unset); `up` and `multi-up`
+# take it (E164 when unset), every other command takes the form `up` recorded
+# and refuses a different explicit one, since the application was started in the
+# recorded form and the scenario file the simulator mounted follows it. `down`
+# never refuses: it has to be able to clean up whatever is there.
 resolve_dial_form() {
   local cmd="$1" want="${E2E_OUTBOUND_DIAL_FORM:-}" rec=""
   case "$want" in

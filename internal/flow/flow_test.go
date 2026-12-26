@@ -523,8 +523,7 @@ func TestNoInputDefaultIgnoresARuleThatCannotFireOnSilence(t *testing.T) {
 }
 
 // Without a closing target there is nowhere to send the call, so a phase that
-// declared nothing about silence keeps re-prompting — the behaviour before
-// this feature existed, not a new failure mode.
+// declared nothing about silence keeps re-prompting.
 func TestNoInputDefaultDoesNothingWithoutAClosingTarget(t *testing.T) {
 	t.Parallel()
 	e := testEngine(t, "en") // plain testFlow: no closingTarget

@@ -286,8 +286,8 @@ func closeStatus(code int) string {
 // QuotaMeter is the process-wide account of the provider's quota that campaign
 // admission reads (internal/provider/ratemeter): a session tells it what its
 // turns cost and when the provider said the quota was spent, naming the limit
-// that refused (#652). Session starts are counted where a session is made
-// (cmd/aicc), before the dial, as the start counter is.
+// that refused (#652). Session starts are counted by the orchestrator, before
+// the dial.
 type QuotaMeter interface {
 	TokensUsed(n int)
 	QuotaRefused(limit ratemeter.Limit)
@@ -414,7 +414,7 @@ var _ HandshakeReporter = (*Realtime)(nil)
 type Quota struct {
 	provider string
 	// requestIDHeader is where this protocol's upgrade answer carries the
-	// request id: X-Request-Id on the Realtime vendors, X-Tt-Logid on doubao.
+	// request id.
 	requestIDHeader string
 	meter           QuotaMeter
 	// dialBudget is how long the session had to open, named with its setting

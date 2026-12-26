@@ -14,8 +14,8 @@ whatever is mounted or dropped in is the deployment's alone.
 Two things to know before adding a file.
 
 **Write rules, not a context.** A file here is included *inside* an open
-`<context name="aicc">`, so it contains bare `<extension>` elements and no
-`<include>` or `<context>` wrapper of its own. Two files that both open
+`<context name="aicc">`, so it contains `<extension>` elements and no
+`<context>` wrapper of its own. Two files that both open
 `<context name="aicc">` do not merge: the first is used and the second is
 silently ignored. Its rules stay visible to `xml_locate`, which is what makes
 this so expensive to find — a trunk rule sat in a second file, every outbound

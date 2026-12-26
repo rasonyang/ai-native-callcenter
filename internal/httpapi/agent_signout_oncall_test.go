@@ -482,7 +482,6 @@ var waysOut = []struct {
 	}, http.StatusNoContent},
 }
 
-// A control: the three ways out that stay open during a call pass on main too.
 func TestTheWaysOutStayOpenDuringACall(t *testing.T) {
 	t.Parallel()
 	for _, tc := range waysOut {

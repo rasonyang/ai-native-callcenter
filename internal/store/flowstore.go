@@ -200,7 +200,7 @@ func (f *FlowStore) CreateWithWarnings(ctx context.Context, slug, name string, d
 // Publish snapshots the current draft as an immutable revision and points the
 // flow at it.
 //
-// This is where the deployment's own rules apply, and only here. A draft is
+// This is where the deployment's own rules refuse, and only here. A draft is
 // something an author is still working on; publishing is the one operation a
 // caller can hear, so it is the one that has to be answerable on this
 // installation rather than merely well formed.

@@ -363,8 +363,7 @@ type GetCampaignRow struct {
 }
 
 // Every column of the campaign a reader needs, without owner_instance_id: the
-// owner is the dialer's alone, and the listing stays readable on a schema
-// that predates the owner column (#982).
+// owner is the dialer's alone (#982).
 func (q *Queries) GetCampaign(ctx context.Context, id uuid.UUID) (GetCampaignRow, error) {
 	row := q.db.QueryRow(ctx, getCampaign, id)
 	var i GetCampaignRow

@@ -21,8 +21,7 @@ import (
 )
 
 // runFlowAdd implements `aicc flowadd`: load a flow file, publish it, and
-// optionally point a number at it. It exists because a flow is useless until a
-// number runs it, and the designer UI arrives after the voice leg does.
+// optionally point a number at it.
 func runFlowAdd(args []string) error {
 	fs := flag.NewFlagSet("flowadd", flag.ExitOnError)
 	file := fs.String("file", "", "path to a flow spec (required)")

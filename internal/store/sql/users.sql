@@ -21,8 +21,8 @@ UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1;
 UPDATE users SET last_login_at = now() WHERE id = $1;
 
 -- Everything the accounts screen shows in one read: the account, and the ACD
--- identity and phone it has when it has them. An administrator matches neither
--- join, which is the point — a user is not always an agent.
+-- identity and phone it has when it has them. An account that never had a
+-- call-taking role matches neither join: a user is not always an agent.
 
 -- name: ListAccounts :many
 SELECT u.*, a.id AS agent_id, a.callcenter_name, e.number AS extension_number
@@ -45,8 +45,8 @@ SET username = $2, display_name = $3, role = $4, status = $5, locale = $6,
 WHERE id = $1
 RETURNING *;
 
--- Guards the last way in. Counted inside the same transaction as the change,
--- so two administrators cannot each demote the other by acting at once.
+-- Guards the last way in. The count and the change are separate statements, so
+-- two administrators demoting each other at the same moment are not stopped.
 
 -- name: CountOtherActiveAdmins :one
 SELECT count(*) FROM users

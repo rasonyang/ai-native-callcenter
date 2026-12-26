@@ -88,7 +88,7 @@ type Step struct {
 	// TranscriptDelaySec, on HEAR, delays the completed transcription behind
 	// the steps that follow the utterance: a real transcriber answers late,
 	// and the application records the caller's line stamped when it arrives
-	// (#587). Zero sends the completion with the speech events, as before.
+	// (#587). Zero sends the completion with the speech events.
 	TranscriptDelaySec float64 `json:"transcriptDelaySec,omitempty"`
 }
 

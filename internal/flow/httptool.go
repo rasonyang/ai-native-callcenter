@@ -196,8 +196,7 @@ func (b *Backend) Call(ctx context.Context, log *slog.Logger, tool Tool, args, s
 		}
 		body = bytes.NewReader(encoded)
 	case sendsEmptyObject(method):
-		// What every tool without a body template has always sent, and what
-		// a backend reading a JSON body may depend on.
+		// A backend reading a JSON body may depend on it.
 		body = strings.NewReader("{}")
 	}
 
@@ -279,8 +278,8 @@ func (b *Backend) Call(ctx context.Context, log *slog.Logger, tool Tool, args, s
 }
 
 // sendsEmptyObject reports a method whose request without a body template
-// still carries "{}": POST, PUT and PATCH, as before path templates. GET,
-// DELETE, HEAD and the rest send no body.
+// still carries "{}": POST, PUT and PATCH. GET, DELETE, HEAD and the rest
+// send no body.
 func sendsEmptyObject(method string) bool {
 	switch strings.ToUpper(method) {
 	case http.MethodPost, http.MethodPut, http.MethodPatch:

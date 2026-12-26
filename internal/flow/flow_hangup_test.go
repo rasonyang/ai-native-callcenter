@@ -118,7 +118,7 @@ func TestTheCallersReasonsDoNotDependOnTheField(t *testing.T) {
 }
 
 // Over an ending under way, or in a terminal phase, the reason is not judged,
-// FLOW_INSTRUCTED included: the closing paths answer the hangup as before.
+// FLOW_INSTRUCTED included: the closing paths answer the hangup.
 func TestFlowInstructedIsNotJudgedOnceTheEndingIsUnderwayOrInATerminalPhase(t *testing.T) {
 	t.Parallel()
 	t.Run("an ending under way", func(t *testing.T) {

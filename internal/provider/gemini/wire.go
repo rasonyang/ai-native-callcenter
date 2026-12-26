@@ -32,13 +32,7 @@
 //     ends the call (ErrLineOverToolCall), for the same reason.
 //   - A flow with an opening line and tools is set up WITHOUT its tools and
 //     instructions (a neutral one-line persona instead); both follow in one
-//     contextUpdate when the opening turn is over (Session.releaseContext). A
-//     model offered a tool its instructions tell it to call first never said the
-//     line, and one given the flow's instructions greets in its own words.
-//   - A turn ends at generationComplete, held up to a short bound for the
-//     service's own end of it so that words that trail the audio are in the
-//     final transcript; the turnComplete of a turn that already ended is
-//     swallowed. A frame of words with no audio never opens a turn.
+//     contextUpdate when the opening turn is over (Session.releaseContext).
 package gemini
 
 import (
@@ -302,16 +296,15 @@ func buildTextTurn(text string) ([]byte, error) {
 }
 
 // openingCue is the text turn that makes the model speak first when a flow has
-// no line of its own: the call has connected, greet as instructed. It stands in
-// for the empty turn (clientContent with no turns, complete) this client sent
-// before. The service was measured on a direct route (2026-12-04) to answer
-// that one unreliably: on a 141-byte instruction it sent nothing at all after
-// it, not even an empty frame, in 6 of 8 sessions (1 of 3 with no tools
-// either), and with a flow's own instruction and tools it sometimes opened
-// with a tool call instead of a greeting. The same configurations with this
-// cue were answered in 42 of 42 sessions (about 0.4 to 1.3 s to the first
-// frame). The cue is words in the
-// conversation, not a request for any particular sentence.
+// no line of its own: the call has connected, greet as instructed. An empty
+// turn (clientContent with no turns, complete) does not do it reliably,
+// measured on a direct route (2026-12-04): on a 141-byte instruction the
+// service sent nothing at all after it, not even an empty frame, in 6 of 8
+// sessions (1 of 3 with no tools either), and with a flow's own instruction
+// and tools it sometimes opened with a tool call instead of a greeting. The
+// same configurations with this cue were answered in 42 of 42 sessions (about
+// 0.4 to 1.3 s to the first frame). The cue is words in the conversation, not
+// a request for any particular sentence.
 func openingCue(language string) string {
 	if strings.HasPrefix(strings.ToLower(language), "zh") {
 		return "（电话已接通，请按照你的指示开始问候来电者。）"
@@ -418,8 +411,8 @@ func buildToolsUpdate(tools []provider.ToolSpec) ([]byte, error) {
 	}})
 }
 
-// buildContextUpdate replaces the instructions and the tool list in one frame,
-// which is how a phase change goes up. An empty list removes every tool.
+// buildContextUpdate replaces the instructions and the tool list in one frame.
+// An empty list removes every tool.
 func buildContextUpdate(instructions string, tools []provider.ToolSpec) ([]byte, error) {
 	declarations := buildTools(tools)
 	if declarations == nil {

@@ -542,7 +542,7 @@ func TestACallerWhoTalksOverTheGoodbyeGetsTheirAnswerPlayed(t *testing.T) {
 
 // A first interruption that is not in the final sentence leaves the line owed:
 // a hangup from the speaking answer changes nothing, and the turn after it is
-// played as before.
+// played.
 func TestAHangupAfterAnEarlyFirstInterruptionMutesNothing(t *testing.T) {
 	r := startCutRig(t, time.Minute)
 	r.lineTurn(t, lineFrames, lineFrames, cutLine)

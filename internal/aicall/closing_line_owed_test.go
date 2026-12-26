@@ -162,7 +162,7 @@ func TestAModelThatNeverSpeaksTheOwedLineEndsAtTheCapWithAWarning(t *testing.T) 
 	}
 }
 
-// The paraphrase case is unchanged: the next turn has audio, with other words,
+// The paraphrase case: the next turn has audio, with other words,
 // and ends the call.
 func TestAParaphrasedLineStillEndsTheCall(t *testing.T) {
 	h, _ := startOwedLinePath(t, provider.QwenProfile(), "en", 0)

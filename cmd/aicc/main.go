@@ -77,9 +77,8 @@ func run() error {
 
 	// Which provider answers is resolved here rather than beside the AI leg it
 	// belongs to, because it decides what a flow must carry before this
-	// deployment will publish one — and the seed below publishes six. An
-	// unknown name is a startup failure either way, not a surprise on the
-	// first call.
+	// deployment will publish one, the seed's below included. An unknown name
+	// is a startup failure either way, not a surprise on the first call.
 	profile, err := voiceProfile(cfg)
 	if err != nil {
 		return fmt.Errorf("AICC_PROVIDER: %w", err)
@@ -162,8 +161,7 @@ func run() error {
 	// A callback learns how its last attempt went when that call's CDR lands;
 	// every screen that can act on one is told the same moment.
 	st.OnCallbackSettled = settledCallback(ctx, hub)
-	// A campaign contact's retry stays inside the outer calling hours. The
-	// dialer (a later slice) sets st.OnAttemptFinished to wake itself.
+	// A campaign contact's retry stays inside the outer calling hours.
 	st.OutboundHours = cfg.OutboundHours
 	st.CampaignFrequencyWindow = cfg.CampaignFrequencyWindow
 	// A text model judges the lead of a campaign call the bot handled alone
@@ -248,8 +246,7 @@ func run() error {
 	// Live transcription of the human phase. The tap goes on the agent's own
 	// leg at the bridge, so it exists for exactly as long as the human part of
 	// the conversation does.
-	// tap stays nil when transcription is disabled, which is the one
-	// conditional connection the composition has.
+	// tap stays nil when transcription is disabled.
 	var tap telephony.Tapper
 	if cfg.IsTranscriptionEnabled {
 		profile, err := transcribe.ProfileFor(cfg.TranscribeProviderName(), transcribe.Override{
@@ -287,8 +284,7 @@ func run() error {
 			_ = ingest.Stop(shutdownCtx)
 		}()
 
-		// The rate is the recogniser's, and the switch resamples to it. That
-		// is why no resampler exists in this process.
+		// The rate is the recogniser's, and the switch resamples to it.
 		tap = streamin.NewTap(ingest, adapter,
 			streamin.NormalizePublicURL(cfg.StreamPublicURL),
 			profile.SampleRate, 60*time.Second, slog.Default())
@@ -343,8 +339,7 @@ func run() error {
 	}
 
 	// Post-call transcription: nil unless enabled, and every use of it is
-	// nil-safe or guarded, so a deployment that never turns it on runs
-	// exactly the code it ran before.
+	// nil-safe or guarded.
 	postCall, err := newPostCall(cfg, st.Ledger(), recordings)
 	if err != nil {
 		return err
@@ -482,8 +477,6 @@ func run() error {
 	switchUUID := newSwitchUUIDCheck(adapter.UUIDVersion, slog.Default())
 	botRTPRange := newBotRTPRangeCheck(adapter.SwitchRTPRange, cfg.BotRTPPortLow, cfg.BotRTPPortHigh, cfg.IsBotEnabled, slog.Default())
 
-	// Every connection between the parts, in one place that a test can drive
-	// with fakes. Nothing above this line joins two services together.
 	composition{
 		Registry:    registry,
 		Coordinator: coordinator,
@@ -682,8 +675,7 @@ func run() error {
 		slog.Default()).Run(ctx)
 
 	// Recording retention. Off unless AICC_RECORDING_RETENTION_DAYS says
-	// otherwise, so upgrading into this feature deletes nothing until somebody
-	// chooses a number.
+	// otherwise.
 	if recordings != nil {
 		// Recordings whose booking failed at hangup are retried from the spool.
 		go cdrAssembler.RunSpoolSweep(ctx)

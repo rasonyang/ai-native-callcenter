@@ -263,7 +263,7 @@ func (w *floor) historyOf(v viewer, window string) {
 	}
 	list("", v.calls)
 	// A filter narrows within what the viewer sees. The queue filter reads the
-	// call's first queue, as it always has.
+	// call's first queue.
 	list("&agentId="+w.person("A3").agentID.String(), both(callQ2, callCrossed, callInternal, callHandedOn))
 	list("&queueId="+w.q2.String(), both(callQ2, callBotToQ2, callQ2ByA4))
 

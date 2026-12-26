@@ -135,8 +135,8 @@ type RosterEntry struct {
 	IsDeviceInService bool `json:"-"`
 
 	// Configuration. Extension is the phone the agent is signed in at right
-	// now; DefaultExtension is the one bound to them, which survives sign-out
-	// and is what administration edits.
+	// now; DefaultExtensionNumber is the one bound to them, which survives
+	// sign-out and is what administration edits.
 	CallcenterName         string     `json:"callcenterName"`
 	IsAutoAnswer           bool       `json:"isAutoAnswer"`
 	DefaultExtensionID     *uuid.UUID `json:"defaultExtensionId,omitempty"`
@@ -175,8 +175,6 @@ var (
 	ErrOnCall = errors.New("the agent is on a call")
 )
 
-// Service owns agent presence.
-//
 // Staffing reconciles an agent's queue membership on the switch.
 //
 // Declared here rather than imported because the two packages are siblings:
@@ -190,9 +188,9 @@ type Staffing interface {
 // instances may serve one agent, and each answers from there. It is written
 // inside the request that changes it: acknowledging a state change we could
 // not record would tell an agent they are ready when nothing would route to
-// them. The switch mirror is best
-// effort by comparison - it is rebuilt on reconnect - so a switch that is down
-// degrades an agent to unroutable rather than failing their sign-in.
+// them. The switch mirror is best effort by comparison - it is rebuilt on
+// reconnect - so a switch that is down degrades an agent to unroutable rather
+// than failing their sign-in.
 type Service struct {
 	// InstanceID is AICC_INSTANCE_ID, under which the calls this instance
 	// carries are stored for the others. Empty stores none: there is no other.
@@ -238,7 +236,7 @@ type Service struct {
 
 	// staffing is optional: without it presence still mirrors, and an agent
 	// staffed while signed out simply stays unroutable until the next
-	// reconnect — which is the behaviour this field exists to remove.
+	// reconnect.
 	staffing Staffing
 	// wrapUps is where the record of after-call work is opened.
 	wrapUps WrapUpLedger
@@ -267,8 +265,7 @@ type WrapUpDrafter interface {
 	DraftWrapUp(callID, agentID, partyID uuid.UUID)
 }
 
-// AttachDrafter points the opening of a wrap-up at the draft job. Without one,
-// after-call work is exactly what it always was.
+// AttachDrafter points the opening of a wrap-up at the draft job.
 func (s *Service) AttachDrafter(d WrapUpDrafter) { s.drafter = d }
 
 // AttachWrapUps points the beginning of after-call work at the ledger, so a
@@ -477,8 +474,7 @@ func (s *Service) chooseReady(ctx context.Context, agentID uuid.UUID, apply func
 }
 
 // clearHoldOff is the switch call behind Ready. It runs after the Available
-// mirror, because that status write is what makes the agent dispatchable, and
-// outside the presence lock like every other switch call.
+// mirror, because that status write is what makes the agent dispatchable.
 func (s *Service) clearHoldOff(agentID uuid.UUID) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
@@ -498,12 +494,6 @@ func (s *Service) NotReady(ctx context.Context, agentID uuid.UUID, reason Reason
 }
 
 // StartWrapUp begins after-call work for a call the agent just finished.
-//
-// It ends when the agent files it and at no other time. Nothing here schedules
-// a release: the switch mirror takes them out of routing for as long as they
-// are in it, which is what "do not deliver new calls during after-call work"
-// means, and a timer that let go early would deliver one to somebody still
-// writing up the last.
 func (s *Service) StartWrapUp(ctx context.Context, agentID, callID uuid.UUID) (Presence, error) {
 	return s.startWrapUp(ctx, agentID, callID, uuid.Nil)
 }
@@ -565,9 +555,9 @@ func (s *Service) WrapUpCall(ctx context.Context, agentID uuid.UUID) (uuid.UUID,
 }
 
 // EndWrapUp returns an agent to READY if they are still in after-call work.
-// An agent whose window already expired, or who chose something else in the
-// meantime, is left exactly where they are: the filing they just made is what
-// mattered, and their presence is not to be second-guessed by it.
+// An agent who chose something else in the meantime is left exactly where they
+// are: the filing they just made is what mattered, and their presence is not to
+// be second-guessed by it.
 //
 // An agent whose phone went away while they were writing up the call ends the
 // wrap-up in NOT_READY(DEVICE_LOST) instead of being refused. The gate on
@@ -618,7 +608,7 @@ func (s *Service) BenchForNoAnswer(ctx context.Context, agentID uuid.UUID) {
 //
 // Reachable: ringing out is something only a working phone can do. A READY
 // agent whose phone has gone unreachable is mirrored to the switch as On Break
-// on purpose (C28) — losing a phone says nothing about their intent — and
+// on purpose — losing a phone says nothing about their intent — and
 // reading that back as "they ignored a call" would take their READY away for
 // a reason that was never theirs.
 func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence, error) {
@@ -630,9 +620,7 @@ func (s *Service) RingNoAnswer(ctx context.Context, agentID uuid.UUID) (Presence
 	})
 	if errors.Is(err, errPresenceUnchanged) {
 		// Said out loud, because declining silently is indistinguishable from
-		// never having been called: the first live run of this produced
-		// fifteen notifications, no transition and no error, and the log had
-		// nothing to say which of the three reasons it was.
+		// never having been called.
 		slog.InfoContext(ctx, "not benching an agent the switch stopped offering to",
 			"agentId", agentID, "state", p.CurrentState(),
 			"isRegistered", p.IsRegistered,
@@ -805,15 +793,8 @@ func (d DeviceSignal) eventType() events.Type {
 //
 // For the pass that runs before presence is mirrored on connect. A phone not
 // yet heard of, or that registered while the link was down, reads as
-// unreachable, so an agent who is perfectly fine computes as On Break — and
-// mirroring that is not merely wrong for a moment. Measured on 2026-08-23: the
-// queue had already begun offering a caller to that agent, the mirror set them
-// On Break mid-delivery, the offer died, and although the application put it
-// right sixty milliseconds later the queue then waited out its no-answer delay
-// before trying again. The caller paid eighty seconds for it.
-//
-// So the phones are learned first and quietly, and the mirror that follows
-// carries the truth the first time.
+// unreachable, so an agent who is perfectly fine computes as On Break, and
+// mirroring that makes the queue drop an offer already on its way to them.
 func (s *Service) NoteDevice(ctx context.Context, extensionNumber string, isRegistered, isInService bool) error {
 	return s.store.SaveDevice(ctx, extensionNumber, Device{IsRegistered: isRegistered, IsInService: isInService})
 }
@@ -898,14 +879,9 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 	// online who never answers.
 	s.mirrorStatus(profile, p)
 
-	// The event is the signal. It used to be derived from the resulting pair
-	// of booleans instead, which cannot tell the axes apart: a phone that
-	// registered and a phone that came back from being unreachable both
-	// compute to (true, true), so both were announced as DEVICE_IN_SERVICE and
-	// DEVICE_REGISTERED had no producer at all. Worse in the other direction —
-	// a registered phone that stopped answering computes to (true, false) and
-	// was announced as DEVICE_UNREGISTERED, a claim about the other axis that
-	// was simply untrue. The caller knows which signal arrived; it says so.
+	// The event is the signal, not the resulting pair of booleans, which
+	// cannot tell the axes apart: a phone that registered and a phone that
+	// came back from being unreachable both compute to (true, true).
 	//
 	// The payload carries the signal's own state, so a DEVICE_REGISTERED can
 	// never say the phone is not registered, whatever arrives next.
@@ -987,12 +963,8 @@ func (s *Service) boundAgent(ctx context.Context, extensionNumber string) (Profi
 // releaseForLostDevice takes a READY agent out of routing because the switch
 // no longer holds a registration for their phone.
 //
-// READY used to survive a lost registration on the grounds that losing a phone
-// says nothing about the agent's intent, and the switch mirror alone kept the
-// queue from delivering to it. That left an agent reading READY on their own
-// screen with nothing able to reach them, and no word anywhere saying why. The
-// intent argument still stands — which is exactly why the reason is
-// DEVICE_LOST and not one of the agent's own: the platform is saying what
+// Losing a phone says nothing about the agent's intent, which is why the reason
+// is DEVICE_LOST and not one of the agent's own: the platform is saying what
 // happened, not putting words in their mouth.
 //
 // An agent who is already NOT_READY has nothing to change, and says nothing.
@@ -1388,10 +1360,10 @@ func (s *Service) SyncSwitch(ctx context.Context) {
 // does not. It clears deletions made while the switch was down or whose
 // command failed, and leftovers from before deletes reached the switch. A read
 // that fails removes nothing, and names are compared exactly because the
-// switch itself keeps names case-sensitively (Step 0 probe on 2026-12-15).
+// switch itself keeps names case-sensitively (probed on 2026-12-15).
 //
 // The switch is assumed to serve one database: every name it holds that this
-// database does not is treated as stale, as the issue specifies.
+// database does not is treated as stale.
 func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
@@ -1447,11 +1419,9 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 // mirrored with is already the one their reconciled presence yields, rather
 // than On Break now and a corrected event a moment later. And it is the only
 // half of the reconnect that depends on having actually read the switch's
-// registrations: a read that *failed* has told us nothing, and releasing every
-// READY agent on the strength of it would sign off a room full of working
-// agents because one ESL command errored. SyncSwitch stays the mirror pass,
-// which is safe to run either way; this is the part a caller skips when it
-// could not ask.
+// registrations: a read that *failed* has told us nothing. SyncSwitch stays the
+// mirror pass, which is safe to run either way; this is the part a caller skips
+// when it could not ask.
 func (s *Service) ReleaseAgentsWithoutPhones(ctx context.Context) {
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
@@ -1517,8 +1487,8 @@ func (s *Service) changeStored(ctx context.Context, agentID uuid.UUID, signInAt 
 // answered, and every one of them ships disabled. Left that way, a queue
 // delivers to an unattended handset forever: each caller rings out to the
 // originate timeout, is offered to the same phone again, and the queue drains
-// through somebody who went home. maxNoAnswer is what ends that — the switch
-// counts, and tells us, and we decide what it means for the agent.
+// through somebody who went home. maxNoAnswerBeforeBenched is what ends that —
+// the switch counts, and tells us, and we decide what it means for the agent.
 //
 // The delays are the pause before offering again to a phone that said no. At
 // zero there is no pause at all: a phone left with a dangling invitation
@@ -1541,8 +1511,7 @@ const (
 //
 // One agent may staff several queues, so these are the agent's own settings
 // rather than any queue's — which is also mod_callcenter's own shape. A
-// per-queue RONA delay has no answer when an agent's two queues disagree,
-// which is why the column that tried to be one was removed (00025).
+// per-queue RONA delay has no answer when an agent's two queues disagree.
 func (s *Service) mirrorRouting(name string) {
 	guards := []struct {
 		what string
@@ -1594,11 +1563,6 @@ func (s *Service) mirrorRegistration(profile Profile, p Presence) {
 	// not know, so this is the first moment one can succeed. An agent staffed
 	// while signed out has no tier until here, and without a tier they are
 	// Available, in a queue, and offered nothing.
-	//
-	// The caller's lock is already released at every site that reaches this,
-	// which matters because reconciliation reads the database and the switch:
-	// holding presence while doing either would serialise every sign-in behind
-	// them.
 	if s.staffing != nil {
 		s.staffing.ReconcileAgentTiers(context.Background(), profile.AgentID)
 	}
@@ -1608,11 +1572,7 @@ func (s *Service) mirrorStatus(profile Profile, p Presence) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
-	// What we are about to tell the switch and what it was derived from. The
-	// mirror has been the suspect in two open questions — an agent stuck On
-	// Break for sixty-three seconds after a restart (C39), and a benching
-	// notification nobody could attribute — and neither could be settled
-	// because the mirror never said what it believed.
+	// What we are about to tell the switch and what it was derived from.
 	slog.Debug("mirroring presence to the switch",
 		"agent", profile.CallcenterName, "status", p.CallcenterStatus(),
 		"state", p.CurrentState(), "isRegistered", p.IsRegistered,
@@ -1717,10 +1677,8 @@ func (s *Service) lookUp(ctx context.Context, what, key string,
 //
 // The reverse of AgentByCallcenterName, and needed for the same reason from
 // the other side: a command aimed at mod_callcenter has to name the agent the
-// way mod_callcenter knows them. Empty rather than an error, because every
-// caller so far is decorating a command that must go out either way — a
-// click-to-dial does not fail because the switch could not be told whose call
-// it is.
+// way mod_callcenter knows them. Empty rather than an error: a click-to-dial
+// does not fail because the switch could not be told whose call it is.
 func (s *Service) CallcenterNameFor(ctx context.Context, agentID uuid.UUID) string {
 	profile, err := s.store.AgentProfile(ctx, agentID)
 	if err != nil {
@@ -1730,10 +1688,7 @@ func (s *Service) CallcenterNameFor(ctx context.Context, agentID uuid.UUID) stri
 }
 
 // BoundExtensionFor is the phone configuration binds to an agent identity,
-// which is where somebody who is not signed in can still be reached. A
-// supervisor is the case that needs it: they supervise without staffing a
-// queue, so presence has no phone for them, and their own desk is the only
-// phone they should be listening from.
+// which is where somebody who is not signed in can still be reached.
 //
 // Empty when the account has no agent identity or no phone bound to it. An
 // error means the database could not be asked, never that there is no phone.

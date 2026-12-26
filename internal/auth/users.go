@@ -93,7 +93,6 @@ func (s *Service) SetPassword(ctx context.Context, userID uuid.UUID, password st
 	return nil
 }
 
-// ListUsers returns all accounts.
 func (s *Service) ListUsers(ctx context.Context) ([]Identity, error) {
 	rows, err := s.q.ListUsers(ctx)
 	if err != nil {

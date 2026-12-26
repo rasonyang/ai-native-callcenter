@@ -19,10 +19,7 @@
 # There is no staging step. The build context is freeswitch/ as it is in the
 # working tree, and everything else the image needs — the FreeSWITCH sources,
 # mod_audio_stream, the sound files — is fetched inside the build at a pin the
-# Dockerfile names. Nothing is read from the machine running this script, which
-# is the whole difference from the recipe this replaces: that one rsynced the
-# build host's /usr/local/freeswitch/{conf,scripts,sounds} into a temporary
-# context and shipped one office's credentials and addresses to Docker Hub.
+# Dockerfile names. Nothing is read from the machine running this script.
 #
 #   VERSION     release tag for the image, required (e.g. v0.1.0, the value
 #               `make image VERSION=...` uses for the application)
@@ -92,8 +89,3 @@ docker buildx build --platform "$PLATFORM" \
   "$HERE"
 
 echo "== built $IMAGE:$VERSION (FreeSWITCH $FS_REF) for $PLATFORM (${OUTPUT[*]}) at $GIT_REVISION"
-
-# The Docker Hub overview is DOCKERHUB.md. Publishing it is a separate step
-# that needs a Hub credential, and the script that does it is the owner's:
-# /usr/local/src/freeswitch/docker/aicc/hub-overview.sh, outside this
-# repository, reading ~/.docker/config.json. Nothing here automates it.

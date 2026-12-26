@@ -238,8 +238,8 @@ func TestAMatchingSwitchIsNotTouched(t *testing.T) {
 
 // Reconnect converges every agent either side knows about, not only the ones
 // this system staffs. An agent the switch still holds a tier for and this
-// system does not is the case the add-only version could not reach at all —
-// and it is the one that leaves the switch offering calls on behalf of nobody.
+// system does not is the one that leaves the switch offering calls on behalf of
+// nobody.
 func TestReconnectRemovesATierForAnAgentThisSystemDoesNotStaff(t *testing.T) {
 	t.Parallel()
 	queueID, staffed := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -343,17 +343,9 @@ func (h honestSwitch) DeleteCallcenterTier(queue, agent string) error {
 	return nil
 }
 
-// The half of C1 the queue-name fix did not reach. Live probe, verbatim:
-//
-//	callcenter_config tier del does-not-exist agent-wei  → +OK
-//	callcenter_config tier del support-en agent-nobody   → +OK
-//
-// The switch says +OK for a tier that was never there, and converge counted a
-// nil error as a removal. So `removed=` reported work that had not happened —
-// it said 1 for a tier that had not existed since this machine changed
-// address. VC-S3-02 cannot see this: it asserts that both sides agree
-// afterwards, and a false report of how they came to agree does not disturb
-// that. Only counting the switch's own before and after catches it.
+// C1: the switch says +OK for a tier that was never there, so a nil error is
+// not a removal. Asserting that both sides agree afterwards cannot see this;
+// only counting the switch's own before and after catches it.
 func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 	t.Parallel()
 	t.Run("a removal the switch only said +OK to is not counted", func(t *testing.T) {

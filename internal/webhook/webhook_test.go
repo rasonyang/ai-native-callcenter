@@ -29,14 +29,7 @@ import (
 
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// newWorker is New with a connection pool of its own. The worker's client
-// otherwise uses http.DefaultTransport, which every parallel test in the
-// package shares, and httptest.Server.Close calls
-// http.DefaultTransport.CloseIdleConnections: one test closing its server
-// breaks a connection another test is about to post on ("transport
-// connection broken: http: CloseIdleConnections called"), and a POST on a
-// reused connection is not retried. A pool of its own keeps a test's outcome
-// a function of its own server only.
+// newWorker is New with a connection pool that is closed when the test ends.
 func newWorker(t *testing.T, st Store, m Metrics) *Worker {
 	t.Helper()
 	return newWorkerLogging(t, st, m, discard())
@@ -332,10 +325,7 @@ func TestEveryTwoHundredIsSuccess(t *testing.T) {
 	t.Parallel()
 	// No socket at all: the worker's client gets a transport that answers
 	// with the status under test. Classifying a status is not about
-	// networking, and a real server per code on the shared default transport
-	// failed in CI when a parallel test's server Close broke the connection
-	// mid-request (see newWorker), which read as "HTTP 201 was treated as a
-	// failure". The wire path is covered by the tests above.
+	// networking. The wire path is covered by the tests above.
 	for _, code := range []int{200, 201, 202, 204} {
 		d := pending(1)
 		st := newFakeStore("http://receiver.invalid/hook", "t", d)

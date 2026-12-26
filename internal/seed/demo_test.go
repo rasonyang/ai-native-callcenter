@@ -19,9 +19,9 @@ import (
 )
 
 // The demo dataset is only worth having if somebody can sign in to it and take
-// a call. Twice it could not: the agents were never bound to a phone, and the
-// queues were never staffed — both invisible to a reading of the seeder, both
-// obvious the moment it runs against a server. So it runs against one here.
+// a call. An agent bound to no phone and a queue nobody staffs are both
+// invisible to a reading of the seeder, both obvious the moment it runs against
+// a server. So it runs against one here.
 //
 // Set AICC_TEST_DATABASE_URL (see internal/testdb) and these run; without it
 // they skip, loudly.
@@ -60,7 +60,7 @@ func seedDemoWith(t *testing.T, st *store.Store, password string) {
 }
 
 // Every seeded account signs in with the documented password and the role its
-// name promises. A demo whose администратор is an agent demos the wrong thing.
+// name promises. A demo whose administrator is an agent demos the wrong thing.
 func TestEverySeededAccountSignsIn(t *testing.T) {
 	st := seededStore(t)
 	seedDemo(t, st)
@@ -84,10 +84,8 @@ func TestEverySeededAccountSignsIn(t *testing.T) {
 	}
 }
 
-// The two facts that made a seeded agent unable to answer anything: a phone
-// nobody bound them to, and a queue nobody staffed them on. Both are what an
-// agent needs before a call can be delivered, and neither is visible from
-// reading the seeder.
+// A phone bound to them and a queue they are staffed on: both are what an
+// agent needs before a call can be delivered.
 func TestASeededAgentCanBeReachedByACall(t *testing.T) {
 	st := seededStore(t)
 	seedDemo(t, st)
@@ -333,7 +331,7 @@ func TestSeedingTwiceChangesNothing(t *testing.T) {
 // An account that already exists keeps its password and its role. The seed runs
 // on every boot, so an operator who changed a password, or promoted somebody,
 // would otherwise have it undone by the next restart (owner decision D,
-// 2026-09-28, which reversed the reset-on-every-seed rule).
+// 2026-09-28).
 func TestSeedingLeavesAnExistingPasswordAndRoleAlone(t *testing.T) {
 	st := seededStore(t)
 	seedDemo(t, st)
@@ -455,10 +453,7 @@ func countRows(t *testing.T, st *store.Store) map[string]int {
 	return out
 }
 
-// Every bundled flow is published and reachable on both of its numbers. The
-// seeder used to publish one flow of six: the other five shipped in the binary
-// and answered nothing, which a reading of either the directory or the table
-// cannot show — only the rows can.
+// Every bundled flow is published and reachable on its numbers.
 func TestEveryShippedFlowAnswersOnItsNumbers(t *testing.T) {
 	st := seededStore(t)
 	seedDemo(t, st)
@@ -501,8 +496,7 @@ func TestEveryShippedFlowAnswersOnItsNumbers(t *testing.T) {
 					t.Errorf("%s is not a seeded number: %v", n.number, err)
 					continue
 				}
-				// Every demo number answers calls; the main line also places
-				// them. A number seeded without its flags is a number the
+				// A number seeded without its flags is a number the
 				// dids CHECKs would have taken a different shape for.
 				if inbound != n.allowInbound() {
 					t.Errorf("%s is seeded allow_inbound=%v, want %v", n.number, inbound, n.allowInbound())

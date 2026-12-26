@@ -106,7 +106,7 @@ export function AppShell({
 }
 
 /**
- * Role / Section, derived from the nav config. Clickable segments are
+ * Group / Section / Detail, derived from the nav config. Clickable segments are
  * secondary and turn accent on hover; the current one is primary and inert.
  */
 function Breadcrumb({ pathname, role }: { pathname: string; role: Role }) {

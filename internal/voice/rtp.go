@@ -33,7 +33,7 @@ const (
 
 const dtmfDigits = "0123456789*#ABCD"
 
-// packRTPHeader and unpackRTPPacket use pion for the wire format. Padding,
+// packRTPHeader and handlePacket use pion for the wire format. Padding,
 // CSRC lists and header extensions all shift where the payload starts, and a
 // hand-rolled parser that ignores them feeds those bytes to the decoder as
 // audio.

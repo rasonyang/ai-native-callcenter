@@ -25,7 +25,6 @@ func TestLawIdentity(t *testing.T) {
 		if got := tt.law.PayloadType(); got != tt.payload {
 			t.Errorf("%s PayloadType() = %d, want %d", tt.name, got, tt.payload)
 		}
-		// Silence is not zero in either law: a run of 0x00 is audible noise.
 		if got := tt.law.Silence(); got != tt.silence {
 			t.Errorf("%s Silence() = %#x, want %#x", tt.name, got, tt.silence)
 		}
@@ -236,8 +235,6 @@ func TestSilenceFrameIsPrebuilt(t *testing.T) {
 				t.Fatalf("%s silence frame contains %#x", law, b)
 			}
 		}
-		// The same backing array is handed out every time: an idle call must
-		// not rebuild this fifty times a second.
 		if &SilenceFrame(law)[0] != &frame[0] {
 			t.Errorf("%s silence frame was rebuilt rather than shared", law)
 		}

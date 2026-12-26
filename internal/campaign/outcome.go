@@ -233,31 +233,18 @@ func Classify(e CallEnd) Outcome {
 		}
 		return e.answered()
 	}
-	// A carrier that ends an unanswered call itself sends 408, which the
-	// switch reports as RECOVERY_ON_TIMER_EXPIRE. After ringing it is the
-	// customer not answering. Ring progress alone does not say so: our own
-	// recovery's reap uses the same cause, leaves no 408, and can hit a leg
-	// that is ringing. A 408 with no ring progress stays a system failure.
+	// Ring progress without the 408 is not enough: our own recovery's reap uses
+	// the same cause, leaves no 408, and can hit a leg that is ringing.
 	if e.HangupCause == CauseRecovery && e.SIPStatus == SIPStatusRequestTimeout &&
 		e.HasRingProgress && !e.IsPlacementFailure {
 		return OutcomeNoAnswer
 	}
-	// A far end that ends a ringing INVITE with a 487 of its own (no CANCEL
-	// is sent by either side) is reported as ORIGINATOR_CANCEL. When the far
-	// end's ring timer is shorter than ours, our own timeout (NO_ANSWER, no
-	// status) never fires. After ringing it is the customer not answering,
-	// exactly as the 408 above. Without ring progress nothing shows the phone
-	// was reached.
+	// A far end whose ring timer is shorter than ours ends the call this way,
+	// and our own timeout (NO_ANSWER, no status) never fires.
 	if e.HangupCause == CauseOriginatorCancel && e.SIPStatus == SIPStatusRequestTerminated &&
 		e.HasRingProgress && !e.IsPlacementFailure {
 		return OutcomeNoAnswer
 	}
-	// The switch reports a carrier's own refusal (402 for a line out of
-	// credit, 401/407 for its authentication, 403, 608) with the same cause as
-	// a callee's 603 Decline. Only the 603 is a person saying no; every other
-	// status is the line, which is why a run of them is a trunk outage. Ring
-	// progress does not tell them apart and is not read. No status keeps the
-	// table's REJECTED: nothing says the line refused.
 	if e.HangupCause == CauseCallRejected && e.SIPStatus != 0 && e.SIPStatus != SIPStatusDecline &&
 		!e.IsPlacementFailure {
 		obs.RecordCampaignLineRejected(e.SIPStatus)

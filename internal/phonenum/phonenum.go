@@ -4,7 +4,7 @@
 //
 // Every number the dialer, the do-not-call list and the contact importer
 // compare is canonical E.164: a "+" and 8 to 15 digits, the first not zero
-// (design draft for campaigns, section 9.1). Anything typed by a person goes
+// (docs/design/10-campaigns.md section 9.1). Anything typed by a person goes
 // through Canonical first, so "+8613800138000" and "138 0013 8000" are one
 // number once the default country code is 86.
 //

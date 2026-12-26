@@ -236,9 +236,8 @@ type ExpiredRecordingsParams struct {
 
 // Recordings past their retention period, oldest first.
 //
-// Age is measured from when the recording was made, not from the call's start:
-// they are the same instant in every real case, and created_at is the column
-// this table actually has an answer for.
+// Age is measured from created_at, when the stored recording was booked, not
+// from the call's start.
 //
 // Already-swept rows are excluded, so a sweep that fails halfway resumes
 // rather than reconsidering what it has already deleted.
@@ -648,18 +647,8 @@ type InsertCDRRow struct {
 // One row per call, written by whichever path saw the call end — and, where
 // both did, by the one that saw more of it.
 //
-// The two paths do not normally overlap: a transferred call belongs to the
-// human path and a contained one to the bot's, and each declines to write the
-// other's. They overlapped in exactly one situation, and it took a live
-// restart to find: the bot's leg dies with the process, no transfer was ever
-// marked, so the bot writes the call off as ended — and then the caller lives
-// on, reaches a queue, and talks to somebody for four minutes that DO NOTHING
-// silently discarded. The row said a bot call ended at the restart, with no
-// agent, no queue and no talk time, on the record the carrier is billed from.
-//
-// A later ending means more of the call is known, so that row wins. The rule
-// is monotone, which is what keeps this safe as an upsert: a row can only ever
-// be replaced by one that reaches further, never flip back.
+// Of two rows that say as much of the call, the later ending means more of it
+// is known, so that row wins.
 //
 // The ending alone does not decide between the bot's row and the final one: the
 // bot stamps its row with the moment it writes it, which can be just after the
@@ -901,7 +890,7 @@ type InsertTranscriptLineParams struct {
 
 // InsertTranscriptLine writes one line as it is spoken. The conflict target is
 // the partial idempotency index, so a redelivered final is dropped rather than
-// duplicated; DO NOTHING is correct because a final is never revised (D3).
+// duplicated; DO NOTHING is correct because a final is never revised.
 func (q *Queries) InsertTranscriptLine(ctx context.Context, arg InsertTranscriptLineParams) error {
 	_, err := q.db.Exec(ctx, insertTranscriptLine,
 		arg.CallID,
@@ -1833,9 +1822,9 @@ type ReportAgentTodayRow struct {
 
 // ReportAgentToday is one agent's own day.
 //
-// Two sources, because no single one knows it all: the ledger says what the
-// agent handled and for how long they talked, and the presence history says
-// how long they were signed in and how much of it went on after-call work.
+// The ledger says what the agent handled and for how long they talked, and the
+// presence history says how long they were signed in and how much of it went on
+// after-call work.
 // Intervals are clipped to the window, and an interval still open — the shift
 // they are in, the wrap-up they are typing — counts up to its end.
 func (q *Queries) ReportAgentToday(ctx context.Context, arg ReportAgentTodayParams) (ReportAgentTodayRow, error) {

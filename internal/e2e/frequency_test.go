@@ -45,8 +45,7 @@ func TestFrequencyScenarioCoversTheCases(t *testing.T) {
 }
 
 // The N3 step (#593): C's first WAITING_FREQUENCY read must name D's touch
-// plus the window, never C's own retry time, which is what the dialer
-// reported before the fix.
+// plus the window, never C's own retry time.
 func TestAssessFrequencyGap(t *testing.T) {
 	window := 24 * time.Hour
 	ownEnd := time.Date(2026, 12, 8, 10, 0, 5, 0, time.UTC)

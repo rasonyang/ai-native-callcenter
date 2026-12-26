@@ -418,7 +418,7 @@ func getPresence(t *testing.T, s *Server, ac AuthContext) meAnswer {
 }
 
 // A signed-out agent's extension is the bound one, so the presence answers
-// for that phone rather than for whatever the presence last copied.
+// for that phone.
 func TestAgentPresenceReportsThePhoneWhileSignedOut(t *testing.T) {
 	t.Parallel()
 	ac := agentWithSession(time.Now().Add(time.Hour))
@@ -437,8 +437,6 @@ func TestAgentPresenceReportsThePhoneWhileSignedOut(t *testing.T) {
 	}
 }
 
-// After a logout the presence stops being updated, so its own copy of the
-// registration goes stale; the answer must follow the switch instead.
 func TestAgentPresenceDoesNotKeepAStaleRegistrationAfterLogout(t *testing.T) {
 	t.Parallel()
 	ac := agentWithSession(time.Now().Add(time.Hour))
@@ -458,7 +456,7 @@ func TestAgentPresenceDoesNotKeepAStaleRegistrationAfterLogout(t *testing.T) {
 	if err := loggedOut.Logout(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	loggedOut.IsRegistered = true // the stale copy a logged-out presence keeps
+	loggedOut.IsRegistered = true
 	book.presence = loggedOut
 	book.registered["1001"] = false // the switch drops the registration afterwards
 

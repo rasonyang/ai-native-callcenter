@@ -60,9 +60,6 @@ func newS3Storage(cfg Config) (*s3Storage, error) {
 		return nil, fmt.Errorf("recording: s3 client: %w", err)
 	}
 	s := &s3Storage{client: client, bucket: cfg.S3Bucket, endpoint: cfg.S3Endpoint}
-	// No spool means the switch uploads directly — mod_http_cache PUTs the
-	// finished file into the store itself — and ingestion only confirms the
-	// object exists.
 	if cfg.Dir != "" {
 		s.spool = newFSStorage(cfg.Dir)
 	}

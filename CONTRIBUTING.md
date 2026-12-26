@@ -63,8 +63,7 @@ The release step is part of the `release: prepare vX.Y.Z` commit: run
 previous release in `CHANGELOG.md` (the date defaults to today, UTC; pass one
 as a second argument to change it) and deletes the fragments. It refuses when
 there are no fragments, when the section already exists, or when the check
-fails. `scripts/release-notes.sh` reads the section from `CHANGELOG.md` as
-before.
+fails. `scripts/release-notes.sh` reads the section from `CHANGELOG.md`.
 
 ## Releases
 

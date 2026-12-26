@@ -104,9 +104,8 @@ func TestCanTransfer(t *testing.T) {
 	}
 }
 
-// Every reference flow is a support or collections flow that hands over to a
-// person, so none of them can back a campaign. The table is the fact, and a
-// seed flow written for campaigns will change its row.
+// Which reference flows hand over to a person, and so cannot back a campaign.
+// The table is the fact.
 func TestCanTransferOnTheSeedFlows(t *testing.T) {
 	t.Parallel()
 	want := map[string]bool{

@@ -288,10 +288,9 @@ func TestTheCallRecordAndCallbackFiltersTakeOnlyTheirEnum(t *testing.T) {
 }
 
 // #720's calls: started (Asia/Shanghai) at 00:00:05, 09:30, 09:31, 10:00 and
-// 10:05 on 2026-12-01 and at 09:00 on 2026-12-02. A bare date was read as UTC
-// midnight, 08:00 there: the file named for December 1st missed the first
-// call and held the second day's. Now a bare date is refused, and the day's
-// instants select exactly its five calls.
+// 10:05 on 2026-12-01 and at 09:00 on 2026-12-02. Read as UTC midnight, 08:00
+// there, a bare date would miss the first call and hold the second day's. It is
+// refused, and the day's instants select exactly its five calls.
 func TestABareDateIsRefusedWhereTheContractSaysDateTime(t *testing.T) {
 	zone, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {

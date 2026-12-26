@@ -395,7 +395,6 @@ func dateKey(d time.Time) string {
 	return fmt.Sprintf("%04d-%02d-%02d", d.Year(), int(d.Month()), d.Day())
 }
 
-// dayDescription is for error messages.
 type dateJudgeResult struct {
 	checked  int
 	wrong    []string

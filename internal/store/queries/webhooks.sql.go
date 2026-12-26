@@ -608,9 +608,7 @@ type UpdateWebhookSubscriptionParams struct {
 
 // UpdateWebhookSubscription leaves the token alone when none is supplied.
 // sqlc.narg gives a nullable parameter: null means "do not touch", an empty
-// string means "clear it". A single non-null parameter could not tell those
-// apart, and the difference matters — omitting the field in a PUT must not
-// silently disarm a subscription's credential.
+// string means "clear it".
 func (q *Queries) UpdateWebhookSubscription(ctx context.Context, arg UpdateWebhookSubscriptionParams) (WebhookSubscription, error) {
 	row := q.db.QueryRow(ctx, updateWebhookSubscription,
 		arg.SubscriptionID,

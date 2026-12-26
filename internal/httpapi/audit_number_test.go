@@ -80,7 +80,7 @@ func TestANumberRouteAuditsItsCanonicalTarget(t *testing.T) {
 	}
 }
 
-// A refused request changed nothing and writes no row, as before.
+// A refused request changed nothing and writes no row.
 func TestARefusedNumberRequestAuditsNothing(t *testing.T) {
 	f := newFixture(t)
 	admin := f.seedAdmin()

@@ -53,8 +53,7 @@ type Config struct {
 	// Ignored when Slots is set: the counter carries the one number.
 	MaxCalls int
 	// Slots is the bot-capacity counter shared with the outbound originator.
-	// Nil builds a private one from MaxCalls, which is what a deployment with
-	// no reservations (and every test that does not care) wants.
+	// Nil builds a private one from MaxCalls.
 	Slots *BotSlots
 	// IsDTMFEnabled controls whether telephone-event is answered in SDP and
 	// digits are surfaced at all.
@@ -64,7 +63,6 @@ type Config struct {
 	Logger       *slog.Logger
 }
 
-// DefaultConfig returns the settings this deployment runs with.
 func DefaultConfig() Config {
 	return Config{
 		SIPHost: "0.0.0.0",
@@ -288,10 +286,10 @@ type UAS struct {
 	cfg Config
 	log *slog.Logger
 
-	// OnCallStarted fires once media is flowing. It owns the dialog from then
-	// on and must not block.
+	// OnCallStarted fires once the RTP session runs, whether or not a packet has
+	// arrived. It owns the dialog from then on and must not block.
 	OnCallStarted func(*Dialog)
-	// OnCallEnded fires exactly once per started call.
+	// OnCallEnded fires at most once per call, and not for one UAS.Stop ends.
 	OnCallEnded func(*Dialog)
 	// OnCallFailed fires when an accepted call never got as far as media.
 	OnCallFailed func(*Dialog, error)
@@ -386,12 +384,8 @@ func (u *UAS) Stop() {
 	u.usedPorts = map[int]bool{}
 	u.mu.Unlock()
 
-	// Every conversation still running ends with a BYE that says why. The
-	// caller is not hanging up and the bot has not finished with them: this
-	// process is going away, and that is a different thing for the switch to
-	// know. aicc_inbound.lua keeps such a caller alive and hands them to a
-	// person; without the reason it cannot tell this from a bot that reached
-	// its goodbye, and neither can the CDR.
+	// Every conversation still running ends with a BYE that says why: this
+	// process is going away.
 	if len(dialogs) > 0 {
 		slog.Warn("ending conversations in progress: this process is restarting",
 			"calls", len(dialogs),

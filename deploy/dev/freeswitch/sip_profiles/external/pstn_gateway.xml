@@ -39,7 +39,7 @@
 
   Single address (a LAN trunk, the simulator): pstn_gateway_proxy equals
   $${pstn_gateway_host}:$${pstn_gateway_port}, so both parameters carry the
-  same value, byte for byte as when this file named one pair of variables.
+  same value.
 
   FreeSBC v2 (a public carrier): the SBC has one private socket and the
   carrier sits behind a directory entry. The Request-URI must name that entry,

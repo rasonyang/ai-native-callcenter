@@ -134,8 +134,7 @@ type HangupRequest struct {
 	// and trimmed, once the runtime has judged it (#484), and FLOW_INSTRUCTED
 	// only from a phase that declares Node.IsFlowHangupAllowed (#553). A hangup
 	// over an ending already under way, or in a terminal phase, is not judged
-	// (the closing paths answer it as they always did), and carries whatever
-	// the model sent, possibly nothing.
+	// and carries whatever the model sent, possibly nothing.
 	Reason string
 }
 
@@ -257,8 +256,8 @@ type Actions interface {
 // already under way. The runtime asks it before judging a hangup's reason
 // (#484): a hangup over an ending already armed, or decided by the platform
 // (the time limit), is the closing paths' to answer (a repeat, a refusal while
-// the closing line is owed, a goodbye over an interruption), exactly as before
-// the reason existed. An Actions without it is never under way.
+// the closing line is owed, a goodbye over an interruption). An Actions
+// without it is never under way.
 type EndingState interface {
 	IsEndingUnderway() bool
 }
@@ -269,8 +268,7 @@ type EndingState interface {
 // transfer_to_agent's queue argument, because a free-form string is a name the
 // model has to invent: asked to put a caller through, one wrote
 // "customer_service" — a plausible queue that existed nowhere, so the transfer
-// was refused and the caller was told an agent would ring back. Design 02 §6
-// specified the enum; it was lost in the writing.
+// was refused and the caller was told an agent would ring back.
 func builtinSchemas(lang string, queues []string) map[string]Tool {
 	isZH := lang == LangZH
 

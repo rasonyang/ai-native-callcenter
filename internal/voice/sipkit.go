@@ -65,7 +65,7 @@ func (m *SIPMessage) Response(status, toTag, cseqOverride, extraHeaders string, 
 	return buildResponse(m.msg, status, toTag, cseqOverride, extraHeaders, body)
 }
 
-// Response487 terminates the INVITE this message (a CANCEL) cancelled.
+// Response487 terminates this message, an INVITE that was cancelled.
 func (m *SIPMessage) Response487(toTag string) []byte { return build487(m.msg, toTag) }
 
 // URIOfHeader extracts the sip: URI from a From, To or Contact value.
@@ -89,11 +89,8 @@ func BuildSDPAnswer(localIP string, localPort int, sessionID uint32,
 }
 
 // BuildBye renders a BYE for a dialog this side accepted, with no Reason.
-// routeSet is the Record-Route set as the INVITE carried it, in order
-// (RFC 3261 §12.1.1). The BYE's Route headers keep that order; a strict router
-// first in the set (no `;lr`) takes the Request-URI and the remote Contact
-// becomes the last Route (§12.2.1.1). Each BYE has a fresh Via branch and
-// Max-Forwards: 70. Send it to RouteSetNextHop when routeSet is not empty.
+// routeSet is the Record-Route set as the INVITE carried it, in order; see
+// buildBye. Send it to RouteSetNextHop when routeSet is not empty.
 func BuildBye(callID, fromHeader, toHeader, localTag, localIP string,
 	localPort int, routeSet []string, remoteContact string) []byte {
 	return buildBye(callID, fromHeader, toHeader, localTag, localIP, localPort,

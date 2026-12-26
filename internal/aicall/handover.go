@@ -18,10 +18,9 @@ import (
 // transfer_to_agent ends in a uuid_transfer of the caller's channel to the
 // queue extension. When its reply does not come (esl.ErrTimeout) the switch
 // may be stalled with the command on its socket, and runs it when it
-// recovers. It used to be logged as a failed transfer and the bot leg closed
-// at once; the switch then moved the caller a moment later, or the bot leg's
-// end reached the dialplan first and the caller, whose teardown rule had just
-// been put back, was hung up.
+// recovers. Were the bot leg closed at once, the switch could still move the
+// caller a moment later, or the bot leg's end reach the dialplan first and the
+// caller be hung up.
 //
 // So the transfer is pending, and the call waits for the switch to settle it:
 //

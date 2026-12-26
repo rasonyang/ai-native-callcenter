@@ -12,14 +12,13 @@ import (
 // A bot turn that played nothing (#798).
 //
 // The dead-air watch (watchPlayback) is armed by the marker a turn's
-// ResponseDone hands the playback watcher, and by nothing else: a flush or a
+// ResponseDone hands the playback watcher: a flush or a
 // new turn invalidates the watch, and after a NO_INPUT the watcher waits only
-// for the next marker. A turn that ended any other way left it unarmed for the
-// rest of the call: one cancelled by the provider or to make room for a line
-// (no marker, by design: the cut turn is no PLAYBACK_DONE), and one whose
-// request the provider refused or never created (no turn at all). A flow whose
-// NO_INPUT move says a line, on an engine that then refuses or drops it, sat in
-// silence until maxDurationSec.
+// for the next marker. A turn that ends any other way hands over none: one
+// cancelled by the provider or to make room for a line
+// (by design: the cut turn is no PLAYBACK_DONE), and one whose
+// request the provider refused or never created (no turn at all). The watch
+// would stay unarmed, and the call silent, until maxDurationSec.
 //
 // So such a turn counts as silence continuing: watchAfterNothingPlayed hands
 // the watcher a marker that publishes no PLAYBACK_DONE (the armed-ending rules

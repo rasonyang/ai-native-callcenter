@@ -281,9 +281,9 @@ func TestWhoCanReadOneFinishedCall(t *testing.T) {
 			noHeader.status, noHeader.code, noHeader.body)
 	}
 
-	// A key with history:read:all reads any call, as a supervisor or an
-	// administrator does, and also reaches another operation whose contract
-	// names history:read:own: the all scope widens the own scope.
+	// A key with history:read:all reads any call, as an administrator does,
+	// and also reaches another operation whose contract names
+	// history:read:own: the all scope widens the own scope.
 	for _, who := range []struct {
 		name string
 		req  call

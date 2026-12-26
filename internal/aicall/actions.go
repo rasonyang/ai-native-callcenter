@@ -81,25 +81,16 @@ type callActions struct {
 	// bare hangup is refused (Hangup).
 	isInterrupted bool
 	// interruptions counts the cuts over the armed ending (onBargeIn): over the
-	// line, over a re-said line, over an answer turn. A turn that finished
-	// generating counts when more than closingTailAck of the audio was still
-	// unplayed; a later turn cut while still being generated counts whenever
-	// something audible was cut (#493). The session's barge-in and the
-	// provider's own cancellation are counted alike, one cut once. The first is
-	// handled as an interruption always was; from the second on the line counts
-	// as said and the cap is frozen (startCapLocked), so a caller who keeps
-	// talking over a model that keeps saying the line again cannot stretch the
-	// call (#465). Reset by armAs.
+	// line, over a re-said line, over an answer turn. From the second on the
+	// line counts as said and the cap is frozen (startCapLocked). Reset by
+	// armAs.
 	interruptions int
 	// isLineSaidByRule says the closing line counts as said by a rule and not by
 	// having played: the cut fell in the final sentence of a line that had
-	// finished generating (rule A) or this is the second interruption or later,
-	// whichever side reported it and whether or not the line had finished
-	// generating (rule D), both set in onBargeIn. Only then does a hangup from
+	// finished generating (rule A) or this is the second interruption or later
+	// (rule D), both set in onBargeIn. Only then does a hangup from
 	// the model over a speaking answer end the call on that answer
-	// (sayGoodbyeOnHangup). A first interruption mid-line, or any first cut of a
-	// line still being generated (#493), leaves it clear: the line is still owed
-	// and the answer may take two turns (#147, #262). Reset by armAs.
+	// (sayGoodbyeOnHangup). Reset by armAs.
 	isLineSaidByRule bool
 	// goodbyeTurn is the model turn that spoke the goodbye and called hangup
 	// while the line counted as said (sayGoodbyeOnHangup); 0 is none. The
@@ -169,11 +160,10 @@ type callActions struct {
 	// capDue is when the running cap fires.
 	capDue time.Time
 	// isEndingLocked says the call's ending has been decided by the platform
-	// (the flow's time limit) and nothing the model does may replace it: arm
-	// keeps what is armed, and the ending tools report success without acting.
-	// Unlike an armed action it outlives the running of that action, so a
-	// model answering the handover cue with hangup after the transfer has run
-	// cannot arm a second ending.
+	// and nothing the model does may replace it: arm keeps what is armed, and
+	// the ending tools report success without acting. Unlike an armed action it
+	// outlives the running of that action, so a model answering the handover
+	// cue with hangup after the transfer has run cannot arm a second ending.
 	isEndingLocked bool
 	// isHandingOver says a transfer the switch did not confirm is being
 	// settled (handover.go): the session is hushed and the ending locked.
@@ -617,8 +607,7 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 // From the second interruption over the closing line on it does nothing: the
 // running timer and capDue stay as they are, so the call ends within the cap
 // that was running then, whatever the caller does. Every path that restarts or
-// moves out the cap (onBargeIn, onTurnDone, refuseBareHangup, the line ask)
-// goes through here, so none of them can undo the bound (#465).
+// moves out the cap goes through here, so none of them can undo the bound (#465).
 func (a *callActions) startCapLocked(after time.Duration) {
 	if a.interruptions >= 2 {
 		return
@@ -630,11 +619,11 @@ func (a *callActions) startCapLocked(after time.Duration) {
 }
 
 // runAtCap runs the armed action when its closing line has not been heard in
-// time. The two ways to get here are told apart: a line that was never
+// time. The ways to get here are told apart: a line that was never
 // generated is a provider that went quiet, while a line generated but not
 // heard is playback that ran past the cap's estimate.
 //
-// A third way is no fault: a cap frozen at the second interruption (#465) is
+// One way is no fault: a cap frozen at the second interruption (#465) is
 // the bound that rule sets on a caller who keeps talking over the line, and
 // reaching it is the rule working. Neither warning fits there (the line may
 // have been generated several times, and isLineSpoken only says whether the
@@ -671,7 +660,7 @@ func (a *callActions) runAtCap(generation int) {
 }
 
 // IsEndingUnderway is flow.EndingState: the call's ending is armed, decided by
-// the time limit, or a transfer is being handed over. A hangup then is the
+// the platform, or a transfer is being handed over. A hangup then is the
 // closing paths' to answer, and the runtime does not judge its reason (#484).
 func (a *callActions) IsEndingUnderway() bool {
 	return a.isArmed() || a.isEndingDecided() || a.isSettlingHandover()
@@ -761,7 +750,7 @@ func (a *callActions) interruptedHangupHint() string {
 
 // expectClosingLine records that the armed hangup leads into a terminal phase
 // with a line of its own, which the caller must hear before the call ends
-// (#207). It does nothing for a transfer, for an ending the time limit has
+// (#207). It does nothing for a transfer, for an ending the platform has
 // decided, or when nothing is armed. The orchestrator calls it after the phase
 // has been entered, on profiles that do not speak the line themselves
 // (doubao's RequiresTerminalAnnounce), with the line as rendered for the call.
@@ -1043,7 +1032,7 @@ func (a *callActions) disarm() {
 // once the caller has interrupted the closing line: a model that answers that
 // interruption with a bare tool call produces an audio-less turn whose
 // playback "ends" at once, and running the ending on it hung up on a question
-// nobody had answered (#147). Before an interruption the rule stays as it was
+// nobody had answered (#147). Before an interruption it is not required
 // (the line's own turn carries audio, and an audio-less repeat of hangup in it
 // must still end the call), and the "bye now" acknowledgement never reaches
 // here (onBargeIn runs it directly). The cap bounds a model that never speaks.
@@ -1114,7 +1103,7 @@ func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 // generates behind the tail and queues after it, and nothing is flushed. A
 // second turn that misses ends the call on its own playback, logged at WARN,
 // since a third request would only drag the call out. A turn with no
-// transcript cannot be judged and counts as the line, as before.
+// transcript cannot be judged and counts as the line.
 //
 // The request is held back while a later turn is already being made
 // (isTurnGenerating): asking over it would cut it off, and it may be the line.
@@ -1331,8 +1320,7 @@ const closingTailAck = 1500 * time.Millisecond
 //
 //   - At most closingTailAck: the caller is answering the goodbye ("bye now").
 //     That is what this exists for: the detector reports speech, the playback
-//     watch is superseded, PLAYBACK_DONE never arrives, and every such call
-//     used to end on the grace cap, five silent seconds late. Act now.
+//     watch is superseded, and PLAYBACK_DONE never arrives. Act now.
 //   - More: the caller cut in on the line, with a question (#147: "wait, what's
 //     the trial offer?" 2.3 s into a 9 s line, and the call was ended on it).
 //     The flush and truncation the barge-in does proceed, the line no longer
@@ -1482,12 +1470,7 @@ func (a *callActions) onCutAcknowledged(cut Event) {
 }
 
 // interruptLocked counts a cut over the armed ending as an interruption and
-// handles it as one (onBargeIn): the line no longer counts as spoken, the
-// ending waits for a turn that plays audio (isInterrupted), and the model's
-// first bare hangup is refused. The first interruption restarts the cap so the
-// answer has the time to be made; from the second on the line counts as said
-// and is never asked for again (rule D), and the cap is not restarted, nor, in
-// startCapLocked, ever moved again. It reports the count and how long the cap
+// handles it as one (onBargeIn, rule D included). It reports the count and how long the cap
 // has left. The final-sentence rule (A) is not applied here: it needs a line
 // that finished generating, and onBargeIn applies it only to a cut of one.
 // The caller holds mu.
@@ -1565,15 +1548,11 @@ func (a *callActions) rescueCaller() {
 // it had, and not because the bot disappeared.
 //
 // The inbound script cannot tell those apart on its own: both look like a
-// bridge that ended. It used to be spared the question by hangup_after_bridge,
-// which took the caller down with the bot leg — and took the fallback with it,
-// for exactly the failures the fallback exists for (the application restarts,
-// the process dies, a provider drops). Now the script keeps the caller and
-// asks: marked means the conversation reached its end, so hang up; unmarked
-// means the bot vanished mid-call, so find the caller a human.
+// bridge that ended. Marked means the conversation reached its end, so hang
+// up; unmarked means the bot vanished mid-call (the application restarts, the
+// process dies, a provider drops), so find the caller a human.
 //
-// Only the two closes that ARE the deliberate ending carry it — the hangup
-// tool and a flow reaching its terminal phase. A transfer must not: if the
+// Only the closes that ARE a deliberate ending carry it. A transfer must not: if the
 // transfer fails, the absence of this mark is what sends the caller to the
 // fallback queue instead of dropping them, and that failure is likeliest at
 // the moment the mark would be wrong.

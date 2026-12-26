@@ -15,8 +15,7 @@ import { useAuditLogs, type AuditEntry } from '@/lib/ledger'
  * Who changed what.
  *
  * Every mutating request that succeeded is here, recorded by middleware rather
- * than by each handler, and until this page there was no way to read any of it
- * short of psql.
+ * than by each handler.
  */
 export const Route = createFileRoute('/_app/admin/audit')({
   beforeLoad: ({ context }) => requireRole(context.user, 'ADMIN'),

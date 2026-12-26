@@ -58,9 +58,6 @@ func (a *Adapter) CallcenterTiers() (map[string][]string, error) {
 // match nor remove, which is how a tier under this machine's previous address
 // outlived it (C1). Reading them as the queue they always were lets converge
 // reconcile them away rather than stare past them.
-//
-// The switch appends nothing of its own — it stores and reports literally what
-// it was told — so anything qualified here was qualified by us.
 func (a *Adapter) bareQueueName(qualified string) string {
 	if at := strings.Index(qualified, "@"); at >= 0 {
 		return qualified[:at]

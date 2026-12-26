@@ -135,9 +135,7 @@ func TestScopingByIdentity(t *testing.T) {
 			want: false,
 		},
 		{
-			// The defect this replaced: an empty scope fell through to every
-			// subscriber, so an event whose audience nobody decided reached
-			// everyone. Supervisors still see it; an agent has to be named.
+			// An agent has to be named.
 			name: "agent does not see an event with no audience set",
 			who:  Subscriber{AgentID: &agentA},
 			sc:   Scope{},
@@ -267,11 +265,9 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 }
 
-// G-09: replay must apply the scope the event was published under. Before this,
-// Subscribe evaluated every ring entry against an empty Scope, so an agent who
-// reconnected was replayed events addressed to other agents — a tidiness bug
-// while the stream carried only call control, and a disclosure bug the moment
-// it began carrying what people said to each other.
+// G-09: replay must apply the scope the event was published under. Otherwise
+// an agent who reconnected would be replayed events addressed to other agents,
+// what people said to each other included.
 func TestReplayAppliesTheScopeTheEventWasPublishedUnder(t *testing.T) {
 	t.Parallel()
 	h, _ := newTestHub()
@@ -310,7 +306,7 @@ func TestReplayAppliesTheScopeTheEventWasPublishedUnder(t *testing.T) {
 	}
 }
 
-// A supervisor still sees everything on replay, exactly as they do live.
+// A subscriber that sees every call sees everything on replay, as it does live.
 func TestReplayStillGivesSupervisorsEverything(t *testing.T) {
 	t.Parallel()
 	h, _ := newTestHub()
@@ -329,9 +325,9 @@ func TestReplayStillGivesSupervisorsEverything(t *testing.T) {
 	}
 }
 
-// A campaign's progress is supervision's: published under the zero Scope it
-// reaches the subjects that see every call, live and on resume, and never an
-// agent's stream, whatever queues that agent staffs.
+// An event published under the zero Scope reaches the subjects that see every
+// call, live and on resume, and never an agent's stream, whatever queues that
+// agent staffs.
 func TestCampaignUpdatesReachSupervisionAndNoAgent(t *testing.T) {
 	t.Parallel()
 	h, _ := newTestHub()

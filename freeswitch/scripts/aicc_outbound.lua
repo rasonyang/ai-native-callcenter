@@ -7,10 +7,7 @@
 -- Neither of the other two paths covers this one. aicc_inbound.lua records the
 -- DID that was dialled *in*, and aicc_queue.lua records a caller who reaches a
 -- queue — but a placement goes from the agent's channel straight into the
--- trunk dialplan, so until this script existed no record_session ever ran on
--- it and the application looked for a key the switch had never written.
--- AICC_RECORDING_BACKEND was configured, CDR rows were written with
--- has_recording false, and nothing in any log said why.
+-- trunk dialplan.
 --
 -- Who decides: the same column as the inbound path, is_recording_enabled on
 -- the DID. The DID here is the one the far end will see as the caller id —

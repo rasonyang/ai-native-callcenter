@@ -14,8 +14,6 @@ import (
 // database that already holds callbacks keeps them with no name; the Down
 // removes the column, and the Up runs again cleanly. After that a row can
 // carry the caller's name.
-//
-// The helpers come from migrate_test.go: scratchDB, openScratch and gooseFor.
 func TestMigrationAddsTheCallerNameToCallbacks(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)

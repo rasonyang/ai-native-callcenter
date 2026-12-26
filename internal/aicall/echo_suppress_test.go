@@ -120,8 +120,7 @@ func TestWithSuppressionOffTheProviderIsFedExactlyWhatItWasBefore(t *testing.T) 
 			c := newEchoCall(f.law)
 			off, offPump := c.play(t, f, false, true, "")
 			offPump.end()
-			// No measurement at all: the bytes the provider got before any of
-			// this existed.
+			// No measurement at all.
 			bare, barePump := c.play(t, f, false, false, "")
 			barePump.end()
 			if !slices.EqualFunc(off, bare, bytes.Equal) {

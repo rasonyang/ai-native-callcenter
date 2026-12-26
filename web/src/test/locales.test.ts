@@ -8,8 +8,7 @@ import { describe, expect, it } from 'vitest'
  * `t('cdr.missedReasons.' + reason)` cannot fail: react-i18next answers a key
  * it does not know with the key itself, so a missing entry renders as
  * "cdr.missedReasons.AGENTS_DID_NOT_ANSWER" on the report a supervisor opens
- * to find out why. That shipped — the reason has been decided since the ledger
- * was built and neither locale ever named it — and nothing failed.
+ * to find out why.
  *
  * The list is written out rather than derived: the generated contract is types
  * only, erased before this test runs, so there is nothing at runtime to

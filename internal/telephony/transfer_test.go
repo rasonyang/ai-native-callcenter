@@ -91,8 +91,8 @@ func TestAnAgentWhoseLegEndedCannotTransferTheCall(t *testing.T) {
 	}
 }
 
-// With two agents on the call (a consultation, a supervisor who joined as a
-// party) each of them is on it, so each may pass the caller on.
+// With two agents on the call each of them is on it, so each may pass the
+// caller on.
 func TestEitherAgentOnATwoAgentCallCanTransferIt(t *testing.T) {
 	t.Parallel()
 	c, cmd, callID, firstID := onACallWithAnAgent(t)

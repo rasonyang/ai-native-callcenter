@@ -185,7 +185,7 @@ func TestACampaignsOutcomeSummaryOverHTTP(t *testing.T) {
 		}
 	}
 
-	// The contact listing's new filter is validated like the others.
+	// The contact listing's filter is validated like the others.
 	r = f.do(call{method: http.MethodGet, path: base + "/contacts?lastOutcome=MAYBE", cookie: admin})
 	wantReply(t, "unknown last outcome", r, http.StatusBadRequest, "VALIDATION_FAILED")
 	wantFieldRule(t, "unknown last outcome", r, "lastOutcome", "UNKNOWN_OUTCOME")

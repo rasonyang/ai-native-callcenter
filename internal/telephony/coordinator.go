@@ -19,9 +19,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 )
 
-// AgentLookup is the agent service as call control needs it: who is at which
-// phone, and the two facts about an agent that only a call can report — that
-// they are on one, and that their part of one has ended.
 // CallDataSource answers what business data a call was placed with, by the id
 // the request minted for it. Nothing else knows: it deliberately never touches
 // the switch.
@@ -163,17 +160,8 @@ type Audiences interface {
 // TranscriptStarter opens a call's transcript actor, so that a call without a
 // bot phase still has one by the time its tap connects. Nil disables it.
 //
-// It exists because the actor used to be created only where a bot leg was
-// offered, while the tap went on wherever a call had a customer and an agent on
-// it (D18, D20). A human-only call therefore satisfied the second condition and
-// not the first: the tap attached, the ingest found nothing to write to, and
-// the stream was refused. Calling this from the same place that attaches the
-// tap is what makes "a tap implies an actor" one rule instead of two that can
-// drift apart again.
-//
-// It is a port for the same reason the other two are: this package knows when a
-// call has an agent on it, and the transcript's ordering, storage and delivery
-// are not its business.
+// Calling this from the same place that attaches the tap is what makes "a tap
+// implies an actor" one rule instead of two that can drift apart (D18, D20).
 type TranscriptStarter interface {
 	Start(callID uuid.UUID, callType events.CallType, answeredAt time.Time)
 }
@@ -253,8 +241,7 @@ func (c *Coordinator) AnnounceAudience(callID uuid.UUID) {
 //
 // Most holds are on a channel that was never tapped — the caller's own leg is
 // not — so ErrNoTap is the ordinary case and says nothing. Anything else is
-// the switch refusing a command against a stream we believe is live, which is
-// the case that used to be swallowed whole.
+// the switch refusing a command against a stream we believe is live.
 func (c *Coordinator) reportTap(what, channelID string, err error) {
 	switch {
 	case err == nil, errors.Is(err, ErrNoTap):
@@ -265,7 +252,6 @@ func (c *Coordinator) reportTap(what, channelID string, err error) {
 	}
 }
 
-// NewCoordinator builds a Coordinator.
 // AttachCDR points call retirement and queue movements at the ledger.
 func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 	c.cdr = assembler
@@ -391,9 +377,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 
 	// What the media tap says about itself. It is not a state change to any
 	// call — the tap's own health is the transcription path's business — but
-	// it is the only account we get from the module, and until it was
-	// subscribed to, a stream that never connected and one that errored were
-	// indistinguishable from a working one.
+	// it is the only account we get from the module.
 	switch ev.Kind {
 	case KindAudioStreamConnected:
 		slog.InfoContext(ctx, "the media tap connected", "channelId", ev.ChannelID)
@@ -401,9 +385,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		slog.InfoContext(ctx, "the media tap disconnected", "channelId", ev.ChannelID)
 	case KindAudioStreamError:
 		// An empty cause is said in words rather than printed as error="".
-		// The module does not always give one, and a field that is blank on
-		// every occurrence reads as a logging fault rather than as the
-		// module's silence.
+		// The module does not always give one.
 		if ev.Cause == "" {
 			slog.ErrorContext(ctx, "the media tap reported an error and gave no reason",
 				"channelId", ev.ChannelID)
@@ -448,8 +430,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	c.trackQueue(ctx, ev, queue, hasQueue)
 
 	// Queue movements feed the ledger's queue_events, the per-event trail
-	// served by GET /calls/{callId}/queue-events. The queue reports read the
-	// cdrs rows (queue_id, queue_wait_sec, status), not these.
+	// served by GET /calls/{callId}/queue-events.
 	if c.cdr != nil {
 		switch ev.Kind {
 		case KindQueueMemberJoined, KindQueueAgentOffered,
@@ -753,7 +734,7 @@ func (c *Coordinator) adopt(ctx context.Context, ev SwitchEvent) {
 			return
 		}
 		// The caller's own leg is not on the books yet. The bridge will still
-		// merge the two, which is the behaviour this replaced.
+		// merge the two.
 		slog.DebugContext(ctx, "second leg outran its caller",
 			"channelId", ev.ChannelID, "parentChannelId", parent)
 	}
@@ -819,12 +800,9 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		}
 		p := call.AddParty(ev.ChannelID, legNumber(ev), ev.OccurredAt)
 		// Every leg, not only an agent's. Which number a leg faces is a fact
-		// about the leg, and the one leg that had nobody to ask about it was
-		// the one that needed it most: a call to a number this system does not
-		// serve is rejected before any second leg exists, so the row recorded
-		// that somebody had been turned away without recording what they had
-		// dialled (C31). Eleven such rows, and the switch knew the whole time
-		// — aicc_inbound logs "unknown number 95009 from …" as it rejects.
+		// about the leg, and the one leg that has nobody to ask about it is
+		// the one that needs it most: a call to a number this system does not
+		// serve is rejected before any second leg exists (C31).
 		p.OtherNumber = otherNumber(ev)
 		// Where this leg is, before and apart from whose it is. A phone this
 		// platform manages says so on the leg itself, which is what lets a
@@ -853,13 +831,10 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		return
 	}
 
-	// The leg that starts a call is created dialling and, until now, said so
-	// to nobody: the first any subscriber heard of it was PARTY_ESTABLISHED,
-	// so the party appeared already talking and the state machine's own
-	// starting point was invisible on the stream. On an agent's outgoing call
-	// this is the difference between a workbench that shows the call from the
-	// moment it is placed and one that shows nothing until the other end picks
-	// up.
+	// The leg that starts a call is created dialling, and PARTY_DIALING says so
+	// on the stream. On an agent's outgoing call that is the difference between
+	// a workbench that shows the call from the moment it is placed and one that
+	// shows nothing until the other end picks up.
 	//
 	// Scoped like every other leg event: to the agent whose leg it is, and to
 	// nobody if the leg has no agent. A caller's own dialling leg is a
@@ -910,10 +885,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 				// that display value propagates; and the callee's own
 				// directory entry puts their effective_caller_id_number on
 				// the leg raised towards them. On a live 1008→1002 call both
-				// point at 1002, and the payload read
-				// {"fromNumber":"1002","toNumber":"1002",
-				// "extensionNumber":"1002"} — the agent being rung was told
-				// they were being rung by themselves (C61, artifacts/C61).
+				// pointed at 1002 (C61).
 				//
 				// The call knows. Its originator is on the books before any
 				// leg towards an agent exists, and its number is the one a
@@ -942,8 +914,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 //
 // Deliberately not the pair PARTY_RINGING uses: that one is the callee's view —
 // who is ringing you — and read off the leg doing the ringing it comes out
-// backwards, naming the number being called as the caller. Two live internal
-// calls showed both ways it goes wrong.
+// backwards, naming the number being called as the caller.
 //
 // The destination is only worth sending when it is a number. A browser
 // softphone is dialled at the random contact user it registered under, so the
@@ -1019,12 +990,9 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 
 	// Two calls becoming one is the common case but not the only one: a queue
 	// delivery leg is bound to the caller's call the moment it is created, so
-	// by the time it bridges there is nothing left to merge. That is correct
-	// and deliberate — it is what stops the offer reading as an outbound call
-	// — and for two days it also meant the branch below was skipped, taking
-	// the transcription tap with it. Whether a merge was needed is a question
-	// about identity; the tap is a question about a bridge, and they are not
-	// the same question.
+	// by the time it bridges there is nothing left to merge. Whether a merge
+	// was needed is a question about identity; the tap is a question about a
+	// bridge, and they are not the same question.
 	if callID == otherID && c.noteBridge(ev.ChannelID, ev.OtherChannelID) {
 		return // the same bridge again: its side effects have been done
 	}
@@ -1041,11 +1009,8 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 		// and gives way — is right for a queue delivery, where the agent's leg
 		// arrived on a call of its own. It is exactly wrong for a call the
 		// agent placed: at the moment that call bridges it holds nothing but
-		// the agent's own leg, so it read as provisional and gave way to the
-		// far end's, and the identity everything else refers to was the one
-		// discarded. Reidentify then put it back a few milliseconds later,
-		// which is why one click-to-dial announced two merges and told the
-		// agent their call id twice (C46).
+		// the agent's own leg, and the identity everything else refers to
+		// would be the one discarded (C46).
 		case c.isMintedID(callID) && !c.isMintedID(otherID):
 			// keep as is
 		case c.isMintedID(otherID) && !c.isMintedID(callID):
@@ -1069,10 +1034,7 @@ func (c *Coordinator) join(ctx context.Context, ev SwitchEvent) {
 	}
 	// And who is on this call, for the same reason and at the same moment. A
 	// merge is one way the audience changes and not the only one: a delivery
-	// leg bound at its creation joins the call without anything moving, and
-	// announcing only on a merge left the transcript with no audience at all —
-	// written to the database, published to nobody, the agent's panel empty
-	// for the whole conversation.
+	// leg bound at its creation joins the call without anything moving.
 	c.AnnounceAudience(keep)
 }
 
@@ -1124,14 +1086,10 @@ func (c *Coordinator) forgetBridge(channelID string) {
 // agentDidNotAnswer takes an agent out of routing when a call the queue
 // delivered to them rang out unanswered.
 //
-// The signal is the failed delivery and its cause, not the agent's status.
-// Status was the first choice and it was wrong: the switch benches an agent by
-// setting them On Break and this application mirrors presence with the same
-// word, so the notification arrives for both and nothing in it says which. It
-// cost a live run to find out — every restart mirrored On Break for agents
-// whose device state had not been observed yet, the echo came straight back,
-// and each one was read as a call the agent had ignored. Agents were benched
-// at startup for calls that were never delivered.
+// The signal is the failed delivery and its cause, not the agent's status: the
+// switch benches an agent by setting them On Break and this application
+// mirrors presence with the same word, so the notification arrives for both
+// and nothing in it says which (found live).
 //
 // A failed delivery cannot be confused that way: the switch only reports one
 // after actually ringing somebody. The cause is what separates a phone that
@@ -1265,9 +1223,8 @@ func (c *Coordinator) tapAgentLeg(callID uuid.UUID, anchor time.Time, channels .
 				agentID, partyID := *p.AgentID, p.PartyID
 				// Under the same two gates as the tap, and immediately before
 				// it, so a call that gets a tap is a call that has somewhere to
-				// write. A call with a bot phase already has its actor — For is
-				// idempotent — and a call without one gets it here, which is
-				// the whole of what was missing.
+				// write. A call with a bot phase already has its actor — Start is
+				// idempotent — and a call without one gets it here.
 				//
 				// A bot call anchored at its INVITE instead, and keeps the
 				// actor it made then.
@@ -1314,9 +1271,7 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 			call.Parties = append(call.Parties, p)
 		}
 		// Facts recorded on the absorbed half move with it. Every queue
-		// stay does, beside the kept half's own: copying the absorbed half's
-		// queue only when the kept one had none dropped a stay whenever both
-		// halves had been through a queue (#283).
+		// stay does, beside the kept half's own (#283).
 		call.MergeQueueStays(movedStays)
 		call.Bot.Merge(movedBot)
 		call.IsAI = call.IsAI || movedIsAI
@@ -1351,11 +1306,10 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 	if err != nil {
 		return
 	}
-	// Two calls each within the bound can merge to twice it, so this is the
-	// one place a drop is expected rather than a sign something upstream
-	// failed to check. It is still worth saying loudly: business data the
-	// caller gave one half of the conversation is not on the half that
-	// survived, and no request is left to be told so.
+	// Two calls each within the bound can merge to twice it, so a drop here is
+	// no sign something upstream failed to check. It is still worth saying
+	// loudly: business data the caller gave one half of the conversation is
+	// not on the half that survived, and no request is left to be told so.
 	if len(movedData.Dropped) > 0 {
 		slog.WarnContext(ctx, "business data did not survive two calls becoming one",
 			"keptCallId", keep, "absorbedCallId", absorb,
@@ -1384,11 +1338,7 @@ func (c *Coordinator) merge(ctx context.Context, keep, absorb uuid.UUID) {
 // is already holding it. The absorbed call is retired without a word, and what
 // the merge does publish is addressed to the kept call — which an agent whose
 // leg just moved does not yet know they are on — so their cockpit keeps the id
-// it last read, which is the dead one. Observed live
-// (2026-08-18): PARTY_ESTABLISHED carried the pre-merge id, the client
-// refetched on it and raced the merge, and every CALL_TRANSCRIPT after that
-// arrived under the kept id and was dropped by the panel as belonging to
-// another call. The transcript was published perfectly and shown to nobody.
+// it last read, which is the dead one (observed live 2026-08-18).
 //
 // PARTY_CHANGED because that is what happened: the party is the same, the call
 // it belongs to is not. Scoped to the agent on the moved leg, who is the only
@@ -1818,9 +1768,6 @@ func (c *Coordinator) Transfer(ctx context.Context, callID, agentID uuid.UUID, d
 		return ErrNotCallParty
 	}
 	// No context named here: the adapter knows the one this deployment runs.
-	// Naming the stock context sent queue transfers to a dialplan with no
-	// queue extensions in it, which fails by doing nothing at all — the caller
-	// hears hold music and has joined no queue.
 	//
 	// One transfer of the caller at a time (transfer.go): a second request
 	// while the switch has not confirmed the first is ErrTransferInFlight.
@@ -1830,9 +1777,7 @@ func (c *Coordinator) Transfer(ctx context.Context, callID, agentID uuid.UUID, d
 // CallsForAgent returns the live calls an agent is part of.
 // The agent's leg has to still be on the call. Having once had one is not the
 // same thing: after a transfer the agent's leg is released and the
-// conversation belongs to somebody else, but the call stayed on the first
-// agent's screen until the whole thing ended, showing them a call they had
-// already passed on and controls for a leg the switch had hung up.
+// conversation belongs to somebody else.
 func (c *Coordinator) CallsForAgent(agentID uuid.UUID) []Snapshot {
 	var out []Snapshot
 	for _, snap := range c.registry.SnapshotAll() {
@@ -1887,11 +1832,6 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID uuid.UUID, su
 	})
 }
 
-// The supervisor legs in flight, by the phone each one rings. A supervisor
-// has one phone and therefore at most one of these; the map is keyed by the
-// phone rather than by the person because the phone is what cannot be in two
-// conversations at once. originateObserver remembers each leg before its
-// originate is sent.
 func (c *Coordinator) forgetObserver(channelID string) {
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
@@ -1951,7 +1891,6 @@ func (c *Coordinator) endObserverAt(ctx context.Context, extension string) (hasE
 // AllCalls returns every live call, for supervision.
 func (c *Coordinator) AllCalls() []Snapshot { return c.registry.SnapshotAll() }
 
-// agentChannel finds an agent's own live leg on a call.
 // handledChannel is agentChannel for the operations that only make sense on a
 // call somebody is handling. An internal call is refused before the switch is
 // touched, so an agent is told no rather than shown a control that half works.
@@ -2004,8 +1943,7 @@ func (c *Coordinator) agentChannel(callID, agentID uuid.UUID) (string, error) {
 // ships empty (CONF-DEVIATIONS.md), so a leg with dialed_user is a leg the
 // switch delivered to one of our extensions — a transfer to 1020, a colleague
 // dialled from a phone, a queue offer — whether or not anybody is signed in
-// there. Without it, a call handed to a phone nobody was signed in at was
-// recorded as if it had left through the carrier (#284, live 01a1618d).
+// there (#284).
 //
 // Only on a leg the switch created outbound. The same function also writes
 // dialed_user onto the *calling* channel the moment it bridges, so a caller's
@@ -2050,9 +1988,6 @@ func managedExtensionOf(ev SwitchEvent) string {
 // rung is shown their caller's leg — "Calling out", dialling, on the screen of
 // somebody whose phone is ringing (owner-reported 2026-08-22, live). So an
 // outbound leg also matches on its destination; an inbound leg does not.
-// Inbound calls never showed it because a caller off the carrier arrives with
-// a number that is nobody's extension — a rule that no longer relies on that
-// number not matching one.
 //
 // The dialled number is not a reliable key either. A browser softphone
 // registers with a random contact user, so a leg dialled at user/1001 arrives
@@ -2150,10 +2085,6 @@ func callTypeOf(ev SwitchEvent) events.CallType {
 	return events.CallTypeOutbound
 }
 
-// legNumber is the address of this leg: the caller's number for an inbound
-// originator, the dialled extension for a leg being delivered. The directory's
-// dialed_user is preferred because a browser softphone's destination is a
-// random contact user rather than an extension.
 // otherNumber is the address at the far end of an agent's leg, read from the
 // leg itself before anything has bridged — which is the only moment an
 // unanswered call ever offers.
@@ -2164,12 +2095,6 @@ func callTypeOf(ev SwitchEvent) events.CallType {
 // originates — is outbound, took the dialled extension for its own, and the
 // caller it is bringing is the ANI. A leg an agent's own phone raises is
 // inbound, took the ANI for its own, and the far end is where it is headed.
-//
-// Reading ANI for both was right in one case and wrong in the other, and the
-// wrong one was invisible for a fortnight because the bridge overwrites this
-// the moment a call connects. Only a call nobody answered kept the mistake,
-// and it kept it in the ledger: an agent dialling a colleague from their
-// handset who got no answer was written down as having dialled themselves.
 //
 // A note for whoever touches click-to-dial: that path works through this
 // branch only because Dial() puts the *destination* in the agent leg's
@@ -2183,6 +2108,10 @@ func otherNumber(ev SwitchEvent) string {
 	return ev.ANI
 }
 
+// legNumber is the address of this leg: the caller's number for an inbound
+// originator, the dialled extension for a leg being delivered. The directory's
+// dialed_user is preferred because a browser softphone's destination is a
+// random contact user rather than an extension.
 func legNumber(ev SwitchEvent) string {
 	if ev.Direction == DirectionInbound {
 		return ev.ANI

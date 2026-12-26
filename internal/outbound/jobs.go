@@ -31,8 +31,6 @@ import (
 const (
 	// jobMargin is how long past the answer window a job may stay silent
 	// before it is given up on: events were lost, an ESL disconnect say.
-	// Reconciliation of such a call is a separate piece of work; here it is
-	// logged and forgotten.
 	jobMargin = 30 * time.Second
 
 	// A result can be dispatched before the bgapi reply that names its job

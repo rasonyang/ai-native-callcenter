@@ -33,9 +33,7 @@ inputs, not results; they do not leave this document.
 | doubao | no control; the server cuts on recognised speech | cuts | false |
 | gateway (mlx-realtime) | honours the switches, but its own `barge_in` hold hid short speech during playback, so no speech event reached the client while the bot talked | cuts or hides | false |
 
-The trait is on for openai only (owner decision). The session payload of every
-other engine is byte for byte what it was; the wire goldens of the other
-engines did not change.
+The trait is on for openai only (owner decision).
 
 ## Owner decisions
 
@@ -52,7 +50,7 @@ Only the call language's list counts (`flow.Lang` of the call language, so
 
 - zh: 嗯, 嗯嗯, 嗯哼, 对, 好, 好的, 是, 是的, 哦, 噢, 行, 可以.
 - en: mm-hmm, uh-huh, yeah, yep, okay, ok, right, sure, got it, I see (and the
-  spellings mhm, mm hmm, uh huh).
+  spellings mhm, mm hmm, uh huh, and mm, hm, uh, oh).
 
 Case and punctuation fold. One phrase repeated up to three times is still one
 (对对对, 嗯嗯嗯, 好的好的, "yeah, yeah"). Three verdicts:
@@ -78,8 +76,7 @@ server reactions to speech, so the client decides after the transcript. With it:
 - `buildTurnDetection` adds `create_response:false, interrupt_response:false`.
 - `CancelsResponseItself` is false for openai: nothing cancels on speech but
   this client, so `Interrupt(SPEECH)` sends `response.cancel` for an open
-  response. (Readers of the trait: `Realtime.Interrupt` only; tests that used
-  openai as the self-cancelling engine now use grok.)
+  response.
 - The transcriber is told the call's language
   (`audio.input.transcription.language`). On a live round without it, a Chinese
   "嗯" came back as "うん" or "Mmm.", "对" as "Right." or "Sí.", so the list could
@@ -103,8 +100,8 @@ server reactions to speech, so the client decides after the transcript. With it:
   #310) is not armed: the provider never answers by itself now, and the watch
   would ask for a turn the call declined. Nothing else re-asks a caller turn
   (`onVADTurnRefused` is qwen's message). A turn owed while the caller was still
-  speaking is released at `speech_stopped`, because the provider's reply that
-  the old rule waited for never comes.
+  speaking is released at `speech_stopped`, because no reply of the provider's
+  own comes.
 
 ## Hold semantics (`internal/aicall/backchannel_hold.go`)
 
@@ -147,7 +144,7 @@ switches off nothing else would answer such a turn), the utterance is held:
 ## Damage limits where the engine cuts by itself (trait off)
 
 After a cut over audible playback, whether the session's barge-in or the
-provider's own `Interrupted`, the final transcript of that utterance is still
+provider's own `INTERRUPTED`, the final transcript of that utterance is still
 classified (matched by item id when the wire has one, else the next final):
 
 a. Flow. If the verdict is `ack`, a tool call in the response that answers the
@@ -245,13 +242,12 @@ declined as a greeting (the item is deleted, the opening is not cut, the hold is
 released), and a final that still arrives is recorded flagged and does nothing
 else. With no text at the cap it takes the floor.
 
-The engines that cut by themselves (qwen, grok, doubao, gateway): the cut has
-happened, so the damage is limited afterwards.
+The engines that cut by themselves (qwen, grok, doubao, gateway, gemini): the
+cut has happened, so the damage is limited afterwards.
 
 - The cut is recorded when it is over the opening, also when the provider
-  cancelled the opening before any audio was queued (that path used to open a
-  cut only when something was queued). One cut is recorded once, whichever side
-  reported it.
+  cancelled the opening before any audio was queued. One cut is recorded once,
+  whichever side reported it.
 - A moving tool made in the response that answers the cut is refused as a
   conversation (`Runtime.RefuseAsGreeting`, en and zh), as for an
   acknowledgement.
@@ -268,7 +264,8 @@ happened, so the damage is limited afterwards.
   spends none of it (design 02 section 6, #798, #1016): a greeting that cuts
   such a replay gets the opening said again.
 - No replay when the flow has left the entry phase, when an ending is armed or
-  under way, or when the words were words (an acknowledgement, and words no
+  under way, when the call was recognised as a call assistant playing the
+  customer (#743), or when the words were words (an acknowledgement, and words no
   transcript makes known, are replayed too: #610, below). An opening cut before
   it played in full stays owed; only an acknowledgement in its final clause
   counts it as heard (#610, #598).
@@ -361,8 +358,8 @@ cut of the opening, and one line whenever a moving tool answers a cut ("a tool
 that could move the call answers a cut the engine made": `tool`, `turn`,
 `verdict`, `isOpening`, `playedMs`, `waitedMs`, `isRefused`).
 
-Counted (#626, step 0), and nothing else changes: every cut opened here, once,
-in `aicc_bot_turn_cuts_total{provider,words,line}`.
+Counted (#626): every cut opened here, once, in
+`aicc_bot_turn_cuts_total{provider,words,line}`.
 
 - `words` is what the final that judged the cut said: `WORDS` (any words, an
   acknowledgement or a greeting included) or `BLANK`. `MISSING` is a cut no
@@ -443,8 +440,7 @@ A call that started at least one mid-call phase announce logs one line when its
 session ends, `"ai phase lines"`, with `started`, `heard`, `cuts`,
 `cutsBeforeFinalClause`, `cutsInFinalClause`, `cutsAck`, `cutsGreeting`,
 `cutsOther`, `cutsBlank`, `cutsMissing`, `nodes`, `flow` and, on a campaign
-call, `campaignId`; its bound `callId` joins it to the CDR. Existing labels on
-`aicc_bot_phase_line_total` and `aicc_bot_turn_cuts_total` are unchanged.
+call, `campaignId`; its bound `callId` joins it to the CDR.
 
 ### The opening stays owed
 
@@ -509,7 +505,8 @@ So the call keeps a second, separate state, `isOpeningHeard`
   `NONE` for a turn with neither words nor audio) and `hasAudio`, never the
   words. The words are complete at the turn's end on every engine here: the
   Realtime clients (openai, grok, qwen, gateway) deliver the transcript and
-  its done before the response's done, qwen ahead of its audio, and doubao's
+  its done before the response's done, qwen ahead of its audio, gemini's client
+  holds a turn's end up to 300 ms for words that trail its audio, and doubao's
   client reports a line's text itself as the line's turn starts. A turn with
   no transcript at all counts by its audio, as before, and logs that it
   does, so an engine (a gateway) that sends none is not left unable to hear
@@ -585,7 +582,8 @@ whose flow declares `global.closingTarget`:
   with the floor free at a `PLAYBACK_DONE` other than the application's own
   aside, or at a final that is no progress (an acknowledgement cut, a blank);
   at a `NO_INPUT`; or, over a busy floor, at the `ackLoopFloorWait`
-  (`actionGraceCap`) backstop, armed once when the ending is decided, so a
+  (`actionGraceCap`) backstop, later only when the audio queued then plays
+  longer than that, armed once when the ending is decided, so a
   callee who cuts every reply cannot push it out
   (`Runtime.CloseAtAcknowledgementLoop`).
 - Through a closing target with an `announce`, the session is sealed after the

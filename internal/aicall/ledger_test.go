@@ -66,8 +66,7 @@ func testFacts() *callFacts {
 	}
 }
 
-// fakeTranscripts captures what the transcript actor writes, which is where
-// the transcript lives now that the recorder posts rather than accumulates.
+// fakeTranscripts captures what the transcript actor writes.
 type fakeTranscripts struct {
 	mu    sync.Mutex
 	lines map[uuid.UUID][]store.TranscriptLine
@@ -183,8 +182,8 @@ func TestAHangupCallWritesAContainedCDRAndTheTranscript(t *testing.T) {
 	}
 }
 
-// A transferred call is not finished: the human path owns the one CDR, and the
-// bot writes only what it alone saw — the transcript.
+// A transferred call is not finished: the human path owns the final CDR, and the
+// bot writes a provisional row and what it alone saw — the transcript.
 func TestATransferredCallStillWritesTheRowItKnows(t *testing.T) {
 	ledger := newFakeLedger()
 	callID := uuid.Must(uuid.NewV7())
@@ -244,9 +243,7 @@ func TestATransferNeverHandedOverNamesNoQueue(t *testing.T) {
 
 // A transfer the caller hung up on leaves the bot's row as the only one, so it
 // carries the summary and reason the bot produced, under the keys the human
-// path uses, beside the business data the call was placed with. Before, the
-// row had only the business data and the summary was lost (01a0f651 and
-// 01a0f664 on the dev stack).
+// path uses, beside the business data the call was placed with.
 func TestATransferNeverHandedOverKeepsTheBotsSummary(t *testing.T) {
 	ledger := newFakeLedger()
 	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
@@ -391,8 +388,7 @@ func TestTakeMessagePersistsAndAnnouncesACallback(t *testing.T) {
 
 // A call the bot answered and nobody else took is billed by the carrier from
 // the answer, exactly like one a person took. This path writes the row for
-// those calls, and it was writing zero (found in the regression pass,
-// 2026-08-21: a 34-second contained call billed as free).
+// those calls.
 func TestAContainedCallIsStillBilled(t *testing.T) {
 	ledger := newFakeLedger()
 	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now().Add(-40*time.Second), nil)

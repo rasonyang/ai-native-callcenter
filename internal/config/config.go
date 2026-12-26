@@ -42,7 +42,7 @@ type Config struct {
 	DatabaseMaxConns int32
 	// InstanceID is AICC_INSTANCE_ID: the name this process takes when several
 	// aicc processes share one database. Empty is a single instance, with the
-	// exclusive database lock of today. Set, the instance lock is per id and
+	// exclusive database lock. Set, the instance lock is per id and
 	// the id is the value its switch receives as FS_CALLCENTER_INSTANCE_ID.
 	// Must match [a-z0-9_-]{1,64} when set.
 	InstanceID string
@@ -161,8 +161,8 @@ type Config struct {
 	isBotSilenceLimitSet bool
 	// BotMaxCallDuration is AICC_BOT_MAX_CALL_DURATION: the maximum for the
 	// part of a call a bot serves (#637). A flow's global.maxDurationSec may
-	// not exceed it: publishing one that sets 0 or more is refused, and a
-	// revision stored with such a value runs at it
+	// not exceed it: publishing one that sets 0 or more than this is refused,
+	// and a revision stored with such a value runs at it
 	// (flow.Global.EffectiveMaxDuration). The switch ends the leg a grace
 	// after it if the application has not. Between 60s and 3600s; there is no
 	// off.
@@ -201,10 +201,10 @@ type Config struct {
 	// Which endpoint reaches a carrier is a fact about the deployment, and a
 	// value that is right for one is wrong for the next; unset, placing an AI
 	// outbound call is refused and says why (outbound.Config.withDefaults).
-	// Routing it through the dialplan with loopback — which is what used to be
-	// here — looks like it works and does not: the A leg the call is pinned to
-	// is the loopback's own, gone by the time the bot has anything to say
-	// about the caller, so no stamp and no transfer can find the channel (C47).
+	// Routing it through the dialplan with loopback looks like it works and
+	// does not: the A leg the call is pinned to is the loopback's own, gone by
+	// the time the bot has anything to say about the caller, so no stamp and no
+	// transfer can find the channel (C47).
 	OutboundEndpoint string
 	// OutboundRingTimeout is how long an originated outbound leg (AI outbound
 	// and click-to-dial) rings before the switch gives up on it
@@ -259,8 +259,8 @@ type Config struct {
 	IsBotEnabled bool
 
 	// Provider is the speech model this deployment runs, resolved once at
-	// startup: qwen or doubao inside mainland China, openai
-	// or grok elsewhere, gateway for a self-hosted service speaking the Realtime
+	// startup: qwen or doubao inside mainland China, openai, grok
+	// or gemini elsewhere, gateway for a self-hosted service speaking the Realtime
 	// protocol. A call's language never selects it.
 	Provider string
 	// ProviderEndpoint and ProviderModel replace the built-in address and
@@ -295,9 +295,8 @@ type Config struct {
 	ProviderDialTimeout    time.Duration
 	providerDialTimeoutErr error // a malformed value, refused by validate
 
-	// IsTranscriptionEnabled turns live transcription of the human phase off
-	// entirely. Off by default: it is a new external dependency, a new
-	// listener and new spend, and doing nothing must keep today's behaviour.
+	// IsTranscriptionEnabled turns live transcription of the human phase on.
+	// Off by default: it is an external dependency, a listener and spend.
 	IsTranscriptionEnabled bool
 	// StreamAddr is where the tapped audio arrives. Loopback by default,
 	// following AICC_METRICS_ADDR: the traffic is unencrypted call audio, and
@@ -326,7 +325,7 @@ type Config struct {
 	// means unset here, so it cannot blank a profile's own default.
 	ProviderTranscribeModel string
 
-	// Post-call transcription of recordings (issue #27, design 08 section 18).
+	// Post-call transcription of recordings (issue #27).
 	// Off by default; the key is ALIYUN_API_KEY, like every other DashScope
 	// credential. The endpoint is the HTTPS generation URL on the workspace
 	// host, not the WebSocket one AICC_TRANSCRIBE_ENDPOINT holds.
@@ -409,7 +408,7 @@ type Config struct {
 
 	LogLevel string
 	// LogDir receives one log file per process start, named by start time,
-	// so any run can be analysed after the fact. Empty disables the file.
+	// so any run can be analysed after the fact.
 	LogDir       string
 	OTLPEndpoint string // empty disables trace export
 	ServiceName  string
@@ -437,14 +436,7 @@ type Config struct {
 	// deleting audio because nobody set a number.
 	RecordingRetentionDays int
 
-	// WebhookRetention bounds the delivery outbox. Two windows, because the
-	// rows are read at different ages: a delivered one is checked within hours
-	// of a customer asking "did you send it", a failed one weeks later by
-	// somebody reconciling a month and finding a gap.
-	//
-	// On by default, unlike recording retention — those are irreplaceable
-	// customer audio and deleting any unasked would be wrong, while these are
-	// operational exhaust that grows with every call forever. Zero keeps that
+	// These bound the delivery outbox (webhook.Sweeper). Zero keeps that
 	// kind of row for good.
 	WebhookDeliveredRetentionDays int
 	WebhookFailedRetentionDays    int
@@ -1327,7 +1319,7 @@ func (c Config) TranscribeProviderName() string {
 }
 
 // DefaultLeadJudgeIntents is AICC_LEAD_JUDGE_INTENTS when it is unset: the
-// judge reads HIGH leads alone. HIGH,MEDIUM is what v0.9.2 judged.
+// judge reads HIGH leads alone.
 const DefaultLeadJudgeIntents = "HIGH"
 
 // LeadJudgeableIntents are the values AICC_LEAD_JUDGE_INTENTS accepts: the

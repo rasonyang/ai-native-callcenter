@@ -32,7 +32,7 @@ go run ./cmd/aicc-mockprovider -addr 127.0.0.1:9099 \
 
 **Scenario mode** (`-scenario file.json`) turns the mock into a scripted model for
 end-to-end runs that need a tool call or a bot-initiated end without a real
-provider. The default mode is unchanged. Each session plays one script:
+provider. Each session plays one script:
 
 ```json
 {"scripts": [
@@ -172,14 +172,9 @@ OPENAI_API_KEY=not-a-key \
 ./aicc
 ```
 
-> Design 06 §7 described the mock as an in-process `VoiceSession` fake. A fake
-> at that seam would skip the WebSocket, the JSON and the base64 — the layers a
-> load test exists to stress — and the endpoint override is already a supported
-> way to reach anything speaking the protocol. The mock is a server instead.
-
 ## What to watch while it runs
 
-`AICC_METRICS_ADDR` exposes what the process knows about itself (design 06 §6):
+`AICC_METRICS_ADDR` exposes what the process knows about itself:
 
 | Metric | Reads on |
 |---|---|
@@ -260,8 +255,6 @@ fs_cli -x "originate {aicc_harness=true}loopback/95001/public &playback(silence_
 
 Adds to what L2 records:
 
-* ESL event lag — the application logs it, and a growing lag means the event
-  loop is falling behind the switch.
 * The switch's own cost: whether bot legs stay PCMU-pinned and untranscoded,
   and how close `max-sessions` / `sessions-per-second` come to their limits.
 
@@ -272,8 +265,8 @@ of which the load generator exercises.
 ## L4 — real providers
 
 A modest number of calls for an hour against the real endpoint. The point is
-fidelity, not volume — and the account's concurrency quota is an external limit
-that no amount of local capacity substitutes for.
+fidelity, not volume — and the account's quota is an external limit that no
+amount of local capacity substitutes for ([design 06 §4](design/06-capacity.md)).
 
 * `aicc_turn_latency_ms`, with the caveat about what it measures: the window
   starts at `speech_stopped`, *after* the VAD's silence hold, so the hold has

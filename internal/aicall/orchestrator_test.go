@@ -1203,8 +1203,7 @@ func TestTheEntryPhasesLineOpensTheCall(t *testing.T) {
 		t.Errorf("instructions do not start the call in the entry phase:\n%s", cfg.Instructions)
 	}
 
-	// A flow that names no line leaves the opening to the model, exactly as
-	// every call did before a phase could carry one.
+	// A flow that names no line leaves the opening to the model.
 	plain, err := flow.Load([]byte(driveFlow))
 	if err != nil {
 		t.Fatalf("load flow: %v", err)
@@ -1300,8 +1299,7 @@ const driveFlow = `{
 // isTerminal, and terminality arms the call's ending — which replaced the
 // transfer the tool had just armed. The caller heard "an agent will be with
 // you shortly" and was then hung up on, having been transferred nowhere.
-// arming is last-one-wins by design, so the rule lives where the two meet:
-// a terminal phase that arrives on top of an armed action leaves it alone.
+// A terminal phase that arrives on top of an armed action leaves it alone.
 //
 // The phase has no line of its own, so it says nothing (#739): the response
 // that called the tool says its handover words, they play to their end, and
@@ -1410,13 +1408,9 @@ func TestAnOrchestratorWithoutAProviderIsRejected(t *testing.T) {
 	}
 }
 
-// The dialplan keeps the caller alive past the bot leg now, so it has to be
+// The dialplan keeps the caller alive past the bot leg, so it has to be
 // told which of the two things happened. These pin the marking, and — just as
 // load-bearing — the places that must NOT mark.
-//
-// What made this necessary: with hangup_after_bridge on, a bot leg that died
-// took the caller down inside fifty milliseconds, so the fallback block never
-// ran for the failures it exists for. The caller heard the call simply cut.
 func TestTheBotSaysWhetherItMeantToEndTheCall(t *testing.T) {
 	const marker = "aicc_bot_finished"
 
@@ -1485,8 +1479,7 @@ func TestTheBotSaysWhetherItMeantToEndTheCall(t *testing.T) {
 
 // The other deliberate ending: the flow itself concludes, by any route. It is
 // containment for the ledger, exactly as if the model had called the hangup
-// tool (this path forgot to say so once, and every farewell-ended call reported
-// uncontained), and it has to look deliberate to the dialplan too, or every
+// tool, and it has to look deliberate to the dialplan too, or every
 // flow that ends by design drops its caller into a queue.
 func TestAFlowThatConcludesAlsoSaysSo(t *testing.T) {
 	session, _, _ := startBridge(t, provider.OpenAIProfile())
@@ -1918,9 +1911,8 @@ func TestAToolThatEndsTheCallCarriesTheClosingLineOnARealtimeProfile(t *testing.
 }
 
 // A line cut short is not the line. With the result's turn stopped before it
-// said anything, a caller speaking must not end the call — the armed action
-// counted that turn as the closing line once, which let a barge-in fire it while
-// nothing had been said — and the cap still ends it when no line ever plays.
+// said anything, a caller speaking must not end the call, and the cap still
+// ends it when no line ever plays.
 func TestAClosingLineCutShortEndsTheCallOnlyAtTheCap(t *testing.T) {
 	h := startToolPath(t, provider.QwenProfile(), "zh")
 	h.actions.graceCap = 400 * time.Millisecond
@@ -2457,8 +2449,7 @@ func TestOnlyTheUnplayedTailDecidesWhetherSpeechIsAnAcknowledgement(t *testing.T
 	}
 }
 
-// Before the ending is armed a keypress takes the floor and reaches the model,
-// as it always did.
+// Before the ending is armed a keypress takes the floor and reaches the model.
 func TestAKeypressBeforeTheEndingIsArmedStillInterrupts(t *testing.T) {
 	h := startToolPath(t, provider.QwenProfile(), "en")
 
@@ -2538,7 +2529,7 @@ func TestTheBotShareOfAnAgentsCallNamesTheFlow(t *testing.T) {
 // call the bot answers, not only at a hand-over: the human path also writes
 // the row of a call whose bot session died with the process, and that row named
 // no flow though the bot had run one (#313). An agent's call gets the whole
-// share, as before; none of it may read as a hand-over.
+// share; none of it may read as a hand-over.
 func TestTheFlowIsOnTheCallersChannelFromTheStart(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

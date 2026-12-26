@@ -25,7 +25,7 @@ import (
 // Watchdogs on a response. A provider that accepts a turn and then goes quiet
 // is indistinguishable from a broken call to the person listening.
 const (
-	// firstAudioTimeout bounds the wait between asking for a response and
+	// firstAudioTimeout bounds the wait between a response starting and
 	// hearing the first of it.
 	firstAudioTimeout = 3 * time.Second
 	// deltaStallTimeout bounds a gap in the middle of a response. Audio has
@@ -75,8 +75,8 @@ const (
 	responseKindTool responseKind = "TOOL"
 	// responseKindCue is the reply to a text cue (SendUserText).
 	responseKindCue responseKind = "CUE"
-	// responseKindOwed is a turn owed to a tool result or a cue, asked for once
-	// the floor came free (releaseOwedTurn).
+	// responseKindOwed is an owed turn (isTurnOwed), asked for once the floor
+	// came free (releaseOwedTurn).
 	responseKindOwed responseKind = "OWED"
 )
 
@@ -103,10 +103,9 @@ type responseRequest struct {
 	// isStallReask marks the request for the turn an abandoned response
 	// owed the caller (onResponseStalled).
 	isStallReask bool
-	// isDirectionTemporary means the direction was put in the conversation
-	// only because the conversation held no caller message (NeedsCueForFirstTurn,
-	// lineRequestLocked), so the line could be made at all: it steers that one
-	// turn and is taken back out when the turn ends (removeAgainDirection),
+	// isDirectionTemporary means the direction was put in the conversation for
+	// this line's own turn only (lineRequestLocked says when): it steers that
+	// one turn and is taken back out when the turn ends (removeAgainDirection),
 	// as a line asked again's is (#798).
 	isDirectionTemporary bool
 }
@@ -132,9 +131,7 @@ type Realtime struct {
 	// startErr records why the handshake failed, if it did.
 	startErr atomic[error]
 	// isResponseOpen is true between a response starting and its completion
-	// being handled. The watchdog consults it before abandoning anything,
-	// because its own progress signals are droppable and the completion is
-	// the one that must never be missed.
+	// being handled.
 	isResponseOpen syncatomic.Bool
 
 	closeOnce sync.Once
@@ -263,11 +260,11 @@ type Realtime struct {
 	// leaf: sendEvent is called with mu held and without it.
 	itemsMu   sync.Mutex
 	userItems map[string]struct{}
-	// againDirection is the direction of the line asked for again, put in the
-	// conversation as a caller message, until the provider names that item
-	// (conversation.item.created); againItemID is its name. The item steers
-	// that one turn and is taken back out when the turn ends
-	// (removeAgainDirection).
+	// againDirection is the direction of the line whose caller message is there
+	// for its own turn only (asked for again, or isDirectionTemporary), until
+	// the provider names that item (conversation.item.created); againItemID is
+	// its name. The item steers that one turn and is taken back out when the
+	// turn ends (removeAgainDirection).
 	againDirection string
 	againItemID    string
 	// strayDirections are directions of earlier lines whose caller message had
@@ -394,7 +391,7 @@ type Realtime struct {
 	isStallOwed     bool
 	hasReasked      bool
 
-	// The fields of the caller-turn watchdog (#310). See armTurnWatch.
+	// The fields of the caller-turn watchdog (#310). See armTurnWatchLocked.
 	//
 	// isTurnPending means the caller's speech has stopped and nothing has
 	// answered it: no response created and no new speech since. hasTurnWords
@@ -579,9 +576,8 @@ func (r *Realtime) Start(ctx context.Context, cfg SessionConfig) error {
 	// already on the line waiting to be greeted.
 	//
 	// Two shapes, and the flow chooses. Saying nothing about the words leaves
-	// the model to write its greeting from the standing instructions, which is
-	// what every call did before a phase could carry a line — and the request
-	// is the bare one it always was. Naming a line asks for that line instead.
+	// the model to write its greeting from the standing instructions. Naming a
+	// line asks for that line instead.
 	opening := map[string]any{"type": "response.create"}
 	request := responseRequest{kind: responseKindOpening}
 	cue := greetingCue(cfg)
@@ -700,11 +696,7 @@ func (r *Realtime) SendUserText(text string) error {
 // This protocol has no way to hand a provider audio to play, so the nearest
 // thing it offers is a turn of its own with a per-response instruction: the
 // model is told to repeat one sentence and nothing else. That is best effort
-// rather than verbatim, and it is the honest limit of this client — an engine
-// that speaks text outright gets its own profile and says the line as written.
-// Where the override alone loses to the conversation already there, a line is
-// put in the conversation too: for good if it ends the call, for its own turn
-// only otherwise (askForLine). A turn that
+// rather than verbatim, and it is the honest limit of this client. A turn that
 // calls a tool instead of saying the line, and says nothing, is asked for once
 // more, with the direction in the conversation for that turn only
 // (askForLineAgain).
@@ -825,7 +817,7 @@ func (r *Realtime) stopRequestTimerLocked() {
 
 // lineRequestLocked describes the request for one line: the direction it
 // carries as its override and whether that direction goes in the conversation
-// too (see askForLine for when). The caller holds mu.
+// too. The caller holds mu.
 //
 // A direction goes in the conversation permanently for a closing line on a
 // profile with NeedsDirectedLineInConversation and for every line where the
@@ -834,12 +826,9 @@ func (r *Realtime) stopRequestTimerLocked() {
 // removeAgainDirection when the turn ends) for:
 //
 //   - any other line on a profile with NeedsDirectedLineInConversation, on its
-//     first ask: the override alone lost to the conversation there (0 of 5 zh,
-//     qwen-findings W-Q1, #797) and the direction as a caller message taken out
-//     again when the turn ends said the line 10 of 10 with the turns after it
-//     unharmed (W-Q10). Not while a tool call handed to the consumer is still
-//     waiting for its output: that is the wait line (#286, W-Q8), whose
-//     override-alone form is measured and is kept;
+//     first ask. Not while a tool call handed to the consumer is still waiting
+//     for its output: that is the wait line (#286, W-Q8), whose override-alone
+//     form is measured and is kept;
 //   - a line on a profile that refuses a response on a conversation with no
 //     caller message (NeedsCueForFirstTurn) while it holds none (#798).
 func (r *Realtime) lineRequestLocked(text string, isClosing bool) responseRequest {
@@ -931,16 +920,6 @@ func (r *Realtime) forgetUserItem(id string) {
 // strictly before the request, so the turn the request makes is made with it
 // in view.
 //
-// Where the engine ignores the override alone once the conversation has a turn
-// (IgnoresOverrideOnceTalking), every line is put in the conversation for good.
-// Where NeedsDirectedLineInConversation is set, a closing line is too: a call
-// that is ending has no turns after it to spoil. Any other line there is put in
-// for its own turn only and taken out when that turn ends
-// (removeAgainDirection), because the override alone lost to the conversation
-// (W-Q1, #797) and the item left in would steer the turns after the line
-// (W-Q10). The exception is a line asked for while a tool call is waiting for
-// its output (the wait line, #286): its override-alone form is the measured one.
-//
 // Both of SpeakText's ways to the floor end here — asked at once, or asked when
 // the turn that held it has ended — so a line is steered the same way whichever
 // one it took. If nothing could be asked for, the claim is released so that
@@ -972,10 +951,7 @@ func (r *Realtime) askForLine(request responseRequest) error {
 //
 // isToolBarred adds the per-response tool_choice "none", on a profile that
 // takes one (AcceptsResponseToolChoice). A line is words the flow chose, and
-// the turn that says them must not call a tool: asked for while a slow tool's
-// call was still unanswered (the wait line, #286), qwen answered the line's
-// request with a second, identical call to that tool, so the backend was hit
-// twice and the caller heard the answer twice (qwen-findings W-Q8).
+// the turn that says them must not call a tool.
 func speakRequest(direction string, isToolBarred bool) map[string]any {
 	response := map[string]any{"instructions": direction}
 	if isToolBarred {
@@ -1035,10 +1011,7 @@ func sayExactlyWithoutTools(text, language string) string {
 // the conversation hides from the model. The call was never carried out, and
 // the caller has not heard the line, so nothing they said before answers it.
 //
-// The second fact is the one the turn lost to. On #351's live call the phase's
-// standing instruction said "after the line, on any reply, agreement included,
-// call hangup", the caller's last words were an agreement given to the phase
-// before, and the line's turn called hangup on them.
+// The second fact is the one the turn lost to (#351, askForLineAgain).
 //
 // isToolRunningNoted adds sayExactlyWithoutTools' running-tool sentence, on a
 // profile that needs it (NeedsToolFreeLineDirection): a wait line's turn calls
@@ -1113,9 +1086,9 @@ func (r *Realtime) requestResponse(request responseRequest, frame map[string]any
 //     claims the floor like any request, so a cue or tool result that arrived
 //     during the wait rides on it.
 //   - otherwise the retry was dropped too, and the request is given up: the
-//     turn owed to anything that arrived meanwhile is asked for, and nothing is
-//     reported to the consumer. An armed ending waiting for a closing line that
-//     never came still ends on the consumer's own cap.
+//     consumer is told (IsResponseNotMade), and the turn owed to anything that
+//     arrived meanwhile is asked for. An armed ending waiting for a closing
+//     line that never came still ends on the consumer's own cap.
 //
 // Each expiry logs one WARN and counts one aicc_provider_response_unanswered_total.
 //
@@ -1445,28 +1418,28 @@ func (r *Realtime) SendToolResultQuietly(toolCallID, output string) error {
 
 // releaseOwedTurn asks for the turn that is owed, now that the response that
 // held the floor has ended. What is owed a turn is a tool result, a cue, or
-// the caller's speech that server VAD committed while a response this client
-// asked for was running (onVADTurnRefused). It is the one place that asks for
-// an owed turn. The read loop calls it after
-// dispatchPendingSpeak, so a line that was waiting has already taken the
-// floor and — through requestResponse — discharged the tool turn: the line
-// is said with the result in view, and one turn is all the floor holds.
+// the caller's speech that nothing answered. It is the one place that asks for
+// an owed turn. The read loop calls it after dispatchPendingSpeak, so a line
+// that was waiting has already taken the floor and — through claimFloorLocked
+// — discharged the tool turn: the line is said with the result in view, and
+// one turn is all the floor holds.
 //
 // The rule for a caller who is speaking: if the provider has reported the
 // caller starting to speak, and neither the end of it nor a new response
 // since, the turn is held rather than requested. That is the ordinary shape
 // of a barge-in — the cancelled response's done arrives one round trip after
 // the speech began, long before the turn detector's silence hold ends it.
-// The provider's own turn detection answers that speech with a response of
-// its own (this client never turns that off), the output is already in the
-// conversation for it to read, and a request of ours would land on top of it
-// and be refused — or, where it wins the race, answer the tool while the
-// caller is still talking. The provider's response.created
-// discharges the held turn (onResponseCreated), as does any request this
-// client makes in the meantime: a keypress's SendUserText, a SpeakText, the
-// dead-air prompt. The case where the provider hears speech and then
-// answers nothing is covered by the caller-turn watchdog (armTurnWatch),
-// which feeds this same flag, and by the dead-air prompt behind it.
+// The provider's own turn detection answers that speech with a response of its
+// own (with ControlsInterruption the end of the speech releases the turn
+// instead, handle), the output is already in the conversation for it to read,
+// and a request of ours would land on top of it and be refused — or, where it
+// wins the race, answer the tool while the caller is still talking. The
+// provider's response.created discharges the held turn (onResponseCreated), as
+// does any request this client makes in the meantime: a keypress's
+// SendUserText, a SpeakText, the dead-air prompt. The case where the provider
+// hears speech and then answers nothing is covered by the caller-turn watchdog
+// (armTurnWatchLocked), which feeds this same flag, and by the dead-air prompt
+// behind it.
 //
 // Once the speech has ended the turn is no longer held. The provider's reply
 // normally follows within a round trip, and a request of ours in that gap
@@ -1539,12 +1512,12 @@ func (r *Realtime) UpdateInstructions(text string) error {
 
 // Interrupt stops the model talking over the caller.
 //
-// Which side is responsible differs by vendor: one cancels on its own as soon
-// as it hears speech and only needs to be told how much was actually heard;
-// the other does nothing until asked. That self-cancel is a reaction to the
-// provider hearing the caller, so it covers speech and nothing else: a
-// keypress or an application decision is something the provider never heard,
-// and every profile has to be asked to cancel for it.
+// Which side is responsible differs by vendor: some cancel on their own as soon
+// as they hear speech and only need to be told how much was actually heard;
+// others do nothing until asked. That self-cancel is a reaction to the provider
+// hearing the caller, so it covers speech and nothing else: a keypress or an
+// application decision is something the provider never heard, and every profile
+// has to be asked to cancel for it.
 //
 // The two halves answer different questions and are gated separately. A
 // response is cancelled only while one is open — asking a provider to cancel
@@ -1795,10 +1768,7 @@ func (r *Realtime) buildSessionUpdate(cfg SessionConfig, isReduced bool) map[str
 	if r.profile.AcceptsTemperature && cfg.Temperature != nil && !isReduced {
 		session["temperature"] = *cfg.Temperature
 	}
-	// The call's language alone, no model: the session's default transcriber
-	// varies and a one-syllable reply came back in Korean without it (#602,
-	// qwen-findings W-Q19). Optional like the temperature: the reduced retry
-	// drops it, and a mid-call update never carries it.
+	// The call's language alone, no model (AcceptsTranscriptionLanguage).
 	if r.profile.AcceptsTranscriptionLanguage && r.profile.TranscribeModel == "" && !isReduced {
 		if language := transcriptionLanguage(cfg.Language); language != "" {
 			session["input_audio_transcription"] = map[string]any{"language": language}
@@ -1838,7 +1808,7 @@ func isSpokenItem(itemType string) bool {
 	return itemType == "" || itemType == "message"
 }
 
-// buildTools renders tool specifications in the flat shape both providers were
+// buildTools renders tool specifications in the flat shape the vendors were
 // verified to accept.
 func (r *Realtime) buildTools(tools []ToolSpec) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
@@ -2107,10 +2077,9 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.emit(Event{Type: EventTypeInputTranscript, Text: event.Delta, ItemID: event.ItemID})
 
 	case "conversation.item.input_audio_transcription.updated":
-		// A cumulative running text of the same utterance (Grok). Nothing
-		// downstream reads partial caller text, and re-emitting the whole
-		// string per update would be read as new speech; the final .completed
-		// carries the line.
+		// A cumulative running text of the same utterance (Grok). Re-emitting
+		// the whole string per update would be read as new speech; the final
+		// .completed carries the line.
 		return
 
 	case "conversation.item.input_audio_transcription.completed":
@@ -2288,7 +2257,7 @@ func (r *Realtime) takeCancelReason() InterruptReason {
 	return reason
 }
 
-// statusCancelled is what both providers call a response that was cut short.
+// statusCancelled is a response that was cut short.
 const statusCancelled = "cancelled"
 
 // statusCompleted is a response that ran to its end.
@@ -2439,8 +2408,8 @@ func (r *Realtime) takeLineTurn() (line responseRequest, calls []string) {
 //
 // Once only. A line asked for again whose turn calls a tool too is given up,
 // with a WARN: the caller hears silence until they speak or the consumer's
-// dead-air watch prompts them, which is what every such turn cost before
-// #351, and a third ask would be a loop on a model that has made up its mind.
+// dead-air watch prompts them, and a third ask would be a loop on a model that
+// has made up its mind.
 //
 // A turn owed to a result or a cue that arrived while the line was on its way
 // stays owed past the line asked again, as it does past a line's retry
@@ -2498,10 +2467,10 @@ func (r *Realtime) askForLineAgain(line responseRequest, calls []string, status 
 }
 
 // noteCreatedItem learns the provider's name for the caller message that
-// carries the direction of a line asked for again, or of the opening line,
-// from the event that announces it (conversation.item.created, or .added in
-// the GA dialect), so removeAgainDirection or removeOpeningDirection can take
-// it out. Any other item is ignored.
+// carries a line's direction, or the opening line's, from the event that
+// announces it (conversation.item.created, or .added in the GA dialect), so
+// removeAgainDirection or removeOpeningDirection can take it out. Every
+// caller message is recorded in userItems.
 func (r *Realtime) noteCreatedItem(item *wireItem) {
 	if item == nil || item.ID == "" || item.Role != "user" {
 		return
@@ -2539,13 +2508,11 @@ func (r *Realtime) noteCreatedItem(item *wireItem) {
 	}
 }
 
-// removeAgainDirection takes the direction of a line asked for again out of
-// the conversation once that line's turn has ended, however it ended, before
-// anything asks for the next turn. The item was there to steer that one turn.
-// Left in, it steered the turns after it too: asked again with the item kept,
-// the line was said 9 of 9, and the caller's answer to it was then met 9 of 9
-// with the previous phase's tool instead of the hangup the phase asked for
-// (qwen-findings W-Q10). An item the provider never named stays where it is.
+// removeAgainDirection takes the direction of a line asked for again, or put in
+// for its own turn only (isDirectionTemporary), out of the conversation once
+// that line's turn has ended, however it ended, before anything asks for the
+// next turn. Left in, it steers the turns after it too (askForLineAgain,
+// W-Q10). An item the provider never named stays where it is.
 func (r *Realtime) removeAgainDirection(line responseRequest) {
 	if !line.isAskedAgain && !line.isDirectionTemporary {
 		return
@@ -2640,13 +2607,10 @@ func (r *Realtime) removeOpeningDirection() {
 // its output, minus any whose arguments completed. A completed call was handed
 // to the consumer as a tool call and will get its output, so it stays. Which
 // responses: any that did not complete, because cancelled, incomplete and
-// failed all stop mid-item and all leave the same remnant. A completed response
-// is left alone, unless this client had decided to cancel it: the cancel can
-// lose the race, and the calls onCancelledCall held are still unanswered items.
-// The stall path does not come here: the provider has not said
-// that response is over and may still finish the call, and deleting an item
-// that then gets its arguments and its output would break a call the consumer
-// is answering.
+// failed all stop mid-item and all leave the same remnant. The watchdog giving
+// a response up does not come here: the provider has not said that response is
+// over and may still finish the call, and deleting an item that then gets its
+// arguments and its output would break a call the consumer is answering.
 //
 // A refused delete is not a fault (an item already gone, or a provider without
 // the event); see isAnsweredDelete.
@@ -2829,9 +2793,9 @@ func unheardResultNote(language string) string {
 // deleteUnheardItem takes one spoken item the caller heard none of out of the
 // conversation. Said at Info as the trace that it was taken back. The call's
 // transcript still records what the model wrote, so the row stays; the session
-// sees the same turn cancelled with no audible frame played and flags its final, so no
-// claim, closing line or goodbye is judged from it (aicall unheard_turn.go,
-// #754). Whether the row says the caller never heard it is #579.
+// sees the same turn cancelled with no audible frame played and flags its
+// final, so no claim, closing line or goodbye is judged from it (aicall
+// unheard_turn.go, #754).
 func (r *Realtime) deleteUnheardItem(itemID, status string) error {
 	r.mu.Lock()
 	r.deleteSentAt = time.Now()
@@ -2903,8 +2867,7 @@ func isVADTurnRefused(err *wireError) bool {
 // onVADTurnRefused owes the caller's turn. The provider heard the caller and
 // committed the speech to the conversation, but its own answer was suppressed
 // by the response this client had asked for, so nothing will answer the caller
-// unless this client does: the dead-air prompt would be the only thing left,
-// 8 s later.
+// unless this client does.
 //
 // It rides the mechanism a tool result waiting for the floor uses (W-Q4), so
 // the turn is asked for once whatever else is owed:
@@ -3445,11 +3408,12 @@ func (r *Realtime) signal(s WatchSignal) { r.dog.Signal(s) }
 
 // emit delivers an event, dropping it only once the session is finished.
 //
-// The read loop owns the channel and closes it when it ends. The watchdog
-// (onResponseStalled) is the only other goroutine that emits, and the read
-// loop stops it and waits for it (dog.Stop) before its last events, so nothing
-// follows CLOSED and nothing sends on a closed channel. Anything new that emits
-// from another goroutine has to be stopped there as well.
+// The read loop owns the channel and closes it when it ends. Besides emitLate's
+// timers, the watchdog (onResponseStalled) is the only other goroutine that
+// emits, and the read loop stops it and waits for it (dog.Stop) before its last
+// events, so nothing follows CLOSED and nothing sends on a closed channel.
+// Anything new that emits from another goroutine has to be stopped there as
+// well.
 func (r *Realtime) emit(event Event) {
 	select {
 	case r.events <- event:

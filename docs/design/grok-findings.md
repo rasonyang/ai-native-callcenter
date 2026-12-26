@@ -1,9 +1,8 @@
 # Grok voice realtime — live findings (2026-10-15)
 
-Measurement, and the record behind a profile that now exists. When this file
-was written no Grok `Profile` had been added; one was, the same day
-(`AICC_PROVIDER=grok`, `GrokProfile()` in `internal/provider/profile.go`, commit
-`44cce39`), and the trait values in it are what the arms below measured. The
+Measurement, and the record behind `GrokProfile()` (`AICC_PROVIDER=grok`,
+`internal/provider/profile.go`): its trait values are what the arms below
+measured. The
 test is `internal/provider/live_grok_test.go` (gated by
 `AICC_LIVE_PROVIDER_TEST` and `XAI_API_KEY`):
 
@@ -22,7 +21,7 @@ on 2026-10-15. Nothing here is a performance claim.
 | What was tried | Result |
 |---|---|
 | Handshake | MEASURED: accepted with the bearer key. The upgrade response carries no request id (only `Cf-Ray`). The `session.id` in `session.created` is the id to quote (below). |
-| First events | MEASURED: `session.created` (`voice: xai_ara`, `modalities: ["audio"]`, `tools: []`, `turn_detection: {type: null}`, `instructions: ""`), `conversation.created`, then a `ping` event with a `timestamp` every 10 s (the repo client would log it as an unmapped event). |
+| First events | MEASURED: `session.created` (`voice: xai_ara`, `modalities: ["audio"]`, `tools: []`, `turn_detection: {type: null}`, `instructions: ""`), `conversation.created`, then a `ping` event with a `timestamp` every 10 s. |
 | Session setup | MEASURED: `session.update` with `instructions`, `voice: "eve"`, `turn_detection: {type: "server_vad"}`, nested `audio.input.format` / `audio.output.format` = `{type: "audio/pcmu", rate: 8000}` is acknowledged by `session.updated`. The echo drops `rate` for pcmu (`{"type":"audio/pcmu"}`), and still shows flat `input_audio_format: "not specified"` / `output_audio_format: "not specified"`; the nested fields are what matter. |
 | Event vocabulary of a reply | MEASURED: `response.created` (`status_details: "unimplemented"`, `usage: {}`), `response.output_item.added`, `conversation.item.added`, `response.content_part.added`, `response.output_audio.delta` / `response.output_audio_transcript.delta` (many), `response.output_audio_transcript.done` (whole transcript), `response.content_part.done`, `response.output_audio.done`, `response.output_item.done`, `response.done` (`usage` with `billable_audio_seconds`, `output_audio_seconds`, token details). Caller side: `input_audio_buffer.speech_started` / `speech_stopped` (with `audio_start_ms` / `audio_end_ms`), `input_audio_buffer.committed`, `conversation.item.added`, `conversation.item.input_audio_transcription.completed`. Ids are UUIDs; `previous_item_id` is on every event, mostly `null`. |
 
@@ -150,10 +149,7 @@ generation is still running at that moment. The cut response carries status
 
 Recommendation: **`CancelsResponseItself = true`.** The client then sends no cancel on speech (it
 would draw the `no active response found` error every time) and still flushes its own queue and
-sends `conversation.item.truncate`, which section 4 row 5 showed is acknowledged. If the error
-code `invalid_request_error` is not in the client's expected-refusal list
-(`isAnsweredCancel` looks for `invalid_value` and `response_cancel_not_active`), a profile-level
-cancel would log a WARN, which is a second reason not to send it. A cancel for non-speech reasons
+sends `conversation.item.truncate`, which section 4 row 5 showed is acknowledged. A cancel for non-speech reasons
 (a deployment's own interrupt) is accepted and ends in `cancelled`.
 
 ### 5.2 RequiresTerminalAnnounce
@@ -170,13 +166,12 @@ VERBATIM (equal after stripping punctuation), CONTAINS, NEAR (Levenshtein ratio 
 Recommendation: **`RequiresTerminalAnnounce = false`.** The engine does take text cues, and the
 tool-result hint (b) is exact, 3/3. For a line asked for outside a tool result (dead air, session
 limit, a phase announce after the first turn) the per-response override alone must not be used: it
-produced nothing, 0/5. Set **`NeedsDirectedLineInConversation = true`** (or put the direction in
-the conversation for every mid-call line, not only closing ones, since a silent drop is worse than
-the history cost): the user-item-plus-override form is 3/3. The opening line is the one place the
+produced nothing, 0/5. What shipped is **`IgnoresOverrideOnceTalking = true`**: every mid-call line's direction goes into
+the conversation, not only a closing one's, since a silent drop is worse than the history cost;
+the user-item-plus-override form is 3/3. The opening line is the one place the
 override alone works (empty conversation). Caveat: this is a strong dependency on the exact
 frame; re-run `TestLiveGrokResponseOverride` when the model version changes. The silent drop
-also means the client's turn bookkeeping (`isResponseRequested`) would wait forever on a
-`response.create` that never produces `response.created`. Since #231 that wait is bounded
+also means a `response.create` may never produce `response.created`; that wait is bounded
 (`responseCreatedTimeout` in `internal/provider/realtime.go`): the floor is given back and
 the request retried once or superseded (docs/provider-extension.md, Grok).
 `TestLiveGrokRecoversADroppedLine` (2026-10-19, trait turned off on a copy of the profile, one
@@ -241,8 +236,7 @@ differs from OpenAI's profile, where transcription must be requested.
   line works only because the conversation is empty.
 - The server ends its own response on speech, but marks it `completed` with an empty `output`,
   not `cancelled` (5.1); the audio generated (up to 11.9 s) is far more than was streamed.
-- A `response.cancel` that loses the race is refused with `invalid_request_error` rather than the
-  codes the client already recognises as an answered cancel.
+- A `response.cancel` that loses the race is refused with the generic `invalid_request_error`.
 - `temperature` accepts anything numeric and visibly does nothing.
 
 ## 6. NOT MEASURED

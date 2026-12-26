@@ -25,18 +25,9 @@ type loginRequest struct {
 }
 
 type loginResponse struct {
-	User auth.Identity `json:"user"`
-	// The phone, as the switch currently holds it. A screen asks this to
-	// decide whether it may offer to place a call; it is a fact about the
-	// device and not about the account or its presence, which is why it is
-	// answered from the device table at the bound extension rather than from
-	// the session or the presence FSM.
-	//
-	// False and nil for anybody who is not an agent — a supervisor has no
-	// phone of their own signed in — and that is the honest answer rather than
-	// an omission.
-	IsDeviceRegistered bool    `json:"isDeviceRegistered"`
-	DeviceAccount      *string `json:"deviceAccount"`
+	User               auth.Identity `json:"user"`
+	IsDeviceRegistered bool          `json:"isDeviceRegistered"`
+	DeviceAccount      *string       `json:"deviceAccount"`
 }
 
 // deviceOf answers what the switch holds for this request's agent identity.

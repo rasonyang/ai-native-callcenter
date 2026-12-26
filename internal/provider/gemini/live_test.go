@@ -58,11 +58,9 @@ import (
 // missing. AICC_LIVE_GEMINI_FLOWS names the seed flows directory when the test
 // binary does not run from this package's directory.
 //
-// Other knobs: AICC_LIVE_GEMINI_WIDE_HOLD widens the client's wait for a turn's
-// own end to 5 s and times generationComplete against turnComplete (a measuring
-// mode, it changes when a turn ends, never what is sent); AICC_LIVE_GEMINI_FULL
-// runs the sample sizes of the direct-route round (barge-in: 20 interruptions,
-// 8 silent and 4 noisy sessions, 4 acknowledgements).
+// AICC_LIVE_GEMINI_FULL's sample sizes are those of the direct-route round
+// (barge-in: 20 interruptions, 8 silent and 4 noisy sessions, 4
+// acknowledgements).
 //
 // AICC_LIVE_GEMINI_LOGDIR, when set, makes every session write a JSON-lines
 // trace (events, client log records, marks) into that directory, for offline
@@ -350,7 +348,6 @@ func liveOpen(t *testing.T, tag string, cfg provider.SessionConfig) *liveCall {
 
 // watchHold notes each moment the client begins waiting for a turn's own end,
 // which is the arrival of generationComplete, by polling the session's state.
-// Only the wide-hold measuring mode starts it.
 func (lc *liveCall) watchHold() {
 	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()

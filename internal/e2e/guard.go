@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package e2e is the end-to-end harness's own logic: the guard that refuses a
-// run which could reach a real trunk, and the smoke test that places one AI
-// outbound call through the public API and checks what the callee simulator
-// and the call ledger saw.
+// Package e2e is the end-to-end harness's own logic, with the guard that
+// refuses a run which could reach a real trunk.
 //
 // The guard is defence in depth. The real guarantee is the compose network:
 // every service of deploy/e2e sits on one network with internal: true, so no
@@ -118,9 +116,9 @@ func CheckComposeConfig(data []byte) error {
 		if got := env("AICC_OUTBOUND_ENDPOINT"); got != OutboundEndpoint {
 			add("%s: AICC_OUTBOUND_ENDPOINT is %q, want %q", name, got, OutboundEndpoint)
 		}
-		// The mock stands in for openai, and for gateway in the greeting-cut
-		// case (an engine that cuts by itself, #596). The profile's key is the
-		// placeholder, and no provider key holds anything else.
+		// The mock stands in for openai, and for gateway (an engine that cuts
+		// by itself, #596). The profile's key is the placeholder, and no
+		// provider key holds anything else.
 		profileKeys := map[string]string{"openai": "OPENAI_API_KEY", "gateway": "REALTIME_API_KEY"}
 		if provider := env("AICC_PROVIDER"); profileKeys[provider] == "" {
 			add("%s: AICC_PROVIDER is %q, want openai or gateway pointed at the mock", name, provider)

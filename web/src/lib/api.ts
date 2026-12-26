@@ -279,9 +279,7 @@ export const agentApi = {
    *
    * There is no revoke here on purpose. `DELETE /agent/sip-session` exists in
    * the contract, but signing out is what ends a phone's session and the
-   * server does that itself, after signing the agent out of presence —
-   * flushing the registration from the browser first reported a phone lost by
-   * an agent who was still READY.
+   * server does that itself, after signing the agent out of presence.
    */
   createSipSession: () => request<SipSession>('/agent/sip-session', { method: 'POST' }),
 
@@ -354,8 +352,7 @@ export const callApi = {
     }),
   /**
    * Supervision: raise the supervisor's phone against an agent's leg. The
-   * agent is named because an internal call carries two; the phone is named
-   * unless the supervisor is signed in as an agent.
+   * agent is named because an internal call carries two.
    */
   monitor: (callId: string, body: MonitorRequest) =>
     request<void>(`/calls/${callId}/monitor`, {

@@ -31,7 +31,7 @@ func fixedPlan() Plan {
 var demoDispositions = []string{"RESOLVED", "FOLLOW_UP_REQUIRED", "OTHER"}
 
 // A demo whose agent screens are empty demos nothing: every call an agent
-// handled carries a wrap-up, and the callers who ring most have names.
+// handled carries a wrap-up, and some of the callers have names.
 func TestTheHistoryGivesTheAgentScreensSomethingToShow(t *testing.T) {
 	t.Parallel()
 	plan := fixedPlan()
@@ -176,9 +176,7 @@ func TestHistoryArithmeticHoldsTogether(t *testing.T) {
 
 // An agent's call that they handed on is in the history, in each of its
 // shapes, with the journey the assembler writes for it: the agent who placed
-// it first, then the customer's line, then whoever took over (#267). The CDR
-// list and detail pages are where a journey that dropped the placer was seen,
-// so the demo has to put one in front of them.
+// it first, then the customer's line, then whoever took over (#267).
 func TestTheHistoryHasAgentsWhoHandedTheirOwnCallsOn(t *testing.T) {
 	t.Parallel()
 	shapes := map[string]int{}

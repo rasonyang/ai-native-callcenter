@@ -82,9 +82,7 @@ function ExtensionsPage() {
               <Td className="text-muted-foreground">
                 {/* Who sits here. Named rather than "assigned": the question
                     an operator brings to this table is whose phone 1008 is,
-                    and a yes does not answer it. A phone arrives with its
-                    account now, so an unassigned one is one whose account was
-                    deleted — worth seeing, not worth hiding behind a blank. */}
+                    and a yes does not answer it. */}
                 {ownerOf(row.agentId) ? (
                   <CellText maxWidth="max-w-64" minWidth="min-w-upto-32">{ownerOf(row.agentId)}</CellText>
                 ) : (
@@ -247,9 +245,7 @@ function ExtensionsPage() {
  *
  * Fetched only when asked, never carried by the list: the read is recorded in
  * the audit trail, and a credential that arrives with every page load could
- * not be. Stored in clear on purpose (D4) — the a1-hash alternative is bound
- * to the SIP realm, this deployment's realm follows the host address, and that
- * address has already moved twice.
+ * not be.
  */
 function RevealPassword({
   extension,

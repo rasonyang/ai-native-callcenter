@@ -44,8 +44,8 @@ func (s *Store) finisher() attemptFinisher {
 		Intents: s.LeadJudgeIntents, MinDuration: s.LeadJudgeMinDuration}}
 }
 
-// AttemptStore keeps the attempts of campaigns: the write-ahead row, the
-// endings that have no CDR, and the reads the dialer's breakers make.
+// AttemptStore keeps the attempts of campaigns: the write-ahead row and the
+// endings that have no CDR.
 type AttemptStore struct {
 	pool     *pgxpool.Pool
 	q        *queries.Queries
@@ -209,7 +209,7 @@ func (a *AttemptStore) Void(ctx context.Context, callID uuid.UUID, now time.Time
 }
 
 // RecentOutcomes is the campaign's finished attempts, newest first, up to
-// limit: the input of the breakers.
+// limit.
 func (a *AttemptStore) RecentOutcomes(ctx context.Context, campaignID uuid.UUID, limit int) ([]campaign.Outcome, error) {
 	rows, err := a.q.RecentAttemptOutcomes(ctx, queries.RecentAttemptOutcomesParams{
 		CampaignID: campaignID, RowLimit: int32(limit),

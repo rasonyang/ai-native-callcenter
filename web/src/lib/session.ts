@@ -155,10 +155,6 @@ export function rememberSession(queryClient: QueryClient, user: Identity) {
  */
 export function clearSession(queryClient: QueryClient) {
   queryClient.setQueryData(SESSION_KEY, null)
-  // Let the layout stand down and unmount its observers before their queries
-  // are removed. Removing a query an observer is still subscribed to makes
-  // that observer's next render build and fetch it again, putting the old
-  // user's data back before the sign-in page mounts.
   setTimeout(() => queryClient.removeQueries(ALL_BUT_SESSION), 0)
 }
 

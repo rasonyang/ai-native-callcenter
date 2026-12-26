@@ -15,10 +15,9 @@ import (
 )
 
 // answeredAt is optional on the wire: a call nobody on the far side answered
-// leaves it out, and the contract says so. The assembler stopped writing the
-// agent's own phone's auto-answer there (#330); this holds the other half, that
-// a row stored without one reaches GET /cdrs/{callId} without the key (not a
-// zero time), and one stored with one carries it.
+// leaves it out, and the contract says so (#330). A row stored without one
+// reaches GET /cdrs/{callId} without the key (not a zero time), and one stored
+// with one carries it.
 func TestACallNobodyAnsweredHasNoAnsweredAtOnTheWire(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

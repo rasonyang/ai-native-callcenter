@@ -215,11 +215,7 @@ func TestAContactWhoseRetryComesAfterTheFrequencyReleaseIsNotMoved(t *testing.T)
 // hold that releases last names the activity, and nextDialAt, the stored due
 // time and the one mark the contact carries (ck_campaign_contacts_one_hold)
 // name that hold too, so a call goes out at the reported time and nothing at
-// the other hold's release. Before #593 the early deferral always used the
-// cap's release and mark, so with the frequency hold releasing last the
-// campaign reported WAITING_FREQUENCY with the cap's release as nextDialAt, a
-// time at which the dialer only moved the contact on to the frequency
-// release.
+// the other hold's release (#593).
 func TestWithBothHoldsTheLaterReleaseNamesTheReportTheDueTimeAndTheMark(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -18,10 +18,7 @@ import {
  *
  * `/` has no page of its own: its whole job is to send a signed-in user to the
  * one they work from, and that page sits under the `_app` layout, which checks
- * the session too. The two checks used to be written twice and disagreed: `/`
- * asked `/me`, forgot the answer and let the layout ask again; a 401 there left
- * the previous user's caches behind; a server that did not answer sent the
- * reader to the sign-in form at `/` and showed an error at `/agent` (#324).
+ * the session too (#324).
  *
  * These tests run the generated route tree, the real layout included, with
  * one query client shared by the router and the page, so what a `beforeLoad`

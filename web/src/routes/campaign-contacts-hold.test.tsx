@@ -70,7 +70,7 @@ describe('the contacts tab next-attempt cell', () => {
     const plain = screen.getByText('+8613800000002').closest('tr') as HTMLElement
     expect(within(held).getByText(words(shown(HOLD)))).toBeTruthy()
     expect(within(held).queryByText(shown(NEXT))).toBeNull()
-    // Without a hold the cell shows the next attempt time, as before.
+    // Without a hold the cell shows the next attempt time.
     expect(within(plain).getByText(shown(NEXT))).toBeTruthy()
     expect(within(plain).queryByText(/another campaign|其他活动/)).toBeNull()
   })

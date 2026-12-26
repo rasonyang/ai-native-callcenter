@@ -116,9 +116,8 @@ func (w *Watchdog) Signal(s WatchSignal) {
 	case w.signals <- s:
 	case <-w.cfg.Done:
 	default:
-		// The watchdog is momentarily behind. A missed signal costs at worst
-		// a late re-arm: whether a response is still open is read from state,
-		// not inferred from having seen every signal.
+		// The watchdog is momentarily behind. A missed signal costs at worst a
+		// late re-arm.
 	}
 }
 

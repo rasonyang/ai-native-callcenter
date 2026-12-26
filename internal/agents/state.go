@@ -36,7 +36,7 @@ const (
 	ReasonSystem        Reason = "SYSTEM"
 	ReasonSupervisor    Reason = "SUPERVISOR"
 	// ReasonDeviceLost is platform-set: the phone's registration expired
-	// or was flushed while the agent was READY.
+	// or was flushed.
 	ReasonDeviceLost Reason = "DEVICE_LOST"
 )
 
@@ -190,8 +190,7 @@ func (p *Presence) NotReady(reason Reason, at time.Time) error {
 
 // StartWrapUp begins after-call work for the call that just ended.
 //
-// It has no deadline. After-call work ends when the agent files it, which is
-// the only thing that can end it: a clock that released them would make the
+// It has no deadline: a clock that released the agent would make the
 // disposition optional in practice, and the routing they are kept out of is
 // the point — an agent still writing up the last call is not ready for the
 // next one. EnteredAt is when the call ended, so the screen counts up.
@@ -250,9 +249,9 @@ func (p Presence) Availability() Availability {
 	}
 }
 
-// CallcenterStatus maps our presence onto the three statuses mod_callcenter
-// understands. Our states are richer, so several map onto "On Break": the
-// distinction is ours to keep, not the switch's.
+// CallcenterStatus maps our presence onto mod_callcenter's statuses. Our
+// states are richer, so several map onto "On Break": the distinction is ours
+// to keep, not the switch's.
 //
 // Wanting calls is not the same as being able to take them. An agent whose
 // phone has stopped answering is still READY — losing a phone says nothing

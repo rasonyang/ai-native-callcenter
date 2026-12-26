@@ -458,12 +458,6 @@ func dsResult(sentenceID int, text string, final bool) map[string]any {
 }
 
 // No audio may reach the service before it says the task exists.
-//
-// Measured on a live call (2026-08-18): Start returned as soon as run-task was
-// written, so 245 frames — 4.9 seconds of a real conversation — were streamed
-// into a task that did not exist yet. DashScope discards them and says nothing:
-// the socket stays open, no error arrives, no result ever comes back, and the
-// session reads healthy the whole time. Nothing above this could tell.
 func TestStartWaitsForTheTaskToExistBeforeAnyAudio(t *testing.T) {
 	t.Parallel()
 	// The service takes its time, as the Beijing host measurably does.
@@ -532,7 +526,7 @@ func TestStartWaitsForTheTaskToExistBeforeAnyAudio(t *testing.T) {
 }
 
 // A task that never starts is a failure with its own name, not a healthy
-// session. This is the state that read LIVE through a total outage.
+// session.
 func TestATaskThatNeverStartsIsAnError(t *testing.T) {
 	t.Parallel()
 	// The service accepts the socket and then says nothing at all.

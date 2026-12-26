@@ -151,8 +151,7 @@ func TestByeFollowsItsRouteSet(t *testing.T) {
 }
 
 // However the INVITE groups and folds its Record-Route values, the dialog has
-// the same route set. A folded line used to be dropped, which lost the second
-// proxy (issue #325).
+// the same route set (issue #325).
 func TestRecordRouteIsTheSameSetHoweverItIsWritten(t *testing.T) {
 	t.Parallel()
 	want := []string{"<sip:p3.example.net;lr>", "<sip:p2;lr>", "<sip:p1;lr>"}
@@ -188,9 +187,8 @@ func TestRecordRouteIsTheSameSetHoweverItIsWritten(t *testing.T) {
 	}
 }
 
-// Each BYE is its own transaction. The branch used to be the Call-ID's first
-// eight characters, so calls whose Call-IDs share them sent BYEs a
-// transaction-stateful proxy could take for one retransmitted request.
+// Each BYE is its own transaction, also between calls whose Call-IDs share a
+// prefix (issue #325).
 func TestEveryByeHasItsOwnBranch(t *testing.T) {
 	t.Parallel()
 	const n = 10000

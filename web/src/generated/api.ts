@@ -76,7 +76,7 @@ export interface paths {
         };
         /**
          * The caller's own presence
-         * @description Requires the AGENT role and an agent profile; a supervisor or administrator without one receives 403.
+         * @description Requires an agent identity; a subject without one receives 403 AGENT_REQUIRED.
          */
         get: operations["getAgentPresence"];
         put?: never;
@@ -98,7 +98,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in to a phone
-         * @description Signs the agent in at the extension bound to them and enters NOT_READY (reason LOGIN). The request names no extension: a body carrying any property is refused with VALIDATION_FAILED before presence is touched. An agent with no bound extension is refused with CONFLICT. An agent whose account is suspended is refused with USER_SUSPENDED, including through an API key. Requires the AGENT role.
+         * @description Signs the agent in at the extension bound to them and enters NOT_READY (reason LOGIN). The request names no extension: a body carrying any property is refused with VALIDATION_FAILED before presence is touched. An agent with no bound extension is refused with CONFLICT. An agent whose account is suspended is refused with USER_SUSPENDED, including through an API key. Requires an agent identity.
          */
         post: operations["agentLogin"];
         delete?: never;
@@ -118,7 +118,7 @@ export interface paths {
         put?: never;
         /**
          * Sign out of the phone
-         * @description Requires the AGENT role. 409 AGENT_ON_CALL while the agent is on a call, from the moment a leg of theirs rings or dials until their last leg ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.
+         * @description Requires an agent identity. 409 AGENT_ON_CALL while the agent is on a call, from the moment a leg of theirs rings or dials until their last leg ends, and nothing changes; an API key acting for the agent is refused alike. A supervisor's forceLogoutAgent is not refused.
          */
         post: operations["agentLogout"];
         delete?: never;
@@ -138,7 +138,7 @@ export interface paths {
         put?: never;
         /**
          * Go ready
-         * @description Requires the AGENT role. 409 DEVICE_NOT_REGISTERED when the switch holds no registration for the agent's extension: an agent with no phone cannot be offered a call.
+         * @description Requires an agent identity. 409 DEVICE_NOT_REGISTERED when the switch holds no registration for the agent's extension: an agent with no phone cannot be offered a call.
          */
         post: operations["agentReady"];
         delete?: never;
@@ -158,7 +158,7 @@ export interface paths {
         put?: never;
         /**
          * Go not-ready
-         * @description Requires the AGENT role. An omitted reason defaults to BREAK.
+         * @description Requires an agent identity. An omitted reason defaults to BREAK.
          */
         post: operations["agentNotReady"];
         delete?: never;
@@ -176,13 +176,13 @@ export interface paths {
         };
         /**
          * The after-call work waiting on the caller
-         * @description The record opened for the call this agent just finished, whether or not they have confirmed it. 204 when there is nothing to confirm. Requires the AGENT role.
+         * @description The record opened for the call this agent just finished, whether or not they have confirmed it. 204 when there is nothing to confirm. Requires an agent identity.
          */
         get: operations["getAgentWrapUp"];
         put?: never;
         /**
          * Confirm after-call work
-         * @description Confirms the record the platform opened when the call ended, applying whatever the agent changed, and returns them to READY. Both fields are optional — the disposition already has a value, and confirming the defaults is a legitimate answer. The filing is still accepted once the agent has moved on: the last wrapped call stays addressable until the next one starts, and 409 AGENT_NOT_IN_WRAP_UP says when there is none. Requires the AGENT role.
+         * @description Confirms the record the platform opened when the call ended, applying whatever the agent changed, and returns them to READY. Both fields are optional — the disposition already has a value, and confirming the defaults is a legitimate answer. The filing is still accepted once the agent has moved on: the last wrapped call stays addressable until the next one starts, and 409 AGENT_NOT_IN_WRAP_UP says when there is none. Requires an agent identity.
          */
         post: operations["agentWrapUp"];
         delete?: never;
@@ -200,7 +200,7 @@ export interface paths {
         };
         /**
          * Whether the server holds a live phone session for this agent
-         * @description Requires the AGENT role and an agent profile; a supervisor or administrator without one receives 403. Answers 200 with the extension and expiry of the agent's live phone session, and never carries its a1Hash or any other secret.
+         * @description Requires an agent identity; a subject without one receives 403 AGENT_REQUIRED. Answers 200 with the extension and expiry of the agent's live phone session, and never carries its a1Hash or any other secret.
          *
          *     404 NOT_FOUND when the agent holds no live phone session: none was issued, it was revoked, it has expired (an expired row counts as none, before the sweeper has removed it), or this deployment issues no phone credentials. A live session is one whose expiry is still in the future, by the same rule the switch's directory uses.
          */
@@ -208,14 +208,14 @@ export interface paths {
         put?: never;
         /**
          * Issue the phone credentials for this agent
-         * @description Requires the AGENT role. Mints a SIP session for the extension bound to this agent and answers with everything the phone needs to register: realm, WebSocket URL, account and the digest a1-hash. The password behind that hash is generated here, hashed and discarded — there is no way to read it back.
+         * @description Requires an agent identity. Mints a SIP session for the extension bound to this agent and answers with everything the phone needs to register: realm, WebSocket URL, account and the digest a1-hash. The password behind that hash is generated here, hashed and discarded — there is no way to read it back.
          *
          *     One active session per agent: a second call replaces the first, and the registration the first was holding is flushed from the switch. 409 when the agent has no extension bound, because there is nothing to register as. An agent whose account is suspended is refused with USER_SUSPENDED, including through an API key.
          */
         post: operations["createAgentSipSession"];
         /**
          * Revoke the phone credentials and flush the registration
-         * @description Requires the AGENT role. The credentials stop being accepted and the switch drops the registration they were holding. Idempotent: an agent with no session is already in the state this asks for, and the answer is the same 204.
+         * @description Requires an agent identity. The credentials stop being accepted and the switch drops the registration they were holding. Idempotent: an agent with no session is already in the state this asks for, and the answer is the same 204.
          */
         delete: operations["deleteAgentSipSession"];
         options?: never;
@@ -388,7 +388,7 @@ export interface paths {
          *
          *     A call whose DID is at its outbound line limit (maxOutboundChannels on the DID) is refused with 409 DID_CHANNELS_EXHAUSTED, for both kinds: no call is placed and no CDR is written. For AGENT_OUTBOUND the DID is the number the call goes out from (the default outbound number).
          *
-         *     An AI_OUTBOUND request on a deployment with no outbound endpoint (AICC_OUTBOUND_ENDPOINT empty) is refused with 409 OUTBOUND_NOT_CONFIGURED: no call is placed and no CDR is written. The code names the cause, where 503 STORAGE_DOWN would send the operator to a database that is not at fault.
+         *     An AI_OUTBOUND request on a deployment with no outbound endpoint (AICC_OUTBOUND_ENDPOINT empty) is refused with 409 OUTBOUND_NOT_CONFIGURED: no call is placed and no CDR is written.
          */
         post: operations["createCall"];
         delete?: never;
@@ -406,7 +406,7 @@ export interface paths {
         };
         /**
          * The calls the caller is a party to
-         * @description Requires the AGENT role and an agent profile.
+         * @description Requires an agent identity.
          */
         get: operations["listMyCalls"];
         put?: never;
@@ -448,7 +448,7 @@ export interface paths {
         put?: never;
         /**
          * Answer the caller's own ringing leg
-         * @description Call control acts through the caller's own agent identity: the call id in the path is never authority on its own. Requires the AGENT role.
+         * @description Call control acts through the caller's own agent identity: the call id in the path is never authority on its own. Requires an agent identity.
          */
         post: operations["answerCall"];
         delete?: never;
@@ -468,7 +468,7 @@ export interface paths {
         put?: never;
         /**
          * Hold the caller's own leg
-         * @description Requires the AGENT role and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into.
+         * @description Requires an agent identity and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into.
          */
         post: operations["holdCall"];
         delete?: never;
@@ -488,7 +488,7 @@ export interface paths {
         put?: never;
         /**
          * Retrieve the held leg
-         * @description Requires the AGENT role and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into.
+         * @description Requires an agent identity and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into.
          */
         post: operations["retrieveCall"];
         delete?: never;
@@ -508,7 +508,7 @@ export interface paths {
         put?: never;
         /**
          * Mute the agent's own microphone
-         * @description Silences what the switch reads from the agent's leg, so the other party stops hearing them. The agent keeps hearing the call. Requires the AGENT role and being a party to the call.
+         * @description Silences what the switch reads from the agent's leg, so the other party stops hearing them. The agent keeps hearing the call. Requires an agent identity and being a party to the call.
          */
         post: operations["muteCall"];
         delete?: never;
@@ -528,7 +528,7 @@ export interface paths {
         put?: never;
         /**
          * Unmute the agent's own microphone
-         * @description Restores the audio the switch reads from the agent's leg. Requires the AGENT role and being a party to the call.
+         * @description Restores the audio the switch reads from the agent's leg. Requires an agent identity and being a party to the call.
          */
         post: operations["unmuteCall"];
         delete?: never;
@@ -552,7 +552,7 @@ export interface paths {
          *
          *     An agent has a leg on the call and ends that leg: they leave the conversation, and whether the call itself survives is the switch's business. They must be a party to it — a call id in the path is never authority on its own.
          *
-         *     A supervisor, an administrator and an API-key caller have no leg of their own, so the leg is found by the call instead: the one at the extension, hung up exactly as if the person at that phone had. The bridge collapses and the switch releases the far end. They may do this to any call, which is how a call placed by a system for an agent who never signed in gets ended — nobody is a party to it, so nobody could end it through an agent's rule. A call with no leg at an extension answers 409.
+         *     A caller with no agent identity (an administrator, or an API key without X-AICC-Agent-ID) has no leg of their own, so the leg is found by the call instead: the one at the extension, hung up exactly as if the person at that phone had. The bridge collapses and the switch releases the far end. They may do this to any call. A call with no leg at an extension answers 409.
          */
         post: operations["hangupCall"];
         delete?: never;
@@ -572,7 +572,7 @@ export interface paths {
         put?: never;
         /**
          * Transfer the other party away
-         * @description Sends the far end to a queue extension or number. Requires the AGENT role and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into. A transfer of the caller is sent once: while one the switch has not confirmed is still on its way, from this operation or from the bot handing the caller over, another is refused with TRANSFER_IN_PROGRESS (409) rather than sent, because the switch may still run the first. It is settled by the caller's leg moving or ending, or after a minute.
+         * @description Sends the far end to a queue extension or number. Requires an agent identity and being a party to the call. Transferring, holding and retrieving are refused on an INTERNAL call with OPERATION_NOT_ALLOWED_FOR_CALL_TYPE (409): one extension calling another is two people on a line, not a call being handled — there is no third party to pass it to and no queue to put it back into. A transfer of the caller is sent once: while one the switch has not confirmed is still on its way, from this operation or from the bot handing the caller over, another is refused with TRANSFER_IN_PROGRESS (409) rather than sent, because the switch may still run the first. It is settled by the caller's leg moving or ending, or after a minute.
          */
         post: operations["transferCall"];
         delete?: never;
@@ -592,7 +592,7 @@ export interface paths {
         put?: never;
         /**
          * Send DTMF tones to the other party
-         * @description Emits tones towards the far end, which is what reaches an IVR the caller was transferred to. Requires the AGENT role and being a party to the call.
+         * @description Emits tones towards the far end, which is what reaches an IVR the caller was transferred to. Requires an agent identity and being a party to the call.
          */
         post: operations["sendCallDTMF"];
         delete?: never;
@@ -678,7 +678,7 @@ export interface paths {
         };
         /**
          * A call's post-call transcription
-         * @description The transcript of a call's recording, produced after the call by a batch recogniser (design 08 section 18). It is separate from GET /calls/{callId}/transcript, which is what was said live: the two can both exist for one call, and neither replaces the other.
+         * @description The transcript of a call's recording, produced after the call by a batch recogniser. It is separate from GET /calls/{callId}/transcript, which is what was said live: the two can both exist for one call, and neither replaces the other.
          *
          *     status says where the run is. PENDING and RUNNING mean segments is empty and will fill; DONE means segments is complete (and may legitimately be empty when nobody spoke); FAILED carries error. A call with no run, because post-call transcription is off, the recording was skipped by policy, or nobody asked, is 404 NOT_FOUND.
          *
@@ -801,7 +801,7 @@ export interface paths {
         };
         /**
          * All queues
-         * @description Reading the queues is supervision: it answers who is covering what right now.
+         * @description Needs config:read.
          */
         get: operations["listQueues"];
         put?: never;
@@ -1111,7 +1111,7 @@ export interface paths {
         };
         /**
          * The caller's own finished calls
-         * @description Every finished call the requesting agent was a party to, newest first, with the same filters as GET /cdrs minus the ones that name other people. Requires the AGENT role and an agent profile.
+         * @description Every finished call the requesting agent was a party to, newest first. Requires an agent identity.
          */
         get: operations["listMyCDRs"];
         put?: never;
@@ -1177,7 +1177,7 @@ export interface paths {
          * Score a recording
          * @description Records a quality review against the recording, attributed to the subject who wrote it.
          *
-         *     **The one operation with no apiKeyBearer branch.** A review is a person's judgement of another person's work, and reviewer_id has to name somebody who can be asked about it; a key acting for an agent would attribute the judgement to the agent being judged. This is not the web application being privileged — a supervisor's session token reaches it from curl exactly as it does from the browser. Reading reviews (GET /calls/{callId}/reviews) has a key branch like everything else. A subject holding history:read:queue and not history:read:all reviews only the recordings of the calls it supervises (listCDRs); any other is 403 FORBIDDEN.
+         *     **No apiKeyBearer branch.** A review is a person's judgement of another person's work, and reviewer_id has to name somebody who can be asked about it; a key acting for an agent would attribute the judgement to the agent being judged. Reading reviews (GET /calls/{callId}/reviews) has a key branch. A subject holding history:read:queue and not history:read:all reviews only the recordings of the calls it supervises (listCDRs); any other is 403 FORBIDDEN.
          */
         post: operations["createRecordingReview"];
         delete?: never;
@@ -1255,7 +1255,7 @@ export interface paths {
         };
         /**
          * The caller's own day
-         * @description What this agent has handled today: calls, average handle time, average after-call work, occupancy. The agent comes from the session — the aggregates over somebody else's day are supervision, and live under /reports. Requires the AGENT role.
+         * @description What this agent has handled today: calls, average handle time, average after-call work, occupancy. The agent is the one the request acts as. Requires an agent identity.
          */
         get: operations["getMyDay"];
         put?: never;
@@ -1275,7 +1275,7 @@ export interface paths {
         };
         /**
          * Page the promise queue
-         * @description Any signed-in role sees the same queue.
+         * @description Every subject sees the same queue.
          */
         get: operations["listCallbacks"];
         put?: never;
@@ -1355,13 +1355,13 @@ export interface paths {
         };
         /**
          * Search contacts
-         * @description Newest first. q matches the phone number, name and company as a substring; phoneNumber matches exactly, which is how the cockpit identifies a caller. Any signed-in role.
+         * @description Newest first. q matches the phone number, name and company as a substring; phoneNumber matches exactly, which is how the cockpit identifies a caller. Needs contacts:read.
          */
         get: operations["listContacts"];
         put?: never;
         /**
          * Create a contact
-         * @description Any signed-in role. A phone number that already has a contact is a conflict.
+         * @description A phone number that already has a contact is a conflict. Needs contacts:write.
          */
         post: operations["createContact"];
         delete?: never;
@@ -1380,13 +1380,13 @@ export interface paths {
         get?: never;
         /**
          * Update a contact
-         * @description Any signed-in role.
+         * @description Needs contacts:write.
          */
         put: operations["updateContact"];
         post?: never;
         /**
          * Delete a contact
-         * @description Any signed-in role.
+         * @description Needs contacts:write.
          */
         delete: operations["deleteContact"];
         options?: never;
@@ -1403,7 +1403,7 @@ export interface paths {
         };
         /**
          * The wrap-up vocabulary
-         * @description Categories and their enabled dispositions, in display order. Any signed-in role.
+         * @description Categories and their enabled dispositions, in display order.
          */
         get: operations["listDispositions"];
         put?: never;
@@ -1805,9 +1805,9 @@ export interface paths {
         };
         /**
          * Who changed what
-         * @description Every mutating request that succeeded, newest first. Written by middleware rather than by each handler, so a new write endpoint is audited the moment it exists.
+         * @description Every mutating request that succeeded, every read of an extension's SIP password and every recordings export, newest first.
          *
-         *     ADMIN only: the trail names accounts and carries what their requests contained.
+         *     Needs audit:read: the trail names accounts and carries what their requests contained.
          */
         get: operations["listAuditLogs"];
         put?: never;
@@ -1833,7 +1833,7 @@ export interface paths {
         head?: never;
         /**
          * Attach business data to a live call
-         * @description Merges business data into a call that is already running — an order number a backend resolved after the call arrived, a case the agent opened while talking. RFC 7386 semantics: a value replaces the key, null removes it, keys the patch does not mention are left alone. Requires the AGENT role and being a party to the call; a system integrating with this rides such a session. The whole patch applies or none of it does: if it would take the call past 32 keys the call is left exactly as it was and the answer is 409, naming the keys that would not fit. Data that moved is announced to everyone on the call as CALL_USER_DATA.
+         * @description Merges business data into a call that is already running — an order number a backend resolved after the call arrived, a case the agent opened while talking. RFC 7386 semantics: a value replaces the key, null removes it, keys the patch does not mention are left alone. Requires an agent identity and being a party to the call. The whole patch applies or none of it does: if it would take the call past 32 keys the call is left exactly as it was and the answer is 409, naming the keys that would not fit. Data that moved is announced to everyone on the call as CALL_USER_DATA.
          */
         patch: operations["patchUserData"];
         trace?: never;
@@ -1854,8 +1854,6 @@ export interface paths {
         /**
          * Create a webhook subscription
          * @description Where finished calls are sent. Reachable by any subject holding config:write, a key included.
-         *
-         *     This was once closed to API keys outright, on the reasoning that a credential able to place calls should not also be able to choose where every finished call goes (design 09 §10). That reasoning assumed one all-powerful key. With a scope per key it no longer holds: a key issued for dialling carries calls:create and cannot reach this at all. The risk did not disappear — it moved from "can the key reach it" to "was this key granted config:write", which is the question a scope exists to answer.
          *
          *     What is sent to the subscription's url, how it authenticates, and what acknowledges it or is retried: see webhooks.cdrDelivery.
          */
@@ -1878,16 +1876,12 @@ export interface paths {
         /**
          * Update a webhook subscription
          * @description Where finished calls are sent. Reachable by any subject holding config:write, a key included.
-         *
-         *     This was once closed to API keys outright, on the reasoning that a credential able to place calls should not also be able to choose where every finished call goes (design 09 §10). That reasoning assumed one all-powerful key. With a scope per key it no longer holds: a key issued for dialling carries calls:create and cannot reach this at all. The risk did not disappear — it moved from "can the key reach it" to "was this key granted config:write", which is the question a scope exists to answer.
          */
         put: operations["updateWebhookSubscription"];
         post?: never;
         /**
          * Delete a webhook subscription
          * @description Where finished calls are sent. Reachable by any subject holding config:write, a key included.
-         *
-         *     This was once closed to API keys outright, on the reasoning that a credential able to place calls should not also be able to choose where every finished call goes (design 09 §10). That reasoning assumed one all-powerful key. With a scope per key it no longer holds: a key issued for dialling carries calls:create and cannot reach this at all. The risk did not disappear — it moved from "can the key reach it" to "was this key granted config:write", which is the question a scope exists to answer.
          */
         delete: operations["deleteWebhookSubscription"];
         options?: never;
@@ -2086,7 +2080,7 @@ export interface components {
             error: components["schemas"]["Error"];
         };
         /**
-         * @description Ranked roles; a higher role passes every lower gate (ADMIN > SUPERVISOR > AGENT).
+         * @description An account's role. It decides which scopes the account's sessions are granted; authorization itself is by scope.
          * @enum {string}
          */
         Role: "AGENT" | "SUPERVISOR" | "ADMIN";
@@ -2332,10 +2326,10 @@ export interface components {
             status: components["schemas"]["UserStatus"];
             /**
              * Format: uuid
-             * @description The ACD identity, present for an account that takes calls. An administrator has none — they are a user but not an agent, and the two are not the same thing.
+             * @description The ACD identity, present for an account that takes calls. An account created as ADMIN has none until it is given one; a change of role does not remove it.
              */
             agentId?: string;
-            /** @description How the switch names this agent. Stamped when the identity is created and never renamed afterwards: it is what mod_callcenter, its tiers and every historical record know them by. */
+            /** @description How the switch names this agent. Stamped when the identity is created; only updateAgent renames it. */
             callcenterName?: string;
             /** @description The phone bound to this account, allocated from AICC_EXTENSION_RANGE when the account was created, or when a call-taking account without one was saved. Absent for an account with no phone. */
             extensionNumber?: string;
@@ -2456,7 +2450,7 @@ export interface components {
         CallList: {
             items: components["schemas"]["CallSnapshot"][];
         };
-        /** @description A queue the reader works, whether or not anybody is waiting in it. An agent's own line; every queue for a supervisor. */
+        /** @description A queue the reader works, whether or not anybody is waiting in it. With calls:read:all, every queue. */
         StaffedQueue: {
             /** Format: uuid */
             queueId: string;
@@ -2531,7 +2525,7 @@ export interface components {
              * @example 95001
              */
             did?: string;
-            /** @description AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A supervisor or an API-key caller has no phone of their own, so they must name one. */
+            /** @description AGENT_OUTBOUND only: the extension whose phone is raised first. A signed-in agent may leave it out — the phone they signed in at is used — and may not name another's. A subject with no signed-in phone must name one. */
             extensionNumber?: string;
             /** @description AI_OUTBOUND only: overrides the DID's language when set. A lowercase BCP 47 tag of at most 8 characters: a primary language subtag of two or three letters, optionally followed by hyphenated subtags of letters or digits (en, zh, pt-br, zh-hans). Empty or absent uses the DID's language. Any other value is refused with 422 VALIDATION_FAILED (params.field language, params.rule LANGUAGE_SUBTAG), whatever the kind. */
             language?: string;
@@ -2563,7 +2557,7 @@ export interface components {
             createdAt: string;
             /**
              * Format: uuid
-             * @description The agent whose phone this is. Read here and written by binding the agent to it: the binding lives on the agent so the database can still refuse to delete a phone somebody works at, which is a guard an incident put there.
+             * @description The agent whose phone this is. Read here and written by binding the agent to it: the binding lives on the agent so the database can still refuse to delete a phone somebody works at.
              */
             agentId?: string;
         };
@@ -2581,7 +2575,7 @@ export interface components {
         /**
          * @description A phone's SIP registration password, in clear.
          *
-         *     It is stored in clear deliberately (D4): the a1-hash alternative is bound to the SIP realm, this deployment's realm follows the host address, and that address has already moved twice — a hash cannot be recomputed, so every phone would need a new password and every registered agent would be knocked off mid-shift. The cost of that choice is this endpoint, and the price of this endpoint is that reading it is recorded.
+         *     It is stored in clear, and every read of it is recorded.
          *
          *     It is what a manually configured phone registers with. An agent signed in to the panel is issued a SIP session instead (POST /agent/sip-session), and while that session is live its credential is the one the switch is given.
          */
@@ -2721,7 +2715,7 @@ export interface components {
             allowInbound: boolean;
             /** @description This platform can place calls from this number. */
             allowOutbound: boolean;
-            /** @description The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this, enforced by the database rather than by whoever remembers to clear the last one. */
+            /** @description The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this. */
             isDefaultOutbound: boolean;
             /** @description How many outbound calls this number may carry at once, ringing and talking together: what the carrier sells per number. Absent means no limit. Inbound lines are separate and are neither counted nor limited. Every call the platform places from the number (single calls, campaigns, click-to-dial) takes a line before it is originated and gives it back when the call ends; a call an agent dials by hand through the number counts while it lasts. A single call or click-to-dial over the limit is refused with 409 DID_CHANNELS_EXHAUSTED, and a campaign waits (activity AT_CAPACITY). Writing the number without this property clears the limit. */
             maxOutboundChannels?: number;
@@ -2748,7 +2742,7 @@ export interface components {
             allowInbound?: boolean;
             /** @description This platform can place calls from this number. */
             allowOutbound?: boolean;
-            /** @description The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this, enforced by the database rather than by whoever remembers to clear the last one. */
+            /** @description The number an agent's call goes out from when nothing names one. At most one number in the deployment carries this. */
             isDefaultOutbound?: boolean;
             /** @description How many outbound calls this number may carry at once, ringing and talking together: what the carrier sells per number. Absent means no limit. Inbound lines are separate and are neither counted nor limited. Every call the platform places from the number (single calls, campaigns, click-to-dial) takes a line before it is originated and gives it back when the call ends; a call an agent dials by hand through the number counts while it lasts. A single call or click-to-dial over the limit is refused with 409 DID_CHANNELS_EXHAUSTED, and a campaign waits (activity AT_CAPACITY). Writing the number without this property clears the limit. */
             maxOutboundChannels?: number;
@@ -3042,7 +3036,7 @@ export interface components {
             occurredAt: string;
             speaker: components["schemas"]["Speaker"];
             kind: components["schemas"]["TranscriptKind"];
-            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks (#579). A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true. */
+            /** @description TEXT carries {text}; TOOL_CALL and TOOL_RESULT carry the tool name and arguments or result. A bot TEXT line carries its model turn in turn because one turn can have several final lines. A bot line the caller heard none of carries heard NONE, and one heard only partway carries heard PARTIAL with playedMs. A line with neither means only that no cut of it was recorded: the caller may have hung up while it played, or the row may predate these marks. A line transcribed after a reaction that already reached the ledger also carries isTranscribedLate true. */
             content: {
                 [key: string]: unknown;
             };
@@ -3247,7 +3241,7 @@ export interface components {
             signedInSec: number;
             /** @description (talkSec + wrapUpSec) / callsHandled — the average handle time. 0 when no call was handled. */
             avgHandleSec: number;
-            /** @description wrapUpSec / the number of wrap-ups begun in the window. 0 when there were none. */
+            /** @description wrapUpSec / the number of wrap-ups in the window. 0 when there were none. */
             avgWrapUpSec: number;
             /** @description (talkSec + wrapUpSec) / signedInSec as a percentage, 0 when signed out all window. */
             occupancyPct: number;
@@ -3262,7 +3256,7 @@ export interface components {
         QueueReport: {
             /**
              * Format: uuid
-             * @description The queue these calls were counted under (CDR.queueId): a call that passed through several queues counts once, under the first queue it joined, and a call the bot handed to a queue the caller never joined counts under that queue. Calls with no queue have no row in this report; the overview counts them. Never null in practice.
+             * @description The queue these calls were counted under (CDR.queueId): a call that passed through several queues counts once, under the first queue it joined, and a call the bot handed to a queue the caller never joined counts under that queue. Calls with no queue have no row in this report; the overview counts them. Never null.
              */
             queueId: string | null;
             totalCalls: number;
@@ -3299,7 +3293,7 @@ export interface components {
             trunks?: components["schemas"]["Trunk"][];
         };
         /**
-         * @description Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* stream-control. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
+         * @description Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* describe the server itself. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
          * @enum {string}
          */
         SseEventType: "PARTY_DIALING" | "PARTY_RINGING" | "PARTY_ESTABLISHED" | "PARTY_HELD" | "PARTY_RETRIEVED" | "PARTY_RELEASED" | "PARTY_CHANGED" | "PARTY_DTMF" | "CALL_USER_DATA" | "CALL_RECORDING_STARTED" | "CALL_RECORDING_STOPPED" | "CALL_CDR" | "CALL_TRANSCRIPT" | "CALL_TRANSCRIPTION_STATE" | "QUEUE_JOINED" | "QUEUE_LEFT" | "QUEUE_COUNT" | "QUEUE_AGENT_OFFERED" | "AGENT_LOGGED_IN" | "AGENT_LOGGED_OUT" | "AGENT_READY" | "AGENT_NOT_READY" | "AGENT_AVAILABILITY" | "AGENT_WRAP_UP_DRAFTED" | "DEVICE_REGISTERED" | "DEVICE_UNREGISTERED" | "DEVICE_REACHABLE" | "DEVICE_UNREACHABLE" | "BOT_SESSION_STARTED" | "CALLBACK_CREATED" | "CALLBACK_UPDATED" | "CAMPAIGN_UPDATED" | "SYSTEM_LINK" | "SYSTEM_RESET";
@@ -3323,7 +3317,7 @@ export interface components {
             agentId?: string;
             /** Format: uuid */
             queueId?: string;
-            /** @description Type-specific body. Stable shapes are named Sse*Payload in this document; the rest are registered as they harden. */
+            /** @description Type-specific body. Stable shapes are named Sse*Payload in this document. */
             payload?: {
                 [key: string]: unknown;
             };
@@ -3331,7 +3325,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** @description Payload of the AGENT_* events: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching. */
+        /** @description Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching. */
         SseAgentPresencePayload: {
             state: components["schemas"]["AgentState"];
             availability: components["schemas"]["Availability"];
@@ -3353,7 +3347,7 @@ export interface components {
         SseCallbackEventPayload: {
             callback: components["schemas"]["Callback"];
         };
-        /** @description Payload of CAMPAIGN_UPDATED: the campaign's state as the dialer sees it, published when a campaign is created (status DRAFT, zero contacts) and whenever something in it changes, at most once per second per campaign (the latest state wins, so a campaign created and started inside one second is announced once, as RUNNING; a final status is never dropped). A create that fails publishes nothing. Delivered to subjects that hold calls:read:all, never to an agent's own stream. After a SYSTEM_RESET, read GET /campaigns/{campaignId} for the same fields. */
+        /** @description Payload of CAMPAIGN_UPDATED: the campaign's state as the dialer sees it, published when a campaign is created (status DRAFT, zero contacts) and whenever something in it changes, at most once per second per campaign (the latest state wins, so a campaign created and started inside one second is announced once, as RUNNING; a final status is never dropped). A create that fails publishes nothing. Delivered to subjects that hold calls:read:queue or calls:read:all, never to an agent's own stream. After a SYSTEM_RESET, read GET /campaigns/{campaignId} for the same fields. */
         SseCampaignUpdatedPayload: {
             /** Format: uuid */
             campaignId: string;
@@ -3373,7 +3367,7 @@ export interface components {
         SseBotSessionStartedPayload: {
             /**
              * Format: uuid
-             * @description The published flow revision answering this call. Not otherwise knowable while the call is running; the ledger only says so afterwards.
+             * @description The flow answering this call. Not otherwise knowable while the call is running; the ledger only says so afterwards.
              */
             flowId: string;
         };
@@ -3460,7 +3454,7 @@ export interface components {
             reason?: string;
             degradedSpeakers?: components["schemas"]["Speaker"][];
         };
-        /** @description Payload of AGENT_WRAP_UP_DRAFTED: the AI wrote a draft of this agent's after-call record. Sent once per record, only to the agent whose record it is (supervisors and administrators see every event, as for every AGENT_* event), and never for a record the agent has already confirmed. The same draft is on the record (CurrentWrapUp, WrapUp), so a client that missed the event reads it from there. */
+        /** @description Payload of AGENT_WRAP_UP_DRAFTED: the AI wrote a draft of this agent's after-call record. Sent once per record, only to the agent whose record it is (and to subjects that supervise that agent or hold calls:read:all, as for every AGENT_* event), and never for a record the agent has already confirmed. The same draft is on the record (CurrentWrapUp, WrapUp), so a client that missed the event reads it from there. */
         SseWrapUpDraftPayload: {
             /** Format: uuid */
             callId: string;
@@ -3519,7 +3513,7 @@ export interface components {
             /** @description The account's name at read time. Absent when the account has since been deleted — the row keeps the id either way, so a cleaned-up roster does not erase what its accounts did. */
             actorUsername?: string;
             /**
-             * @description What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential, where the old shared secret had no identity to name.
+             * @description What authenticated the request: a person with a browser session, or a system holding an API key. Absent on rows written before keys were a managed credential.
              * @enum {string}
              */
             subjectKind?: "USER" | "API_KEY";
@@ -3545,7 +3539,7 @@ export interface components {
             detail: {
                 [key: string]: unknown;
             };
-            /** @description The peer address the request came from. Absent where it could not be determined. */
+            /** @description The address the request came from. Absent where it could not be determined. */
             ip?: string;
         };
         AuditEntryList: {
@@ -3565,7 +3559,7 @@ export interface components {
             /** @description Whether the switch would place a call through it now. A NOREG gateway is dialable as it stands — an IP trunk never registers by design — so registration is not the question. */
             isUp: boolean;
         };
-        /** @description A place finished calls are delivered to. authToken is never returned: the customer supplied it and already has it, so there is nothing to hand back (design 09 §8). */
+        /** @description A place finished calls are delivered to. authToken is never returned: the customer supplied it and already has it, so there is nothing to hand back. */
         WebhookSubscription: {
             /** Format: uuid */
             subscriptionId: string;
@@ -3595,7 +3589,7 @@ export interface components {
             /** @description The last_error of the newest delivery that has been attempted (attemptCount greater than zero), among the deliveries still kept. Empty when that delivery was delivered or when no kept delivery has been attempted. Covers only the deliveries still kept. Read-only: derived when read, not stored. */
             lastError: string;
         };
-        /** @description Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence (design 09 §5). */
+        /** @description Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence. */
         WebhookFilter: {
             callType?: components["schemas"]["CallType"][];
             did?: string[];
@@ -3616,7 +3610,7 @@ export interface components {
              */
             url: string;
             filter?: components["schemas"]["WebhookFilter"];
-            /** @description The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here (design 09 §8). */
+            /** @description The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here. */
             authToken?: string;
             isEnabled?: boolean;
         };
@@ -3702,7 +3696,7 @@ export interface components {
          */
         PostCallTranscriptionStatus: "PENDING" | "RUNNING" | "DONE" | "FAILED";
         /**
-         * @description Which side of the stereo recording a segment came from. CUSTOMER is the left channel, the caller. FAR_END is the right channel: the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs.
+         * @description Which side of the call a segment came from. CUSTOMER is the customer. FAR_END is the bot, then the agent, following the call through transfers; which of them spoke at a given moment is read from the CDR's legs. In the stereo file the customer is the left channel, except on a call an agent's phone placed, where the agent is.
          * @enum {string}
          */
         RecordedChannel: "CUSTOMER" | "FAR_END";
@@ -3829,7 +3823,7 @@ export interface components {
          */
         CampaignContactStatus: "ACTIVE" | "DONE" | "EXHAUSTED" | "INVALID_NUMBER" | "DNC";
         /**
-         * @description How an attempt ended (design 10 section 7.2). A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
+         * @description How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 401 or 407 for the line's authentication, 403 Forbidden, 608 Rejected), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
          * @enum {string}
          */
         CampaignOutcome: "ANSWERED" | "BOT_FAILED" | "OVERFLOW" | "NO_ANSWER" | "BUSY" | "REJECTED" | "UNKNOWN" | "TRANSIENT" | "LINE_REJECTED" | "ORIGINATE_FAILED" | "INVALID_NUMBER" | "DNC_SKIPPED" | "MACHINE_ANSWERED";
@@ -4178,7 +4172,7 @@ export interface components {
             leadVerdict?: components["schemas"]["CampaignLeadVerdict"];
             /** @description The verdict's reason, one sentence in the call's language. Absent on PENDING and NOT_JUDGED, and when the model gave none. */
             leadVerdictReason?: string;
-            /** @description Why the call was NOT_JUDGED (CampaignAttempt.leadVerdictCause). Present only when leadVerdict is NOT_JUDGED and the cause was recorded. */
+            /** @description Why the call was NOT_JUDGED. Present only when leadVerdict is NOT_JUDGED and the cause was recorded. */
             leadVerdictCause?: components["schemas"]["CampaignLeadVerdictCause"];
             /** Format: date-time */
             startedAt: string;
@@ -4234,7 +4228,7 @@ export interface components {
             min: number;
             max: number;
         };
-        /** @description The rules the server applies when a campaign is written, read from the values it validates against (docs/design/10-campaigns.md section 14). Nothing here is a second copy: change the deployment's configuration and this changes with it. */
+        /** @description The rules the server applies when a campaign is written, read from the values it validates against. */
         CampaignSettings: {
             /** @description The deployment's outer calling hours (AICC_OUTBOUND_HOURS), in the callee's local time, every day. Every range of a campaign's callingWindow must lie wholly inside them, else 422 CAMPAIGN_WINDOW_OUTSIDE_LIMIT. A range whose end is before its start crosses midnight (22:00-04:00): a window range is inside it only if it lies within the same stretch, so a same-day range never spans the gap. */
             outboundHours: components["schemas"]["CampaignTimeRange"];
@@ -6580,7 +6574,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description One row per queue, plus a null-queue row for calls that never queued. */
+            /** @description One row per queue. Calls that never queued are in none. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7633,7 +7627,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Stream counters. */
+            /** @description Stream counters and the trunks the switch holds. */
             200: {
                 headers: {
                     [name: string]: unknown;

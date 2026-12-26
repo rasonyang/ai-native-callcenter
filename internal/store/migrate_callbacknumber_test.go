@@ -17,8 +17,6 @@ import (
 // an invalid one, is left, and so is a callback with no call, no ledger row,
 // or a ledger row with no usable number. The Down is a no-op that leaves the
 // repaired rows as they are, and the Up runs again cleanly.
-//
-// The helpers come from migrate_test.go: scratchDB, openScratch and gooseFor.
 func TestMigrationRepairsACallbackNumberMadeOfWords(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)

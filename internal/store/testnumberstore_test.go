@@ -427,7 +427,7 @@ func TestAContactListingSaysWhenAnotherCampaignsCallStopsHoldingIt(t *testing.T)
 	}
 }
 
-// Only a contact the frequency window deferred is re-armed when a number is
+// A contact the frequency window deferred is re-armed when a number is
 // listed; one waiting on its own campaign's retry time keeps it, however it
 // compares with the other campaign's touch. The mark is cleared by the claim
 // and by the settle, and a listing says "held" only while the hold binds.

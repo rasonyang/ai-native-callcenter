@@ -595,10 +595,9 @@ func TestACampaignsOutcomeSummaryCountsWhatItsCallsCameTo(t *testing.T) {
 			t.Fatalf("attempt = %+v %v", a, err)
 		}
 		before := s.summaries(t)
-		// No write path changes a finished attempt's lead today (SetLead is
-		// refused once the attempt is FINISHED), so the row is changed by
-		// hand, as a later revision path would, and fuller records of the
-		// call run the finish routine again.
+		// SetLead is refused once the call has its real CDR, so the row is
+		// changed by hand, and fuller records of the call run the finish
+		// routine again.
 		if _, err := s.st.Pool.Exec(ctx,
 			`UPDATE campaign_attempts SET lead_intent = 'HIGH', lead_notes = $2 WHERE call_id = $1`,
 			callID, leadNotes[campaign.LeadHigh]); err != nil {

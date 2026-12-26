@@ -66,7 +66,7 @@ func TestTheWrapUpVocabularyShipsWithTheSchema(t *testing.T) {
 	}
 }
 
-// Filing captures the labels, so renaming a category later cannot rewrite what
+// Filing captures the label, so renaming a disposition later cannot rewrite what
 // an agent said about a call last month.
 func TestAWrapUpKeepsTheWordsItWasFiledUnder(t *testing.T) {
 	ledger, _, pool := workspaceStore(t)
@@ -446,9 +446,8 @@ func TestTheAgentsDayDividesSafely(t *testing.T) {
 	}
 }
 
-// The day is read from two places at once — the ledger for calls, the presence
-// history for time — and both have to be clipped to the window. This is the
-// query doing that against a real server.
+// The ledger for calls and the presence history for time both have to be
+// clipped to the window. This is the query doing that against a real server.
 func TestTheAgentsDayReadsTheLedgerAndThePresenceHistory(t *testing.T) {
 	ledger, _, pool := workspaceStore(t)
 	ctx := context.Background()
@@ -581,13 +580,6 @@ func insertAgent(t *testing.T, pool *pgxpool.Pool, username string) uuid.UUID {
 
 // One row per call, written by whichever path saw the call end — and, where
 // both did, by the one that saw more of it.
-//
-// The two writers overlap in exactly one situation, found live: a restart
-// kills the bot's leg, no transfer was ever marked, so the bot writes the call
-// off as ended; the caller then survives, reaches a queue and talks to an
-// agent for four minutes. Under the old first-writer-wins rule that row was
-// discarded in silence, and the ledger the carrier is billed from said a bot
-// call ended at the restart with no agent, no queue and no talk time.
 //
 // Through InsertCDR itself, not a hand-written upsert: the rule is only worth
 // anything if the query that ships implements it.

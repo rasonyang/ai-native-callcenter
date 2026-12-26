@@ -96,9 +96,9 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 	}
 
 	// The state comes from the thing that publishes it, so a snapshot and the
-	// stream cannot disagree. Deriving it from call liveness — as this did —
-	// reported LIVE for any call that was up, transcribing or not, which is the
-	// one moment a health indicator must not be reassuring. A call that is no
+	// stream cannot disagree. Deriving it from call liveness would report LIVE
+	// for any call that is up, transcribing or not, which is the one moment a
+	// health indicator must not be reassuring. A call that is no
 	// longer live is ENDED, even if its actor is still draining.
 	isLive := s.isCallLive(callID)
 	state := api.TranscriptionStateENDED
@@ -120,14 +120,11 @@ func (s *Server) GetCallTranscript(w http.ResponseWriter, r *http.Request, callI
 
 // mayReadTranscript answers who can see a conversation.
 //
-// It used to be written by screen — "a supervisor or an administrator can see
-// any of them" — which is a sentence about who sits where, not about what a
-// credential may do, and it had no answer at all for a system holding a key.
-// The rule is a capability now: history:read:all reads any conversation,
-// history:read:queue one the subject supervises, and without either a subject
-// reads a call their own agent identity was on, live or
-// finished, by the same ownership rule /cdrs/mine and the recording download
-// use. A call id in the path is never authority on its own.
+// history:read:all reads any conversation, history:read:queue one the subject
+// supervises, and without either a subject reads a call their own agent
+// identity was on, live or finished, by the same ownership rule /cdrs/mine and
+// the recording download use. A call id in the path is never authority on its
+// own.
 func (s *Server) mayReadTranscript(w http.ResponseWriter, r *http.Request, callID uuid.UUID) bool {
 	ac, ok := mustAuth(w, r)
 	if !ok {

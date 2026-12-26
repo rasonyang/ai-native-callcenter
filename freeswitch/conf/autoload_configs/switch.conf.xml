@@ -71,9 +71,7 @@
     <!-- UUID version to use, 4 or 7 -->
     <!-- v7 channel UUIDs. They sort by creation time, which makes a
          database index on a channel id useful and a log file readable in the
-         order things happened. Nothing depends on the ordering, only on the
-         uniqueness, so on a build that does not know this parameter it is
-         simply ignored and UUIDs stay v4. Present and uncommented on purpose:
+         order things happened. Present and uncommented on purpose:
          a value that is only present as a comment reads to grep as if it were
          set, and that is how it went unset here once already. -->
     <param name="uuid-version" value="7"/>

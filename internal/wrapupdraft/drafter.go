@@ -136,7 +136,7 @@ func (d *Drafter) DraftWrapUp(callID, agentID, partyID uuid.UUID) {
 // Wait blocks until every started job has finished. For tests and shutdown.
 func (d *Drafter) Wait() { d.wg.Wait() }
 
-// errTooLong and friends are the invalid-answer reasons, logged as errors.
+// errNoteTooLong is an invalid-answer reason, logged as an error.
 var errNoteTooLong = errors.New("the note is longer than allowed")
 
 func (d *Drafter) run(callID, agentID, partyID uuid.UUID) {

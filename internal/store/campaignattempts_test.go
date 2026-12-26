@@ -783,8 +783,8 @@ func TestARetryIsScheduledInTheContactsOwnZone(t *testing.T) {
 	if _, err := e.st.Pool.Exec(ctx, `UPDATE campaign_contacts SET time_zone='Asia/Shanghai' WHERE id=$1`, contacts[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	// 2026-06-01 21:50:00Z... end both calls at the same instant: 13:55 UTC is
-	// 09:55 in New York and 21:55 in Shanghai.
+	// Both calls end at the same instant: 13:55 UTC is 09:55 in New York and
+	// 21:55 in Shanghai.
 	end := time.Date(2026, 6, 1, 13, 55, 0, 0, time.UTC)
 	for _, ct := range contacts {
 		a := e.begin(t, ct, end.Add(-time.Minute))

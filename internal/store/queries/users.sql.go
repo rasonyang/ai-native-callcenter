@@ -18,8 +18,8 @@ SELECT count(*) FROM users
 WHERE role = 'ADMIN' AND status = 'ACTIVE' AND id <> $1
 `
 
-// Guards the last way in. Counted inside the same transaction as the change,
-// so two administrators cannot each demote the other by acting at once.
+// Guards the last way in. The count and the change are separate statements, so
+// two administrators demoting each other at the same moment are not stopped.
 func (q *Queries) CountOtherActiveAdmins(ctx context.Context, id uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countOtherActiveAdmins, id)
 	var count int64
@@ -186,8 +186,8 @@ type ListAccountsRow struct {
 }
 
 // Everything the accounts screen shows in one read: the account, and the ACD
-// identity and phone it has when it has them. An administrator matches neither
-// join, which is the point — a user is not always an agent.
+// identity and phone it has when it has them. An account that never had a
+// call-taking role matches neither join: a user is not always an agent.
 func (q *Queries) ListAccounts(ctx context.Context) ([]ListAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listAccounts)
 	if err != nil {

@@ -226,10 +226,7 @@ func contractErrorCodes(t *testing.T) []string {
 // contract — the contract does not have it, this list does not have it, the
 // translations do not have it, and every comparison passes while the wire
 // emits a code the contract does not declare and the screen says "Unexpected
-// error". errors.go is hand-written with no generator behind it, which is the
-// whole reason ruling 4 asked for this assertion.
-//
-// The parsing approach is the one routes_test.go already uses on server.go.
+// error".
 func goErrorCodes(t *testing.T) []string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -519,11 +516,8 @@ func contractResponses(t *testing.T) map[string][]string {
 	return declared
 }
 
-// An INTERNAL call was refused with a 409 that holdCall, retrieveCall and
-// transferCall described in prose and did not declare (#269), so a client
-// generated from the contract had no case for the answer the server gave.
 // Every outcome each operation can reach is driven through its handler here,
-// and the status that comes back must be one the operation declares.
+// and the status that comes back must be one the operation declares (#269).
 func TestEveryCallOperationDeclaresWhatItAnswers(t *testing.T) {
 	t.Parallel()
 	declared := contractResponses(t)
@@ -816,10 +810,9 @@ func TestABoundedParameterOutsideItsRangeIsRefused(t *testing.T) {
 	}
 }
 
-// On a real database, the four list operations whose bounded parameters gained
-// their 400 declaration in #874 refuse out-of-range limit and offset values
-// (and an unreadable subscriptionId) with 400 VALIDATION_FAILED naming the
-// parameter, and serve 200 at their declared bounds.
+// On a real database, four list operations refuse out-of-range limit and offset
+// values (and an unreadable subscriptionId) with 400 VALIDATION_FAILED naming
+// the parameter, and serve 200 at their declared bounds (#874).
 func TestBoundedListOperationsRefuseOutOfRangeParameters(t *testing.T) {
 	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
 		d.Webhooks = st.Webhooks()
@@ -1064,10 +1057,7 @@ type listingCase struct {
 	field string
 }
 
-// A value outside a listing's enum filter was refused with a 422 that no
-// listing declared (#621): the generated binding does not check an enum, the
-// campaign service did, and nothing held its answer to the contract. Each
-// listing is driven through the router, with the real campaign service over an
+// Each listing is driven through the router, with the real campaign service over an
 // in-memory store, along every path that ends it: served; no credential, a
 // wrong key, a key without the scope, a session the store cannot verify; an
 // unreadable X-AICC-Agent-ID; every parameter with a value it cannot be read
@@ -1317,9 +1307,8 @@ func contractQueryOperations(t *testing.T) []queryGateOperation {
 	return ops
 }
 
-// An enum filter that answered 200 with no rows for a misspelt value was a
-// 400 no listing declared (#845): every operation with an enum query
-// parameter declares the 400 it answers to a value outside it.
+// Every operation with an enum query parameter declares the 400 it answers to
+// a value outside it (#845).
 func TestEveryOperationWithAnEnumQueryParameterDeclares400(t *testing.T) {
 	t.Parallel()
 	found := 0
@@ -1340,10 +1329,8 @@ func TestEveryOperationWithAnEnumQueryParameterDeclares400(t *testing.T) {
 	}
 }
 
-// A date-time filter that answered 400 without declaring it is a status an
-// integration cannot anticipate (#874): every operation with a date-time query
-// parameter declares the 400 it answers to a value that is not an RFC 3339
-// instant with an offset.
+// Every operation with a date-time query parameter declares the 400 it answers
+// to a value that is not an RFC 3339 instant with an offset (#874).
 func TestEveryOperationWithADateTimeQueryParameterDeclares400(t *testing.T) {
 	t.Parallel()
 	found := 0
@@ -1364,10 +1351,8 @@ func TestEveryOperationWithADateTimeQueryParameterDeclares400(t *testing.T) {
 	}
 }
 
-// A bounded query parameter that answered 400 outside its range without
-// declaring it is a status an integration cannot anticipate (#874): every
-// operation with a bounded query parameter (api.QueryBoundsByRoute) declares
-// the 400 enforceQueryParams answers.
+// Every operation with a bounded query parameter (api.QueryBoundsByRoute)
+// declares the 400 enforceQueryParams answers (#874).
 func TestEveryOperationWithABoundedQueryParameterDeclares400(t *testing.T) {
 	t.Parallel()
 	found := 0
@@ -2029,8 +2014,6 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 
 	someID := uuid.MustParse("01a1c5df-9644-78a1-8000-123456789abc")
 
-	// The remaining groups that still write store.* or domain types directly.
-	// Remove a group here once its handlers map onto api.*.
 	groups := []struct {
 		group  string
 		method string
@@ -2367,13 +2350,10 @@ type authCase struct {
 	reaches func(api.OperationSecurity) bool
 }
 
-// A cookie whose session the store could not verify was answered 503
-// STORAGE_DOWN on every operation a session reaches, and 57 of them did not
-// declare it (#866): a client generated from the contract had no case for a
-// database outage. Every authenticated operation is driven through the router
+// Every authenticated operation is driven through the router
 // along every path on which authentication or enforceContract ends it, and
 // each answer must be the one that path gives today and one the operation
-// declares. A key whose store fails stays 401 INVALID_CREDENTIALS.
+// declares (#866). A key whose store fails stays 401 INVALID_CREDENTIALS.
 //
 // Not driven, because no request reaches them: a key without a scope on
 // getMe, which takes any key; a session without a scope on an operation an
@@ -2473,14 +2453,8 @@ func TestEveryAuthenticatedOperationDeclaresWhatAuthenticationAnswers(t *testing
 	}
 }
 
-// The 403 that every authenticated operation declares named FORBIDDEN,
-// USER_SUSPENDED and NOT_CALL_PARTY, and not INSUFFICIENT_SCOPE or
-// AGENT_IMPERSONATION_NOT_ALLOWED (#902), although
-// TestEveryAuthenticatedOperationDeclaresWhatAuthenticationAnswers holds every
-// such operation to answering both with 403. A reader of the reference wrote
-// no branch for the code that names the missing scope. Every 403 an operation
-// declares, its own or the shared component, must name each code that
-// authentication or enforceContract answers with 403.
+// Every 403 an operation declares, its own or the shared component, must name
+// each code that authentication or enforceContract answers with 403 (#902).
 func TestEveryDeclared403NamesTheCodesAuthenticationAnswers(t *testing.T) {
 	t.Parallel()
 	type response struct {

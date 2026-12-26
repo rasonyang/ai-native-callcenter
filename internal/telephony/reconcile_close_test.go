@@ -92,7 +92,6 @@ func TestAChannelThatVanishedDuringAnOutageIsClosedThroughTheHangupPath(t *testi
 	}
 }
 
-// The same on a reconnect, which is where it matters: the registry is warm.
 func TestAChannelStillListedIsNotClosed(t *testing.T) {
 	t.Parallel()
 	id := uuid.Must(uuid.NewV7()).String()
@@ -201,7 +200,7 @@ func TestTheSameBridgeTwiceAttachesTheTapOnce(t *testing.T) {
 	})
 }
 
-// slowDetach counts how many Handle calls are inside the tap at once.
+// slowTapper counts how many Handle calls are inside the tap at once.
 type slowTapper struct {
 	*recordingTapper
 	inFlight, peak atomic.Int32

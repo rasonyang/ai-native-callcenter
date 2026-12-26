@@ -385,7 +385,7 @@ func TestTwoSlowToolsInOneBatchGetOneWaitLine(t *testing.T) {
 
 // On doubao a tool result sent after a line is dropped and never answered
 // (doubao-findings W-D10), so a slow tool there gets no wait line: no clock is
-// started, nothing is said, and the result is answered as it always was.
+// started, nothing is said, and the result is answered.
 func TestNoWaitLineOnAProviderThatDropsTheResultAfterALine(t *testing.T) {
 	forEachLanguage(t, func(t *testing.T, lang string) {
 		h := startWaitLinePath(t, provider.DoubaoProfile(), lang, waitLineFlow(""))

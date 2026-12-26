@@ -615,7 +615,7 @@ type RecentAttemptOutcomesParams struct {
 	RowLimit   int32     `json:"rowLimit"`
 }
 
-// A campaign's finished attempts, newest first: what the breakers read.
+// A campaign's finished attempts, newest first.
 func (q *Queries) RecentAttemptOutcomes(ctx context.Context, arg RecentAttemptOutcomesParams) ([]*string, error) {
 	rows, err := q.db.Query(ctx, recentAttemptOutcomes, arg.CampaignID, arg.RowLimit)
 	if err != nil {

@@ -263,10 +263,7 @@ func TestAdoptingAQueuedCallerGivesTheDeliveryLegSomethingToBindTo(t *testing.T)
 // them, because it is stamped on the channel and the channel is the switch's.
 //
 // Without this the AI phase disappears from the ledger while its transcript
-// sits in the database proving it happened — bot_sec 0, no flow, no BOT leg in
-// the journey, on a call that spent most of its life with a bot. Seen on
-// 01a02dc8: ten transcript lines, and the application restarted three seconds
-// after the last of them (C58).
+// sits in the database proving it happened (C58).
 func TestAnAdoptedCallerBringsTheBotsHalfOfTheCallWithThem(t *testing.T) {
 	t.Parallel()
 	joined := time.Now().Add(-90 * time.Second).Truncate(time.Second).UTC()

@@ -39,7 +39,7 @@ api POST /calls/{callId}/transfer request-property-pattern-added added the patte
 api POST /calls request-property-pattern-added added the pattern `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$` to the request property `callId`
 #
 # 2026-11-23 — `limit`'s maximum on the ten listing operations narrows from 1,000,000 to the
-# bound the server actually serves (#622): 1,000 on the campaign listings, 200 elsewhere. The
+# bound the server actually serves (#622): 1,000 on a campaign's attempts and contacts, 200 elsewhere. The
 # old maximum was a lie — the store silently served the default page of 50 for anything over
 # its own bound, so a client paging at 300 was already getting 50 rows. Above the bound the
 # request now answers 400 VALIDATION_FAILED like any parameter outside its schema; at or under

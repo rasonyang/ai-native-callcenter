@@ -30,7 +30,7 @@ import (
 )
 
 // #913: resetting an account's password or saving an account as SUSPENDED
-// signs its agent identity out of their phone in the same order as web logout
+// signs its agent identity out of their phone in order
 // (monitoring leg -> presence -> SIP session revoke and flush), leaving any
 // established call the agent is a party to up and logging failures without
 // failing the HTTP response.
@@ -503,7 +503,7 @@ func TestSuspendingAnAccountRevokesPhoneCredentialAndFlushesRegistration(t *test
 	})
 }
 
-// Case 3 (#913) + logout parity: password reset and suspension follow the exact
+// Case 3 (#913): password reset and suspension follow the exact
 // signAgentOut order — end any monitoring leg at the phone (signed-in seat or
 // bound phone), sign presence out before the flush (preventing a READY agent
 // from getting a false DEVICE_LOST), then revoke the SIP session — while
@@ -562,7 +562,7 @@ func TestPasswordResetAndSuspensionSignAgentOutInOrderAndLeaveLiveCallsUp(t *tes
 }
 
 // Case 4 (#913): a user with no agent identity and an agent who never
-// registered (and is already logged out of presence) answer as they do today
+// registered (and is already logged out of presence) succeed
 // on both password reset and suspension.
 func TestResetAndSuspensionWithoutAgentOrSessionSucceedAsBefore(t *testing.T) {
 	t.Parallel()

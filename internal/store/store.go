@@ -33,7 +33,7 @@ var migrationFS embed.FS
 // FreeSWITCH and one database. It is a footgun guard, not leader election.
 const advisoryLockKey int64 = 0x41494343 // "AICC"
 
-// extensionPoolLockKey serialises extension-number allocation.
+// extensionPoolLockKey serialises the allocation of extension and queue numbers.
 //
 // It must not be advisoryLockKey, and the reason is easy to miss: session-level
 // and transaction-level advisory locks share one keyspace, and this process
@@ -43,23 +43,22 @@ const advisoryLockKey int64 = 0x41494343 // "AICC"
 const extensionPoolLockKey int64 = 0x414943430001 // "AICC" + 1
 
 // startupLockKey serialises migrations and the seed across processes. It is a
-// single-key lock, in the same keyspace as advisoryLockKey and
-// extensionPoolLockKey, and distinct from both; it can never meet either
-// two-key lock (callAttemptLockClass or instanceLockClass).
+// single-key lock, in the same keyspace as advisoryLockKey,
+// extensionPoolLockKey and testNumberLockKey, and distinct from all of them; it
+// can never meet either two-key lock (callAttemptLockClass or instanceLockClass).
 const startupLockKey int64 = 0x414943430002 // "AICC" + 2
 
 // callAttemptLockClass is the first of the two 32-bit keys of the lock that
 // serialises a callback attempt's mark with its call's CDR (lockCallAttempt);
 // the second is taken from the call id. PostgreSQL keeps two-key advisory
-// locks in a keyspace of their own, so this can never meet advisoryLockKey or
-// extensionPoolLockKey, whatever a call id hashes to.
+// locks in a keyspace of their own, so this can never meet a single-key lock,
+// whatever a call id hashes to.
 const callAttemptLockClass int32 = 0x41494343 // "AICC"
 
 // instanceLockClass is the first of the two 32-bit keys of the per-id instance
 // lock taken when AICC_INSTANCE_ID is set; the second is a hash of the id.
-// Two-key advisory locks live in PostgreSQL's own keyspace, so this can never
-// meet the single-key locks advisoryLockKey, extensionPoolLockKey or
-// startupLockKey, whatever an id hashes to. Its class differs from
+// Two-key advisory locks live in a keyspace of their own, so this can never
+// meet a single-key lock, whatever an id hashes to. Its class differs from
 // callAttemptLockClass, so the two two-key locks can never meet either.
 const instanceLockClass int32 = 0x41494344 // "AICC" + 1
 
@@ -103,9 +102,8 @@ type Store struct {
 	// LeadJudgeIntents are the declared leads a text model judges on campaign
 	// calls (design 10 section 11.1, AICC_LEAD_JUDGE_INTENTS): a CDR that
 	// finishes a bot-only campaign call with one of them marks its judgement
-	// owed and holds the call's webhook deliveries for it. Empty, the judge is
-	// off; for a call with any other lead, or with the judge off, a CDR
-	// writes what it always did. Read when Ledger and Attempts are built, so
+	// owed and holds the call's webhook deliveries for it. Empty, no call is
+	// judged for its declared lead. Read when Ledger and Attempts are built, so
 	// set it before.
 	LeadJudgeIntents campaign.LeadJudgeIntents
 	// LeadJudgeMinDuration (AICC_LEAD_JUDGE_MIN_DURATION) is the billed

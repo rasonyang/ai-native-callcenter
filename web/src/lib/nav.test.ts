@@ -6,13 +6,6 @@ import { NAV, breadcrumbFor, visibleTo } from '@/lib/nav'
 
 /**
  * The sidebar is a job description, so the three lists are pinned literally.
- *
- * They used to be a rank — "SUPERVISOR and above" — which handed every
- * administrator the agent cockpit and the wallboard as well. Nothing failed;
- * the menu simply grew with seniority instead of describing what the person
- * in front of it does. A rank cannot express the one real overlap either: the
- * call ledger and the reports belong to both senior roles and to neither
- * junior one.
  */
 function menuFor(role: Role): string[] {
   return NAV.flatMap((group) =>

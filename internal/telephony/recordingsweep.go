@@ -179,7 +179,7 @@ func (a *CDRAssembler) book(ctx context.Context, callID uuid.UUID, key string) (
 	}
 	if err := a.ledger.MarkRecorded(ctx, callID); err != nil {
 		// The row exists, so this is not retried (a booked key is only ever
-		// released); the screens read the recordings table, not the flag.
+		// released).
 		a.metrics.IngestFailed(ReasonLedger)
 		a.log.Error("could not flag the cdr as recorded", "callId", callID, "key", key,
 			"reasonClass", ReasonLedger, "error", err)

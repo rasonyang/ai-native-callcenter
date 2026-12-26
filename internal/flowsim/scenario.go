@@ -48,7 +48,7 @@ type Scenario struct {
 	// any other name is refused, as on a real deployment. Empty accepts any.
 	Queues []string `json:"queues,omitempty"`
 	// Actions scripts the built-in tools by name (transfer_to_agent,
-	// take_message, hangup). An unscripted built-in succeeds.
+	// take_message, hangup, record_lead). An unscripted built-in succeeds.
 	Actions map[string]ActionResult `json:"actions,omitempty"`
 	// Steps happen in order.
 	Steps []Step `json:"steps"`

@@ -17,9 +17,9 @@ import (
 // qwen the model sometimes says something else, or part of it, or reads the
 // direction aloud (direction_leak.go). A closing line has been checked since
 // #262 (callActions.onTurnDone); the opening is judged by its words (#715,
-// judgeOpeningWords). A line of a phase the call goes on from had no check at
-// all, and a missed one left the caller without the offer, the question or the
-// notice the flow had moved on to say.
+// judgeOpeningWords). A missed line of a phase the call goes on from leaves
+// the caller without the offer, the question or the notice the flow had moved
+// on to say.
 //
 // phaseLineWatch follows the line asked for through sayPhaseLine. The turn that
 // says it is the first spoken-line turn to start after the ask (Session.
@@ -343,8 +343,7 @@ func (o *Orchestrator) askPhaseLineAgain(session *Session, runtime *flow.Runtime
 // says the line the watch is on, by the rule that judges the turn (judgeLineWords):
 // then its words are the flow's, and neither the claim watch nor the farewell
 // watch judges them, as for a wait line. A turn judged to have said something
-// else is the model's own words and is judged as any. Logged once per call and
-// turn.
+// else is the model's own words and is judged as any.
 func (o *Orchestrator) isFlowLineWords(event Event, w *phaseLineWatch, log *slog.Logger) bool {
 	_, line, _, isActive := w.current()
 	if !isActive || judgeLineWords(line, event.Text, false) != openingWordsSaid {

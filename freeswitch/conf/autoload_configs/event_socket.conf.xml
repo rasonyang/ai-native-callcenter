@@ -9,7 +9,7 @@
   port to be reachable.
 
   Both the listen address and the password are meant to be rewritten at
-  container start — the entrypoint substitutes AICC_ESL_PASSWORD for the value
+  container start — the entrypoint substitutes FS_ESL_PASSWORD for the value
   below. The password shipped here is the stock FreeSWITCH one on purpose: an
   image published to a registry must not carry a credential anybody actually
   uses, and "ClueCon" is unmistakably a default rather than something a reader

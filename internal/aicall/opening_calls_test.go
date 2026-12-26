@@ -318,7 +318,7 @@ func TestAnOpeningsOwnCallIsNotRunWhereTheOpeningCannotBeSaidAgain(t *testing.T)
 	}
 }
 
-// A call outside a tool-only opening runs as before: one made in a later
+// A call outside a tool-only opening runs: one made in a later
 // response, after the callee declined, and one the opening's own response made
 // when the response was heard, before its words or after them.
 func TestACallOutsideAToolOnlyOpeningRunsAsBefore(t *testing.T) {
@@ -377,10 +377,8 @@ func TestACallOutsideAToolOnlyOpeningRunsAsBefore(t *testing.T) {
 }
 
 // An opening the tool-talk gate drops (its words only tool talk) on a call that
-// listens first is said once the call stops listening, never inside the grace
-// (Session.sayDroppedOpeningAgain asked for it from the session's own goroutine,
-// which releases the held opening inside the grace); a call it made is not run
-// and its refusal goes first.
+// listens first is said once the call stops listening, never inside the grace;
+// a call it made is not run and its refusal goes first.
 func TestADroppedOpeningOnACallThatListensFirstIsSaidWhenTheGraceEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

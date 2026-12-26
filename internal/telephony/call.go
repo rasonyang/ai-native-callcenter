@@ -23,9 +23,7 @@ const (
 	CallRunning CallState = "RUNNING"
 	CallEnded   CallState = "ENDED"
 	// No ENDING. A call ends when its last party releases, which is one
-	// event, so there was never a moment to be in it — the state was declared,
-	// never assigned and never read (C4). A name in an enum that nothing can
-	// produce is a promise to every client that it might.
+	// event, so there is never a moment to be in it (C4).
 )
 
 // PartyState is the lifecycle of one call leg.
@@ -67,24 +65,17 @@ const (
 // assigning a state anywhere else skips this table and is a defect.
 //
 // The specification is the diagram in docs/design/01-telephony.md §2 (owner,
-// 2026-08-24). This table implements it, and after C56 the two say the same
-// thing. What differs is shape, not behaviour: the diagram's IDLE is birth and
-// death, and a party is a channel, so it is born DIALING or RINGING and ends
-// in the terminal RELEASED. Two states were considered for the diagram and
-// withdrawn — QUEUED, because a caller waiting in a queue is a channel with
-// music playing and where the call is belongs to the call (call.QueueStays,
-// queue_events, queue_wait_sec) rather than to the leg; and a separate
-// abandon trigger, because abandoning is a hangup and the cause already says
-// which kind (cdrs.missed_reason reads it).
-// PartyState is on the wire, so do not add a state here without the contract.
+// 2026-08-24). This table implements it. What differs is shape, not behaviour:
+// the diagram's IDLE is birth and death, and a party is a channel, so it is
+// born DIALING or RINGING and ends in the terminal RELEASED. PartyState is on
+// the wire, so do not add a state here without the contract.
 //
 // Deliberately absent: DIALING→RINGING and RINGING→DIALING. A leg does not
 // change role mid-life — DIALING is the party that placed the call, RINGING
 // is a party being offered one, and an edge between them would mean a leg
 // became somebody else. The caller's ringback is the *other* party's RINGING.
-// The first draft of the specification carried DIALING→RINGING; the owner
-// ruled it forbidden (2026-08-24), so this table stands and the diagram was
-// amended. Every edge out of RELEASED is absent too (terminal).
+// The owner ruled DIALING→RINGING forbidden (2026-08-24). Every edge out of
+// RELEASED is absent too (terminal).
 var partyTransitions = map[PartyState]map[PartyTrigger]PartyState{
 	PartyDialing: {
 		TriggerAnswer:  PartyTalking,
@@ -207,8 +198,6 @@ func (e ErrIllegalTransition) Error() string {
 	return fmt.Sprintf("illegal party transition: %s on %s", e.Trigger, e.From)
 }
 
-// Party is one leg of a call. PartyID is the FreeSWITCH channel UUID, assigned
-// by us before the channel exists wherever we originate it.
 // BridgeSpan is one stretch of two-way media between this leg and another.
 // EndedAt is zero while the bridge is still up.
 //
@@ -246,20 +235,14 @@ type Party struct {
 	// phone and holds whether or not anybody is signed in there.
 	//
 	// AgentID answers a different question: *whose* phone it is, which only
-	// presence can say. The two came apart the day a system could place a call
-	// for an agent who never signed into this application, and conflating them
-	// cost that call its talk time and its leg record: the ledger asks "did an
-	// agent's phone place this?" and was reading "is the originator a known
-	// agent?" instead.
+	// presence can say.
 	ExtensionNumber string
 
 	CreatedAt    time.Time
 	AnsweredAt   time.Time
 	ReleasedAt   time.Time
 	ReleaseCause string
-	// IsBotLeg marks the leg the switch dialed towards the AI gateway. A call
-	// that has one and was never handed to a person belongs to the bot's
-	// ledger, not this path's.
+	// IsBotLeg marks the leg the switch dialed towards the AI gateway.
 	IsBotLeg bool
 	// Bridges are the stretches during which this leg had two-way media with
 	// another. A leg can have several: the caller is bridged to the bot, then
@@ -323,11 +306,11 @@ func (p *Party) IsActive() bool { return p.State != PartyReleased }
 //
 // What it costs to get wrong, measured against this switch: mod_callcenter
 // counts a leg that ends in any cause it does not recognise as one that failed
-// to answer, so an agent declining a ringing call under NORMAL_CLEARING — what
-// this sent before — had no_answer_count incremented, and with max_no_answer
-// at 2 was benched after two declines as though they had been ignoring the
-// phone. Under CALL_REJECTED the count stays at 0 and only reject_delay_time
-// applies; under ORIGINATOR_CANCEL neither does.
+// to answer, so an agent declining a ringing call under NORMAL_CLEARING has
+// no_answer_count incremented, and with max_no_answer at 2 is benched after
+// two declines as though they had been ignoring the phone. Under CALL_REJECTED
+// the count stays at 0 and only reject_delay_time applies; under
+// ORIGINATOR_CANCEL neither does.
 //
 // TALKING rather than answeredAt is the test for "up", and the difference is
 // the auto-answer phone: it picks up in front of nobody, and a leg that
@@ -355,7 +338,7 @@ type Call struct {
 	// the minted identity is the one every other record refers to.
 	IsMintedID bool
 
-	// Language and flow are the routing decisions taken at call setup.
+	// Language is the routing decision taken at call setup.
 	Language string
 
 	Parties []*Party
@@ -663,14 +646,8 @@ func (c *Call) ActiveParties() []*Party {
 }
 
 // AgentIDs is every agent with a party on this call, which is the audience for
-// anything that happens on it.
-//
-// Every agent, not the agent whose leg the event is about. A call is one
-// conversation and both sides of it are on one screen: the moment that matters
-// most is the *caller* releasing, and telling only the caller's own agent —
-// of which there is none — leaves the agent's softphone showing a call that
-// ended. It is also a superset of whoever is bridged at this instant, so a
-// consult does not make the other agent's panel flicker.
+// an event about the call. One about a leg goes to that leg's agent only
+// (actor.compose).
 //
 // Released parties still count. An agent who was on the call is entitled to
 // see it end.
@@ -730,10 +707,10 @@ func (c *Call) AnsweredAt() time.Time {
 // maxLength counts characters and cannot say it).
 //
 // They live here rather than in the HTTP layer because they are a fact about
-// what a call may carry, not about how one request happened to arrive. Every
-// other way in — a channel variable on an inbound call, a REFER's context, a
-// tool the bot calls — reaches this method and nothing else, and a limit only
-// the HTTP handler knew would be a limit those paths silently walked past.
+// what a call may carry, not about how one request happened to arrive. Another
+// way in — a channel variable on an inbound call — reaches this method and not
+// the HTTP handler, and a limit only the HTTP handler knew would be a limit
+// that path silently walked past.
 const (
 	UserDataMaxKeys       = 32
 	UserDataMaxValueBytes = 1024
@@ -743,7 +720,7 @@ const (
 //
 // Changed and Deleted name real movement: a key set to the value it already
 // holds is in neither, and so is a delete of a key that was not there. What is
-// announced to a screen has to be something that moved, or a transfer that
+// announced to a screen has to be something that moved, or a merge that
 // carries identical data across would report a change nobody made.
 //
 // Dropped names what the bounds refused. It is separate from the other two

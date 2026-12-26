@@ -64,7 +64,7 @@ type CallService interface {
 // The order number a backend resolved after the call arrived, the case the
 // agent opened while talking: things nobody could have known when the call was
 // placed, which is the only reason this exists separately from the userData
-// the two dial endpoints already take.
+// createCall already takes.
 //
 // RFC 7386, so null removes a key. That is why the patch's values are
 // *string here and plain strings on the way in: a JSON null and an absent key
@@ -208,8 +208,7 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Every line, or the lines this subject works. calls:read:all is what
-	// says which — the same capability GET /calls asks for, rather than a
-	// rank that happened to sit above the guard.
+	// says which.
 	if ac.Has(api.ScopeCallsReadAll) {
 		writeJSON(w, http.StatusOK, api.WaitingCallList{
 			Items:  waitingCallsToAPI(s.calls.AllWaitingCalls()),
@@ -243,9 +242,9 @@ func (s *Server) ListWaitingCalls(w http.ResponseWriter, r *http.Request) {
 }
 
 // staffedQueues renders the queues a reader works, in the catalogue's own
-// order. A nil filter means every queue, which is what a supervisor watches;
-// otherwise only the ids given, and a staffed queue the catalogue no longer
-// has is simply absent rather than a row with no name.
+// order. A nil filter means every queue; otherwise only the ids given, and a
+// staffed queue the catalogue no longer has is simply absent rather than a row
+// with no name.
 func staffedQueues(queues []catalog.Queue, only []uuid.UUID) []api.StaffedQueue {
 	var wanted map[uuid.UUID]bool
 	if only != nil {
@@ -444,27 +443,20 @@ func (s *Server) UnmuteCall(w http.ResponseWriter, r *http.Request, callID uuid.
 
 // HangupCall ends a leg or a call, depending on what the caller has.
 //
-// An agent has a leg and ends that; a supervisor, an administrator and the API
-// key have none, so the only ending available to them is the call's. One verb
-// rather than two, because "hang up" is what both are asking for and the
-// difference is entirely in what the asker is holding — the same reading that
-// makes an agent's dial and a system's dial one POST /calls.
+// A subject with an agent identity has a leg and ends that; one with none can
+// only end the call. One verb rather than two, because "hang up" is what both
+// are asking for and the difference is entirely in what the asker is holding —
+// the same reading that makes an agent's dial and a system's dial one
+// POST /calls.
 //
-// Ending any call rather than only ones the caller placed. The key already
-// acts as a supervisor, and a supervisor may end any call on the floor; a
-// narrower rule would need every call to record who ordered it, which nothing
-// does today. It is worth saying out loud: this widens what a leaked key can
-// do from placing calls to ending them.
+// Ending any call rather than only ones the caller placed: a narrower rule
+// would need every call to record who ordered it, which nothing does today. So
+// a leaked key that holds calls:control can end any call.
 func (s *Server) HangupCall(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
 	ac, ok := mustAuth(w, r)
 	if !ok {
 		return
 	}
-	// An agent is anybody with a leg, so the agent identity decides this: a
-	// supervisor who is also staffed as an agent and is on the call leaves
-	// their own leg, which is what they meant. A subject with no agent
-	// identity — an administrator, or a system that placed the call — ends
-	// the call itself.
 	if ac.IsAgent() {
 		s.callOp(w, r, callID, s.calls.Hangup)
 		return

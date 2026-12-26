@@ -86,7 +86,7 @@ type FrequencyReport struct {
 	WindowSec   float64   `json:"windowSec"`
 	// Timeline is what was observed, in order.
 	Timeline []string `json:"timeline"`
-	// Attempts are the attempts of both campaigns, by campaign.
+	// Attempts are the attempts, by campaign.
 	Attempts map[string][]api.CampaignAttempt `json:"attempts"`
 	Checks   CheckList                        `json:"checks"`
 	Failures []string                         `json:"failures"`
@@ -234,8 +234,6 @@ func RunFrequency(ctx context.Context, cfg CampaignConfig) (*FrequencyReport, er
 }
 
 func (f *frequencyRun) run(ctx context.Context, window time.Duration) error {
-	// A repeat run in the same database finds the numbers touched less than
-	// a window ago by the earlier run, and A's N1 would be held.
 	for _, n := range []string{f.n1, f.n2, f.n3} {
 		if err := f.c.do(ctx, http.MethodDelete, "/test-numbers/"+url.PathEscape(n), nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
 			return fmt.Errorf("clear %s from the test list: %w", n, err)

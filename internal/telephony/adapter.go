@@ -24,12 +24,11 @@ type Commander interface {
 }
 
 // Adapter is the complete vocabulary of commands this application sends to
-// FreeSWITCH: its methods — here and in members.go, tiers.go, registrations.go
-// and switchstatus.go — are the only code that builds a switch command string, so
-// the switch's spelling stays in one reviewable type. Callers supply only the
-// arguments; the one exception in shape is the endpoint an originate or bridge
-// dials, which internal/outbound composes (a gateway dial string and its
-// channel variables) and the Adapter wraps into the command.
+// FreeSWITCH: its methods are the only code that builds a switch command
+// string, so the switch's spelling stays in one reviewable type. Callers
+// supply only the arguments; the one exception in shape is the endpoint an
+// originate or bridge dials, which internal/outbound composes (a gateway dial
+// string and its channel variables) and the Adapter wraps into the command.
 type Adapter struct {
 	cmd Commander
 	// domain qualifies endpoint addresses and the SIP realm. It must match the
@@ -49,13 +48,10 @@ func (a *Adapter) IsUp() bool { return a.cmd.IsUp() }
 
 // QueueName renders a queue's switch-side name: the name itself.
 //
-// It used to append "@" and the domain. The switch appends nothing of its own —
-// it stores and reports literally what it is told — so that suffix was ours,
-// and in a single-tenant product it carried no information. What it did carry
-// was the host's IP address, which moves: when this machine went from .176 to
-// .55 every tier written under the old name became unreachable by the new one,
-// and converge could neither see them nor delete them (C1). A name that cannot
-// go stale is a better fix than a delete that copes with stale names.
+// The switch appends nothing of its own — it stores and reports literally what
+// it is told. An "@" and the domain would carry the host's IP address, which
+// moves, and every tier written under the old name becomes unreachable by the
+// new one (C1).
 func (a *Adapter) QueueName(name string) string { return name }
 
 // Endpoint renders a registered extension's dial string.
@@ -206,9 +202,6 @@ func parseCallcenterAgents(out string) []string {
 	return names
 }
 
-// SetCallcenterAgentContact points an agent at the phone they signed in on.
-// Auto-answer is expressed as a channel variable on the originate, which is
-// what a remote-controlled browser phone needs.
 // agentRingSec is how long a delivered call rings an agent before the queue
 // gives up on them.
 //
@@ -329,8 +322,7 @@ func (a *Adapter) AddCallcenterTier(queue, agent string, level, position int) er
 	case strings.Contains(err.Error(), "Agent not found"):
 		return &AgentNotOnSwitchError{Agent: agent}
 	case strings.Contains(err.Error(), "Tier already exist"):
-		// Reconciliation is idempotent by design and runs on every
-		// registration, so the switch agreeing already is success.
+		// The switch agreeing already is success.
 		return nil
 	}
 	return err
@@ -453,13 +445,10 @@ func (a *Adapter) SendDTMF(channelID, digits string) error {
 //
 // The cause is not decoration and the caller does not get to pick it freely:
 // Party.HangupCause decides it from the leg's own state, because the switch
-// acts on the difference. mod_callcenter reads a cause it does not recognise
-// as a leg that failed to answer, so a declined call ended under
-// NORMAL_CLEARING was counted against the agent as one they ignored.
+// acts on the difference.
 //
-// The empty-string default stays NORMAL_CLEARING for the same reason it
-// always did — a missing cause must not fail a hangup — but nothing in this
-// package relies on it any more.
+// The empty-string default is NORMAL_CLEARING because a missing cause must not
+// fail a hangup.
 //
 // An error wrapping esl.ErrTimeout means the kill was written and not
 // confirmed: a stalled switch runs it when it recovers, so the leg may still
@@ -914,7 +903,7 @@ func (a *Adapter) bgapi(format string, args ...any) (string, error) {
 }
 
 // escapeOriginateValue makes one value safe to put inside an originate's {…}
-// block. Every dynamic value goes through it; none is ever concatenated raw.
+// block.
 //
 // The rules are the switch's, read from separate_string_char_delim: a
 // backslash copies the next character verbatim, a single quote toggles quoting
@@ -949,10 +938,7 @@ func escapeOriginateValue(v string) string {
 // renderOriginateVars renders the block for a raw originate line, escaping
 // every value.
 //
-// Separate from renderVars because only this grammar can be quoted: the
-// inline transfer of BridgeToEndpoint is itself inside single quotes, where an
-// embedded one ends the outer quoting and the remainder runs as an inline
-// application (found live).
+// Separate from renderVars because only this grammar can be quoted.
 //
 // Two things in a value are refused rather than escaped, because quoting does
 // not reach them: a control character (a line break ends the command on the

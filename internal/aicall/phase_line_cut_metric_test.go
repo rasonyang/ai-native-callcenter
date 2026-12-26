@@ -643,7 +643,7 @@ func TestPhaseLineWhenFlowMovesBeforeLineSpeaks(t *testing.T) {
 }
 
 // Asking for line B while line A is still generating must NOT reset
-// phaseLineTurn (preserving main's isPhaseLine=true on A's cancelled turn),
+// phaseLineTurn (A's cancelled turn keeps isPhaseLine=true),
 // and #758's node/text stay bound to each turn so a cut on A counts on A, not B.
 func TestPhaseLineNewAskKeepsInFlightTurnIdentityAndPhaseLineFlag(t *testing.T) {
 	t.Parallel()
@@ -733,7 +733,7 @@ func (m *failSpeakModel) SpeakText(text string, isClosing bool) error {
 	return m.fakeModel.SpeakText(text, isClosing)
 }
 
-// A failed SpeakText clears isPhaseLineOwed to false (matching main) and does
+// A failed SpeakText clears isPhaseLineOwed to false and does
 // not count a start for the failed ask.
 func TestPhaseLineSpeakFailureClearsOwedAndCountsNoStart(t *testing.T) {
 	t.Parallel()
@@ -901,7 +901,7 @@ func TestPhaseLineWhenCallEndsMidLine(t *testing.T) {
 	r.assertPhaseLinesLog(t, "nodes=offer", "started=1", "heard=0", "cuts=0")
 }
 
-// Pitfall 1: speech ignored inside the barge-in guard (not a real cut) lets the
+// Speech ignored inside the barge-in guard (not a real cut) lets the
 // phase line finish playing and counts started=1, heard=1, cuts=0. A DTMF
 // keypress over the line flushes it without counting a speech cut.
 func TestPhaseLineSpeechInsideGuardIsHeardNotCut(t *testing.T) {
@@ -951,7 +951,7 @@ func TestPhaseLineSpeechInsideGuardIsHeardNotCut(t *testing.T) {
 	})
 }
 
-// Pitfall 6 (OpenAI): held acknowledgements over a mid-call announce are
+// OpenAI: held acknowledgements over a mid-call announce are
 // declined without cutting, so the line plays out and counts started=1,
 // heard=1, cuts=0. Words that take the floor leave started=1, heard=0, and
 // count no cut in aicc_bot_phase_line_cuts_total (matching
@@ -1240,7 +1240,7 @@ func (h *toolPath) playOpening(t *testing.T) {
 	waitLong(t, "opening turn heard", func() bool { return h.session.isOpeningHeard() })
 }
 
-// End-to-end Orchestrator.handleCall check: verifies that production wiring
+// End-to-end Orchestrator.runCall check: verifies that production wiring
 // sets sessionCfg.FlowSlug = spec.ID (orchestrator.go) so both the metrics'
 // flow label and the "ai phase lines" summary log line carry the flow slug.
 func TestOrchestratorWiresFlowSlugIntoPhaseLineMetrics(t *testing.T) {

@@ -164,7 +164,7 @@ This skill covers *using* a deployment. Installing one is
   `/calls/{callId}/recordings` and fetched from `/recordings/{recordingId}/audio`.
   A CDR's `recordingState` says whether to wait for one: read again while it is
   `PENDING`.
-- Health: `aicc doctor` — each check prints PASS/FAIL/SKIP and a `fix:` line.
+- Health: `aicc doctor` — each check prints PASS/WARN/FAIL/SKIP, a FAIL or WARN with a `fix:` line.
   Logs: `docker compose logs aicc freeswitch` from the install directory
   (with `sudo` on Linux).
 

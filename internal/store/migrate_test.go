@@ -16,8 +16,7 @@ import (
 )
 
 // Migrations run at server startup, so a mistake in one is a boot failure for
-// every deployment — and until this file existed nothing in the tree ran them
-// at all. They were reviewed by reading, which cannot catch a constraint that
+// every deployment, and reading one cannot catch a constraint that
 // PostgreSQL rejects or a Down block that does not reverse its Up.
 //
 // These tests need a real PostgreSQL: goose speaks to a server, and the whole
@@ -40,8 +39,7 @@ func openScratch(t *testing.T, dsn string) *sql.DB {
 	return db
 }
 
-// gooseFor points goose at the same embedded migrations the server runs, so
-// this exercises the production path rather than a copy of it.
+// gooseFor points goose at the same embedded migrations the server runs.
 func gooseFor(t *testing.T) {
 	t.Helper()
 	goose.SetBaseFS(migrationFS)
@@ -51,8 +49,7 @@ func gooseFor(t *testing.T) {
 	}
 }
 
-// The DDL executes against a real server, from nothing. This is the check that
-// a migration reviewed only by reading has never had.
+// The DDL executes against a real server, from nothing.
 func TestMigrationsApplyFromZero(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)
@@ -386,8 +383,7 @@ func TestMigrationsRefuseToDeleteAnExtensionAnAgentWorksAt(t *testing.T) {
 //
 // A fresh database cannot see what this checks. Every existing extension is an
 // AGENT with no target, so it must revalidate under the new kind/target CHECK
-// untouched — and the constraint has to accept "no target at all", because
-// that is what every row in every deployment currently is.
+// untouched — and the constraint has to accept "no target at all".
 func TestMigrationsLetExistingExtensionsKeepTheirLabels(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)

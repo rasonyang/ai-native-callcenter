@@ -25,12 +25,7 @@ import (
 // behind an agent identity.
 type AgentDirectory interface {
 	AgentIDForUser(r *http.Request, userID uuid.UUID) (uuid.UUID, error)
-	// UserIDForAgent is the other direction, and it exists because three
-	// columns record who did something as a *user* id — callbacks.handled_by,
-	// contacts.updated_by, quality_reviews.reviewer_id. A key working as agent
-	// X writes X's person into them, so the column keeps meaning what it
-	// always meant; that a key did it is the audit trail's business, recorded
-	// separately (ruling 2).
+	// UserIDForAgent is the other direction, for AuthContext.ActorUserID.
 	UserIDForAgent(r *http.Request, agentID uuid.UUID) (uuid.UUID, error)
 	// QueuesForAgent lists the queues the agent staffs. The event stream needs
 	// it to decide which queue-scoped events reach this subscriber.
@@ -81,9 +76,8 @@ func presenceOf(agentID uuid.UUID, p agents.Presence) api.Presence {
 //
 // The agent's extension is the one signed in at, or the bound one when nobody
 // is. extensionNumber names it either way, so a page knows whose phone it
-// holds before anybody signs in (a supervisor never does); it is absent only
-// when no extension is bound. Whether the agent is signed in is state's to
-// say, not extensionNumber's.
+// holds before anybody signs in; it is absent only when no extension is bound.
+// Whether the agent is signed in is state's to say, not extensionNumber's.
 //
 // The registration in p is the one stored for that same extension. Nothing is
 // read here: p may be the answer to a change already committed, and a read
@@ -107,11 +101,6 @@ func writePresenceUnread(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot read the agent's presence", nil)
 }
 
-// agentIDFor resolves the agent identity this request acts as.
-//
-// It used to ask the database, once per call site, thirteen times over. The
-// answer is resolved during authentication now and this is a field read; what
-// survives is the refusal, which requireAgent owns.
 func (s *Server) agentIDFor(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return requireAgent(w, r)
 }

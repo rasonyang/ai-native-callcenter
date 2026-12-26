@@ -77,7 +77,7 @@ const (
 	// ScopeHistoryReadQueue — Read what happened on the calls of the queues this subject's agent staffs and of every agent staffing one of them, and on the AI calls that belong to nobody: CDRs, exports, queue events, recordings, transcripts and quality reviews. Staffing is today's, also for an older call. Widens history:read:own. A subject that also holds history:read:all is not narrowed.
 	ScopeHistoryReadQueue = "history:read:queue"
 
-	// ScopeKeysManage — Create, disable and revoke API keys.
+	// ScopeKeysManage — Create, change and revoke API keys.
 	ScopeKeysManage = "keys:manage"
 
 	// ScopeQualityReview — Read and write quality reviews of recorded calls.
@@ -156,7 +156,7 @@ var ScopeDescriptions = map[string]string{
 	ScopeHistoryReadAll:   "Read what happened on every call, whoever took it. Widens history:read:queue and history:read:own rather than replacing them.",
 	ScopeHistoryReadOwn:   "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
 	ScopeHistoryReadQueue: "Read what happened on the calls of the queues this subject's agent staffs and of every agent staffing one of them, and on the AI calls that belong to nobody: CDRs, exports, queue events, recordings, transcripts and quality reviews. Staffing is today's, also for an older call. Widens history:read:own. A subject that also holds history:read:all is not narrowed.",
-	ScopeKeysManage:       "Create, disable and revoke API keys.",
+	ScopeKeysManage:       "Create, change and revoke API keys.",
 	ScopeQualityReview:    "Read and write quality reviews of recorded calls.",
 	ScopeQueuesReload:     "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
 	ScopeReportsRead:      "Read the floor's aggregates: overview, per-queue and daily.",

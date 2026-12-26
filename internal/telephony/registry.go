@@ -176,8 +176,7 @@ type actor struct {
 	isEnded atomic.Bool
 }
 
-// CreateCall registers a new call and starts its actor. The caller mints the
-// call id so an origination request can be retried without redialling.
+// CreateCall registers a new call and starts its actor.
 //
 // isMinted records the identity's provenance: minted means the dialplan chose
 // this id before any leg existed, and a merge keeps it.
@@ -189,13 +188,10 @@ func (r *Registry) CreateCall(ctx context.Context, callID uuid.UUID, callType ev
 		return nil, errors.New("call already exists")
 	}
 
-	// The switch's clock, not ours. answeredAt and endedAt already come from
-	// the event that reported them, and a startedAt read from time.Now() put
-	// the one timestamp the others are measured against on a different clock —
-	// so a call could answer before it started (measured: sixty-four rows,
-	// tens of milliseconds on inbound, where the switch answers the caller
-	// before its event reaches this process), and every total_sec in the
-	// ledger carried that skew.
+	// The switch's clock, not ours. answeredAt and endedAt come from
+	// the event that reported them, and a startedAt read from time.Now() would
+	// let a call answer before it started: on inbound the switch answers the
+	// caller before its event reaches this process.
 	call := NewCall(callID, callType, at)
 	call.Language = language
 	call.IsMintedID = isMinted
@@ -218,8 +214,7 @@ func (r *Registry) CreateCall(ctx context.Context, callID uuid.UUID, callType ev
 }
 
 // BindChannel associates a FreeSWITCH channel with a call, so later events on
-// that channel reach the right actor. Binding happens before the channel is
-// created wherever we originate it, so no event can arrive unrouted.
+// that channel reach the right actor.
 func (r *Registry) BindChannel(channelID string, callID uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -249,9 +244,8 @@ func (r *Registry) BoundChannels() map[string]time.Time {
 	return out
 }
 
-// Dispatch routes a normalized switch event to the owning call actor. Events
-// for unknown channels are reported so the caller can decide whether to adopt
-// them (an inbound call we have not seen yet) or ignore them.
+// Dispatch routes a normalized switch event to the owning call actor, and
+// reports whether there was one to take it.
 func (r *Registry) Dispatch(ev SwitchEvent) bool {
 	if ev.ChannelID == "" {
 		return false
@@ -586,9 +580,8 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 		// auto-answer phone picks up in front of nobody, a leg whose codec
 		// cannot meet the caller's returns a clean 200 with no media at all,
 		// and a caller the switch answers to play music is talking to a queue.
-		// The ledger has always kept the two apart — bill_sec asks when this
-		// leg answered, talk_sec asks when it was bridged — and the party's
-		// own state now says the same thing.
+		// The ledger keeps the two apart — bill_sec asks when this
+		// leg answered, talk_sec asks when it was bridged.
 		//
 		// So record the answer and announce nothing: PARTY_ESTABLISHED waits
 		// for the bridge. Only a bridge made on this leg's early media, which
@@ -657,13 +650,11 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	case KindChannelBridge:
 		// A bridge tells us who is talking to whom; it is not a state change.
 		// It is, though, what says a conversation actually started — answering
-		// alone does not, since a phone can answer with nobody in front of it
-		// and a leg whose codec cannot meet the caller's answers with no media
-		// at all.
+		// alone does not (KindChannelAnswer above).
 		//
 		// A bridge on early media does not either: both legs keep the state
 		// they had, and the stretch waits for the far end's answer, which is
-		// then the start (KindChannelAnswer above).
+		// then the start.
 		awaited := ""
 		if ev.IsEarlyMedia {
 			awaited = ev.OtherChannelID
@@ -696,16 +687,8 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 
 	// The queue's own view of the caller, recorded for the CDR's timings.
 	//
-	// One stay per join (#283). A single record per call let a second queue
-	// overwrite the first one's name and join time and keep its bridge and
-	// cause, so a caller answered in one queue and transferred to another
-	// left a CDR with one queue and a wait measured from the second join to
-	// the first bridge — negative.
-	//
-	// Which stay an event is about is decided in Call.JoinQueue and
-	// Call.QueueStay: member-queue-start carries no joined time and every
-	// later event carries it in whole seconds, so stays are matched at the
-	// switch's own granularity, never by an exact timestamp.
+	// One stay per join (#283). Which stay an event is about is decided in
+	// Call.JoinQueue and Call.QueueStay.
 	case KindQueueMemberJoined:
 		a.call.JoinQueue(ev.Queue, ev.JoinedAt, ev.OccurredAt)
 	case KindQueueBridgeStart:
@@ -775,7 +758,6 @@ func callCDRPayload(snap Snapshot, endedAt time.Time) map[string]any {
 	return payload
 }
 
-// transition applies a party trigger and publishes the matching event.
 // establish moves a leg into the conversation, which is what a bridge to an
 // answered far end means and what answering alone does not.
 //
@@ -807,7 +789,6 @@ func (a *actor) transition(p *Party, trigger PartyTrigger, ev SwitchEvent, event
 	a.publish(eventType, p, payload)
 }
 
-// publish emits a domain event carrying enough context for a screen pop.
 // patchUserData is mergeUserData for a caller who can be answered.
 //
 // All of the patch lands or none of it does. A request has somebody waiting on
@@ -830,16 +811,11 @@ func (a *actor) patchUserData(patch map[string]any) (UserDataChange, error) {
 // mergeUserData applies the patch and tells the call about it.
 //
 // Silent when nothing moved. A merge that sets a key to the value it already
-// holds is not news, and the case that makes this matter is the ordinary one:
-// two calls becoming one merges the absorbed half's business data into the
-// kept half, and on a consultation transfer that is very often the identical
-// data. Announced anyway, every consultation would report a change nobody
-// made, on the event a screen uses to decide something is worth showing.
+// holds is not news: two calls becoming one merges the absorbed half's
+// business data into the kept half, which may hold the same.
 //
 // Call-scoped — published with no party — because business data belongs to the
-// conversation rather than to a leg of it. On a call nobody has answered yet
-// that reaches supervisors and administrators only, which is the whole
-// audience there is at that moment.
+// conversation rather than to a leg of it.
 func (a *actor) mergeUserData(patch map[string]any) UserDataChange {
 	change := a.call.MergeUserData(patch)
 	if change.IsEmpty() {
@@ -847,10 +823,7 @@ func (a *actor) mergeUserData(patch map[string]any) UserDataChange {
 	}
 	// Both lists always, as arrays. The contract requires them and a client
 	// iterating one should not have to check first — a nil slice marshals to
-	// null, and a patch that only added keys was sending "deletedKeys": null
-	// to a subscriber the contract had promised an array (found by running
-	// VC-S15-01 against a live call, 2026-08-25). The HTTP answer had the same
-	// guard from the start; the event did not.
+	// null.
 	a.publish(events.TypeCallUserData, nil, map[string]any{
 		"changedKeys": orEmpty(change.Changed),
 		"deletedKeys": orEmpty(change.Deleted),

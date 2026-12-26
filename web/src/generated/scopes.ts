@@ -93,7 +93,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
     'history:read:all': "Read what happened on every call, whoever took it. Widens history:read:queue and history:read:own rather than replacing them.",
     'history:read:own': "Read what happened on this subject's own calls: CDRs, recordings, transcripts and their own day's numbers.",
     'history:read:queue': "Read what happened on the calls of the queues this subject's agent staffs and of every agent staffing one of them, and on the AI calls that belong to nobody: CDRs, exports, queue events, recordings, transcripts and quality reviews. Staffing is today's, also for an older call. Widens history:read:own. A subject that also holds history:read:all is not narrowed.",
-    'keys:manage': "Create, disable and revoke API keys.",
+    'keys:manage': "Create, change and revoke API keys.",
     'quality:review': "Read and write quality reviews of recorded calls.",
     'queues:reload': "Reload and unload queues on this instance's switch. It cannot change one, and it is separate from config:write so that a front proxy need not hold that.",
     'reports:read': "Read the floor's aggregates: overview, per-queue and daily.",

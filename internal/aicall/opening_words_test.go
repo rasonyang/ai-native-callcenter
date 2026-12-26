@@ -102,7 +102,7 @@ func TestTheOpeningsFinalClauseStartsAfterItsLastSeparator(t *testing.T) {
 // A turn taken for the opening that said other words, played in full, logs
 // one line naming the turn and never the words, leaves no tail to be heard,
 // and does not count; one that said the opening counts once heard; one with no
-// transcript counts by its audio, as before, and says so.
+// transcript counts by its audio, and says so.
 func TestATurnTakenForTheOpeningCountsByItsWords(t *testing.T) {
 	newOpeningSession := func(t *testing.T) (*Session, *syncBuffer) {
 		t.Helper()

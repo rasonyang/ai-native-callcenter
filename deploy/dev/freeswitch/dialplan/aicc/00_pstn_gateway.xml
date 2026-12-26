@@ -8,17 +8,9 @@
   The caller id the far end sees comes from the platform: click-to-dial sets
   effective_caller_id_number on the agent's leg from the number marked as the
   deployment's default outbound one, and this passes it onward to the trunk
-  leg. It used to be pinned to $${pstn_gateway_caller_id}, which quietly beat
-  whatever the platform had chosen — the Numbers page said 95555 was what the
-  callee would see, and every call went out as 95001.
+  leg.
 
-  The pattern is any 7-to-16-digit number, optionally + prefixed. It matched
-  only the ten test terminals behind the simulator until 2026-09-09, when it
-  was widened to the general form and verified on a live call to a US number.
-  The narrow pattern was there to keep a mistyped number a dialplan miss
-  rather than a call into a trunk that cannot complete it; the trunk now
-  reaches the real PSTN, so the numbers it can complete are no longer a list
-  this file could hold.
+  The pattern is any 7-to-16-digit number, optionally + prefixed.
 
   The codec pin rides the trunk leg itself, as it does on the bot leg. A PSTN
   speaks G.711 and nothing else, while $${global_codec_prefs} opens with OPUS,

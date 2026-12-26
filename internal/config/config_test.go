@@ -394,7 +394,7 @@ func TestMaxCallDurations(t *testing.T) {
 	}
 }
 
-// AICC_PROVIDER_DIAL_TIMEOUT (#240): unset is today's 3s, the bounds are
+// AICC_PROVIDER_DIAL_TIMEOUT (#240): unset is 3s, the bounds are
 // inclusive, and a value outside them or not a duration stops the application
 // at startup, naming the setting.
 func TestProviderDialTimeout(t *testing.T) {

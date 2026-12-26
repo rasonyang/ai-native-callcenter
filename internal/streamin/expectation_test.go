@@ -80,8 +80,7 @@ func tokenOf(wsURL string) string {
 // is downstream of that.
 func TestARefusedStreamIsNotAlsoReportedAsNeverConnected(t *testing.T) {
 	t.Parallel()
-	// testServer's Transcripts never has an actor, which is exactly the
-	// production case: a transcript actor is created only by the bot path.
+	// testServer's Transcripts never has an actor.
 	s := testServer(t)
 	if err := s.Start(); err != nil {
 		t.Fatalf("start: %v", err)

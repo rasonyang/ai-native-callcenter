@@ -81,11 +81,7 @@ export function RecordDialog({
  * whenever the form opens or closes.
  *
  * A mutation remembers its failure until the next one is fired, and these
- * dialogs read that state directly. So a refusal survived the form it belonged
- * to: cancel a number the server would not take, press Add again, and the
- * empty form opened already carrying "some fields did not pass validation" —
- * a sentence true of nothing on screen, and pointing at fields the reader had
- * not filled in yet. Opening is a new attempt and has nothing to report yet.
+ * dialogs read that state directly. Opening is a new attempt and has nothing to report yet.
  *
  * A drop-in for useState: only a transition into or out of "no record" clears
  * anything, so editing a field mid-form leaves the error from that form's own
@@ -105,10 +101,8 @@ export function useRecordForm<T>(...attempts: Array<{ reset: () => void }>) {
 /**
  * A labelled field, so every form lines up the same way.
  *
- * The label is bound to the control it names: it was previously rendered
- * beside one, which reads the same on screen and leaves a screen reader — and
- * a click on the label — with nothing to act on. The control keeps its own id
- * when it has one.
+ * The label is bound to the control it names, which keeps its own id when it
+ * has one.
  */
 export function Field({
   label,

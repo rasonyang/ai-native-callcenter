@@ -17,7 +17,7 @@ import (
 // day of calls — so every stop path here is checked for one.
 //
 // The check is a goroutine-stack diff rather than a dependency: it names the
-// three owners a session can leave behind and looks for them by name.
+// owners a session can leave behind and looks for them by name.
 var goroutineOwners = []string{
 	"doubao.(*Session)",
 	"doubao.(*pacer)",

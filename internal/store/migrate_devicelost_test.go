@@ -16,8 +16,6 @@ import (
 // DEVICE_LOST rows before it can install the older CHECK at all, or PostgreSQL
 // refuses it with "is violated by some row" on every deployment that ever ran
 // the feature.
-//
-// The helpers come from migrate_test.go: scratchDB, openScratch and gooseFor.
 func TestMigrationsAdmitDeviceLostAsANotReadyReason(t *testing.T) {
 	dsn := scratchDB(t)
 	db := openScratch(t, dsn)
