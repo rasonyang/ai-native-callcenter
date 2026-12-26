@@ -143,6 +143,98 @@ func TestLateWordsOfAnEndedTurnAreItsOwn(t *testing.T) {
 	}
 }
 
+// The audio of a turn that ended by the bound arrives late: with nothing said
+// since, it is that turn's tail, passed on without a turn of its own. (For a
+// turn that ended on its turnComplete: TestTurnCompleteBeforeTheLastAudioFrame.)
+func TestLateAudioOfAnEndedTurnIsItsTail(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := slowEnd(t, f, 30*time.Millisecond)
+
+	f.send(audioFrame(pcm(1, 480), "Hello"))
+	f.send(generationCompleteFrame)
+	expectEvents(t, session, started, audio, words, words, done) // ended by the bound
+	f.send(audioFrame(pcm(2, 480), ""))
+	f.send(turnCompleteFrame)
+
+	expectSequence(t, f, session, audio)
+}
+
+// Whatever is said to the service on the end of a turn is answered in a turn of
+// its own, never in the tail of the one that ended. The turn ends here on its
+// turnComplete alone, while a call made before it still waits for its result.
+func TestWhatIsSaidOnTheEndOfATurnHasItsOwnTurn(t *testing.T) {
+	cases := []struct {
+		name   string
+		say    func(session *Session) error
+		isLine bool
+	}{
+		{"a line", func(s *Session) error { return s.SpeakText("Goodbye", true) }, true},
+		{"a cue", func(s *Session) error { return s.SendUserText("The caller pressed 2.") }, false},
+		{"a tool result", func(s *Session) error { return s.SendToolResult("fc_1", `"shipped"`) }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session := slowEnd(t, f, 5*time.Second)
+
+			f.send(toolCallFrame("fc_1", "lookup_order", `{}`))
+			f.send(audioFrame(pcm(1, 480), "One moment."))
+			f.send(turnCompleteFrame)
+			expectEvents(t, session, started, toolCall, done, started, audio, words, words, done)
+			if err := c.say(session); err != nil {
+				t.Fatal(err)
+			}
+			f.awaitFrames(3) // the answer follows what was said
+			f.send(audioFrame(pcm(2, 480), "Goodbye"))
+			f.send(turnCompleteFrame)
+
+			got := expectSequence(t, f, session, started, audio, words, words, done)
+			if got[0].IsSpokenLine != c.isLine {
+				t.Errorf("the turn is marked as a spoken line: %v, want %v", got[0].IsSpokenLine, c.isLine)
+			}
+		})
+	}
+}
+
+// A line said while a finished turn waits for its own end ends that turn, and
+// has a turn of its own.
+func TestALineSaidWhileAFinishedTurnWaitsHasItsOwnTurn(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := slowEnd(t, f, 5*time.Second)
+
+	f.send(audioFrame(pcm(1, 480), "Anything"))
+	f.send(generationCompleteFrame)
+	f.send(wordsFrame(" else?")) // read after generationComplete: the turn waits
+	expectEvents(t, session, started, audio, words, words)
+	if err := session.SpeakText("Goodbye", true); err != nil {
+		t.Fatal(err)
+	}
+	expectEvents(t, session, words, done)
+	f.send(audioFrame(pcm(2, 480), "Goodbye"))
+
+	got := expectEvents(t, session, started, audio, words)
+	if !got[0].IsSpokenLine {
+		t.Error("the turn that says the line is not marked as one")
+	}
+}
+
+// A turn that was fenced has no tail: audio that arrives after its end is not
+// passed on as the rest of what the caller stopped.
+func TestAudioAfterAFencedTurnIsNotItsTail(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := slowEnd(t, f, 5*time.Second)
+
+	f.send(audioFrame(pcm(1, 480), "Your order"))
+	expectEvents(t, session, started, audio, words)
+	if err := session.Interrupt(provider.InterruptReasonDTMF, 100); err != nil {
+		t.Fatal(err)
+	}
+	f.send(turnCompleteFrame)
+	f.send(audioFrame(pcm(2, 480), ""))
+
+	expectEvents(t, session, words, cut, started, audio)
+}
+
 //
 // A turn's own end.
 //

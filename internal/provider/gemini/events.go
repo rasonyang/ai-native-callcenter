@@ -680,6 +680,11 @@ func (s *Session) onTurnComplete() {
 	if !isOpen {
 		s.owesComplete = false
 		s.heldWords = ""
+	} else if !isFenced {
+		// Audio that still arrives is the end of this turn. Decided before anything
+		// of the ending is reported: what is said from then on clears it for good.
+		// endHeld decides again for a turn that waited.
+		s.isTailPossible = true
 	}
 	s.mu.Unlock()
 	switch {
@@ -688,11 +693,6 @@ func (s *Session) onTurnComplete() {
 		s.endHeld(true)
 	default:
 		s.endTurn(false, endsOnComplete)
-		if !isFenced {
-			s.mu.Lock()
-			s.isTailPossible = true
-			s.mu.Unlock()
-		}
 	}
 }
 
@@ -716,7 +716,10 @@ func (s *Session) endHeld(isComplete bool) {
 		s.mu.Unlock()
 		return
 	}
-	isReleased := s.isHoldReleased
+	// With nothing said since generation finished, audio that still arrives is the
+	// end of this turn. Decided here, before the ending is reported, as in
+	// onTurnComplete.
+	s.isTailPossible = !s.isHoldReleased
 	s.isHeld, s.isHoldReleased = false, false
 	s.stopHoldLocked()
 	s.mu.Unlock()
@@ -726,12 +729,6 @@ func (s *Session) endHeld(isComplete bool) {
 		how = endsOnComplete
 	}
 	s.endTurn(false, how)
-	if !isReleased {
-		// Nothing has been said since: audio that still arrives is the end of it.
-		s.mu.Lock()
-		s.isTailPossible = true
-		s.mu.Unlock()
-	}
 }
 
 // tearDownHold is the read loop's last word on the hold: the turn waiting for
