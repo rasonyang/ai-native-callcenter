@@ -400,6 +400,9 @@ func (c *CatalogStore) RemoveQueueAgent(ctx context.Context, queueID, agentID uu
 // CallcenterName resolves an agent's switch-side name.
 func (c *CatalogStore) CallcenterName(ctx context.Context, agentID uuid.UUID) (string, error) {
 	row, err := c.q.GetAgent(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", catalog.ErrNotFound
+	}
 	if err != nil {
 		return "", fmt.Errorf("get agent: %w", err)
 	}
