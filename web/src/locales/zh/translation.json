@@ -139,6 +139,7 @@
     "LAST_ADMIN": "这一步会让平台没有人能管理。",
     "EXTENSION_POOL_EXHAUSTED": "分机号池里没有空号了。",
     "rules": {
+      "AGENT_NOT_FOUND": "该坐席不存在。",
       "DEFAULT_NEEDS_OUTBOUND": "只有能呼出的号码才能设为默认外呼号码。",
       "DESTINATION_FORMAT": "填分机号或电话号码：只能是数字，可带一个前导 +。",
       "DID_DISABLED": "该号码已停用。",
@@ -151,6 +152,7 @@
       "EXPORT_TOO_MANY_RECORDINGS": "一次导出最多包含 {{maxRecordings}} 条录音，当前筛选条件有 {{recordingCount}} 条，请缩小筛选范围。",
       "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
       "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
+      "FLOW_NOT_FOUND": "该流程不存在。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
       "INVALID": "取值无效。",
       "INVALID_TIME": "请使用 HH:MM 格式，结束时间可以是 24:00。",

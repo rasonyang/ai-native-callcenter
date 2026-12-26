@@ -279,6 +279,17 @@ func (s *Server) writeCatalogError(w http.ResponseWriter, r *http.Request, err e
 	case violatesConstraint(err, "fk_agents_extensions"):
 		writeError(w, http.StatusConflict, CodeExtensionAssignedToAgent,
 			"an agent has that extension as their phone; unbind them before deleting it", nil)
+	// A write that names a row which does not exist: the request is wrong, not
+	// the database. No delete that answers here can raise these three.
+	case violatesConstraint(err, "fk_queue_agents_agents"):
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "no such agent",
+			map[string]any{"field": "agentId", "rule": "AGENT_NOT_FOUND"})
+	case violatesConstraint(err, "fk_dids_flows"):
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "no such flow",
+			map[string]any{"field": "flowId", "rule": "FLOW_NOT_FOUND"})
+	case violatesConstraint(err, "fk_dids_queues"):
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "no such queue",
+			map[string]any{"field": "fallbackQueueId", "rule": "QUEUE_NOT_FOUND"})
 	case errors.Is(err, catalog.ErrValidation):
 		// The refusal names its field and rule so the form can highlight the
 		// input it belongs to; the message stays for API callers reading raw

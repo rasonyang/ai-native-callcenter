@@ -216,6 +216,9 @@ func (c *CatalogStore) ListQueues(ctx context.Context) ([]catalog.Queue, error) 
 
 func (c *CatalogStore) QueueByID(ctx context.Context, id uuid.UUID) (catalog.Queue, error) {
 	row, err := c.q.GetQueue(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.Queue{}, catalog.ErrNotFound
+	}
 	if err != nil {
 		return catalog.Queue{}, fmt.Errorf("get queue: %w", err)
 	}
