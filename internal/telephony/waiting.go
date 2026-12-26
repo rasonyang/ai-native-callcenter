@@ -197,7 +197,12 @@ func (c *Coordinator) withCurrentUserData(calls []WaitingCall) []WaitingCall {
 		if !known {
 			continue
 		}
-		_ = c.registry.Do(callID, func(inner *Call) { calls[i].UserData = inner.UserData })
+		// Not written straight into the list: Do can give up on a call that ends
+		// while the visit still runs, and the list is the caller's by then.
+		var current map[string]any
+		if err := c.registry.Do(callID, func(inner *Call) { current = inner.UserData }); err == nil {
+			calls[i].UserData = current
+		}
 	}
 	return calls
 }

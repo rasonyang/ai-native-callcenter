@@ -393,3 +393,46 @@ func TestTheWaitingListFollowsAChangeOfTheBusinessData(t *testing.T) {
 	}
 	check("merged", "T-3")
 }
+
+// A caller who hangs up while the list is built can leave the list's visit in
+// the mailbox of a call that is stopped, and that visit may still run. The list
+// has been handed out by then, so nothing may write to it any more (#1092).
+// Which of the two the actor picks is random, hence the rounds.
+func TestTheWaitingListIsNotWrittenAfterItIsReturned(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		callID := uuid.Must(uuid.NewV7())
+		pub := &capturingPublisher{}
+		registry := NewRegistry(pub)
+		t.Cleanup(registry.Shutdown)
+		c := NewCoordinator(registry, nil, oneAgent{}, pub)
+		c.AttachQueues(fakeQueues{})
+		c.AttachCallData(stashedData{callID: {"ticketId": "T-1"}})
+		c.Handle(t.Context(), raw("CHANNEL_CREATE", "caller-1", "inbound",
+			map[string]string{"variable_aicc_call_id": callID.String()}))
+		c.Handle(t.Context(), queueEvent("member-queue-start", "support-en", "caller-1", nil))
+		if _, err := registry.MergeUserData(callID, map[string]any{"ticketId": "T-2"}); err != nil {
+			t.Fatal(err)
+		}
+
+		registry.mu.RLock()
+		call := registry.byCall[callID]
+		registry.mu.RUnlock()
+		busy, release := make(chan struct{}), make(chan struct{})
+		if !call.post(func(*actor) { close(busy); <-release }) {
+			t.Fatal("the call took no work")
+		}
+		<-busy
+		listed := make(chan []WaitingCall, 1)
+		go func() { listed <- c.AllWaitingCalls() }()
+		waitFor(t, func() bool { return len(call.mailbox) == 1 })
+		registry.Retire(callID)
+		got := <-listed
+		close(release)
+		waitFor(t, func() bool { return !registry.IsLive(callID) })
+
+		if len(got) != 1 || got[0].UserData["ticketId"] != "T-1" {
+			t.Fatalf("AllWaitingCalls = %+v, want one caller with the data they joined with", got)
+		}
+	}
+}
