@@ -19,8 +19,10 @@
 # hyphen, or a `*-dryrun+*` preview) compares against the previous full release;
 # a pre-release compares against the previous `v*` tag of any kind. Changes are
 # grouped by oasdiff level: ERR under Breaking changes, WARN under Warnings,
-# and INFO under Other changes. The API changes section is best-effort so a
-# failing oasdiff never aborts release publishing.
+# and INFO under Other changes. Webhooks are compared apart from the rest, by the
+# levels of scripts/webhook-levels.txt, as scripts/api-breaking.sh does it. The
+# API changes section is best-effort so a failing oasdiff never aborts release
+# publishing.
 #
 # RELEASE_NOTES_REPO points the script at another git checkout (the unit test
 # uses a throwaway repository); `go tool oasdiff` still runs from this
@@ -128,6 +130,33 @@ commit_log() {
 	fi
 }
 
+without_webhooks() {
+	python3 -c 'import json, sys
+spec = json.load(open(sys.argv[1], encoding="utf-8"))
+spec.pop("webhooks", None)
+json.dump(spec, sys.stdout)' "$1"
+}
+
+# oasdiff_changelog TEMPLATE [FLAG...] prints the findings of both comparisons.
+# The webhooks' path filter drops the paths and nothing else, so a finding about
+# the components is in both: the second one is left out.
+oasdiff_changelog() {
+	local template="$1"
+	shift
+	(
+		cd "$script_root" &&
+			go tool oasdiff changelog -f markdown --template "$template" "$@" \
+				"${cleanup_dir}/base-rest.json" "${cleanup_dir}/rev-rest.json" > "${cleanup_dir}/rest.txt" &&
+			go tool oasdiff changelog -f markdown --template "$template" "$@" \
+				--match-path '^$' --severity-levels scripts/webhook-levels.txt \
+				"${cleanup_dir}/base.json" "${cleanup_dir}/rev.json" > "${cleanup_dir}/webhooks.txt"
+	) || return 1
+	awk -v rest="${cleanup_dir}/rest.txt" '
+		FILENAME == rest { seen[$0] = 1; print; next }
+		!($0 in seen)
+	' "${cleanup_dir}/rest.txt" "${cleanup_dir}/webhooks.txt"
+}
+
 api_changes() {
 	echo
 	echo "## API changes"
@@ -185,7 +214,9 @@ TMPL
 {{- end -}}
 TMPL
 
-	if ! (cd "$script_root" && go tool oasdiff changelog -f markdown --template "${cleanup_dir}/all.tmpl" "${cleanup_dir}/base.json" "${cleanup_dir}/rev.json") > "${cleanup_dir}/all.txt"; then
+	if ! without_webhooks "${cleanup_dir}/base.json" > "${cleanup_dir}/base-rest.json" ||
+		! without_webhooks "${cleanup_dir}/rev.json" > "${cleanup_dir}/rev-rest.json" ||
+		! oasdiff_changelog "${cleanup_dir}/all.tmpl" > "${cleanup_dir}/all.txt"; then
 		echo "API changes could not be computed (oasdiff failed)."
 		return 0
 	fi
@@ -199,7 +230,7 @@ TMPL
 
 	: > "${cleanup_dir}/err.txt"
 	if grep -q $'^B\t' "${cleanup_dir}/all.txt"; then
-		if ! (cd "$script_root" && go tool oasdiff changelog -f markdown --level ERR --template "${cleanup_dir}/err.tmpl" "${cleanup_dir}/base.json" "${cleanup_dir}/rev.json") > "${cleanup_dir}/err.txt"; then
+		if ! oasdiff_changelog "${cleanup_dir}/err.tmpl" --level ERR > "${cleanup_dir}/err.txt"; then
 			echo "API changes could not be computed (oasdiff failed)."
 			return 0
 		fi
