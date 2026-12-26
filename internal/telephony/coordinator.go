@@ -3,6 +3,8 @@
 package telephony
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1778,16 +1780,28 @@ func (c *Coordinator) Transfer(ctx context.Context, callID, agentID uuid.UUID, d
 // The agent's leg has to still be on the call. Having once had one is not the
 // same thing: after a transfer the agent's leg is released and the
 // conversation belongs to somebody else.
+//
+// In the order the calls reached the agent: by the start of the agent's own
+// live leg, then by call id. The pages show the first one, so a call offered
+// later must not take the place of the one the agent is on (#1091). Not by the
+// call's own start: a caller who waited in a queue is on an older call than one
+// the agent placed meanwhile.
 func (c *Coordinator) CallsForAgent(agentID uuid.UUID) []Snapshot {
 	var out []Snapshot
+	reachedAt := map[uuid.UUID]time.Time{}
 	for _, snap := range c.registry.SnapshotAll() {
 		for _, p := range snap.Parties {
 			if p.AgentID != nil && *p.AgentID == agentID && p.IsActive() {
 				out = append(out, snap)
+				reachedAt[snap.CallID] = p.CreatedAt
 				break
 			}
 		}
 	}
+	slices.SortFunc(out, func(a, b Snapshot) int {
+		return cmp.Or(reachedAt[a.CallID].Compare(reachedAt[b.CallID]),
+			bytes.Compare(a.CallID[:], b.CallID[:]))
+	})
 	return out
 }
 

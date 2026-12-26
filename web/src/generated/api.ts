@@ -406,7 +406,7 @@ export interface paths {
         };
         /**
          * The calls the caller is a party to
-         * @description Requires an agent identity.
+         * @description In the order the calls reached the agent, the earliest first: by the createdAt of the agent's own leg that is still on the call, then by callId. The order does not change while the calls live. Requires an agent identity.
          */
         get: operations["listMyCalls"];
         put?: never;
