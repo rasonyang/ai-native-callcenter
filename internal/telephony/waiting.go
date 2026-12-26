@@ -176,11 +176,31 @@ func (c *Coordinator) AttachCallData(d CallDataSource) { c.callData = d }
 
 // WaitingCalls lists who is waiting in the given queues.
 func (c *Coordinator) WaitingCalls(queueIDs []uuid.UUID) []WaitingCall {
-	return c.waiting.InQueues(queueIDs)
+	return c.withCurrentUserData(c.waiting.InQueues(queueIDs))
 }
 
 // AllWaitingCalls lists every waiting caller, for supervision.
-func (c *Coordinator) AllWaitingCalls() []WaitingCall { return c.waiting.All() }
+func (c *Coordinator) AllWaitingCalls() []WaitingCall {
+	return c.withCurrentUserData(c.waiting.All())
+}
+
+// withCurrentUserData puts each caller's business data as it is now on a list
+// already taken from the waiting line. The entry has the data of the moment the
+// caller joined, and an agent's screen may have changed it since.
+//
+// The call is found by the channel, because the entry's call id is not updated
+// when two calls merge. A caller the registry does not know keeps what the
+// entry has.
+func (c *Coordinator) withCurrentUserData(calls []WaitingCall) []WaitingCall {
+	for i := range calls {
+		callID, known := c.registry.CallForChannel(calls[i].channelID)
+		if !known {
+			continue
+		}
+		_ = c.registry.Do(callID, func(inner *Call) { calls[i].UserData = inner.UserData })
+	}
+	return calls
+}
 
 // trackQueue keeps the waiting line in step with the switch and tells the
 // screens that watch it.

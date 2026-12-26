@@ -336,3 +336,60 @@ func TestAWaitingCallerWithNoKnownCallIsStillListed(t *testing.T) {
 			"must be absent rather than the nil id")
 	}
 }
+
+// An agent who is offered the caller can change the business data before
+// answering, and the list has to say what the call says then (#1092). QUEUE_JOINED
+// keeps the data of the moment the caller joined.
+func TestTheWaitingListFollowsAChangeOfTheBusinessData(t *testing.T) {
+	t.Parallel()
+	callID := uuid.Must(uuid.NewV7())
+	pub := &capturingPublisher{}
+	registry := NewRegistry(pub)
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, nil, oneAgent{}, pub)
+	c.AttachQueues(fakeQueues{})
+	c.AttachCallData(stashedData{callID: {"ticketId": "T-1"}})
+
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", "caller-1", "inbound",
+		map[string]string{"variable_aicc_call_id": callID.String()}))
+	c.Handle(t.Context(), queueEvent("member-queue-start", "support-en", "caller-1", nil))
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", "agent-chan", "outbound", map[string]string{
+		"variable_dialed_user":            agentExtension,
+		"variable_cc_member_session_uuid": "caller-1",
+	}))
+	check := func(when, want string) {
+		t.Helper()
+		for name, got := range map[string][]WaitingCall{
+			"AllWaitingCalls": c.AllWaitingCalls(),
+			"WaitingCalls":    c.WaitingCalls([]uuid.UUID{supportEN.ID}),
+		} {
+			if len(got) != 1 || got[0].UserData["ticketId"] != want {
+				t.Errorf("%s: %s = %+v, want one caller with ticketId %s", when, name, got, want)
+			}
+		}
+	}
+	check("joined", "T-1")
+
+	if _, _, err := c.PatchUserData(callID, testAgentID, map[string]any{"ticketId": "T-2"}); err != nil {
+		t.Fatal(err)
+	}
+	check("patched", "T-2")
+
+	if joined := ofType(pub, events.TypeQueueJoined); len(joined) != 1 || joined[0].UserData["ticketId"] != "T-1" {
+		t.Errorf("QUEUE_JOINED = %+v, want one event with ticketId T-1", joined)
+	}
+
+	// Two calls merged: the channel now belongs to another call than the one
+	// the entry names.
+	other := uuid.Must(uuid.NewV7())
+	if _, err := registry.CreateCall(t.Context(), other, events.CallTypeInbound, "zh", true, testTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.BindChannel("caller-1", other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.MergeUserData(other, map[string]any{"ticketId": "T-3"}); err != nil {
+		t.Fatal(err)
+	}
+	check("merged", "T-3")
+}
