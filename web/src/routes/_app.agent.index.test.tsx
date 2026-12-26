@@ -697,6 +697,240 @@ describe('after-call work', () => {
     })
   })
 
+  // Presence, the record and the answer to a filing are separate requests, so
+  // the page can hold one call's record while presence names the next (#1093).
+  describe('the record and the filing of another call', () => {
+    const aiDraft = {
+      draftDispositionCode: 'FOLLOW_UP_REQUIRED',
+      draftNote: 'Customer asked for a callback on Friday.',
+      draftGeneratedAt: new Date().toISOString(),
+    }
+    const previous = openWrapUpFixture({
+      dispositionCode: 'NO_ANSWER',
+      dispositionLabel: 'No Answer',
+      note: 'previous customer note',
+      isConfirmed: true,
+    })
+    const own = openWrapUpFixture({
+      callId: NEXT_CALL_ID,
+      dispositionCode: 'OTHER',
+      dispositionLabel: 'Other',
+      note: 'saved about the new customer',
+    })
+    const nextCall = { ...callFixture('TALKING'), callId: NEXT_CALL_ID }
+    const onNextCall = presenceFixture({ availability: 'ON_CALL' })
+    const afterNextCall = inWrapUp({ wrapUpCallId: NEXT_CALL_ID })
+    const dispositions = dispositionsFixture()
+
+    const noteField = () => screen.getByLabelText(/wrap-up note/i)
+    const dispositionField = () => screen.getByLabelText(/^disposition$/i)
+    const pressDone = (user: { click: (element: Element) => Promise<void> }) =>
+      user.click(screen.getByRole('button', { name: /^done$/i }))
+    const filings = (api: Backend) =>
+      api.commands.filter((r) => r.path === '/agent/wrap-up').map((r) => r.body)
+    /** Presses Done and gives back what the one filing carried. */
+    const fileWith = async (user: Parameters<typeof pressDone>[0], api: Backend) => {
+      await pressDone(user)
+      await waitFor(() => expect(filings(api)).toHaveLength(1))
+      return filings(api)[0]
+    }
+
+    describe.each([
+      ['a confirmed one', previous, false],
+      ['an unconfirmed one', { ...previous, isConfirmed: false }, false],
+      ['a confirmed one with an AI draft', { ...previous, ...aiDraft }, false],
+      ['an unconfirmed one with an AI draft', { ...previous, ...aiDraft, isConfirmed: false }, false],
+      ['one whose AI draft came on the stream', previous, true],
+    ])('while the page still holds the previous record, %s', (_, record, isStreamed) => {
+      const endNextCall = async () => {
+        const view = await renderCockpit({
+          calls: [nextCall], presence: onNextCall, currentWrapUp: record, dispositions,
+        })
+        await settledOnNewCall()
+        if (isStreamed) act(() => emitEvent('AGENT_WRAP_UP_DRAFTED', draftEvent(CALL_ID)))
+        view.api.calls = []
+        view.api.presence = afterNextCall
+        await view.refetch()
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        return view
+      }
+
+      it('is blank until the record of its own call arrives', async () => {
+        const { api, user, refetch } = await endNextCall()
+        expectBlankSheet()
+
+        api.currentWrapUp = own
+        await refetch()
+        await waitFor(() => expect(noteField()).toHaveValue('saved about the new customer'))
+        expect(dispositionField()).toHaveValue('OTHER')
+        expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: 'saved about the new customer' })
+      })
+
+      it('files none of it', async () => {
+        const { api, user } = await endNextCall()
+        expect(await fileWith(user, api)).toEqual({})
+      })
+    })
+
+    // Done stays open to an agent whose record is slow or lost. What they did
+    // not touch is left out: sent empty, it would wipe the note on the record.
+    describe.each([
+      ['answers 204', () => new Response(null, { status: 204 })],
+      ['fails', () => refusal(500, 'STORAGE_DOWN')],
+      ['never answers', () => new Promise(() => {})],
+    ])('while the request for the record %s', (_, answer) => {
+      const reload = async () => {
+        const view = await renderCockpit({
+          presence: afterNextCall,
+          currentWrapUp: own,
+          dispositions,
+          handle: ({ method, path }) =>
+            method === 'GET' && path === '/agent/wrap-up' ? answer() : undefined,
+        })
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        return view
+      }
+
+      it('files nothing the agent did not enter', async () => {
+        const { api, user } = await reload()
+        expect(await fileWith(user, api)).toEqual({})
+      })
+
+      it('files a typed note alone', async () => {
+        const { api, user } = await reload()
+        await user.type(noteField(), 'typed early')
+        expect(await fileWith(user, api)).toEqual({ note: 'typed early' })
+      })
+
+      it('files a chosen disposition alone', async () => {
+        const { api, user } = await reload()
+        await user.selectOptions(dispositionField(), 'NO_ANSWER')
+        expect(await fileWith(user, api)).toEqual({ dispositionCode: 'NO_ANSWER' })
+      })
+    })
+
+    it('takes the record that arrives late, around what was typed', async () => {
+      const { api, user, refetch } = await renderCockpit({ presence: afterNextCall, dispositions })
+      await waitFor(() => expect(dispositionField()).toBeEnabled())
+      await user.type(noteField(), 'typed early')
+
+      api.currentWrapUp = own
+      await refetch()
+      await waitFor(() => expect(dispositionField()).toHaveValue('OTHER'))
+      expect(noteField()).toHaveValue('typed early')
+      expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: 'typed early' })
+    })
+
+    it('files an emptied note empty', async () => {
+      const { api, user } = await renderCockpit({
+        presence: afterNextCall, currentWrapUp: own, dispositions,
+      })
+      await waitFor(() => expect(noteField()).toHaveValue('saved about the new customer'))
+      await user.clear(noteField())
+      expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: '' })
+    })
+
+    describe('with the answer to Done held back', () => {
+      /** Writes up the first call and presses Done; `answer` is the server's. */
+      const fileSlowly = async () => {
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        const view = await renderCockpit({
+          presence: inWrapUp(),
+          currentWrapUp: openWrapUpFixture(),
+          dispositions,
+          handle: ({ method }) => (method === 'POST' ? held : undefined),
+        })
+        const { api, user, refetch } = view
+        await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+        await user.selectOptions(dispositionField(), 'NO_ANSWER')
+        await user.type(noteField(), 'about the first customer')
+        await pressDone(user)
+        await waitFor(() => expect(filings(api)).toHaveLength(1))
+
+        return {
+          ...view,
+          connectNextCall: async () => {
+            api.calls = [nextCall]
+            api.presence = onNextCall
+            await refetch()
+            await settledOnNewCall()
+          },
+          endNextCall: async () => {
+            api.calls = []
+            api.presence = afterNextCall
+            api.currentWrapUp = openWrapUpFixture({ callId: NEXT_CALL_ID })
+            await refetch()
+            await waitFor(() => expect(dispositionField()).toBeEnabled())
+          },
+          /** The server's answer, and the page's reads that follow it. */
+          answerWith: async (value: unknown) => {
+            api.handle = undefined
+            await act(async () => {
+              answer(value)
+              await new Promise((resolve) => setTimeout(resolve, 20))
+            })
+          },
+        }
+      }
+      // Presence as it was when the filing was taken: before the next call.
+      const filed = presenceFixture({ availability: 'READY' })
+
+      const fileNextCall = async ({ api, user }: Pick<Awaited<ReturnType<typeof fileSlowly>>, 'api' | 'user'>) => {
+        await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
+        await pressDone(user)
+        await waitFor(() => expect(filings(api)).toHaveLength(2))
+        expect(filings(api)[1]).toEqual({ dispositionCode: 'RESOLVED', note: 'about the new customer' })
+      }
+
+      it('keeps the note typed on the next call, and files it there', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.user.type(noteField(), 'about the new customer')
+
+        await view.answerWith(filed)
+        expect(noteField()).toHaveValue('about the new customer')
+
+        await view.endNextCall()
+        expect(noteField()).toHaveValue('about the new customer')
+        await fileNextCall(view)
+      })
+
+      it('keeps the note through the gap after the next call', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.user.type(noteField(), 'about the new customer')
+        await view.answerWith(filed)
+
+        view.api.calls = []
+        view.api.presence = filed
+        await view.refetch()
+        await screen.findByRole('button', { name: /^dial$/i })
+        expect(noteField()).toHaveValue('about the new customer')
+      })
+
+      it('leaves the next call fileable when the answer comes after its end', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.user.type(noteField(), 'about the new customer')
+        await view.endNextCall()
+
+        await view.answerWith(filed)
+        expect(noteField()).toHaveValue('about the new customer')
+        await fileNextCall(view)
+      })
+
+      it('keeps what was typed when the filing is refused', async () => {
+        const view = await fileSlowly()
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+
+        await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
+        expect(noteField()).toHaveValue('about the first customer')
+        expect(dispositionField()).toHaveValue('NO_ANSWER')
+      })
+    })
+  })
+
   // The timer counts up from when the call ended, because nothing is going to
   // take the decision off the agent — there is no deadline to count down to.
   it('counts the time in after-call work upwards', async () => {

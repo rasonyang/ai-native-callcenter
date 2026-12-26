@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRightLeft, Copy, Grid3x3, Mic, MicOff, Pause, Phone, PhoneOff, PhoneOutgoing,
   Play, Timer,
@@ -20,7 +20,7 @@ import { copyText, selectContents } from '@/lib/clipboard'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
 import {
-  conversationStartedAt, myParty, otherParty, useCallActions, useCurrentWrapUp,
+  PRESENCE_KEY, conversationStartedAt, myParty, otherParty, useCallActions, useCurrentWrapUp,
   useElapsedSec, useIsWrapUpPending, useMyCalls, usePresence, usePresenceActions, useWaitingCalls,
 } from '@/lib/agent'
 import {
@@ -874,6 +874,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   const { data: presence } = usePresence(true)
   const signedIn = Boolean(presence && presence.state !== 'LOGGED_OUT')
   const { wrapUp } = usePresenceActions()
+  const queryClient = useQueryClient()
   const { data: vocabulary } = useDispositions()
   const { data: latest } = useCurrentWrapUp(signedIn)
   // What the agent has typed, kept by the call it is about: a note about one
@@ -911,13 +912,6 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // or not, and its AI draft are never read into it (see `open` below).
   const isFileable = !call && Boolean(presence?.wrapUpCallId)
 
-  // The server answers with the agent's most recent record, confirmed or not,
-  // which during a new call is the previous call's. The form only ever works
-  // from a record that belongs to the call it is for: with a call in progress
-  // that is the call itself; with none, whatever record the server names.
-  // `latest` stays available to the read-only view of what was filed.
-  const open = call && latest?.callId !== call.callId ? undefined : latest
-
   // The sheet stays in front of the agent until they confirm it. Between the
   // caller hanging up and presence saying "after-call work" there is a moment
   // where the platform names no call at all — a live gap of about a second —
@@ -926,8 +920,16 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // for, and its sheet goes with it.
   const awaitedCallID =
     lastLive && getsWrapUp(lastLive, presence?.agentId) ? lastLive.callId : undefined
-  const pendingCallID = open && !open.isConfirmed ? open.callId : undefined
+  const pendingCallID = latest && !latest.isConfirmed ? latest.callId : undefined
   const sheetCallID = activeCallID ?? awaitedCallID ?? pendingCallID
+
+  // The server answers with the agent's most recent record, confirmed or not,
+  // and in a request of its own: during a new call, and for a moment after it,
+  // that is the previous call's. The sheet only ever works from the record of
+  // its own call, and is blank until that one arrives. `latest` stays available
+  // to the read-only view of what was filed.
+  const open = latest?.callId === sheetCallID ? latest : undefined
+
   const draft = (sheetCallID && drafts[sheetCallID]) || {}
   const setDraft = (changed: typeof draft) => {
     if (sheetCallID) setDrafts((all) => ({ ...all, [sheetCallID]: { ...all[sheetCallID], ...changed } }))
@@ -945,7 +947,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // The AI's draft sits between the two: a field the agent has not touched
   // shows the draft, a field they have touched keeps their value. The draft
   // never overwrites typing; it is offered back instead.
-  const aiDraft = aiDraftFor(open, streamedDraft, call?.callId ?? open?.callId ?? activeCallID)
+  const aiDraft = aiDraftFor(open, streamedDraft)
   const dispositionCode = draft.dispositionCode ?? aiDraft?.dispositionCode ?? open?.dispositionCode ?? ''
   const note = draft.note ?? (aiDraft?.note || open?.note) ?? ''
   const isDispositionAI = Boolean(aiDraft?.dispositionCode) && dispositionCode === aiDraft?.dispositionCode
@@ -963,16 +965,23 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
 
   const complete = () => {
     // The sheet stops being the agent's the moment the server takes it: what
-    // they changed is now on the record, and the card reads that back.
-    wrapUp.mutate(
-      { dispositionCode, note },
-      {
-        onSuccess: () => {
-          setDrafts({})
-          setLastLive(undefined)
-        },
+    // they changed is now on the record, and the card reads that back. By then
+    // the agent can be on the next call, whose sheet is none of this filing's.
+    //
+    // Without the record only what they entered is sent: a field left out keeps
+    // what is on it, and an empty note would clear one the page never showed.
+    const filedCallID = sheetCallID
+    wrapUp.mutate(open ? { dispositionCode, note } : draft, {
+      onSuccess: () => {
+        setDrafts((all) =>
+          Object.fromEntries(Object.entries(all).filter(([callId]) => callId !== filedCallID)),
+        )
+        setLastLive((last) => (last?.callId === filedCallID ? undefined : last))
+        // The answer carries presence as it was when the filing was taken. Late,
+        // it can take the next call's after-call work off the page for good.
+        void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
       },
-    )
+    })
   }
 
   return (
@@ -1072,17 +1081,17 @@ interface AiDraft {
 /**
  * The draft for the call being wrapped up, if there is one. The record carries
  * it too (a reload, a missed event), so the stream only makes it arrive sooner.
+ * Until the record is there the sheet is blank, and a draft is not shown either.
  */
 function aiDraftFor(
   open: CurrentWrapUp | null | undefined,
   streamed: AiDraft | undefined,
-  callId: string | undefined,
 ): AiDraft | undefined {
-  if (!callId) return undefined
-  if (streamed && streamed.callId === callId) return streamed
-  if (open && open.callId === callId && open.draftGeneratedAt) {
+  if (!open) return undefined
+  if (streamed?.callId === open.callId) return streamed
+  if (open.draftGeneratedAt) {
     return {
-      callId,
+      callId: open.callId,
       dispositionCode: open.draftDispositionCode || undefined,
       note: open.draftNote ?? '',
     }
