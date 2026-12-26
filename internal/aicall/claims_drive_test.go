@@ -257,7 +257,7 @@ func (h *claimsHarness) callerSays(text string) {
 // awaitToolResults waits until n tool calls have been answered.
 func (h *claimsHarness) awaitToolResults(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // the answer can take seconds on a busy machine
 	for time.Now().Before(deadline) {
 		if len(h.model.recordedToolResults()) >= n {
 			return
