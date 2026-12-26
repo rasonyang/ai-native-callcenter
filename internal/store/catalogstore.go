@@ -152,6 +152,9 @@ func (c *CatalogStore) UpdateExtension(ctx context.Context, e catalog.Extension)
 		DisplayName: e.DisplayName,
 		IsEnabled:   e.IsEnabled,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.Extension{}, catalog.ErrNotFound
+	}
 	if err != nil {
 		return catalog.Extension{}, fmt.Errorf("update extension: %w", err)
 	}
@@ -307,6 +310,9 @@ func (c *CatalogStore) UpdateQueue(ctx context.Context, q catalog.Queue) (catalo
 		Overflow:                 overflow,
 		IsEnabled:                q.IsEnabled,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.Queue{}, catalog.ErrNotFound
+	}
 	if err != nil {
 		return catalog.Queue{}, fmt.Errorf("update queue: %w", err)
 	}
@@ -516,6 +522,9 @@ func (c *CatalogStore) writeDIDTx(ctx context.Context, d catalog.DID,
 		}
 	}
 	row, err := write(qtx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.DID{}, catalog.ErrNotFound
+	}
 	if err != nil {
 		return catalog.DID{}, fmt.Errorf("write did %s: %w", d.Number, err)
 	}
