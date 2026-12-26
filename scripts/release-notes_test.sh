@@ -9,8 +9,8 @@
 # Covers: first tag, missing contract at previous/target tag, unresolved tag,
 # pre-release vs previous tag, full release after rcs, ERR/WARN/INFO grouping
 # and ordering, WARN-only release, no API change, both CHANGELOG.md and
-# commit-log bodies, dry-run ref skipping rcs, and best-effort handling when
-# oasdiff fails.
+# commit-log bodies, dry-run ref skipping rcs, webhooks compared apart from the
+# rest, and best-effort handling when oasdiff fails.
 set -uo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,6 +59,20 @@ assert_before() { # name haystack first second
 	fi
 }
 
+assert_once() { # name haystack needle
+	local n
+	n="$(printf '%s\n' "$2" | grep -cF -- "$3")"
+	if [ "$n" -eq 1 ]; then
+		pass "$1"
+	else
+		fail "$1" "expected once, found ${n} times: $3"
+	fi
+}
+
+under() { # api-section heading
+	printf '%s\n' "$1" | awk -v heading="### $2" '/^### / { on = ($0 == heading); next } on { print }'
+}
+
 api_section() { # full-notes
 	printf '%s\n' "$1" | awk '/^## API changes$/ { on = 1 } on { print }'
 }
@@ -83,8 +97,8 @@ commit_and_tag() { # dir msg tag
 	fi
 }
 
-write_spec() { # dir paths_json
-	local d="$1" paths="$2"
+write_spec() { # dir paths_json [more_top_level_json]
+	local d="$1" paths="$2" more="${3:-}"
 	mkdir -p "${d}/docs"
 	cat > "${d}/docs/openapi.json" <<EOF
 {
@@ -95,7 +109,8 @@ write_spec() { # dir paths_json
   },
   "paths": {
 ${paths}
-  }
+  }${more:+,
+${more}}
 }
 EOF
 }
@@ -340,6 +355,109 @@ assert_contains "mismatched ERR pass lists WARN /ping under Breaking" "$sec" "**
 assert_not_contains "mismatched ERR pass omits Warnings heading" "$sec" "### Warnings: may affect strict clients"
 assert_contains "mismatched ERR pass keeps INFO /orders under Other changes" "$sec" "### Other changes"
 assert_contains "mismatched ERR pass keeps /orders" "$sec" 'GET /orders'
+
+# 6. Webhooks. The platform sends a webhook's body, so a new required property
+#    there is not breaking; everything else is judged as before.
+body_op() { # name json_type_of_id [extra]
+	local props="\"id\": {\"type\": \"$2\"}" required='"id"'
+	if [ "${3:-}" = "extra" ]; then
+		props="${props}, \"extra\": {\"type\": \"string\"}"
+		required='"id", "extra"'
+	fi
+	printf '"%s": {"post": {"requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {%s}, "required": [%s]}}}}, "responses": {"200": {"description": "ok"}}}}' \
+		"$1" "$props" "$required"
+}
+
+security_scheme() { # name
+	printf '"components": {"securitySchemes": {"%s": {"type": "http", "scheme": "bearer"}}}' "$1"
+}
+
+# webhook_notes NAME PATHS WEBHOOKS SCHEME prints the API changes from the
+# contract with one request, one webhook and one security scheme to this one.
+webhook_notes() {
+	local d="${TMP}/webhook-$1"
+	init_repo "$d"
+	write_spec "$d" "$(body_op /things string)" \
+		"\"webhooks\": {$(body_op thingDelivery string)}, $(security_scheme oldScheme)"
+	commit_and_tag "$d" "feat: base" "v0.1.0"
+	write_spec "$d" "$2" "\"webhooks\": {$3}, $(security_scheme "$4")"
+	commit_and_tag "$d" "feat: change" "v0.2.0"
+	api_section "$(run_notes "$d" v0.2.0)"
+}
+same_request="$(body_op /things string)"
+request_gains="$(body_op /things string extra)"
+webhook_gains="$(body_op thingDelivery string extra)"
+webhook_line="\`POST webhook:thingDelivery\`: added the new required request property \`extra\`"
+request_line="\`POST /things\`: added the new required request property \`extra\`"
+
+# Case: only a webhook gains a required property.
+sec="$(webhook_notes gains "$same_request" "$webhook_gains" oldScheme)"
+assert_not_contains "webhook gains: no Breaking heading" "$sec" "### Breaking changes"
+assert_contains "webhook gains: listed under Other changes" "$(under "$sec" "Other changes")" "- ${webhook_line}"
+assert_once "webhook gains: listed once" "$sec" "$webhook_line"
+assert_not_contains "webhook gains: the section does not say No API changes" "$sec" "No API changes"
+
+# Case: only a request body gains one (control).
+sec="$(webhook_notes request-gains "$request_gains" "$(body_op thingDelivery string)" oldScheme)"
+assert_contains "request gains: listed under Breaking changes" "$(under "$sec" "Breaking changes")" "- **Breaking** ${request_line}"
+assert_once "request gains: listed once" "$sec" "$request_line"
+
+# Case: both in one release.
+sec="$(webhook_notes both-gain "$request_gains" "$webhook_gains" oldScheme)"
+assert_contains "both gain: the request's is under Breaking changes" "$(under "$sec" "Breaking changes")" "- **Breaking** ${request_line}"
+assert_not_contains "both gain: the webhook's is not under Breaking changes" "$(under "$sec" "Breaking changes")" "webhook:"
+assert_contains "both gain: the webhook's is under Other changes" "$(under "$sec" "Other changes")" "- ${webhook_line}"
+
+# Case: a webhook's property changes type (control).
+sec="$(webhook_notes retyped "$same_request" "$(body_op thingDelivery integer)" oldScheme)"
+assert_contains "webhook retyped: listed under Breaking changes" "$(under "$sec" "Breaking changes")" "- **Breaking** \`POST webhook:thingDelivery\`: "
+
+# Case: one webhook removed and one added, beside a changed security scheme
+# and a breaking request. The comparisons share the components' findings.
+sec="$(webhook_notes swapped "$request_gains" "$(body_op otherDelivery string)" newScheme)"
+assert_contains "webhook swapped: the removed one is under Breaking changes" "$(under "$sec" "Breaking changes")" "webhook \`thingDelivery\` removed"
+assert_contains "webhook swapped: the added one is under Other changes" "$(under "$sec" "Other changes")" "webhook \`otherDelivery\` added"
+assert_once "webhook swapped: the removed one is listed once" "$sec" "webhook \`thingDelivery\` removed"
+assert_once "webhook swapped: the added one is listed once" "$sec" "webhook \`otherDelivery\` added"
+assert_once "webhook swapped: the removed scheme is listed once" "$sec" "security scheme \`oldScheme\` was removed"
+assert_once "webhook swapped: the added scheme is listed once" "$sec" "security scheme \`newScheme\` was added"
+repeated="$(printf '%s\n' "$sec" | grep '^- ' | sort | uniq -d)"
+if [ -z "$repeated" ]; then pass "webhook swapped: no finding is repeated"; else fail "webhook swapped: no finding is repeated" "$repeated"; fi
+
+# 7. Any one oasdiff run failing gives the notice and exit 0. The breaking
+#    contract above takes four: two comparisons, each at all levels and at ERR.
+FAILNTHBIN="${TMP}/failnthbin"
+mkdir -p "$FAILNTHBIN"
+cat > "${FAILNTHBIN}/go" <<EOF
+#!/bin/sh
+echo run >> "\$FAIL_COUNT_FILE"
+if [ "\$(wc -l < "\$FAIL_COUNT_FILE")" -eq "\$FAIL_AT" ]; then
+	echo "simulated oasdiff failure" >&2
+	exit 1
+fi
+exec "${REAL_GO}" "\$@"
+EOF
+chmod +x "${FAILNTHBIN}/go"
+
+for n in 1 2 3 4; do
+	out="$(PATH="${FAILNTHBIN}:${PATH}" FAIL_AT="$n" FAIL_COUNT_FILE="${TMP}/runs-$n" \
+		RELEASE_NOTES_REPO="${TMP}/webhook-swapped" bash "$script" v0.2.0 2>/dev/null)"
+	rc=$?
+	if [ "$rc" -eq 0 ]; then pass "oasdiff run $n failing exits 0"; else fail "oasdiff run $n failing exits 0" "exit $rc"; fi
+	assert_contains "oasdiff run $n failing prints the notice" "$(api_section "$out")" "API changes could not be computed (oasdiff failed)."
+done
+
+# Case: a contract that is not JSON stops no release either (control).
+R7="${TMP}/not-json"
+init_repo "$R7"
+write_spec "$R7" "$same_request"
+commit_and_tag "$R7" "feat: base" "v0.1.0"
+printf '{\n' > "${R7}/docs/openapi.json"
+commit_and_tag "$R7" "feat: broken" "v0.2.0"
+out="$(run_notes "$R7" v0.2.0 2>/dev/null)"
+rc=$?
+if [ "$rc" -eq 0 ]; then pass "unreadable contract exits 0"; else fail "unreadable contract exits 0" "exit $rc"; fi
+assert_contains "unreadable contract prints the notice" "$(api_section "$out")" "API changes could not be computed (oasdiff failed)."
 
 printf '\n%s tests, %s failed\n' "$tests" "$failures"
 [ "$failures" -eq 0 ]
