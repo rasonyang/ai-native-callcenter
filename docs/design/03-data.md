@@ -263,7 +263,8 @@ wrap_ups(call_id, agent_id, disposition_code text, disposition_label text,
          note text, is_confirmed bool, created_at, pk(call_id, agent_id))
                                    -- opened by the platform when after-call work begins (default
                                    -- disposition, empty note, is_confirmed false) and confirmed by
-                                   -- the agent, so a finished call always has one and "nobody
+                                   -- the agent, so a finished call that owes after-call work (01 §2:
+                                   -- answered, and not INTERNAL) always has one and "nobody
                                    -- looked at this" is a row rather than an absence. created_at is
                                    -- when the work began, not when it was last touched: the day's
                                    -- numbers group by it.

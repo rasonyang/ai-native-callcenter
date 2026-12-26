@@ -1609,7 +1609,7 @@ type AgentToday struct {
 	// WrapUpsConfirmed How many of them the agent confirmed.
 	WrapUpsConfirmed int `json:"wrapUpsConfirmed"`
 
-	// WrapUpsOpened After-call records opened in the window — one per call this agent finished.
+	// WrapUpsOpened After-call records opened in the window — one per answered call this agent finished. A call the agent placed that nobody answered opens none, and neither does an INTERNAL call (WrapUp).
 	WrapUpsOpened int `json:"wrapUpsOpened"`
 }
 
@@ -3874,7 +3874,7 @@ type WebhookSubscriptionWrite struct {
 // Weekday defines model for Weekday.
 type Weekday string
 
-// WrapUp One agent's after-call work for one call. The platform opens it when the call ends — a default disposition, an empty note — and the agent confirms it; isConfirmed is what separates a record somebody looked at from one nobody has. The label is captured at filing time so the record survives later edits to the vocabulary.
+// WrapUp One agent's after-call work for one call. The platform opens it when the agent leaves a call that was answered — a default disposition, an empty note — and the agent confirms it. Answered means the agent's own phone was, and, on a call the agent placed, that somebody beyond that phone answered too (a bot counts, early media does not). A call nobody answered opens none, and neither does an INTERNAL call. On the record, isConfirmed is what separates a record somebody looked at from one nobody has. The label is captured at filing time so the record survives later edits to the vocabulary.
 type WrapUp struct {
 	AgentID          openapi_types.UUID `json:"agentId"`
 	CreatedAt        time.Time          `json:"createdAt"`

@@ -1150,8 +1150,9 @@ function TodayCard() {
             <span className="tabular font-semibold">{today.occupancyPct}%</span>
           </Row>
           {/* How much of the day's after-call work somebody actually looked
-              at. The platform files a record for every finished call, so the
-              denominator is the calls, not the agent's diligence. */}
+              at. The platform files a record for every call that owes after-call
+              work, so the denominator is those calls, not the agent's
+              diligence. */}
           <Row label={t('agent.wrapUpsConfirmed')}>
             <span className="tabular font-semibold">
               {today.confirmedPct}%
