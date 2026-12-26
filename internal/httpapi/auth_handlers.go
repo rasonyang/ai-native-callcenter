@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/agents"
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
@@ -30,7 +31,7 @@ type loginResponse struct {
 	DeviceAccount      *string       `json:"deviceAccount"`
 }
 
-// deviceOf answers what the switch holds for this request's agent identity.
+// deviceOf answers what the switch holds for ac's agent identity.
 func (s *Server) deviceOf(r *http.Request, ac AuthContext) (isRegistered bool, account *string, err error) {
 	if s.agents == nil || !ac.IsAgent() {
 		return false, nil, nil
@@ -77,8 +78,24 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The request is anonymous, so the agent behind the account is looked up
+	// here. Having none is an answer (pgx.ErrNoRows); a read that fails is
+	// logged and never refuses the login.
+	var ac AuthContext
+	ac.AgentID, err = s.agentDir.AgentIDForUser(r, id.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	resp := loginResponse{User: id}
+	if err == nil {
+		resp.IsDeviceRegistered, resp.DeviceAccount, err = s.deviceOf(r, ac)
+	}
+	if err != nil {
+		slog.WarnContext(r.Context(), "cannot read the agent's phone for the login", "userId", id.UserID, "error", err)
+	}
+
 	s.setSessionCookie(w, token)
-	writeJSON(w, http.StatusOK, loginResponse{User: id})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {

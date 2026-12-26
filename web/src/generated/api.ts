@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in and receive the session cookie
-         * @description Verifies the credentials and sets the HttpOnly session cookie. The response also carries the identity so the SPA can render without a second round trip.
+         * @description Verifies the credentials and sets the HttpOnly session cookie. The response also carries the identity so the SPA can render without a second round trip. `isDeviceRegistered` and `deviceAccount` are what `GET /auth/me` answers for the same account. A phone that cannot be looked up does not refuse the login: the answer is then `false` and `null`, where `GET /auth/me` fails.
          */
         post: operations["login"];
         delete?: never;
