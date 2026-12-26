@@ -159,20 +159,23 @@ func TestLateAudioOfAnEndedTurnIsItsTail(t *testing.T) {
 	expectSequence(t, f, session, audio)
 }
 
+// asksOverACall is everything that can be said to the service while the call fc_1
+// waits for its result.
+var asksOverACall = []struct {
+	name   string
+	say    func(session *Session) error
+	isLine bool
+}{
+	{"a line", func(s *Session) error { return s.SpeakText("Goodbye", true) }, true},
+	{"a cue", func(s *Session) error { return s.SendUserText("The caller pressed 2.") }, false},
+	{"a tool result", func(s *Session) error { return s.SendToolResult("fc_1", `"shipped"`) }, false},
+}
+
 // Whatever is said to the service on the end of a turn is answered in a turn of
 // its own, never in the tail of the one that ended. The turn ends here on its
 // turnComplete alone, while a call made before it still waits for its result.
 func TestWhatIsSaidOnTheEndOfATurnHasItsOwnTurn(t *testing.T) {
-	cases := []struct {
-		name   string
-		say    func(session *Session) error
-		isLine bool
-	}{
-		{"a line", func(s *Session) error { return s.SpeakText("Goodbye", true) }, true},
-		{"a cue", func(s *Session) error { return s.SendUserText("The caller pressed 2.") }, false},
-		{"a tool result", func(s *Session) error { return s.SendToolResult("fc_1", `"shipped"`) }, false},
-	}
-	for _, c := range cases {
+	for _, c := range asksOverACall {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeLive(t, acceptSetup)
 			session := slowEnd(t, f, 5*time.Second)
@@ -185,6 +188,76 @@ func TestWhatIsSaidOnTheEndOfATurnHasItsOwnTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.awaitFrames(3) // the answer follows what was said
+			f.send(audioFrame(pcm(2, 480), "Goodbye"))
+			f.send(turnCompleteFrame)
+
+			got := expectSequence(t, f, session, started, audio, words, words, done)
+			if got[0].IsSpokenLine != c.isLine {
+				t.Errorf("the turn is marked as a spoken line: %v, want %v", got[0].IsSpokenLine, c.isLine)
+			}
+		})
+	}
+}
+
+// A tool result sent while a turn is open is answered in a turn of its own, also
+// when the end of the open turn is read after it, or while it is being sent.
+func TestAResultSentInAnOpenTurnIsAnsweredInItsOwnTurn(t *testing.T) {
+	endings := []struct {
+		name   string
+		before []string // sent ahead of the result, and not waited for
+		after  []string
+	}{
+		{"turnComplete alone", nil, []string{turnCompleteFrame}},
+		{"generationComplete then turnComplete", nil, []string{generationCompleteFrame, turnCompleteFrame}},
+		{"turnComplete on its way as the result is sent", []string{turnCompleteFrame}, nil},
+	}
+	for _, ending := range endings {
+		t.Run(ending.name, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session := slowEnd(t, f, 5*time.Second)
+
+			f.send(toolCallFrame("fc_1", "lookup_order", `{}`))
+			f.send(audioFrame(pcm(1, 480), "One moment."))
+			expectEvents(t, session, started, toolCall, done, started, audio, words)
+			for _, frame := range ending.before {
+				f.send(frame)
+			}
+			if err := session.SendToolResult("fc_1", `"shipped"`); err != nil {
+				t.Fatal(err)
+			}
+			for _, frame := range ending.after {
+				f.send(frame)
+			}
+			f.send(audioFrame(pcm(2, 480), "It shipped."))
+			f.send(turnCompleteFrame)
+
+			expectSequence(t, f, session, words, done, started, audio, words, words, done)
+		})
+	}
+}
+
+// Whatever is said while generationComplete is being read is answered in a turn
+// of its own. The words of that frame go out before its end is looked at, so
+// what is said on them lands before, during or after that, and the turn it was
+// said over ends as a cut or as finished accordingly.
+func TestWhatIsSaidAsGenerationCompletesHasItsOwnTurn(t *testing.T) {
+	for _, c := range asksOverACall {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session := slowEnd(t, f, 5*time.Second)
+
+			f.send(toolCallFrame("fc_1", "lookup_order", `{}`))
+			f.send(strings.TrimSuffix(audioFrame(pcm(1, 480), "One moment."), "}}") + `,"generationComplete":true}}`)
+			expectEvents(t, session, started, toolCall, done, started, audio, words)
+			if err := c.say(session); err != nil {
+				t.Fatal(err)
+			}
+			f.awaitFrames(3) // the answer follows what was said
+			f.send(turnCompleteFrame)
+			expectEvents(t, session, words)
+			if end := nextEvent(t, session); end.Type != done && end.Type != cut {
+				t.Fatalf("the turn ended with %s", end.Type)
+			}
 			f.send(audioFrame(pcm(2, 480), "Goodbye"))
 			f.send(turnCompleteFrame)
 
