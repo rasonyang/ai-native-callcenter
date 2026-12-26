@@ -971,12 +971,15 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     // Without the record only what they entered is sent: a field left out keeps
     // what is on it, and an empty note would clear one the page never showed.
     const filedCallID = sheetCallID
+    // Done is only offered with no call up, so the last live call has ended,
+    // filed or not: once this is accepted, nothing is left to wait for.
+    const endedCallID = lastLive?.callId
     wrapUp.mutate(open ? { dispositionCode, note } : draft, {
       onSuccess: () => {
         setDrafts((all) =>
           Object.fromEntries(Object.entries(all).filter(([callId]) => callId !== filedCallID)),
         )
-        setLastLive((last) => (last?.callId === filedCallID ? undefined : last))
+        setLastLive((last) => (last?.callId === endedCallID ? undefined : last))
         // The answer carries presence as it was when the filing was taken. Late,
         // it can take the next call's after-call work off the page for good.
         void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })

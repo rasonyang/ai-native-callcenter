@@ -830,6 +830,32 @@ describe('after-call work', () => {
       expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: '' })
     })
 
+    // A direct call from a customer reached the agent before they filed the last
+    // one. It has ended, and presence still names the one before it.
+    it.each([
+      ['the platform opened no record for the call in between', openWrapUpFixture()],
+      ['the platform took the filing for the call in between', own],
+    ])('closes the sheet once Done is accepted when %s', async (_, record) => {
+      const { api, user, refetch } = await renderCockpit({
+        calls: [nextCall],
+        presence: inWrapUp({ availability: 'ON_CALL' }),
+        currentWrapUp: openWrapUpFixture(),
+        dispositions,
+      })
+      await settledOnNewCall()
+      api.calls = []
+      api.presence = inWrapUp()
+      await refetch()
+      await waitFor(() => expect(dispositionField()).toBeEnabled())
+      await user.type(noteField(), 'about the first customer')
+
+      api.currentWrapUp = record
+      await fileWith(user, api)
+      await refetch()
+      await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull(), { timeout: 2_000 })
+      expect(screen.getByText('about the first customer')).toBeInTheDocument()
+    })
+
     describe('with the answer to Done held back', () => {
       /** Writes up the first call and presses Done; `answer` is the server's. */
       const fileSlowly = async () => {
