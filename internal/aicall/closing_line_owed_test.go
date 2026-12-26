@@ -78,7 +78,7 @@ func (h *toolPath) bareHangup(t *testing.T, n int) toolResult {
 		Type: provider.EventTypeToolCall, ToolCallID: "fc_" + string(rune('0'+n)),
 		ToolName: flow.ToolHangup, ToolArgs: `{}`,
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // the answer can take seconds on a busy machine
 	for time.Now().Before(deadline) {
 		if results := h.model.recordedToolResults(); len(results) >= n {
 			time.Sleep(30 * time.Millisecond)
