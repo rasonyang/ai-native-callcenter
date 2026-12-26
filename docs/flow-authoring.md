@@ -266,7 +266,7 @@ Two details that matter when authoring:
 - `slots` in `transfer_to_agent` is an argument the **model** fills in. The engine's slots are not attached automatically. If the agent must receive a decision or an id, say so in the phase instruction so the model passes it, or put it in the `summary`.
 - `reason` is a free string, not an enum.
 
-A built-in's refusal is a conversation, not an error. When a queue is closed the model explains and offers a message. Business hours therefore belong to the queue, not to a branch in the flow.
+A built-in's refusal is a conversation, not an error. When a queue is closed the model explains and offers a message, so a flow needs no branch for it. A queue is closed when it is disabled; nothing closes it by the clock.
 
 #### 2.7.1 A lead the phase declares
 

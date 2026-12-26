@@ -242,7 +242,7 @@ func boolAsFlag(isOK bool) string {
 //
 // Every method may refuse. A transfer to a closed queue comes back as a
 // refusal with a reason, and the bot explains it and carries on — which is why
-// business hours belong to the queue rather than to a branch in the dialplan.
+// a closed queue needs no branch in the dialplan.
 type Actions interface {
 	TransferToAgent(ctx context.Context, request TransferRequest) (Result, error)
 	TakeMessage(ctx context.Context, request MessageRequest) (Result, error)

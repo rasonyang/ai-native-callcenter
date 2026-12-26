@@ -304,7 +304,7 @@ func TestATransitionOverridesTheHint(t *testing.T) {
 }
 
 // A refused transfer is a conversation, not an error. The bot explains and
-// carries on — this is the AI-native answer to business hours.
+// carries on — this is the AI-native answer to a closed queue.
 func TestARefusedTransferKeepsTheConversationGoing(t *testing.T) {
 	t.Parallel()
 	actions := &fakeActions{refuseTransfer: true}

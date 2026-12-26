@@ -3089,11 +3089,14 @@ type QualityReviewList struct {
 
 // Queue A waiting line served by agents.
 type Queue struct {
-	AnnounceFrequencySec     int                `json:"announceFrequencySec"`
-	AnnounceSound            *string            `json:"announceSound,omitempty"`
-	DiscardAbandonedAfterSec int                `json:"discardAbandonedAfterSec"`
-	DisplayName              string             `json:"displayName"`
-	ExtNumber                string             `json:"extNumber"`
+	AnnounceFrequencySec     int     `json:"announceFrequencySec"`
+	AnnounceSound            *string `json:"announceSound,omitempty"`
+	DiscardAbandonedAfterSec int     `json:"discardAbandonedAfterSec"`
+	DisplayName              string  `json:"displayName"`
+	ExtNumber                string  `json:"extNumber"`
+
+	// Hours Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Hours                    []BusinessHours    `json:"hours"`
 	ID                       openapi_types.UUID `json:"id"`
 	IsAbandonedResumeAllowed bool               `json:"isAbandonedResumeAllowed"`
@@ -3211,7 +3214,10 @@ type QueueWrite struct {
 	DisplayName              *string `json:"displayName,omitempty"`
 
 	// ExtNumber Omit it and the next free number in the queue pool (AICC_QUEUE_RANGE) is allocated — which is what a form should do, because whoever adds a queue is asking for a queue, not for 7004. Supplying one is for a deployment that has to match numbers it does not own.
-	ExtNumber                *string          `json:"extNumber,omitempty"`
+	ExtNumber *string `json:"extNumber,omitempty"`
+
+	// Hours Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Hours                    *[]BusinessHours `json:"hours,omitempty"`
 	IsAbandonedResumeAllowed *bool            `json:"isAbandonedResumeAllowed,omitempty"`
 	IsEnabled                *bool            `json:"isEnabled,omitempty"`
