@@ -223,14 +223,31 @@ export function useWaitingCalls(enabled: boolean) {
   })
 }
 
-export function useCallActions() {
+/**
+ * What an agent can do to a call. `offerId` is the `partyId` of the leg that
+ * rings them, for a caller that shows an answer button: every offer is a new
+ * leg, of a new call or of the same call offered again.
+ */
+export function useCallActions(offerId?: string) {
   const queryClient = useQueryClient()
   // Call state is authoritative on the switch, so an action refetches rather
   // than guessing what the switch will do next.
   const settle = () => void queryClient.invalidateQueries({ queryKey: CALLS_KEY })
 
+  // A changed `mutationKey` resets the mutation, so a press counts only for the
+  // offer it was made on.
+  const answer = useMutation({
+    mutationKey: ['calls', 'answer', offerId],
+    mutationFn: callApi.answer,
+    onSettled: settle,
+  })
+
   return {
-    answer: useMutation({ mutationFn: callApi.answer, onSettled: settle }),
+    answer,
+    // Answering is not instant: the phone gathers ICE before it picks up, which
+    // takes seconds after the request has succeeded. Saying so beats a button
+    // that looks like it did nothing.
+    isAnswering: answer.isPending || answer.isSuccess,
     hold: useMutation({ mutationFn: callApi.hold, onSettled: settle }),
     retrieve: useMutation({ mutationFn: callApi.retrieve, onSettled: settle }),
     hangup: useMutation({ mutationFn: callApi.hangup, onSettled: settle }),

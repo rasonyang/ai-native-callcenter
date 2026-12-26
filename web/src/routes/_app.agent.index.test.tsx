@@ -16,6 +16,7 @@ import {
   todayFixture,
   installBackend,
   presenceFixture,
+  refusal,
   renderPage,
   emitEvent,
   waitingFixture,
@@ -176,6 +177,20 @@ describe('control grid', () => {
   })
 })
 
+/** A call ringing the agent, on a leg of its own: every offer is a new leg. */
+function offer(callId: string, partyId: string) {
+  const call = callFixture('RINGING')
+  call.callId = callId
+  call.parties[1].partyId = partyId
+  return call
+}
+
+/** The answer requests the page has sent, in order. */
+const answers = (api: Backend) =>
+  api.commands.filter((r) => r.path.endsWith('/answer')).map((r) => r.path)
+
+const answerButton = () => screen.getByRole('button', { name: /accept|answering/i })
+
 describe('ringing', () => {
   it('accepts', async () => {
     const { api, user } = await renderCockpit({ calls: [callFixture('RINGING')] })
@@ -195,6 +210,67 @@ describe('ringing', () => {
         expect.objectContaining({ method: 'POST', path: `/calls/${CALL_ID}/hangup` }),
       ),
     )
+  })
+
+  /**
+   * The rule of the button: it is dark from the press until the offer it
+   * answered is over, and only for that offer. The page is never reloaded.
+   */
+  describe('one offer after another', () => {
+    /** Offers the first call and presses the button on it. */
+    async function answerFirstOffer(handle?: Backend['handle']) {
+      const view = await renderCockpit({ calls: [offer(CALL_ID, 'leg-1')], handle })
+      await view.user.click(await screen.findByRole('button', { name: /accept|answering/i }))
+      await waitFor(() => expect(answers(view.api)).toEqual([`/calls/${CALL_ID}/answer`]))
+      return view
+    }
+
+    it('stays disabled while the phone has not picked up the call it answered', async () => {
+      const { refetch } = await answerFirstOffer()
+      await refetch()
+      expect(answerButton()).toBeDisabled()
+    })
+
+    it.each([
+      ['the next call after a moment with none', NEXT_CALL_ID, true],
+      ['the next call in the same refetch', NEXT_CALL_ID, false],
+      ['the same call after it rang out', CALL_ID, true],
+      ['the same call, offered again in the same refetch', CALL_ID, false],
+    ])('answers %s', async (_case, callId, hasGap) => {
+      const { api, user, refetch } = await answerFirstOffer()
+      if (hasGap) {
+        api.calls = []
+        await refetch()
+        await waitFor(() => expect(screen.queryByRole('button', { name: /accept|answering/i })).toBeNull())
+      }
+      api.calls = [offer(callId, 'leg-2')]
+      await refetch()
+      await waitFor(() => expect(answerButton()).toBeEnabled(), { timeout: 1_000 })
+      await user.click(answerButton())
+      await waitFor(() =>
+        expect(answers(api)).toEqual([`/calls/${CALL_ID}/answer`, `/calls/${callId}/answer`]),
+      )
+    })
+
+    it('is enabled again when the request fails', async () => {
+      await answerFirstOffer((r) =>
+        r.path.endsWith('/answer') ? refusal(502, 'SWITCH_UNAVAILABLE') : undefined,
+      )
+      await waitFor(() => expect(answerButton()).toBeEnabled(), { timeout: 1_000 })
+    })
+
+    it('is disabled while the request of the second call runs, not that of the first', async () => {
+      const { api, user, refetch } = await answerFirstOffer((r) =>
+        r.path.endsWith('/answer') ? new Promise(() => {}) : undefined,
+      )
+      expect(answerButton()).toBeDisabled()
+      api.calls = [offer(NEXT_CALL_ID, 'leg-2')]
+      await refetch()
+      await waitFor(() => expect(answerButton()).toBeEnabled(), { timeout: 1_000 })
+      await user.click(answerButton())
+      await waitFor(() => expect(answers(api)).toHaveLength(2))
+      expect(answerButton()).toBeDisabled()
+    })
   })
 
   // A call the agent placed is not a call to answer: their own leg is DIALING

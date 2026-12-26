@@ -165,13 +165,13 @@ interface LastCall {
 /** Ringing shows who is calling; established shows the timer and the controls. */
 function CallPanel({ call }: { call: CallSnapshot }) {
   const { t } = useTranslation()
-  const actions = useCallActions()
   // Who "I" am has to come from the session, not from the call. On a call
   // between two extensions both parties carry an agentId, and taking the first
   // one showed the callee their caller's leg: the panel read CALLING OUT and
   // Dialling on a screen whose owner was the one being rung.
   const { data: presence } = usePresence(true)
   const mine = myParty(call, presence?.agentId)
+  const actions = useCallActions(mine?.partyId)
   const other = otherParty(call, mine?.agentId)
   const elapsedSec = useElapsedSec(conversationStartedAt(call, presence?.agentId))
 
@@ -189,9 +189,6 @@ function CallPanel({ call }: { call: CallSnapshot }) {
   // server refuses hold, retrieve and transfer on it, so the keys are dark
   // rather than offering something that comes back as an error.
   const isInternal = call.callType === 'INTERNAL'
-  // Answering is not instant: the phone gathers ICE before it picks up, which
-  // takes seconds. Saying so beats a button that looks like it did nothing.
-  const isAnswering = actions.answer.isPending || (actions.answer.isSuccess && isOffered)
 
   return (
     <Card
@@ -219,11 +216,11 @@ function CallPanel({ call }: { call: CallSnapshot }) {
           <Button
             className="flex-1 text-white hover:opacity-90"
             style={{ backgroundColor: 'var(--state-available)' }}
-            disabled={isAnswering}
+            disabled={actions.isAnswering}
             onClick={() => actions.answer.mutate(call.callId)}
           >
             <Phone />
-            {isAnswering ? t('call.answering') : t('call.accept')}
+            {actions.isAnswering ? t('call.answering') : t('call.accept')}
           </Button>
           <Button
             variant="outline"
