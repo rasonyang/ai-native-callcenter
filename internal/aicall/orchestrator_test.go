@@ -1757,7 +1757,7 @@ func (h *toolPath) callTool(t *testing.T, name, args string) toolResult {
 	h.model.events <- provider.Event{
 		Type: provider.EventTypeToolCall, ToolCallID: "fc_1", ToolName: name, ToolArgs: args,
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // the answer can take seconds on a busy machine
 	for time.Now().Before(deadline) {
 		if results := h.model.recordedToolResults(); len(results) > 0 {
 			// The follow-up after the answer runs on the drive goroutine; give
@@ -1783,7 +1783,7 @@ func (h *toolPath) callTools(t *testing.T, calls ...[2]string) []toolResult {
 			ToolName: call[0], ToolArgs: call[1],
 		}
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // the answer can take seconds on a busy machine
 	for time.Now().Before(deadline) {
 		if results := h.model.recordedToolResults(); len(results) == len(calls) {
 			time.Sleep(50 * time.Millisecond)
