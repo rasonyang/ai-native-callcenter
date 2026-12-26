@@ -265,21 +265,24 @@ func TestAToolCallAfterTheOpeningWorks(t *testing.T) {
 	}
 }
 
+// openingEndings are the ways a turn that completes can end. The write of the
+// context stands for the inside of that ending, since endTurn makes it ahead of
+// the events.
+var openingEndings = []struct {
+	name   string
+	hold   time.Duration
+	frames []string
+}{
+	{"turnComplete alone", 5 * time.Second, []string{turnCompleteFrame}},
+	{"generationComplete then turnComplete", 5 * time.Second,
+		[]string{generationCompleteFrame, turnCompleteFrame}},
+	{"generationComplete and the hold elapses", 20 * time.Millisecond, []string{generationCompleteFrame}},
+}
+
 // A line said inside the ending of a turn, before its events are out, has a turn
-// of its own: it is not the tail of the turn that is ending. The write of the
-// context stands for that moment, since endTurn makes it ahead of the events.
+// of its own: it is not the tail of the turn that is ending.
 func TestALineSaidInsideTheEndingHasItsOwnTurn(t *testing.T) {
-	endings := []struct {
-		name   string
-		hold   time.Duration
-		frames []string
-	}{
-		{"turnComplete alone", 5 * time.Second, []string{turnCompleteFrame}},
-		{"generationComplete then turnComplete", 5 * time.Second,
-			[]string{generationCompleteFrame, turnCompleteFrame}},
-		{"generationComplete and the hold elapses", 20 * time.Millisecond, []string{generationCompleteFrame}},
-	}
-	for _, ending := range endings {
+	for _, ending := range openingEndings {
 		t.Run(ending.name, func(t *testing.T) {
 			f := newFakeLive(t, acceptSetup)
 			session := withheldSession(t, f, func(s *Session) {
@@ -300,6 +303,73 @@ func TestALineSaidInsideTheEndingHasItsOwnTurn(t *testing.T) {
 			if !got[0].IsSpokenLine {
 				t.Error("the turn that says the line is not marked as one")
 			}
+		})
+	}
+}
+
+// What is asked for inside the ending of a turn is watched like anything else:
+// the end of that turn does not switch the watch off, and a model that never
+// answers is given up on.
+func TestWhatIsSaidInsideTheEndingAndNeverAnsweredIsGivenUp(t *testing.T) {
+	asks := []struct {
+		name   string
+		say    func(s *Session) error
+		isLine bool
+	}{
+		{"a line", func(s *Session) error { return s.SpeakText("Please hold.", false) }, true},
+		{"a cue", func(s *Session) error { return s.SendUserText("The caller pressed 2.") }, false},
+	}
+	for _, ask := range asks {
+		for _, ending := range openingEndings {
+			t.Run(ask.name+", "+ending.name, func(t *testing.T) {
+				f := newFakeLive(t, acceptSetup)
+				session := withheldSession(t, f, func(s *Session) {
+					s.endHold = ending.hold
+					s.firstAudioDeadline = 500 * time.Millisecond
+					s.contextWrite = func([]byte) error { return ask.say(s) }
+				})
+
+				f.send(audioFrame(pcm(1, 480), "Thanks."))
+				for _, frame := range ending.frames {
+					f.send(frame)
+				}
+				expectEvents(t, session, started, audio, words, words, done)
+
+				got := expectEvents(t, session, started, provider.EventTypeError, done)
+				if got[0].IsSpokenLine != ask.isLine {
+					t.Errorf("the turn is marked as a spoken line: %v, want %v", got[0].IsSpokenLine, ask.isLine)
+				}
+				if got[1].IsFatal || !got[2].IsAbandoned {
+					t.Errorf("the owed turn ended as %+v after %+v", got[2], got[1])
+				}
+			})
+		}
+	}
+}
+
+// Control of the test above: the same line, answered in time, is not given up.
+func TestALineSaidInsideTheEndingAndAnsweredIsNotGivenUp(t *testing.T) {
+	for _, ending := range openingEndings {
+		t.Run(ending.name, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session := withheldSession(t, f, func(s *Session) {
+				s.endHold = ending.hold
+				s.firstAudioDeadline = 500 * time.Millisecond
+				s.contextWrite = func([]byte) error { return s.SpeakText("Please hold.", false) }
+			})
+
+			f.send(audioFrame(pcm(1, 480), "Thanks."))
+			for _, frame := range ending.frames {
+				f.send(frame)
+			}
+			expectEvents(t, session, started, audio, words, words, done)
+			f.send(audioFrame(pcm(2, 480), "Please hold."))
+			f.send(generationCompleteFrame)
+			f.send(turnCompleteFrame)
+			expectEvents(t, session, started, audio, words, words, done)
+
+			time.Sleep(2 * session.firstAudioDeadline)
+			expectSequence(t, f, session)
 		})
 	}
 }

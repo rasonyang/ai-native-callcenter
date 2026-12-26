@@ -74,6 +74,21 @@ func TestALineTheModelNeverSaysIsGivenUpAsALine(t *testing.T) {
 	}
 }
 
+// A line said once a turn has ended and never answered is given up once: nothing
+// is owed after that, so nothing more is reported.
+func TestALineSaidAfterATurnIsGivenUpOnce(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := stallSession(t, f)
+	answerTheOpening(t, f, session)
+
+	if err := session.SpeakText("Please hold.", false); err != nil {
+		t.Fatal(err)
+	}
+	expectEvents(t, session, started, provider.EventTypeError, done)
+	time.Sleep(3 * session.firstAudioDeadline)
+	expectSequence(t, f, session)
+}
+
 // A cue that replaces a turn in progress is the turn owed once the replaced one
 // has ended: the end of the old turn does not switch the watch off.
 func TestACueReplacingATurnIsStillWatched(t *testing.T) {

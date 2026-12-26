@@ -785,8 +785,10 @@ func (s *Session) takeReadyResultsLocked() []toolResult {
 	s.callOrder = nil
 	s.noteStimulusLocked()
 	// What is owed now is the reply to a result, not to a turn this side asked
-	// for.
+	// for: speech or another call. Marked under the lock the results are taken
+	// under, so a turn that ends from here on knows of it.
 	s.isOwedByClient = false
+	s.isAnswerOwed.Store(true)
 	return results
 }
 
@@ -797,20 +799,17 @@ func (s *Session) sendResults(results []toolResult) error {
 		return nil
 	}
 	frame, err := buildToolResponse(results)
+	if err == nil {
+		// Until the model produces its answer there is no turn for the watchdog to
+		// watch. Said before the frame is written, never after: the reply can be
+		// read, and its first output clear the debt, before the write even returns.
+		s.dog.Signal(provider.WatchResponseStarted)
+		err = s.sendFrame(frame)
+	}
 	if err != nil {
-		return err
-	}
-	// The model now owes the conversation something, speech or another call,
-	// and until it produces one there is no turn for the watchdog to watch.
-	// Said before the frame is written, never after: the reply can be read, and
-	// its first output clear the debt, before the write even returns.
-	s.isAnswerOwed.Store(true)
-	s.dog.Signal(provider.WatchResponseStarted)
-	if err := s.sendFrame(frame); err != nil {
 		s.isAnswerOwed.Store(false)
-		return err
 	}
-	return nil
+	return err
 }
 
 // openingInstructions is what the session is set up with while the opening line

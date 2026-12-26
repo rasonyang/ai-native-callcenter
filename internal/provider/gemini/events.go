@@ -50,10 +50,10 @@ import (
 //     output after the result opens a new one. Each frame carrying a call is
 //     its own turn, which is what the service sends, one call to a frame.
 //   - Audio that arrives after a turn finished, with nothing said to the
-//     service since, is the tail of that turn (the downlink runs faster than
-//     real time and turnComplete may precede its last frame). It is passed on
-//     as audio without a turn, so the caller hears the end of the sentence and
-//     no second turn is invented.
+//     service since and no answer owed to anything said before, is the tail of
+//     that turn (the downlink runs faster than real time and turnComplete may
+//     precede its last frame). It is passed on as audio without a turn, so the
+//     caller hears the end of the sentence and no second turn is invented.
 
 // readLoop is the only goroutine that reads the socket, and it owns the events
 // channel. The watchdog (onTurnStalled) and the hold's timer (onHoldElapsed)
@@ -680,10 +680,12 @@ func (s *Session) onTurnComplete() {
 	if !isOpen {
 		s.owesComplete = false
 		s.heldWords = ""
-	} else if !isFenced {
-		// Audio that still arrives is the end of this turn. Decided before anything
-		// of the ending is reported: what is said from then on clears it for good.
-		// endHeld decides again for a turn that waited.
+	} else if !isFenced && !s.isAnswerOwed.Load() {
+		// Audio that still arrives is the end of this turn, unless something was
+		// asked for while it was open (beginTurn clears what was owed before): then
+		// it is the answer. Decided before anything of the ending is reported: what
+		// is said from then on clears it for good. endHeld decides again for a turn
+		// that waited.
 		s.isTailPossible = true
 	}
 	s.mu.Unlock()
@@ -716,10 +718,10 @@ func (s *Session) endHeld(isComplete bool) {
 		s.mu.Unlock()
 		return
 	}
-	// With nothing said since generation finished, audio that still arrives is the
-	// end of this turn. Decided here, before the ending is reported, as in
-	// onTurnComplete.
-	s.isTailPossible = !s.isHoldReleased
+	// With nothing said since generation finished, and no answer owed to what was
+	// said before, audio that still arrives is the end of this turn. Decided here,
+	// before the ending is reported, as in onTurnComplete.
+	s.isTailPossible = !s.isHoldReleased && !s.isAnswerOwed.Load()
 	s.isHeld, s.isHoldReleased = false, false
 	s.stopHoldLocked()
 	s.mu.Unlock()
@@ -789,7 +791,6 @@ func (s *Session) endTurn(isInterrupt bool, how endKind) {
 			s.oddByte, s.hasOddByte = 0, false
 		}
 	}
-	isOwed := s.isAnswerOwed.Load()
 	s.mu.Unlock()
 
 	// Whatever ended, the opening is over by now; the tools go ahead of the
@@ -797,9 +798,12 @@ func (s *Session) endTurn(isInterrupt bool, how endKind) {
 	s.releaseContext("a turn ended")
 
 	s.dog.Signal(provider.WatchResponseEnded)
-	if isOwed {
-		// A turn this client asked for is still owed after this one ended (a cue
-		// that replaced it): the watch goes on.
+	if s.isAnswerOwed.Load() {
+		// An answer is still owed after this turn ended (to a cue that replaced it,
+		// to a line said while it was ending): the watch goes on. Read after the
+		// signal above, never before: whoever asks marks the answer owed and then
+		// signals, so an ask that signal switched off is seen here, and a later one
+		// arms the watch itself.
 		s.dog.Signal(provider.WatchResponseStarted)
 	}
 	if !wasOpen {
