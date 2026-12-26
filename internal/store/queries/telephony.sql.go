@@ -822,7 +822,12 @@ type UpdateExtensionParams struct {
 // The row and its password are one statement, so they are saved together or
 // not at all. An empty password keeps the stored one.
 func (q *Queries) UpdateExtension(ctx context.Context, arg UpdateExtensionParams) (Extension, error) {
-	row := q.db.QueryRow(ctx, updateExtension, arg.DisplayName, arg.IsEnabled, arg.Password, arg.ID)
+	row := q.db.QueryRow(ctx, updateExtension,
+		arg.DisplayName,
+		arg.IsEnabled,
+		arg.Password,
+		arg.ID,
+	)
 	var i Extension
 	err := row.Scan(
 		&i.ID,
