@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
@@ -153,11 +155,15 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request) (ac
 	}
 	// An account with no agent keeps uuid.Nil, which is not an error here —
 	// only an operation that acts as an agent refuses it, and it says
-	// AGENT_REQUIRED when it does.
+	// AGENT_REQUIRED when it does. A lookup that fails is not that answer.
 	if s.agentDir != nil {
-		if agentID, err := s.agentDir.AgentIDForUser(r, id.UserID); err == nil {
-			ac.AgentID = agentID
+		agentID, err := s.agentDir.AgentIDForUser(r, id.UserID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.ErrorContext(r.Context(), "cannot look up the agent of an account", "userId", id.UserID, "error", err)
+			writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot verify session", nil)
+			return AuthContext{}, true
 		}
+		ac.AgentID = agentID
 	}
 	return ac, false
 }
@@ -196,11 +202,16 @@ func (s *Server) authenticateKey(w http.ResponseWriter, r *http.Request, secret 
 	}
 	// The person behind the agent the key is working as. Resolved here so the
 	// handlers that record who did something read a field rather than each
-	// asking the directory in their own way.
+	// asking the directory in their own way. A lookup that fails refuses the
+	// request: what the key does would be recorded without the person.
 	if ac.AgentID != uuid.Nil && s.agentDir != nil {
-		if userID, err := s.agentDir.UserIDForAgent(r, ac.AgentID); err == nil {
-			ac.ActorUserID = userID
+		userID, err := s.agentDir.UserIDForAgent(r, ac.AgentID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.ErrorContext(r.Context(), "cannot look up the person behind an agent", "agentId", ac.AgentID, "error", err)
+			writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot verify the agent", nil)
+			return AuthContext{}, true
 		}
+		ac.ActorUserID = userID
 	}
 	return ac, false
 }
