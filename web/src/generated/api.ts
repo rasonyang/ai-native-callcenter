@@ -2630,6 +2630,10 @@ export interface components {
             isAbandonedResumeAllowed: boolean;
             slaThresholdSec: number;
             isRecordingEnabled: boolean;
+            /**
+             * @deprecated
+             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.
+             */
             hours: components["schemas"]["BusinessHours"][];
             overflow: components["schemas"]["Overflow"];
             isEnabled: boolean;
@@ -2654,6 +2658,10 @@ export interface components {
             isAbandonedResumeAllowed?: boolean;
             slaThresholdSec?: number;
             isRecordingEnabled?: boolean;
+            /**
+             * @deprecated
+             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.
+             */
             hours?: components["schemas"]["BusinessHours"][];
             overflow?: components["schemas"]["Overflow"];
             isEnabled?: boolean;

@@ -11024,6 +11024,8 @@
           },
           "hours": {
             "type": "array",
+            "deprecated": true,
+            "description": "Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.",
             "items": {
               "$ref": "#/components/schemas/BusinessHours"
             }
@@ -11108,6 +11110,8 @@
           },
           "hours": {
             "type": "array",
+            "deprecated": true,
+            "description": "Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.0.",
             "items": {
               "$ref": "#/components/schemas/BusinessHours"
             }
