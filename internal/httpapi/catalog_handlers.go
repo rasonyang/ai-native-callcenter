@@ -303,7 +303,8 @@ func (s *Server) writeCatalogError(w http.ResponseWriter, r *http.Request, err e
 			}
 		}
 		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, err.Error(), params)
-	case errors.Is(err, catalog.ErrNotFound):
+	// The second is a queue deleted while an agent was being put on it.
+	case errors.Is(err, catalog.ErrNotFound), violatesConstraint(err, "fk_queue_agents_queues"):
 		writeError(w, http.StatusNotFound, CodeNotFound, "not found", nil)
 	case isUniqueViolation(err):
 		writeError(w, http.StatusConflict, CodeConflict, "that identifier is already in use", nil)

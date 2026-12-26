@@ -151,6 +151,7 @@
       "EMPTY": "Required.",
       "EXPORT_TOO_MANY_RECORDINGS": "An export holds at most {{maxRecordings}} recordings, and this filter selects {{recordingCount}}; narrow the filters.",
       "EXPORT_WINDOW_TOO_LONG": "An export covers at most {{maxMonths}} calendar months; narrow the date range.",
+      "EXTENSION_NOT_FOUND": "That extension does not exist.",
       "EXTENSION_RANGE_INVERTED": "The extension range ends before it starts; fix AICC_EXTENSION_RANGE.",
       "FLOW_NOT_FOUND": "That flow does not exist.",
       "FLOW_REQUIRED": "A number callers can reach needs the flow it answers with.",
@@ -191,6 +192,7 @@
       "UNKNOWN_STATUS": "Pick one of the listed statuses.",
       "UNKNOWN_STRATEGY": "Pick one of the listed strategies.",
       "USERNAME_CHARSET": "Letters, digits, dot, underscore and hyphen.",
+      "USER_NOT_FOUND": "That account does not exist.",
       "WEEKDAY_RANGE": "Weekday must be 0 to 6."
     }
   },

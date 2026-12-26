@@ -151,6 +151,7 @@
       "EMPTY": "必填。",
       "EXPORT_TOO_MANY_RECORDINGS": "一次导出最多包含 {{maxRecordings}} 条录音，当前筛选条件有 {{recordingCount}} 条，请缩小筛选范围。",
       "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
+      "EXTENSION_NOT_FOUND": "该分机不存在。",
       "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
       "FLOW_NOT_FOUND": "该流程不存在。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
@@ -191,6 +192,7 @@
       "UNKNOWN_STATUS": "请选择列出的状态之一。",
       "UNKNOWN_STRATEGY": "请选择列出的策略之一。",
       "USERNAME_CHARSET": "只能是字母、数字、点、下划线和连字符。",
+      "USER_NOT_FOUND": "该账号不存在。",
       "WEEKDAY_RANGE": "星期只能是 0 到 6。"
     }
   },

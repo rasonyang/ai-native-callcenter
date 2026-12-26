@@ -401,6 +401,14 @@ func (s *Server) writeAgentConfigError(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusConflict, CodeConflict, err.Error(), nil)
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, CodeNotFound, "no such agent", nil)
+	// Here an agent names an extension that does not exist; in writeCatalogError
+	// the same constraint is the delete of an extension an agent works at.
+	case violatesConstraint(err, "fk_agents_extensions"):
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "no such extension",
+			map[string]any{"field": "defaultExtensionId", "rule": "EXTENSION_NOT_FOUND"})
+	case violatesConstraint(err, "fk_agents_users"):
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "no such user",
+			map[string]any{"field": "userId", "rule": "USER_NOT_FOUND"})
 	case isUniqueViolation(err):
 		writeError(w, http.StatusConflict, CodeConflict,
 			"that extension or account already has an agent", nil)
