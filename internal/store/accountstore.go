@@ -150,7 +150,7 @@ func (a *AccountStore) EnsureAgentIdentity(ctx context.Context, userID uuid.UUID
 	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := a.q.WithTx(tx)
 
-	role, err := qtx.LockUserForProvisioning(ctx, userID)
+	user, err := qtx.LockUser(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Account{}, ErrNoSuchAccount
@@ -161,7 +161,7 @@ func (a *AccountStore) EnsureAgentIdentity(ctx context.Context, userID uuid.UUID
 	// connection. Asking the pool for a second one while holding these locks
 	// is how a burst of edits on one account would starve it: every waiter
 	// holds a connection, and the holder could not get one to finish with.
-	if !takesCalls(role) {
+	if !takesCalls(user.Role) {
 		return readAccount(ctx, qtx, userID)
 	}
 
@@ -276,35 +276,53 @@ type Changes struct {
 // filed wrap-ups hang off — the state history cascades with it, so deleting it is
 // destroying the record of what the person did, which is not what "change this
 // person's role" asks for.
+//
+// The check for the last administrator and the write are one transaction. The
+// account's row is locked first, so the check judges the account it will write
+// and not one somebody else has promoted since. A change that takes an active
+// administrator away then takes adminRemovalLockKey, so of two such changes the
+// second counts after the first has committed. The other administrators' rows
+// are not locked: two administrators who suspend each other would deadlock.
 func (a *AccountStore) Update(ctx context.Context, userID uuid.UUID, in Changes) (Account, error) {
-	if in.Role != "ADMIN" || in.Status != "ACTIVE" {
-		others, err := a.q.CountOtherActiveAdmins(ctx, userID)
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return Account{}, fmt.Errorf("update account: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	qtx := a.q.WithTx(tx)
+
+	current, err := qtx.LockUser(ctx, userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Account{}, ErrNoSuchAccount
+		}
+		return Account{}, fmt.Errorf("lock account: %w", err)
+	}
+	if current.Role == "ADMIN" && current.Status == "ACTIVE" &&
+		(in.Role != "ADMIN" || in.Status != "ACTIVE") {
+		if err := qtx.LockAdminRemoval(ctx, adminRemovalLockKey); err != nil {
+			return Account{}, fmt.Errorf("lock administrator removal: %w", err)
+		}
+		others, err := qtx.CountOtherActiveAdmins(ctx, userID)
 		if err != nil {
 			return Account{}, fmt.Errorf("count administrators: %w", err)
 		}
-		current, err := a.q.GetUserByID(ctx, userID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return Account{}, ErrNoSuchAccount
-			}
-			return Account{}, fmt.Errorf("read account: %w", err)
-		}
-		if current.Role == "ADMIN" && current.Status == "ACTIVE" && others == 0 {
+		if others == 0 {
 			return Account{}, ErrLastAdmin
 		}
 	}
 
-	if _, err := a.q.UpdateUser(ctx, queries.UpdateUserParams{
+	if _, err := qtx.UpdateUser(ctx, queries.UpdateUserParams{
 		ID: userID, Username: in.Username, DisplayName: in.DisplayName,
 		Role: in.Role, Status: in.Status, Locale: in.Locale,
 	}); err != nil {
 		if isUniqueViolation(err) {
 			return Account{}, ErrUsernameTaken
 		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Account{}, ErrNoSuchAccount
-		}
 		return Account{}, fmt.Errorf("update account %s: %w", userID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Account{}, fmt.Errorf("commit account %s: %w", userID, err)
 	}
 	return a.Get(ctx, userID)
 }

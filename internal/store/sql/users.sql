@@ -45,16 +45,23 @@ SET username = $2, display_name = $3, role = $4, status = $5, locale = $6,
 WHERE id = $1
 RETURNING *;
 
--- Guards the last way in. The count and the change are separate statements, so
--- two administrators demoting each other at the same moment are not stopped.
+-- Serialises the changes that take an active administrator away. Without it two
+-- administrators who suspend each other each count the other one, and both
+-- succeed. Transaction-scoped, so commit or rollback releases it.
+
+-- name: LockAdminRemoval :exec
+SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);
+
+-- Guards the last way in. Read after LockAdminRemoval, in a statement of its
+-- own: it then sees what the change that held the lock before has committed.
 
 -- name: CountOtherActiveAdmins :one
 SELECT count(*) FROM users
 WHERE role = 'ADMIN' AND status = 'ACTIVE' AND id <> $1;
 
--- The account a phone is being provisioned for, locked for the transaction:
+-- An account about to be edited or given a phone, locked for the transaction:
 -- two edits of one account at once give it one phone, not two, and its role
--- is read as it stands rather than as it stood a moment ago.
+-- and status are read as they stand rather than as they stood a moment ago.
 
--- name: LockUserForProvisioning :one
-SELECT role FROM users WHERE id = $1 FOR UPDATE;
+-- name: LockUser :one
+SELECT role, status FROM users WHERE id = $1 FOR UPDATE;
