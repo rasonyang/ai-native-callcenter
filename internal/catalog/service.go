@@ -449,8 +449,12 @@ func (s *Service) ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID) {
 		return
 	}
 	name, err := s.agents.CallcenterName(ctx, agentID)
-	if err != nil {
+	if errors.Is(err, ErrNotFound) {
 		return // the agent is gone; its tiers go with it
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the agent's switch name", "agentId", agentID, "error", err)
+		return
 	}
 
 	desired, err := s.desiredTiers(ctx, agentID)
@@ -684,8 +688,12 @@ func (s *Service) desiredByAgent(ctx context.Context) (map[string]map[string]Que
 		}
 		for _, member := range staffing {
 			name, err := s.agents.CallcenterName(ctx, member.AgentID)
-			if err != nil {
+			if errors.Is(err, ErrNotFound) {
 				continue // the agent is gone; its tiers go with it
+			}
+			if err != nil {
+				// Skipping this agent would have converge remove their tiers.
+				return nil, err
 			}
 			if out[name] == nil {
 				out[name] = map[string]QueueAgent{}
@@ -727,12 +735,18 @@ func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) 
 	if err != nil {
 		return err
 	}
+	// The name is read first: once the row is gone, a failed read would leave
+	// the tier on the switch with nothing to say it is stale.
+	name, err := s.agents.CallcenterName(ctx, agentID)
+	isGone := errors.Is(err, ErrNotFound)
+	if err != nil && !isGone {
+		return err
+	}
 	if err := s.store.RemoveQueueAgent(ctx, queueID, agentID); err != nil {
 		return err
 	}
-	name, err := s.agents.CallcenterName(ctx, agentID)
-	if err != nil {
-		return nil // the agent is gone; the switch tier goes with it
+	if isGone {
+		return nil // the switch tier goes with the agent
 	}
 	if s.switchCtl != nil && s.switchCtl.IsUp() {
 		if err := s.switchCtl.DeleteCallcenterTier(queue.Name, name); err != nil {
