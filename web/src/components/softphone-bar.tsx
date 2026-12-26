@@ -446,12 +446,12 @@ function CallInfo({ call }: { call?: CallSnapshot }) {
  */
 function ActionBar({ call }: { call?: CallSnapshot }) {
   const { t } = useTranslation()
-  const actions = useCallActions()
   const [transferTo, setTransferTo] = useState('')
   const { data: presence } = usePresence(true)
 
   const agentId = presence?.agentId
   const mine = call ? myParty(call, agentId) : undefined
+  const actions = useCallActions(mine?.partyId)
   // Being rung and ringing somebody share no button. RINGING is a call handed
   // to this agent and can be answered; DIALING is one they placed, and there is
   // nothing to answer — offering the key put an Answer button on the screen of
@@ -461,9 +461,6 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
   const isHeld = mine?.state === 'HELD'
   const isEstablished = mine?.state === 'TALKING' || isHeld
   const isMuted = Boolean(mine?.isMuted)
-  // Answering is not instant: the phone gathers ICE before it picks up, which
-  // takes seconds. Saying so beats a button that looks like it did nothing.
-  const isAnswering = actions.answer.isPending || (actions.answer.isSuccess && isOffered)
 
   return (
     <span className="flex items-center gap-0.5">
@@ -474,7 +471,7 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
           aria-label={t('call.answer')}
           className="text-white hover:opacity-90"
           style={{ backgroundColor: 'var(--state-available)' }}
-          disabled={isAnswering}
+          disabled={actions.isAnswering}
           onClick={() => actions.answer.mutate(call.callId)}
         >
           <Phone />
