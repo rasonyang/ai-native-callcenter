@@ -266,6 +266,45 @@ func TestAToolCallAfterTheOpeningWorks(t *testing.T) {
 	}
 }
 
+// A line said inside the ending of a turn, before its events are out, has a turn
+// of its own: it is not the tail of the turn that is ending. The write of the
+// context stands for that moment, since endTurn makes it ahead of the events.
+func TestALineSaidInsideTheEndingHasItsOwnTurn(t *testing.T) {
+	endings := []struct {
+		name   string
+		hold   time.Duration
+		frames []string
+	}{
+		{"turnComplete alone", 5 * time.Second, []string{turnCompleteFrame}},
+		{"generationComplete then turnComplete", 5 * time.Second,
+			[]string{generationCompleteFrame, turnCompleteFrame}},
+		{"generationComplete and the hold elapses", 20 * time.Millisecond, []string{generationCompleteFrame}},
+	}
+	for _, ending := range endings {
+		t.Run(ending.name, func(t *testing.T) {
+			f := newFakeLive(t, acceptSetup)
+			session := withheldSession(t, f, func(s *Session) {
+				s.endHold = ending.hold
+				s.contextWrite = func([]byte) error { return s.SpeakText("Please hold.", false) }
+			})
+
+			f.send(audioFrame(pcm(1, 480), "Thanks."))
+			for _, frame := range ending.frames {
+				f.send(frame)
+			}
+			expectEvents(t, session, started, audio, words, words, done)
+			f.send(audioFrame(pcm(2, 480), "Please hold."))
+			f.send(generationCompleteFrame)
+			f.send(turnCompleteFrame)
+
+			got := expectSequence(t, f, session, started, audio, words, words, done)
+			if !got[0].IsSpokenLine {
+				t.Error("the turn that says the line is not marked as one")
+			}
+		})
+	}
+}
+
 // If the tools cannot be written, the call is failed loudly, never left without
 // them.
 func TestAFailedContextWriteFailsTheSession(t *testing.T) {
