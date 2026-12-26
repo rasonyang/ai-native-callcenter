@@ -928,9 +928,9 @@ func (s *Session) Start(ctx context.Context) error {
 	// close the stream under this send.
 	s.emit(Event{Type: EventTypeReady})
 
-	// Every publisher is one of those five. Once they have all returned,
-	// nothing can emit any more, which is the only point at which closing the
-	// stream is safe.
+	// Every publisher is one of those five or a hold's cap, which is counted
+	// too (armCap). Once they have all returned, nothing can emit any more,
+	// which is the only point at which closing the stream is safe.
 	go func() {
 		s.wg.Wait()
 		// No final can judge a cut any more: the model's pump has returned.
@@ -1030,6 +1030,13 @@ func (s *Session) Close(ctx context.Context) {
 		s.mu.Lock()
 		s.turnOwedUntil = time.Time{}
 		s.mu.Unlock()
+		// The stream closes once nothing is counted any more: a cap that has
+		// not fired would hold that up for the rest of its time.
+		s.bc.mu.Lock()
+		for _, u := range s.bc.utterances {
+			s.stopCap(u)
+		}
+		s.bc.mu.Unlock()
 		_ = s.model.Close(ctx)
 		s.leg.Stop()
 	})
@@ -1051,7 +1058,9 @@ func (s *Session) isClosed() bool {
 	}
 }
 
-// Wait blocks until every pump has stopped.
+// Wait blocks until every pump has stopped and no cap of a held utterance is
+// armed or running (armCap). Never call it from what a cap runs: the cap is
+// counted until that returns.
 func (s *Session) Wait() { s.wg.Wait() }
 
 //

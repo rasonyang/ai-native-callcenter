@@ -229,6 +229,31 @@ func (s *Session) holdTimer(d time.Duration, f func()) (stop func() bool) {
 	return timer.Stop
 }
 
+// armCap starts a cap of a held utterance. A cap that fires publishes, so it is
+// counted in wg from here on, and gives the count back when its function
+// returns or when stopCap stops it. The caller holds bc.mu, and so does Close
+// when it stops the caps: a cap is found there, or finds the call closed here
+// and is not armed.
+func (s *Session) armCap(u *utterance) {
+	if s.isClosed() {
+		return
+	}
+	s.wg.Add(1)
+	u.stopCap = s.holdTimer(holdCap, func() {
+		defer s.wg.Done()
+		s.onHoldCap(u)
+	})
+}
+
+// stopCap stops the utterance's cap, if one is armed. One that has fired
+// already gives its own count back. The caller holds bc.mu.
+func (s *Session) stopCap(u *utterance) {
+	if u.stopCap != nil && u.stopCap() {
+		s.wg.Done()
+	}
+	u.stopCap = nil
+}
+
 // cutWaitChan is the verdict wait's clock: time.After, replaced by a test.
 func (s *Session) cutWaitChan(d time.Duration) <-chan time.Time {
 	if s.cutWait != nil {
@@ -299,6 +324,7 @@ func (s *Session) onSpeechStarted(itemID string) {
 	s.bc.lastItem, s.bc.isLastItemFinal = itemID, false
 	if isHeld {
 		u.state = utteranceHeld
+		s.armCap(u)
 	} else {
 		u.state = utteranceFloor
 	}
@@ -311,10 +337,6 @@ func (s *Session) onSpeechStarted(itemID string) {
 	}
 	s.log.Info("holding speech over the bot's audio until the words are known",
 		"itemId", itemID, "capMs", holdCap.Milliseconds())
-	stop := s.holdTimer(holdCap, func() { s.onHoldCap(u) })
-	s.bc.mu.Lock()
-	u.stopCap = stop
-	s.bc.mu.Unlock()
 }
 
 // onHoldCap takes the floor for an utterance still held at the cap.
@@ -353,10 +375,7 @@ func (s *Session) takeFloor(u *utterance, isOnStart bool) {
 		return
 	}
 	u.state = utteranceFloor
-	if u.stopCap != nil {
-		u.stopCap()
-		u.stopCap = nil
-	}
+	s.stopCap(u)
 	s.bc.mu.Unlock()
 
 	s.cancelDeadAirWatch()
@@ -538,10 +557,7 @@ func (s *Session) holdFinal(event provider.Event) (isBackchannel bool) {
 		// it must find the utterance no longer held, or the bot would be cut
 		// for words that are then declined.
 		u.state = utteranceFloor
-		if u.stopCap != nil {
-			u.stopCap()
-			u.stopCap = nil
-		}
+		s.stopCap(u)
 		s.bc.remove(u)
 		s.bc.mu.Unlock()
 		s.log.Info("the caller acknowledged; the bot goes on and the words are not answered",
@@ -1009,7 +1025,7 @@ func (s *Session) onGreetingCap(u *utterance) {
 	}
 	if !u.isCapExtended {
 		u.isCapExtended = true
-		u.stopCap = s.holdTimer(holdCap, func() { s.onHoldCap(u) })
+		s.armCap(u)
 		s.bc.mu.Unlock()
 		s.log.Info("a held utterance over the opening is a greeting so far at the cap; the opening goes on",
 			"itemId", u.itemID, "capMs", holdCap.Milliseconds())
