@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -729,11 +728,9 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 // announceCDR sends CALL_CDR, once the call's last row can be read when an
 // assembler writes it (sendCDREvent). The event is put together here all the
 // same: what it says and who gets it are the call's as it ended, and by the time
-// it is sent the actor is gone. The user data is a copy, because the call's own
-// map can still be written to.
+// it is sent the actor is gone.
 func (a *actor) announceCDR(payload map[string]any) {
 	ev, scope := a.compose(events.TypeCallCDR, nil, payload)
-	ev.UserData = maps.Clone(ev.UserData)
 	r := a.registry
 	send := func() { r.send(ev, scope) }
 	if r.cdrEvents == nil {
