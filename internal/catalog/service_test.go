@@ -3,9 +3,12 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,13 +61,26 @@ func (f *fakeStore) ListQueueAgents(_ context.Context, queueID uuid.UUID) ([]Que
 	return f.staffing[queueID], nil
 }
 
-type fakeNames struct{ missing uuid.UUID }
+type fakeNames struct{ missing, unreadable uuid.UUID }
 
 func (f fakeNames) CallcenterName(_ context.Context, agentID uuid.UUID) (string, error) {
-	if agentID == f.missing {
-		return "", fmt.Errorf("no such agent")
+	switch agentID {
+	case f.missing:
+		return "", fmt.Errorf("%w: no such agent", ErrNotFound)
+	case f.unreadable:
+		return "", errors.New("connection refused")
 	}
 	return "agent-" + agentID.String()[32:], nil
+}
+
+// captureLogs collects what the service logs until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
 }
 
 // A switch restart forgets its tiers. Presence is already rebuilt on reconnect;
@@ -141,6 +157,74 @@ func TestSyncTiersSkipsAMissingAgentAndKeepsGoing(t *testing.T) {
 	}
 	if sw.added[0].position != 2 {
 		t.Errorf("restored the wrong tier: %+v", sw.added[0])
+	}
+}
+
+// A name that cannot be read says nothing about the agent: taken for a deleted
+// one, they would lose every queue on the switch (#1114).
+func TestSyncTiersChangesNothingWhenAnAgentsNameCannotBeRead(t *testing.T) {
+	support, sales := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	alice, bob, carol := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	store := &fakeStore{
+		queues: []Queue{{ID: support, Name: "support-en"}, {ID: sales, Name: "sales"}},
+		staffing: map[uuid.UUID][]QueueAgent{
+			support: {{AgentID: alice, Level: 1, Position: 1}, {AgentID: bob, Level: 1, Position: 2}},
+			sales:   {{AgentID: bob, Level: 1, Position: 1}, {AgentID: carol, Level: 1, Position: 2}},
+		},
+	}
+	nameOf := func(id uuid.UUID) string {
+		name, _ := fakeNames{}.CallcenterName(context.Background(), id)
+		return name
+	}
+	// Carol's tier is missing, so a pass that went on would add it.
+	sw := &fakeSwitch{isUp: true, onSwitch: map[string][]string{
+		nameOf(alice): {"support-en"},
+		nameOf(bob):   {"support-en", "sales"},
+	}}
+	logs := captureLogs(t)
+
+	NewService(store, sw, fakeNames{unreadable: bob}).SyncTiers(context.Background())
+
+	if len(sw.removed) != 0 || len(sw.added) != 0 {
+		t.Errorf("removed %+v and added %+v, want no change", sw.removed, sw.added)
+	}
+	if !strings.Contains(logs.String(), "connection refused") {
+		t.Errorf("the failed read was not logged: %s", logs)
+	}
+
+	// The next pass, with the read working, restores what was missing.
+	NewService(store, sw, fakeNames{}).SyncTiers(context.Background())
+	if len(sw.removed) != 0 || len(sw.added) != 1 || sw.added[0].agent != nameOf(carol) {
+		t.Errorf("then removed %+v and added %+v, want carol's tier added", sw.removed, sw.added)
+	}
+}
+
+func TestSigningInLogsANameThatCannotBeRead(t *testing.T) {
+	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	store := &fakeStore{
+		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: agentID, Level: 1, Position: 1}}},
+	}
+	for name, tc := range map[string]struct {
+		names  fakeNames
+		logged bool
+	}{
+		"the read fails":    {fakeNames{unreadable: agentID}, true},
+		"the agent is gone": {fakeNames{missing: agentID}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sw := &fakeSwitch{isUp: true}
+			logs := captureLogs(t)
+
+			NewService(store, sw, tc.names).ReconcileAgentTiers(context.Background(), agentID)
+
+			if len(sw.removed) != 0 || len(sw.added) != 0 {
+				t.Errorf("removed %+v and added %+v, want no command", sw.removed, sw.added)
+			}
+			if got := strings.Contains(logs.String(), agentID.String()); got != tc.logged {
+				t.Errorf("logged = %v, want %v: %s", got, tc.logged, logs)
+			}
+		})
 	}
 }
 
