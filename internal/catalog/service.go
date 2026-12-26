@@ -71,7 +71,8 @@ type SwitchControl interface {
 	IsUp() bool
 }
 
-// AgentNames resolves an agent's switch-side name for tier management.
+// AgentNames resolves an agent's switch-side name for tier management. An agent
+// who does not exist is ErrNotFound; any other error is a read that failed.
 type AgentNames interface {
 	CallcenterName(ctx context.Context, agentID uuid.UUID) (string, error)
 }
@@ -710,7 +711,7 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 
 	name, err := s.agents.CallcenterName(ctx, agentID)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotFound, err)
+		return err
 	}
 	if s.switchCtl != nil && s.switchCtl.IsUp() {
 		if err := s.switchCtl.AddCallcenterTier(queue.Name, name, level, position); err != nil {
@@ -724,7 +725,7 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) error {
 	queue, err := s.store.QueueByID(ctx, queueID)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotFound, err)
+		return err
 	}
 	if err := s.store.RemoveQueueAgent(ctx, queueID, agentID); err != nil {
 		return err
