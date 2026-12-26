@@ -180,10 +180,14 @@ func (a *AccountStore) EnsureAgentIdentity(ctx context.Context, userID uuid.UUID
 			return Account{}, err
 		}
 	}
+	account, err := readAccount(ctx, qtx, userID)
+	if err != nil {
+		return Account{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Account{}, fmt.Errorf("commit agent identity: %w", err)
 	}
-	return a.Get(ctx, userID)
+	return account, nil
 }
 
 // PhonelessCallTakers is every call-taking account whose identity has no
@@ -321,10 +325,16 @@ func (a *AccountStore) Update(ctx context.Context, userID uuid.UUID, in Changes)
 		}
 		return Account{}, fmt.Errorf("update account %s: %w", userID, err)
 	}
+	// Read before the commit: a read that failed after it would answer an error
+	// for a change that is saved, and what follows a suspension would not run.
+	account, err := readAccount(ctx, qtx, userID)
+	if err != nil {
+		return Account{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Account{}, fmt.Errorf("commit account %s: %w", userID, err)
 	}
-	return a.Get(ctx, userID)
+	return account, nil
 }
 
 // List is every account, by username.
