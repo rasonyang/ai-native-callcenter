@@ -708,7 +708,7 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 	}
 	queue, err := s.store.QueueByID(ctx, queueID)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNotFound, err)
+		return err
 	}
 	if err := s.store.SetQueueAgent(ctx, queueID, agentID, level, position); err != nil {
 		return err
