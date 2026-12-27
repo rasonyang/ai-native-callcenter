@@ -4,8 +4,7 @@
 
 An open-source call center where a voice model answers inbound calls,
 transfers them to human agents when needed, and runs outbound campaigns.
-
-**[Your coding agent can install and run it.](#with-a-coding-agent)**
+[Your coding agent can install and run it.](#with-a-coding-agent)
 
 <!-- Recorded from the agent desktop prototype (ui-test / CallDesk): an inbound
      call answered, the live transcript filling in, then after-call work. -->

@@ -2,9 +2,7 @@
 
 [English](README.md)（除本页外，文档目前只有英文）
 
-AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需要时再转人工，也支持 AI 批量外呼。
-
-**[安装和使用都可以交给你的 coding agent。](#让-ai-帮你装)**
+AI Native Call Center 是一个开源呼叫中心，来电先由 AI 接听，需要时再转人工，也支持 AI 批量外呼。[安装和使用都可以交给你的 coding agent。](#让-ai-帮你装)
 
 <!-- 录自坐席工作台原型（ui-test / CallDesk）：接听来电、实时转写逐行出现、话后处理。 -->
 ![坐席工作台：接听来电，实时转写逐行出现，随后进入话后处理](docs/assets/agent-desktop.gif)
