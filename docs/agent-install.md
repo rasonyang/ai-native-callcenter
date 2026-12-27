@@ -509,8 +509,8 @@ goes instead. Two rules hold before you have read it:
   does not make their output safe either: `AICC_DATABASE_URL` and every `*_DSN`
   hold a password their name does not show. For the state of the stack use
   `docker compose ps -a`, for one setting `grep '^AICC_PROVIDER=' .env`; to
-  check before the install that the provider key is set, `[ -n
-  "$ALIYUN_API_KEY" ] && echo set`
+  check before the install that the provider key is set,
+  `[ -n "$ALIYUN_API_KEY" ] && echo set`
   ([section 3](#3-the-provider-key--never-through-the-conversation)).
 - **Never fetch the stack's images from anywhere but the registry the
   release names** — no other mirror, proxy or retagged copy — except the

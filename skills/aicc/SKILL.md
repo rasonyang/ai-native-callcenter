@@ -88,8 +88,8 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   without a `--format` that names one field (`.Config` and `.Config.Env` print
   all), `env` or `printenv` on the host or in a container, `/etc/environment`,
   `/proc/<pid>/environ`. Masking by name is not safe: `AICC_DATABASE_URL` and
-  every `*_DSN` hold a password. Read one setting by name, `grep
-  '^AICC_PROVIDER=' .env`, or as the container has it:
+  every `*_DSN` hold a password. Read one setting by name,
+  `grep '^AICC_PROVIDER=' .env`, or as the container has it:
 
   ```sh
   docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "AICC_PROVIDER"}}{{.}}{{end}}{{end}}' aicc-aicc-1
