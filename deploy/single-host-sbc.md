@@ -261,6 +261,15 @@ port, which is why the port stays closed to the outside.
 
 ## When one host is no longer enough
 
-Install FreeSBC on a host of its own, as in step 2 with LAN addresses for
-`FREESBC_PRIVATE_IP` and `FREESBC_SWITCH`; the gateway's next hop follows, and
-the stack installer's `--external-ip` goes back to this host's LAN address.
+Move FreeSBC to a host of its own. Install it there as in step 2, with LAN
+addresses for `FREESBC_PRIVATE_IP` and `FREESBC_SWITCH`. Then stop the one on
+this host, which **ends every call**:
+
+```sh
+sudo systemctl disable --now freesbc
+```
+
+Only after that rerun the stack installer with `--external-ip` and this host's
+LAN address. The switch then binds 5060 and 7443 on that address; while the old
+FreeSBC still holds them, its phone profile does not start. The gateway's next
+hop (step 3) becomes the new FreeSBC's private address.
