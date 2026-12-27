@@ -39,13 +39,13 @@ flowchart LR
 请按照 https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md 的说明，用一键安装脚本在这台机器上安装最新发布版的 ai-native-callcenter。先问我用哪家语音厂商、要不要演示数据。在问我电话交换机该对外宣告本机哪个地址之前，先检查这台机器是否暴露在公网上；如果是，按文档里“Host on the public network”（公网主机）一节处理，不要安装或配置 AICC 以外的任何东西。任何时候都不要让我把 API 密钥粘贴到对话里。等 `aicc doctor` 全部通过后，注册 `aicc skill` 打印的 skill，然后告诉我怎么登录、怎么打第一通测试电话。
 ```
 
-还没安装部署，想先写流程或做集成，可以单独安装 skill：
+还没部署，也可以先让 AI 写通话流程或对接代码。给它装上 aicc skill，它就知道这套系统怎么用：
 
 ```sh
 npx skills add rasonyang/ai-native-callcenter
 ```
 
-这样装的是 `main` 上的 skill。已经有部署时，请改为注册 `aicc skill` 打印的那一份：它与所安装的版本一致。
+部署好以后，请换成系统自带的 skill，它和你安装的版本一致。用上面那段话安装时，AI 会做这一步；手动操作见 [Register the skill](docs/agent-install.md#6-register-the-skill)。
 
 ### 一键安装
 
