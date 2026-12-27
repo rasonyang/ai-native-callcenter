@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/rasonyang/ai-native-callcenter/docs"
+	"github.com/rasonyang/ai-native-callcenter/skills"
 )
 
 // runSkill implements `aicc skill`: print the SKILL.md embedded at build
@@ -18,6 +18,6 @@ func runSkill([]string) error {
 }
 
 func writeSkill(w io.Writer) error {
-	_, err := w.Write(docs.Skill)
+	_, err := w.Write(skills.AICC)
 	return err
 }

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rasonyang/ai-native-callcenter/docs"
+	"github.com/rasonyang/ai-native-callcenter/skills"
 )
 
 // `aicc skill` prints exactly the file embedded at build time: the skill a
@@ -18,15 +18,15 @@ func TestSkillPrintsTheEmbeddedFile(t *testing.T) {
 	if err := writeSkill(&buf); err != nil {
 		t.Fatalf("writeSkill: %v", err)
 	}
-	if !bytes.Equal(buf.Bytes(), docs.Skill) {
-		t.Fatalf("aicc skill printed %d bytes; the embedded SKILL.md is %d", buf.Len(), len(docs.Skill))
+	if !bytes.Equal(buf.Bytes(), skills.AICC) {
+		t.Fatalf("aicc skill printed %d bytes; the embedded SKILL.md is %d", buf.Len(), len(skills.AICC))
 	}
 }
 
 // The embedded file is an Agent Skills document: its frontmatter carries the
 // name and description every skill loader routes on.
 func TestSkillFrontmatterNamesTheSkill(t *testing.T) {
-	fm, _, ok := strings.Cut(strings.TrimPrefix(string(docs.Skill), "---\n"), "\n---")
+	fm, _, ok := strings.Cut(strings.TrimPrefix(string(skills.AICC), "---\n"), "\n---")
 	if !ok {
 		t.Fatal("SKILL.md does not open with a frontmatter block")
 	}
