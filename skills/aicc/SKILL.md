@@ -83,8 +83,11 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   (`amy`, `ben`, `wei`) and `supervisor`.
 - `.env` holds the provider key and every password. Read a setting by its
   name (`grep '^AICC_PROVIDER=' .env`), never the whole file, and never show
-  the value of a key or a `*_PASSWORD`; a wrong key is replaced as
-  `docs/agent-install.md` section 7 says.
+  the value of a key or a `*_PASSWORD`. Commands that print the expanded
+  configuration leak the same secrets: do not run `docker compose config`
+  (other than `--images`), `docker inspect` on a container, or `env` /
+  `printenv` in the install directory or inside a container. A wrong key is
+  replaced as `docs/agent-install.md` section 7 says.
 - Read and change the deployment's state through the API or the `aicc` CLI:
   numbers are `GET /api/v1/dids`, flows `GET /api/v1/flows`. The database's
   tables are not an interface; do not query or write them.
