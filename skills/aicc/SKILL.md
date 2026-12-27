@@ -15,6 +15,46 @@ This skill covers *using* a deployment. Installing one is
 `docs/agent-install.md` in the source repository
 (github.com/rasonyang/ai-native-callcenter).
 
+## Look an operation up in the contract
+
+The contract is too large to read whole. List the operations, then print the
+one you need with every schema it refers to; neither needs a credential.
+Without a deployment, use the latest release's contract,
+`https://rasonyang.dev/ai-native-callcenter/api/openapi.json`.
+
+```sh
+curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | python3 -c '
+import json, sys
+for path, item in json.load(sys.stdin)["paths"].items():
+    for method, op in item.items():
+        if "operationId" in op:
+            print(method.upper(), path, op["operationId"], "-", op.get("summary", ""))'
+```
+
+```sh
+curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | python3 -c '
+import functools, json, sys
+spec, name, out = json.load(sys.stdin), sys.argv[1], {}
+def follow(node):
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if ref and ref not in out:
+            out[ref] = functools.reduce(dict.get, ref[2:].split("/"), spec)
+            follow(out[ref])
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            follow(child)
+for path, item in spec["paths"].items():
+    for method, op in item.items():
+        if "operationId" in op and op["operationId"] == name:
+            out[method.upper() + " " + path] = [op, *item.get("parameters", [])]
+            follow(list(out.values()))
+if not out:
+    sys.exit("no operation " + name + ": list the operations first")
+print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
+```
+
 ## Where things are
 
 - API base: on the host itself `http://127.0.0.1:8080/api/v1` (the port is
@@ -27,10 +67,10 @@ This skill covers *using* a deployment. Installing one is
   wrapper. From the install directory: `sudo docker compose exec aicc aicc
   <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
   `doctor`, `flowadd`, `flowsim`, `useradd`, `apikey`, `passwd`, `skill`,
-  `version`, `transcribe-recordings`. `aicc` with no subcommand starts the
-  server; for the list of subcommands run `aicc help`. A subcommand that reads
-  a file (`flowsim`, `flowadd`) reads it inside the container: first `docker
-  compose cp ./flow.json aicc:/tmp/flow.json` (and the scenario file), then
+  `version`, `transcribe-recordings`. `aicc help` lists them; `aicc` alone
+  starts the server. A subcommand that reads a file (`flowsim`, `flowadd`)
+  reads it inside the container: first `docker compose cp
+  ./flow.json aicc:/tmp/flow.json` (and the scenario file), then
   pass `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
@@ -59,11 +99,9 @@ This skill covers *using* a deployment. Installing one is
   first key from the host with `aicc apikey create -name <name> -scopes <s1,s2,...>`
   (for example `keys:manage,config:read,config:write`; `-scopes` is required
   with no default, and an existing enabled key of the same name is refused).
-  Running the binary directly on a host, `-out <file>` writes only the secret to
-  a new mode-0600 file and prints only the rest. On the compose stack, `-out`
-  writes inside the `aicc` container, so pipe `-json` on the host with `-T`
-  into `python3` so the secret lands directly in a new mode-0600 host file and
-  never appears in output or a transcript:
+  `-out <file>` would write the secret inside the `aicc` container, so pipe
+  `-json` with `-T` into `python3`: the secret lands in a new mode-0600 host
+  file and never appears in output or a transcript:
 
   ```sh
   (cd /opt/aicc && sudo docker compose exec -T aicc aicc apikey create -name bootstrap -scopes keys:manage,config:read,config:write -json) | python3 -c 'import json,os,sys; s=json.load(sys.stdin)["secret"]; fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,s.encode()); os.close(fd)' "$HOME/.aicc-bootstrap.key"
@@ -99,29 +137,45 @@ This skill covers *using* a deployment. Installing one is
   data that does, served by a business API the deployment already reaches
   (`AICC_BOT_BACKEND_BASE`, or a tool's `http.baseUrl`); do not stand one up
   on the host to give a flow something to call.
-- The DSL is `docs/flow-authoring.md` in the source repository,
-  https://github.com/rasonyang/ai-native-callcenter (read it at the tag
-  `aicc version` prints, the one this binary was built from); working
+- The DSL is `docs/flow-authoring.md` in the source repository; working
   bilingual flows are `internal/seed/flows/` with their scenarios in
   `internal/seed/scenarios/`, and the annotated reference flow is
   `docs/examples/flows/knowledge_support.json`. None of these files is on the
-  host or in the image: fetch them from the repository, do not search the
-  host for them. Unknown fields are load errors, so write only the fields the
-  document declares.
+  host or in the image: fetch the one you need, at the tag `aicc version`
+  prints. The guide is too large to read whole. Print the sections the task
+  needs with `sec`, one line below per call (more is cut off by a tool's output
+  limit), and do not open the file itself:
+
+  ```sh
+  TAG=v0.0.0   # what aicc version prints
+  curl -fsSL -H 'Accept: application/vnd.github.raw+json' -o /tmp/flow-authoring.md \
+    "https://api.github.com/repos/rasonyang/ai-native-callcenter/contents/docs/flow-authoring.md?ref=$TAG"
+  sec() { for n; do awk -v n="$n" '/^##+ /{p=($2==n||$2==n".")} p' /tmp/flow-authoring.md; done; }
+  sec 1 2 2.1 2.2 2.3 2.5 2.7   # any flow: its parts
+  sec 5.3 8 9                   # any flow: how a call ends, flowsim, the checklist
+  sec 2.4 2.6 4.1               # it calls a business API
+  sec 2.4.1                     # ... on another backend, or with a credential
+  sec 4.2 4.3                   # ... for a knowledge base, or a slow operation
+  sec 2.8                       # it records what the caller says
+  sec 5.2 5.4                   # a line said word for word, its own silence limit
+  sec 2.7.1 4.6                 # it calls customers (a campaign)
+  ```
+
+  `grep '^##' /tmp/flow-authoring.md` lists the rest. Unknown fields are load
+  errors, so write only the fields the guide declares.
 - Verify before publishing:
   `aicc flowsim -flow flow.json -scenario scenarios.json` replays scripted
   scenarios on the real engine and runtime, with the flow's HTTP tools served
-  by an in-process mock backend — no database, switch or model. Scenario and
-  `expect` fields are in docs/flow-authoring.md section 8; `-v` prints every
-  step. `aicc flowsim -tier 2` puts models in the loop and spends money — see
-  "Needs a person" below.
+  by an in-process mock backend — no database, switch or model; `-v` prints
+  every step. `aicc flowsim -tier 2` puts models in the loop and spends money
+  — see "Needs a person" below.
 - Publish with `aicc flowadd -file flow.json -did <number>`: it loads,
   publishes and points a number at the flow (a number it creates is inbound
   only; rerunning with the same slug updates and republishes). Through the
   API: `POST /api/v1/flows` (`{slug, name, spec}`) stores a draft,
   `PUT /api/v1/flows/{flowId}` replaces it, `POST
   /api/v1/flows/{flowId}/publish` puts it live. Calls already running keep the
-  revision they started on; a publish appends one.
+  revision they started on.
 - A number's `language` sets the call's language (greeting and prompt); the
   flow's `global.voice` sets the bot's voice. A call's language never selects
   a provider.
@@ -191,3 +245,40 @@ This skill covers *using* a deployment. Installing one is
   whether it may call out, and which number is the default caller id. Set
   what the request names and ask about the rest; do not copy one number's
   settings to another or move the default on your own.
+
+## When AICC itself is at fault
+
+When a documented fix was tried once and failed, or the deployment contradicts
+its contract or its documents (a 500 to a valid request, a value the contract
+forbids accepted), take steps 1 to 3 below in the same reply, without asking
+first. A wrong key, a busy port, a missing setting or a mistake in a flow is no
+defect: give the documented fix, offer no report.
+
+**A security problem** (someone can read or do what their scopes should not
+allow) **never goes into a public issue**, nor a draft of one: give the person
+the private form and stop there,
+https://github.com/rasonyang/ai-native-callcenter/security/advisories/new
+
+1. **Search** the existing issues, a few words at a time. On a match, name it
+   and draft a comment there with what this case adds, not a new issue.
+
+   ```sh
+   curl -fsS "https://api.github.com/search/issues?q=repo:rasonyang/ai-native-callcenter+is:issue+create+queue" |
+     python3 -c 'import json,sys; [print(i["number"], i["state"], i["title"]) for i in json.load(sys.stdin)["items"]]'
+   ```
+2. **Draft** it in English: a title, `aicc version`, the host's OS and
+   architecture, the steps, what was expected, what happened (no guess at the
+   cause) and the `aicc doctor -json` results that matter. Never put in a key,
+   a password, a cookie, a telephone number, a transcript, a person's name, or
+   an address or domain of the host. Errors, logs and `doctor` carry them:
+   write `<address>`, `<domain>`, `<phone>`, `<name>` or `<key>` instead.
+3. **Show the whole text** in your reply, title included, ask whether to submit
+   it, and end your turn. Only a yes to the text shown counts: not a "report
+   it" said before, a cancelled question or a run without a person; then the
+   draft stays in your reply and you stop. A changed text is shown again.
+4. **Submit** exactly that text, once, if `gh auth status` says `gh` is signed
+   in: `gh issue create -R rasonyang/ai-native-callcenter --title … --body-file …`,
+   or `gh issue comment <number>` with the same `-R`. Otherwise give the person
+   the text and https://github.com/rasonyang/ai-native-callcenter/issues/new
+   (or the matching issue's link). Never install `gh` or sign in to anything
+   for this.
