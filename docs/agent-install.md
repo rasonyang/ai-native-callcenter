@@ -499,10 +499,13 @@ goes instead. Two rules hold before you have read it:
   values masked by a pattern (read each setting by its name), and never open
   a file that may hold a secret beyond what this guide does with it: a copy
   or backup of `.env`, another install's files, the key file you source.
-  Commands that print the expanded configuration leak the same secrets — do
-  not run `docker compose config` (other than `--images`), `docker inspect`
-  on a container, or `env` / `printenv` in the install directory or inside a
-  container.
+  Other commands print the same values. Do not run `docker compose config`
+  without `--images` or `--services`, `docker inspect` without a `--format`
+  that names the one field you need, or anything that prints a whole
+  environment (`env`, `printenv`), on the host or in a container. For the
+  state of the stack use `docker compose ps -a`; to check the provider key is
+  set, `[ -n "$ALIYUN_API_KEY" ] && echo set`
+  ([section 3](#3-the-provider-key--never-through-the-conversation)).
 - **Never fetch the stack's images from anywhere but the registry the
   release names** — no other mirror, proxy or retagged copy — except the
   DaoCloud mirror of question 6, once the person has confirmed it. Any other
