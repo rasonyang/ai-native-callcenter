@@ -82,20 +82,22 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   task is done. The same password opens the demo agents
   (`amy`, `ben`, `wei`) and `supervisor`.
 - `.env` holds the provider key and every password. Never print it whole, and do
-  not run what repeats it, not even into a filter: `docker compose config` without
-  `--images` or `--services` (read `docker-compose.yml`, it has only defaults),
-  `docker inspect` without a `--format` that names one field (`.Config` and
-  `.Config.Env` print all), `env` or `printenv` on the host or in a container,
-  `/etc/environment`, `/proc/<pid>/environ`. Masking by name is not safe:
-  `AICC_DATABASE_URL` and every `*_DSN` hold a password. Read one setting by name,
-  `grep '^AICC_PROVIDER=' .env`, or as the container has it:
+  not run what repeats it, not even into a filter: `docker compose config`
+  without `--images` or `--services` (read all files `COMPOSE_FILE` in `.env`
+  names, the last one wins; the installer's have only defaults), `docker inspect`
+  without a `--format` that names one field (`.Config` and `.Config.Env` print
+  all), `env` or `printenv` on the host or in a container, `/etc/environment`,
+  `/proc/<pid>/environ`. Masking by name is not safe: `AICC_DATABASE_URL` and
+  every `*_DSN` hold a password. Read one setting by name, `grep
+  '^AICC_PROVIDER=' .env`, or as the container has it:
 
   ```sh
   docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "AICC_PROVIDER"}}{{.}}{{end}}{{end}}' aicc-aicc-1
   ```
 
-  `docker compose ps -a` shows the stack's state. Never show a key or a
-  `*_PASSWORD`; a wrong key is replaced as `docs/agent-install.md` section 7 says.
+  `docker compose ps -a` shows the stack's state. Never show a key, a
+  `*_PASSWORD`, a `*_SECRET*`, a `*_DSN` or `AICC_DATABASE_URL`; a wrong key is
+  replaced as `docs/agent-install.md` section 7 says.
 - Read and change the deployment's state through the API or the `aicc` CLI:
   numbers are `GET /api/v1/dids`, flows `GET /api/v1/flows`. The database's
   tables are not an interface; do not query or write them.
