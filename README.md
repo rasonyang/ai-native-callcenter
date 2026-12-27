@@ -46,13 +46,13 @@ Paste into Claude Code, Pi or OpenCode:
 Install the latest release of ai-native-callcenter on this machine with its one-line installer, following https://github.com/rasonyang/ai-native-callcenter/blob/main/docs/agent-install.md. Ask me which voice provider to use and whether I want the demo data. Before asking which of this host's addresses the phone switch should advertise, check whether this host is exposed to the public network; if it is, follow the guide's public-network section and do not install or configure anything beyond AICC. Never ask me to paste an API key into this conversation. When `aicc doctor` passes, register the skill printed by `aicc skill`, then tell me how to sign in and place a first test call.
 ```
 
-To write flows or an integration before you install anything, add the skill on its own:
+Your agent can also write call flows or integration code before you install anything. Add the aicc skill so it knows how the system works:
 
 ```sh
 npx skills add rasonyang/ai-native-callcenter
 ```
 
-This installs the skill from `main`. With a deployment, register the one `aicc skill` prints instead: it matches the installed release.
+Once AICC is installed, switch to the skill that ships with it, which matches your version. The prompt above includes this step; to do it by hand, see [Register the skill](docs/agent-install.md#6-register-the-skill).
 
 ### One-line installer
 
