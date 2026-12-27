@@ -178,23 +178,31 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
 - **The tested file is the result; publish it only when the person asked for
   that.** "Create", "add", "change" and "test", also of a bot on a live number,
   ask for no publish and no draft: `flowsim` reads the file.
-- **Every reply that reports a test ends with what a publish would do**, also
-  when the person only handed you a file: say that the flow is not live and
-  offer to publish it. If its `id` is a flow on the deployment, name that flow,
-  which a publish replaces, and every number that answers with it (`flowId` in
-  `GET /api/v1/dids`). Publish on a yes to that.
+- **A reply that reports a passed test of a flow you did not publish ends by
+  asking whether to publish it**, also when the person only handed you a file.
+  Before the question, say that the flow is not live and what a publish would
+  do. If its `id` is the `slug` of a flow on the deployment, name that flow,
+  which a publish replaces, and every number that answers with it: filter all of
+  `GET /api/v1/dids` by its `flowId`, do not pick them by eye. If that flow has
+  `hasUnpublishedChanges` that you did not store in this conversation, its draft
+  is somebody's unfinished work, kept in no revision: say what it holds, and
+  that a publish discards it or, if your file contains it, puts it live too.
+  Publish on a yes to that. After a failed test, report the failure and offer no
+  publish.
 - A request to publish covers what it names: if it would also replace a live
-  flow or move a number off the flow that answers it now, say so and ask first.
-  A cancelled question or a run without a person is a no.
-- Store a draft only when the person says to keep the flow on the deployment
-  without going live: `POST /api/v1/flows` (`{slug, name, spec}`), or `PUT
-  /api/v1/flows/{flowId}` for one that exists. If that flow has
-  `hasUnpublishedChanges`, its draft is somebody's unfinished work: say what it
-  holds and ask before any `PUT`, also when yours would keep that edit.
+  flow, touch such a draft or move a number off the flow that answers it now,
+  say so and ask first. A cancelled question or a run without a person is a no.
+- Store a draft without publishing only when the person says to keep the flow on
+  the deployment without going live: `POST /api/v1/flows` (`{slug, name, spec}`),
+  or `PUT /api/v1/flows/{flowId}` for one that exists. If its draft is such
+  unfinished work, say what it holds and ask before any `PUT`, also when yours
+  would keep that edit.
 - `aicc flowadd -file flow.json` always publishes, and an `id` already in use
-  replaces that flow; `-did <number>` points a number at it (one it creates is
-  inbound only). Through the API, `POST /api/v1/flows/{flowId}/publish` puts the
-  draft live. Calls already running keep the revision they started on.
+  replaces that flow and its draft; `-did <number>` points a number at it (one
+  it creates is inbound only, and `en` without `-language`). Through the API,
+  store the tested spec with that `POST` or `PUT` first: `POST
+  /api/v1/flows/{flowId}/publish` puts the stored draft live. Calls already
+  running keep the revision they started on.
 - A number's `language` sets the call's language (greeting and prompt); the
   flow's `global.voice` sets the bot's voice. A call's language never selects
   a provider.
