@@ -468,6 +468,20 @@ documented fix is reported, not retried.
 | too few CPUs / memory, Colima forwarder or `--network-address` | `PREFLIGHT_RESOURCES`, `PREFLIGHT_COLIMA_PORT_FORWARDER`, `PREFLIGHT_COLIMA_NETWORK_ADDRESS` | The person's runtime settings to change; the fix line prints the restart command. |
 | another `aicc` compose project or a leftover volume | `PREFLIGHT_STACK_COLLISION` | Another install lives here. **Stop:** never `down` or remove a stack or volume that is not this install's; report what holds the name. |
 
+## When AICC itself is at fault
+
+When a failure survives its documented fix, or the installer or the stack
+contradicts this guide, offer the person a report to the project. A wrong key,
+a busy port or a missing setting is not a defect. Follow
+[the skill's section on reporting](https://github.com/rasonyang/ai-native-callcenter/blob/main/skills/aicc/SKILL.md#when-aicc-itself-is-at-fault):
+it says what the draft holds, how to submit it, and where a security problem
+goes instead. Two rules hold before you have read it:
+
+- **No secret and no personal data in the draft**, and no address or domain of
+  the host: `aicc doctor` output and logs carry them.
+- **Nothing is submitted before the person has seen the whole text and agreed
+  to it.**
+
 ## When to stop and ask
 
 - **A host on the public network: stop and ask which way to go** ([the

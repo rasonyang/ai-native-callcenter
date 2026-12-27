@@ -99,7 +99,7 @@ Node 24 / npm 11 own `web/package-lock.json` (`CONTRIBUTING.md`). `web/AGENTS.md
 
 ## Packaging and release
 
-A feature PR never edits `CHANGELOG.md`; an entry is `changelog.d/<issue>.<section>.md` (`changelog.d/README.md`). `freeswitch/` holds nothing site-specific; deviations from vanilla go in `freeswitch/CONF-DEVIATIONS.md`. Stack, overlays, installer, `AICC_SEED`: `deploy/README.md`. Releases: `CONTRIBUTING.md`.
+A PR that changes behaviour adds its changelog entry, `changelog.d/<issue>.<section>.md` (`changelog.d/README.md`), and never edits `CHANGELOG.md`. `freeswitch/` holds nothing site-specific; deviations from vanilla go in `freeswitch/CONF-DEVIATIONS.md`. Stack, overlays, installer, `AICC_SEED`: `deploy/README.md`. Releases: `CONTRIBUTING.md`.
 
 ## No performance claims (owner directive)
 
