@@ -9,6 +9,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -476,5 +477,118 @@ func TestStaffingAQueueDeletedMeanwhileIsNotFound(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "catalog request failed") {
 		t.Errorf("a refused request was logged as a failure: %s", logs)
+	}
+}
+
+// An extension's update and its password are one write (#1125): a refused
+// password leaves the display name and the enabled flag as they were, and a
+// password for an extension that is gone is 404, not a row without the change.
+func TestAnExtensionUpdateWithAPasswordIsWholeOrNotAtAll(t *testing.T) {
+	f, _ := newReferenceFixture(t)
+	ctx := context.Background()
+	admin := f.seedAdmin()
+	id := f.seedExtension("1900")
+	path := "/extensions/" + id.String()
+	update := map[string]any{"number": "1900", "displayName": "Reception", "isEnabled": false, "password": "sip-changed"}
+	passwordOf := func(f *fixture) string {
+		f.t.Helper()
+		got := f.do(call{method: http.MethodGet, path: path + "/password", cookie: admin})
+		if got.status != http.StatusOK {
+			f.t.Fatalf("read the password: %d %.200s", got.status, got.body)
+		}
+		var secret struct {
+			Password string `json:"password"`
+		}
+		if err := json.Unmarshal(got.body, &secret); err != nil {
+			f.t.Fatal(err)
+		}
+		return secret.Password
+	}
+
+	t.Run("a refused password saves nothing", func(t *testing.T) {
+		f := f.in(t)
+		// The database refuses the password, and only the password.
+		f.exec(`CREATE FUNCTION refuse_password_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'password refused'; END $$`)
+		f.exec(`CREATE TRIGGER refuse_password BEFORE UPDATE OF password ON extensions
+FOR EACH ROW WHEN (NEW.password IS DISTINCT FROM OLD.password)
+EXECUTE FUNCTION refuse_password_change()`)
+		before := f.rowsOf("extensions")
+
+		got := f.do(call{method: http.MethodPut, path: path, cookie: admin, body: update})
+		expectStorageDown(t, "PUT with a refused password", got.status, got.body)
+		wantDeclared(t, "updateExtension", got)
+		if after := f.rowsOf("extensions"); after != before {
+			t.Errorf("a refused write changed the extensions:\n%s\nwant\n%s", after, before)
+		}
+		f.exec(`DROP TRIGGER refuse_password ON extensions`)
+		f.exec(`DROP FUNCTION refuse_password_change()`)
+	})
+
+	t.Run("a password for an extension just deleted is not found", func(t *testing.T) {
+		f := f.in(t)
+		gone := f.seedExtension("1901")
+		if got := f.do(call{method: http.MethodDelete, path: "/extensions/" + gone.String(), cookie: admin}); got.status != http.StatusNoContent {
+			t.Fatalf("delete the extension: %d %.200s", got.status, got.body)
+		}
+		before := f.rowsOf("extensions")
+
+		got := f.do(call{method: http.MethodPut, path: "/extensions/" + gone.String(), cookie: admin,
+			body: map[string]any{"number": "1901", "displayName": "Reception", "password": "sip-changed"}})
+		if got.status != http.StatusNotFound || got.code != string(CodeNotFound) {
+			t.Errorf("%d %.200s, want 404 NOT_FOUND", got.status, got.body)
+		}
+		wantDeclared(t, "updateExtension", got)
+		if after := f.rowsOf("extensions"); after != before {
+			t.Errorf("a refused write changed the extensions:\n%s\nwant\n%s", after, before)
+		}
+	})
+
+	// Controls: what is accepted is saved whole, and an absent or empty
+	// password keeps the stored one.
+	t.Run("a password is saved with the other fields", func(t *testing.T) {
+		f := f.in(t)
+		if got := f.do(call{method: http.MethodPut, path: path, cookie: admin, body: update}); got.status != http.StatusOK {
+			t.Fatalf("PUT: %d %.200s, want 200", got.status, got.body)
+		}
+		var name string
+		var enabled bool
+		if err := f.st.Pool.QueryRow(ctx,
+			`SELECT display_name, is_enabled FROM extensions WHERE id = $1`, id).Scan(&name, &enabled); err != nil {
+			t.Fatal(err)
+		}
+		if name != "Reception" || enabled {
+			t.Errorf("stored display name %q enabled %v, want Reception and false", name, enabled)
+		}
+		if got := passwordOf(f); got != "sip-changed" {
+			t.Errorf("stored password %q, want sip-changed", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		password any
+	}{
+		{"without a password", nil},
+		{"with an empty password", ""},
+	} {
+		t.Run(tc.name+" keeps the stored one", func(t *testing.T) {
+			f := f.in(t)
+			// Store a password first, so that the update has one to keep.
+			if got := f.do(call{method: http.MethodPut, path: path, cookie: admin,
+				body: map[string]any{"number": "1900", "password": "sip-kept"}}); got.status != http.StatusOK {
+				t.Fatalf("PUT with a password: %d %.200s, want 200", got.status, got.body)
+			}
+			body := map[string]any{"number": "1900", "displayName": "Front desk"}
+			if tc.password != nil {
+				body["password"] = tc.password
+			}
+			if got := f.do(call{method: http.MethodPut, path: path, cookie: admin, body: body}); got.status != http.StatusOK {
+				t.Fatalf("PUT: %d %.200s, want 200", got.status, got.body)
+			}
+			if got := passwordOf(f); got != "sip-kept" {
+				t.Errorf("stored password %q, want sip-kept", got)
+			}
+		})
 	}
 }

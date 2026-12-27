@@ -151,6 +151,7 @@ func (c *CatalogStore) UpdateExtension(ctx context.Context, e catalog.Extension)
 		ID:          e.ID,
 		DisplayName: e.DisplayName,
 		IsEnabled:   e.IsEnabled,
+		Password:    e.Password,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return catalog.Extension{}, catalog.ErrNotFound
@@ -159,10 +160,6 @@ func (c *CatalogStore) UpdateExtension(ctx context.Context, e catalog.Extension)
 		return catalog.Extension{}, fmt.Errorf("update extension: %w", err)
 	}
 	return extensionOf(row), nil
-}
-
-func (c *CatalogStore) SetExtensionPassword(ctx context.Context, id uuid.UUID, password string) error {
-	return c.q.UpdateExtensionPassword(ctx, queries.UpdateExtensionPasswordParams{ID: id, Password: password})
 }
 
 // deleted turns a delete's row count into an answer to the question the API

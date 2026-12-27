@@ -14,14 +14,16 @@ FROM extensions e
 LEFT JOIN agents a ON a.default_extension_id = e.id
 ORDER BY e.number;
 
+-- The row and its password are one statement, so they are saved together or
+-- not at all. An empty password keeps the stored one.
 -- name: UpdateExtension :one
 UPDATE extensions
-SET display_name = $2, is_enabled = $3, updated_at = now()
-WHERE id = $1
+SET display_name = sqlc.arg(display_name),
+    is_enabled = sqlc.arg(is_enabled),
+    password = CASE WHEN sqlc.arg(password)::text = '' THEN password ELSE sqlc.arg(password)::text END,
+    updated_at = now()
+WHERE id = sqlc.arg(id)
 RETURNING *;
-
--- name: UpdateExtensionPassword :exec
-UPDATE extensions SET password = $2, updated_at = now() WHERE id = $1;
 
 -- name: DeleteExtension :execrows
 DELETE FROM extensions WHERE id = $1;

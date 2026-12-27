@@ -804,19 +804,30 @@ func (q *Queries) UpdateDID(ctx context.Context, arg UpdateDIDParams) (Did, erro
 
 const updateExtension = `-- name: UpdateExtension :one
 UPDATE extensions
-SET display_name = $2, is_enabled = $3, updated_at = now()
-WHERE id = $1
+SET display_name = $1,
+    is_enabled = $2,
+    password = CASE WHEN $3::text = '' THEN password ELSE $3::text END,
+    updated_at = now()
+WHERE id = $4
 RETURNING id, number, password, display_name, is_enabled, created_at, updated_at
 `
 
 type UpdateExtensionParams struct {
-	ID          uuid.UUID `json:"id"`
 	DisplayName string    `json:"displayName"`
 	IsEnabled   bool      `json:"isEnabled"`
+	Password    string    `json:"password"`
+	ID          uuid.UUID `json:"id"`
 }
 
+// The row and its password are one statement, so they are saved together or
+// not at all. An empty password keeps the stored one.
 func (q *Queries) UpdateExtension(ctx context.Context, arg UpdateExtensionParams) (Extension, error) {
-	row := q.db.QueryRow(ctx, updateExtension, arg.ID, arg.DisplayName, arg.IsEnabled)
+	row := q.db.QueryRow(ctx, updateExtension,
+		arg.DisplayName,
+		arg.IsEnabled,
+		arg.Password,
+		arg.ID,
+	)
 	var i Extension
 	err := row.Scan(
 		&i.ID,
@@ -828,20 +839,6 @@ func (q *Queries) UpdateExtension(ctx context.Context, arg UpdateExtensionParams
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updateExtensionPassword = `-- name: UpdateExtensionPassword :exec
-UPDATE extensions SET password = $2, updated_at = now() WHERE id = $1
-`
-
-type UpdateExtensionPasswordParams struct {
-	ID       uuid.UUID `json:"id"`
-	Password string    `json:"password"`
-}
-
-func (q *Queries) UpdateExtensionPassword(ctx context.Context, arg UpdateExtensionPasswordParams) error {
-	_, err := q.db.Exec(ctx, updateExtensionPassword, arg.ID, arg.Password)
-	return err
 }
 
 const updateQueue = `-- name: UpdateQueue :one

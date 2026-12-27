@@ -24,7 +24,6 @@ type Store interface {
 	ListExtensions(ctx context.Context) ([]Extension, error)
 	CreateExtension(ctx context.Context, e Extension) (Extension, error)
 	UpdateExtension(ctx context.Context, e Extension) (Extension, error)
-	SetExtensionPassword(ctx context.Context, id uuid.UUID, password string) error
 	ExtensionPassword(ctx context.Context, id uuid.UUID) (string, error)
 	AllocateExtension(ctx context.Context, e Extension, rangeLow, rangeHigh int) (Extension, error)
 	DeleteExtension(ctx context.Context, id uuid.UUID) error
@@ -177,21 +176,14 @@ func (s *Service) ExtensionPassword(ctx context.Context, id uuid.UUID) (string, 
 }
 
 // UpdateExtension changes an extension. An empty password leaves it alone, so
-// editing a phone never silently clears its credentials.
+// editing a phone never silently clears its credentials. The store writes the
+// row and the password in one statement: a refused or failed write saves
+// neither, and a delete that lands first is ErrNotFound.
 func (s *Service) UpdateExtension(ctx context.Context, e Extension) (Extension, error) {
 	if err := e.validate(false); err != nil {
 		return Extension{}, err
 	}
-	updated, err := s.store.UpdateExtension(ctx, e)
-	if err != nil {
-		return Extension{}, err
-	}
-	if e.Password != "" {
-		if err := s.store.SetExtensionPassword(ctx, e.ID, e.Password); err != nil {
-			return Extension{}, err
-		}
-	}
-	return updated, nil
+	return s.store.UpdateExtension(ctx, e)
 }
 
 // DeleteExtension removes an extension.
