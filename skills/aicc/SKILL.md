@@ -142,23 +142,29 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   `internal/seed/scenarios/`, and the annotated reference flow is
   `docs/examples/flows/knowledge_support.json`. None of these files is on the
   host or in the image: fetch the one you need, at the tag `aicc version`
-  prints. The guide is too large to read whole. Print the sections the task
-  needs with `sec`, one line below per call (more is cut off by a tool's output
-  limit), and do not open the file itself:
+  prints. Without a deployment, or when it prints no release tag, use the
+  latest release. The guide is too large to read whole. Fetch it once:
 
   ```sh
-  TAG=v0.0.0   # what aicc version prints
-  curl -fsSL -H 'Accept: application/vnd.github.raw+json' -o /tmp/flow-authoring.md \
-    "https://api.github.com/repos/rasonyang/ai-native-callcenter/contents/docs/flow-authoring.md?ref=$TAG"
-  sec() { for n; do awk -v n="$n" '/^##+ /{p=($2==n||$2==n".")} p' /tmp/flow-authoring.md; done; }
-  sec 1 2 2.1 2.2 2.3 2.5 2.7   # any flow: its parts
-  sec 5.3 8 9                   # any flow: how a call ends, flowsim, the checklist
-  sec 2.4 2.6 4.1               # it calls a business API
-  sec 2.4.1                     # ... on another backend, or with a credential
-  sec 4.2 4.3                   # ... for a knowledge base, or a slow operation
-  sec 2.8                       # it records what the caller says
-  sec 5.2 5.4                   # a line said word for word, its own silence limit
-  sec 2.7.1 4.6                 # it calls customers (a campaign)
+  R=https://api.github.com/repos/rasonyang/ai-native-callcenter
+  TAG=v0.0.0   # what aicc version prints, or the latest release:
+  # TAG=$(curl -fsS $R/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
+  curl -fsSL -H 'Accept: application/vnd.github.raw+json' -o /tmp/flow-authoring.md "$R/contents/docs/flow-authoring.md?ref=$TAG"
+  printf '%s\n' 'for n; do awk -v n="$n" "/^##+ /{p=(\$2==n||\$2==n\".\")} p" /tmp/flow-authoring.md; done' > /tmp/sec
+  ```
+
+  Then print the sections the task needs, one line below per call (more is cut
+  off by a tool's output limit), and do not open the file itself:
+
+  ```sh
+  sh /tmp/sec 1 2 2.1 2.2 2.3 2.5 2.7   # any flow: its parts
+  sh /tmp/sec 5.3 8 9          # any flow: how a call ends, flowsim, the checklist
+  sh /tmp/sec 2.4 2.6 4.1      # it calls a business API
+  sh /tmp/sec 2.4.1            # ... on another backend, or with a credential
+  sh /tmp/sec 4.2 4.3          # ... for a knowledge base, or a slow operation
+  sh /tmp/sec 2.8              # it records what the caller says
+  sh /tmp/sec 5.2 5.4          # a line said word for word, its own silence limit
+  sh /tmp/sec 2.7.1 4.6        # it calls customers (a campaign)
   ```
 
   `grep '^##' /tmp/flow-authoring.md` lists the rest. Unknown fields are load
@@ -254,13 +260,14 @@ forbids accepted), take steps 1 to 3 below in the same reply, without asking
 first. A wrong key, a busy port, a missing setting or a mistake in a flow is no
 defect: give the documented fix, offer no report.
 
-**A security problem** (someone can read or do what their scopes should not
-allow) **never goes into a public issue**, nor a draft of one: give the person
-the private form and stop there,
+**A security problem** (for example, someone can read or do what their scopes
+should not allow) **never goes into a public issue**, nor a draft of one: give
+the person the private form and stop there,
 https://github.com/rasonyang/ai-native-callcenter/security/advisories/new
 
-1. **Search** the existing issues, a few words at a time. On a match, name it
-   and draft a comment there with what this case adds, not a new issue.
+1. **Search** the existing issues, a few words at a time: the operation and the
+   error code, never anything step 2 leaves out. On a match, name it and draft
+   a comment there with what this case adds, not a new issue.
 
    ```sh
    curl -fsS "https://api.github.com/search/issues?q=repo:rasonyang/ai-native-callcenter+is:issue+create+queue" |
