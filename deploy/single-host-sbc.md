@@ -2,7 +2,9 @@
 
 This puts the whole stack and [FreeSBC](https://github.com/rasonyang/freesbc)
 on one cloud host: one NIC with a private address, behind the provider's 1:1
-NAT. It applies to a stack installed by [install.sh](one-line-installer.md).
+NAT. It applies to a stack installed by [install.sh](one-line-installer.md) and
+needs FreeSBC v0.9.9 or later, on a host where FreeSBC is not installed yet;
+where it already runs, change it as `freesbc skill` describes instead.
 Paths are relative to the install directory (`/opt/aicc`).
 
 The switch binds a loopback address, so nothing outside the host can reach it,
@@ -22,21 +24,21 @@ this host, NIC address 10.77.0.2
   application            bot SIP 6060, bot RTP 26000-29999, web 8080
 ```
 
-Verified on 2026-11-26 as written here (FreeSBC's own WSS listener), with
-v0.9.2 and FreeSBC v0.8.6 on Ubuntu 26.04.1 (x86_64, Docker Engine 29.7.2,
-Compose v5.5.0) with a carrier: an inbound call answered by the bot, an AI
-outbound call, a transfer to an agent on a browser phone (web-sip-phone 1.2.0)
-and a page reload during a call.
+Verified on 2026-12-27 as written here, with v0.9.11 and FreeSBC v0.9.9 on
+Ubuntu 24.04.5 (x86_64, Docker Engine 29.1.3, Compose 2.40.3), on two virtual
+machines: this host, and one that did the 1:1 NAT and held the phones. The
+carrier and the voice provider were simulated. With FreeSBC's own WSS listener:
+every row of [the checks table](#checking-it), with a SIP phone and a browser
+phone (web-sip-phone 1.2.1), and a reboot of the host. In the variant of step 4:
+the browser phone's registration and its call to the bot.
 
-Verified again on 2026-12-01 in the variant of step 4 (a TLS proxy on 443 in
-front of FreeSBC's `ws` listener) and with other ports, with v0.9.3 on Ubuntu
-26.10 (x86_64, Docker Engine 29.10.1, Compose v5.8.1), the public address on
-the NIC (no NAT), a carrier on an IP-to-IP UDP trunk and web-sip-phone 1.2.0.
-With FreeSBC v0.8.6: a browser phone's call to the bot, a page reload during a
-call, an inbound call from the carrier answered by the bot, an agent's call
-out through the carrier, an AI outbound call, and a transfer from the bot to
-the agent. With FreeSBC v0.9.0: the phone's registration, an inbound call
-answered by the bot and an agent's call out through the carrier.
+With a real carrier on real cloud hosts, the layout was verified on 2026-11-26
+(v0.9.2, FreeSBC v0.8.6) and, in the variant of step 4 with other ports and no
+NAT, on 2026-12-01 (v0.9.3, FreeSBC v0.8.6 and v0.9.0). Both runs used a
+hand-written `freesbc.yaml` with the settings this guide now makes with
+commands. Between them: an inbound call answered by the bot, an AI outbound
+call, an agent's call out, a transfer from the bot to an agent on a browser
+phone and a page reload during a call.
 
 The addresses below are examples: `203.0.113.7` is the public address,
 `10.77.0.2` the NIC's, `198.51.100.10:5060` the carrier and `cc.example.com`
@@ -88,46 +90,50 @@ it is set.
 
 ```sh
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh \
-  | sudo FREESBC_SWITCH=127.0.0.2:5060 FREESBC_PRIVATE_IP=127.0.0.3 FREESBC_PUBLIC_IP=203.0.113.7 sh
+  | sudo FREESBC_SWITCH=127.0.0.2:5060 FREESBC_PRIVATE_IP=127.0.0.3 FREESBC_PUBLIC_IP=203.0.113.7 \
+    FREESBC_PUBLIC_BIND=10.77.0.2 FREESBC_RTP=10000-19999 sh
 ```
 
-Put a certificate the browser trusts in `/etc/freesbc/` (owner `root:freesbc`,
-mode 0640), then edit `/etc/freesbc/freesbc.yaml`:
+It writes `/etc/freesbc/freesbc.yaml`: `FREESBC_PUBLIC_IP` is the address on
+the NAT, `FREESBC_PUBLIC_BIND` the NIC's own. `FREESBC_UDP_PORT` sets a SIP
+port other than 5060. Change the file only with the commands below, never by
+hand.
 
-```yaml
-public:
-  ip: 203.0.113.7          # on the NAT
-  bind: 10.77.0.2          # the NIC's own address
-private:
-  ip: 127.0.0.3
-rtp: 10000-19999
-tls:
-  cert: /etc/freesbc/cert.pem
-  key: /etc/freesbc/key.pem
-edge:
-  switch: ["127.0.0.2:5060"]
-  switch_carrier_port: 5080
-  listen:
-    udp: 5060
-    wss: 7443
-  carriers:
-    trunk: 198.51.100.10:5060
-```
+Put a certificate the browser trusts in `/etc/freesbc/` as `cert.pem` and
+`key.pem` (owner `root:freesbc`, a group the installer created, mode 0640),
+then add the WSS listener, the switch's carrier port and the carrier:
 
 ```sh
-sudo freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc config set edge.listen.wss=7443 \
+  tls.cert=/etc/freesbc/cert.pem tls.key=/etc/freesbc/key.pem -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc switch update --carrier-port 5080 -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc carrier add trunk --host 198.51.100.10:5060 -c /etc/freesbc/freesbc.yaml
+```
+
+The first one warns that `edge.listen` and `tls` take effect at a restart.
+Nothing runs yet, so the first start reads them. Then check the file and the
+certificate, as the user the service runs as:
+
+```sh
+sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml
+```
+
+`check --deploy` names the kernel settings to raise. Start FreeSBC only when it
+passes:
+
+```sh
 sudo systemctl enable --now freesbc
 ```
 
-`check --deploy` names the kernel settings to raise. Leave FreeSBC's `admin`
-section out, or give it a port other than 8080, which the application holds.
+The file has no `admin` section; if you add one, give it a port other than
+8080, which the application holds.
 
 ## 3. Send the trunk through FreeSBC
 
 Follow [carrier.md](carrier.md): its procedure is the same here, with these
 values. The gateway's next hop is FreeSBC's private socket, and its proxy is the
-carrier entry, byte for byte as `edge.carriers` has it, port included. In `.env`
-(the overlay itself, `compose.carrier.yml`, is added to `COMPOSE_FILE` as
+carrier entry, byte for byte the `--host` value of step 2, port included. In
+`.env` (the overlay itself, `compose.carrier.yml`, is added to `COMPOSE_FILE` as
 carrier.md step 3 says):
 
 ```ini
@@ -170,22 +176,22 @@ advertises 127.0.0.2 for media, which no browser can reach.
 Where the firewall admits only 443/tcp, the browser phone can reach FreeSBC
 through the TLS proxy that already serves the web interface, split by path:
 `/sip` goes to FreeSBC's plain `ws` listener and everything else to the
-application. This needs FreeSBC v0.9.0 or later. From that version a `ws`
-connection from a proxy on the same host is counted by the client address the
-proxy reports (`X-Forwarded-For`); before it, every phone behind the proxy
-shared one source address, and a few failed registrations from one phone
-locked all of them out until FreeSBC was restarted.
+application. FreeSBC counts a `ws` connection from a proxy on the same host by
+the client address the proxy reports (`X-Forwarded-For`), so failed
+registrations from one phone do not lock out the others behind the proxy.
 
-In `/etc/freesbc/freesbc.yaml`, replace `wss: 7443` with a `ws` port (the
-application holds 8080, so use another, for example 7080). The `tls` section
-is then not needed for the phones:
+Replace the `wss` listener with a `ws` port (the application holds 8080, so use
+another, for example 7080). The certificate settings go with it, because only
+the proxy terminates TLS now:
 
-```yaml
-edge:
-  listen:
-    udp: 5060
-    ws: 7080
+```sh
+sudo /usr/local/bin/freesbc config set edge.listen.ws=7080 -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc config unset edge.listen.wss tls -c /etc/freesbc/freesbc.yaml
+sudo systemctl restart freesbc
 ```
+
+FreeSBC reads its listeners and `tls` only when it starts, so step 2's running
+process needs the restart, and **the restart ends every call**.
 
 FreeSBC binds `ws` on `public.bind` (here 10.77.0.2), not on loopback, so the
 proxy forwards to that address. Do not open 7080 in the firewall or the
@@ -255,6 +261,6 @@ port, which is why the port stays closed to the outside.
 
 ## When one host is no longer enough
 
-Move FreeSBC to a host of its own: `private.ip` and `edge.switch` become LAN
-addresses, the gateway's next hop follows, and the installer's `--external-ip`
-goes back to this host's LAN address.
+Install FreeSBC on a host of its own, as in step 2 with LAN addresses for
+`FREESBC_PRIVATE_IP` and `FREESBC_SWITCH`; the gateway's next hop follows, and
+the stack installer's `--external-ip` goes back to this host's LAN address.
