@@ -1,6 +1,6 @@
 # Install AICC — instructions for a coding agent
 
-This document tells a coding agent (Claude Code, OpenCode, Pi) how to
+This document tells a coding agent (Claude Code, Pi, OpenCode) how to
 install the AI Native Call Center on the person's machine with its one-line
 installer, verify the result and hand over a working deployment. Work it top
 to bottom. Every choice the installer needs is a question for the person —
@@ -314,18 +314,18 @@ person's `$HOME`, not root's under `sudo`:
 | Tool | User-level skills directory | Also scans |
 |---|---|---|
 | Claude Code | `~/.claude/skills/` | |
-| OpenCode | `~/.config/opencode/skills/` | `~/.claude/skills/`, `~/.agents/skills/` |
 | Pi | `~/.pi/agent/skills/` | `~/.agents/skills/` |
+| OpenCode | `~/.config/opencode/skills/` | `~/.claude/skills/`, `~/.agents/skills/` |
 
-So `~/.agents/skills/aicc/SKILL.md` serves OpenCode and Pi at once, and
+So `~/.agents/skills/aicc/SKILL.md` serves Pi and OpenCode at once, and
 `~/.claude/skills/aicc/SKILL.md` serves Claude Code and OpenCode; use the
 tool's own directory when only one tool is in play. Each tool's project-level
-directories (`.claude/skills/`, `.opencode/skills/`, `.pi/skills/`, and
-`.agents/skills/` for OpenCode and Pi) register the skill for one checkout
+directories (`.claude/skills/`, `.pi/skills/`, `.opencode/skills/`, and
+`.agents/skills/` for Pi and OpenCode) register the skill for one checkout
 instead of every project.
 
 ```sh
-D=~/.claude/skills        # or ~/.config/opencode/skills, ~/.pi/agent/skills, ~/.agents/skills
+D=~/.claude/skills        # or ~/.pi/agent/skills, ~/.config/opencode/skills, ~/.agents/skills
 mkdir -p "$D/aicc"
 (cd /opt/aicc && sudo docker compose exec -T aicc aicc skill) > "$D/aicc/SKILL.md"
 # macOS: (cd ~/.aicc && docker compose exec -T aicc aicc skill), no sudo
