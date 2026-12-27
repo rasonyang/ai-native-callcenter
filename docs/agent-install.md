@@ -499,12 +499,17 @@ goes instead. Two rules hold before you have read it:
   values masked by a pattern (read each setting by its name), and never open
   a file that may hold a secret beyond what this guide does with it: a copy
   or backup of `.env`, another install's files, the key file you source.
-  Other commands print the same values. Do not run `docker compose config`
-  without `--images` or `--services`, `docker inspect` without a `--format`
-  that names the one field you need, or anything that prints a whole
-  environment (`env`, `printenv`), on the host or in a container. For the
-  state of the stack use `docker compose ps -a`; to check the provider key is
-  set, `[ -n "$ALIYUN_API_KEY" ] && echo set`
+  Other commands print the same values. Do not run them, not even into a
+  filter: `docker compose config` without `--images` or `--services` (read
+  `docker-compose.yml` instead, it has only defaults), `docker inspect` without
+  a `--format` that names the one field you need (never `.Config` or
+  `.Config.Env` whole), or anything that prints a whole environment, on the
+  host or in a container: `env`, `printenv`, `/etc/environment`,
+  `/proc/<pid>/environ`. Masking by name does not make their output safe
+  either: `AICC_DATABASE_URL` and every `*_DSN` hold a password their name does
+  not show. For the state of the stack use `docker compose ps -a`, for one
+  setting `grep '^AICC_PROVIDER=' .env`; to check the provider key is set,
+  `[ -n "$ALIYUN_API_KEY" ] && echo set`
   ([section 3](#3-the-provider-key--never-through-the-conversation)).
 - **Never fetch the stack's images from anywhere but the registry the
   release names** — no other mirror, proxy or retagged copy — except the
