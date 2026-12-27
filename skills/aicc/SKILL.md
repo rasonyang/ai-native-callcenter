@@ -175,13 +175,26 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   by an in-process mock backend — no database, switch or model; `-v` prints
   every step. `aicc flowsim -tier 2` puts models in the loop and spends money
   — see "Needs a person" below.
-- Publish with `aicc flowadd -file flow.json -did <number>`: it loads,
-  publishes and points a number at the flow (a number it creates is inbound
-  only; rerunning with the same slug updates and republishes). Through the
-  API: `POST /api/v1/flows` (`{slug, name, spec}`) stores a draft,
-  `PUT /api/v1/flows/{flowId}` replaces it, `POST
-  /api/v1/flows/{flowId}/publish` puts it live. Calls already running keep the
-  revision they started on.
+- **The tested file is the result; publish it only when the person asked for
+  that.** "Create", "add", "change" and "test", also of a bot on a live number,
+  ask for no publish and no draft: `flowsim` reads the file.
+- **Every reply that reports a test ends with what a publish would do**, also
+  when the person only handed you a file: say that the flow is not live and
+  offer to publish it. If its `id` is a flow on the deployment, name that flow,
+  which a publish replaces, and every number that answers with it (`flowId` in
+  `GET /api/v1/dids`). Publish on a yes to that.
+- A request to publish covers what it names: if it would also replace a live
+  flow or move a number off the flow that answers it now, say so and ask first.
+  A cancelled question or a run without a person is a no.
+- Store a draft only when the person says to keep the flow on the deployment
+  without going live: `POST /api/v1/flows` (`{slug, name, spec}`), or `PUT
+  /api/v1/flows/{flowId}` for one that exists. If that flow has
+  `hasUnpublishedChanges`, its draft is somebody's unfinished work: say what it
+  holds and ask before any `PUT`, also when yours would keep that edit.
+- `aicc flowadd -file flow.json` always publishes, and an `id` already in use
+  replaces that flow; `-did <number>` points a number at it (one it creates is
+  inbound only). Through the API, `POST /api/v1/flows/{flowId}/publish` puts the
+  draft live. Calls already running keep the revision they started on.
 - A number's `language` sets the call's language (greeting and prompt); the
   flow's `global.voice` sets the bot's voice. A call's language never selects
   a provider.
@@ -251,6 +264,7 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   whether it may call out, and which number is the default caller id. Set
   what the request names and ask about the rest; do not copy one number's
   settings to another or move the default on your own.
+- A publish needs a yes: see "Author, verify and publish a flow".
 
 ## When AICC itself is at fault
 
