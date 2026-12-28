@@ -8,7 +8,7 @@ import { renderApp } from '@/test/app'
 import {
   asciiRun, chineseRun, digits, longUrl, maxLengthOf, mixedNote, nestedJson, words,
 } from '@/test/hostile'
-import { expectLayout, layoutTest, restoreLanguage, settle } from '@/test/layout'
+import { expectLayout, LANGUAGES, layoutTest, restoreLanguage, settle } from '@/test/layout'
 
 /**
  * The bot editor's History, Tools and Persona tabs, fed values that cannot
@@ -324,6 +324,87 @@ describe('bot editor, a flow name at the contract limit', () => {
 // Chrome reports a touchpad pinch as a wheel event with ctrlKey, which is also
 // what Ctrl + wheel sends: modifiers bit 2 of Input.dispatchMouseEvent.
 const CTRL = 2
+
+const bundledFlows = Object.values(import.meta.glob<FlowSpec>('../../../internal/seed/flows/*.json', {
+  eager: true, import: 'default',
+}))
+
+const overlaps = (a: DOMRect, b: DOMRect) =>
+  a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+const contains = (rect: DOMRect, { x, y }: DOMPoint) =>
+  x > rect.left && x < rect.right && y > rect.top && y < rect.bottom
+const formatRect = (r: DOMRect) => [r.x, r.y, r.width, r.height].map(Math.round).join(', ')
+
+function labelLayout(graph: HTMLElement) {
+  const cards = [...graph.querySelectorAll('[data-flow-phase]')].map((node) => node.getBoundingClientRect())
+  const labels = [...graph.querySelectorAll<HTMLButtonElement>('[data-flow-label]')]
+  const rectangles = labels.map((node) => node.getBoundingClientRect())
+  const routes = [...graph.querySelectorAll<SVGPathElement>('[data-flow-route]')]
+  const paths = new Map(routes.map((route) => {
+    const length = route.getTotalLength()
+    const matrix = route.getScreenCTM()!
+    const points = Array.from({ length: Math.ceil(length) + 1 }, (_, step) => route
+      .getPointAtLength(Math.min(step, length)).matrixTransform(matrix))
+    return [route.dataset.flowRoute, points]
+  }))
+  expect(labels.length).toBeGreaterThan(0)
+  expect(labels).toHaveLength(routes.length)
+
+  return labels.map((label, index) => {
+    const rect = rectangles[index]
+    const key = label.dataset.flowLabel
+    const name = label.textContent
+    const conflict = rectangles.findIndex((other, j) => j > index && overlaps(rect, other))
+    const card = cards.find((card) => overlaps(rect, card))
+    if (card) throw new Error(`${name} (${formatRect(rect)}) overlaps a phase (${formatRect(card)})`)
+    if (conflict >= 0) {
+      throw new Error(`${name} (${formatRect(rect)}) overlaps ${labels[conflict].textContent} (${formatRect(rectangles[conflict])})`)
+    }
+    for (const [route, points] of paths) {
+      if (route !== key) expect(points.some((point) => contains(rect, point)), `${name} overlaps route ${route}`).toBe(false)
+    }
+    const leader = graph.querySelector<SVGLineElement>(`[data-label-leader="${key}"] line`)
+    if (!leader) expect(paths.get(key)?.some((point) => contains(rect, point)), `${name} is detached`).toBe(true)
+    return {
+      name,
+      position: [label.style.left, label.style.top],
+      leader: leader && ['x1', 'y1', 'x2', 'y2'].map((attr) => leader.getAttribute(attr)),
+      leaderLength: leader?.getTotalLength() ?? 0,
+    }
+  })
+}
+
+describe('condition labels in the bundled flows', () => {
+  for (const spec of bundledFlows) {
+    it.each(LANGUAGES)(`${spec.id} keeps labels clear and stable while zooming (%s)`, async (lang) => {
+      await page.viewport(1280, 800)
+      await i18n.changeLanguage(lang)
+      const { user } = renderEditor({ spec })
+      const graph = await screen.findByRole('region', { name: i18n.t('bots.graph.label') })
+      const zoomIn = screen.getByRole('button', { name: i18n.t('bots.graph.zoomIn') })
+      const zoomOut = screen.getByRole('button', { name: i18n.t('bots.graph.zoomOut') })
+      await settle()
+      const before = labelLayout(graph)
+      if (spec.id === 'novanet_support' || spec.id === 'campaign_lead_followup') {
+        const name = spec.id === 'novanet_support' ? /hangup · ok = 1/ : i18n.t('bots.closingTarget')
+        const target = before.find((label) => typeof name === 'string' ? label.name === name : name.test(label.name ?? ''))
+        expect(target?.leaderLength, `${name} should stay near its route`).toBeLessThan(120)
+      }
+      const phase = graph.querySelector('[data-flow-phase]')!
+      const width = phase.getBoundingClientRect().width
+      for (const [button, steps] of [[zoomOut, 2], [zoomIn, 7]] as const) {
+        for (let step = 0; step < steps; step++) {
+          // eslint-disable-next-line no-await-in-loop -- Each click changes the scale for the next.
+          await user.click(button)
+          // eslint-disable-next-line no-await-in-loop -- Check the positions at every settled scale.
+          await settle()
+          expect(labelLayout(graph)).toEqual(before)
+        }
+      }
+      expect(phase.getBoundingClientRect().width).toBeGreaterThan(width)
+    })
+  }
+})
 
 it('zooms around the pointer with Ctrl + wheel in the preview and with the plain wheel in the full window', async () => {
   await page.viewport(1024, 768)

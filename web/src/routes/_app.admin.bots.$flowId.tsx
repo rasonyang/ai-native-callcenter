@@ -760,6 +760,7 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
+  const phaseTargets = new Set(edges.filter(({ from }) => from !== null && at[from]).map(({ to }) => to))
   const connections = edges.flatMap((edge): Connection[] => {
     const to = at[edge.to]
     if (!to) return []
@@ -770,7 +771,8 @@ function layout(spec: FlowSpec, edges: Edge[]) {
       // starting at its own label. Labels into one phase are wider than the
       // 40px their arrows are apart, so each takes its own line above the one
       // before, as sibling node-edge labels do.
-      const x = tx + edge.index * 40
+      // Leave the center clear when a phase arrow also enters this target.
+      const x = tx + (edge.index === 0 && phaseTargets.has(edge.to) ? 16 : edge.index * 40)
       const y = ty - GLOBAL_DROP - globalLift(edge.index)
       return [{ edge, x, y: y - LABEL_H / 2,
         points: sampleFlowRoute({ x, y }, { x, y: ty }), path: `M ${x} ${y} L ${x} ${ty}` }]
@@ -869,6 +871,7 @@ function PhaseGraph({
     selectedTransition
       ? isSelectedEdge(edge)
       : selected !== null && (edge.to === selected || edge.from === selected)
+  const routeOpacity = (edge: Edge) => hasSelection && !isHighlighted(edge) ? 0.23 : undefined
   const normalArrows: ReactNode[] = []
   const highlightedArrows: ReactNode[] = []
   const halos: ReactNode[] = []
@@ -898,7 +901,7 @@ function PhaseGraph({
         d={path}
         stroke={incoming ? 'var(--muted-foreground)' : undefined}
         strokeWidth={incoming ? 1.6 : highlighted ? 2 : 1.2}
-        opacity={hasSelection && !highlighted ? 0.23 : undefined}
+        opacity={routeOpacity(edge)}
         strokeLinejoin="round"
         strokeDasharray={edge.from === null ? '3 3' : undefined}
         data-flow-route={i}
@@ -1165,8 +1168,10 @@ function PhaseGraph({
         dragged.current = false
       }}
     >
-      <div style={{ zoom: scale }}>
-        <div className="relative" style={{ width: board.width, height: board.height }}>
+      {/* Scale the painted board without reflowing its text. The wrapper
+          reserves the scaled size for scrolling and clips the unscaled box. */}
+      <div className="overflow-clip" style={{ width: board.width * scale, height: board.height * scale }}>
+        <div className="relative origin-top-left" style={{ width: board.width, height: board.height, transform: `scale(${scale})` }}>
           <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={board.width} height={board.height} fill="none" stroke="var(--muted-foreground)">
             <defs>
               <marker
@@ -1183,7 +1188,7 @@ function PhaseGraph({
             </defs>
             {normalArrows}
             {board.labels.map(({ leader }, i) => leader && (
-              <g key={i} data-label-leader={i} stroke="var(--muted-foreground)" strokeDasharray="2 3">
+              <g key={i} data-label-leader={i} opacity={routeOpacity(board.connections[i]!.edge)} stroke="var(--muted-foreground)" strokeDasharray="2 3">
                 <line x1={leader[0].x} y1={leader[0].y} x2={leader[1].x} y2={leader[1].y} />
                 <circle cx={leader[0].x} cy={leader[0].y} r={2} fill="var(--muted-foreground)" stroke="none" />
               </g>

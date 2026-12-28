@@ -92,7 +92,9 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
     // attached to an exposed point and reserve its path for later labels.
     const visible = anchors.filter((anchor) => {
       const rect = rectAt(anchor, { width: 2, height: 2 }, CLEARANCE)
-      return inside(rect) && clear(rect)
+      // A route can run close to the canvas edge. Only the label needs
+      // clearance from that edge, since its leader starts on the route.
+      return inside(rectAt(anchor, { width: 2, height: 2 })) && clear(rect)
     })
     for (const gap of [8, 18, 32, 50, 74, 100]) {
       for (const anchor of visible) {
@@ -153,7 +155,7 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
       if (leader) break
     }
     const anchor = visible[0] ?? anchors[0]
-    leader ??= clearOfCards ?? (anchor && [anchor, { x, y: firstY }])
+    leader ??= clearOfCards ?? (anchor && [anchor, { x, y: preferredY }])
     const y = leader?.[1].y ?? firstY
     gutterY = y + size.height / 2 + 8
     width = Math.max(width, x + size.width + 20)
