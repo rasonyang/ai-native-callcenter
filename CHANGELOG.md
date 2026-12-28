@@ -5,6 +5,337 @@ under one tag, `rasonyang/ai-native-callcenter` and `rasonyang/freeswitch-aicc`;
 run them together. From v0.2.0 on, the GitHub release of the same tag also
 carries the one-line installer's files.
 
+## v0.10.0 - 2026-12-28
+
+### Upgrade notes
+
+- An integration that acts on call records or on their webhook deliveries: a call
+  the bot hands to a queue now reads `NO_ANSWER` with no `missedReason` until it
+  is over, where it read `ANSWERED`. Count missed calls by `missedReason`, never
+  by `NO_ANSWER`. A subscription is now also sent the later revisions of a call
+  when they do not match its filter; keep the highest `revision` of each
+  `callId` (#1042).
+- A call an agent places counts from the called party's answer, no longer from
+  the carrier's early media. Calls that only reached a ringing tone or an
+  announcement leave the answered calls and their talk time, so these figures can
+  drop after the upgrade; records already written stay as they are (#1055). The
+  recording starts at the answer too, and an unanswered call has none (#1041).
+- An integration that waits for `AFTER_CALL_WORK` after every call an agent
+  places: a call nobody answered no longer opens it (#1055, #1059).
+- An integration that reads error codes when it changes queues, their agents,
+  numbers, extensions, users or agents: a reference to something that does not
+  exist answers `422 VALIDATION_FAILED`, and changing something that does not
+  exist `404 NOT_FOUND`, where both could be `503 STORAGE_DOWN`. A `503` now means
+  that the database did not answer (#1084, #1087, #1088, #1114).
+- The `hours` of a queue are deprecated and are removed in v0.10.1 (#1104).
+- The switch image starts only when it can log in with every `pgsql://` DSN it is
+  given. A wrong DSN that went unnoticed until now stops the switch after the
+  upgrade; its log names the variable. A switch container of your own needs a
+  restart policy, as the compose stack has (#1081).
+- Settings: none added, none removed, and no default changed.
+- Two migrations, 00061 and 00062, run at startup. The first replaces a column of
+  the agents' states and carries its value over; the second adds a column to the
+  transcripts. No call record is rewritten. Hosts that share one database are
+  upgraded together (`deploy/README.md`, "Upgrading").
+- Upgrade both images together, as always. The switch image changed; FreeSWITCH
+  stays at v1.11.5. A native switch needs `scripts/aicc_outbound.lua` and
+  `scripts/aicc_queue.lua` copied in (#1041).
+
+### Added
+
+- Several hosts, each with its own application and switch, can share one
+  PostgreSQL database. `deploy/README.md` has the setup, how to move a single
+  host to it, what the front proxy must do, and how to take a host out of
+  service (#464).
+- A coding agent that finds a defect in AICC while installing or using it drafts
+  a report, shows it to the person and submits it only when they agree; a
+  security problem goes to private vulnerability reporting. The skill `aicc
+  skill` prints now also says how to look up one operation of the API contract
+  and which sections of the flow guide a task needs, and
+  `npx skills add rasonyang/ai-native-callcenter` installs it without a
+  deployment (#1132).
+
+### Changed
+
+- A call the bot has handed to a queue no longer reads `ANSWERED` before anyone
+  takes it. Until the call is over its CDR says `status` `NO_ANSWER` with no
+  `missedReason`, and the final row says how it ended, `ANSWERED` when a person
+  took it. The first webhook delivery of a transferred call changes with
+  it: an integration that acts on that delivery must not read `NO_ANSWER` alone
+  as a missed call; a missed call has a `missedReason`. The final row now stands
+  also when the caller hangs up just as the bot hands the call on; before, the
+  bot's row could be kept in its place, without the queue wait, the agent or the
+  talk time (#1042).
+- A webhook subscription that has been sent one revision of a call is sent that
+  call's later revisions whatever its filter says of them. A subscription on
+  `status: ["NO_ANSWER"]` is now told when such a call was answered after all,
+  and so can receive CDRs that do not match its filter (#1042).
+- The queue figures of the reports (`GET /reports/queues`, and `queueCalls`,
+  `answeredWithinSla` and `avgWaitSec` of `GET /reports/overview`) leave out a
+  call the bot handed to a queue until that call is over. A call still waiting
+  or talking no longer counts as one the queue did not answer in time (#1042).
+- A call an agent placed that nobody answered no longer opens after-call work: no
+  answer, busy, a rejection, a failed trunk, or an agent who gives up while it
+  rings. The agent is back in the state they were in before the call and can dial
+  again at once, and `GET /reports/me` no longer counts a record for it. The
+  after-call card closes with such a call, and with a call between colleagues,
+  instead of staying open with nothing to file. A call that was answered opens
+  after-call work as before. **Behaviour change:** an integration that waits for
+  `AFTER_CALL_WORK` after every dial no longer sees it for these calls; the CDR
+  says how they ended (#1059).
+- `deploy/single-host-sbc.md` sets up FreeSBC with the variables of its
+  installer and its own commands (`config set`, `switch update`,
+  `carrier add`) instead of a hand edit of `/etc/freesbc/freesbc.yaml`, in
+  step 2 and in the variant where only 443 is open. The guide now needs
+  FreeSBC v0.9.9 or later, says that the variant needs a restart of FreeSBC,
+  which ends every call, and runs `check --deploy` as the service's user, so a
+  certificate or key the service cannot read is found before the start (#1094).
+- The `hours` of a queue are deprecated, in what `/queues` answers and accepts.
+  They never had an effect: nothing opens or closes a queue by the clock. They
+  are still stored and returned as before, and **will be removed in v0.10.1**:
+  an integration that sends or reads `hours` should stop. To close a queue, set
+  `isEnabled` to false (#1104).
+- The skill `aicc skill` prints and `docs/agent-install.md` name the commands
+  that print the provider key and the passwords besides `.env`: `docker compose
+  config`, `docker inspect` and a whole environment. They say what to use
+  instead, and that masking by name does not make the output safe (#1134;
+  thanks @AbhijitK20).
+- The skill `aicc skill` prints tells a coding agent to publish a flow only when
+  the person asked for it, or agrees after hearing which flow, which numbers and
+  which unpublished draft it changes. Otherwise the agent stops at the tested
+  flow, says that it is not live and asks whether to publish it. The skill also
+  says that `aicc flowadd` always publishes, and replaces the flow whose `id`
+  the file carries, its draft included (#1135).
+- `deploy/single-host-sbc.md`, "When one host is no longer enough": moving
+  FreeSBC to a host of its own now closes the old host first. 5060/udp, 7443/tcp
+  and FreeSBC's media range leave its rules before the installer gives the
+  switch its LAN address; left open, they led from the public network to the
+  switch. The section also names what the stack's host accepts from the new
+  FreeSBC, and moves `SIP_WSS_URL`, the SIP phones and the carrier to the new
+  host (#1142).
+
+### Fixed
+
+- **A caller's transcript line could land after the bot's reaction to it**
+  (#587). A caller line is stamped when its transcription arrives, and the
+  completed transcription trails the speech — and can trail the bot's reaction
+  — so a transcript could read as if the bot had answered before anyone spoke.
+  A caller line now carries `speechStartMs` beside `offsetMs` when the provider
+  reports the speech start (the realtime clients, doubao and gemini), and a line
+  transcribed after a reaction that already reached the ledger is marked
+  `content.isTranscribedLate` — on the stored row and the `CALL_TRANSCRIPT`
+  stream payload — so a reviewer
+  reads the later line as the reaction it was. `seq` stays in receipt order;
+  `offsetMs` remains the arrival offset. `make e2e-transcriptlag` plays the
+  production shape on the mock provider (a transcription completed 500 ms
+  after the tool call it caused) and runs in CI. (PR #682; thanks @sanketpatel32)
+- Bot flow previews place condition labels clear of cards, nearby labels and
+  unrelated connectors, with stable positions while zooming. (#746; thanks @C20C01)
+- After a crash, a caller no longer stays on a bot that died with the old process
+  because one command to the switch failed. A bot call whose hangup was lost is
+  tried again, on a timer and on reconnect, also when its bridge was older than
+  the bot session grace. A call whose legs the first pass after the start listed
+  and could not read, for example because the link dropped after the listing, is
+  settled by the first later pass that can read them, without waiting for a
+  reconnect while the link is up, and until then no campaign attempt is written
+  off as `UNKNOWN`. Each call that recovery ends gets one CDR.
+  A call that ends while the switch is being read, or whose hangup was lost, no
+  longer keeps an outbound line of its DID in use (#1036).
+- On a call that is not a campaign call, a bot whose flow asks for `record_lead`
+  (such as the seeded `campaign_lead_followup`) is told that the call records no
+  lead and nothing was stored, not to promise a call back or say the wish was
+  noted, and to correct it if it already did. It used to be told only that the
+  tool was not available in the current phase, and went on to say that a
+  colleague would be in touch. A flow that offers `take_message`,
+  `transfer_to_agent` or an HTTP tool of its own on the call keeps the earlier
+  refusal, and campaign calls are unchanged (#1040).
+- The recording of a call an agent dials on the phone's own keypad reaches the
+  call. The switch script that places the call now gives it one id, which the
+  recording's file, both legs and the CDR share, so the CDR lists the recording,
+  and a call nobody answers is one CDR instead of two. The same holds for a
+  phone that dials a queue's extension, and a bot that call overflows to no
+  longer writes it up as a customer's. The agent list (`GET /agents`) names
+  that id as the agent's `currentCallId` during such a call, not one that no
+  longer exists. Transferring the customer of a call an agent placed, on the
+  keypad or by click-to-dial, to a queue that records no longer overwrites the
+  conversation before the transfer: the call has one recording with both parts,
+  and the agent stays on the same side of it. **Behaviour change:** the
+  recording of a call an agent places starts when the customer answers. Ringing
+  and early media, a carrier's spoken announcement included, are no longer in
+  it, and a call the customer does not answer has no recording. The live
+  transcript of such a call starts at the same instant, so early media is no
+  longer transcribed live either. Update `aicc_outbound.lua`
+  and `aicc_queue.lua` on a switch that does not run the project's image.
+  Recordings already booked under an id that has no CDR stay as they are
+  (#1041).
+- A call that hangs up just as the application reads the switch's channels, on a
+  reconnect or a later reading, keeps the hangup cause the switch gave, in its
+  CDR and in a campaign attempt's outcome. It could read `CHANNEL_VANISHED`. A
+  leg the switch no longer has is now given two seconds for its hangup to
+  arrive; one whose hangup is lost is still closed as `CHANNEL_VANISHED` after
+  that (#1048).
+- With several instances on one database, an agent with a leg on each of two
+  instances can no longer sign out while one of the calls goes on, for example
+  after a colleague's call through another switch found their phone busy. The
+  sign-out is refused until the last leg on the last instance has ended. An
+  instance that died during a call keeps refusing the agent's sign-out until it
+  is back or a supervisor signs the agent out; a later call on another instance
+  no longer releases them. Migration 00061 replaces
+  `agent_states.on_call_instance_id` with `on_call_instance_ids` (#1049).
+- A call an agent places is answered when the called party answers, not when the
+  carrier starts to send early media (its ringing tone, or an announcement such
+  as "the number is not in service"). Until then the agent's screen says it is
+  dialling, and no `PARTY_ESTABLISHED` is sent. In the CDR and the `CALL_CDR`
+  webhook, `answeredAt`, `billSec` and `talkSec` count from the answer, and a
+  call nobody answered is `NO_ANSWER` or `BUSY` and has none of them; it read
+  `ANSWERED`, with the early media as talk time. `ringSec` no longer stops at the
+  early media. The agent still hears the carrier. An answer missed while the
+  connection to the switch was down is found when it is back; one dropped while
+  it stayed up, when the agent's page is loaded; either, when the call ends.
+  **Behaviour change:** a call dialled on the phone itself that nobody
+  answers no longer opens after-call work when the carrier sent early media, as
+  it already did not without. CDRs already written stay as they are (#1055).
+- A call the bot handed to a person reads "Transferred, no result yet" on the
+  CDR list and on the call's page until its final row is written, and its hangup
+  cause reads "—". It read "No answer" with the bot leg's cause, also while an
+  agent was talking to the caller. The status filter and the CSV export keep the
+  contract's `NO_ANSWER` (#1058).
+- `CALL_CDR` is sent once the finished call's CDR has been written, so a client
+  that reads `GET /cdrs/{callId}` on the event gets the final row. An open CDR
+  list or call page no longer keeps the row of a hand-over, or misses the call,
+  until it is reloaded. The event comes that much later, and the live transcript
+  says "Call ended" with it. It is still sent once per call, also when the write
+  fails (#1063).
+- Gemini: a line, a tool result or a cue sent just as the bot's turn ends is
+  answered in a turn of its own. Its audio could be passed on as the end of the
+  turn before, so the call never saw the line as spoken (#1064).
+- A campaign customer who asks for a colleague to call them back about the offer
+  now gets the callback the bot promised. The text model that reads the finished
+  call took the request for a deferral and judged it `REFUSED`, which removed the
+  `HIGH` lead and its callback; it is now `CONFIRMED`, also when the customer is
+  busy. "I'm driving, call me later", which asks for nobody, stays `REFUSED`. On a
+  flow where `HIGH` means "agreed to sign up", a customer who only asks for a call
+  back keeps `HIGH` (#1065).
+- On a call placed from the agent's page, the call clock starts at `00:00` when
+  the called party answers, on the softphone bar and on the call card. It
+  counted from the moment the agent's own phone had answered by itself, so it
+  was ahead by the time the called phone rang. The same holds for a call to a
+  colleague's extension placed from the page. The two clocks now change at the
+  same instant; they could be up to a second apart. The CDR was right already
+  (#1068).
+- A call answered while the link to the switch was down is shown and recorded as
+  the conversation it is once the link is back: the agent's page leaves
+  "Dialling", and the CDR is `ANSWERED` with the switch's times instead of
+  `NO_ANSWER`. The same holds when the link stays up and only the event that
+  connects the two legs is lost, or every event of the other leg up to it; the
+  call is then found when the agent's page next reads its calls. A queue call's
+  `queueWaitSec` no longer takes in the conversation (#1070).
+- The answer button works on every call offered to an agent. After a call
+  answered on the softphone bar, the bar's button stayed disabled for every
+  later call until the page was reloaded, and so did Accept on the call card
+  when the next call took the place of the first at once. Both are now disabled
+  only from the press until that call is answered or gone, or the request has
+  failed, and the same call offered again after it rang out can be answered
+  again (#1080).
+- A switch that is started while its PostgreSQL is away is complete once the
+  database is there. It used to stay without its queues, and with
+  `FS_SOFIA_INTERNAL_DSN` set without the `internal` profile, until somebody
+  restarted it, while its health check and `/readyz` said it was fine. The switch
+  image now logs in with every `pgsql://` DSN it is given (`AICC_LUA_DSN`,
+  `AICC_CC_DSN`, `FS_CORE_DB_DSN`, `FS_CALLCENTER_DSN`, `FS_SOFIA_INTERNAL_DSN`)
+  before it starts FreeSWITCH. If one fails, the container exits with an error
+  that names the variable, and its restart policy tries again. **Behaviour
+  change:** a switch with a wrong DSN, which used to start with a part missing,
+  no longer starts, and a switch without its database does not serve its
+  `external` profile either. A container run without a restart policy stays
+  stopped. A database lost while the switch runs does not stop it (#1081).
+- Staffing a queue with an agent that does not exist, or with none, answers
+  `422 VALIDATION_FAILED` with `field` `agentId` and `rule` `AGENT_NOT_FOUND`
+  instead of `503 STORAGE_DOWN`, and is no longer logged as an error. Creating
+  or changing a number with an unknown `flowId` (`FLOW_NOT_FOUND`) or
+  `fallbackQueueId` (`QUEUE_NOT_FOUND`) is answered the same way. Staffing a
+  queue while the database does not answer is `503 STORAGE_DOWN`; it was
+  `404 NOT_FOUND` (#1084).
+- Taking an agent off a queue while the database does not answer is
+  `503 STORAGE_DOWN` and is logged; it was `404 NOT_FOUND`, which reads as
+  "already gone" while the agent is still staffed. Staffing a queue answers the
+  same when the agent's name on the switch cannot be read. (#1087; thanks
+  @Rfxan)
+- Changing a number, a queue or an extension that does not exist, for example
+  one another administrator has just deleted, answers `404 NOT_FOUND` instead of
+  `503 STORAGE_DOWN`, and so does staffing a queue that is deleted meanwhile.
+  Creating or changing an agent with an unknown `defaultExtensionId`
+  (`EXTENSION_NOT_FOUND`), or creating one with an unknown `userId`
+  (`USER_NOT_FOUND`), answers `422 VALIDATION_FAILED` with the `field` and the
+  `rule`. None of these is logged as an error any more (#1088).
+- `GET /calls/mine` lists an agent's calls in the order they reached the agent,
+  the earliest first. The order was random, so while an agent had two calls, the
+  call behind Answer, Hold and Hang up on the softphone bar and the call card
+  could change from one refresh to the next. (#1091; thanks @Rfxan)
+- A change of a call's `userData` while an event stream was rendering one of the
+  call's events could stop the whole process
+  (`fatal error: concurrent map iteration and map write`), and an event read
+  again on a resume could show data from after it. An event now keeps the
+  `userData` the call had when it was published. (#1092; thanks @Rfxan)
+- Right after a call, the after-call card no longer offers the previous
+  customer's note and disposition to file on it. The sheet stays blank until
+  the record of its own call has arrived, and until then Done sends only what
+  the agent entered. Filing a call clears what was typed about that call only:
+  a slow answer to Done no longer empties the note being typed on the next call
+  (#1093).
+- With Gemini, a line, a key press or a tool result that reaches the model just
+  as a turn ends is watched like any other. If the model never answers it, it is
+  given up on after the usual wait and the flow goes on. The end of the turn used
+  to switch that watch off, most easily at the end of the opening line of a flow
+  with tools, and the call stayed silent (#1097).
+- With Gemini, the answer to a tool result, a line or a key press sent just before
+  the end of a turn is read has a turn of its own. It could be passed on as the
+  last audio of the turn before, with no start of its own, a line then not marked
+  as the line, and an empty turn reported after it (#1098).
+- The end of one bot call can no longer end the whole process. When a caller
+  spoke over the bot and the call ended at the very moment the bot was about to
+  give way to them, the process could stop with `send on closed channel`, and
+  every other bot call with it. Only a deployment on a provider whose client
+  controls interruption (`openai`) was exposed (#1100).
+- Two administrators who suspend or demote each other at the same moment no
+  longer both succeed: one of the requests is refused with `409 LAST_ADMIN`, so
+  at least one active administrator always stays. The same holds when an
+  account is saved while another request makes it the last administrator
+  (#1101).
+- `POST /auth/login` says whether the agent's phone is registered, as
+  `GET /auth/me` does. It always answered `isDeviceRegistered` `false` and
+  `deviceAccount` `null`. A phone that cannot be looked up does not refuse the
+  login: the answer is then `false` and `null`, and the log has a warning
+  (#1103).
+- `PUT /users/{userId}` no longer answers `503 STORAGE_DOWN` for an edit that
+  was saved because the account could not be read back. The edit is now not
+  saved either, so an agent can no longer be left suspended but still signed in.
+  (#1113; thanks @Rfxan)
+- An agent whose name on the switch cannot be read for a moment, because the
+  database does not answer, is no longer taken off their queues there when the
+  switch connection comes back. Taking an agent off a queue answers
+  `503 STORAGE_DOWN` in that case and changes nothing; it was 204, with the agent
+  still on the queue at the switch. (#1114; thanks @Rfxan)
+- An extension update that sets a new password is now saved in one statement, so
+  a failed password write no longer leaves the new name and enabled state saved
+  under the old password. (#1125; thanks @jay23606)
+
+### Docs and CI
+
+- The release notes no longer call a new required property of a webhook's body a
+  breaking change: they compare the webhooks apart from the rest, by the levels
+  the breaking-change gate uses (#1044).
+- The WebSocket fakes of the provider tests wait for their own goroutine before
+  a test ends, so a late write can no longer fail `go (rest)` with a data race
+  that belongs to the test (#1057).
+- The closing-line cut tests wait for the log line they check, so a line written
+  a moment after the cut is counted can no longer fail `go (rest)` (#1071).
+- The AI call tests that have the model call a tool wait longer for the answer,
+  so a busy machine is less likely to fail them when the code is right (#1075).
+- Documents and comments that no longer matched the code are deleted, and the
+  API contract describes access by scope and agent identity instead of by role
+  (#1099).
+
 ## v0.9.11 - 2026-12-24
 
 ### Upgrade notes
