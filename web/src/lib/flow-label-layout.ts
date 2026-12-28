@@ -28,16 +28,17 @@ function overlaps(a: Rect, b: Rect) {
 }
 
 function touches(rect: Rect, [start, end]: Segment) {
+  // For horizontal and vertical runs the bounding box is the segment itself.
+  if (Math.max(start.x, end.x) < rect.x || Math.min(start.x, end.x) > rect.x + rect.width ||
+      Math.max(start.y, end.y) < rect.y || Math.min(start.y, end.y) > rect.y + rect.height) return false
+  if (start.x === end.x || start.y === end.y) return true
+
   let enter = 0
   let leave = 1
   for (const [origin, delta, low, high] of [
     [start.x, end.x - start.x, rect.x, rect.x + rect.width],
     [start.y, end.y - start.y, rect.y, rect.y + rect.height],
   ] as const) {
-    if (delta === 0) {
-      if (origin < low || origin > high) return false
-      continue
-    }
     const first = (low - origin) / delta
     const last = (high - origin) / delta
     enter = Math.max(enter, Math.min(first, last))
@@ -63,10 +64,28 @@ function rectAt(center: Point, size: Size, gap = 0): Rect {
     width: size.width + 2 * gap, height: size.height + 2 * gap }
 }
 
+// Keep every sample as a label anchor, but test each straight run only once.
+function collisionSegments(points: Point[]) {
+  const segments: Segment[] = []
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!
+    const b = points[i]!
+    const last = segments.at(-1)
+    // A reversal is collinear too, but merging it would erase the turn.
+    if (last && cross(last[0], a, b) === 0 &&
+        (a.x - last[0].x) * (b.x - a.x) + (a.y - last[0].y) * (b.y - a.y) >= 0) {
+      last[1] = b
+    } else {
+      segments.push([a, b])
+    }
+  }
+  return segments
+}
+
 export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], canvas: Size) {
   const occupied = [...cards]
   const leaders: Segment[] = []
-  const strokes = routes.map(({ points }) => points.slice(1).map((point, i): Segment => [points[i]!, point]))
+  const strokes = routes.map(({ points }) => collisionSegments(points))
   let width = canvas.width
   let height = canvas.height
   let gutterY = 12
