@@ -38,29 +38,6 @@ excludes `sounds/aicc/*.*` and copies the directories.
   whisper-large-v3-turbo, and matched the text exactly (ignoring punctuation
   width).
 
-Generation is sampled, so another machine or mlx-audio version may produce a
-different take from the same seed. The committed WAV files are the source of
-truth; regenerating is not required.
-
-## Regenerate
-
-Run in this directory, with sox installed:
-
-```sh
-OUT=$(mktemp -d)
-uv run --python 3.12 --with mlx-audio==0.6.1 --with soundfile \
-  python generate.py "$OUT" 3
-for l in zh en; do
-  sox "$OUT/$l-raw.wav" -b 16 -e signed-integer "$OUT/$l-mid.wav" \
-    silence 1 0.05 0.5% reverse silence 1 0.05 0.5% reverse rate -v 8000 channels 1
-  sox "$OUT/$l-mid.wav" "$l/bot-unavailable.wav" norm -3 pad 0.1 0.1
-done
-```
-
-The first `sox` step trims leading and trailing silence and resamples from
-24 kHz at very high quality; the second normalises to -3 dBFS and adds 100 ms
-at each end.
-
 ## Licence
 
 The recordings are distributed under this repository's Apache-2.0 licence.

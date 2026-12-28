@@ -9,12 +9,6 @@
 # the process. That build is indistinguishable from a good one at load time —
 # module_exists says true, uuid_audio_stream registers, an attach returns +OK.
 #
-# It goes wrong later and quietly. speex_resampler_init fails or is absent, the
-# glue leaves its resampler null, and the send path forwards frames at the
-# channel's own rate instead of the rate that was asked for. So a stream
-# requested at 24000 arrives as 8000 labelled 24000: the recogniser hears
-# chipmunk speech and returns confident, wrong words. Nothing errors.
-#
 # The check is therefore on the *declaration*, not on the symbols. Undefined
 # speex symbols are normal for a dynamically linked module; a missing NEEDED
 # entry is what says nobody linked it on purpose.

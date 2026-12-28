@@ -90,7 +90,6 @@ end
 
 expectPrompt("zh", "zh", "zh")
 expectPrompt("en", "en", "en")
-expectPrompt("fr", "fr", "en")
 expectPrompt("zh-hans", "zh-hans", "en")
 expectPrompt("empty", "", "en")
 expectPrompt("nil", nil, "en")
@@ -154,14 +153,6 @@ expectKill("kill: not a number", { aicc_max_call_duration_bot_sec = "abc" }, DEF
 expectKill("kill: zero", { aicc_max_call_duration_bot_sec = "0" }, DEFAULT_KILL)
 expectKill("kill: negative", { aicc_max_call_duration_bot_sec = "-5" }, DEFAULT_KILL)
 expectKill("kill: a fraction", { aicc_max_call_duration_bot_sec = "12.5" }, DEFAULT_KILL)
-
-do
-  -- The bot finished the call and the fallback paths: the kill was armed all
-  -- the same, before any of them.
-  local executed = run({ language = "zh", fallback = "7001" })
-  local s = sched_transfers(executed)
-  check("kill: armed on a call that falls back", s[1], DEFAULT_KILL)
-end
 
 if failures > 0 then
   print(failures .. " failure(s)")

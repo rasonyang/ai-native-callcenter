@@ -20,8 +20,6 @@ sounds/aicc/*.*
 README.md
 DOCKERHUB.md
 
-entrypoint.d/
-
 # Editor and OS residue, and the backup files a live switch accumulates.
 .DS_Store
 **/.DS_Store

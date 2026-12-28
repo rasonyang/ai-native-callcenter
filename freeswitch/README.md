@@ -69,24 +69,11 @@ A release does not come from `make fs-push`. Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds this image on one native runner
 per architecture and publishes `rasonyang/freeswitch-aicc:<tag>` beside
 `rasonyang/ai-native-callcenter:<tag>`, both from the tagged commit.
-`make fs-push` is for a manual build.
-
-Nothing is read from the machine running the build. The FreeSWITCH sources
-(tag `v1.11.5`, with sofia-sip and spandsp pinned to commits),
-`mod_audio_stream` and the sound files are all fetched inside the build at pins
-the Dockerfile names, and the sound tarballs are verified by sha256. A push
-from a dirty working tree is refused, because the image is labelled with the
-commit it came from and that label would name a commit nobody can check out.
 
 `mod_audio_stream` is compiled in the builder stage from our fork
 (`rasonyang/mod_audio_stream`) at a pinned commit, with its `libs/libwsc`
 submodule pinned too, and `assert-audio-stream.sh` checks the result before it
-is copied into the runtime stage. That check is on the module's `DT_NEEDED`
-entry rather than on its symbols: undefined `speex_resampler_*` symbols are
-normal and resolve at load from FreeSWITCH's own copy, so a module that never
-linked SpeexDSP loads happily and then resamples nothing while claiming to — a
-stream asked for at 24 kHz arrives as 8 kHz wearing a 24 kHz label and the
-recogniser returns confident, wrong words.
+is copied into the runtime stage.
 
 Sound files come from the official tarballs at pinned versions, 8 kHz only.
 `SOUNDS=none` leaves them out; queue hold music then stops working, because
@@ -99,20 +86,7 @@ to a caller whose bot cannot take the call and whose number has no fallback queu
 
 `DOCKERHUB.md` is the image's contract: every environment variable with what it
 is injected into and what leaving it unset means, plus the ports and the
-volumes. Two variables are required — `AICC_LUA_DSN` and `AICC_CC_DSN` — and
-the container refuses to start without them, because a switch that started
-without a database would look entirely healthy while telling every agent phone
-that its extension does not exist. Everything else is defaulted or optional.
-
-The container also ends, with an error, when it cannot log in with one of the
-`pgsql://` DSNs it was given: `AICC_LUA_DSN`, `AICC_CC_DSN`, `FS_CORE_DB_DSN`,
-`FS_CALLCENTER_DSN` and `FS_SOFIA_INTERNAL_DSN`. A switch started without its
-database would stay without `mod_callcenter`, its queues or the `internal`
-profile after the database is back. Run it with a restart policy
-(`--restart unless-stopped`), which starts it again until every database lets it
-in. Until then it serves nothing, the `external` profile included. The log names
-the variables and never a value. A database lost while the switch runs does not
-end it.
+volumes.
 
 `deploy/docker-compose.yml` is a worked example of the whole set.
 

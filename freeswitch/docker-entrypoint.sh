@@ -27,14 +27,6 @@
 # AICC_CC_DSN, FS_CORE_DB_DSN, FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN), and
 # ends with an error naming the variables if one of the logins fails. The
 # container's restart policy is what tries again.
-#
-# The environment-variable names are the ones the published image documents and
-# are not changed here: FS_LOCAL_IP, FS_EXTERNAL_IP, FS_DOMAIN,
-# FS_DEFAULT_PASSWORD, FS_ESL_LISTEN_IP, FS_ESL_PORT, FS_ESL_PASSWORD,
-# FS_ESL_ACL, FS_CORE_DB_DSN, FS_RTP_START_PORT, FS_RTP_END_PORT,
-# FS_CALLCENTER_DSN, FS_SOFIA_INTERNAL_DSN, FS_CALLCENTER_INSTANCE_ID,
-# AICC_LUA_DSN, AICC_CC_DSN, AICC_BOT_HOST, AICC_BOT_PORT,
-# AICC_RECORDINGS_DIR, PSTN_GATEWAY_*, FS_S3_*.
 set -euo pipefail
 
 FS_HOME=/usr/local/freeswitch
@@ -394,12 +386,6 @@ fi
 # is a property of whatever built the image, and a future one may drop it
 # without anybody noticing — but "a stack told to transcribe cannot start
 # without it".
-#
-# The failure it prevents is the worst kind available here. Without the module
-# the switch cannot tap an agent's leg, and nothing anywhere reports a fault:
-# the application is healthy, the switch is healthy, calls connect, agents
-# answer, and the transcript panel says "Connecting..." until the call ends.
-# From each component's own point of view there is nothing wrong.
 #
 # Design note: docs/design/08-transcription.md §B.5.
 MOD_DIRS=${AICC_FS_MOD_DIR:-$FS_HOME/mod /usr/lib/freeswitch/mod}
