@@ -33,7 +33,8 @@ phone (web-sip-phone 1.2.1), and a reboot of the host. In the variant of step 4:
 the browser phone's registration and its call to the bot.
 
 [The move to a second host](#when-one-host-is-no-longer-enough) was verified on
-2026-12-28 with the same versions, on three virtual machines: this host, a new
+2026-12-28 with v0.9.10 installed while v0.9.11 was the latest release, and
+otherwise the same versions, on three virtual machines: this host, a new
 FreeSBC host with one address, and one that did the 1:1 NAT and held the
 phones, with the carrier and the voice provider simulated.
 
@@ -318,10 +319,16 @@ and `SWITCH_DOMAIN` stay as they are. In this order:
    proxy and FreeSBC are no longer on the same host: remove its route from the
    proxy.
 
-5. **Rerun the stack installer** as in [step 1](#1-move-the-switch-to-loopback),
-   with `--external-ip 10.77.0.2`, this host's LAN address. It applies the new
-   `.env` too. Its closing message names that address for the browser phone's
-   Allow Sites; the entry stays `cc.example.com`.
+5. **Rerun the stack installer** with this host's LAN address. Use the script
+   of the installed release, as here: the latest one refuses to run over an
+   older release unless it upgrades it.
+
+   ```sh
+   curl -fsSL "https://github.com/rasonyang/ai-native-callcenter/releases/download/$(cat /opt/aicc/VERSION)/install.sh" | sudo sh -s -- --external-ip 10.77.0.2
+   ```
+
+   It applies the new `.env` too. Its closing message names that address for
+   the browser phone's Allow Sites; the entry stays `cc.example.com`.
 
 6. **Move the phones and the carrier.** SIP phones register at
    `203.0.113.8:5060`, with the same domain. A browser phone keeps the old URL,
