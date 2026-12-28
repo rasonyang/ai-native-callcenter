@@ -22,8 +22,13 @@ one you need with every schema it refers to; neither needs a credential.
 Without a deployment, use the latest release's contract,
 `https://rasonyang.dev/ai-native-callcenter/api/openapi.json`.
 
+First resolve the API base as "Where things are" below describes and set
+`API_BASE` to it in your shell. For example, with `HTTP_BIND=192.0.2.11` and
+the default port, set `API_BASE=http://192.0.2.11:8080/api/v1`. Both commands
+below use that same base.
+
 ```sh
-curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | python3 -c '
+curl -fsS "$API_BASE/openapi.json" | python3 -c '
 import json, sys
 for path, item in json.load(sys.stdin)["paths"].items():
     for method, op in item.items():
@@ -32,7 +37,7 @@ for path, item in json.load(sys.stdin)["paths"].items():
 ```
 
 ```sh
-curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | python3 -c '
+curl -fsS "$API_BASE/openapi.json" | python3 -c '
 import functools, json, sys
 spec, name, out = json.load(sys.stdin), sys.argv[1], {}
 def follow(node):
@@ -57,12 +62,17 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
 
 ## Where things are
 
-- API base: on the host itself `http://127.0.0.1:8080/api/v1` (the port is
-  `HTTP_PORT` in the install directory's `.env`, default 8080). From another
-  machine it is the host's LAN address (`FS_EXTERNAL_IP` in `.env`), or, on an
-  install behind an edge SBC (`FS_EXTERNAL_IP=127.0.0.2`), the edge's TLS
-  proxy. The install directory is `/opt/aicc` on Linux (root-owned — every
-  read and command goes through `sudo`) and `~/.aicc` on macOS.
+- API base: `http://<address>:<port>/api/v1`. Read `HTTP_BIND` and `HTTP_PORT`
+  by name in the install directory's `.env`: `grep '^HTTP_BIND=' .env` and
+  `grep '^HTTP_PORT=' .env` (default 8080). On the host itself, when
+  `HTTP_BIND` is unset, empty or `0.0.0.0`, use `127.0.0.1`; when it names a
+  specific address, use that address even on the host itself. Enclose an IPv6
+  address in brackets in the URL. From another machine use the bound address
+  if reachable, or, with the default bind, the host's LAN address
+  (`FS_EXTERNAL_IP` in `.env`); on an install behind an edge SBC
+  (`FS_EXTERNAL_IP=127.0.0.2`), use the edge's TLS proxy. The install directory
+  is `/opt/aicc` on Linux (root-owned — every read and command goes through
+  `sudo`) and `~/.aicc` on macOS.
 - The `aicc` binary exists only inside the `aicc` container; the host has no
   wrapper. From the install directory: `sudo docker compose exec aicc aicc
   <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
@@ -71,7 +81,9 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   starts the server. A subcommand that reads a file (`flowsim`, `flowadd`)
   reads it inside the container: first `docker compose cp
   ./flow.json aicc:/tmp/flow.json` (and the scenario file), then
-  pass `/tmp/flow.json`. Add `-T` to `exec` when the output is redirected.
+  pass `/tmp/flow.json`. The image has no shell or `rm`, so files copied to
+  `/tmp` can stay until the container is recreated. Add `-T` to `exec` when
+  the output is redirected.
 - Sign-in on a demo-seeded install: `admin` with the `AICC_SEED_PASSWORD` from
   `.env`. The person reads it themselves (`sudo grep AICC_SEED_PASSWORD
   /opt/aicc/.env` on Linux, `grep AICC_SEED_PASSWORD ~/.aicc/.env` on macOS);
