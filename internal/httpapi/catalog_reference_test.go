@@ -592,3 +592,55 @@ EXECUTE FUNCTION refuse_password_change()`)
 		})
 	}
 }
+
+// A password given on an update is held to the length a new extension's is
+// (#1128): a short one is refused with its field and rule, and nothing of the
+// request is saved.
+func TestAnExtensionUpdateRefusesAShortPassword(t *testing.T) {
+	f, _ := newReferenceFixture(t)
+	admin := f.seedAdmin()
+	path := "/extensions/" + f.seedExtension("1900").String()
+
+	for _, tc := range []struct{ name, password string }{
+		{"one character", "1"},
+		{"five characters", "12345"},
+		{"one space", " "},
+		{"five Chinese characters", strings.Repeat("话", 5)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := f.in(t)
+			before := f.rowsOf("extensions")
+			got := f.do(call{method: http.MethodPut, path: path, cookie: admin,
+				body: map[string]any{"number": "1900", "displayName": "Reception", "password": tc.password}})
+			wantReplyRefused(t, tc.name, got, "password", "PASSWORD_TOO_SHORT")
+			wantDeclared(t, "updateExtension", got)
+			if after := f.rowsOf("extensions"); after != before {
+				t.Errorf("a refused write changed the extensions:\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+
+	// Controls: six characters are enough, however many bytes they take.
+	for _, tc := range []struct{ name, password string }{
+		{"six characters", "123456"},
+		{"six Chinese characters", strings.Repeat("话", 6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := f.in(t)
+			if got := f.do(call{method: http.MethodPut, path: path, cookie: admin,
+				body: map[string]any{"number": "1900", "password": tc.password}}); got.status != http.StatusOK {
+				t.Fatalf("PUT: %d %.200s, want 200", got.status, got.body)
+			}
+			got := f.do(call{method: http.MethodGet, path: path + "/password", cookie: admin})
+			var secret struct {
+				Password string `json:"password"`
+			}
+			if err := json.Unmarshal(got.body, &secret); err != nil {
+				t.Fatalf("read the password: %d %.200s", got.status, got.body)
+			}
+			if secret.Password != tc.password {
+				t.Errorf("stored password %q, want %q", secret.Password, tc.password)
+			}
+		})
+	}
+}

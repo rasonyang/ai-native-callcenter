@@ -61,8 +61,10 @@ func (e *Extension) validate(requirePassword bool) error {
 func (e *Extension) validateApartFromNumber(requirePassword bool) error {
 	e.DisplayName = trim(e.DisplayName)
 
-	// Characters (code points), not bytes, as the API contract counts them.
-	if requirePassword && utf8.RuneCountInString(e.Password) < 6 {
+	// An edit may leave the password out, but one that is given is held to the
+	// same length. Characters (code points), not bytes, as the API contract
+	// counts them.
+	if (requirePassword || e.Password != "") && utf8.RuneCountInString(e.Password) < 6 {
 		return invalid("password", "PASSWORD_TOO_SHORT", "password must be at least 6 characters")
 	}
 	return nil

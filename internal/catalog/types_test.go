@@ -60,6 +60,12 @@ func TestExtensionValidation(t *testing.T) {
 			onCreate: false,
 		},
 		{
+			name:     "an edit cannot set a short password",
+			ext:      Extension{Number: "1001", Password: "12345"},
+			onCreate: false,
+			wantErr:  "password",
+		},
+		{
 			name:     "an unnamed extension is named after its number",
 			ext:      Extension{Number: "1001", Password: "secret123"},
 			onCreate: true,
