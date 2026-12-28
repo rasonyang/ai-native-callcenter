@@ -702,6 +702,23 @@ type Connection = { edge: Edge; x: number; y: number; path: string; points: Retu
  */
 const globalLift = (index: number) => index * (LABEL_H + 4)
 
+// Opposite sides of adjacent columns share a gutter. Key by its actual
+// coordinate and bisect the widest remaining space on each reservation.
+function detourLanes(radius: number) {
+  const bands = new Map<number, number[]>()
+  return (middle: number) => {
+    const slots = bands.get(middle) ?? [middle - radius, middle + radius]
+    let widest = 1
+    for (let i = 2; i < slots.length; i++) {
+      if (slots[i]! - slots[i - 1]! > slots[widest]! - slots[widest - 1]!) widest = i
+    }
+    const lane = (slots[widest]! + slots[widest - 1]!) / 2
+    slots.splice(widest, 0, lane)
+    bands.set(middle, slots)
+    return lane
+  }
+}
+
 /**
  * Phases in the order a call reaches them, laid out downwards: the entry phase
  * on the first row, everything one transition away on the next, and so on.
@@ -751,7 +768,9 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   // with most global entries may sit in any row.
   const perTarget: Record<string, number> = {}
   for (const entry of entries) perTarget[entry.to] = (perTarget[entry.to] ?? 0) + 1
-  const topInset = edges.some((edge) => edge.to === spec.initialNode) ? 48 : 0
+  // While editing, the first row can contain arbitrary phases if the
+  // initial node is missing. Leave room above every first-row target.
+  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 : 0
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
   const rowGap = ROW_GAP + stack
 
@@ -869,6 +888,11 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     const first = Math.max(at[id]!.x + 16, Math.min(ideal, at[id]!.x + NODE_W - 16 - span))
     arrivals.forEach(({ edge }, i) => ports.set(edge, first + i * gap))
   }
+  const halfGap = (COL_GAP - NODE_W) / 2
+  const verticalLane = detourLanes(halfGap - 4)
+  const horizontalLane = detourLanes(16)
+  let lowestExit = 0
+  let rightmostLane = 0
   const connections = edges.flatMap((edge): Connection[] => {
     const to = at[edge.to]
     const tx = ports.get(edge)
@@ -891,10 +915,11 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     // Use the gap beside the source column for loops and returns. Both
     // horizontal legs stay in the clear bands between rows.
     const detour = () => {
-      const halfGap = (COL_GAP - NODE_W) / 2
-      const lane = tx < center(from.x) ? from.x - halfGap : from.x + NODE_W + halfGap
-      const exit = sy + 32
-      const entry = ty - 32
+      const lane = verticalLane(tx < center(from.x) ? from.x - halfGap : from.x + NODE_W + halfGap)
+      const exit = horizontalLane(sy + 32)
+      const entry = horizontalLane(ty - 32)
+      lowestExit = Math.max(lowestExit, exit)
+      rightmostLane = Math.max(rightmostLane, lane)
       const bends = [start, { x: sx, y: exit }, { x: lane, y: exit },
         { x: lane, y: entry }, { x: tx, y: entry }, end]
       return [{
@@ -944,8 +969,8 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   return {
     at,
     connections,
-    width: PAD * 2 + LABEL_MARGIN + (widest - 1) * COL_GAP + NODE_W,
-    height: Math.max(PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
+    width: Math.max(rightmostLane + 4, PAD * 2 + LABEL_MARGIN + (widest - 1) * COL_GAP + NODE_W),
+    height: Math.max(lowestExit + PAD, PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
       ...Object.values(at).map(({ y }) => y + NODE_H + PAD)),
   }
 }

@@ -1056,23 +1056,60 @@ function trace(path: SVGGeometryElement) {
 // At one-pixel intervals a crossing puts a pair of samples within one
 // pixel, even if the crossing falls in a gap of a dashed global arrow.
 function nearPath(points: DOMPoint[]) {
-  const rows = new Map<number, DOMPoint[]>()
-  for (const point of points) {
+  const rows = new Map<number, number[]>()
+  for (const [index, point] of points.entries()) {
     const y = Math.floor(point.y)
     if (!rows.has(y)) rows.set(y, [])
-    rows.get(y)!.push(point)
+    rows.get(y)!.push(index)
   }
-  return (p: DOMPoint) => {
+  return (p: DOMPoint, next?: DOMPoint) => {
     const y = Math.floor(p.y)
     for (let row = y - 1; row <= y + 1; row++) {
-      if (rows.get(row)?.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= 1)) return true
+      for (const i of rows.get(row) ?? []) {
+        const q = points[i]!
+        if (Math.hypot(p.x - q.x, p.y - q.y) > 1) continue
+        if (!next) return true
+        // A shallow crossing can keep samples close for many pixels. Only
+        // count a shared segment when both ends lie on the same line.
+        const end = points[i + 1]
+        if (!end) continue
+        const dx = next.x - p.x
+        const dy = next.y - p.y
+        const onLine = (r: DOMPoint) => Math.abs(dx * (r.y - p.y) - dy * (r.x - p.x)) < 0.001
+        if (onLine(q) && onLine(end)) return true
+      }
     }
     return false
   }
 }
 
+function planWithReturn(target: string) {
+  const spec = structuredClone(bundledFlows.find((flow) => flow.id === 'plan_change')!)
+  spec.id += '_return_' + target
+  spec.nodes!.confirm!.transitions!.push(previewRule(target, 'RETRY'))
+  return spec
+}
+
+function returnFlow(id: string, initialNode: string, links: Record<string, string[]>): FlowSpec {
+  return {
+    id, initialNode, specVersion: 'v2',
+    nodes: Object.fromEntries(Object.entries(links).map(([from, targets]) => [from, {
+      transitions: targets.map((target) => previewRule(target, 'RETRY_' + target)),
+    }])),
+  }
+}
+
 describe('preview connectors', () => {
-  for (const spec of [...bundledFlows, crowdedPreview()]) {
+  const cycle = { verify: ['confirm'], confirm: ['verify'] }
+  const examples = [
+    crowdedPreview(), planWithReturn('verify'), planWithReturn('identity'),
+    returnFlow('returns', 'start', {
+      start: ['ask'], ask: ['confirm', 'start'], confirm: ['done', 'start', 'ask'], done: ['start'],
+    }),
+    returnFlow('last_loop', 'start', { start: ['a', 'b'], a: ['b'], b: ['b'] }),
+    returnFlow('empty_initial', '', cycle), returnFlow('unknown_initial', 'missing', cycle),
+  ]
+  for (const spec of [...bundledFlows, ...examples]) {
     it.each(LANGUAGES)(`${spec.id} routes around cards (%s)`, async (lang) => {
       await page.viewport(1280, 800)
       await i18n.changeLanguage(lang)
@@ -1090,15 +1127,23 @@ describe('preview connectors', () => {
       expect(routes).toHaveLength(edges.length)
       const paths = routes.map(trace)
       const near = paths.map(nearPath)
+      const board = routes[0]!.ownerSVGElement!
+      const width = board.width.baseVal.value
+      const height = board.height.baseVal.value
       const ends = new Set<string>()
       for (const route of routes) {
         const key = route.dataset.flowRoute!
         const { from, to } = edges[Number(key)]
         const name = from + '/' + to
         const points = paths[Number(key)]!
-        if (spec.id !== 'crowded_preview') {
-          for (let i = Number(key) + 1; i < paths.length; i++) {
-            expect.soft(points.some(near[i]!), name + ' crosses route ' + i).toBe(false)
+        expect.soft(points.every((p) => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height),
+          name + ' inside board').toBe(true)
+        for (let i = Number(key) + 1; i < paths.length; i++) {
+          const touches = near[i]!
+          const shared = points.some((p, j) => j + 1 < points.length && touches(p, points[j + 1]))
+          expect.soft(shared, name + ' shares a run with ' + i).toBe(false)
+          if (bundledFlows.includes(spec)) {
+            expect.soft(points.some((p) => touches(p)), name + ' crosses route ' + i).toBe(false)
           }
         }
         const end = points.at(-1)!
@@ -1110,7 +1155,9 @@ describe('preview connectors', () => {
         for (const [id, rect] of cards) {
           expect.soft(points.some((p) => contains(rect, p)), name + ' behind ' + id).toBe(false)
         }
-        if (aligned.has(name)) expect.soft(route.getAttribute('d'), name).toMatch(/^M (\S+) \S+ L \1 \S+$/)
+        if (bundledFlows.includes(spec) && aligned.has(name)) {
+          expect.soft(route.getAttribute('d'), name).toMatch(/^M (\S+) \S+ L \1 \S+$/)
+        }
         const leader = preview.querySelector<SVGLineElement>(`[data-label-leader="${key}"] line`)
         if (!leader) continue
         const anchor = leader.getPointAtLength(0)
@@ -1119,7 +1166,7 @@ describe('preview connectors', () => {
           expect.soft(leader.getTotalLength(), name).toBeLessThan(120)
           const line = trace(leader)
           for (const [i, touches] of near.entries()) {
-            if (i !== Number(key)) expect.soft(line.some(touches), name + ' leader crosses ' + i).toBe(false)
+            if (i !== Number(key)) expect.soft(line.some((p) => touches(p)), name + ' leader crosses ' + i).toBe(false)
           }
         }
       }
