@@ -2,7 +2,19 @@
 
 package telephony
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
+)
 
 // A queue is called what it is called (C1).
 func TestAQueueNameCarriesNoDomain(t *testing.T) {
@@ -10,14 +22,6 @@ func TestAQueueNameCarriesNoDomain(t *testing.T) {
 	a := NewAdapter(nil, "aicc.demo")
 	if got := a.QueueName("support-en"); got != "support-en" {
 		t.Fatalf("QueueName = %q, want the name itself", got)
-	}
-	if got := a.bareQueueName("support-en"); got != "support-en" {
-		t.Errorf("bareQueueName(bare) = %q", got)
-	}
-	for _, legacy := range []string{"support-en@aicc.demo", "support-en@192.168.31.176"} {
-		if got := a.bareQueueName(legacy); got != "support-en" {
-			t.Errorf("bareQueueName(%q) = %q, want support-en — a tier converge cannot name is a tier it cannot remove", legacy, got)
-		}
 	}
 }
 
@@ -55,4 +59,113 @@ func TestParseTiersSkipsTheHeaderAndTheStatusLine(t *testing.T) {
 		got.Level != 1 || got.Position != 2 {
 		t.Errorf("tier = %+v", got)
 	}
+}
+
+// Exercise both entry points through the real adapter: a fake SwitchControl
+// returning bare names would hide the very bug this test must catch.
+func TestQueueStaffingRepairsDomainQualifiedTiers(t *testing.T) {
+	const queue = "support-zh"
+	const legacy = queue + "@192.0.2.10"
+	const agent = "agent-ben"
+	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	bareRow := Tier{Queue: queue, Agent: agent, Level: 2, Position: 5}
+	legacyRow := Tier{Queue: legacy, Agent: agent, Level: 1, Position: 3}
+	add := "callcenter_config tier add support-zh agent-ben 2 5"
+	del := "callcenter_config tier del support-zh@192.0.2.10 agent-ben"
+
+	for _, reconnect := range []bool{false, true} {
+		path := "sign-in"
+		if reconnect {
+			path = "reconnect"
+		}
+		for _, tc := range []struct {
+			name           string
+			rows           []Tier
+			staffed        bool
+			commands       []string
+			added, removed int
+		}{
+			{"only qualified", []Tier{legacyRow}, true, []string{add, del}, 1, 1},
+			{"both names", []Tier{legacyRow, bareRow}, true, []string{del}, 0, 1},
+			{"no longer staffed", []Tier{legacyRow}, false, []string{del}, 0, 1},
+			{"only bare", []Tier{bareRow}, true, nil, 0, 0},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				// All calls are synchronous; no socket or background goroutine.
+				rows := slices.Clone(tc.rows)
+				var commands []string
+				commander := &fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+					switch cmd {
+					case "callcenter_config tier list":
+						var out strings.Builder
+						out.WriteString("queue|agent|state|level|position\n")
+						for _, row := range rows {
+							fmt.Fprintf(&out, "%s|%s|Ready|%d|%d\n", row.Queue, row.Agent, row.Level, row.Position)
+						}
+						out.WriteString("+OK\n")
+						return out.String(), nil
+					case add:
+						commands = append(commands, cmd)
+						rows = append(rows, bareRow)
+					case del:
+						commands = append(commands, cmd)
+						rows = slices.DeleteFunc(rows, func(row Tier) bool {
+							return row.Queue == legacy && row.Agent == agent
+						})
+					default:
+						return "", fmt.Errorf("unexpected switch command: %s", cmd)
+					}
+					return "+OK", nil
+				}}
+				store := &tierStaffingStore{queue: catalog.Queue{ID: queueID, Name: queue}}
+				if tc.staffed {
+					store.members = []catalog.QueueAgent{{AgentID: agentID, Level: bareRow.Level, Position: bareRow.Position}}
+				}
+				var logs bytes.Buffer
+				previous := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+				t.Cleanup(func() { slog.SetDefault(previous) })
+				svc := catalog.NewService(store, NewAdapter(commander, "aicc.demo"), tierStaffingNames{})
+				if reconnect {
+					svc.SyncTiers(context.Background())
+				} else {
+					svc.ReconcileAgentTiers(context.Background(), agentID)
+				}
+				if !slices.Equal(commands, tc.commands) {
+					t.Errorf("commands = %q, want %q", commands, tc.commands)
+				}
+				var want []Tier
+				if tc.staffed {
+					want = []Tier{bareRow}
+				}
+				if !slices.Equal(rows, want) {
+					t.Errorf("switch tiers = %+v, want %+v", rows, want)
+				}
+				counts := fmt.Sprintf("added=%d removed=%d", tc.added, tc.removed)
+				if !strings.Contains(logs.String(), counts) || strings.Contains(logs.String(), "isVerified=false") {
+					t.Errorf("log must report verified %s: %s", counts, logs.String())
+				}
+			})
+		}
+	}
+}
+
+type tierStaffingStore struct {
+	catalog.Store
+	queue   catalog.Queue
+	members []catalog.QueueAgent
+}
+
+func (s *tierStaffingStore) ListQueues(context.Context) ([]catalog.Queue, error) {
+	return []catalog.Queue{s.queue}, nil
+}
+
+func (s *tierStaffingStore) ListQueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
+	return s.members, nil
+}
+
+type tierStaffingNames struct{}
+
+func (tierStaffingNames) CallcenterName(context.Context, uuid.UUID) (string, error) {
+	return "agent-ben", nil
 }
