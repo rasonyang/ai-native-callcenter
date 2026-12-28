@@ -19,15 +19,17 @@ This skill covers *using* a deployment. Installing one is
 
 The contract is too large to read whole. List the operations, then print the
 one you need with every schema it refers to; neither needs a credential.
-Without a deployment, use the latest release's contract,
-`https://rasonyang.dev/ai-native-callcenter/api/openapi.json`.
 
-First resolve the API base as "Where things are" below describes and set
-`API_BASE` to it in your shell. For example, with `HTTP_BIND=192.0.2.11` and
-the default port, set `API_BASE=http://192.0.2.11:8080/api/v1`. Both commands
-below use that same base.
+Each block sets `API_BASE` itself, so it works in a fresh shell. The default
+is for a local deployment. When `HTTP_BIND` or `HTTP_PORT` is set, change the
+first line of each block to the base "Where things are" below gives; for
+example, with `HTTP_BIND=192.0.2.11` and the default port, use
+`API_BASE=http://192.0.2.11:8080/api/v1`. Without a deployment, use the latest
+release's contract by changing that line to
+`API_BASE=https://rasonyang.dev/ai-native-callcenter/api`.
 
 ```sh
+API_BASE=http://127.0.0.1:8080/api/v1
 curl -fsS "$API_BASE/openapi.json" | python3 -c '
 import json, sys
 for path, item in json.load(sys.stdin)["paths"].items():
@@ -37,6 +39,7 @@ for path, item in json.load(sys.stdin)["paths"].items():
 ```
 
 ```sh
+API_BASE=http://127.0.0.1:8080/api/v1
 curl -fsS "$API_BASE/openapi.json" | python3 -c '
 import functools, json, sys
 spec, name, out = json.load(sys.stdin), sys.argv[1], {}

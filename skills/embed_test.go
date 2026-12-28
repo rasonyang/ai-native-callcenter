@@ -32,20 +32,22 @@ func TestAICCDeploymentGuidance(t *testing.T) {
 			t.Fatal("missing contract lookup section")
 		}
 		contract, _, _ = strings.Cut(contract, "\n## ")
-		if !strings.Contains(contract, "API_BASE=") {
-			t.Error("contract commands must explain how to set API_BASE first")
+		blocks := strings.Split(contract, "```sh\n")[1:]
+		if len(blocks) != 2 {
+			t.Fatalf("got %d shell blocks, want both lookup examples", len(blocks))
 		}
-		var commands int
-		for _, line := range strings.Split(contract, "\n") {
-			if strings.HasPrefix(line, "curl ") {
-				commands++
-				if !strings.Contains(line, `curl -fsS "$API_BASE/openapi.json"`) {
-					t.Errorf("contract command does not use the resolved API base: %s", line)
-				}
+		for i, fenced := range blocks {
+			block, _, ok := strings.Cut(fenced, "\n```")
+			if !ok {
+				t.Fatalf("contract block %d is not closed", i+1)
 			}
-		}
-		if commands != 2 {
-			t.Errorf("got %d contract commands, want both lookup examples", commands)
+			assignment, command, _ := strings.Cut(block, "\n")
+			if assignment != "API_BASE=http://127.0.0.1:8080/api/v1" {
+				t.Errorf("contract block %d must set its own default API_BASE on the first line", i+1)
+			}
+			if !strings.HasPrefix(command, `curl -fsS "$API_BASE/openapi.json"`) {
+				t.Errorf("contract block %d must use its API_BASE in the lookup command", i+1)
+			}
 		}
 	})
 	t.Run("container inputs", func(t *testing.T) {
