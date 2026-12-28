@@ -32,7 +32,9 @@ func (a *Adapter) callcenterTierRows() ([]Tier, error) {
 }
 
 // CallcenterTiers reports what the switch believes, as agent to the queues
-// they staff, named as this system names them.
+// they staff, using the exact names held by the switch. Legacy qualified names
+// must stay distinct so reconciliation can add a missing current tier and
+// remove the old one by its actual name.
 //
 // Names only: the level and position the switch also holds are deliberately
 // dropped. Those are always the database's answer, and offering a second copy
@@ -44,25 +46,9 @@ func (a *Adapter) CallcenterTiers() (map[string][]string, error) {
 	}
 	out := map[string][]string{}
 	for _, t := range tiers {
-		out[t.Agent] = append(out[t.Agent], a.bareQueueName(t.Queue))
+		out[t.Agent] = append(out[t.Agent], t.Queue)
 	}
 	return out, nil
-}
-
-// bareQueueName reads a queue name the switch reports back.
-//
-// Names written now carry no domain, so for those this returns them unchanged.
-// It still cuts at the first "@" because rows written before 2026-08-22 are
-// qualified by whatever the host's address was then, and those are the rows
-// that most need recognising: an unrecognised tier is one converge can neither
-// match nor remove, which is how a tier under this machine's previous address
-// outlived it (C1). Reading them as the queue they always were lets converge
-// reconcile them away rather than stare past them.
-func (a *Adapter) bareQueueName(qualified string) string {
-	if at := strings.Index(qualified, "@"); at >= 0 {
-		return qualified[:at]
-	}
-	return qualified
 }
 
 // parseTiers reads mod_callcenter's pipe-separated listing. The header line and
