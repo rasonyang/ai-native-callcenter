@@ -32,6 +32,12 @@ every row of [the checks table](#checking-it), with a SIP phone and a browser
 phone (web-sip-phone 1.2.1), and a reboot of the host. In the variant of step 4:
 the browser phone's registration and its call to the bot.
 
+[The move to a second host](#when-one-host-is-no-longer-enough) was verified on
+2026-12-28 with v0.9.10 installed while v0.9.11 was the latest release, and
+otherwise the same versions, on three virtual machines: this host, a new
+FreeSBC host with one address, and one that did the 1:1 NAT and held the
+phones, with the carrier and the voice provider simulated.
+
 With a real carrier on real cloud hosts, the layout was verified on 2026-11-26
 (v0.9.2, FreeSBC v0.8.6) and, in the variant of step 4 with other ports and no
 NAT, on 2026-12-01 (v0.9.3, FreeSBC v0.8.6 and v0.9.0). Both runs used a
@@ -261,15 +267,74 @@ port, which is why the port stays closed to the outside.
 
 ## When one host is no longer enough
 
-Move FreeSBC to a host of its own. Install it there as in step 2, with LAN
-addresses for `FREESBC_PRIVATE_IP` and `FREESBC_SWITCH`. Then stop the one on
-this host, which **ends every call**:
+Move FreeSBC to a host of its own. In the examples the new host has the NIC
+address `10.77.0.3` and the public address `203.0.113.8`, and `sip.example.com`
+is a new name that resolves to that public address. The web interface, its name
+and `SWITCH_DOMAIN` stay as they are. In this order:
 
-```sh
-sudo systemctl disable --now freesbc
-```
+1. **Install FreeSBC on the new host** as in
+   [step 2](#2-install-freesbc-beside-it), with a certificate for
+   `sip.example.com` and these addresses in the installer's command:
 
-Only after that rerun the stack installer with `--external-ip` and this host's
-LAN address. The switch then binds 5060 and 7443 on that address; while the old
-FreeSBC still holds them, its phone profile does not start. The gateway's next
-hop (step 3) becomes the new FreeSBC's private address.
+   ```sh
+   curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh \
+     | sudo FREESBC_SWITCH=10.77.0.2:5060 FREESBC_PRIVATE_IP=10.77.0.3 FREESBC_PUBLIC_IP=203.0.113.8 \
+       FREESBC_PUBLIC_BIND=10.77.0.3 FREESBC_RTP=10000-19999 sh
+   ```
+
+   A host with one NIC and one address works: the private and the public bind
+   address are then the same, as here. FreeSBC knows the switch only by its
+   source address there, which is weaker than two addresses
+   ([Single-IP host behind a 1:1 NAT](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#single-ip-host-behind-a-11-nat)).
+   For the new host, open FreeSBC's three rows of
+   [What to open](#what-to-open).
+
+2. **Close this host before the switch leaves loopback.** In its rules in the
+   provider's security group, remove 5060/udp, FreeSBC's media range and, if it
+   was opened, 7443/tcp; only 443/tcp stays open. Left in place, they lead
+   straight to the switch once the installer has given it `10.77.0.2`. If a
+   host firewall is active here, or a security group filters between the two
+   hosts, remove them there too and admit, from the new FreeSBC's private
+   address only (`10.77.0.3`), 5060/udp and 5080/udp (the switch's SIP) and
+   20000-25999/udp (its media).
+
+3. **Stop the FreeSBC on this host**, which **ends every call**. While it holds
+   port 5060, the switch's phone profile does not start on that address:
+
+   ```sh
+   sudo systemctl disable --now freesbc
+   ```
+
+4. **Point `.env` at the new host**:
+
+   ```ini
+   PSTN_GATEWAY_HOST=10.77.0.3
+   PSTN_GATEWAY_PORT=5060
+   SIP_WSS_URL=wss://sip.example.com:7443/
+   ```
+
+   With one address on the new host, `PSTN_GATEWAY_PORT` follows
+   `FREESBC_UDP_PORT`; with two it is always 5060. The
+   [`/sip` variant](#variant-only-443-is-open) does not carry over, because the
+   proxy and FreeSBC are no longer on the same host: remove its route from the
+   proxy.
+
+5. **Rerun the stack installer** with this host's LAN address. Use the script
+   of the installed release, as here: the latest one refuses to run over an
+   older release unless it upgrades it.
+
+   ```sh
+   curl -fsSL "https://github.com/rasonyang/ai-native-callcenter/releases/download/$(cat /opt/aicc/VERSION)/install.sh" | sudo sh -s -- --external-ip 10.77.0.2
+   ```
+
+   It applies the new `.env` too. Its closing message names that address for
+   the browser phone's Allow Sites; the entry stays `cc.example.com`.
+
+6. **Move the phones and the carrier.** SIP phones register at
+   `203.0.113.8:5060`, with the same domain. A browser phone keeps the old URL,
+   also after a page reload, until the agent presses **Re-provision** in the
+   web interface's phone bar or signs out and in again. The carrier sends its
+   calls to `203.0.113.8` and accepts yours from it.
+
+[The checks](#checking-it) then apply with the new public address, and with
+`--host-addrs 10.77.0.2` for `aicc doctor`.
