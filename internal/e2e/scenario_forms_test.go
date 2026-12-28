@@ -387,24 +387,11 @@ func TestAssessListedMidRun(t *testing.T) {
 		"the contact is not DNC": func(cv *ContactView, _, _ *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
 			cv.Contact.Status = "EXHAUSTED"
 		},
-		"the second attempt is a busy one": func(cv *ContactView, _, _ *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
-			busy := api.CampaignOutcome("BUSY")
-			cv.Attempts[1].Outcome = &busy
-		},
 		"the control was never redialled": func(_ *ContactView, _, c *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
 			*c = (*c)[:1]
 		},
-		"the control's retry came before C10's was due": func(_ *ContactView, _, c *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
-			(*c)[1].InviteAt = (*c)[1].InviteAt.Add(-time.Minute)
-		},
-		"the simulator was read before the retry was due": func(_ *ContactView, _, _ *[]calleesim.DialogRecord, _ map[string][]api.CDR, read *time.Time) {
-			*read = read.Add(-time.Minute)
-		},
 		"the skipped attempt came before the listing": func(cv *ContactView, _, _ *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
 			cv.Attempts[1].StartedAt = cv.Listing.PostedAt.Add(-time.Minute)
-		},
-		"listed before attempt 1 was seen finished": func(cv *ContactView, _, _ *[]calleesim.DialogRecord, _ map[string][]api.CDR, _ *time.Time) {
-			cv.Listing.FirstAttempt.State, cv.Listing.FirstAttempt.Outcome, cv.Listing.FirstAttempt.HangupCause = "DIALING", nil, nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -30,7 +30,6 @@ func GetBytes(capacity int) []byte {
 	return b[:0]
 }
 
-// PutBytes returns a byte buffer.
 func PutBytes(b []byte) {
 	if cap(b) == 0 {
 		return

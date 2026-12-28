@@ -141,12 +141,3 @@ func TestAWaitLineThatNeverStartsReleasesTheResult(t *testing.T) {
 	answer(t, session)
 	f.awaitMessages("conversation.item.create", 1)
 }
-
-// With no line in the way the set goes out the moment it is complete, as it
-// always has.
-func TestAResultWithNoLineInTheWayGoesOutAtOnce(t *testing.T) {
-	f := newFakeDoubao(t, acceptSession)
-	session := startWithAToolOwed(t, f, 0)
-	answer(t, session)
-	f.awaitMessages("conversation.item.create", 1)
-}

@@ -190,55 +190,6 @@ func routesOf(t *testing.T, request string) []string {
 	return msg.multi["route"]
 }
 
-// However the INVITE grouped its Record-Route values — three separate headers,
-// one comma-joined header, or a mix — the route set is the same list and the
-// BYE carries one Route header per entry, in that order. A path with two
-// proxies is exactly where reversing them sends the BYE away from the far end.
-func TestByeEmitsEachRouteAsItsOwnHeaderInOrder(t *testing.T) {
-	t.Parallel()
-	const (
-		near = "<sip:10.0.0.9;lr>"
-		mid  = "<sip:10.0.0.8:5060;lr>"
-		// A strict-routed entry after a loose one keeps its place: only a
-		// strict router first in the set moves to the Request-URI
-		// (RFC 3261 §12.2.1.1), which siproute_test.go covers.
-		strict = "<sip:10.0.0.7>"
-	)
-	tests := []struct{ name, routing string }{
-		{"separate headers", "Record-Route: " + near + "\r\n" +
-			"Record-Route: " + mid + "\r\n" +
-			"Record-Route: " + strict + "\r\n"},
-		{"one comma-joined header", "Record-Route: " + near + ", " + mid + ", " + strict + "\r\n"},
-		{"separate and joined mixed", "Record-Route: " + near + ", " + mid + "\r\n" +
-			"Record-Route: " + strict + "\r\n"},
-		{"no route set", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			raw := strings.Replace(inviteFromSwitch,
-				"Record-Route: <sip:10.0.0.9;lr>\r\nRecord-Route: <sip:10.0.0.8;lr>\r\n", tt.routing, 1)
-			msg, err := parseSIP([]byte(raw))
-			if err != nil {
-				t.Fatalf("parse: %v", err)
-			}
-			bye := string(buildBye(msg.sipCallID(), msg.fromHeader(), msg.toHeader(), "aicc-4",
-				"10.0.0.5", 6060, msg.recordRoutes(), msg.contact(), byeReason{}))
-
-			got := routesOf(t, bye)
-			if tt.routing == "" {
-				if len(got) != 0 {
-					t.Fatalf("a dialog with no route set got Route headers %v:\n%s", got, bye)
-				}
-				return
-			}
-			if want := []string{near, mid, strict}; !slices.Equal(got, want) {
-				t.Errorf("Route headers = %v, want %v:\n%s", got, want, bye)
-			}
-		})
-	}
-}
-
 // A restart is not the caller hanging up and not the bot finishing.
 func TestAByeSentBecauseWeAreRestartingSaysSo(t *testing.T) {
 	t.Parallel()

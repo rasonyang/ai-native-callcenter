@@ -67,9 +67,6 @@ var shapeLimits = calleeshape.ShapeLimits{
 // (calleeshape.FoldWidth).
 func foldWidth(s string) string { return calleeshape.FoldWidth(s) }
 
-// normalise is the form sentences are compared in (calleeshape.Normalise).
-func normalise(s string) string { return calleeshape.Normalise(s) }
-
 // sentence is one callee sentence (calleeshape.Sentence): its normalised
 // form, its length in the call language's unit, and the rune that ended it (0
 // at the end of its turn).
@@ -85,20 +82,6 @@ func (s sentence) shape() calleeshape.Sentence {
 
 func sentenceOf(s calleeshape.Sentence) sentence {
 	return sentence{norm: s.Norm, size: s.Size, end: s.End}
-}
-
-// sentencesOf splits one callee turn into its sentences, empty ones dropped.
-// lang ("zh" or "en") picks the unit of their length.
-func sentencesOf(text, lang string) []sentence {
-	ss := calleeshape.SentencesOf(text, lang)
-	if ss == nil {
-		return nil
-	}
-	out := make([]sentence, len(ss))
-	for i, s := range ss {
-		out[i] = sentenceOf(s)
-	}
-	return out
 }
 
 // turn is one callee row that carries words (calleeshape.Turn). stretch
@@ -218,7 +201,6 @@ type callFacts struct {
 	isNearRepeat bool
 }
 
-// factsOf counts the facts of a call.
 func factsOf(turns []turn, lang string, botSec int) callFacts {
 	ts := shapeTurns(turns)
 	f := callFacts{botSec: max(botSec, 0), turns: len(ts), medianTurn: calleeshape.MedianSize(ts)}
@@ -237,14 +219,4 @@ func factsOf(turns []turn, lang string, botSec int) callFacts {
 	}
 	f.isNearRepeat = calleeshape.HasNearRepeat(ts)
 	return f
-}
-
-// isQuestion reports whether a turn's last sentence asks something
-// (calleeshape.IsQuestion).
-func isQuestion(s sentence, lang string) bool { return calleeshape.IsQuestion(s.shape(), lang) }
-
-// isWithinEdits reports whether the Levenshtein distance between a and b is
-// at most limit (calleeshape.IsWithinEdits, which allocates nothing).
-func isWithinEdits(a, b []rune, limit int, scratch []int) bool {
-	return calleeshape.IsWithinEdits(a, b, limit, scratch)
 }

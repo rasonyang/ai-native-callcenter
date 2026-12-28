@@ -196,7 +196,6 @@ func isClauseEnd(runes []rune, i int) bool {
 	return isSentenceEnd(runes, i)
 }
 
-// isBetweenDigits reports whether runes[i] has an ASCII digit on both sides.
 func isBetweenDigits(runes []rune, i int) bool {
 	isDigit := func(r rune) bool { return r >= '0' && r <= '9' }
 	return i > 0 && i+1 < len(runes) && isDigit(runes[i-1]) && isDigit(runes[i+1])

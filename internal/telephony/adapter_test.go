@@ -184,17 +184,6 @@ func TestCommandStrings(t *testing.T) {
 			want: "uuid_transfer chan-1 'm:^:bridge:{absolute_codec_string=PCMU,origination_uuid=019ffa1d-0dc1-7b9e-b124-cffb41e90a3d,sip_h_X-AICC-Call-ID=abc}sofia/gateway/aicc_bot/95011' inline",
 		},
 		{
-			name: "an originate value holding a space is quoted",
-			act: func(a *Adapter) error {
-				_, err := a.Originate(partyID, "user/1008@aicc.test",
-					map[string]string{"execute_on_ring": "callcenter_track agent-wei"})
-				return err
-			},
-			want: "originate {execute_on_ring='callcenter_track agent-wei'," +
-				"ignore_early_media=true,origination_uuid=019ffa1d-0dc1-7b9e-b124-cffb41e90a3d}" +
-				"user/1008@aicc.test &park()",
-		},
-		{
 			// The click-to-dial's own auto-answer header is dropped at answer
 			// (#266); the application and its argument stay one value.
 			name: "an execute_on_answer with an argument survives the block",

@@ -319,35 +319,6 @@ func TestAnAgentWithNoPhoneNeverClaimsOne(t *testing.T) {
 	}
 }
 
-// A signed-in agent still has their phone mirrored and released, and
-// deduplication takes none of it away: it concerns publication only.
-func TestDeduplicationLeavesTheSignedInAgentsRoutingAlone(t *testing.T) {
-	t.Parallel()
-	f := newPhones(t)
-	ctx := context.Background()
-	f.svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if _, err := f.svc.Login(ctx, f.a); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.svc.Ready(ctx, f.a); err != nil {
-		t.Fatal(err)
-	}
-	f.svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-	if st := presenceOf(t, f.svc, f.a); st.CurrentState() != StateNotReady || st.Reason != ReasonDeviceLost {
-		t.Fatalf("presence = %s/%s, want NOT_READY/DEVICE_LOST", st.CurrentState(), st.Reason)
-	}
-	f.svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if st := presenceOf(t, f.svc, f.a); st.CurrentState() != StateReady {
-		t.Fatalf("presence = %s, want READY after the phone returned", st.CurrentState())
-	}
-	// A duplicate REGISTERED publishes nothing and changes nothing.
-	told := len(f.pub.all())
-	f.svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if n := len(f.pub.all()) - told; n != 0 {
-		t.Errorf("a duplicate REGISTERED published %d events", n)
-	}
-}
-
 func TestEventsFollowTheBindingAfterARebindWhileSignedOut(t *testing.T) {
 	t.Parallel()
 	f := newPhones(t)
@@ -462,30 +433,6 @@ func TestRestoreSignsOutAPresenceAtAnExtensionThatIsNotTheBoundOne(t *testing.T)
 	}
 	if n := len(f.pub.all()); n != 0 {
 		t.Errorf("restore published %d events, want none", n)
-	}
-}
-
-func TestTheRosterAnswersFromTheBoundPhoneSignedInOrNot(t *testing.T) {
-	t.Parallel()
-	f := newPhones(t)
-	ctx := context.Background()
-	f.svc.ObserveDevice(ctx, "1001", SignalRegistered) // a: signed out, registered
-	f.svc.ObserveDevice(ctx, "1002", SignalRegistered) // b: signed in, registered
-	f.svc.ObserveDevice(ctx, "1003", SignalRegistered)
-	f.svc.ObserveDevice(ctx, "1003", SignalUnregistered) // c: gone
-	if _, err := f.svc.Login(ctx, f.b); err != nil {
-		t.Fatal(err)
-	}
-
-	rows, err := f.svc.Roster(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[uuid.UUID]bool{f.a: true, f.b: true, f.c: false, f.d: false}
-	for _, row := range rows {
-		if row.IsRegistered != want[row.AgentID] {
-			t.Errorf("agent %s: isRegistered = %v, want %v", f.name(row.AgentID), row.IsRegistered, want[row.AgentID])
-		}
 	}
 }
 

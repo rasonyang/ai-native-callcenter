@@ -795,11 +795,6 @@ func botConfig(
 // answering has nobody else on it. By the time a person joins, this has already
 // happened. Which supervisors is the call's own answer (involved), and the
 // transcript is told the same before its first line (announceAudience).
-//
-// It is the one thing the bot's half has to say that nothing else says. Its
-// leg answering is PARTY_ESTABLISHED, and the model session is opened after
-// that: it can fail, the caller is rescued to a queue, and from the stream
-// alone that was indistinguishable from a bot that talked and handed over.
 func announceBotSession(ctx context.Context, pub callbackPublisher, involved func(uuid.UUID) events.Involved,
 	announceAudience func(uuid.UUID)) func(callID, flowID uuid.UUID) {
 	return func(callID, flowID uuid.UUID) {

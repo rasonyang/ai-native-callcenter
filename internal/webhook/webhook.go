@@ -113,7 +113,6 @@ type Worker struct {
 	now func() time.Time
 }
 
-// New builds the worker.
 func New(st Store, metrics Metrics, log *slog.Logger) *Worker {
 	if log == nil {
 		log = slog.Default()

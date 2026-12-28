@@ -498,7 +498,6 @@ func (s *Server) ReleaseCallback(w http.ResponseWriter, r *http.Request, id uuid
 	writeJSON(w, http.StatusOK, callbackOf(callback))
 }
 
-// completeCallbackRequest closes a callback.
 type completeCallbackRequest struct {
 	// Status is DONE or DISMISSED.
 	Status string `json:"status"`
@@ -550,10 +549,6 @@ func (s *Server) publishCallback(r *http.Request, eventType events.Type, callbac
 		// A callback belongs on every screen that can act on one.
 	}, events.Scope{IsBroadcast: true})
 }
-
-//
-// Reports.
-//
 
 // reportPeriod resolves the from/to window, defaulting to today.
 func reportPeriod(from, to *time.Time) (time.Time, time.Time) {

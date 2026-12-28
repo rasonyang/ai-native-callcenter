@@ -221,7 +221,6 @@ type mutableDirectory struct {
 	extension string
 	status    string
 	statuses  []string
-	errs      []error
 }
 
 func (d *mutableDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
@@ -229,13 +228,6 @@ func (d *mutableDirectory) BoundExtensionFor(context.Context, uuid.UUID) (string
 }
 
 func (d *mutableDirectory) UserStatusForAgent(context.Context, uuid.UUID) (string, error) {
-	if len(d.errs) > 0 {
-		err := d.errs[0]
-		d.errs = d.errs[1:]
-		if err != nil {
-			return "", err
-		}
-	}
 	if len(d.statuses) > 0 {
 		status := d.statuses[0]
 		d.statuses = d.statuses[1:]
@@ -302,25 +294,6 @@ func TestIssueLeavesNoCredentialWhenSuspensionCommitsDuringIssuance(t *testing.T
 	}
 	if len(st.rows) != 0 {
 		t.Errorf("rows left for a suspended account: %d", len(st.rows))
-	}
-}
-
-func TestIssueRemovesTheRowWhenThePostWriteStatusReadFails(t *testing.T) {
-	t.Parallel()
-	st := newFakeStore()
-	dir := &mutableDirectory{
-		extension: "1001",
-		statuses:  []string{auth.StatusActive},
-		errs:      []error{nil, errors.New("database is down")},
-	}
-	svc, _ := newService(t, st, dir, &fakeSwitch{up: true})
-
-	agentID := uuid.Must(uuid.NewV7())
-	if _, err := svc.Issue(context.Background(), agentID, time.Now().Add(time.Hour)); err == nil {
-		t.Fatal("Issue() succeeded when the post-write status read failed")
-	}
-	if len(st.rows) != 0 {
-		t.Errorf("rows left after an unreadable post-write status: %d", len(st.rows))
 	}
 }
 

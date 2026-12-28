@@ -39,7 +39,6 @@ type claim struct {
 	phrase string
 }
 
-// claimPattern recognises one kind of claim.
 type claimPattern struct {
 	kind string
 	re   *regexp.Regexp
@@ -313,7 +312,6 @@ type claimWatch struct {
 	outcome *claimCueOutcome
 }
 
-// claimCueSent is a claim cue waiting for the turn that answers it.
 type claimCueSent struct {
 	kind    string
 	trigger string
@@ -447,7 +445,6 @@ func (w *claimWatch) onBargeIn(turn int) {
 	w.isLastDoneCut = true
 }
 
-// onAudioPlayed records that the caller heard a turn's audio to its end.
 func (w *claimWatch) onAudioPlayed(turn int) { w.playedInFullTurn = max(w.playedInFullTurn, turn) }
 
 // farewellPlayedInFull reports the turn of an unhung goodbye the caller heard
@@ -462,10 +459,8 @@ func (w *claimWatch) farewellPlayedInFull() int {
 	return w.lastDoneTurn
 }
 
-// consumeFarewell takes the farewell back once it has been acted on.
 func (w *claimWatch) consumeFarewell() { w.isFarewellUnhung = false }
 
-// hasFarewell reports whether any of the claims is a goodbye.
 func hasFarewell(found []claim) bool {
 	for _, c := range found {
 		if c.kind == store.UnbackedClaimFarewell {

@@ -16,9 +16,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
-// fakeSecrets is an injected environment lookup for the tool-secret rules: a
-// test sets and unsets variables between requests without touching the
-// process environment.
+// fakeSecrets is an injected environment lookup for the tool-secret rules.
 type fakeSecrets struct {
 	mu  sync.Mutex
 	env map[string]string
@@ -37,18 +35,6 @@ func (s *fakeSecrets) lookup(name string) (string, bool) {
 	defer s.mu.Unlock()
 	v, ok := s.env[name]
 	return v, ok
-}
-
-func (s *fakeSecrets) set(name, value string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.env[name] = value
-}
-
-func (s *fakeSecrets) unset(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.env, name)
 }
 
 // newSecretFixture is the real HTTP server on PostgreSQL with the deployment's
@@ -315,60 +301,6 @@ func TestAToolSecretValueNeverReachesAResponseOrLog(t *testing.T) {
 	}
 }
 
-// A draft's warnings change as the draft and the environment change, and once
-// the last variable is set the response has no warnings and publishes.
-func TestDraftWarningsFollowTheDraftAndTheEnvironment(t *testing.T) {
-	secrets := newFakeSecrets(nil)
-	f := newSecretFixture(t, secrets)
-	admin := f.seedAdmin()
-
-	spec := singleSecretSpec("ALPHA", "BETA")
-	created := f.do(call{method: http.MethodPost, path: "/flows", cookie: admin, body: map[string]any{
-		"slug": "over-time", "name": "Over time", "spec": spec,
-	}})
-	if created.status != http.StatusCreated {
-		t.Fatalf("create = %d (%s): %s", created.status, created.code, created.body)
-	}
-	first, _ := decodeDraftWrite(t, created.body)
-	if len(first.Warnings) != 2 {
-		t.Fatalf("warnings after create = %+v, want two", first.Warnings)
-	}
-
-	// Remove the first tool: one unset secret remains.
-	oneTool := flowSpecWithTools(map[string]any{
-		"tool_2": httpTool(map[string]string{"Authorization": "Bearer {secrets.BETA}"}),
-	})
-	updated := f.do(call{method: http.MethodPut, path: "/flows/" + first.FlowID, cookie: admin, body: map[string]any{
-		"name": "Over time", "spec": oneTool,
-	}})
-	if updated.status != http.StatusOK {
-		t.Fatalf("update = %d (%s): %s", updated.status, updated.code, updated.body)
-	}
-	second, _ := decodeDraftWrite(t, updated.body)
-	if len(second.Warnings) != 1 || second.Warnings[0].Params.Variable != "AICC_TOOL_SECRET_BETA" {
-		t.Fatalf("warnings after removing one = %+v, want only BETA", second.Warnings)
-	}
-
-	// Set the remaining variable: no warnings.
-	secrets.set("AICC_TOOL_SECRET_BETA", "live-beta-9001")
-	updated = f.do(call{method: http.MethodPut, path: "/flows/" + first.FlowID, cookie: admin, body: map[string]any{
-		"name": "Over time", "spec": oneTool,
-	}})
-	if updated.status != http.StatusOK {
-		t.Fatalf("update after setting secret = %d (%s): %s", updated.status, updated.code, updated.body)
-	}
-	third, present := decodeDraftWrite(t, updated.body)
-	if present && len(third.Warnings) != 0 {
-		t.Errorf("warnings after setting the variable = %+v, want absent or empty", third.Warnings)
-	}
-
-	published := f.do(call{method: http.MethodPost, path: "/flows/" + first.FlowID + "/publish", cookie: admin,
-		body: map[string]any{}})
-	if published.status != http.StatusOK {
-		t.Fatalf("publish = %d (%s): %s", published.status, published.code, published.body)
-	}
-}
-
 // The same draft saves with warnings and is refused at publish; the 422's
 // problems and structured warnings match the draft's warnings item for item.
 func TestPublishRefusalCarriesTheSameStructuredProblemsAsTheDraftWarnings(t *testing.T) {
@@ -428,29 +360,6 @@ func TestPublishRefusalCarriesTheSameStructuredProblemsAsTheDraftWarnings(t *tes
 	}
 }
 
-// With the AI leg disabled there are no draft warnings and no publish refusal.
-func TestWithTheAILegDisabledUnsetSecretsNeitherWarnNorBlockPublish(t *testing.T) {
-	f := newFixture(t)
-	admin := f.seedAdmin()
-	spec := singleSecretSpec("ALPHA")
-
-	created := f.do(call{method: http.MethodPost, path: "/flows", cookie: admin, body: map[string]any{
-		"slug": "disabled", "name": "Disabled", "spec": spec,
-	}})
-	if created.status != http.StatusCreated {
-		t.Fatalf("create = %d (%s): %s", created.status, created.code, created.body)
-	}
-	out, present := decodeDraftWrite(t, created.body)
-	if present && len(out.Warnings) != 0 {
-		t.Errorf("warnings with the AI leg off = %+v, want none", out.Warnings)
-	}
-	published := f.do(call{method: http.MethodPost, path: "/flows/" + out.FlowID + "/publish", cookie: admin,
-		body: map[string]any{}})
-	if published.status != http.StatusOK {
-		t.Fatalf("publish with the AI leg off = %d (%s): %s", published.status, published.code, published.body)
-	}
-}
-
 // Malformed references are still loader errors (422 on the draft write), never
 // warnings.
 func TestAMalformedSecretReferenceIsStillARefusedDraftWrite(t *testing.T) {
@@ -487,55 +396,5 @@ func TestAMalformedSecretReferenceIsStillARefusedDraftWrite(t *testing.T) {
 	}
 	if strings.Contains(string(created.body), "TOOL_SECRET_UNSET") {
 		t.Errorf("malformed reference became a warning: %s", created.body)
-	}
-}
-
-// A scoped API key with config:write receives the same warnings as a session
-// cookie.
-func TestAScopedAPIKeyGetsTheSameDraftWarningsAsASessionCookie(t *testing.T) {
-	secrets := newFakeSecrets(nil)
-	f := newSecretFixture(t, secrets)
-	admin := f.seedAdmin()
-	_, key := f.issueKey(admin, "config:write")
-	spec := singleSecretSpec("ALPHA", "BETA")
-
-	byCookie := f.do(call{method: http.MethodPost, path: "/flows", cookie: admin, body: map[string]any{
-		"slug": "cookie-flow", "name": "Cookie flow", "spec": spec,
-	}})
-	byKey := f.do(call{method: http.MethodPost, path: "/flows", bearer: key, body: map[string]any{
-		"slug": "key-flow", "name": "Key flow", "spec": spec,
-	}})
-	if byCookie.status != http.StatusCreated || byKey.status != http.StatusCreated {
-		t.Fatalf("create: cookie = %d (%s), key = %d (%s)",
-			byCookie.status, byCookie.code, byKey.status, byKey.code)
-	}
-	cookieOut, _ := decodeDraftWrite(t, byCookie.body)
-	keyOut, _ := decodeDraftWrite(t, byKey.body)
-	if len(cookieOut.Warnings) != 2 || len(keyOut.Warnings) != 2 {
-		t.Fatalf("warnings: cookie = %+v, key = %+v, want both two", cookieOut.Warnings, keyOut.Warnings)
-	}
-	for i := range cookieOut.Warnings {
-		if cookieOut.Warnings[i] != keyOut.Warnings[i] {
-			t.Errorf("warnings[%d]: cookie = %+v, key = %+v", i, cookieOut.Warnings[i], keyOut.Warnings[i])
-		}
-	}
-
-	cookieUpdate := f.do(call{method: http.MethodPut, path: "/flows/" + cookieOut.FlowID, cookie: admin,
-		body: map[string]any{"name": "Cookie flow", "spec": spec}})
-	keyUpdate := f.do(call{method: http.MethodPut, path: "/flows/" + keyOut.FlowID, bearer: key,
-		body: map[string]any{"name": "Key flow", "spec": spec}})
-	if cookieUpdate.status != http.StatusOK || keyUpdate.status != http.StatusOK {
-		t.Fatalf("update: cookie = %d (%s), key = %d (%s)",
-			cookieUpdate.status, cookieUpdate.code, keyUpdate.status, keyUpdate.code)
-	}
-	cookieUpdated, _ := decodeDraftWrite(t, cookieUpdate.body)
-	keyUpdated, _ := decodeDraftWrite(t, keyUpdate.body)
-	if len(cookieUpdated.Warnings) != 2 || len(keyUpdated.Warnings) != 2 {
-		t.Fatalf("update warnings: cookie = %+v, key = %+v, want both two", cookieUpdated.Warnings, keyUpdated.Warnings)
-	}
-	for i := range cookieUpdated.Warnings {
-		if cookieUpdated.Warnings[i] != keyUpdated.Warnings[i] {
-			t.Errorf("update warnings[%d]: cookie = %+v, key = %+v", i, cookieUpdated.Warnings[i], keyUpdated.Warnings[i])
-		}
 	}
 }

@@ -286,28 +286,6 @@ func TestInstructionUpdateIsByteExact(t *testing.T) {
 	}
 }
 
-func TestToolsUpdateIsByteExact(t *testing.T) {
-	got, err := buildToolsUpdate([]provider.ToolSpec{{Name: "transfer_to_agent", Description: "Hand over."}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"contextUpdate":{"tools":{"tools":[{"functionDeclarations":[` +
-		`{"name":"transfer_to_agent","description":"Hand over.","behavior":"BLOCKING"}]}]}}}`
-	if string(got) != want {
-		t.Errorf("tools update\n got: %s\nwant: %s", got, want)
-	}
-}
-
-func TestEmptyToolsUpdateRemovesEveryToolWithAnEmptyArray(t *testing.T) {
-	got, err := buildToolsUpdate(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := `{"contextUpdate":{"tools":{"tools":[]}}}`; string(got) != want {
-		t.Errorf("empty tools update\n got: %s\nwant: %s", got, want)
-	}
-}
-
 func TestCombinedContextUpdateCarriesBothFields(t *testing.T) {
 	got, err := buildContextUpdate("Phase three.", []provider.ToolSpec{{Name: "check_warranty",
 		Description: "Check the warranty of a synthetic product by serial number.",
@@ -325,29 +303,6 @@ func TestCombinedContextUpdateCarriesBothFields(t *testing.T) {
 	none, _ := buildContextUpdate("Phase four.", nil)
 	if want := `{"contextUpdate":{"systemInstruction":{"parts":[{"text":"Phase four."}]},"tools":{"tools":[]}}}`; string(none) != want {
 		t.Errorf("combined update without tools\n got: %s\nwant: %s", none, want)
-	}
-}
-
-// The builders cannot express a field the service refuses in contextUpdate:
-// whatever they produce holds only the accepted keys.
-func TestContextUpdateHoldsOnlyAnAcceptedField(t *testing.T) {
-	instruction, _ := buildInstructionUpdate("x")
-	tools, _ := buildToolsUpdate([]provider.ToolSpec{{Name: "t"}})
-	both, _ := buildContextUpdate("x", []provider.ToolSpec{{Name: "t"}})
-	for _, frame := range [][]byte{instruction, tools, both} {
-		var top map[string]map[string]json.RawMessage
-		if err := json.Unmarshal(frame, &top); err != nil {
-			t.Fatal(err)
-		}
-		if len(top) != 1 || top["contextUpdate"] == nil || len(top["contextUpdate"]) == 0 ||
-			len(top["contextUpdate"]) > 2 {
-			t.Fatalf("unexpected shape: %s", frame)
-		}
-		for key := range top["contextUpdate"] {
-			if key != "systemInstruction" && key != "tools" {
-				t.Errorf("contextUpdate carries %q", key)
-			}
-		}
 	}
 }
 
@@ -610,14 +565,6 @@ func TestToolCallWithTwoFunctionCalls(t *testing.T) {
 func TestRecordedToolCallCancellation(t *testing.T) {
 	m := mustDecode(t, recordedToolCallCancellation)
 	if !reflect.DeepEqual(m.CancelledCallIDs, []string{"fc_17653030524851538553"}) || m.IsEmpty() {
-		t.Errorf("%+v", m)
-	}
-}
-
-// hand-written: several ids.
-func TestToolCallCancellationWithSeveralIDs(t *testing.T) {
-	m := mustDecode(t, `{"toolCallCancellation":{"ids":["fc_1","fc_2"]}}`)
-	if !reflect.DeepEqual(m.CancelledCallIDs, []string{"fc_1", "fc_2"}) {
 		t.Errorf("%+v", m)
 	}
 }

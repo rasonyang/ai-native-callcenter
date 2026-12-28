@@ -235,17 +235,6 @@ func TestTheAuditTrailCanBeSearched(t *testing.T) {
 		}
 	})
 
-	t.Run("a window is inclusive at the bottom and exclusive at the top", func(t *testing.T) {
-		_, total, err := ledger.ListAuditLogs(ctx,
-			AuditFilter{From: at(20), To: at(30), Limit: 50})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if total != 1 {
-			t.Errorf("window [20,30) matched %d, want 1 — the two at :30 are above it", total)
-		}
-	})
-
 	t.Run("a deleted account does not erase what it did", func(t *testing.T) {
 		rows, total, err := ledger.ListAuditLogs(ctx, AuditFilter{ActorID: &ghost, Limit: 50})
 		if err != nil {

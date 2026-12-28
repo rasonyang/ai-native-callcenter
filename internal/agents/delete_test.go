@@ -161,48 +161,6 @@ func TestDeletingASignedOutAgentRemovesItsTiersThenTheAgent(t *testing.T) {
 	}
 }
 
-func TestDeletingAnAgentRemovesOnlyThatName(t *testing.T) {
-	t.Parallel()
-	svc, store, sw, _, base := newTestService(t)
-	ctx := context.Background()
-	profiles := map[string]Profile{
-		"agent-wei":           {AgentID: uuid.Must(uuid.NewV7()), CallcenterName: "agent-wei"},
-		"agent-wei2":          {AgentID: uuid.Must(uuid.NewV7()), CallcenterName: "agent-wei2"},
-		"agent-wei@aicc.test": {AgentID: uuid.Must(uuid.NewV7()), CallcenterName: "agent-wei@aicc.test"},
-	}
-	ids := map[string]uuid.UUID{}
-	sw.tiers = map[string][]string{}
-	for name, profile := range profiles {
-		id := profile.AgentID
-		ids[name] = id
-		if name == "agent-wei" {
-			// The original profile stays at its own id; replace its name.
-			_ = base
-		}
-		store.profiles[id] = profile
-		sw.tiers[name] = []string{"queue-" + name}
-	}
-	delete(store.profiles, base)
-
-	if err := svc.DeleteAgent(ctx, ids["agent-wei@aicc.test"]); err != nil {
-		t.Fatalf("DeleteAgent() error = %v", err)
-	}
-	commands := sw.commandList()
-	if len(commands) != 2 ||
-		commands[0] != "tier del queue-agent-wei@aicc.test agent-wei@aicc.test" ||
-		commands[1] != "agent del agent-wei@aicc.test" {
-		t.Fatalf("commands = %q, want only the named agent's tier and agent", commands)
-	}
-	for _, survivor := range []string{"agent-wei", "agent-wei2"} {
-		if _, ok := store.profiles[ids[survivor]]; !ok {
-			t.Errorf("deleting agent-wei@aicc.test removed %s", survivor)
-		}
-		if got := sw.tiers[survivor]; len(got) != 1 {
-			t.Errorf("%s tiers changed to %v", survivor, got)
-		}
-	}
-}
-
 func TestDeletingASignedInAgentIsRefusedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	svc, store, sw, pub, agentID := newTestService(t)

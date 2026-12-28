@@ -47,7 +47,6 @@ type directionLeak struct {
 	isHit bool
 }
 
-// newDirectionLeak is the judge of the provider's direction markers.
 func newDirectionLeak() directionLeak {
 	d := directionLeak{
 		norm: make([]byte, 0, maxTurnTextBytes),
@@ -61,7 +60,6 @@ func newDirectionLeak() directionLeak {
 	return d
 }
 
-// reset starts a turn.
 func (d *directionLeak) reset() { d.isHit = false }
 
 // find returns the byte offset in raw at which the earliest marker's first

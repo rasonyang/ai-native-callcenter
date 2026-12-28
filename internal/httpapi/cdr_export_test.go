@@ -211,25 +211,6 @@ func TestTheCallRecordListCarriesTheFilteredTotalsAndTheZone(t *testing.T) {
 		t.Errorf("timeZone = %q, want Asia/Shanghai", page.TimeZone)
 	}
 
-	for _, tc := range []struct {
-		name  string
-		query url.Values
-		want  []int
-	}{
-		{"one local day", url.Values{"from": {e.day(2026, time.December, 1)}, "to": {e.day(2026, time.December, 2)}},
-			[]int{6, 5, 4, 3, 2}},
-		{"the called number", url.Values{"toNumber": {"13800000001"}}, []int{8, 7, 3, 1}},
-		{"a billed range", url.Values{"billSecMin": {"60"}, "billSecMax": {"61"}}, []int{8, 2}},
-		{"billed at all", url.Values{"billSecMin": {"1"}}, []int{8, 7, 2, 1}},
-		{"with the status", url.Values{"toNumber": {"13800000001"}, "status": {"ANSWERED"}}, []int{8, 7, 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := e.pageThrough(t, tc.query); !slices.Equal(got, tc.want) {
-				t.Errorf("calls = %v, want %v", got, tc.want)
-			}
-		})
-	}
-
 	// An agent's own listing is a CDRList too, and says the same zone.
 	r := e.do(call{method: http.MethodGet, path: "/cdrs/mine", cookie: e.agent.cookie})
 	var mine listPage

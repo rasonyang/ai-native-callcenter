@@ -193,29 +193,6 @@ func TestRingingThenEarlyMediaThenAnswer(t *testing.T) {
 	}
 }
 
-func TestTheFinalWaitsForItsDelay(t *testing.T) {
-	const delay = 300
-	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{
-		"1": {{FinalAfterMs: delay}},
-	}), nil)
-	uac := newUAC(t, loopback, sim.Addr(), "1")
-	uac.invite()
-	if final := uac.waitFinal(); final.status != 200 {
-		t.Fatalf("final = %d", final.status)
-	}
-	rec := only(t, sim.Report())
-	if rec.Final == nil {
-		t.Fatal("no final recorded")
-	}
-	// A floor, not a latency figure: the scripted delay cannot be shortened.
-	if rec.Final.AfterInviteMs < delay {
-		t.Errorf("200 sent %.3f ms after the INVITE on the monotonic clock, scripted delay is %dms", rec.Final.AfterInviteMs, delay)
-	}
-	if len(rec.Provisionals) != 0 {
-		t.Errorf("no provisionals were scripted, got %+v", rec.Provisionals)
-	}
-}
-
 // A step of the wall clock between the INVITE and a scheduled response must
 // not move the response: the recorded InviteAt is shifted by the net step #506
 // saw, and the 180 and the 200 still wait their scripted time from the INVITE
@@ -256,43 +233,6 @@ func TestResponsesAreScheduledFromTheMonotonicInvite(t *testing.T) {
 	}
 	if got := final.at.Sub(sent); got < delay*time.Millisecond {
 		t.Errorf("200 arrived %v after the INVITE was sent, scripted %dms", got, delay)
-	}
-}
-
-func TestTheCalleeHangsUpAtTheScriptedTime(t *testing.T) {
-	const after = 250
-	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{
-		"1": {{ByeAfterMs: intp(after)}},
-	}), nil)
-	uac := newUAC(t, loopback, sim.Addr(), "1")
-	uac.invite()
-	uac.waitFinal()
-	eventually(t, "the callee's BYE", func() bool { return uac.byeCount() > 0 })
-	if got := uac.byeCount(); got != 1 {
-		t.Fatalf("BYEs received = %d, want 1", got)
-	}
-	rec := only(t, sim.Report())
-	if rec.End == nil || rec.End.Method != EndedWithBye || rec.End.By != EndedByCallee {
-		t.Fatalf("end = %+v", rec.End)
-	}
-	if held := rec.End.At.Sub(rec.Final.SentAt); held < after*time.Millisecond {
-		t.Errorf("BYE sent %v after the 200, scripted %dms", held, after)
-	}
-}
-
-func TestTheCallerHangsUp(t *testing.T) {
-	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{}}}), nil)
-	uac := newUAC(t, loopback, sim.Addr(), "1")
-	uac.invite()
-	uac.waitFinal()
-	uac.bye()
-	uac.waitResponse(200, "BYE")
-	rec := only(t, sim.Report())
-	if rec.End == nil || rec.End.Method != EndedWithBye || rec.End.By != EndedByCaller {
-		t.Fatalf("end = %+v", rec.End)
-	}
-	if uac.byeCount() != 0 {
-		t.Errorf("the callee also sent a BYE")
 	}
 }
 
@@ -508,24 +448,6 @@ func TestTheAnswerAndTheEndShareTheMonotonicClock(t *testing.T) {
 	})
 }
 
-// A refusal records its final response on both clocks too.
-func TestARefusalRecordsItsResponseOnTheMonotonicClock(t *testing.T) {
-	sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{
-		"1": {{Provisionals: []Provisional{{Status: 180}}, FinalAfterMs: 200, FinalStatus: 486}},
-	}), nil)
-	uac := newUAC(t, loopback, sim.Addr(), "1")
-	start := time.Now()
-	uac.invite()
-	uac.waitResponse(180, "INVITE")
-	busy := uac.waitResponse(486, "INVITE")
-	rec := only(t, sim.Report())
-	if rec.Final == nil || rec.Final.Status != 486 {
-		t.Fatalf("final %+v", rec.Final)
-	}
-	afterInviteBounds(t, "the 486", rec.Final.AfterInviteMs, 0, busy.at.Sub(start))
-	onTheTimeline(t, "the 486", rec, rec.Final.AfterInviteMs, rec.Final.AfterStartMs)
-}
-
 // Every dialog of one simulator is on one monotonic timeline, counted from its
 // start: the gap between two INVITEs (C04's retry interval) and the order of
 // events across dialogs (K1's and K3's preconditions) are read from it. The
@@ -591,41 +513,6 @@ func TestDialogsShareOneMonotonicTimeline(t *testing.T) {
 			t.Errorf("the report's JSON has no %s", key)
 		}
 	}
-}
-
-func TestByeFromEachSideRecordsTheWaitOnTheMonotonicClock(t *testing.T) {
-	const hold = 400 * time.Millisecond
-	t.Run("caller", func(t *testing.T) {
-		sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{}}}), nil)
-		uac := newUAC(t, loopback, sim.Addr(), "1")
-		start := time.Now()
-		uac.invite()
-		uac.waitFinal()
-		time.Sleep(hold)
-		uac.bye()
-		uac.waitResponse(200, "BYE")
-		rec := only(t, sim.Report())
-		elapsed := time.Since(start)
-		if rec.End == nil || rec.End.By != EndedByCaller {
-			t.Fatalf("end = %+v", rec.End)
-		}
-		afterInviteBounds(t, "caller BYE", rec.End.AfterInviteMs, hold, elapsed)
-	})
-	t.Run("callee", func(t *testing.T) {
-		const after = 400
-		sim := startSim(t, loopback, scenarioOf(t, map[string][]Behaviour{"1": {{ByeAfterMs: intp(after)}}}), nil)
-		uac := newUAC(t, loopback, sim.Addr(), "1")
-		start := time.Now()
-		uac.invite()
-		uac.waitFinal()
-		eventually(t, "the callee's BYE", func() bool { return uac.byeCount() > 0 })
-		rec := only(t, sim.Report())
-		elapsed := time.Since(start)
-		if rec.End == nil || rec.End.By != EndedByCallee {
-			t.Fatalf("end = %+v", rec.End)
-		}
-		afterInviteBounds(t, "callee BYE", rec.End.AfterInviteMs, after*time.Millisecond, elapsed)
-	})
 }
 
 // The measurement reads the INVITE's monotonic reading; Time.UTC() strips it

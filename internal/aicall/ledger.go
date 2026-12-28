@@ -161,7 +161,6 @@ func (r *callRecorder) setTimeline(createdAt, carrierAnsweredAt, ringStartedAt t
 	}
 }
 
-// say records one line of conversation.
 func (r *callRecorder) say(speaker, text string) {
 	r.sayAt(speaker, text, time.Time{})
 }
@@ -329,8 +328,6 @@ func (r *callRecorder) markHandoverFailed() {
 	r.mu.Unlock()
 }
 
-// markUnbackedClaim records one kind of claim the bot made with no tool call
-// behind it.
 func (r *callRecorder) markUnbackedClaim(kind string) {
 	r.mu.Lock()
 	if r.unbackedClaims == nil {
@@ -340,7 +337,6 @@ func (r *callRecorder) markUnbackedClaim(kind string) {
 	r.mu.Unlock()
 }
 
-// unbackedClaimList is the kinds markUnbackedClaim recorded, sorted, or nil.
 func (r *callRecorder) unbackedClaimList() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -690,7 +686,6 @@ func (a *callActions) stampBotShare(facts *callFacts) {
 	a.stampChannel("aicc_did", facts.did)
 }
 
-// stampFlow writes the flow the bot runs onto the caller's channel.
 func (a *callActions) stampFlow(facts *callFacts) {
 	if facts.flowID != nil {
 		a.stampChannel("aicc_flow_id", facts.flowID.String())

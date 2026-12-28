@@ -24,9 +24,6 @@ import (
 // reaction (isTranscribedLate), rather than read as if the bot answered words nobody
 // had said yet.
 
-// TranscriptLagScenarioID names the case in reports.
-const TranscriptLagScenarioID = "T1"
-
 // transcriptLagScript is the mock provider script the call's flow instruction
 // selects: it hears the callee, delays the transcription 500 ms, and calls
 // record_lead in the gap.

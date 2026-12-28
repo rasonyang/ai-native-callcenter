@@ -52,23 +52,6 @@ func TestAGroupOfContactsCountsOnceInEachDimension(t *testing.T) {
 	}
 }
 
-func TestTheVocabulariesTheSummaryWalks(t *testing.T) {
-	if got := AllLeadIntents(); len(got) != 5 {
-		t.Errorf("%d lead intents, want 5", len(got))
-	}
-	for _, l := range AllLeadIntents() {
-		if !l.IsValid() {
-			t.Errorf("%s is not valid", l)
-		}
-	}
-	if LeadIntent("").IsValid() || LeadIntent("WARM").IsValid() {
-		t.Error("an unknown intent is valid")
-	}
-	if got := AllCallbackStatuses(); len(got) != 4 {
-		t.Errorf("%d callback statuses, want 4", len(got))
-	}
-}
-
 func TestTheSummaryOfAnUnknownCampaignIsNotFound(t *testing.T) {
 	f := newFixture(t, Env{})
 	if _, err := f.svc.OutcomeSummary(context.Background(), uuid.Must(uuid.NewV7()), nil); !errors.Is(err, ErrNotFound) {

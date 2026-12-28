@@ -77,9 +77,7 @@ type SwitchControl interface {
 	SetCallcenterAgentContact(name, extensionNumber string, autoAnswer bool) error
 	SetCallcenterAgentStatus(name, status string) error
 	SetCallcenterAgentWrapUp(name string, sec int) error
-	// The routing guards. Left at their defaults the switch never benches an
-	// unattended phone and retries a refusing one without pause; see
-	// mirrorRouting for what each is for.
+	// The routing guards; see mirrorRouting for what each is for.
 	SetCallcenterAgentMaxNoAnswer(name string, count int) error
 	SetCallcenterAgentNoAnswerDelay(name string, sec int) error
 	SetCallcenterAgentRejectDelay(name string, sec int) error
@@ -176,10 +174,6 @@ var (
 )
 
 // Staffing reconciles an agent's queue membership on the switch.
-//
-// Declared here rather than imported because the two packages are siblings:
-// presence knows when an agent becomes addressable, staffing knows which
-// queues they belong to, and neither needs the other's types to say so.
 type Staffing interface {
 	ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID)
 }
@@ -249,10 +243,8 @@ func (s *Service) AttachStaffing(st Staffing) { s.staffing = st }
 
 // WrapUpLedger opens the record an agent's after-call work fills in.
 //
-// A port rather than the ledger itself, and for the same reason Staffing is
-// one: this service knows when after-call work begins and nothing about how a
-// call is recorded. Nil leaves the record unopened, which is honest — a
-// deployment with no ledger has nowhere to put it.
+// Nil leaves the record unopened, which is honest — a deployment with no ledger
+// has nowhere to put it.
 type WrapUpLedger interface {
 	OpenWrapUp(ctx context.Context, callID, agentID uuid.UUID) error
 }
@@ -268,9 +260,7 @@ type WrapUpDrafter interface {
 // AttachDrafter points the opening of a wrap-up at the draft job.
 func (s *Service) AttachDrafter(d WrapUpDrafter) { s.drafter = d }
 
-// AttachWrapUps points the beginning of after-call work at the ledger, so a
-// finished call always has a record — with the defaults the platform would
-// file on the agent's behalf — before the agent has touched anything.
+// AttachWrapUps points the beginning of after-call work at the ledger.
 func (s *Service) AttachWrapUps(l WrapUpLedger) { s.wrapUps = l }
 
 // Device is what a switch last said about a phone.
@@ -520,7 +510,7 @@ func (s *Service) startWrapUp(ctx context.Context, agentID, callID, partyID uuid
 		return p, nil
 	}
 	// The draft is written onto the record just opened, so it starts only when
-	// there is one. Fire and forget: nothing here waits for it.
+	// there is one.
 	if s.drafter != nil {
 		s.drafter.DraftWrapUp(callID, agentID, partyID)
 	}
@@ -753,8 +743,7 @@ const (
 	SignalReachable DeviceSignal = "REACHABLE"
 	// SignalUnreachable is the switch giving up on the ping. How many
 	// timeouts that takes is the switch's decision and it has already made it
-	// by the time this arrives — counting again here would be a second
-	// opinion nobody asked for, and one that could disagree.
+	// by the time this arrives.
 	SignalUnreachable DeviceSignal = "UNREACHABLE"
 )
 
@@ -882,9 +871,6 @@ func (s *Service) ObserveDevice(ctx context.Context, extensionNumber string, sig
 	// The event is the signal, not the resulting pair of booleans, which
 	// cannot tell the axes apart: a phone that registered and a phone that
 	// came back from being unreachable both compute to (true, true).
-	//
-	// The payload carries the signal's own state, so a DEVICE_REGISTERED can
-	// never say the phone is not registered, whatever arrives next.
 	s.announceDevice(ctx, extensionNumber, signal, profile, p)
 
 	// Cause, then consequence. The phone going away is what the switch said;
@@ -1572,7 +1558,6 @@ func (s *Service) mirrorStatus(profile Profile, p Presence) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
-	// What we are about to tell the switch and what it was derived from.
 	slog.Debug("mirroring presence to the switch",
 		"agent", profile.CallcenterName, "status", p.CallcenterStatus(),
 		"state", p.CurrentState(), "isRegistered", p.IsRegistered,

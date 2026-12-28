@@ -112,8 +112,6 @@ const (
 	replayStillListening replayRefusal = "LISTENING"
 )
 
-// unplayedOpeningRefused is the line that refuses the replay of an opening
-// that played nothing, one per refusal, with its reason.
 const unplayedOpeningRefused = "the opening played nothing, but it is not said again"
 
 // SayUnplayedOpeningAgain says the opening once more when its turn played
@@ -184,8 +182,6 @@ func (w *owedOpening) onCallEnded(log *slog.Logger) {
 	}
 }
 
-// unplayedOpeningOwedLine is the line that owes the replay of an opening that
-// played nothing until the call stops listening for the callee.
 const unplayedOpeningOwedLine = "the opening played nothing; it is owed until the call stops listening for the callee"
 
 // settleOpening does what an opening that played nothing left owed (w): the

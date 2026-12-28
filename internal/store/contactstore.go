@@ -20,7 +20,6 @@ import (
 // what the last agent noted about them.
 type ContactStore struct{ q *queries.Queries }
 
-// Contacts returns the contact book.
 func (s *Store) Contacts() *ContactStore { return &ContactStore{q: s.Queries} }
 
 // Contact is one customer record.
@@ -173,7 +172,6 @@ func (c *ContactStore) Update(ctx context.Context, id uuid.UUID, w ContactWrite,
 	return contactFromRow(row, nil), nil
 }
 
-// Delete removes a contact.
 func (c *ContactStore) Delete(ctx context.Context, id uuid.UUID) error {
 	n, err := c.q.DeleteContact(ctx, id)
 	if err != nil {

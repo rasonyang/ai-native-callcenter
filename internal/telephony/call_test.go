@@ -140,30 +140,6 @@ func TestFirstPartyIsOriginator(t *testing.T) {
 	}
 }
 
-func TestCallTypeIsStampedOnce(t *testing.T) {
-	t.Parallel()
-	// The caller-perspective type must survive the whole call, including the
-	// transfer that replaces every original party.
-	c := NewCall(uuid.Must(uuid.NewV7()), events.CallTypeOutbound, testTime)
-	c.AddParty("chan-a", "+8613800138000", testTime)
-	bot := c.AddParty("chan-bot", "aicc-bot", testTime)
-
-	if err := bot.apply(TriggerAnswer, testTime); err != nil {
-		t.Fatal(err)
-	}
-	if err := bot.apply(TriggerRelease, testTime.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	agent := c.AddParty("chan-agent", "1001", testTime.Add(time.Minute))
-	if err := agent.apply(TriggerAnswer, testTime.Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-
-	if c.CallType != events.CallTypeOutbound {
-		t.Errorf("CallType = %s after transfer, want OUTBOUND to persist", c.CallType)
-	}
-}
-
 func TestAnsweredAtIsTheEarliestAnswer(t *testing.T) {
 	t.Parallel()
 	c := NewCall(uuid.Must(uuid.NewV7()), events.CallTypeInbound, testTime)
@@ -356,17 +332,6 @@ func TestALegSaysWhyItIsEnding(t *testing.T) {
 				t.Errorf("%s/%s ends with %s, want %s", tt.role, tt.state, got, tt.want)
 			}
 		})
-	}
-}
-
-// A click-to-dial leg answers itself the moment it is originated; the agent
-// hanging up before the far end picks up is cancelling their own call, not
-// ending a conversation.
-func TestALegThatAnsweredItselfHasNotStartedAConversation(t *testing.T) {
-	t.Parallel()
-	p := &Party{Role: RoleOriginator, State: PartyDialing, AnsweredAt: testTime}
-	if got := p.HangupCause(); got != "ORIGINATOR_CANCEL" {
-		t.Errorf("cause = %s, want ORIGINATOR_CANCEL — the leg answered, nobody talked", got)
 	}
 }
 

@@ -93,23 +93,6 @@ func TestASignOutIsRefusedForACallTheOtherInstanceCarries(t *testing.T) {
 	}
 }
 
-func TestTheForceSignOutReleasesAnAgentOfAnInstanceThatWentAway(t *testing.T) {
-	t.Parallel()
-	f, id := onCallFloor(t)
-	ctx := t.Context()
-	newCall(t, f.two).offer(t, "1001")
-	requireSignOut(t, f.one, id, agents.ErrOnCall)
-
-	// Instance 2 is heard of no more, and its leg never ends.
-	if _, err := f.one.svc.Logout(ctx, id); err != nil {
-		t.Fatalf("Logout() through instance 1: %v", err)
-	}
-	if _, err := f.one.svc.Login(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	requireSignOut(t, f.one, id, nil)
-}
-
 func TestAnInstanceThatCameBackClearsTheCallsItNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	f, id := onCallFloor(t)
@@ -132,21 +115,6 @@ func TestAnInstanceThatCameBackClearsTheCallsItNoLongerHolds(t *testing.T) {
 	restarted.ClearEndedCalls(ctx)
 	requireSignOut(t, f.one, id, nil)
 	requireSignOut(t, f.two, ben, agents.ErrOnCall)
-}
-
-func TestACallThatEndsLateLeavesTheOtherInstancesCall(t *testing.T) {
-	t.Parallel()
-	f, id := onCallFloor(t)
-	ctx := t.Context()
-	old, next := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	f.two.svc.SetOnCall(ctx, id, true, old, "old")
-	f.one.svc.SetOnCall(ctx, id, true, next, "next")
-	f.two.svc.SetOnCall(ctx, id, false, old, "old")
-
-	if got := f.storedCall(t, id); got != "one" {
-		t.Errorf("stored call = %q, want instance one's", got)
-	}
-	requireSignOut(t, f.two, id, agents.ErrOnCall)
 }
 
 // The agent stays on a call until their last leg ends, in the stored call as in

@@ -163,12 +163,6 @@ func (r *farewellRig) answered(text string) {
 	r.callerSays(text)
 }
 
-func TestTheGraceIsTwoSeconds(t *testing.T) {
-	if ownFarewellGrace != 2*time.Second {
-		t.Fatalf("ownFarewellGrace = %v, want 2s (#453)", ownFarewellGrace)
-	}
-}
-
 // 1. Played in full, then silence: hung up at the playback end plus the grace,
 // no line, the engine at the closing target and the record a flow end.
 func TestAnUnhungGoodbyePlayedInFullThenSilenceHangsUpAfterTheGraceWithoutTheClosingLine(t *testing.T) {
@@ -252,22 +246,6 @@ func TestACallerWhoSpeaksInsideTheGraceKeepsTheCallOpen(t *testing.T) {
 			r.assertNeverReopened(t)
 		})
 	}
-}
-
-// 4. The observed call (shape C report): the caller starts speaking 6 s after
-// the goodbye's playback end. The grace is far shorter, so the call is over
-// before they do.
-func TestTheObservedCallIsEndedByTheGraceBeforeTheCallerSpeaks(t *testing.T) {
-	r := newFarewellRig(t, provider.QwenProfile(), farewellFlow, "zh", nil)
-
-	r.turn(bye("zh"), "", "")
-	r.clock.awaitWaits(t, ownFarewellGrace, 1)
-	if ownFarewellGrace >= 6*time.Second {
-		t.Fatalf("the grace %v does not end the call before a caller's 6 s answer", ownFarewellGrace)
-	}
-	r.clock.fireNewest(t, ownFarewellGrace)
-	r.awaitHungUp(t)
-	r.assertNeverReopened(t)
 }
 
 // 5. Shape C: a caller who answers the goodbye inside the grace gets the

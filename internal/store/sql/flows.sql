@@ -1,8 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- name: ListFlows :many
-SELECT * FROM flows ORDER BY name;
-
 -- name: GetFlow :one
 SELECT * FROM flows WHERE id = $1;
 

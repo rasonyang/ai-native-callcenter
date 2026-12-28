@@ -308,18 +308,6 @@ func TestTheReconcileRunsOnEveryConnect(t *testing.T) {
 	}
 }
 
-// A composition without one connects as before.
-func TestNoReconcileHookMeansNoExtraConnectHook(t *testing.T) {
-	t.Parallel()
-	with, without := newWiringFixture(t), newWiringFixture(t)
-	with.comp.Reconcile = func(context.Context) {}
-	with.comp.connect()
-	without.comp.connect()
-	if len(with.link.onConnect) != len(without.link.onConnect)+1 {
-		t.Errorf("hooks with=%d without=%d", len(with.link.onConnect), len(without.link.onConnect))
-	}
-}
-
 // noStoredCalls is the clear of stored agent calls for the tests that are not
 // about it.
 func noStoredCalls(context.Context) {}

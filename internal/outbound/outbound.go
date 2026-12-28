@@ -647,9 +647,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 
 	// Before the originate, for the same reason as an AI call: the agent's
 	// leg can reach the registry while this function is still running.
-	if s.callData != nil {
-		s.callData.Put(callID, userData)
-	}
+	s.callData.Put(callID, userData)
 
 	vars := map[string]string{
 		"aicc_call_id": callID.String(),
@@ -756,9 +754,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 	// asking somebody who was rung what they saw.
 	clid, err := s.defaultOutboundNumber(ctx)
 	if err != nil {
-		if s.callData != nil {
-			s.callData.Drop(callID)
-		}
+		s.callData.Drop(callID)
 		return uuid.Nil, err
 	}
 	vars["effective_caller_id_number"] = clid
@@ -767,9 +763,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 	// carrier line is taken: conservative, and the agent's phone answers by
 	// itself. The trunk leg inherits aicc_call_id, so it is not counted again.
 	if !s.takeLine(callID, clid, s.limitOf(ctx, clid)) {
-		if s.callData != nil {
-			s.callData.Drop(callID)
-		}
+		s.callData.Drop(callID)
 		return uuid.Nil, ErrDIDChannelsExhausted
 	}
 	// Registered before the originate: the leg's CHANNEL_CREATE can be
@@ -796,9 +790,7 @@ func (s *Service) Dial(ctx context.Context, req AgentDialRequest) (uuid.UUID, er
 		// claim does (abandonLeg): a retry with this callId may claim it the
 		// moment it is free, and must not have its own released under it.
 		s.lines.Release(callID)
-		if s.callData != nil {
-			s.callData.Drop(callID)
-		}
+		s.callData.Drop(callID)
 		s.abandonLeg(job)
 		return uuid.Nil, err
 	}
@@ -1026,9 +1018,7 @@ func (s *Service) PlaceAI(ctx context.Context, req AIDialRequest) (Placement, er
 	// the switch raises the channel and the registry mints the call from it
 	// while we are still here. Dropped again on any failure below, so a call
 	// that never happened does not leave its business data waiting.
-	if s.callData != nil {
-		s.callData.Put(callID, req.UserData)
-	}
+	s.callData.Put(callID, req.UserData)
 
 	customerLeg := req.LegID
 	if customerLeg == uuid.Nil {
@@ -1118,9 +1108,7 @@ func (s *Service) PlaceAI(ctx context.Context, req AIDialRequest) (Placement, er
 		// claim does (abandonLeg): a retry with this callId may claim it the
 		// moment it is free, and must not have its own released under it.
 		s.lines.Release(callID)
-		if s.callData != nil {
-			s.callData.Drop(callID)
-		}
+		s.callData.Drop(callID)
 		s.abandonLeg(job)
 		return Placement{}, err
 	}

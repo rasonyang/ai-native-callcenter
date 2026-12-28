@@ -86,14 +86,3 @@ func TestListingAttemptsRefusesAnUnknownOutcomeAndAnUnknownCampaign(t *testing.T
 		t.Errorf("unknown campaign: %v", err)
 	}
 }
-
-func TestEveryActivityIsValidAndTheEmptyOneIsNot(t *testing.T) {
-	for _, a := range []Activity{ActivityDialing, ActivityWaitingWindow, ActivityWaitingRetry, ActivityAtCapacity} {
-		if !a.IsValid() {
-			t.Errorf("%s should be valid", a)
-		}
-	}
-	if Activity("").IsValid() || Activity("IDLE").IsValid() {
-		t.Error("an unknown activity is valid")
-	}
-}

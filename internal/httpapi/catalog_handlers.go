@@ -41,10 +41,6 @@ type CatalogService interface {
 	DeleteDID(ctx context.Context, id uuid.UUID) error
 }
 
-//
-// Extensions.
-//
-
 func (s *Server) ListExtensions(w http.ResponseWriter, r *http.Request) {
 	items, err := s.catalog.Extensions(r.Context())
 	s.writeList(w, r, items, err)
@@ -72,10 +68,6 @@ func (s *Server) UpdateExtension(w http.ResponseWriter, r *http.Request, id uuid
 func (s *Server) DeleteExtension(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	s.writeDeleted(w, r, s.catalog.DeleteExtension(r.Context(), id))
 }
-
-//
-// Queues.
-//
 
 func (s *Server) ListQueues(w http.ResponseWriter, r *http.Request) {
 	items, err := s.catalog.Queues(r.Context())

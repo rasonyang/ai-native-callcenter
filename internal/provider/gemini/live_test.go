@@ -127,18 +127,6 @@ func (l *liveTotals) add(key string, ms float64) {
 	l.mu.Unlock()
 }
 
-func (l *liveTotals) summary(key string) string {
-	l.mu.Lock()
-	values := append([]float64(nil), l.metrics[key]...)
-	l.mu.Unlock()
-	if len(values) == 0 {
-		return "n=0"
-	}
-	sort.Float64s(values)
-	return fmt.Sprintf("n=%d min=%.0fms p50=%.0fms p90=%.0fms max=%.0fms", len(values), values[0],
-		values[len(values)/2], values[min(len(values)-1, len(values)*9/10)], values[len(values)-1])
-}
-
 //
 // The client's log, captured.
 //
@@ -344,30 +332,6 @@ func liveOpen(t *testing.T, tag string, cfg provider.SessionConfig) *liveCall {
 	}
 	t.Skipf("%s: three dials in a row ended in EOF", tag)
 	return nil
-}
-
-// watchHold notes each moment the client begins waiting for a turn's own end,
-// which is the arrival of generationComplete, by polling the session's state.
-func (lc *liveCall) watchHold() {
-	ticker := time.NewTicker(2 * time.Millisecond)
-	defer ticker.Stop()
-	was := false
-	for {
-		select {
-		case <-lc.done:
-			return
-		case <-ticker.C:
-		}
-		lc.s.mu.Lock()
-		is := lc.s.isHeld
-		lc.s.mu.Unlock()
-		if is && !was {
-			lc.heldMu.Lock()
-			lc.heldAt = append(lc.heldAt, time.Now())
-			lc.heldMu.Unlock()
-		}
-		was = is
-	}
 }
 
 func (lc *liveCall) recordHandshake() {
@@ -1059,19 +1023,6 @@ func liveWAVSamples(t *testing.T, data []byte) []byte {
 	}
 	t.Fatalf("synthesized speech has no data chunk")
 	return nil
-}
-
-func liveRMS(pcm []byte) float64 {
-	var sum float64
-	n := len(pcm) / 2
-	for i := 0; i < n; i++ {
-		v := float64(int16(binary.LittleEndian.Uint16(pcm[2*i:])))
-		sum += v * v
-	}
-	if n == 0 {
-		return 0
-	}
-	return math.Sqrt(sum / float64(n))
 }
 
 //

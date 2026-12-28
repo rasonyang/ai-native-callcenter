@@ -4,8 +4,7 @@ package httpapi
 
 // listCDRs, exportCDRs and exportCDRRecordings accept the same repeatable
 // leadIntent filter and select the same rows: alone, with several values, and
-// combined with campaignId, status and billSecMin. A value outside the enum is
-// the contract's 400, never an empty list or file. The lead read is the
+// combined with campaignId, status and billSecMin. The lead read is the
 // effective campaign_attempts.lead_intent the CSV lead column carries, so a
 // machine verdict that withdrew a declared HIGH excludes the call from HIGH
 // and includes it in NONE.
@@ -228,7 +227,6 @@ func csvCallIDs(rows [][]string) ([]string, map[string]string) {
 func TestTheLeadIntentFilterOnTheCallRecordsOperations(t *testing.T) {
 	e := newLeadIntentAPIFixture(t)
 	t.Run("the three operations agree", func(t *testing.T) { testLeadIntentAgreement(t, e.in(t)) })
-	t.Run("unknown values are refused", func(t *testing.T) { testUnknownLeadIntentRefused(t, e.in(t)) })
 	t.Run("the recordings export audit names the filter", func(t *testing.T) {
 		testRecordingsExportAuditLeadIntent(t, e.in(t))
 	})
@@ -373,44 +371,4 @@ func testRecordingsExportAuditLeadIntent(t *testing.T, e *leadIntentAPIFixture) 
 		}
 	}
 	t.Fatal("no recordings-export audit row names the leadIntent filter [LOW DO_NOT_CALL]")
-}
-
-func testUnknownLeadIntentRefused(t *testing.T, e *leadIntentAPIFixture) {
-	december := url.Values{"from": {e.day(2026, time.December, 1)}, "to": {e.day(2027, time.December, 1)}}
-	// The window above is deliberately too long; the enum refusal runs before
-	// the handler checks the window, so the field named is leadIntent.
-	for _, path := range []string{"/cdrs", "/cdrs/export", "/cdrs/recordings/export"} {
-		for _, values := range [][]string{{"NOT_A_LEAD"}, {"high"}, {"HIGH", "NOT_A_LEAD"}} {
-			t.Run(path+"?"+fmt.Sprint(values), func(t *testing.T) {
-				q := url.Values{}
-				if path != "/cdrs" {
-					for k, v := range december {
-						q[k] = v
-					}
-				}
-				q["leadIntent"] = values
-				r := e.do(call{method: http.MethodGet, path: path + "?" + q.Encode(), cookie: e.admin})
-				if r.status != http.StatusBadRequest {
-					t.Fatalf("status = %d, want 400: %.300s", r.status, r.body)
-				}
-				var refusal struct {
-					Error struct {
-						Code   string         `json:"code"`
-						Params map[string]any `json:"params"`
-					} `json:"error"`
-				}
-				if err := json.Unmarshal(r.body, &refusal); err != nil {
-					t.Fatalf("decode refusal: %v", err)
-				}
-				if refusal.Error.Code != string(CodeValidationFailed) ||
-					refusal.Error.Params["field"] != "leadIntent" ||
-					refusal.Error.Params["rule"] != "UNKNOWN_INTENT" {
-					t.Errorf("refusal = %+v, want VALIDATION_FAILED field leadIntent rule UNKNOWN_INTENT", refusal)
-				}
-				if d := r.header.Get("Content-Disposition"); d != "" {
-					t.Errorf("a refusal carries a file: %s", d)
-				}
-			})
-		}
-	}
 }

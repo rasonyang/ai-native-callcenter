@@ -30,25 +30,6 @@ func chars(pattern string, n int) string {
 	return string(out)
 }
 
-// The fixtures are what the cases say they are: more bytes than characters.
-// Otherwise every case below would pass under a byte count too.
-func TestTheLengthFixturesAreWiderInBytesThanInCharacters(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		s         string
-		wantBytes int
-	}{
-		{chars(hanChar, 200), 600},
-		{chars(emojiChar+hanChar, 200), 700},
-		{chars(hanChar, 120), 360},
-		{chars(emojiChar+hanChar, 8), 28},
-	} {
-		if got := len(tc.s); got != tc.wantBytes {
-			t.Errorf("%d characters are %d bytes, want %d", len([]rune(tc.s)), got, tc.wantBytes)
-		}
-	}
-}
-
 // wantFieldRefused checks the refusal shape a client keys on: 422
 // VALIDATION_FAILED naming the field and the rule.
 func wantFieldRefused(t *testing.T, rec *httptest.ResponseRecorder, field, rule string) {

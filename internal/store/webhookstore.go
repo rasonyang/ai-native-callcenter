@@ -53,7 +53,6 @@ type WebhookFilter struct {
 // TestTheFilterKeysAreTheOnesTheContractDeclares joins the two.
 var webhookFilterKeys = []string{"callType", "did", "queueId", "status", "isContained", "campaignId"}
 
-// WebhookFilterKeys returns the keys a filter may carry.
 func WebhookFilterKeys() []string { return slices.Clone(webhookFilterKeys) }
 
 // UnknownWebhookFilterKeys returns those of keys that are not filter keys, in
@@ -145,7 +144,6 @@ type WebhookStore struct {
 	pool *pgxpool.Pool
 }
 
-// Webhooks returns the subscription store.
 func (s *Store) Webhooks() *WebhookStore {
 	return &WebhookStore{q: s.Queries, pool: s.Pool}
 }

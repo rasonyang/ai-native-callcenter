@@ -38,18 +38,6 @@ func ScenarioFileName(form phonenum.DialForm) string {
 // documentation lists them.
 var DialForms = []phonenum.DialForm{phonenum.FormE164, phonenum.FormE164NoPlus, phonenum.FormNational}
 
-// scenarioKeyKind says what a key of the E164 scenario is.
-type scenarioKeyKind int
-
-const (
-	// keyCampaign is a campaign contact's number: the dialer applies the
-	// deployment's dial form to it.
-	keyCampaign scenarioKeyKind = iota + 1
-	// keyDirect is a number the driver dials through POST /calls or the smoke
-	// dials: it is dialled exactly as sent, in every form.
-	keyDirect
-)
-
 // campaignKeyOwner is a contact of a campaign the harness runs.
 type campaignKeyOwner struct {
 	region Region

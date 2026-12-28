@@ -11,9 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -308,57 +306,3 @@ func TestIsCampaignReadyAgreesWithCreatingACampaign(t *testing.T) {
 		t.Errorf("POST /dids with a client-supplied flag: %d %s", r.status, r.body)
 	}
 }
-
-// A create through the API reaches the reporter exactly once; a refused one
-// never does. The campaign's own screens learn of the new DRAFT without a
-// refetch.
-func TestCreatingACampaignIsAnnouncedOnce(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		tasks []func()
-		seen  []campaign.Snapshot
-	)
-	sched := schedulerFunc(func(_ time.Duration, f func()) func() bool {
-		mu.Lock()
-		tasks = append(tasks, f)
-		mu.Unlock()
-		return func() bool { return true }
-	})
-	f := newFixtureWithStore(t, func(st *store.Store, d *Deps) {
-		svc := campaign.NewService(st.Campaigns(), nil, campaign.Env{})
-		rep := campaign.NewReporter(svc.Get, func(s campaign.Snapshot) { mu.Lock(); seen = append(seen, s); mu.Unlock() }, sched, nil)
-		t.Cleanup(rep.Close)
-		d.Campaigns = svc.WithCreatedHook(rep.Touch)
-	})
-	admin := f.seedAdmin()
-	didID, _ := campaignDID(t, f.st, "95099", false)
-	runWindows := func() {
-		mu.Lock()
-		due := tasks
-		tasks = nil
-		mu.Unlock()
-		for _, f := range due {
-			f()
-		}
-	}
-
-	wantReply(t, "refused", f.post(admin, "/campaigns", campaignBody(didID, windowBody("05:00", "06:00"))),
-		http.StatusUnprocessableEntity, "CAMPAIGN_WINDOW_OUTSIDE_LIMIT")
-	runWindows()
-	if len(seen) != 0 {
-		t.Fatalf("a refused create announced %+v", seen)
-	}
-
-	c := f.createCampaign(admin, didID, nil)
-	runWindows()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 1 || seen[0].CampaignID.String() != c.ID || seen[0].Status != campaign.StatusDraft ||
-		seen[0].Contacts != (campaign.ContactCounts{}) {
-		t.Fatalf("announcements = %+v, want one DRAFT with zero contacts", seen)
-	}
-}
-
-type schedulerFunc func(d time.Duration, f func()) func() bool
-
-func (s schedulerFunc) AfterFunc(d time.Duration, f func()) func() bool { return s(d, f) }

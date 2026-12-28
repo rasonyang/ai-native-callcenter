@@ -29,7 +29,6 @@ type DialerStore struct {
 	instanceID string
 }
 
-// Dialer returns the dialer's store.
 func (s *Store) Dialer() *DialerStore {
 	return &DialerStore{pool: s.Pool, q: s.Queries, campaigns: s.Campaigns(), attempts: s.Attempts(), instanceID: s.InstanceID}
 }
@@ -49,11 +48,6 @@ func (d *DialerStore) RunningCampaigns(ctx context.Context) ([]campaign.Campaign
 		out = append(out, c)
 	}
 	return out, nil
-}
-
-// Campaign reads one campaign.
-func (d *DialerStore) Campaign(ctx context.Context, id uuid.UUID) (campaign.Campaign, error) {
-	return d.campaigns.Get(ctx, id)
 }
 
 // Start, Pause, Resume and Cancel are the conditional status updates of the

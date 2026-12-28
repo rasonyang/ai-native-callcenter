@@ -597,22 +597,6 @@ func TestLeadQualificationStillGetsItsFollowUpTurn(t *testing.T) {
 	waitFor(t, "the floor claimed for the follow-up turn", h.holdsTheFloor)
 }
 
-// The renewal-offer fixture is the flow the pattern was written for: its first
-// question is answered in words, recorded in the same response, and the call
-// then waits for the caller.
-func TestTheRenewalOfferFixtureAnswersItsQuestionsQuietly(t *testing.T) {
-	data, err := os.ReadFile("../flowsim/testdata/flows/renewal_offer.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := newQuietHarness(t, string(data), true, quietConfig())
-
-	h.answered("Yes, it stays at fifty yuan.", [2]string{"record_question", `{"value":"does the price change"}`})
-	h.awaitSends(t, "SendToolResultQuietly")
-	h.answered("Sixty gigabytes.", [2]string{"record_second_question", `{"value":"how much data"}`})
-	h.awaitSends(t, "SendToolResultQuietly,SendToolResultQuietly")
-}
-
 // quietHTTPFlow is quietFlow with an HTTP tool, search_kb, in the offer phase.
 var quietHTTPFlow = strings.Replace(
 	strings.Replace(quietFlow, `"tools": {

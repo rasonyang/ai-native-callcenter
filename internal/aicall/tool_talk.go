@@ -161,7 +161,6 @@ func (w *toolTalkWords) addToken(text string) {
 	w.maxToken = max(w.maxToken, len(token))
 }
 
-// reset starts a turn.
 func (w *toolTalkWords) reset() {
 	w.norm = w.norm[:0]
 	w.reach = append(w.reach[:0], true)
@@ -234,7 +233,6 @@ type preambleWords struct {
 	isDiverged bool
 }
 
-// newPreambleWords is the judge of the runtime's preambles.
 func newPreambleWords() preambleWords {
 	p := preambleWords{head: make([]byte, 0, maxTurnTextBytes)}
 	for _, preamble := range flow.PhasePreambles() {
@@ -245,7 +243,6 @@ func newPreambleWords() preambleWords {
 	return p
 }
 
-// reset starts a turn.
 func (p *preambleWords) reset() {
 	p.head = p.head[:0]
 	p.isMatched, p.isDiverged = false, false
@@ -375,7 +372,6 @@ type toolTalkGate struct {
 	isOpeningResaid bool
 }
 
-// newToolTalkGate is the gate of a call whose provider's output is output.
 func newToolTalkGate(isHolding bool, output media.AudioFormat) toolTalkGate {
 	bytesPerSecond := output.RateHz
 	if output.Encoding == media.EncodingPCM16 {

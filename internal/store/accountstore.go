@@ -28,7 +28,6 @@ type AccountStore struct {
 	pool *pgxpool.Pool
 }
 
-// Accounts returns the account view of the store.
 func (s *Store) Accounts() *AccountStore { return &AccountStore{q: s.Queries, pool: s.Pool} }
 
 // Errors an account write can produce.
@@ -56,7 +55,6 @@ type Account struct {
 	ExtensionNumber string
 }
 
-// NewAccount is an account to create.
 type NewAccount struct {
 	Username     string
 	PasswordHash string
@@ -356,7 +354,6 @@ func (a *AccountStore) List(ctx context.Context) ([]Account, error) {
 	return out, nil
 }
 
-// Get is one account.
 func (a *AccountStore) Get(ctx context.Context, userID uuid.UUID) (Account, error) {
 	return readAccount(ctx, a.q, userID)
 }

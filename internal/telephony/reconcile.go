@@ -76,8 +76,7 @@ type LiveChannel struct {
 	ReadAge time.Duration
 	// CallID is the identity the dialplan or the originator minted; never
 	// Nil in what AdoptLiveChannels returns, except on an unread channel.
-	CallID    uuid.UUID
-	CreatedAt time.Time
+	CallID uuid.UUID
 	// IsInbound is the switch's direction: the leg arrived rather than being
 	// created by an originate.
 	IsInbound  bool
@@ -105,8 +104,6 @@ type LiveChannel struct {
 	IsAgeKnown       bool
 	BridgeAge        time.Duration
 	IsBridgeAgeKnown bool
-	// BridgedAt is when the bridge to the peer started, zero when unknown.
-	BridgedAt time.Time
 
 	Language string
 	DID      string
@@ -898,13 +895,11 @@ func liveChannelOf(d dumped, callID uuid.UUID, byID map[string]dumped) LiveChann
 	ch := LiveChannel{
 		ChannelID:           d.get("Unique-ID"),
 		CallID:              callID,
-		CreatedAt:           d.createdAt(),
 		IsInbound:           strings.EqualFold(d.get("Call-Direction"), "inbound"),
 		IsAnswered:          d.isAnswered(),
 		IsParked:            d.isParked(),
 		PeerChannelID:       d.bridgedTo(byID),
 		IsBotSessionStarted: d.variable(botStartedVar) != "",
-		BridgedAt:           d.micros("Caller-Channel-Bridged-Time"),
 		Language:            d.variable("aicc_language"),
 		DID:                 d.variable("aicc_did"),
 		PlacedBy:            d.variable(VarPlacedBy),

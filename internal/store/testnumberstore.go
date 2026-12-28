@@ -38,7 +38,6 @@ type TestNumberStore struct {
 	onAdded func()
 }
 
-// TestNumbers returns the list of test numbers.
 func (s *Store) TestNumbers() *TestNumberStore {
 	return &TestNumberStore{pool: s.Pool, q: s.Queries, onAdded: s.OnTestNumberAdded}
 }
@@ -58,10 +57,8 @@ type TestNumberFilter struct {
 	Offset int
 }
 
-// ErrTestNumberNotFound means the number is not on the list.
 var ErrTestNumberNotFound = errors.New("that number is not on the list of test numbers")
 
-// ErrTestNumberInvalid means the number is not canonical E.164.
 var ErrTestNumberInvalid = errors.New("not a canonical E.164 number")
 
 // ErrTestNumberListFull means the list already holds MaxTestNumbers numbers and

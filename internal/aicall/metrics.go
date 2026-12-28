@@ -80,7 +80,6 @@ const (
 	turnUnansweredLine = "LINE"
 )
 
-// onSpeechStopped starts a measurement.
 func (t *turnTimer) onSpeechStopped() {
 	t.startedResponse = false
 	t.speechStoppedAt = time.Now()

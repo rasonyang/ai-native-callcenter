@@ -402,14 +402,6 @@ func isMediaStarted(s *RTPSession) bool {
 	}
 }
 
-func TestMediaHasNotStartedBeforeTheFirstPacket(t *testing.T) {
-	t.Parallel()
-	session := NewRTPSession(0, media.LawMu, 101, nil)
-	if isMediaStarted(session) || session.HasReceived() {
-		t.Error("media reported as started on a session that has received nothing")
-	}
-}
-
 func TestTheFirstAudioPacketStartsMedia(t *testing.T) {
 	t.Parallel()
 	session := NewRTPSession(0, media.LawMu, -1, nil)

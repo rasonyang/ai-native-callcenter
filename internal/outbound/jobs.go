@@ -386,11 +386,8 @@ func (s *Service) failPlacement(job *trackedJob, cause string) {
 	delete(s.pending, job.legID)
 	s.mu.Unlock()
 
-	var userData map[string]any
-	if s.callData != nil {
-		userData = s.callData.CallData(job.callID)
-		s.callData.Drop(job.callID)
-	}
+	userData := s.callData.CallData(job.callID)
+	s.callData.Drop(job.callID)
 	if s.failures == nil {
 		s.unclaim(job.callID)
 		return

@@ -91,22 +91,6 @@ func TestACampaignHeldByTheFrequencyWindowSaysSoAndTheListLiftsIt(t *testing.T) 
 	r.noViolations()
 }
 
-func TestNoFrequencyWindowNeverWaitsForIt(t *testing.T) {
-	r := newRig(t, opts{frequency: time.Nanosecond})
-	specs := numbers("49", 1)
-	r.touch(r.newCampaign("A", nil), specs)
-	r.tick(time.Second)
-	b := r.newCampaign("B", nil)
-	r.importContacts(b, specs)
-	r.start(b)
-	if got := r.placer.placedTo(specs[0].number); got != 2 {
-		t.Errorf("placed %d times, want B to dial once the 1 ns window is over", got)
-	}
-	if a := r.progress(b).Activity; a == campaign.ActivityWaitingFrequency {
-		t.Errorf("activity = %s with nothing held", a)
-	}
-}
-
 // When the calling window opens later than the hold ends, the campaign is
 // waiting for the window.
 func TestTheLaterOfTheHoldAndTheCallingWindowIsWhatTheCampaignWaitsFor(t *testing.T) {

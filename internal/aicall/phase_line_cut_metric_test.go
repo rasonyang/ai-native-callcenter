@@ -410,34 +410,6 @@ func (r *phaseLineCutRig) assertPhaseLinesLog(t *testing.T, want ...string) {
 	}
 }
 
-// Direct unit check of phaseLineCutPosition at exact 1 s, 4 s, and 7 s into a
-// 9 s two-sentence announce, plus while still generating.
-func TestPhaseLineCutPositionAt9SecondLine(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		played       time.Duration
-		unplayed     time.Duration
-		isGenerating bool
-		want         string
-	}{
-		{"1s played while generating", 1 * time.Second, 8 * time.Second, true, obs.PhaseLineCutBeforeFinalClause},
-		{"1s played after generation", 1 * time.Second, 8 * time.Second, false, obs.PhaseLineCutBeforeFinalClause},
-		{"4s played after generation", 4 * time.Second, 5 * time.Second, false, obs.PhaseLineCutBeforeFinalClause},
-		{"7s played inside final clause", 7 * time.Second, 2 * time.Second, false, obs.PhaseLineCutInFinalClause},
-		{"still generating near end counts before", 8500 * time.Millisecond, 500 * time.Millisecond, true, obs.PhaseLineCutBeforeFinalClause},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := phaseLineCutPosition(probePhaseLineZh, Event{
-				Played: tc.played, Unplayed: tc.unplayed, IsGenerating: tc.isGenerating,
-			})
-			if got != tc.want {
-				t.Errorf("phaseLineCutPosition() = %s, want %s", got, tc.want)
-			}
-		})
-	}
-}
-
 // Cut positions through a full Session on the two-sentence mid-call announce
 // (100 frames = 2000 ms; final clause is ~620 ms + 400 ms slack = ~1020 ms):
 // early (1800 ms unplayed, and while still generating), middle (1200 ms

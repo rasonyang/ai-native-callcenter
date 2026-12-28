@@ -273,7 +273,6 @@ func (o *Orchestrator) onCallEndedForAssistant(ctx context.Context, e *assistant
 	o.countAssistantEnding(e, obs.AssistantShapeOutcomeEndingUnderway)
 }
 
-// countAssistantEnding makes the call's one count of the rule's hit.
 func (o *Orchestrator) countAssistantEnding(e *assistantEnding, outcome string) {
 	if e.isCounted {
 		return

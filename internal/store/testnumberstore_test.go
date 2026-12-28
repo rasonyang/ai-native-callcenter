@@ -211,12 +211,10 @@ func TestMigrationAddsTheTestNumberFlagToExistingAttempts(t *testing.T) {
 }
 
 type testNumberFixture struct {
-	st     *Store
-	cs     *CampaignStore
-	c      campaign.Campaign
-	listed []campaign.NewContact
-	plain  []campaign.NewContact
-	clock  time.Time
+	st    *Store
+	cs    *CampaignStore
+	c     campaign.Campaign
+	clock time.Time
 }
 
 func (f *testNumberFixture) attempt(t *testing.T, ct campaign.NewContact, out campaign.Outcome, lead campaign.LeadIntent) campaign.Attempt {

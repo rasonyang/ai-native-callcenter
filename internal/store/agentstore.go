@@ -25,7 +25,6 @@ type AgentStore struct {
 	pool *pgxpool.Pool
 }
 
-// Agents returns the agent-facing view of the store.
 func (s *Store) Agents() *AgentStore { return &AgentStore{q: s.Queries, pool: s.Pool} }
 
 // LoadPresence reads an agent's stored presence with their phone. An agent who
@@ -207,7 +206,6 @@ func (a *AgentStore) AgentNamed(ctx context.Context, callcenterName string) (age
 	return found(id, err, "get agent by callcenter name")
 }
 
-// SignedInAgents lists every agent who is signed in.
 func (a *AgentStore) SignedInAgents(ctx context.Context) ([]uuid.UUID, error) {
 	ids, err := a.q.ListSignedInAgents(ctx)
 	if err != nil {
@@ -320,7 +318,6 @@ func (a *AgentStore) AgentBoundTo(ctx context.Context, extensionNumber string) (
 	return found(id, err, "get agent by extension")
 }
 
-// CreateAgent stores a new agent identity.
 func (a *AgentStore) CreateAgent(ctx context.Context, cfg agents.AgentConfig) (agents.AgentConfig, error) {
 	row, err := a.q.CreateAgent(ctx, queries.CreateAgentParams{
 		ID:                 uuid.Must(uuid.NewV7()),
@@ -335,7 +332,6 @@ func (a *AgentStore) CreateAgent(ctx context.Context, cfg agents.AgentConfig) (a
 	return agentConfigOf(row), nil
 }
 
-// UpdateAgent rewrites one agent's configuration.
 func (a *AgentStore) UpdateAgent(ctx context.Context, cfg agents.AgentConfig) (agents.AgentConfig, error) {
 	row, err := a.q.UpdateAgent(ctx, queries.UpdateAgentParams{
 		ID:                 cfg.AgentID,

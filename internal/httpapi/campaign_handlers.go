@@ -114,7 +114,6 @@ func (s *Server) markCampaignReady(ctx context.Context, dids []catalog.DID) erro
 	return nil
 }
 
-// GetCampaign returns one campaign.
 func (s *Server) GetCampaign(w http.ResponseWriter, r *http.Request, campaignID openapi_types.UUID) {
 	c, err := s.campaigns.Get(r.Context(), campaignID)
 	if err != nil {

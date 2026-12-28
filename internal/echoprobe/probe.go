@@ -120,7 +120,6 @@ type Config struct {
 	Suppress bool
 }
 
-// New returns a Monitor.
 func New(cfg Config) *Monitor {
 	log := cfg.Logger
 	if log == nil {

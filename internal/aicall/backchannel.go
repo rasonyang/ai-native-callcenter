@@ -299,11 +299,3 @@ func isGreetingRunPrefix(list []string, s string, max int) bool {
 	}
 	return false
 }
-
-// isOpeningHoldWords reports whether the words of an utterance held over the
-// opening keep the hold going: an acknowledgement, a greeting, or the start of
-// either. Only over the opening does a greeting count; elsewhere it is words.
-func isOpeningHoldWords(language, text string) bool {
-	return classifyBackchannel(language, text) != verdictContent ||
-		classifyGreeting(language, text) != verdictContent
-}

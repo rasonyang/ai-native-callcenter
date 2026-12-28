@@ -32,7 +32,6 @@ type CampaignStore struct {
 	instanceID string
 }
 
-// Campaigns returns the campaign store.
 func (s *Store) Campaigns() *CampaignStore {
 	return &CampaignStore{pool: s.Pool, q: s.Queries, frequency: s.CampaignFrequencyWindow, instanceID: s.InstanceID}
 }

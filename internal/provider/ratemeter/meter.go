@@ -391,7 +391,6 @@ func latest(kept, now time.Time) time.Time {
 	return kept
 }
 
-// Read is the meter now.
 func (m *Meter) Read() Reading {
 	if m == nil {
 		return Reading{At: time.Now()}

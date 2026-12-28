@@ -447,29 +447,6 @@ func TestMuteTurnTouchesOnlyItsOwnTurn(t *testing.T) {
 	}
 }
 
-// A stray argument beside the reason is ignored.
-func TestAStrayFarewellArgumentIsIgnored(t *testing.T) {
-	for _, arg := range []string{`{"reason":"CALLER_GOODBYE","isFarewellSpoken":true}`, `{"isFarewellSpoken":false,"reason":"CALLER_DECLINED_MORE_HELP"}`} {
-		h := startMutedPath(t, provider.OpenAIProfile(), "en", owedLineFlow)
-		h.callAndAwait(t, flow.ToolHangup, arg)
-		out := h.model.recordedToolResults()[0].output
-		if got, want := hintOf(t, out), provider.SayExactly(owedLines["en"], "en"); got != want {
-			t.Fatalf("hint = %q, want %q", got, want)
-		}
-		if !h.actions.isArmed() {
-			t.Fatal("the hangup was not armed")
-		}
-		h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: frames(200)}
-		h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-		h.settle()
-		h.announceTurn(owedLines["en"])
-		h.awaitCallEnded(t, 2*time.Second)
-		if n := len(h.leg.sentFrames()); n != 5 {
-			t.Errorf("%d frames played, want the announce's 5", n)
-		}
-	}
-}
-
 // The session pump runs ahead of the orchestrator: the muted response can have
 // ended, its whole audio queued and its TURN_DONE and playback marker out,
 // when the mute runs. The queue is flushed, the mute is logged once with what

@@ -180,7 +180,6 @@ func validateHTTPCall(d declaredSlots, name string, tool Tool, report func(strin
 		}
 	}
 
-	// The headers.
 	seen := map[string]string{}
 	for _, header := range sortedKeys(call.Headers) {
 		value := call.Headers[header]
@@ -292,7 +291,6 @@ func bodyMentionsSecret(v any) bool {
 	return false
 }
 
-// toolRequiredArgs lists the arguments a tool's schema requires.
 func toolRequiredArgs(tool Tool) []string {
 	var schema struct {
 		Required []string `json:"required"`

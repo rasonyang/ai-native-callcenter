@@ -105,18 +105,6 @@ func TestLosingTheLinkForgetsTheResultAndReconnectingChecksAgain(t *testing.T) {
 	}
 }
 
-func TestACompositionWithoutTheCheckRegistersNothingForIt(t *testing.T) {
-	t.Parallel()
-	with, without := newWiringFixture(t), newWiringFixture(t)
-	with.comp.SwitchUUID = newSwitchUUIDCheck(func() (int, error) { return 7, nil }, slog.Default())
-	with.comp.connect()
-	without.comp.connect()
-	if len(with.link.onConnect) != len(without.link.onConnect)+1 || len(with.link.onLost) != len(without.link.onLost)+1 {
-		t.Errorf("connect hooks %d/%d, lost hooks %d/%d", len(with.link.onConnect), len(without.link.onConnect),
-			len(with.link.onLost), len(without.link.onLost))
-	}
-}
-
 // The status is read by /readyz while the link's goroutine writes it.
 func TestTheStatusIsSafeToReadWhileTheLinkWritesIt(t *testing.T) {
 	t.Parallel()

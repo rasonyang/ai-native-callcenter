@@ -241,7 +241,6 @@ func (f *fakeLive) awaitFrames(n int) [][]byte {
 	}
 }
 
-// requestHeader is the upgrade request's headers.
 func (f *fakeLive) requestHeader() http.Header {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -538,7 +537,6 @@ func audioFrame(audio []byte, words string) string {
 	return frame + `}}`
 }
 
-// wordsFrame is words with no audio.
 func wordsFrame(words string) string {
 	quoted, _ := json.Marshal(words)
 	return `{"serverContent":{"outputTranscription":{"text":` + string(quoted) + `}}}`

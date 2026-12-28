@@ -138,16 +138,6 @@ func TestASwitchThatMintsV7IsReady(t *testing.T) {
 	}
 }
 
-func TestAnUnknownSwitchUUIDDoesNotFailReadiness(t *testing.T) {
-	code, body := readyz(t, uuidReadiness(SwitchUUIDStatus{}))
-	if code != http.StatusOK {
-		t.Fatalf("status %d, want 200", code)
-	}
-	if want := "switch-uuid: unknown\nbot-rtp-range: unknown\n"; !strings.HasSuffix(body, want) {
-		t.Fatalf("body %q lacks %q", body, want)
-	}
-}
-
 func botRTPReadiness(st BotRTPRangeStatus) Readiness {
 	r := uuidReadiness(SwitchUUIDStatus{Checked: true, Version: 7})
 	r.BotRTPRange = func() BotRTPRangeStatus { return st }

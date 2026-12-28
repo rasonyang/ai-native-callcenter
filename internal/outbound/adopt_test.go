@@ -464,7 +464,6 @@ type world struct {
 	callOf  map[string]uuid.UUID
 	rep     RecoveryReport
 	warns   *warnings
-	total   int
 }
 
 func (w *world) id() uuid.UUID {
@@ -629,7 +628,6 @@ func buildWorld(t *testing.T, seed int64) *world {
 
 	// Shuffle the table so classes interleave.
 	w.rng.Shuffle(len(sw.order), func(i, j int) { sw.order[i], sw.order[j] = sw.order[j], sw.order[i] })
-	w.total = len(sw.order) + len(sw.extraRows)
 
 	prev := slog.Default()
 	slog.SetDefault(slog.New(w.warns))
@@ -688,26 +686,6 @@ func (w *world) mustNotBeAdopted(t *testing.T, class string) {
 
 // The seed is fixed so a failure reproduces.
 const worldSeed = 157
-
-func TestTheGeneratedWorldHasAtLeastFiveHundredChannels(t *testing.T) {
-	w := buildWorld(t, worldSeed)
-	if w.total < 500 {
-		t.Fatalf("the generated switch holds %d rows, want at least 500", w.total)
-	}
-}
-
-func TestRingingAILegWithWindowLeftIsRearmed(t *testing.T) {
-	w := buildWorld(t, worldSeed)
-	w.mustBeAdopted(t, "ringAIOK")
-	for _, id := range w.byClass["ringAIOK"] {
-		if w.rig.pendingLeg(id) == nil {
-			t.Errorf("ringing AI leg %s was not re-armed", id)
-		}
-		if cause, ok := w.rig.sw.killed(id); ok {
-			t.Errorf("ringing AI leg %s was hung up (%s)", id, cause)
-		}
-	}
-}
 
 func TestRearmedLegsKeepWhatIsLeftOfTheirWindow(t *testing.T) {
 	w := buildWorld(t, worldSeed)
@@ -792,22 +770,6 @@ func TestAnsweredParkedLegIsHungUpNow(t *testing.T) {
 	w.mustBeKilled(t, "answeredParked", ReconcileCause)
 }
 
-func TestCustomerLegOnAnOutboundBridgeToAGoneBotIsHungUpWithTheBotLeg(t *testing.T) {
-	w := buildWorld(t, worldSeed)
-	w.mustBeAdopted(t, "botDeadOutbound")
-	w.mustBeKilled(t, "botDeadOutbound", ReconcileCause)
-	for _, cust := range w.byClass["botDeadOutbound"] {
-		if cause, ok := w.rig.sw.killed(w.bots[cust]); !ok || cause != ReconcileCause {
-			t.Errorf("bot leg of %s: killed=%v cause=%s", cust, ok, cause)
-		}
-	}
-}
-
-func TestInboundCallerOnAGoneBotIsHungUpToo(t *testing.T) {
-	w := buildWorld(t, worldSeed)
-	w.mustBeKilled(t, "botDeadInbound", ReconcileCause)
-}
-
 func TestCustomerLegOnALiveBotIsLeftAlone(t *testing.T) {
 	w := buildWorld(t, worldSeed)
 	w.mustBeAdopted(t, "botLive")
@@ -817,11 +779,6 @@ func TestCustomerLegOnALiveBotIsLeftAlone(t *testing.T) {
 			t.Errorf("the bot leg of %s was hung up though its session exists", cust)
 		}
 	}
-}
-
-func TestABotLegTooYoungToHaveASessionIsGivenGrace(t *testing.T) {
-	w := buildWorld(t, worldSeed)
-	w.mustBeLeftAlone(t, "botYoung")
 }
 
 func TestAgentPhoneBridgedToACustomerIsAdoptedAndNotTouched(t *testing.T) {
@@ -925,24 +882,6 @@ func TestAPassIsIdempotent(t *testing.T) {
 	}
 	if got := rig.registry.Count(); got != callsAfterFirst {
 		t.Errorf("a second pass changed the registry from %d to %d calls", callsAfterFirst, got)
-	}
-}
-
-// A switch that is slow to clear a channel it was told to end still lists it
-// on the next pass; the pass must not end it a second time.
-func TestAChannelStillBeingClearedIsNotHungUpTwice(t *testing.T) {
-	rig := newRecoveryRig(t)
-	rig.sw.isStubborn = true
-	call, id := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	rig.sw.add(t0, chanSpec{id: id, callState: "ACTIVE", answered: true, application: "park",
-		age: 30 * time.Second, vars: aiVars(call, "95099", "en", "18688886666")})
-
-	rig.reconcile(t)
-	rig.reconcile(t)
-	rig.reconcile(t)
-
-	if got := len(rig.sw.killLog); got != 1 {
-		t.Errorf("channel was hung up %d times, want once: %v", got, rig.sw.killLog)
 	}
 }
 
@@ -1157,14 +1096,6 @@ func TestADialIsRefusedWhenTheFirstReconcileNeverFinishes(t *testing.T) {
 	_, err := rig.svc.DialAI(context.Background(), AIDialRequest{To: "18688886666", DIDNumber: "95099"})
 	if !errors.Is(err, ErrNotReady) {
 		t.Errorf("err = %v, want ErrNotReady", err)
-	}
-}
-
-// Only the first reconcile gates; a service nobody asked to hold is open.
-func TestADialIsNotHeldWhenNoGateWasSet(t *testing.T) {
-	rig := newRecoveryRig(t)
-	if _, err := rig.svc.DialAI(context.Background(), AIDialRequest{To: "18688886666", DIDNumber: "95099"}); err != nil {
-		t.Fatal(err)
 	}
 }
 

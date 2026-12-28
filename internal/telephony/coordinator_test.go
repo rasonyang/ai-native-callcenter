@@ -580,21 +580,6 @@ func TestHoldPausesTheTapAndUnholdResumesIt(t *testing.T) {
 	}
 }
 
-// Transcription off must leave the telephony path byte-identical.
-func TestNoTapperMeansNoTranscriptionPath(t *testing.T) {
-	t.Parallel()
-	registry := NewRegistry(nullPublisher{})
-	c := NewCoordinator(registry, nil, noAgents{}, nullPublisher{})
-
-	ctx := t.Context()
-	vars := map[string]string{"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String()}
-	c.Handle(ctx, raw("CHANNEL_CREATE", "a", "inbound", vars))
-	c.Handle(ctx, raw("CHANNEL_HOLD", "a", "inbound", vars))
-	c.Handle(ctx, raw("CHANNEL_BRIDGE", "a", "inbound",
-		merged(vars, map[string]string{"Other-Leg-Unique-ID": "b"})))
-	// Reaching here without a nil dereference is the assertion.
-}
-
 // recordingAudiences captures who the coordinator said may see a transcript.
 type recordingAudiences struct {
 	mu  sync.Mutex

@@ -166,10 +166,3 @@ WHERE NOT EXISTS (
 )
 ORDER BY gs.n
 LIMIT 1;
-
--- The number a call this platform places comes from when nothing names one.
--- At most one row can carry the flag (uq_dids_default_outbound), so this asks
--- for it rather than picking among candidates.
-
--- name: DefaultOutboundDID :one
-SELECT * FROM dids WHERE is_default_outbound AND is_enabled;

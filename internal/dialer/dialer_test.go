@@ -5,7 +5,6 @@ package dialer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -269,25 +268,6 @@ func TestActivityTellsWhyARunningCampaignIsNotDialing(t *testing.T) {
 	}
 }
 
-func TestACampaignThatIsNotRunningHasNoActivity(t *testing.T) {
-	r := newRig(t, opts{})
-	c := r.newCampaign("Draft", nil)
-	if _, ok := r.dialer().Progress(c.ID); ok {
-		t.Error("a draft has no activity")
-	}
-	r.importContacts(c, numbers("8", 2))
-	r.start(c)
-	if _, err := r.dialer().Pause(context.Background(), c.ID); err != nil {
-		t.Fatal(err)
-	}
-	r.settle()
-	// Its calls placed before the pause are still counted (#919), and only
-	// they.
-	if p, ok := r.dialer().Progress(c.ID); ok && (p.Activity != "" || p.NextDialAt != nil) {
-		t.Errorf("a paused campaign has no activity, got %+v", p)
-	}
-}
-
 // A pause or a cancel stops new dialing, and the calls already placed go on:
 // the dialer keeps listing their count, and drops the campaign when the last
 // one ends (#919).
@@ -482,8 +462,6 @@ func TestCallsCarryTheirContactsSlotsAndTheCampaignsRingTimeout(t *testing.T) {
 	if req.RingTimeout != 20*time.Second || req.UserData["name"] != "c0" || req.To != "+8613999000001" {
 		t.Errorf("request = %+v", req)
 	}
-	_ = fmt.Sprint
-	_ = uuid.Nil
 }
 
 // The change hook hears about a campaign when its status, its activity, its

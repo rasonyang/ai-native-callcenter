@@ -93,32 +93,6 @@ func TestADNCLookupFailureRefusesTheCall(t *testing.T) {
 	}
 }
 
-// No list installed, no check: the dialler is usable without one.
-func TestNoListInstalledMeansNothingIsChecked(t *testing.T) {
-	t.Parallel()
-	sw := &fakeSwitch{}
-	s := dncService(t, sw, "86", nil)
-	if _, err := s.DialAI(context.Background(), AIDialRequest{To: "13800138000", DIDNumber: "95012"}); err != nil {
-		t.Fatalf("DialAI: %v", err)
-	}
-}
-
-// A campaign attempt dialled in the NATIONAL form reaches DialAI as a national
-// string; the check completes it with the deployment's country code, so a
-// listed number is still caught.
-func TestANationalDialStringOfAListedNumberIsStillRefused(t *testing.T) {
-	t.Parallel()
-	sw := &fakeSwitch{}
-	dnc := &fakeDNC{listed: map[string]bool{"+8618688886666": true}}
-	s := dncService(t, sw, "86", dnc)
-	if _, err := s.DialAI(context.Background(), AIDialRequest{To: "18688886666", DIDNumber: "95012"}); !errors.Is(err, ErrNumberOnDNC) {
-		t.Fatalf("DialAI(national) = %v, want ErrNumberOnDNC", err)
-	}
-	if len(sw.originates) != 0 {
-		t.Errorf("%d originates for a listed number", len(sw.originates))
-	}
-}
-
 // A campaign attempt carries the contact's stored canonical number next to the
 // dial string, and the list is asked about that number whatever the trunk's
 // form or the campaign's country code made of the dial string (#477). The

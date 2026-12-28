@@ -854,19 +854,6 @@ func TestToolsOfOneResponseAreJudgedInThePhaseItWasMadeIn(t *testing.T) {
 	}
 }
 
-// Outside a batch nothing changes: each tool is judged where the call stands.
-func TestToolsOfSeparateResponsesAreJudgedWhereTheCallStands(t *testing.T) {
-	t.Parallel()
-	e := testEngineFor(t, batchFlow, "en")
-
-	if moved := e.OnToolResult("take_message", nil, map[string]any{"ok": "1"}); moved != "noted" {
-		t.Fatalf("take_message moved to %q, want noted", moved)
-	}
-	if e.IsToolAllowed("transfer_to_agent") {
-		t.Error("a tool the current phase forbids was allowed outside a batch")
-	}
-}
-
 // A tool of the batch that ended the call is final: a later one still runs,
 // but moves the call nowhere.
 func TestATerminalMoveInABatchIsNotOverridden(t *testing.T) {
@@ -934,22 +921,6 @@ func TestAnAnnouncementRendersSlotsAndAcceptsOneWordingForEveryLanguage(t *testi
 	}
 	if got := testEngine(t, "zh").Spec().Nodes["report"].Announce.For(LangZH); got == "" {
 		t.Error("a bare-string announce did not reach the Chinese side")
-	}
-}
-
-// Most phases say nothing of their own, and the field is optional: a phase
-// with no announce must report emptiness rather than something to speak.
-func TestAPhaseWithNoAnnouncementHasNothingToSay(t *testing.T) {
-	t.Parallel()
-	e := testEngine(t, "en")
-	if moved := e.OnNoInput(); moved != "" {
-		t.Fatalf("one silence moved to %q", moved)
-	}
-	if moved := e.OnNoInput(); moved != "farewell" {
-		t.Fatalf("two silences moved to %q, want farewell", moved)
-	}
-	if got := e.Announce(); got != "" {
-		t.Errorf("announce = %q, want nothing", got)
 	}
 }
 

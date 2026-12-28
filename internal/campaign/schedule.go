@@ -3,7 +3,6 @@
 package campaign
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -234,15 +233,6 @@ func intersect(a, b []span) []span {
 		}
 	}
 	return out
-}
-
-// String names the schedule for logs.
-func (s Schedule) String() string {
-	zone := "UTC"
-	if s.Zone != nil {
-		zone = s.Zone.String()
-	}
-	return fmt.Sprintf("%s %v %v", zone, s.Window.Days, s.Window.Ranges)
 }
 
 // DayStart is the start of the local calendar day t falls on, in the schedule's

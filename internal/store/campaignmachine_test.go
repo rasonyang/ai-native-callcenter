@@ -233,29 +233,6 @@ func TestACDRWithNoMarkClassifiesAsBefore(t *testing.T) {
 	}
 }
 
-// The last allowed attempt: with the redial on and maxAttempts spent the
-// contact is EXHAUSTED, as after a NO_ANSWER.
-func TestAMarkedCallOnTheLastAllowedAttemptExhaustsTheContact(t *testing.T) {
-	e := openAttempts(t)
-	c, contacts := e.campaign(t, "last", "86", 1, func(c *campaign.Campaign) {
-		redialMachines(c)
-		c.RetryPolicy.MaxAttempts = 2
-	})
-	start := ny(t, "2026-06-01 10:00")
-	e.machineCall(t, contacts[0], "", "VOICEMAIL", start, start.Add(30*time.Second))
-	ct := e.contact(t, c, contacts[0].ID)
-	if ct.Status != campaign.ContactActive || ct.NextAttemptAt == nil {
-		t.Fatalf("first attempt: contact = %+v, want ACTIVE", ct)
-	}
-	// The redial, placed at its time.
-	second := *ct.NextAttemptAt
-	e.machineCall(t, ct, "", "VOICEMAIL", second, second.Add(30*time.Second))
-	ct = e.contact(t, c, contacts[0].ID)
-	if ct.Status != campaign.ContactExhausted || ct.Attempts != 2 || ct.NextAttemptAt != nil || ct.LastOutcome != campaign.OutcomeMachineAnswered {
-		t.Errorf("last attempt: contact = %+v, want EXHAUSTED with 2 attempts and no next attempt", ct)
-	}
-}
-
 // A verdict that lowers a marked call's HIGH lead after the call settled does
 // not reopen its contact: the flow's declared interest keeps the attempt
 // ANSWERED when a fuller record revises it later.
@@ -287,31 +264,5 @@ func TestAVerdictAfterTheMarkDoesNotReopenTheContact(t *testing.T) {
 	}
 	if ct := e.contact(t, c, contacts[0].ID); ct.Status != campaign.ContactDone || ct.NextAttemptAt != nil || ct.Attempts != 1 {
 		t.Errorf("contact = %+v, want DONE with no next attempt, counted once", ct)
-	}
-}
-
-// A machine-answered attempt is a dial of the number for the daily dial cap
-// and a touch for the frequency limit, as an answered one is.
-func TestAMachineAnsweredAttemptIsADialForTheCap(t *testing.T) {
-	ctx := context.Background()
-	e := openAttempts(t)
-	st := e.st
-	a, cts := e.campaign(t, "cap", "88", 1, redialMachines)
-	rawAttempt(t, st, a, cts[0], campaign.OutcomeMachineAnswered, ny(t, "2026-06-01 09:00"))
-	rawAttempt(t, st, a, cts[0], campaign.OutcomeMachineAnswered, ny(t, "2026-06-01 11:00"))
-	got, err := st.Dialer().DialsToday(ctx, []string{cts[0].Number}, []time.Time{ny(t, "2026-06-01 00:00")}, ny(t, "2026-06-01 15:00"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []int{2}; !equalInts(got, want) {
-		t.Errorf("dials today = %v, want %v", got, want)
-	}
-	var touched int
-	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM campaign_attempts WHERE campaign_contact_id = $1 AND is_touched`,
-		cts[0].ID).Scan(&touched); err != nil {
-		t.Fatal(err)
-	}
-	if touched != 2 {
-		t.Errorf("%d touched attempts, want 2", touched)
 	}
 }

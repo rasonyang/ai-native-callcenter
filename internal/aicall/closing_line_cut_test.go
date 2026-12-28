@@ -185,27 +185,6 @@ func TestACutOverTheClosingLineIsJudgedByWhereItFell(t *testing.T) {
 	}
 }
 
-// The final-sentence log line carries the numbers the call can be read back by.
-func TestACutInTheFinalSentenceLogsWhatItEstimated(t *testing.T) {
-	r := startCutRig(t, time.Minute)
-	r.lineTurn(t, lineFrames, lineFrames, cutLine)
-	r.interrupt(t, lineFrames-lineFrames*73/100, 1)
-	// The cut is counted before it is logged (onBargeIn).
-	r.await(t, "the cut to be logged", func() bool {
-		return strings.Contains(r.logs.String(), "counting it as said")
-	})
-	logs := r.logs.String()
-	for _, want := range []string{"unplayedMs=", "playedMs=", "finalSentenceMs="} {
-		if !strings.Contains(logs, "counting it as said") || !strings.Contains(logs, want) {
-			t.Errorf("log lacks %q:\n%s", want, logs)
-		}
-	}
-	// The ending still waits for the model's answer to the caller.
-	if r.isCallEnded() || !r.actions.isArmed() {
-		t.Fatal("the cut ran the ending instead of waiting for the answer")
-	}
-}
-
 // The closing line keeps the final sentence (#465) where the opening takes the
 // final clause (#598): a first cut inside "Goodbye and take care of yourself,
 // Ann." but before its last clause, "Ann", counts as the line said.

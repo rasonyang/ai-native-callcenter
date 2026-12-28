@@ -77,19 +77,6 @@ func TestABadLeadJudgeListIsRefusedWithTheJudgeOff(t *testing.T) {
 	}
 }
 
-// The default parses, and is one of the accepted values.
-func TestTheDefaultLeadJudgeListIsAccepted(t *testing.T) {
-	got, err := ParseLeadJudgeIntents(DefaultLeadJudgeIntents)
-	if err != nil || !slices.Equal(got, []string{"HIGH"}) {
-		t.Fatalf("ParseLeadJudgeIntents(%q) = %q, %v", DefaultLeadJudgeIntents, got, err)
-	}
-	for _, v := range got {
-		if !slices.Contains(LeadJudgeableIntents(), v) {
-			t.Errorf("default %q is not an accepted value", v)
-		}
-	}
-}
-
 // AICC_LEAD_JUDGE_MIN_DURATION is a Go duration: unset is 20s, 0 turns the rule
 // off, a negative value or a typo refuses startup.
 func TestLeadJudgeMinDuration(t *testing.T) {

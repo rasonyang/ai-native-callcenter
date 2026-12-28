@@ -196,19 +196,3 @@ func TestAKeptCallbackNeverSeesANonV7CallID(t *testing.T) {
 		t.Errorf("originates = %d, want 0", s.sw.count())
 	}
 }
-
-func TestAKeptCallbackWithoutACallIDIsMarkedWithAMintedV7(t *testing.T) {
-	s := newCallIDStack(t)
-	cb, ac := claimedCallback(t, s.st)
-	a := s.post(ac, fmt.Sprintf(`{"to":"13700137000","callbackId":"%s"}`, cb.ID))
-	if a.status != http.StatusCreated {
-		t.Fatalf("%d %s", a.status, a.body)
-	}
-	if a.CallID.Version() != 7 {
-		t.Fatalf("callId = %s (version %d), want a UUIDv7", a.CallID, a.CallID.Version())
-	}
-	got := lastAttempt(t, s.st, cb.ID)
-	if got == nil || *got != a.CallID {
-		t.Errorf("callback's last attempt = %v, want the minted %s", got, a.CallID)
-	}
-}

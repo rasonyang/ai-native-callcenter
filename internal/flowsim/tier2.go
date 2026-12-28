@@ -354,7 +354,6 @@ func (m *modelRun) botTurn(ctx context.Context) error {
 	return nil
 }
 
-// callerTurn asks the caller model what the caller says next.
 func (m *modelRun) callerTurn(ctx context.Context) (string, error) {
 	heard := "(The line is connected. The assistant says nothing.)"
 	if len(m.spoken) > 0 {
@@ -382,7 +381,6 @@ func chatTools(rt *flow.Runtime) []ChatTool {
 	return tools
 }
 
-// callerPrompt is the caller model's brief.
 func callerPrompt(sc Scenario, lang string) string {
 	p := sc.CallerPersona
 	var b strings.Builder

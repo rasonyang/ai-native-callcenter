@@ -175,7 +175,6 @@ func suppressDump(t *testing.T, path string, adjust func(*suppressParams)) (Summ
 	return m.Summary(), tr, outPCM
 }
 
-// writeMonoWAV writes 8 kHz 16-bit mono PCM.
 func writeMonoWAV(t *testing.T, path string, pcm []int16) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)

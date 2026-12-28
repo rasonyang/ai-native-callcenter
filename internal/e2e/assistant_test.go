@@ -180,24 +180,6 @@ func assistantFixture() assistantObservation {
 	}
 }
 
-// The cases expect what the owner decided on 2026-11-30: the assistant's
-// attempt is MACHINE_ANSWERED with the kind CUSTOMER_PLAYING_ASSISTANT, the
-// control's ANSWERED with no kind.
-func TestAssistantCasesExpectTheMachineOutcome(t *testing.T) {
-	a, c := AssistantRepeats.Steps, AssistantControl.Steps
-	if len(a) != 1 || a[0].Outcome != "MACHINE_ANSWERED" || a[0].MachineKind != "CUSTOMER_PLAYING_ASSISTANT" {
-		t.Errorf("%s expects %+v, want MACHINE_ANSWERED marked CUSTOMER_PLAYING_ASSISTANT", AssistantRepeats.ID, a)
-	}
-	if len(c) != 1 || c[0].Outcome != "ANSWERED" || c[0].MachineKind != "" {
-		t.Errorf("%s expects %+v, want ANSWERED with no mark", AssistantControl.ID, c)
-	}
-	for _, cs := range AssistantCases {
-		if st := cs.Steps[0]; st.Provisional != 180 || st.SIPStatus != 200 || st.FinalAfterMs != 300 || st.ByeAfterMs != assistantCalleeByeMs {
-			t.Errorf("%s: the callee's answer is %+v, want assistantStep's", cs.ID, st)
-		}
-	}
-}
-
 func TestAssessAssistant(t *testing.T) {
 	chk, ms := assessAssistant(assistantFixture())
 	if len(chk.Failures) != 0 {

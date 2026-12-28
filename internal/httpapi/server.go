@@ -186,7 +186,6 @@ type Deps struct {
 	SPA http.Handler
 }
 
-// New builds the server.
 func New(cfg config.Config, deps Deps) *Server {
 	s := &Server{
 		cfg:         cfg,
@@ -259,7 +258,6 @@ func (s *Server) ShutdownStreams() {
 	}
 }
 
-// Handler builds the router.
 func (s *Server) Handler() http.Handler {
 	return otelhttp.NewHandler(s.router(), "aicc")
 }

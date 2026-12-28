@@ -29,7 +29,6 @@ type CatalogStore struct {
 	pool *pgxpool.Pool
 }
 
-// Catalog returns the configuration view of the store.
 func (s *Store) Catalog() *CatalogStore { return &CatalogStore{q: s.Queries, pool: s.Pool} }
 
 // AllocateExtension creates an extension on the lowest free number in the
@@ -95,10 +94,6 @@ func allocateExtensionTx(ctx context.Context, qtx *queries.Queries,
 	}
 	return row, nil
 }
-
-//
-// Extensions.
-//
 
 func (c *CatalogStore) ListExtensions(ctx context.Context) ([]catalog.Extension, error) {
 	rows, err := c.q.ListExtensions(ctx)
@@ -190,10 +185,6 @@ func extensionOf(r queries.Extension) catalog.Extension {
 		CreatedAt:   r.CreatedAt.Time,
 	}
 }
-
-//
-// Queues.
-//
 
 func (c *CatalogStore) ListQueues(ctx context.Context) ([]catalog.Queue, error) {
 	rows, err := c.q.ListQueues(ctx)

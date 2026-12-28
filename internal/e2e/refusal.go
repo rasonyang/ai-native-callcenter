@@ -92,11 +92,10 @@ type refusalCall struct {
 }
 
 type refusalRun struct {
-	sc      RefusalScenario
-	calls   []*refusalCall
-	facts   RefusalFacts
-	queue   api.Queue
-	campDID api.DID
+	sc    RefusalScenario
+	calls []*refusalCall
+	facts RefusalFacts
+	queue api.Queue
 	// holderAt is when the driver saw the holder on the bot, with its
 	// monotonic reading (RefusalFacts.HolderOnBotAfterRunStartMs).
 	holderAt time.Time
@@ -446,7 +445,6 @@ func (rr *refusalRun) provision(ctx context.Context, d *driver) error {
 		return fmt.Errorf("R3: %w", err)
 	}
 	d.regions = append(d.regions, rg)
-	rr.campDID = rg.did
 	return nil
 }
 

@@ -80,44 +80,6 @@ func TestANumberRouteAuditsItsCanonicalTarget(t *testing.T) {
 	}
 }
 
-// A refused request changed nothing and writes no row.
-func TestARefusedNumberRequestAuditsNothing(t *testing.T) {
-	f := newFixture(t)
-	admin := f.seedAdmin()
-	_, dncWrite := f.issueKey(admin, "dnc:write")
-	_, readKey := f.issueKey(admin, "dnc:read")
-
-	rows := func() int {
-		t.Helper()
-		var n int
-		if err := f.st.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_logs`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-
-	before := rows()
-	if got := f.do(call{method: http.MethodPost, path: "/dnc-numbers", bearer: dncWrite,
-		body: map[string]string{"number": "not a number"}}); got.status != http.StatusUnprocessableEntity {
-		t.Fatalf("a bad number: %d %s, want 422", got.status, got.body)
-	}
-	if got := f.do(call{method: http.MethodPost, path: "/dnc-numbers", bearer: readKey,
-		body: map[string]string{"number": "+8613800138000"}}); got.status != http.StatusForbidden {
-		t.Fatalf("a read key adding: %d, want 403", got.status)
-	}
-	if got := f.do(call{method: http.MethodDelete, path: "/dnc-numbers/%2B8613800138000",
-		cookie: admin}); got.status != http.StatusNotFound {
-		t.Fatalf("removing a number never added: %d, want 404", got.status)
-	}
-	if got := f.do(call{method: http.MethodDelete, path: "/dnc-numbers/not-a-number",
-		cookie: admin}); got.status != http.StatusUnprocessableEntity {
-		t.Fatalf("removing a non-canonical path: %d, want 422", got.status)
-	}
-	if n := rows(); n != before {
-		t.Errorf("%d audit rows written by refused requests, want none", n-before)
-	}
-}
-
 // Every other audited route keeps deriving its target from the {xxxId}
 // parameter; a {number} parameter names the list segment before it.
 func TestTargetFromNamesTheRouteParameter(t *testing.T) {

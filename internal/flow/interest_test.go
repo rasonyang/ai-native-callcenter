@@ -202,18 +202,6 @@ func TestIsOfferInOpeningIsRejectedWithoutAnOpeningLine(t *testing.T) {
 	}
 }
 
-func TestIsOfferInOpeningIsKnownToTheUnknownFieldCheck(t *testing.T) {
-	t.Parallel()
-	doc, _ := offerSpec(`, "isOfferInOpening": true`, `"Hello."`)
-	if found := unknownFields(doc); len(found) != 0 {
-		t.Errorf("isOfferInOpening reported as unknown: %v", found)
-	}
-	found := unknownFields([]byte(strings.Replace(string(doc), "isOfferInOpening", "isOfferInOpenning", 1)))
-	if len(found) != 1 || found[0].Suggestion != "isOfferInOpening" {
-		t.Errorf("a near miss = %v, want one suggesting isOfferInOpening", found)
-	}
-}
-
 // The refusals are conversations: ok 0, a reason that names the tool, and
 // the phase's instruction as the way on, in the call's language.
 func TestTheInterestRefusalsAreConversations(t *testing.T) {

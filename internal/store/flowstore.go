@@ -32,7 +32,6 @@ type FlowStore struct {
 	draftChecks []flow.Rule
 }
 
-// Flows returns the flow store.
 func (s *Store) Flows() *FlowStore {
 	return &FlowStore{q: s.Queries, publishRules: s.FlowPublishRules, draftChecks: s.FlowDraftChecks}
 }
@@ -69,7 +68,6 @@ func logDraftProblems(ctx context.Context, flowID uuid.UUID, slug string, spec *
 // published from one that does not exist.
 var ErrFlowNotPublished = errors.New("store: flow has no published revision")
 
-// ErrFlowNotFound is asked for a flow that is not there.
 var ErrFlowNotFound = errors.New("store: no such flow")
 
 // FlowSummary is a flow's identity and publication state, without its spec:

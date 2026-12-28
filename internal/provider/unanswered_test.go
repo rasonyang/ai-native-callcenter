@@ -212,7 +212,6 @@ func floorState(session *Realtime) (isRequested bool, pending string, isOwed boo
 	return session.isResponseRequested, session.pendingSpeak, session.isTurnOwed
 }
 
-// textOf is the text of a caller message item.
 func textOf(t *testing.T, item map[string]any) string {
 	t.Helper()
 	content := nested(t, item, "item", "content").([]any)[0].(map[string]any)

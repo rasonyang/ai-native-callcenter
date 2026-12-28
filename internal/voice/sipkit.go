@@ -35,9 +35,6 @@ func (m *SIPMessage) RequestURI() string { return m.msg.requestURI }
 // StatusCode is zero for a request.
 func (m *SIPMessage) StatusCode() int { return m.msg.statusCode }
 
-// Header returns the first value of a header, looked up case-insensitively.
-func (m *SIPMessage) Header(name string) string { return m.msg.get(name) }
-
 // Headers returns every header's first value, keyed by lowercase name.
 func (m *SIPMessage) Headers() map[string]string {
 	out := make(map[string]string, len(m.msg.headers))

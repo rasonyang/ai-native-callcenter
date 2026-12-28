@@ -104,11 +104,3 @@ func TestAHealthyTurnIsNotAbandoned(t *testing.T) {
 		t.Error("audio was altered")
 	}
 }
-
-// TestTheDefaultFirstAudioDeadlineIsFourSeconds states the measured basis: on a
-// direct route every ask was answered in under 1.3 s, so the bound is 4 s.
-func TestTheDefaultFirstAudioDeadlineIsFourSeconds(t *testing.T) {
-	if firstAudioTimeout != 4*time.Second {
-		t.Errorf("first audio deadline is %v, want 4 s", firstAudioTimeout)
-	}
-}

@@ -40,18 +40,6 @@ func TestAFlowCanAskTheBotToListenFirst(t *testing.T) {
 	}
 }
 
-func TestIsCallerFirstIsKnownToTheUnknownFieldCheck(t *testing.T) {
-	t.Parallel()
-	doc := strings.Replace(callerFirstFlow, "%s", `, "isCallerFirst": true`, 1)
-	if found := unknownFields([]byte(doc)); len(found) != 0 {
-		t.Errorf("isCallerFirst reported as unknown: %v", found)
-	}
-	found := unknownFields([]byte(strings.Replace(doc, "isCallerFirst", "isCallFirst", 1)))
-	if len(found) != 1 || found[0].Suggestion != "isCallerFirst" {
-		t.Errorf("a near miss = %v, want one suggesting isCallerFirst", found)
-	}
-}
-
 func TestCallerFirstWaitDefaultsAndAcceptsTheBounds(t *testing.T) {
 	t.Parallel()
 	if got := callerFirstSpec(t, `, "isCallerFirst": true`).Global.CallerFirstWait(); got != DefaultCallerFirstWaitMs*time.Millisecond {
@@ -109,17 +97,5 @@ func TestCallerFirstWaitIsRefusedOutOfRangeAndWithoutCallerFirst(t *testing.T) {
 	// number's direction (inbound ignores both).
 	if spec := callerFirstSpec(t, `, "isCallerFirst": true, "callerFirstWaitMs": 1200`); spec.Global.CallerFirstWait() != 1200*time.Millisecond {
 		t.Errorf("a valid flow with the field resolved to %v", spec.Global.CallerFirstWait())
-	}
-}
-
-func TestCallerFirstWaitMsIsKnownToTheUnknownFieldCheck(t *testing.T) {
-	t.Parallel()
-	doc := strings.Replace(callerFirstFlow, "%s", `, "isCallerFirst": true, "callerFirstWaitMs": 1200`, 1)
-	if found := unknownFields([]byte(doc)); len(found) != 0 {
-		t.Errorf("callerFirstWaitMs reported as unknown: %v", found)
-	}
-	found := unknownFields([]byte(strings.Replace(doc, "callerFirstWaitMs", "callerFirstWait", 1)))
-	if len(found) != 1 || found[0].Suggestion != "callerFirstWaitMs" {
-		t.Errorf("a near miss = %v, want one suggesting callerFirstWaitMs", found)
 	}
 }

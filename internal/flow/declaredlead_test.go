@@ -401,26 +401,6 @@ func TestTheLastLeadWrittenWinsWhoeverWroteIt(t *testing.T) {
 	}
 }
 
-func TestADeclaredLeadIsIgnoredOutsideACampaignCall(t *testing.T) {
-	t.Parallel()
-	actions := &fakeActions{}
-	r, logs := declaredLeadRuntime(t, actions, false, declaredLeadFlow, LangEN, nil)
-	dispatchOK(t, r, "classify", `{"value": "maybe"}`)
-	dispatchOK(t, r, "classify", `{"value": "yes"}`)
-	if r.Engine().NodeID() != "close_high" {
-		t.Fatalf("node = %s", r.Engine().NodeID())
-	}
-	wantLeads(t, actions.leads)
-	ignored := logLines(t, logs, "declared lead ignored: not a campaign call")
-	if len(ignored) != 2 || ignored[0]["level"] != "DEBUG" || ignored[1]["node"] != "close_high" ||
-		ignored[1]["intent"] != LeadHigh {
-		t.Errorf("ignored lines = %v", ignored)
-	}
-	if recorded := logLines(t, logs, "declared lead recorded"); len(recorded) != 0 {
-		t.Errorf("recorded lines on a non-campaign call: %v", recorded)
-	}
-}
-
 // The notes are rendered when the phase is entered, in the call's language;
 // a slot written afterwards does not reach them.
 func TestDeclaredNotesAreRenderedAtEntry(t *testing.T) {

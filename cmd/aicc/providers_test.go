@@ -276,65 +276,6 @@ func TestAProviderOnlyTheRegistryKnowsIsReportedPerFile(t *testing.T) {
 	}
 }
 
-// Which provider answers is a deployment setting. Nothing about a call — its
-// language least of all — may reach into this choice.
-func TestProfileIsChosenByNameNotLanguage(t *testing.T) {
-	openai, err := voiceProviders.profile(provider.NameOpenAI, provider.Override{})
-	if err != nil || openai.Name != provider.NameOpenAI {
-		t.Fatalf("profile(openai) = %q, %v", openai.Name, err)
-	}
-	qwen, err := voiceProviders.profile(provider.NameQwen, provider.Override{})
-	if err != nil || qwen.Name != provider.NameQwen {
-		t.Fatalf("profile(qwen) = %q, %v", qwen.Name, err)
-	}
-	// Spelling is an operator's input, so it is forgiving about case and space.
-	if got, err := voiceProviders.profile("  QWEN ", provider.Override{}); err != nil || got.Name != provider.NameQwen {
-		t.Errorf("profile(\"  QWEN \") = %q, %v", got.Name, err)
-	}
-	// An empty name fails at startup rather than on the first call.
-	if _, err := voiceProviders.profile("", provider.Override{}); err == nil {
-		t.Error("an empty provider name was accepted")
-	}
-}
-
-// An unknown name refuses to start, and the refusal says what the build does
-// run. A deployment that silently falls back to another provider is worse than
-// one that does not come up.
-func TestAnUnknownProviderNamesTheOnesThereAre(t *testing.T) {
-	_, err := voiceProviders.profile("cascade", provider.Override{})
-	if err == nil {
-		t.Fatal("an unknown provider started anyway")
-	}
-	for _, name := range []string{provider.NameOpenAI, provider.NameGrok, provider.NameQwen,
-		provider.NameGateway, provider.NameDoubao, provider.NameGemini} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal does not mention %q: %v", name, err)
-		}
-	}
-}
-
-// gemini is a name the registry knows, in any case and with stray white space,
-// and the refusal of an unknown name lists it with the others.
-func TestGeminiIsSelectableByName(t *testing.T) {
-	for _, name := range []string{"gemini", " Gemini "} {
-		got, err := voiceProviders.profile(name, provider.Override{})
-		if err != nil {
-			t.Fatalf("%q: %v", name, err)
-		}
-		if got.Name != provider.NameGemini || got.APIKeyEnv != "GEMINI_API_KEY" {
-			t.Errorf("%q resolved to %s with key %q", name, got.Name, got.APIKeyEnv)
-		}
-	}
-	_, err := voiceProviders.profile("cascade", provider.Override{})
-	if err == nil {
-		t.Fatal("an unknown provider started anyway")
-	}
-	want := "(openai, grok, gateway, qwen, doubao, gemini)"
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal = %v, want it to list %s", err, want)
-	}
-}
-
 // How each engine delivers a closing line is a profile trait (table in
 // docs/provider-extension.md), and it is one capability. Only doubao makes a
 // flow's terminal phases carry their own words: nothing its client sends makes

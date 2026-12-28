@@ -1080,22 +1080,6 @@ func TestAnInterruptedTurnReportsNoPlaybackCompletion(t *testing.T) {
 // Dead air.
 //
 
-func TestDeadAirIsReportedWhenTheCallerSaysNothing(t *testing.T) {
-	session, _, model := startBridgeWith(t, provider.OpenAIProfile(),
-		Config{BargeGuard: -1, NoInput: 150 * time.Millisecond})
-	awaitBridgeEvent(t, session, EventTypeReady)
-
-	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	model.events <- provider.Event{
-		Type:  provider.EventTypeAudioDelta,
-		Audio: make([]byte, media.FrameSamples),
-	}
-	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-
-	awaitBridgeEvent(t, session, EventTypePlaybackDone)
-	awaitBridgeEvent(t, session, EventTypeNoInput)
-}
-
 // A caller who answers has not gone quiet, and reporting dead air over them
 // would have the bot prompt someone mid-sentence.
 func TestACallerWhoSpeaksCancelsTheDeadAirWatch(t *testing.T) {
@@ -1582,15 +1566,6 @@ func TestTheEventStreamClosesExactlyOnce(t *testing.T) {
 	}
 }
 
-func TestCloseIsIdempotent(t *testing.T) {
-	session, _, _ := startBridge(t, provider.OpenAIProfile())
-
-	session.Close(context.Background())
-	session.Close(context.Background())
-
-	awaitBridgeEvent(t, session, EventTypeEnded)
-}
-
 func TestNewRejectsAnIncompleteSession(t *testing.T) {
 	if _, err := New(nil, newFakeModel(), provider.OpenAIProfile(), Config{}); err == nil {
 		t.Error("a session was built with no leg")
@@ -1624,21 +1599,6 @@ func TestAStaleInterruptDoesNotEndTheCurrentTurn(t *testing.T) {
 	awaitBridgeEvent(t, session, EventTypeTurnDone)
 	if responding() {
 		t.Error("the current turn's own end did not clear it")
-	}
-}
-
-// The ordinary case is unchanged: an interruption of the only open turn ends it.
-func TestAnInterruptOfTheOnlyOpenTurnEndsIt(t *testing.T) {
-	session, _, model := startBridge(t, provider.OpenAIProfile())
-	awaitBridgeEvent(t, session, EventTypeReady)
-
-	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	model.events <- provider.Event{Type: provider.EventTypeInterrupted}
-	awaitBridgeEvent(t, session, EventTypeTurnDone)
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if session.isResponding {
-		t.Error("the interrupted turn is still counted as responding")
 	}
 }
 

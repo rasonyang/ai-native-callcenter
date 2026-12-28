@@ -120,10 +120,6 @@ func (s *Server) GetAPIKey(w http.ResponseWriter, r *http.Request, keyID uuid.UU
 }
 
 // UpdateAPIKey renames a key or changes what it may do.
-//
-// Status is not something this can set. The only status change is revocation,
-// which is terminal and has an operation of its own — a PATCH that could also
-// switch a key back on would make "revoked" a state rather than an ending.
 func (s *Server) UpdateAPIKey(w http.ResponseWriter, r *http.Request, keyID uuid.UUID) {
 	var req api.APIKeyUpdate
 	if !decode(w, r, &req) {

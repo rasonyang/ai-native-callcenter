@@ -60,7 +60,6 @@ func localeFits(w http.ResponseWriter, locale *string) bool {
 	return false
 }
 
-// ListUsers serves every account with what belongs to it.
 func (s *Server) ListUsers(w http.ResponseWriter, r *http.Request) {
 	if s.accounts == nil {
 		writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot list accounts", nil)

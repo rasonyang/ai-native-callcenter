@@ -205,7 +205,6 @@ type Service struct {
 	repo Repository
 	ctl  Controller
 	env  Env
-	now  func() time.Time
 	// progress and observer connect the dialer; both optional.
 	progress ProgressSource
 	observer Observer
@@ -396,7 +395,7 @@ func NewService(repo Repository, ctl Controller, env Env) *Service {
 	if env.AnswerWindow <= 0 {
 		env.AnswerWindow = config.OutboundAnswerWindow
 	}
-	return &Service{repo: repo, ctl: ctl, env: env, now: time.Now}
+	return &Service{repo: repo, ctl: ctl, env: env}
 }
 
 // Defaults for the fields a create may leave out.

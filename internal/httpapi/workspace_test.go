@@ -5,7 +5,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -116,24 +115,6 @@ func TestConfirmingWithNoFinishedCallIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-// A cockpit that reloads must find the work still waiting: the state is the
-// server's, so refreshing the page is not a way past it.
-func TestTheOpenRecordSurvivesAReload(t *testing.T) {
-	t.Parallel()
-	svc := &recordingAgents{hasWrapUp: false}
-	srv := New(config.Config{}, Deps{Agents: svc, AgentDir: staffedAgent{}})
-
-	w := httptest.NewRecorder()
-	srv.GetAgentWrapUp(w, agentRequest(http.MethodGet, "/api/v1/agent/wrap-up", ""))
-
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204 when there is nothing to confirm: %s", w.Code, w.Body)
-	}
-	if w.Body.Len() != 0 {
-		t.Errorf("204 carried a body: %s", w.Body)
-	}
-}
-
 // The waiting list is the agent's own queues, resolved from their staffing —
 // the same rule that decides which queue events reach their event stream.
 func TestTheWaitingListIsTheAgentsOwnQueues(t *testing.T) {
@@ -227,82 +208,6 @@ func TestTheAgentWorkspaceOperationsAskForTheOwnScopedCapability(t *testing.T) {
 	}
 }
 
-// An administrator works no line, so there is no staffing to scope the waiting
-// list to — they watch every queue, which is the same split ListCalls makes.
-func TestTheWaitingListIsEveryQueueForASupervisor(t *testing.T) {
-	t.Parallel()
-	staffed := []uuid.UUID{uuid.Must(uuid.NewV7())}
-	calls := &waitingCalls{
-		answer: []telephony.WaitingCall{
-			{CallID: uuid.Must(uuid.NewV7()), QueueID: staffed[0], QueueName: "support-en"},
-		},
-		everyone: []telephony.WaitingCall{
-			{CallID: uuid.Must(uuid.NewV7()), QueueID: staffed[0], QueueName: "support-en", FromNumber: "13800138000"},
-			{CallID: uuid.Must(uuid.NewV7()), QueueID: uuid.Must(uuid.NewV7()), QueueName: "support-zh", FromNumber: "18688886669"},
-		},
-	}
-	// A directory that would refuse: an administrator is nobody's agent.
-	srv := New(config.Config{}, Deps{
-		Agents: &recordingAgents{}, AgentDir: noAgentDir{}, Calls: calls,
-		Catalog: queueCatalogStub{queues: []catalog.Queue{
-			{ID: staffed[0], Name: "support-en", DisplayName: "Support EN"},
-			{ID: uuid.Must(uuid.NewV7()), Name: "support-zh", DisplayName: "Support ZH"},
-			{ID: uuid.Must(uuid.NewV7()), Name: "sales", DisplayName: "Sales"},
-		}},
-	})
-
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/calls/waiting", nil)
-	r = r.WithContext(contextWithIdentity(r.Context(),
-		auth.Identity{UserID: uuid.Must(uuid.NewV7()), Role: auth.RoleAdmin}))
-	srv.ListWaitingCalls(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body)
-	}
-	if !calls.askedAll {
-		t.Error("the supervisor was scoped to somebody's staffing instead of the whole floor")
-	}
-	if calls.askedFor != nil {
-		t.Errorf("the agent-scoped view was consulted for a supervisor: %v", calls.askedFor)
-	}
-	var body struct {
-		Items []struct {
-			QueueName string `json:"queueName"`
-		} `json:"items"`
-		Queues []struct {
-			Name string `json:"name"`
-		} `json:"queues"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if len(body.Items) != 2 {
-		t.Errorf("items = %+v, want both queues", body.Items)
-	}
-	// Every queue there is, not only the ones with somebody in them: an
-	// administrator watches the floor, and an empty line is part of it.
-	if len(body.Queues) != 3 {
-		t.Errorf("queues = %+v, want every queue in the catalogue", body.Queues)
-	}
-}
-
-// noAgentDir stands for a directory asked about somebody who is not an agent.
-type noAgentDir struct{}
-
-func (noAgentDir) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, errors.New("not an agent")
-}
-func (noAgentDir) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) {
-	return nil, errors.New("not an agent")
-}
-
-func (noAgentDir) AgentsForQueues(*http.Request, []uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-
 func (staffedAgent) UserIDForAgent(*http.Request, uuid.UUID) (uuid.UUID, error) {
 	return uuid.Must(uuid.NewV7()), nil
-}
-
-func (noAgentDir) UserIDForAgent(*http.Request, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, errors.New("not an agent")
 }

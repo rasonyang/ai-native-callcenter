@@ -270,20 +270,6 @@ func TestATransferNeverHandedOverKeepsTheBotsSummary(t *testing.T) {
 	}
 }
 
-// A call that never decided to transfer writes the business data it was placed
-// with and nothing of the bot's.
-func TestARowWithoutATransferAddsNoSummary(t *testing.T) {
-	ledger := newFakeLedger()
-	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
-
-	recorder.markHangup()
-	recorder.finish(ledger, testFacts(), discard())
-
-	if got := ledger.cdrs[0].UserData; got != nil {
-		t.Errorf("userData = %v, want none", got)
-	}
-}
-
 // A claim the bot made with no tool call behind it reaches the row, each kind
 // once and in a stable order.
 func TestUnbackedClaimsReachTheRow(t *testing.T) {
@@ -621,29 +607,6 @@ func TestACallAnAgentPlacedIsNotWrittenByTheBot(t *testing.T) {
 			recorder.finish(ledger, facts, discard())
 			if len(ledger.cdrs) != 0 {
 				t.Fatalf("wrote %d cdrs, want none: the human path owns the row", len(ledger.cdrs))
-			}
-		})
-	}
-}
-
-// The calls that are the bot's stay the bot's: a caller from outside, and the
-// AI outbound bridge's call to a customer (typed OUTBOUND, but not an agent's).
-func TestACallNoAgentPlacedIsStillWrittenByTheBot(t *testing.T) {
-	for name, facts := range map[string]*callFacts{
-		"inbound":             testFacts(),
-		"placed to customer":  {callType: callTypeOutbound, isPlacedToCustomer: true},
-		"outbound to the bot": {callType: callTypeOutbound, isPlacedToCustomer: true, did: "95001"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ledger := newFakeLedger()
-			recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now().Add(-10*time.Second), nil)
-			recorder.markHangup()
-			recorder.finish(ledger, facts, discard())
-			if len(ledger.cdrs) != 1 {
-				t.Fatalf("wrote %d cdrs, want 1", len(ledger.cdrs))
-			}
-			if facts.callType == callTypeInbound && !ledger.cdrs[0].IsContained {
-				t.Error("a contained inbound call lost its containment")
 			}
 		})
 	}

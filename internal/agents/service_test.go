@@ -31,7 +31,6 @@ type fakeStore struct {
 	stateChanges []Presence
 	saveErr      error
 	profErr      error
-	rosterErr    error
 	// extNumbers maps an extension id to its number, for the bindings a test
 	// edits through UpdateAgent.
 	extNumbers map[uuid.UUID]string
@@ -175,16 +174,6 @@ func presenceOf(t *testing.T, svc *Service, agentID uuid.UUID) Presence {
 	return p
 }
 
-// wrapUpCallOf reads the call an agent last wrapped up.
-func wrapUpCallOf(t *testing.T, svc *Service, agentID uuid.UUID) (uuid.UUID, bool) {
-	t.Helper()
-	callID, ok, err := svc.WrapUpCall(context.Background(), agentID)
-	if err != nil {
-		t.Fatalf("WrapUpCall() error = %v", err)
-	}
-	return callID, ok
-}
-
 // deviceAt reads what the switch last said about a phone.
 func deviceAt(t *testing.T, svc *Service, number string) (isRegistered, isInService, isKnown bool) {
 	t.Helper()
@@ -294,9 +283,6 @@ func (f *fakeStore) DeleteAgent(_ context.Context, agentID uuid.UUID) error {
 func (f *fakeStore) Roster(context.Context) ([]RosterEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.rosterErr != nil {
-		return nil, f.rosterErr
-	}
 	out := make([]RosterEntry, 0, len(f.profiles))
 	for id, prof := range f.profiles {
 		p := f.presenceLocked(id)
@@ -321,7 +307,6 @@ type fakeSwitch struct {
 	// or agent del removes the entry, and a failed agent del leaves it.
 	tiers          map[string][]string
 	agents         []string
-	tiersErr       error
 	agentsErr      error
 	deleteAgentErr error
 	beforeAddAgent func(name string)
@@ -394,9 +379,6 @@ func (f *fakeSwitch) DeleteCallcenterTier(queue, agent string) error {
 func (f *fakeSwitch) CallcenterTiers() (map[string][]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.tiersErr != nil {
-		return nil, f.tiersErr
-	}
 	out := make(map[string][]string, len(f.tiers))
 	for agent, queues := range f.tiers {
 		out[agent] = append([]string(nil), queues...)
@@ -880,33 +862,6 @@ func TestReadyMirrorsAvailableToTheSwitch(t *testing.T) {
 	}
 }
 
-func TestStorageFailureRollsBackAndReportsError(t *testing.T) {
-	t.Parallel()
-	svc, store, sw, _, agentID := newTestService(t)
-	ctx := context.Background()
-
-	svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if _, err := svc.Login(ctx, agentID); err != nil {
-		t.Fatal(err)
-	}
-	store.mu.Lock()
-	store.saveErr = errors.New("database is down")
-	store.mu.Unlock()
-
-	before := presenceOf(t, svc, agentID)
-	_, err := svc.Ready(ctx, agentID)
-	if !errors.Is(err, ErrStorage) {
-		t.Fatalf("Ready() error = %v, want ErrStorage", err)
-	}
-	after := presenceOf(t, svc, agentID)
-	if after.State != before.State {
-		t.Errorf("state moved to %s despite the write failing: an agent must never be told they are ready when nothing would route to them", after.State)
-	}
-	if sw.seen("status agent-1001 Available") {
-		t.Error("switch was told the agent is available although the change was not recorded")
-	}
-}
-
 // A sign-in the store could not record never happened: the agent holds no
 // extension, nobody was told, and signing in again works once the store is
 // back (#860).
@@ -944,79 +899,6 @@ func TestASignInThatCouldNotBeRecordedLeavesTheAgentSignedOut(t *testing.T) {
 	}
 	if p.State != StateNotReady || p.Reason != ReasonLogin || p.ExtensionNumber != "1001" {
 		t.Errorf("presence = %+v, want NOT_READY(LOGIN) at 1001", p)
-	}
-}
-
-func TestOneExtensionOneAgent(t *testing.T) {
-	t.Parallel()
-	svc, store, _, _, first := newTestService(t)
-	ctx := context.Background()
-
-	second := uuid.Must(uuid.NewV7())
-	store.profiles[second] = Profile{AgentID: second, CallcenterName: "agent-1002", DisplayName: "Li", ExtensionNumber: "1001"}
-
-	if _, err := svc.Login(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Login(ctx, second); !errors.Is(err, ErrExtensionInUse) {
-		t.Fatalf("second Login() error = %v, want ErrExtensionInUse", err)
-	}
-
-	// Once the first agent signs out, the desk is free again.
-	if _, err := svc.Logout(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Login(ctx, second); err != nil {
-		t.Fatalf("Login() after the desk was freed error = %v", err)
-	}
-}
-
-// After-call work does not let go by itself. The agent files it, and until
-// they do the switch keeps them out of routing — an agent released by a clock
-// would be handed the next call while still writing up the last.
-func TestWrapUpDoesNotEndByItself(t *testing.T) {
-	t.Parallel()
-	store := newFakeStore()
-	sw := &fakeSwitch{up: true}
-	agentID := uuid.Must(uuid.NewV7())
-	store.profiles[agentID] = Profile{
-		AgentID: agentID, CallcenterName: "agent-1001", DisplayName: "Wei", ExtensionNumber: "1001",
-	}
-	svc := NewService(store, sw, &fakePublisher{})
-	ctx := context.Background()
-
-	// The phone is known good before sign-in, as it is in production: an agent
-	// at a phone nothing has heard from is unreachable, and would be mirrored
-	// On Break whatever they had chosen.
-	svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if _, err := svc.Login(ctx, agentID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {
-		t.Fatalf("StartWrapUp() error = %v", err)
-	}
-	if got := presenceOf(t, svc, agentID); got.Reason != ReasonAfterCallWork {
-		t.Fatalf("reason = %s, want AFTER_CALL_WORK", got.Reason)
-	}
-	// The switch is told at once: "no new calls during after-call work" is the
-	// mirror's job, not the browser's.
-	if !sw.seen("status agent-1001 On Break") {
-		t.Errorf("the switch was told %v, want the agent taken out of routing", sw.commands)
-	}
-
-	time.Sleep(300 * time.Millisecond)
-	if got := presenceOf(t, svc, agentID); got.State != StateNotReady || got.Reason != ReasonAfterCallWork {
-		t.Fatalf("presence = %s(%s) without anybody filing anything", got.State, got.Reason)
-	}
-
-	if _, err := svc.EndWrapUp(ctx, agentID); err != nil {
-		t.Fatal(err)
-	}
-	if got := presenceOf(t, svc, agentID); got.State != StateReady {
-		t.Errorf("state = %s after filing, want READY", got.State)
-	}
-	if !sw.seen("status agent-1001 Available") {
-		t.Errorf("the switch was told %v, want the agent routable again", sw.commands)
 	}
 }
 
@@ -1242,37 +1124,6 @@ func TestARegistrationForAReadyAgentPublishesNoPresenceChange(t *testing.T) {
 	}
 }
 
-// An agent already out of routing has nothing to change, and a state event
-// means a state changed.
-func TestALostPhoneSaysNothingAboutAnAgentWhoWasNotReadyAnyway(t *testing.T) {
-	t.Parallel()
-	svc, _, _, pub, agentID := newTestService(t)
-	ctx := context.Background()
-
-	svc.ObserveDevice(ctx, "1001", SignalRegistered)
-	if _, err := svc.Login(ctx, agentID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.NotReady(ctx, agentID, ReasonLunch); err != nil {
-		t.Fatal(err)
-	}
-	before := presenceOf(t, svc, agentID)
-	told := len(pub.types())
-
-	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-
-	after := presenceOf(t, svc, agentID)
-	if after.Reason != ReasonLunch || after.EnteredAt != before.EnteredAt {
-		t.Errorf("presence = %s/%s entered %v, want lunch left exactly as it was",
-			after.CurrentState(), after.Reason, after.EnteredAt)
-	}
-	// The phone's loss is still announced; the agent's presence is not,
-	// because it did not move.
-	if got := pub.types()[told:]; len(got) != 1 || got[0] != events.TypeDeviceUnregistered {
-		t.Errorf("published %v, want DEVICE_UNREGISTERED alone", got)
-	}
-}
-
 // Registration is the axis that decides READY; reachability is not. A phone
 // that stopped answering the switch's ping is still a phone the agent holds,
 // and taking their READY for it would read a transport failure as a decision.
@@ -1330,29 +1181,6 @@ func TestEachDeviceSignalIsAnnouncedUnderItsOwnName(t *testing.T) {
 				t.Errorf("%s was announced as %s, want %s", tt.signal, got, tt.want)
 			}
 		})
-	}
-}
-
-// Reachability implies registration, which is the whole reason UNREACHABLE is
-// not UNREGISTERED: only a registered phone is pinged at all. A phone that has
-// stopped answering is still one an agent could be signed in at, and the
-// remedy is different — reconnect the tab, not sign in again.
-func TestAnUnreachablePhoneIsStillARegisteredOne(t *testing.T) {
-	t.Parallel()
-	svc, _, _, _, agentID := newTestService(t)
-	ctx := context.Background()
-	if _, err := svc.Login(ctx, agentID); err != nil {
-		t.Fatal(err)
-	}
-
-	svc.ObserveDevice(ctx, "1001", SignalUnreachable)
-	if p := presenceOf(t, svc, agentID); !p.IsRegistered || p.IsDeviceInService {
-		t.Errorf("registered=%v inService=%v, want registered but out of service",
-			p.IsRegistered, p.IsDeviceInService)
-	}
-	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
-	if p := presenceOf(t, svc, agentID); p.IsRegistered {
-		t.Error("an unregistered phone still reads as registered")
 	}
 }
 

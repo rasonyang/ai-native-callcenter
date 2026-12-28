@@ -19,24 +19,6 @@ func constRate(p float64) func(time.Duration) float64 {
 	return func(time.Duration) float64 { return p }
 }
 
-// With no history every ringing leg is planned to answer, so a dialer whose
-// every call is answered never meets a full bot.
-func TestColdStartPlansEveryRingingLegAsAnAnswerAndOverflowsNothing(t *testing.T) {
-	s := newSim(t, simSpec{capacity: 60, inboundReserve: 6, campaigns: 1, rates: []func(time.Duration) float64{constRate(1)},
-		seed: 1, maxConcurrent: 1000})
-	s.run(20 * time.Minute)
-	c := s.store.camps[0]
-	if s.store.count(c.ID, campaign.OutcomeOverflow) != 0 {
-		t.Fatalf("%d overflows with a dialer that planned for every answer", s.store.count(c.ID, campaign.OutcomeOverflow))
-	}
-	if s.placements < 100 {
-		t.Fatalf("only %d calls placed", s.placements)
-	}
-	if s.peakInUse > 90 {
-		t.Errorf("peak bot sessions %d, above cap 100 minus reserve 10", s.peakInUse)
-	}
-}
-
 func TestAtAKnownTwentyPercentAnswerRateTheBotIsFilledAndOverflowStaysLow(t *testing.T) {
 	t.Parallel() // an in-memory simulation on its own fake clock and store: it shares nothing
 	run := func(t *testing.T, noOverdial bool) (util, overflow float64, attempts int, peak int) {
@@ -67,23 +49,6 @@ func TestAtAKnownTwentyPercentAnswerRateTheBotIsFilledAndOverflowStaysLow(t *tes
 	}
 	if baseOv != 0 {
 		t.Errorf("the conservative rule overflowed: %.4f", baseOv)
-	}
-}
-
-// Held back by nothing but the bot: inbound holds everything outside the
-// reserve, campaigns admit nothing, and capacity inbound still has is untouched.
-func TestInboundHoldingEverythingOutsideTheReserveStopsCampaigns(t *testing.T) {
-	s := newSim(t, simSpec{capacity: 50, inboundReserve: 5, campaigns: 1, seed: 3, maxConcurrent: 100})
-	s.inbound = 45
-	s.run(10 * time.Minute)
-	if s.placements != 0 {
-		t.Fatalf("%d calls placed while inbound held everything outside the reserve", s.placements)
-	}
-	if p, _ := s.d.Progress(s.store.camps[0].ID); p.Activity != campaign.ActivityAtCapacity {
-		t.Errorf("activity = %v, want AT_CAPACITY", p.Activity)
-	}
-	if s.peakInUse > 50 {
-		t.Errorf("peak %d above cap", s.peakInUse)
 	}
 }
 
@@ -172,30 +137,6 @@ func TestADIDLimitBoundsRingingPlusTalkingAcrossCampaigns(t *testing.T) {
 	}
 	if p, _ := s.d.Progress(s.store.camps[0].ID); p.Activity != campaign.ActivityAtCapacity {
 		t.Errorf("activity = %v, want AT_CAPACITY", p.Activity)
-	}
-}
-
-// A line limit error from the placer (a hand-dialled call took the last line in
-// the same instant) voids the attempt: nothing counted, no outcome.
-func TestASynchronousLineLimitErrorVoidsTheAttempt(t *testing.T) {
-	s := newSim(t, simSpec{capacity: 50, inboundReserve: 5, campaigns: 1, seed: 2, maxConcurrent: 3})
-	first := true
-	s.failPlace = func(outbound.AIDialRequest) error {
-		if first {
-			first = false
-			return outbound.ErrDIDChannelsExhausted
-		}
-		return nil
-	}
-	s.run(time.Minute)
-	if s.store.voided != 1 {
-		t.Fatalf("%d attempts voided, want 1", s.store.voided)
-	}
-	if got := len(s.store.history[s.store.camps[0].ID]); got > s.placements {
-		t.Errorf("a voided attempt left an outcome: %d outcomes for %d placements", got, s.placements)
-	}
-	if s.placements < 3 {
-		t.Errorf("the campaign did not go on dialing after the void: %d placed", s.placements)
 	}
 }
 

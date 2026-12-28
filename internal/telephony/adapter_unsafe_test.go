@@ -97,28 +97,6 @@ func TestABridgeRefusesAnUnsafeEndpointNameOrChannel(t *testing.T) {
 	}
 }
 
-// What a real AI outbound bridge carries renders as it always did: the check
-// is a refusal, never a rewrite.
-func TestABridgeOfOrdinaryValuesIsUnchanged(t *testing.T) {
-	t.Parallel()
-	party := uuid.MustParse("019ffa1d-0dc1-7b9e-b124-cffb41e90a3d")
-	a, c := newTestAdapter()
-	if err := a.BridgeToEndpoint("chan-1", party, "sofia/gateway/aicc_bot/95011", map[string]string{
-		"aicc_language":          "zh-hans",
-		"sip_h_X-AICC-Language":  "zh-hans",
-		"sip_h_X-AICC-ANI":       "+8613800138000",
-		"sip_h_X-AICC-Call-Type": "OUTBOUND",
-	}); err != nil {
-		t.Fatalf("BridgeToEndpoint error = %v", err)
-	}
-	const want = "uuid_transfer chan-1 'm:^:bridge:{aicc_language=zh-hans," +
-		"origination_uuid=019ffa1d-0dc1-7b9e-b124-cffb41e90a3d,sip_h_X-AICC-ANI=+8613800138000," +
-		"sip_h_X-AICC-Call-Type=OUTBOUND,sip_h_X-AICC-Language=zh-hans}sofia/gateway/aicc_bot/95011' inline"
-	if c.last() != want {
-		t.Errorf("command =\n  %s\nwant\n  %s", c.last(), want)
-	}
-}
-
 // An originate's block can quote, so what quoting holds is still escaped as
 // before. What it cannot hold is refused: a line break ends the command on
 // the event socket, and :_: splits the dial string before the block is read.

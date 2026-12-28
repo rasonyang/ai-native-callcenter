@@ -470,7 +470,6 @@ func validateCondition(condition *Condition) error {
 	return nil
 }
 
-// validateSlotTool checks a tool of kind "slot".
 func (s *Spec) validateSlotTool(name string, tool Tool, owners map[string]string, report func(string, ...any)) {
 	if tool.HTTP != nil {
 		report("tool %q is a slot tool and must not declare http: it records a value and calls nothing", name)
@@ -546,7 +545,6 @@ func checkConditions(d declaredSlots, where string, rules []Transition, report f
 	}
 }
 
-// conditionSlots lists the slots a condition tests, nested ones included.
 func conditionSlots(c *Condition) []string {
 	if c == nil {
 		return nil
@@ -564,7 +562,6 @@ func conditionSlots(c *Condition) []string {
 	return []string{c.Slot}
 }
 
-// slotRefs lists the names of the {slots.x} references in a template.
 func slotRefs(template string) []string {
 	var names []string
 	for _, m := range slotReference.FindAllStringSubmatch(template, -1) {

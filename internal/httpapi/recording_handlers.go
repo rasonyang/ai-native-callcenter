@@ -86,7 +86,6 @@ func agentWasOnCall(cdr store.CDR, agentID uuid.UUID) bool {
 	return slices.Contains(cdr.AgentIDs, agentID)
 }
 
-// ListCallRecordings lists a call's audio artifacts.
 func (s *Server) ListCallRecordings(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
 	if !s.mayHearCall(w, r, callID) {
 		return
@@ -155,14 +154,12 @@ func (s *Server) GetRecordingAudio(w http.ResponseWriter, r *http.Request, recor
 	http.ServeContent(w, r, rec.CallID.String()+".wav", rec.CreatedAt, audio)
 }
 
-// reviewRequest is a reviewer scoring a recording.
 type reviewRequest struct {
 	Scores     map[string]int `json:"scores"`
 	TotalScore int            `json:"totalScore"`
 	Notes      string         `json:"notes"`
 }
 
-// CreateRecordingReview records a quality review against a recording.
 func (s *Server) CreateRecordingReview(w http.ResponseWriter, r *http.Request, recordingID uuid.UUID) {
 	var req reviewRequest
 	if !decode(w, r, &req) {
@@ -207,7 +204,6 @@ func (s *Server) CreateRecordingReview(w http.ResponseWriter, r *http.Request, r
 	writeJSON(w, http.StatusCreated, review)
 }
 
-// ListCallReviews lists a call's reviews.
 func (s *Server) ListCallReviews(w http.ResponseWriter, r *http.Request, callID uuid.UUID) {
 	if !s.mayReviewCall(w, r, callID) {
 		return

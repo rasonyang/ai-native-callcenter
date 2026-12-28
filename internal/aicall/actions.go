@@ -357,9 +357,6 @@ func (a *callActions) TakeMessage(ctx context.Context, request flow.MessageReque
 	return flow.Succeeded(nil, ""), nil
 }
 
-// normalizeCallerName is the caller's name as a callback keeps it: what the
-// model passed, trimmed and cut to MaxCallerNameRunes; empty after trimming
-// means no name.
 func normalizeCallerName(given string) string {
 	name := strings.TrimSpace(given)
 	if utf8.RuneCountInString(name) <= MaxCallerNameRunes {
@@ -452,8 +449,6 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 	return flow.Succeeded(nil, ""), nil
 }
 
-// isAssistantShape reports whether the assistant-shape rule has recognised
-// this call (Session.assistantShapeHit, #743).
 func (a *callActions) isAssistantShape() bool {
 	if a.session == nil {
 		return false
@@ -666,7 +661,6 @@ func (a *callActions) IsEndingUnderway() bool {
 	return a.isArmed() || a.isEndingDecided() || a.isSettlingHandover()
 }
 
-// isArmed reports whether an action is already waiting for the closing line.
 func (a *callActions) isArmed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -684,7 +678,6 @@ func (a *callActions) isClosingLine(turn int) bool {
 	return a.armed != nil && turn > a.armedInTurn
 }
 
-// armedState reports whether an ending is armed and whether it is a transfer.
 func (a *callActions) armedState() (isArmed, isTransfer bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -881,7 +874,6 @@ func (a *callActions) lockEnding() {
 	a.mu.Unlock()
 }
 
-// isEndingDecided reports whether lockEnding has been called.
 func (a *callActions) isEndingDecided() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -914,7 +906,6 @@ func (a *callActions) unmarkSilent() {
 	a.mu.Unlock()
 }
 
-// isSilent reports whether the armed ending is a silent one (markSilent).
 func (a *callActions) isSilent() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1513,7 +1504,6 @@ func (a *callActions) logLaterInterruption(count int, cut Event, capIn time.Dura
 // campaign call has no way to a person, and callbacks come only from leads.
 var campaignDeniedTools = []string{"transfer_to_agent", "take_message"}
 
-// isCampaign reports whether this call was placed by a campaign.
 func (a *callActions) isCampaign() bool { return a.campaignID != "" }
 
 // rescueCaller moves the caller to the number's fallback queue after a failed

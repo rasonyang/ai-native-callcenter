@@ -88,17 +88,12 @@ func NewEngine(spec *Spec, lang string, baseSlots map[string]any, log *slog.Logg
 	return e
 }
 
-// Spec is the flow being run.
 func (e *Engine) Spec() *Spec { return e.spec }
 
-// Lang is the call's language.
 func (e *Engine) Lang() string { return e.lang }
 
-// NodeID is the current phase.
 func (e *Engine) NodeID() string { return e.current.id }
 
-// IsTerminal reports whether the conversation has reached a phase it does not
-// leave.
 func (e *Engine) IsTerminal() bool { return e.current.IsTerminal }
 
 // IsCallerNext reports whether the current phase declares that the caller
@@ -116,7 +111,6 @@ func (e *Engine) Slots() map[string]any {
 	return maps.Clone(e.slots)
 }
 
-// Slot reads one collected value.
 func (e *Engine) Slot(name string) (any, bool) {
 	value, ok := e.slots[name]
 	return value, ok
@@ -162,8 +156,6 @@ func (e *Engine) BeginToolBatch() {
 	e.batchMovedTo = ""
 }
 
-// EndToolBatch ends the batch BeginToolBatch started: from here on a tool is
-// judged in the current phase again.
 func (e *Engine) EndToolBatch() {
 	e.isInToolBatch = false
 	e.batchNode = Node{}
@@ -258,7 +250,6 @@ func (e *Engine) wouldMoveIntoInterest(tool string, args, result map[string]any,
 	return moved != "" && e.isInterestPhase(moved)
 }
 
-// isInterestPhase reports whether the phase declares a HIGH or MEDIUM lead.
 func (e *Engine) isInterestPhase(id string) bool {
 	node, ok := e.spec.Node(id)
 	return ok && node.Lead != nil && IsInterestIntent(node.Lead.Intent)
@@ -625,7 +616,6 @@ func (e *Engine) ReturnTo(nodeID string) bool {
 	return true
 }
 
-// resetTurnsWithoutTool starts the wall's count over.
 func (e *Engine) resetTurnsWithoutTool() {
 	e.turnsWithoutTool = 0
 	e.slots["turnsWithoutTool"] = 0

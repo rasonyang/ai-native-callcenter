@@ -38,7 +38,6 @@ type ChatToolCall struct {
 	Arguments string
 }
 
-// ChatTool describes a tool to the model.
 type ChatTool struct {
 	Name        string
 	Description string
@@ -94,7 +93,6 @@ func (b *Budget) Usage() (calls, tokens int) {
 	return b.calls, b.tokens
 }
 
-// Complete implements Chat.
 func (b *Budget) Complete(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	b.mu.Lock()
 	if (b.maxCalls > 0 && b.calls >= b.maxCalls) || (b.maxTokens > 0 && b.tokens >= b.maxTokens) {
@@ -122,7 +120,6 @@ type HTTPChat struct {
 
 const chatTimeout = 90 * time.Second
 
-// Complete implements Chat.
 func (c *HTTPChat) Complete(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	body, err := json.Marshal(encodeChat(req))
 	if err != nil {

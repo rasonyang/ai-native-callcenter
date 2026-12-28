@@ -15,7 +15,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
 )
 
-// ErrUserExists reports a username collision.
 var ErrUserExists = errors.New("username already taken")
 
 // NewUser describes an account to create.

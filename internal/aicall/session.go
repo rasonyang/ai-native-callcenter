@@ -30,7 +30,6 @@ import (
 // time is counted in.
 const frameDurationMs = 20
 
-// EventType is what the bridge reports upwards.
 type EventType string
 
 const (
@@ -157,14 +156,13 @@ type Event struct {
 
 	// cut, on a TOOL_CALL, is the cut the call's response answers, when the
 	// engine cut the bot by itself and the verdict on the words is still
-	// pending or known (openCut). Only the orchestrator in this package reads it.
+	// pending or known (openCut).
 	cut *openCut
 
 	// openingCut, on a final CUSTOMER_SAID, is the cut of the bot's opening
 	// line that these words made, when they were only a greeting ("喂"), or
 	// were left unknown by a blank transcript before the opening had been said
 	// again (#610): the opening is owed once more (Session.SayOpeningAgain).
-	// Only the orchestrator in this package reads it.
 	openingCut *openCut
 
 	// openingTail, on the cut handed to openCut, is where it fell in the
@@ -181,16 +179,14 @@ type Event struct {
 	// assistantShape, on a final CUSTOMER_SAID, is the hit of the rule that
 	// recognised a call assistant playing the customer (#743,
 	// assistant_shape.go), when this final made it: the call is to be ended
-	// (assistant_ending.go). Nil on every other event. Only the orchestrator in
-	// this package reads it.
+	// (assistant_ending.go). Nil on every other event.
 	assistantShape *assistantHit
 
 	// soFar is, on a TOOL_CALL, what the response that made the call had said
 	// and queued when the call arrived, and how many calls it had made before
 	// it; on a TURN_DONE, the turn's words (soFar.text). Read at emit, like
 	// cut, because the session runs ahead of the orchestrator and its state
-	// has moved on by the time the event is handled (#484). Only the
-	// orchestrator in this package reads it.
+	// has moved on by the time the event is handled (#484).
 	soFar responseSoFar
 
 	// answered, on a TOOL_CALL, is the caller utterance the call's response
@@ -214,8 +210,7 @@ type Event struct {
 
 	// isOpeningUnplayed, on a TURN_DONE, says the turn was the opening or its
 	// replay and nothing of it was played (nothing_played.go, #798): the
-	// orchestrator says it again once. Only the orchestrator in this package
-	// reads it.
+	// orchestrator says it again once.
 	isOpeningUnplayed bool
 
 	// isOpeningCall, on a TOOL_CALL, says the call was made by the opening's
@@ -231,7 +226,7 @@ type Event struct {
 	// arrived after its response had ended, so no TURN_DONE follows for it: a
 	// provider can finish a call of a response its watchdog gave up (#998). A
 	// late call is isOpeningCall only when nothing of that response was
-	// audible. Only the orchestrator in this package reads them.
+	// audible.
 	isLate               bool
 	isOpeningCall        bool
 	isOpeningCallRefused bool
@@ -241,14 +236,12 @@ type Event struct {
 	// TURN_DONE, says the caller heard none of the turn: no audible frame of it
 	// was played (unheard_turn.go, #754). The words stay in the transcript and
 	// are judged for nothing, and a tool batch closed at an unheard TURN_DONE
-	// is not counted as one whose response spoke (#789). Only the orchestrator
-	// in this package reads it.
+	// is not counted as one whose response spoke (#789).
 	isUnheard bool
 
 	// isLineUnheard, on a final BOT_SAID, says this line of the turn had no
 	// audio queued before the turn's flush, although an earlier line of the
-	// same turn may have played in part (#579). Only the orchestrator in this
-	// package reads it.
+	// same turn may have played in part (#579).
 	isLineUnheard bool
 
 	// isUnheardByCallerSpeech, beside isUnheard on a TURN_DONE, says the turn
@@ -268,8 +261,7 @@ type Event struct {
 	// session took for a non-terminal phase's own line (SpeakPhaseLine,
 	// phase_line.go); isCallerActed, on its TURN_DONE, that the caller spoke or
 	// pressed a key while it was being made, and isTextCut that the words in
-	// soFar are the first maxTurnTextBytes of more. Only the orchestrator in this
-	// package reads them.
+	// soFar are the first maxTurnTextBytes of more.
 	isPhaseLine   bool
 	isCallerActed bool
 	isTextCut     bool
@@ -508,11 +500,6 @@ type Session struct {
 	isNextTurnMuted bool
 	// isSealed says the call is ending in a terminal phase with no line of its
 	// own (sealAfter, #739): no turn numbered above sealedAfter is played.
-	// beginTurn mutes each one as it starts, as muteNextTurn mutes one, its
-	// words stay out of the transcript (isMutedTurn), and nothing asks the
-	// model for a turn (SendCue, Speak, SpeakAside, the caller's turn on an
-	// engine whose interruption this client controls). A transfer that never
-	// ran lifts it (unseal).
 	isSealed    bool
 	sealedAfter int
 	// liftedAfter and liftedThrough are the turns a lifted seal muted, (after,
@@ -525,8 +512,7 @@ type Session struct {
 	// it starts and its words stay out of the transcript (isMutedTurn). lineTurn
 	// is the turn that says the line, zero until it has started (a turn that
 	// says a spoken line, provider.Event.IsSpokenLine, and the line asked
-	// again), and isLineEnded says it has finished generating. Nothing but the
-	// line itself asks the model for a turn (isSealedNow). unseal lifts it.
+	// again), and isLineEnded says it has finished generating.
 	isLineSealed bool
 	lineFrom     int
 	lineTurn     int
@@ -829,7 +815,6 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 	}, nil
 }
 
-// bargeGuard is how long after speech starts that detection is ignored.
 func (s *Session) bargeGuard() time.Duration {
 	switch {
 	case s.cfg.BargeGuard < 0:
@@ -1048,7 +1033,6 @@ func (s *Session) Close(ctx context.Context) {
 // caller. The leg and the model's session both stay up.
 func (s *Session) hush(isHushed bool) { s.isHushed.Store(isHushed) }
 
-// isClosed reports whether Close has been called.
 func (s *Session) isClosed() bool {
 	select {
 	case <-s.done:
@@ -1078,8 +1062,6 @@ func (s *Session) AnswerTool(toolCallID, output string) error {
 	return nil
 }
 
-// CanAnswerQuietly reports whether the model can answer a tool call without
-// asking for a turn (AnswerToolQuietly).
 func (s *Session) CanAnswerQuietly() bool { return s.quiet != nil }
 
 // AnswerToolQuietly replies to a tool call and asks for no turn: the caller
@@ -1315,8 +1297,6 @@ func (s *Session) isQuiet() bool {
 		s.leg.Pending() == 0
 }
 
-// isPhaseLineTurn reports whether turn is the one taken for a non-terminal
-// phase's line.
 func (s *Session) isPhaseLineTurn(turn int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1334,7 +1314,6 @@ func (s *Session) phaseLineOfTurn(turn int) (node, line string) {
 	return s.phaseLineTurnNode, s.phaseLineTurnText
 }
 
-// turnState is the turn in progress, whether it is an aside, and when it began.
 func (s *Session) turnState() (turn int, isAside bool, startedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2514,7 +2493,6 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	}
 	if s.isLineSealed {
 		if isSpokenLine {
-			// The closing line, or the line asked for again.
 			s.lineTurn, s.isLineEnded = s.turnSeq, false
 		} else if s.turnSeq >= s.lineFrom {
 			// The call ends through its closing line and says nothing else
@@ -2633,7 +2611,6 @@ func (s *Session) cutFinalLocked(text string) string {
 	return text
 }
 
-// turnWords is the words of the turn in progress so far.
 func (s *Session) turnWords() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2715,8 +2692,6 @@ func (s *Session) queuedPlayout() time.Duration {
 	return time.Duration(s.leg.Pending()) * frameDurationMs * time.Millisecond
 }
 
-// audioProgress reports how many turns have finished generating with audio,
-// and whether the turn in progress has queued any so far.
 func (s *Session) audioProgress() (finishedTurns int, isCurrentSpeaking bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2733,7 +2708,6 @@ func (s *Session) audioSince(turn int) (hasSpoken, isCurrentSpeaking bool) {
 	return s.lastAudioTurn > turn, s.framesQueued > 0
 }
 
-// currentTurn reports which model turn is in progress.
 func (s *Session) currentTurn() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

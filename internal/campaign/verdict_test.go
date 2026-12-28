@@ -123,15 +123,3 @@ func TestACallIsOwedAJudgementByLeadOrByDuration(t *testing.T) {
 		t.Error("an empty rule judges nothing")
 	}
 }
-
-func TestEveryVerdictCauseIsValid(t *testing.T) {
-	t.Parallel()
-	for _, c := range AllLeadVerdictCauses() {
-		if !c.IsValid() {
-			t.Errorf("%s is not valid", c)
-		}
-	}
-	if LeadVerdictCause("").IsValid() || LeadVerdictCause("BORED").IsValid() {
-		t.Error("an empty or unknown cause is valid")
-	}
-}

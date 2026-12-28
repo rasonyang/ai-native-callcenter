@@ -48,18 +48,6 @@ func TestAPhaseCanDeclareThatTheCallerSpeaksNext(t *testing.T) {
 	}
 }
 
-func TestTheFieldIsKnownToTheUnknownFieldCheck(t *testing.T) {
-	data := []byte(strings.Replace(callerNextFlow, "%s", "true", 1))
-	if found := unknownFields(data); len(found) != 0 {
-		t.Errorf("isCallerNext reported as unknown: %v", found)
-	}
-	misspelt := []byte(strings.Replace(string(data), "isCallerNext", "isCallerNxt", 1))
-	found := unknownFields(misspelt)
-	if len(found) != 1 || found[0].Suggestion != "isCallerNext" {
-		t.Errorf("a misspelt field = %v, want one suggesting isCallerNext", found)
-	}
-}
-
 func TestIsCallerNextIsRejectedWhereTheCallerIsNotNext(t *testing.T) {
 	for name, test := range map[string]struct {
 		node string

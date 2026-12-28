@@ -6,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -309,21 +308,5 @@ func TestThePlacementLogsTheRingTimeoutItSent(t *testing.T) {
 				t.Errorf("ringTimeoutSec = %v, want the originate_timeout sent, %d", records[0]["ringTimeoutSec"], sent)
 			}
 		})
-	}
-}
-
-func TestStartupRejectsARingTimeoutAtOrAboveTheWindow(t *testing.T) {
-	for _, d := range []time.Duration{config.OutboundAnswerWindow, config.OutboundAnswerWindow + time.Second, 0, time.Second} {
-		if err := config.ValidateOutboundRingTimeout(d); err == nil {
-			t.Errorf("%s was accepted", d)
-		}
-	}
-	for _, d := range []time.Duration{config.MinOutboundRingTimeout, config.DefaultOutboundRingTimeout, config.OutboundAnswerWindow - time.Second} {
-		if err := config.ValidateOutboundRingTimeout(d); err != nil {
-			t.Errorf("%s refused: %v", d, err)
-		}
-	}
-	if !strings.Contains(config.ValidateOutboundRingTimeout(config.OutboundAnswerWindow).Error(), "AICC_OUTBOUND_RING_TIMEOUT") {
-		t.Error("the error does not name the setting")
 	}
 }

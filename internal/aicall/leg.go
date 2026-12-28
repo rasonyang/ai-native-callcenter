@@ -63,7 +63,6 @@ type txTapper interface {
 // dialogLeg adapts a SIP dialog to the bridge.
 type dialogLeg struct{ dialog *voice.Dialog }
 
-// FromDialog wraps an accepted SIP dialog as a leg.
 func FromDialog(dialog *voice.Dialog) Leg { return dialogLeg{dialog} }
 
 func (l dialogLeg) ID() string                    { return l.dialog.SIPCallID }
@@ -80,7 +79,6 @@ func (l dialogLeg) Stopped() <-chan struct{}      { return l.dialog.Stopped }
 func (l dialogLeg) RxDropped() int64              { return l.dialog.RTP.RxDropped() }
 func (l dialogLeg) Stop()                         { l.dialog.Stop() }
 
-// SetTxTap implements txTapper.
 func (l dialogLeg) SetTxTap(tap voice.TxTap) {
 	if l.dialog.RTP != nil {
 		l.dialog.RTP.SetTxTap(tap)

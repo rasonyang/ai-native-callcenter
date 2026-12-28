@@ -40,13 +40,10 @@ type silenceClock struct {
 	resetAt       atomic.Int64
 }
 
-// noteBotAudible records that audible bot audio is queued until end.
 func (c *silenceClock) noteBotAudible(end time.Time) { c.botAudibleEnd.Store(end.UnixNano()) }
 
-// noteCaller records caller activity now.
 func (c *silenceClock) noteCaller() { c.callerActive.Store(time.Now().UnixNano()) }
 
-// reset starts the clock over from at.
 func (c *silenceClock) reset(at time.Time) { c.resetAt.Store(at.UnixNano()) }
 
 // lastActivity is the latest of the recorded instants; zero when none.

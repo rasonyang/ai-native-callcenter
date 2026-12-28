@@ -21,7 +21,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
 	"github.com/rasonyang/ai-native-callcenter/internal/mockprovider"
-	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
 )
 
 // MultiCampaignConfig is everything the two-instance campaign driver needs.
@@ -72,12 +71,11 @@ var MultiCampaignCases = []string{
 }
 
 type multiDriver struct {
-	cfg      MultiCampaignConfig
-	c1, c2   *httpc
-	chk      Checks
-	rep      *MultiReport
-	scenario *calleesim.Scenario
-	runErr   error
+	cfg    MultiCampaignConfig
+	c1, c2 *httpc
+	chk    Checks
+	rep    *MultiReport
+	runErr error
 }
 
 func (d *multiDriver) logf(format string, args ...any) {
@@ -104,7 +102,7 @@ func RunMultiCampaign(ctx context.Context, cfg MultiCampaignConfig) error {
 	if err := CheckComposeConfig(composeJSON); err != nil {
 		return err
 	}
-	scenario, err := calleesim.LoadScenario(cfg.ScenarioFile)
+	_, err = calleesim.LoadScenario(cfg.ScenarioFile)
 	if err != nil {
 		return fmt.Errorf("load generated scenario: %w", err)
 	}
@@ -135,7 +133,7 @@ func RunMultiCampaign(ctx context.Context, cfg MultiCampaignConfig) error {
 		one.Case = name
 		started := time.Now()
 		rep := &MultiReport{Case: name, StartedAt: started.UTC(), Data: map[string]any{}}
-		d := &multiDriver{cfg: one, rep: rep, scenario: scenario}
+		d := &multiDriver{cfg: one, rep: rep}
 		err := d.run(ctx)
 		if err != nil {
 			d.runErr = err
@@ -304,10 +302,6 @@ func (d *multiDriver) poll(ctx context.Context, what string, timeout time.Durati
 			return err
 		}
 	}
-}
-
-func (d *multiDriver) must(ctx context.Context, c *httpc, method, path string, in, out any, ok ...int) error {
-	return c.do(ctx, method, path, in, out, ok...)
 }
 
 func (d *multiDriver) createFlowAndDID(ctx context.Context, c *httpc, label string) (api.DID, error) {
@@ -495,21 +489,4 @@ func sortDialogs(list []calleesim.DialogRecord) {
 
 func sortAttempts(list []api.CampaignAttempt) {
 	sort.SliceStable(list, func(i, j int) bool { return list[i].StartedAt.Before(list[j].StartedAt) })
-}
-
-func describeErrors(failures []string) string {
-	if len(failures) == 0 {
-		return "none"
-	}
-	return strings.Join(failures, "; ")
-}
-
-// CanonicalContactNumber is the canonical E.164 number an imported raw row
-// names with the campaign's country code, for the driver's checks.
-func CanonicalContactNumber(raw, countryCode string) string {
-	n, err := phonenum.Canonical(raw, countryCode)
-	if err != nil {
-		return ""
-	}
-	return n
 }

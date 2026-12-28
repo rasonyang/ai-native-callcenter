@@ -21,7 +21,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 )
 
-// OutboundService places calls on request.
 type OutboundService interface {
 	Dial(ctx context.Context, req outbound.AgentDialRequest) (uuid.UUID, error)
 	DialAI(ctx context.Context, req outbound.AIDialRequest) (uuid.UUID, error)

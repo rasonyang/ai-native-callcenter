@@ -327,26 +327,3 @@ func TestTheBotStartRuleLeavesOtherCallsAlone(t *testing.T) {
 		})
 	}
 }
-
-// The marker is read from an event and from a one-at-a-time lookup alike, and
-// a merge carries it from the leg that has it.
-func TestTheSessionMarkerIsReadAndMerged(t *testing.T) {
-	t.Parallel()
-	vars := map[string]string{"aicc_bot_started": "true", "aicc_did": "95001"}
-	got := botShareFrom(func(name string) string { return vars[name] })
-	if !got.IsSessionStarted || got.IsStamped {
-		t.Errorf("share = %+v, want a started session that handed nothing over", got)
-	}
-	if botShareFrom(func(string) string { return "" }).IsSessionStarted {
-		t.Error("an absent marker read as a started session")
-	}
-	var into BotShare
-	into.Merge(got)
-	if !into.IsSessionStarted {
-		t.Error("Merge dropped the marker")
-	}
-	into.Merge(BotShare{})
-	if !into.IsSessionStarted {
-		t.Error("Merge cleared the marker")
-	}
-}

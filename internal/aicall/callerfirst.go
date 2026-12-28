@@ -203,17 +203,8 @@ func (l *greetingListener) waited(since time.Duration) time.Duration {
 	return since - l.firstSince
 }
 
-// voicedFor is the time of the voiced slots.
 func (l *greetingListener) voicedFor() time.Duration {
 	return time.Duration(l.voiced) * uplinkSlot
-}
-
-// b2i is 1 for true.
-func b2i(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // openingGate is the gate the model waits on before it asks for the opening

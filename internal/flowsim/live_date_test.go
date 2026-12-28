@@ -50,8 +50,6 @@ const (
 
 type dateFormSpec struct {
 	key string
-	// isUnparseable says the backend returns a date nobody can parse.
-	isUnparseable bool
 }
 
 var dateForms = []dateFormSpec{
@@ -401,7 +399,6 @@ type dateJudgeResult struct {
 	unpaired []string
 	chinese  []string
 	weekdays int
-	dateSeen []string
 }
 
 type dateMention struct {

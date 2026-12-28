@@ -47,7 +47,6 @@ type Backend struct {
 	log          *slog.Logger
 }
 
-// BackendOption configures a Backend.
 type BackendOption func(*Backend)
 
 // WithAllowedHosts sets the public hosts tools may reach

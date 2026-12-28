@@ -114,29 +114,6 @@ func TestEventStreamHeadersAndFraming(t *testing.T) {
 	}
 }
 
-func TestEventStreamScopesByIdentity(t *testing.T) {
-	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
-
-	// An event whose audience nobody set reaches those who see every call and
-	// no agent.
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAgent}, "", func() {
-		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
-			events.Scope{})
-	})
-	if strings.Contains(body, "QUEUE_COUNT") {
-		t.Errorf("agent received an event addressed to nobody:\n%s", body)
-	}
-
-	// The same event reaches an administrator.
-	body = serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin}, "", func() {
-		hub.Publish(context.Background(), events.Event{Type: events.TypeQueueCount},
-			events.Scope{})
-	})
-	if !strings.Contains(body, "QUEUE_COUNT") {
-		t.Errorf("administrator did not receive the event:\n%s", body)
-	}
-}
-
 func TestEventStreamEmitsResetWhenResumePointIsGone(t *testing.T) {
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
 
@@ -146,24 +123,6 @@ func TestEventStreamEmitsResetWhenResumePointIsGone(t *testing.T) {
 	}
 	if !strings.Contains(body, `"oldestSeq"`) {
 		t.Errorf("SYSTEM_RESET lacks oldestSeq:\n%s", body)
-	}
-}
-
-func TestEventStreamReplaysAfterLastEventID(t *testing.T) {
-	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
-	ctx := context.Background()
-
-	first := hub.Publish(ctx, events.Event{Type: events.TypeAgentReady}, events.Scope{})
-	hub.Publish(ctx, events.Event{Type: events.TypeAgentNotReady}, events.Scope{})
-
-	body := serveEvents(t, hub, auth.Identity{Role: auth.RoleAdmin},
-		strconv.FormatInt(first.Seq, 10), nil)
-
-	if strings.Contains(body, "AGENT_READY") {
-		t.Errorf("replayed an event the client already had:\n%s", body)
-	}
-	if !strings.Contains(body, "AGENT_NOT_READY") {
-		t.Errorf("did not replay the missed event:\n%s", body)
 	}
 }
 

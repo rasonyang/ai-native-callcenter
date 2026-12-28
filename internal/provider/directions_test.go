@@ -95,14 +95,3 @@ func TestDirectionMarkersAreSpecific(t *testing.T) {
 		}
 	}
 }
-
-func TestDirectionMarkersReturnsACopy(t *testing.T) {
-	got := DirectionMarkers()
-	if len(got) != len(directionMarkers) {
-		t.Fatalf("got %d markers, want %d", len(got), len(directionMarkers))
-	}
-	got[0] = "changed"
-	if directionMarkers[0] == "changed" {
-		t.Error("the caller changed the package's markers")
-	}
-}

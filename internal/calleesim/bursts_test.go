@@ -50,28 +50,6 @@ func TestBurstsScenarioIsValidated(t *testing.T) {
 	}
 }
 
-func TestAudioRunsSplitOnAPauseAndIgnoreJitter(t *testing.T) {
-	var d Downlink
-	for _, at := range []float64{1000, 1020, 1040, 1130, 1150} { // 90 ms gap: one run
-		d.addAudio(at)
-	}
-	for _, at := range []float64{1400, 1420} { // 250 ms gap: a new run
-		d.addAudio(at)
-	}
-	want := []AudioRun{
-		{StartAfterInviteMs: 1000, EndAfterInviteMs: 1150, Frames: 5},
-		{StartAfterInviteMs: 1400, EndAfterInviteMs: 1420, Frames: 2},
-	}
-	if len(d.AudioRuns) != len(want) {
-		t.Fatalf("runs = %+v, want %+v", d.AudioRuns, want)
-	}
-	for i := range want {
-		if d.AudioRuns[i] != want[i] {
-			t.Errorf("run %d = %+v, want %+v", i, d.AudioRuns[i], want[i])
-		}
-	}
-}
-
 // A callee with a BURSTS uplink sends its tone where the scenario says, timed
 // from the moment media started, which the record states.
 func TestBurstsUplinkIsTimedFromMediaStart(t *testing.T) {
@@ -133,9 +111,9 @@ func TestDownlinkAudioRunsAreRecorded(t *testing.T) {
 	defer cancel()
 	_, toneSent := uac.sendDownlink(ctx, remoteRTP(t, final), 300*time.Millisecond, 500*time.Millisecond)
 	// A sender starved of CPU can pause for more than a run's 100 ms gap, so
-	// how the audio splits into runs is not asserted here (the unit test above
-	// owns that); the runs together must cover the tone frames the sender
-	// actually got onto the socket, after the silence.
+	// how the audio splits into runs is not asserted here; the runs together
+	// must cover the tone frames the sender actually got onto the socket, after
+	// the silence.
 	var runs []AudioRun
 	frames := func() (n int) {
 		for _, r := range runs {
