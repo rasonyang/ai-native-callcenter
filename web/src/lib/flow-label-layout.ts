@@ -28,16 +28,17 @@ function overlaps(a: Rect, b: Rect) {
 }
 
 function touches(rect: Rect, [start, end]: Segment) {
+  // For horizontal and vertical runs the bounding box is the segment itself.
+  if (Math.max(start.x, end.x) < rect.x || Math.min(start.x, end.x) > rect.x + rect.width ||
+      Math.max(start.y, end.y) < rect.y || Math.min(start.y, end.y) > rect.y + rect.height) return false
+  if (start.x === end.x || start.y === end.y) return true
+
   let enter = 0
   let leave = 1
   for (const [origin, delta, low, high] of [
     [start.x, end.x - start.x, rect.x, rect.x + rect.width],
     [start.y, end.y - start.y, rect.y, rect.y + rect.height],
   ] as const) {
-    if (delta === 0) {
-      if (origin < low || origin > high) return false
-      continue
-    }
     const first = (low - origin) / delta
     const last = (high - origin) / delta
     enter = Math.max(enter, Math.min(first, last))
@@ -50,7 +51,12 @@ function touches(rect: Rect, [start, end]: Segment) {
 const cross = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
 
 function intersects([a, b]: Segment, [c, d]: Segment) {
-  return cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0
+  // A crossing at a sampled vertex touches both adjacent segment endpoints.
+  for (const axis of ['x', 'y'] as const) {
+    if (Math.max(a[axis], b[axis]) < Math.min(c[axis], d[axis]) ||
+        Math.max(c[axis], d[axis]) < Math.min(a[axis], b[axis])) return false
+  }
+  return cross(a, b, c) * cross(a, b, d) <= 0 && cross(c, d, a) * cross(c, d, b) <= 0
 }
 
 function rectAt(center: Point, size: Size, gap = 0): Rect {
@@ -58,15 +64,33 @@ function rectAt(center: Point, size: Size, gap = 0): Rect {
     width: size.width + 2 * gap, height: size.height + 2 * gap }
 }
 
+// Keep every sample as a label anchor, but test each straight run only once.
+function collisionSegments(points: Point[]) {
+  const segments: Segment[] = []
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!
+    const b = points[i]!
+    const last = segments.at(-1)
+    // A reversal is collinear too, but merging it would erase the turn.
+    if (last && cross(last[0], a, b) === 0 &&
+        (a.x - last[0].x) * (b.x - a.x) + (a.y - last[0].y) * (b.y - a.y) >= 0) {
+      last[1] = b
+    } else {
+      segments.push([a, b])
+    }
+  }
+  return segments
+}
+
 export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], canvas: Size) {
   const occupied = [...cards]
   const leaders: Segment[] = []
-  const strokes = routes.map(({ points }) => points.slice(1).map((point, i): Segment => [points[i]!, point]))
+  const strokes = routes.map(({ points }) => collisionSegments(points))
   let width = canvas.width
   let height = canvas.height
   let gutterY = 12
   // Place later sibling routes first so they can use the space between branches.
-  const indices = routes.map((_, index) => index).reverse()
+  const indices = routes.map((_, index) => routes.length - 1 - index)
   const labels = indices.map((index): Point & { leader?: Segment } => {
     const route = routes[index]!
     const size = sizes[index]
@@ -90,12 +114,18 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
 
     // When a route has no room for an inline label, keep a short leader
     // attached to an exposed point and reserve its path for later labels.
-    const visible = anchors.filter((anchor) => {
-      const rect = rectAt(anchor, { width: 2, height: 2 }, CLEARANCE)
+    const exposed = (radius: number) => anchors.filter((anchor) => {
+      const rect = rectAt(anchor, { width: 2 * radius, height: 2 * radius })
       // A route can run close to the canvas edge. Only the label needs
       // clearance from that edge, since its leader starts on the route.
       return inside(rectAt(anchor, { width: 2, height: 2 })) && clear(rect)
     })
+    // On close parallel routes, allow the anchor dot to use its actual radius
+    // before resorting to a long leader. Keep full clearance for the text.
+    const preferred = exposed(1 + CLEARANCE)
+    const visible = preferred.length ? preferred : exposed(2)
+    let nearby: Segment | undefined
+    let shortest = Infinity
     for (const gap of [8, 18, 32, 50, 74, 100]) {
       for (const anchor of visible) {
         const candidates = [
@@ -121,11 +151,18 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
           const leader: Segment = [anchor, point]
           if (!inside(rect) || !clear(rect) ||
               occupied.some((block) => touches(block, leader)) ||
-              otherStrokes.some((segment) => intersects(segment, leader)) ||
               leaders.some((segment) => intersects(segment, leader))) continue
+          if (otherStrokes.some((segment) => intersects(segment, leader))) {
+            const length = Math.hypot(point.x - anchor.x, point.y - anchor.y)
+            if (length < shortest) {
+              shortest = length
+              nearby = leader
+            }
+            continue
+          }
           occupied.push(rectAt(point, size))
           leaders.push(leader)
-          return { ...point, leader }
+          return { x: point.x, y: point.y, leader }
         }
       }
     }
@@ -154,6 +191,13 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
       }
       if (leader) break
     }
+    // If even a gutter leader would cross another route, prefer a short
+    // crossing inside the board. Never relax clearance for the label itself.
+    if (!leader && nearby) {
+      occupied.push(rectAt(nearby[1], size))
+      leaders.push(nearby)
+      return { x: nearby[1].x, y: nearby[1].y, leader: nearby }
+    }
     const anchor = visible[0] ?? anchors[0]
     leader ??= clearOfCards ?? (anchor && [anchor, { x, y: preferredY }])
     const y = leader?.[1].y ?? firstY
@@ -163,5 +207,5 @@ export function placeFlowLabels(routes: Route[], sizes: Size[], cards: Rect[], c
     if (leader) leaders.push(leader)
     return { x: x + size.width / 2, y, leader }
   })
-  return { labels: labels.reverse(), width, height }
+  return { labels: labels.toReversed(), width, height }
 }
