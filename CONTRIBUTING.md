@@ -50,13 +50,8 @@ account that opens it answers for every line and every claim in it.
 ## Changelog entries
 
 A pull request that changes behaviour adds its entry as one file in
-`changelog.d/`, named `<issue>.<section>.md` (the pull request number when
-there is no issue; the sections are `security`, `upgrade`, `breaking`, `added`,
-`changed`, `fixed`, `removed` and `ci`; `changelog.d/README.md` has the
+`changelog.d/`, named `<issue>.<section>.md` (`changelog.d/README.md` has the
 details), and never edits `CHANGELOG.md`.
-Different pull requests add different files, so they do not conflict.
-`make changelog-preview` prints what is pending and `make changelog-check`
-validates the files; `make lint` and the `changelog` workflow run the check.
 
 The release step is part of the `release: prepare vX.Y.Z` commit: run
 `scripts/changelog.sh release vX.Y.Z`. It writes `## vX.Y.Z - <date>` above the

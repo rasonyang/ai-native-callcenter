@@ -297,7 +297,7 @@ happening rather than to a half-provisioned phone.
 
 ## See also
 
-- [design/01-telephony.md](design/01-telephony.md) §3 and §5 — the registration
+- [design/01-telephony.md](design/01-telephony.md) §3 — the registration
   path and the Lua directory handler that serves the a1-hash.
 - [design/05-frontend.md](design/05-frontend.md) §4 — the softphone bar and the
   onboarding card.

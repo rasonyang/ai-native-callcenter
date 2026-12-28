@@ -97,18 +97,9 @@ cp .env.example .env                                    # then uncomment what ch
 go build -o /tmp/aicc ./cmd/aicc && /tmp/aicc
 ```
 
-`.env.example` is the registry of every setting with its real default. An empty
-value means *unset* there, so a non-empty default cannot be blanked by leaving
-the variable empty — the setting's own comment says what to write instead.
-
 The development `.env` also sets `AICC_DEFAULT_COUNTRY_CODE=86`, so a national
 number (13800138000) is completed to `+86…` for the do-not-call check and for a
-campaign import. The binary's default is `1`, which is what a phone number
-without a country code means when nobody says otherwise; without that line a
-national number would be completed to `+1…` and checked against the list as
-such. `AICC_DEFAULT_COUNTRY_CODE=` reads as unset and the default applies;
-`aicc doctor` warns (`dnc_country_code`) when the code is unset and the
-do-not-call list holds numbers outside `+1`.
+campaign import.
 
 Logs go to stderr **and** to `logs/aicc-<starttime>.log`. Read the file when
 analysing a run; it is the only copy that survives the terminal.
@@ -175,9 +166,6 @@ lives in memory and only where a flow observes its own writes (an appointment
 booked, rescheduled, then confirmed); restarting resets it, which is what a
 walkthrough wants.
 
-The address comes only from `AICC_BOT_BACKEND_BASE`. A flow's `apiBaseEnv`
-field does not take effect.
-
 One endpoint stands in for a second backend with a credential and a slow
 answer, for per-tool `baseUrl`, secret headers, `timeoutMs` and the wait line
 (`docs/flow-authoring.md` 2.4.1 and 2.4.2). `POST /api/kb/secure-search` takes
@@ -212,13 +200,6 @@ A `delayMs` over the tool's `timeoutMs` walks the timeout path.
 `127.0.0.1:8770` means this process is not running; the bot handling it
 gracefully and offering something else is the flow design working, not a defect
 to chase.
-
-## Load-testing tools
-
-`cmd/aicc-mockprovider` is a Realtime *server*, reached through the same
-endpoint override a real deployment would use, and `cmd/aicc-loadgen` places
-the calls. Both, and the plan they serve, are in `docs/load-tests.md`. Their
-numbers are not results — see the performance-claim directive in `AGENTS.md`.
 
 ## Pointing the AI leg at a Realtime gateway
 

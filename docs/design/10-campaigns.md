@@ -92,59 +92,21 @@ Rules:
 
 | column | notes |
 |---|---|
-| `id` uuid | |
-| `name` | |
 | `did_id` | the outbound DID; it names the flow and the caller id. Must have a flow. |
-| `status` | `DRAFT \| RUNNING \| PAUSED \| COMPLETED \| CANCELLED` |
-| `pause_reason` | `MANUAL \| TRUNK_FAILURE \| PROVIDER_FAILURE \| OUTBOUND_NOT_CONFIGURED \| CARRIER_REFUSED_NUMBERS`; NULL unless `PAUSED` |
 | `time_zone` | IANA name; the default for contacts that carry none (the window is evaluated per contact, §8.1) |
 | `calling_window` | jsonb: days of week and one or more `[start, end)` wall-clock ranges; must lie inside the outer calling hours (§8.1) |
-| `default_country_code` | used to normalise national numbers on import (§9) |
-| `max_concurrent` | this campaign's share of the global caps (§6) |
-| `ring_timeout_sec` | `< AnswerWindow` (§2) |
-| `retry_policy` | jsonb: `maxAttempts`, `maxSystemRetries`, `intervalSec` per outcome, which outcomes retry (§7) |
-| `follow_up_queue_id` | nullable; the queue a `HIGH` lead's callback is filed under (§11) |
-| `created_at`, `started_at`, `finished_at` | |
 
 ### 3.2 `campaign_contacts`
 
 | column | notes |
 |---|---|
-| `id` uuid | |
-| `campaign_id` | |
-| `number_e164` | canonical form; `UNIQUE (campaign_id, number_e164)` deduplicates within a campaign |
-| `number_raw` | as imported, for the operator |
-| `time_zone` | nullable IANA name; overrides the campaign's. Settled: the time zone is per contact, falling back to the campaign's |
-| `slots` | jsonb, handed to the flow as `userData` |
-| `status` | `ACTIVE \| DONE \| EXHAUSTED \| INVALID_NUMBER \| DNC` |
-| `attempts` | attempts that reached the customer; counted against `maxAttempts` (§7) |
-| `system_failures` | attempts that never reached the customer; counted against `maxSystemRetries` (§7) |
-| `next_attempt_at` | when it may be dialled next; NULL unless `ACTIVE` |
 | `retry_at` | the time the retry policy gave it: the last call's end plus the outcome's interval, before the calling window moved it into `next_attempt_at` (§7.3), which is never earlier but in one case: the re-arm for a number put on the list of test numbers makes a held contact due at once, even when its `retry_at` is later (§5.2). Written by the settle, NULL'd by the claim and by a void, left alone by every deferral (a calling window's, the frequency hold's, the daily cap's) and by that re-arm. NULL means no policy time (never tried, voided, in flight): due as soon as a window allows. NULL unless `ACTIVE`. The re-arm after a window change starts from it (§8.1). Migration 00050 gave each waiting contact with a history its due time at the upgrade, never earlier than its policy's. Not an API field |
 | `is_frequency_held` | true while `next_attempt_at` is where the cross-campaign frequency hold put it (§5.2); set only by that hold's deferrals (admission's, of a due contact, and the early deferral of a contact whose retry time comes before the hold ends, §5.2 *Activity*) and cleared by every other write of `next_attempt_at`. Read by the re-arm when the number is put on the list of test numbers (§3.4a, §5.2), which makes a marked contact due at once |
 | `is_daily_cap_held` | the same for the daily dial cap (§5.2): true while `next_attempt_at` is where the cap put it. At most one of the two marks is set (a CHECK); each is cleared by every write of `next_attempt_at` that is not its own deferral, and the re-arm for a listed number lifts either. Either hold can set its mark before the contact's retry time has come (the early deferral, §5.2 *Activity*), so that re-arm can make a contact due before its `retry_at`. When both holds bind, the contact carries the mark of the one that ends later (§5.2) |
-| `last_outcome` | from the latest attempt |
 | `lead_intent`, `lead_notes` | the recorded lead (§11); NULL means never recorded. A contact with one is never dialled again (§7.2), except after a `MACHINE_ANSWERED` attempt with a `LOW` or `NONE` lead on a campaign that redials that outcome |
 | `last_attempt_id`, `last_call_id` | the latest finished attempt and its call; NULL before the first attempt finishes. Written with `last_outcome` when the latest attempt settles, so they follow every attempt; once a call records a lead there is no later attempt (§7.2), but for the redial of a `MACHINE_ANSWERED` one, so the pair names that call (§14). Not foreign keys, like `call_id` everywhere; migration 00042 backfilled them from the latest `FINISHED` attempt by `started_at` |
 
 ### 3.3 `campaign_attempts`
-
-| column | notes |
-|---|---|
-| `id` uuid | |
-| `campaign_id`, `campaign_contact_id` | |
-| `number_e164` | copied from the contact; used by the cross-campaign frequency check (§5.2) |
-| `call_id` | minted **before** the originate; the CDR's `call_id` |
-| `leg_id` | the customer leg's `origination_uuid`, also minted before the originate |
-| `originate_job_id` | the Job-UUID `bgapi` returned (§5.5) |
-| `state` | `DIALING \| FINISHED` |
-| `outcome` | §7; NULL while `DIALING` |
-| `hangup_cause`, `talk_sec` | from the CDR, or from the job result (§5.5) |
-| `sip_status` | the far end's final SIP status, from the CDR's `tech.sipStatus`; NULL when the switch reported none (a job result never has one, and attempts finished before migration 00052 have none). Tells a line's refusal from a callee's 603 under `CALL_REJECTED` (§7.2) |
-| `is_touched` | true when the outcome counts against `maxAttempts` (§7.2), i.e. the customer was reached; read by the frequency check |
-| `is_test_number` | true when the number was on the list of test numbers (§3.4a) at the moment the row was written. History: delisting the number later does not change it. Lets the outcome summary leave test calls out (§14) |
-| `lead_intent`, `lead_notes` | what this call recorded |
-| `started_at`, `finished_at` | |
 
 A partial unique index `ON campaign_attempts (number_e164) WHERE state = 'DIALING'` (named `uq_campaign_attempts_dialing_number_e164`) makes "one
 attempt in flight per number, across all campaigns" a database fact, not a scheduler habit. It
@@ -270,26 +232,7 @@ a 60 s scan only so that a lost wake-up costs a minute.
 ### 5.2 Admission
 
 On each wake, admit while §6 allows, one call at a time to the `RUNNING` campaign with the fewest in
-flight (a rotating start breaks ties):
-
-```sql
-SELECT ... FROM campaign_contacts c
-WHERE c.campaign_id = $1
-  AND c.status = 'ACTIVE'
-  AND c.next_attempt_at <= now()
-  AND NOT EXISTS (SELECT 1 FROM dnc_numbers d WHERE d.number_e164 = c.number_e164)
-  AND NOT EXISTS (SELECT 1 FROM campaign_attempts a          -- any campaign: none in flight
-                  WHERE a.number_e164 = c.number_e164 AND a.state = 'DIALING')
-  AND NOT EXISTS (SELECT 1 FROM campaign_attempts a          -- cross-campaign frequency
-                  WHERE a.number_e164 = c.number_e164
-                    AND a.campaign_id <> c.campaign_id
-                    AND a.is_touched
-                    AND a.started_at > now() - $frequency_window
-                    AND NOT EXISTS (SELECT 1 FROM test_numbers t   -- except a test number
-                                    WHERE t.number_e164 = c.number_e164))
-ORDER BY c.next_attempt_at, c.id
-LIMIT $2
-```
+flight (a rotating start breaks ties).
 
 The calling-window check (§8.1) depends on each contact's time zone, so it runs in Go per contact;
 the query over-fetches a small multiple of the free capacity and the actor filters.
@@ -737,11 +680,6 @@ deployment after a quota raise). So each limit is a count and a period (`AICC_PR
   the call's time limit (#637) and the switch's, and the opening wait of a call that listens first
   (#594), whose listener does not run yet, so a greeting said during the wait is not heard as one.
   The dead-air timer starts after the bot has spoken.
-- In the simulation at 3 per 1 s and 60,000 per 12 s (bot capacity enough that the session window
-  binds), admission alone leaves a share of starts refused and the start gate keeps refusals within
-  2 %. The rate admission reaches there is about a third of the
-  quota: `n` counts each ringing leg at `p̂_c` against the 10 s window although a leg nobody answers
-  rings for its whole timeout.
 
 **As built (#640): the window between the answer and the counted start is a term of its own.**
 Between the answer — when the outbound service's `onAnswer` wakes the dialer — and its bot slot's
@@ -778,20 +716,6 @@ Both rules use it:
   max keeps the legs that are no flight's counted: an AI call placed through the API, a leg whose
   answer the dialer never heard.
 
-The simulation's answer event models the window (`startWindow`, fixed and jittered): the dialer
-hears `Answered` first and the slot, the counted start and `SessionCounted` follow by the span; a
-share of callees hang up inside it and release the term by ending. At 0 / 50 / 200 / 1000 ms the
-connect-rate gate keeps refusals within the windowless bound over three seeds each, the rate is
-still used, and the term returns to the legs actually uncounted at the run's end (`checkTerm`).
-That list answers half its calls, and over those runs its refusals stayed within the bound without
-the term too, so the sweep alone does not show the term at work. The case that does is a list whose
-every callee answers, where each ringing leg is one session to come and the rules are exact: with
-the term, at every window, the bot never reaches into the inbound reserve, nothing overflows and no
-start is refused; without it, at every window, the bot went into its reserve and starts were
-refused. The simulation's rings are whole seconds, so a fixed 50 ms and a fixed 200 ms window
-order events alike. Unit tests on the in-memory store walk the term through every ending and message order, the
-bot rule from the answer to the counted start, a start waiting in the gate, and a restart.
-
 **As built (#652): a refusal holds for the limit it named.** A quota refusal is classified inside
 `internal/provider` as `REQUESTS` (session starts), `TOKENS` or `UNKNOWN`, from the vendor's code
 and text, and only where a vendor document or a production log says which limit the words speak
@@ -811,10 +735,6 @@ where backoff_REQUESTS = SessionPeriod   (backoff when SessionLimit is 0)
 - The hold reason is `PROVIDER_QUOTA_BACKOFF_REQUESTS` or `PROVIDER_QUOTA_BACKOFF_TOKENS` by the
   limit whose end the hold is, and `PROVIDER_QUOTA_BACKOFF` for `UNKNOWN`. The dialer's hold log
   line carries `limit`, `backoff` (the period) and `until`.
-- In the simulation, refusals of the three kinds are injected at random into a campaign whose
-  only other limit is its concurrency, over 40 seeds: no call is placed inside any refusal's
-  period, and each time the rule reads the meter it holds with the reason of the limit whose
-  period ends last until that end, and for no refusal from then on.
 
 ### 6.4 Take a slot on answer; wait briefly if there is none
 
@@ -1713,122 +1633,24 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
   change; in `RUNNING` / `PAUSED` only `maxConcurrent`, `callingWindow` and `retryPolicy`, affecting
   later admissions and not calls in flight; anything else is `CAMPAIGN_FIELD_LOCKED`. `DELETE` only
   in `DRAFT`.
-- `POST /campaigns/{campaignId}/start | pause | resume | cancel`
-- `POST/GET /campaigns/{campaignId}/contacts` (filter by `status`, `leadIntent`, `lastOutcome`,
-  `isTestNumber`, `phoneNumber`). A contact carries `lastCallId` and `lastAttemptId`, required and
+- `POST/GET /campaigns/{campaignId}/contacts`. A contact carries `lastCallId` and `lastAttemptId`, required and
   `null` until its first attempt finishes (§3.2).
-- `phoneNumber` (#617) narrows the contacts and the attempts to one number. It is read as an
-  imported row's number is (`phonenum.Canonical` with the campaign's `defaultCountryCode`, else the
-  deployment's), so an operator types it as dialled at home, without a country code, and an
-  integration may send E.164; the canonical result is matched exactly against `number_e164`, never
-  as a prefix or suffix. A value that is not a number is `400 VALIDATION_FAILED` with
-  `params.field = phoneNumber`. The lookups ride `uq_campaign_contacts_number (campaign_id,
-  number_e164)` and `idx_campaign_attempts_number_started (number_e164, started_at)`.
 - `GET /callbacks?callId=` (#188): only the callbacks one call filed. A campaign call files at most
   one, so a `HIGH` lead resolves to its callback with the contact's `lastCallId`, never by comparing
   phone numbers: one number can hold callbacks from several calls and campaigns, and `numberRaw` and
   `phoneNumber` need not share a format.
-- `GET /campaigns/{campaignId}/attempts` (filter by `contactId`, `outcome`, `isTestNumber`,
-  `phoneNumber`). An attempt carries `isTestNumber` (§3.3). `phoneNumber` matches the attempt's own
-  `number_e164`, the number dialled, which is its contact's: copied when the attempt is written, and
-  a contact's number never changes.
-- `GET/POST /test-numbers`, `DELETE /test-numbers/{number}` (`testnumbers:read` / `testnumbers:write`,
-  audited like the do-not-call list; §3.4a).
 - `GET /campaigns/{campaignId}/outcome-summary` (`campaigns:read`, #476): what the calls came to,
-  its own operation so that a page of campaigns pays for no aggregate. Every count is read from the
-  rows when it is asked for, in one read-only snapshot; nothing is kept as a running total, so a
-  revised CDR moves its attempt from one count to another once. Each breakdown lists every value of
-  its enum, in order, zero included, and each count is the total of a listing filtered the same way:
-  - `attemptsByOutcome`: finished attempts by `outcome` (`listCampaignAttempts?outcome=`);
-  - `contactsByLastOutcome`: contacts by `lastOutcome` (`listCampaignContacts?lastOutcome=`);
-  - `contactsByLeadIntent` (`listCampaignContacts?leadIntent=`);
-  - `optOuts.saidInConversation`: `DNC` contacts whose call recorded a `DO_NOT_CALL` lead
-    (`?status=DNC&leadIntent=DO_NOT_CALL`); `optOuts.alreadyListed`: `DNC` contacts whose last
-    attempt was `DNC_SKIPPED` (`?status=DNC&lastOutcome=DNC_SKIPPED`). A contact listed by somebody
-    else while its call was in flight (§12) is `DNC` and in neither, so the two add up to
-    `contacts.dnc` or less;
-  - `callbacksByStatus`: the callbacks the campaign's calls filed, joined through the attempts'
-    `call_id` (a campaign files only `HIGH` leads' callbacks, one per call), by `OPEN`, `CLAIMED`,
-    `DONE` and `DISMISSED`; each is `listCallbacks?callId=` of one attempt's call.
-
-  An optional `isTestNumber` query parameter (absent: everything) leaves test calls out
-  (`false`) or keeps only them (`true`), and the same parameter filters `listCampaignAttempts` and
-  `listCampaignContacts`, so every count stays the total of a listing filtered the same way. An
-  attempt is flagged by its own `is_test_number`; a contact, and so its lead and opt-out, by its
-  latest finished attempt's (a contact no attempt has finished for is not flagged); a callback by
-  the attempt of the call that filed it.
-- `GET /campaigns/settings` (`campaigns:read`): the rules a write is held to, so a form does not
-  mirror them. `outboundHours` is `AICC_OUTBOUND_HOURS` as a `CampaignTimeRange` (callee-local; a
-  range whose end is before its start crosses midnight, and a window range is inside it only within
-  the same stretch). `defaults` is what a create applies to what it leaves out (`maxConcurrent`,
-  `ringTimeoutSec`, the full `retryPolicy`). `limits` are inclusive: `maxConcurrent` 1 to 100000,
-  `ringTimeoutSec` from 5 to the largest whole number of seconds below the 60-second answer window
-  (59). One source: the service builds the response from the constants and the environment its
-  validators read (`Service.Settings`), and a test creates at each advertised edge and one past it.
-  The server still enforces every rule; the response only lets a client pre-validate.
-- `POST/GET/DELETE /dnc-numbers`
-- `/dids`: a DID gains `maxOutboundChannels` (§6.6) and the read-only `isCampaignReady`: enabled,
-  `allowOutbound`, a published flow, and that flow cannot transfer (`flow.CanTransfer`). It is
-  `DIDFlow.CheckForCampaign() == nil`, the same function create and start apply, so the flag and the
-  refusal (`CAMPAIGN_DID_NOT_OUTBOUND`, `CAMPAIGN_FLOW_HAS_TRANSFER`, `DID_DISABLED`,
-  `DID_HAS_NO_PUBLISHED_FLOW`) cannot disagree. It is computed from the published revision on every
-  read (two queries for the whole list, not one per number), so republishing flips it; a client
-  value in a write body is ignored. A number whose published revision cannot be loaded reads as not
-  ready.
+  its own operation so that a page of campaigns pays for no aggregate. Each breakdown lists every value of
+  its enum, in order, zero included.
 
 **CDR, webhooks, SSE:**
 
 - The CDR gains `campaignId`; webhook filters accept `campaignId`.
 - SSE `CAMPAIGN_UPDATED` carries status, `activity`, `nextDialAt` and counters, coalesced to at most
-  one per second per campaign. It is also published when a campaign is created (status `DRAFT`,
-  zero contacts): nothing existed and now a `DRAFT` does, which is a state change, so a second open
-  list learns of it without a refetch. `Service.Create` tells the same reporter every other change
-  goes through (`WithCreatedHook`), after the row is stored; a create that is refused stores
-  nothing and publishes nothing. The window opens at the create, so the event follows the `201`
-  response by up to `ReportInterval` (1 s), never precedes it, and a campaign started inside that
-  second is announced once, as `RUNNING`.
-
-**Error codes:** `NUMBER_ON_DNC`, `DID_CHANNELS_EXHAUSTED`, `CAMPAIGN_FLOW_HAS_TRANSFER`,
-`CAMPAIGN_RING_TIMEOUT_TOO_LONG`, `CAMPAIGN_WINDOW_OUTSIDE_LIMIT`, `CAMPAIGN_FIELD_LOCKED`,
-`CAMPAIGN_INVALID_TRANSITION`, and the per-row import codes.
-
-**Deployment configuration** (registered in `.env.example`):
-
-| setting | default | § |
-|---|---|---|
-| `AICC_OUTBOUND_HOURS` | `08:00-21:00` callee-local | 8.1 |
-| `AICC_CAMPAIGN_FREQUENCY_WINDOW` | `24h` | 5.2 |
-| `AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` | `3` (`0` off) | 5.2 |
-| `AICC_BOT_INBOUND_RESERVE` | `max(2, 10%)` of `AICC_BOT_MAX_CALLS` | 6.1 |
-| `AICC_OUTBOUND_MAX_RINGING` | `100` | 6.1 |
-| `AICC_OVERFLOW_HOLD` | `1500ms` | 6.4 |
-| `AICC_OVERFLOW_TIGHTEN_RATE` / `AICC_OVERFLOW_STOP_RATE` | `1%` / `3%` | 6.5 |
-| `AICC_TRUNK_BREAKER_COUNT` / `AICC_PROVIDER_BREAKER_COUNT` | `20` / `5` | 7.4 |
-| `AICC_CARRIER_REFUSAL_BREAKER_COUNT` | `20` | 7.4 |
-| `AICC_PROVIDER_SESSION_LIMIT` / `_PERIOD`, `AICC_PROVIDER_TOKEN_LIMIT` / `_PERIOD` (or the `_RPM` forms) | the profile's documented default; `0` off | 6.3 |
-
-**Metrics** (`internal/obs/callmetrics.go`):
-
-- `aicc_campaign_attempts_total{outcome}`
-- `aicc_campaign_line_rejected_total{sip_status}`: the line's refusals (`LINE_REJECTED`, §7.2) by
-  their final SIP status, counted as each is classified (#702)
-- `aicc_dialer_in_flight{kind=RINGING|TALKING}`
-- `aicc_dialer_admission_blocked_total{reason}` (reasons include the provider rule's
-  `PROVIDER_SESSION_RATE`, `PROVIDER_TOKEN_RATE`, `PROVIDER_QUOTA_BACKOFF`, #604, and
-  `PROVIDER_QUOTA_BACKOFF_REQUESTS`, `PROVIDER_QUOTA_BACKOFF_TOKENS`, #652)
-- `aicc_bot_slots{state=IN_USE|RESERVED}`
-- `aicc_did_outbound_in_use{did}`
-- `aicc_campaign_answer_rate_ucb{campaign}`, `aicc_campaign_overflow_total`, `aicc_bot_overflow_hold_ms`
-- `aicc_outbound_first_audio_seconds{stage}`
-- `aicc_bot_overflow_total`, `aicc_campaign_unmapped_cause_total`
+  one per second per campaign.
 
 **SPA:**
 
-- campaign list; create and edit (the same field locks as the API); start / pause / resume /
-  cancel;
-- contact import from CSV or Excel: parsed in the browser, sent to the import API, the per-row
-  result shown;
-- live progress (SSE `CAMPAIGN_UPDATED`, including `activity` and `nextDialAt`);
 - leads: filtered by intent, a `HIGH` lead linked to its callback (#188). The lead row links to the call page
   (`/admin/cdr/$callId`, ADMIN and SUPERVISOR, `getCDR` on `history:read:queue`) by `lastCallId`, only
   when `lastOutcome` says the call rang (not `DNC_SKIPPED`, `INVALID_NUMBER`, `ORIGINATE_FAILED` or
@@ -1838,9 +1660,3 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
     `HIGH` lead row's `lastCallId` always names the call that recorded the lead and filed its
     callback. The link is still hidden when `lastOutcome` is
     `UNKNOWN`, because the ledger may hold no CDR for that call.
-- outcomes: a tab on the campaign page reads the outcome summary while it is open, and again on
-  each `CAMPAIGN_UPDATED` of that campaign;
-- DNC list: view, add, remove;
-- the DID form gains `maxOutboundChannels`.
-
-Nothing the contract does not offer.

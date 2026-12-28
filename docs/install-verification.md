@@ -41,8 +41,7 @@ there, and compose reads `.env` before anything else.
 ## Runtimes for macOS 12 on Intel
 
 Current releases of both runtimes have left macOS 12 behind, so B and C pin
-older or source-built versions. Researched on 2026-09-28; sources are listed
-at the end of this section.
+older or source-built versions. Researched on 2026-09-28.
 
 **B. Docker Desktop 4.41.2 (build 191736)**, the last release whose minimum
 is macOS 12 (4.42.0 raised it to macOS 13.3). It bundles Docker Engine 28.1.1
@@ -85,29 +84,6 @@ chmod +x ~/.docker/cli-plugins/docker-compose
 docker compose version            # confirm before the run: the CLI finds the plugin here
 colima start --vm-type qemu --port-forwarder grpc --cpu 4 --memory 4
 ```
-
-Sources:
-
-- Docker Desktop 4.41.2 appcast (minimum macOS 12.0.0):
-  https://desktop.docker.com/mac/main/amd64/191736/appcast.xml
-- Docker Desktop release notes, 4.41.0 components and 4.42.0 minimum macOS
-  13.3: https://docs.docker.com/desktop/release-notes/
-- Checksums of the 4.41.2 Intel image:
-  https://desktop.docker.com/mac/main/amd64/191736/checksums.txt
-- Lima, vz needs macOS 13:
-  https://github.com/lima-vm/lima/blob/master/website/content/en/docs/config/vmtype/vz.md
-- Colima 0.9.0 release notes (`--port-forwarder`):
-  https://github.com/abiosoft/colima/releases/tag/v0.9.0
-- Colima FAQ (macOS 13 or newer):
-  https://github.com/abiosoft/colima/blob/main/docs/FAQ.md
-- Colima 0.10.3 needs Lima 0.18.0 or later:
-  https://github.com/abiosoft/colima/blob/v0.10.3/core/core.go
-- Homebrew support tiers: https://docs.brew.sh/Installation
-- MacPorts ports: https://ports.macports.org/port/colima/ ,
-  https://ports.macports.org/port/lima/ , https://ports.macports.org/port/qemu/
-- Docker static binaries:
-  https://download.docker.com/mac/static/stable/x86_64/
-- Compose v5.5.1: https://github.com/docker/compose/releases/tag/v5.5.1
 
 ## Common commands
 

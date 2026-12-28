@@ -5,11 +5,7 @@ the order they are worth running: each adds a component and keeps the previous
 one's criteria.
 
 **Status: nothing here has been run as a benchmark, and this project publishes
-no performance figure.** What exists today is the harness and this plan. A
-shakedown run was done while building the harness — it is what found the bug in
-[m5-findings §1](design/m5-findings.md) — but it was aimed at exercising the
-code, not at measuring it, and its numbers are not results and are not quoted
-as any.
+no performance figure.** What exists today is the harness and this plan.
 
 Thresholds are deliberately absent below. Deciding what "good" is belongs to
 the campaign, against the machine it actually runs on, and a number written
@@ -24,11 +20,6 @@ protocol over a WebSocket, so the application reaches it the way it reaches any
 provider — by endpoint — and runs its real client against it, base64 audio path
 and all. Nothing in the application knows it is under test, and 200
 conversations cost nothing.
-
-```sh
-go run ./cmd/aicc-mockprovider -addr 127.0.0.1:9099 \
-    -turn-every 10s -turn-audio 5s -first-audio 400ms -speech-before 300ms
-```
 
 **Scenario mode** (`-scenario file.json`) turns the mock into a scripted model for
 end-to-end runs that need a tool call or a bot-initiated end without a real
@@ -157,20 +148,6 @@ response it hides, and timing around a real stall is the relay's, not the provid
 **`aicc-loadgen`** is the switch's side of the bot leg: an INVITE with the
 `X-AICC-*` headers the dialplan puts on one, a PCMU offer, 20 ms frames uplink,
 and a stopwatch on every frame downlink.
-
-```sh
-go run ./cmd/aicc-loadgen -target 127.0.0.1:6060 -did 95001 \
-    -calls 200 -ramp 60s -duration 240s -total 30m
-```
-
-Point the application at the mock and let it run:
-
-```sh
-AICC_PROVIDER=openai \
-AICC_PROVIDER_ENDPOINT=ws://127.0.0.1:9099/v1/realtime \
-OPENAI_API_KEY=not-a-key \
-./aicc
-```
 
 ## What to watch while it runs
 

@@ -272,15 +272,6 @@ cut has happened, so the damage is limited afterwards.
 
 ### Words not known, and acknowledgements, over the opening (#610)
 
-Seen in production on qwen flash with `isCallerFirst`: the opening is generated
-in full while it is held for the callee, so speech in its first seconds is the
-session's own cut over the finished opening's tail. A 「好」 cut it 2.8 s into an
-11 s line, the engine's transcriber wrote nothing for it (a blank `.completed`),
-and the blank final was judged `content` without a log line. The orchestrator
-records no transcript row for empty text, so the call kept no trace of the
-words, and the model, which had heard them, called its agreement tool and moved
-the call.
-
 On the engines that cut by themselves, a cut of the opening (turn 1, its replay,
 or any cut while it is owed) whose words no transcript makes known is judged as
 a greeting is (`cutVerdictWordsUnknown`):
@@ -310,10 +301,7 @@ a greeting is (`cutVerdictWordsUnknown`):
 - Cuts of any other turn are unchanged, and so is openai: its hold has the
   words before anything is cut.
 
-An acknowledgement over the opening is the same harm with the words known. On a
-live qwen call after the change above, 「好。」 cut the opening early, the
-agreement tool was refused, and the opening was not said again: the model
-improvised a greeting of its own and the offer was never heard. Owner decision:
+An acknowledgement over the opening is the same harm with the words known. Owner decision:
 on the engines that cut by themselves, an acknowledgement (a run of them
 included, #600) that cuts the opening, or any turn while it is owed, owes the
 opening once more, as a greeting does:
@@ -351,96 +339,6 @@ opening once more, as a greeting does:
   are replayed as above.
 - Once the opening has been said again, or while an ending is armed, an
   acknowledgement over it is what it was before: refused, no second telling.
-
-Logged: a blank final on any cut ("the final transcript of the words that cut
-the bot is blank", with `turn`, `isOpening`, `verdict`), a wait that settles a
-cut of the opening, and one line whenever a moving tool answers a cut ("a tool
-that could move the call answers a cut the engine made": `tool`, `turn`,
-`verdict`, `isOpening`, `playedMs`, `waitedMs`, `isRefused`).
-
-Counted (#626): every cut opened here, once, in
-`aicc_bot_turn_cuts_total{provider,words,line}`.
-
-- `words` is what the final that judged the cut said: `WORDS` (any words, an
-  acknowledgement or a greeting included) or `BLANK`. `MISSING` is a cut no
-  final judged: another cut replaced it, or the call ended, first; or a tool
-  call's wait settled a cut of the opening as words not known, after which a
-  final judges nothing. A wait that runs out over any other cut settles
-  nothing, so the final that arrives later still counts it.
-- `line` is fixed when the cut is made: `OPENING` when the cut is judged as
-  one over the opening (the opening, its replay, or any line while the opening
-  is owed), `CLOSING` for a turn after the one the armed ending was armed in
-  (the closing line as the ending itself judges a cut, so not the turn that
-  carried the arming call), `LATER` for any other.
-- The count follows the verdict's matching of finals to cuts, its mistakes
-  included: with no item id on the wire the next final judges the open cut,
-  and a cut the provider reports before the speech that made it, while the
-  previous utterance's final is still due, is judged by that final and not by
-  its own.
-- Not counted: anything on openai (the hold has the words before anything is
-  cut, and a declined acknowledgement cuts nothing), a keypress, the
-  application's own pre-emption (a line said, a muted turn, an abandoned
-  response), speech the session ignored inside its barge-in guard or that
-  had nothing audible to cut, and a response the provider cancelled before any
-  of its audio was queued, except the opening (`noteUnqueuedOpeningCut`).
-
-A call that had a cut logs one line when its session ends, "ai turn cuts", with
-`cutsWords`, `cutsBlank`, `cutsMissing`, `cutsOpening`, `cutsLater`,
-`cutsClosing` and, on a campaign call, `campaignId`; its `callId` joins it to
-the CDR. Grouped by `campaignId` the lines give the counts per campaign.
-
-### Mid-call phase announces (#758, step 0)
-
-Non-terminal phase `announce` lines asked for through `sayPhaseLine` (excluding
-the opening line and terminal closing lines, which keep their own rules) are
-counted per flow slug (`flow`), phase node (`node`) and `provider`, without
-changing call behaviour:
-
-- `aicc_bot_phase_line_started_total{flow,node,provider}` counts each successful
-  `sayPhaseLine` ask on every engine. A re-ask of the same line (#797,
-  `askPhaseLineAgain` or the provider's `IsLineAskedAgain`) does not count as a
-  second start. A line overwritten by a later `sayPhaseLine` or left unfinished
-  when the call ends still counts here, so `started` cannot be reconstructed by
-  summing `aicc_bot_phase_line_total`.
-- `aicc_bot_phase_line_heard_total{flow,node,provider}` counts each started
-  announce that reached `PLAYBACK_DONE` with audio, unmuted, not dropped, with
-  no tool call or provider re-ask (`IsLineAskedAgain`) on that turn, and whose
-  words were judged as the line or absent (`judgeLineWords`), at most once per
-  start, on every engine. A turn that also called a tool or was re-asked by the
-  provider is excluded here (so if it played out without a speech cut and no
-  re-ask finishes as `heard`, it sits in `started - heard - cuts`). On openai,
-  a held acknowledgement declined over the line leaves audio un-flushed, so the
-  line finishes and counts here; speech ignored inside the barge-in guard
-  likewise counts here rather than as a cut.
-- `aicc_bot_phase_line_cuts_total{flow,node,position,utterance,provider}` counts
-  real speech cuts of a non-terminal phase line's turn (`openCut`, once per cut
-  under the same `isCounted` guard as `aicc_bot_turn_cuts_total`), on engines
-  that detect turns by themselves (qwen, grok, gateway, doubao, gemini):
-  - `position` is fixed when the cut opens, using `cutInFinalClause` against
-    the rendered `announce` text with the same rule as `openingHeardToItsEnd`:
-    `IN_FINAL_CLAUSE` when generation had finished and the unplayed tail falls
-    within the final clause plus slack, otherwise `BEFORE_FINAL_CLAUSE` (cuts
-    while `IsGenerating` is true always count `BEFORE_FINAL_CLAUSE`).
-  - `utterance` is what the cut's final transcript made of it, classified for
-    counting only (without changing `cut.verdict` or tool-refusal behaviour):
-    `ACKNOWLEDGEMENT` (`classifyBackchannel` or `isAckRun`), `GREETING`
-    (`classifyGreeting`), `OTHER` (any other words, including short questions
-    such as "听得到吗"), `BLANK` (empty/whitespace final), or `MISSING` (no
-    final judged the cut before another cut superseded it or the call ended).
-  - **OpenAI boundary:** nothing is counted in `aicc_bot_phase_line_cuts_total`
-    on openai, whose client holds caller speech until the words are known
-    (matching `aicc_bot_turn_cuts_total`). On openai, `started` and `heard`
-    still count, so an announce whose held words take the floor shows in
-    `started - heard` with zero cut-counter increments. Keypresses (DTMF),
-    speech ignored inside the barge-in guard, application pre-emption
-    (`SYSTEM`), and turns cancelled before any audio was queued are likewise
-    not counted in `aicc_bot_phase_line_cuts_total`.
-
-A call that started at least one mid-call phase announce logs one line when its
-session ends, `"ai phase lines"`, with `started`, `heard`, `cuts`,
-`cutsBeforeFinalClause`, `cutsInFinalClause`, `cutsAck`, `cutsGreeting`,
-`cutsOther`, `cutsBlank`, `cutsMissing`, `nodes`, `flow` and, on a campaign
-call, `campaignId`; its bound `callId` joins it to the CDR.
 
 ### The opening stays owed
 
@@ -485,11 +383,7 @@ So the call keeps a second, separate state, `isOpeningHeard`
   unheard, unless it is a cut for speech that fell in the final clause).
 - Only from a turn whose own words are the opening's. The session takes the
   call's first turn for the opening and the first spoken-line turn after a
-  replay is asked for as the replay, and neither is sure to say it: on a
-  live qwen call the opening's turn was a bare tool call, the replay request
-  was refused (an empty conversation), the line the client still owed was
-  asked for later, and the turn taken for the replay said "您好，能听到我说话吗？"
-  and played in full. So the turn's transcript (`turnText`) is judged
+  replay is asked for as the replay, and neither is sure to say it. So the turn's transcript (`turnText`) is judged
   against the rendered opening (`judgeOpeningWords`,
   `internal/aicall/opening_words.go`): both compacted (width folded,
   letters and digits lower-cased, Han characters, nothing else) and aligned
@@ -503,11 +397,7 @@ So the call keeps a second, separate state, `isOpeningHeard`
   clause), queues no tail, and logs "the turn taken for the opening did not
   say the opening's words" with the turn, `isReplay`, `words` (`OTHER`, or
   `NONE` for a turn with neither words nor audio) and `hasAudio`, never the
-  words. The words are complete at the turn's end on every engine here: the
-  Realtime clients (openai, grok, qwen, gateway) deliver the transcript and
-  its done before the response's done, qwen ahead of its audio, gemini's client
-  holds a turn's end up to 300 ms for words that trail its audio, and doubao's
-  client reports a line's text itself as the line's turn starts. A turn with
+  words. A turn with
   no transcript at all counts by its audio, as before, and logs that it
   does, so an engine (a gateway) that sends none is not left unable to hear
   its opening.
@@ -624,7 +514,6 @@ whose flow declares `global.closingTarget`:
   live on grok).
 - A declined item stays in the conversation between its commit and the final
   transcript (about a second); a response created in that window can read it.
-- The measurements have 1-2 samples per cell and the clips are synthetic.
 - A greeting is whatever the transcriber writes. A "喂" heard as 嗯 or the
   reverse is judged as what was heard (an acknowledgement over the opening is
   declined on openai and limited elsewhere, a greeting is replayed).

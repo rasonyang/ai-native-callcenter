@@ -117,19 +117,6 @@ Measured with that design (7 seed flows, en and zh; N is sessions):
   opened with a call 4 of 4. That is what its instruction asks for, and there is
   nothing to say first, so nothing was changed for the cue path.
 
-### "No audio after the tool result"
-
-An earlier round saw 4 sessions in which a result sent for a first-act call was
-followed by no audio. The raw frames of all four are explained: three were an EMPTY
-answer from the service (`generationComplete` and `turnComplete` with a response
-of 6 or 19 tokens plus 32 thoughts tokens, no `modelTurn`, no transcript; the
-client reports it as the empty turn it was, within about 0.6 s, and logs "the model
-answered with nothing"); in the fourth the model answered the result with a second
-call (`appt_slots`) that the probe never answered. Not reproduced since: 0 of 8
-sessions on the old setup (tools in the setup, call as the first act) and 0 of 12
-on the new one, which has not the call as the first act. The cause is the service,
-not the client: no frame of audio was dropped, none was missing from the client.
-
 ## Timing
 
 - **First-audio deadline: 4 s.** A first round through a tunnelling proxy saw

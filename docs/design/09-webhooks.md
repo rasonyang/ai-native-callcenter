@@ -112,16 +112,6 @@ the others.
 
 ### 4.1 `webhook_subscriptions`
 
-| column | type | note |
-|---|---|---|
-| `subscription_id` | `uuid` PK | |
-| `name` | `text NOT NULL` | operator-facing label; a list of URLs is unreadable |
-| `url` | `text NOT NULL` | http or https with a host, at most 2048 characters; the handler refuses anything else |
-| `filter` | `jsonb NOT NULL DEFAULT '{}'` | see §5 |
-| `auth_token` | `text NOT NULL DEFAULT ''` | the customer's own credential — see §8 |
-| `is_enabled` | `boolean NOT NULL DEFAULT true` | |
-| `created_at` / `updated_at` | `timestamptz NOT NULL` | |
-
 `http` is accepted alongside `https` because a receiver is usually integrated against before it
 has a certificate — a staging endpoint, or one on the same host as the deployment. Every other
 scheme, any address with no host, and one longer than the contract's 2048 characters are refused
@@ -147,36 +137,11 @@ back on is one flag.
 
 ### 4.2 `webhook_deliveries` — the outbox
 
-| column | type | note |
-|---|---|---|
-| `delivery_id` | `uuid` PK | travels to the customer as their deduplication key |
-| `subscription_id` | `uuid NOT NULL REFERENCES webhook_subscriptions ON DELETE CASCADE` | |
-| `call_id` | `uuid NOT NULL` | |
-| `revision` | `int NOT NULL DEFAULT 1` | **`UNIQUE (subscription_id, call_id, revision)`** — §2.1 |
-| `payload` | `jsonb NOT NULL` | the CDR as it will be sent, frozen at enqueue |
-| `status` | `text NOT NULL` | `PENDING` \| `DELIVERED` \| `FAILED` |
-| `attempt_count` | `int NOT NULL DEFAULT 0` | |
-| `next_attempt_at` | `timestamptz NOT NULL` | the worker's claim key |
-| `last_status_code` | `int` | nullable: no attempt has been made yet |
-| `last_error` | `text NOT NULL DEFAULT ''` | |
-| `created_at` `timestamptz NOT NULL` / `delivered_at` `timestamptz` | | |
-
-Three indexes, one per reader. `idx_webhook_deliveries_due` is a **partial** index on
-`(next_attempt_at) WHERE status = 'PENDING'` — the worker only ever claims pending work, so the
-status belongs in the predicate rather than the key, and settled rows stay out of the index
-entirely. `idx_webhook_deliveries_call` on `(subscription_id, call_id)` serves the enqueue's own
-lookup and an operator asking what a subscriber was told about one call.
-`idx_webhook_deliveries_recent` on `(subscription_id, created_at DESC)` serves the deliveries
-listing, which is newest-first within one subscription.
-
 The unique key includes `revision`, so a correction is a **new row** rather than a mutated one.
 Keeping the superseded row is the point: the `deliveries` endpoint (§10) has to be able to answer
 "what did we send them, and when" for both, and an in-place update would erase the very history
 somebody is asking about. The only in-place update is of a row that has never been attempted
 (§2.1), which nobody has been told about yet.
-
-`call_id` is deliberately **not** a foreign key to `cdrs`: the delivery records what was sent and
-must survive the CDR being swept.
 
 **The payload is frozen at enqueue, not rendered at delivery.** A retry two hours later must
 send the call as it was recorded, not re-read a row a sweeper may have removed.
@@ -264,11 +229,6 @@ than one, because the two kinds of row are read for different reasons and at dif
 delivered row is checked within hours of a customer asking "did you send it", while a failed one
 is what gets looked up weeks later when somebody reconciles a month of records and finds a gap.
 
-```
-AICC_WEBHOOK_RETENTION_DELIVERED_DAYS=7
-AICC_WEBHOOK_RETENTION_FAILED_DAYS=30
-```
-
 `0` disables either sweep for a deployment that wants to keep everything.
 
 The sweeps are **on by default**, unlike recording retention. Recordings are irreplaceable
@@ -336,18 +296,7 @@ removes any need for a rotate operation.
 
 ## 9. Payload
 
-The stored CDR, as `GET /cdrs/{callId}` already serves it, wrapped in a delivery header:
-
-```json
-{
-  "deliveryId": "…uuid…",
-  "subscriptionId": "…uuid…",
-  "revision": 1,
-  "attempt": 1,
-  "cdr": { "callId": "…", "callType": "OUTBOUND", "status": "ANSWERED",
-           "startedAt": "…", "talkSec": 40, "billSec": 40, "legs": [], "userData": {} }
-}
-```
+The stored CDR, as `GET /cdrs/{callId}` already serves it, wrapped in a delivery header.
 
 `revision` is the field a receiver keys on: **last revision wins per `callId`** (§2.1), and it
 is in the body rather than only in a header so that a payload logged on its own still says which
@@ -404,22 +353,10 @@ What it does not do: create, edit, enable, disable or delete. Those go through t
 
 ## 15. As built — where the code went beyond this document
 
-- **`hasAuthToken` on `WebhookSubscription`** (`apiWebhookSubscription`,
-  `internal/httpapi/webhook_handlers.go`). §8 makes the token write-only, which left the
-  read-only screen unable to say whether a subscription would reach its endpoint with any
-  credential at all. A boolean answers that without serving the secret; the API type has no
-  field for the token itself, so it cannot leak by accident.
 - **Delivery state on `WebhookSubscription`.** `lastDeliveredAt`,
   `failedDeliveryCount` and `lastError` are read-only fields derived on every read from the
   kept deliveries (no column and no migration; #705 chose showing the state only, and nothing
-  disables a subscription). `lastDeliveredAt` is the newest `delivered_at`;
-  `failedDeliveryCount` counts `FAILED` deliveries created after the newest `DELIVERED` one,
-  or all `FAILED` deliveries when none was delivered, so a delivery after failures restarts the
-  count; `lastError` is the `last_error` of the newest attempted delivery, empty when that one
-  was delivered. A `PENDING` row with attempts is not a failure yet and does not count.
-  Because delivered and failed rows are swept after different retention windows, the fields
-  cover only the deliveries still kept, and a null `lastDeliveredAt` can mean either never
-  delivered or older than the retention window. Get and List derive them in one query each,
+  disables a subscription). Get and List derive them in one query each,
   never one query per subscription; Update re-reads the row, and Create has no deliveries yet.
   `WebhookSubscriptionWrite` does not carry the three fields.
 - **`api.WebhookDelivery` omits `subscriptionId`.** The only way to a delivery is through its
