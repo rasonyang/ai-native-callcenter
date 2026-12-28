@@ -516,6 +516,8 @@ func GeminiProfile() Profile {
 		// slow tool gets no wait line here either.
 		DropsToolResultAfterLine: true,
 		PinsModel:                true,
+		// The Gemini client sends it as setup.generationConfig.temperature.
+		AcceptsTemperature: true,
 	}
 }
 

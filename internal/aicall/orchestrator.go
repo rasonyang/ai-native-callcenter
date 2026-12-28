@@ -136,6 +136,15 @@ type LeadSink interface {
 // per process rather than one per call.
 var ignoredTemperatureOnce sync.Once
 
+func warnIgnoredTemperature(temperature *float64, profile provider.Profile, log *slog.Logger) {
+	if temperature != nil && !profile.AcceptsTemperature {
+		ignoredTemperatureOnce.Do(func() {
+			log.Warn("flow sets global.temperature but this provider has no such setting; it is ignored",
+				"provider", profile.Name)
+		})
+	}
+}
+
 // SessionFactory builds a provider session; swapped out in tests.
 type SessionFactory func(profile provider.Profile, log *slog.Logger) (provider.VoiceSession, error)
 
@@ -526,12 +535,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		return fmt.Errorf("no %s provider: %w", profile.Name, err)
 	}
 
-	if spec.Global.Temperature != nil && !profile.AcceptsTemperature {
-		ignoredTemperatureOnce.Do(func() {
-			log.Warn("flow sets global.temperature but this provider has no such setting; it is ignored",
-				"provider", profile.Name)
-		})
-	}
+	warnIgnoredTemperature(spec.Global.Temperature, profile, log)
 
 	sessionCfg := o.sessionConfig(sessionConfigFor(spec, runtime, language), actions.isArmed, log)
 	sessionCfg.OnPlaybackMarks = recorder.markPlaybackMarks

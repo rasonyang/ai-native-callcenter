@@ -417,14 +417,14 @@ func TestOnlyTheClientsThatFixTheirModelPinItAndIgnoreAnOverride(t *testing.T) {
 	})
 }
 
-func TestOnlyQwenAcceptsTheFlowsTemperature(t *testing.T) {
+func TestOnlyQwenAndGeminiAcceptTheFlowsTemperature(t *testing.T) {
 	acceptsTemperature := map[string]bool{
 		provider.NameOpenAI:  false,
 		provider.NameQwen:    true,
 		provider.NameGrok:    false,
 		provider.NameGateway: false,
 		provider.NameDoubao:  false,
-		provider.NameGemini:  false,
+		provider.NameGemini:  true,
 	}
 	forEachRegistered(t, acceptsTemperature, func(t *testing.T, profile provider.Profile, want bool) {
 		if profile.AcceptsTemperature != want {
