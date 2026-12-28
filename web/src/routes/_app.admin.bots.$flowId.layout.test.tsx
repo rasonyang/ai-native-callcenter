@@ -355,7 +355,7 @@ function labelLayout(graph: HTMLElement) {
     const key = label.dataset.flowLabel
     const name = label.textContent
     const conflict = rectangles.findIndex((other, j) => j > index && overlaps(rect, other))
-    const card = cards.find((card) => overlaps(rect, card))
+    const card = cards.find((bounds) => overlaps(rect, bounds))
     if (card) throw new Error(`${name} (${formatRect(rect)}) overlaps a phase (${formatRect(card)})`)
     if (conflict >= 0) {
       throw new Error(`${name} (${formatRect(rect)}) overlaps ${labels[conflict].textContent} (${formatRect(rectangles[conflict])})`)
@@ -404,6 +404,25 @@ describe('condition labels in the bundled flows', () => {
       expect(phase.getBoundingClientRect().width).toBeGreaterThan(width)
     })
   }
+
+  it('fades a dotted leader with its route when a different rule is selected', async () => {
+    const spec = bundledFlows.find((flow) => flow.id === 'plan_change')!
+    await i18n.changeLanguage('en')
+    const { user } = renderEditor({ spec })
+    const graph = await screen.findByRole('region', { name: 'Flow preview' })
+    await settle()
+    const leader = graph.querySelector<SVGGElement>('[data-label-leader]')!
+    const index = leader.dataset.labelLeader
+    const route = graph.querySelector(`[data-flow-route="${index}"]`)!
+    const other = graph.querySelector<HTMLButtonElement>(`[data-flow-label]:not([data-flow-label="${index}"])`)!
+    expect(leader).not.toHaveAttribute('opacity')
+    await user.click(other)
+    expect(other).toHaveAttribute('aria-pressed', 'true')
+    expect(route).toHaveAttribute('opacity', '0.23')
+    expect(leader).toHaveAttribute('opacity', '0.23')
+    await user.click(other)
+    expect(leader).not.toHaveAttribute('opacity')
+  })
 })
 
 it('zooms around the pointer with Ctrl + wheel in the preview and with the plain wheel in the full window', async () => {
