@@ -27,7 +27,7 @@ carries the one-line installer's files.
   exist answers `422 VALIDATION_FAILED`, and changing something that does not
   exist `404 NOT_FOUND`, where both could be `503 STORAGE_DOWN`. A `503` now means
   that the database did not answer (#1084, #1087, #1088, #1114).
-- The `hours` of a queue are deprecated and are removed in v0.11.0 (#1104).
+- The `hours` of a queue are deprecated and are removed in v0.10.1 (#1104).
 - The switch image starts only when it can log in with every `pgsql://` DSN it is
   given. A wrong DSN that went unnoticed until now stops the switch after the
   upgrade; its log names the variable. A switch container of your own needs a
@@ -92,7 +92,7 @@ carries the one-line installer's files.
   certificate or key the service cannot read is found before the start (#1094).
 - The `hours` of a queue are deprecated, in what `/queues` answers and accepts.
   They never had an effect: nothing opens or closes a queue by the clock. They
-  are still stored and returned as before, and **will be removed in v0.11.0**:
+  are still stored and returned as before, and **will be removed in v0.10.1**:
   an integration that sends or reads `hours` should stop. To close a queue, set
   `isEnabled` to false (#1104).
 - The skill `aicc skill` prints and `docs/agent-install.md` name the commands

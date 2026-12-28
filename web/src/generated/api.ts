@@ -2632,7 +2632,7 @@ export interface components {
             isRecordingEnabled: boolean;
             /**
              * @deprecated
-             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.11.0.
+             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.1.
              */
             hours: components["schemas"]["BusinessHours"][];
             overflow: components["schemas"]["Overflow"];
@@ -2660,7 +2660,7 @@ export interface components {
             isRecordingEnabled?: boolean;
             /**
              * @deprecated
-             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.11.0.
+             * @description Has no effect: nothing opens or closes a queue by the clock. A queue is closed by setting isEnabled to false. Removed in v0.10.1.
              */
             hours?: components["schemas"]["BusinessHours"][];
             overflow?: components["schemas"]["Overflow"];
