@@ -328,9 +328,10 @@ func (a *Adapter) AddCallcenterTier(queue, agent string, level, position int) er
 	return err
 }
 
-// DeleteCallcenterTier unstaffs an agent.
+// DeleteCallcenterTier unstaffs an agent using the exact queue name, including
+// a legacy domain-qualified name returned by CallcenterTiers.
 func (a *Adapter) DeleteCallcenterTier(queue, agent string) error {
-	return a.exec("callcenter_config tier del %s %s", a.QueueName(queue), agent)
+	return a.exec("callcenter_config tier del %s %s", queue, agent)
 }
 
 // ReloadQueue makes the switch re-read one queue's configuration, which the

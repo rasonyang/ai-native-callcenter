@@ -55,7 +55,7 @@ type SwitchControl interface {
 	AddCallcenterTier(queue, agent string, level, position int) error
 	DeleteCallcenterTier(queue, agent string) error
 	// CallcenterTiers reports what the switch currently believes, as agent name
-	// to the queues they staff, named as this system names them. Staffing is
+	// to the queues they staff, named exactly as the switch holds them. Staffing is
 	// reconciled rather than applied, and a tier the switch still holds cannot
 	// be discovered any other way.
 	//
