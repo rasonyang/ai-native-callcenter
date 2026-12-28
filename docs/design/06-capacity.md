@@ -1,18 +1,8 @@
 # Design 06 — Capacity Estimates & Load Test Plan
 
-Scope: the single `aicc` Go process. PostgreSQL and FreeSWITCH are external (their impact noted in §5).
+Scope: the single `aicc` Go process. PostgreSQL and FreeSWITCH are external.
 
 **Everything below is an unvalidated engineering estimate.** It exists to size the design and to give the load tests something to aim at — not to describe what the software does. None of it has been measured, none of it is published outside this design set, and no figure from it belongs in a README, a deployment guide or a release note until the campaign in [`../load-tests.md`](../load-tests.md) has actually run. Anything that then misses its estimate is a design bug.
-
-## 1. Per-AI-call cost model
-
-| Resource | Item | Estimate (steady) |
-|---|---|---|
-| Goroutines | RTP read, media send loop, RTCP report and receive, media watchdogs, the session's audio, event and digit pumps and its watchers, provider read loop and response watchdog | **~15 / call** |
-| Heap | RTP TX queue (cap 1,500×~180B, worst 270KB), RX queue (16KB), jitter map (≤4KB), WS+TLS buffers (~48KB), pooled codec/resample scratch (~16KB), flow/session state + live transcript (~16KB) | **~150–200KB typical, ≤600KB worst** |
-| CPU | G.711 LUT both ways (~0.02% core), resample ×2 linear + ÷3 sinc (~0.04%), base64 ~0.1MB/s (~0.05%), JSON events incl. audio deltas (~0.1–0.2%, the largest item), RTP packetize + syscalls (~0.1%) | **~0.3–0.5% of one core / call** |
-| Sockets/FDs | 2 UDP (RTP/RTCP) + 1 WSS | 3 |
-| WAN bandwidth | Qwen: up 16k PCM16 b64 ≈ 360kbps continuous; down 24k PCM16 b64 ≈ 512kbps × ~45% talk duty ≈ 230kbps → **~0.6Mbps avg / 0.9 peak**. OpenAI (G.711 passthrough, **M0-verified for both laws**): **~0.12Mbps avg** (~5× cheaper than the Qwen path) | per call |
 
 ## 2. Process totals @ 200 AI calls (+50 agent calls, which cost the Go process only ESL events + SSE)
 
@@ -52,10 +42,6 @@ Design levers that keep this honest (already in 02): `sync.Pool` on every per-fr
 - *Paces campaigns.* One rate meter per process (`internal/provider/ratemeter`) keeps session starts and tokens, each over its limit's period, for inbound and outbound sessions alike, and the time of the latest quota refusal of each limit. Campaign admission holds a call while the starts or tokens counted, plus what the legs ringing are expected to add, would pass the limits (starts judged over the session period, or over 10 s when it is shorter), and after any quota refusal, inbound ones included, for the period of the limit it named: the session period for `REQUESTS`, the token period for `TOKENS`, and for `UNKNOWN` (or a limit not in force) the longer period of the limits in force, 60 s when neither is (design 10 §6.3, as built for #604, #644 and #652).
 - *Paces campaign starts.* Answers arrive when callees pick up, not when the dialer admits, so admission alone cannot keep the starts of a short period inside its limit. A campaign call's session start waits, at most 2 s, FIFO, for room in the session period, and past that is made anyway (#644). Inbound calls are never held and never wait: a caller who rings while the quota is spent meets the refusal and the rescue.
 - *Says so.* `aicc doctor` prints the limits in force and where each came from, the request id and any rate-limit header of its probe session, and a refusal's status and reason.
-
-## 5. FreeSWITCH machine impact (informative, per mandate)
-
-250 concurrent calls ≈ 500 channels: bot legs PCMU-pinned (no transcode); agent legs OPUS↔PCMU transcode ≈ 0.5–1 core for 50 calls (optionally pin agent extensions to PCMU to eliminate); recording 250 streams ≈ 4MB/s sequential disk; RTP relay is kernel-bound and comfortable on a 4–8 core host; `max-sessions 1000` / `sessions-per-second 100` (D7) suffice. 500 channels (legs) need 500 RTP/RTCP pairs, 1,000 ports; the ranges the image and the compose files ship are in 01 §7 D7, and `RTP_START`/`RTP_END` widen the narrow ones.
 
 ## 6. Metrics (OTel; the budget's runtime enforcement)
 

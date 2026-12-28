@@ -58,13 +58,11 @@ export function guessRoles(header: string[], fieldNames: readonly string[] = [])
   })
 }
 
-/** The value a column dropdown shows for a role. */
 export function roleValue(role: ColumnRole | undefined): string {
   if (!role) return 'ignore'
   return role.kind === 'slot' ? `slot:${role.name}` : role.kind
 }
 
-/** The role a column dropdown's value names. */
 export function roleFromValue(value: string): ColumnRole {
   const slotPrefix = 'slot:'
   // The bare "slot" is the choice that asks for a name; the dialog fills it
@@ -135,7 +133,6 @@ export function buildRecords(table: Table, roles: ColumnRole[]): ImportRecord[] 
 
 export type EntryStatus = 'IMPORTED' | 'DUPLICATE' | 'REJECTED'
 
-/** What happened to one record of the file. */
 export interface ImportEntry {
   line: number
   cells: string[]

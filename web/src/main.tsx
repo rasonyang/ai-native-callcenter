@@ -6,7 +6,6 @@ import { RouterProvider } from '@tanstack/react-router'
 import '@/lib/i18n'
 import '@/index.css'
 import { onSessionExpired } from '@/lib/api'
-import { installDevFixture } from '@/lib/dev-fixture'
 import { endExpiredSession } from '@/lib/session'
 import { createAppRouter } from './router'
 
@@ -23,8 +22,6 @@ const queryClient = new QueryClient({
 
 // Any request answered 401 SESSION_EXPIRED ends the session in this tab.
 onSessionExpired(() => endExpiredSession(queryClient))
-
-installDevFixture(queryClient)
 
 const router = createAppRouter({ queryClient })
 

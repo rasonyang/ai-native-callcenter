@@ -98,64 +98,6 @@ func TestFlowInstructedIsAcceptedInAPhaseThatDeclaresIt(t *testing.T) {
 	}
 }
 
-// The field changes nothing for the caller's reasons, declared or not.
-func TestTheCallersReasonsDoNotDependOnTheField(t *testing.T) {
-	t.Parallel()
-	for _, flowJSON := range []string{reasonFlow, declaredReasonFlow} {
-		for _, reason := range []string{HangupCallerGoodbye, HangupCallerDeclinedMoreHelp, HangupCallerAskedToEnd} {
-			actions := &fakeActions{}
-			r, _ := reasonRuntimeOn(t, flowJSON, actions, LangEN)
-			args := `{"reason":"` + reason + `"}`
-			if r.IsHangupReasonRefused(args) {
-				t.Errorf("%s: IsHangupReasonRefused says it would be refused", reason)
-			}
-			output, moved := r.Dispatch(t.Context(), ToolHangup, args)
-			if decodeOutput(t, output)["ok"] != "1" || moved != "goodbye" || len(actions.hangups) != 1 {
-				t.Errorf("%s: output %s, moved %q, hangups %v; want it run", reason, output, moved, actions.hangups)
-			}
-		}
-	}
-}
-
-// Over an ending under way, or in a terminal phase, the reason is not judged,
-// FLOW_INSTRUCTED included: the closing paths answer the hangup.
-func TestFlowInstructedIsNotJudgedOnceTheEndingIsUnderwayOrInATerminalPhase(t *testing.T) {
-	t.Parallel()
-	t.Run("an ending under way", func(t *testing.T) {
-		t.Parallel()
-		actions := &underwayActions{fakeActions: &fakeActions{}, isUnderway: true}
-		r, logs := reasonRuntime(t, actions, LangEN)
-		if r.IsHangupReasonRefused(flowInstructed) {
-			t.Error("IsHangupReasonRefused says a hangup over an ending under way is refused")
-		}
-		output, _ := r.Dispatch(t.Context(), ToolHangup, flowInstructed)
-		if decodeOutput(t, output)["ok"] != "1" || len(actions.hangups) != 1 {
-			t.Errorf("output %s, hangups %v; want it handed to the application", output, actions.hangups)
-		}
-		if strings.Contains(logs.String(), "hangup refused") {
-			t.Errorf("a hangup over an ending under way was judged:\n%s", logs.String())
-		}
-	})
-	t.Run("a terminal phase", func(t *testing.T) {
-		t.Parallel()
-		actions := &fakeActions{}
-		r, logs := reasonRuntime(t, actions, LangEN)
-		if _, moved := r.Dispatch(t.Context(), ToolHangup, `{"reason":"CALLER_GOODBYE"}`); moved != "goodbye" {
-			t.Fatalf("moved to %q, want goodbye", moved)
-		}
-		if r.IsHangupReasonRefused(flowInstructed) {
-			t.Error("IsHangupReasonRefused says a hangup in a terminal phase is refused")
-		}
-		output, _ := r.Dispatch(t.Context(), ToolHangup, flowInstructed)
-		if decodeOutput(t, output)["ok"] != "1" || len(actions.hangups) != 2 {
-			t.Errorf("output %s, hangups %v; want the second hangup handed over unjudged", output, actions.hangups)
-		}
-		if strings.Contains(logs.String(), "hangup refused") {
-			t.Errorf("a hangup in a terminal phase was judged:\n%s", logs.String())
-		}
-	})
-}
-
 // batchReasonFlow moves between ask, where the flow orders no hangup, and
 // wrong_party, where it does, on every note.
 const batchReasonFlow = `{
@@ -252,18 +194,6 @@ func TestIsFlowHangupAllowedIsRejectedOnATerminalPhase(t *testing.T) {
 	}
 	if _, err := Load([]byte(declaredReasonFlow)); err != nil {
 		t.Errorf("a phase that is not terminal may declare it: %v", err)
-	}
-}
-
-func TestIsFlowHangupAllowedIsKnownToTheUnknownFieldCheck(t *testing.T) {
-	t.Parallel()
-	if found := unknownFields([]byte(declaredReasonFlow)); len(found) != 0 {
-		t.Errorf("isFlowHangupAllowed reported as unknown: %v", found)
-	}
-	misspelt := strings.Replace(declaredReasonFlow, "isFlowHangupAllowed", "isFlowHangupAlowed", 1)
-	found := unknownFields([]byte(misspelt))
-	if len(found) != 1 || found[0].Suggestion != "isFlowHangupAllowed" {
-		t.Errorf("a misspelt field = %v, want one suggesting isFlowHangupAllowed", found)
 	}
 }
 

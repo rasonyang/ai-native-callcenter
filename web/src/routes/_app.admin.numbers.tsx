@@ -112,7 +112,6 @@ function NumbersPage() {
                 {row.allowOutbound ? (row.maxOutboundChannels ?? t('admin.noChannelLimit')) : '—'}
               </Td>
               <Td className="text-xs text-muted-foreground">
-                {/* Named, not an id fragment. */}
                 <CellText maxWidth="max-w-40" minWidth="min-w-upto-24">{flowName(row.flowId)}</CellText>
               </Td>
               <Td className="text-xs text-muted-foreground">

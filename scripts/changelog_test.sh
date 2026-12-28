@@ -53,8 +53,6 @@ EOT
 
 frag() { printf '%s\n' "$2" >"$W/changelog.d/$1"; }
 
-# runs <name> <want-exit-0|fail> <message-fragment> command...: the command
-# exits as wanted and its stderr holds the fragment.
 rejects() { # name file-or-text command...
 	_name=$1
 	_want=$2

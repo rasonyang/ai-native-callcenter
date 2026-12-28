@@ -78,9 +78,11 @@ func (q *Queries) CreateFlowRevision(ctx context.Context, arg CreateFlowRevision
 }
 
 const getFlow = `-- name: GetFlow :one
+
 SELECT id, slug, name, draft_spec, published_revision_id, published_at, created_at, updated_at FROM flows WHERE id = $1
 `
 
+// SPDX-License-Identifier: Apache-2.0
 func (q *Queries) GetFlow(ctx context.Context, id uuid.UUID) (Flow, error) {
 	row := q.db.QueryRow(ctx, getFlow, id)
 	var i Flow
@@ -316,41 +318,6 @@ func (q *Queries) ListFlowSummaries(ctx context.Context) ([]ListFlowSummariesRow
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.HasUnpublishedChanges,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listFlows = `-- name: ListFlows :many
-
-SELECT id, slug, name, draft_spec, published_revision_id, published_at, created_at, updated_at FROM flows ORDER BY name
-`
-
-// SPDX-License-Identifier: Apache-2.0
-func (q *Queries) ListFlows(ctx context.Context) ([]Flow, error) {
-	rows, err := q.db.Query(ctx, listFlows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Flow{}
-	for rows.Next() {
-		var i Flow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Slug,
-			&i.Name,
-			&i.DraftSpec,
-			&i.PublishedRevisionID,
-			&i.PublishedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

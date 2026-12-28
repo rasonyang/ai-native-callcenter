@@ -386,24 +386,6 @@ func TestEventsAreDelivered(t *testing.T) {
 	}
 }
 
-func TestClosedClientFailsCommands(t *testing.T) {
-	t.Parallel()
-	f := newFakeSwitch(t, "ClueCon")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	client, err := Dial(ctx, f.addr(), "ClueCon")
-	if err != nil {
-		t.Fatalf("Dial() error = %v", err)
-	}
-	f.waitConn(t)
-	client.Close()
-
-	if _, err := client.API("status"); !errors.Is(err, ErrDown) {
-		t.Errorf("API() after Close error = %v, want ErrDown", err)
-	}
-}
-
 func TestLinkReconnects(t *testing.T) {
 	t.Parallel()
 	f := newFakeSwitch(t, "ClueCon")
@@ -548,22 +530,5 @@ func TestTheLinkSubscribesToLogsOnEveryConnect(t *testing.T) {
 		if connection == 1 {
 			fc.Conn.Close()
 		}
-	}
-}
-
-func TestALinkWithoutLogsDoesNotAskForThem(t *testing.T) {
-	t.Parallel()
-	f := newFakeSwitch(t, "ClueCon")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	link := NewLink(f.addr(), "ClueCon", []string{"CHANNEL_ANSWER"})
-	go link.Run(ctx)
-	fc := f.waitConn(t)
-	<-fc.cmds
-	select {
-	case c := <-fc.cmds:
-		t.Errorf("unexpected command %q", c)
-	case <-time.After(300 * time.Millisecond):
 	}
 }

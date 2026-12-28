@@ -224,7 +224,6 @@ export type RosterEntry = components['schemas']['RosterEntry']
 export type MonitorMode = components['schemas']['MonitorMode']
 export type MonitorRequest = components['schemas']['MonitorRequest']
 
-/** What an agent confirms for the call they just finished. */
 export type WrapUpRequest = components['schemas']['WrapUpRequest']
 
 /**
@@ -306,7 +305,6 @@ export type PartySnapshot = components['schemas']['PartySnapshot']
 
 export type CallSnapshot = components['schemas']['CallSnapshot']
 
-/** A caller waiting in a queue this agent staffs. */
 export type WaitingCall = components['schemas']['WaitingCall']
 
 /** A queue the reader works, listed whether or not anybody is waiting in it. */

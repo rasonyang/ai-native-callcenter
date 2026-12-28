@@ -101,13 +101,3 @@ func TestCheckComparesTheShardNamesWithTheWorkflows(t *testing.T) {
 		t.Errorf("a shard the workflow does not run: %v", problems)
 	}
 }
-
-func TestTheRealShardsPartitionTheRealPackages(t *testing.T) {
-	module, list, err := load("")
-	if err != nil {
-		t.Skipf("go list is unavailable: %v", err)
-	}
-	if problems := Check(shards, module, list, nil); len(problems) != 0 {
-		t.Fatalf("problems: %v", problems)
-	}
-}

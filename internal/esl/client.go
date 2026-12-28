@@ -188,10 +188,6 @@ func (c *Client) Done() <-chan struct{} { return c.closed }
 // write itself (the kernel buffers are full when the switch stops reading) and
 // the reply. No caller waits longer than the command timeout, whatever the
 // switch does.
-//
-// The error says whether the switch can have the command. ErrDown: none of it
-// was written, so the switch cannot run it. ErrTimeout: some or all of it was
-// written and no reply came, so the switch may run it.
 func (c *Client) command(cmd string) (string, error) {
 	if strings.ContainsAny(cmd, "\r\n\x00") {
 		return "", fmt.Errorf("%w: %q", ErrUnframable, abbrev(cmd))

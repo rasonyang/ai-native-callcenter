@@ -80,8 +80,6 @@ type startExit struct {
 	catalogErr    error
 	flowsErr      error
 	sessions      func(provider.Profile, *slog.Logger) (provider.VoiceSession, error)
-	// wantLog is the orchestrator's word for the end.
-	wantLog string
 }
 
 func startExits() []startExit {

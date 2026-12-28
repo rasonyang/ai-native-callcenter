@@ -183,7 +183,6 @@ export const campaignApi = {
 
 // --- Cache keys and queries -------------------------------------------------
 
-export const CAMPAIGNS_KEY = ['campaigns'] as const
 const LIST_KEY = ['campaigns', 'list'] as const
 export const campaignKey = (id: string) => ['campaigns', 'detail', id] as const
 const contactsKey = (id: string) => ['campaigns', 'contacts', id] as const
@@ -912,12 +911,6 @@ export function describeState(
 }
 
 // --- Errors --------------------------------------------------------------------
-
-export const CAMPAIGN_ERROR_CODES: ErrorCode[] = [
-  'NUMBER_ON_DNC', 'DID_CHANNELS_EXHAUSTED', 'CAMPAIGN_FLOW_HAS_TRANSFER',
-  'CAMPAIGN_DID_NOT_OUTBOUND', 'CAMPAIGN_RING_TIMEOUT_TOO_LONG', 'CAMPAIGN_WINDOW_OUTSIDE_LIMIT',
-  'CAMPAIGN_FIELD_LOCKED', 'CAMPAIGN_INVALID_TRANSITION',
-]
 
 /** The form field each campaign refusal belongs on; the rest show above the buttons. */
 const ERROR_FIELD: Partial<Record<ErrorCode, string>> = {

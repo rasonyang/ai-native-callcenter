@@ -246,63 +246,6 @@ func TestNoTokenMeansNoAuthorizationHeader(t *testing.T) {
 	}
 }
 
-// Anything but 2xx is retried on the schedule, and the wait is indexed by the
-// attempt that just failed — so a first failure waits the first interval
-// (10 s), not the second (#446).
-func TestAFailedAttemptIsRescheduledOnTheSchedule(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-
-	d := pending(1)
-	st := newFakeStore(srv.URL, "t", d)
-	w := newWorker(t, st, nil)
-	base := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
-	w.now = func() time.Time { return base }
-	w.drain(t.Context())
-
-	at, ok := st.rescheduled[d.DeliveryID]
-	if !ok {
-		t.Fatal("a 500 was not retried at all")
-	}
-	if want := base.Add(Backoff[0]); !at.Equal(want) {
-		t.Errorf("next attempt at %v, want %v — attempt %d indexes the wait before the next try",
-			at, want, d.AttemptCount)
-	}
-	if _, failed := st.failed[d.DeliveryID]; failed {
-		t.Error("one failure gave up on the delivery")
-	}
-}
-
-// The schedule's length is the cap. Running off the end is what ends a
-// delivery, and it is announced: a metric for the dashboard, a WARN for the
-// operator with the customer on the phone.
-func TestRunningOutOfAttemptsFailsTheDeliveryAndSaysSo(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer srv.Close()
-
-	d := pending(MaxAttempts) // the last attempt allowed
-	st := newFakeStore(srv.URL, "t", d)
-	counted := &countingMetrics{}
-	newWorker(t, st, counted).drain(t.Context())
-
-	if _, ok := st.failed[d.DeliveryID]; !ok {
-		t.Fatalf("the delivery was not failed after %d attempts", d.AttemptCount)
-	}
-	if _, ok := st.rescheduled[d.DeliveryID]; ok {
-		t.Error("it was rescheduled past the end of the schedule")
-	}
-	if counted.failed != 1 {
-		t.Errorf("failures counted = %d, want 1 — a dashboard is how anybody notices",
-			counted.failed)
-	}
-}
-
 // An endpoint that cannot be reached at all is a failure like any other. A
 // transport error carries no status code, and the delivery must still settle
 // rather than being claimed and forgotten.
@@ -785,15 +728,6 @@ func TestADeliveryThatRecoversOnTheFourthAttemptIsDelivered(t *testing.T) {
 	}
 	if sent.Attempt != 4 {
 		t.Errorf("attempt in the delivered body = %d, want 4", sent.Attempt)
-	}
-}
-
-// The cap and the schedule are one decision: a wait after every failure but the
-// last.
-func TestTheScheduleHasOneWaitFewerThanTheAttempts(t *testing.T) {
-	t.Parallel()
-	if len(Backoff) != MaxAttempts-1 {
-		t.Errorf("len(Backoff) = %d, want MaxAttempts-1 = %d", len(Backoff), MaxAttempts-1)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 )
@@ -636,11 +635,4 @@ func (h *waitLinePath) isTurnOver(n int) bool {
 	h.session.mu.Lock()
 	defer h.session.mu.Unlock()
 	return h.session.turnSeq >= n && !h.session.isResponding
-}
-
-// The clock the orchestrator runs without a test's is the fixed second.
-func TestTheWaitLineClockIsOneSecond(t *testing.T) {
-	if flow.ToolWaitLineAfter != time.Second {
-		t.Errorf("ToolWaitLineAfter = %s, want 1s (#286: fixed, not a setting)", flow.ToolWaitLineAfter)
-	}
 }

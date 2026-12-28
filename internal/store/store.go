@@ -154,7 +154,6 @@ func Open(ctx context.Context, databaseURL string, maxConns int32) (*Store, erro
 	return &Store{Pool: pool, Queries: queries.New(pool)}, nil
 }
 
-// Close releases the pool.
 func (s *Store) Close() { s.Pool.Close() }
 
 // Migrate takes the database's startup advisory lock, and while holding it
@@ -303,7 +302,6 @@ func (s *Store) MigrationStatus(ctx context.Context) (MigrationState, error) {
 	return state, nil
 }
 
-// ErrInstanceLocked reports that another instance holds the advisory lock.
 var ErrInstanceLocked = errors.New("another aicc instance is already running against this database")
 
 // InstanceLock holds the database advisory lock for process lifetime. With no

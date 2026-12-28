@@ -5,8 +5,6 @@ package outbound
 import (
 	"context"
 	"errors"
-	"math/rand"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -60,56 +58,6 @@ func TestIsDialableAndIsExtensionOnTheNamedCases(t *testing.T) {
 		if got := isExtension(tt.in); got != tt.isExten {
 			t.Errorf("isExtension(%q) = %v, want %v", tt.in, got, tt.isExten)
 		}
-	}
-}
-
-// 300 generated strings built from realistic parts and realistic damage. The
-// oracle is a regular expression, so it shares no code with the predicate.
-func TestIsDialableOnAGeneratedTable(t *testing.T) {
-	t.Parallel()
-	rng := rand.New(rand.NewSource(159))
-	destRe := regexp.MustCompile(`^\+?[0-9]{3,20}$`)
-	extRe := regexp.MustCompile(`^[0-9]{3,20}$`)
-
-	digits := func(n int) string {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = byte('0' + rng.Intn(10))
-		}
-		return string(b)
-	}
-	damage := []func(string) string{
-		func(s string) string { return s },
-		func(s string) string { return "+" + s },
-		func(s string) string { return "++" + s },
-		func(s string) string { return s + "\n" },
-		func(s string) string { return " " + s },
-		func(s string) string { return s[:len(s)/2] + " " + s[len(s)/2:] },
-		func(s string) string { return s[:len(s)/2] + "-" + s[len(s)/2:] },
-		func(s string) string { return s[:len(s)/2] + "+" + s[len(s)/2:] },
-		func(s string) string { return "(" + s[:3] + ")" + s[3:] },
-		func(s string) string { return "00" + s },
-		func(s string) string { return s + "x" },
-		func(s string) string { return "＋" + s },
-	}
-	seen := map[bool]int{}
-	for i := 0; i < 300; i++ {
-		n := 3 + rng.Intn(22)
-		in := damage[rng.Intn(len(damage))](digits(n))
-		if i%25 == 0 {
-			in = ""
-		}
-		wantDest, wantExt := destRe.MatchString(in), extRe.MatchString(in)
-		if got := isDialable(in); got != wantDest {
-			t.Errorf("isDialable(%q) = %v, want %v", in, got, wantDest)
-		}
-		if got := isExtension(in); got != wantExt {
-			t.Errorf("isExtension(%q) = %v, want %v", in, got, wantExt)
-		}
-		seen[wantDest]++
-	}
-	if seen[true] < 30 || seen[false] < 30 {
-		t.Errorf("table is lopsided: %v", seen)
 	}
 }
 

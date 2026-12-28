@@ -180,7 +180,6 @@ func (s *Session) openingReplayCount() int {
 	return s.openingReplays
 }
 
-// hasOpeningLine reports whether the call has an opening line at all.
 func (s *Session) hasOpeningLine() bool { return s.cfg.Session.OpeningText != "" }
 
 // isOpeningOnItsWay reports whether the opening line or its replay is still on

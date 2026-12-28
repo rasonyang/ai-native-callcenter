@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// itemIDsOf lists the item ids of the messages given.
 func itemIDsOf(messages []map[string]any) []string {
 	ids := make([]string, 0, len(messages))
 	for _, m := range messages {

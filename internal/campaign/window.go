@@ -39,20 +39,6 @@ type CallingWindow struct {
 // handful of calling periods is a mistake, not a schedule.
 const MaxWindowRanges = 8
 
-// Parsed returns the window's ranges as minutes. It is for the evaluator (the
-// dialer): a stored window has already been through Normalize.
-func (w CallingWindow) Parsed() ([]dayrange.Range, error) {
-	out := make([]dayrange.Range, 0, len(w.Ranges))
-	for _, r := range w.Ranges {
-		parsed, err := dayrange.New(r.Start, r.End)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, parsed)
-	}
-	return out, nil
-}
-
 // Normalize checks the window and returns it in canonical form: days in week
 // order, ranges sorted by start and written HH:MM. outer is the deployment's
 // outer calling hours; a range that is not wholly inside them is refused with

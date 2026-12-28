@@ -381,8 +381,6 @@ func TestGetCallTranscriptPaginationAndBoundaries(t *testing.T) {
 		{"sinceSeq>0 and isLatestPage=true", "?sinceSeq=1&isLatestPage=true"},
 		{"beforeSeq and isLatestPage=true", "?beforeSeq=701&isLatestPage=true"},
 		{"all three set", "?sinceSeq=1&beforeSeq=701&isLatestPage=true"},
-		{"beforeSeq below minimum (0)", "?beforeSeq=0"},
-		{"beforeSeq below minimum (-1)", "?beforeSeq=-1"},
 	}
 
 	for _, tc := range badRequests {

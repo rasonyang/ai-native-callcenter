@@ -142,7 +142,6 @@ func New(cfg Config, db Ledger, audio Audio, rec transcribe.BatchRecognizer, log
 	}
 }
 
-// Model is the model every run names.
 func (s *Service) Model() string { return s.rec.Model() }
 
 // Start returns stranded runs to the queue and launches the workers. With no
@@ -567,7 +566,6 @@ func (s *Service) hasWork(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// work is one worker's loop.
 func (s *Service) work(ctx context.Context) {
 	for ctx.Err() == nil {
 		if capped, err := s.overCap(ctx, 1); err == nil && capped {
@@ -658,7 +656,6 @@ func permanent(format string, a ...any) error {
 	return &transcribe.BatchError{Message: fmt.Sprintf(format, a...)}
 }
 
-// transcribe turns one recording into segments.
 func (s *Service) transcribe(ctx context.Context, job store.CallTranscription) (segs []store.TranscriptionSegment, err error) {
 	defer func() {
 		if r := recover(); r != nil {

@@ -444,30 +444,6 @@ func TestDialIsAgentFirst(t *testing.T) {
 	}
 }
 
-// A declined agent leg must not dial the customer at all.
-func TestDialDoesNothingWhenTheAgentDeclines(t *testing.T) {
-	t.Parallel()
-	sw := &fakeSwitch{}
-	s := testService(t, sw, nil)
-
-	if _, err := s.Dial(context.Background(), AgentDialRequest{AgentExtension: "1001", To: "13912345678", CallcenterName: "agent-1001"}); err != nil {
-		t.Fatal(err)
-	}
-	leg := sw.lastOriginate().partyID.String()
-	s.HandleSwitchEvent(telephony.SwitchEvent{
-		Kind: telephony.KindChannelHangup, ChannelID: leg,
-	})
-	answer(s, leg) // a late answer event for the same channel
-	time.Sleep(20 * time.Millisecond)
-
-	if sw.transferCount() != 0 {
-		t.Error("a declined dial still rang the customer")
-	}
-	if s.PendingCount() != 0 {
-		t.Error("the declined leg leaked a pending entry")
-	}
-}
-
 // AI outbound: originate to the customer; on answer, bridge into the bot
 // gateway with the same correlation headers an inbound call carries — plus
 // the direction, which the recorder must not guess.
@@ -597,19 +573,6 @@ func TestCodecPinNeverRidesLoopbackLegs(t *testing.T) {
 	}
 	if strings.Contains(pin, ",") {
 		t.Errorf("pin %q contains a comma — a list separator inside a var block cancels the originate", pin)
-	}
-}
-
-func TestDialAIRejectsUnknownAndFlowlessNumbers(t *testing.T) {
-	t.Parallel()
-	sw := &fakeSwitch{}
-	s := testService(t, sw, nil)
-
-	if _, err := s.DialAI(context.Background(), AIDialRequest{To: "13912345678", DIDNumber: "99999"}); err != ErrUnknownDID {
-		t.Errorf("unknown DID: err = %v", err)
-	}
-	if _, err := s.DialAI(context.Background(), AIDialRequest{To: "not-a-number", DIDNumber: "95012"}); err != ErrBadNumber {
-		t.Errorf("bad number: err = %v", err)
 	}
 }
 

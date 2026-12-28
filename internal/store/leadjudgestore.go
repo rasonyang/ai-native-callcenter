@@ -27,7 +27,6 @@ type LeadJudgeStore struct {
 	instanceID string
 }
 
-// LeadJudgements returns the store the lead judge works through.
 func (s *Store) LeadJudgements() *LeadJudgeStore {
 	return &LeadJudgeStore{pool: s.Pool, q: s.Queries, instanceID: s.InstanceID}
 }

@@ -67,7 +67,7 @@ Concrete consequences applied across the design docs (each ruling below is an *a
 
 | Area | Ruling |
 |---|---|
-| SSE event types | Enum values → SCREAMING_SNAKE, prefixed by scope: party-scoped `PARTY_RINGING`, call-scoped `CALL_CDR`, plus `QUEUE_*`, `AGENT_*`, `BOT_*`, `DEVICE_*`, `CALLBACK_*`, `CAMPAIGN_*`, `SYSTEM_*` (catalog in 04 §4). |
+| SSE event types | Enum values → SCREAMING_SNAKE, prefixed by scope: party-scoped `PARTY_RINGING`, call-scoped `CALL_CDR`, plus `QUEUE_*`, `AGENT_*`, `BOT_*`, `DEVICE_*`, `CALLBACK_*`, `CAMPAIGN_*`, `SYSTEM_*`. |
 | API error codes | Enum values → SCREAMING_SNAKE — the vocabulary is the contract's `ErrorCode` enum and nothing else defines it: `NOT_FOUND`, `SWITCH_DOWN`; i18n keys `errors.<CODE>`. |
 | Audit actions | Not an enum: the request's method and route pattern, `PUT /api/v1/queues/{queueId}` (`internal/httpapi/audit.go`). |
 | mod_callcenter strategy | DB/JSON store our enum (`LONGEST_IDLE_AGENT`, `ROUND_ROBIN`, …); Lua/Go boundary maps to callcenter tokens (`longest-idle-agent`). Upstream tokens never leave `freeswitch/` and the telephony adapter. |

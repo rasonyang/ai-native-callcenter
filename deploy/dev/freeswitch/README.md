@@ -10,24 +10,10 @@ it is never shipped.
 
 ## Why it is not in `freeswitch/`
 
-Two reasons, and they are the same reason twice.
-
 The image has to be deployment-neutral. Everything here is about one peer at
 one address on one office LAN. A `pstn_gateway` in the shipped configuration
 would be a gateway every deployment inherits and none of them wants, pointed at
 a host only this building has.
-
-And the trunk is the switch's to hold, not the product's. That is what
-`internal/store/migrations/00021_the_trunk_is_the_switchs_to_hold.sql` settled
-when it dropped the `trunks` table: a gateway is defined in the switch's own
-sofia profile XML and read when that profile loads, so a row in the database
-could only ever change half of it. The other half is a file on the host. This
-directory is that file, under version control, which is as close as the
-repository can get to owning it without pretending it owns the switch.
-
-What the product reads from the database — accounts, number
-routes, queues — is unaffected. This is the part that was never a database
-question.
 
 ## What is in here
 

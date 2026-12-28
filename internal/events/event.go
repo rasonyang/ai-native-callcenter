@@ -2,7 +2,7 @@
 
 // Package events defines the server-sent event contract and the fan-out hub.
 //
-// The wire contract is documented in docs/design/04-api-sse.md: one stream per
+// The wire contract is documented in docs/events.md: one stream per
 // credential, a global monotonic seq, resume via Last-Event-ID, and
 // identity-derived scoping.
 package events
@@ -105,7 +105,6 @@ const (
 // at creation and never changes, including across transfers.
 type CallType string
 
-// Call types.
 const (
 	CallTypeInbound  CallType = "INBOUND"
 	CallTypeOutbound CallType = "OUTBOUND"
@@ -174,12 +173,10 @@ type Supervised struct {
 	AgentIDs []uuid.UUID
 }
 
-// CoversAgent reports whether the agent is one of the supervised.
 func (s Supervised) CoversAgent(agentID uuid.UUID) bool {
 	return containsID(s.AgentIDs, agentID)
 }
 
-// CoversQueue reports whether the queue is one of the supervised.
 func (s Supervised) CoversQueue(queueID uuid.UUID) bool {
 	return containsID(s.QueueIDs, queueID)
 }

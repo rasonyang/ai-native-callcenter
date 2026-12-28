@@ -23,7 +23,6 @@ const mailboxSize = 256
 // Errors returned by the registry.
 var (
 	ErrCallNotFound = errors.New("call not found")
-	ErrCallBusy     = errors.New("call actor mailbox full")
 )
 
 // Publisher receives domain events. events.Hub satisfies it.

@@ -174,7 +174,6 @@ func (r *Runtime) Tools() []provider.ToolSpec {
 	return specs
 }
 
-// referencedTools is every tool some phase can reach.
 func (r *Runtime) referencedTools() map[string]bool {
 	spec := r.engine.Spec()
 	referenced := map[string]bool{}
@@ -277,27 +276,16 @@ func (r *Runtime) BeginWrapUp(deadline time.Time, isTransferOpen bool) {
 	r.isWrapUpTransferOpen = isTransferOpen
 }
 
-// IsWrappingUp reports whether BeginWrapUp has been called.
 func (r *Runtime) IsWrappingUp() bool { return !r.wrapUpDeadline.IsZero() }
 
-// CloseAtSessionLimit moves the call to the flow's closing target because it
-// has run out of time, returning the new phase or an empty string
-// (Engine.CloseAtSessionLimit).
 func (r *Runtime) CloseAtSessionLimit() string {
 	return r.engine.CloseAtSessionLimit()
 }
 
-// CloseAtAssistantAnswered moves the call to the flow's closing target because
-// a phone's call assistant playing the customer answered it (#743), returning
-// the new phase or an empty string (Engine.CloseAtAssistantAnswered).
 func (r *Runtime) CloseAtAssistantAnswered() string {
 	return r.engine.CloseAtAssistantAnswered()
 }
 
-// CloseAtAcknowledgementLoop moves the call to the flow's closing target
-// because the caller answered a run of turns with acknowledgements only and no
-// tool call succeeded or moved the call (#635), returning the new phase or an
-// empty string (Engine.CloseAtAcknowledgementLoop).
 func (r *Runtime) CloseAtAcknowledgementLoop(count int) string {
 	return r.engine.CloseAtAcknowledgementLoop(count)
 }
@@ -312,8 +300,6 @@ func (r *Runtime) ReturnTo(phase string) bool { return r.engine.ReturnTo(phase) 
 // writes from, and this is wording the flow is not asking anybody to rephrase.
 func (r *Runtime) Announce() string { return r.engine.Announce() }
 
-// ToolWaitLine is the line said while a slow HTTP tool runs
-// (Engine.ToolWaitLine).
 func (r *Runtime) ToolWaitLine() string { return r.engine.ToolWaitLine() }
 
 // IsHTTPTool reports whether Dispatch would run the named tool as a call to a
@@ -339,15 +325,10 @@ func (r *Runtime) IsSlotTool(name string) bool {
 	return ok && tool.Kind == ToolKindSlot
 }
 
-// OnToolReplyNotComing is Engine.OnToolReplyNotComing.
 func (r *Runtime) OnToolReplyNotComing() { r.engine.OnToolReplyNotComing() }
 
-// BeginToolBatch starts the tool calls of one model response: until
-// EndToolBatch, Dispatch judges each of them in the phase the response was
-// made in (Engine.BeginToolBatch).
 func (r *Runtime) BeginToolBatch() { r.engine.BeginToolBatch() }
 
-// EndToolBatch ends the batch BeginToolBatch started.
 func (r *Runtime) EndToolBatch() { r.engine.EndToolBatch() }
 
 // Dispatch runs a tool the model asked for and returns what to send back.
@@ -863,30 +844,18 @@ func (r *Runtime) RefuseWhileAnswering(name string, isTurnAsked bool) string {
 // treats silence as a reason to move on.
 func (r *Runtime) OnNoInput() string { return r.engine.OnNoInput() }
 
-// OnCallerSpoke reports a finished caller utterance by its transcript. An
-// empty one is ignored; words end a run of silence and give the next bot turn
-// a caller to answer (Engine.OnCallerSpoke).
 func (r *Runtime) OnCallerSpoke(transcript string) { r.engine.OnCallerSpoke(transcript) }
 
-// OnCallerKeyed reports a keypress, which ends a run of silence.
 func (r *Runtime) OnCallerKeyed() { r.engine.OnCallerKeyed() }
 
-// OnBotTurnDone accounts for a bot turn the model finished producing and
-// reports whether the call now stands past the flow's maxTurnsWithoutTool
-// wall (Engine.OnBotTurnDone).
 func (r *Runtime) OnBotTurnDone(isToolCall, isInterrupted bool) bool {
 	return r.engine.OnBotTurnDone(isToolCall, isInterrupted)
 }
 
-// CloseAtTurnsWithoutToolWall moves the call to the flow's closing target if
-// it still stands past the wall, returning the new phase or an empty string
-// (Engine.CloseAtTurnsWithoutToolWall).
 func (r *Runtime) CloseAtTurnsWithoutToolWall() string {
 	return r.engine.CloseAtTurnsWithoutToolWall()
 }
 
-// CloseAtUnhungFarewell moves the call to the flow's closing target after a
-// goodbye that no tool call ended (Engine.CloseAtUnhungFarewell).
 func (r *Runtime) CloseAtUnhungFarewell() string {
 	return r.engine.CloseAtUnhungFarewell()
 }

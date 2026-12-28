@@ -9,7 +9,7 @@
 | Ordering: one actor per call, `seq` allocated in receipt order, finals stored, partials never stored | `internal/transcript`, table `transcripts` (migration `00009`) |
 | Post-call ASR of a recording, two channels, retry and a daily cap | `internal/postcall`, tables `call_transcriptions` / `call_transcription_segments` (migration `00035`) |
 | The API | `GET /calls/{callId}/transcript?sinceSeq=&limit=` (`getCallTranscript`) |
-| The stream | `CALL_TRANSCRIPT` (finals and partials) and `CALL_TRANSCRIPTION_STATE` (catalog in 04 §4) |
+| The stream | `CALL_TRANSCRIPT` (finals and partials) and `CALL_TRANSCRIPTION_STATE` |
 | The screens | `web/src/components/live-transcript.tsx` in the cockpit, `web/src/components/call-detail.tsx` on the CDR page |
 
 Configuration is the `AICC_TRANSCRIPTION_*`, `AICC_STREAM_*`, `AICC_TRANSCRIBE_*`

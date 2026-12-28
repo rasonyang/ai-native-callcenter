@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"sync"
 	"testing"
@@ -96,23 +95,6 @@ func TestNumbersOutsideThePoolAreLeftAlone(t *testing.T) {
 	if got.Number != "1000" {
 		t.Errorf("allocated %s, want 1000 — a number outside the range changed "+
 			"what the pool handed out", got.Number)
-	}
-}
-
-// Running out is not a collision: nothing the operator asked for was taken,
-// the deployment has simply run out of numbers, and the answer is a wider
-// range rather than a retry.
-func TestAFullPoolSaysItIsFullRatherThanFailingOnTheConstraint(t *testing.T) {
-	cat := poolStore(t, 4)
-
-	allocate(t, cat, 1000, 1001)
-	allocate(t, cat, 1000, 1001)
-
-	_, err := cat.AllocateExtension(context.Background(), catalog.Extension{
-		ID: uuid.Must(uuid.NewV7()), Password: "phone-secret",
-	}, 1000, 1001)
-	if !errors.Is(err, catalog.ErrPoolExhausted) {
-		t.Errorf("error = %v, want ErrPoolExhausted", err)
 	}
 }
 

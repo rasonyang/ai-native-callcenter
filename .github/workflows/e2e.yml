@@ -9,7 +9,7 @@
 # is per checkout). They share no state: every case restarts the callee
 # simulator, publishes its own flow and DID under a random number, keeps to a
 # number range of its own and reads the application's and the provider mock's
-# counters as differences (deploy/e2e/README.md). The split is by duration:
+# counters as differences. The split is by duration:
 # the daily dial cap alone waits about four minutes by design.
 #
 # Path-filtered to what can break an outbound call. The application is built
@@ -132,13 +132,6 @@ jobs:
           path: ${{ steps.gocache.outputs.build }}
           key: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: gobuild-e2e-${{ runner.os }}-${{ runner.arch }}-
-
-      # The harness's own unit tests are not run here: ci's `go test -race
-      # ./...` runs the same package with the same tags. The only files of
-      # internal/e2e with a build tag are the *_e2e_test.go ones, which belong
-      # to the campaign binary that `make e2e-up` compiles with -tags e2e and
-      # the cases run in the environment, and nothing in the package skips or
-      # reads an environment gate (#755).
 
       # A release-preparation PR, and main between its merge and the tag push,
       # pin a switch tag the release workflow has not published yet. Run

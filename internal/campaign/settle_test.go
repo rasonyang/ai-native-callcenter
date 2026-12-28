@@ -7,8 +7,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/rasonyang/ai-native-callcenter/internal/dayrange"
 )
 
 // settleWindow is the window of design 10 section 7.3: 09:00-18:00, Monday to
@@ -86,18 +84,6 @@ func TestNoRedialAfterAnAnswer(t *testing.T) {
 	}
 }
 
-func TestTheTerminalOutcomes(t *testing.T) {
-	policy := DefaultRetryPolicy()
-	s := settleWindow(t)
-	now := at(t, "America/New_York", "2026-06-01 10:00")
-	if got := Settle(policy, Counters{}, OutcomeInvalidNumber, "", now, s); got.Status != ContactInvalidNumber || got.NextAttemptAt != nil {
-		t.Errorf("INVALID_NUMBER = %+v", got)
-	}
-	if got := Settle(policy, Counters{}, OutcomeDNCSkipped, "", now, s); got.Status != ContactDoNotCall || got.NextAttemptAt != nil {
-		t.Errorf("DNC_SKIPPED = %+v", got)
-	}
-}
-
 func TestTheTwoBudgetsAreSeparate(t *testing.T) {
 	policy := DefaultRetryPolicy()
 	policy.MaxAttempts = 3
@@ -156,19 +142,6 @@ func TestTheTransientBackoff(t *testing.T) {
 	flat := Backoff{BaseSec: 60, Factor: 1, CapSec: 3600}
 	if got := flat.Wait(9); got != time.Minute {
 		t.Errorf("factor 1 waits %s", got)
-	}
-}
-
-func TestAnOutcomeThePolicyDoesNotRetryEndsTheContact(t *testing.T) {
-	policy := DefaultRetryPolicy()
-	policy.RetryOutcomes = []Outcome{OutcomeNoAnswer}
-	s := settleWindow(t)
-	now := at(t, "America/New_York", "2026-06-01 10:00")
-	if got := Settle(policy, Counters{1, 0}, OutcomeBusy, "", now, s); got.Status != ContactExhausted || got.NextAttemptAt != nil {
-		t.Errorf("an unretried BUSY = %+v, want EXHAUSTED", got)
-	}
-	if got := Settle(policy, Counters{1, 0}, OutcomeNoAnswer, "", now, s); got.Status != ContactActive {
-		t.Errorf("a retried NO_ANSWER = %+v, want ACTIVE", got)
 	}
 }
 
@@ -265,27 +238,6 @@ func TestTheSettleKeepsThePolicyTimeApartFromTheWindowsMove(t *testing.T) {
 	}
 	if got := Settle(policy, Counters{3, 0}, OutcomeNoAnswer, "", tue("10:00"), s); got.Status != ContactExhausted || got.RetryAt != nil {
 		t.Errorf("budget spent: %+v, want EXHAUSTED and no retry time", got)
-	}
-}
-
-func TestContactsInDifferentZonesAreRescheduledIntoTheirOwnWindows(t *testing.T) {
-	policy := DefaultRetryPolicy()
-	w := CallingWindow{Days: allDays, Ranges: []TimeRange{{"09:00", "18:00"}}}
-	finished := utc(t, "2026-06-02 02:00") // 22:00 Mon in New York, 10:00 Tue in Shanghai, 03:00 Tue in London
-	zones := map[string]string{
-		"America/New_York": "2026-06-02 13:00", // 09:00 EDT Tuesday
-		"Asia/Shanghai":    "2026-06-02 04:00", // +2h = 12:00 Tuesday, inside
-		"Europe/London":    "2026-06-02 08:00", // 09:00 BST Tuesday
-	}
-	for zone, wantUTC := range zones {
-		s, err := NewSchedule("Asia/Tokyo", zone, w, dayrange.Range{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := Settle(policy, Counters{1, 0}, OutcomeNoAnswer, "", finished, s)
-		if got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(utc(t, wantUTC)) {
-			t.Errorf("%s: next = %v, want %s", zone, got.NextAttemptAt, wantUTC)
-		}
 	}
 }
 

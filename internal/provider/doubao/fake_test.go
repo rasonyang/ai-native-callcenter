@@ -355,7 +355,6 @@ func start(t *testing.T, session *Session, cfg provider.SessionConfig) {
 // Events.
 //
 
-// nextEvent takes the next event, whatever it is.
 func nextEvent(t *testing.T, session *Session) provider.Event {
 	t.Helper()
 	select {

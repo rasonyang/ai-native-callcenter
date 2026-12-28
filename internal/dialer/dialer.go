@@ -18,7 +18,6 @@ package dialer
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -35,10 +34,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/telephony"
 	"github.com/rasonyang/ai-native-callcenter/internal/voice"
 )
-
-// ErrStopped is what a command gets when the dialer is shut down before it
-// could be carried out.
-var ErrStopped = errors.New("dialer: stopped")
 
 // Store is the persistence the actor uses (store.DialerStore).
 type Store interface {

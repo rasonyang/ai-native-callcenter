@@ -150,9 +150,6 @@ type deletingCatalog struct {
 func (c *deletingCatalog) DeleteExtension(context.Context, uuid.UUID) error { return c.err }
 func (c *deletingCatalog) DeleteQueue(context.Context, uuid.UUID) error     { return c.err }
 func (c *deletingCatalog) DeleteDID(context.Context, uuid.UUID) error       { return c.err }
-func (c *deletingCatalog) UnstaffQueue(context.Context, uuid.UUID, uuid.UUID) error {
-	return c.err
-}
 
 // The database refuses; the operator has to be told what to do about it. A
 // refusal reported as "storage down" — the default for an unrecognised
@@ -212,9 +209,6 @@ func TestDeletingSomethingThatIsNotThereIsNotFound(t *testing.T) {
 		}},
 		{"did", func(s *Server, w http.ResponseWriter, r *http.Request) {
 			s.DeleteDID(w, r, uuid.Must(uuid.NewV7()))
-		}},
-		{"queue staffing", func(s *Server, w http.ResponseWriter, r *http.Request) {
-			s.UnstaffQueue(w, r, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

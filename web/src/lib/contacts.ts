@@ -4,15 +4,6 @@ import type { components } from '@/generated/api'
 
 import { request } from './api'
 
-/**
- * The contact book: who a phone number belongs to, and what the last person
- * who spoke to them wrote down.
- *
- * Deliberately small. This is not a CRM — it answers the one question the
- * cockpit asks when a call arrives, and gives the agent somewhere to put what
- * they learned.
- */
-
 export type Contact = components['schemas']['Contact']
 
 export type ContactWrite = components['schemas']['ContactWrite']

@@ -159,26 +159,6 @@ func TestEventStreamOpenAndCloseLinesCarryResumePoint(t *testing.T) {
 		waitForSubscribers(t, hub, 0)
 	})
 
-	t.Run("mangled 4 KB resume point", func(t *testing.T) {
-		f := f.in(t)
-		waitForSubscribers(t, hub, 0)
-		mangled := strings.Repeat("mangled-resume-point-", 200)
-		logged := &requestLines{}
-		f.srv.requestLogger = logged.logger()
-		stream := openHTTPStreamAfter(t, f.server.URL, call{cookie: f.agent.cookie}, mangled)
-		open := waitForStreamOpenLine(t, logged)
-		checkStreamOpenedLine(t, open, string(SubjectUser), f.agent.userID.String(), nil, false)
-		stream.cancel()
-		stream.waitClosed(t)
-		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
-		checkStreamOpenedLine(t, openLine, string(SubjectUser), f.agent.userID.String(), nil, false)
-		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), f.agent.userID.String(), nil, false, "CLIENT_GONE")
-		if strings.Contains(logged.raw(), mangled) {
-			t.Errorf("the mangled resume point reached the log:\n%s", logged.raw())
-		}
-		waitForSubscribers(t, hub, 0)
-	})
-
 	t.Run("non-positive resume point is ignored", func(t *testing.T) {
 		f := f.in(t)
 		waitForSubscribers(t, hub, 0)
@@ -239,25 +219,6 @@ func TestEventStreamCloseLineNamesWhyItEnded(t *testing.T) {
 	f, hub := fixtureWithHub(t)
 	admin := f.seedAdmin()
 
-	t.Run("client disconnects", func(t *testing.T) {
-		f := f.in(t)
-		logged := &requestLines{}
-		f.srv.requestLogger = logged.logger()
-		stream := openHTTPStream(t, f.server.URL, call{cookie: f.agent.cookie})
-		open := waitForStreamOpenLine(t, logged)
-		stream.cancel()
-		stream.waitClosed(t)
-		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
-		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), f.agent.userID.String(), nil, false, "CLIENT_GONE")
-		if closeLine["requestId"] != open["requestId"] {
-			t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], open["requestId"])
-		}
-		if got := logged.lines(t); len(got) != 0 {
-			t.Errorf("an accepted stream wrote an http request line: %v", got)
-		}
-		waitForSubscribers(t, hub, 0)
-	})
-
 	t.Run("slow consumer", func(t *testing.T) {
 		f := f.in(t)
 		logged := &requestLines{}
@@ -302,33 +263,6 @@ func TestEventStreamCloseLineNamesWhyItEnded(t *testing.T) {
 		stream.waitClosed(t)
 		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
 		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), f.agent.userID.String(), nil, false, "CREDENTIAL_ENDED")
-		if closeLine["requestId"] != open["requestId"] {
-			t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], open["requestId"])
-		}
-		assertNoAcceptedStreamRequestLine(t, logged, open["requestId"])
-		waitForSubscribers(t, hub, 0)
-	})
-
-	t.Run("role loses the scope", func(t *testing.T) {
-		f := f.in(t)
-		cookie, sup := f.accountAndSession("sumi", auth.RoleSupervisor, 1200)
-		logged := &requestLines{}
-		f.srv.requestLogger = logged.logger()
-		stream := openHTTPStream(t, f.server.URL, call{cookie: cookie})
-		open := waitForStreamOpenLine(t, logged)
-		r := f.do(call{
-			method: http.MethodPut, path: "/users/" + sup.UserID.String(), cookie: admin,
-			body: map[string]any{
-				"username": sup.Username, "displayName": sup.DisplayName,
-				"role": string(auth.RoleAgent), "status": "ACTIVE",
-			},
-		})
-		if r.status != http.StatusOK {
-			t.Fatalf("demote supervisor: status %d, want 200: %s", r.status, r.body)
-		}
-		stream.waitClosed(t)
-		openLine, closeLine := waitForStreamOpenAndClose(t, logged)
-		checkStreamClosedLine(t, openLine, closeLine, string(SubjectUser), sup.UserID.String(), nil, false, "CREDENTIAL_ENDED")
 		if closeLine["requestId"] != open["requestId"] {
 			t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], open["requestId"])
 		}

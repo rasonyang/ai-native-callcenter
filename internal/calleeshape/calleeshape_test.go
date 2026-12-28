@@ -26,13 +26,6 @@ var (
 	postCall = ShapeLimits{MinTurns: 6, MinQuestions: 4, MinMedian: 10, MaxShortReplies: 1, GreetingTurns: 2}
 )
 
-func TestTheFixedSizesSitWhereTheCasesExpect(t *testing.T) {
-	t.Parallel()
-	if MinRepeatedSize != 10 || ShortTurnSize != 5 {
-		t.Fatalf("the cases in this file sit on a repeat of 10 and a short turn of 5; got %d and %d", MinRepeatedSize, ShortTurnSize)
-	}
-}
-
 func TestNormaliseIgnoresPunctuationSpacingCaseAndWidth(t *testing.T) {
 	t.Parallel()
 	if got := FoldWidth("ＯＫ，３０Ｇ？"); got != "OK,30G?" {

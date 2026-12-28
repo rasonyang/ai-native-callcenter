@@ -46,7 +46,6 @@ type LedgerStore struct {
 	defaultCountryCode string
 }
 
-// Ledger returns the call ledger.
 func (s *Store) Ledger() *LedgerStore {
 	return &LedgerStore{q: s.Queries, pool: s.Pool, onCallbackSettled: s.OnCallbackSettled,
 		attempts: s.finisher(), onAttemptFinished: s.OnAttemptFinished,
@@ -1078,7 +1077,6 @@ func (l *LedgerStore) OpenWrapUp(ctx context.Context, callID, agentID uuid.UUID)
 	})
 }
 
-// GetWrapUp reads one agent's record for one call.
 func (l *LedgerStore) GetWrapUp(ctx context.Context, callID, agentID uuid.UUID) (WrapUp, error) {
 	row, err := l.q.GetWrapUp(ctx, queries.GetWrapUpParams{CallID: callID, AgentID: agentID})
 	if err != nil {
@@ -1198,10 +1196,6 @@ func wrapUpFromRow(row queries.WrapUp) WrapUp {
 	}
 	return out
 }
-
-//
-// Callbacks.
-//
 
 // Callback is a promise to ring someone back.
 type Callback struct {
@@ -1423,7 +1417,6 @@ func callbackFromRow(row queries.Callback) Callback {
 // Recordings, queue events, audit.
 //
 
-// Recording backends.
 const (
 	RecordingBackendFS = "FS"
 	RecordingBackendS3 = "S3"
@@ -1483,7 +1476,6 @@ func (l *LedgerStore) GetRecording(ctx context.Context, id uuid.UUID) (Recording
 	return recordingFromRow(row), nil
 }
 
-// RecordingsByCall lists a call's artifacts.
 func (l *LedgerStore) RecordingsByCall(ctx context.Context, callID uuid.UUID) ([]Recording, error) {
 	rows, err := l.q.ListRecordingsByCall(ctx, callID)
 	if err != nil {
@@ -1534,7 +1526,6 @@ type QualityReview struct {
 	CreatedAt   time.Time      `json:"createdAt"`
 }
 
-// InsertQualityReview records a scoring.
 func (l *LedgerStore) InsertQualityReview(ctx context.Context, review QualityReview) (QualityReview, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -1635,7 +1626,6 @@ func (l *LedgerStore) clock() time.Time {
 	return time.Now()
 }
 
-// Queue event names.
 const (
 	QueueEventJoined    = "JOINED"
 	QueueEventLeft      = "LEFT"
@@ -1743,7 +1733,6 @@ func (l *LedgerStore) ReportOverview(ctx context.Context, from, to time.Time, qu
 	}, nil
 }
 
-// ReportByQueue aggregates per queue.
 func (l *LedgerStore) ReportByQueue(ctx context.Context, from, to time.Time) ([]QueueReport, error) {
 	rows, err := l.q.ReportByQueue(ctx, queries.ReportByQueueParams{
 		StartedAt: stamp(from), StartedAt_2: stamp(to), Now: stamp(l.clock()),
@@ -2039,8 +2028,6 @@ func (s *LedgerStore) ExpiredRecordings(ctx context.Context, retentionDays, limi
 	return out, nil
 }
 
-// MarkRecordingDeleted records that a recording's audio is gone. The row stays:
-// what a call was and how long it lasted is not the recording.
 func (s *LedgerStore) MarkRecordingDeleted(ctx context.Context, id uuid.UUID) error {
 	if err := s.q.MarkRecordingDeleted(ctx, id); err != nil {
 		return fmt.Errorf("mark recording %s deleted: %w", id, err)

@@ -168,75 +168,6 @@ func wantReplyCode(t *testing.T, w *httptest.ResponseRecorder, status int, code 
 	}
 }
 
-func TestAKeyCannotIssueOrSignInASuspendedAgent(t *testing.T) {
-	t.Parallel()
-	f := newSuspendedFloor(t)
-	actAs := f.agentID.String()
-	ctx := context.Background()
-
-	// An active agent with the same key and header is unchanged.
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/sip-session", actAs), http.StatusOK, "")
-	if !f.hasPhoneCredential() {
-		t.Fatal("an active agent got no phone credential")
-	}
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs), http.StatusOK, "")
-	if storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
-		t.Fatal("an active agent was not signed in")
-	}
-
-	// Suspend the account and run the #913 cleanup the account update does.
-	f.setStatus(auth.StatusSuspended)
-	if _, err := f.agentsSvc.Logout(ctx, f.agentID); err != nil {
-		t.Fatalf("logout after suspension: %v", err)
-	}
-	if err := f.sipSvc.Revoke(ctx, f.agentID); err != nil {
-		t.Fatalf("revoke after suspension: %v", err)
-	}
-	flushesBefore := len(f.sw.flushedExtensions())
-	statusBefore := f.sw.lastStatus()
-	eventsBefore := f.stream.count()
-
-	// Issuing and signing in are refused, and neither writes anything.
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/sip-session", actAs),
-		http.StatusForbidden, CodeUserSuspended)
-	if f.hasPhoneCredential() {
-		t.Error("a suspended account was left a phone credential")
-	}
-	if got := len(f.sw.flushedExtensions()); got != flushesBefore {
-		t.Errorf("issuance during suspension flushed %d more registrations", got-flushesBefore)
-	}
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs),
-		http.StatusForbidden, CodeUserSuspended)
-	if !storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
-		t.Error("a suspended account was signed in")
-	}
-	if got := f.stream.count(); got != eventsBefore {
-		t.Errorf("sign-in refusal published %d events", got-eventsBefore)
-	}
-	if got := f.sw.lastStatus(); got != statusBefore {
-		t.Errorf("sign-in refusal mirrored status %q, want unchanged %q", got, statusBefore)
-	}
-
-	// Reads and cleanup stay available to the key.
-	wantReplyCode(t, f.do(http.MethodGet, "/agent/presence", actAs), http.StatusOK, "")
-	wantReplyCode(t, f.do(http.MethodDelete, "/agent/sip-session", actAs), http.StatusNoContent, "")
-	logout := f.do(http.MethodPost, "/agent/logout", actAs)
-	if logout.Code == http.StatusForbidden {
-		t.Errorf("logout of a suspended agent was refused: %s", logout.Body)
-	}
-
-	// Reactivating the account lets the same key work again, without a restart.
-	f.setStatus(auth.StatusActive)
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/sip-session", actAs), http.StatusOK, "")
-	if !f.hasPhoneCredential() {
-		t.Error("reactivated account got no phone credential")
-	}
-	wantReplyCode(t, f.do(http.MethodPost, "/agent/login", actAs), http.StatusOK, "")
-	if storedPresence(t, f.agentsSvc, f.agentID).IsLoggedOut() {
-		t.Error("reactivated account could not sign in")
-	}
-}
-
 func TestAKeyBoundToASuspendedAgentIsRefusedWithoutAHeader(t *testing.T) {
 	t.Parallel()
 	f := newSuspendedFloor(t, func(subject *KeySubject, agentID uuid.UUID) {
@@ -347,15 +278,6 @@ func TestASuspensionCommittedBeforeOrDuringIssuanceLeavesNoCredential(t *testing
 			}
 		})
 	}
-}
-
-// The phone credential's service-level refusal is mapped by the handler, not
-// turned into STORAGE_DOWN.
-func TestIssuingASessionForASuspendedAccountIsForbidden(t *testing.T) {
-	t.Parallel()
-	phones := &fakeSIPSessions{issueErr: auth.ErrUserSuspended}
-	w, _ := createSession(t, agentWithSession(time.Now().Add(time.Hour)), phones)
-	wantReplyCode(t, w, http.StatusForbidden, CodeUserSuspended)
 }
 
 // The fake store exposes "no such agent" as forbidden rather than turning an

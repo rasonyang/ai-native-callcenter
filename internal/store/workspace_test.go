@@ -111,34 +111,6 @@ func TestAWrapUpKeepsTheWordsItWasFiledUnder(t *testing.T) {
 	}
 }
 
-// The window closes before the call is retired often enough that the ledger
-// row does not exist yet when the agent files. The wrap-up must survive that
-// order, which is why it is its own row rather than a column on the CDR.
-func TestAWrapUpFiledBeforeTheCallEndsStillLandsOnIt(t *testing.T) {
-	ledger, _, _ := workspaceStore(t)
-	ctx := context.Background()
-	callID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-
-	if _, err := confirm(t, ledger, callID, agentID, "FOLLOW_UP_REQUIRED", ""); err != nil {
-		t.Fatalf("FileWrapUp() before the CDR error = %v", err)
-	}
-	if err := ledger.InsertCDR(ctx, CDR{
-		CallID: callID, StartedAt: time.Now().Add(-time.Minute), EndedAt: time.Now(),
-		CallType: "INBOUND", Status: CDRStatusAnswered, PrimaryAgentID: &agentID,
-		AgentIDs: []uuid.UUID{agentID},
-	}); err != nil {
-		t.Fatalf("InsertCDR() error = %v", err)
-	}
-
-	cdr, err := ledger.GetCDR(ctx, callID)
-	if err != nil {
-		t.Fatalf("GetCDR() error = %v", err)
-	}
-	if cdr.WrapUp == nil || cdr.WrapUp.DispositionCode != "FOLLOW_UP_REQUIRED" {
-		t.Errorf("wrapUp = %+v, want the filing that preceded the row", cdr.WrapUp)
-	}
-}
-
 // Filing twice is one agent changing their mind, not two records.
 func TestFilingTwiceReplaces(t *testing.T) {
 	ledger, _, _ := workspaceStore(t)

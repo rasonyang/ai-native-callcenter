@@ -21,7 +21,6 @@ import (
 // with.
 type APIKeyStore struct{ q *queries.Queries }
 
-// APIKeys returns the key store.
 func (s *Store) APIKeys() *APIKeyStore { return &APIKeyStore{q: s.Queries} }
 
 // Key statuses. REVOKED is terminal: there is no path back and no third
@@ -118,7 +117,6 @@ func (s *APIKeyStore) Authenticate(ctx context.Context, secret string) (APIKey, 
 	return apiKeyFrom(row), nil
 }
 
-// Get returns one key.
 func (s *APIKeyStore) Get(ctx context.Context, id uuid.UUID) (APIKey, error) {
 	row, err := s.q.GetAPIKey(ctx, id)
 	if err != nil {

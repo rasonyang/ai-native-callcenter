@@ -74,9 +74,6 @@ export function PhoneOnboarding({
   // stopped answering, its last word about the microphone is not evidence.
   const isPresent = presence === 'PRESENT'
   const isMicrophoneGranted = isPresent && state?.microphone === 'GRANTED'
-  // UNKNOWN and LOST do not require the wizard: the first is not knowing yet,
-  // the second has a card of its own (below), which blocks all the same.
-  // A screen that does not block requires nothing, whatever the reading.
   const isRequired = isBlocking && (presence === 'ABSENT' || (isPresent && !isMicrophoneGranted))
   const open = isRequired || (isBlocking && presence === 'LOST') || isOnboardingForced
   // Probed once as the bridge comes up, so a card that opens on the first
@@ -95,15 +92,11 @@ export function PhoneOnboarding({
   if (presence === 'LOST' && !isOnboardingForced) return <LostContactCard />
 
   return (
-    // Blocking, nothing dismisses it while a step is undone; an agent who
-    // opened it themselves after finishing may put it away again. Not
-    // blocking, it is always theirs to put away.
     <Dialog.Root open onOpenChange={(next) => !next && !isRequired && closeOnboarding()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/20" />
         <Dialog.Content
           className="fixed left-1/2 top-1/2 z-50 w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-md border bg-card p-4 shadow-md"
-          // Setup is not a choice, so neither is closing this.
           onEscapeKeyDown={(event) => isRequired && event.preventDefault()}
           onPointerDownOutside={(event) => isRequired && event.preventDefault()}
           onInteractOutside={(event) => isRequired && event.preventDefault()}

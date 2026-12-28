@@ -524,8 +524,6 @@ export function usePhoneBridgeValue(
         return
       }
       clearHelloTimer()
-      // Whether silence means "lost" or "absent" is the marker's to say, not
-      // this timer's: see `ExtensionPresence`.
       setAnswer('SILENT')
     }, HELLO_TIMEOUT_MS)
     ask()
@@ -646,10 +644,6 @@ export function usePhoneBridgeValue(
         // A reply to a hello we sent, and to no other page's.
         if (!nonces.current.has(message.nonce)) return
         nonces.current.delete(message.nonce)
-        // A hello answers "is it there", and nothing else. It is sent again
-        // on every tab switch and every late injection, so anything that
-        // hangs off it happens on every tab switch too — and minting a
-        // session flushes the registration the last one was holding.
         noteAnswered()
         setExtensionVersion(message.extensionVersion)
         // Optional, and only believed when it looks like an id at all. An
@@ -752,9 +746,6 @@ export function usePhoneBridgeValue(
     }
   }, [enabled, sendHello, clearHelloTimer, awaitFirstVerdict, clearFirstVerdict])
 
-  // The slow recheck. An extension that is not answering is asked again now
-  // and then, so a card that came up on silence leaves by itself when the
-  // content script returns. Answered, signed out or unmounted, it stops.
   useEffect(() => {
     if (!enabled || answer !== 'SILENT') return
     const recheck = setInterval(sendHello, HELLO_RECHECK_MS)
@@ -778,11 +769,6 @@ export function usePhoneBridgeValue(
   return {
     presence,
     detected: presence === 'PRESENT',
-    // The one reading the setup card must not treat as "nothing installed".
-    // It needs the marker (something to reload into) and a run of hellos that
-    // went unanswered, so a content script that is merely about to answer, or
-    // no content script at all, never reads as lost. No marker, however the
-    // extension went, is the install wizard.
     isLost: enabled && presence === 'LOST',
     extensionVersion,
     extensionId,
@@ -827,10 +813,6 @@ function provisioningTrigger(
   mySipDomain: string | undefined,
   hasHeldOurs: boolean,
 ): string | null {
-  // A manual account saved over a held provision. Ours is still there and
-  // deliberately not in use, so there is nothing to replace — and minting
-  // anyway would flush the registration the manual account is holding, for a
-  // credential the extension has already been told to keep dormant.
   if (state.provisionStatus === 'OVERRIDDEN') return null
   if (state.credentialSource === 'NONE') return 'NONE'
   if (state.credentialSource === 'MANUAL') return `MANUAL:${state.account ?? ''}`

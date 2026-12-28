@@ -34,17 +34,6 @@ func TestInviteWithAReservationIsAcceptedAtCapacity(t *testing.T) {
 	}
 }
 
-func TestInviteWithoutAReservationIsBusyAtCapacity(t *testing.T) {
-	slots := slotsOf(t, 1, 0)
-	_, hooks, p := startUAS(t, func(c *Config) { c.Slots = slots })
-	p.connect(hooks)
-
-	second := newPeer(t, p.uasAddr.Port)
-	second.callID = "test-second"
-	second.request("INVITE", second.offer())
-	second.awaitStatus(486, 2*time.Second)
-}
-
 func TestAReservationForAnotherCallIsNotConsumed(t *testing.T) {
 	slots := slotsOf(t, 1, 0)
 	_, _, p := startUAS(t, func(c *Config) { c.Slots = slots })

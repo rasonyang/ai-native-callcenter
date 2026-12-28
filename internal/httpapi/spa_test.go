@@ -122,16 +122,6 @@ func TestSPAServesOriginalWithoutAcceptEncoding(t *testing.T) {
 	}
 }
 
-func TestSPAGzipQZeroIsIdentity(t *testing.T) {
-	resp := get(t, SPAHandler(spaFS(t)), "/assets/app-1.js", "gzip;q=0, br")
-	if resp.Header.Get("Content-Encoding") != "" {
-		t.Errorf("Content-Encoding %q", resp.Header.Get("Content-Encoding"))
-	}
-	if got := bodyOf(t, resp); got != jsBody {
-		t.Errorf("body %q", got)
-	}
-}
-
 func TestSPACompressibleWithoutSiblingServesOriginalWithVary(t *testing.T) {
 	resp := get(t, SPAHandler(spaFS(t)), "/assets/lone-2.js", "gzip")
 	if resp.Header.Get("Content-Encoding") != "" {

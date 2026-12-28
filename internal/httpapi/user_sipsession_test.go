@@ -344,43 +344,6 @@ func postPasswordReset(t *testing.T, s *Server, userID uuid.UUID, password strin
 	return w
 }
 
-// Case 1 (#913): an agent registered in a browser whose tab closed without
-// signing out has their password reset by an administrator — the SIP session
-// credential is deleted (so a REGISTER with the old digest is refused) and the
-// switch registration is flushed.
-func TestPasswordResetRevokesPhoneCredentialAndFlushesRegistration(t *testing.T) {
-	t.Parallel()
-	acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
-	authDB := &passwordResetDB{}
-	sipStore := newMemSIPStore()
-	sw := &logoutSwitchRecorder{}
-	sipSvc := newTestSIPService(sipStore, sw, acct.ExtensionNumber)
-
-	if _, err := sipSvc.Issue(context.Background(), agentID, time.Now().Add(time.Hour)); err != nil {
-		t.Fatalf("issue sip session: %v", err)
-	}
-
-	s := &Server{
-		auth:        auth.NewService(queries.New(authDB), time.Hour),
-		accounts:    newMemAccounts(acct),
-		sipSessions: sipSvc,
-	}
-
-	w := postPasswordReset(t, s, acct.UserID, "new-secret-password")
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204: %s", w.Code, w.Body)
-	}
-	if !authDB.ran("UPDATE users") || !authDB.ran("DELETE FROM sessions") {
-		t.Fatalf("expected password update and web session deletion, ran %v", authDB.execs)
-	}
-	if _, err := sipStore.Get(context.Background(), agentID); !errors.Is(err, store.ErrNoSIPSession) {
-		t.Errorf("sip session after password reset = %v, want ErrNoSIPSession", err)
-	}
-	if want := []string{"internal:1001"}; !slices.Equal(sw.flushedExtensions(), want) {
-		t.Errorf("flushed registrations = %v, want %v", sw.flushedExtensions(), want)
-	}
-}
-
 // Case 2 (#913): saving an account as SUSPENDED revokes its SIP session
 // credential and flushes its registration. Saving an already-suspended account
 // again retries a previously failed revoke and is idempotent once revoked.

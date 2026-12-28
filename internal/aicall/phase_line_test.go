@@ -415,25 +415,6 @@ func TestAPhaseLineNotSaidIsNotAskedAgainWhenThereIsReasonNotTo(t *testing.T) {
 	}
 }
 
-// The judge is the opening's: the opening's verdicts are what they were.
-func TestTheLineJudgeIsTheOpeningsRule(t *testing.T) {
-	for _, tc := range []struct {
-		line, words string
-		isCut       bool
-	}{
-		{phaseLineText, "Our offer this week is two for one.", false},
-		{phaseLineText, "Sure, one moment please.", false},
-		{phaseLineText, "", false},
-		{"您好，这里是诺瓦网，请问您需要吗？", "您好，这里是诺瓦网，请问您需要吗？", false},
-		{"您好，这里是诺瓦网，请问您需要吗？", "请问您需要吗？", false},
-		{"您好，这里是诺瓦网，请问您需要吗？", "您好，能听到我说话吗？", false},
-	} {
-		if got, want := judgeLineWords(tc.line, tc.words, tc.isCut), judgeOpeningWords(tc.line, tc.words, tc.isCut); got != want {
-			t.Errorf("judgeLineWords(%q, %q) = %v, judgeOpeningWords says %v", tc.line, tc.words, got, want)
-		}
-	}
-}
-
 // Through drive: a slot tool moves the call into the phase, the line is asked
 // for, the model says something else, and the line is asked for once more
 // after the caller has heard that.

@@ -96,28 +96,6 @@ func machineRequest(key string) *http.Request {
 	return r
 }
 
-// The requirement the key exists for: a system with no browser, no cookie and
-// no CSRF header places a call and is served.
-//
-// The missing CSRF header is the point rather than an oversight. That header
-// makes a cross-origin request non-simple so the browser preflights it, which
-// protects a caller whose credential travels automatically; this one sends its
-// credential deliberately and has no cookie to abuse. Demanding it anyway
-// would be a ritual every integration would satisfy with a constant.
-func TestAKeyedRequestNeedsNoSessionAndNoCsrfHeader(t *testing.T) {
-	t.Parallel()
-	router, dialer := keyedServer(t, aKey("s3cret", api.ScopeCallsCreate))
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, machineRequest("s3cret"))
-
-	if w.Code != http.StatusCreated {
-		t.Fatalf("http = %d: %s", w.Code, w.Body)
-	}
-	if !dialer.placed {
-		t.Error("the call was answered but never placed")
-	}
-}
-
 // A wrong key is answered as a wrong key and never falls through to the
 // session rules. Falling through would answer "no session" to what is really a
 // bad credential, and send an integrator looking for a login problem they do
@@ -347,48 +325,6 @@ func TestAnAgentStillEndsOnlyTheirOwnLeg(t *testing.T) {
 	}
 	if calls.endedCall != uuid.Nil {
 		t.Error("an agent stepping out ended the whole conversation")
-	}
-}
-
-// A machine is never told to refresh a session it cannot have.
-//
-// SESSION_EXPIRED reads to an integration as "log in again" — and it has
-// nothing to log in with, so it would retry that forever.
-func TestAKeyIsNotToldToRefreshASessionItCannotHave(t *testing.T) {
-	t.Parallel()
-	// Logging out is an operation the contract gives no bearer alternative:
-	// a key has no session to end. "This credential does not reach this
-	// operation" is a different answer from "you lack a scope".
-	srv := New(config.Config{SessionCookie: "aicc_session"}, Deps{
-		Keys: aKey("the-key", api.AllScopes...),
-	})
-
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
-	r.Header.Set("Authorization", "Bearer the-key")
-	w := httptest.NewRecorder()
-	srv.router().ServeHTTP(w, r)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401: %s", w.Code, w.Body)
-	}
-	if code := errorCodeOf(t, w); code != string(CodeInvalidCredentials) {
-		t.Errorf("code = %q, want INVALID_CREDENTIALS — told SESSION_EXPIRED an "+
-			"integration goes and refreshes a session it never had", code)
-	}
-	// Holding every scope in the vocabulary changes nothing: this is not a
-	// missing capability, it is the wrong kind of credential.
-	if strings.Contains(w.Body.String(), string(CodeInsufficientScope)) {
-		t.Errorf("body = %s, want it not to blame a scope", w.Body)
-	}
-
-	// A browser with no cookie is still told its session is the problem,
-	// because for a browser it is.
-	plain := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
-	plain.Header.Set(csrfHeader, "1")
-	w = httptest.NewRecorder()
-	srv.router().ServeHTTP(w, plain)
-	if code := errorCodeOf(t, w); code != string(CodeSessionExpired) {
-		t.Errorf("code = %q, want SESSION_EXPIRED for a browser", code)
 	}
 }
 

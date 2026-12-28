@@ -43,8 +43,8 @@ func TestEveryRowOfTheCauseTable(t *testing.T) {
 		{"INVALID_NUMBER_FORMAT", OutcomeInvalidNumber},
 		{"NUMBER_CHANGED", OutcomeInvalidNumber},
 	}
-	if len(rows) != len(CauseTable()) {
-		t.Errorf("the table has %d rows and the test %d: every row needs a case", len(CauseTable()), len(rows))
+	if len(rows) != len(causeOutcomes) {
+		t.Errorf("the table has %d rows and the test %d: every row needs a case", len(causeOutcomes), len(rows))
 	}
 	for _, r := range rows {
 		t.Run(r.cause, func(t *testing.T) {

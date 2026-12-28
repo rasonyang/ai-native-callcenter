@@ -5,9 +5,7 @@ package httpapi
 // listCampaignContacts and listCampaignAttempts narrowed by phoneNumber, over
 // HTTP on a real PostgreSQL: the spellings a query string carries (an encoded
 // "+", an unencoded one, spaces and dashes), the 400 for a value that is not a
-// phone number, and a campaigns:read key answered exactly as a session is. The
-// matching rules themselves are pinned in the store's
-// TestACampaignIsSearchedByPhoneNumber.
+// phone number, and a campaigns:read key answered exactly as a session is.
 
 import (
 	"bytes"

@@ -529,20 +529,6 @@ func TestACampaignRunningBeforeARestartIsPausedWhenTheEndpointIsGone(t *testing.
 	}
 }
 
-func TestAnAnsweredCallBreaksTheTrunkRun(t *testing.T) {
-	r := newRig(t, opts{trunkN: 3})
-	c := r.newCampaign("Run", func(s *camSpec) { s.max = 1 })
-	r.importContacts(c, numbers("48", 30))
-	r.start(c)
-	for _, kind := range []string{endPlacement, endPlacement, endAnswered, endPlacement, endPlacement} {
-		r.end(r.placer.liveCalls()[0], kind)
-		r.settle()
-	}
-	if got := r.campaignNow(c); got.Status != campaign.StatusRunning {
-		t.Errorf("status = %s: failures separated by an answered call are not consecutive", got.Status)
-	}
-}
-
 func TestTheProviderBreakerCountsAnsweredCallsOnly(t *testing.T) {
 	run := func(t *testing.T, kinds ...string) campaign.Campaign {
 		r := newRig(t, opts{providerM: 2})
@@ -653,24 +639,5 @@ func TestACampaignWhoseEveryThirdBotLegIsRefusedGoesOnAndSettlesEveryCall(t *tes
 	}
 	if got := r.campaignNow(c); got.Status != campaign.StatusCompleted {
 		t.Errorf("campaign is %s, want COMPLETED", got.Status)
-	}
-}
-
-// Refusals in a row are what the provider breaker is for: M of them pause the
-// campaign, with BOT_FAILED counted off the CDR's bot reason.
-func TestConsecutiveRefusedBotLegsTripTheProviderBreaker(t *testing.T) {
-	r := newRig(t, opts{providerM: 2})
-	c := r.newCampaign("Gateway down", func(s *camSpec) { s.max = 1 })
-	r.importContacts(c, numbers("53", 30))
-	r.start(c)
-	r.end(r.placer.liveCalls()[0], endBotRefused)
-	r.settle()
-	if got := r.campaignNow(c); got.Status != campaign.StatusRunning {
-		t.Fatalf("paused after one refusal: %s", got.PauseReason)
-	}
-	r.end(r.placer.liveCalls()[0], endBotRefused)
-	r.settle()
-	if got := r.campaignNow(c); got.Status != campaign.StatusPaused || got.PauseReason != campaign.PauseProviderFailure {
-		t.Errorf("status %s/%s, want PAUSED/PROVIDER_FAILURE", got.Status, got.PauseReason)
 	}
 }

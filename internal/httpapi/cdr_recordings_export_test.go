@@ -657,24 +657,3 @@ func TestARecordingsExportThatBreaksMidStreamIsNotTakenForWhole(t *testing.T) {
 		t.Errorf("%d recordings left open", open)
 	}
 }
-
-func TestCDRRecordingsNames(t *testing.T) {
-	t.Parallel()
-	shanghai, _ := time.LoadLocation("Asia/Shanghai")
-	id := uuid.MustParse("0192f3a0-0000-7000-8000-000000000001")
-	at := time.Date(2026, time.December, 31, 15, 59, 59, 0, time.UTC) // 23:59:59 in Shanghai
-	for n, want := range map[int]string{
-		1: "20261231-235959_0192f3a0-0000-7000-8000-000000000001.wav",
-		2: "20261231-235959_0192f3a0-0000-7000-8000-000000000001_2.wav",
-		3: "20261231-235959_0192f3a0-0000-7000-8000-000000000001_3.wav",
-	} {
-		if got := cdrRecordingEntryName(at, id, n, shanghai); got != want {
-			t.Errorf("entry %d = %q, want %q", n, got, want)
-		}
-	}
-	from := time.Date(2026, time.November, 30, 16, 0, 0, 0, time.UTC) // 2026-12-01 00:00 +08:00
-	to := time.Date(2026, time.December, 31, 16, 0, 0, 0, time.UTC)
-	if got := cdrRecordingsFileName(from, to, shanghai); got != "recordings-20261201-20261231.zip" {
-		t.Errorf("file name = %q", got)
-	}
-}

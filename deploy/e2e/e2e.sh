@@ -3,31 +3,6 @@
 #
 # The end-to-end environment. See deploy/e2e/README.md.
 #
-#   deploy/e2e/e2e.sh up      fresh database, application built from this tree
-#   deploy/e2e/e2e.sh smoke   place one AI outbound call and check the result
-#   deploy/e2e/e2e.sh campaign  run the campaign scenarios, probes and invariants (#245, #246)
-#   deploy/e2e/e2e.sh capacity  run the capacity scenarios K1, K2 and K3, each in an application start of its own (#247, #459)
-#   deploy/e2e/e2e.sh dailycap   the daily dial cap case: one number dialled to the cap of 3 and no further, in an application start with that cap (#577)
-#   deploy/e2e/e2e.sh refusedrun  the carrier-refusal breaker case: a list whose first three numbers the callee refuses with a 404 pauses its campaign as CARRIER_REFUSED_NUMBERS, in an application start with the breaker at 3; a resume dials them again (#804)
-#   deploy/e2e/e2e.sh frequency  the test-number case: two campaigns in a row on a listed number, then a hold's release reported from the first read, in an application start with a 24 h frequency window (#578, #593)
-#   deploy/e2e/e2e.sh carrier-timeout  the carrier's 408 case: a campaign of its own (ring 45 s, the default 2 h NO_ANSWER interval) whose callee rings, then answers 408 after 25 s (#576)
-#   deploy/e2e/e2e.sh callerfirst  the caller-first case: AI outbound calls on flows with global.isCallerFirst to callees that greet at 800 ms, at 2.6 s, never, and late, plus a flow with callerFirstWaitMs 1000 (#594, #603)
-#   deploy/e2e/e2e.sh assistant  the call assistant that plays the customer: a Chinese campaign whose scripted callee repeats a question word for word, and a control that rewords it (#743)
-#   deploy/e2e/e2e.sh greeting-cut  the greeting-cut case: AI outbound calls whose callee says "喂" over the opening, on an engine that cuts by itself (gateway, the mock in VAD mode), and words and silence as controls (#596)
-#   deploy/e2e/e2e.sh conversation  the conversation case: one AI outbound call whose callee's turns follow the bot, on gateway and the mock in VAD mode (#853)
-#   deploy/e2e/e2e.sh transcriptlag  the late-transcript case: the mock completes the caller's transcription 500 ms after the tool call it caused; the caller line is marked and keeps its speaking time (#587)
-#   deploy/e2e/e2e.sh multi-up    the two-instance overlay: two aicc and two switches, one database, S3 recordings
-#   deploy/e2e/e2e.sh multi-smoke run the smoke against instance 1 and instance 2 of the overlay
-#   deploy/e2e/e2e.sh multi-start-together  start both instances together on an empty database and check the startup lock and refusals
-#   deploy/e2e/e2e.sh multi-kill  kill instance 2 while instance 1 has a call up, restart it, and check the post-call reset boundary
-#   deploy/e2e/e2e.sh multi-campaign [case]  run the #982 campaign-ownership cases on the overlay (all when no case is named)
-#   deploy/e2e/e2e.sh multi-waiting  run the #984 cases on the overlay: each instance's waiting line, and a resume point of the other instance
-#   deploy/e2e/e2e.sh multi-queues  the #985 cases on the overlay: a queue written through instance 1 reaches switch 2 when POST /queues/reload is called on instance 2; and the #1000 cases: a queue disabled through instance 2 under its waiting caller
-#   deploy/e2e/e2e.sh multi-agents  the #983 cases on the overlay: an agent signed in, changed and signed out through either instance reads the same on both
-#   deploy/e2e/e2e.sh multi-hold  the #980 cases on the overlay: an agent in a queue call on switch 1 is not offered a second call after switch 2 loads mod_callcenter
-#   deploy/e2e/e2e.sh down    collect logs, remove containers, volumes, network
-#   deploy/e2e/e2e.sh config  print the resolved compose configuration
-#
 # E2E_OUTBOUND_DIAL_FORM (E164, E164_NO_PLUS or NATIONAL; default E164) is the
 # application's AICC_OUTBOUND_DIAL_FORM and picks the simulator's scenario file.
 # `up` fixes it for the environment: every later command uses the form `up`

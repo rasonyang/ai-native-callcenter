@@ -158,7 +158,6 @@ type SessionStarts interface {
 	AwaitStart(ctx context.Context, maxWait time.Duration) (ratemeter.Start, error)
 }
 
-// OrchestratorConfig wires the orchestrator.
 type OrchestratorConfig struct {
 	UAS      voice.Config
 	Catalog  Catalog
@@ -316,7 +315,6 @@ func NewOrchestrator(cfg OrchestratorConfig) (*Orchestrator, error) {
 	return o, nil
 }
 
-// Start begins accepting bot legs.
 func (o *Orchestrator) Start() error { return o.uas.Start() }
 
 // Stop refuses new calls and ends the ones in progress.
@@ -334,7 +332,6 @@ func (o *Orchestrator) Stop() {
 	}
 }
 
-// ActiveCalls reports how many conversations are running.
 func (o *Orchestrator) ActiveCalls() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -490,7 +487,6 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 	defer recorder.finish(o.cfg.Ledger, facts, log)
 
-	// The flow's phase machine, and the actions its tools perform on this call.
 	engine := flow.NewEngine(spec, language,
 		flow.SeedSlots(headers[headerANI], spec.Entry, didNumber, facts.userData), log)
 	actions := &callActions{
@@ -641,7 +637,6 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 	// session may have taken in more (isAwaitingCallerWords).
 	var finalsRead int64
 	var claims claimWatch
-	// fw is the bot's own goodbyes (farewell.go).
 	var fw farewellWatch
 	reportClaims := func(turn int, found []claim) {
 		for _, c := range found {
@@ -903,7 +898,6 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					if !event.IsAside && !event.isUnheard && !isFlowLine {
 						found := claims.onBotSaid(event.Turn, event.Text)
 						reportClaims(event.Turn, found)
-						// The words an owed closing line is held against.
 						actions.onBotSaid(event.Turn, event.Text)
 						// A goodbye whose transcript landed after its turn
 						// finished (and maybe after it played).
@@ -1287,10 +1281,6 @@ const hangupCauseMediaOrProvider = "MEDIA_OR_PROVIDER_FAILURE"
 // instead (#262); the closing-line accounting holds that turn's words against
 // the line and asks for it once more (callActions.onTurnDone).
 //
-// A move into a terminal phase with no line of its own asks for no turn at all
-// (#739): a terminal phase says its announce and nothing else.
-// answerInSilence answers it, and every call after it, without one.
-//
 // Doubao keeps its own SpeakText, because that is exact by construction and a
 // direction to a model is not. A phase that is not terminal keeps it on every
 // client: the direction would stay in the history and nobody has measured what
@@ -1307,38 +1297,7 @@ const hangupCauseMediaOrProvider = "MEDIA_OR_PROVIDER_FAILURE"
 // turn, the answers of such a batch wait for it too (#797, isHeldForLine):
 // the move's, and every later one while the line is still owed. Answered the
 // ordinary way, each asked for a turn that the line then cancelled, and a few
-// words of that turn could reach the caller ahead of the line. closeToolBatch
-// sends them without a turn and then asks for the line, which is the turn that
-// follows them. An answer that has already asked for a turn, or an armed
-// ending, keeps the batch on the ordinary way.
-//
-// The answer is the other thing that can wait for the batch. In a flow with a
-// phase where the caller speaks next (Node.IsCallerNext), a slot tool's answer
-// that succeeded is held on the batch (isAnswerHeld) rather than sent, because
-// whether it asks for a turn depends on how the batch ends: closeToolBatch sends
-// it quietly if the response spoke and the call is in such a phase, and the
-// ordinary way otherwise. Any answer that is not held releases the ones that
-// are first. A flow without the field never holds one.
-//
-// A hangup the answer guard refuses (#484, answer_guard.go) is held the same
-// way, on a model that can answer quietly, and closeToolBatch sends it quietly
-// whenever the batch can go quiet at all, whatever the answer ended in (#555):
-// a refusal that asked for a turn had qwen flash say the whole answer again.
-// Its text is chosen when it is sent, because a refusal read with the caller's
-// next words must not tell the model to ask something now
-// (flow.Runtime.RefuseWhileAnswering); so is its line in the transcript. One
-// that cannot be held goes at once, the ordinary way, and tells the model to
-// ask whether anything else is needed. The guard is judged first; a hangup it
-// lets through has its reason judged in Dispatch
-// (flow.Runtime.refuseHangupReason: FLOW_INSTRUCTED only where the phase lets
-// the flow order a hangup, #553). One that had no words to judge and runs is
-// counted by what the caller last said (wordless_hangup.go).
-//
-// A call that would record the customer's interest (flow.Runtime.
-// ClaimsInterest) is judged next, by the lead guard (#612, lead_guard.go): the
-// timing of the caller words it answers against the opening, then those words'
-// final transcript, waited for if need be. Refused, nothing runs and no lead is
-// written; the refusal asks for a turn like any other answer.
+// words of that turn could reach the caller ahead of the line.
 func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *toolBatch,
 	guard *answerGuard, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) {
@@ -2361,13 +2320,6 @@ func (w *turnsWithoutToolWatch) onTurnDone(turn int, isInterrupted bool, runtime
 // talks over the reply first supersedes it: barge-in flushes the turn, its
 // playback never completes, and the turn the caller's words produce decides
 // again (turnsWithoutToolWatch.onTurnDone).
-//
-// The move itself is any other terminal arrival's: afterMove re-pins the
-// instructions and arms the ending before the closing line is asked for. A
-// closing phase with no line of its own says nothing (#739): no goodbye cue,
-// and the call ends once what is queued has played, which by this playback is
-// nothing. The goodbye cue is left for a closing line that could not be asked
-// for.
 func (o *Orchestrator) handlePlaybackDone(turn int, hasAudio bool, wall *turnsWithoutToolWatch,
 	session *Session, runtime *flow.Runtime, actions *callActions, log *slog.Logger) {
 
@@ -2389,7 +2341,6 @@ func (o *Orchestrator) handlePlaybackDone(turn int, hasAudio bool, wall *turnsWi
 	}
 }
 
-// findDID resolves a dialled number.
 func (o *Orchestrator) findDID(ctx context.Context, number string) (catalog.DID, error) {
 	dids, err := o.cfg.Catalog.DIDs(ctx)
 	if err != nil {
@@ -2490,7 +2441,6 @@ func (o *Orchestrator) rescue(dialog *voice.Dialog) {
 	o.transferToFallback(dialog, channel, queue)
 }
 
-// rescuePlaced is rescue for a call the platform placed to a customer.
 func (o *Orchestrator) rescuePlaced(dialog *voice.Dialog, channel string) {
 	headers := dialog.CustomHeaders
 	log := o.dialogLog(dialog)

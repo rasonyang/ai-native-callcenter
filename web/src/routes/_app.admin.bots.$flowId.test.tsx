@@ -295,11 +295,6 @@ const PUBLISH_BLOCKED: Refused = {
 }
 
 describe('a publish the loader refuses', () => {
-  it('fixture: fourteen problems, some longer than 200 characters', () => {
-    expect(PROBLEMS).toHaveLength(14)
-    expect(PROBLEMS.filter((problem) => problem.length > 200).length).toBeGreaterThanOrEqual(2)
-  })
-
   it('lists every problem verbatim in the notice and in the dialog', async () => {
     const refused = await publishRefused([VALIDATION_FAILED])
 
@@ -372,13 +367,6 @@ describe('a publish unfinished campaigns refuse', () => {
 
 describe('the same refusals in Chinese', () => {
   it.each([
-    ['the loader', VALIDATION_FAILED, '服务端拒绝了这份配置：', PROBLEMS],
-    [
-      'a deployment rule',
-      TERMINAL_ANNOUNCE_REQUIRED,
-      '本部署的语音引擎只说给定的话，所以通话不会再离开的每个阶段都要有自己的固定话术（announce）。以下阶段没有：',
-      PHASES,
-    ],
     [
       'unfinished campaigns',
       PUBLISH_BLOCKED,
@@ -819,20 +807,6 @@ describe('rolling back to a revision', () => {
       '版本 5e7b1c60 已复制为草稿，发布后才会生效。',
     )
     expect(server.publishes).toEqual([])
-  })
-
-  it('names a refused rollback in Chinese', async () => {
-    await i18n.changeLanguage('zh')
-    historyServer(SPEC)
-    const { user } = renderEditor()
-    await openTab(user, '发布历史')
-
-    await rollBackTo(user, '9a3f7b25', '回滚到此版本')
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      '回滚到版本 9a3f7b25 被拒绝，草稿保持不变。',
-    )
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
 

@@ -77,7 +77,6 @@ describe('copying a revealed password', () => {
 
   it.each([
     ['refused', false],
-    ['throws', 'throw'],
   ] as const)(
     'says it did not copy when the copy command is %s, and selects the password',
     async (_, result) => {

@@ -42,7 +42,6 @@ type Report struct {
 	Failure string
 }
 
-// Passed reports whether the scenario passed.
 func (r Report) Passed() bool { return r.Failure == "" }
 
 // Move is one phase change.
@@ -290,7 +289,6 @@ func (r *runner) isOffered(name string) bool {
 	return false
 }
 
-// check applies a step's expectations.
 func (r *runner) check(s Step, phase string) error {
 	want := s.Expect
 	if want.Phase != "" && want.Phase != phase {

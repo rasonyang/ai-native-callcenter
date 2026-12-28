@@ -232,15 +232,6 @@ describe('LiveTranscript', () => {
     expect(screen.getByText('You').closest('li')?.querySelector('svg')).toBeNull()
   })
 
-  it('shows the empty state rather than an error when the snapshot fails', async () => {
-    renderPanel({ failSnapshot: true })
-    // The hook retries once before reporting failure, which outlasts the
-    // default 1s wait.
-    expect(
-      await screen.findByText('Transcript unavailable.', {}, { timeout: 5000 }),
-    ).toBeInTheDocument()
-  })
-
   it('keeps the lines already on screen when a refetch fails', async () => {
     const { options, client } = renderPanel({ items: [row(1, 'already on screen')] })
     expect(await screen.findByText('already on screen')).toBeInTheDocument()

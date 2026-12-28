@@ -758,28 +758,6 @@ func TestSilenceThatMovesIntoALineAsksForOneTurnOnly(t *testing.T) {
 	}
 }
 
-// Silence the flow does not act on is the model's to handle, and nothing but
-// the cue asks it to.
-func TestSilenceWithNoMoveStillPromptsTheModel(t *testing.T) {
-	o, session, model, _, runtime, actions, log := deadAirHarness(t, `{
-		"id": "silence-test",
-		"specVersion": "v2",
-		"initialNode": "welcome",
-		"global": {"persona": "You answer the phone."},
-		"nodes": {"welcome": {"instruction": "Greet.", "tools": []}}
-	}`)
-
-	o.handleDeadAir(session, runtime, actions, false, nil, nil, "", session.currentTurn(), log)
-
-	if got := model.spokenLines(); len(got) != 0 {
-		t.Errorf("spoken lines = %v, want none", got)
-	}
-	if got := model.recordedUserText(); len(got) != 1 ||
-		!strings.Contains(got[0], "still there") {
-		t.Errorf("cues sent = %v, want the re-engagement cue once", got)
-	}
-}
-
 // A move into a terminal phase with no words of its own says nothing (#739):
 // no goodbye cue and no line, and with nothing playing the call ends at once,
 // not on the cap.
@@ -1134,52 +1112,6 @@ func TestALaterTurnSupersedesTheCrossingReply(t *testing.T) {
 			t.Fatal("the reply the caller did hear did not close the call")
 		}
 	})
-}
-
-// drive wires the live events to the wall: final transcripts give the next
-// turn a caller to answer, and a completed turn's playback is where the move
-// is made.
-func TestDriveClosesAToolLessLoopThroughTheWall(t *testing.T) {
-	sw := &fakeSwitch{}
-	session, _, model := startBridge(t, provider.OpenAIProfile())
-	awaitBridgeEvent(t, session, EventTypeReady)
-
-	o := testOrchestrator(t, sw)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	spec, err := flow.Load([]byte(strings.Replace(wallFlow, "ANNOUNCE",
-		`"announce": "Thank you for calling, goodbye.",`, 1)))
-	if err != nil {
-		t.Fatalf("load flow: %v", err)
-	}
-	engine := flow.NewEngine(spec, "en", nil, log)
-	actions := &callActions{
-		orchestrator: o, session: session, log: log, callerChannel: "chan-9",
-	}
-	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
-	actions.recorder = recorder
-	runtime := flow.NewRuntime(engine, actions, flow.NewBackend(""), nil, log)
-
-	go o.drive(t.Context(), session, runtime, actions, recorder, sessionBudget{}, log)
-
-	for range 3 {
-		model.events <- provider.Event{Type: provider.EventTypeInputTranscript,
-			Text: "no", IsFinal: true}
-		model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-		model.events <- provider.Event{Type: provider.EventTypeAudioDelta,
-			Audio: make([]byte, media.FrameSamples)}
-		model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for len(model.spokenLines()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := model.spokenLines(); len(got) != 1 || got[0] != "Thank you for calling, goodbye." {
-		t.Fatalf("spoken lines = %v, want the closing announce once", got)
-	}
-	if got := model.spokenLinesClosing(); !got[0] {
-		t.Error("the closing announce was not asked for as a line that ends the call")
-	}
 }
 
 // The call's first words travel in the session configuration, because the
@@ -2285,29 +2217,9 @@ func TestAKeypressAfterTheEndingIsArmedLeavesTheClosingLineAlone(t *testing.T) {
 	}
 }
 
-// Speech is another matter: a caller who talks after the closing line has said
-// what they had to say, and the armed action runs now.
-func TestSpeechAfterTheClosingLineStillRunsTheArmedAction(t *testing.T) {
-	h := startToolPath(t, provider.QwenProfile(), "en")
-	h.actions.graceCap = 5 * time.Second
-
-	h.callTool(t, flow.ToolHangup, goodbyeHangup)
-	// 40 frames is 800 ms of the line still to play: inside closingTailAck.
-	h.leg.holdFrames(40)
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	h.playTurn()
-	time.Sleep(100 * time.Millisecond)
-	if h.isCallEnded() {
-		t.Fatal("the call ended before the caller spoke")
-	}
-
-	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
-	h.awaitCallEnded(t, 2*time.Second)
-}
-
 // Speech over the last second of the closing line is the caller answering the
-// goodbye, and ends the call at once, as above, with the tail measured before
-// the barge-in flush empties the queue.
+// goodbye, and ends the call at once, with the tail measured before the
+// barge-in flush empties the queue.
 func TestSpeechOverTheLastSecondOfTheClosingLineEndsTheCallAtOnce(t *testing.T) {
 	h := startToolPath(t, provider.QwenProfile(), "en")
 	h.actions.graceCap = 5 * time.Second

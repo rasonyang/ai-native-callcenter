@@ -337,7 +337,6 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	s.writeAgentConfig(w, r, cfg, err, http.StatusCreated)
 }
 
-// UpdateAgent rewrites one agent's configuration.
 func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, agentID uuid.UUID) {
 	var in api.AgentWrite
 	if !decode(w, r, &in) {

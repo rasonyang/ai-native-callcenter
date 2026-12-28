@@ -115,7 +115,6 @@ type estimate struct {
 	second float64
 }
 
-// returnLossDb is the echo return loss for this estimate.
 func (e estimate) returnLossDb() float64 {
 	return returnLossDb(e.gain)
 }

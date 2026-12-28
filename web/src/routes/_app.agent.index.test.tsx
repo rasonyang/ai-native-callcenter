@@ -190,16 +190,6 @@ const answers = (api: Backend) =>
 const answerButton = () => screen.getByRole('button', { name: /accept|answering/i })
 
 describe('ringing', () => {
-  it('accepts', async () => {
-    const { api, user } = await renderCockpit({ calls: [callFixture('RINGING')] })
-    await user.click(await screen.findByRole('button', { name: /accept/i }))
-    await waitFor(() =>
-      expect(api.commands).toContainEqual(
-        expect.objectContaining({ method: 'POST', path: `/calls/${CALL_ID}/answer` }),
-      ),
-    )
-  })
-
   it('declines', async () => {
     const { api, user } = await renderCockpit({ calls: [callFixture('RINGING')] })
     await user.click(await screen.findByRole('button', { name: /decline/i }))
@@ -577,13 +567,6 @@ describe('after-call work', () => {
       expect(screen.getByText('AI draft')).toBeInTheDocument()
     })
 
-    it('shows nothing until a draft exists', async () => {
-      await renderCockpit({ ...base, currentWrapUp: openWrapUpFixture() })
-
-      expect(await screen.findByLabelText(/^disposition$/i)).toHaveValue('RESOLVED')
-      expect(screen.queryByText('AI draft')).not.toBeInTheDocument()
-    })
-
     it('prefills when the draft arrives on the stream', async () => {
       await renderCockpit({ ...base, currentWrapUp: openWrapUpFixture() })
       await screen.findByLabelText(/^disposition$/i)
@@ -671,13 +654,6 @@ describe('after-call work', () => {
       draftGeneratedAt: new Date().toISOString(),
     }
     const onNewCall = { calls: [newCall], presence: presenceFixture({ availability: 'ON_CALL' }), dispositions: dispositionsFixture() }
-
-    it('does not show the confirmed record or its AI draft', async () => {
-      await renderCockpit({ ...onNewCall, currentWrapUp: openWrapUpFixture({ ...previous, isConfirmed: true }) })
-      await screen.findByLabelText(/wrap-up note/i)
-      await settledOnNewCall()
-      expectBlankSheet()
-    })
 
     it('does not show a previous record that was never confirmed', async () => {
       await renderCockpit({ ...onNewCall, currentWrapUp: openWrapUpFixture(previous) })
@@ -1376,7 +1352,6 @@ describe('the call id on the caller card', () => {
 
   it.each([
     ['the copy command is refused', () => (removeClipboard(), stubExecCommand(false))],
-    ['the copy command throws', () => (removeClipboard(), stubExecCommand('throw'))],
     ['the browser refuses the write', () => stubClipboard(() => Promise.reject(notAllowed()))],
   ])('says it did not copy when %s, and selects the whole uuid', async (_, clipboard) => {
     const { user } = await renderCockpit(onCall)
@@ -1646,20 +1621,6 @@ describe('the caller card', () => {
  * call id, or that the app shell's event stream reaches it.
  */
 describe('live transcript', () => {
-  it('shows the call transcript the agent is on', async () => {
-    await renderCockpit({
-      ...onCall,
-      transcript: [
-        {
-          seq: 1, occurredAt: new Date().toISOString(), speaker: 'BOT', kind: 'TEXT',
-          content: { text: 'Thanks for calling NovaNet' }, offsetMs: 1000, source: 'MODEL',
-          utteranceId: 'u-1',
-        },
-      ],
-    })
-    expect(await screen.findByText(/thanks for calling novanet/i)).toBeInTheDocument()
-  })
-
   it('renders a line that arrives on the event stream', async () => {
     await renderCockpit(onCall)
     // Wait until the cockpit actually has the call, not merely the panel

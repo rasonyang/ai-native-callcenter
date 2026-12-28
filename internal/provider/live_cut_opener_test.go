@@ -354,15 +354,6 @@ loop:
 	return r
 }
 
-func turnHasCalls(turns []cutTurn) bool {
-	for _, turn := range turns {
-		if len(turn.tools) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // classify reads the turns the caller's interruption led to. The opener is
 // repeated when a turn after the cut carries most of its words; the closing
 // line is said when a turn after it carries most of the closing line's.

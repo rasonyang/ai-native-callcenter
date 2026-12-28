@@ -286,8 +286,7 @@ func (s *Service) flush(extension string, agentID uuid.UUID) {
 	}
 }
 
-// newPassword returns a fresh phone password. It is returned to exactly one
-// caller, which hashes it and lets it go out of scope.
+// newPassword returns a fresh phone password.
 func newPassword() (string, error) {
 	buf := make([]byte, passwordBytes)
 	if _, err := rand.Read(buf); err != nil {

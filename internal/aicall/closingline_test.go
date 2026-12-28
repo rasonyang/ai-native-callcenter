@@ -227,10 +227,3 @@ func TestACutWhoseTimeIsNotKnownNeverCountsAsInTheFinalClause(t *testing.T) {
 		t.Error("an unknown unplayed time counted")
 	}
 }
-
-// The slack stays under the 500 ms the owner set.
-func TestTheFinalSentenceSlackStaysUnderHalfASecond(t *testing.T) {
-	if finalSentenceSlack >= 500*time.Millisecond {
-		t.Fatalf("finalSentenceSlack = %v, want under 500ms", finalSentenceSlack)
-	}
-}

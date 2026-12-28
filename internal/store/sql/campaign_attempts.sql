@@ -123,13 +123,6 @@ UPDATE campaign_contacts
 SET next_attempt_at = $2, retry_at = NULL, is_frequency_held = false, is_daily_cap_held = false, updated_at = now()
 WHERE id = $1 AND status = 'ACTIVE' AND next_attempt_at IS NULL;
 
--- A campaign's finished attempts, newest first.
--- name: RecentAttemptOutcomes :many
-SELECT outcome FROM campaign_attempts
-WHERE campaign_id = $1 AND state = 'FINISHED'
-ORDER BY finished_at DESC, id DESC
-LIMIT sqlc.arg('row_limit');
-
 -- The campaign a call was placed for and the lead its attempt holds, within
 -- the CDR's transaction, so the webhook filter and the delivered payload agree
 -- with the rows just written. The verdict's deadline says how long a delivery

@@ -162,14 +162,6 @@ func (s *Session) settlePendingFinals(fate pendingFate) (isUnheard bool) {
 	return isUnheard
 }
 
-// isTurnUnheard reports whether the turn was cancelled, or abandoned, with no
-// audible frame played.
-func (s *Session) isTurnUnheard(turn int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return turn != 0 && turn == s.unheardTurn
-}
-
 // turnPlayedLocked reports whether an audible frame of the turn in progress has
 // been sent toward the caller: queued is not played, because the provider
 // delivers audio faster than real time and a flush takes what is still waiting.

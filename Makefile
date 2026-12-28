@@ -185,10 +185,6 @@ fs-push: ## Build and push the multi-arch switch image by hand (VERSION=v0.1.0 r
 # rewrites every header. CI installs exactly this one (sqlc-install).
 SQLC_VERSION := 1.31.1
 
-.PHONY: generate
-generate: ## Regenerate sqlc query code
-	sqlc generate
-
 .PHONY: sqlc-install
 sqlc-install: ## Install the pinned sqlc (needs cgo)
 	go install github.com/sqlc-dev/sqlc/cmd/sqlc@v$(SQLC_VERSION)
@@ -327,10 +323,6 @@ release-notes-test: ## Unit-test scripts/release-notes.sh (shellcheck, then scri
 .PHONY: web-lock-fix
 web-lock-fix: ## Point web/package-lock.json back at registry.npmjs.org after an install behind a mirror (#525)
 	scripts/check-web-lockfile.sh --fix
-
-.PHONY: web-install
-web-install: ## Install frontend dependencies
-	cd $(WEB) && npm install
 
 .PHONY: web-dev
 web-dev: ## Run the Vite dev server (proxies /api to :8080)

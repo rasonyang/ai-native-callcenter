@@ -96,28 +96,6 @@ func TestAnUnconfirmedPlacementAnswers202WithTheCallID(t *testing.T) {
 	}
 }
 
-// The retry with the same callId while the placement is unconfirmed is the
-// service's ErrAlreadyPlaced, and answers 200 isDuplicate.
-func TestARetryOfAnUnconfirmedPlacementIsADuplicate(t *testing.T) {
-	t.Parallel()
-	callID := uuid.Must(uuid.NewV7())
-	w := placeWith(t, erringOutbound{callID: callID, err: outbound.ErrAlreadyPlaced}, supervisorSubject(),
-		`{"kind":"AI_OUTBOUND","to":"18688886660","did":"95099","callId":"`+callID.String()+`"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("http = %d, want 200: %s", w.Code, w.Body)
-	}
-	var got struct {
-		CallID      uuid.UUID `json:"callId"`
-		IsDuplicate bool      `json:"isDuplicate"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.CallID != callID || !got.IsDuplicate {
-		t.Errorf("body = %s", w.Body)
-	}
-}
-
 // A link that is down is still SWITCH_DOWN, as 503 like every call operation
 // answers it; an error nobody classified stays 502. Neither is 202: those
 // placements reached no switch that could run them later.

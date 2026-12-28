@@ -135,16 +135,3 @@ of a module that was not built is a CRIT at every boot and nothing else. Each
 is reachable only from the stock demo dialplan, which nothing here routes to.
 `mod_signalwire` had a second reason: it contacts SignalWire's provisioning API
 at every boot, which a self-contained switch has no business doing.
-
-The check that keeps the two lists in step:
-
-```sh
-grep -n 'load module' freeswitch/conf/autoload_configs/modules.conf.xml \
-  | grep -v '<!--' | sed 's/.*module="\([a-z_0-9]*\)".*/\1/' | sort > /tmp/loaded
-grep -v '^##' freeswitch/modules.conf | sed 's|.*/||' | sort > /tmp/built
-comm -23 /tmp/loaded /tmp/built   # loaded but not built: must be mod_audio_stream only
-comm -13 /tmp/loaded /tmp/built   # built but never loaded: dead weight in the image
-```
-
-`mod_audio_stream` is the one legitimate entry on the left: it is built from
-its own sources after FreeSWITCH, not through `modules.conf`.

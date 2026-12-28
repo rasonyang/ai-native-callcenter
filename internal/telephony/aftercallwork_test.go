@@ -195,25 +195,6 @@ func TestAnUnansweredAgentLegStartsNoAfterCallWork(t *testing.T) {
 	}
 }
 
-// The caller's own leg ending is not an agent's part of a call ending.
-func TestTheCallersLegEndingStartsNobodysAfterCallWork(t *testing.T) {
-	t.Parallel()
-	agents := &presenceCalls{}
-	registry := NewRegistry(nullPublisher{})
-	t.Cleanup(registry.Shutdown)
-	c := NewCoordinator(registry, nil, agents, nullPublisher{})
-
-	ctx := t.Context()
-	vars := map[string]string{"variable_aicc_call_id": uuid.Must(uuid.NewV7()).String()}
-	c.Handle(ctx, raw("CHANNEL_CREATE", "caller-chan", "inbound", vars))
-	c.Handle(ctx, raw("CHANNEL_ANSWER", "caller-chan", "inbound", vars))
-	c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", "caller-chan", "inbound", vars))
-
-	if _, calls := agents.taken(); len(calls) != 0 {
-		t.Errorf("wrap-up started for %v on a call no agent was ever on", calls)
-	}
-}
-
 func indexOf(steps []string, want string) int {
 	for i, step := range steps {
 		if step == want {

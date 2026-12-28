@@ -24,11 +24,9 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 )
 
 type event struct {
-	Time    time.Time
 	Action  string
 	Package string
 	Test    string

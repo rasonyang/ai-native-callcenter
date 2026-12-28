@@ -143,7 +143,6 @@ export function CampaignOutcomes({ campaign }: { campaign: Campaign }) {
   )
 }
 
-/** What a column adds up to. */
 function columnTotal(rows: Array<{ count: number }>): number {
   return rows.reduce((total, row) => total + row.count, 0)
 }

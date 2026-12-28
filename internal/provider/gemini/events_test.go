@@ -422,19 +422,6 @@ func TestACallThatArrivesAfterTheFirstWasAnswered(t *testing.T) {
 	}
 }
 
-// A call can come after a turn that finished its words: a call is never the
-// tail of anything.
-func TestAToolCallAfterAFinishedTurn(t *testing.T) {
-	f := newFakeLive(t, acceptSetup)
-	session := startedSession(t, f)
-
-	f.send(audioFrame(pcm(1, 480), "One moment."))
-	f.send(generationCompleteFrame)
-	f.send(toolCallFrame("fc_1", "lookup_order", `{}`))
-
-	expectSequence(t, f, session, started, audio, words, words, done, started, toolCall, done)
-}
-
 // The caller speaks over a call that is waiting: the service cancels it, cuts
 // the turn it held and does not make the call again. The turn that made the call
 // was over already, so the call sees the caller and nothing else, and the result

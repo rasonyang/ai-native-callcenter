@@ -603,39 +603,6 @@ func (q *Queries) PendingLeadJudgements(ctx context.Context, arg PendingLeadJudg
 	return items, nil
 }
 
-const recentAttemptOutcomes = `-- name: RecentAttemptOutcomes :many
-SELECT outcome FROM campaign_attempts
-WHERE campaign_id = $1 AND state = 'FINISHED'
-ORDER BY finished_at DESC, id DESC
-LIMIT $2
-`
-
-type RecentAttemptOutcomesParams struct {
-	CampaignID uuid.UUID `json:"campaignId"`
-	RowLimit   int32     `json:"rowLimit"`
-}
-
-// A campaign's finished attempts, newest first.
-func (q *Queries) RecentAttemptOutcomes(ctx context.Context, arg RecentAttemptOutcomesParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, recentAttemptOutcomes, arg.CampaignID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []*string{}
-	for rows.Next() {
-		var outcome *string
-		if err := rows.Scan(&outcome); err != nil {
-			return nil, err
-		}
-		items = append(items, outcome)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setAttemptJob = `-- name: SetAttemptJob :execrows
 UPDATE campaign_attempts SET originate_job_id = $2
 WHERE call_id = $1 AND state = 'DIALING'

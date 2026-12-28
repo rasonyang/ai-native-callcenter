@@ -40,11 +40,6 @@
 # default branch at first, and refuses a deployment from a tag). Without either
 # the deploy step fails rather than skipping.
 #
-# The `smoke` job gates the GitHub release: it runs scripts/installer-smoke.sh,
-# the stamped installer against these images (--provider none) on amd64 and
-# arm64, and requires `aicc doctor` to pass. The static checks run on pull
-# requests in installer.yml.
-#
 # Before tagging, name the tag everywhere the deploy-tags job checks: the
 # AICC_FS_IMAGE default in deploy/docker-compose.yml, both image tags in
 # deploy/README.md and deploy/.env.example, and the `git clone --branch <tag>`
@@ -63,9 +58,6 @@
 # `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token with Read & Write,
 # not the account password) as secrets. Without them a tag build fails at the
 # login step rather than pushing nothing quietly.
-#
-# `make fs-push VERSION=<tag>` still builds and pushes the switch image by hand,
-# for a manual build; a release does not use it.
 #
 # Pre-releases: a tag whose name contains a hyphen (`v0.1.0-rc.1`) is marked as a
 # pre-release on GitHub; a plain `v0.1.0` is a full release. Only a full release

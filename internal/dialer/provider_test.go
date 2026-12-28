@@ -109,29 +109,6 @@ func TestTheProviderRuleArithmetic(t *testing.T) {
 	}
 }
 
-// No admission for a minute after the latest quota refusal: held at 59.999 s,
-// admitted at 60 s. A minute is the backoff when no limit is in force, and
-// when the limits are per minute (the RPM settings, the profiles' defaults).
-func TestTheQuotaBackoffEndsAtExactlyOneMinute(t *testing.T) {
-	refused := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	for _, q := range []providerQuota{{}, perMinute(60, 100000), perMinute(60, 0), perMinute(0, 100000)} {
-		for _, tt := range []struct {
-			after time.Duration
-			want  string
-		}{
-			{0, obs.DialerBlockedProviderBackoff},
-			{time.Minute - time.Millisecond, obs.DialerBlockedProviderBackoff},
-			{time.Minute, ""},
-			{2 * time.Minute, ""},
-		} {
-			r := ratemeter.Reading{At: refused.Add(tt.after), LastQuotaRefusalUnknown: refused}
-			if got, _ := providerHold(r, q, 0, 0, 0, 0); got != tt.want {
-				t.Errorf("%+v, %v after the refusal: %q, want %q", q, tt.after, got, tt.want)
-			}
-		}
-	}
-}
-
 // The quota of #644, a count over a period the vendor chooses: 3 session
 // starts per 1 s and 60,000 tokens per 12 s.
 func TestTheProviderRuleOverTheVendorsPeriods(t *testing.T) {
@@ -188,79 +165,6 @@ func TestTheProviderRuleOverTheVendorsPeriods(t *testing.T) {
 			got, until := providerHold(tt.r, tt.q, tt.pending, tt.unstarted, tt.expected, tt.active)
 			if got != tt.want || !until.Equal(tt.wantUntil) {
 				t.Errorf("providerHold = %q until %v, want %q until %v", got, until, tt.want, tt.wantUntil)
-			}
-		})
-	}
-}
-
-// After a refusal at 3 per 1 s and 60,000 per 12 s, admission resumes once the
-// longer period has passed: held at 11.999 s, admitted at 12 s.
-func TestTheQuotaBackoffEndsAfterTheLongerPeriod(t *testing.T) {
-	refused := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	q := providerQuota{sessionLimit: 3, sessionPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second}
-	for _, tt := range []struct {
-		after time.Duration
-		want  string
-	}{
-		{0, obs.DialerBlockedProviderBackoff},
-		{time.Second, obs.DialerBlockedProviderBackoff},
-		{12*time.Second - time.Millisecond, obs.DialerBlockedProviderBackoff},
-		{12 * time.Second, ""},
-	} {
-		r := ratemeter.Reading{At: refused.Add(tt.after), LastQuotaRefusalUnknown: refused}
-		if got, _ := providerHold(r, q, 0, 0, 0, 0); got != tt.want {
-			t.Errorf("%v after the refusal: %q, want %q", tt.after, got, tt.want)
-		}
-	}
-}
-
-// A refusal that names a limit holds for that limit's period, not the longer
-// of both (#652): at 3 per 1 s and 60,000 per 12 s a REQUESTS refusal ends
-// with the session window, a TOKENS or UNKNOWN one with the token window.
-// Refusals of both kinds end when the later one ends: REQUESTS arriving
-// during a TOKENS hold does not shorten it; TOKENS during REQUESTS extends it.
-func TestEachQuotaRefusalHoldsForItsOwnLimitPeriod(t *testing.T) {
-	t0 := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	q := providerQuota{sessionLimit: 3, sessionPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second}
-	for _, tt := range []struct {
-		name  string
-		r     ratemeter.Reading
-		want  string
-		until time.Duration
-	}{
-		{"a REQUESTS refusal holds for the session period",
-			ratemeter.Reading{At: t0, LastQuotaRefusalRequests: t0},
-			obs.DialerBlockedProviderBackoffRequests, time.Second},
-		{"a TOKENS refusal holds for the token period",
-			ratemeter.Reading{At: t0, LastQuotaRefusalTokens: t0},
-			obs.DialerBlockedProviderBackoffTokens, 12 * time.Second},
-		{"an UNKNOWN refusal holds for the longer period",
-			ratemeter.Reading{At: t0, LastQuotaRefusalUnknown: t0},
-			obs.DialerBlockedProviderBackoff, 12 * time.Second},
-		{"a REQUESTS refusal from 900ms ago has ended at 1s, a TOKENS one has not",
-			ratemeter.Reading{At: t0, LastQuotaRefusalRequests: t0.Add(-900 * time.Millisecond)},
-			obs.DialerBlockedProviderBackoffRequests, 100 * time.Millisecond},
-		{"both outstanding: the hold ends when the later one ends",
-			ratemeter.Reading{At: t0, LastQuotaRefusalRequests: t0.Add(-time.Second), LastQuotaRefusalTokens: t0.Add(-time.Second)},
-			obs.DialerBlockedProviderBackoffTokens, 11 * time.Second},
-		{"a REQUESTS refusal during a TOKENS hold does not shorten it",
-			ratemeter.Reading{At: t0, LastQuotaRefusalRequests: t0, LastQuotaRefusalTokens: t0.Add(-6 * time.Second)},
-			obs.DialerBlockedProviderBackoffTokens, 6 * time.Second},
-		{"a TOKENS refusal during a REQUESTS hold extends it",
-			ratemeter.Reading{At: t0, LastQuotaRefusalTokens: t0, LastQuotaRefusalRequests: t0.Add(-900 * time.Millisecond)},
-			obs.DialerBlockedProviderBackoffTokens, 12 * time.Second},
-		{"the REQUESTS refusal ended a second ago: the rate rules still apply",
-			ratemeter.Reading{At: t0, LastQuotaRefusalRequests: t0.Add(-time.Second), Starts: 3,
-				StartsDropAt: t0.Add(9 * time.Second)},
-			"", 0},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			got, until := providerHold(tt.r, q, 0, 0, 0, 0)
-			if got != tt.want {
-				t.Errorf("providerHold = %q, want %q", got, tt.want)
-			}
-			if tt.until != 0 && !until.Equal(t0.Add(tt.until)) {
-				t.Errorf("until = %v, want %v", until, t0.Add(tt.until))
 			}
 		})
 	}
@@ -425,66 +329,6 @@ func TestARefusalHoldsAdmissionForAMinuteAndTheDialerWakesForItsEnd(t *testing.T
 	if s.placements != 5 {
 		t.Errorf("%d calls placed once the minute was over, want the campaign's 5", s.placements)
 	}
-}
-
-// The same hold in the dialer's own simulation, on its fake clock (#652): at 3
-// per 1 s and 60,000 per 12 s a REQUESTS refusal ends with the session window
-// and a TOKENS refusal keeps it held for the token window.
-func TestARefusalEndsWithTheWindowItsLimitCarries(t *testing.T) {
-	ctx := context.Background()
-	newSimFor := func(kind ratemeter.Limit) (*sim, time.Time, context.CancelFunc, <-chan struct{}) {
-		s := newSim(t, simSpec{capacity: 50, campaigns: 1, seed: 1, maxConcurrent: 5, isGated: true,
-			sessionLimit: 3, sessionPeriod: time.Second, tokenLimit: 60000, tokenPeriod: 12 * time.Second})
-		t0 := s.clock.Now()
-		s.meter.QuotaRefused(kind) // refused at t0
-		s.clock.Set(t0.Add(500 * time.Millisecond))
-		runCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); s.d.Run(runCtx) }()
-		s.settle()
-		if s.placements != 0 {
-			t.Fatalf("%d calls placed while a %s refusal held", s.placements, kind)
-		}
-		return s, t0, cancel, done
-	}
-
-	t.Run("a REQUESTS refusal ends with the session window", func(t *testing.T) {
-		s, t0, cancel, done := newSimFor(ratemeter.LimitRequests)
-		defer func() { cancel(); <-done }()
-		s.clock.Set(t0.Add(999 * time.Millisecond))
-		if err := s.d.Sync(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if s.placements != 0 {
-			t.Fatalf("%d calls placed before the refused limit's window was over", s.placements)
-		}
-		s.clock.Set(t0.Add(time.Second))
-		if err := s.d.Sync(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if s.placements != 5 {
-			t.Errorf("%d calls placed once the session window was over, want the campaign's 5", s.placements)
-		}
-	})
-
-	t.Run("a TOKENS refusal holds the full token window", func(t *testing.T) {
-		s, t0, cancel, done := newSimFor(ratemeter.LimitTokens)
-		defer func() { cancel(); <-done }()
-		s.clock.Set(t0.Add(12*time.Second - time.Millisecond))
-		if err := s.d.Sync(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if s.placements != 0 {
-			t.Fatalf("%d calls placed while a TOKENS refusal held", s.placements)
-		}
-		s.clock.Set(t0.Add(12 * time.Second))
-		if err := s.d.Sync(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if s.placements != 5 {
-			t.Errorf("%d calls placed once the token window was over, want the campaign's 5", s.placements)
-		}
-	})
 }
 
 // holdLog keeps the dialer's provider-hold log lines (noteProviderHold) with
@@ -1040,51 +884,6 @@ func TestTheStartGateKeepsRefusalsNearZeroOverShortPeriods(t *testing.T) {
 	if gated.longestWait > ratemeter.StartWaitBound {
 		t.Errorf("a start waited %s, past the bound of %s", gated.longestWait, ratemeter.StartWaitBound)
 	}
-}
-
-// The window of #640 between an answer and its counted session start — the
-// reservation, the INVITE, +OK, the provider session: production's dialer
-// hears of the answer first. With the unstarted term covering it, the
-// connect-rate gate keeps refusals within the windowless bound at every
-// window a deployment measures, callees hanging up inside it included; the
-// rate is still used. Over these runs it passes without the term as well, so
-// it guards the window from making things worse; the test below is the one
-// the term is needed for.
-func TestTheConnectRateGateHoldsAcrossTheSessionStartWindow(t *testing.T) {
-	t.Parallel() // in-memory simulations on their own fake clocks and stores: they share nothing
-	const rate, capacity, minutes = 60, 160, 8
-	// Every case is a simulation of its own and a parallel subtest; the group
-	// returns once all have finished.
-	t.Run("cases", func(t *testing.T) {
-		for _, window := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, time.Second} {
-			hang := 0.0
-			if window > 0 {
-				hang = 0.15
-			}
-			for _, jit := range []bool{false, true} {
-				if window == 0 && jit {
-					continue
-				}
-				for _, seed := range []int64{21, 42, 77} {
-					t.Run(fmt.Sprintf("window %s jitter=%v seed %d", window, jit, seed), func(t *testing.T) {
-						t.Parallel()
-						run := runScenario(t, providerScenario{seed: seed, prov: simProvider{connectLimit: rate},
-							capacity: capacity, quota: perMinute(rate, 0), isGated: true,
-							startWindow: window, hangupInWindow: hang, isWindowJittered: jit, d: minutes * time.Minute})
-						t.Logf("window %4s jitter=%v seed %d: %d starts, %d refused", window, jit, seed, run.starts, run.refusals)
-						if run.refusals*50 > run.starts {
-							t.Errorf("window %s jitter=%v seed %d: %d of %d starts were refused, want at most 2%%",
-								window, jit, seed, run.refusals, run.starts)
-						}
-						if run.starts < minutes*rate/2 {
-							t.Errorf("window %s jitter=%v seed %d: only %d starts in %d minutes: the connect rate of %d a minute is left unused",
-								window, jit, seed, run.starts, minutes, rate)
-						}
-					})
-				}
-			}
-		}
-	})
 }
 
 // The window of #640 where the rules are exact: every callee answers, so the

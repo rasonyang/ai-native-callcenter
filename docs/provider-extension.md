@@ -31,14 +31,7 @@ opening line: the tools then follow the opening in one `contextUpdate`, see
 [gemini-findings](design/gemini-findings.md)) and a mid-call change of instructions or
 tools is one `contextUpdate` frame; the model stops generating before
 its turn is complete, so the client closes a turn on its own boundary; tools are
-blocking; a line is a text turn. Caller audio goes up as 16-bit linear at 8 kHz
-(G.711 mime types are refused by the service) and the answer comes down as 16-bit
-linear at 24 kHz, both through `media.Converter`. It has no `ControlsInterruption`,
-`QuietToolAnswerer` or `CallerTurnController`: the service detects speech and
-interrupts by itself. It does not reconnect or resume a session: a connection
-that drops or ends releases the call (owner decision), and `RequiresTerminalAnnounce`
-is false because a text turn makes the model speak. The upgrade answer carries no
-request id (measured: no `X-Goog-Request-Id`), so a failed start logs an empty one.
+blocking; a line is a text turn.
 
 Another client changes nothing above it. It lives in its own sub-package, it
 implements the same provider-neutral `VoiceSession`, and every event it produces
@@ -54,16 +47,6 @@ budget for the provider to confirm the session, as every client does: that is
 what `AICC_PROVIDER_DIAL_TIMEOUT` sets (#240). A budget of `0` is not refused;
 `wsconn.Dial` silently falls back to its default, so a client that leaves it
 out ignores the setting without a sign.
-
-Two of those shared pieces are worth their own sentence, because they are the
-shape sharing is allowed to take. `pacer` carries frames and names no protocol:
-a client hands it a function that turns a frame into bytes and a function that
-writes them, and keeps every decision about what the frames *say* — doubao takes
-a frame per tick because its engine reads the uplink as a clock. `SayExactly` is
-a demand about a conversation rather than about a wire: say these words, add
-nothing, in the language this session is being held in. Both are shared because
-every client that uses them means the same thing by them, which is the only
-test.
 
 `Watchdog` comes with one duty. Its `OnStall` runs on the watchdog's own
 goroutine and emits, so the read loop that owns the client's event channel calls
@@ -83,10 +66,10 @@ Every field of `provider.Profile` exists because a vendor forced it to
 | `Style` | `GA` nests audio settings under `session.audio.input/output`; `BETA` is the older flat shape. Both are in the wild. |
 | `Voice` | The profile's default voice, used only when the flow does not name one |
 | `AcceptsTemperature` | Whether the provider client sends `SessionConfig.Temperature` (the flow's `global.temperature`). Nil leaves the provider's default on every profile. True on qwen (`session.temperature`, documented range [0, 2), default per model and undocumented for ours) and gemini (`setup.generationConfig.temperature`). False on openai (the GA `session` object has no such field), grok (accepted and echoed for any number, but no effect on output was seen at 3 samples per value, grok-findings 5.3), gateway (none documented) and doubao (no sampling parameter in its session body). A profile without support ignores the field and logs that once per process, not once per call. Only the opening session configuration carries it: never a mid-call instruction update, and not the Realtime client's retry after a rejected `session.update`, which drops the optional fields. |
-| `AcceptsTranscriptionLanguage` | Whether, with no `TranscribeModel`, the opening session configuration still tells the provider's own input transcriber the call's language, alone (Beta: `input_audio_transcription.language`; GA: `audio.input.transcription.language`), so a one-syllable reply is not written in another language. True on qwen only, measured: its default transcriber varies per session and `session.created` arrives after the opening update, so no model can be named, and the language alone is accepted, merges into the default and survives an instructions-only update (qwen-findings W-Q19, #602). False on openai (it names a model and sends the language with it), grok (the engine transcribes unasked and was exact on 9 of 9 clips, no language probed), gateway (not probed), doubao and gemini (clients of their own). Only the opening session configuration carries it: the reduced retry drops it and a mid-call update never has it. |
+| `AcceptsTranscriptionLanguage` | Whether, with no `TranscribeModel`, the opening session configuration still tells the provider's own input transcriber the call's language, alone (Beta: `input_audio_transcription.language`; GA: `audio.input.transcription.language`), so a one-syllable reply is not written in another language. True on qwen only, measured (qwen-findings W-Q19, #602). False on openai (it names a model and sends the language with it), grok (the engine transcribes unasked and was exact on 9 of 9 clips, no language probed), gateway (not probed), doubao and gemini (clients of their own). Only the opening session configuration carries it: the reduced retry drops it and a mid-call update never has it. |
 | `AcceptsResponseToolChoice` | Whether a line's `response.create` carries `tool_choice: "none"` in its `response` object, so the turn that says a line (`SpeakText`: an announce, the wait line) does not call a tool. No other request carries it. True on openai (documented, not measured). False on qwen (accepted and ignored, as is `response.tools: []`: a line asked for over an unanswered call repeated the call; qwen-findings W-Q8), grok (undocumented, not measured) and gateway (refused as "Unsupported parameter", which would cost the line). Whatever the profile, the client never hands out a call made in a line's turn and deletes its item when the turn ends; a turn that called a tool and said nothing is asked for once more (see "A line's turn that calls a tool" below). |
-| `NeedsToolFreeLineDirection` | Whether a mid-call line's direction (`SpeakText`) also bans any tool call in its turn and says the tool the line mentions is already running, in place of the plain `SayExactly`. True on qwen only: with `SayExactly` the wait line over a running tool was silent 3 of 3 (the flow's action-claim rule makes "我查一下" need a lookup call), with this direction it was said 6 of 6 with no call (qwen-findings W-Q8). The opening line and a tool result's hint keep `SayExactly`. |
-| `DropsToolResultAfterLine` | Whether a line spoken while a tool call is still owed (`SpeakText` between the call and its result) ends the turn the call belongs to, so the result sent afterwards is dropped with no error and never answered. When it is true the orchestrator says no wait line over a slow HTTP tool (#286). True on doubao: with no line before it a result was answered 1 of 1; after a line 0 of 3 (SayHello, ChatTTSText, SayHello plus a forced audio commit) and in 3 of 3 live calls (doubao-findings W-D10). Also true on gemini, by a different mechanism: a line is a text turn, and a text turn over a pending blocking call makes the service withdraw the call (`toolCallCancellation`), after which its result gets no reaction (2 of 2, one by text and one by speech, 2026-12-03). The Realtime profiles owe the result's turn past the line and answer it. The orchestrator reads it, not a client. |
+| `NeedsToolFreeLineDirection` | Whether a mid-call line's direction (`SpeakText`) also bans any tool call in its turn and says the tool the line mentions is already running, in place of the plain `SayExactly`. True on qwen only (qwen-findings W-Q8). The opening line and a tool result's hint keep `SayExactly`. |
+| `DropsToolResultAfterLine` | Whether a line spoken while a tool call is still owed (`SpeakText` between the call and its result) ends the turn the call belongs to, so the result sent afterwards is dropped with no error and never answered. When it is true the orchestrator says no wait line over a slow HTTP tool (#286). True on doubao (doubao-findings W-D10). Also true on gemini, by a different mechanism: a line is a text turn, and a text turn over a pending blocking call makes the service withdraw the call (`toolCallCancellation`), after which its result gets no reaction (2 of 2, one by text and one by speech, 2026-12-03). The Realtime profiles owe the result's turn past the line and answer it. The orchestrator reads it, not a client. |
 | `PinsModel` | Whether the client fixes the model itself (doubao: a protocol version constant in its client; gemini: the model constant), so `AICC_PROVIDER_MODEL` does not reach the engine. `ApplyOverride` ignores the setting for such a profile: `Model` keeps the value in use, which the startup log and `aicc doctor` show, and the documented quota stays. True on doubao and gemini only; elsewhere an overriding model replaces `Model` and clears the profile's limits, whose figures belong to the default model. |
 | `TranscriptLeadsAudio` | Whether the transcript of the model's own speech reaches the client ahead of the audio it transcribes, so a turn's words are known before the caller would hear them. Where it is true the session holds a turn's audio while its words could still be only tool talk (a tool's name, "工具调用", "tool call", "调用") or could still begin with the phase preamble ("当前环节：", "Current phase:", #739), and drops a turn that is nothing but tool talk or that begins with the preamble, unplayed; an ordinary turn is not held, because its words have already diverged when its first audio arrives (#623, design 02 §5 "Tool talk"). Where it is false the session only counts such a turn (`aicc_bot_tool_talk_total`, `aicc_bot_phase_preamble_total`, `MISSED`): holding audio for words that come after it would delay every turn. The same flag decides the direction leak guard (#797): a turn whose words contain the wording of a say-exactly direction (`provider.DirectionMarkers`) is cut at it, its later audio dropped, only where it is true; elsewhere it is counted (`aicc_bot_direction_leak_total{outcome,provider}`, `MISSED`). True on qwen only, measured: the transcript came first in all 43 responses of the 2026-11-19 probes. Unmeasured on openai, grok, gateway and doubao. `aicall` reads it, not a client. |
 | `SessionLimit` / `SessionPeriod`, `TokenLimit` / `TokenPeriod` | The account's quota, each a count over a period: session starts (connection establishments) and tokens, input and output together. Set only where a vendor document states it for the profile's own default model; a limit of 0 is unknown, a zero period is 60 s. Campaign admission and a campaign call's session start pace themselves by them; `AICC_PROVIDER_SESSION_LIMIT` / `_PERIOD` and `AICC_PROVIDER_TOKEN_LIMIT` / `_PERIOD` (or the per-minute `AICC_PROVIDER_SESSION_RPM` / `AICC_PROVIDER_TOKEN_RPM`) override them. See [Quota](#quota). |
@@ -102,20 +85,7 @@ Every field of `provider.Profile` exists because a vendor forced it to
 **Which qwen model the qwen rows describe.** Every qwen trait above was first
 measured on `qwen-audio-3.1-realtime-plus`. The profile's model has been
 `qwen-audio-3.1-realtime-flash` since 2026-11-03 (#463), after the traits were
-re-measured on it (qwen-findings, "Model: qwen-audio-3.1-realtime-flash"): the
-live tests that cover them held, with these counts: a mid-call update with a
-tool declared called the tool in 17 of 18 sessions (plus 15 of 15), and the
-tool-free wait-line direction still saw the model call a tool in the line's turn
-in 2 of 18 sessions (plus 0 of 18; the client keeps such a call back and the
-line is said). Traits no live test covers (turn detection fixed once audio
-flows, a second voice, out-of-band responses) are not re-measured. Flash fails
-the first response of a session that declares a tool whose `parameters` has no
-`required` key, so `buildTools` gives every tool of every Realtime profile a
-top-level `required` (an empty list when the flow names none). In owner-placed
-calls, flash also failed to read a tool result on the second and later lookups
-of one call, repeating its earlier "let me check" filler instead (#466; plus read
-every result); the platform now tells the model to say nothing in a turn that
-calls an HTTP tool (qwen-findings W-Q12). Plus stays selectable with
+re-measured on it (qwen-findings, "Model: qwen-audio-3.1-realtime-flash"). Plus stays selectable with
 `AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-plus`.
 
 The last five are the interesting ones. They are not configuration in any
@@ -129,15 +99,7 @@ that client reads. `DoubaoProfile` leaves `Style`, `TranscribeModel`,
 `NeedsCueForFirstTurn`, `NeedsDirectedLineInConversation`,
 `AcceptsResponseToolChoice`, `NeedsToolFreeLineDirection` at zero, and
 says so in its doc comment: a trait nothing reads is worse than an absent one,
-because the next person takes it for a statement about the vendor. `Model` is
-informational for the same reason — the version is a constant inside the
-client, and `AICC_PROVIDER_MODEL` cannot move it. `RequiresTerminalAnnounce` is
-true on doubao, whose engine takes no text cue at all and whose `SpeakText`
-commits text the engine synthesises. So is `DropsToolResultAfterLine`, which the
-orchestrator reads: that engine drops a tool result sent after a line.
-`GeminiProfile` is filled in the same way and also sets `DropsToolResultAfterLine`
-(a text turn over a pending tool call withdraws the call), `PinsModel`, the two
-linear formats and `AcceptsG711: false`; its `RequiresTerminalAnnounce` is false.
+because the next person takes it for a statement about the vendor.
 
 **Mid-call instructions (`UpdateInstructions`, an instructions-only
 `session.update`).** Qwen: MEASURED 2026-10-15 to be obeyed from the next reply,
@@ -157,57 +119,22 @@ all, no error frame and no close. Appended paragraph making every answer begin
 | Tool control (no update) | `lookup_order` called 3 of 3 |
 | Tools declared at start, update adds the marker rule | tool called 3 of 3; reply after the result carries the marker 3 of 3 |
 
-Before the update: `我们的人工客服服务时间是工作日早上九点到晚上六点。…` After it:
-`好的，王先生，您可以通过 NovaNet 官网或 App 提交办理申请，也可以拨打客服热线由专员为您开通。…`
-Tools: `好的，王先生，我先去系统里查一下这个订单的状态。` then
-`lookup_order {"orderId":"12345"}`, then `好的，王先生，您的订单已发货，预计明天送达。`
 So an instructions-only update is a sufficient phase change on openai, mid-reply
 included, and tools survive it. NOT MEASURED, as on qwen: conflicting or repeated
 updates, a slot value recalled verbatim, an update late in a long call. Run
 with `-count=1`. Every engine this repository ships (openai, grok, qwen, gateway, doubao, gemini) applies a
 mid-call instruction change at once; the provider layer assumes it.
 
-**A call finished after this client decided to cancel the response (#357).**
-The turn a slot tool's result owed (B) is cancelled when a phase's line is
-asked for over it (`SpeakText`, or `onResponseCreated` when the provider's own
-turn detection created it), and a barge-in or keypress cancel (`Interrupt`)
-stops the open turn the same way. The cancel needs a round trip, and until it
-lands the response is an ordinary one: B can call `hangup`, which the new
-phase's instruction invites on the caller's next reply, and the call would end
-before the line was said. So a function call a response finishes after this
-client decided to cancel it (`isCancelSentForResponse`, set under the lock that
-decides the cancel, cleared by the next `response.created`) is not handed out,
-as a line's own turn's is not (`onCancelledCall`). Its item is deleted when the
-response ends, completed or not, because the cancel can lose the race and a
-held call is still an unanswered item the next turn would read (W-Q5). A call
-finished before the decision was handed out and stays. The watchdog's cancel
-of a stalled response is not covered: that response may still finish its call
-and is answered as usual (`removeUnfinishedCalls`). Nothing is lost, because
-the turn is being replaced and the call that matters is made again after the
-caller replies. No profile branch.
-
 **A line's turn that calls a tool (#351).** A line asked for mid-call
 (`SpeakText`: a phase's `announce`, the wait line) can come back as a turn that
 calls a tool instead of saying it. The client never hands that call out and
 deletes its item when the turn ends (W-Q8). If the turn ran to its end and
 none of its audio reached the consumer, the client asks for the line once
-more, on every Realtime profile, with no branch on the name. The second
-direction names the tools the turn called as not to be called now and says the
-caller has not heard the line yet (`sayExactlyAfterCall`; on qwen it also says
-any tool the line mentions is already running, as `NeedsToolFreeLineDirection`
-does). It travels as the request's override and, on every profile, as a caller
-message ahead of it, and that message is deleted once the turn ends: it is
-there for that turn only. The client learns the message's id from the
-provider's `conversation.item.created` (`.added` in the GA dialect); a message
-never named stays. On qwen the override alone lost again 9 of 9, and the
-message left in made the next turn answer the caller with the wrong tool 9 of
-9. Once only: if the second turn calls a tool too, the line is given up with a
+more, on every Realtime profile, with no branch on the name. Once only: if the second turn calls a tool too, the line is given up with a
 WARN, and the caller hears silence until they speak or the dead-air watch
 prompts them. A turn the caller heard, a turn cut short (by the caller, a
 keypress or a newer line) and a caller who has started speaking are never asked
-again. A turn owed to a tool result or a cue stays owed past the second ask. The
-second turn's `RESPONSE_STARTED` carries `IsLineAskedAgain`, so a wait line
-asked again stays an aside in `aicall`. Doubao has no such turn: its
+again. Doubao has no such turn: its
 `SpeakText` commits text the engine synthesises. Measured on qwen in
 qwen-findings W-Q10.
 
@@ -231,14 +158,6 @@ again (W-Q10). A second miss logs WARN `the phase line was not said`. Counter
 `aicc_bot_phase_line_total{outcome,provider}`: `SAID`, `SAID_AGAIN`,
 `ASKED_AGAIN`, `NOT_SAID`, `CUT`, `SKIPPED`.
 
-Where `NeedsDirectedLineInConversation` meets a client that can answer without
-a turn (qwen), the answers of a tool batch whose last move owes the line are
-held to the response's `TURN_DONE` and sent with `SendToolResultQuietly`, in
-call order, and then the line is asked for (`closeToolBatch`, W-Q24): no turn
-of the model's own comes between the move and the line. A batch does not go
-that way when one of its answers asked for a turn before the move, an ending is
-armed, a later move takes the line back, or the session is sealed or closed by
-the response's end: then the answers ask for a turn, which the line pre-empts.
 Not done: rendering the line as audio (#382).
 
 ## Quota
@@ -316,18 +235,7 @@ every usage it decodes, and `RefusedMidCall` a quota error after the start.
 
 `AICC_PROVIDER=grok`, key `XAI_API_KEY`, `wss://api.x.ai/v1/realtime`, model
 `grok-voice-3.0`: a profile on the Realtime client (issue #226). Evidence:
-[grok-findings](design/grok-findings.md). How it differs from the openai row:
-
-| Trait | Value | Why |
-|---|---|---|
-| `Style`, `AcceptsG711` | GA, true | `audio/pcmu` / `audio/pcma` at 8 kHz pass through both ways |
-| `Voice` | `eve` | one of `eve`, `ara`, `rex`, `sal`, `leo`; `global.voice` wins |
-| `NeedsCueForFirstTurn` | false | `response.create` on an empty conversation greets from the instructions |
-| `TranscribeModel` | empty | the engine transcribes the caller unasked, 9 of 9 clips exact; `grok-transcribe` gave the same text plus partials during speech (5.4) |
-| `CancelsResponseItself` | true | the server ends its response itself just before `speech_started`, 3 of 3 (5.1); a late cancel is refused with `invalid_request_error` |
-| `IgnoresOverrideOnceTalking` | true | a per-response override alone is dropped once the conversation has a turn, 0 of 5; item-then-override 3 of 3 (5.2) |
-| `RequiresTerminalAnnounce` | false | text cues work; tool-result hint verbatim 3 of 3 (5.2) |
-| `AcceptsTemperature` | false | accepted and echoed, no effect seen at N=3 (5.3) |
+[grok-findings](design/grok-findings.md).
 
 Its dialect is absorbed by the shared client, with no branch on the profile's
 name: the `ping` event is ignored; `...input_audio_transcription.updated` is
@@ -427,22 +335,12 @@ client sends toward the leg instead (`docs/design/02-ai-voice.md` section 4). No
 
 ## What never happens
 
-**A second client for a protocol that already has one.** A vendor's dialect of
-Realtime is a profile. If the difference between an engine and one that already
-works here is an endpoint, a model, a field name or a behavioural trait, it is
-values, and writing a client for it is writing the same client twice.
-
 **A widened `VoiceSession`.** It is the seam between the call actor and whatever
 client answers, plus its test fake, and it is stated in AICC's own vocabulary —
 sessions, turns, speech, tool calls. A protocol concept has never appeared in it
 and never will. A second client is added *underneath* it, saying the same
 things; the day one of them needs the seam to grow a method named after
 something on its wire is the day that client is doing the seam's job.
-
-**Shared protocol code.** Two clients may share a socket, a keepalive, a
-watchdog and a pure function, and only because ownership and runtime semantics
-are identical in both — the same test `internal/transcribe` applies. They share
-no event, no decoder and no dispatch. That is where they are supposed to differ.
 
 **A cascade.** ASR + LLM + TTS composed in-process is out of scope permanently
 (phase1-decisions A6) — no types, no interfaces, no adapters, no stubs, no
@@ -489,40 +387,6 @@ all, because there is no goodbye cue to send. Doubao flows should set
 documented, not enforced at publish. An entry phase with no
 `announce` is legal and means the bot answers and waits for the caller to speak.
 
-On the Realtime engines and gemini the closing line is best effort, and the platform
-checks it (issue [#262](https://github.com/rasonyang/ai-native-callcenter/issues/262)).
-When a hangup moves the call into a terminal phase with an `announce`, the words
-of the turn that follows are held against the line. A turn that does not say it,
-typically one response that ended the call with `record_lead` and `hangup` and
-was answered with the model's own confirmation, is answered by asking for the
-line once more through the closing `SpeakText`, after the caller has heard that
-turn whole; a double goodbye is possible and accepted. A second miss is logged
-at WARN and the call ends on that turn. Doubao says its line itself and is not
-checked.
-
-The line is the only goodbye (issue [#441](https://github.com/rasonyang/ai-native-callcenter/issues/441)).
-When a tool call moves the call into a terminal phase with an `announce`, the
-response that carried the call is muted locally once the call has run, before
-its result is answered, on the engines that put the line in the tool result and
-on doubao alike: its queued, unplayed audio is flushed, its later audio is dropped, and
-the next turn, the line's, plays normally. No `response.cancel` is sent and the
-history is not trimmed; the response finishes and its call is answered as
-ever. What the muted turn had already played is heard as a fragment. A terminal
-phase without an `announce` says nothing at all (issue
-[#739](https://github.com/rasonyang/ai-native-callcenter/issues/739)): the
-response that moved the call there is not muted and plays whole, no turn is
-asked for after it, and the armed ending runs once what is queued has played.
-The move's result goes into the conversation without a turn
-(`QuietToolAnswerer`, below); a client without that interface is answered with
-`SendToolResult`, and the turn its result brings is generated and never played.
-Every turn that starts after the move is muted, whoever asked for it (a
-provider answering the caller by itself included, or a turn an earlier answer
-of the same response already left owed in the client), and no cue, line or
-caller turn is asked for: such a turn may still be generated, it is never
-heard. A turn already begun when the move is decided is muted too, and only
-if it has queued audio is the leg's queue flushed, taking what was queued
-ahead of it. A client needs nothing new for it.
-
 A hangup in a response that was answering the caller is refused before it
 runs, and nothing is muted (issue [#484](https://github.com/rasonyang/ai-native-callcenter/issues/484),
 `internal/aicall/answer_guard.go`). The evidence is the model's own transcript
@@ -541,10 +405,7 @@ refusal is held and decided at the response's end only on a client that
 implements `QuietToolAnswerer` (below), and there it asks for no turn whenever
 its response spoke and nothing else in that response needs one (issue
 [#555](https://github.com/rasonyang/ai-native-callcenter/issues/555)); elsewhere
-it goes out at once, asking for a turn. A silence after a quietly refused answer that ended in a statement
-gets a dead-air cue of its own (ask only whether anything else is needed, do
-not repeat the answer), sent through `SendUserText` like any cue: a client
-needs nothing for it.
+it goes out at once, asking for a turn.
 
 A tool call that would record a customer's interest is judged on the caller's words before it runs (issue
 [#612](https://github.com/rasonyang/ai-native-callcenter/issues/612), `internal/aicall/lead_guard.go`). No
@@ -604,13 +465,6 @@ every result asks for its turn as always.
   `answerInSilence`, #739; with `NeedsDirectedLineInConversation`, also the
   answers of a batch that owes a phase's line, ahead of that line, #797); the
   client only has to keep it from touching its turn bookkeeping.
-- **The answer guard's refusal of a hangup** (#484, above) rides the same path:
-  held to the response's end, it is sent quietly whatever the response's words
-  ended in (#555), and the ordinary way only when the batch cannot go quiet (the
-  response queued no audio, or a later call of it asked for a turn, owes a line
-  or armed an ending). A line owed where the answers go ahead of it without a
-  turn (#797, above) does not stop it: the refusal goes quietly before the
-  line. Its text differs between the two, and is chosen when it is sent.
 
 ## Attaching something that is not a vendor
 

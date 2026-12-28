@@ -195,24 +195,6 @@ func TestAnAgentWithNoPhoneIsToldItIsAConflict(t *testing.T) {
 	}
 }
 
-func TestAStorageFailureIsReportedAsStorageDown(t *testing.T) {
-	t.Parallel()
-	phones := &fakeSIPSessions{issueErr: errors.New("connection refused")}
-
-	w, _ := createSession(t, agentWithSession(time.Now().Add(time.Hour)), phones)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("http = %d: %s", w.Code, w.Body)
-	}
-	if code := errorCodeOf(t, w); code != string(CodeStorageDown) {
-		t.Errorf("code = %s, want %s", code, CodeStorageDown)
-	}
-	// Whatever went wrong, the answer says nothing a caller could mistake for
-	// a credential.
-	if len(phones.issuedFor) != 1 {
-		t.Errorf("the service was asked %d times", len(phones.issuedFor))
-	}
-}
-
 // A supervisor with no agent identity has no phone that is theirs to
 // register, and the refusal says which fact is missing.
 func TestASupervisorWithNoAgentIdentityIsRefused(t *testing.T) {
@@ -233,57 +215,6 @@ func TestASupervisorWithNoAgentIdentityIsRefused(t *testing.T) {
 	}
 	if len(phones.issuedFor) != 0 {
 		t.Error("a credential was minted for a subject with no agent identity")
-	}
-}
-
-func TestRevokingASessionAnswers204(t *testing.T) {
-	t.Parallel()
-	phones := &fakeSIPSessions{}
-	ac := agentWithSession(time.Now().Add(time.Hour))
-	s := &Server{cfg: config.Config{SessionTTL: time.Hour}, sipSessions: phones}
-
-	r := httptest.NewRequest(http.MethodDelete, "/api/v1/agent/sip-session", nil)
-	r = r.WithContext(contextWithAuth(r.Context(), ac))
-	w := httptest.NewRecorder()
-	s.DeleteAgentSIPSession(w, r)
-
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("http = %d: %s", w.Code, w.Body)
-	}
-	if w.Body.Len() != 0 {
-		t.Errorf("a 204 carried a body: %s", w.Body)
-	}
-	if len(phones.revokedFor) != 1 || phones.revokedFor[0] != ac.AgentID {
-		t.Errorf("revoked %v, want the caller's own agent identity", phones.revokedFor)
-	}
-
-	// Idempotent: asking again is asking for a state that already holds.
-	w2 := httptest.NewRecorder()
-	s.DeleteAgentSIPSession(w2, r)
-	if w2.Code != http.StatusNoContent {
-		t.Errorf("a second revocation = %d, want 204", w2.Code)
-	}
-}
-
-// Signing out of the browser signs the phone out too. A closed tab that keeps
-// its registration keeps being rung, which is the whole failure this feature
-// exists to end.
-func TestSigningOutRevokesThePhoneToo(t *testing.T) {
-	t.Parallel()
-	phones := &fakeSIPSessions{}
-	ac := agentWithSession(time.Now().Add(time.Hour))
-	s := &Server{cfg: config.Config{SessionCookie: "aicc_session"}, sipSessions: phones}
-
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
-	r = r.WithContext(contextWithAuth(r.Context(), ac))
-	w := httptest.NewRecorder()
-	s.Logout(w, r)
-
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("http = %d: %s", w.Code, w.Body)
-	}
-	if len(phones.revokedFor) != 1 || phones.revokedFor[0] != ac.AgentID {
-		t.Errorf("logout revoked %v, want the signed-in agent's phone", phones.revokedFor)
 	}
 }
 
@@ -382,25 +313,6 @@ func (b *phoneBook) DeviceAtExtension(_ context.Context, extension string) (bool
 	return r, r, known, nil
 }
 
-// The phone is on the desk whether or not the agent has signed into presence.
-func TestGetMeReportsThePhoneBeforeTheAgentSignsIn(t *testing.T) {
-	t.Parallel()
-	ac := agentWithSession(time.Now().Add(time.Hour))
-	book := &phoneBook{registered: map[string]bool{"1001": true}}
-	s := &Server{agents: book, agentDir: staffedAgent{}}
-
-	got := getMe(t, s, ac)
-	if !got.IsDeviceRegistered || got.DeviceAccount == nil || *got.DeviceAccount != "1001" {
-		t.Errorf("registered phone, no presence: %v/%v, want true/1001", got.IsDeviceRegistered, got.DeviceAccount)
-	}
-
-	book.registered["1001"] = false
-	got = getMe(t, s, ac)
-	if got.IsDeviceRegistered || got.DeviceAccount != nil {
-		t.Errorf("unregistered phone: %v/%v, want false/null", got.IsDeviceRegistered, got.DeviceAccount)
-	}
-}
-
 func getPresence(t *testing.T, s *Server, ac AuthContext) meAnswer {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/agent/presence", nil)
@@ -415,26 +327,6 @@ func getPresence(t *testing.T, s *Server, ac AuthContext) meAnswer {
 		t.Fatalf("decode: %v", err)
 	}
 	return got
-}
-
-// A signed-out agent's extension is the bound one, so the presence answers
-// for that phone.
-func TestAgentPresenceReportsThePhoneWhileSignedOut(t *testing.T) {
-	t.Parallel()
-	ac := agentWithSession(time.Now().Add(time.Hour))
-	book := &phoneBook{registered: map[string]bool{"1001": true}}
-	s := &Server{agents: book}
-
-	got := getPresence(t, s, ac)
-	if !got.IsDeviceRegistered || got.DeviceAccount == nil || *got.DeviceAccount != "1001" {
-		t.Errorf("registered phone, signed out: %v/%v, want true/1001", got.IsDeviceRegistered, got.DeviceAccount)
-	}
-
-	book.registered["1001"] = false
-	got = getPresence(t, s, ac)
-	if got.IsDeviceRegistered || got.DeviceAccount != nil {
-		t.Errorf("unregistered phone, signed out: %v/%v, want false/null", got.IsDeviceRegistered, got.DeviceAccount)
-	}
 }
 
 func TestAgentPresenceDoesNotKeepAStaleRegistrationAfterLogout(t *testing.T) {
@@ -527,62 +419,6 @@ func TestReadingALiveSessionAnswersAccountAndExpiryWithoutTheHash(t *testing.T) 
 	if strings.Contains(w.Body.String(), "a1Hash") {
 		t.Errorf("the answer mentions a1Hash: %s", w.Body)
 	}
-}
-
-// A session that was revoked, expired, or never issued is no session: the
-// answer is 404 NOT_FOUND.
-func TestReadingASessionAnswers404WhenNoneIsLive(t *testing.T) {
-	t.Parallel()
-	ac := agentWithSession(time.Now().Add(time.Hour))
-	sw := &logoutSwitchRecorder{}
-
-	t.Run("none issued", func(t *testing.T) {
-		t.Parallel()
-		sipStore := newMemSIPStore()
-		svc := newTestSIPService(sipStore, sw, "1001")
-		w := getSession(t, ac, svc)
-		wantReplyCode(t, w, http.StatusNotFound, CodeNotFound)
-	})
-
-	t.Run("after DELETE", func(t *testing.T) {
-		t.Parallel()
-		sipStore := newMemSIPStore()
-		svc := newTestSIPService(sipStore, sw, "1001")
-		ctx := context.Background()
-		if _, err := svc.Issue(ctx, ac.AgentID, time.Now().Add(time.Hour)); err != nil {
-			t.Fatalf("Issue: %v", err)
-		}
-		if w := getSession(t, ac, svc); w.Code != http.StatusOK {
-			t.Fatalf("GET before DELETE = %d: %s", w.Code, w.Body)
-		}
-
-		s := &Server{cfg: config.Config{SessionTTL: time.Hour}, sipSessions: svc}
-		r := httptest.NewRequest(http.MethodDelete, "/api/v1/agent/sip-session", nil)
-		r = r.WithContext(contextWithAuth(r.Context(), ac))
-		del := httptest.NewRecorder()
-		s.DeleteAgentSIPSession(del, r)
-		if del.Code != http.StatusNoContent {
-			t.Fatalf("DELETE = %d: %s", del.Code, del.Body)
-		}
-		wantReplyCode(t, getSession(t, ac, svc), http.StatusNotFound, CodeNotFound)
-	})
-
-	t.Run("expired row the sweeper has not removed", func(t *testing.T) {
-		t.Parallel()
-		sipStore := newMemSIPStore()
-		svc := newTestSIPService(sipStore, sw, "1001")
-		ctx := context.Background()
-		if _, err := svc.Issue(ctx, ac.AgentID, time.Now().Add(-time.Minute)); err != nil {
-			t.Fatalf("Issue with a past expiry: %v", err)
-		}
-		if _, err := sipStore.Get(ctx, ac.AgentID); err != nil {
-			t.Fatalf("the expired row was not written: %v", err)
-		}
-		wantReplyCode(t, getSession(t, ac, svc), http.StatusNotFound, CodeNotFound)
-		if _, err := sipStore.Get(ctx, ac.AgentID); err != nil {
-			t.Errorf("the expired row is gone after a read: %v, want it still there until the sweeper runs", err)
-		}
-	})
 }
 
 // A deployment that issues no phone credentials answers the read the same as

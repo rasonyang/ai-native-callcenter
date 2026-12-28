@@ -20,7 +20,6 @@ import (
 // the engine stores it, and every later render of an instruction, an announce
 // or an HTTP body sees it.
 
-// slotToolValueArg is the one argument of a slot tool.
 const slotToolValueArg = "value"
 
 // slotNamePattern is what a slot tool may be called: one segment, because a
@@ -92,7 +91,6 @@ func cleanSlotValue(tool Tool, raw any) (string, error) {
 	return text, nil
 }
 
-// truncateRunes cuts s to at most n characters.
 func truncateRunes(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s

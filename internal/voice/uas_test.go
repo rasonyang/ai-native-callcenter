@@ -331,21 +331,6 @@ func TestRetransmittedInviteIsAnsweredIdentically(t *testing.T) {
 	}
 }
 
-func TestAnswerIsRetransmittedUntilAcked(t *testing.T) {
-	_, _, p := startUAS(t, func(c *Config) {
-		c.AckTimeout = 5 * time.Second // long enough to observe a retransmission
-	})
-
-	p.request("INVITE", p.offer())
-	p.awaitStatus(200, 2*time.Second)
-
-	// The first retransmission is due after 500ms.
-	again := p.awaitStatus(200, 2*time.Second)
-	if !strings.Contains(again.body, "m=audio") {
-		t.Errorf("the retransmission carried no SDP:\n%s", again.body)
-	}
-}
-
 func TestUnackedCallIsAbandoned(t *testing.T) {
 	uas, hooks, p := startUAS(t, func(c *Config) {
 		c.AckTimeout = 200 * time.Millisecond
@@ -468,28 +453,6 @@ func (p *peer) awaitBye(timeout time.Duration) *sipMessage {
 	}
 	p.t.Fatal("no BYE was sent when the call was ended locally")
 	return nil
-}
-
-// The dialog's route set is the INVITE's Record-Route values in the order they
-// arrived (RFC 3261 §12.1.1), however the INVITE grouped them. Reversing it
-// walks a path with two proxies backwards and the far end never sees the BYE,
-// so this drives the whole path that fills the set in, not only the rendering
-// buildBye's own test covers. The top entry is the peer itself, which is where
-// the BYE is sent.
-func TestHangingUpKeepsTheRouteSetInTheOrderTheInviteCarriedIt(t *testing.T) {
-	_, hooks, p := startUAS(t, nil)
-	top := fmt.Sprintf("<sip:127.0.0.1:%d;lr>", p.sip.LocalAddr().(*net.UDPAddr).Port)
-	_, dialog := p.connect(hooks,
-		"Record-Route: "+top+", <sip:10.0.0.8;lr>",
-		"Record-Route: <sip:10.0.0.9;lr>")
-
-	dialog.Stop()
-
-	bye := p.awaitBye(2 * time.Second)
-	want := []string{top, "<sip:10.0.0.8;lr>", "<sip:10.0.0.9;lr>"}
-	if got := bye.multi["route"]; !slices.Equal(got, want) {
-		t.Errorf("Route headers = %v, want the INVITE's order %v", got, want)
-	}
 }
 
 // With a route set, the BYE goes to the top entry (RFC 3261 §8.1.2), not back

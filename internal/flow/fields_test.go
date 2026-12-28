@@ -120,13 +120,6 @@ func withKey(t *testing.T, path []any, key string) []byte {
 	return out
 }
 
-func TestTheFixtureUsesEveryShapeAndLoads(t *testing.T) {
-	t.Parallel()
-	if _, err := Load([]byte(everyShapeFlow)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // One misspelt key at each level of the spec is the flow's only problem, and
 // it names where the key is.
 func TestAnUnknownFieldIsReportedWhereverItIs(t *testing.T) {

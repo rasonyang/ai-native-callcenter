@@ -161,15 +161,6 @@ var customerSide = map[Outcome]bool{
 	OutcomeNoAnswer: true, OutcomeBusy: true, OutcomeRejected: true, OutcomeInvalidNumber: true,
 }
 
-// CauseTable returns a copy of the table, for tests and documentation.
-func CauseTable() map[string]Outcome {
-	out := make(map[string]Outcome, len(causeOutcomes))
-	for k, v := range causeOutcomes {
-		out[k] = v
-	}
-	return out
-}
-
 // Classify says how an attempt ended.
 //
 //   - OVERFLOW is its own cause and means the customer answered.

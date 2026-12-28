@@ -49,10 +49,8 @@ type DNCFilter struct {
 	Offset int
 }
 
-// ErrDNCNotFound means the number is not on the list.
 var ErrDNCNotFound = errors.New("that number is not on the do-not-call list")
 
-// ErrDNCInvalid means the number is not canonical E.164.
 var ErrDNCInvalid = errors.New("not a canonical E.164 number")
 
 // Add puts a canonical number on the list. isNew is false when it was already

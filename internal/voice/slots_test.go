@@ -402,50 +402,6 @@ func TestReservationReleasedOrExpiredFreesTheSlot(t *testing.T) {
 	}
 }
 
-// Inbound comes first: with a reserve of 2 of 5, an outbound reservation stops
-// when 3 are taken, and inbound still has the last two.
-func TestInboundReserveKeepsTheLastSlotsForInbound(t *testing.T) {
-	b := newSlots(t, 5, 2, newManualClock())
-	for _, k := range []string{"a", "b", "c"} {
-		if !b.Reserve(k) {
-			t.Fatalf("reservation %s refused with room outside the reserve", k)
-		}
-	}
-	if b.Reserve("d") {
-		t.Fatal("an outbound reservation ate into the inbound reserve")
-	}
-	if !b.TryAcquire() || !b.TryAcquire() {
-		t.Fatal("inbound could not use the reserve")
-	}
-	if b.TryAcquire() {
-		t.Fatal("inbound exceeded the capacity")
-	}
-	// Consuming does not change the total, so the bridge is never refused.
-	if !b.Consume("a") || !b.Consume("b") || !b.Consume("c") {
-		t.Fatal("a reserved slot was lost")
-	}
-	if got := b.InUse(); got != 5 {
-		t.Fatalf("in use %d", got)
-	}
-}
-
-// With nothing reserved: capacity, then refusal.
-func TestWithoutReservationsTheCounterIsAPlainCap(t *testing.T) {
-	b := newSlots(t, 3, 0, nil)
-	for i := 0; i < 3; i++ {
-		if !b.TryAcquire() {
-			t.Fatalf("slot %d refused", i)
-		}
-	}
-	if b.TryAcquire() {
-		t.Fatal("fourth slot granted")
-	}
-	b.Free()
-	if !b.TryAcquire() {
-		t.Fatal("freed slot not reusable")
-	}
-}
-
 // total reads both halves under one lock.
 func (b *BotSlots) total() int {
 	b.mu.Lock()

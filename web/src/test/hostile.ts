@@ -126,14 +126,3 @@ export function maxLengthOf(schema: string, property: string, seed = 6): string 
   if (limit === undefined) throw new Error(`${schema}.${property} has no maxLength in docs/openapi.json`)
   return atLength(limit, seed)
 }
-
-/** One of each of the generic hostile values, by name, for a table-driven test. */
-export function hostileStrings(): Record<string, string> {
-  return {
-    ascii6000: asciiRun(),
-    chinese3000: chineseRun(),
-    url2000: longUrl(),
-    digits40: digits(),
-    mixedNote: mixedNote(),
-  }
-}

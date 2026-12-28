@@ -106,7 +106,6 @@ func (a *callActions) awaitHandover(queue catalog.Queue, fromPhase string) {
 	go a.settleHandover(failedHandover{queue: queue, fromPhase: fromPhase}, wasLocked)
 }
 
-// settleHandover waits for the switch to settle a handover (above).
 func (a *callActions) settleHandover(handover failedHandover, wasLocked bool) {
 	queue := handover.queue
 wait:
@@ -244,7 +243,6 @@ func (o *Orchestrator) resumeAfterFailedHandover(failed failedHandover, session 
 	}
 }
 
-// hasTransferFailed reports whether a transfer on this call never ran.
 func (a *callActions) hasTransferFailed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -259,8 +257,6 @@ func (a *callActions) handoverTimer(d time.Duration) <-chan time.Time {
 	return time.After(d)
 }
 
-// isSettlingHandover reports whether a handover the switch did not confirm is
-// being settled.
 func (a *callActions) isSettlingHandover() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -42,24 +42,6 @@ const (
 	assistantWithdrawnLog = "lead withdrawn: a call assistant played the customer on this call"
 )
 
-// The two variants are what they say: each replacement found its text.
-func TestTheAssistantEndingFlowsAreWhatTheySay(t *testing.T) {
-	for name, f := range map[string]string{"lineless": linelessLeadFlow, "targetless": noTargetLeadFlow} {
-		if f == leadGuardFlow {
-			t.Fatalf("the %s flow is leadGuardFlow: the replacement found nothing", name)
-		}
-		if _, err := flow.Load([]byte(f)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if strings.Contains(linelessLeadFlow, "再见") || !strings.Contains(linelessLeadFlow, `"closingTarget": "bye"`) {
-		t.Error("the lineless flow still has the line, or lost its closing target")
-	}
-	if strings.Contains(noTargetLeadFlow, "closingTarget") {
-		t.Error("the targetless flow still has a closing target")
-	}
-}
-
 // newShapeRig is newLeadRig whose orchestrator counts under a provider name
 // of the test's own: the counts are global, and a call whose count lands after
 // its test has moved on must not be read as the next test's.

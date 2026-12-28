@@ -783,9 +783,6 @@ func parseTrunks(out string) []Trunk {
 		state := cols[3]
 		trunks = append(trunks, Trunk{
 			Name: name, Profile: profile, Address: cols[2], State: state,
-			// NOREG is the state of a trunk that never registers by design,
-			// which is how an IP trunk is normally arranged: calling it down
-			// would report a fault on every healthy deployment.
 			IsUp: state == "REGED" || state == "NOREG",
 		})
 	}

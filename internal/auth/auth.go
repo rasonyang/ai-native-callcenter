@@ -166,12 +166,6 @@ func (s *Service) Login(ctx context.Context, username, password, userAgent strin
 	return token, identityOf(user), nil
 }
 
-// Authenticate resolves a session token to its identity.
-func (s *Service) Authenticate(ctx context.Context, token string) (Identity, error) {
-	id, _, err := s.AuthenticateSession(ctx, token)
-	return id, err
-}
-
 // AuthenticatedSession is what a valid session token resolves to: who the
 // account is, which session row it is, and when that session expires.
 type AuthenticatedSession struct {
@@ -199,16 +193,6 @@ func (s *Service) AuthenticateSessionInfo(ctx context.Context, token string) (Au
 		SessionID: row.Session.ID,
 		ExpiresAt: row.Session.ExpiresAt.Time,
 	}, nil
-}
-
-// AuthenticateSession is Authenticate plus when the session stops being
-// accepted.
-func (s *Service) AuthenticateSession(ctx context.Context, token string) (Identity, time.Time, error) {
-	info, err := s.AuthenticateSessionInfo(ctx, token)
-	if err != nil {
-		return Identity{}, time.Time{}, err
-	}
-	return info.Identity, info.ExpiresAt, nil
 }
 
 // Logout revokes a single session and tells the listener which one ended.

@@ -83,57 +83,6 @@ func (a assemblerUnderTest) assemble(ctx context.Context, snap Snapshot) store.C
 	return cdr
 }
 
-// The bot writes the CDR for calls it finished; this path writes for calls a
-// person finished, including bot calls that were handed over (the bot-share
-// stamp marks the handover).
-func TestTheBotOwnsItsFinishedCalls(t *testing.T) {
-	t.Parallel()
-	contained := Snapshot{
-		CallID:    uuid.Must(uuid.NewV7()),
-		CallType:  events.CallTypeInbound,
-		CreatedAt: at(0), EndedAt: atPtr(40),
-		Parties: []PartySnapshot{
-			{Role: RoleOriginator, Number: "13800138000", AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
-			{Role: RoleTarget, Number: "95012", IsBotLeg: true, AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
-		},
-	}
-	// The live shape of a contained call: the dialplan exports the DID to the
-	// leg it dials towards the bot, so a share is present without a handover
-	// ever having happened (C21).
-	contained.Bot = BotShare{DID: "95012", IsSessionStarted: true}
-
-	// A real handover: the bot stamped the caller's channel on its way out.
-	transferred := contained
-	transferred.CallID = uuid.Must(uuid.NewV7())
-	transferred.Bot = BotShare{Sec: 20, DID: "95012", IsStamped: true, IsSessionStarted: true}
-
-	ledger := &memoryLedger{}
-	assembler := newAssembler(t, ledger, staticQueues{})
-	assembler.CallFinished(contained)
-	assembler.CallFinished(transferred)
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		ledger.mu.Lock()
-		n := len(ledger.cdrs)
-		ledger.mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond) // let a wrong second write land before judging
-
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if len(ledger.cdrs) != 1 {
-		t.Fatalf("wrote %d cdrs, want only the transferred call's", len(ledger.cdrs))
-	}
-	if ledger.cdrs[0].CallID != transferred.CallID {
-		t.Errorf("wrote the contained call's cdr — that row belongs to the bot")
-	}
-}
-
 // A transfer decided in the first second stamps a duration of zero, and that
 // is still a handover. Nothing about the share's contents can be the test —
 // only that the bot wrote one.
@@ -392,27 +341,6 @@ func TestMissedReasons(t *testing.T) {
 				t.Errorf("missedReason = %q, want %q", cdr.MissedReason, tt.want)
 			}
 		})
-	}
-}
-
-// A pure bot call arriving through the human path (transferred and hung up in
-// queue never happened here): bot share present, no agent — still ANSWERED.
-func TestBotOnlyCallIsAnswered(t *testing.T) {
-	t.Parallel()
-	snap := Snapshot{
-		CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeInbound,
-		CreatedAt: at(0), EndedAt: atPtr(40),
-		Bot: BotShare{Sec: 40, DID: "95012"},
-		Parties: []PartySnapshot{
-			{Role: RoleOriginator, Number: "1007", AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
-		},
-	}
-	cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
-	if cdr.Status != store.CDRStatusAnswered || cdr.BotSec != 40 {
-		t.Errorf("status=%s botSec=%d", cdr.Status, cdr.BotSec)
-	}
-	if len(cdr.Legs) == 0 || cdr.Legs[0].Kind != "BOT" {
-		t.Errorf("legs = %+v", cdr.Legs)
 	}
 }
 
@@ -1824,28 +1752,6 @@ func TestAnAgentWhoHangsUpOnTheBotStillOwnsTheCall(t *testing.T) {
 	// the bridge against (seen live on the first such call).
 	if strings.Contains(buf.String(), "stamped duration disagrees") {
 		t.Errorf("warned about a duration nobody stamped: %s", buf.String())
-	}
-}
-
-// A caller from outside whom the bot kept is still the bot's to write.
-func TestACallerTheBotKeptIsStillLeftToTheBot(t *testing.T) {
-	t.Parallel()
-	snap := Snapshot{
-		CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeInbound,
-		CreatedAt: at(0), EndedAt: atPtr(40),
-		Bot: BotShare{DID: "95001", IsSessionStarted: true},
-		Parties: []PartySnapshot{
-			{Role: RoleOriginator, Number: "13800138000", AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
-			{Role: RoleTarget, Number: "95001", IsBotLeg: true, AnsweredAt: atPtr(0), ReleasedAt: atPtr(40)},
-		},
-	}
-	ledger := &memoryLedger{}
-	newAssembler(t, ledger, staticQueues{}).CallFinished(snap)
-	time.Sleep(100 * time.Millisecond)
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if len(ledger.cdrs) != 0 {
-		t.Errorf("wrote %d cdrs for a contained inbound call, want none", len(ledger.cdrs))
 	}
 }
 

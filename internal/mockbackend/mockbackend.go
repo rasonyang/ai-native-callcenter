@@ -19,9 +19,6 @@
 // cmd/aicc-mockbackend wraps it in a listener; the flow simulator
 // (internal/flowsim) serves it in-process.
 //
-//	go run ./cmd/aicc-mockbackend -addr 127.0.0.1:8770
-//	AICC_BOT_BACKEND_BASE=http://127.0.0.1:8770 /tmp/aicc
-//
 // One endpoint stands in for a second backend that wants a credential and
 // takes its time (#286): POST /api/kb/secure-search answers like
 // /api/kb/search, but only to "Authorization: Bearer <token>" with the token

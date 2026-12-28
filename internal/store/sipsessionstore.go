@@ -23,7 +23,6 @@ import (
 // it.
 type SIPSessionStore struct{ q *queries.Queries }
 
-// SIPSessions returns the session store.
 func (s *Store) SIPSessions() *SIPSessionStore { return &SIPSessionStore{q: s.Queries} }
 
 // SIPSession is one agent's phone credential as it is kept.

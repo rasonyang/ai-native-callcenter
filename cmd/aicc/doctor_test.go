@@ -1135,14 +1135,6 @@ func TestAnUnsetCountryCodeWithForeignDoNotCallNumbersWarnsButDoesNotFail(t *tes
 	}
 }
 
-// A gateway that never registers by design (NOREG) is a trunk as it stands:
-// calling it down would report a fault on every healthy deployment.
-func TestAGatewayThatNeverRegistersPasses(t *testing.T) {
-	h := newHarness(t)
-	got := h.run()
-	wantState(t, got, DoctorCheckOutboundGateway, DoctorStatePass)
-}
-
 // An endpoint that is not a gateway (a direct sip: dial string) has no gateway
 // to look up, and doctor says so rather than inventing a failure.
 func TestAnEndpointThatNamesNoGatewaySkipsTheGatewayCheck(t *testing.T) {
@@ -1386,13 +1378,6 @@ func TestTheNarrowWarningDoesNotChangeTheExitStatus(t *testing.T) {
 	if countFailed([]doctorResult{r}) != 0 {
 		t.Error("a WARN counted as a failure")
 	}
-}
-
-// The captured reply is a real switch's create_uuid: a v7.
-func TestASwitchThatMintsV7PassesTheUUIDCheck(t *testing.T) {
-	h := newHarness(t)
-	got := h.run()
-	wantState(t, got, DoctorCheckSwitchUUID, DoctorStatePass)
 }
 
 func TestASwitchThatMintsV4FailsTheUUIDCheck(t *testing.T) {

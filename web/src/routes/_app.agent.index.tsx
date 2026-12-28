@@ -425,9 +425,6 @@ function DialCard() {
   const { t } = useTranslation()
   const [destination, setDestination] = useState('')
   const dial = useMutation({ mutationFn: callApi.dial })
-  // Starting another conversation with the last one unwritten is how a call
-  // ends up recorded as whatever the platform guessed. Guidance rather than a
-  // lock: the way past it is to press Done, which takes one click.
   const isWrapUpPending = useIsWrapUpPending()
 
   const place = () => {
@@ -635,21 +632,11 @@ function CallbacksCard() {
 /**
  * Who is on the phone: the contact behind the number where one is known, the
  * number itself where it is not, plus whatever the flow collected.
- *
- * The lookup is by exact number. A near match would put somebody else's name
- * on the card, and an agent greeting a customer by the wrong name is worse
- * than an agent greeting an unknown number.
  */
 function CallerCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCall }) {
   const { t, i18n } = useTranslation()
   const { data: presence } = usePresence(true)
   const other = call ? otherParty(call, presence?.agentId) : undefined
-  // The caller stays on the card after they hang up: the agent is still
-  // working that call — writing it up, calling the customer back — and a card
-  // that emptied itself at the hangup would take the person away mid-sentence.
-  // A call still dialling has only the agent's own leg, and the number being
-  // called rides it: without this the agent reads "Unknown number" for a
-  // number they typed themselves a second ago.
   const mine = call ? myParty(call, presence?.agentId) : undefined
   const number = other?.number ?? mine?.otherNumber ?? lastCall.number
   const { contact } = useContactFor(number)
@@ -710,10 +697,6 @@ function CallerCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
               {subline.join(' · ')}
             </div>
           )}
-          {/* Under whatever identifies the caller — the number and company
-              where a contact is known, the number itself where it is not —
-              and above the notes. One component either way: the id belongs to
-              the call, not to whether the book happens to know who rang. */}
           {callID && <CallID callID={callID} />}
         </div>
         {/* On a call the useful clock is when it started; afterwards it is
@@ -792,7 +775,6 @@ function CallID({ callID }: { callID: string }) {
     <>
       <button
         type="button"
-        // The whole uuid, on the element the pointer is already over.
         title={callID}
         aria-label={t('agent.copyCallId')}
         className="mt-1 flex max-w-full flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground hover:text-foreground"
@@ -1018,8 +1000,6 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
           <Select
             ariaLabel={t('agent.disposition')}
             value={dispositionCode}
-            // The outcome belongs to a finished call. Offering it mid-call
-            // would be asking how something ended while it is still going.
             disabled={!isFileable}
             onChange={(next) => setDraft({ dispositionCode: next })}
             options={[
@@ -1038,8 +1018,6 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
             maxLength={4000}
             onChange={(event) => setDraft({ note: event.target.value })}
           />
-          {/* Nothing is required: the record already carries a disposition,
-              and pressing Done on it is the agent saying so. */}
           <Button
             className="w-full"
             disabled={!isFileable || wrapUp.isPending}

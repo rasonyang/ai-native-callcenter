@@ -64,7 +64,6 @@ type SessionStat struct {
 	VADTexts   []string `json:"vadTexts,omitempty"`
 }
 
-// uplinkMeter is a session's uplink counters.
 type uplinkMeter struct {
 	mu      sync.Mutex
 	started time.Time // keeps its monotonic reading
@@ -132,7 +131,6 @@ func (m *uplinkMeter) noteToolOutput(data []byte) {
 	m.record(func(st *SessionStat) { st.ToolOutputs = append(st.ToolOutputs, create.Item.Output) })
 }
 
-// record changes the session's record.
 func (m *uplinkMeter) record(change func(*SessionStat)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

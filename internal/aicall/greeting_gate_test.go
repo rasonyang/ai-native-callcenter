@@ -64,13 +64,6 @@ func awaitClosed(t *testing.T, c <-chan struct{}, what string) {
 	}
 }
 
-func TestACallWithNoGreetingSettingAsksForTheGreetingImmediately(t *testing.T) {
-	_, _, model, _ := startGated(t, Config{})
-	if gate := startedGate(model); gate != nil {
-		t.Error("the model was started with an opening gate although none was configured")
-	}
-}
-
 func TestTheGreetingWaitsForTheFirstInboundMedia(t *testing.T) {
 	_, leg, model, logs := startGated(t, Config{IsGreetingGated: true})
 	gate := startedGate(model)

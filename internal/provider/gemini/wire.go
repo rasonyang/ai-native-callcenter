@@ -208,7 +208,6 @@ type functionDeclaration struct {
 	Behavior    string          `json:"behavior"`
 }
 
-// buildSetup renders the setup frame.
 func buildSetup(params setupParams) ([]byte, error) {
 	body := setupBody{
 		Model:            wireModel,
@@ -234,7 +233,7 @@ func buildSetup(params setupParams) ([]byte, error) {
 }
 
 // buildTools renders the flow's tools as function declarations. No tools is no
-// field (setup) or an empty list (see buildToolsUpdate), never a declaration
+// field (setup) or an empty list (see buildContextUpdate), never a declaration
 // with nothing in it.
 func buildTools(tools []provider.ToolSpec) []toolDeclarations {
 	if len(tools) == 0 {
@@ -392,22 +391,9 @@ type toolsUpdate struct {
 	Tools []toolDeclarations `json:"tools"`
 }
 
-// buildInstructionUpdate replaces the standing instructions.
 func buildInstructionUpdate(instructions string) ([]byte, error) {
 	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
 		SystemInstruction: &content{Parts: []part{{Text: instructions}}},
-	}})
-}
-
-// buildToolsUpdate replaces the tool list. An empty list removes every tool
-// and goes up as an empty array, never null.
-func buildToolsUpdate(tools []provider.ToolSpec) ([]byte, error) {
-	declarations := buildTools(tools)
-	if declarations == nil {
-		declarations = []toolDeclarations{}
-	}
-	return marshalFrame(contextUpdateFrame{ContextUpdate: contextUpdateBody{
-		Tools: &toolsUpdate{Tools: declarations},
 	}})
 }
 

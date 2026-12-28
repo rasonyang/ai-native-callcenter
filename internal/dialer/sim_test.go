@@ -39,7 +39,6 @@ type simStore struct {
 	history  map[uuid.UUID][]campaign.Outcome // newest first, for the warm start
 	tally    map[uuid.UUID]map[campaign.Outcome]int
 	onFinish func(campaign.Finished)
-	voided   int
 	owner    map[uuid.UUID]uuid.UUID // contact -> campaign
 }
 
@@ -188,7 +187,6 @@ func (s *simStore) Void(_ context.Context, callID uuid.UUID, _ time.Time) error 
 		return campaign.ErrNoAttempt
 	}
 	delete(s.attempts, callID)
-	s.voided++
 	return nil
 }
 
@@ -301,7 +299,6 @@ type sim struct {
 	measuredSince time.Time
 	peakInUse     int
 	placements    int
-	failPlace     func(req outbound.AIDialRequest) error
 	lines         *simLines
 
 	// prov is the speech provider and its quota (#604), and meter the
@@ -603,11 +600,6 @@ func (s *sim) Usage() voice.Usage {
 // PlaceAI is the originate: it takes a line, draws what becomes of the call and
 // schedules it.
 func (s *sim) PlaceAI(_ context.Context, req outbound.AIDialRequest) (outbound.Placement, error) {
-	if s.failPlace != nil {
-		if err := s.failPlace(req); err != nil {
-			return outbound.Placement{}, err
-		}
-	}
 	if !s.lines.take(req.DIDNumber) {
 		return outbound.Placement{}, outbound.ErrDIDChannelsExhausted
 	}

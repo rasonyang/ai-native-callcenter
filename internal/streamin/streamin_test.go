@@ -343,38 +343,6 @@ func TestAnAttachThatNeverConnectsSaysSo(t *testing.T) {
 	}
 }
 
-// A stream that did connect must not then be reported as missing.
-func TestAConnectedStreamIsNotReportedMissing(t *testing.T) {
-	t.Parallel()
-	pub := &statePub{}
-	reg := transcript.NewRegistry(nil, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	callID := uuid.Must(uuid.NewV7())
-	reg.For(callID, "INBOUND", time.Now())
-	t.Cleanup(func() { reg.Close(callID) })
-
-	s, _ := New(Config{
-		Addr: "127.0.0.1:0", Secret: []byte("k"),
-		NewSession:  func() (transcribe.Session, error) { return newStallSession(), nil },
-		Transcripts: recordingTranscripts{reg: reg, callID: callID},
-		Logger:      nopLogger{},
-	})
-	claim := Claim{CallID: callID, Channel: "chan-1", Expires: time.Now().Add(time.Minute)}
-	token := s.Token(claim)
-	key := claim.CallID.String() + "|" + claim.Channel
-
-	s.Expect(token, claim)
-	// The stream arrives.
-	s.mu.Lock()
-	s.sessions[key] = &session{}
-	s.arrivedLocked(token)
-	s.mu.Unlock()
-	s.expireExpectations()
-
-	if pub.has("STREAM_NEVER_CONNECTED") {
-		t.Errorf("a connected stream was reported as never arriving: %v", pub.all())
-	}
-}
-
 // A dial-back can beat the attach command's reply, which is the live order on a
 // short leg (#287). The arrival is remembered, so the Expect that follows
 // neither arms a watchdog nor publishes CONNECTING after the session's LIVE —

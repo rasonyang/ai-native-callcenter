@@ -27,7 +27,6 @@ type sdpOffer struct {
 	DTMFPayloadType int
 }
 
-// payloadTypeFor finds the offered payload type for a codec name.
 func (o *sdpOffer) payloadTypeFor(codec string) (int, bool) {
 	for pt, name := range o.Codecs {
 		if name == codec {

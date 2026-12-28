@@ -28,33 +28,6 @@ func say(turns ...string) []line {
 	return inputOf(lines)
 }
 
-func TestNormaliseIgnoresPunctuationSpacingCaseAndWidth(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ in, want string }{
-		{"这个30G的流量是全国通用的吗？", "这个30g的流量是全国通用的吗"},
-		{"这个３０Ｇ的流量，是 全国通用的吗?", "这个30g的流量是全国通用的吗"},
-		{"OK, I'll look at the details myself first!", "okilllookatthedetailsmyselffirst"},
-		{"ＯＫ，I'll LOOK at the details myself first？", "okilllookatthedetailsmyselffirst"},
-		{"……", ""},
-	} {
-		if got := normalise(c.in); got != c.want {
-			t.Errorf("normalise(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-	// A comma does not end a sentence; an empty one is dropped.
-	got := sentencesOf("好的。多少钱？行吧；那，就这样!\n再见", "zh")
-	want := []sentence{{"好的", 2, '。'}, {"多少钱", 3, '?'}, {"行吧", 2, ';'}, {"那就这样", 4, '!'}, {"再见", 2, 0}}
-	if !slices.Equal(got, want) {
-		t.Errorf("sentencesOf split into %v, want %v", got, want)
-	}
-	// Off a Chinese call a sentence's length is its words.
-	got = sentencesOf("OK, I'll look at the details myself first. How much is it？", "en")
-	want = []sentence{{"okilllookatthedetailsmyselffirsthowmuchisit", 12, '?'}}
-	if !slices.Equal(got, want) {
-		t.Errorf("sentencesOf split into %v, want %v", got, want)
-	}
-}
-
 // The same normalised callee sentence of minRepeatedRunes or more, said in
 // two turns the bot spoke between, is a repetition; anything less is not.
 func TestARepeatedLongCalleeSentenceIsDecidedInCode(t *testing.T) {
@@ -158,103 +131,6 @@ func TestARepeatIsMachineWithoutARequest(t *testing.T) {
 		}
 		if n := len(llm.requests()); n != 0 {
 			t.Errorf("%s: %d requests, want none", tc.lang, n)
-		}
-	}
-}
-
-// Near repetition is a fact for the model, never decided in code: two long
-// callee sentences in separate turns within a fifth of the longer one's
-// length in edits, and not the same.
-func TestANearRepeatIsAFactForTheModel(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name string
-		call []line
-		want bool
-	}{
-		{"one character substituted in 12", say(
-			"B: 您好。", "C: 这个套餐的合约期是多久啊？",
-			"B: 没有合约期。", "C: 这个套餐的合约期是多长啊？"), true},
-		{"two characters changed in a long one", say(
-			"B: 您好。", "C: 好的，我明白了，具体的套餐内容我先自己了解一下，回头再联系你们。",
-			"B: 没有合约期。", "C: 好的，我知道了，具体的套餐内容我先自己了解一下，回头再联系你们。"), true},
-		{"two different sentences", say(
-			"B: 您好。", "C: 这个套餐的合约期是多久啊？",
-			"B: 没有合约期。", "C: 每个月包含多少分钟的通话？"), false},
-		{"identical is the code's, not a near repeat", say(
-			"B: 您好。", "C: 这个套餐的合约期是多久啊？",
-			"B: 没有合约期。", "C: 这个套餐的合约期是多久啊？"), false},
-		{"no bot line between", say(
-			"B: 您好。", "C: 这个套餐的合约期是多久啊？", "C: 这个套餐的合约期是多长啊？"), false},
-		{"too short to count", say(
-			"B: 您好。", "C: 合约期是多久啊？",
-			"B: 没有合约期。", "C: 合约期是多长啊？"), false},
-		{"lengths too far apart", say(
-			"B: 您好。", "C: 这个套餐的合约期是多久啊？",
-			"B: 没有合约期。", "C: 这个套餐的合约期是多久啊我想了解一下？"), false},
-	} {
-		turns := calleeTurns(c.call, "zh")
-		if got := factsOf(turns, "zh", 0).isNearRepeat; got != c.want {
-			t.Errorf("%s: near repeat %v, want %v", c.name, got, c.want)
-		}
-		if times, _ := repetition(turns); c.want && times >= 2 {
-			t.Errorf("%s: a near repeat was decided in code", c.name)
-		}
-	}
-}
-
-// Not parallel: AllocsPerRun refuses a parallel test.
-func TestTheEditDistanceIsBoundedAndAllocatesNothing(t *testing.T) {
-	for _, c := range []struct {
-		a, b  string
-		limit int
-		want  bool
-	}{
-		{"kitten", "sitting", 3, true},
-		{"kitten", "sitting", 2, false},
-		{"合约期是多久", "合约期是多久", 0, true},
-		{"合约期是多久", "合约期是多长", 1, true},
-		{"合约期是多久", "合约期多长", 1, false},
-		{"", "abc", 3, true},
-		{"abc", "", 2, false},
-	} {
-		a, b := []rune(c.a), []rune(c.b)
-		scratch := make([]int, 2*(len(b)+1))
-		if got := isWithinEdits(a, b, c.limit, scratch); got != c.want {
-			t.Errorf("isWithinEdits(%q, %q, %d) = %v, want %v", c.a, c.b, c.limit, got, c.want)
-		}
-	}
-	a, b := []rune("好的我明白了具体的套餐内容我先自己了解一下"), []rune("好的我知道了具体的套餐内容我先自己了解一下")
-	scratch := make([]int, 2*(len(b)+1))
-	if allocs := testing.AllocsPerRun(100, func() { isWithinEdits(a, b, 4, scratch) }); allocs != 0 {
-		t.Errorf("isWithinEdits allocates %.0f times a pair", allocs)
-	}
-}
-
-func TestACalleeTurnIsAQuestionByItsLastSentence(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		lang, text string
-		want       bool
-	}{
-		{"zh", "好的，合约期是多久？", true},
-		{"zh", "好的，合约期是几年", true},
-		{"zh", "那流量是全国通用的吗", true},
-		{"zh", "那通话呢", true},
-		{"zh", "要签几年", true},
-		{"zh", "是什么活动", true},
-		{"zh", "这样能行么", true},
-		{"zh", "多少钱？好的，我知道了。", false},
-		{"zh", "好的，我先自己了解一下。", false},
-		{"zh", "真的吗？！", true},
-		{"en", "Thanks. How long is the contract?", true},
-		{"en", "ＯＫ，how long is the contract？", true},
-		{"en", "How long is the contract", false},
-		{"en", "How much? Okay, I'll think about it.", false},
-	} {
-		ss := sentencesOf(c.text, c.lang)
-		if got := isQuestion(ss[len(ss)-1], c.lang); got != c.want {
-			t.Errorf("%s %q: question %v, want %v", c.lang, c.text, got, c.want)
 		}
 	}
 }

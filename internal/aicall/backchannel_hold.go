@@ -90,7 +90,6 @@ const (
 	cutVerdictWordsUnknown
 )
 
-// String is the verdict as the log names it.
 func (v cutVerdict) String() string {
 	switch v {
 	case cutVerdictAck:
@@ -163,7 +162,6 @@ type turnCutTally struct {
 	opening, later, closing int
 }
 
-// add counts one cut.
 func (t *turnCutTally) add(words, line string) {
 	switch words {
 	case obs.TurnCutWords:
@@ -291,8 +289,6 @@ func (b *backchannelState) remove(u *utterance) {
 	}
 }
 
-// onSpeechStarted handles the provider reporting that the caller started to
-// speak.
 func (s *Session) onSpeechStarted(itemID string) {
 	s.mu.Lock()
 	s.turnCallerActed = true
@@ -339,7 +335,6 @@ func (s *Session) onSpeechStarted(itemID string) {
 		"itemId", itemID, "capMs", holdCap.Milliseconds())
 }
 
-// onHoldCap takes the floor for an utterance still held at the cap.
 func (s *Session) onHoldCap(u *utterance) {
 	if s.isClosed() {
 		return
@@ -424,7 +419,6 @@ func (s *Session) answerCallerTurn(itemID string) {
 	}
 }
 
-// onSpeechStopped handles the provider reporting the end of an utterance.
 func (s *Session) onSpeechStopped(itemID string) {
 	s.noteCallerStopped(itemID)
 	if !s.isHolding() {
@@ -456,7 +450,6 @@ func (s *Session) onSpeechStopped(itemID string) {
 	s.actOnStop(u)
 }
 
-// onInputTranscript handles a piece of the caller's transcript.
 func (s *Session) onInputTranscript(event provider.Event) {
 	if !event.IsFinal {
 		if s.isHolding() {
@@ -933,7 +926,6 @@ func (s *Session) openingReplayOf(cut *openCut) (isOwed, isAsked bool) {
 	return isOwed, cut.isReplayAsked
 }
 
-// verdictName is the verdict on a cut as the log names it.
 func (s *Session) verdictName(cut *openCut) string {
 	if cut == nil {
 		return cutVerdictUnknown.String()
@@ -943,7 +935,6 @@ func (s *Session) verdictName(cut *openCut) string {
 	return cut.verdict.String()
 }
 
-// refusesMove says a tool that could move the call is refused for this verdict.
 func (v cutVerdict) refusesMove() bool {
 	return v == cutVerdictAck || v == cutVerdictGreeting || v == cutVerdictWordsUnknown
 }

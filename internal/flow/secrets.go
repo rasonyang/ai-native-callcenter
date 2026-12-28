@@ -22,17 +22,14 @@ import (
 const SecretEnvPrefix = "AICC_TOOL_SECRET_"
 
 var (
-	// secretReference is a well-formed reference: {secrets.KB_KEY}.
 	secretReference = regexp.MustCompile(`\{secrets\.([A-Z0-9_]+)\}`)
 	// anySecretReference is anything written like one, well-formed or not, so
 	// that {secrets.kb_key} is reported rather than sent as text.
 	anySecretReference = regexp.MustCompile(`\{secrets\.[^{}]*\}?`)
 )
 
-// SecretEnv is the variable a secret name resolves from.
 func SecretEnv(name string) string { return SecretEnvPrefix + name }
 
-// secretNames lists the secret names a header value references, in order.
 func secretNames(value string) []string {
 	var names []string
 	for _, m := range secretReference.FindAllStringSubmatch(value, -1) {

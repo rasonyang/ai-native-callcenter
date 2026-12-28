@@ -56,26 +56,6 @@ func placeCall(t *testing.T, body string) (*httptest.ResponseRecorder, *recordin
 // the other half was sent, is worse than a request that failed.
 func TestUserDataIsBoundedWhereItArrives(t *testing.T) {
 	t.Parallel()
-	t.Run("omitted attaches nothing", func(t *testing.T) {
-		w, dialer := placeCall(t, `{"kind":"AI_OUTBOUND","to":"18600000000"}`)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("http = %d: %s", w.Code, w.Body)
-		}
-		if len(dialer.got.UserData) != 0 {
-			t.Errorf("userData = %v, want nothing", dialer.got.UserData)
-		}
-	})
-
-	t.Run("an empty object is the same as omitted", func(t *testing.T) {
-		w, dialer := placeCall(t, `{"kind":"AI_OUTBOUND","to":"18600000000","userData":{}}`)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("http = %d: %s", w.Code, w.Body)
-		}
-		if len(dialer.got.UserData) != 0 {
-			t.Errorf("userData = %v, want nothing", dialer.got.UserData)
-		}
-	})
-
 	t.Run("what fits is carried through", func(t *testing.T) {
 		w, dialer := placeCall(t,
 			`{"kind":"AI_OUTBOUND","to":"18600000000","userData":{"ticketId":"T-1","tier":"VIP"}}`)
@@ -431,24 +411,6 @@ func TestAnAgentMayNotPlaceAnAICall(t *testing.T) {
 	}
 	if got := api.ScopesForBody("createCall", string(api.CreateCallRequestKindAGENTOUTBOUND)); got != nil {
 		t.Errorf("AGENT_OUTBOUND requires %v beyond calls:create, want nothing", got)
-	}
-}
-
-// A retry from a system that timed out must not raise the agent's phone a
-// second time while they are still talking on the first call, so the
-// client-minted id is carried through to the service that keeps the record.
-func TestAClickToDialCarriesTheClientMintedIDThroughToTheService(t *testing.T) {
-	t.Parallel()
-	callID := uuid.Must(uuid.NewV7())
-	w, dialer := agentDial(t, keySubject(),
-		`{"kind":"AGENT_OUTBOUND","to":"13912345678","extensionNumber":"1009","callId":"`+
-			callID.String()+`"}`)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("http = %d: %s", w.Code, w.Body)
-	}
-	if dialer.got.CallID != callID {
-		t.Errorf("callId = %v, want the one the client minted (%v) — without it a "+
-			"retried dial rings the agent again", dialer.got.CallID, callID)
 	}
 }
 

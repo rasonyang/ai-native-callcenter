@@ -1292,11 +1292,7 @@ hand instead of pulling it.
   first and, when the compose stack's read-only mount or the switch's 0750
   directories refuse it, asks the switch through `aicc_spool.lua`; a failure
   names both the application's and the switch's cause. The row stays live and
-  the next sweep retries it. Run `aicc doctor`: `RECORDING_SPOOL_NOT_CLEARABLE`
-  means the switch image has no `aicc_spool.lua` (pull the switch image of the
-  application's tag) or the switch cannot remove in its recordings directory;
-  `RECORDING_SPOOL_NOT_SHARED` means the switch and the application are not
-  looking at the same directory.
+  the next sweep retries it. Run `aicc doctor`.
 - **A call to a bot number only plays hold music.** The bot session did not
   start, and the caller went to the number's fallback queue with nobody
   staffed. Find the reason with

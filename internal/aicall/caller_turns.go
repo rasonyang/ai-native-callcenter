@@ -280,7 +280,6 @@ func (s *Session) noteOpeningCut(cut *openCut) {
 	s.ct.openingCutAt = time.Now()
 }
 
-// noteCallerStopped records the end of a caller utterance.
 func (s *Session) noteCallerStopped(itemID string) {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()

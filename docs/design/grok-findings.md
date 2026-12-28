@@ -68,13 +68,6 @@ all. Replies are read from `response.output_audio_transcript.done`.
 | Tool `lookup_order` declared at start; update (instructions only) adds the marker rule and "call `lookup_order` on an order question"; order question after it | tool called **3 of 3**; reply after the tool result carries the marker **3 of 3** (the line before the call carried it too) |
 | **Tool control**: tool declared, no update, same order question | tool called **3 of 3**, args `{"order_id":"12345"}`, no marker |
 
-Quotes. Before the update, plain: `我们客服一般是晚上九点下班。 还有其他需要帮忙的吗？`
-After it: `好的，王先生，宽带办理可以在官网或拨打本机热线提交资料，工作人员会帮您核对地址和套餐。`,
-`好的，王先生，不同套餐资费不同，大概从每月五十八元起。` In the tools arm the line
-before the call was `好的，王先生，我马上帮您查。` and after the tool result
-`好的，王先生，订单12345目前已发货，预计明天送达。` (tool control: `好的，我马上帮您查。` /
-`您的订单12345目前已发货， 预计明天送达。`).
-
 - **An instructions-only update keeps the declared tools.** The tool was declared
   once at session start and never re-sent, yet it was called after the update in
   3 of 3 sessions. (The tool control shows the order question calls it with no
@@ -89,22 +82,9 @@ before the call was `好的，王先生，我马上帮您查。` and after the t
   `tools` keys are absent from that echo but, by the behaviour above, were kept
   (VAD kept firing, audio stayed pcmu, tools survived).
 
-Session ids (`session.created`): control `95e28937f74c4eb3ad815355a6b73fab`
-`9b63548d942542b9a0f09fe65a34d5db` `f4c539f3979d4980a1604a2f1f620fe2`; idle
-`1d1465f4a1984214b3e81f852cc144fb` `154bda1e93aa4c62b60a143efaa17f0c`
-`59caffbe221f4337b52ba67c59905144`; speaking `0416af1748e94da3b25a9b31e39b3c17`
-`fbdd6e94907f4b63a599858bcfe95811` `8f2a71c6c484479cb0330a8666f30058`;
-tools-control `36cee499de704b8ca7632fc2230a75cb` `6941ce18fb2c4edbaa7a821f573f7c2f`
-`c1e1b67536d14a5a974553e52092d4b2`; tools `672e63e6161f4f30b71fc72697317ed4`
-`ae5f3c193e434536a056bda6576776cf` `2456b68dd59944e39177c7f246a35b8a`.
-
 ## 4. Protocol probes
 
-One session each (ids: p1 `4ca4ab2a5dc74d5db36157f8c1529f0c`, p2
-`fec6c52a5a9f465aa0961e7d412e08c8`, p3 `3233f3f12969434b99aa7b6c797cca36`, p4
-`b2b534dc75fe4cec913eb8ad434c3f72`, p5 `531902e3cff24904941e6a9cbbbf00d1`, p6
-`9ad6ede7000c4ffea07c245dbc481f84`, p7 `93d2fd0774924c8d9a3a15a28245b1ce`, p8
-`2469b7f6354144ab91090230c6e763a4`).
+One session each.
 
 | # | What was tried | Result |
 |---|---|---|
@@ -174,7 +154,7 @@ frame; re-run `TestLiveGrokResponseOverride` when the model version changes. The
 also means a `response.create` may never produce `response.created`; that wait is bounded
 (`responseCreatedTimeout` in `internal/provider/realtime.go`): the floor is given back and
 the request retried once or superseded (docs/provider-extension.md, Grok).
-`TestLiveGrokRecoversADroppedLine` (2026-10-19, trait turned off on a copy of the profile, one
+2026-10-19 (trait turned off on a copy of the profile, one
 caller audio turn, then a closing line override-only): grok dropped the request 5/5; the
 retry with the direction put in the conversation started 220–355 ms after the bound and was
 VERBATIM 5/5, one turn each.
@@ -216,7 +196,6 @@ known text (Chinese numerals normalised to digits).
 | Caller words delivered | MEASURED 9/9 clips exact (`你们的客服几点下班？`, `我想查一下我的订单状态，订单号是12345。`, `What are your opening hours?`) | MEASURED 9/9 clips, identical final text |
 | Events per utterance | exactly one `conversation.item.input_audio_transcription.completed` (`status: "completed"`, `transcript`, `item_id`); `conversation.item.added` of the user item also carries the transcript in its `content[].transcript` | `...transcription.updated` (cumulative `transcript`, no status; long ones end in `...`), `...completed` with `status: "in_progress"` (partial text, repeated), then one `...completed` with `status: "completed"` |
 | Timing | arrives 175 to 290 ms after `speech_stopped`, 50 to 180 ms after `response.created` (9/9) | partials start while the caller is still speaking (for the 10 s clip, first one 3.7 s before `speech_stopped`); final 160 to 270 ms after `speech_stopped` |
-| Sample (trimmed) | `{"item_id":"8d55…","status":"completed","transcript":"你们的客服几点下班？","type":"conversation.item.input_audio_transcription.completed"}` | `{"item_id":"514c…","transcript":"你们的客服几点","type":"…transcription.updated"}`, `{"status":"in_progress","transcript":"你们的客服几点下班？","type":"…completed"}`, `{"status":"completed","transcript":"你们的客服几点下班？","type":"…completed"}` |
 
 Chinese was exercised with the existing qwen-TTS clips (two utterances) and English with one
 synthesized clip; both modes were exact on all of them. Accuracy on real telephone speech, accents
@@ -229,15 +208,6 @@ carry. If a client takes `TranscribeModel`, it must key on `status == "completed
 `.updated`. `grok-transcribe` is worth setting only for a live caption or for early intent
 detection, since its partials arrive during speech; that is not a call-center-recorder need. Note this
 differs from OpenAI's profile, where transcription must be requested.
-
-### 5.5 Surprises
-
-- A per-response `instructions` override after the first turn is silently ignored (5.2). The opening
-  line works only because the conversation is empty.
-- The server ends its own response on speech, but marks it `completed` with an empty `output`,
-  not `cancelled` (5.1); the audio generated (up to 11.9 s) is far more than was streamed.
-- A `response.cancel` that loses the race is refused with the generic `invalid_request_error`.
-- `temperature` accepts anything numeric and visibly does nothing.
 
 ## 6. NOT MEASURED
 

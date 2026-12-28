@@ -81,7 +81,6 @@ func startTranscriptCall(t *testing.T, profile Profile) (*fakeProvider, *Realtim
 	return f, session, logs
 }
 
-// eventsBeforeEnd returns every event before one of type end.
 func eventsBeforeEnd(t *testing.T, session *Realtime, end EventType) []Event {
 	t.Helper()
 	var out []Event

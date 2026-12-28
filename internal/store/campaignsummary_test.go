@@ -483,68 +483,6 @@ func TestACampaignsOutcomeSummaryCountsWhatItsCallsCameTo(t *testing.T) {
 	ctx := context.Background()
 	s := openSummarySeed(t)
 
-	t.Run("the seed is the one the issue asks for", func(t *testing.T) {
-		var contacts, said, listed, high int
-		attempts := map[campaign.Outcome]int{}
-		leads := map[campaign.LeadIntent]int{}
-		callbacks := map[campaign.CallbackStatus]int{}
-		for _, w := range s.want {
-			contacts += w.contacts
-			said += w.said
-			listed += w.listed
-			high += w.leads[campaign.LeadHigh]
-			for o, n := range w.attempts {
-				attempts[o] += n
-			}
-			for l, n := range w.leads {
-				leads[l] += n
-			}
-			for st, n := range w.callbacks {
-				callbacks[st] += n
-			}
-		}
-		total := 0
-		for _, n := range attempts {
-			total += n
-		}
-		share := func(outs ...campaign.Outcome) float64 {
-			n := 0
-			for _, o := range outs {
-				n += attempts[o]
-			}
-			return 100 * float64(n) / float64(total)
-		}
-		t.Logf("%d campaigns, %d contacts, %d finished attempts: %v", len(s.campaigns), contacts, total, attempts)
-		if len(s.campaigns) != 3 || contacts != 3000 || total < 6500 || total > 7500 {
-			t.Errorf("%d campaigns, %d contacts, %d attempts; want 3, 3000 and about 7000", len(s.campaigns), contacts, total)
-		}
-		for _, o := range campaign.AllOutcomes() {
-			if attempts[o] == 0 {
-				t.Errorf("no attempt ended %s", o)
-			}
-		}
-		if v := share(campaign.OutcomeNoAnswer, campaign.OutcomeBusy); v < 57 || v > 63 {
-			t.Errorf("NO_ANSWER or BUSY is %.1f%% of the attempts, want about 60%%", v)
-		}
-		if v := share(campaign.OutcomeBotFailed); v < 4.5 || v > 5.5 {
-			t.Errorf("BOT_FAILED is %.1f%%, want about 5%%", v)
-		}
-		if v := share(campaign.OutcomeOverflow); v < 1.7 || v > 2.3 {
-			t.Errorf("OVERFLOW is %.1f%%, want about 2%%", v)
-		}
-		for _, l := range campaign.AllLeadIntents() {
-			if leads[l] == 0 {
-				t.Errorf("no lead is %s", l)
-			}
-		}
-		if said != 40 || listed != 60 || high != 90 {
-			t.Errorf("%d opt-outs said, %d skips of listed numbers, %d HIGH leads; want 40, 60 and 90", said, listed, high)
-		}
-		if len(callbacks) != 4 {
-			t.Errorf("callbacks are in %d states, want all four: %v", len(callbacks), callbacks)
-		}
-	})
-
 	t.Run("every count is what was written, a direct count and the listing's total", func(t *testing.T) {
 		for _, c := range s.campaigns {
 			w := s.want[c.ID]

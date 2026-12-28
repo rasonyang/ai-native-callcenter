@@ -4,7 +4,6 @@ package events
 
 import (
 	"context"
-	"fmt"
 	"sync"
 )
 
@@ -34,7 +33,6 @@ type Sequence struct {
 	end  int64 // last id of the current block
 }
 
-// NewSequence builds a Sequence backed by reserver.
 func NewSequence(reserver SeqReserver, name string) *Sequence {
 	return &Sequence{reserver: reserver, name: name}
 }
@@ -63,17 +61,4 @@ func (s *Sequence) Next(ctx context.Context) (id int64, durable bool) {
 	s.next = upper - blockSize + 1
 	s.end = upper
 	return s.next, true
-}
-
-// Current reports the last handed-out id, for diagnostics.
-func (s *Sequence) Current() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.next
-}
-
-func (s *Sequence) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return fmt.Sprintf("seq(%s next=%d end=%d)", s.name, s.next, s.end)
 }

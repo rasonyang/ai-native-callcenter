@@ -84,7 +84,6 @@ type Store interface {
 	PendingLeadJudgements(ctx context.Context, limit int) ([]store.PendingLeadJudgement, error)
 }
 
-// Config tunes the job.
 type Config struct {
 	// Timeout bounds one job end to end (AICC_TEXT_LLM_TIMEOUT); the
 	// judgement's deadline bounds it too, whichever comes first.

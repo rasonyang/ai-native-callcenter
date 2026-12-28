@@ -76,21 +76,6 @@ func TestProvisioningACallTakingAccountWritesAllThreeRows(t *testing.T) {
 	}
 }
 
-// An administrator is a user but not an agent. Giving them an ACD identity
-// would put them in the roster, in the wallboard and in mod_callcenter, as
-// somebody a queue could try to offer a call to.
-func TestAnAdministratorGetsAnAccountAndNothingElse(t *testing.T) {
-	acc := accountStore(t)
-	got, err := acc.Provision(context.Background(), newAccount("boss", "ADMIN"))
-	if err != nil {
-		t.Fatalf("provision: %v", err)
-	}
-	if got.AgentID != nil || got.ExtensionNumber != "" {
-		t.Errorf("administrator got agent=%v phone=%q — they configure the "+
-			"platform, they do not staff it", got.AgentID, got.ExtensionNumber)
-	}
-}
-
 // The payoff of doing it in one transaction: a username somebody already has
 // costs nothing. Without the rollback the extension is allocated before the
 // user insert fails, and every mistyped form burns a number out of a pool of

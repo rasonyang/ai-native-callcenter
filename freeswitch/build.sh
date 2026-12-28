@@ -16,11 +16,6 @@
 # pushes rasonyang/freeswitch-aicc:<tag> beside the application image, from the
 # tagged commit, with the same build args. This script is for a manual build.
 #
-# There is no staging step. The build context is freeswitch/ as it is in the
-# working tree, and everything else the image needs — the FreeSWITCH sources,
-# mod_audio_stream, the sound files — is fetched inside the build at a pin the
-# Dockerfile names. Nothing is read from the machine running this script.
-#
 #   VERSION     release tag for the image, required (e.g. v0.1.0, the value
 #               `make image VERSION=...` uses for the application)
 #   IMAGE       image name (default rasonyang/freeswitch-aicc)

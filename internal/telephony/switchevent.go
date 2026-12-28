@@ -303,7 +303,6 @@ type SwitchEvent struct {
 	// Caller profile.
 	ANI               string // calling number
 	DestinationNumber string // dialed number
-	CallerIDName      string
 	Context           string
 	// UserData is business data the call arrived carrying — an order or ticket
 	// this conversation is about, put on the INVITE by an upstream or on the
@@ -333,8 +332,7 @@ type SwitchEvent struct {
 	PlacedCallID uuid.UUID
 
 	// Hangup detail.
-	HangupCause     string
-	HangupCauseQ850 int
+	HangupCause string
 	// MaxCallDurationSide is set when the switch ended this leg because the
 	// call reached the deployment's maximum duration (HangupCause is then
 	// MaxCallDurationCause): which part of the call it was, BOT or AGENT
@@ -403,16 +401,11 @@ type SwitchEvent struct {
 
 	// Device registration.
 	Extension  string
-	SIPCallID  string
-	NetworkIP  string
-	UserAgent  string
 	Registered bool
 
 	// Queue activity (mod_callcenter).
-	Queue       string
-	AgentName   string
-	AgentState  string
-	AgentStatus string
+	Queue     string
+	AgentName string
 	// MemberChannelID is the waiting caller's channel: on a queue event the
 	// member the event is about, on a channel event the caller the leg was
 	// dialled to serve. Empty on a leg that is nobody's delivery.
@@ -424,7 +417,6 @@ type SwitchEvent struct {
 	// AgentChannelID is the agent's own leg on the start and end of a queue
 	// bridge, where ChannelID is the caller's.
 	AgentChannelID string
-	MemberCount    int
 	Cause          string
 	CancelReason   string
 	JoinedAt       time.Time
@@ -534,7 +526,6 @@ func normalizeChannel(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	// the caller id number, as verified against live events.
 	out.ANI = ev.GetFirst("Caller-ANI", "Caller-Caller-ID-Number")
 	out.DestinationNumber = ev.Get("Caller-Destination-Number")
-	out.CallerIDName = ev.Get("Caller-Caller-ID-Name")
 	out.Context = ev.Get("Caller-Context")
 	out.OtherChannelID = ev.Get("Other-Leg-Unique-ID")
 	out.CallTypeHint = ev.Get("variable_aicc_call_type")
@@ -604,9 +595,6 @@ func normalizeChannel(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 		if out.HangupCause == MaxCallDurationCause {
 			out.MaxCallDurationSide = maxCallDurationSide(ev.Variable(varMaxCallDurationSide))
 		}
-		if q850, ok := ev.GetInt("variable_hangup_cause_q850"); ok {
-			out.HangupCauseQ850 = int(q850)
-		}
 		out.Bot = botShare(ev)
 		if isObservedTrunkLeg(out) {
 			out.Bot.DID = ""
@@ -673,9 +661,6 @@ func normalizeCustom(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 			out.Registered = false
 		}
 		out.Extension = ev.GetFirst("username", "from-user")
-		out.SIPCallID = ev.Get("call-id")
-		out.NetworkIP = ev.Get("network-ip")
-		out.UserAgent = ev.Get("user-agent")
 		out.ChannelID = ""
 		return out, true
 
@@ -729,7 +714,6 @@ func normalizeCallcenter(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	// absent here, and a member who has not been adopted as a call has no
 	// other source of a number at all.
 	out.ANI = ev.Get("CC-Member-CID-Number")
-	out.CallerIDName = ev.Get("CC-Member-CID-Name")
 	if out.ChannelID == "" {
 		out.ChannelID = out.MemberChannelID
 	}
@@ -756,15 +740,10 @@ func normalizeCallcenter(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 		out.HangupCause = ev.Get("CC-Hangup-Cause")
 	case "agent-state-change":
 		out.Kind = KindQueueAgentState
-		out.AgentState = ev.Get("CC-Agent-State")
 	case "agent-status-change":
 		out.Kind = KindQueueAgentStatus
-		out.AgentStatus = ev.Get("CC-Agent-Status")
 	case "members-count":
 		out.Kind = KindQueueMembersCount
-		if n, ok := ev.GetInt("CC-Count"); ok {
-			out.MemberCount = int(n)
-		}
 	default:
 		// agent-add, tier-update and similar administrative echoes of our own
 		// commands carry no state we do not already know.

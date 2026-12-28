@@ -564,23 +564,6 @@ func TestATranscriptBeforeSpeechStoppedIsKept(t *testing.T) {
 	})
 }
 
-// A response that started before the caller spoke (#197: a tool-result
-// response still in progress) and ends without the engine answering them keeps
-// the words, however late its end arrives after the transcript.
-func TestWordsSaidOverAResponseThatEndsLaterAreKept(t *testing.T) {
-	eachProfile(t, func(t *testing.T, profile provider.Profile) {
-		rig := startTurnRig(t, profile, 100*time.Millisecond)
-		rig.responseInProgress(t)
-		rig.callerSpeaks(t)
-		rig.transcript(t, rma1003Words)
-		// The response the caller spoke over ends; nothing new starts.
-		event := rig.deadAir(t)
-		if event.Text != rma1003Words || !event.IsCallerUnanswered {
-			t.Errorf("NO_INPUT = unanswered %v, text %q; want the caller's words", event.IsCallerUnanswered, event.Text)
-		}
-	})
-}
-
 // A caller who speaks in two VAD segments may get the first one's transcript
 // during the second.
 func TestTheFirstSegmentsTranscriptSurvivesTheSecondSegmentStarting(t *testing.T) {

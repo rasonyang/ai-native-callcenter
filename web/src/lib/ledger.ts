@@ -28,12 +28,10 @@ export type Callback = components['schemas']['Callback']
 
 export type CallbackList = components['schemas']['CallbackList']
 
-/** The after-call work filed against a call. */
 export type WrapUp = components['schemas']['WrapUp']
 
 export type Disposition = components['schemas']['Disposition']
 
-/** One agent's own day, for the cockpit's Today card. */
 export type AgentToday = components['schemas']['AgentToday']
 
 export type Overview = components['schemas']['Overview']
@@ -89,7 +87,6 @@ export type CDRRecordingsExportFilter = CDRExportFilter
  */
 export const MAX_EXPORT_RECORDINGS = 150
 
-/** One page of a list: how many rows, and how many to skip. */
 export interface PageParams {
   limit?: number
   offset?: number
@@ -133,7 +130,6 @@ export const ledgerApi = {
 
   dispositions: () => request<{ items: Disposition[] }>('/dispositions'),
 
-  /** The caller's own numbers for today; the agent is the session. */
   myDay: () => request<AgentToday>('/reports/me'),
 
   cdr: (callId: string) =>
@@ -201,7 +197,6 @@ export function useCDRs(filter: CDRFilter) {
 
 const AUDIT_KEY = ['audit-logs']
 
-/** Who changed what, newest first. */
 export function useAuditLogs(filter: AuditFilter) {
   return useQuery({
     queryKey: [...AUDIT_KEY, filter],
@@ -210,7 +205,6 @@ export function useAuditLogs(filter: AuditFilter) {
   })
 }
 
-/** The signed-in agent's own calls. */
 export function useMyCDRs(filter: CDRFilter) {
   return useQuery({
     queryKey: [...CDRS_KEY, 'mine', filter],

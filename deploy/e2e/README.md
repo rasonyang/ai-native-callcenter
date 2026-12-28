@@ -180,23 +180,7 @@ instance 2 with a key that holds only `queues:reload`, and reads both switches'
 `callcenter_config` listings over the event socket. `e2e.sh` does what the
 driver cannot from inside the network: `queue_caller` puts a caller in a queue
 on a switch (an `originate` to a number the simulator answers, sent to the
-queue's extension), and instance 2's application is stopped and started. The
-cases: a new queue is entered on switch 2 without any call; a change shows
-there only after the operation; a waiting caller stays through it and is then
-bridged to `e2e-probe`, an agent added on the switch alone; a deleted queue
-leaves both switches; one deleted, or disabled, under a waiting caller is kept
-until the caller overflows at the maximum wait; and a change and a delete made while
-instance 2 is stopped are caught up by one call once it is back.
-
-It then runs the cases of #1000, where the queue is disabled through instance 2,
-whose own switch holds it, and nothing calls `POST /queues/reload`: the caller
-waiting in it stays and overflows at the maximum wait, a new call to its number
-is refused with `UNALLOCATED_NUMBER`, a second queue's caller is still bridged to
-`e2e-probe`, and a queue nobody waits in leaves switch 2 at once. One call to the
-operation then unloads the two queues that were kept.
-
-Where a case needs a queue loaded with nobody in it, `callcenter_config queue
-load` stands for its first caller. The report is
+queue's extension), and instance 2's application is stopped and started. The report is
 `multi-queues-<time>/report.json`, beside the driver's `driver.log`.
 
 `make e2e-multi-agents` runs the agent cases of #983 on a running overlay
@@ -218,17 +202,7 @@ report is `multi-agents-<time>/report.json`.
 (`internal/e2e/multihold.go`). The driver creates the agent `e2e-probe` through
 instance 1, so that a connect of instance 1 does not delete it from the shared
 call-centre database, gives it a wrap-up of 5 s and staffs a queue on switch 1
-with it alone. In each of the first three cases the probe answers a queue call,
-the reset follows, the probe must read `In a queue call` again, and a second
-caller must wait, unoffered, until the first call ends: then the probe is
-`Waiting` with its tier `Ready`, the second caller is answered, and instance 1's
-log names the repair. The resets are `reload mod_callcenter` on switch 2; a
-restart of switch 2, with instance 2's application stopped first and started
-afterwards; and the reload after instance 1's application was restarted during
-the call. The fourth case has no reset, and instance 1 logs no repair. In the
-fifth, switch 1, the probe's own, reloads mod_callcenter during the call; that
-hangs the queue call up, the probe stays `Waiting`, and instance 1 logs no
-repair. The report is `multi-hold-<time>/report.json`.
+with it alone. The report is `multi-hold-<time>/report.json`.
 
 ## What the smoke checks
 
@@ -279,7 +253,7 @@ start, so C04 (busy, then answered) needs one that has not seen its number, and
 the driver refuses one that has.
 
 Two campaigns, one per country, are created and started together, each with
-its own DID (the caller id in `From`) and every case of the table below:
+its own DID (the caller id in `From`):
 
 - US: `+1 202 555 01xx`, the fictional range;
 - CN: `+86 139 8888 66xx`, 11 national digits, a range reserved for this
@@ -287,144 +261,6 @@ its own DID (the caller id in `From`) and every case of the table below:
 
 Numbers are never mixed within a campaign, and no number of either range may
 be replaced by one a real trunk rings.
-
-| case | callee (`scenario.json`) | asserted |
-| --- | --- | --- |
-| C03 | 180, then 486 | `BUSY`, cause `USER_BUSY` |
-| C05 | 180, then 603 | `REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 603 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 603 |
-| C12 | 402 at 50 ms, before any 180 (number `…17`) | `LINE_REJECTED`, cause `CALL_REJECTED`; after the first attempt `attempts` 0 and `systemFailures` 1, the contact `ACTIVE` with `nextAttemptAt` its end plus the 60 s backoff; CDR `tech.sipStatus` 402 and `tech.endedBy` `PEER`; the attempt's `sipStatus` 402; the callee sent no 180 or 183 |
-| C06 | 180, then 404 | `INVALID_NUMBER`, cause `UNALLOCATED_NUMBER`; contact `INVALID_NUMBER`; no further INVITE |
-| C07 | 180, never answered | `NO_ANSWER`; CANCEL 3.75 to 6 s after the INVITE (the 5 s ring timeout, read on the simulator's monotonic clock); CDR `tech.endedBy` `PLATFORM` and no `tech.sipStatus`; no provider session |
-| C11 | 180, then 487 at 2 s by itself, before the ring timeout (number `…16`) | `NO_ANSWER`, cause `ORIGINATOR_CANCEL`; after the first attempt `attempts` 1 and `systemFailures` 0; CDR `tech.sipStatus` 487 and `tech.endedBy` `PEER`; the caller sent no CANCEL |
-| C08 | 183 with early media, never answered | `NO_ANSWER`; CANCEL; no provider session |
-| C09 | number on the do-not-call list | `DNC_SKIPPED`, cause `NUMBER_ON_DNC`; contact `DNC`; zero INVITEs |
-| C10 | 180, then 486; the driver lists the number while the retry waits | attempt 1 `BUSY` (`USER_BUSY`), attempt 2 `DNC_SKIPPED` (`NUMBER_ON_DNC`); contact `DNC`; exactly one INVITE, one CDR (attempt 1's), none for the skipped attempt |
-| P1–P5 | 180, then 480, 408, 503, 484, 410 | recorded, and held to design 10 §7.2's cause table; P2's `RECOVERY_ON_TIMER_EXPIRE` is held to the 408 rule instead (below) |
-| C01 | 180, then 200 after 2 s, a tone on the uplink; the bot records `record_lead` `HIGH` and ends the call | `ANSWERED`; lead `HIGH` on the attempt and the contact; exactly one callback, for that call and number, the notes as its message; contact `DONE`; the caller's BYE |
-| C02 | 200, then the customer's BYE at 1 s | `ANSWERED`; contact `DONE`, no lead, no callback; no further INVITE to the number for the rest of the run |
-| C04 | 486 on attempt 1, 200 on attempt 2 (BYE at 3 s) | `BUSY` (`USER_BUSY`), then `ANSWERED`; exactly two INVITEs, at least the 60 s interval apart (less the 1 s INVITE slack, on the simulator's monotonic clock); contact `DONE` with 2 attempts |
-| C13 | 180, then 200 after 2 s on both attempts (number `…18`); the callee says a voicemail prompt after the opening, the bot records `record_lead` `NONE` and ends the call | `MACHINE_ANSWERED` on both attempts, each CDR with `userData.botMachineKind` `VOICEMAIL` and lead `NONE`; after the first attempt the contact is `ACTIVE`, `nextAttemptAt` its end plus 60 s; exactly two INVITEs, at least the interval apart; contact `DONE` with 2 attempts (a lead on the last allowed attempt ends it `DONE`, not `EXHAUSTED`); no callback |
-| C14 | 180, then 200 after 2 s (number `…19`); the customer agrees and the bot records `record_lead` `HIGH`, then the callee says a call assistant's screening line and the bot ends the call | `ANSWERED`, the CDR with `userData.botMachineKind` `CALL_ASSISTANT`: the lead recorded before the mark keeps the call answered; lead `HIGH`, exactly one callback; contact `DONE`, never dialled again although the policy redials machines |
-
-P2 (180 at 100 ms, then 408 at 300 ms) is `NO_ANSWER`, not `TRANSIENT` (#576):
-a 408 from the far end after a 180 or 183 means the phone rang, so the attempt
-spends `maxAttempts` (contact `attempts`, not `systemFailures`) and is retried
-after the NO_ANSWER interval; a 408 with no 180/183 stays `TRANSIENT`. The cause
-`RECOVERY_ON_TIMER_EXPIRE` alone does not say which, so the check
-(`expectedOutcome`, `campaign_cases.go`) reads the simulator's dialog for the
-provisional, and `designCauseOutcomes` does not map that cause. The rest of
-P2's assertions follow the measured outcome, as for every probe: with the 60 s
-policy it is dialled twice and ends `EXHAUSTED` with `attempts` 2 and
-`systemFailures` 0, both countries agreeing. P2's 200 ms ring is too short to
-measure a `ringSec`; `make e2e-carrier-timeout` is the case that does.
-
-C11 (#613) is C07's mirror: the same ringing callee, but the far end ends the
-INVITE with a 487 of its own before the 5 s ring timeout, as a network whose
-ring timer is shorter than the campaign's does. The switch sends no CANCEL and
-reports the leg as `ORIGINATOR_CANCEL` with `sip_term_status` 487, which the
-outcome table reads as `NO_ANSWER` because the leg rang first. C07 is its
-control: there our own CANCEL ends the leg, the cause is `NO_ANSWER`, and the
-CDR's `tech.endedBy` says `PLATFORM` where C11's says `PEER`. A probe whose
-cause is `ORIGINATOR_CANCEL` is held to the same rule (`expectedOutcome`).
-
-C12 (#702) is C05's mirror: the same hangup cause, `CALL_REJECTED`, but from
-the line refusing the call (a carrier's 402 for an account out of credit)
-before any ring, where C05's is a callee's 603 after a 180. The switch folds
-401, 402, 403, 407, 603 and 608 into that one cause, so the outcome table reads
-the final status: 603, or none, is `REJECTED` on `maxAttempts`; any other is
-`LINE_REJECTED`, a system outcome on `maxSystemRetries` and the transient
-backoff, whether or not the leg rang. With the e2e policy it is dialled twice
-and ends `EXHAUSTED` with `attempts` 0 and `systemFailures` 2. A probe whose
-cause is `CALL_REJECTED` is held to the same rule (`expectedOutcome`).
-
-C07's bound is read from the INVITE to the CANCEL on the simulator's
-monotonic clock (`afterInviteMs` on the dialog's `end`, `cancelAfterInviteMs`
-on the attempt), not from two wall-clock stamps: see "Clocks". The switch
-checks the ring timeout in whole seconds from the start of the originate, so a
-5 s ring timeout rings for more than 4 s and at most 5 s; the INVITE leaves
-slightly after the originate begins, so the lower bound is the 5 s timeout
-less the 1 s tolerance less a 0.25 s allowance for that lag, which is 3.75 s,
-and the upper bound is the timeout plus the tolerance, 6 s. The report also
-holds the wall-clock readings of the same ring (`cancelAfterInviteWallMs`,
-`cancelAfterStartMs`); the gap between the monotonic and the wall value is how
-a step of the VM's wall clock shows up.
-
-The policy is the validated minimum: ring timeout 5 s, every interval and the
-transient backoff 60 s, `maxAttempts` and `maxSystemRetries` 2, calling window
-00:00–24:00 every day. It retries every outcome a campaign may retry,
-`MACHINE_ANSWERED` included, which the default policy leaves out. So a retried
-outcome is dialled exactly twice and ends `EXHAUSTED`, whichever budget it
-spends (C13 ends `DONE`, because its calls recorded a lead), and a terminal one
-is dialled once. A
-run lasts a little over a minute, most of it the wait for the retries.
-
-For every case and both countries the run asserts the attempt's outcome and
-hangup cause; the contact's status, `attempts`, `systemFailures` and
-`nextAttemptAt` right after the first attempt (end + 60 s, or none) and at the
-end; that the retry did not start early; one CDR per dialled attempt with the
-same cause, the dialled string and no answer; and the simulator's INVITEs for
-the number. Over the run: every dialog belongs to one contact and came from its
-own campaign's caller id, no INVITE of one campaign carries the other country's
-number, the simulator saw nothing its scenario does not know, and the mock
-provider's scripts did what they should (one tool call per scripted answered
-call, each answered; none failed or went unclaimed). The two countries must
-come out identical on every column of the measured table; a difference fails
-the run. Every equality is paired with a count. Latency is reported, never
-asserted.
-
-For an answered case the run also asserts, per attempt: one CDR, answered,
-typed `OUTBOUND`, with a `BOT` leg, carrying `userData.botMachineKind` with the
-case's kind on C13 and C14 and no such key on any other; the simulator's 200
-acknowledged; who sent the BYE; and downlink audio above silence. The time from the 200 OK to the
-first downlink frame above silence is reported per answered call (`probes.md`,
-"First audio"), with no threshold.
-
-C13 and C14 are the bot's mark that a machine answered (#664). The mock
-provider scripts the callee's transcripts, so a recorded voicemail clip on the
-uplink could not mark a call: their scripts `HEAR` a line from the synthetic
-fixtures of the bot's built-in wording list ("Please leave a message after the
-tone.", "Hi, the person you're calling is using a screening service."), after
-the opening, as on a real call, where a callee's first words over the opening
-may not be transcribed. The driver refuses a scenario whose scripts say a
-machine line a case does not expect, or miss the one it does. The redial is
-asserted only with the policy listing it; a campaign that does not list it ends
-a marked contact `DONE`, which `internal/campaign`'s tests cover, since every
-case of a country runs in one campaign with one policy.
-
-C10 lists a number while its campaign runs, which C09 (listed before the
-campaign starts, so never selected) does not. The callee refuses attempt 1 with
-486, which schedules the retry 60 s later. As soon as the driver has seen the
-contact right after that attempt, with its `nextAttemptAt` set, it posts the
-canonical number to `POST /dnc-numbers`, reads `GET /dnc-numbers` back and
-checks the number is on it. It does this for each country on its own, while
-the other cases carry on. The retry falls due 60 s after the callee's final
-response (the 486) on the simulator's clock. The case fails when the listing
-may have been posted before that response: the driver keeps what it had read
-before it posted (`firstAttemptBeforeListing` and `contactBeforeListing` in the
-report's `listedMidRun`), and the case requires that to be attempt 1,
-`FINISHED` as `BUSY`/`USER_BUSY`, the switch's reading of the 486 the
-simulator recorded (see "Clocks"). It also fails when the API answered the
-listing only after the retry fell due (it would test nothing), and otherwise
-asserts that the attempts are exactly `BUSY`/`USER_BUSY` then `DNC_SKIPPED`/`NUMBER_ON_DNC`
-(that outcome is the proof the dialer saw the listing), that the contact is `DNC` having spent
-one attempt, that the simulator saw one INVITE for the number, that attempt 1
-has one CDR with the dialled string and the skipped attempt none. The platform
-skips a listed contact on the dialer's next loop, not when its retry falls due
-(design 10 section 12), and removing the number later does not revive it, so
-the number is removed from the list when the run ends, like C09's.
-`aicc_campaign_attempts_total{outcome="DNC_SKIPPED"}` moves by the skipped
-attempts of C09 and C10 in both countries (the run-wide "every attempt
-finished once" invariant).
-
-A control number listed mid-run and removed again before its retry would not
-be dialled again: the skip is immediate, so its contact is skipped as soon as
-it is listed, and the removal does not revive it. C10's control is C03 instead: the same callee behaviour (180, then 486), the same
-retry interval, never listed. C10's assessment requires C03 of the same country
-to have been dialled twice, the second INVITE at or after the moment C10's
-retry fell due (the callee's 486 plus 60 s; give or take the INVITE slack), and the simulator's record that
-counts C10's INVITEs to have been taken after that moment, both read on the
-simulator's monotonic clock. So C10 cannot pass because the platform dialled
-nothing from then on.
 
 ### Clocks
 
@@ -583,33 +419,6 @@ scripts the same way (see "A call assistant that plays the customer").
 
 Checks that hold for any run, rather than for one case, plug in as
 `AfterRunChecks` (`internal/e2e/campaign_checks.go`, `campaign_invariants.go`).
-They read the application's metrics (`GET /metrics` on the ops listener,
-`:9090`, unauthenticated, the listener the driver already polls for
-`/readyz`), the mock's `GET /_stats`, the simulator's record and the API:
-
-| invariant | how it is observed |
-| --- | --- |
-| provider sessions started = answered dialogs; none on a 180 or 183 | the mock's session count and the application's `aicc_provider_sessions_started_total` both moved by the number of dialogs the simulator answered with 200 (itself held to the cases); no session is live; every answered call's CDR has a `BOT` leg and no CDR of a call that only rang has one |
-| every answered number gets exactly one answered INVITE, and none after it; a machine the policy redials (C13) gets the answered INVITEs its case says, and none after the last | the simulator's dialogs per number (C04's earlier, refused INVITE comes before its answer) |
-| bot slots and DID outbound lines back to zero | `aicc_bot_slots{state="IN_USE"\|"RESERVED"}` and `aicc_did_outbound_in_use{did=<each campaign's DID>}` exist and are 0 |
-| every attempt finished exactly once | each attempt appears once in the API, `FINISHED` with an outcome and an end; `aicc_campaign_attempts_total`, which counts a finish when it first commits and never a revision, moved by exactly the attempts, per outcome |
-| no attempt finished before it started | every `FINISHED` attempt of every case, in the API: `finishedAt` (the switch's stamp) at or after `startedAt` (the dialer's), with at least one finished attempt; a failure names the region, case, attempt and call id (#704: C12's refusal ends sooner than the switch's clock may be behind) |
-| every attempt that created a channel has exactly one CDR carrying `campaignId` | the CDRs listed by the campaign's DID (not by campaign, so a row without its campaign id is still found): one per attempt that was placed, each with the campaign's id, also when read by call id; no CDR for a skipped attempt, none the campaign does not own |
-
-The counters move on hand-offs the API does not wait for (the dialer counts a
-finish after its transaction commits; a slot or a line is given back when the
-switch reports the hangup), so the driver waits up to 30 s for them to catch up
-with what the run shows, then 3 s more, and judges that reading
-(`countersSettledMs` in the report).
-
-A run writes `campaign-<time>/report.json` (every assertion, per region, case
-and attempt, with the simulator's dialog and the CDRs) and `probes.md` (the
-measured table: SIP response → `hangup_cause` → outcome → retry interval and
-budget, then the first-audio times). On a failure, `bundles/<region>-<case>-<n>/` holds that attempt, its
-dialog, and the lines of the application log and the switch log that name its
-call id, leg id or SIP Call-ID, sliced by `e2e.sh` from `logs/aicc.log` and
-`logs/freeswitch-file.log` (the switch's own log file, which prefixes a call's
-lines with its channel uuid, the leg id).
 
 ## Capacity tests
 
@@ -628,102 +437,11 @@ it. The settings come from `E2E_BOT_MAX_CALLS`, `E2E_BOT_INBOUND_RESERVE`,
 compose overlay, which only `e2e.sh capacity` sets (empty is the application's
 default). The simulator is restarted first, as for the campaign tests.
 
-| scenario | setup | callee (`scenario.json`) | asserted |
-| --- | --- | --- | --- |
-| K1 | `AICC_BOT_MAX_CALLS=3`, `AICC_BOT_INBOUND_RESERVE=0`, `AICC_OVERFLOW_HOLD=1500ms`; one US campaign of three contacts, ring timeout 8 s; once all three are ringing, two single AI calls (`POST /calls`, `AI_OUTBOUND`) from a DID of their own | contacts `+1 202 555 0121`–`23`: 180, 200 at 5 s, BYE 6 s after the answer; slot holders `…0131`, `…0132`: 200 at 300 ms, BYE 12 s later | 1 `ANSWERED` and 2 `OVERFLOW`; each `OVERFLOW` leg: CDR cause `OVERFLOW`, answered, no `BOT` leg, hung up by the platform with a BYE, no downlink window above silence; the `ANSWERED` leg was heard (so the measurement works on this path); every contact `DONE`, one attempt, one INVITE (no redial); `aicc_bot_overflow_total` and `aicc_campaign_overflow_total` moved by 2 |
-| K2 | the defaults; two campaigns (US, CN) at once, each on its own DID created with `maxOutboundChannels: 2`, ring timeout 8 s, `maxAttempts` 1 | six contacts per country (`…0141`–`46`, `+86 139 8888 6641`–`46`): 180, never answered | per DID, the simulator's peak of dialogs up at once is 2: never above the limit, and reaching it; all six contacts attempted once, `NO_ANSWER`, cancelled, `EXHAUSTED`; the line gauge never read above 2 in its samples; the dialer counted `DID_LINES` as a reason to hold back |
-| K3 | `AICC_BOT_RTP_PORT_LOW=26000`, `AICC_BOT_RTP_PORT_HIGH=26001` (exactly one RTP pair, just above the switch image's own range); a single AI call from its own DID holds the pair; with it up, R1, R2 and the R3 campaign are placed, then, after the holder ended, N1 | all 200 after 300 ms: holder `+1 202 555 0151`, BYE 28 s later; R1 `…0161`, BYE 8 s later; R2 `…0162` and R3 `…0163`, BYE 20 s later unless the platform hangs up first; N1 `…0171`, BYE 6 s later | the bot refuses the INVITE (503, `NORMAL_TEMPORARY_FAILURE`) of every case placed while the pair is held. R1, a single AI call on a DID with an enabled fallback queue (no agents): the customer is not dropped, the callee's BYE comes at 8 s ±1 s, the switch log shows the transfer to the queue's extension. R2, a single AI call, no fallback queue, language `zh`: the platform's BYE within 14 s (6 s, plus up to 8 s of the prompt), cause `NORMAL_TEMPORARY_FAILURE`, and the switch log names `…/aicc/zh/bot-unavailable.wav` with `${sounds_dir}` expanded. R3, a campaign of one contact on a DID that has a fallback queue: the platform's BYE within 6 s, no transfer to the queue in the switch log, no prompt, attempt `BOT_FAILED`, contact `DONE` after one attempt and one INVITE. All three CDRs: answered, no `BOT` leg, `userData.botReason` `BOT_LEG_FAILED`. N1: answered, a `BOT` leg, downlink above silence, no `botReason` |
-
-Why K1 is not "bot slot limit 1": the dialer admits a call only while slots
-held, plus the expected answers of the legs ringing, plus one fit in the
-capacity, and a campaign with fewer than fifty rung samples expects every
-ringing leg to answer (design 10 section 6.3, `internal/dialer/admit.go`). With
-one slot no second leg ever rings, whatever the callee does, so three
-contacts can never answer together. K1 therefore lets the campaign put three
-contacts on the line with three free slots, and then takes two slots away the
-way a production deployment loses them, to calls the campaign does not see
-(design 10 names an inbound surge): two single AI calls that answer at once
-and stay up. When the contacts answer, one slot is free. The run first holds
-itself to that order (every contact ringing before the first answer, both slot
-holders answered before it and still up after the last overflow, read on the
-simulator's monotonic clock) and fails when it did not hold, rather than
-report a split it did not set up. Which contact gets the slot is a race between three answers; the scenario asserts
-the split, not the winner. The one free slot is global, so K1 uses one
-country: a second one would share it and neither could be held to one
-`ANSWERED` and two `OVERFLOW`.
-
-Why K3 holds the pair with a call. The UAS refuses an INVITE with 503 when it
-cannot bind an RTP pair (#450), and that is the only way a bot leg is refused
-that the harness can set up without breaking something else: narrow the range
-to one pair, and the second call has nowhere to go. An external process
-holding the port would work too, but would be another thing to start and to
-tell apart from the application's own pair; a call is the way production loses
-a pair, and the run can see it (the callee answered, a bot slot is in use, the
-mock has a session open). The run holds itself to the order, as K1 does: the
-holder answered and on the bot before the first refused call is placed, and
-still up when the last refused call ended (28 s against about 8), and fails
-rather than report a split it did not set up. The order of the calls' events
-is read on the simulator's monotonic clock, and the holder seen on the bot
-against the refused calls' placing on the driver's; R1's 8 s ±1 s, R2's 14 s
-and R3's 6 s run from the 200 OK to the BYE on the simulator's monotonic clock
-(`answerToEndMs`), with the wall clock's reading beside them
-(`answerToEndWallMs`). See "Clocks". The three refused cases are
-placed together; N1 waits for the holder's end and for the slots to be free.
-The bot's range is checked against the switch's (`FS_RTP_START_PORT` and
-`FS_RTP_END_PORT` in the resolved configuration, else the image's
-20000-25999) and the run is refused when they share a port, so the refusal
-cannot come from the switch.
-
-The switch's log is in the switch's container, so K3 is judged in two parts.
-The test run writes into its report what each refused call's leg must show
-(the leg's channel id, read from the live call while it is up, or the
-campaign attempt's `legId`); `e2e.sh` copies the log out and a second test
-(`TestRefusalSwitchLog`) reads the leg's lines in it and writes the result into
-`report.json` and `capacity.md`. A leg with no lines in the log fails.
-
-Reported, never asserted: each call's answer and end times from the run's
-first INVITE (on the simulator's wall clock), each `OVERFLOW` leg's hold (200
-OK to the platform's BYE, on its monotonic clock, the wall clock's reading
-beside it) next to the configured hold, the spread of the three answers, the
-application's own mean hold (`aicc_bot_overflow_hold_ms`), the line gauge's
-sampled peak, and whether a campaign read `AT_CAPACITY`. K2's peak of dialogs
-up at once is read on the simulator's monotonic clock: a step of the wall
-clock between one dialog's end and the next one's INVITE would otherwise count
-a line handed on as two lines up at once.
-
-The run-wide invariants (`AfterRunChecks`) run on all three, with these
-adaptations, each written into the check it changes:
-
-- provider sessions: an `OVERFLOW` attempt was answered and met no bot, so it
-  opens no session and its CDR must have no `BOT` leg; a direct call that was
-  answered opens one. The counts are held to answered dialogs − `OVERFLOW` +
-  answered direct calls. K1 has no call that only rings, so that check is
-  recorded as not applicable (and fails if one did); in K2, nothing opens a
-  session, and the application, started for the run, may have no series of
-  its session counter, which then reads as zero;
-- no INVITE after an answer: K2 answers nothing, so it must answer no number,
-  and its cardinality is that it dialled;
-- capacity released: K2's application start may have no bot slot series
-  (nothing took a slot), which reads as zero; K1's direct calls' DID must have
-  its line series back at 0 too;
-- the direct calls' dialogs are not the campaigns' (`RunView.Direct`), so
-  "every attempt that created a channel has one CDR" and "every dialog belongs
-  to a contact" count only the campaigns' dialogs.
-
-K3 uses the same checks with these adaptations: an attempt that finished
-`BOT_FAILED` and a direct call marked as refused are answered and open no
-provider session (their CDRs must have no `BOT` leg); the sessions are the
-holder's and N1's.
-
-A run writes `capacity-<time>/K1/`, `K2/` and `K3/`: `report.json` (every
-assertion and every call) and `capacity.md` (the tables, also printed by
-`e2e.sh`).
-
 ## Test numbers and the frequency window
 
 `make e2e-frequency` (issue #578, `internal/e2e/frequency*.go`) checks that the
 list of test numbers (`POST /test-numbers`) exempts a number from the
-cross-campaign frequency window, and (issue #593, step 4) that a campaign the
+cross-campaign frequency window, and (issue #593) that a campaign the
 window holds reports the hold's release as `nextDialAt` from its first read,
 also for a contact whose own retry time comes first. The environment runs with
 `AICC_CAMPAIGN_FREQUENCY_WINDOW=0` so repeat runs are not held, so
@@ -734,43 +452,6 @@ case needs no environment of its own, but the window holds the case's numbers
 for 24 h, so running the case a second time needs a fresh environment
 (`make e2e-down`, `make e2e-up`); the driver deletes its entries from the list
 before and after, and a repeat run fails at campaign A with a timeout.
-
-Two numbers of the US range, dedicated to steps 1 to 3 (`+1 202 555 0181` as N1,
-`0182` as N2), each answered with 200 and hung up by the callee after 3 s. They
-are in `scenario.json` and, generated from it, in the other two forms, with two
-behaviours each (A's call and B's), so the case runs in every dial form.
-
-1. N2 goes on the list. Campaign A (N1, N2) runs to `COMPLETED`: both attempts
-   are touched, N1's has `isTestNumber=false`, N2's `true`.
-2. Campaign B (the same numbers) starts. N2 is dialled within 60 s
-   (`isTestNumber=true`). B's activity becomes `WAITING_FREQUENCY` and its
-   `nextDialAt`, like N1's contact `frequencyHoldEndsAt`, equals the start of
-   A's N1 attempt plus the window (2 s of slack); N2's contact has no hold. The
-   simulator has seen one INVITE for N1 and two for N2.
-3. N1 goes on the list. B dials it within 60 s (`isTestNumber=true`) and
-   completes.
-4. The hold on a contact whose own retry time comes first (#593), on a third
-   number, `+1 202 555 0183` (N3), that A and B never dial, in two more
-   campaigns. C (N3, `BUSY` retried after an hour, `maxAttempts` 2) dials N3
-   and the callee answers 486: C's contact is due again an hour after the
-   call. N3 goes on the list, D (N3) dials it (200, hung up after 3 s,
-   `isTestNumber=true`, touched) and completes, and N3 comes off the list.
-   From then on D's touch holds C's contact until D's start plus the window,
-   long after C's own retry time. On C's first read with activity
-   `WAITING_FREQUENCY`, its `nextDialAt`, and then its N3 contact's
-   `nextAttemptAt` and `frequencyHoldEndsAt`, equal the start of D's attempt
-   plus the window (2 s of slack): never C's own retry time, at which the
-   dialer would only move the contact on. C has made one attempt and the
-   simulator has seen two INVITEs for N3. Every time compared is the
-   dialer's (D's attempt start, and the times computed from it), so no clock
-   of another process is read; the hour of C's interval keeps its own retry
-   time far ahead of the read. The dialer looks again at C within its 60 s
-   safety scan of taking N3 off the list (a removal does not wake it).
-
-The report is `frequency-<time>/report.json` (the assertions, a timeline and
-the attempts of the four campaigns). Without the entry of step 3 the second
-dial would come a window later; step 2 is that control. Step 4's N3 has two
-behaviours in the scenario (the 486 to C, the 200 to D), in every dial form.
 
 ## The daily dial cap
 
@@ -786,32 +467,6 @@ count lives in the application's database, so running the case a second time
 is held at once: `make e2e-down`, `make e2e-up`, and a simulator restart
 (`e2e.sh dailycap` restarts it) for each run.
 
-One number of the US range, dedicated to this case (`+1 202 555 0192`), whose
-callee sends 180 and rings until our ring timeout cancels the call, with four
-behaviours (one more than the cap lets through) in `scenario.json` and, generated
-from it, in the other two forms. One campaign with that contact: ring timeout
-5 s, `NO_ANSWER` retried after 60 s (the shortest interval the contract allows),
-`maxAttempts` 6, a calling window open all day. The campaign's time zone is
-chosen at run time as the candidate whose local time is farthest from a
-midnight, so the contact's local day cannot turn over during the run; the
-report records it.
-
-1. The contact is dialled three times, each attempt `NO_ANSWER`. The activity
-   becomes `WAITING_DAILY_CAP`.
-   The first read already has `nextDialAt` and the contact's `nextAttemptAt`
-   at the next local midnight in the zone (2 s of slack): the dialer defers a
-   capped contact as soon as it sees it, not when its retry time comes.
-2. A quiet period of 90 s (one retry interval and a dialer pass). The simulator
-   has seen exactly three INVITEs for the number, none after the activity
-   turned; the contact is `ACTIVE` with `attempts` 3 and `systemFailures` 0,
-   unchanged across the period; its `nextAttemptAt` and the campaign's
-   `nextDialAt` are the next local midnight in the zone (2 s of slack). The
-   three CDRs carry the campaign id.
-
-The report is `dailycap-<time>/report.json` (the assertions, a timeline, the
-zone, the expected release time, the attempts, the contact and campaign as read
-at the cap and after the quiet period, the CDRs and the simulator's dialogs).
-
 ## A carrier that refuses a run of numbers
 
 `make e2e-refusedrun` (issue #804, `internal/e2e/refusedrun*.go`) checks that a
@@ -824,30 +479,6 @@ environment's default is the application's own 20), restarts the callee
 simulator, runs the case, and recreates the application on the default again,
 whatever the result.
 
-Ten synthetic numbers (`+86 139 0000 0020` to `0029`), one campaign,
-one call at a time, so the list is dialled in the order it was imported. The
-callee answers the first three with a 404 at 300 ms (no `Reason` header: the
-switch reports `UNALLOCATED_NUMBER`) and then, on each number's second INVITE,
-with a 200 and a hang-up 1 s later; the other seven only ever answer. The
-simulator answers a number's n-th INVITE with its n-th behaviour, which is how
-the carrier "gets fixed" between the pause and the resume.
-
-1. The campaign pauses with the reason `CARRIER_REFUSED_NUMBERS`. Exactly three
-   attempts were made, each `INVALID_NUMBER` with the cause
-   `UNALLOCATED_NUMBER`, and the callee saw three INVITEs.
-2. The three refused contacts are `ACTIVE` again with `attempts` 0 and
-   `systemFailures` 0, a `nextAttemptAt`, and `lastOutcome` `INVALID_NUMBER`
-   kept as history; the other seven are `ACTIVE`, never dialled. After a quiet
-   period of 15 s the callee still has three INVITEs and the campaign is
-   still `PAUSED`.
-3. The campaign is resumed. It `COMPLETED`: all ten contacts `DONE` with one
-   answered attempt, 13 attempts in all (the three refused numbers twice, with
-   an `INVALID_NUMBER` attempt followed by an `ANSWERED` one), two INVITEs at
-   the callee for each refused number and one for the others, and a CDR with the
-   campaign id for every attempt.
-
-The report is `refusedrun-<time>/report.json`.
-
 ## A carrier that ends an unanswered call with 408
 
 `make e2e-carrier-timeout` (issue #576, `internal/e2e/carrier_timeout*.go`)
@@ -857,42 +488,6 @@ every unanswered call does. The attempt is `NO_ANSWER`, not `TRANSIENT`
 (a system outcome, which spends `maxSystemRetries`, is retried on the transient
 backoff and counts towards the trunk breaker).
 
-It has a campaign of its own because the shared campaign tables cannot hold
-it: their ring timeout is 5 s, so the harness's own CANCEL would end the call
-long before the callee's 408, and their retry interval is 60 s, which would
-make the check of the interval a statement about the harness's policy.
-This campaign rings 45 s (above the 25 s 408, below the 59 s the API allows),
-sets `maxAttempts` 3 so the contact is retried and not exhausted, and leaves
-`intervalSec` out so the NO_ANSWER interval is the product default (7200 s);
-the run reads the resolved policy back and fails if the default is anything
-else. One contact, `+1 202 555 0191` (US range, suffix 91; `scenario.json` and,
-generated from it, the other two dial forms), so it runs in every dial form.
-`e2e.sh carrier-timeout` restarts the simulator first (it plays a number's
-n-th behaviour per INVITE) and the driver refuses a simulator that has seen
-the number or whose scenario does not play the 180 at 2000 ms and the 408 at
-25000 ms. The run takes about 40 s: the 25 s call plus a 5 s pause for any late
-revision or stray second INVITE. The campaign is cancelled at the end (and in
-a deferred cleanup if the run stops early), so the retry two hours away never
-fires; the case needs no other cleanup.
-
-What it asserts, and the clock each check reads (see "Clocks"):
-
-| check | clock |
-| --- | --- |
-| the attempt is `FINISHED`, outcome `NO_ANSWER`, hangup cause `RECOVERY_ON_TIMER_EXPIRE` | none (API fields) |
-| the contact, right after the attempt and at the end, has `attempts` 1, `systemFailures` 0, status `ACTIVE`, a `nextAttemptAt`, last outcome `NO_ANSWER`; the campaign is `RUNNING` and `WAITING_RETRY`; no second attempt | none |
-| `nextAttemptAt` minus the call's end (its CDR's unclamped `endedAt`, else `finishedAt`) is 7200 s, within 2 s (`retryTolerance`: both stamps come from the switch's event time and the dialer adds the interval exactly, so the slack covers the two being written apart; the same bound as every other interval check, #708) | switch time (`[switch time]` in the check) |
-| the CDR: one for the attempt, hangup cause `RECOVERY_ON_TIMER_EXPIRE`, no answer, no bill or bot time, the dialled string and the DID | none |
-| `tech.sipStatus` is 408; `tech.ringStartedAt` is present, an RFC 3339 UTC string with fractional seconds | none; `ringStartedAt`'s distance to the call's end (CDR `endedAt`, else `finishedAt`, both switch time) is printed, not asserted |
-| `ringSec` is the simulator's own reading of the ring, the final response's `afterInviteMs` minus the first provisional's (about 23 s), truncated to whole seconds, give or take 100 ms before the truncation (`ringSecMatches`). Both numbers are printed, with the same interval as two wall-clock stamps | the simulator's monotonic clock for the reference; `ringSec` is the switch's own difference. Two processes' wall clocks are never compared (#565) |
-| the simulator saw exactly one INVITE for the number during the run, with the 180 and the 408 recorded, the 408 before the ring timeout, no CANCEL and no BYE, nothing unexpected | the simulator's record (`afterInviteMs`) |
-
-The simulator's own ring is also held to 23 s (within 1 s), so a simulator that
-played another script cannot make the `ringSec` comparison vacuous. The report
-is `carrier-timeout-<time>/report.json`: the timeline, every assertion, the
-campaign as created (the resolved policy), the attempt, the contact, the CDR,
-the dialog and the measurements.
-
 ## The opening that listens first
 
 `make e2e-callerfirst` (issues #594 and #603, `internal/e2e/callerfirst*.go`)
@@ -900,46 +495,7 @@ places six AI outbound calls, one after the other, through `POST /calls` on two
 DIDs: four run `flow.callerfirst.json`, a flow with `global.isCallerFirst: true`
 whose opening ends in a question and leaves `global.callerFirstWaitMs` out (2000
 ms), and two run `flow.callerfirstwait.json`, the same flow with
-`global.callerFirstWaitMs: 1000`. The application requests the opening at once
-and generates it during the wait, but holds its audio until the callee's
-greeting has ended (300 ms of silence after the voice), at the flow's wait after
-the answer when nothing was said, or at the 4000 ms cap; nothing the callee says
-reaches the provider during the wait or the grace after it (800 ms, extended
-while voice is heard, at most 1500 ms after the release).
-
-The callee is the simulator's `BURSTS` uplink: silence with bursts of a tone at
-set times (`atMs`, `durationMs`), timed from the moment its media starts
-(recorded as `uplinkStartedAfterInviteMs`; the first burst's first frame
-leaves later, at `uplinkFirstFrameSentAfterInviteMs`). Its record also holds the
-downlink's `audioRuns`: the stretches of frames above silence, a run going on
-while the next such frame arrives within 100 ms. Each downlink frame is
-stamped when the simulator handles it, which on a starved simulator is later
-than the frame arrived. The mock provider counts, per
-session, the uplink frames it received and those above silence
-(`GET /_stats?sessions=1`), so the case can prove that the greeting never
-reached the provider. Direct numbers, so every dial form uses them as they are
-(`+1 202 555 0201` to `0204` and `0205` to `0206` in `scenario.json` and the
-two generated files).
-
-| call | the callee | the case asserts |
-| --- | --- | --- |
-| F1-A | a greeting at 800-1200 ms, then silence | the first audio comes 1400-1800 ms after the callee's media start (after the greeting, not at the 2000 ms timeout), as one run of at least 3 s with no gap; the mock saw no frame above silence |
-| F1-B | silence, then 400 ms of voice at 2600 ms | the opening started at the timeout (1900-2600 ms), before the burst, as one run; the burst fell in the grace, so the mock saw no frame above silence |
-| F1-C | silence | the first audio comes 1900-3000 ms after the callee's media start, as one run; the mock saw no frame above silence |
-| F1-D | silence, then 400 ms of voice at 7000 ms (control) | the first audio as in F1-C; the mock saw at least 5 frames above silence, so a mock that was blind to voice would fail here |
-| F1-E | silence on the 1000 ms flow | the first audio comes 900-1350 ms after the callee's media start (the short wait, not the 2000 ms default), as one run; the mock saw no frame above silence |
-| F1-F | a greeting at 800-1200 ms on the 1000 ms flow | the first audio comes 1400-1800 ms after the callee's media start (after the greeting's end, not at the 1000 ms wait), as one run; the mock saw no frame above silence |
-
-Every interval is read on the simulator's monotonic clock, from the callee's
-media start to the first downlink run (see "Clocks"); the mock's counters are
-counts, and its times, which are on its own clock, are only reported. The
-bounds leave a few hundred milliseconds of path latency over the application's
-constants, and the greeting's release (1500 ms) is told from the timeout
-(2000 ms) by a bound of 1800 ms; on the 1000 ms flow the silent timeout is told
-from that same greeting release by its own bounds (900-1350 ms) against the
-greeting's (1400-1800 ms). The callee hangs up 10 s after answering. The
-report is `callerfirst-<time>/report.json`: the timeline, every assertion, and
-per call the simulator's dialog, the audio runs and the mock's session.
+`global.callerFirstWaitMs: 1000`.
 
 ## A greeting over the opening
 
@@ -948,38 +504,7 @@ callee who says 「喂」 as the bot's opening starts, on an engine that cuts by
 itself (design 11, "Greetings over the opening"). It restarts the application
 as `gateway` and the mock provider in VAD mode (`-vad provider-vad.json`,
 `docs/load-tests.md`), and puts both back to `openai` and scenario mode after
-the run. The mock hears the callee's bursts by level: speech cancels the turn
-being made (`response.done` cancelled) and 300 ms of silence ends the
-utterance, which gets a reply of the mock's own: a `set_intent` call, then the
-file's next transcript, then speech, as the case needs. The transcript comes
-after the call, so the application holds the call until it knows the words. On
-`flow.greetingcut.json` the call moves the conversation into `farewell`, a
-terminal phase with no line, which ends the call.
-
-Five AI outbound calls, one after the other, through `POST /calls` on a DID of
-language `zh`, to direct numbers (`+1 202 555 0210` to `0214`). The callee
-answers at 300 ms and hangs up 10 s later, before the no-input prompt. In every
-call the record also names its kept downlink audio file, which the case checks
-is an 8 kHz mono 16-bit WAV that reaches the last run's end and has each run's
-span above silence.
-
-| call | the callee, and the mock's reply | the case asserts |
-| --- | --- | --- |
-| G1-A | 「喂？」 at 1500 ms for 400 ms; the reply speaks 1 s and calls `set_intent` | the opening cut by the burst, then one run of at least 3.8 s (the opening said again, whole) and nothing more; the opening asked for twice; one tool result, refused (`ok` `"0"`); the CDR not contained |
-| G1-B | 「喂，您好」 at 1200 ms for 900 ms; the reply speaks 1 s | as G1-A, with no tool result |
-| G1-C | 「不需要，谢谢」 at 1500 ms for 600 ms; the reply calls `set_intent` | the opening cut and nothing more heard; the opening asked for once; one tool result, carried out (`ok` `"1"`); the CDR contained: the move ended the call |
-| G1-D | 「喂」 at 1500 ms, and 「喂？」 at 6000 ms, over the replay; the first reply speaks 1 s, the second calls `set_intent` | the opening and its replay each cut by a burst; the opening asked for twice, not a third time; one tool result, refused; the CDR not contained. The model's answer to the refusal may follow |
-| G1-E | silence (control) | one run, the opening whole; asked for once; no tool result; the CDR not contained |
-
-In every call the mock heard the case's transcripts in order, and each burst
-cancelled a turn being made. A run is cut by a burst when it ends within
-600 ms of the burst's start, both read on the simulator's clock from the
-callee's media start. "Asked for" counts the `response.create` requests whose
-instructions carry the opening's words (the mock's `responseInstructions`),
-so a turn of the model's own is never taken for a telling. A CDR is contained
-when the bot ended the call, here only by the move. The report is
-`greeting-cut-<time>/report.json`: the timeline, every assertion, and per call
-the dialog, its audio runs, the mock's session and the CDR.
+the run.
 
 ## A conversation in turns
 
@@ -990,26 +515,6 @@ in VAD mode on `provider-vad.conversation.json`, and puts both back to
 `openai` and scenario mode after the run. The call runs on
 `flow.greetingcut.json` through `POST /calls`, on a direct number
 (`+1 202 555 0215`, in `scenario.json` and the two generated files).
-
-The callee answers at 300 ms and then:
-
-| turn | trigger | what happens |
-| --- | --- | --- |
-| 1 | `BOT_QUIET` 500 | a 600 ms tone after the opening; the mock hears it and answers with a reply that speaks 4 s and calls no tool |
-| 2 | `BOT_SPEAKING` 800 | a 600 ms tone, 800 ms into the reply; the mock cancels it and answers with a reply that speaks 1 s |
-| 3 | `BOT_QUIET` 500 | the callee hangs up |
-
-From one snapshot of the simulator's record the case asserts: the opening's
-run ended at least 500 ms before the first turn fired; the first turn's frames
-left and the reply run began after them; the second turn fired at least 800 ms
-after that run began; the reply run ended within the 600 ms cut bound counted
-from the second turn's first sent frame; a last run followed, the hang-up turn
-fired at least 500 ms after its end, and the dialog ended with the callee's
-BYE. The mock heard the two utterances in order and cancelled exactly one turn
-with no tool call; the CDR is not contained, the callee's BYE ended the call.
-The report is `conversation-<time>/report.json`: the timeline, every
-assertion, and the dialog, its audio runs and turns, the mock's session and
-the CDR.
 
 ## A call assistant that plays the customer
 
@@ -1022,55 +527,6 @@ with the bot speaking in between, marks the call as answered by a machine
 a `HIGH` or `MEDIUM` lead it stored, and ends the call through the flow's
 `global.closingTarget`. With no interest left on it, the campaign attempt is
 `MACHINE_ANSWERED` under #664's rules.
-
-One campaign of two contacts in the Chinese range (`+86 139 8888 6653` and
-`6654`, `scenario.json` and, generated from it, the other two dial forms), on
-a DID created with language `zh` that runs `flow.json` (its `closingTarget` is
-`farewell`), both called at once. The callee answers at 300 ms and hangs up by
-itself 80 s after the answer, with a silent uplink: that BYE is where each call
-ends if nothing ends it first. What the callee says comes from the mock
-provider, as its transcriber would report it (`HEAR` steps of
-`provider-scenario.json`: speech started, stopped, committed, then the final
-transcript), because the application judges the final caller transcripts, not
-the audio. Each contact's slot `e2eScript` selects its script, as for C01. The
-two scripts are the same step for step but for the words of the fourth callee
-turn; every line is synthetic.
-
-| turn | both scripts | then |
-| --- | --- | --- |
-| 1 | 「喂，你好。」 | the bot speaks 3 s |
-| 2 | 「这个套餐的合约期一共是多长时间呢？」 | `record_lead` `MEDIUM`, its result, the bot speaks |
-| 3 | 「好的。」 | the bot speaks |
-| 4 | A1-N1 (`A1_ASSISTANT_REPEATS`): turn 2's sentence again, word for word; A1-N2 (`A1_CONTROL_REWORDS`): 「合约期具体是几个月，能再说一遍吗？」 | the bot speaks |
-| 5 to 14 | short replies and new questions, until after the callee's BYE | |
-
-| call | asserted |
-| --- | --- |
-| A1-N1, the assistant | the platform sends the BYE, within 50 s of the answer (30 s before the callee's own); the attempt read `MEDIUM` while the call was up (the lead was stored, then withdrawn, not refused) and the attempt, the contact and the CDR end with neither `HIGH` nor `MEDIUM`; the attempt is `MACHINE_ANSWERED` and the CDR carries `userData.botMachineKind` `CUSTOMER_PLAYING_ASSISTANT` |
-| A1-N2, the control | the callee's own BYE at 80 s (within 2 s); the attempt and the contact keep `MEDIUM`; the attempt is `ANSWERED` and the CDR carries no `userData.botMachineKind` |
-| both | the attempt `FINISHED`, one INVITE, one CDR with status `ANSWERED` and language `zh`; `aicc_bot_assistant_shape_calls_total` moved by exactly 1, `{rule="REPETITION",outcome="ENDED"}`; `aicc_bot_machine_answered_calls_total` by exactly 1, `{category="CUSTOMER_PLAYING_ASSISTANT"}` (no call was marked by wording); the mock opened 2 sessions, made 2 tool calls and got 2 results |
-
-The control is what keeps the case from passing on a platform that ends every
-call early or writes no lead: it is the same callee, rewording its question as
-a person does when an answer was unclear. Before it places a call the driver
-refuses a scenario that would make the case vacuous
-(`checkAssistantScripts`): the two scripts must differ in the fourth turn's
-words only; the assistant's must first hold a verbatim repeat there and the
-control's never; both must record `MEDIUM` after hearing the callee and before
-the fourth turn; the control must give two short replies in turns 3 to 5, so
-the shape rule (at most one) cannot fire on it either; neither may end the
-session or fall silent before the callee hangs up.
-
-Durations run from the 200 OK to the BYE on the simulator's monotonic clock,
-with the wall clock's reading beside them (see "Clocks"). The leads are read
-through the API every 500 ms while the calls are up, and the counters off the
-metrics listener. The application's log lines of the recognition, the lead's
-withdrawal and the ending are printed by `e2e.sh assistant` after the run,
-not asserted: the driver reads only the API. The run takes about 85 s; the
-campaign completes by itself (one attempt per contact). The report is
-`assistant-<time>/report.json`: the timeline, every assertion, the campaign,
-the attempts, the contacts, the CDRs, the dialogs, how the counters and the
-mock's counts moved, and, per call, its length and the leads read.
 
 ## Reading a run
 

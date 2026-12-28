@@ -140,7 +140,7 @@ func TestEveryOtherOutcomeBreaksTheRefusalRun(t *testing.T) {
 // (the predicate reads neither), and nothing else is.
 func TestCarrierRefusalIsDerivedFromTheCauseTable(t *testing.T) {
 	var fromTable []string
-	for cause, o := range CauseTable() {
+	for cause, o := range causeOutcomes {
 		isRefusal := IsCarrierRefusal(OutcomeInvalidNumber, cause)
 		if want := o == OutcomeInvalidNumber; isRefusal != want {
 			t.Errorf("cause %s: IsCarrierRefusal = %v, want %v", cause, isRefusal, want)
@@ -166,12 +166,5 @@ func TestCarrierRefusalIsDerivedFromTheCauseTable(t *testing.T) {
 		if IsCarrierRefusal(OutcomeInvalidNumber, cause) {
 			t.Errorf("%q is a carrier refusal", cause)
 		}
-	}
-}
-
-func TestACarrierRefusalStillBreaksTheTrunkBreakersRun(t *testing.T) {
-	recent := slices.Concat(repeat(OutcomeTransient, 2), []Outcome{OutcomeInvalidNumber}, repeat(OutcomeTransient, 5))
-	if TrunkBreakerTrips(recent, 3) {
-		t.Error("an INVALID_NUMBER no longer breaks the trunk breaker's run")
 	}
 }

@@ -92,8 +92,6 @@ function AppLayout() {
   const deviceState = deviceStateOf(presence)
 
   return (
-    // One EventSource feeds the whole application; this makes its tail and its
-    // health reachable from any panel below, without a second connection.
     <EventStreamProvider value={{ status, listeners }}>
       <PhoneBridgeProvider value={phone}>
         {/* The shell draws the trail; the page below names what it is about. */}
@@ -104,7 +102,6 @@ function AppLayout() {
             pathname={pathname}
             deviceState={deviceState}
             isOnCall={presence?.availability === 'ON_CALL'}
-            // An agent carries their call controls with them on every page.
             softphone={hasCockpit ? <SoftphoneBar /> : undefined}
           >
             <InShellProvider>
@@ -117,9 +114,6 @@ function AppLayout() {
             </InShellProvider>
           </AppShell>
         </BreadcrumbDetailProvider>
-        {/* In the cockpit, phone setup not yet finished blocks the screen on
-            whichever page the agent happens to have opened. Anyone else with
-            a phone gets the card only when they ask for it. */}
         {hasPhone && <PhoneOnboarding isBlocking={hasCockpit} />}
       </PhoneBridgeProvider>
     </EventStreamProvider>

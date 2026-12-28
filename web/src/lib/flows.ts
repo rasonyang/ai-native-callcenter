@@ -60,7 +60,6 @@ export interface FlowTransition {
   tool?: string
   condition?: FlowCondition
   target?: string
-  priority?: number
 }
 
 export interface FlowNode {
@@ -73,32 +72,6 @@ export interface FlowNode {
   tools?: string[]
   transitions?: FlowTransition[]
   isTerminal?: boolean
-  /**
-   * The caller speaks next in this phase: a slot tool called in a response that
-   * already answered the caller gets its result without a new model turn.
-   * Rejected on a terminal phase and on a phase with an announce.
-   */
-  isCallerNext?: boolean
-  /**
-   * The flow may order a hangup in this phase: only here does hangup accept
-   * the reason FLOW_INSTRUCTED; elsewhere it is refused. Rejected on a terminal
-   * phase.
-   */
-  isFlowHangupAllowed?: boolean
-  /**
-   * The campaign lead the call records on entering this phase, as a
-   * record_lead call would. Ignored on a call that is not a campaign call.
-   * While the call is in this phase the model's record_lead is refused.
-   */
-  lead?: FlowLead
-}
-
-/** The lead a phase declares (flow.DeclaredLead on the server). */
-export interface FlowLead {
-  /** The same enum record_lead takes and a campaign contact carries. */
-  intent: components['schemas']['CampaignLeadIntent']
-  /** Rendered with {slots.x} when the phase is entered, like an announce. */
-  notes?: FlowText
 }
 
 /** One argument the model fills in: a JSON Schema property, the parts a reader wants. */
@@ -119,36 +92,16 @@ export interface FlowTool {
   slot?: string
   /** The only values a kind "slot" tool accepts, when set. */
   enum?: string[]
-  /**
-   * An opt-in list slot fed by an HTTP tool's calls: `value` (a template) is
-   * appended to `slot` after each successful call for which `when` holds.
-   * Keep it when a spec is read and written back.
-   */
-  collect?: {
-    slot?: string
-    value?: string
-    when?: { slot?: string; op?: string; value?: unknown }
-  }
   description?: FlowText
   parameters?: {
     properties?: Record<string, FlowParameter>
     required?: string[]
   }
   http?: {
-    /** Overrides AICC_BOT_BACKEND_BASE for this tool: an absolute http(s) URL. */
-    baseUrl?: string
     /** Starts with "/"; may reference {args.x} (required) and {slots.y}. */
     path?: string
     method?: string
-    /** Parameter name to template value ({args.x}, {slots.y}). */
-    query?: Record<string, string>
-    /** Header name to a literal or a value with {secrets.NAME} references. */
-    headers?: Record<string, string>
-    /** 500 to 10000; absent means 5000. */
-    timeoutMs?: number
     body?: Record<string, unknown>
-    successWhen?: { path?: string; equals?: string }
-    errorFrom?: string
     result?: Record<string, string>
   }
 }
@@ -219,23 +172,13 @@ export interface FlowGlobal {
    * Unset is off.
    */
   isOfferInOpening?: boolean
-  /**
-   * The words of the wait line a caller hears when an HTTP tool has not
-   * returned a second after it started and nothing else is playing. Said as
-   * written; must be a statement, never a question. A language left empty
-   * keeps that language's default ("One moment, let me check that." /
-   * "请稍等，我查一下。").
-   */
-  toolWaitLine?: FlowText
   alwaysAllowedTools?: string[]
-  apiBaseEnv?: string
   transitions?: FlowTransition[]
 }
 
 export interface FlowSpec {
   id?: string
   specVersion?: string
-  entry?: string
   initialNode?: string
   global?: FlowGlobal
   nodes?: Record<string, FlowNode>

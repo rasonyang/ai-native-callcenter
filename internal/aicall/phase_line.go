@@ -72,14 +72,12 @@ func (w *phaseLineWatch) asked(node, line string) {
 	w.isActive, w.node, w.line, w.isReasked, w.waitTurn, w.saidTurn = true, node, line, false, 0, 0
 }
 
-// current is what is being watched.
 func (w *phaseLineWatch) current() (node, line string, isReasked, isActive bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.node, w.line, w.isReasked, w.isActive
 }
 
-// finish ends the watch.
 func (w *phaseLineWatch) finish() {
 	w.mu.Lock()
 	w.isActive, w.waitTurn, w.saidTurn = false, 0, 0
@@ -142,7 +140,6 @@ func (w *phaseLineWatch) takeAnySaid() (isReasked, ok bool) {
 	return w.isReasked, true
 }
 
-// reasked records that the line was asked for once more.
 func (w *phaseLineWatch) reasked() {
 	w.mu.Lock()
 	w.isReasked, w.waitTurn = true, 0
@@ -224,7 +221,6 @@ func (o *Orchestrator) onPhaseLineTurnDone(event Event, madeToolCall bool, sessi
 	w.waitFor(event.Turn)
 }
 
-// recordPhaseLineSaid ends the watch with the line said.
 func (o *Orchestrator) recordPhaseLineSaid(w *phaseLineWatch, isReasked bool) {
 	w.finish()
 	outcome := obs.PhaseLineSaid
@@ -320,7 +316,6 @@ func (o *Orchestrator) phaseLineExcluded(node string, session *Session, runtime 
 	return ""
 }
 
-// askPhaseLineAgain asks for the line once more, once.
 func (o *Orchestrator) askPhaseLineAgain(session *Session, runtime *flow.Runtime, actions *callActions,
 	log *slog.Logger, words lineWords) {
 

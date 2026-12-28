@@ -105,7 +105,6 @@ func (c *uplinkClock) pop() []byte {
 	return frame
 }
 
-// queued is how many frames are waiting.
 func (c *uplinkClock) queued() int { return c.count }
 
 // release returns every queued frame to the pool.

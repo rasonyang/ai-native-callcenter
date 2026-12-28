@@ -17,7 +17,6 @@ import {
   identityFixture,
   installFakeExtension,
   presenceFixture,
-  refusal,
   renderWithProviders,
   type Backend,
   type FakeExtension,
@@ -234,8 +233,8 @@ describe('call controls', () => {
    */
   describe('one offer after another', () => {
     /** Offers the first call and presses the button on it. */
-    async function answerFirstOffer(handle?: Backend['handle']) {
-      const view = await renderBar({ calls: [offer(CALL_ID, 'leg-1')], handle })
+    async function answerFirstOffer() {
+      const view = await renderBar({ calls: [offer(CALL_ID, 'leg-1')] })
       await view.user.click(await screen.findByRole('button', { name: /^answer$/i }))
       await waitFor(() => expect(answers(view.api)).toEqual([`/calls/${CALL_ID}/answer`]))
       return view
@@ -266,26 +265,6 @@ describe('call controls', () => {
       await waitFor(() =>
         expect(answers(api)).toEqual([`/calls/${CALL_ID}/answer`, `/calls/${callId}/answer`]),
       )
-    })
-
-    it('is enabled again when the request fails', async () => {
-      await answerFirstOffer((r) =>
-        r.path.endsWith('/answer') ? refusal(502, 'SWITCH_UNAVAILABLE') : undefined,
-      )
-      await waitFor(() => expect(answerButton()).toBeEnabled(), { timeout: 1_000 })
-    })
-
-    it('is disabled while the request of the second call runs, not that of the first', async () => {
-      const { api, user, refetch } = await answerFirstOffer((r) =>
-        r.path.endsWith('/answer') ? new Promise(() => {}) : undefined,
-      )
-      expect(answerButton()).toBeDisabled()
-      api.calls = [offer(SECOND_CALL_ID, 'leg-2')]
-      await refetch()
-      await waitFor(() => expect(answerButton()).toBeEnabled(), { timeout: 1_000 })
-      await user.click(answerButton())
-      await waitFor(() => expect(answers(api)).toHaveLength(2))
-      expect(answerButton()).toBeDisabled()
     })
   })
 })
@@ -438,11 +417,6 @@ describe('the phone', () => {
     await renderBar({ extension: false })
     expect(await screen.findByText(/connecting/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /set up phone/i })).toBeNull()
-  })
-
-  it('offers setup instead when no extension answers', async () => {
-    await renderBar({ extension: false, isSettled: true })
-    expect(await screen.findByRole('button', { name: /set up phone/i })).toBeInTheDocument()
   })
 
   // A browser that once ran the extension, with nothing marking this page

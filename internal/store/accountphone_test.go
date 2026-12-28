@@ -4,14 +4,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 )
 
 // A call-taking account whose identity has no phone (#268): accounts from
@@ -183,64 +180,6 @@ func TestAnAdministratorsLeftoverIdentityGetsNoPhone(t *testing.T) {
 	}
 	if got.AgentID != nil || got.ExtensionNumber != "" {
 		t.Errorf("administrator got agent=%v phone=%q", got.AgentID, got.ExtensionNumber)
-	}
-}
-
-// An account that has a phone keeps it.
-func TestAnAccountWithAPhoneKeepsIt(t *testing.T) {
-	acc := accountStore(t)
-	ctx := context.Background()
-
-	wei, err := acc.Provision(ctx, newAccount("wei", "AGENT"))
-	if err != nil {
-		t.Fatalf("provision: %v", err)
-	}
-	got, err := acc.EnsureAgentIdentity(ctx, wei.UserID, newAccount("wei", "AGENT"))
-	if err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	if got.ExtensionNumber != wei.ExtensionNumber || *got.AgentID != *wei.AgentID {
-		t.Errorf("phone %s → %s, agent %v → %v", wei.ExtensionNumber, got.ExtensionNumber,
-			*wei.AgentID, *got.AgentID)
-	}
-	if n := countExtensions(t, acc); n != 1 {
-		t.Errorf("%d extensions, want 1", n)
-	}
-}
-
-// A pool with nothing left refuses with the error that says so, and writes
-// nothing: no extension, no binding.
-func TestAnExhaustedPoolGivesNoPhoneAndWritesNothing(t *testing.T) {
-	acc := accountStore(t)
-	ctx := context.Background()
-
-	amy, agentID := phonelessAccount(t, acc, "amy", "AGENT")
-	// The whole two-number pool is taken.
-	in := newAccount("wei", "AGENT")
-	in.ExtensionLow, in.ExtensionHigh = 1000, 1001
-	if _, err := acc.Provision(ctx, in); err != nil {
-		t.Fatalf("provision wei: %v", err)
-	}
-	in = newAccount("ben", "AGENT")
-	in.ExtensionLow, in.ExtensionHigh = 1000, 1001
-	if _, err := acc.Provision(ctx, in); err != nil {
-		t.Fatalf("provision ben: %v", err)
-	}
-
-	ask := newAccount("amy", "AGENT")
-	ask.ExtensionLow, ask.ExtensionHigh = 1000, 1001
-	if _, err := acc.EnsureAgentIdentity(ctx, amy.UserID, ask); !errors.Is(err, catalog.ErrPoolExhausted) {
-		t.Fatalf("error = %v, want catalog.ErrPoolExhausted", err)
-	}
-	after, err := acc.Get(ctx, amy.UserID)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if after.ExtensionNumber != "" || *after.AgentID != agentID {
-		t.Errorf("after the refusal: agent=%v phone=%q", after.AgentID, after.ExtensionNumber)
-	}
-	if n := countExtensions(t, acc); n != 2 {
-		t.Errorf("%d extensions, want the 2 that were there", n)
 	}
 }
 

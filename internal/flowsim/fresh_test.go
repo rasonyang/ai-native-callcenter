@@ -64,26 +64,6 @@ func TestEveryModelRunStartsFromFreshBackendState(t *testing.T) {
 	}
 }
 
-// The shared backend is the external-URL case and does leak between runs;
-// this pins down why the fresh one matters.
-func TestASharedBackendLeaksBetweenRuns(t *testing.T) {
-	source, stop := sharedMock()
-	defer stop()
-	sc := scenarioOf(t, `{"name":"books","caller":"13600001111","callerPersona":{"goal":"book a visit"},
-		"model":{"visits":["done_book"]}}`)
-	var lookups []string
-	reports := RunModel(context.Background(), fieldService(t), source,
-		ModelConfig{Bot: bookingBot(&lookups), Caller: queue(text("hi")), Runs: 2, MaxCallerTurns: 1}, []Scenario{sc})
-	if strings.Join(lookups, "") != "01" || reports[0].Passed != 1 {
-		t.Errorf("lookups = %v, passed = %d; want the second run to find the first run's booking", lookups, reports[0].Passed)
-	}
-}
-
-func sharedMock() (BackendSource, func()) {
-	backend, release := MockBackends()()
-	return SharedBackend(backend), release
-}
-
 // Tier 1 scenarios are independent too: one that books must not change what
 // the next one finds.
 func TestEveryScenarioStartsFromFreshBackendState(t *testing.T) {

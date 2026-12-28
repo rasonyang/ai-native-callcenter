@@ -97,10 +97,6 @@ end
 -- accounts in the aicc dialplan for the same reason: the account, not the
 -- call, is what aicc owns.
 local function directory_document(domain, row)
-  -- The credential, when there is one: the live session's hash, else the
-  -- static password, never the two together. An extension with neither gets an
-  -- entry with no credential at all, which is why allow-empty-password sits
-  -- beside it unconditionally.
   local credential = ""
   if row.a1_hash ~= nil and row.a1_hash ~= "" then
     credential = string.format('          <param name="a1-hash" value="%s"/>\n', escape(row.a1_hash))

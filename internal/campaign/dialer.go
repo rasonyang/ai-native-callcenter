@@ -36,15 +36,6 @@ const (
 	ActivityAtCapacity Activity = "AT_CAPACITY"
 )
 
-// IsValid reports whether a is one of the six activities.
-func (a Activity) IsValid() bool {
-	switch a {
-	case ActivityDialing, ActivityWaitingWindow, ActivityWaitingRetry, ActivityWaitingFrequency, ActivityWaitingDailyCap, ActivityAtCapacity:
-		return true
-	}
-	return false
-}
-
 // Progress is the dialer's account of one campaign. Empty Activity: the
 // campaign is not RUNNING or the dialer has not looked yet. InFlight is also
 // counted for a campaign that no longer runs, until its last call ends.

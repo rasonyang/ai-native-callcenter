@@ -88,16 +88,6 @@ func refuteToolCalls(t *testing.T, events []Event) {
 	}
 }
 
-func toolCalls(events []Event) []string {
-	var ids []string
-	for _, event := range events {
-		if event.Type == EventTypeToolCall {
-			ids = append(ids, event.ToolCallID)
-		}
-	}
-	return ids
-}
-
 // deletedItems waits for n item deletions and returns their ids.
 func deletedItems(f *fakeProvider, n int) map[string]bool {
 	ids := make(map[string]bool)

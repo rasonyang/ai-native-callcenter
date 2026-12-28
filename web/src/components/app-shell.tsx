@@ -153,7 +153,6 @@ function Breadcrumb({ pathname, role }: { pathname: string; role: Role }) {
   )
 }
 
-/** Reachable phone, unreachable phone, or no phone at all. */
 export type DeviceState = 'reachable' | 'unreachable'
 
 const DEVICE_DOT_COLOR: Record<DeviceState, string> = {

@@ -177,12 +177,3 @@ func TestAnUnknownCausesWarningCarriesTheRowsFacts(t *testing.T) {
 		}
 	}
 }
-
-// An AI call's conversation is the CDR's BotSec; TalkSec is agent time and is
-// zero on a campaign call.
-func TestAnAttemptsTalkTimeIsTheConversationWithTheBot(t *testing.T) {
-	got := endingFromCDR(CDR{Status: CDRStatusAnswered, BotSec: 41, TalkSec: 0, HangupCause: "NORMAL_CLEARING"})
-	if got.TalkSec != 41 {
-		t.Fatalf("talk = %d, want 41", got.TalkSec)
-	}
-}

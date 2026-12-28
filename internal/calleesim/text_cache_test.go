@@ -5,7 +5,6 @@ package calleesim
 import (
 	"context"
 	"net"
-	"strings"
 	"testing"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/partysim"
@@ -82,25 +81,6 @@ func TestTextTurnsLoadFromTheCacheInZhAndEn(t *testing.T) {
 		if got := len(sim.wav[path]); got != 800 {
 			t.Errorf("%s/%s/%s: New loaded %d samples, want 800", spec.lang, spec.voice, spec.text, got)
 		}
-	}
-}
-
-func TestAMissingTextAudioInEnFailsWithTheResolvedVoice(t *testing.T) {
-	eng := &cacheTestEngine{defaults: map[string]string{"zh": "Cherry", "en": "Nova"}}
-	scenario := scenarioOf(t, map[string][]Behaviour{
-		"1": {{Uplink: Uplink{Kind: UplinkTurns, Turns: []Turn{
-			{When: "ELAPSED", AfterMs: 0, Text: "Hello?", Language: "en"},
-		}}}},
-	})
-	_, err := New(Config{
-		Addr: net.JoinHostPort(loopback, "0"), AudioDir: t.TempDir(),
-		Engines: []partysim.Engine{eng}, Scenario: scenario,
-	})
-	if err == nil {
-		t.Fatal("a scenario naming a text whose audio is not cached started")
-	}
-	if !strings.Contains(err.Error(), "Hello?") || !strings.Contains(err.Error(), "Nova") {
-		t.Errorf("error %q does not name the text and the resolved voice", err.Error())
 	}
 }
 

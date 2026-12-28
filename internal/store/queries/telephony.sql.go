@@ -200,35 +200,6 @@ func (q *Queries) CreateQueue(ctx context.Context, arg CreateQueueParams) (Queue
 	return i, err
 }
 
-const defaultOutboundDID = `-- name: DefaultOutboundDID :one
-
-SELECT id, number, language, flow_id, fallback_queue_id, is_recording_enabled, description, is_enabled, created_at, allow_inbound, allow_outbound, is_default_outbound, max_outbound_channels FROM dids WHERE is_default_outbound AND is_enabled
-`
-
-// The number a call this platform places comes from when nothing names one.
-// At most one row can carry the flag (uq_dids_default_outbound), so this asks
-// for it rather than picking among candidates.
-func (q *Queries) DefaultOutboundDID(ctx context.Context) (Did, error) {
-	row := q.db.QueryRow(ctx, defaultOutboundDID)
-	var i Did
-	err := row.Scan(
-		&i.ID,
-		&i.Number,
-		&i.Language,
-		&i.FlowID,
-		&i.FallbackQueueID,
-		&i.IsRecordingEnabled,
-		&i.Description,
-		&i.IsEnabled,
-		&i.CreatedAt,
-		&i.AllowInbound,
-		&i.AllowOutbound,
-		&i.IsDefaultOutbound,
-		&i.MaxOutboundChannels,
-	)
-	return i, err
-}
-
 const deleteDID = `-- name: DeleteDID :execrows
 DELETE FROM dids WHERE id = $1
 `

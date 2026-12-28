@@ -31,7 +31,6 @@ const (
 	spoolNotShared
 )
 
-// spoolProbeError is a failed spool probe.
 type spoolProbeError struct {
 	Fault spoolFault
 	Err   error

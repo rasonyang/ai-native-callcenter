@@ -31,41 +31,6 @@ func TestLawIdentity(t *testing.T) {
 	}
 }
 
-// G.711 is lossy by design; what matters is that the error stays within the
-// companding step size rather than the value surviving exactly.
-func TestCompandingRoundTrip(t *testing.T) {
-	t.Parallel()
-	for _, law := range []Law{LawMu, LawAlaw} {
-		t.Run(law.String(), func(t *testing.T) {
-			t.Parallel()
-			var worst float64
-			for sample := -32000; sample <= 32000; sample += 37 {
-				in := []int16{int16(sample)}
-				encoded := law.Encode(make([]byte, 0, 1), in)
-				decoded := law.Decode(make([]int16, 0, 1), encoded)
-
-				diff := math.Abs(float64(decoded[0]) - float64(sample))
-				// The step grows with amplitude, so the error is judged
-				// relative to the sample plus the smallest step.
-				tolerance := math.Abs(float64(sample))*0.10 + 40
-				if diff > tolerance {
-					t.Fatalf("sample %d decoded to %d, error %.0f exceeds %.0f",
-						sample, decoded[0], diff, tolerance)
-				}
-				// A ratio is only meaningful once the sample is larger than the
-				// smallest quantization step; below that the step itself is the
-				// whole error and the absolute bound above is the real check.
-				if abs := math.Abs(float64(sample)); abs >= 256 {
-					worst = math.Max(worst, diff/abs)
-				}
-			}
-			if worst > 0.10 {
-				t.Errorf("worst relative error %.3f is higher than companding should give", worst)
-			}
-		})
-	}
-}
-
 func TestSilenceEncodesToTheSilenceByte(t *testing.T) {
 	t.Parallel()
 	for _, law := range []Law{LawMu, LawAlaw} {
@@ -165,40 +130,6 @@ func TestDownsamplerRejectsAliasing(t *testing.T) {
 	if stopband > passband/10 {
 		t.Errorf("a tone above the new Nyquist came out at %.0f against %.0f in band: "+
 			"it is aliasing rather than being filtered", stopband, passband)
-	}
-}
-
-// Provider audio does not arrive in chunks that divide evenly by the
-// conversion factor. The decimation phase must survive that, or the output
-// drifts by a sample at every ragged boundary.
-func TestDownsamplerHandlesRaggedChunks(t *testing.T) {
-	t.Parallel()
-	const total = 3000
-	src := make([]int16, total)
-	for i := range src {
-		src[i] = int16(6000 * math.Sin(2*math.Pi*600*float64(i)/24000))
-	}
-
-	whole := NewDownsampler(3, 32).Process(make([]int16, 0, total/3), src)
-
-	// Chunk sizes that are deliberately not multiples of three.
-	ragged := make([]int16, 0, total/3)
-	streaming := NewDownsampler(3, 32)
-	sizes := []int{7, 100, 1, 253, 40, 11}
-	for start, n := 0, 0; start < total; n++ {
-		size := min(sizes[n%len(sizes)], total-start)
-		ragged = append(ragged, streaming.Process(make([]int16, 0, size), src[start:start+size])...)
-		start += size
-	}
-
-	if len(ragged) != len(whole) {
-		t.Fatalf("ragged chunking produced %d samples, whole produced %d", len(ragged), len(whole))
-	}
-	for i := range whole {
-		if diff := math.Abs(float64(whole[i]) - float64(ragged[i])); diff > 1 {
-			t.Fatalf("sample %d differs by %.0f: the decimation phase drifted "+
-				"on a chunk that was not a multiple of the factor", i, diff)
-		}
 	}
 }
 

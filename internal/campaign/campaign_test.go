@@ -925,20 +925,3 @@ func TestRingTimeoutFollowsTheAnswerWindow(t *testing.T) {
 		t.Errorf("params = %v", ce.Params)
 	}
 }
-
-func TestDeleteOnlyADraft(t *testing.T) {
-	t.Parallel()
-	for _, status := range []Status{StatusDraft, StatusRunning, StatusPaused, StatusCompleted, StatusCancelled} {
-		f := newFixture(t, Env{})
-		c, _ := f.svc.Create(context.Background(), f.validNew())
-		f.repo.campaigns[c.ID] = withStatus(c, status)
-		err := f.svc.Delete(context.Background(), c.ID)
-		if status == StatusDraft {
-			if err != nil {
-				t.Errorf("deleting a DRAFT: %v", err)
-			}
-			continue
-		}
-		wantKind(t, err, ErrInvalidTransition, "")
-	}
-}

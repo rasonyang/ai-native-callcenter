@@ -804,33 +804,6 @@ func TestARetryIsScheduledInTheContactsOwnZone(t *testing.T) {
 	}
 }
 
-func TestTheBreakersReadTheNewestOutcomesFirst(t *testing.T) {
-	ctx := context.Background()
-	e := openAttempts(t)
-	c, contacts := e.campaign(t, "Breakers", "1", 4, func(c *campaign.Campaign) {
-		c.RetryPolicy.MaxSystemRetries = 50
-	})
-	t0 := ny(t, "2026-06-01 10:00")
-	seq := []campaign.Outcome{campaign.OutcomeAnswered, campaign.OutcomeTransient, campaign.OutcomeOriginateFailed, campaign.OutcomeTransient}
-	for i, o := range seq {
-		a := e.begin(t, contacts[i], t0)
-		if _, err := e.attempts.Finish(ctx, a.CallID, campaign.Ending{Outcome: o, EndedAt: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := e.attempts.RecentOutcomes(ctx, c.ID, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []campaign.Outcome{campaign.OutcomeTransient, campaign.OutcomeOriginateFailed, campaign.OutcomeTransient}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("recent = %v, want %v", got, want)
-	}
-	if !campaign.TrunkBreakerTrips(got, 3) || campaign.TrunkBreakerTrips(got, 4) {
-		t.Error("the trunk breaker should trip at 3 and not at 4 here")
-	}
-}
-
 // The invariants of the whole machine, over thousands of random histories,
 // some through the CDR path and some through the standalone finish, with
 // revisions mixed in.

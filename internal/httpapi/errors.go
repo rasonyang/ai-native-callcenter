@@ -64,7 +64,7 @@ const (
 	CodeOutboundNotConfigured ErrorCode = "OUTBOUND_NOT_CONFIGURED"
 	CodeNotFound              ErrorCode = "NOT_FOUND"
 
-	// The campaign codes (docs/design/10-campaigns.md section 14).
+	// The campaign codes.
 	//
 	// CodeCampaignFlowHasTransfer refuses a flow that can hand the caller to a
 	// person: a campaign call has no way to one. 422 when a campaign is being
@@ -151,7 +151,6 @@ type errorEnvelope struct {
 	Error APIError `json:"error"`
 }
 
-// writeJSON writes v as JSON with the given status.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -163,7 +162,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// writeError writes the standard error envelope.
 func writeError(w http.ResponseWriter, status int, code ErrorCode, message string, params map[string]any) {
 	writeJSON(w, status, errorEnvelope{Error: APIError{Code: code, Message: message, Params: params}})
 }

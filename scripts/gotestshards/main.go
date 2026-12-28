@@ -4,15 +4,11 @@
 // workflow runs as parallel jobs (#755).
 //
 //	gotestshards NAME            print the packages of shard NAME, one per line
-//	gotestshards -names          print the shard names
 //	gotestshards -check [-expect a,b,c]
 //	                             fail unless the shards together hold exactly
 //	                             the packages of `go list ./...`, each once;
 //	                             with -expect, also unless the shards are
 //	                             exactly those names (the workflow's matrix)
-//
-// Packages come from `go list ./...` in the current directory, or, with
-// -packages FILE ("-" is standard input), from a list of import paths.
 //
 // The named shards below hold the packages that take long enough to want a job
 // of their own; the last shard holds every package they do not name, so a new
@@ -26,7 +22,6 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -53,20 +48,11 @@ var shards = []shard{
 }
 
 func main() {
-	names := flag.Bool("names", false, "print the shard names")
 	check := flag.Bool("check", false, "check that the shards partition the packages")
 	expect := flag.String("expect", "", "with -check: the comma-separated shard names the workflow runs")
-	list := flag.String("packages", "", "read the import paths from this file (- for standard input) instead of running go list ./...")
 	flag.Parse()
 
-	if *names {
-		for _, s := range shards {
-			fmt.Println(s.name)
-		}
-		return
-	}
-
-	module, pkgs, err := load(*list)
+	module, pkgs, err := load()
 	if err != nil {
 		fatal(err)
 	}
@@ -89,7 +75,7 @@ func main() {
 	}
 
 	if flag.NArg() != 1 {
-		fatal(fmt.Errorf("usage: gotestshards NAME | -names | -check [-expect a,b]"))
+		fatal(fmt.Errorf("usage: gotestshards NAME | -check [-expect a,b]"))
 	}
 	for _, s := range shards {
 		if s.name == flag.Arg(0) {
@@ -116,34 +102,19 @@ func shardNames(all []shard) []string {
 }
 
 // load returns the module path and the import paths of its packages.
-func load(file string) (module string, pkgs []string, err error) {
-	var r io.Reader
-	switch file {
-	case "":
-		// From the module's root, wherever the command runs (its test runs in
-		// its own directory).
-		out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
-		if err != nil {
-			return "", nil, fmt.Errorf("go list -m: %w", err)
-		}
-		list := exec.Command("go", "list", "./...")
-		list.Dir = strings.TrimSpace(string(out))
-		out, err = list.Output()
-		if err != nil {
-			return "", nil, fmt.Errorf("go list ./...: %w", err)
-		}
-		r = strings.NewReader(string(out))
-	case "-":
-		r = os.Stdin
-	default:
-		f, err := os.Open(file)
-		if err != nil {
-			return "", nil, err
-		}
-		defer f.Close()
-		r = f
+func load() (module string, pkgs []string, err error) {
+	// From the module's root, wherever the command runs.
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("go list -m: %w", err)
 	}
-	sc := bufio.NewScanner(r)
+	list := exec.Command("go", "list", "./...")
+	list.Dir = strings.TrimSpace(string(out))
+	out, err = list.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("go list ./...: %w", err)
+	}
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
 		if line := strings.TrimSpace(sc.Text()); line != "" {
 			pkgs = append(pkgs, line)
@@ -155,36 +126,11 @@ func load(file string) (module string, pkgs []string, err error) {
 	if len(pkgs) == 0 {
 		return "", nil, fmt.Errorf("no packages")
 	}
-	if file == "" {
-		out, err := exec.Command("go", "list", "-m").Output()
-		if err != nil {
-			return "", nil, fmt.Errorf("go list -m: %w", err)
-		}
-		module = strings.TrimSpace(string(out))
-	} else {
-		module = commonModule(pkgs)
+	out, err = exec.Command("go", "list", "-m").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("go list -m: %w", err)
 	}
-	return module, pkgs, nil
-}
-
-// commonModule is the module path of a package list read from a file: the
-// first package's path up to its first "/internal/", "/cmd/" or "/scripts/",
-// else the shortest path in the list.
-func commonModule(pkgs []string) string {
-	for _, p := range pkgs {
-		for _, marker := range []string{"/internal/", "/cmd/", "/scripts/"} {
-			if i := strings.Index(p, marker); i > 0 {
-				return p[:i]
-			}
-		}
-	}
-	short := pkgs[0]
-	for _, p := range pkgs {
-		if len(p) < len(short) {
-			short = p
-		}
-	}
-	return short
+	return strings.TrimSpace(string(out)), pkgs, nil
 }
 
 // relative is a package's path below the module root ("." for the root).

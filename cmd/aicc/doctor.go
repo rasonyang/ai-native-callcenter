@@ -173,7 +173,6 @@ var doctorChecks = []struct {
 	{DoctorCheckDNCCountryCode, DoctorCodeDNCCountryCodeUnset},
 }
 
-// codeFor is the code a check fails with.
 func codeFor(check DoctorCheck) DoctorCode {
 	for _, c := range doctorChecks {
 		if c.check == check {
@@ -183,7 +182,6 @@ func codeFor(check DoctorCheck) DoctorCode {
 	panic("doctor: unknown check " + string(check))
 }
 
-// doctorResult is one check's outcome.
 type doctorResult struct {
 	Check   DoctorCheck `json:"check"`
 	State   DoctorState `json:"state"`
@@ -265,7 +263,6 @@ type doctorDeps struct {
 	ephemeralPorts func() (low, high int, err error)
 }
 
-// runDoctor implements `aicc doctor`.
 func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	wait := fs.Duration("wait", 0, "keep polling /readyz up to this long until the app is ready and its switch link is up (0: ask once)")
@@ -402,7 +399,6 @@ func skip(check DoctorCheck, msg string) doctorResult {
 	return doctorResult{Check: check, State: DoctorStateSkip, Message: msg}
 }
 
-// readyzReply is one answer from /readyz.
 type readyzReply struct {
 	status int
 	head   string

@@ -80,7 +80,6 @@ export const NAV: NavGroup[] = [
       { to: '/admin/campaigns', labelKey: 'nav.campaigns', icon: Megaphone, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/callbacks', labelKey: 'nav.callbacks', icon: PhoneForwarded, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/dnc', labelKey: 'nav.dnc', icon: PhoneOff, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
-      // Numbers exempt from the cross-campaign frequency window and the daily dial cap; testnumbers:read and :write go to supervisors and administrators.
       { to: '/admin/test-numbers', labelKey: 'nav.testNumbers', icon: FlaskConical, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
     ],
   },
@@ -88,9 +87,6 @@ export const NAV: NavGroup[] = [
     labelKey: 'nav.system',
     roleHome: '/admin',
     items: [
-      // Finished calls and the reports over them are for both senior roles: a
-      // supervisor reviews the floor's
-      // day, an administrator answers for the platform's.
       { to: '/admin/cdr', labelKey: 'nav.cdr', icon: FileClock, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       { to: '/admin/reports', labelKey: 'nav.reports', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR'], isReady: true },
       // The trail names accounts and carries what their requests contained,
@@ -100,16 +96,11 @@ export const NAV: NavGroup[] = [
       // than under Manage for the reason the audit trail is: Manage changes how
       // calls are handled, and a subscription changes nothing about a call.
       { to: '/admin/webhooks', labelKey: 'nav.webhooks', icon: Webhook, roles: ['ADMIN'], isReady: true },
-      // The credentials a system authenticates with. Under System rather than
-      // Manage for the same reason the audit trail is: Manage changes how
-      // calls are handled, and a key changes nothing about a call — it changes
-      // who may ask the platform to.
       { to: '/admin/keys', labelKey: 'nav.keys', icon: KeyRound, roles: ['ADMIN'], isReady: true },
     ],
   },
 ]
 
-/** Whether this role is one of the ones a page belongs to. */
 export function visibleTo(role: Role, item: NavItem): boolean {
   return item.roles.includes(role)
 }
@@ -132,12 +123,6 @@ function groupHomeFor(group: NavGroup, role: Role): string | undefined {
  * Resolves "Group / Section / Detail" for a path. Every segment but the last
  * links to a fixed target, never to browser history, so any level above the
  * current one is one click away.
- *
- * The first segment is the sidebar group — Manage, System, Supervise,
- * Workspace — not the reader's role. The group is what the page actually sits
- * under, and it is the same word they just clicked in the sidebar; a role name
- * there claimed something else, and on a page two roles share (the ledger) it
- * claimed it wrongly.
  */
 export function breadcrumbFor(pathname: string, role: Role, detail?: string): Crumb[] {
   let best: { group: NavGroup; item: NavItem } | undefined

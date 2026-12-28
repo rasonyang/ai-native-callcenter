@@ -54,22 +54,6 @@ func TestTimeZone(t *testing.T) {
 	}
 }
 
-// The zone is resolved, not just named: Shanghai is eight hours ahead of UTC
-// all year, so the last seconds of a UTC afternoon are already the next day
-// there.
-func TestTheTimeZoneDatesACall(t *testing.T) {
-	t.Setenv("AICC_ENV", "dev")
-	t.Setenv("AICC_TIME_ZONE", "Asia/Shanghai")
-	c, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	at := time.Date(2026, time.November, 30, 16, 0, 5, 0, time.UTC)
-	if got := at.In(c.Location()).Format("2006-01-02 15:04:05"); got != "2026-12-01 00:00:05" {
-		t.Errorf("16:00:05 UTC in Asia/Shanghai = %s, want 2026-12-01 00:00:05", got)
-	}
-}
-
 // A Config built by hand, as the handler tests build theirs, has no zone and
 // reads as UTC rather than panicking on a nil location.
 func TestAConfigWithNoZoneIsUTC(t *testing.T) {

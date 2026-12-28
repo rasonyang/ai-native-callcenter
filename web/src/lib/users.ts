@@ -94,7 +94,6 @@ export function useUserMutations() {
         usersApi.update(userId, body),
       onSuccess: invalidate,
     }),
-    /** Gives a call-taking account without a phone one, by saving it unchanged. */
     assignPhone: useMutation({
       mutationFn: (user: User) => usersApi.update(user.userId, unchangedUpdate(user)),
       onSuccess: invalidate,

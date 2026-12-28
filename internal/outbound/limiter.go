@@ -27,9 +27,6 @@ type Limiter struct {
 // NewLimiter builds a bucket allowing rate originates per second, with the
 // same amount of burst headroom.
 func NewLimiter(rate int) *Limiter {
-	if rate <= 0 {
-		rate = 100
-	}
 	l := &Limiter{
 		rate:  float64(rate),
 		burst: float64(rate),

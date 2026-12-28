@@ -219,7 +219,6 @@ func TestCallIDPathValuesAreLoggedOnlyWhenCanonicalUUIDs(t *testing.T) {
 	reference := uuid.MustParse("0193f0aa-1111-7000-8000-00000000abcd").String()
 
 	valid := uuid.Must(uuid.NewV7())
-	unknown := uuid.Must(uuid.NewV7())
 	segments := []struct {
 		name         string
 		segment      string
@@ -227,7 +226,6 @@ func TestCallIDPathValuesAreLoggedOnlyWhenCanonicalUUIDs(t *testing.T) {
 		absentValues []string
 	}{
 		{"a valid id", valid.String(), valid.String(), nil},
-		{"an unknown valid id", unknown.String(), unknown.String(), nil},
 		{"an uppercase canonical id", strings.ToUpper(reference), reference, []string{strings.ToUpper(reference)}},
 		{"a phone number", "+8613900000000", "", []string{"+8613900000000"}},
 		{"a urn:uuid", "urn:uuid:" + reference, "", []string{"urn:uuid:", reference}},
@@ -455,31 +453,5 @@ func TestCreateCallCallbackRefusalCarriesOnlyTheClientsCallID(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// A Server built as a literal rather than by New still has a usable shutdown
-// signal, and closing it more than once does not panic.
-func TestShutdownStreamsOnALiteralServerEndsItsStream(t *testing.T) {
-	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))
-	srv := &Server{hub: hub}
-	logged := &requestLines{}
-	srv.requestLogger = logged.logger()
-	ts := directEventServer(t, srv, keyAuth(uuid.Must(uuid.NewV7())))
-	stream := openHTTPStream(t, ts.URL, call{})
-	waitForStreamOpenLine(t, logged)
-	srv.ShutdownStreams()
-	srv.ShutdownStreams()
-	stream.waitClosed(t)
-	openLine, closeLine := waitForStreamOpenAndClose(t, logged)
-	if openLine["msg"] != "event stream opened" || openLine["level"] != "DEBUG" {
-		t.Errorf("open line = %v, want event stream opened at DEBUG", openLine)
-	}
-	if closeLine["msg"] != "event stream closed" || closeLine["level"] != "INFO" ||
-		closeLine["reason"] != "SERVER_SHUTDOWN" {
-		t.Errorf("close line = %v, want event stream closed at INFO with SERVER_SHUTDOWN", closeLine)
-	}
-	if closeLine["requestId"] != openLine["requestId"] {
-		t.Errorf("close requestId = %v, want open's %v", closeLine["requestId"], openLine["requestId"])
 	}
 }

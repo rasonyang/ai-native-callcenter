@@ -53,7 +53,6 @@ type AttemptStore struct {
 	onFinish func(campaign.Finished)
 }
 
-// Attempts returns the attempt store.
 func (s *Store) Attempts() *AttemptStore {
 	return &AttemptStore{pool: s.Pool, q: s.Queries, finish: s.finisher(), onFinish: s.OnAttemptFinished}
 }
@@ -149,7 +148,6 @@ func (a *AttemptStore) SetLead(ctx context.Context, callID uuid.UUID, intent cam
 	return ok && err == nil, err
 }
 
-// Get returns the attempt that carries this call id.
 func (a *AttemptStore) Get(ctx context.Context, callID uuid.UUID) (campaign.Attempt, error) {
 	row, err := a.q.GetAttemptByCall(ctx, callID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -206,24 +204,6 @@ func (a *AttemptStore) Void(ctx context.Context, callID uuid.UUID, now time.Time
 		})
 		return err
 	})
-}
-
-// RecentOutcomes is the campaign's finished attempts, newest first, up to
-// limit.
-func (a *AttemptStore) RecentOutcomes(ctx context.Context, campaignID uuid.UUID, limit int) ([]campaign.Outcome, error) {
-	rows, err := a.q.RecentAttemptOutcomes(ctx, queries.RecentAttemptOutcomesParams{
-		CampaignID: campaignID, RowLimit: int32(limit),
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]campaign.Outcome, 0, len(rows))
-	for _, o := range rows {
-		if o != nil {
-			out = append(out, campaign.Outcome(*o))
-		}
-	}
-	return out, nil
 }
 
 // fromCDR runs the finish routine for a CDR that was just written, when an

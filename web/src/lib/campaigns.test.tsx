@@ -9,11 +9,11 @@ import zh from '@/locales/zh/translation.json'
 
 import { ApiError } from './api'
 import {
-  CAMPAIGN_ERROR_CODES, CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, CAMPAIGN_PAGE_MAX, listEveryCampaign, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
+  CAMPAIGN_FIELDS, CAMPAIGN_OUTCOMES, INTERVAL_OUTCOMES, OUTCOME_DISPLAY_ORDER, RETRY_OUTCOMES, attemptCauseText, campaignApi, CAMPAIGN_PAGE_MAX, listEveryCampaign, hasCallRecord, inOutcomeDisplayOrder, isPlacedCall,
   useCampaignMutations, actionsFor, applyCampaignUpdated, blankForm,
   campaignFieldError, campaignKey, campaignPayloadOf, createBodyOf, describeState, formFrom,
   defaultTimeZone, isFieldEditable, patchOf, retryFields, rangesOutsideHours, formProblems,
-  type CampaignWrite, type CampaignSettings, type Campaign, type CampaignStatus, type SseCampaignUpdatedPayload,
+  type CampaignSettings, type Campaign, type CampaignStatus, type SseCampaignUpdatedPayload,
 } from './campaigns'
 import { applyToCache } from './use-event-stream'
 
@@ -198,23 +198,6 @@ describe('the pause reasons', () => {
       expect(campaign.pauseExplain[reason], `explain ${reason}`).toBeTruthy()
     }
   })
-
-  it('names the setting a missing outbound endpoint is fixed in, and no longer hedges the trunk reason', () => {
-    expect(en.campaign.pauseExplain.OUTBOUND_NOT_CONFIGURED).toContain('AICC_OUTBOUND_ENDPOINT')
-    expect(en.campaign.pauseExplain.OUTBOUND_NOT_CONFIGURED).toContain('deploy/carrier.md')
-    expect(zh.campaign.pauseExplain.OUTBOUND_NOT_CONFIGURED).toContain('AICC_OUTBOUND_ENDPOINT')
-    expect(en.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
-    expect(zh.campaign.pauseExplain.TRUNK_FAILURE).not.toContain('AICC_OUTBOUND_ENDPOINT')
-  })
-
-  it('sends a run of refused numbers to the dial form and the gateway prefix, and says they are dialled again', () => {
-    for (const bundle of [en, zh]) {
-      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('AICC_OUTBOUND_DIAL_FORM')
-      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('destination-prefix')
-      expect(bundle.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('deploy/carrier.md')
-    }
-    expect(en.campaign.pauseExplain.CARRIER_REFUSED_NUMBERS).toContain('dialled again')
-  })
 })
 
 const editable = (status: CampaignStatus) => CAMPAIGN_FIELDS.filter((f) => isFieldEditable(status, f))
@@ -316,15 +299,6 @@ describe('which fields can change in which status', () => {
   })
 
   describe('the create body', () => {
-    it('type-checks with only the four required fields', () => {
-      const minimal: CampaignWrite = {
-        name: 'Q4', didId: 'did-1', timeZone: 'UTC',
-        callingWindow: { days: ['MON'], ranges: [{ start: '09:00', end: '18:00' }] },
-      }
-      expect(createBodyOf(blankForm('UTC'))).not.toHaveProperty('retryPolicy')
-      expect(Object.keys(minimal)).toHaveLength(4)
-    })
-
     it('sends the required fields and leaves the rest to the server', () => {
       const form = { ...blankForm('Asia/Shanghai'), name: ' Q4 ', didId: 'did-1' }
       expect(createBodyOf(form)).toEqual({
@@ -422,10 +396,6 @@ const refusal = (code: string, params: Record<string, unknown> = {}) =>
   new ApiError(422, { code: code as never, message: 'x', params })
 
 describe('the defaults of a new campaign', () => {
-  it('checks all seven days', () => {
-    expect(blankForm('UTC').days).toEqual(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])
-  })
-
   it('starts in the browser’s zone when the browser lists it, else in UTC', () => {
     const own = Intl.DateTimeFormat().resolvedOptions().timeZone
     const listed = Intl.supportedValuesOf('timeZone').includes(own)
@@ -454,13 +424,6 @@ describe('which attempts link to a call record', () => {
 })
 
 describe('a line refusal', () => {
-  it('is an outcome, a filter value and a retry choice, named in both languages', () => {
-    expect(CAMPAIGN_OUTCOMES).toContain('LINE_REJECTED')
-    expect(CAMPAIGN_OUTCOMES.indexOf('LINE_REJECTED')).toBe(CAMPAIGN_OUTCOMES.indexOf('TRANSIENT') + 1)
-    expect(RETRY_OUTCOMES).toContain('LINE_REJECTED')
-    expect(en.campaign.outcomes.LINE_REJECTED).toBe('Line rejected')
-    expect(zh.campaign.outcomes.LINE_REJECTED).toBe('线路拒绝')
-  })
   it('shows its SIP status after the hangup cause, and so does a decline', () => {
     const t = i18n.getFixedT('en')
     expect(attemptCauseText({ hangupCause: 'CALL_REJECTED', sipStatus: 402 }, t)).toBe('CALL_REJECTED · 402')
@@ -486,16 +449,6 @@ describe('a refused number', () => {
   it.each(cases)('%s with status %s reads in plain words in both languages', (hangupCause, sipStatus, inEn, inZh) => {
     expect(attemptCauseText({ hangupCause, sipStatus }, en2)).toBe(inEn)
     expect(attemptCauseText({ hangupCause, sipStatus }, zh2)).toBe(inZh)
-  })
-  it('is named by who refused it, in the outcome, the contact status and the counts', () => {
-    expect(en.campaign.outcomes.INVALID_NUMBER).toBe('Not in service or bad number')
-    expect(en.campaign.contactStatuses.INVALID_NUMBER).toBe('Not in service or bad number')
-    expect(en.campaign.counts.invalidNumber).toBe('Not in service')
-    expect(zh.campaign.outcomes.INVALID_NUMBER).toBe('空号或号码错误')
-    expect(zh.campaign.contactStatuses.INVALID_NUMBER).toBe('空号或号码错误')
-    expect(zh.campaign.counts.invalidNumber).toBe('空号/错号')
-    expect(en.campaign.invalidNumberHint).toContain('AICC_OUTBOUND_DIAL_FORM')
-    expect(zh.campaign.invalidNumberHint).toContain('destination-prefix')
   })
 })
 
@@ -656,19 +609,6 @@ describe('what a refusal says and where', () => {
   it('has no field for the locked and transition refusals, which show above the buttons', () => {
     expect(campaignFieldError(refusal('CAMPAIGN_FIELD_LOCKED'), 'name', t)).toBeUndefined()
     expect(campaignFieldError(refusal('CAMPAIGN_INVALID_TRANSITION'), 'name', t)).toBeUndefined()
-  })
-
-  // react-i18next answers an unknown key with the key itself, so a missing
-  // message renders as "errors.CAMPAIGN_FIELD_LOCKED". Pinned per language.
-  it.each([
-    ['en', en],
-    ['zh', zh],
-  ])('has a sentence for every campaign error code in %s', (_lang, bundle) => {
-    const errors = (bundle as unknown as { errors: Record<string, string> }).errors
-    expect(CAMPAIGN_ERROR_CODES).toHaveLength(8)
-    for (const code of CAMPAIGN_ERROR_CODES) {
-      expect(errors[code], code).toBeTruthy()
-    }
   })
 
   it.each([

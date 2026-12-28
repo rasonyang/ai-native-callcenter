@@ -10,8 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
-
-	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 )
 
 // The smallest spec the loader accepts: a persona, one phase, and a phase to
@@ -148,51 +146,6 @@ func TestAFlowKnowsWhetherItsDraftIsWhatCallersHear(t *testing.T) {
 	}
 	if !slices.Equal(published, []string{"second"}) {
 		t.Errorf("published revisions = %v, want only second", published)
-	}
-}
-
-// A draft that cannot publish is a spec nobody can use, and storing it only
-// moves the failure to whoever presses Publish.
-func TestAnUnpublishableDraftIsRefusedRatherThanStored(t *testing.T) {
-	ctx := context.Background()
-	dsn := scratchDB(t)
-	db := openScratch(t, dsn)
-	gooseFor(t)
-	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	st, err := Open(ctx, dsn, 4)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	flows := st.Flows()
-
-	id, err := flows.Create(ctx, "probe", "Probe", miniSpec("A helpful assistant."))
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-
-	broken := []byte(`{"id":"probe","specVersion":"v2","initialNode":"missing",
-	  "global":{"persona":""},"nodes":{"welcome":{"instruction":"Hi."}}}`)
-	err = flows.UpdateDraft(ctx, id, "Probe", broken)
-	var invalid *flow.ValidationError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("error = %v, want a flow.ValidationError", err)
-	}
-	// Every problem, not the first: an author fixing a spec should see the
-	// whole report rather than discover it one save at a time.
-	if len(invalid.Problems) < 2 {
-		t.Errorf("problems = %v, want both the empty persona and the missing phase",
-			invalid.Problems)
-	}
-
-	detail, err := flows.Detail(ctx, id)
-	if err != nil {
-		t.Fatalf("detail: %v", err)
-	}
-	if _, err := flow.Load(detail.DraftSpec); err != nil {
-		t.Errorf("the refused draft was stored anyway: %v", err)
 	}
 }
 

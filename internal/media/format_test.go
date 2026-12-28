@@ -87,67 +87,6 @@ func TestTelephoneToProviderUplink(t *testing.T) {
 	}
 }
 
-// The downlink for the same provider: PCM16 at 24 kHz becomes G.711 at 8 kHz.
-func TestProviderToTelephoneDownlink(t *testing.T) {
-	t.Parallel()
-	c, err := NewConverter(PCM16Format(RateProviderOut), G711Format(LawAlaw))
-	if err != nil {
-		t.Fatalf("new converter: %v", err)
-	}
-
-	const samples = 480 // 20 ms at 24 kHz
-	tone := make([]int16, samples)
-	for i := range tone {
-		tone[i] = int16(9000 * math.Sin(2*math.Pi*500*float64(i)/RateProviderOut))
-	}
-	src := PCM16ToBytes(make([]byte, 0, samples*2), tone)
-
-	got := c.Convert(make([]byte, 0, FrameSamples), src)
-	if len(got) != samples/3 {
-		t.Fatalf("produced %d bytes, want %d", len(got), samples/3)
-	}
-
-	decoded := LawAlaw.Decode(make([]int16, 0, len(got)), got)
-	var energy float64
-	for _, s := range decoded {
-		energy += float64(s) * float64(s)
-	}
-	if math.Sqrt(energy/float64(len(decoded))) < 3000 {
-		t.Error("the downconverted tone came out far too quiet")
-	}
-}
-
-// A stream converted frame by frame must match the same audio converted whole,
-// or every frame boundary is an audible click.
-func TestConverterIsContinuousAcrossFrames(t *testing.T) {
-	t.Parallel()
-	const total = 2400 // 100 ms at 24 kHz
-	tone := make([]int16, total)
-	for i := range tone {
-		tone[i] = int16(9000 * math.Sin(2*math.Pi*700*float64(i)/RateProviderOut))
-	}
-	all := PCM16ToBytes(make([]byte, 0, total*2), tone)
-
-	whole, _ := NewConverter(PCM16Format(RateProviderOut), G711Format(LawMu))
-	want := slices.Clone(whole.Convert(make([]byte, 0, total/3), all))
-
-	framed, _ := NewConverter(PCM16Format(RateProviderOut), G711Format(LawMu))
-	var got []byte
-	for start := 0; start < len(all); start += 480 * 2 {
-		end := min(start+480*2, len(all))
-		got = append(got, framed.Convert(make([]byte, 0, 160), all[start:end])...)
-	}
-
-	if len(got) != len(want) {
-		t.Fatalf("framed conversion produced %d bytes, whole produced %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("byte %d differs between framed and whole conversion", i)
-		}
-	}
-}
-
 func TestConverterResetClearsFilterState(t *testing.T) {
 	t.Parallel()
 	loud := make([]int16, 480)

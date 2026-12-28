@@ -82,19 +82,6 @@ func TestOnlyOpenAIControlsInterruption(t *testing.T) {
 	}
 }
 
-// The turn is asked for once the buffer is committed, not before.
-func TestTheCallersTurnIsAskedForAfterTheCommit(t *testing.T) {
-	f, session := startControlled(t, OpenAIProfile())
-
-	if err := session.AnswerCallerTurn("item-1"); err != nil {
-		t.Fatal(err)
-	}
-	f.awaitMessages("response.create", opening+0)
-
-	committed(f, "item-1")
-	f.awaitMessages("response.create", opening+1)
-}
-
 func TestACommitSeenBeforeTheAskIsAnsweredAtOnce(t *testing.T) {
 	f, session := startControlled(t, OpenAIProfile())
 

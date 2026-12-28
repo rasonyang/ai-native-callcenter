@@ -25,7 +25,6 @@ type Store interface {
 	CreateExtension(ctx context.Context, e Extension) (Extension, error)
 	UpdateExtension(ctx context.Context, e Extension) (Extension, error)
 	ExtensionPassword(ctx context.Context, id uuid.UUID) (string, error)
-	AllocateExtension(ctx context.Context, e Extension, rangeLow, rangeHigh int) (Extension, error)
 	DeleteExtension(ctx context.Context, id uuid.UUID) error
 
 	ListQueues(ctx context.Context) ([]Queue, error)
@@ -99,7 +98,6 @@ type ValidationError struct {
 func (e *ValidationError) Error() string { return "validation failed: " + e.msg }
 func (e *ValidationError) Unwrap() error { return ErrValidation }
 
-// invalid builds a ValidationError.
 func invalid(field, rule, msg string) error {
 	return &ValidationError{Field: field, Rule: rule, msg: msg}
 }
@@ -120,14 +118,9 @@ type Service struct {
 	agents    AgentNames
 }
 
-// NewService builds a Service.
 func NewService(store Store, switchCtl SwitchControl, agents AgentNames) *Service {
 	return &Service{store: store, switchCtl: switchCtl, agents: agents}
 }
-
-//
-// Extensions.
-//
 
 // Extensions lists every extension. Passwords are never returned.
 func (s *Service) Extensions(ctx context.Context) ([]Extension, error) {
@@ -142,28 +135,6 @@ func (s *Service) CreateExtension(ctx context.Context, e Extension) (Extension, 
 	}
 	e.ID = uuid.Must(uuid.NewV7())
 	return s.store.CreateExtension(ctx, e)
-}
-
-// AllocateExtension creates a phone on the lowest free number in the pool.
-//
-// This is how an account gets a phone without anybody choosing a number: an
-// operator creating an agent is not deciding on 1042, they are asking for a
-// desk. The caller supplies the range because it is deployment configuration
-// (AICC_EXTENSION_RANGE), and configuration does not belong to this service.
-//
-// Everything checkable is checked before the store opens its transaction —
-// holding the pool lock while discovering that a password is six characters
-// short would make one bad request everybody else's problem.
-func (s *Service) AllocateExtension(ctx context.Context, e Extension,
-	rangeLow, rangeHigh int) (Extension, error) {
-	if rangeHigh < rangeLow {
-		return Extension{}, invalid("", "EXTENSION_RANGE_INVERTED", "extension range ends before it starts")
-	}
-	if err := e.validateApartFromNumber(true); err != nil {
-		return Extension{}, err
-	}
-	e.ID = uuid.Must(uuid.NewV7())
-	return s.store.AllocateExtension(ctx, e, rangeLow, rangeHigh)
 }
 
 // ExtensionPassword reads a phone's SIP credential in clear.
@@ -186,16 +157,10 @@ func (s *Service) UpdateExtension(ctx context.Context, e Extension) (Extension, 
 	return s.store.UpdateExtension(ctx, e)
 }
 
-// DeleteExtension removes an extension.
 func (s *Service) DeleteExtension(ctx context.Context, id uuid.UUID) error {
 	return s.store.DeleteExtension(ctx, id)
 }
 
-//
-// Queues.
-//
-
-// Queues lists every queue.
 func (s *Service) Queues(ctx context.Context) ([]Queue, error) { return s.store.ListQueues(ctx) }
 
 // IsInternalNumber reports whether number is internal to the switch: a
@@ -411,11 +376,6 @@ func (s *Service) refreshQueue(ctx context.Context, name string) {
 	}
 }
 
-//
-// Staffing.
-//
-
-// QueueAgents lists who staffs a queue.
 func (s *Service) QueueAgents(ctx context.Context, queueID uuid.UUID) ([]QueueAgent, error) {
 	return s.store.ListQueueAgents(ctx, queueID)
 }
@@ -721,7 +681,6 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 	return nil
 }
 
-// UnstaffQueue takes an agent off a queue.
 func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) error {
 	queue, err := s.store.QueueByID(ctx, queueID)
 	if err != nil {
@@ -752,7 +711,6 @@ func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) 
 // Numbers.
 //
 
-// DIDs lists every external number.
 func (s *Service) DIDs(ctx context.Context) ([]DID, error) { return s.store.ListDIDs(ctx) }
 
 // FlowIDByDID is the flow of an external number, whether or not the number is

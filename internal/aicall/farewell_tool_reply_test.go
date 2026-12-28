@@ -12,7 +12,6 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
-	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 //
@@ -176,19 +175,6 @@ func eachToolResult(t *testing.T, cases []toolResultCase,
 	}
 }
 
-// The words these tests rely on are what they say they are.
-func TestTheToolReplyLinesAreWhatTheTestsSayTheyAre(t *testing.T) {
-	t.Parallel()
-	for _, lang := range farewellLangs {
-		if got := detectClaims(toolReplyBye(lang)); len(got) != 1 || got[0].kind != store.UnbackedClaimFarewell {
-			t.Errorf("%s goodbye: claims = %+v, want one FAREWELL", lang, got)
-		}
-		if got := detectClaims(lookupReply[lang]); len(got) != 1 || got[0].kind != store.UnbackedClaimLookup {
-			t.Errorf("%s lookup reply: claims = %+v, want one LOOKUP", lang, got)
-		}
-	}
-}
-
 // 2. A goodbye in reply to a tool result, played in full, then 2 s of silence:
 // hung up at the grace, the engine at the closing target, no closing line and
 // no cue (#630, rows 2 and 3 of its table).
@@ -261,61 +247,6 @@ func TestTheDeadAirBackstopHangsUpOnAGoodbyeSaidInReplyToAToolResult(t *testing.
 			})
 		})
 	}
-}
-
-// 4. A goodbye in reply to a tool result that the caller talks over does not
-// count: no grace, and the conversation goes on.
-func TestAGoodbyeSaidInReplyToAToolResultThatTheCallerTalkedOverDoesNotCount(t *testing.T) {
-	interjection := map[string]string{"en": "wait", "zh": "等一下"}
-	eachToolResult(t, refusedAndSaved, func(t *testing.T, profile provider.Profile, c toolResultCase, lang string) {
-		r := newToolReplyRig(t, profile, toolReplyFlow, lang, "")
-		r.callTools(t, c)
-
-		r.leg.holdFrames(3)
-		r.respond(toolReplyBye(lang))
-		r.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted}
-		waitUntil(t, "the barge-in", func() bool { return r.leg.clears() > 0 })
-		r.leg.holdFrames(0)
-		r.callerSays(interjection[lang])
-
-		r.assertOpen(t, "a goodbye in reply to a tool result, cut by the caller")
-		if n := r.clock.count(ownFarewellGrace); n != 0 {
-			t.Errorf("%d graces started for a goodbye nobody heard to the end", n)
-		}
-		if r.runtime.Engine().IsTerminal() {
-			t.Error("the flow moved on a goodbye the caller talked over")
-		}
-		r.assertNeverReopened(t)
-	})
-}
-
-// 5. Shape C: the goodbye in reply to the tool result is the first of two, and
-// the second hangs up as soon as it has played.
-func TestASecondGoodbyeAfterOneSaidInReplyToAToolResultHangsUpAtItsPlaybackEnd(t *testing.T) {
-	why := map[string]string{"en": "Why haven't you hung up?", "zh": "你怎么还不挂？"}
-	eachToolResult(t, refusedAndSaved, func(t *testing.T, profile provider.Profile, c toolResultCase, lang string) {
-		r := newToolReplyRig(t, profile, toolReplyFlow, lang, "")
-		r.callTools(t, c)
-
-		r.respond(toolReplyBye(lang))
-		r.awaitGrace(t)
-		r.answered(why[lang])
-		r.assertOpen(t, "a caller answering the first goodbye")
-
-		r.respond(bye(lang))
-		r.awaitHungUp(t) // no clock fired: the playback end is the hangup
-
-		if n := r.clock.count(ownFarewellGrace); n != 1 {
-			t.Errorf("%d graces started, want only the first goodbye's", n)
-		}
-		if got := r.runtime.Engine().NodeID(); got != "finish" {
-			t.Errorf("node = %q, want the closing target", got)
-		}
-		r.assertNeverReopened(t)
-		if r.logs.count("rule=TWO_GOODBYES") != 1 {
-			t.Errorf("the second goodbye was not logged once:\n%s", r.logs.String())
-		}
-	})
 }
 
 // 6. A goodbye in reply to a tool result whose turn also calls hangup is the

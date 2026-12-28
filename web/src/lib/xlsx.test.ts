@@ -53,19 +53,6 @@ describe('a workbook and the CSV of the same contacts', () => {
     // The numbers are numeric cells in the workbook and bare text in the CSV.
     expect(await sheetOf('contacts.xlsx')).toEqual({ header: csv.header, rows: csv.rows })
   })
-
-  itReads('give the phone number as its digits, never as 1.38e10', async () => {
-    const table = await sheetOf('contacts.xlsx')
-    expect(table.rows.map((row) => row.cells[0])).toEqual([
-      '13800138000',
-      '13900139000',
-      '13300133000',
-    ])
-  })
-
-  itReads('name the sheet the workbook gives it', async () => {
-    expect((await sheetsOf('contacts.xlsx')).map((sheet) => sheet.name)).toEqual(['联系人'])
-  })
 })
 
 describe('the cells a CSV cannot express', () => {

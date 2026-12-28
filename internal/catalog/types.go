@@ -58,10 +58,6 @@ func (e *Extension) validate(requirePassword bool) error {
 	return nil
 }
 
-// validateApartFromNumber checks everything that can be checked before a
-// number exists. Allocation assigns the number inside its own transaction, so
-// it cannot run the whole of validate up front — and running none of it would
-// hold the pool lock while discovering that the password was too short.
 func (e *Extension) validateApartFromNumber(requirePassword bool) error {
 	e.DisplayName = trim(e.DisplayName)
 

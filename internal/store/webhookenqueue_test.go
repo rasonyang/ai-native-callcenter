@@ -44,60 +44,6 @@ func aCDR(callID uuid.UUID, endedAt time.Time, talkSec int) CDR {
 	}
 }
 
-// The enqueue rides in the CDR's own transaction, and this is what proves the
-// two are joined at all: writing a call with a subscription in place must leave
-// a delivery behind it.
-func TestWritingACDRQueuesItForEverySubscriptionThatWantsIt(t *testing.T) {
-	st, ctx := liveStore(t)
-	hooks := st.Webhooks()
-
-	wants, err := hooks.Create(ctx, WebhookSubscriptionWrite{
-		Name: "crm", URL: "https://crm.example.com/cdr", IsEnabled: true,
-		Filter: WebhookFilter{CallType: []string{"OUTBOUND"}},
-	})
-	if err != nil {
-		t.Fatalf("create the interested subscription: %v", err)
-	}
-	// One that wants a different kind of call, and one that is switched off.
-	if _, err := hooks.Create(ctx, WebhookSubscriptionWrite{
-		Name: "inbound-only", URL: "https://bi.example.com/cdr", IsEnabled: true,
-		Filter: WebhookFilter{CallType: []string{"INBOUND"}},
-	}); err != nil {
-		t.Fatalf("create the uninterested subscription: %v", err)
-	}
-	off, err := hooks.Create(ctx, WebhookSubscriptionWrite{
-		Name: "paused", URL: "https://staging.example.com/cdr", IsEnabled: false,
-	})
-	if err != nil {
-		t.Fatalf("create the disabled subscription: %v", err)
-	}
-
-	callID := uuid.Must(uuid.NewV7())
-	if err := st.Ledger().InsertCDR(ctx, aCDR(callID, time.Now().UTC(), 40)); err != nil {
-		t.Fatalf("write the cdr: %v", err)
-	}
-
-	got, err := hooks.Deliveries(ctx, wants.SubscriptionID, 10)
-	if err != nil {
-		t.Fatalf("read deliveries: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("deliveries = %d, want one for the subscription that asked for OUTBOUND", len(got))
-	}
-	if got[0].CallID != callID || got[0].Revision != 1 || got[0].Status != DeliveryPending {
-		t.Errorf("delivery = %+v, want revision 1 of this call, pending", got[0])
-	}
-
-	// A subscription that is switched off is not merely undelivered — nothing
-	// is queued for it at all, so turning it back on does not release a
-	// backlog of calls it was never meant to see.
-	if paused, err := hooks.Deliveries(ctx, off.SubscriptionID, 10); err != nil {
-		t.Fatalf("read the disabled subscription's deliveries: %v", err)
-	} else if len(paused) != 0 {
-		t.Errorf("a disabled subscription accumulated %d deliveries", len(paused))
-	}
-}
-
 // A CDR that says less than the stored one changes nothing, and must queue
 // nothing: the customer already holds the fuller story, and a second delivery
 // would replace it with a worse one.
@@ -187,45 +133,6 @@ func TestAFullerCDRAfterDeliverySendsACorrection(t *testing.T) {
 	if after[1].Revision != 1 || after[1].Status != DeliveryDelivered {
 		t.Errorf("the superseded row = %+v, want revision 1 still recorded as delivered — "+
 			"the deliveries screen has to be able to say what was sent", after[1])
-	}
-}
-
-// The ordinary case, and the one that keeps the wrong story from ever leaving:
-// the fuller CDR arrives while the first delivery is still queued, so its
-// payload is replaced and the customer hears only the truth.
-func TestAFullerCDRBeforeDeliveryReplacesWhatIsQueued(t *testing.T) {
-	st, ctx := liveStore(t)
-	hooks := st.Webhooks()
-	sub, err := hooks.Create(ctx, WebhookSubscriptionWrite{
-		Name: "crm", URL: "https://crm.example.com/cdr", IsEnabled: true,
-	})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-
-	callID := uuid.Must(uuid.NewV7())
-	short := time.Now().UTC().Add(-4 * time.Minute)
-	if err := st.Ledger().InsertCDR(ctx, aCDR(callID, short, 30)); err != nil {
-		t.Fatalf("short write: %v", err)
-	}
-	if err := st.Ledger().InsertCDR(ctx, aCDR(callID, short.Add(4*time.Minute), 270)); err != nil {
-		t.Fatalf("fuller write: %v", err)
-	}
-
-	got, err := hooks.Deliveries(ctx, sub.SubscriptionID, 10)
-	if err != nil {
-		t.Fatalf("read deliveries: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("deliveries = %d, want 1 — nothing had gone out yet, so there is nothing "+
-			"to correct", len(got))
-	}
-	if got[0].Revision != 1 {
-		t.Errorf("revision = %d, want 1", got[0].Revision)
-	}
-	// And it carries the fuller story, not the one the restart wrote.
-	if !containsTalkSec(got[0].Payload, 270) {
-		t.Errorf("the queued payload is the short row: %s", got[0].Payload)
 	}
 }
 

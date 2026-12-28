@@ -292,7 +292,6 @@ type rig struct {
 	gate   chan struct{}
 	didID  uuid.UUID
 	didNum string
-	nDID   int
 }
 
 var newYork = func() *time.Location {

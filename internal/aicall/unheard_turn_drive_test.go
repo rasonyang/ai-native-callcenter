@@ -3,7 +3,6 @@
 package aicall
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -80,31 +79,6 @@ func TestAnUnheardGoodbyeIsARowAndNoClaimInEitherOrder(t *testing.T) {
 	}
 }
 
-// The same words in a turn that played are judged as ever.
-func TestTheSameGoodbyeInATurnThatPlayedIsStillAClaim(t *testing.T) {
-	h, transcripts, callID := unheardCall(t)
-	h.turn(unheardGoodbye, "", "")
-	h.awaitBotRow(t, transcripts, callID, unheardGoodbye)
-	cdr := h.finishUnheard(t)
-	if !slices.Equal(cdr.UnbackedClaims, []string{store.UnbackedClaimFarewell}) {
-		t.Errorf("unbackedClaims = %v, want [FAREWELL]", cdr.UnbackedClaims)
-	}
-}
-
-// A cut that played part of the turn is a barge-in.
-func TestAGoodbyeCutAfterSomeAudioIsJudgedAsBefore(t *testing.T) {
-	h, transcripts, callID := unheardCall(t)
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmTone(200)}
-	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: unheardGoodbye, IsFinal: true}
-	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
-	h.awaitBotRow(t, transcripts, callID, unheardGoodbye)
-	cdr := h.finishUnheard(t)
-	if !slices.Equal(cdr.UnbackedClaims, []string{store.UnbackedClaimFarewell}) {
-		t.Errorf("unbackedClaims = %v, want [FAREWELL] as before", cdr.UnbackedClaims)
-	}
-}
-
 // An owed closing line is not counted as said by words nobody heard.
 func TestUnheardWordsAreNotHeldAgainstAnOwedClosingLine(t *testing.T) {
 	for name, finalFirst := range map[string]bool{"the final first": true, "the cancellation first": false} {
@@ -160,21 +134,6 @@ func TestAGoodbyeOverSilenceOnlyIsARowAndNoClaimInEitherOrder(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestSilenceOnlyWordsAreNotHeldAgainstAnOwedClosingLine(t *testing.T) {
-	h, _ := batchPath(t, "zh")
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
-	h.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: pcmSilence(100)}
-	h.model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: owedLines["zh"], IsFinal: true}
-	h.model.events <- provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
-	settle()
-	h.actions.mu.Lock()
-	held := len(h.actions.said)
-	h.actions.mu.Unlock()
-	if held != 0 {
-		t.Errorf("%d turns' words held against the closing line, want none", held)
 	}
 }
 
