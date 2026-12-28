@@ -3,10 +3,8 @@
 package telephony
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -63,6 +61,8 @@ func TestParseTiersSkipsTheHeaderAndTheStatusLine(t *testing.T) {
 
 // Exercise both entry points through the real adapter: a fake SwitchControl
 // returning bare names would hide the very bug this test must catch.
+//
+// Not parallel: it reads the default logger.
 func TestQueueStaffingRepairsDomainQualifiedTiers(t *testing.T) {
 	const queue = "support-zh"
 	const legacy = queue + "@192.0.2.10"
@@ -121,10 +121,7 @@ func TestQueueStaffingRepairsDomainQualifiedTiers(t *testing.T) {
 				if tc.staffed {
 					store.members = []catalog.QueueAgent{{AgentID: agentID, Level: bareRow.Level, Position: bareRow.Position}}
 				}
-				var logs bytes.Buffer
-				previous := slog.Default()
-				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-				t.Cleanup(func() { slog.SetDefault(previous) })
+				logs := captureLogs(t)
 				svc := catalog.NewService(store, NewAdapter(commander, "aicc.demo"), tierStaffingNames{})
 				if reconnect {
 					svc.SyncTiers(context.Background())
