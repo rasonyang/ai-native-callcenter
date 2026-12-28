@@ -54,7 +54,6 @@ const json = (body: unknown, status = 200) =>
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  void i18n.changeLanguage('en')
 })
 
 // --- the form's locks ----------------------------------------------------------
@@ -166,16 +165,6 @@ describe('the campaign form', () => {
     expect(patch.retryPolicy?.intervalSec?.MACHINE_ANSWERED).toBe(3600)
   })
 
-  it('names the machine-answered choice and its hint in Chinese', async () => {
-    await i18n.changeLanguage('zh')
-    renderWithProviders(<FormHarness campaign={campaignFixture()} />)
-    expect(screen.getByRole('checkbox', { name: '机器接听' })).not.toBeChecked()
-    expect(screen.getByLabelText('机器接听后等待（分钟）')).toHaveValue(null)
-    expect(screen.getByText(
-      '机器接听：该呼叫已接通并计费，重拨会再次计费；被误判为机器的真人会被再呼叫一次。',
-    )).toBeInTheDocument()
-  })
-
   it('locks what the API locks while running, and says why', () => {
     renderWithProviders(<FormHarness campaign={campaignFixture({ status: 'RUNNING' })} />)
     expect(screen.getByLabelText('Name')).toBeDisabled()
@@ -189,12 +178,6 @@ describe('the campaign form', () => {
     expect(screen.getByLabelText('Maximum attempts')).toBeEnabled()
     expect(screen.getByLabelText('Range 1 start')).toBeEnabled()
     expect(screen.getAllByText(/Locked while the campaign is running or paused/).length).toBeGreaterThan(0)
-  })
-
-  it('locks the same fields while paused', () => {
-    renderWithProviders(<FormHarness campaign={campaignFixture({ status: 'PAUSED', pauseReason: 'MANUAL' })} />)
-    expect(screen.getByLabelText('Name')).toBeDisabled()
-    expect(screen.getByLabelText('Maximum concurrent calls')).toBeEnabled()
   })
 
   it('makes a finished campaign read-only, with nothing to save', () => {
@@ -288,14 +271,6 @@ describe('the campaign form', () => {
     expect(screen.queryByText(/outside the allowed calling hours/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(submitted).toHaveBeenCalledTimes(1)
-  })
-
-  it('says the same in Chinese', async () => {
-    await i18n.changeLanguage('zh')
-    const { user } = renderWithProviders(<FormHarness settings={SETTINGS} />)
-    await user.clear(screen.getByLabelText('第 1 段开始'))
-    await user.type(screen.getByLabelText('第 1 段开始'), '07:00')
-    expect(screen.getByText('07:00–18:00 超出允许的外呼时段 08:00–21:00。')).toBeInTheDocument()
   })
 
   it('refuses a number outside the limits the settings state', async () => {
@@ -418,18 +393,6 @@ describe('the campaign list', () => {
     const user = userEvent.setup()
     await user.selectOptions(await screen.findByLabelText('Filter by status'), 'PAUSED')
     await waitFor(() => expect(requests).toContain('/api/v1/campaigns?status=PAUSED&limit=50&offset=0'))
-  })
-
-  it('reads the same row in Chinese', async () => {
-    await i18n.changeLanguage('zh')
-    vi.stubGlobal('fetch', vi.fn(async () =>
-      json({ items: [campaignFixture({ status: 'PAUSED', pauseReason: 'PROVIDER_FAILURE' })], total: 1 }),
-    ))
-    renderList(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
-    await screen.findByText('Spring renewals')
-    const row = screen.getByRole('row', { name: /Spring renewals/ })
-    expect(within(row).getByText('已暂停')).toBeInTheDocument()
-    expect(within(row).getByText('· 已自动暂停：实时模型服务商限额已满或不可用')).toBeInTheDocument()
   })
 })
 

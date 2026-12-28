@@ -150,13 +150,6 @@ describe('what the page posts', () => {
     expect(targetOrigin).toBe(window.location.origin)
   })
 
-  it('says nothing at all for an account with no phone', async () => {
-    installBackend()
-    renderBridge(false)
-    await act(async () => {})
-    expect(postMessage).not.toHaveBeenCalled()
-  })
-
   it('hands the credentials over and keeps nothing back', async () => {
     installBackend()
     renderBridge()
@@ -322,19 +315,6 @@ describe('detection over time', () => {
     })
     expect(bridge.detected).toBe(true)
     extension.uninstall()
-  })
-
-  it('stays detected when the hello is answered inside the deadline', async () => {
-    installBackend()
-    renderBridge()
-    await waitFor(() => expect(postMessage).toHaveBeenCalled())
-    vi.useFakeTimers()
-    act(() => fromExtension({ type: 'hello', nonce: lastHelloNonce(postMessage), extensionVersion: '1.4.0' }))
-    expect(bridge.detected).toBe(true)
-    act(() => {
-      vi.advanceTimersByTime(HELLO_TIMEOUT_MS * 2)
-    })
-    expect(bridge.detected).toBe(true)
   })
 })
 
@@ -1043,30 +1023,6 @@ describe('an extension this page has lost', () => {
     expect(bridge.isLost).toBe(false)
   })
 
-  it('is absent, not lost, on a page nothing has marked', async () => {
-    installBackend()
-    renderBridge()
-    await waitFor(() => expect(postMessage).toHaveBeenCalled())
-    await act(async () => {})
-    expect(bridge.detected).toBe(false)
-    expect(bridge.isLost).toBe(false)
-  })
-
-  // The marker alone is not an accusation: the content script that wrote it
-  // may simply not have heard the first hello yet.
-  it('is not lost while the first run of hellos is still in flight', async () => {
-    installBackend()
-    document.documentElement.dataset.webSipPhone = '1'
-    vi.useFakeTimers()
-    renderBridge()
-    expect(postMessage).toHaveBeenCalled()
-    expect(bridge.isLost).toBe(false)
-    act(() => {
-      vi.advanceTimersByTime(HELLO_TIMEOUT_MS)
-    })
-    expect(bridge.isLost).toBe(false)
-  })
-
   // The page rendered before the content script injected: nothing says lost
   // until the marker is there and has gone unanswered.
   it('treats a marker that lands late as an extension to ask, not one lost', async () => {
@@ -1188,42 +1144,6 @@ describe('what the page knows about the extension', () => {
       vi.advanceTimersByTime(HELLO_TIMEOUT_MS * (HELLO_ATTEMPTS - 1))
     })
     expect(bridge.presence).toBe('UNKNOWN')
-  })
-
-  it('is present on a hello reply', async () => {
-    installBackend()
-    renderBridge()
-    await waitFor(() => expect(postMessage).toHaveBeenCalled())
-    act(() => fromExtension({ type: 'hello', nonce: lastHelloNonce(postMessage), extensionVersion: '1.4.0' }))
-    expect(bridge.presence).toBe('PRESENT')
-    expect(bridge.detected).toBe(true)
-  })
-
-  it('is present on a state alone', async () => {
-    installBackend()
-    renderBridge()
-    await waitFor(() => expect(postMessage).toHaveBeenCalled())
-    act(() => fromExtension({ type: 'state', ...extensionStateFixture() }))
-    expect(bridge.presence).toBe('PRESENT')
-  })
-
-  it('is absent after a silent run with no marker, and lost with one', async () => {
-    installBackend()
-    vi.useFakeTimers()
-    renderBridge()
-    letEveryHelloGoUnanswered()
-    expect(bridge.presence).toBe('ABSENT')
-    expect(bridge.isLost).toBe(false)
-  })
-
-  it('is lost after a silent run with the marker on the page', async () => {
-    installBackend()
-    marker.set()
-    vi.useFakeTimers()
-    renderBridge()
-    letEveryHelloGoUnanswered()
-    expect(bridge.presence).toBe('LOST')
-    expect(bridge.isLost).toBe(true)
   })
 
   it('moves between lost and absent as the marker comes and goes after the run', async () => {

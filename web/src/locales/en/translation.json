@@ -49,7 +49,6 @@
     "extensions": "Extensions",
     "numbers": "Numbers",
     "callbacks": "Callbacks",
-    "agentIdentities": "Agents & Phones",
     "myCalls": "My Calls",
     "contacts": "Contacts",
     "webhooks": "Webhooks",
@@ -62,14 +61,6 @@
     "AGENT": "Agent",
     "SUPERVISOR": "Supervisor",
     "ADMIN": "Administrator"
-  },
-  "states": {
-    "READY": "Ready",
-    "NOT_READY": "Not ready",
-    "LOGGED_OUT": "Logged out",
-    "ON_CALL": "On call",
-    "WRAP_UP": "Wrap-up",
-    "DEVICE_UNREACHABLE": "Device unreachable"
   },
   "reasons": {
     "LOGIN": "Login",
@@ -152,7 +143,6 @@
       "EXPORT_TOO_MANY_RECORDINGS": "An export holds at most {{maxRecordings}} recordings, and this filter selects {{recordingCount}}; narrow the filters.",
       "EXPORT_WINDOW_TOO_LONG": "An export covers at most {{maxMonths}} calendar months; narrow the date range.",
       "EXTENSION_NOT_FOUND": "That extension does not exist.",
-      "EXTENSION_RANGE_INVERTED": "The extension range ends before it starts; fix AICC_EXTENSION_RANGE.",
       "FLOW_NOT_FOUND": "That flow does not exist.",
       "FLOW_REQUIRED": "A number callers can reach needs the flow it answers with.",
       "INVALID": "Not a valid value.",
@@ -251,7 +241,6 @@
     "copyCallId": "Copy the call ID"
   },
   "supervisor": {
-    "agent": "Agent",
     "status": "Status",
     "timeInState": "Time in state",
     "device": "Phone",
@@ -353,7 +342,6 @@
     "enabled": "Registration",
     "password": "Password",
     "generate": "Generate",
-    "passwordUnchangedHint": "Leave blank to keep the current password.",
     "routingHint": "Queues and how they choose an agent. Changes reach the switch immediately.",
     "addQueue": "Add queue",
     "editQueue": "Edit queue",
@@ -406,21 +394,6 @@
     "replayWindow": "Oldest replayable event",
     "healthHint": "A console that falls behind this sequence resynchronises from snapshots. A trunk is defined in the switch's own configuration; this reads its state.",
     "shortcuts": "Go to",
-    "agentsHint": "Who is an agent, and which phone they are bound to. An agent signs in at that extension and nowhere else.",
-    "addAgent": "Add agent",
-    "editAgent": "Edit agent",
-    "deleteAgentConfirm": "Remove {{name}} as an agent? The account remains, but the agent's state history, queue staffing, phone sessions and switch entry are deleted. A call-taking account gets a new identity and phone the next time it is saved.",
-    "account": "Account",
-    "accountHint": "Only accounts without an agent identity are listed.",
-    "chooseAccount": "Choose an account…",
-    "noFreeUsers": "Every account already has an agent identity.",
-    "callcenterName": "Switch name",
-    "callcenterNameHint": "The identifier the switch knows this agent by; no spaces, @ or quotes.",
-    "boundExtension": "Phone",
-    "boundExtensionHint": "The extension this agent signs in at. An extension belongs to one agent.",
-    "noExtension": "No phone",
-    "autoAnswer": "Auto answer",
-    "autoAnswerHint": "Whether the phone picks up queue calls without the agent clicking answer.",
     "reveal": "Show password",
     "revealTitle": "SIP password for {{number}}",
     "revealHint": "Reading this is recorded in the audit trail. It is what the handset registers with.",
@@ -461,9 +434,7 @@
     "unstaff": "Take off the queue",
     "maxOutboundChannels": "Outbound lines",
     "maxOutboundChannelsHint": "How many outbound calls this number may carry at once, ringing and talking together. Leave empty for no limit.",
-    "noChannelLimit": "No limit",
-    "deleteAgent": "Remove agent identity",
-    "deleteAgentSignedIn": "Sign the agent out first, then delete."
+    "noChannelLimit": "No limit"
   },
   "cdr": {
     "hint": "Every finished call, newest first.",

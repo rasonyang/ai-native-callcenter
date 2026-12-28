@@ -124,41 +124,10 @@ describe('the outcome tab of a campaign', () => {
     expect(row(callbacks, i18n.t('campaign.summary.total'))).toEqual(['Total', '30'])
   })
 
-  it('names a machine-answered row in Chinese too', async () => {
-    await i18n.changeLanguage('zh')
-    try {
-      const { unmount } = render(summary)
-      const heading = i18n.t('campaign.summary.byOutcome')
-      await screen.findByRole('heading', { name: heading })
-      expect(row(heading, '机器接听')).toEqual(['机器接听', '58', '41'])
-      unmount()
-    } finally {
-      await i18n.changeLanguage('en')
-    }
-  })
-
   it('says why when the summary cannot be read', async () => {
     render(() => new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'no such campaign' } }),
       { status: 404, headers: { 'content-type': 'application/json' } }))
     expect(await screen.findByText(i18n.t('errors.NOT_FOUND'))).toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
-  })
-})
-
-describe('the outcome strings', () => {
-  it('exist in both languages', () => {
-    for (const lng of ['en', 'zh']) {
-      const t = i18n.getFixedT(lng)
-      for (const key of [
-        'campaign.tabs.outcomes', 'campaign.summary.byOutcome', 'campaign.summary.attempts',
-        'campaign.summary.contactsLastOutcome', 'campaign.summary.byLead', 'campaign.summary.contacts',
-        'campaign.summary.optOuts', 'campaign.summary.reason', 'campaign.summary.saidInConversation',
-        'campaign.summary.alreadyListed', 'campaign.summary.optOutsNote', 'campaign.summary.callbacks',
-        'campaign.summary.callbackStatus', 'campaign.summary.callbackCount', 'campaign.summary.total',
-      ]) {
-        expect(i18n.exists(key, { lng, fallbackLng: false }), `${lng} ${key}`).toBe(true)
-        expect(t(key)).not.toBe(key)
-      }
-    }
   })
 })

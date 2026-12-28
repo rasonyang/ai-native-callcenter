@@ -51,7 +51,6 @@
     "extensions": "分机",
     "numbers": "号码",
     "callbacks": "回访任务",
-    "agentIdentities": "坐席与话机",
     "webhooks": "Webhook",
     "keys": "API Key",
     "campaigns": "外呼活动",
@@ -62,14 +61,6 @@
     "AGENT": "坐席",
     "SUPERVISOR": "班长",
     "ADMIN": "管理员"
-  },
-  "states": {
-    "READY": "示闲",
-    "NOT_READY": "示忙",
-    "LOGGED_OUT": "已签出",
-    "ON_CALL": "通话中",
-    "WRAP_UP": "话后处理",
-    "DEVICE_UNREACHABLE": "话机不可达"
   },
   "reasons": {
     "LOGIN": "签入",
@@ -152,7 +143,6 @@
       "EXPORT_TOO_MANY_RECORDINGS": "一次导出最多包含 {{maxRecordings}} 条录音，当前筛选条件有 {{recordingCount}} 条，请缩小筛选范围。",
       "EXPORT_WINDOW_TOO_LONG": "一次导出最多覆盖 {{maxMonths}} 个自然月，请缩小日期范围。",
       "EXTENSION_NOT_FOUND": "该分机不存在。",
-      "EXTENSION_RANGE_INVERTED": "分机号段起止颠倒，检查 AICC_EXTENSION_RANGE。",
       "FLOW_NOT_FOUND": "该流程不存在。",
       "FLOW_REQUIRED": "可呼入的号码需要指定应答它的机器人流程。",
       "INVALID": "取值无效。",
@@ -249,7 +239,6 @@
     "copyCallId": "复制通话 ID"
   },
   "supervisor": {
-    "agent": "坐席",
     "status": "状态",
     "timeInState": "状态时长",
     "device": "话机",
@@ -351,7 +340,6 @@
     "enabled": "可注册",
     "password": "密码",
     "generate": "生成",
-    "passwordUnchangedHint": "留空则保持原密码不变。",
     "routingHint": "队列及其分配方式，修改后立即下发到交换机。",
     "addQueue": "新增队列",
     "editQueue": "编辑队列",
@@ -404,21 +392,6 @@
     "replayWindow": "最早可重放事件",
     "healthHint": "落后于这个序号的控制台会从快照重新同步。中继定义在交换机自己的配置里，这里只读它的状态。",
     "shortcuts": "前往",
-    "agentsHint": "谁是坐席，以及绑定了哪部话机。坐席只能在该分机签入。",
-    "addAgent": "新增坐席",
-    "editAgent": "编辑坐席",
-    "deleteAgentConfirm": "取消 {{name}} 的坐席身份？账号保留，但该坐席的状态历史、队列排班、话机会话和交换机条目都会被删除。可接听电话的账号下次保存时会重新生成坐席身份和话机。",
-    "account": "账号",
-    "accountHint": "仅列出尚未绑定坐席身份的账号。",
-    "chooseAccount": "选择账号…",
-    "noFreeUsers": "所有账号都已绑定坐席身份。",
-    "callcenterName": "交换机名称",
-    "callcenterNameHint": "交换机识别该坐席的标识；不能包含空格、@ 或引号。",
-    "boundExtension": "话机",
-    "boundExtensionHint": "该坐席签入的分机。一个分机只能属于一个坐席。",
-    "noExtension": "未绑定话机",
-    "autoAnswer": "自动应答",
-    "autoAnswerHint": "话机是否无需坐席点击即自动接听队列来电。",
     "reveal": "查看口令",
     "revealTitle": "分机 {{number}} 的 SIP 口令",
     "revealHint": "这次查看会记入审计日志。话机就是用它注册的。",
@@ -459,9 +432,7 @@
     "unstaff": "移出队列",
     "maxOutboundChannels": "外呼线路数",
     "maxOutboundChannelsHint": "该号码最多同时承载多少路外呼（振铃与通话合计）。留空表示不限制。",
-    "noChannelLimit": "不限制",
-    "deleteAgent": "移除坐席身份",
-    "deleteAgentSignedIn": "请先签出该坐席，再删除。"
+    "noChannelLimit": "不限制"
   },
   "cdr": {
     "hint": "所有已结束的通话，最新在前。",

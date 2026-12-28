@@ -100,9 +100,6 @@ export function usePhoneChip(presence: Presence | null | undefined) {
     // is "connecting", not "set up your phone".
     extensionPresence === 'PRESENT' ? state : extensionPresence === 'UNKNOWN' ? null : undefined,
     presence?.extensionNumber,
-    // Not detected is two different things, and the chip may not confuse
-    // them: an extension that was never installed, and one this page has
-    // lost contact with while it goes on holding the registration.
     isLost,
     presence?.sipDomain,
   )
@@ -160,10 +157,6 @@ export function PhoneChip({
           <span className="tabular max-xl:sr-only">{` \u00b7 ${extensionNumber}`}</span>
         )}
       </Badge>
-      {/* An override is undone where it was made, so the chip links there
-          rather than offering to replace a credential the extension has been
-          told to keep dormant. With no id to address there is no link to
-          render, and the chip simply says what is going on. */}
       {chip.action === 'options' && optionsUrl('account', extensionId) && (
         <Button asChild variant="ghost" size="sm">
           <a
@@ -388,9 +381,6 @@ const PARTY_STATE_COLOR: Record<PartyState, string> = {
  */
 function CallInfo({ call }: { call?: CallSnapshot }) {
   const { t } = useTranslation()
-  // Who "I" am comes from the session. Both parties of an extension-to-extension
-  // call carry an agentId, so taking the first one showed the callee the
-  // caller's leg — the bar read the placer's DIALING on the receiver's screen.
   const { data: presence } = usePresence(true)
   const agentId = presence?.agentId
   const mine = call ? myParty(call, agentId) : undefined
@@ -437,9 +427,6 @@ function CallInfo({ call }: { call?: CallSnapshot }) {
   )
 }
 
-/**
- * Everything the agent can do to the call, as icon buttons.
- */
 function ActionBar({ call }: { call?: CallSnapshot }) {
   const { t } = useTranslation()
   const [transferTo, setTransferTo] = useState('')
@@ -448,10 +435,6 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
   const agentId = presence?.agentId
   const mine = call ? myParty(call, agentId) : undefined
   const actions = useCallActions(mine?.partyId)
-  // Being rung and ringing somebody share no button. RINGING is a call handed
-  // to this agent and can be answered; DIALING is one they placed, and there is
-  // nothing to answer — offering the key put an Answer button on the screen of
-  // the person who had just dialled. Same split the cockpit makes.
   const isOffered = mine?.state === 'RINGING'
   const isUnanswered = isOffered || mine?.state === 'DIALING'
   const isHeld = mine?.state === 'HELD'

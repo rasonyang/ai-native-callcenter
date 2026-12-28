@@ -140,7 +140,6 @@ export function useElapsedSec(since: string | undefined): number {
 
 export const CALLS_KEY = ['calls', 'mine'] as const
 
-/** The calls this agent is currently a party to. */
 export function useMyCalls(enabled: boolean) {
   return useQuery({
     queryKey: CALLS_KEY,
@@ -160,11 +159,6 @@ export function useMyCalls(enabled: boolean) {
 
 export const WRAP_UP_KEY = ['agent', 'wrapUp'] as const
 
-/**
- * The after-call record waiting on this agent, read from the server so that
- * reloading the page does not lose it — the work is the platform's fact, not
- * the browser's.
- */
 export function useCurrentWrapUp(enabled: boolean) {
   return useQuery({
     queryKey: WRAP_UP_KEY,
@@ -272,7 +266,6 @@ export function myParty(call: CallSnapshot, agentId: string | undefined) {
   return call.parties.find((p) => p.agentId && p.agentId === agentId && p.state !== 'RELEASED')
 }
 
-/** The other side of the conversation, for display. */
 export function otherParty(call: CallSnapshot, agentId: string | undefined) {
   return call.parties.find((p) => !p.agentId || p.agentId !== agentId)
 }

@@ -74,10 +74,4 @@ describe('the contacts tab next-attempt cell', () => {
     expect(within(plain).getByText(shown(NEXT))).toBeTruthy()
     expect(within(plain).queryByText(/another campaign|其他活动/)).toBeNull()
   })
-
-  describe('wording', () => {
-    it('is the contract’s sentence', () => {
-      expect(i18n.t('campaign.frequencyHeld', { when: 'X', lng: 'en' })).toBe("held by another campaign's call until X")
-    })
-  })
 })

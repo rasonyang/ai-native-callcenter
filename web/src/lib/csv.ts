@@ -23,7 +23,6 @@ export type CsvRecord = TableRecord
 
 export interface CsvTable extends Table {
   delimiter: string
-  /** True when the file ended inside a quoted field. */
   hasUnterminatedQuote: boolean
 }
 
@@ -144,7 +143,6 @@ export function parseCsv(input: string, delimiterHint?: string): CsvTable {
   return { delimiter, header: header.map((c) => c.trim()), rows: records, hasUnterminatedQuote }
 }
 
-/** Quotes a cell when it needs it. */
 function quote(cell: string, delimiter: string): string {
   if (cell === '' || (!/["\r\n]/.test(cell) && !cell.includes(delimiter) && cell === cell.trim())) {
     return cell

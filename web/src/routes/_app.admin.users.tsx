@@ -132,9 +132,6 @@ function UsersAdmin() {
                 ) : (
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="text-muted-foreground">{t('users.noPhone')}</span>
-                    {/* A call-taking account with no phone cannot sign in.
-                        Saving it unchanged is what gives it one, from the
-                        extension pool; nobody picks the number. */}
                     {needsPhone(user) && (
                       <Button
                         size="sm"

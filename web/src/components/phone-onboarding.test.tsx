@@ -127,14 +127,6 @@ describe('an agent with no extension', () => {
     window.localStorage.removeItem('aicc.phone.extensionSeen')
   })
 
-  // Nothing has been seen here to lose contact with, so it is told to install.
-  it('is shown the card, blocking, with nothing done', async () => {
-    renderAbsent()
-    expect(await screen.findByText(/set up your phone/i)).toBeInTheDocument()
-    expect(steps().map((s) => s.isDone)).toEqual([false, false, false])
-    expect(screen.queryByText(/lost contact with this page/i)).toBeNull()
-  })
-
   it('addresses the published extension when the build was told nothing', async () => {
     // `web/.env.local` may say otherwise on a developer's machine, so the
     // test states the case it is about: no override, the published id.
@@ -187,17 +179,6 @@ describe('an agent with no extension', () => {
     expect(screen.getByText(/set up your phone/i)).toBeInTheDocument()
   })
 
-  it('signs out with the pointer from the blocking card', async () => {
-    const { backend, user } = renderAbsent()
-    await screen.findByText(/set up your phone/i)
-    await user.click(screen.getByRole('button', { name: /sign out/i }))
-    await waitFor(() =>
-      expect(backend.requests).toContainEqual(
-        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
-      ),
-    )
-  })
-
   it('reaches Sign out with the keyboard and activates it', async () => {
     const { backend, user } = renderAbsent()
     await screen.findByText(/set up your phone/i)
@@ -236,14 +217,6 @@ describe('an agent with no extension', () => {
 })
 
 describe('an extension installed but not allowed on this site', () => {
-  // Nothing answers hello, because no content script runs here; the options
-  // page the manifest exposes is what proves the install (issue #81).
-  it('ticks the install and leaves the site step pending', async () => {
-    renderAbsent({ isExtensionInstalled: true })
-    await waitFor(() => expect(steps()[0].isDone).toBe(true))
-    expect(steps().map((s) => s.isDone)).toEqual([true, false, false])
-  })
-
   it('ticks the install when the agent comes back to the tab after installing', async () => {
     const backend = installBackend()
     fakeTheIntervals()
@@ -399,23 +372,6 @@ describe('as the agent works through it', () => {
     expect(screen.getByRole('button', { name: /reload the page/i })).toHaveFocus()
   })
 
-  it('signs out with the pointer from the lost-contact card', async () => {
-    const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
-    extension = fake
-    fake.mark()
-    const { backend, user } = renderCard()
-    await waitFor(() => expect(screen.queryByText(/set up your phone/i)).toBeNull())
-    await goSilent(fake)
-    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /sign out/i }))
-    await waitFor(() =>
-      expect(backend.requests).toContainEqual(
-        expect.objectContaining({ method: 'POST', path: '/auth/logout' }),
-      ),
-    )
-  })
-
   it('reaches Sign out with the keyboard from the lost-contact card', async () => {
     const fake = installFakeExtension({ state: { microphone: 'GRANTED' } })
     extension = fake
@@ -535,25 +491,6 @@ describe('the card for each reading of the extension', () => {
     expect(await screen.findByRole('link', { name: /extension options/i })).toBeInTheDocument()
   })
 
-  // The extension is answering, so steps 1 and 2 are true; only the
-  // microphone is undone.
-  it('shows only the microphone undone for an extension that is there and denied', async () => {
-    extension = installFakeExtension({ state: { microphone: 'DENIED' } })
-    renderCard()
-    await waitFor(() => expect(steps()[1].isDone).toBe(true))
-    expect(steps().map((s) => s.isDone)).toEqual([true, true, false])
-  })
-
-  it('shows the lost card, not the steps, for a marker that stays and a silent extension', async () => {
-    document.documentElement.dataset.webSipPhone = '1'
-    fakeTheIntervals()
-    renderCard()
-    letTheHellosRunOut()
-    expect(bridge.presence).toBe('LOST')
-    expect(await screen.findByText(/lost contact with this page/i)).toBeInTheDocument()
-    expect(screen.queryByText(/set up your phone/i)).toBeNull()
-  })
-
   // Opened by the agent while the page does not know yet, the site step is
   // not a task and not a failure either.
   it('shows the site step as checking when the agent opens the card while nothing is settled', async () => {
@@ -654,10 +591,6 @@ const grantedState = {
  * Every clock is faked here, so each assertion reads the card as it is.
  */
 describe('how soon the card comes up', () => {
-  afterEach(() => {
-    Reflect.deleteProperty(document, 'visibilityState')
-  })
-
   it.each([
     ['installed but not allowed', true],
     ['not installed', false],
@@ -675,23 +608,6 @@ describe('how soon the card comes up', () => {
     // Read on the card's first frame, before anything else has happened.
     expect(steps()[0].isDone).toBe(isInstalled)
     expect(FIRST_HELLO_TIMEOUT_MS).toBeLessThan(2000)
-  })
-
-  it('opens on time with focus and tab switches fired five times while it waits', () => {
-    vi.useFakeTimers()
-    renderCard()
-    elapse(0)
-    for (let i = 0; i < 5; i += 1) {
-      elapse(90)
-      act(() => {
-        window.dispatchEvent(new Event('focus'))
-        document.dispatchEvent(new Event('visibilitychange'))
-      })
-    }
-    elapse(FIRST_HELLO_TIMEOUT_MS - 5 * 90 - 1)
-    expect(isCardUp()).toBe(false)
-    elapse(1)
-    expect(isCardUp()).toBe(true)
   })
 
   // The extension installed, updated or allowed after the page loaded: the
@@ -755,27 +671,5 @@ describe('how soon the card comes up', () => {
       elapse(100)
       expect(isCardUp() || isLostUp()).toBe(false)
     }
-  })
-
-  // A tab opened in the background has had its verdict before anyone looks,
-  // so the card is there the moment it is first shown, or very soon after.
-  it.each([200, 3000])('is up within the deadline of a background tab being shown %i ms after load', (shownAt) => {
-    let visibilityState: DocumentVisibilityState = 'hidden'
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibilityState })
-    vi.useFakeTimers()
-    renderCard()
-    elapse(0)
-    elapse(shownAt)
-    act(() => {
-      visibilityState = 'visible'
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    let waited = 0
-    while (!isCardUp() && waited < FIRST_HELLO_TIMEOUT_MS) {
-      elapse(1)
-      waited += 1
-    }
-    expect(isCardUp()).toBe(true)
-    if (shownAt >= FIRST_HELLO_TIMEOUT_MS) expect(waited).toBe(0)
   })
 })

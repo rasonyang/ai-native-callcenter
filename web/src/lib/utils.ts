@@ -6,15 +6,6 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-/** Formats a date for the active locale via Intl, never a hand-rolled format. */
-export function formatDateTime(value: string | Date, locale: string): string {
-  const date = typeof value === 'string' ? new Date(value) : value
-  return new Intl.DateTimeFormat(locale, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date)
-}
-
 /**
  * Formats a duration in seconds as m:ss / h:mm:ss for timers and KPIs.
  *

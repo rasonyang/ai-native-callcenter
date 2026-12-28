@@ -1,7 +1,5 @@
 import { isForeignDomain, type ExtensionState } from './phone-bridge'
 
-export type { SipSession } from './api'
-
 /**
  * What the phone chip in the softphone bar says, and whether the agent may go
  * ready.
@@ -65,9 +63,6 @@ const CHIP: Record<PhoneChipKind, Omit<PhoneChip, 'labelKey'>> = {
     action: 'reprovision',
     isReadyAllowed: false,
   },
-  // A deliberate choice somebody made in the extension's own Options, not a
-  // fault: the way out is that same page, and never a Re-provision button
-  // this page would be wrong to offer.
   overridden: {
     kind: 'overridden',
     dot: 'var(--state-breach)',

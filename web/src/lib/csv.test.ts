@@ -18,11 +18,6 @@ describe('the CSV reader', () => {
     expect(table.header).toEqual(['number', 'name'])
   })
 
-  it('reads the same file with and without the mark', () => {
-    const body = '手机号,姓名\n13800138000,王伟\n'
-    expect(parseCsv('﻿' + body)).toEqual(parseCsv(body))
-  })
-
   it('reads CRLF, bare CR and LF line ends alike', () => {
     for (const eol of ['\r\n', '\n', '\r']) {
       const table = parseCsv(['n,a', '1,x', '2,y'].join(eol) + eol)

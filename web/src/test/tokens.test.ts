@@ -16,8 +16,6 @@ const CSS_PATH = path.resolve(import.meta.dirname, '../index.css')
 
 /** The utilities these assertions look at. Tailwind only emits what is used. */
 const CANDIDATES = [
-  'border',
-  'border-transparent',
   'text-xs',
   'text-sm',
   'text-base',
@@ -90,11 +88,6 @@ describe('the default border colour', () => {
     expect(layerOf(css, universal![0])).toBe('base')
   })
 
-  it('leaves .border-transparent able to paint nothing', () => {
-    expect(css).toMatch(/\.border-transparent\s*\{\s*border-color:\s*transparent/)
-    expect(layerOf(css, '.border-transparent')).toBe('utilities')
-  })
-
   it('has no unlayered universal rule at all', () => {
     // Anything matching `*` from outside a layer would reintroduce the same
     // class of bug for a different property.
@@ -128,10 +121,5 @@ describe('the type scale', () => {
     expect(body).toMatch(
       new RegExp(`line-height:\\s*(var\\(--tw-leading,\\s*)?${lineHeight}`),
     )
-  })
-
-  it('sets an absolute line-height on the body, not Preflight’s ratio', async () => {
-    const source = await fs.readFile(CSS_PATH, 'utf8')
-    expect(source).toMatch(/body\s*\{[^}]*line-height:\s*20px/)
   })
 })

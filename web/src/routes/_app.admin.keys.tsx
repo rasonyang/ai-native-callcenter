@@ -23,11 +23,6 @@ import {
  * does, holding exactly the capabilities it was issued with — so this page is
  * about scopes and about revocation, and about nothing else: there is no
  * password to reset, no "disabled" to toggle back, and no secret to look up.
- *
- * The secret exists once, in the response to the create. It is stored as a
- * digest, so nothing here, in the database, or in an administrator's hands can
- * produce it again — which is why the dialog that shows it says so, and why a
- * lost key is reissued rather than recovered.
  */
 export const Route = createFileRoute('/_app/admin/keys')({
   beforeLoad: ({ context }) => requireRole(context.user, 'ADMIN'),
@@ -233,12 +228,6 @@ function KeysPage() {
 
 /**
  * The vocabulary, from the contract, grouped by the resource each scope names.
- *
- * Both the names and the sentences beside them are generated from
- * docs/openapi.json's `x-scopes` (web/src/generated/scopes.ts). Typing them out
- * here would be a second vocabulary that drifts the first time a scope is
- * added — and the day it drifts, this form offers capabilities the server does
- * not know and refuses the ones it does.
  *
  * The grouping is derived the same way, from the names themselves: a scope is
  * `resource:action[:range]`, so its first segment is

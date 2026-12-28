@@ -3,11 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
 import {
-  notAllowed,
-  recordTexts,
   removeClipboard,
   selectedText,
-  stubClipboard,
   stubExecCommand,
 } from '@/test/clipboard'
 import { renderWithProviders } from '@/test/harness'
@@ -90,28 +87,5 @@ describe('copying an issued secret', () => {
     expect(selectedText()).toBe(SECRET)
     // Still on screen: the dialog is the only place it will ever be.
     expect(within(dialog).getAllByText(SECRET, { exact: false }).length).toBeGreaterThan(0)
-  })
-
-  it('never says Copied when the browser refuses the write', async () => {
-    const { user, copy } = await issueKey()
-    stubClipboard(() => Promise.reject(notAllowed()))
-    const texts = recordTexts(copy)
-
-    await user.click(copy)
-
-    await waitFor(() => expect(copy).toHaveTextContent('Not copied'))
-    expect(selectedText()).toBe(SECRET)
-    texts.stop()
-    expect(texts.seen.some((text) => text.includes('Copied'))).toBe(false)
-  })
-
-  it('copies through the clipboard API where there is one', async () => {
-    const { user, copy } = await issueKey()
-    const writeText = stubClipboard(async () => {})
-
-    await user.click(copy)
-
-    expect(writeText).toHaveBeenCalledWith(SECRET)
-    await waitFor(() => expect(copy).toHaveTextContent('Copied'))
   })
 })

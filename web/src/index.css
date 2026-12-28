@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import 'tw-animate-css';
 @import '@fontsource-variable/inter';
 
 /*
@@ -8,8 +7,6 @@
  * shadows, and seven semantic state colors used only as dots, pills and thin
  * bars — never as filled backgrounds.
  */
-@custom-variant dark (&:is(.dark *));
-
 @theme inline {
   /* Inter carries no CJK glyphs, so Chinese would fall back to whatever the
      OS picks. Naming the CJK families keeps zh rendering predictable across
@@ -43,18 +40,13 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
-  --color-input: var(--input);
   --color-ring: var(--ring);
 }
 
@@ -64,9 +56,7 @@
   --background: #fafafa;
   --foreground: #18181b;
   --card: #ffffff;
-  --card-foreground: #18181b;
   --popover: #ffffff;
-  --popover-foreground: #18181b;
   --primary: #4f46e5;
   --primary-foreground: #ffffff;
   /* Measured against the reference implementation: the recessive surface is
@@ -74,11 +64,8 @@
      chip. */
   --muted: #fafafa;
   --muted-foreground: #71717a;
-  --accent: #fafafa;
-  --accent-foreground: #18181b;
   --destructive: #dc2626;
   --border: #e5e7eb;
-  --input: #e5e7eb;
   --ring: #4f46e5;
 
   /* Agent and call states. Referenced as var(--state-*) so one token drives
@@ -90,12 +77,6 @@
   --state-aux: #71717a;
   --state-offline: #d4d4d8;
   --state-breach: #dc2626;
-
-  --chart-1: #4f46e5;
-  --chart-2: #16a34a;
-  --chart-3: #f59e0b;
-  --chart-4: #8b5cf6;
-  --chart-5: #dc2626;
 }
 
 /* The default border colour must sit in a layer. Unlayered rules beat every

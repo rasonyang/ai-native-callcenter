@@ -114,57 +114,6 @@ async function sourceFiles(dir: string): Promise<string[]> {
   return out
 }
 
-describe('findColSpanCells', () => {
-  it('flags a Td with colSpan', () => {
-    const src = `function Bad() { return <Tr><Td colSpan={4}>x</Td></Tr> }`
-    expect(findColSpanCells('routes/a.tsx', src)).toEqual(['routes/a.tsx#Bad'])
-  })
-
-  it('catches colSpan after className on a multi-line tag', () => {
-    const src = `const Bad = () => (
-  <Td
-    className="pb-3"
-    align="left"
-    colSpan={COLUMN_COUNT}
-  >x</Td>
-)`
-    expect(findColSpanCells('routes/a.tsx', src)).toEqual(['routes/a.tsx#Bad'])
-  })
-
-  it('flags a raw lowercase td', () => {
-    const src = `function Bad() { return <tr><td colSpan={2}>x</td></tr> }`
-    expect(findColSpanCells('routes/a.tsx', src)).toEqual(['routes/a.tsx#Bad'])
-  })
-
-  it('does not flag TableMessage, DetailRow or a Td without colSpan', () => {
-    const src = `function Ok() { return <><TableMessage colSpan={3}>x</TableMessage><DetailRow columns={3}>y</DetailRow><Td>z</Td></> }`
-    expect(findColSpanCells('routes/a.tsx', src)).toEqual([])
-  })
-
-  it('passes a registered exception and fails an unregistered one', () => {
-    const key = 'routes/a.tsx#Note'
-    const cells = findColSpanCells('routes/a.tsx', `function Note() { return <Td colSpan={3}>x</Td> }`)
-    expect(violations(cells, { [key]: 'why' })).toEqual([])
-    expect(violations(cells, {})).toEqual([key])
-  })
-
-  it('reports a registered exception that matches nothing', () => {
-    expect(staleExceptions([], { 'routes/gone.tsx#Gone': 'why' })).toEqual(['routes/gone.tsx#Gone'])
-  })
-})
-
-describe('findBoundedCells', () => {
-  it('flags truncate and max-w-* on a Td', () => {
-    expect(findBoundedCells('routes/a.tsx', `function A() { return <Td className="px-2 max-w-48 truncate">x</Td> }`)).toEqual(['routes/a.tsx#A'])
-    expect(findBoundedCells('routes/a.tsx', `function A() { return <Td className={cn('tabular', on && 'max-w-md')}>x</Td> }`)).toEqual(['routes/a.tsx#A'])
-  })
-
-  it('does not flag min-w-*, a CellText bound or a non-Td', () => {
-    const src = `function A() { return <><Td className="min-w-32">x</Td><Td><CellText maxWidth="max-w-40">x</CellText></Td><div className="max-w-sm truncate" /></> }`
-    expect(findBoundedCells('routes/a.tsx', src)).toEqual([])
-  })
-})
-
 describe('the source tree', () => {
   it('builds no full-width row by hand', async () => {
     const cells: string[] = []

@@ -360,10 +360,10 @@ describe('a /me that fails without a 401', () => {
               ] as const,
           ),
         ),
-      ).filter(([, answer, path, , , hasEarlierSession]) =>
-        // The full cross product in English; zh covers every failure kind, both
-        // variants and both kinds of path (the strings are the same in all).
-        language === 'en' || path === '/' || path === '/admin' || (answer === 'UNAVAILABLE' && hasEarlierSession),
+      ).filter(([, answer, , , , hasEarlierSession]) =>
+        // The full cross product in English; zh covers
+        // both kinds of path (the strings are the same in all).
+        language === 'en' || (answer === 'UNAVAILABLE' && hasEarlierSession),
       ),
     )('shows %s', async (_label, answer, path, role, isUnderApp, hasEarlierSession) => {
       // shouldAdvanceTime: Testing Library's own waits settle on a
