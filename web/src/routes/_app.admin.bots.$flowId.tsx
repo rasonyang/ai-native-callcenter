@@ -735,6 +735,7 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     frontier = next
   }
 
+  const reachable = [...placed]
   const entries = globalEntries(spec)
   const globalTargets = [...new Set(entries.map((entry) => entry.to))].filter(
     (id) => !placed.has(id),
@@ -750,52 +751,202 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   // with most global entries may sit in any row.
   const perTarget: Record<string, number> = {}
   for (const entry of entries) perTarget[entry.to] = (perTarget[entry.to] ?? 0) + 1
+  const topInset = edges.some((edge) => edge.to === spec.initialNode) ? 48 : 0
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
   const rowGap = ROW_GAP + stack
 
   const at: Record<string, { x: number; y: number }> = {}
   rows.forEach((row, rowIndex) =>
     row.forEach((id, columnIndex) => {
-      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * COL_GAP, y: PAD + stack + rowIndex * rowGap }
+      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * COL_GAP, y: PAD + topInset + stack + rowIndex * rowGap }
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
-  const phaseTargets = new Set(edges.filter(({ from }) => from !== null && at[from]).map(({ to }) => to))
+  const center = (x: number) => x + NODE_W / 2
+  const departure = (edge: Edge, from: { x: number; y: number }) => {
+    const gap = Math.min(40, (NODE_W - 32) / Math.max(1, edge.count - 1))
+    return center(from.x) + (edge.index - (edge.count - 1) / 2) * gap
+  }
+  const incoming = new Map<string, { edge: Edge; fromX: number | undefined }[]>()
+  for (const edge of edges) {
+    const from = edge.from === null ? undefined : at[edge.from]
+    if (!at[edge.to] || (edge.from !== null && !from)) continue
+    const arrivals = incoming.get(edge.to) ?? []
+    arrivals.push({ edge, fromX: from && departure(edge, from) })
+    incoming.set(edge.to, arrivals)
+  }
+  // A shortcut can put two phases on the same row even when one follows
+  // the other. Give non-cyclic links between row peers their own depth.
+  // Keep the original columns so shortcuts can use the space left behind.
+  const reachableSet = new Set(reachable)
+  const next = new Map(reachable.map((id) => [id, new Set<string>()]))
+  for (const { from, to } of edges) {
+    if (from !== null && reachableSet.has(to)) next.get(from)?.add(to)
+  }
+  const leadsBack = (from: string, to: string) => {
+    const pending = new Set([from])
+    const seen = new Set<string>()
+    for (const id of pending) {
+      if (id === to) return true
+      for (const target of next.get(id) ?? []) {
+        if (!seen.has(target)) pending.add(target)
+      }
+      seen.add(id)
+    }
+    return false
+  }
+  const dependencies = new Map(reachable.map((id) => [id, new Set<string>()]))
+  let hasSameRow = false
+  for (const [from, targets] of next) {
+    for (const to of targets) {
+      const fromY = at[from]!.y
+      const toY = at[to]!.y
+      if (fromY < toY || (fromY === toY && !leadsBack(to, from))) {
+        dependencies.get(to)!.add(from)
+        hasSameRow ||= fromY === toY
+      }
+    }
+  }
+
+  const lowered = new Map<string, number>()
+  if (hasSameRow) {
+    const occupied = new Set<string>()
+    const pending = new Set(reachable)
+    const minY = (id: string) => Math.max(at[id]!.y,
+      ...Array.from(dependencies.get(id)!, (from) => at[from]!.y + rowGap))
+    while (pending.size > 0) {
+      // All retained links advance a row or connect acyclic peers.
+      const id = Array.from(pending).filter((candidate) =>
+        Array.from(dependencies.get(candidate)!).every((from) => !pending.has(from)),
+      ).toSorted((a, b) => minY(a) - minY(b))[0]
+      if (!id) break
+      const { x, y: originalY } = at[id]!
+      let y = minY(id)
+      while (occupied.has(`${x}:${y}`)) y += rowGap
+      occupied.add(`${x}:${y}`)
+      if (y !== originalY) lowered.set(id, originalY)
+      at[id] = { x, y }
+      pending.delete(id)
+    }
+
+    // Keep global-only and unreachable phases below the reachable rows.
+    const lastY = Math.max(...reachable.map((id) => at[id]!.y))
+    const follow = [...globalTargets, ...rest]
+    if (follow.length > 0) {
+      const shift = Math.max(0, lastY + rowGap - at[follow[0]!]!.y)
+      for (const id of follow) at[id] = { x: at[id]!.x, y: at[id]!.y + shift }
+    }
+  }
+
+  const ports = new Map<Edge, number>()
+  for (const [id, arrivals] of incoming) {
+    const x = center(at[id]!.x)
+    // Reserve the outer ports for routes approaching from the same row
+    // or below. They turn back toward the top from the side. Forward
+    // arrivals use the middle in source order and global drops stay at the right.
+    const approach = ({ edge, fromX }: (typeof arrivals)[number]) => {
+      if (edge.from === null || fromX === undefined) return 2
+      const originalY = lowered.get(id)
+      if (originalY !== undefined && at[edge.from]!.y >= originalY) {
+        return fromX < x ? -1 : 1
+      }
+      if (at[edge.from]!.y < at[id]!.y) return 0
+      return fromX < x ? -1 : 1
+    }
+    arrivals.sort((a, b) => approach(a) - approach(b) || (a.fromX ?? x) - (b.fromX ?? x))
+    // Keep the two short global drops on opposite sides of a central
+    // phase arrow, leaving the outside of each drop free for its label.
+    if (arrivals.length === 3 && arrivals[1]!.edge.from === null && arrivals[0]!.edge.from !== null) {
+      arrivals.unshift(arrivals.splice(1, 1)[0]!)
+    }
+    const gap = Math.min(arrivals.length >= 4 ? 56 : 40, (NODE_W - 32) / Math.max(1, arrivals.length - 1))
+    // Anchor the whole group to the aligned departure if it fits. Keep
+    // sibling departures distinct even when the target has several inputs.
+    const aligned = arrivals.findIndex(({ edge }) => edge.from !== null &&
+      at[edge.from]!.x === at[id]!.x && at[edge.from]!.y < at[id]!.y)
+    const span = gap * (arrivals.length - 1)
+    const ideal = aligned < 0 ? x - span / 2 : arrivals[aligned]!.fromX! - aligned * gap
+    const first = Math.max(at[id]!.x + 16, Math.min(ideal, at[id]!.x + NODE_W - 16 - span))
+    arrivals.forEach(({ edge }, i) => ports.set(edge, first + i * gap))
+  }
   const connections = edges.flatMap((edge): Connection[] => {
     const to = at[edge.to]
-    if (!to) return []
-    const tx = to.x + NODE_W / 2
-    const ty = to.y - 4
+    const tx = ports.get(edge)
+    if (!to || tx === undefined) return []
+    const ty = to.y - 1
+    const end = { x: tx, y: ty }
     if (edge.from === null) {
-      // From nowhere in particular: a short dashed drop into the phase,
-      // starting at its own label. Labels into one phase are wider than the
-      // 40px their arrows are apart, so each takes its own line above the one
-      // before, as sibling node-edge labels do.
-      // Leave the center clear when a phase arrow also enters this target.
-      const x = tx + (edge.index === 0 && phaseTargets.has(edge.to) ? 16 : edge.index * 40)
       const y = ty - GLOBAL_DROP - globalLift(edge.index)
-      return [{ edge, x, y: y - LABEL_H / 2,
-        points: sampleFlowRoute({ x, y }, { x, y: ty }), path: `M ${x} ${y} L ${x} ${ty}` }]
+      return [{ edge, x: tx, y: y - LABEL_H / 2,
+        points: sampleFlowRoute({ x: tx, y }, end), path: `M ${tx} ${y} L ${tx} ${ty}` }]
     }
     const from = at[edge.from]
     if (!from) return []
-    const offset = edge.index - (edge.count - 1) / 2
-    const sx = from.x + NODE_W / 2 + offset * 40
+    const sx = departure(edge, from)
     const sy = from.y + NODE_H
-    // Sibling labels leave the same node 40px apart and are wider than that, so
-    // at one height they sit on each other. Each takes its own line instead, in
-    // the order its arrow leaves the node.
+    const start = { x: sx, y: sy }
+    const offset = edge.index - (edge.count - 1) / 2
+    const label = { edge, x: (sx + tx) / 2, y: (sy + to.y) / 2 + offset * (LABEL_H + 4) }
+
+    // Use the gap beside the source column for loops and returns. Both
+    // horizontal legs stay in the clear bands between rows.
+    const detour = () => {
+      const halfGap = (COL_GAP - NODE_W) / 2
+      const lane = tx < center(from.x) ? from.x - halfGap : from.x + NODE_W + halfGap
+      const exit = sy + 32
+      const entry = ty - 32
+      const bends = [start, { x: sx, y: exit }, { x: lane, y: exit },
+        { x: lane, y: entry }, { x: tx, y: entry }, end]
+      return [{
+        ...label, x: lane, y: (exit + entry) / 2,
+        points: [start, ...bends.slice(1).flatMap((p, i) => sampleFlowRoute(bends[i]!, p).slice(1))],
+        path: 'M ' + bends.map((p) => p.x + ' ' + p.y).join(' L '),
+      }]
+    }
+    if (from.y >= to.y) return detour()
+
+    const originalY = lowered.get(edge.to)
+    if (sx !== tx && originalY !== undefined && from.y < originalY &&
+        !Object.values(at).some(({ x, y }) => x === to.x && y >= originalY && y < to.y)) {
+      // Shift into the original empty slot before dropping down its column,
+      // so a shortcut does not cut across the phases on the intervening row.
+      const join = { x: tx, y: originalY - 4 }
+      const cross = join.y - sy
+      const first = { x: sx + (tx - sx) * 2 / 3, y: sy + cross / 3 }
+      const second = { x: tx, y: join.y - cross / 3 }
+      return [{
+        ...label, y: (sy + join.y) / 2 + offset * (LABEL_H + 4),
+        points: [...sampleFlowRoute(start, join, [first, second]), ...sampleFlowRoute(join, end).slice(1)],
+        path: `M ${sx} ${sy} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${join.x} ${join.y} L ${tx} ${ty}`,
+      }]
+    }
+
+    // Keep a forward connector simple whenever the lane between its endpoints
+    // is open. Check the cards on intervening rows before straightening it.
+    const dy = ty - sy
+    const minX = Math.min(sx, tx) - 8
+    const maxX = Math.max(sx, tx) + 8
+    const openLane = dy > 0 && !Object.values(at).some(({ x, y }) =>
+      y < ty && y + NODE_H > sy && x < maxX && x + NODE_W > minX,
+    )
+    if (!openLane) return detour()
+    if (Math.abs(tx - sx) <= dy / 4) {
+      return [{ ...label, points: sampleFlowRoute(start, end), path: `M ${sx} ${sy} L ${tx} ${ty}` }]
+    }
+    const first = { x: sx + (tx - sx) * 2 / 3, y: sy + dy / 3 }
+    const second = { x: tx, y: ty - dy / 3 }
     return [{
-      edge, x: (sx + tx) / 2, y: (sy + to.y) / 2 + offset * (LABEL_H + 4),
-      points: sampleFlowRoute({ x: sx, y: sy }, { x: tx, y: ty }, [{ x: sx, y: sy + 40 }, { x: tx, y: ty - 40 }]),
-      path: `M ${sx} ${sy} C ${sx} ${sy + 40}, ${tx} ${ty - 40}, ${tx} ${ty}`,
+      ...label,
+      points: sampleFlowRoute(start, end, [first, second]),
+      path: `M ${sx} ${sy} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${tx} ${ty}`,
     }]
   })
   return {
     at,
     connections,
     width: PAD * 2 + LABEL_MARGIN + (widest - 1) * COL_GAP + NODE_W,
-    height: PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
+    height: Math.max(PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
+      ...Object.values(at).map(({ y }) => y + NODE_H + PAD)),
   }
 }
 
@@ -1188,9 +1339,9 @@ function PhaseGraph({
             </defs>
             {normalArrows}
             {board.labels.map(({ leader }, i) => leader && (
-              <g key={i} data-label-leader={i} opacity={routeOpacity(board.connections[i]!.edge)} stroke="var(--muted-foreground)" strokeDasharray="2 3">
+              <g key={i} data-label-leader={i} opacity={routeOpacity(board.connections[i]!.edge)} color={isSelectedEdge(board.connections[i]!.edge) ? 'var(--primary)' : 'var(--muted-foreground)'} stroke="currentColor" strokeDasharray="2 3">
                 <line x1={leader[0].x} y1={leader[0].y} x2={leader[1].x} y2={leader[1].y} />
-                <circle cx={leader[0].x} cy={leader[0].y} r={2} fill="var(--muted-foreground)" stroke="none" />
+                <circle cx={leader[0].x} cy={leader[0].y} r={2} fill="currentColor" stroke="none" />
               </g>
             ))}
             {hitArrows}

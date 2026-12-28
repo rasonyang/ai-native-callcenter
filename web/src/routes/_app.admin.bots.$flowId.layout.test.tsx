@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { cdp, page, userEvent } from '@vitest/browser/context'
 import { describe, expect, it } from 'vitest'
 
-import { locateTransition, type FlowDetail, type FlowRevisionDetail, type FlowSpec } from '@/lib/flows'
+import { globalEntries, locateTransition, type FlowDetail, type FlowRevisionDetail, type FlowSpec } from '@/lib/flows'
 import i18n from '@/lib/i18n'
 import { renderApp } from '@/test/app'
 import {
@@ -1013,5 +1013,134 @@ describe('bot editor, a connector reveals its rule in the JSON editor', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Flow preview' })
     await real(() => userEvent.click(within(dialog).getByRole('button', { name: /^check_eligibility · eligible = 0$/ })))
     expect(markedRule()).toEqual(CLOSED_RULE)
+  })
+})
+
+const previewRule = (target: string, value: string) => ({
+  target, tool: 'check_status', on: 'TOOL_RESULT',
+  condition: { slot: 'result.decision', op: 'EQ', value },
+})
+
+function crowdedPreview(): FlowSpec {
+  const sources = Array.from({ length: 6 }, (_, i) => 'source_' + i)
+  return {
+    id: 'crowded_preview', specVersion: 'v2', initialNode: 'start',
+    global: {
+      transitions: ['cancel', 'transfer', 'finish'].map((value) => previewRule('end', value)),
+      fallbackTarget: 'end', closingTarget: 'end',
+    },
+    nodes: {
+      start: { transitions: sources.map((id) => previewRule(id, id)) },
+      ...Object.fromEntries(sources.map((id, i) => [id, { transitions: [
+        previewRule('end', 'CONFIRMED'),
+        ...(i === 0 ? [previewRule('end', 'DECLINED')] : []),
+        ...(i === 1 ? [previewRule('start', 'TRY_AGAIN')] : []),
+        ...(i === 2 ? [previewRule(id, 'NO_ANSWER')] : []),
+      ] }])),
+      end: { isTerminal: true },
+    },
+  }
+}
+
+const aligned = new Set([
+  'greet/remind', 'remind/promised', 'welcome/manage', 'manage/done_confirm',
+  'greet/finish_advisor', 'welcome/repair_report', 'repair_report/repair_report_multi',
+  'identity/confirm', 'confirm/submitted',
+])
+
+function trace(path: SVGGeometryElement) {
+  const length = path.getTotalLength()
+  return Array.from({ length: Math.ceil(length) + 1 }, (_, i) => path.getPointAtLength(Math.min(i, length)))
+}
+
+// At one-pixel intervals a crossing puts a pair of samples within one
+// pixel, even if the crossing falls in a gap of a dashed global arrow.
+function nearPath(points: DOMPoint[]) {
+  const rows = new Map<number, DOMPoint[]>()
+  for (const point of points) {
+    const y = Math.floor(point.y)
+    if (!rows.has(y)) rows.set(y, [])
+    rows.get(y)!.push(point)
+  }
+  return (p: DOMPoint) => {
+    const y = Math.floor(p.y)
+    for (let row = y - 1; row <= y + 1; row++) {
+      if (rows.get(row)?.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= 1)) return true
+    }
+    return false
+  }
+}
+
+describe('preview connectors', () => {
+  for (const spec of [...bundledFlows, crowdedPreview()]) {
+    it.each(LANGUAGES)(`${spec.id} routes around cards (%s)`, async (lang) => {
+      await page.viewport(1280, 800)
+      await i18n.changeLanguage(lang)
+      renderEditor({ spec })
+      const preview = await screen.findByRole('region', { name: i18n.t('bots.graph.label') })
+      await settle()
+      const cards = new Map([...preview.querySelectorAll<HTMLElement>('[data-flow-phase]')].map((el) =>
+        [el.dataset.flowPhase!, new DOMRect(el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight)]))
+      const edges = [
+        ...Object.entries(spec.nodes!).flatMap(([from, node]) => (node.transitions ?? [])
+          .filter((rule) => rule.target && cards.has(rule.target)).map((rule) => ({ from, to: rule.target! }))),
+        ...globalEntries(spec).map(({ to }) => ({ from: '', to })),
+      ]
+      const routes = [...preview.querySelectorAll<SVGPathElement>('[data-flow-route]')]
+      expect(routes).toHaveLength(edges.length)
+      const paths = routes.map(trace)
+      const near = paths.map(nearPath)
+      const ends = new Set<string>()
+      for (const route of routes) {
+        const key = route.dataset.flowRoute!
+        const { from, to } = edges[Number(key)]
+        const name = from + '/' + to
+        const points = paths[Number(key)]!
+        if (spec.id !== 'crowded_preview') {
+          for (let i = Number(key) + 1; i < paths.length; i++) {
+            expect.soft(points.some(near[i]!), name + ' crosses route ' + i).toBe(false)
+          }
+        }
+        const end = points.at(-1)!
+        const target = cards.get(to)!
+        expect.soft(end.x, name).toBeGreaterThan(target.left)
+        expect.soft(end.x, name).toBeLessThan(target.right)
+        expect.soft(Math.abs(end.y - target.top), name).toBeLessThanOrEqual(1.1)
+        ends.add(end.x.toFixed(2) + ',' + end.y.toFixed(2))
+        for (const [id, rect] of cards) {
+          expect.soft(points.some((p) => contains(rect, p)), name + ' behind ' + id).toBe(false)
+        }
+        if (aligned.has(name)) expect.soft(route.getAttribute('d'), name).toMatch(/^M (\S+) \S+ L \1 \S+$/)
+        const leader = preview.querySelector<SVGLineElement>(`[data-label-leader="${key}"] line`)
+        if (!leader) continue
+        const anchor = leader.getPointAtLength(0)
+        expect.soft(points.some((p) => Math.hypot(p.x - anchor.x, p.y - anchor.y) < 1), name).toBe(true)
+        if (spec.id === 'novanet_support' || spec.id === 'campaign_lead_followup') {
+          expect.soft(leader.getTotalLength(), name).toBeLessThan(120)
+          const line = trace(leader)
+          for (const [i, touches] of near.entries()) {
+            if (i !== Number(key)) expect.soft(line.some(touches), name + ' leader crosses ' + i).toBe(false)
+          }
+        }
+      }
+      expect(ends.size).toBe(edges.length)
+      labelLayout(preview)
+    })
+  }
+
+  it('highlights the selected leader with its arrow', async () => {
+    await i18n.changeLanguage('en')
+    const { user } = renderEditor({ spec: bundledFlows.find((flow) => flow.id === 'plan_change')! })
+    const preview = await screen.findByRole('region', { name: 'Flow preview' })
+    await settle()
+    const leader = preview.querySelector<SVGGElement>('[data-label-leader]')!
+    const key = leader.dataset.labelLeader
+    const color = () => getComputedStyle(leader.querySelector('line')!).stroke
+    const normal = color()
+    await user.click(preview.querySelector<HTMLButtonElement>(`[data-flow-label="${key}"]`)!)
+    const arrow = preview.querySelector(`[data-flow-route="${key}"]`)!
+    expect(color()).toBe(getComputedStyle(arrow).stroke)
+    expect(color()).not.toBe(normal)
+    expect(getComputedStyle(leader.querySelector('circle')!).fill).toBe(color())
   })
 })
