@@ -1774,12 +1774,19 @@ func (s *Session) handleModelEvent(event provider.Event) {
 				Unplayed: unplayed, IsByProvider: true}
 			if flush.earlier != nil {
 				cut.Turn, cut.Played = flush.earlier.turn, flush.earlier.played
+				cut.IsGenerating = !flush.earlier.isComplete
+				s.log.Info("the provider took the floor back", s.withEchoVerdict([]any{
+					"reason", string(event.InterruptedBy), "playedMs", cut.Played.Milliseconds()})...)
 			}
 			if isCurrent {
 				s.emit(cut)
 			}
 			cut.openingTail = flush.openingTail
 			s.openCut(cut)
+			if !isCurrent {
+				// The turn in progress already answers the words that cut.
+				s.noteResponseStarted(turn)
+			}
 		}
 		if !hadQueued && isCurrent && event.InterruptedBy == provider.InterruptReasonSpeech {
 			// The opening cut before any of it was queued: nothing was heard
@@ -2001,10 +2008,10 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 	// history trimmed.
 	s.tellTheModelWhatWasHeard(reason, playedMs)
 	if earlier := flush.earlier; earlier != nil {
-		// The caller cut a turn before the one in progress, made whole. The
-		// provider is not told how much of it they heard: Interrupt names the
-		// latest response's item only.
-		turn, playedMs, isGenerating = earlier.turn, int(earlier.played.Milliseconds()), false
+		// The caller cut a turn before the one in progress. The provider is not
+		// told how much of it they heard: Interrupt names the latest response's
+		// item only.
+		turn, playedMs, isGenerating = earlier.turn, int(earlier.played.Milliseconds()), !earlier.isComplete
 	}
 
 	args := []any{"reason", string(reason), "playedMs", playedMs, "wasGenerating", isGenerating}

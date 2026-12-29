@@ -35,6 +35,8 @@ type playbackFlush struct {
 type earlierCut struct {
 	turn   int
 	played time.Duration
+	// isComplete says its response had finished, so its whole length is known.
+	isComplete bool
 }
 
 type txFrameMeta struct {
@@ -272,7 +274,8 @@ func (s *Session) measureFlushLocked(cleared int, endsTheTurn bool) playbackFlus
 	}
 	if lastTurn != s.turnSeq {
 		flush.earlier = &earlierCut{turn: lastTurn,
-			played: time.Duration(turnStats[lastTurn].played*frameDurationMs) * time.Millisecond}
+			played:     time.Duration(turnStats[lastTurn].played*frameDurationMs) * time.Millisecond,
+			isComplete: s.audioCompleteTurns[lastTurn]}
 	}
 	for _, key := range order {
 		line := stats[key]

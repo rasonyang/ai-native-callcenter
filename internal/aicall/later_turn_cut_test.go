@@ -244,16 +244,20 @@ func TestSpeechInsideTheGuardOverAnEarlierTurnsAudioIsIgnored(t *testing.T) {
 }
 
 // laterSession is a session on a leg that is a real queue, whose first turn has
-// ended with 100 frames queued and 10 of them heard.
-func laterSession(t *testing.T, cfg Config) (*Session, *fakeLeg, *fakeModel) {
+// queued 100 frames, 10 of them heard, and has ended unless isOpen.
+func laterSession(t *testing.T, cfg Config, isOpen bool) (*Session, *fakeLeg, *fakeModel) {
 	t.Helper()
 	session, leg, model := startBridgeModel(t, provider.QwenProfile(), cfg, nil)
 	leg.manual()
 	awaitBridgeEvent(t, session, EventTypeReady)
 	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(100 * 960)}
-	model.events <- provider.Event{Type: provider.EventTypeResponseDone}
-	awaitBridgeEvent(t, session, EventTypeTurnDone)
+	if isOpen {
+		leg.awaitQueued(t, 100)
+	} else {
+		model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+		awaitBridgeEvent(t, session, EventTypeTurnDone)
+	}
 	leg.play(10)
 	return session, leg, model
 }
@@ -269,27 +273,31 @@ func TestACutOfAnEarlierTurnIsReportedAsThatTurns(t *testing.T) {
 		hasAudio, isEnd bool
 		// isEngineFirst has the engine report its cut before the speech.
 		isEngineFirst bool
-		by            provider.InterruptReason
-		want          Event
-		wantMs        int
+		// isFirstOpen leaves the first turn's response without an end.
+		isFirstOpen bool
+		by          provider.InterruptReason
+		want        Event
+		wantMs      int
 	}{
-		{"tool only, ended", false, true, false, provider.InterruptReasonSpeech,
+		{"tool only, ended", false, true, false, false, provider.InterruptReasonSpeech,
 			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame}, -1},
-		{"tool only, open", false, false, false, provider.InterruptReasonSpeech,
+		{"tool only, open", false, false, false, false, provider.InterruptReasonSpeech,
 			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame}, -1},
-		{"tool only, open, the engine first", false, false, true, provider.InterruptReasonSpeech,
+		{"tool only, open, the engine first", false, false, true, false, provider.InterruptReasonSpeech,
 			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame}, 0},
-		{"tool only, ended, a key", false, true, false, provider.InterruptReasonDTMF,
+		{"tool only, ended, a key", false, true, false, false, provider.InterruptReasonDTMF,
 			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame}, -1},
-		{"tool only, open, a key", false, false, false, provider.InterruptReasonDTMF,
+		{"tool only, open, a key", false, false, false, false, provider.InterruptReasonDTMF,
 			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame}, -1},
-		{"control: a reply, ended", true, true, false, provider.InterruptReasonSpeech,
+		{"control: a reply, ended", true, true, false, false, provider.InterruptReasonSpeech,
 			Event{Turn: 2, Unplayed: 140 * frame}, 0},
-		{"control: a reply, open", true, false, false, provider.InterruptReasonSpeech,
+		{"control: a reply, open", true, false, false, false, provider.InterruptReasonSpeech,
 			Event{Turn: 2, Unplayed: 140 * frame, IsGenerating: true}, 0},
+		{"tool only, open, the first unfinished", false, false, false, true, provider.InterruptReasonSpeech,
+			Event{Turn: 1, Played: 10 * frame, Unplayed: 90 * frame, IsGenerating: true}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			session, leg, model := laterSession(t, quietConfig())
+			session, leg, model := laterSession(t, quietConfig(), tc.isFirstOpen)
 			model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 			if tc.hasAudio {
 				model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * 960)}
@@ -333,7 +341,7 @@ func TestACutOfAnEarlierTurnIsReportedAsThatTurns(t *testing.T) {
 // The cut fences off what the open response still sends, and the next turn
 // plays.
 func TestACutOfAnEarlierTurnFencesTheOpenResponseOnly(t *testing.T) {
-	session, leg, model := laterSession(t, quietConfig())
+	session, leg, model := laterSession(t, quietConfig(), false)
 	audio := provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(50 * 960)}
 	model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 	model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u1"}
@@ -370,4 +378,57 @@ func TestACutOfTheOpeningBehindAnOpenResponseCountsOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An opening whose response never finished has no known end, so an
+// acknowledgement near the end of what it had queued is not over its final
+// clause: it is said again.
+func TestAnUnfinishedOpeningCutBehindALaterResponseIsSaidAgain(t *testing.T) {
+	for name, cut := range map[string]func(r laterRig, item string){
+		"the speech first":       func(r laterRig, item string) { r.speechThenCut(item) },
+		"the engine's cut first": func(r laterRig, item string) { r.cutThenSpeech(item) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLaterRig(t, provider.Profile{}, "zh", false)
+			r.started()
+			r.audio(r.openingFrames / 2)
+			waitFor(t, "half of the opening to be queued", func() bool { return r.leg.Pending() >= r.openingFrames/2-2 })
+			r.leg.play(r.leg.Pending() - 10)
+			r.started()
+			r.guardPasses()
+			cut(r, "u2")
+			waitFor(t, "the queue to be flushed", func() bool { return r.leg.Pending() == 0 })
+			r.final("u2", "好的")
+			r.probe(t)
+			r.ended()
+			waitFor(t, "the opening to be said again", func() bool { return len(r.model.spokenLines()) == 1 })
+			r.assertReplays(t, 1)
+		})
+	}
+}
+
+// The engine's late word that it cancelled a replaced response: the turn in
+// progress already answers the words that cut, so what the callee says next is
+// judged by itself.
+func TestALateCancellationOfAnEarlierTurnIsAnsweredByTheTurnInProgress(t *testing.T) {
+	r := newLaterRig(t, provider.Profile{}, "zh", false)
+	r.telling(t, 1, false)
+	r.leg.play(r.leg.Pending())
+	r.awaitOpeningHeard(t)
+	r.started()
+	r.audio(200)
+	r.leg.awaitQueued(t, 198)
+	r.started()
+	r.guardPasses()
+	r.cutThenSpeech("u2")
+	waitFor(t, "the queue to be flushed", func() bool { return r.leg.Pending() == 0 })
+	if got := r.sessionLogs.String(); !strings.Contains(got, "the provider took the floor back") {
+		t.Error("the call log does not say the engine cut the bot")
+	}
+	r.final("u2", "好的")
+	r.speaks("请问您要办理哪个套餐？")
+	r.leg.play(r.leg.Pending())
+	r.awaitEnded(t)
+	r.callerSpoke("u3")
+	r.assertAgreed(t, r.agrees(t, "u3", "我要办理这个套餐"))
 }
