@@ -1168,8 +1168,11 @@ describe('after-call work', () => {
           const view = await fileSlowly()
           view.api.presence = filed
           view.api.currentWrapUp = { ...recorded, note: 'filed in another tab' }
-          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
           await view.refetch()
+          await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull())
+          expect(saysNotFiled()).toBeNull()
+
+          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
           expect(await screen.findByRole('button', { name: /^dismiss$/i })).toBeInTheDocument()
           expect(saysNotFiled()).toBeInTheDocument()
           expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
