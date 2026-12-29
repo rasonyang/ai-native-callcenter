@@ -612,10 +612,10 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	if snap.CallType == events.CallTypeOutbound {
 		carrier = carrierFacingLeg(billed, originator, dialled, placed)
 		cdr.RingSec = carrierRingSec(carrier, cdr.EndedAt)
-		// The agent's phone has no cause for refused trunk credentials.
+		// The agent's phone can have an unspecified cause for refused trunk credentials.
 		// Require every dialled leg to agree: a dialplan can fail over to
 		// another gateway whose outcome must not be hidden by the first.
-		if placed && cdr.AnsweredAt.IsZero() && len(dialled) > 0 && !slices.ContainsFunc(dialled, func(leg *PartySnapshot) bool {
+		if placed && cdr.AnsweredAt.IsZero() && cdr.HangupCause == "NORMAL_UNSPECIFIED" && len(dialled) > 0 && !slices.ContainsFunc(dialled, func(leg *PartySnapshot) bool {
 			return leg.ReleaseCause != LineAuthFailedCause
 		}) {
 			cdr.HangupCause = LineAuthFailedCause
