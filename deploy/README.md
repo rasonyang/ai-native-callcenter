@@ -480,8 +480,10 @@ docker compose exec postgres psql -U aicc aicc -Atc \
   to its databases, and Docker keeps trying. The switch serves nothing until
   then. `docker compose logs freeswitch` names the variables whose DSN fails
   (`refusing to start: cannot log in with …`), never their values. If the
-  database is running, the user, the password or the database name is wrong. A
-  switch that was waiting for its database starts by itself once it is there.
+  database is running, the user, the password or the database name is wrong, or
+  the DSN asks for TLS (`sslmode`) that the server or its certificate does not
+  satisfy. A switch that was waiting for its database starts by itself once it
+  is there.
 - `lua-role` exited non-zero: the application never migrated. Read
   `docker compose logs aicc`.
 - A few `esl connect failed … connection refused` warnings before
@@ -1036,6 +1038,21 @@ services:
       FS_SOFIA_INTERNAL_DSN: *fs
       FS_CALLCENTER_INSTANCE_ID: ${INSTANCE_ID:?}
 ```
+
+The switch uses TLS to the database when the server offers it, and clear text
+when it does not. To require TLS, add one of these inside the quotes of both
+`pgsql://` DSNs:
+
+- `sslmode=require` encrypts, and does not check who answers.
+- `sslmode=verify-full sslrootcert=/etc/aicc/db-ca.crt` also checks that the
+  server's certificate comes from that CA and carries `DB_HOST`. Save the CA
+  certificate as `db-ca.crt` beside `docker-compose.yml`, readable by everyone
+  (`chmod 644`), and mount it under `freeswitch:` in `compose.cluster.yml`:
+
+  ```yaml
+      volumes:
+        - ./db-ca.crt:/etc/aicc/db-ca.crt:ro
+  ```
 
 **3. Write `.env` on every host.** These lines are the host's own:
 

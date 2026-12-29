@@ -164,7 +164,8 @@ set_var aicc_cc_dsn  "$AICC_CC_DSN";  note AICC_CC_DSN
 #
 # A DSN the switch can use must not be refused here. So the login is made as the
 # user the switch runs as, whose name is libpq's default user, and by setpriv
-# rather than gosu, which would change HOME, where libpq looks for .pgpass.
+# rather than gosu, which would set HOME for the check alone. libpq looks there
+# for .pgpass and its TLS files, and the switch keeps the container's HOME.
 # PGCONNECT_TIMEOUT is per host, and gets a DSN with several past a dead one; a
 # connect_timeout in the DSN overrides it. The outer timeout is only for what
 # has no bound of its own, connect_timeout=0 or a name server that does not
@@ -194,8 +195,9 @@ if [ "${#no_login[@]}" -gt 0 ]; then
   cat >&2 <<EOF
 [entrypoint] refusing to start: cannot log in with ${no_login[*]}.
              The database does not answer, or it refuses the user, the password
-             or the database name, or the DSN is malformed. The container's
-             restart policy tries again.
+             or the database name, or the DSN is malformed, or it asks for TLS
+             (sslmode) that the server or its certificate does not satisfy. The
+             container's restart policy tries again.
 EOF
   exit 1
 fi
