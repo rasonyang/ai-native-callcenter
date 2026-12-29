@@ -47,13 +47,15 @@ func (s *Session) isOpeningTurnLocked(turn int) bool {
 	return (turn == 1 && s.cfg.Session.OpeningText != "") || turn == s.replayTurn
 }
 
-// isOpeningLive reports whether the opening line (or its replay) is the turn in
-// progress and is being made or heard: the moment a greeting lands on it.
+// isOpeningLive reports whether the opening line (or its replay) is being made
+// or heard, as the turn in progress or as the queued rest behind a later one:
+// the moment a greeting lands on it.
 func (s *Session) isOpeningLive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.isOpeningTurnLocked(s.turnSeq) {
-		return false
+		_, isTail := s.openingTailLocked(s.leg.Pending())
+		return isTail
 	}
 	return s.isResponding || s.isBotSpeaking || (s.framesQueued > 0 && s.leg.Pending() > 0)
 }

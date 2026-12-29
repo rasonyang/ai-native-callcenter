@@ -107,8 +107,9 @@ server reactions to speech, so the client decides after the transcript. With it:
 
 Applies when the session's model implements the controller and the profile has
 the trait. When speech starts and the bot is audibly playing (a turn being
-generated, or its tail still queued, also inside the 800 ms guard: with the
-switches off nothing else would answer such a turn), the utterance is held:
+generated, or audio still queued, whichever turn queued it, also inside the
+800 ms guard: with the switches off nothing else would answer such a turn), the
+utterance is held:
 
 - No flush, no `Interrupt`, no `BARGE_IN`, no `CALLER_SPEECH`, no bump of the
   dead-air generation, no `timer.onSpeechStarted`.
@@ -193,8 +194,8 @@ a. Flow. If the verdict is `ack`, a tool call in the response that answers the
    caller's speech and a cut are dated against that rest, and a flush that takes
    any of it is a cut of the opening: owed, judged on its words and said again
    as here, or heard if it fell in the final clause (#1024, design 02 section
-   6). On openai a greeting over that rest is taken as words and flushes it,
-   and nothing says it again for the cut (#1038). On a flow that declares
+   6). On openai a greeting or an acknowledgement over that rest is declined,
+   as over the opening itself (#1038). On a flow that declares
    `global.isOfferInOpening` it is refused while the opening has not been
    heard at all (#715, "The opening heard" below).
 b. Closing line. A cut that landed on an armed closing line that had finished
@@ -229,9 +230,11 @@ A greeting counts only over the opening: the opening turn (turn 1 when the call
 has an opening line) or its replay. Over any other turn it is words, as before.
 
 openai (the client holds speech): an utterance that starts while the opening is
-being made or heard is held, also before any of its audio has been queued. The
-partials keep the hold while they are greeting-so-far or an acknowledgement; a
-final that is a greeting is declined exactly as an acknowledgement is
+being made or heard is held, also before any of its audio has been queued, and
+so is one over the opening's or a replay's rest still queued behind a later
+response, whatever that response is or has queued (#1038): the utterance is
+judged as over the opening until that rest has played. The partials keep the
+hold while they are greeting-so-far or an acknowledgement; a final that is a greeting is declined exactly as an acknowledgement is
 (`DeclineCallerTurn`, flagged `IsBackchannel`, nothing else hears it), so the
 opening is never cut. At the cap a held utterance that is a greeting so far
 does not cut the opening: a second cap of the same length is armed and the
