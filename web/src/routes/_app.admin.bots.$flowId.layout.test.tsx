@@ -1099,6 +1099,40 @@ function returnFlow(id: string, initialNode: string, links: Record<string, strin
   }
 }
 
+function sharedEntryFlow(kind: 'return' | 'loop' | 'initial', count: number) {
+  const spec = returnFlow(`shared_${kind}_${count}`, 'a', kind === 'return'
+    ? { a: ['b'], b: ['c'], c: ['b'] }
+    : kind === 'loop' ? { a: ['b'], b: ['b'] } : { a: ['b'], b: ['a'] })
+  const target = kind === 'initial' ? 'a' : 'b'
+  spec.global = { transitions: Array.from({ length: count }, (_, i) => previewRule(target, 'GLOBAL_' + i)) }
+  return spec
+}
+
+function detourChain(count: number) {
+  const links: Record<string, string[]> = {}
+  for (let i = 0; i < count; i++) {
+    links['p' + i] = [i === count - 1 ? 'end' : 'p' + (i + 1)]
+    if (i % 2 === 0) links['p' + i]!.push(i === 0 ? 'end' : 'p' + (i - 1))
+    if (i > 0 && i % 2 === 0) links['p' + i]!.push('end')
+  }
+  links.end = []
+  const spec = returnFlow('detour_chain_' + count, 'p0', links)
+  spec.global = { transitions: [previewRule('end', 'GLOBAL_END')], fallbackTarget: 'end' }
+  return spec
+}
+
+// Read the SVG's straight legs exactly; sampling can overstate their separation.
+function verticalRuns(route: SVGPathElement) {
+  if (route.getAttribute('d')!.includes('C')) return []
+  const values = route.getAttribute('d')!.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+  const runs: { x: number; top: number; bottom: number }[] = []
+  for (let i = 2; i < values.length; i += 2) {
+    if (values[i] === values[i - 2]) runs.push({ x: values[i]!,
+      top: Math.min(values[i - 1]!, values[i + 1]!), bottom: Math.max(values[i - 1]!, values[i + 1]!) })
+  }
+  return runs
+}
+
 describe('preview connectors', () => {
   const cycle = { verify: ['confirm'], confirm: ['verify'] }
   const examples = [
@@ -1109,7 +1143,12 @@ describe('preview connectors', () => {
     returnFlow('last_loop', 'start', { start: ['a', 'b'], a: ['b'], b: ['b'] }),
     returnFlow('empty_initial', '', cycle), returnFlow('unknown_initial', 'missing', cycle),
   ]
-  for (const spec of [...bundledFlows, ...examples]) {
+  const sharedEntries = [
+    ...[1, 2, 3].map((n) => sharedEntryFlow('return', n)), sharedEntryFlow('loop', 2),
+    ...[1, 2].map((n) => sharedEntryFlow('initial', n)),
+  ]
+  const chains = [4, 6, 10].map(detourChain)
+  for (const spec of [...bundledFlows, ...examples, ...sharedEntries, ...chains]) {
     it.each(LANGUAGES)(`${spec.id} routes around cards (%s)`, async (lang) => {
       await page.viewport(1280, 800)
       await i18n.changeLanguage(lang)
@@ -1125,6 +1164,17 @@ describe('preview connectors', () => {
       ]
       const routes = [...preview.querySelectorAll<SVGPathElement>('[data-flow-route]')]
       expect(routes).toHaveLength(edges.length)
+      for (let i = 0; i < routes.length; i++) {
+        for (let j = i + 1; j < routes.length; j++) {
+          for (const a of verticalRuns(routes[i]!)) {
+            for (const b of verticalRuns(routes[j]!)) {
+              if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 50) {
+                expect.soft(Math.abs(a.x - b.x), `routes ${i}/${j} parallel lanes`).toBeGreaterThanOrEqual(6)
+              }
+            }
+          }
+        }
+      }
       const paths = routes.map(trace)
       const near = paths.map(nearPath)
       const board = routes[0]!.ownerSVGElement!
@@ -1142,7 +1192,7 @@ describe('preview connectors', () => {
           const touches = near[i]!
           const shared = points.some((p, j) => j + 1 < points.length && touches(p, points[j + 1]))
           expect.soft(shared, name + ' shares a run with ' + i).toBe(false)
-          if (bundledFlows.includes(spec)) {
+          if (bundledFlows.includes(spec) || sharedEntries.includes(spec)) {
             expect.soft(points.some((p) => touches(p)), name + ' crosses route ' + i).toBe(false)
           }
         }
@@ -1174,6 +1224,18 @@ describe('preview connectors', () => {
       labelLayout(preview)
     })
   }
+
+  it.each(LANGUAGES)('updates the ten-phase preview while editing JSON (%s)', async (lang) => {
+    await i18n.changeLanguage(lang)
+    const spec = detourChain(10)
+    renderEditor({ spec })
+    await screen.findByRole('region', { name: i18n.t('bots.graph.label') })
+    await settle()
+    spec.nodes!.p0!.transitions![0]!.condition!.value = 'EDITED_DECISION'
+    await real(() => userEvent.fill(editor(), JSON.stringify(spec, null, 2)))
+    await waitFor(() => expect(screen.getByRole('button', { name: /EDITED_DECISION/ })).toBeVisible())
+    expect(JSON.parse(editor().value)).toEqual(spec)
+  })
 
   it('highlights the selected leader with its arrow', async () => {
     await i18n.changeLanguage('en')
