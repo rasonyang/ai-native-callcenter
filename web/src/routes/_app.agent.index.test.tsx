@@ -875,7 +875,9 @@ describe('after-call work', () => {
       await pressDone(user)
       await waitFor(() => expect(filings(api)).toHaveLength(2))
       expect(filings(api)[1]).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'RESOLVED', note: '' })
-      await waitFor(() => expect(screen.queryByText(notFiled)).toBeNull())
+      await waitFor(() => expect(screen.queryByText(/another call has ended since/i)).toBeNull())
+      expect(screen.getByText("The previous call's note was not filed.")).toBeInTheDocument()
+      expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
     })
 
     it('shows what was filed, and takes no second filing, before the record is read again', async () => {
