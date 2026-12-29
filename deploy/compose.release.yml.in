@@ -15,3 +15,4 @@ services:
 
   freeswitch:
     image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:@TAG@}
+    pull_policy: missing
