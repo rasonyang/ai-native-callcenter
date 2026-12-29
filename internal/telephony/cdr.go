@@ -612,6 +612,12 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	if snap.CallType == events.CallTypeOutbound {
 		carrier = carrierFacingLeg(billed, originator, dialled, placed)
 		cdr.RingSec = carrierRingSec(carrier, cdr.EndedAt)
+		// Refused trunk credentials are known only on the dialled leg; the
+		// agent's auto-answered phone has no cause for that bridge failure.
+		// Keep answered calls and every other cause on their existing path.
+		if placed && cdr.AnsweredAt.IsZero() && carrier != nil && carrier.ReleaseCause == LineAuthFailedCause {
+			cdr.HangupCause = LineAuthFailedCause
+		}
 	}
 
 	if botStartFailed {
