@@ -183,8 +183,9 @@ type fakeCallcenter struct {
 	rows []Tier
 	// isAgentUnknown is a switch the agent has not signed in on.
 	isAgentUnknown bool
-	// setReply, when set, answers `tier set` and changes nothing.
-	setReply string
+	// setReply, when set, answers `tier set` and changes nothing. With
+	// setReplyKey it does so for that number only.
+	setReply, setReplyKey string
 	// commands is every command but the listing.
 	commands []string
 }
@@ -224,7 +225,7 @@ func (f *fakeCallcenter) answer(cmd string) (string, error) {
 	var key, queue, agent string
 	var value int
 	if n, _ := fmt.Sscanf(cmd, "callcenter_config tier set %s %s %s %d", &key, &queue, &agent, &value); n == 4 {
-		if f.setReply != "" {
+		if f.setReply != "" && (f.setReplyKey == "" || f.setReplyKey == key) {
 			return f.setReply, nil
 		}
 		i := at(queue, agent)
@@ -347,28 +348,30 @@ func TestChangedTierNumbersReachTheSwitch(t *testing.T) {
 func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name, setReply, counts string
+		name, setReply, setReplyKey, counts string
 	}{
-		{"refused", "-ERR Unknown Error!\n", "corrected=0 failed=1"},
+		{"refused", "-ERR Unknown Error!\n", "", "corrected=0 failed=1"},
 		// The reply for a queue the switch has not loaded. For `tier add` it
 		// means an agent to wait for.
-		{"queue not loaded", "-ERR Agent not found!\n", "corrected=0 failed=1"},
-		{"accepted and not made", "+OK\n", "corrected=0 failed=0"},
+		{"queue not loaded", "-ERR Agent not found!\n", "", "corrected=0 failed=1"},
+		{"accepted and not made", "+OK\n", "", "corrected=0 failed=0"},
+		{"accepted and half made", "+OK\n", "position", "corrected=0 failed=0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sw := newFakeCallcenter(benAt(1, 1))
-			sw.setReply = tc.setReply
+			sw.setReply, sw.setReplyKey = tc.setReply, tc.setReplyKey
 			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh"}}
 			svc := catalog.NewService(store, NewAdapter(sw, "aicc.demo"), tierStaffingNames{})
 
 			logs := captureLogs(t)
-			if err := svc.StaffQueue(ctx, store.queue.ID, uuid.New(), 3, 1); err != nil {
+			if err := svc.StaffQueue(ctx, store.queue.ID, uuid.New(), 3, 5); err != nil {
 				t.Errorf("StaffQueue: %v, want the stored change to stand", err)
 			}
 			if !strings.Contains(logs.String(), "tier not applied on the switch") {
 				t.Errorf("the PUT logged no warning: %s", logs)
 			}
 
+			sw.rows = []Tier{benAt(1, 1)}
 			logs = captureLogs(t)
 			svc.SyncTiers(ctx)
 			if !strings.Contains(logs.String(), tc.counts) {
@@ -380,7 +383,7 @@ func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 
 			sw.setReply = ""
 			svc.SyncTiers(ctx)
-			if want := []Tier{benAt(3, 1)}; !slices.Equal(sw.rows, want) {
+			if want := []Tier{benAt(3, 5)}; !slices.Equal(sw.rows, want) {
 				t.Errorf("after the next pass the switch holds %+v, want %+v", sw.rows, want)
 			}
 		})
