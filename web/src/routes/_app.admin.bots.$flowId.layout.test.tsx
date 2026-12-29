@@ -1099,17 +1099,75 @@ function returnFlow(id: string, initialNode: string, links: Record<string, strin
   }
 }
 
+function sharedEntryFlow(kind: 'return' | 'loop' | 'initial', count: number) {
+  const spec = returnFlow(`shared_${kind}_${count}`, 'a', kind === 'return'
+    ? { a: ['b'], b: ['c'], c: ['b'] }
+    : kind === 'loop' ? { a: ['b'], b: ['b'] } : { a: ['b'], b: ['a'] })
+  const target = kind === 'initial' ? 'a' : 'b'
+  spec.global = { transitions: Array.from({ length: count }, (_, i) => previewRule(target, 'GLOBAL_' + i)) }
+  return spec
+}
+
+function detourChain(count: number) {
+  const links: Record<string, string[]> = {}
+  for (let i = 0; i < count; i++) {
+    links['p' + i] = [i === count - 1 ? 'end' : 'p' + (i + 1)]
+    if (i % 2 === 0) links['p' + i]!.push(i === 0 ? 'end' : 'p' + (i - 1))
+    if (i > 0 && i % 2 === 0) links['p' + i]!.push('end')
+  }
+  links.end = []
+  const spec = returnFlow('detour_chain_' + count, 'p0', links)
+  spec.global = { transitions: [previewRule('end', 'GLOBAL_END')], fallbackTarget: 'end' }
+  return spec
+}
+
+// Read every straight leg exactly, including L commands following a curve.
+// Curves still advance the cursor so their final straight leg is not skipped.
+function straightRuns(route: SVGPathElement) {
+  const runs: { axis: 'x' | 'y'; lane: number; start: number; end: number }[] = []
+  let x = 0
+  let y = 0
+  for (const match of route.getAttribute('d')!.matchAll(/([MLC])([^MLC]*)/g)) {
+    const values = match[2]!.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+    const nextX = values.at(-2)!
+    const nextY = values.at(-1)!
+    if (match[1] === 'L') {
+      if (nextX === x) runs.push({ axis: 'x', lane: x, start: Math.min(y, nextY), end: Math.max(y, nextY) })
+      if (nextY === y) runs.push({ axis: 'y', lane: y, start: Math.min(x, nextX), end: Math.max(x, nextX) })
+    }
+    x = nextX
+    y = nextY
+  }
+  return runs
+}
+
 describe('preview connectors', () => {
+  it('reads both axes and the straight leg following a curve', () => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', 'M 10 20 L 10 100 L 110 100 C 120 100, 130 110, 130 120 L 130 200')
+    expect(straightRuns(path)).toEqual([
+      { axis: 'x', lane: 10, start: 20, end: 100 },
+      { axis: 'y', lane: 100, start: 10, end: 110 },
+      { axis: 'x', lane: 130, start: 120, end: 200 },
+    ])
+  })
+
   const cycle = { verify: ['confirm'], confirm: ['verify'] }
   const examples = [
     crowdedPreview(), planWithReturn('verify'), planWithReturn('identity'),
+    returnFlow('cross_column_cycle', 's', { s: ['a', 'b'], a: ['b'], b: ['a'] }),
     returnFlow('returns', 'start', {
       start: ['ask'], ask: ['confirm', 'start'], confirm: ['done', 'start', 'ask'], done: ['start'],
     }),
     returnFlow('last_loop', 'start', { start: ['a', 'b'], a: ['b'], b: ['b'] }),
     returnFlow('empty_initial', '', cycle), returnFlow('unknown_initial', 'missing', cycle),
   ]
-  for (const spec of [...bundledFlows, ...examples]) {
+  const sharedEntries = [
+    ...[1, 2, 3].map((n) => sharedEntryFlow('return', n)), sharedEntryFlow('loop', 2),
+    ...[1, 2].map((n) => sharedEntryFlow('initial', n)),
+  ]
+  const chains = [4, 6, 10].map(detourChain)
+  for (const spec of [...bundledFlows, ...examples, ...sharedEntries, ...chains]) {
     it.each(LANGUAGES)(`${spec.id} routes around cards (%s)`, async (lang) => {
       await page.viewport(1280, 800)
       await i18n.changeLanguage(lang)
@@ -1125,8 +1183,24 @@ describe('preview connectors', () => {
       ]
       const routes = [...preview.querySelectorAll<SVGPathElement>('[data-flow-route]')]
       expect(routes).toHaveLength(edges.length)
+      for (let i = 0; i < routes.length; i++) {
+        for (let j = i + 1; j < routes.length; j++) {
+          for (const a of straightRuns(routes[i]!)) {
+            for (const b of straightRuns(routes[j]!)) {
+              if (a.axis === b.axis && Math.min(a.end, b.end) - Math.max(a.start, b.start) > 50) {
+                expect.soft(Math.abs(a.lane - b.lane), `routes ${i}/${j} parallel lanes`).toBeGreaterThanOrEqual(6)
+              }
+            }
+          }
+        }
+      }
       const paths = routes.map(trace)
       const near = paths.map(nearPath)
+      if (spec.id === 'cross_column_cycle') {
+        const crossings = paths.reduce((count, points, i) => count + near.slice(i + 1)
+          .filter((touches) => points.some((p) => touches(p))).length, 0)
+        expect(crossings, 'cross-column cycle must not add crossings over the base').toBeLessThanOrEqual(1)
+      }
       const board = routes[0]!.ownerSVGElement!
       const width = board.width.baseVal.value
       const height = board.height.baseVal.value
@@ -1142,7 +1216,7 @@ describe('preview connectors', () => {
           const touches = near[i]!
           const shared = points.some((p, j) => j + 1 < points.length && touches(p, points[j + 1]))
           expect.soft(shared, name + ' shares a run with ' + i).toBe(false)
-          if (bundledFlows.includes(spec)) {
+          if (bundledFlows.includes(spec) || sharedEntries.includes(spec)) {
             expect.soft(points.some((p) => touches(p)), name + ' crosses route ' + i).toBe(false)
           }
         }
@@ -1174,6 +1248,18 @@ describe('preview connectors', () => {
       labelLayout(preview)
     })
   }
+
+  it.each(LANGUAGES)('updates the ten-phase preview while editing JSON (%s)', async (lang) => {
+    await i18n.changeLanguage(lang)
+    const spec = detourChain(10)
+    renderEditor({ spec })
+    await screen.findByRole('region', { name: i18n.t('bots.graph.label') })
+    await settle()
+    spec.nodes!.p0!.transitions![0]!.condition!.value = 'EDITED_DECISION'
+    await real(() => userEvent.fill(editor(), JSON.stringify(spec, null, 2)))
+    await waitFor(() => expect(screen.getByRole('button', { name: /EDITED_DECISION/ })).toBeVisible())
+    expect(JSON.parse(editor().value)).toEqual(spec)
+  })
 
   it('highlights the selected leader with its arrow', async () => {
     await i18n.changeLanguage('en')

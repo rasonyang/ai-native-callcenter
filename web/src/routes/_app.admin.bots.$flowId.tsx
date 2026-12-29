@@ -702,20 +702,16 @@ type Connection = { edge: Edge; x: number; y: number; path: string; points: Retu
  */
 const globalLift = (index: number) => index * (LABEL_H + 4)
 
-// Opposite sides of adjacent columns share a gutter. Key by its actual
-// coordinate and bisect the widest remaining space on each reservation.
-function detourLanes(radius: number) {
-  const bands = new Map<number, number[]>()
+// Give horizontal legs in each row band fixed 6px slots. Report the extent
+// so layout can grow the row clearance instead of squeezing the lanes together.
+function detourLanes(onRadius: (radius: number) => void) {
+  const bands = new Map<number, number>()
   return (middle: number) => {
-    const slots = bands.get(middle) ?? [middle - radius, middle + radius]
-    let widest = 1
-    for (let i = 2; i < slots.length; i++) {
-      if (slots[i]! - slots[i - 1]! > slots[widest]! - slots[widest - 1]!) widest = i
-    }
-    const lane = (slots[widest]! + slots[widest - 1]!) / 2
-    slots.splice(widest, 0, lane)
-    bands.set(middle, slots)
-    return lane
+    const index = bands.get(middle) ?? 0
+    const slot = index % 2 === 0 ? index / 2 : -(index + 1) / 2
+    bands.set(middle, index + 1)
+    onRadius(Math.abs(slot * 6))
+    return middle + slot * 6
   }
 }
 
@@ -731,7 +727,9 @@ function detourLanes(radius: number) {
  * The last row is what only the global rules reach — where a call goes when it
  * leaves the path it was on — followed by anything nothing reaches at all.
  */
-function layout(spec: FlowSpec, edges: Edge[]) {
+function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset = 32): {
+  at: Record<string, { x: number; y: number }>; connections: Connection[]; width: number; height: number
+} {
   const nodes = spec.nodes ?? {}
   const rows: string[][] = []
   const placed = new Set<string>()
@@ -770,14 +768,14 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   for (const entry of entries) perTarget[entry.to] = (perTarget[entry.to] ?? 0) + 1
   // While editing, the first row can contain arbitrary phases if the
   // initial node is missing. Leave room above every first-row target.
-  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 : 0
+  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 + routingInset - 32 : 0
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
-  const rowGap = ROW_GAP + stack
+  const rowGap = ROW_GAP + stack + 2 * (routingInset - 32)
 
   const at: Record<string, { x: number; y: number }> = {}
   rows.forEach((row, rowIndex) =>
     row.forEach((id, columnIndex) => {
-      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * COL_GAP, y: PAD + topInset + stack + rowIndex * rowGap }
+      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * columnGap, y: PAD + topInset + stack + rowIndex * rowGap }
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
@@ -858,24 +856,27 @@ function layout(spec: FlowSpec, edges: Edge[]) {
   }
 
   const ports = new Map<Edge, number>()
+  const arrivalSide = new Map<Edge, number>()
   for (const [id, arrivals] of incoming) {
     const x = center(at[id]!.x)
     // Reserve the outer ports for routes approaching from the same row
     // or below. They turn back toward the top from the side. Forward
-    // arrivals use the middle in source order and global drops stay at the right.
+    // arrivals use the middle in source order, then global drops, then right returns.
     const approach = ({ edge, fromX }: (typeof arrivals)[number]) => {
       if (edge.from === null || fromX === undefined) return 2
       const originalY = lowered.get(id)
       if (originalY !== undefined && at[edge.from]!.y >= originalY) {
-        return fromX < x ? -1 : 1
+        return fromX < x ? -1 : 3
       }
       if (at[edge.from]!.y < at[id]!.y) return 0
-      return fromX < x ? -1 : 1
+      return fromX < x ? -1 : 3
     }
+    for (const arrival of arrivals) arrivalSide.set(arrival.edge, approach(arrival))
     arrivals.sort((a, b) => approach(a) - approach(b) || (a.fromX ?? x) - (b.fromX ?? x))
     // Keep the two short global drops on opposite sides of a central
     // phase arrow, leaving the outside of each drop free for its label.
-    if (arrivals.length === 3 && arrivals[1]!.edge.from === null && arrivals[0]!.edge.from !== null) {
+    if (arrivals.length === 3 && arrivals[1]!.edge.from === null &&
+        arrivals[2]!.edge.from === null && approach(arrivals[0]!) === 0) {
       arrivals.unshift(arrivals.splice(1, 1)[0]!)
     }
     const gap = Math.min(arrivals.length >= 4 ? 56 : 40, (NODE_W - 32) / Math.max(1, arrivals.length - 1))
@@ -888,9 +889,25 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     const first = Math.max(at[id]!.x + 16, Math.min(ideal, at[id]!.x + NODE_W - 16 - span))
     arrivals.forEach(({ edge }, i) => ports.set(edge, first + i * gap))
   }
-  const halfGap = (COL_GAP - NODE_W) / 2
-  const verticalLane = detourLanes(halfGap - 4)
-  const horizontalLane = detourLanes(16)
+  const halfGap = (columnGap - NODE_W) / 2
+  // Only overlapping vertical spans need different lanes. Reserve fixed 6px
+  // slots, then widen the column gutter if the reservations outgrow it.
+  const bands = new Map<number, { slot: number; top: number; bottom: number }[]>()
+  let requiredRadius = 0
+  const verticalLane = (middle: number, top: number, bottom: number) => {
+    const reservations = bands.get(middle) ?? []
+    const occupied = new Set(reservations.filter((r) => r.top <= bottom && r.bottom >= top).map((r) => r.slot))
+    let index = 0
+    const slotAt = (i: number) => i % 2 === 0 ? i / 2 : -(i + 1) / 2
+    while (occupied.has(slotAt(index))) index++
+    const slot = slotAt(index)
+    reservations.push({ slot, top, bottom })
+    bands.set(middle, reservations)
+    requiredRadius = Math.max(requiredRadius, Math.abs(slot * 6))
+    return middle + slot * 6
+  }
+  let horizontalRadius = 0
+  const horizontalLane = detourLanes((radius) => { horizontalRadius = Math.max(horizontalRadius, radius) })
   let lowestExit = 0
   let rightmostLane = 0
   const connections = edges.flatMap((edge): Connection[] => {
@@ -915,9 +932,12 @@ function layout(spec: FlowSpec, edges: Edge[]) {
     // Use the gap beside the source column for loops and returns. Both
     // horizontal legs stay in the clear bands between rows.
     const detour = () => {
-      const lane = verticalLane(tx < center(from.x) ? from.x - halfGap : from.x + NODE_W + halfGap)
-      const exit = horizontalLane(sy + 32)
-      const entry = horizontalLane(ty - 32)
+      const exit = horizontalLane(sy + routingInset)
+      const entry = horizontalLane(ty - routingInset)
+      const side = from.x === to.x ? arrivalSide.get(edge) : undefined
+      const left = side === -1 || (side !== 3 && tx < center(from.x))
+      const lane = verticalLane(left ? from.x - halfGap : from.x + NODE_W + halfGap,
+        Math.min(exit, entry), Math.max(exit, entry))
       lowestExit = Math.max(lowestExit, exit)
       rightmostLane = Math.max(rightmostLane, lane)
       const bends = [start, { x: sx, y: exit }, { x: lane, y: exit },
@@ -966,10 +986,14 @@ function layout(spec: FlowSpec, edges: Edge[]) {
       path: `M ${sx} ${sy} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${tx} ${ty}`,
     }]
   })
+  if (requiredRadius > halfGap - 4 || horizontalRadius > routingInset - 8) {
+    return layout(spec, edges, Math.max(columnGap, NODE_W + 2 * (requiredRadius + 4)),
+      Math.max(routingInset, horizontalRadius + 8))
+  }
   return {
     at,
     connections,
-    width: Math.max(rightmostLane + 4, PAD * 2 + LABEL_MARGIN + (widest - 1) * COL_GAP + NODE_W),
+    width: Math.max(rightmostLane + 4, PAD * 2 + LABEL_MARGIN + (widest - 1) * columnGap + NODE_W),
     height: Math.max(lowestExit + PAD, PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
       ...Object.values(at).map(({ y }) => y + NODE_H + PAD)),
   }
