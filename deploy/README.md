@@ -1266,6 +1266,14 @@ file is empty, stop here.
 (umask 077; docker compose exec -T postgres pg_dump -U aicc -Fc aicc > ~/aicc-before-<tag>.dump) && ls -l ~/aicc-before-<tag>.dump
 ```
 
+[Several hosts on one database](#several-hosts-on-one-database) have no
+`postgres` service. There, back up once, before `docker compose down` on the
+hosts, with a `pg_dump` of the server's version or newer:
+
+```sh
+(umask 077; pg_dump -h <DB_HOST> -U aicc -Fc aicc > ~/aicc-before-<tag>.dump) && ls -l ~/aicc-before-<tag>.dump
+```
+
 Then move the checkout to the new release tag, because compose mounts files
 from it:
 
