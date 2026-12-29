@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { CDRS_KEY, type Disposition } from './ledger'
 import {
@@ -11,6 +11,7 @@ import {
   type CurrentWrapUp,
   type MonitorRequest,
   type NotReadyReason,
+  type Presence,
   type WrapUpRequest,
 } from './api'
 
@@ -73,8 +74,15 @@ export function usePresenceActions() {
      */
     wrapUp: useMutation({
       mutationFn: (body: WrapUpRequest) => agentApi.wrapUp(body),
-      onSuccess: (presence, body) => {
-        onSuccess(presence)
+      onMutate: () => queryClient.getQueryState(PRESENCE_KEY)?.dataUpdateCount,
+      onSuccess: (presence, body, readsBefore) => {
+        // The answer carries presence as it was when the filing was taken. What
+        // was read since Done is newer, so a late answer must not replace it.
+        if (queryClient.getQueryState(PRESENCE_KEY)?.dataUpdateCount === readsBefore) {
+          queryClient.setQueryData(PRESENCE_KEY, presence)
+        }
+        void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
+        void queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
         // Filed from here on, whatever becomes of the read below: a record that
         // still looks open is a sheet whose Done would overwrite this filing.
         const vocabulary = queryClient.getQueryData<{ items: Disposition[] }>(['dispositions'])
@@ -198,6 +206,50 @@ export function useCurrentWrapUp(enabled: boolean) {
       }
     },
   })
+}
+
+/**
+ * How long the page waits for after-call work to begin once a call has ended.
+ * It begins about a second later. The server gives up after 5 s
+ * (`afterCallWorkTimeout`), and what it opens before that must still be found.
+ */
+const WRAP_UP_GRACE_MS = 8_000
+
+/**
+ * Bounds the wait for after-call work on a call that has ended. A failure to
+ * begin it is never reported, so after the grace presence and the open record
+ * are read again, and `onNone` runs when neither names the call. A read that
+ * fails is no answer: it is repeated after another grace.
+ */
+export function useWrapUpGrace(callId: string | undefined, onNone: (callId: string) => void) {
+  const queryClient = useQueryClient()
+  const ref = useRef(onNone)
+  ref.current = onNone
+
+  useEffect(() => {
+    if (!callId) return
+    let isOver = false
+    let id: ReturnType<typeof setTimeout>
+    const ask = async () => {
+      try {
+        await Promise.all([PRESENCE_KEY, WRAP_UP_KEY].map((queryKey) =>
+          queryClient.refetchQueries({ queryKey }, { throwOnError: true })))
+      } catch {
+        if (!isOver) id = setTimeout(ask, WRAP_UP_GRACE_MS)
+        return
+      }
+      const presence = queryClient.getQueryData<Presence | null>(PRESENCE_KEY)
+      const record = queryClient.getQueryData<CurrentWrapUp | null>(WRAP_UP_KEY)
+      const isNamed =
+        presence?.wrapUpCallId === callId || (record?.callId === callId && !record.isConfirmed)
+      if (!isOver && !isNamed) ref.current(callId)
+    }
+    id = setTimeout(ask, WRAP_UP_GRACE_MS)
+    return () => {
+      isOver = true
+      clearTimeout(id)
+    }
+  }, [callId, queryClient])
 }
 
 /**
