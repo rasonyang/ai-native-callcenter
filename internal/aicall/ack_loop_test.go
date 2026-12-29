@@ -20,6 +20,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/media"
 	"github.com/rasonyang/ai-native-callcenter/internal/provider"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // ackLoopFlow models the probe flow from #635: an outbound flow with an
@@ -224,6 +225,8 @@ type ackLoopRig struct {
 	replay        *holdClock
 	floorClock    *ackFloorClock
 	opening       string
+	transcripts   *fakeTranscripts
+	callID        uuid.UUID
 	driveDone     chan struct{}
 	playbackCount atomic.Int64
 }
@@ -276,7 +279,9 @@ func newAckLoopRigOn(t *testing.T, flowJSON, language string, isCallerFirst bool
 		t.Fatalf("load flow: %v", err)
 	}
 	engine := flow.NewEngine(spec, language, nil, log)
-	recorder := newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
+	r.callID = uuid.Must(uuid.NewV7())
+	recorder, transcripts, _ := recorderWithTranscript(t, r.callID, time.Now())
+	r.transcripts = transcripts
 	facts := testFacts()
 	facts.callType, facts.isPlacedToCustomer = callTypeOutbound, true
 	r.actions = &callActions{orchestrator: o, log: log, callerChannel: "chan-635", recorder: recorder, facts: facts}
@@ -340,6 +345,30 @@ func (r *ackLoopRig) drainDrive(t *testing.T) {
 	t.Helper()
 	waitFor(t, "model events drained", func() bool { return len(r.model.events) == 0 })
 	waitFor(t, "session events drained", func() bool { return len(r.session.events) == 0 })
+}
+
+// callerLines is how many caller lines drive has recorded.
+func (r *ackLoopRig) callerLines() int {
+	n := 0
+	for _, line := range r.transcripts.get(r.callID) {
+		if line.Speaker == store.SpeakerCustomer {
+			n++
+		}
+	}
+	return n
+}
+
+// sendFinal delivers an utterance's final transcript and waits until drive has
+// recorded it: empty channels alone do not show that, as the session takes the
+// model's event before it queues its own. A blank final leaves no line, and
+// counts and resets nothing either.
+func (r *ackLoopRig) sendFinal(t *testing.T, item, text string) {
+	t.Helper()
+	before := r.callerLines()
+	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
+	if strings.TrimSpace(text) != "" {
+		waitFor(t, "drive to record the final", func() bool { return r.callerLines() > before })
+	}
 }
 
 func (r *ackLoopRig) botSpeaksAndPlaysOut(t *testing.T, text string) int {
@@ -450,7 +479,7 @@ func (r *ackLoopRig) verdictOf(cut *openCut) cutVerdict {
 // finalOf delivers an utterance's final transcript and lets drive take it in.
 func (r *ackLoopRig) finalOf(t *testing.T, item, text string) {
 	t.Helper()
-	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
+	r.sendFinal(t, item, text)
 	r.drainDrive(t)
 }
 
@@ -459,7 +488,7 @@ func (r *ackLoopRig) finalOf(t *testing.T, item, text string) {
 func (r *ackLoopRig) cutGeneratingTurn(t *testing.T, item, text string) {
 	t.Helper()
 	cut := r.cutGeneratingTurnOnly(t, item)
-	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
+	r.sendFinal(t, item, text)
 	waitFor(t, "cut verdict settled", func() bool {
 		r.session.bc.mu.Lock()
 		defer r.session.bc.mu.Unlock()
@@ -548,7 +577,7 @@ func (r *ackLoopRig) decideWhileReplyHolds(t *testing.T, lastFinal string) {
 func (r *ackLoopRig) cutTailTurn(t *testing.T, item, text string) {
 	t.Helper()
 	cut := r.cutTailTurnOnly(t, item)
-	r.model.events <- provider.Event{Type: provider.EventTypeInputTranscript, ItemID: item, Text: text, IsFinal: true}
+	r.sendFinal(t, item, text)
 	waitFor(t, "tail cut verdict settled", func() bool {
 		r.session.bc.mu.Lock()
 		defer r.session.bc.mu.Unlock()
