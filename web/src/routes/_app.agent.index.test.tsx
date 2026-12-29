@@ -1022,21 +1022,26 @@ describe('after-call work', () => {
         })
       })
 
-      it('does not show an AI draft that arrives meanwhile as filed', async () => {
+      it.each([
+        ['', openWrapUpFixture(), { dispositionCode: 'RESOLVED', note: '' }],
+        [' with the record', null, {}],
+      ])('does not show an AI draft that arrives meanwhile%s as filed', async (_, record, sent) => {
         let answer: (value: unknown) => void = () => {}
         const held = new Promise((resolve) => { answer = resolve })
-        const { api, user } = await renderCockpit({
+        const { api, user, refetch } = await renderCockpit({
           presence: inWrapUp(),
-          currentWrapUp: openWrapUpFixture(),
+          currentWrapUp: record,
           dispositions,
           handle: ({ method }) => (method === 'POST' ? held : undefined),
         })
-        await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
-        expect(await fileWith(user, api)).toEqual({ callId: CALL_ID, dispositionCode: 'RESOLVED', note: '' })
+        await waitFor(() => expect(dispositionField()).toHaveValue(record ? 'RESOLVED' : ''))
+        expect(await fileWith(user, api)).toEqual({ callId: CALL_ID, ...sent })
 
         act(() => emitEvent('AGENT_WRAP_UP_DRAFTED', draftEvent(CALL_ID)))
+        api.currentWrapUp = openWrapUpFixture(aiDraft)
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
         expect(noteField()).toHaveValue('')
-        expect(dispositionField()).toHaveValue('RESOLVED')
 
         await act(async () => answer(refusal(503, 'STORAGE_DOWN')))
         await waitFor(() => expect(noteField()).toHaveValue('Customer asked for a callback on Friday.'))
@@ -1189,12 +1194,18 @@ describe('after-call work', () => {
       it('finds after-call work whose event was lost, without a break in the sheet', async () => {
         const { api } = await endCall('promised a refund')
         const field = noteField()
-        api.presence = afterNextCall
-        api.currentWrapUp = own
+        // Presence answers last, and outside `act`, as in a browser: a sheet
+        // taken down between its answer and the render loses the cursor.
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ path }) => (path === '/agent/presence' ? held : undefined)
         await pass(30_000)
+        await waitFor(() => {
+          answer(afterNextCall)
+          expect(dispositionField()).toBeEnabled()
+        })
         expect(noteField()).toBe(field)
         expect(field).toHaveValue('promised a refund')
-        expect(dispositionField()).toBeEnabled()
       })
 
       it('does not take a failed read for an answer', async () => {

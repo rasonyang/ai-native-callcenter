@@ -866,9 +866,9 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   useEffect(() => {
     if (call) setLastLive(call)
   }, [call])
-  // Ended calls the server opened no after-call work for. A note typed on one is
-  // shown until the agent dismisses it.
-  const [unopened, setUnopened] = useState<string[]>([])
+  // Ended calls the page no longer waits for. A note typed on one is shown until
+  // the agent dismisses it, unless the server names the call after all.
+  const [waitedOut, setWaitedOut] = useState<string[]>([])
   // The last AI draft the stream delivered. It is only used while its call is
   // the one being wrapped up, so a draft for another call is simply never read.
   const [streamedDraft, setStreamedDraft] = useState<AiDraft | undefined>()
@@ -902,13 +902,13 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   const isAwaiting =
     !call && awaitedCallID !== presence?.wrapUpCallId && awaitedCallID !== pendingCallID
   useWrapUpGrace(isAwaiting ? awaitedCallID : undefined, (callId) => {
-    setUnopened((all) => [...all, callId])
+    setWaitedOut((all) => [...all, callId])
     setLastLive(undefined)
   })
   const heldCallID = activeCallID ?? awaitedCallID
   const unfiledCallID = heldCallID
     ? undefined
-    : unopened.find((callId) => callId !== pendingCallID && drafts[callId]?.note)
+    : waitedOut.find((callId) => callId !== pendingCallID && drafts[callId]?.note)
   const sheetCallID = heldCallID ?? (unfiledCallID ? undefined : pendingCallID)
 
   // Fileable means *this* sheet's call is finished, not that some call is.

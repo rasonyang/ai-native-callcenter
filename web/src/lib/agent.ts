@@ -11,7 +11,6 @@ import {
   type CurrentWrapUp,
   type MonitorRequest,
   type NotReadyReason,
-  type Presence,
   type WrapUpRequest,
 } from './api'
 
@@ -218,13 +217,13 @@ const WRAP_UP_GRACE_MS = 8_000
 /**
  * Bounds the wait for after-call work on a call that has ended. A failure to
  * begin it is never reported, so after the grace presence and the open record
- * are read again, and `onNone` runs when neither names the call. A read that
- * fails is no answer: it is repeated after another grace.
+ * are read again and `onAsked` runs: what they name now is the answer. A read
+ * that fails is none: it is repeated after another grace.
  */
-export function useWrapUpGrace(callId: string | undefined, onNone: (callId: string) => void) {
+export function useWrapUpGrace(callId: string | undefined, onAsked: (callId: string) => void) {
   const queryClient = useQueryClient()
-  const ref = useRef(onNone)
-  ref.current = onNone
+  const ref = useRef(onAsked)
+  ref.current = onAsked
 
   useEffect(() => {
     if (!callId) return
@@ -238,11 +237,7 @@ export function useWrapUpGrace(callId: string | undefined, onNone: (callId: stri
         if (!isOver) id = setTimeout(ask, WRAP_UP_GRACE_MS)
         return
       }
-      const presence = queryClient.getQueryData<Presence | null>(PRESENCE_KEY)
-      const record = queryClient.getQueryData<CurrentWrapUp | null>(WRAP_UP_KEY)
-      const isNamed =
-        presence?.wrapUpCallId === callId || (record?.callId === callId && !record.isConfirmed)
-      if (!isOver && !isNamed) ref.current(callId)
+      if (!isOver) ref.current(callId)
     }
     id = setTimeout(ask, WRAP_UP_GRACE_MS)
     return () => {
