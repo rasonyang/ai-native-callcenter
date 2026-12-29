@@ -98,4 +98,44 @@ func TestCDRRecordsRefusedTrunkCredentialsOnUnansweredAgentCalls(t *testing.T) {
 			}
 		}
 	}
+
+	// A dialplan can fail over between gateways without either leg ringing.
+	// A refused first trunk must not hide the outcome of the next attempt.
+	for _, tc := range []struct {
+		name, firstCause, secondCause, phoneCause, wantCause, wantStatus string
+	}{
+		{"refused then busy", LineAuthFailedCause, "USER_BUSY", "USER_BUSY", "USER_BUSY", store.CDRStatusBusy},
+		{"refused then temporary failure", LineAuthFailedCause, "NORMAL_TEMPORARY_FAILURE", "NORMAL_TEMPORARY_FAILURE", "NORMAL_TEMPORARY_FAILURE", store.CDRStatusNoAnswer},
+		{"busy then refused", "USER_BUSY", LineAuthFailedCause, "NORMAL_UNSPECIFIED", "NORMAL_UNSPECIFIED", store.CDRStatusBusy},
+		{"both trunks refused", LineAuthFailedCause, LineAuthFailedCause, "NORMAL_UNSPECIFIED", LineAuthFailedCause, store.CDRStatusNoAnswer},
+		{"no dialled leg", "", "", "NORMAL_UNSPECIFIED", "NORMAL_UNSPECIFIED", store.CDRStatusNoAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phone := placingPhone(nil, "1008", 500, atPtr(4))
+			phone.ReleaseCause = tc.phoneCause
+			snap := Snapshot{
+				CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
+				CreatedAt: at(0), EndedAt: atPtr(4), Parties: []PartySnapshot{phone},
+			}
+			if tc.firstCause != "" {
+				for i, cause := range []string{tc.firstCause, tc.secondCause} {
+					status := 0
+					switch cause {
+					case "USER_BUSY":
+						status = 486
+					case "NORMAL_TEMPORARY_FAILURE":
+						status = 503
+					}
+					snap.Parties = append(snap.Parties, PartySnapshot{
+						Role: RoleTarget, ChannelID: fmt.Sprintf("trunk-%d", i), Number: "18005550100",
+						CreatedAt: at(1 + i), ReleasedAt: atPtr(2 + i), ReleaseCause: cause, SIPStatus: status,
+					})
+				}
+			}
+			cdr := newAssembler(t, &memoryLedger{}, nil).assemble(t.Context(), snap)
+			if cdr.HangupCause != tc.wantCause || cdr.Status != tc.wantStatus {
+				t.Errorf("hangupCause = %s, status = %s; want %s, %s", cdr.HangupCause, cdr.Status, tc.wantCause, tc.wantStatus)
+			}
+		})
+	}
 }
