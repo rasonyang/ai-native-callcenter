@@ -261,12 +261,12 @@ func (s *Session) cutWaitChan(d time.Duration) <-chan time.Time {
 }
 
 // isAudible reports whether the caller is hearing the bot, or about to: a turn
-// is playing, or its tail is still queued after generation ended. It is the
-// condition bargeIn takes the floor under.
+// is playing, or audio is still queued after its generation ended, whichever
+// turn queued it. It is the condition bargeIn takes the floor under.
 func (s *Session) isAudible() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.isBotSpeaking || (s.framesQueued > 0 && s.leg.Pending() > 0)
+	return s.isBotSpeaking || s.leg.Pending() > 0
 }
 
 // find returns the tracked utterance with the id; an empty id (a

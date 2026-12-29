@@ -288,15 +288,8 @@ func TestTheSilentEndingsWatchWaitsForTheTurnItWasSealedAfter(t *testing.T) {
 
 // Nothing after the move reaches the caller, and nothing asks for it: a turn
 // the provider makes by itself (it answered the caller) is muted and its words
-// stay out of the transcript, and neither a keypress nor dead air sends a cue.
-// Dead air means nothing is playing, so the ending waiting for the queue runs
-// then.
-//
-// The keypress: in production the session asks the armed ending first
-// (Config.IsEndingArmed) and only records a key pressed over it; this harness
-// wires no such check, so the key reaches the session's own refusal
-// (errEndingInSilence), which is what holds once the ending has run and the
-// call is still sealed (a transfer the switch has not confirmed).
+// stay out of the transcript, and dead air sends no cue. Dead air means nothing
+// is playing, so the ending waiting for the queue runs then.
 func TestNothingAfterTheMoveIsHeardOrAskedFor(t *testing.T) {
 	h := newSilentHarness(t, provider.OpenAIProfile(), true)
 
@@ -313,12 +306,6 @@ func TestNothingAfterTheMoveIsHeardOrAskedFor(t *testing.T) {
 	if n := len(h.leg.sentFrames()); n != 1 {
 		t.Errorf("%d frames played, want the arming response's 1 alone", n)
 	}
-
-	h.leg.digits <- "5"
-	h.awaitLog(t, h.sessionLogs, "could not report a keypress to the model")
-	if !strings.Contains(h.sessionLogs.String(), "no turn is asked for") {
-		t.Errorf("the keypress was refused for another reason:\n%s", h.sessionLogs.String())
-	}
 	if h.isCallEnded() {
 		t.Fatal("the call ended while the arming response was still playing")
 	}
@@ -330,6 +317,37 @@ func TestNothingAfterTheMoveIsHeardOrAskedFor(t *testing.T) {
 	}
 	if !strings.Contains(h.logs.String(), "dead air while the call ends in a phase that says nothing") {
 		t.Errorf("the dead air was not handled as the silent ending's:\n%s", h.logs.String())
+	}
+}
+
+// A keypress after the move sends no cue either. It takes the floor: what was
+// still playing is flushed, the muted turn begun since notwithstanding (#1030).
+//
+// The keypress: in production the session asks the armed ending first
+// (Config.IsEndingArmed) and only records a key pressed over it; this harness
+// wires no such check, so the key reaches the session's own refusal
+// (errEndingInSilence), which is what holds once the ending has run and the
+// call is still sealed (a transfer the switch has not confirmed).
+func TestAKeypressAfterTheMoveAsksForNothing(t *testing.T) {
+	h := newSilentHarness(t, provider.OpenAIProfile(), true)
+
+	h.leg.holdFrames(5) // the arming response is still playing
+	h.send(started(), oneFrame(), callOf("report_machine", reportMachine), ended())
+	waitFor(t, "the result", func() bool { return len(h.quiet.quietResults()) == 1 })
+	h.send(started(), oneFrame(), ended())
+	waitFor(t, "the later turn to end", func() bool { return h.session.currentTurn() == 2 && !h.isResponding() })
+
+	h.leg.digits <- "5"
+	h.awaitLog(t, h.sessionLogs, "could not report a keypress to the model")
+	if !strings.Contains(h.sessionLogs.String(), "no turn is asked for") {
+		t.Errorf("the keypress was refused for another reason:\n%s", h.sessionLogs.String())
+	}
+	waitFor(t, "the call to end", h.isCallEnded)
+	if got := h.sends(); got != "SendToolResultQuietly,Interrupt" {
+		t.Errorf("sends = %s, want the barge-in, and no cue, no line and no turn after the result", got)
+	}
+	if n := h.leg.clears(); n != 1 {
+		t.Errorf("flushed %d times, want the key to flush what was playing", n)
 	}
 }
 

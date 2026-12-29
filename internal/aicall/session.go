@@ -124,7 +124,7 @@ type Event struct {
 	// the queue; the armed ending needs it to tell an acknowledgement of the
 	// closing line ("bye now") from a caller cutting in on it.
 	Unplayed time.Duration
-	// Played is, on a BARGE_IN, how much of the current turn's audio the caller
+	// Played is, on a BARGE_IN, how much of the cut turn's audio the caller
 	// had heard when they took the floor (the flush's played time). Negative
 	// when not known: nothing of the turn ever reached the leg. With Unplayed
 	// it dates the cut inside the closing line (cutInFinalSentence).
@@ -1765,13 +1765,28 @@ func (s *Session) handleModelEvent(event provider.Event) {
 				}
 			}
 		}
-		if flush.openingTail != nil && event.InterruptedBy == provider.InterruptReasonSpeech &&
-			!(hadQueued && isCurrent) {
-			// The cut took the opening's queued rest, and the turn it
-			// cancelled had queued nothing, or had already been replaced: no
-			// barge-in to report, and the opening was cut all the same.
-			s.openCut(Event{Type: EventTypeBargeIn, Text: string(event.InterruptedBy), Turn: turn,
-				IsByProvider: true, openingTail: flush.openingTail})
+		if (flush.openingTail != nil || flush.earlier != nil) &&
+			event.InterruptedBy == provider.InterruptReasonSpeech && !(hadQueued && isCurrent) {
+			// The cut took an earlier turn's queued rest, and the turn it
+			// cancelled had queued nothing, or had already been replaced: the
+			// earlier turn was cut all the same.
+			cut := Event{Type: EventTypeBargeIn, Text: string(event.InterruptedBy), Turn: turn,
+				Unplayed: unplayed, IsByProvider: true}
+			if flush.earlier != nil {
+				cut.Turn, cut.Played = flush.earlier.turn, flush.earlier.played
+				cut.IsGenerating = !flush.earlier.isComplete
+				s.log.Info("the provider took the floor back", s.withEchoVerdict([]any{
+					"reason", string(event.InterruptedBy), "playedMs", cut.Played.Milliseconds()})...)
+			}
+			if isCurrent {
+				s.emit(cut)
+			}
+			cut.openingTail = flush.openingTail
+			s.openCut(cut)
+			if !isCurrent {
+				// The turn in progress already answers the words that cut.
+				s.noteResponseStarted(turn)
+			}
 		}
 		if !hadQueued && isCurrent && event.InterruptedBy == provider.InterruptReasonSpeech {
 			// The opening cut before any of it was queued: nothing was heard
@@ -1914,8 +1929,8 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 	// the utterance is still queued and playing after the model has finished
 	// producing it. Speech over that tail is as much an interruption as
 	// speech over the generation — the boundary is the last frame heard, not
-	// the last frame made.
-	isAudioInFlight := s.framesQueued > 0 && s.leg.Pending() > 0
+	// the last frame made, whichever turn queued it (#1030).
+	isAudioInFlight := s.leg.Pending() > 0
 	s.mu.Unlock()
 
 	// A keypress also takes the floor from a turn that is still being made and
@@ -1992,6 +2007,12 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) {
 	// open), and speech over the tail of a finished turn still needs the
 	// history trimmed.
 	s.tellTheModelWhatWasHeard(reason, playedMs)
+	if earlier := flush.earlier; earlier != nil {
+		// The caller cut a turn before the one in progress. The provider is not
+		// told how much of it they heard: Interrupt names the latest response's
+		// item only.
+		turn, playedMs, isGenerating = earlier.turn, int(earlier.played.Milliseconds()), !earlier.isComplete
+	}
 
 	args := []any{"reason", string(reason), "playedMs", playedMs, "wasGenerating", isGenerating}
 	if reason == provider.InterruptReasonSpeech {
