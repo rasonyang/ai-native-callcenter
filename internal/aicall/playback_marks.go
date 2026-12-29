@@ -26,6 +26,15 @@ type playbackFlush struct {
 	// openingTail is where the flush cut the opening's queued rest behind a
 	// later turn, nil when it did not.
 	openingTail *openingTail
+	// earlier is the turn the flush cut when the turn in progress had nothing
+	// left in the queue: the latest one that had, and how much of it had gone
+	// out. Nil otherwise.
+	earlier *earlierCut
+}
+
+type earlierCut struct {
+	turn   int
+	played time.Duration
 }
 
 type txFrameMeta struct {
@@ -175,6 +184,10 @@ func (s *Session) pruneTxFramesLocked(pending int) {
 // mu.
 func (s *Session) measureFlushLocked(cleared int, endsTheTurn bool) playbackFlush {
 	s.pruneTxFramesLocked(cleared)
+	lastTurn := s.turnSeq
+	if n := len(s.txFrames); n > 0 {
+		lastTurn = s.txFrames[n-1].turn
+	}
 	stats := map[botOutputLineKey]*playbackLineStats{}
 	var order []botOutputLineKey
 	lineStats := func(key botOutputLineKey) *playbackLineStats {
@@ -256,6 +269,10 @@ func (s *Session) measureFlushLocked(cleared int, endsTheTurn bool) playbackFlus
 		playedMs:  current.played * frameDurationMs,
 		hadQueued: current.queued > 0,
 		cleared:   cleared,
+	}
+	if lastTurn != s.turnSeq {
+		flush.earlier = &earlierCut{turn: lastTurn,
+			played: time.Duration(turnStats[lastTurn].played*frameDurationMs) * time.Millisecond}
 	}
 	for _, key := range order {
 		line := stats[key]

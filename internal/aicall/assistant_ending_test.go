@@ -294,6 +294,12 @@ func TestALongReplyPlaysToItsEndBeforeTheEnding(t *testing.T) {
 	r.assistantUpToItsLastTurn()
 	r.started()
 	r.speaks("这个问题我来为您详细解答一下。")
+	// The callee's last speech has been handled, and any flush it made is over.
+	waitFor(t, "the reply to start", func() bool {
+		r.session.mu.Lock()
+		defer r.session.mu.Unlock()
+		return strings.HasPrefix(string(r.session.turnText), "这个问题")
+	})
 	// Fifteen seconds of the reply are queued for the caller.
 	r.leg.holdFrames(750)
 	r.lastAssistantFinal()

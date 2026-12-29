@@ -73,7 +73,8 @@ func (s *Session) noteUnqueuedOpeningCut(turn int) {
 		return
 	}
 	s.bc.mu.Lock()
-	if cut := s.bc.cut; cut != nil && cut.event.Turn == turn {
+	if cut := s.bc.cut; cut != nil && cut.answerTurn == 0 {
+		// No turn has begun since it: this is its confirmation.
 		s.bc.mu.Unlock()
 		return
 	}

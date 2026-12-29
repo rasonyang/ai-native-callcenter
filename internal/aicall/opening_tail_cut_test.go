@@ -155,7 +155,7 @@ func TestWordsOverTheOpeningsQueuedTailRecordNoLead(t *testing.T) {
 			r.ended()
 			r.saysInsideTheGuard(t, "u2", "好的")
 		}},
-		{"a second word after the guard with nothing to flush", false, func(t *testing.T, r tailRig) {
+		{"the session cuts the opening behind the ended response that made the call", true, func(t *testing.T, r tailRig) {
 			r.ended()
 			r.guardPasses()
 			r.callerSpoke("u2")
@@ -265,8 +265,14 @@ func TestWordsOverTheTailBehindANoteRecordNoLead(t *testing.T) {
 			out := r.calls(t, movesToALead)[0]
 			r.ended()
 			r.assertNoLead(t, out)
-			r.assertLine(t, 1, "guard=A", "verdict=OPENING_UNHEARD", "isOpeningSaidAgain=false")
-			r.assertReplays(t, 0)
+			// After the guard the words cut the opening (#1030): the refusal has
+			// it said again.
+			replays := 0
+			if tc.isLater {
+				replays = 1
+			}
+			r.assertLine(t, 1, "guard=A", "verdict=OPENING_UNHEARD", fmt.Sprintf("isOpeningSaidAgain=%v", tc.isLater))
+			r.assertReplays(t, replays)
 		})
 	}
 }

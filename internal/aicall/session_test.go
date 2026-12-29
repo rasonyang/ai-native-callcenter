@@ -125,7 +125,9 @@ func (l *fakeLeg) ClearTx() int {
 		l.manualQueue = 0
 		return n
 	}
-	return l.pendingFrames
+	n := l.pendingFrames
+	l.pendingFrames = 0
+	return n
 }
 
 func (l *fakeLeg) Pending() int {
