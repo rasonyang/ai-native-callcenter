@@ -434,7 +434,7 @@ describe('a line refusal', () => {
   })
 })
 
-describe('a refused number', () => {
+describe('a refused number or trunk', () => {
   const en2 = i18n.getFixedT('en')
   const zh2 = i18n.getFixedT('zh')
   const cases: [string, number | undefined, string, string][] = [
@@ -445,6 +445,8 @@ describe('a refused number', () => {
     ['INVALID_NUMBER', 404, 'Not dialled: not a dialable number (SIP 404)', '未外呼：号码无法拨打（SIP 404）'],
     ['UNALLOCATED_NUMBER', undefined, 'Carrier: number does not exist', '运营商：号码不存在'],
     ['USER_BUSY', 486, 'USER_BUSY · 486', 'USER_BUSY · 486'],
+    ['LINE_AUTH_FAILED', undefined, 'Line: authentication failed', '线路：认证失败'],
+    ['LINE_AUTH_FAILED', 401, 'Line: authentication failed (SIP 401)', '线路：认证失败（SIP 401）'],
   ]
   it.each(cases)('%s with status %s reads in plain words in both languages', (hangupCause, sipStatus, inEn, inZh) => {
     expect(attemptCauseText({ hangupCause, sipStatus }, en2)).toBe(inEn)

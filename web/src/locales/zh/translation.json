@@ -1129,7 +1129,9 @@
       "NUMBER_CHANGED": "运营商：号码已改号",
       "NUMBER_CHANGED_WITH_STATUS": "运营商：号码已改号（SIP {{status}}）",
       "INVALID_NUMBER": "未外呼：号码无法拨打",
-      "INVALID_NUMBER_WITH_STATUS": "未外呼：号码无法拨打（SIP {{status}}）"
+      "INVALID_NUMBER_WITH_STATUS": "未外呼：号码无法拨打（SIP {{status}}）",
+      "LINE_AUTH_FAILED": "线路：认证失败",
+      "LINE_AUTH_FAILED_WITH_STATUS": "线路：认证失败（SIP {{status}}）"
     },
     "invalidNumberHint": "零星出现的多为空号。号码看起来没错却成批出现时，请检查拨号格式（AICC_OUTBOUND_DIAL_FORM）或网关的 destination-prefix，或联系运营商。",
     "hangupCauseWithStatus": "{{cause}} · {{status}}",

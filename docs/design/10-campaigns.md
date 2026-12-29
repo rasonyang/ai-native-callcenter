@@ -862,7 +862,7 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
 | `REJECTED` | `CALL_REJECTED` with a SIP 603 or no status: the callee declined (below) | yes | 24 h | `maxAttempts` |
 | `UNKNOWN` | reconciliation could not tell (§8.2) | yes | 24 h | `maxAttempts` |
 | `TRANSIENT` | `NORMAL_TEMPORARY_FAILURE`, `NETWORK_OUT_OF_ORDER`, `RECOVERY_ON_TIMER_EXPIRE` (a 408 with no ring progress, or no 408 at all: our own recovery's reap), `SWITCH_CONGESTION`, `NORMAL_CIRCUIT_CONGESTION` | yes | 5, 15, 45 min … (×3 each time, capped at 4 h) | `maxSystemRetries` |
-| `LINE_REJECTED` | `CALL_REJECTED` with any other SIP status (402, 401, 407, 403, 608): the line refused the call before it reached a phone (below) | yes | as `TRANSIENT` | `maxSystemRetries` |
+| `LINE_REJECTED` | `CALL_REJECTED` with any other SIP status (402, 403, 608, a 401 or 407 without a challenge), `LINE_AUTH_FAILED` (a 401 or 407 with one): the line refused the call before it reached a phone (below) | yes | as `TRANSIENT` | `maxSystemRetries` |
 | `ORIGINATE_FAILED` | failure before any channel (§5.5), e.g. `GATEWAY_DOWN` | yes | as `TRANSIENT` | `maxSystemRetries` |
 | `INVALID_NUMBER` | `UNALLOCATED_NUMBER`, `INVALID_NUMBER_FORMAT`, `NUMBER_CHANGED` | no — contact `INVALID_NUMBER` | — | — |
 | `DNC_SKIPPED` | on DNC at admission or inside `PlaceAI` | no — contact `DNC` | — | — |
@@ -896,9 +896,9 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
   folds six final responses into the one cause `CALL_REJECTED` (`sofia_glue_sip_cause_to_freeswitch`
   in FreeSWITCH v1.11.3: 401, 402, 403, 407, 603, 608), and only the 603 Decline is the callee's.
   A carrier whose account is out of credit answers every INVITE with a 402 before any 180 or 183;
-  a 401 or 407 is the line's authentication failing, a 403 the carrier refusing the call (a caller
-  id it does not accept, a suspended account, screening), a 608 an intermediary refusing it by
-  policy. The rule reads the CDR's `tech.sipStatus`: `CALL_REJECTED` on a call nobody answered
+  a 403 is the carrier refusing the call (a caller id it does not accept, a suspended account,
+  screening), a 608 an intermediary refusing it by policy. A 401 or 407 is the line's
+  authentication failing, and comes this way only without a challenge header (next rule). The rule reads the CDR's `tech.sipStatus`: `CALL_REJECTED` on a call nobody answered
   with a status other than 603 is `LINE_REJECTED`, whether or not the leg rang; a 603, or no status
   at all, is `REJECTED`. A placement failure carries no status, so a `CALL_REJECTED` from a job
   result stays `REJECTED` under the customer-side rule. `LINE_REJECTED` is paid for as `TRANSIENT`:
@@ -918,6 +918,20 @@ any channel (§5.5) — not from `releaseReason` alone, because `FAILED` folds a
   NULL when the switch reported none), so the console shows `CALL_REJECTED · 402` and a 603 row
   its 603. 607 Unwanted is not under this cause: the switch reports it as `UNWANTED`, an unmapped
   cause, `TRANSIENT` with the warning.
+- **A line that does not accept the trunk's credentials is `LINE_REJECTED` with the cause
+  `LINE_AUTH_FAILED`** (#1157). A 401 or a 407 carries a challenge (RFC 3261 requires the header),
+  and mod_sofia answers it by sending the INVITE again with the gateway's credentials. What the
+  switch reports depends on the answer to that one. Any final status but another challenge is
+  reported as if it had been the first: a 403 is `CALL_REJECTED` with 403. When the line challenges
+  again, sofia-sip has no other credentials to offer and ends the INVITE with a number of its own,
+  904, which no line sent and which is not a SIP status: the switch's cause is
+  `NORMAL_UNSPECIFIED`, `sip_term_status` is 904 and there is no `sip_hangup_disposition`.
+  `internal/telephony` turns that pair into the platform's cause `LINE_AUTH_FAILED` with no status
+  and no `endedBy`; nothing outside it knows the number, and no other `sip_term_status` outside
+  100 to 699 becomes a `sipStatus`. The switch does not say whether it was a 401 or a 407, so
+  neither does the record. The outcome is paid for as every other `LINE_REJECTED`, and counted
+  under `sip_status="OTHER"` in the same metric. `NORMAL_UNSPECIFIED` without the 904 stays an
+  unmapped cause.
 - Which outcomes retry, their intervals and both budgets are the campaign's `retry_policy`; the
   table holds the defaults. The answered outcomes are not configurable, but for one:
   `MACHINE_ANSWERED` is redialled when the campaign lists it in `retryOutcomes` (below).

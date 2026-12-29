@@ -143,6 +143,9 @@ func TestACallRejectedIsTheLineUnlessItIsADeclineOrHasNoStatus(t *testing.T) {
 		// the callee's refusal, as before.
 		{"a placement failure", CallEnd{HangupCause: CauseCallRejected, IsPlacementFailure: true}, OutcomeRejected},
 		{"answered, whatever the status", CallEnd{HangupCause: CauseCallRejected, IsAnswered: true, SIPStatus: 402}, OutcomeAnswered},
+		{"the line did not accept the trunk's credentials", CallEnd{HangupCause: "LINE_AUTH_FAILED"}, OutcomeLineRejected},
+		{"answered, then a failed authentication", CallEnd{HangupCause: "LINE_AUTH_FAILED", IsAnswered: true}, OutcomeAnswered},
+		{"the switch's unspecified cause", CallEnd{HangupCause: "NORMAL_UNSPECIFIED"}, OutcomeTransient},
 		// The status says nothing under another cause.
 		{"a 402 under another cause is that cause's", CallEnd{HangupCause: "USER_BUSY", SIPStatus: 402}, OutcomeBusy},
 	}
