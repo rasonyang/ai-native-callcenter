@@ -196,3 +196,20 @@ func TestEveryConnectReportsAMismatch(t *testing.T) {
 		assertMismatch(t, r, "sw9", "sw1")
 	}
 }
+
+// mod_callcenter reads agent-originate-timeout in <settings> only; inside a
+// <queue> the switch logs "is unfortunately not valid" for every queue at load.
+func TestAgentOriginateTimeoutIsNotWrittenInsideAQueue(t *testing.T) {
+	t.Parallel()
+	conf, _ := capturedCallcenterConf(t)
+	script, err := os.ReadFile("../../freeswitch/scripts/aicc_xml.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"captured callcenter.conf": conf, "aicc_xml.lua": string(script)} {
+		queues := text[strings.Index(text, "<queues>"):]
+		if strings.Contains(queues, "agent-originate-timeout") {
+			t.Errorf("%s writes agent-originate-timeout inside the queues", name)
+		}
+	}
+}

@@ -266,9 +266,8 @@ local function handle_callcenter()
     table.insert(parts, string.format('          <param name="strategy" value="%s"/>',
       STRATEGY[row.strategy] or "longest-idle-agent"))
     table.insert(parts, string.format('          <param name="moh-sound" value="%s"/>', escape(row.moh_sound)))
-    -- mod_callcenter reads this parameter in <settings> only; it has no effect
-    -- here.
-    table.insert(parts, '          <param name="agent-originate-timeout" value="15"/>')
+    -- The ring timeout is not a queue parameter: mod_callcenter reads it in
+    -- <settings> only and warns for each queue that carries it.
     table.insert(parts, string.format('          <param name="max-wait-time" value="%s"/>', escape(row.max_wait_sec)))
     table.insert(parts, string.format('          <param name="max-wait-time-with-no-agent" value="%s"/>',
       escape(row.max_wait_no_agent_sec)))
