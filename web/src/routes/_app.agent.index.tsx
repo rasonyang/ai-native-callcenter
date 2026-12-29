@@ -886,13 +886,6 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   const dispositions = vocabulary?.items ?? []
 
   const activeCallID = call?.callId ?? presence?.wrapUpCallId
-  // Fileable means *this* sheet's call is finished, not that some call is.
-  // An agent can be on a new call while the last one is still unconfirmed — a
-  // direct call reaches them in after-call work — and confirming then would
-  // put this conversation's note on the previous conversation. For the same
-  // reason the new call's sheet starts blank: the previous record, confirmed
-  // or not, and its AI draft are never read into it (see `open` below).
-  const isFileable = !call && Boolean(presence?.wrapUpCallId)
 
   // The sheet stays in front of the agent until they confirm it. Between the
   // caller hanging up and presence saying "after-call work" there is a moment
@@ -904,6 +897,17 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     lastLive && getsWrapUp(lastLive, presence?.agentId) ? lastLive.callId : undefined
   const pendingCallID = latest && !latest.isConfirmed ? latest.callId : undefined
   const sheetCallID = activeCallID ?? awaitedCallID ?? pendingCallID
+
+  // Fileable means *this* sheet's call is finished, not that some call is.
+  // An agent can be on a new call while the last one is still unconfirmed — a
+  // direct call reaches them in after-call work — and confirming then would
+  // put this conversation's note on the previous conversation. For the same
+  // reason the new call's sheet starts blank: the previous record, confirmed
+  // or not, and its AI draft are never read into it (see `open` below).
+  // Presence names the call only during after-call work; for an agent who has
+  // moved on, the unconfirmed record does.
+  const isFileable =
+    !call && (sheetCallID === presence?.wrapUpCallId || sheetCallID === pendingCallID)
 
   // The server answers with the agent's most recent record, confirmed or not,
   // and in a request of its own: during a new call, and for a moment after it,
@@ -956,7 +960,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     // Done is only offered with no call up, so the last live call has ended,
     // filed or not: once this is accepted, nothing is left to wait for.
     const endedCallID = lastLive?.callId
-    wrapUp.mutate(open ? { dispositionCode, note } : draft, {
+    wrapUp.mutate({ callId: sheetCallID, ...(open ? { dispositionCode, note } : draft) }, {
       onSuccess: () => {
         setDrafts((all) =>
           Object.fromEntries(Object.entries(all).filter(([callId]) => callId !== filedCallID)),

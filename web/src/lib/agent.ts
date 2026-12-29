@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
-import { CDRS_KEY } from './ledger'
+import { CDRS_KEY, type Disposition } from './ledger'
 import {
   ApiError,
   agentApi,
   callApi,
   type Availability,
   type CallSnapshot,
+  type CurrentWrapUp,
   type MonitorRequest,
   type NotReadyReason,
   type WrapUpRequest,
@@ -72,10 +73,33 @@ export function usePresenceActions() {
      */
     wrapUp: useMutation({
       mutationFn: (body: WrapUpRequest) => agentApi.wrapUp(body),
-      onSuccess: (presence) => {
+      onSuccess: (presence, body) => {
         onSuccess(presence)
+        // Filed from here on, whatever becomes of the read below: a record that
+        // still looks open is a sheet whose Done would overwrite this filing.
+        const vocabulary = queryClient.getQueryData<{ items: Disposition[] }>(['dispositions'])
+        queryClient.setQueryData<CurrentWrapUp | null>(WRAP_UP_KEY, (record) => {
+          if (!record || record.callId !== body.callId) return record
+          const dispositionCode = body.dispositionCode || record.dispositionCode
+          return {
+            ...record,
+            dispositionCode,
+            dispositionLabel:
+              vocabulary?.items.find((d) => d.code === dispositionCode)?.label ?? record.dispositionLabel,
+            note: body.note?.trim() ?? record.note,
+            isConfirmed: true,
+          }
+        })
         void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
         void queryClient.invalidateQueries({ queryKey: CDRS_KEY })
+      },
+      onError: (error) => {
+        // Another call has ended since, and the page has not heard of it. The
+        // reads run even when the card that filed is gone.
+        if (error instanceof ApiError && error.code === 'WRAP_UP_CALL_MISMATCH') {
+          void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
+          void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
+        }
       },
     }),
   }

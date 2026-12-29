@@ -113,6 +113,9 @@ const (
 	CodeAgentAlreadyLoggedIn ErrorCode = "AGENT_ALREADY_LOGGED_IN"
 	CodeAgentNotLoggedIn     ErrorCode = "AGENT_NOT_LOGGED_IN"
 	CodeAgentNotInWrapUp     ErrorCode = "AGENT_NOT_IN_WRAP_UP"
+	// CodeWrapUpCallMismatch refuses a filing that names another call than the
+	// one it would land on.
+	CodeWrapUpCallMismatch ErrorCode = "WRAP_UP_CALL_MISMATCH"
 	// CodeAgentOnCall refuses an agent's own sign-out while they are on a call.
 	CodeAgentOnCall ErrorCode = "AGENT_ON_CALL"
 	// CodeDeviceNotRegistered refuses READY because the switch holds no

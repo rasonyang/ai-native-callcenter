@@ -544,10 +544,12 @@ func (s *Service) WrapUpCall(ctx context.Context, agentID uuid.UUID) (uuid.UUID,
 	return *p.LastWrapUpCallID, true, nil
 }
 
-// EndWrapUp returns an agent to READY if they are still in after-call work.
-// An agent who chose something else in the meantime is left exactly where they
-// are: the filing they just made is what mattered, and their presence is not to
-// be second-guessed by it.
+// EndWrapUp returns an agent to READY if they are still in after-call work for
+// the call they filed. An agent who chose something else in the meantime, or
+// whose next call has ended since, is left exactly where they are: the filing
+// they just made is what mattered, and their presence is not to be
+// second-guessed by it. After-call work that names no call is ended by any
+// filing.
 //
 // An agent whose phone went away while they were writing up the call ends the
 // wrap-up in NOT_READY(DEVICE_LOST) instead of being refused. The gate on
@@ -555,10 +557,10 @@ func (s *Service) WrapUpCall(ctx context.Context, agentID uuid.UUID) (uuid.UUID,
 // the filing has already been recorded by the time this runs, and answering it
 // with an error would leave the agent looking at a rejection for work that was
 // accepted, still held in a wrap-up that is over.
-func (s *Service) EndWrapUp(ctx context.Context, agentID uuid.UUID) (Presence, error) {
+func (s *Service) EndWrapUp(ctx context.Context, agentID, callID uuid.UUID) (Presence, error) {
 	p, err := s.chooseReady(ctx, agentID, func(p *Presence) error {
 		switch {
-		case !p.IsInWrapUp():
+		case !p.IsInWrapUp(), p.WrapUpCallID != nil && *p.WrapUpCallID != callID:
 			return errPresenceUnchanged
 		case !p.IsRegistered:
 			return p.NotReady(ReasonDeviceLost, s.now())

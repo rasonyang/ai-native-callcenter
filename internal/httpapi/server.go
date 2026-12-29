@@ -54,9 +54,9 @@ type AgentService interface {
 	AgentAtExtension(ctx context.Context, extensionNumber string) (agentID uuid.UUID, ok bool)
 	Roster(ctx context.Context) ([]agents.RosterEntry, error)
 
-	// EndWrapUp completes after-call work; WrapUpCall names the call it was
-	// for, which is what a filing is recorded against.
-	EndWrapUp(ctx context.Context, agentID uuid.UUID) (agents.Presence, error)
+	// EndWrapUp completes the after-call work of one call; WrapUpCall names the
+	// last one, which is what a filing is recorded against.
+	EndWrapUp(ctx context.Context, agentID, callID uuid.UUID) (agents.Presence, error)
 	WrapUpCall(ctx context.Context, agentID uuid.UUID) (callID uuid.UUID, ok bool, err error)
 
 	// Configuration, as administration edits it.

@@ -464,12 +464,12 @@ function inWrapUp(overrides: Partial<ReturnType<typeof presenceFixture>> = {}) {
 
 /**
  * After-call work is where a call becomes reportable. The form files against
- * the call the *server* says it was for — nothing in the request names one —
- * and it stays available after the agent has moved on, because an agent still
+ * the call the *server* says it was for — the request names the sheet's call
+ * only so that a filing of another one is refused — and it stays available after the agent has moved on, because an agent still
  * typing has not forfeited what they typed.
  */
 describe('after-call work', () => {
-  it('files the disposition and the note, naming no call', async () => {
+  it('files the disposition and the note, naming the call of the sheet', async () => {
     const { api, user } = await renderCockpit({
       presence: inWrapUp(),
       dispositions: dispositionsFixture(),
@@ -485,7 +485,7 @@ describe('after-call work', () => {
         expect.objectContaining({
           method: 'POST',
           path: '/agent/wrap-up',
-          body: { dispositionCode: 'FOLLOW_UP_REQUIRED', note: 'calling them back tomorrow' },
+          body: { callId: CALL_ID, dispositionCode: 'FOLLOW_UP_REQUIRED', note: 'calling them back tomorrow' },
         }),
       ),
     )
@@ -527,7 +527,7 @@ describe('after-call work', () => {
         expect.objectContaining({
           method: 'POST',
           path: '/agent/wrap-up',
-          body: { dispositionCode: 'RESOLVED', note: '' },
+          body: { callId: CALL_ID, dispositionCode: 'RESOLVED', note: '' },
         }),
       ),
     )
@@ -739,12 +739,12 @@ describe('after-call work', () => {
         await refetch()
         await waitFor(() => expect(noteField()).toHaveValue('saved about the new customer'))
         expect(dispositionField()).toHaveValue('OTHER')
-        expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: 'saved about the new customer' })
+        expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'OTHER', note: 'saved about the new customer' })
       })
 
       it('files none of it', async () => {
         const { api, user } = await endNextCall()
-        expect(await fileWith(user, api)).toEqual({})
+        expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID })
       })
     })
 
@@ -769,19 +769,19 @@ describe('after-call work', () => {
 
       it('files nothing the agent did not enter', async () => {
         const { api, user } = await reload()
-        expect(await fileWith(user, api)).toEqual({})
+        expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID })
       })
 
       it('files a typed note alone', async () => {
         const { api, user } = await reload()
         await user.type(noteField(), 'typed early')
-        expect(await fileWith(user, api)).toEqual({ note: 'typed early' })
+        expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID, note: 'typed early' })
       })
 
       it('files a chosen disposition alone', async () => {
         const { api, user } = await reload()
         await user.selectOptions(dispositionField(), 'NO_ANSWER')
-        expect(await fileWith(user, api)).toEqual({ dispositionCode: 'NO_ANSWER' })
+        expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'NO_ANSWER' })
       })
     })
 
@@ -794,7 +794,7 @@ describe('after-call work', () => {
       await refetch()
       await waitFor(() => expect(dispositionField()).toHaveValue('OTHER'))
       expect(noteField()).toHaveValue('typed early')
-      expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: 'typed early' })
+      expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'OTHER', note: 'typed early' })
     })
 
     it('files an emptied note empty', async () => {
@@ -803,15 +803,12 @@ describe('after-call work', () => {
       })
       await waitFor(() => expect(noteField()).toHaveValue('saved about the new customer'))
       await user.clear(noteField())
-      expect(await fileWith(user, api)).toEqual({ dispositionCode: 'OTHER', note: '' })
+      expect(await fileWith(user, api)).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'OTHER', note: '' })
     })
 
     // A direct call from a customer reached the agent before they filed the last
     // one. It has ended, and presence still names the one before it.
-    it.each([
-      ['the platform opened no record for the call in between', openWrapUpFixture()],
-      ['the platform took the filing for the call in between', own],
-    ])('closes the sheet once Done is accepted when %s', async (_, record) => {
+    it('closes the sheet once Done is accepted when the platform opened no record for the call in between', async () => {
       const { api, user, refetch } = await renderCockpit({
         calls: [nextCall],
         presence: inWrapUp({ availability: 'ON_CALL' }),
@@ -825,11 +822,78 @@ describe('after-call work', () => {
       await waitFor(() => expect(dispositionField()).toBeEnabled())
       await user.type(noteField(), 'about the first customer')
 
-      api.currentWrapUp = record
       await fileWith(user, api)
       await refetch()
       await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull(), { timeout: 2_000 })
       expect(screen.getByText('about the first customer')).toBeInTheDocument()
+    })
+
+    // The next call has ended too, and the platform files only the last one
+    // (#1121). The page has not heard: its reads are late.
+    it('says the previous call was not filed when the server refuses it, and files the next', async () => {
+      const notFiled = /previous call's note was not filed/i
+      let hearOfNextCall: (value?: unknown) => void = () => {}
+      const held = new Promise((resolve) => { hearOfNextCall = resolve })
+      let isLate = false
+      const { api, user, refetch, queryClient } = await renderCockpit({
+        presence: inWrapUp(),
+        currentWrapUp: openWrapUpFixture(),
+        dispositions,
+        handle: ({ method, path }) =>
+          isLate && method === 'GET' && ['/agent/presence', '/agent/wrap-up'].includes(path) ? held : undefined,
+      })
+      await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+      await user.type(noteField(), 'about the first customer')
+      api.calls = [nextCall]
+      await refetch()
+      await settledOnNewCall()
+
+      isLate = true
+      api.calls = []
+      api.presence = afterNextCall
+      api.currentWrapUp = openWrapUpFixture({ callId: NEXT_CALL_ID })
+      await act(() => queryClient().invalidateQueries({ queryKey: CALLS_KEY }))
+      await waitFor(() => expect(dispositionField()).toBeEnabled())
+
+      expect(await fileWith(user, api)).toEqual({
+        callId: CALL_ID, dispositionCode: 'RESOLVED', note: 'about the first customer',
+      })
+      expect(await screen.findByText(notFiled)).toBeInTheDocument()
+      expect(noteField()).toHaveValue('about the first customer')
+      expect(api.currentWrapUp).toMatchObject({ callId: NEXT_CALL_ID, note: '', isConfirmed: false })
+
+      hearOfNextCall()
+      await waitFor(() => expect(noteField()).toHaveValue(''))
+      expectBlankSheet()
+      expect(screen.getByText(notFiled)).toBeInTheDocument()
+
+      await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+      await pressDone(user)
+      await waitFor(() => expect(filings(api)).toHaveLength(2))
+      expect(filings(api)[1]).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'RESOLVED', note: '' })
+      await waitFor(() => expect(screen.queryByText(notFiled)).toBeNull())
+    })
+
+    it('shows what was filed, and takes no second filing, before the record is read again', async () => {
+      let isReadHeld = false
+      const { api, user } = await renderCockpit({
+        presence: inWrapUp(),
+        currentWrapUp: openWrapUpFixture(),
+        dispositions,
+        handle: ({ method, path }) =>
+          isReadHeld && method === 'GET' && path === '/agent/wrap-up' ? new Promise(() => {}) : undefined,
+      })
+      await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+      await user.selectOptions(dispositionField(), 'NO_ANSWER')
+      await user.type(noteField(), 'about the first customer')
+
+      isReadHeld = true
+      await pressDone(user)
+
+      expect(await screen.findByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+      expect(screen.getByText('No Answer')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^done$/i })).toBeNull()
+      expect(filings(api)).toHaveLength(1)
     })
 
     describe('with the answer to Done held back', () => {
@@ -882,7 +946,7 @@ describe('after-call work', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
         await pressDone(user)
         await waitFor(() => expect(filings(api)).toHaveLength(2))
-        expect(filings(api)[1]).toEqual({ dispositionCode: 'RESOLVED', note: 'about the new customer' })
+        expect(filings(api)[1]).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'RESOLVED', note: 'about the new customer' })
       }
 
       it('keeps the note typed on the next call, and files it there', async () => {
@@ -909,6 +973,8 @@ describe('after-call work', () => {
         await view.refetch()
         await screen.findByRole('button', { name: /^dial$/i })
         expect(noteField()).toHaveValue('about the new customer')
+        // The record still open is the first call's, not this sheet's.
+        expect(screen.getByRole('button', { name: /^done$/i })).toBeDisabled()
       })
 
       it('leaves the next call fileable when the answer comes after its end', async () => {
@@ -945,10 +1011,11 @@ describe('after-call work', () => {
 
   it('still accepts a filing after the agent has moved on', async () => {
     // Something took them out of after-call work — their own choice, a
-    // supervisor — while they were still typing. The call stays theirs to file
-    // against until the next one is wrapped.
+    // supervisor — while they were still typing. Presence names no call then;
+    // the unconfirmed record does, and it stays theirs to file until the next
+    // call is wrapped.
     const { api, user } = await renderCockpit({
-      presence: presenceFixture({ availability: 'READY', wrapUpCallId: CALL_ID }),
+      presence: presenceFixture({ state: 'NOT_READY', availability: 'NOT_READY', reason: 'BREAK' }),
       dispositions: dispositionsFixture(),
       currentWrapUp: openWrapUpFixture(),
     })
@@ -961,7 +1028,7 @@ describe('after-call work', () => {
         expect.objectContaining({
           method: 'POST',
           path: '/agent/wrap-up',
-          body: { dispositionCode: 'RESOLVED', note: '' },
+          body: { callId: CALL_ID, dispositionCode: 'RESOLVED', note: '' },
         }),
       ),
     )
@@ -971,7 +1038,7 @@ describe('after-call work', () => {
   // a screen's memory: reloading the page is not a way past it.
   it('holds the agent out of the next call until the record is confirmed', async () => {
     const { user } = await renderCockpit({
-      presence: presenceFixture({ availability: 'READY', wrapUpCallId: CALL_ID }),
+      presence: presenceFixture({ availability: 'READY' }),
       dispositions: dispositionsFixture(),
       currentWrapUp: openWrapUpFixture(),
     })
@@ -1029,7 +1096,7 @@ describe('after-call work', () => {
         expect.objectContaining({
           method: 'POST',
           path: '/agent/wrap-up',
-          body: { dispositionCode: 'RESOLVED', note: 'promised to email the invoice' },
+          body: { callId: CALL_ID, dispositionCode: 'RESOLVED', note: 'promised to email the invoice' },
         }),
       ),
     )
@@ -1132,7 +1199,7 @@ describe('after-call work', () => {
       await waitFor(() => expect(api.commands).toHaveLength(1))
       expect(api.commands[0]).toMatchObject({
         path: '/agent/wrap-up',
-        body: { dispositionCode: 'OTHER', note: 'previous customer note, half written' },
+        body: { callId: CALL_ID, dispositionCode: 'OTHER', note: 'previous customer note, half written' },
       })
     })
 

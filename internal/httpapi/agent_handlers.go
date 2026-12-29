@@ -218,15 +218,21 @@ func (s *Server) GetAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 // isConfirmed keeps.
 //
 // The call comes from the platform, never from the request: letting a client
-// name one would let any agent write a disposition onto any call.
+// name one would let any agent write a disposition onto any call. The one a
+// request names is only compared, so that a note is not filed on the next call.
 func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 	agentID, ok := s.agentIDFor(w, r)
 	if !ok {
 		return
 	}
 	var req api.WrapUpRequest
-	if r.ContentLength > 0 && !decode(w, r, &req) {
-		return
+	// The body is optional, and one of unknown length (chunked) may turn out to
+	// be empty.
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, CodeValidationFailed, "malformed request body", nil)
+			return
+		}
 	}
 
 	callID, hasCall, err := s.agents.WrapUpCall(r.Context(), agentID)
@@ -237,6 +243,11 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 	if !hasCall {
 		writeError(w, http.StatusConflict, CodeAgentNotInWrapUp,
 			"there is no finished call to file this against", nil)
+		return
+	}
+	if req.CallID != nil && *req.CallID != callID {
+		writeError(w, http.StatusConflict, CodeWrapUpCallMismatch,
+			"the call named is not the one this would be filed against", nil)
 		return
 	}
 	if s.ledger == nil {
@@ -257,7 +268,7 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, err := s.agents.EndWrapUp(r.Context(), agentID)
+	p, err := s.agents.EndWrapUp(r.Context(), agentID, callID)
 	s.writePresence(w, r, agentID, p, err)
 }
 

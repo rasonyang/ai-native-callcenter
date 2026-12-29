@@ -326,7 +326,7 @@ func (stubAgents) UpdateAgent(context.Context, agents.AgentConfig) (agents.Agent
 	return agents.AgentConfig{}, nil
 }
 func (stubAgents) DeleteAgent(context.Context, uuid.UUID) error { return nil }
-func (stubAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {
+func (stubAgents) EndWrapUp(context.Context, uuid.UUID, uuid.UUID) (agents.Presence, error) {
 	return agents.Presence{}, nil
 }
 func (stubAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, bool, error) {

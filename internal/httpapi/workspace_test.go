@@ -41,7 +41,7 @@ func (a *recordingAgents) WrapUpCall(context.Context, uuid.UUID) (uuid.UUID, boo
 	return a.wrapUpCall, a.hasWrapUp, nil
 }
 
-func (a *recordingAgents) EndWrapUp(context.Context, uuid.UUID) (agents.Presence, error) {
+func (a *recordingAgents) EndWrapUp(context.Context, uuid.UUID, uuid.UUID) (agents.Presence, error) {
 	a.endedWrapUp++
 	return agents.Presence{State: agents.StateReady}, nil
 }
