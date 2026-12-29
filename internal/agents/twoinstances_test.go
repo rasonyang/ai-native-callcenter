@@ -627,7 +627,7 @@ func TestTheLastWrapUpCallIsTheSameOnBothInstances(t *testing.T) {
 		}
 	}
 	check("in after-call work", true)
-	if p, err := f.one.svc.EndWrapUp(ctx, id); err != nil || p.CurrentState() != agents.StateReady {
+	if p, err := f.one.svc.EndWrapUp(ctx, id, callID); err != nil || p.CurrentState() != agents.StateReady {
 		t.Errorf("EndWrapUp() through instance 1 = %s, %v, want READY", p.CurrentState(), err)
 	}
 	check("back in READY", true)

@@ -63,7 +63,7 @@ func (a *wrapUpStubAgents) WrapUpCall(_ context.Context, agentID uuid.UUID) (uui
 	return uuid.Nil, false, nil
 }
 
-func (a *wrapUpStubAgents) EndWrapUp(_ context.Context, agentID uuid.UUID) (agents.Presence, error) {
+func (a *wrapUpStubAgents) EndWrapUp(_ context.Context, agentID, _ uuid.UUID) (agents.Presence, error) {
 	if agentID == a.agentID {
 		a.wrapUpCallID = nil
 	}

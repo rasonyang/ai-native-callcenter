@@ -416,9 +416,14 @@ export function installBackend(initial: Partial<Backend> = {}): Backend {
         // which is what the next read returns — the screen has no other
         // source for it.
         const body = (typeof init.body === 'string' ? JSON.parse(init.body) : {}) as {
+          callId?: string
           dispositionCode?: string
           note?: string
         }
+        // The call is the server's, and the one named is only compared with it.
+        const lastCallID = backend.currentWrapUp?.callId ?? backend.presence!.wrapUpCallId
+        if (!lastCallID) return refusal(409, 'AGENT_NOT_IN_WRAP_UP')
+        if (body.callId && body.callId !== lastCallID) return refusal(409, 'WRAP_UP_CALL_MISMATCH')
         if (backend.currentWrapUp) {
           backend.currentWrapUp = {
             ...backend.currentWrapUp,
@@ -430,13 +435,16 @@ export function installBackend(initial: Partial<Backend> = {}): Backend {
             isConfirmed: true,
           }
         }
-        // Confirming ends after-call work, exactly as the server does.
-        backend.presence = {
-          ...backend.presence!,
-          state: 'READY',
-          availability: 'READY',
-          reason: undefined,
-          wrapUpCallId: undefined,
+        // Confirming ends after-call work, and leaves an agent who has moved on
+        // where they are, exactly as the server does.
+        if (backend.presence!.reason === 'AFTER_CALL_WORK') {
+          backend.presence = {
+            ...backend.presence!,
+            state: 'READY',
+            availability: 'READY',
+            reason: undefined,
+            wrapUpCallId: undefined,
+          }
         }
         return json(backend.presence)
       }

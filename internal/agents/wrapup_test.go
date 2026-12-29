@@ -27,10 +27,11 @@ func TestEndWrapUpReturnsToReadyOnlyFromWrapUp(t *testing.T) {
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {
+	callID := uuid.Must(uuid.NewV7())
+	if _, err := svc.StartWrapUp(ctx, agentID, callID); err != nil {
 		t.Fatal(err)
 	}
-	p, err := svc.EndWrapUp(ctx, agentID)
+	p, err := svc.EndWrapUp(ctx, agentID, callID)
 	if err != nil {
 		t.Fatalf("EndWrapUp() error = %v", err)
 	}
@@ -39,18 +40,27 @@ func TestEndWrapUpReturnsToReadyOnlyFromWrapUp(t *testing.T) {
 	}
 
 	// The agent chose lunch; completing a wrap-up must not drag them back.
-	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {
+	if _, err := svc.StartWrapUp(ctx, agentID, callID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.NotReady(ctx, agentID, ReasonLunch); err != nil {
 		t.Fatal(err)
 	}
-	p, err = svc.EndWrapUp(ctx, agentID)
+	p, err = svc.EndWrapUp(ctx, agentID, callID)
 	if err != nil {
 		t.Fatalf("EndWrapUp() error = %v", err)
 	}
 	if p.State != StateNotReady || p.Reason != ReasonLunch {
 		t.Errorf("presence = %s(%s), want the agent's own choice to stand", p.State, p.Reason)
+	}
+
+	// Control: after-call work that names no call is ended by a filing of the
+	// last one that did.
+	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Nil); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = svc.EndWrapUp(ctx, agentID, callID); err != nil || p.State != StateReady {
+		t.Errorf("EndWrapUp() with no call named = %s(%s), %v, want READY", p.State, p.Reason, err)
 	}
 }
 
@@ -158,13 +168,14 @@ func TestEndingWrapUpWithNoPhoneLandsInDeviceLostRatherThanFailing(t *testing.T)
 	if _, err := svc.Login(ctx, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {
+	callID := uuid.Must(uuid.NewV7())
+	if _, err := svc.StartWrapUp(ctx, agentID, callID); err != nil {
 		t.Fatal(err)
 	}
 	// The browser tab closed while the note was being typed.
 	svc.ObserveDevice(ctx, "1001", SignalUnregistered)
 
-	p, err := svc.EndWrapUp(ctx, agentID)
+	p, err := svc.EndWrapUp(ctx, agentID, callID)
 	if err != nil {
 		t.Fatalf("EndWrapUp() error = %v, want the completion to be accepted", err)
 	}
@@ -256,8 +267,9 @@ func TestTheDraftIsToldWhichLegJustEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	party := uuid.Must(uuid.NewV7())
-	svc.BeginAfterCallWork(ctx, agentID, uuid.Must(uuid.NewV7()), party)
-	if _, err := svc.EndWrapUp(ctx, agentID); err != nil {
+	callID := uuid.Must(uuid.NewV7())
+	svc.BeginAfterCallWork(ctx, agentID, callID, party)
+	if _, err := svc.EndWrapUp(ctx, agentID, callID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.StartWrapUp(ctx, agentID, uuid.Must(uuid.NewV7())); err != nil {

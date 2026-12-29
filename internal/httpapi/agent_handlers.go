@@ -218,7 +218,8 @@ func (s *Server) GetAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 // isConfirmed keeps.
 //
 // The call comes from the platform, never from the request: letting a client
-// name one would let any agent write a disposition onto any call.
+// name one would let any agent write a disposition onto any call. The one a
+// request names is only compared, so that a note is not filed on the next call.
 func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 	agentID, ok := s.agentIDFor(w, r)
 	if !ok {
@@ -239,6 +240,11 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 			"there is no finished call to file this against", nil)
 		return
 	}
+	if req.CallID != nil && *req.CallID != callID {
+		writeError(w, http.StatusConflict, CodeWrapUpCallMismatch,
+			"the call named is not the one this would be filed against", nil)
+		return
+	}
 	if s.ledger == nil {
 		writeError(w, http.StatusServiceUnavailable, CodeStorageDown, "cannot file the wrap-up", nil)
 		return
@@ -257,7 +263,7 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, err := s.agents.EndWrapUp(r.Context(), agentID)
+	p, err := s.agents.EndWrapUp(r.Context(), agentID, callID)
 	s.writePresence(w, r, agentID, p, err)
 }
 

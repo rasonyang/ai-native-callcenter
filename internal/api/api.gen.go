@@ -684,6 +684,7 @@ const (
 	ErrorCodeUSERDATATOOLARGE               ErrorCode = "USER_DATA_TOO_LARGE"
 	ErrorCodeUSERSUSPENDED                  ErrorCode = "USER_SUSPENDED"
 	ErrorCodeVALIDATIONFAILED               ErrorCode = "VALIDATION_FAILED"
+	ErrorCodeWRAPUPCALLMISMATCH             ErrorCode = "WRAP_UP_CALL_MISMATCH"
 )
 
 // Valid indicates whether the value is a known member of the ErrorCode enum.
@@ -772,6 +773,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeUSERSUSPENDED:
 		return true
 	case ErrorCodeVALIDATIONFAILED:
+		return true
+	case ErrorCodeWRAPUPCALLMISMATCH:
 		return true
 	default:
 		return false
@@ -3064,7 +3067,7 @@ type Presence struct {
 	// State Presence FSM state.
 	State AgentState `json:"state"`
 
-	// WrapUpCallID The call the agent is doing after-call work for. Set while availability is WRAP_UP and kept until the next call is wrapped, so a filing made after the agent has moved on still lands on the right call.
+	// WrapUpCallID The call the agent is doing after-call work for. Set only while that work is under way: an agent who has moved on can still file the last call, which GET /agent/wrap-up names.
 	WrapUpCallID *openapi_types.UUID `json:"wrapUpCallId,omitempty"`
 }
 
@@ -3901,8 +3904,11 @@ type WrapUp struct {
 	Note        string `json:"note"`
 }
 
-// WrapUpRequest What the agent confirms for the call they just finished. Both fields are optional: the record already exists with a default disposition, and pressing Done with neither is an agent saying the defaults are right.
+// WrapUpRequest What the agent confirms for the call they just finished. Every field is optional: the record already exists with a default disposition, and pressing Done with no disposition and no note is an agent saying the defaults are right.
 type WrapUpRequest struct {
+	// CallID The call the agent is writing up. It is only compared with the one the platform would file against, and never chooses it. A client should always send it: the agent's next call can end while they are still typing, and without it their note is filed on that call. A different call is refused with 409 WRAP_UP_CALL_MISMATCH and changes nothing.
+	CallID *openapi_types.UUID `json:"callId,omitempty"`
+
 	// DispositionCode A code from GET /dispositions; omitted keeps the one on the record.
 	DispositionCode *string `json:"dispositionCode,omitempty"`
 
