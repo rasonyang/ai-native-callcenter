@@ -951,6 +951,8 @@ describe('after-call work', () => {
         await view.refetch()
         await screen.findByRole('button', { name: /^dial$/i })
         expect(noteField()).toHaveValue('about the new customer')
+        // The record still open is the first call's, not this sheet's.
+        expect(screen.getByRole('button', { name: /^done$/i })).toBeDisabled()
       })
 
       it('leaves the next call fileable when the answer comes after its end', async () => {
