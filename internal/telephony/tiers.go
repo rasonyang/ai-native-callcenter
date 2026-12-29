@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 )
 
 // Tier is one agent's membership of one queue, as the switch currently holds
@@ -36,9 +38,8 @@ func (a *Adapter) callcenterTierRows() ([]Tier, error) {
 // must stay distinct so reconciliation can add a missing current tier and
 // remove the old one by its actual name.
 //
-// Names only: the level and position the switch also holds are deliberately
-// dropped. Those are always the database's answer, and offering a second copy
-// invites somebody to reconcile against the wrong one.
+// Names only, for a caller that removes tiers. CallcenterTierNumbers has the
+// level and position as well.
 func (a *Adapter) CallcenterTiers() (map[string][]string, error) {
 	tiers, err := a.callcenterTierRows()
 	if err != nil {
@@ -47,6 +48,27 @@ func (a *Adapter) CallcenterTiers() (map[string][]string, error) {
 	out := map[string][]string{}
 	for _, t := range tiers {
 		out[t.Agent] = append(out[t.Agent], t.Queue)
+	}
+	return out, nil
+}
+
+// CallcenterTierNumbers reports the level and position the switch holds for
+// each tier, by agent and then by queue, under the exact names CallcenterTiers
+// uses.
+//
+// They are read to see that they differ from the database's, which are always
+// the answer. Nothing may take the switch's numbers over (#1102).
+func (a *Adapter) CallcenterTierNumbers() (map[string]map[string]catalog.TierNumbers, error) {
+	tiers, err := a.callcenterTierRows()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]catalog.TierNumbers{}
+	for _, t := range tiers {
+		if out[t.Agent] == nil {
+			out[t.Agent] = map[string]catalog.TierNumbers{}
+		}
+		out[t.Agent][t.Queue] = catalog.TierNumbers{Level: t.Level, Position: t.Position}
 	}
 	return out, nil
 }

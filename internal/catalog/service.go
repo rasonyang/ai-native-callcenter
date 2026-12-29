@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -53,21 +54,27 @@ type SwitchControl interface {
 	HasWaitingCallers(queue string) (bool, error)
 	AddCallcenterTier(queue, agent string, level, position int) error
 	DeleteCallcenterTier(queue, agent string) error
-	// CallcenterTiers reports what the switch currently believes, as agent name
-	// to the queues they staff, named exactly as the switch holds them. Staffing is
-	// reconciled rather than applied, and a tier the switch still holds cannot
-	// be discovered any other way.
+	// SetCallcenterTier corrects a tier the switch holds as held, sending only
+	// the number that differs.
+	SetCallcenterTier(queue, agent string, held, want TierNumbers) error
+	// CallcenterTierNumbers reports what the switch currently believes, by
+	// agent name and then by queue, named exactly as the switch holds them.
+	// Staffing is reconciled rather than applied, and a tier the switch still
+	// holds cannot be discovered any other way.
 	//
 	// Whole picture rather than one agent's: reconciling everything needs the
 	// agents the switch knows about that this system does not, and those cannot
 	// be asked for by name.
 	//
-	// Names only: level and position are always the database's answer, never
-	// the switch's, so there is nothing to learn from the switch's copy of them
-	// and no shared type either side has to know about.
-	CallcenterTiers() (map[string][]string, error)
+	// The numbers are read to see that they differ. The database's are always
+	// the answer, never the switch's.
+	CallcenterTierNumbers() (map[string]map[string]TierNumbers, error)
 	IsUp() bool
 }
+
+// TierNumbers decide when a queue offers its calls to an agent: the level, then
+// the position within it.
+type TierNumbers struct{ Level, Position int }
 
 // AgentNames resolves an agent's switch-side name for tier management. An agent
 // who does not exist is ErrNotFound; any other error is a read that failed.
@@ -116,6 +123,12 @@ type Service struct {
 	store     Store
 	switchCtl SwitchControl
 	agents    AgentNames
+
+	// tierWrites is held from the read or write of the staffing in the database
+	// to the last switch command that follows from it. Without it a second
+	// writer in between leaves the switch with numbers the database does not
+	// hold (#1102).
+	tierWrites sync.Mutex
 }
 
 func NewService(store Store, switchCtl SwitchControl, agents AgentNames) *Service {
@@ -389,6 +402,9 @@ func (s *Service) QueueAgents(ctx context.Context, queueID uuid.UUID) ([]QueueAg
 // nothing retries it. The agent then signs in, is registered, shows Available,
 // sits in a queue and is offered nothing.
 //
+// A tier the switch holds with other numbers is corrected (#1102): the switch
+// may have been away when they changed.
+//
 // Bidirectional on purpose. Adding what is missing fixes the case above;
 // removing what is stale fixes its mirror, where a queue was unstaffed while
 // the agent was signed out and the switch kept the tier — an agent receiving
@@ -409,27 +425,39 @@ func (s *Service) ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID) {
 		return
 	}
 
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	desired, err := s.desiredTiers(ctx, agentID)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read desired staffing", "agent", name, "error", err)
 		return
 	}
-	onSwitch, err := s.switchCtl.CallcenterTiers()
+	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
 		slog.WarnContext(ctx, "could not read the switch's staffing", "agent", name, "error", err)
 		return
 	}
-	s.converge(ctx, name, desired, setOf(onSwitch[name]))
+	s.converge(ctx, name, desired, onSwitch[name])
 }
 
 // converge makes the switch agree with desired for one agent, and reports what
 // it had to change.
 func (s *Service) converge(ctx context.Context, name string,
-	desired map[string]QueueAgent, actual map[string]struct{}) reconcileResult {
+	desired map[string]QueueAgent, actual map[string]TierNumbers) reconcileResult {
 
-	var attemptedAdd, attemptedRemove, failed, deferred int
+	var attemptedAdd, attemptedRemove, attemptedCorrect, failed, deferred int
 	for queue, tier := range desired {
-		if _, ok := actual[queue]; ok {
+		want := TierNumbers{Level: tier.Level, Position: tier.Position}
+		if held, ok := actual[queue]; ok {
+			if held == want {
+				continue
+			}
+			if err := s.switchCtl.SetCallcenterTier(queue, name, held, want); err != nil {
+				slog.WarnContext(ctx, "tier not corrected", "queue", queue, "agent", name, "error", err)
+				failed++
+				continue
+			}
+			attemptedCorrect++
 			continue
 		}
 		err := s.switchCtl.AddCallcenterTier(queue, name, tier.Level, tier.Position)
@@ -471,10 +499,10 @@ func (s *Service) converge(ctx context.Context, name string,
 	// So ask the switch again and count the difference. Only when something
 	// was attempted: the ordinary case is that nothing changed, and that case
 	// still costs one read of the switch's staffing, not two.
-	added, removed := attemptedAdd, attemptedRemove
-	verified := true
-	if attemptedAdd+attemptedRemove > 0 {
-		added, removed, verified = s.recount(ctx, name, actual, attemptedAdd, attemptedRemove)
+	result := reconcileResult{added: attemptedAdd, removed: attemptedRemove, corrected: attemptedCorrect,
+		failed: failed, deferred: deferred, isVerified: true}
+	if attemptedAdd+attemptedRemove+attemptedCorrect > 0 {
+		s.recount(ctx, name, desired, actual, &result)
 	}
 
 	// Logged every time, zeros included. "This agent staffs nothing" and "this
@@ -482,52 +510,64 @@ func (s *Service) converge(ctx context.Context, name string,
 	// answers, and telling them apart afterwards must not require reproducing
 	// the call that went nowhere.
 	attrs := []any{"agent", name, "desired", len(desired), "actual", len(actual),
-		"added", added, "removed", removed}
-	if !verified {
+		"added", result.added, "removed", result.removed, "corrected", result.corrected}
+	if !result.isVerified {
 		attrs = append(attrs, "isVerified", false)
 	}
 	if deferred > 0 {
 		attrs = append(attrs, "deferredUntilSignIn", deferred)
 	}
-	if attemptedAdd+attemptedRemove+failed > 0 {
+	if attemptedAdd+attemptedRemove+attemptedCorrect+failed > 0 {
 		// The switch had drifted from this system. That is the condition this
 		// exists to correct, so it is said at a level someone will see.
 		slog.WarnContext(ctx, "agent staffing reconciled", append(attrs, "failed", failed)...)
-		return reconcileResult{added, removed, failed, deferred, verified}
+		return result
 	}
 	slog.InfoContext(ctx, "agent staffing already matched", attrs...)
-	return reconcileResult{added, removed, failed, deferred, verified}
+	return result
 }
 
-// recount asks the switch what its staffing is now and reports how it actually
-// moved, so `added`/`removed` describe the world rather than the commands we
-// sent it.
+// recount asks the switch what its staffing is now and puts in result how it
+// actually moved, so `added`/`removed`/`corrected` describe the world rather
+// than the commands we sent it.
 //
 // A failed re-read is reported as unverified rather than swallowed: falling
 // back to the attempted counts silently would report a number nothing stands
-// behind. The counts are still the best available answer, so they are returned
-// — labelled.
-func (s *Service) recount(ctx context.Context, name string, before map[string]struct{},
-	attemptedAdd, attemptedRemove int) (added, removed int, verified bool) {
+// behind. The counts are still the best available answer, so they are left as
+// they are, and labelled.
+func (s *Service) recount(ctx context.Context, name string, desired map[string]QueueAgent,
+	before map[string]TierNumbers, result *reconcileResult) {
 
-	onSwitch, err := s.switchCtl.CallcenterTiers()
+	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
 		slog.WarnContext(ctx, "could not verify what the switch did with the tiers",
 			"agent", name, "error", err)
-		return attemptedAdd, attemptedRemove, false
+		result.isVerified = false
+		return
 	}
-	after := setOf(onSwitch[name])
+	after := onSwitch[name]
+	result.added, result.removed, result.corrected = 0, 0, 0
 	for queue := range after {
 		if _, was := before[queue]; !was {
-			added++
+			result.added++
 		}
+	}
+	for queue, tier := range desired {
+		want := TierNumbers{Level: tier.Level, Position: tier.Position}
+		if was, ok := before[queue]; !ok || was == want {
+			continue
+		}
+		if after[queue] == want {
+			result.corrected++
+			continue
+		}
+		slog.WarnContext(ctx, "tier still differs on the switch", "queue", queue, "agent", name)
 	}
 	for queue := range before {
 		if _, still := after[queue]; !still {
-			removed++
+			result.removed++
 		}
 	}
-	return added, removed, true
 }
 
 // reconcileResult is what one agent's convergence did.
@@ -536,13 +576,13 @@ func (s *Service) recount(ctx context.Context, name string, before map[string]st
 // "failed" is the whole point of telling them apart, and an outcome that exists
 // only in a log line is one no test can hold to account.
 //
-// added/removed are counted from the switch's own staffing before and after,
-// not from the commands it accepted — see recount. isVerified is false when
+// added/removed/corrected are counted from the switch's own staffing before and
+// after, not from the commands it accepted — see recount. isVerified is false when
 // that second read failed, which is the one case the numbers are a claim
 // rather than an observation.
 type reconcileResult struct {
-	added, removed, failed, deferred int
-	isVerified                       bool
+	added, removed, corrected, failed, deferred int
+	isVerified                                  bool
 }
 
 // isDeferred reports an error the switch will stop returning once the agent
@@ -551,14 +591,6 @@ type reconcileResult struct {
 func isDeferred(err error) bool {
 	var d interface{ AgentNotOnSwitch() bool }
 	return errors.As(err, &d) && d.AgentNotOnSwitch()
-}
-
-func setOf(items []string) map[string]struct{} {
-	out := make(map[string]struct{}, len(items))
-	for _, i := range items {
-		out[i] = struct{}{}
-	}
-	return out
 }
 
 // desiredTiers is what this system says the agent staffs, keyed by the queue's
@@ -599,12 +631,14 @@ func (s *Service) SyncTiers(ctx context.Context) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	desired, err := s.desiredByAgent(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read staffing to reconcile", "error", err)
 		return
 	}
-	onSwitch, err := s.switchCtl.CallcenterTiers()
+	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
 		slog.WarnContext(ctx, "could not read the switch's staffing", "error", err)
 		return
@@ -620,7 +654,7 @@ func (s *Service) SyncTiers(ctx context.Context) {
 		names[name] = struct{}{}
 	}
 	for name := range names {
-		s.converge(ctx, name, desired[name], setOf(onSwitch[name]))
+		s.converge(ctx, name, desired[name], onSwitch[name])
 	}
 	slog.InfoContext(ctx, "queue staffing reconciled", "agents", len(names))
 }
@@ -665,6 +699,8 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 	if err != nil {
 		return err
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	if err := s.store.SetQueueAgent(ctx, queueID, agentID, level, position); err != nil {
 		return err
 	}
@@ -693,6 +729,8 @@ func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) 
 	if err != nil && !isGone {
 		return err
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	if err := s.store.RemoveQueueAgent(ctx, queueID, agentID); err != nil {
 		return err
 	}
