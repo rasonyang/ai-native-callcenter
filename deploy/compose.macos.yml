@@ -20,6 +20,7 @@ services:
     # Any image with a sleep works; this one is already pulled for postgres
     # and lua-role, and is multi-arch.
     image: postgres:18
+    pull_policy: missing
     entrypoint: ["sleep", "infinity"]
     # postgres:18 declares VOLUME /var/lib/postgresql; this container only
     # sleeps, so a tmpfs keeps Docker from giving it an anonymous volume.

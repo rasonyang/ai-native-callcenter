@@ -6,6 +6,12 @@
 #
 #   docker compose -f docker-compose.yml -f compose.release.yml \
 #       [-f compose.linux.yml | -f compose.macos.yml] up -d
+#
+# Every service pulls its image only when it is missing, so `docker compose
+# pull` needs no registry when the images are on the host, as in a rollback.
+# The installer pulls with --policy missing for the same reason. postgres:18
+# moves within its major version: `docker compose pull --policy always
+# postgres` fetches a newer image.
 
 services:
   aicc:
@@ -15,3 +21,10 @@ services:
 
   freeswitch:
     image: ${AICC_FS_IMAGE:-rasonyang/freeswitch-aicc:@TAG@}
+    pull_policy: missing
+
+  postgres:
+    pull_policy: missing
+
+  lua-role:
+    pull_policy: missing
