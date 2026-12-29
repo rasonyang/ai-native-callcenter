@@ -395,9 +395,13 @@ without the person's decision.
   replaces a non-empty key. An upgrade asks nothing the install already
   settled: `.env` keeps the provider, the address and the demo choice, and
   Docker's registry mirror stays as it is. Run the preflight with the same
-  flags (`--check --upgrade`), then the upgrade with `--yes`; stop and ask
-  only about a check that fails. Hand over as [Verify](#5-verify) says:
-  behind an edge SBC the web interface is `https://<SWITCH_DOMAIN>`.
+  flags (`--check --upgrade`). The upgrade ends the calls that are up, and
+  "upgrade it" is no yes to that. Ask the person once before it: how many calls
+  are up, and what the upgrade notes of every release in between change here
+  ([the skill's section on upgrading](https://github.com/rasonyang/ai-native-callcenter/blob/main/skills/aicc/SKILL.md#upgrade)
+  has the commands). Then run it with `--yes`; stop and ask only about a check
+  that fails. Hand over as [Verify](#5-verify) says: behind an edge SBC the web
+  interface is `https://<SWITCH_DOMAIN>`.
 - **Changing provider or key:** rerun the installer with `--provider <name>` —
   the same name to fix that provider's key, another one to switch. On a rerun
   `--provider` rewrites `AICC_PROVIDER` in `.env`; with `<name>`'s key exported

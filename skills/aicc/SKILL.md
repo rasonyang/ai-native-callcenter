@@ -13,7 +13,8 @@ contract is right whenever a screen and it disagree.
 
 This skill covers *using* a deployment. Installing one is
 `docs/agent-install.md` in the source repository
-(github.com/rasonyang/ai-native-callcenter).
+(github.com/rasonyang/ai-native-callcenter). Before you upgrade one, read
+"Upgrade" near the end of this file.
 
 ## Look an operation up in the contract
 
@@ -75,7 +76,9 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
   (`FS_EXTERNAL_IP` in `.env`); on an install behind an edge SBC
   (`FS_EXTERNAL_IP=127.0.0.2`), use the edge's TLS proxy. The install directory
   is `/opt/aicc` on Linux (root-owned — every read and command goes through
-  `sudo`) and `~/.aicc` on macOS.
+  `sudo`) and `~/.aicc` on macOS. A manual install is where
+  `sudo docker compose ls -a` shows its compose files. From any directory:
+  `sudo docker exec aicc-aicc-1 aicc <subcommand>` (macOS: both without `sudo`).
 - The `aicc` binary exists only inside the `aicc` container; the host has no
   wrapper. From the install directory: `sudo docker compose exec aicc aicc
   <subcommand>` on Linux, the same without `sudo` on macOS. Subcommands:
@@ -276,6 +279,33 @@ print(json.dumps(out, indent=1, ensure_ascii=False))' createFlow
 - Health: `aicc doctor` — each check prints PASS/WARN/FAIL/SKIP, a FAIL or WARN with a `fix:` line.
   Logs: `docker compose logs aicc freeswitch` from the install directory
   (with `sudo` on Linux).
+
+## Upgrade
+
+1. **Find the procedure.** An install directory with a file `VERSION` is the
+   installer's: `docs/agent-install.md` section 7. A git checkout is a manual
+   install: `deploy/README.md`, "Upgrading", never the installer.
+2. **Read it at the release you install**, with the upgrade notes of every
+   release after the running one (a bare heading: none):
+
+   ```sh
+   TAG=v0.0.0   # to install
+   FROM=v0.0.0  # running: aicc version; if "local", git describe --tags --abbrev=0
+   DOC=docs/agent-install.md  # or deploy/README.md
+   for f in CHANGELOG.md $DOC; do
+     curl -fsSL -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/rasonyang/ai-native-callcenter/contents/$f?ref=$TAG" |
+       awk -v f=$FROM '/^## /{x=x||$2==f; p=/^## (v|.*Upgrad)/} /^### /{p=/Upgrade notes/} p&&!x'
+   done
+   ```
+3. **Ask once, before anything stops.** The question itself says from which
+   release to which; what the notes of each release, by name, change here; how
+   many calls are up (`fs 'show channels count'` counts legs, several to a call)
+   and that they end: application and switch move together. "Upgrade it" is no
+   yes to that. Do not ask if the person said that calls may be cut and no note
+   needs a decision or preparation here. A cancelled question or a run without
+   a person is a no.
+4. Back up the database first: migrations are forward-only.
+5. Then run `aicc doctor` and write this skill again from the new `aicc skill`.
 
 ## Needs a person — stop and ask
 
