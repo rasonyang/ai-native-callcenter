@@ -231,18 +231,15 @@ export function useWrapUpGrace(callId: string | undefined, onAsked: () => void) 
     let isOver = false
     let id: ReturnType<typeof setTimeout>
     const ask = async () => {
-      try {
-        await Promise.all(keys.map((queryKey) =>
-          queryClient.refetchQueries({ queryKey }, { throwOnError: true })))
-        // Offline, a read is put off and the refetch resolves without it.
-        if (keys.some((key) => queryClient.getQueryState(key)?.fetchStatus === 'paused')) {
-          throw new Error('not read')
-        }
-      } catch {
-        if (!isOver) id = setTimeout(ask, WRAP_UP_GRACE_MS)
-        return
-      }
-      if (!isOver) ref.current()
+      await Promise.all(keys.map((queryKey) => queryClient.refetchQueries({ queryKey })))
+      if (isOver) return
+      // Offline a read is put off, and the refetch resolves without it.
+      const isUnread = keys.some((key) => {
+        const read = queryClient.getQueryState(key)
+        return read?.status === 'error' || read?.fetchStatus === 'paused'
+      })
+      if (isUnread) id = setTimeout(ask, WRAP_UP_GRACE_MS)
+      else ref.current()
     }
     id = setTimeout(ask, WRAP_UP_GRACE_MS)
     return () => {
