@@ -1,9 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useQueryClient } from '@tanstack/react-query'
 import { act, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
-import { CALLS_KEY } from '@/lib/agent'
+import { SoftphoneBar } from '@/components/softphone-bar'
+import { CALLS_KEY, PRESENCE_KEY } from '@/lib/agent'
 import { Route } from '@/routes/_app.agent.index'
 import {
   CALL_ID,
@@ -40,7 +42,9 @@ import {
 const Cockpit = Route.options.component as () => ReactElement
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
+  onlineManager.setOnline(true)
 })
 
 let testQueryClient: ReturnType<typeof useQueryClient> | undefined
@@ -50,10 +54,10 @@ function CockpitWithProbe() {
   return <Cockpit />
 }
 
-async function renderCockpit(backend: Partial<Backend> = {}) {
+async function renderCockpit(backend: Partial<Backend> = {}, Page: () => ReactElement = CockpitWithProbe) {
   const api = installBackend(backend)
   testQueryClient = undefined
-  const view = renderPage(CockpitWithProbe)
+  const view = renderPage(Page)
   return { api, queryClient: () => testQueryClient!, ...view }
 }
 
@@ -871,7 +875,9 @@ describe('after-call work', () => {
       await pressDone(user)
       await waitFor(() => expect(filings(api)).toHaveLength(2))
       expect(filings(api)[1]).toEqual({ callId: NEXT_CALL_ID, dispositionCode: 'RESOLVED', note: '' })
-      await waitFor(() => expect(screen.queryByText(notFiled)).toBeNull())
+      await waitFor(() => expect(screen.queryByText(/another call has ended since/i)).toBeNull())
+      expect(screen.getByText("The previous call's note was not filed.")).toBeInTheDocument()
+      expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
     })
 
     it('shows what was filed, and takes no second filing, before the record is read again', async () => {
@@ -898,7 +904,7 @@ describe('after-call work', () => {
 
     describe('with the answer to Done held back', () => {
       /** Writes up the first call and presses Done; `answer` is the server's. */
-      const fileSlowly = async () => {
+      const fileSlowly = async (Page?: () => ReactElement) => {
         let answer: (value: unknown) => void = () => {}
         const held = new Promise((resolve) => { answer = resolve })
         const view = await renderCockpit({
@@ -906,7 +912,7 @@ describe('after-call work', () => {
           currentWrapUp: openWrapUpFixture(),
           dispositions,
           handle: ({ method }) => (method === 'POST' ? held : undefined),
-        })
+        }, Page)
         const { api, user, refetch } = view
         await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
         await user.selectOptions(dispositionField(), 'NO_ANSWER')
@@ -995,6 +1001,460 @@ describe('after-call work', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
         expect(noteField()).toHaveValue('about the first customer')
         expect(dispositionField()).toHaveValue('NO_ANSWER')
+      })
+
+      // Typed now, it would go with the draft the answer removes (#1122).
+      it('takes no typing until the answer, and gives the sheet back when the filing is refused', async () => {
+        const view = await fileSlowly()
+        act(() => emitEvent('AGENT_WRAP_UP_DRAFTED', draftEvent(CALL_ID)))
+        await view.user.type(noteField(), ', call back Friday')
+        expect(noteField()).toHaveValue('about the first customer')
+        expect(dispositionField()).toBeDisabled()
+        expect(screen.getByRole('button', { name: /use ai draft/i })).toBeDisabled()
+
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+        expect(await screen.findByText('The database is unreachable.')).toBeInTheDocument()
+        expect(noteField()).toHaveValue('about the first customer')
+        expect(dispositionField()).toBeEnabled()
+        expect(screen.getByRole('button', { name: /use ai draft/i })).toBeEnabled()
+        await view.user.type(noteField(), ', call back Friday')
+        await pressDone(view.user)
+        await waitFor(() => expect(filings(view.api)).toHaveLength(2))
+        expect(filings(view.api)[1]).toEqual({
+          callId: CALL_ID, dispositionCode: 'NO_ANSWER', note: 'about the first customer, call back Friday',
+        })
+      })
+
+      it.each([
+        ['', openWrapUpFixture(), { dispositionCode: 'RESOLVED', note: '' }],
+        [' with the record', null, {}],
+      ])('does not show an AI draft that arrives meanwhile%s as filed', async (_, record, sent) => {
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        const { api, user, refetch } = await renderCockpit({
+          presence: inWrapUp(),
+          currentWrapUp: record,
+          dispositions,
+          handle: ({ method }) => (method === 'POST' ? held : undefined),
+        })
+        await waitFor(() => expect(dispositionField()).toHaveValue(record ? 'RESOLVED' : ''))
+        expect(await fileWith(user, api)).toEqual({ callId: CALL_ID, ...sent })
+
+        act(() => emitEvent('AGENT_WRAP_UP_DRAFTED', draftEvent(CALL_ID)))
+        api.currentWrapUp = openWrapUpFixture(aiDraft)
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+        expect(noteField()).toHaveValue('')
+
+        await act(async () => answer(refusal(503, 'STORAGE_DOWN')))
+        await waitFor(() => expect(noteField()).toHaveValue('Customer asked for a callback on Friday.'))
+      })
+
+      it('shows the error of a refused filing on the sheet of its own call only', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+
+        expect(await screen.findByText(/previous call's note was not filed/i)).toBeInTheDocument()
+        expect(screen.queryByText('The database is unreachable.')).toBeNull()
+        await view.user.type(noteField(), 'about the new customer')
+        expect(noteField()).toHaveValue('about the new customer')
+
+        // The next call opened no record, and presence still names the first.
+        view.api.calls = []
+        view.api.presence = inWrapUp()
+        await view.refetch()
+        await waitFor(() => expect(noteField()).toHaveValue('about the first customer'))
+        expect(screen.getByText('The database is unreachable.')).toBeInTheDocument()
+        await pressDone(view.user)
+        await waitFor(() => expect(filings(view.api)).toHaveLength(2))
+        expect(filings(view.api)[1]).toEqual({
+          callId: CALL_ID, dispositionCode: 'NO_ANSWER', note: 'about the first customer',
+        })
+      })
+
+      // The server files only the last call, so the first can no longer be filed;
+      // its text can still be read and copied.
+      it('shows the note of a refused filing again once the next call is filed', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+        await view.endNextCall()
+        await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
+        await pressDone(view.user)
+
+        expect(await screen.findByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+        expect(screen.getByText("The previous call's note was not filed.")).toBeInTheDocument()
+      })
+
+      describe('and an error for an answer, though the filing is on the record', () => {
+        const recorded = openWrapUpFixture({
+          dispositionCode: 'NO_ANSWER', dispositionLabel: 'No Answer', note: 'about the first customer', isConfirmed: true,
+        })
+        const saysNotFiled = () => screen.queryByText(/note was not filed/i)
+
+        it.each([
+          ['before', true],
+          ['after', false],
+        ])('shows what was filed when the record is read %s the answer', async (_, isReadFirst) => {
+          const view = await fileSlowly()
+          view.api.presence = filed
+          view.api.currentWrapUp = recorded
+          if (isReadFirst) await view.refetch()
+          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+          if (!isReadFirst) await view.refetch()
+
+          await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull())
+          await waitFor(() => expect(saysNotFiled()).toBeNull())
+          expect(screen.getByText('No Answer')).toBeInTheDocument()
+          expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+          expect(screen.queryByRole('button', { name: /^dismiss$/i })).toBeNull()
+        })
+
+        it.each([
+          ['during', false],
+          ['after', true],
+        ])('does not say otherwise on the next call when the answer comes %s it', async (_, isAnswerLate) => {
+          const view = await fileSlowly()
+          view.api.currentWrapUp = recorded
+          await view.connectNextCall()
+          if (!isAnswerLate) {
+            await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+            await waitFor(() => expect(saysNotFiled()).toBeNull())
+          }
+          await view.endNextCall()
+          if (isAnswerLate) await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+          await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
+          expect(saysNotFiled()).toBeNull()
+
+          await pressDone(view.user)
+          await waitFor(() => expect(filings(view.api)).toHaveLength(2))
+          await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull())
+          expect(saysNotFiled()).toBeNull()
+        })
+
+        // No event says so: ending the after-call work is what failed.
+        it('reads the record again on the error itself', async () => {
+          const view = await fileSlowly()
+          view.api.currentWrapUp = recorded
+          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+          expect(await screen.findByText('The database is unreachable.')).toBeInTheDocument()
+          // Presence still names the call, so it can be corrected and filed again.
+          await view.user.selectOptions(dispositionField(), 'RESOLVED')
+          expect(dispositionField()).toHaveValue('RESOLVED')
+
+          view.api.calls = [nextCall]
+          view.api.presence = onNextCall
+          await act(() => Promise.all([CALLS_KEY, PRESENCE_KEY].map((queryKey) =>
+            view.queryClient().invalidateQueries({ queryKey }))))
+          await settledOnNewCall()
+          await waitFor(() => expect(saysNotFiled()).toBeNull())
+        })
+
+        it('keeps what was filed on the sheet, not the AI draft, when the call is named again', async () => {
+          const view = await fileSlowly()
+          view.api.currentWrapUp = { ...recorded, ...aiDraft }
+          await view.connectNextCall()
+          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+          await waitFor(() => expect(saysNotFiled()).toBeNull())
+          view.api.calls = []
+          view.api.presence = inWrapUp()
+          await view.refetch()
+          await waitFor(() => expect(dispositionField()).toHaveValue('NO_ANSWER'))
+          expect(noteField()).toHaveValue('about the first customer')
+        })
+
+        it('still shows a note that is not the one on the record', async () => {
+          const view = await fileSlowly()
+          view.api.presence = filed
+          view.api.currentWrapUp = { ...recorded, note: 'filed in another tab' }
+          await view.refetch()
+          await waitFor(() => expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull())
+          expect(saysNotFiled()).toBeNull()
+
+          await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+          expect(await screen.findByRole('button', { name: /^dismiss$/i })).toBeInTheDocument()
+          expect(saysNotFiled()).toBeInTheDocument()
+          expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+        })
+      })
+
+      it('says nothing of a refused filing on the next sheet once its note is dismissed', async () => {
+        const view = await fileSlowly()
+        view.api.presence = filed
+        view.api.currentWrapUp = null
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+        await view.refetch()
+        await view.user.click(await screen.findByRole('button', { name: /^dismiss$/i }))
+        await view.connectNextCall()
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
+      })
+
+      it('says on the next sheet that a filing with nothing typed was refused', async () => {
+        const { api, user, refetch } = await renderCockpit({
+          presence: inWrapUp(), currentWrapUp: openWrapUpFixture(), dispositions,
+          handle: ({ method }) => (method === 'POST' ? refusal(503, 'STORAGE_DOWN') : undefined),
+        })
+        await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+        await fileWith(user, api)
+        expect(await screen.findByText('The database is unreachable.')).toBeInTheDocument()
+        api.calls = [nextCall]
+        api.presence = onNextCall
+        await refetch()
+        await settledOnNewCall()
+        expect(screen.getByText("The previous call's note was not filed.")).toBeInTheDocument()
+      })
+
+      it('does not call a note unfiled while its filing is being answered', async () => {
+        const view = await fileSlowly()
+        view.api.presence = filed
+        view.api.currentWrapUp = openWrapUpFixture({ note: 'about the first customer', isConfirmed: true })
+        await view.refetch()
+        await waitFor(() => expect(noteField).toThrow())
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
+        await view.answerWith(filed)
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
+      })
+
+      it.each([
+        ['is read again', false],
+        ['cannot be read', true],
+      ])('leaves the next call\u2019s after-call work on the softphone bar when presence %s', async (_, isReadRefused) => {
+        const view = await fileSlowly(function Shell() {
+          const [isCockpit, setIsCockpit] = useState(true)
+          return (
+            <>
+              <SoftphoneBar />
+              <button onClick={() => setIsCockpit(false)}>Another page</button>
+              {isCockpit && <Cockpit />}
+            </>
+          )
+        })
+        const bar = () => within(document.querySelector<HTMLElement>('[data-softphone-bar]')!)
+        await view.user.click(screen.getByRole('button', { name: 'Another page' }))
+        expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull()
+        view.api.presence = onNextCall
+        await view.refetch()
+        await waitFor(() => expect(bar().getByText('On call')).toBeInTheDocument())
+        view.api.presence = afterNextCall
+        await view.refetch()
+        await waitFor(() => expect(bar().getByText('Wrap-up')).toBeInTheDocument())
+
+        // The server's state is untouched by the old answer.
+        const { fetch } = window
+        if (isReadRefused) {
+          vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+            String(input).endsWith('/agent/presence')
+              ? Promise.resolve(refusal(503, 'STORAGE_DOWN'))
+              : fetch(input, init))
+        }
+        await view.answerWith(filed)
+        await waitFor(() => expect(bar().getByText('Wrap-up')).toBeInTheDocument())
+        expect(bar().queryByText('Ready')).toBeNull()
+      })
+    })
+
+    // Beginning after-call work can fail on the server, and nothing retries it
+    // or says so (#1122).
+    describe('when no after-call work begins for the call', () => {
+      const ready = presenceFixture({ availability: 'READY' })
+      const notice = () => screen.queryByText(/your note was not filed/i)
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+      /** The next call, a note typed on it, and its end; presence is `after`. */
+      const endCall = async (note: string, backend: Partial<Backend> = {}, after = ready) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        const view = await renderCockpit({ calls: [nextCall], presence: onNextCall, dispositions, ...backend })
+        await settledOnNewCall()
+        if (note) await view.user.type(noteField(), note)
+        view.api.calls = []
+        view.api.presence = after
+        await view.refetch()
+        await screen.findByRole('button', { name: /^dial$/i })
+        return view
+      }
+
+      it('closes a sheet with nothing typed', async () => {
+        const { refetch } = await endCall('')
+        await pass(2_000)
+        await refetch()
+        expect(screen.getByRole('button', { name: /^done$/i })).toBeDisabled()
+
+        for (let i = 0; i < 6; i++) {
+          await pass(5_000)
+          await refetch()
+        }
+        expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull()
+        expect(screen.queryByRole('button', { name: /^done$/i })).toBeNull()
+        expect(notice()).toBeNull()
+        expect(screen.getByText(/wrap-up starts when a call ends/i)).toBeInTheDocument()
+      })
+
+      it('says the note was not filed, and shows it until it is dismissed', async () => {
+        const { user, api, refetch } = await endCall('promised a refund')
+        await pass(2_000)
+        await refetch()
+        expect(noteField()).toHaveValue('promised a refund')
+        expect(notice()).toBeNull()
+
+        for (let i = 0; i < 6; i++) {
+          await pass(5_000)
+          await refetch()
+        }
+        expect(notice()).toBeInTheDocument()
+        expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^done$/i })).toBeNull()
+
+        api.calls = [{ ...nextCall, callId: THIRD_CALL_ID }]
+        await refetch()
+        await settledOnNewCall()
+        expect(notice()).toBeNull()
+        expect(noteField()).toHaveValue('')
+        api.calls = []
+        api.presence = inWrapUp({ wrapUpCallId: THIRD_CALL_ID })
+        api.currentWrapUp = openWrapUpFixture({ callId: THIRD_CALL_ID })
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        await pressDone(user)
+
+        // The caller card is about the call just filed, so this is the one before.
+        expect(await screen.findByText("The previous call's note was not filed.")).toBeInTheDocument()
+        expect(notice()).toBeNull()
+        await user.click(screen.getByRole('button', { name: /^dismiss$/i }))
+        expect(screen.queryByText('promised a refund')).toBeNull()
+        expect(filings(api)).toHaveLength(1)
+      })
+
+      it('has the sheet again when the server names the call after all', async () => {
+        const { api, refetch } = await endCall('promised a refund')
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+
+        api.presence = ready
+        api.currentWrapUp = own
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        expect(noteField()).toHaveValue('promised a refund')
+        expect(notice()).toBeNull()
+      })
+
+      it('finds after-call work whose event was lost, without a break in the sheet', async () => {
+        const { api } = await endCall('promised a refund')
+        const field = noteField()
+        // Presence answers last, and outside `act`, as in a browser: a sheet
+        // taken down between its answer and the render loses the cursor.
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ path }) => (path === '/agent/presence' ? held : undefined)
+        await pass(30_000)
+        await waitFor(() => {
+          answer(afterNextCall)
+          expect(dispositionField()).toBeEnabled()
+        })
+        expect(noteField()).toBe(field)
+        expect(field).toHaveValue('promised a refund')
+      })
+
+      it('does not take a failed read for an answer', async () => {
+        const { api } = await endCall('promised a refund')
+        api.handle = ({ path }) => (path === '/agent/presence' ? refusal(503, 'STORAGE_DOWN') : undefined)
+        await pass(30_000)
+        expect(noteField()).toHaveValue('promised a refund')
+        expect(notice()).toBeNull()
+
+        api.handle = undefined
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+      })
+
+      it('shows the note after the next call when that one connects within the wait', async () => {
+        const { api, user, refetch } = await endCall('promised a refund')
+        await pass(3_000)
+        api.calls = [{ ...nextCall, callId: THIRD_CALL_ID }]
+        await refetch()
+        await settledOnNewCall()
+        expect(noteField()).toHaveValue('')
+        api.calls = []
+        api.presence = inWrapUp({ wrapUpCallId: THIRD_CALL_ID })
+        api.currentWrapUp = openWrapUpFixture({ callId: THIRD_CALL_ID })
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        await pressDone(user)
+
+        expect(await screen.findByText("The previous call's note was not filed.")).toBeInTheDocument()
+        expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
+      })
+
+      it('keeps a note typed while the filing of the call before it is being answered', async () => {
+        const { api, user, refetch } = await endCall('', { currentWrapUp: openWrapUpFixture() }, inWrapUp())
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ method }) => (method === 'POST' ? held : undefined)
+        await fileWith(user, api)
+        api.presence = ready
+        api.currentWrapUp = openWrapUpFixture({ isConfirmed: true })
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeDisabled())
+        await user.type(noteField(), 'promised a refund')
+
+        await act(async () => answer(ready))
+        await pass(1_000)
+        expect(noteField()).toHaveValue('promised a refund')
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+      })
+
+      // The server trims a note before it records it.
+      it('closes the sheet at once when the record has the note, though the answer to Done was an error', async () => {
+        const opened = { ...own, note: '' }
+        const { api, user, refetch } = await endCall('promised a refund ', { currentWrapUp: opened }, afterNextCall)
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ method }) => (method === 'POST' ? held : undefined)
+        await fileWith(user, api)
+
+        api.presence = ready
+        api.currentWrapUp = { ...opened, note: 'promised a refund', isConfirmed: true }
+        await refetch()
+        await pass(1_000)
+        expect(noteField()).toHaveValue('promised a refund ')
+        expect(noteField()).toHaveAttribute('readonly')
+
+        await act(async () => answer(refusal(503, 'STORAGE_DOWN')))
+        await pass(1_000)
+        expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull()
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
+        expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
+      })
+
+      it('does not take a read that never ran for an answer', async () => {
+        const { api } = await endCall('promised a refund')
+        act(() => onlineManager.setOnline(false))
+        const asked = api.requests.length
+        await pass(30_000)
+        expect(api.requests).toHaveLength(asked)
+        expect(noteField()).toHaveValue('promised a refund')
+        expect(notice()).toBeNull()
+
+        act(() => onlineManager.setOnline(true))
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+      })
+
+      it('keeps the note when the call before it is filed first', async () => {
+        const { api, user } = await endCall(
+          'promised a refund', { currentWrapUp: openWrapUpFixture() }, inWrapUp(),
+        )
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        await user.type(noteField(), 'about the first customer')
+        expect(await fileWith(user, api)).toMatchObject({ callId: CALL_ID, note: 'about the first customer' })
+        await waitFor(() => expect(noteField()).toHaveValue('promised a refund'))
+
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+        expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
       })
     })
   })

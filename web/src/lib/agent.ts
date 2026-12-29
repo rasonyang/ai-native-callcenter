@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { CDRS_KEY, type Disposition } from './ledger'
 import {
@@ -73,8 +73,15 @@ export function usePresenceActions() {
      */
     wrapUp: useMutation({
       mutationFn: (body: WrapUpRequest) => agentApi.wrapUp(body),
-      onSuccess: (presence, body) => {
-        onSuccess(presence)
+      onMutate: () => queryClient.getQueryState(PRESENCE_KEY)?.dataUpdateCount,
+      onSuccess: (presence, body, readsBefore) => {
+        // The answer carries presence as it was when the filing was taken. What
+        // was read since Done is newer, so a late answer must not replace it.
+        if (queryClient.getQueryState(PRESENCE_KEY)?.dataUpdateCount === readsBefore) {
+          queryClient.setQueryData(PRESENCE_KEY, presence)
+        }
+        void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
+        void queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
         // Filed from here on, whatever becomes of the read below: a record that
         // still looks open is a sheet whose Done would overwrite this filing.
         const vocabulary = queryClient.getQueryData<{ items: Disposition[] }>(['dispositions'])
@@ -94,11 +101,12 @@ export function usePresenceActions() {
         void queryClient.invalidateQueries({ queryKey: CDRS_KEY })
       },
       onError: (error) => {
-        // Another call has ended since, and the page has not heard of it. The
-        // reads run even when the card that filed is gone.
+        // The reads run even when the card that filed is gone. The filing can be
+        // on the record all the same: the answer was lost, or a later step failed.
+        void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
+        // Another call has ended since, and the page has not heard of it.
         if (error instanceof ApiError && error.code === 'WRAP_UP_CALL_MISMATCH') {
           void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
-          void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
         }
       },
     }),
@@ -198,6 +206,48 @@ export function useCurrentWrapUp(enabled: boolean) {
       }
     },
   })
+}
+
+/**
+ * How long the page waits for after-call work to begin once a call has ended.
+ * It begins about a second later. The server gives up after 5 s
+ * (`afterCallWorkTimeout`), and what it opens before that must still be found.
+ */
+const WRAP_UP_GRACE_MS = 8_000
+
+/**
+ * Bounds the wait for after-call work on a call that has ended. A failure to
+ * begin it is never reported, so after the grace presence and the open record
+ * are read again and `onAsked` runs: what they name now is the answer. A read
+ * that fails or never ran is none: it is repeated after another grace.
+ */
+export function useWrapUpGrace(callId: string | undefined, onAsked: () => void) {
+  const queryClient = useQueryClient()
+  const ref = useRef(onAsked)
+  ref.current = onAsked
+
+  useEffect(() => {
+    if (!callId) return
+    const keys = [PRESENCE_KEY, WRAP_UP_KEY]
+    let isOver = false
+    let id: ReturnType<typeof setTimeout>
+    const ask = async () => {
+      await Promise.all(keys.map((queryKey) => queryClient.refetchQueries({ queryKey })))
+      if (isOver) return
+      // Offline a read is put off, and the refetch resolves without it.
+      const isUnread = keys.some((key) => {
+        const read = queryClient.getQueryState(key)
+        return read?.status === 'error' || read?.fetchStatus === 'paused'
+      })
+      if (isUnread) id = setTimeout(ask, WRAP_UP_GRACE_MS)
+      else ref.current()
+    }
+    id = setTimeout(ask, WRAP_UP_GRACE_MS)
+    return () => {
+      isOver = true
+      clearTimeout(id)
+    }
+  }, [callId, queryClient])
 }
 
 /**
