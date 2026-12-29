@@ -944,6 +944,7 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // What is being filed is what the sheet shows until the answer, which removes
   // the draft: nothing typed or drafted by the AI meanwhile would be in it.
   const isFiling = wrapUp.isPending && wrapUp.variables.callId === sheetCallID
+  const isRefusedHere = wrapUp.isError && wrapUp.variables.callId === sheetCallID
 
   const draft = (sheetCallID && drafts[sheetCallID]) || {}
   const setDraft = (changed: typeof draft) => {
@@ -951,6 +952,17 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   }
   const dropDraft = (dropped: string | undefined) =>
     setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([callId]) => callId !== dropped)))
+  // The record can have been filed though the answer to Done was an error. Once
+  // it reads as filed with what was typed, nothing is left of that call to file.
+  // Dropped rather than hidden: `latest` moves on to the next call's record.
+  // While presence still names the call, its sheet is the agent's to file again.
+  useEffect(() => {
+    if (!latest?.isConfirmed || latest.callId === activeCallID) return
+    const typed = drafts[latest.callId]
+    if (!typed || (typed.note !== undefined && typed.note.trim() !== latest.note)) return
+    dropDraft(latest.callId)
+    if (latest.callId === lastLiveID) setSettledCallID(latest.callId)
+  }, [latest, activeCallID, drafts, lastLiveID])
   const showForm = Boolean(sheetCallID)
 
   // What was filed: the confirmed record for this call if there is one, then
@@ -994,6 +1006,9 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     // filed or not: once this is accepted, nothing is left to wait for but a
     // note typed on another call, before the answer or while it is awaited.
     const endedCallID = lastLiveID
+    // Even with nothing changed there is a draft from here on, until the call is
+    // filed or its note dismissed: a refusal is news on another sheet that long.
+    setDraft({})
     wrapUp.mutate({ callId: sheetCallID, ...(open ? { dispositionCode, note } : draft) }, {
       onSuccess: () => {
         dropDraft(filedCallID)
@@ -1072,9 +1087,9 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
             {t('agent.done')}
           </Button>
           {!isFileable && <p className="text-xs text-muted-foreground">{t('agent.wrapUpDuringCall')}</p>}
-          {wrapUp.isError && (
+          {wrapUp.isError && (isRefusedHere || drafts[wrapUp.variables.callId ?? '']) && (
             <p className="text-xs" style={{ color: 'var(--state-breach)' }}>
-              {wrapUp.variables.callId === sheetCallID ||
+              {isRefusedHere ||
               (wrapUp.error instanceof ApiError && wrapUp.error.code === 'WRAP_UP_CALL_MISMATCH')
                 ? describeError(wrapUp.error, t)
                 : t('agent.previousNotFiled')}
@@ -1112,12 +1127,13 @@ interface AiDraft {
  * The draft for the call being wrapped up, if there is one. The record carries
  * it too (a reload, a missed event), so the stream only makes it arrive sooner.
  * Until the record is there the sheet is blank, and a draft is not shown either.
+ * Nor is it over a record already filed: that holds what the agent filed.
  */
 function aiDraftFor(
   open: CurrentWrapUp | null | undefined,
   streamed: AiDraft | undefined,
 ): AiDraft | undefined {
-  if (!open) return undefined
+  if (!open || open.isConfirmed) return undefined
   if (streamed?.callId === open.callId) return streamed
   if (open.draftGeneratedAt) {
     return {

@@ -101,11 +101,12 @@ export function usePresenceActions() {
         void queryClient.invalidateQueries({ queryKey: CDRS_KEY })
       },
       onError: (error) => {
-        // Another call has ended since, and the page has not heard of it. The
-        // reads run even when the card that filed is gone.
+        // The reads run even when the card that filed is gone. The filing can be
+        // on the record all the same: the answer was lost, or a later step failed.
+        void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
+        // Another call has ended since, and the page has not heard of it.
         if (error instanceof ApiError && error.code === 'WRAP_UP_CALL_MISMATCH') {
           void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })
-          void queryClient.invalidateQueries({ queryKey: WRAP_UP_KEY })
         }
       },
     }),
