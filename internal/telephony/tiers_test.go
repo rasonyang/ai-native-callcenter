@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -151,6 +152,9 @@ type tierStaffingStore struct {
 	catalog.Store
 	queue   catalog.Queue
 	members []catalog.QueueAgent
+	// afterRead, when set, runs once, between a read of the staffing and its
+	// answer.
+	afterRead func()
 }
 
 func (s *tierStaffingStore) ListQueues(context.Context) ([]catalog.Queue, error) {
@@ -158,7 +162,12 @@ func (s *tierStaffingStore) ListQueues(context.Context) ([]catalog.Queue, error)
 }
 
 func (s *tierStaffingStore) ListQueueAgents(context.Context, uuid.UUID) ([]catalog.QueueAgent, error) {
-	return s.members, nil
+	members := s.members
+	if f := s.afterRead; f != nil {
+		s.afterRead = nil
+		f()
+	}
+	return members, nil
 }
 
 type tierStaffingNames struct{}
@@ -176,6 +185,11 @@ func (s *tierStaffingStore) SetQueueAgent(_ context.Context, _, agentID uuid.UUI
 	return nil
 }
 
+func (s *tierStaffingStore) RemoveQueueAgent(context.Context, uuid.UUID, uuid.UUID) error {
+	s.members = nil
+	return nil
+}
+
 // fakeCallcenter remembers its tiers and answers as mod_callcenter does, with
 // the replies read from the development switch. It is synchronous.
 type fakeCallcenter struct {
@@ -186,6 +200,8 @@ type fakeCallcenter struct {
 	// setReply, when set, answers `tier set` and changes nothing. With
 	// setReplyKey it does so for that number only.
 	setReply, setReplyKey string
+	// afterList, when set, runs once, between a listing and its answer.
+	afterList func()
 	// commands is every command but the listing.
 	commands []string
 }
@@ -204,6 +220,10 @@ func (f *fakeCallcenter) answer(cmd string) (string, error) {
 		for _, row := range f.rows {
 			fmt.Fprintf(&out, "%s|%s|Ready|%d|%d\n", row.Queue, row.Agent, row.Level, row.Position)
 		}
+		if g := f.afterList; g != nil {
+			f.afterList = nil
+			g()
+		}
 		return out.String() + "+OK\n", nil
 	}
 	f.commands = append(f.commands, cmd)
@@ -220,6 +240,10 @@ func (f *fakeCallcenter) answer(cmd string) (string, error) {
 			return "-ERR Tier already exist!\n", nil
 		}
 		f.rows = append(f.rows, row)
+		return "+OK\n", nil
+	}
+	if n, _ := fmt.Sscanf(cmd, "callcenter_config tier del %s %s", &row.Queue, &row.Agent); n == 2 {
+		f.rows = slices.DeleteFunc(f.rows, func(r Tier) bool { return r.Queue == row.Queue && r.Agent == row.Agent })
 		return "+OK\n", nil
 	}
 	var key, queue, agent string
@@ -381,10 +405,101 @@ func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 				t.Errorf("failure logged = %v: %s", got, logs)
 			}
 
+			if got := strings.Contains(logs.String(), `msg="tier still differs on the switch" queue=support-zh`); got != (tc.setReply == "+OK\n") {
+				t.Errorf("the tier that did not change named = %v: %s", got, logs)
+			}
+
 			sw.setReply = ""
 			svc.SyncTiers(ctx)
 			if want := []Tier{benAt(3, 5)}; !slices.Equal(sw.rows, want) {
 				t.Errorf("after the next pass the switch holds %+v, want %+v", sw.rows, want)
+			}
+		})
+	}
+}
+
+// Two writers of one agent's staffing overlap. Whatever their order, the switch
+// ends with what the database holds.
+func TestOverlappingStaffingWritesLeaveTheSwitchAsTheDatabase(t *testing.T) {
+	t.Parallel()
+	type fixture struct {
+		svc              *catalog.Service
+		store            *tierStaffingStore
+		sw               *fakeCallcenter
+		queueID, agentID uuid.UUID
+	}
+	put := func(level, position int) func(*fixture) error {
+		return func(f *fixture) error {
+			return f.svc.StaffQueue(context.Background(), f.queueID, f.agentID, level, position)
+		}
+	}
+	unstaff := func(f *fixture) error {
+		return f.svc.UnstaffQueue(context.Background(), f.queueID, f.agentID)
+	}
+	signIn := func(f *fixture) error {
+		f.svc.ReconcileAgentTiers(context.Background(), f.agentID)
+		return nil
+	}
+	reconnect := func(f *fixture) error {
+		f.svc.SyncTiers(context.Background())
+		return nil
+	}
+	for _, tc := range []struct {
+		name string
+		// second starts inside first: after first read the switch's tiers when
+		// isAfterList is set, else after it read the database.
+		first, second func(*fixture) error
+		isAfterList   bool
+	}{
+		{"a PUT during a sign-in", signIn, put(3, 1), false},
+		{"a PUT during a reconnect", reconnect, put(3, 1), false},
+		{"a PUT during a PUT", put(2, 1), put(1, 5), true},
+		{"an unstaffing during a sign-in", signIn, unstaff, false},
+		{"an unstaffing during a reconnect", reconnect, unstaff, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fixture{sw: newFakeCallcenter(benAt(1, 1)), queueID: uuid.New(), agentID: uuid.New()}
+			f.store = &tierStaffingStore{
+				queue:   catalog.Queue{ID: f.queueID, Name: "support-zh"},
+				members: []catalog.QueueAgent{{AgentID: f.agentID, Level: 1, Position: 1}},
+			}
+			f.svc = catalog.NewService(f.store, NewAdapter(f.sw, "aicc.demo"), tierStaffingNames{})
+
+			done := make(chan error, 1)
+			overlap := func() {
+				finished := make(chan struct{})
+				go func() {
+					defer close(finished)
+					done <- tc.second(f)
+				}()
+				// A second writer that does not wait for the first is through
+				// well before this. One that waits can only finish after it, so
+				// the time decides what the test can catch, never whether
+				// correct code passes.
+				select {
+				case <-finished:
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			if tc.isAfterList {
+				f.sw.afterList = overlap
+			} else {
+				f.store.afterRead = overlap
+			}
+			if err := tc.first(f); err != nil {
+				t.Errorf("the first writer: %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Errorf("the second writer: %v", err)
+			}
+
+			var want []Tier
+			for _, m := range f.store.members {
+				want = append(want, benAt(m.Level, m.Position))
+			}
+			if !slices.Equal(f.sw.rows, want) {
+				t.Errorf("the switch holds %+v, the database %+v; commands %q", f.sw.rows, want, f.sw.commands)
 			}
 		})
 	}

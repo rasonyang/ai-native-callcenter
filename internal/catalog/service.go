@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -122,6 +123,12 @@ type Service struct {
 	store     Store
 	switchCtl SwitchControl
 	agents    AgentNames
+
+	// tierWrites is held from the read or write of the staffing in the database
+	// to the last switch command that follows from it. Without it a second
+	// writer in between leaves the switch with numbers the database does not
+	// hold (#1102).
+	tierWrites sync.Mutex
 }
 
 func NewService(store Store, switchCtl SwitchControl, agents AgentNames) *Service {
@@ -418,6 +425,8 @@ func (s *Service) ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID) {
 		return
 	}
 
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	desired, err := s.desiredTiers(ctx, agentID)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read desired staffing", "agent", name, "error", err)
@@ -538,13 +547,21 @@ func (s *Service) recount(ctx context.Context, name string, desired map[string]Q
 	}
 	after := onSwitch[name]
 	result.added, result.removed, result.corrected = 0, 0, 0
-	for queue, now := range after {
-		was, ok := before[queue]
-		if !ok {
+	for queue := range after {
+		if _, was := before[queue]; !was {
 			result.added++
-		} else if want := desired[queue]; now != was && now == (TierNumbers{want.Level, want.Position}) {
-			result.corrected++
 		}
+	}
+	for queue, tier := range desired {
+		want := TierNumbers{Level: tier.Level, Position: tier.Position}
+		if was, ok := before[queue]; !ok || was == want {
+			continue
+		}
+		if after[queue] == want {
+			result.corrected++
+			continue
+		}
+		slog.WarnContext(ctx, "tier still differs on the switch", "queue", queue, "agent", name)
 	}
 	for queue := range before {
 		if _, still := after[queue]; !still {
@@ -559,8 +576,8 @@ func (s *Service) recount(ctx context.Context, name string, desired map[string]Q
 // "failed" is the whole point of telling them apart, and an outcome that exists
 // only in a log line is one no test can hold to account.
 //
-// added/removed/corrected are counted from the switch's own staffing before and after,
-// not from the commands it accepted — see recount. isVerified is false when
+// added/removed/corrected are counted from the switch's own staffing before and
+// after, not from the commands it accepted — see recount. isVerified is false when
 // that second read failed, which is the one case the numbers are a claim
 // rather than an observation.
 type reconcileResult struct {
@@ -614,6 +631,8 @@ func (s *Service) SyncTiers(ctx context.Context) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	desired, err := s.desiredByAgent(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read staffing to reconcile", "error", err)
@@ -680,6 +699,8 @@ func (s *Service) StaffQueue(ctx context.Context, queueID, agentID uuid.UUID, le
 	if err != nil {
 		return err
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	if err := s.store.SetQueueAgent(ctx, queueID, agentID, level, position); err != nil {
 		return err
 	}
@@ -708,6 +729,8 @@ func (s *Service) UnstaffQueue(ctx context.Context, queueID, agentID uuid.UUID) 
 	if err != nil && !isGone {
 		return err
 	}
+	s.tierWrites.Lock()
+	defer s.tierWrites.Unlock()
 	if err := s.store.RemoveQueueAgent(ctx, queueID, agentID); err != nil {
 		return err
 	}
