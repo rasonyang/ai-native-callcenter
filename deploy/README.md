@@ -1258,7 +1258,15 @@ with `POST /agents/{agentId}/force-logout` on any other host (scope
 
 An install made by the one-line installer upgrades with `--upgrade`
 ([Running it again](#install-with-one-command)). For a manual install, first
-move the checkout to the new release tag, because compose mounts files
+back up the database, while the old release still runs: migrations are
+forward-only, so this file is the only way back. If the command fails or the
+file is empty, stop here.
+
+```sh
+(umask 077; docker compose exec -T postgres pg_dump -U aicc -Fc aicc > ~/aicc-before-<tag>.dump) && ls -l ~/aicc-before-<tag>.dump
+```
+
+Then move the checkout to the new release tag, because compose mounts files
 from it:
 
 ```sh
