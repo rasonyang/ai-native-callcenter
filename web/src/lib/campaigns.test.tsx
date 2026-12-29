@@ -434,7 +434,7 @@ describe('a line refusal', () => {
   })
 })
 
-describe('a refused number or trunk', () => {
+describe('a refused number', () => {
   const en2 = i18n.getFixedT('en')
   const zh2 = i18n.getFixedT('zh')
   const cases: [string, number | undefined, string, string][] = [
