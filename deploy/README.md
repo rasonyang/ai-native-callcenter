@@ -480,8 +480,10 @@ docker compose exec postgres psql -U aicc aicc -Atc \
   to its databases, and Docker keeps trying. The switch serves nothing until
   then. `docker compose logs freeswitch` names the variables whose DSN fails
   (`refusing to start: cannot log in with …`), never their values. If the
-  database is running, the user, the password or the database name is wrong. A
-  switch that was waiting for its database starts by itself once it is there.
+  database is running, the user, the password or the database name is wrong, or
+  the DSN asks for TLS (`sslmode`) that the server or its certificate does not
+  satisfy. A switch that was waiting for its database starts by itself once it
+  is there.
 - `lua-role` exited non-zero: the application never migrated. Read
   `docker compose logs aicc`.
 - A few `esl connect failed … connection refused` warnings before
