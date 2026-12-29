@@ -35,8 +35,9 @@ func (s *ccSwitch) API(cmd string) (string, error) {
 func (s *ccSwitch) BgAPI(string) (string, error) { return "", errors.New("not used") }
 func (s *ccSwitch) IsUp() bool                   { return true }
 
-// capturedCallcenterConf is the whole callcenter.conf a real switch printed, and
-// the line of it that names the switch, `sw1`.
+// capturedCallcenterConf is the whole callcenter.conf a real switch printed,
+// less the agent-originate-timeout line of each queue (#1154), and the line of
+// it that names the switch, `sw1`.
 func capturedCallcenterConf(t *testing.T) (conf, idLine string) {
 	t.Helper()
 	b, err := os.ReadFile("../../internal/telephony/testdata/switchstatus/" +
@@ -194,5 +195,22 @@ func TestEveryConnectReportsAMismatch(t *testing.T) {
 	}
 	for _, r := range records {
 		assertMismatch(t, r, "sw9", "sw1")
+	}
+}
+
+// mod_callcenter reads agent-originate-timeout in <settings> only; inside a
+// <queue> the switch logs "is unfortunately not valid" for every queue at load.
+func TestAgentOriginateTimeoutIsNotWrittenInsideAQueue(t *testing.T) {
+	t.Parallel()
+	conf, _ := capturedCallcenterConf(t)
+	script, err := os.ReadFile("../../freeswitch/scripts/aicc_xml.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"captured callcenter.conf": conf, "aicc_xml.lua": string(script)} {
+		queues := text[strings.Index(text, "<queues>"):]
+		if strings.Contains(queues, "agent-originate-timeout") {
+			t.Errorf("%s writes agent-originate-timeout inside the queues", name)
+		}
 	}
 }

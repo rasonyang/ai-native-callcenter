@@ -14,8 +14,6 @@
 
                 <param name="moh-sound" value="$${hold_music}"></param>
 
-                <param name="agent-originate-timeout" value="15"></param>
-
                 <param name="max-wait-time" value="3600"></param>
 
                 <param name="max-wait-time-with-no-agent" value="3600"></param>
@@ -35,8 +33,6 @@
 
                 <param name="moh-sound" value="$${hold_music}"></param>
 
-                <param name="agent-originate-timeout" value="15"></param>
-
                 <param name="max-wait-time" value="0"></param>
 
                 <param name="max-wait-time-with-no-agent" value="0"></param>
@@ -55,8 +51,6 @@
                 <param name="strategy" value="longest-idle-agent"></param>
 
                 <param name="moh-sound" value="$${hold_music}"></param>
-
-                <param name="agent-originate-timeout" value="15"></param>
 
                 <param name="max-wait-time" value="0"></param>
 
