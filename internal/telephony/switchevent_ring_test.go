@@ -22,6 +22,7 @@ import (
 //	E  180 at 2 s, then this platform's own CANCEL at the ring timeout
 //	F  180 at 2 s, 200 at 5 s, then BYE
 //	G  180 at 1 s, then the far end's own 487 at 8 s, no CANCEL (#613)
+//	H  401 with a challenge, 401 again to the gateway's credentials (#1157)
 //
 // loadEvent reads one the way the client does: percent-encoded values.
 func loadEvent(t *testing.T, name string) map[string]string {
@@ -82,6 +83,41 @@ func TestNormalizeReadsRingProgressAndTheFarEndsStatusFromTheHangup(t *testing.T
 			}
 			if got.SIPStatus != tt.wantStatus {
 				t.Errorf("SIPStatus = %d, want %d", got.SIPStatus, tt.wantStatus)
+			}
+		})
+	}
+}
+
+// sip_term_status can hold a number of the SIP stack's own. Only 100 to 699
+// is a SIP status, and the 904 of a line that refused the trunk's credentials
+// becomes a cause of the platform's own, with no status beside it.
+func TestNormalizeKeepsOnlyASIPStatusAndNamesAFailedAuthentication(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, cause, term string
+		wantCause         string
+		wantStatus        int
+	}{
+		{"as captured", "NORMAL_UNSPECIFIED", "904", "LINE_AUTH_FAILED", 0},
+		{"no status", "NORMAL_UNSPECIFIED", "", "NORMAL_UNSPECIFIED", 0},
+		{"a SIP status", "NORMAL_UNSPECIFIED", "500", "NORMAL_UNSPECIFIED", 500},
+		{"904 under another cause", "CALL_REJECTED", "904", "CALL_REJECTED", 0},
+		{"401 without a challenge", "CALL_REJECTED", "401", "CALL_REJECTED", 401},
+		{"99", "NORMAL_UNSPECIFIED", "99", "NORMAL_UNSPECIFIED", 0},
+		{"100", "NORMAL_UNSPECIFIED", "100", "NORMAL_UNSPECIFIED", 100},
+		{"699", "NORMAL_UNSPECIFIED", "699", "NORMAL_UNSPECIFIED", 699},
+		{"700", "NORMAL_UNSPECIFIED", "700", "NORMAL_UNSPECIFIED", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := loadEvent(t, "H_channel_hangup_complete.txt")
+			if tt.name != "as captured" {
+				h["Hangup-Cause"], h["variable_hangup_cause"], h["variable_sip_term_status"] = tt.cause, tt.cause, tt.term
+			}
+			got := normalized(t, h)
+			if got.HangupCause != tt.wantCause || got.SIPStatus != tt.wantStatus || got.EndedBy != "" {
+				t.Errorf("cause %s, status %d, ended by %q; want %s, %d and nobody", got.HangupCause, got.SIPStatus, got.EndedBy, tt.wantCause, tt.wantStatus)
 			}
 		})
 	}

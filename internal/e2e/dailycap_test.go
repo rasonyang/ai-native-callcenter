@@ -15,8 +15,8 @@ func TestDailyCapScenarioCoversTheCase(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if got := len(DailyCapCase.Steps); got <= DailyCapMax {
-		t.Fatalf("the case plays %d behaviours, want more than the cap %d so a fourth INVITE would show", got, DailyCapMax)
+	if got := len(DailyCapCase.Steps) - dailyCapRefusals; got <= DailyCapMax {
+		t.Fatalf("the case plays %d rings, want more than the cap %d so a fourth ring would show", got, DailyCapMax)
 	}
 }
 

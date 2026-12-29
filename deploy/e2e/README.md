@@ -67,6 +67,12 @@ The isolation is a property of the network, not of configuration.
   CDR's dialled number equals the number sent is also a leak check, and
   `AICC_OUTBOUND_ENDPOINT`, which is deployment-wide, stays a single pinned
   value.
+- The same gateway carries placeholder credentials. The simulator asks for
+  them only where a number's behaviour has a `challenge` (`status` 401 or 407,
+  `username`, `password`, `refusalStatus`): the first INVITE gets the status
+  with its challenge header and a fresh nonce, and the INVITE that comes back
+  is judged by its digest. C15 to C17 refuse the gateway's credentials (401
+  twice, 407 twice, 401 then 403) and C18 accepts them.
 - `AICC_OUTBOUND_ENDPOINT` is `sofia/gateway/e2e_calleesim/%s`. The provider is
   the mock, reached by endpoint, with the placeholder key `not-a-key`; no real
   key is passed. It plays `provider-scenario.json` (see "The mock provider's
@@ -460,7 +466,9 @@ number is dialled at most `AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` times in
 the contact's local day. The environment runs with the cap at 0 (off:
 `E2E_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY` is empty, which the compose overlay
 turns into 0), so smoke, campaign and capacity runs, which dial one number many
-times, are never held. `e2e.sh dailycap` recreates the application with the cap
+times, are never held. The line refuses the gateway's credentials on the first
+attempt, which is no dial for the cap: the number still rings three times
+(#1157). `e2e.sh dailycap` recreates the application with the cap
 at 3, runs the case, and recreates the application on the default again,
 whatever the result. One run of the case needs no environment of its own, but the day's
 count lives in the application's database, so running the case a second time

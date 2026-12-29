@@ -27,6 +27,10 @@
     "+12025550115": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 410, "finalAfterMs": 300}],
     "+12025550116": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 487, "finalAfterMs": 2000}],
     "+12025550117": [{"finalStatus": 402, "finalAfterMs": 50}],
+    "+12025550124": [{"challenge": {"status": 401, "username": "e2e-trunk", "password": "changed-by-the-carrier"}}],
+    "+12025550125": [{"challenge": {"status": 407, "username": "e2e-trunk", "password": "changed-by-the-carrier"}}],
+    "+12025550126": [{"challenge": {"status": 401, "username": "e2e-trunk", "password": "changed-by-the-carrier", "refusalStatus": 403}}],
+    "+12025550127": [{"challenge": {"status": 407, "username": "e2e-trunk", "password": "not-a-password"}, "finalAfterMs": 300, "byeAfterMs": 1000}],
     "+12025550118": [
       {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 2000, "uplink": {"kind": "TONE"}},
       {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 2000, "uplink": {"kind": "TONE"}}
@@ -51,6 +55,10 @@
     "+8613988886615": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 410, "finalAfterMs": 300}],
     "+8613988886616": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 487, "finalAfterMs": 2000}],
     "+8613988886617": [{"finalStatus": 402, "finalAfterMs": 50}],
+    "+8613988886624": [{"challenge": {"status": 401, "username": "e2e-trunk", "password": "changed-by-the-carrier"}}],
+    "+8613988886625": [{"challenge": {"status": 407, "username": "e2e-trunk", "password": "changed-by-the-carrier"}}],
+    "+8613988886626": [{"challenge": {"status": 401, "username": "e2e-trunk", "password": "changed-by-the-carrier", "refusalStatus": 403}}],
+    "+8613988886627": [{"challenge": {"status": 407, "username": "e2e-trunk", "password": "not-a-password"}, "finalAfterMs": 300, "byeAfterMs": 1000}],
     "+8613988886618": [
       {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 2000, "uplink": {"kind": "TONE"}},
       {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 2000, "uplink": {"kind": "TONE"}}
@@ -70,7 +78,7 @@
     "+12025550182": [{"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 300, "byeAfterMs": 3000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 300, "byeAfterMs": 3000}],
     "+12025550183": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 486, "finalAfterMs": 300}, {"provisionals": [{"status": 180, "atMs": 100}], "finalAfterMs": 300, "byeAfterMs": 3000}],
     "+12025550191": [{"provisionals": [{"status": 180, "atMs": 2000}], "finalStatus": 408, "finalAfterMs": 25000}],
-    "+12025550192": [{"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}],
+    "+12025550192": [{"challenge": {"status": 401, "username": "e2e-trunk", "password": "changed-by-the-carrier"}}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}, {"provisionals": [{"status": 180, "atMs": 100}], "finalStatus": 480, "finalAfterMs": 120000}],
     "+8613900000020": [{"finalStatus": 404, "finalAfterMs": 300}, {"finalAfterMs": 300, "byeAfterMs": 1000}],
     "+8613900000021": [{"finalStatus": 404, "finalAfterMs": 300}, {"finalAfterMs": 300, "byeAfterMs": 1000}],
     "+8613900000022": [{"finalStatus": 404, "finalAfterMs": 300}, {"finalAfterMs": 300, "byeAfterMs": 1000}],

@@ -96,6 +96,10 @@ type Case struct {
 	// SIPStatus is the final response the simulator sends; zero for a callee
 	// that rings until it is cancelled.
 	SIPStatus int
+	// ChallengeStatus is the 401 or 407 the simulator challenges the first
+	// INVITE with; SIPStatus then answers the INVITE that comes back with the
+	// gateway's credentials. Zero for a callee that asks for none.
+	ChallengeStatus int
 	// Provisional is the 1xx the callee sends: 180, or 183 with EarlyMedia;
 	// zero for a final response before any (C12).
 	Provisional int
@@ -122,7 +126,8 @@ type Case struct {
 	// RingTimeoutTolerance (C07). Other ringing cases report the time only.
 	HasRingTimeoutBound bool
 	// Tech, when set, is what the CDR's tech must say about the dialled leg
-	// on every attempt of the case (C05, C07, C11, C12), and its SIPStatus is
+	// on every attempt of the case (C05, C07, C11, C12, C15 to C17), and its
+	// SIPStatus is
 	// what the attempt must carry as its sipStatus.
 	Tech *TechExpectation
 
@@ -144,8 +149,8 @@ type Case struct {
 }
 
 // TechExpectation is what a CDR's tech says about the dialled leg: which side
-// ended it (tech.endedBy) and the far end's final status (tech.sipStatus,
-// absent when SIPStatus is zero).
+// ended it (tech.endedBy, absent when EndedBy is empty) and the far end's final
+// status (tech.sipStatus, absent when SIPStatus is zero).
 type TechExpectation struct {
 	EndedBy   string
 	SIPStatus int
@@ -166,6 +171,8 @@ type Step struct {
 	// SIPStatus is the final response: 200, or the error the callee refuses
 	// with.
 	SIPStatus int
+	// ChallengeStatus is as on Case.
+	ChallengeStatus int
 	// FinalAfterMs, when set, is when the final response goes out, counted
 	// from the INVITE.
 	FinalAfterMs int
@@ -257,12 +264,14 @@ const (
 	listedSkipCause   = "NUMBER_ON_DNC"
 )
 
-// DefaultCases are C03, C05, C12, C06, C07, C11, C08, C09, C10 and P1 to P5
-// (issues #245, #496, #613 and #702). C11 sits beside C07, its control: the
+// DefaultCases are C03, C05, C12, C15 to C17, C06, C07, C11, C08, C09, C10 and
+// P1 to P5 (issues #245, #496, #613, #702 and #1157). C11 sits beside C07, its control: the
 // same ringing callee, ended by the far end's own 487 instead of our ring
 // timeout. C12 sits beside C05: the same hangup cause, CALL_REJECTED, from the
 // line refusing the call before any ring instead of a callee's 603, which the
-// final status tells apart.
+// final status tells apart. C15 to C17 sit beside C12: the line refusing the
+// gateway's credentials after a challenge, as a carrier with another password
+// does. Repeating the challenge leaves the switch no SIP status to report.
 var DefaultCases = []Case{
 	{ID: "C03", Kind: KindScenario, Suffix: "03", Callee: "180, then 486 Busy Here", Provisional: 180, SIPStatus: 486,
 		Outcome: "BUSY", Cause: "USER_BUSY"},
@@ -274,6 +283,19 @@ var DefaultCases = []Case{
 		SIPStatus: 402,
 		Outcome:   "LINE_REJECTED", Cause: causeCallRejected,
 		Tech: &TechExpectation{EndedBy: techEndedByPeer, SIPStatus: 402}},
+	{ID: "C15", Kind: KindScenario, Suffix: "24",
+		Callee:          "401 with a challenge, 401 again to the gateway's credentials",
+		ChallengeStatus: 401, SIPStatus: 401,
+		Outcome: "LINE_REJECTED", Cause: causeLineAuthFailed, Tech: &TechExpectation{}},
+	{ID: "C16", Kind: KindScenario, Suffix: "25",
+		Callee:          "407 with a challenge, 407 again to the gateway's credentials",
+		ChallengeStatus: 407, SIPStatus: 407,
+		Outcome: "LINE_REJECTED", Cause: causeLineAuthFailed, Tech: &TechExpectation{}},
+	{ID: "C17", Kind: KindScenario, Suffix: "26",
+		Callee:          "401 with a challenge, 403 to the gateway's credentials",
+		ChallengeStatus: 401, SIPStatus: 403,
+		Outcome: "LINE_REJECTED", Cause: causeCallRejected,
+		Tech: &TechExpectation{EndedBy: techEndedByPeer, SIPStatus: 403}},
 	{ID: "C06", Kind: KindScenario, Suffix: "06", Callee: "180, then 404 Not Found", Provisional: 180, SIPStatus: 404,
 		Outcome: "INVALID_NUMBER", Cause: "UNALLOCATED_NUMBER"},
 	{ID: "C07", Kind: KindScenario, Suffix: "07", Callee: "180, never answered", Provisional: 180,
@@ -299,8 +321,9 @@ var DefaultCases = []Case{
 	{ID: "P5", Kind: KindProbe, Suffix: "15", Callee: "180, then 410 Gone", Provisional: 180, SIPStatus: 410},
 }
 
-// AnsweredCases are C01, C02 and C04 (issue #246): the paths on which a
-// campaign reaches a person. They run in the same campaigns as DefaultCases,
+// AnsweredCases are C01, C02 and C04 (issue #246), the paths on which a
+// campaign reaches a person, and C18 (issue #1157), C02 through a line that
+// challenges the INVITE and accepts the gateway's credentials. They run in the same campaigns as DefaultCases,
 // so the run-wide invariants (AfterRunChecks) see answered and unanswered
 // calls side by side.
 var AnsweredCases = []Case{
@@ -317,6 +340,9 @@ var AnsweredCases = []Case{
 			{Provisional: 180, SIPStatus: 486, Outcome: "BUSY", Cause: "USER_BUSY"},
 			{Provisional: 180, SIPStatus: 200, ByeAfterMs: 3000, Outcome: "ANSWERED"},
 		}},
+	{ID: "C18", Kind: KindScenario, Suffix: "27",
+		Callee: "407 with a challenge, 200 to the gateway's credentials, then the customer hangs up at 1 s",
+		Steps:  []Step{{ChallengeStatus: 407, SIPStatus: 200, ByeAfterMs: 1000, Outcome: "ANSWERED"}}},
 }
 
 // The machine lines the mock provider's scripts make the callee say, taken
@@ -415,6 +441,7 @@ var designCauseOutcomes = map[string]string{
 	"INVALID_NUMBER_FORMAT":     "INVALID_NUMBER",
 	"NUMBER_CHANGED":            "INVALID_NUMBER",
 	"NUMBER_ON_DNC":             "DNC_SKIPPED",
+	causeLineAuthFailed:         "LINE_REJECTED",
 }
 
 // causeRingTimer is the hangup cause the switch reports when the far end's
@@ -428,8 +455,13 @@ const causeFarEndTerminated = "ORIGINATOR_CANCEL"
 
 // causeCallRejected is the hangup cause the switch reports for a callee's 603
 // Decline (C05) and for the line's own refusals, 401, 402, 403, 407 and 608
-// (C12).
+// (C12). A 401 or a 407 comes out this way only without a challenge header.
 const causeCallRejected = "CALL_REJECTED"
+
+// causeLineAuthFailed is the platform's own cause for a line that challenged
+// the INVITE and refused the gateway's credentials with another challenge
+// (C15, C16).
+const causeLineAuthFailed = "LINE_AUTH_FAILED"
 
 // expectedOutcome is the outcome design 10 section 7.2 (and issues #576, #613
 // and #702) gives an unanswered attempt that ended with cause. It reads the
@@ -492,10 +524,10 @@ var sipIntent = map[int]string{
 	480: "NO_ANSWER (the callee's side reports the user not reachable now)",
 	484: "INVALID_NUMBER (the number is malformed)",
 	486: "BUSY",
-	401: "LINE_REJECTED (the line's authentication failed; reported as CALL_REJECTED, #702)",
+	401: "LINE_REJECTED (the line's authentication failed; reported as LINE_AUTH_FAILED, or as CALL_REJECTED without a challenge header, #702 and #1157)",
 	402: "LINE_REJECTED (the line's account is out of credit; reported as CALL_REJECTED, #702)",
 	403: "LINE_REJECTED (the carrier refused the call; reported as CALL_REJECTED, #702)",
-	407: "LINE_REJECTED (the line's authentication failed; reported as CALL_REJECTED, #702)",
+	407: "LINE_REJECTED (the line's authentication failed; reported as LINE_AUTH_FAILED, or as CALL_REJECTED without a challenge header, #702 and #1157)",
 	487: "NO_ANSWER when the far end sends it by itself after the leg rang (180/183), TRANSIENT when it never rang (#613)",
 	503: "TRANSIENT (the network is unavailable)",
 	603: "REJECTED (the callee declined)",

@@ -402,10 +402,11 @@ func init() {
 			"maxSystemRetries); a rising count means the table needs a row."))
 	campaignLineRejected, _ = meter.Int64Counter("aicc_campaign_line_rejected_total",
 		metric.WithDescription("Campaign attempts the line refused before they reached a "+
-			"phone (outcome LINE_REJECTED: hangup cause CALL_REJECTED with a final SIP "+
-			"status other than the callee's 603 Decline), by that status (sip_status: 402 "+
-			"for a line out of credit, 401 or 407 for its authentication, 403, 608). A "+
-			"burst of one status is the line refusing every call, not callees declining."))
+			"phone (outcome LINE_REJECTED), by the final SIP status (sip_status: 402 for a "+
+			"line out of credit, 403, 608, or any other but the callee's 603 Decline). "+
+			"OTHER is a refusal with no status: the line did not accept the trunk's "+
+			"credentials (hangup cause LINE_AUTH_FAILED). A burst of one value is the line "+
+			"refusing every call, not callees declining."))
 	campaignAttempts, _ = meter.Int64Counter("aicc_campaign_attempts_total",
 		metric.WithDescription("Campaign attempts that finished, by outcome. A revision of "+
 			"an attempt that was already finished is not counted again."))
@@ -1547,7 +1548,7 @@ func RecordCampaignUnmappedCause(cause string) {
 
 // RecordCampaignLineRejected counts an attempt the line refused, by its final
 // SIP status. A status is a label from a bounded set: one outside 100 to 699
-// is OTHER, so a malformed value cannot mint series.
+// is OTHER, and so is the 0 of a failed authentication, which has none.
 func RecordCampaignLineRejected(sipStatus int) {
 	if campaignLineRejected == nil {
 		return

@@ -27,6 +27,14 @@
 //	  ]
 //	}}
 //
+// A behaviour with a challenge authenticates the caller as a carrier does:
+//
+//	{"challenge": {"status": 401, "username": "trunk", "password": "x"}, "finalAfterMs": 300}
+//
+// answers the first INVITE with a 401 (or a 407) and its challenge header, and
+// plays the behaviour to the INVITE that comes back with the right digest. Any
+// other gets refusalStatus, or the same status again when it is not set.
+//
 // Uplink kinds are SILENCE (the default), TONE, WAV (8 kHz mono 16-bit PCM,
 // played once), BURSTS and TURNS (a conversation of turns that follow what
 // was heard, each a tone, a WAV file, synthesised text or a hang-up).

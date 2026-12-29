@@ -21,8 +21,8 @@ func TestScenarioFileCoversEveryCampaignCase(t *testing.T) {
 		if err := CheckScenarioCoversCases(s, Regions, AllCases, form); err != nil {
 			t.Fatal(err)
 		}
-		if len(Regions) != 2 || len(DefaultCases) != 14 || len(AllCases) != 19 {
-			t.Fatalf("%d regions, %d unanswered and %d cases in all, want 2, 14 and 19", len(Regions), len(DefaultCases), len(AllCases))
+		if len(Regions) != 2 || len(DefaultCases) != 17 || len(AllCases) != 23 {
+			t.Fatalf("%d regions, %d unanswered and %d cases in all, want 2, 17 and 23", len(Regions), len(DefaultCases), len(AllCases))
 		}
 	})
 }
@@ -247,6 +247,43 @@ func TestC12IsALineRefusalBesideC05(t *testing.T) {
 	}
 	if _, _, ok := expectedOutcome(causeCallRejected, nil); ok {
 		t.Error("a CALL_REJECTED with no dialog to read was given an outcome")
+	}
+}
+
+// C15 and C16 are a line that challenges again after the gateway's credentials,
+// C17 one that then answers 403. Only C17 has a SIP status to report. The
+// scenario must challenge as the case says and refuse with its status, and the
+// dialog must have been challenged.
+func TestTheRefusedCredentialsCasesNeedTheChallenge(t *testing.T) {
+	r := Regions[0]
+	for _, id := range []string{"C15", "C16", "C17"} {
+		cs := caseByID(AllCases, id)
+		if cs.Outcome != "LINE_REJECTED" || (cs.Cause == causeLineAuthFailed) != (cs.Tech.SIPStatus == 0) {
+			t.Errorf("%s = %+v", id, cs)
+		}
+		key := r.DialKey(cs, phonenum.FormE164)
+		for _, tc := range []struct {
+			name string
+			b    calleesim.Behaviour
+			pass bool
+		}{
+			{"as the case says", calleesim.Behaviour{Challenge: &calleesim.Challenge{Status: cs.ChallengeStatus, RefusalStatus: cs.SIPStatus}}, true},
+			{"no challenge", calleesim.Behaviour{FinalStatus: cs.SIPStatus}, false},
+			{"another refusal", calleesim.Behaviour{Challenge: &calleesim.Challenge{Status: cs.ChallengeStatus, RefusalStatus: 500}}, false},
+		} {
+			s := &calleesim.Scenario{Numbers: map[string][]calleesim.Behaviour{key: {tc.b}}}
+			if err := CheckScenarioCoversCases(s, []Region{r}, []Case{cs}, phonenum.FormE164); (err == nil) != tc.pass {
+				t.Errorf("%s, %s: %v", id, tc.name, err)
+			}
+		}
+
+		d := calleesim.DialogRecord{Final: &calleesim.FinalRecord{Status: cs.SIPStatus}}
+		var col Checks
+		var ar AttemptResult
+		assessDialog(&col, "", RegionView{}, cs, api.CampaignAttempt{}, &d, nil, &ar)
+		if !strings.Contains(strings.Join(col.failures, "\n"), "the callee challenged the first INVITE") {
+			t.Errorf("%s: a dialog that was never challenged passed: %v", id, col.failures)
+		}
 	}
 }
 

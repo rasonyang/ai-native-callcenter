@@ -444,14 +444,20 @@ export function hasCallRecord(outcome: CampaignOutcome | undefined): boolean {
   return outcome !== 'DNC_SKIPPED' && outcome !== 'INVALID_NUMBER'
 }
 
-/** Causes the attempts table says in plain words: the carrier's refusals of a number, and the platform's own. */
-const PLAIN_CAUSES = new Set(['UNALLOCATED_NUMBER', 'INVALID_NUMBER_FORMAT', 'NUMBER_CHANGED', 'INVALID_NUMBER'])
+/**
+ * Causes the attempts table says in plain words: the carrier's refusals of a number, the
+ * platform's own, and a line that does not accept the trunk's credentials.
+ */
+const PLAIN_CAUSES = new Set([
+  'UNALLOCATED_NUMBER', 'INVALID_NUMBER_FORMAT', 'NUMBER_CHANGED', 'INVALID_NUMBER', 'LINE_AUTH_FAILED',
+])
 
 /**
  * An attempt's hangup cause as the attempts table shows it. A number refusal
  * (UNALLOCATED_NUMBER, INVALID_NUMBER_FORMAT, NUMBER_CHANGED from the carrier,
- * INVALID_NUMBER from the platform before dialling) reads in plain words, who
- * refused and why, with the SIP status in brackets when the switch reported
+ * INVALID_NUMBER from the platform before dialling) and a line whose
+ * authentication failed (LINE_AUTH_FAILED) read in plain words, who refused and
+ * why, with the SIP status in brackets when the switch reported
  * one. Any other cause is shown as it is, with the far end's final SIP status
  * after it when there is one (CALL_REJECTED · 402), so that a line's refusal
  * and a callee's 603 read apart under the same cause. A dash when the attempt

@@ -41,6 +41,9 @@ const (
 	// never reached the bot ends here with no BOT_LEG_FAILED stamp, because no
 	// rescue ran.
 	CauseBotStartFailed = "BOT_START_FAILED"
+	// CauseLineAuthFailed: the line challenged the INVITE and refused the
+	// trunk's credentials with another challenge (telephony.LineAuthFailedCause).
+	CauseLineAuthFailed = "LINE_AUTH_FAILED"
 )
 
 // CauseOriginatorCancel is the switch's cause for a dialled leg whose INVITE
@@ -115,7 +118,8 @@ const SIPStatusRequestTerminated = 487
 // refused. mod_sofia folds six final responses into it
 // (sofia_glue_sip_cause_to_freeswitch, FreeSWITCH v1.11.3): 401, 402, 403,
 // 407, 603 and 608. Only the 603 is the callee's; Classify reads the cause
-// with the status.
+// with the status. A 401 or a 407 comes this way only without a challenge
+// header; with one it is CauseLineAuthFailed.
 const CauseCallRejected = "CALL_REJECTED"
 
 // SIPStatusDecline is the SIP status of a callee who declined the call
@@ -200,6 +204,8 @@ var customerSide = map[Outcome]bool{
 //     leg rang, and it is counted by status in a metric. A 603, or no status
 //     at all, is the table's REJECTED: the callee declined, or nothing says
 //     otherwise.
+//   - LINE_AUTH_FAILED on a call nobody answered is LINE_REJECTED too, counted
+//     in the same metric; it carries no status.
 //   - Otherwise the table decides, and a cause it lacks is TRANSIENT with a
 //     warning and a metric, bounded by maxSystemRetries.
 func Classify(e CallEnd) Outcome {
@@ -236,8 +242,9 @@ func Classify(e CallEnd) Outcome {
 		e.HasRingProgress && !e.IsPlacementFailure {
 		return OutcomeNoAnswer
 	}
-	if e.HangupCause == CauseCallRejected && e.SIPStatus != 0 && e.SIPStatus != SIPStatusDecline &&
-		!e.IsPlacementFailure {
+	if e.HangupCause == CauseLineAuthFailed ||
+		e.HangupCause == CauseCallRejected && e.SIPStatus != 0 && e.SIPStatus != SIPStatusDecline &&
+			!e.IsPlacementFailure {
 		obs.RecordCampaignLineRejected(e.SIPStatus)
 		return OutcomeLineRejected
 	}

@@ -1136,7 +1136,9 @@
       "NUMBER_CHANGED": "Carrier: number has changed",
       "NUMBER_CHANGED_WITH_STATUS": "Carrier: number has changed (SIP {{status}})",
       "INVALID_NUMBER": "Not dialled: not a dialable number",
-      "INVALID_NUMBER_WITH_STATUS": "Not dialled: not a dialable number (SIP {{status}})"
+      "INVALID_NUMBER_WITH_STATUS": "Not dialled: not a dialable number (SIP {{status}})",
+      "LINE_AUTH_FAILED": "Line: authentication failed",
+      "LINE_AUTH_FAILED_WITH_STATUS": "Line: authentication failed (SIP {{status}})"
     },
     "invalidNumberHint": "Scattered ones are numbers not in service. Many in a row on numbers that look right point to the dial form (AICC_OUTBOUND_DIAL_FORM) or the gateway's destination-prefix, or to the carrier.",
     "hangupCauseWithStatus": "{{cause}} · {{status}}",

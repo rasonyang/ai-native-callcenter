@@ -18,18 +18,20 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/calleesim"
 )
 
-// The daily dial cap case of issue #577, as data. One campaign, one contact,
-// a callee that rings and never answers, so every attempt ends NO_ANSWER when
-// our own ring timeout cancels it. With the cap at 3 the contact is dialled
+// The daily dial cap case of issue #577, as data. One campaign, one contact.
+// The line refuses the first attempt's credentials (LINE_REJECTED), which is no
+// dial of the number for the cap (issue #1157). After that the callee rings and
+// never answers, so every attempt ends NO_ANSWER when our own ring timeout
+// cancels it. With the cap at 3 the number rings
 // exactly three times; the fourth dial of the local day is never sent, the
 // contact waits for the start of its calling window on the next local day,
 // and the campaign's activity is WAITING_DAILY_CAP with nextDialAt at that
 // time. The case needs the application started with the cap (e2e.sh dailycap
 // does that; the environment's default is 0, off).
 //
-// The number is in the US range, suffix 92. The simulator plays four
-// behaviours, one more than the cap lets through, so a fourth INVITE would be
-// answered the same way and show in its record.
+// The number is in the US range, suffix 92. The simulator plays the
+// refusal and four rings, one more than the cap lets through, so a fourth ring
+// would be answered the same way and show in its record.
 
 // DailyCapScenarioID names the case in reports.
 const DailyCapScenarioID = "D1"
@@ -46,6 +48,9 @@ const (
 	DailyCapRetryIntervalSec = 60
 	// DailyCapRingTimeoutSec is the shortest ring timeout the contract allows.
 	DailyCapRingTimeoutSec = 5
+	// dailyCapRefusals is how many attempts the line refuses before the first
+	// ring.
+	dailyCapRefusals = 1
 )
 
 var dailyCapStep = Step{Provisional: 180, SIPStatus: 480, FinalAfterMs: 120000, Outcome: "NO_ANSWER"}
@@ -54,8 +59,8 @@ var (
 	// DailyCapCase is the one contact.
 	DailyCapCase = Case{
 		ID: "D1-N1", Kind: KindScenario, Suffix: "92",
-		Callee: "180, then rings until the caller gives up (480 at 120 s, never reached)",
-		Steps:  []Step{dailyCapStep, dailyCapStep, dailyCapStep, dailyCapStep},
+		Callee: "refuses the gateway's credentials (401 twice) on attempt 1; then 180, and rings until the caller gives up (480 at 120 s, never reached)",
+		Steps:  []Step{{ChallengeStatus: 401, SIPStatus: 401, Outcome: "LINE_REJECTED"}, dailyCapStep, dailyCapStep, dailyCapStep, dailyCapStep},
 	}
 	DailyCapCases = []Case{DailyCapCase}
 	// DailyCapRegion is the one country the case uses; the campaign's zone is
@@ -71,8 +76,8 @@ var dailyCapZones = []string{
 }
 
 const (
-	// dailyCapReachBound is how long the campaign may take to be capped: three
-	// attempts, two intervals, and the dialer's passes.
+	// dailyCapReachBound is how long the campaign may take to be capped: four
+	// attempts, three intervals, and the dialer's passes.
 	dailyCapReachBound = 6 * time.Minute
 	// dailyCapQuiet is the quiet period after the activity turned
 	// WAITING_DAILY_CAP: one retry interval plus a dialer pass margin. In it a
@@ -180,9 +185,10 @@ func assessDailyCap(o dailyCapObservation) (CheckList, time.Time) {
 	col.that(camp.RetryPolicy.IntervalSec["NO_ANSWER"] == DailyCapRetryIntervalSec, "the NO_ANSWER interval is %d s (%d)", DailyCapRetryIntervalSec, camp.RetryPolicy.IntervalSec["NO_ANSWER"])
 	col.that(camp.RingTimeoutSec == DailyCapRingTimeoutSec, "the ring timeout is %d s (%d)", DailyCapRingTimeoutSec, camp.RingTimeoutSec)
 
-	// The callee: exactly the capped number of INVITEs, none after the cap
-	// showed.
-	col.that(len(o.Dialogs) == o.Cap, "the callee saw exactly %d INVITEs for the number (%d)", o.Cap, len(o.Dialogs))
+	// The callee: the refused calls and exactly the capped number of rings,
+	// none after the cap showed.
+	calls := dailyCapRefusals + o.Cap
+	col.that(len(o.Dialogs) == calls, "the callee saw exactly %d calls for the number, %d refused and %d rung (%d)", calls, dailyCapRefusals, o.Cap, len(o.Dialogs))
 	late := 0
 	for _, d := range o.Dialogs {
 		if !o.CappedObservedAt.IsZero() && d.InviteAt.After(o.CappedObservedAt) {
@@ -192,11 +198,15 @@ func assessDailyCap(o dailyCapObservation) (CheckList, time.Time) {
 	col.that(late == 0, "no INVITE reached the callee after the activity turned WAITING_DAILY_CAP, in a quiet period of %s (%d)", dailyCapQuiet, late)
 	col.that(o.UnexpectedDialogs == 0, "no unexpected dialog at the callee (%d)", o.UnexpectedDialogs)
 
-	// The attempts: three, each NO_ANSWER.
-	col.that(len(o.Attempts) == o.Cap, "the contact made %d attempts (%d)", o.Cap, len(o.Attempts))
+	// The attempts: the refusal, then three, each NO_ANSWER.
+	col.that(len(o.Attempts) == calls, "the contact made %d attempts (%d)", calls, len(o.Attempts))
 	for i, a := range o.Attempts {
-		col.that(a.State == attemptFinished && deref(a.Outcome) == "NO_ANSWER",
-			"attempt %d is FINISHED as NO_ANSWER (%s, %s)", i+1, a.State, deref(a.Outcome))
+		want := "NO_ANSWER"
+		if i < dailyCapRefusals {
+			want = "LINE_REJECTED"
+		}
+		col.that(a.State == attemptFinished && deref(a.Outcome) == want,
+			"attempt %d is FINISHED as %s (%s, %s)", i+1, want, a.State, deref(a.Outcome))
 	}
 
 	// The contact: waiting, no budget spent beyond the three, unchanged over
@@ -210,8 +220,8 @@ func assessDailyCap(o dailyCapObservation) (CheckList, time.Time) {
 			continue
 		}
 		col.that(c.ct.Status == api.CampaignContactStatusACTIVE, "%s: the contact is ACTIVE (%s)", c.when, c.ct.Status)
-		col.that(c.ct.Attempts == o.Cap && c.ct.SystemFailures == 0,
-			"%s: attempts = %d and systemFailures = 0 (%d, %d)", c.when, o.Cap, c.ct.Attempts, c.ct.SystemFailures)
+		col.that(c.ct.Attempts == o.Cap && c.ct.SystemFailures == dailyCapRefusals,
+			"%s: attempts = %d and systemFailures = %d (%d, %d)", c.when, o.Cap, dailyCapRefusals, c.ct.Attempts, c.ct.SystemFailures)
 	}
 	if o.ContactAtCap != nil && o.ContactAfter != nil {
 		col.that(o.ContactAtCap.Attempts == o.ContactAfter.Attempts && o.ContactAtCap.SystemFailures == o.ContactAfter.SystemFailures,
@@ -221,7 +231,7 @@ func assessDailyCap(o dailyCapObservation) (CheckList, time.Time) {
 
 	// The release: the start of the next local day's window, which is the
 	// next local midnight for a window open all day. The day is the one the
-	// third attempt started in.
+	// last attempt started in.
 	if len(o.Attempts) > 0 && o.Zone != nil {
 		release = NextLocalMidnight(o.Attempts[len(o.Attempts)-1].StartedAt, o.Zone)
 		for _, c := range []struct {
@@ -257,7 +267,7 @@ func assessDailyCap(o dailyCapObservation) (CheckList, time.Time) {
 	for _, c := range o.CDRs {
 		byCall[c.CallID.String()] = c
 	}
-	col.that(len(o.CDRs) == o.Cap, "the campaign has %d CDRs (%d)", o.Cap, len(o.CDRs))
+	col.that(len(o.CDRs) == calls, "the campaign has %d CDRs (%d)", calls, len(o.CDRs))
 	for i, a := range o.Attempts {
 		c, ok := byCall[a.CallID.String()]
 		col.that(ok && c.CampaignID != nil && c.CampaignID.String() == o.Campaign.ID.String(),
@@ -379,7 +389,9 @@ func (r *dailyCapRun) run(ctx context.Context, zone string, loc *time.Location) 
 	maxConcurrent, ring, attempts, system := 1, DailyCapRingTimeoutSec, DailyCapMaxAttempts, MaxSystemRetries
 	base, factor, capSec := DailyCapRetryIntervalSec, 1, DailyCapRetryIntervalSec
 	intervals := api.CampaignIntervalSec{"NO_ANSWER": DailyCapRetryIntervalSec}
-	outcomes := []api.CampaignRetryOutcome{api.CampaignRetryOutcomeNOANSWER}
+	// TRANSIENT too, so that a refusal read as a network fault is dialled again
+	// and shows as a ring the cap took away.
+	outcomes := []api.CampaignRetryOutcome{api.CampaignRetryOutcomeNOANSWER, api.CampaignRetryOutcomeLINEREJECTED, api.CampaignRetryOutcomeTRANSIENT}
 	cc := reg.CountryCode
 	var camp api.Campaign
 	if err := r.c.do(ctx, http.MethodPost, "/campaigns", api.CampaignWrite{

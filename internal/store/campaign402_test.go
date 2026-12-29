@@ -99,6 +99,35 @@ func TestALinesRefusalFinishesTheAttemptAsLineRejected(t *testing.T) {
 	}
 }
 
+// A line that does not accept the trunk's credentials reports no status: the
+// attempt keeps the platform's cause and none, and is paid for as the 402 is.
+func TestALineThatRefusesTheCredentialsFinishesTheAttemptAsLineRejected(t *testing.T) {
+	ctx := context.Background()
+	e := openAttempts(t)
+	c, contacts := e.campaign(t, "auth", "8", 1, nil)
+	start := ny(t, "2026-06-01 10:00")
+	end := start.Add(50 * time.Millisecond)
+
+	a := e.begin(t, contacts[0], start)
+	if err := e.ledger.InsertCDR(ctx, cdrOf(a.CallID, "LINE_AUTH_FAILED", CDRStatusNoAnswer, false, start, end)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.attempts.Get(ctx, a.CallID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome != campaign.OutcomeLineRejected || got.IsTouched || got.SIPStatus != 0 || got.HangupCause != "LINE_AUTH_FAILED" {
+		t.Errorf("attempt = %+v, want an untouched LINE_REJECTED with LINE_AUTH_FAILED and no status", got)
+	}
+	ct := e.contact(t, c, contacts[0].ID)
+	if ct.Attempts != 0 || ct.SystemFailures != 1 || ct.Status != campaign.ContactActive {
+		t.Errorf("contact = %+v, want ACTIVE with no attempt and 1 system failure", ct)
+	}
+	if want := end.Add(campaign.DefaultRetryPolicy().TransientBackoff.Wait(1)); ct.NextAttemptAt == nil || !ct.NextAttemptAt.Equal(want) {
+		t.Errorf("next attempt = %v, want %v (the end plus the first backoff)", ct.NextAttemptAt, want)
+	}
+}
+
 // A revised CDR that only adds the status (same outcome, cause and talk time)
 // still writes it: the attempt's status is the one the fullest record gave.
 func TestARevisionThatOnlyAddsTheStatusWritesIt(t *testing.T) {

@@ -285,6 +285,16 @@ func endedBy(disposition string) EndedBy {
 	return ""
 }
 
+// LineAuthFailedCause is the hangupCause of a leg the far end kept challenging:
+// it answered 401 or 407 again to the gateway's credentials. The switch has no
+// cause for it and does not say which of the two it was.
+const LineAuthFailedCause = "LINE_AUTH_FAILED"
+
+// statusNoMatchingChallenge is sofia-sip's own "No matching challenge" in
+// sip_term_status: a challenge came back and there are no other credentials to
+// offer. mod_sofia gives such a leg the cause NORMAL_UNSPECIFIED.
+const statusNoMatchingChallenge = 904
+
 // SwitchEvent is a normalized FreeSWITCH event.
 //
 // Only fields relevant to a given Kind are populated; the raw event stays
@@ -348,8 +358,9 @@ type SwitchEvent struct {
 	BilledSec int
 	// SIPStatus is the final SIP status the far end ended this leg with, read
 	// from the switch's sip_term_status at hangup (408 for a carrier that gave
-	// up on an unanswered call). Zero when the switch reported none: a leg
-	// this platform cancelled itself carries no status.
+	// up on an unanswered call): 100 to 699. Zero when the switch reported none:
+	// a leg this platform cancelled itself carries no status, and neither does
+	// one that ended LineAuthFailedCause.
 	SIPStatus int
 	// EndedBy is which side ended this leg, read from the switch's
 	// sip_hangup_disposition at hangup; empty when it did not say. A far end
@@ -606,8 +617,11 @@ func normalizeChannel(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 		if usec, ok := ev.GetInt("Caller-Channel-Answered-Time"); ok && usec > 0 {
 			out.AnsweredAt = time.UnixMicro(usec).UTC()
 		}
-		if status, ok := ev.GetInt("variable_sip_term_status"); ok && status > 0 {
+		// A number outside this range is the SIP stack's own, no SIP status.
+		if status, _ := ev.GetInt("variable_sip_term_status"); status >= 100 && status <= 699 {
 			out.SIPStatus = int(status)
+		} else if status == statusNoMatchingChallenge && out.HangupCause == "NORMAL_UNSPECIFIED" {
+			out.HangupCause = LineAuthFailedCause
 		}
 		// Only here: on the earlier CHANNEL_HANGUP it can still be empty.
 		out.EndedBy = endedBy(ev.Variable("sip_hangup_disposition"))

@@ -260,6 +260,7 @@ func assessStepDialog(col *Checks, pre string, rv RegionView, st Step, a api.Cam
 	col.That(from == rv.DID.Number, pre+"the INVITE came from the campaign's caller id %s (%s)", rv.DID.Number, from)
 	inWindow, desc := inviteWindow(d, a, next)
 	col.That(inWindow, "%s%s", pre, desc)
+	col.That(d.ChallengeStatus == st.ChallengeStatus, pre+"the callee challenged the first INVITE with %d (%d; 0: no challenge)", st.ChallengeStatus, d.ChallengeStatus)
 	if st.Provisional != 0 {
 		sent := false
 		for _, p := range d.Provisionals {
