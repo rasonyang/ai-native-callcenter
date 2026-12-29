@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/switchsyntax"
 )
 
@@ -314,7 +315,9 @@ func (e *AgentNotOnSwitchError) Error() string {
 // AgentNotOnSwitch marks this as deferred rather than failed.
 func (e *AgentNotOnSwitchError) AgentNotOnSwitch() bool { return true }
 
-// AddCallcenterTier staffs an agent on a queue.
+// AddCallcenterTier staffs an agent on a queue. For a tier it already holds the
+// switch answers "Tier already exist" and drops the numbers it was given, so
+// those are corrected here.
 func (a *Adapter) AddCallcenterTier(queue, agent string, level, position int) error {
 	err := a.exec("callcenter_config tier add %s %s %d %d", a.QueueName(queue), agent, level, position)
 	switch {
@@ -323,10 +326,57 @@ func (a *Adapter) AddCallcenterTier(queue, agent string, level, position int) er
 	case strings.Contains(err.Error(), "Agent not found"):
 		return &AgentNotOnSwitchError{Agent: agent}
 	case strings.Contains(err.Error(), "Tier already exist"):
-		// The switch agreeing already is success.
-		return nil
+		return a.correctCallcenterTier(a.QueueName(queue), agent, catalog.TierNumbers{Level: level, Position: position})
 	}
 	return err
+}
+
+// correctCallcenterTier gives a tier the switch holds the numbers in want, and
+// reads them back: `tier set` answers +OK without looking at what its write to
+// the database did.
+func (a *Adapter) correctCallcenterTier(queue, agent string, want catalog.TierNumbers) error {
+	tiers, err := a.CallcenterTierNumbers()
+	if err != nil {
+		return err
+	}
+	held := tiers[agent][queue]
+	if held == want {
+		return nil
+	}
+	if err := a.SetCallcenterTier(queue, agent, held, want); err != nil {
+		return err
+	}
+	if tiers, err = a.CallcenterTierNumbers(); err != nil {
+		return err
+	}
+	if held = tiers[agent][queue]; held != want {
+		return fmt.Errorf("tier %s %s: the switch still holds level %d position %d, want %d and %d",
+			queue, agent, held.Level, held.Position, want.Level, want.Position)
+	}
+	return nil
+}
+
+// SetCallcenterTier changes the numbers of a tier the switch holds, by its
+// exact queue name, and sends only the one that differs from held.
+//
+// Probed on the development switch (2026-12-29, 1.11.5): both commands decide
+// the next offer of a caller who is already waiting, and a tier that does not
+// exist is refused:
+//
+//	callcenter_config tier set level wt_queue nobody-1102 2 → -ERR Unknown Error!
+//
+// By its source the switch also answers "Agent not found!" for a queue it has
+// not loaded, so that reply is a failure here and not an agent to wait for.
+func (a *Adapter) SetCallcenterTier(queue, agent string, held, want catalog.TierNumbers) error {
+	if held.Level != want.Level {
+		if err := a.exec("callcenter_config tier set level %s %s %d", queue, agent, want.Level); err != nil {
+			return err
+		}
+	}
+	if held.Position != want.Position {
+		return a.exec("callcenter_config tier set position %s %s %d", queue, agent, want.Position)
+	}
+	return nil
 }
 
 // DeleteCallcenterTier unstaffs an agent using the exact queue name, including

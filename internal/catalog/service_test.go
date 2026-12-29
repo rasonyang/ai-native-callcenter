@@ -27,6 +27,7 @@ type fakeSwitch struct {
 	onSwitch map[string][]string
 	added    []tierCall
 	removed  []tierCall
+	set      []tierCall
 }
 
 func (f *fakeSwitch) ReloadQueue(string) error               { return nil }
@@ -43,8 +44,22 @@ func (f *fakeSwitch) DeleteCallcenterTier(queue, agent string) error {
 	return nil
 }
 
-func (f *fakeSwitch) CallcenterTiers() (map[string][]string, error) {
-	return f.onSwitch, nil
+func (f *fakeSwitch) SetCallcenterTier(queue, agent string, _, want TierNumbers) error {
+	f.set = append(f.set, tierCall{queue, agent, want.Level, want.Position})
+	return nil
+}
+
+// CallcenterTierNumbers reports every tier at level 1, position 1. Tiers with
+// other numbers are tested through the real adapter (internal/telephony).
+func (f *fakeSwitch) CallcenterTierNumbers() (map[string]map[string]TierNumbers, error) {
+	out := map[string]map[string]TierNumbers{}
+	for agent, queues := range f.onSwitch {
+		out[agent] = map[string]TierNumbers{}
+		for _, queue := range queues {
+			out[agent][queue] = TierNumbers{Level: 1, Position: 1}
+		}
+	}
+	return out, nil
 }
 
 // fakeStore carries only what SyncTiers reads.
@@ -183,8 +198,8 @@ func TestSyncTiersChangesNothingWhenAnAgentsNameCannotBeRead(t *testing.T) {
 
 	NewService(store, sw, fakeNames{unreadable: bob}).SyncTiers(context.Background())
 
-	if len(sw.removed) != 0 || len(sw.added) != 0 {
-		t.Errorf("removed %+v and added %+v, want no change", sw.removed, sw.added)
+	if len(sw.removed) != 0 || len(sw.added) != 0 || len(sw.set) != 0 {
+		t.Errorf("removed %+v, added %+v and set %+v, want no change", sw.removed, sw.added, sw.set)
 	}
 	if !strings.Contains(logs.String(), "connection refused") {
 		t.Errorf("the failed read was not logged: %s", logs)
@@ -313,8 +328,8 @@ func TestAMatchingSwitchIsNotTouched(t *testing.T) {
 	sw := &fakeSwitch{isUp: true, onSwitch: map[string][]string{name: {"support-en"}}}
 	NewService(store, sw, fakeNames{}).ReconcileAgentTiers(context.Background(), agentID)
 
-	if len(sw.added) != 0 || len(sw.removed) != 0 {
-		t.Errorf("a matching switch was changed: added %+v removed %+v", sw.added, sw.removed)
+	if len(sw.added) != 0 || len(sw.removed) != 0 || len(sw.set) != 0 {
+		t.Errorf("a matching switch was changed: added %+v removed %+v set %+v", sw.added, sw.removed, sw.set)
 	}
 }
 
@@ -376,7 +391,7 @@ func TestATierForAnAgentTheSwitchHasNotMetIsDeferredNotFailed(t *testing.T) {
 	svc := NewService(store, deferringSwitch{base}, fakeNames{})
 
 	got := svc.converge(context.Background(), "agent-wei",
-		map[string]QueueAgent{"support-en": {Level: 1, Position: 1}}, map[string]struct{}{})
+		map[string]QueueAgent{"support-en": {Level: 1, Position: 1}}, map[string]TierNumbers{})
 
 	if got.deferred != 1 {
 		t.Errorf("deferred = %d, want 1", got.deferred)
@@ -440,7 +455,7 @@ func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 		svc := NewService(&fakeStore{}, sw, fakeNames{})
 
 		got := svc.converge(context.Background(), "agent-wei",
-			map[string]QueueAgent{}, map[string]struct{}{"support-en": {}})
+			map[string]QueueAgent{}, map[string]TierNumbers{"support-en": {1, 1}})
 
 		if len(sw.removed) != 1 {
 			t.Fatalf("the delete was not attempted at all: %+v", sw.removed)
@@ -460,7 +475,7 @@ func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 		svc := NewService(&fakeStore{}, honestSwitch{base}, fakeNames{})
 
 		got := svc.converge(context.Background(), "agent-wei",
-			map[string]QueueAgent{}, map[string]struct{}{"support-en": {}})
+			map[string]QueueAgent{}, map[string]TierNumbers{"support-en": {1, 1}})
 
 		if got.removed != 1 {
 			t.Errorf("removed = %d, want 1 — the tier is gone from the switch's own list; "+
@@ -474,7 +489,7 @@ func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 		svc := NewService(&fakeStore{}, honestSwitch{base}, fakeNames{})
 
 		got := svc.converge(context.Background(), "agent-wei",
-			map[string]QueueAgent{"support-en": {Level: 1, Position: 1}}, map[string]struct{}{})
+			map[string]QueueAgent{"support-en": {Level: 1, Position: 1}}, map[string]TierNumbers{})
 
 		if got.added != 1 {
 			t.Errorf("added = %d, want 1", got.added)
@@ -488,7 +503,7 @@ func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 		svc := NewService(&fakeStore{}, sw, fakeNames{})
 
 		got := svc.converge(context.Background(), "agent-wei",
-			map[string]QueueAgent{}, map[string]struct{}{"support-en": {}})
+			map[string]QueueAgent{}, map[string]TierNumbers{"support-en": {1, 1}})
 
 		if got.isVerified {
 			t.Error("isVerified = true although the switch could not be re-read")
@@ -505,6 +520,6 @@ func TestConvergeCountsWhatTheSwitchDidNotWhatItAccepted(t *testing.T) {
 // one case the counts are a claim rather than an observation.
 type blindSwitch struct{ *fakeSwitch }
 
-func (blindSwitch) CallcenterTiers() (map[string][]string, error) {
+func (blindSwitch) CallcenterTierNumbers() (map[string]map[string]TierNumbers, error) {
 	return nil, errors.New("no reply")
 }
