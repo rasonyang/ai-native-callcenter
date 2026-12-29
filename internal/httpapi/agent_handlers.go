@@ -226,8 +226,13 @@ func (s *Server) AgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.WrapUpRequest
-	if r.ContentLength > 0 && !decode(w, r, &req) {
-		return
+	// The body is optional, and one of unknown length (chunked) may turn out to
+	// be empty.
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, CodeValidationFailed, "malformed request body", nil)
+			return
+		}
 	}
 
 	callID, hasCall, err := s.agents.WrapUpCall(r.Context(), agentID)

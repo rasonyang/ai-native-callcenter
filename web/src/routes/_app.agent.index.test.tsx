@@ -874,6 +874,28 @@ describe('after-call work', () => {
       await waitFor(() => expect(screen.queryByText(notFiled)).toBeNull())
     })
 
+    it('shows what was filed, and takes no second filing, before the record is read again', async () => {
+      let isReadHeld = false
+      const { api, user } = await renderCockpit({
+        presence: inWrapUp(),
+        currentWrapUp: openWrapUpFixture(),
+        dispositions,
+        handle: ({ method, path }) =>
+          isReadHeld && method === 'GET' && path === '/agent/wrap-up' ? new Promise(() => {}) : undefined,
+      })
+      await waitFor(() => expect(dispositionField()).toHaveValue('RESOLVED'))
+      await user.selectOptions(dispositionField(), 'NO_ANSWER')
+      await user.type(noteField(), 'about the first customer')
+
+      isReadHeld = true
+      await pressDone(user)
+
+      expect(await screen.findByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+      expect(screen.getByText('No Answer')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^done$/i })).toBeNull()
+      expect(filings(api)).toHaveLength(1)
+    })
+
     describe('with the answer to Done held back', () => {
       /** Writes up the first call and presses Done; `answer` is the server's. */
       const fileSlowly = async () => {

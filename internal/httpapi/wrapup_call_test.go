@@ -5,7 +5,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -84,6 +86,36 @@ func (f *filingFloor) file(body map[string]any) reply {
 	return f.do(call{method: http.MethodPost, path: "/agent/wrap-up", cookie: f.agent.cookie, body: body})
 }
 
+// fileInChunks files with a body of unknown length, which goes out chunked.
+func (f *filingFloor) fileInChunks(body string) reply {
+	f.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, f.server.URL+"/api/v1/agent/wrap-up",
+		io.NopCloser(strings.NewReader(body)))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req.ContentLength = -1
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(csrfHeader, "1")
+	req.AddCookie(&http.Cookie{Name: "aicc_session", Value: f.agent.cookie})
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &env)
+	return reply{status: res.StatusCode, code: env.Error.Code, body: raw, header: res.Header}
+}
+
 func (f *filingFloor) record(callID uuid.UUID) store.WrapUp {
 	f.t.Helper()
 	w, err := f.st.Ledger().GetWrapUp(context.Background(), callID, f.agent.agentID)
@@ -147,6 +179,36 @@ func TestAFilingThatNamesAnotherCallChangesNothing(t *testing.T) {
 	}
 	if after := f.presence(); after != presence {
 		t.Errorf("presence changed:\n before %s\n after  %s", presence, after)
+	}
+}
+
+// A body sent without a Content-Length is read like any other.
+func TestAFilingSentInChunksIsReadToo(t *testing.T) {
+	f := newFilingFloor(t)
+	a, b := f.endCall(), f.endCall()
+	recordB, presence := f.record(b), f.presence()
+
+	got := f.fileInChunks(`{"callId":"` + a.String() + `","note":"about A"}`)
+	if got.status != http.StatusConflict || got.code != string(CodeWrapUpCallMismatch) {
+		t.Errorf("naming the call before: POST /agent/wrap-up = %d %.200s, want 409 WRAP_UP_CALL_MISMATCH", got.status, got.body)
+	}
+	got = f.fileInChunks(`{"note":`)
+	if got.status != http.StatusBadRequest || got.code != string(CodeValidationFailed) {
+		t.Errorf("a body cut short: POST /agent/wrap-up = %d %.200s, want 400 VALIDATION_FAILED", got.status, got.body)
+	}
+	if after := f.record(b); after != recordB {
+		t.Errorf("B's record changed:\n before %+v\n after  %+v", recordB, after)
+	}
+	if after := f.presence(); after != presence {
+		t.Errorf("presence changed:\n before %s\n after  %s", presence, after)
+	}
+
+	// The body is optional, so an empty one files the record as it stands.
+	if p := presenceIn(t, f.fileInChunks("")); p.State != api.AgentStateREADY {
+		t.Errorf("presence after an empty filing = %s, want READY", p.State)
+	}
+	if !f.record(b).IsConfirmed {
+		t.Error("the empty filing did not confirm B's record")
 	}
 }
 
