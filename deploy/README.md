@@ -1282,10 +1282,11 @@ git fetch --depth 1 origin tag <tag> && git checkout <tag>
 ```
 
 - Published images: change `AICC_IMAGE` and `AICC_FS_IMAGE` to the same tag,
-  then `docker compose pull && docker compose up -d`. The pull skips every
-  image already on the host, so `postgres:18` stays as it is;
-  `docker compose pull --policy always postgres` fetches a newer PostgreSQL 18
-  image.
+  then `docker compose pull --policy missing && docker compose up -d`. The pull
+  skips every image already on the host, so `postgres:18` stays as it is. To
+  move to a newer PostgreSQL 18 image, run
+  `docker compose pull --policy always postgres && docker compose up -d`, which
+  restarts the database.
 - Built from the checkout: `docker compose up -d --build`.
 
 A stack with a carrier ([carrier.md](carrier.md)) keeps it through `--upgrade`:
