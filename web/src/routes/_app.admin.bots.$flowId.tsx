@@ -702,20 +702,16 @@ type Connection = { edge: Edge; x: number; y: number; path: string; points: Retu
  */
 const globalLift = (index: number) => index * (LABEL_H + 4)
 
-// Opposite sides of adjacent columns share a gutter. Key by its actual
-// coordinate and bisect the widest remaining space on each reservation.
-function detourLanes(radius: number) {
-  const bands = new Map<number, number[]>()
+// Give horizontal legs in each row band fixed 6px slots. Report the extent
+// so layout can grow the row clearance instead of squeezing the lanes together.
+function detourLanes(onRadius: (radius: number) => void) {
+  const bands = new Map<number, number>()
   return (middle: number) => {
-    const slots = bands.get(middle) ?? [middle - radius, middle + radius]
-    let widest = 1
-    for (let i = 2; i < slots.length; i++) {
-      if (slots[i]! - slots[i - 1]! > slots[widest]! - slots[widest - 1]!) widest = i
-    }
-    const lane = (slots[widest]! + slots[widest - 1]!) / 2
-    slots.splice(widest, 0, lane)
-    bands.set(middle, slots)
-    return lane
+    const index = bands.get(middle) ?? 0
+    const slot = index % 2 === 0 ? index / 2 : -(index + 1) / 2
+    bands.set(middle, index + 1)
+    onRadius(Math.abs(slot * 6))
+    return middle + slot * 6
   }
 }
 
@@ -731,7 +727,7 @@ function detourLanes(radius: number) {
  * The last row is what only the global rules reach — where a call goes when it
  * leaves the path it was on — followed by anything nothing reaches at all.
  */
-function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
+function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset = 32): {
   at: Record<string, { x: number; y: number }>; connections: Connection[]; width: number; height: number
 } {
   const nodes = spec.nodes ?? {}
@@ -772,9 +768,9 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
   for (const entry of entries) perTarget[entry.to] = (perTarget[entry.to] ?? 0) + 1
   // While editing, the first row can contain arbitrary phases if the
   // initial node is missing. Leave room above every first-row target.
-  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 : 0
+  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 + routingInset - 32 : 0
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
-  const rowGap = ROW_GAP + stack
+  const rowGap = ROW_GAP + stack + 2 * (routingInset - 32)
 
   const at: Record<string, { x: number; y: number }> = {}
   rows.forEach((row, rowIndex) =>
@@ -879,7 +875,8 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
     arrivals.sort((a, b) => approach(a) - approach(b) || (a.fromX ?? x) - (b.fromX ?? x))
     // Keep the two short global drops on opposite sides of a central
     // phase arrow, leaving the outside of each drop free for its label.
-    if (arrivals.length === 3 && arrivals[1]!.edge.from === null && approach(arrivals[0]!) === 0) {
+    if (arrivals.length === 3 && arrivals[1]!.edge.from === null &&
+        arrivals[2]!.edge.from === null && approach(arrivals[0]!) === 0) {
       arrivals.unshift(arrivals.splice(1, 1)[0]!)
     }
     const gap = Math.min(arrivals.length >= 4 ? 56 : 40, (NODE_W - 32) / Math.max(1, arrivals.length - 1))
@@ -909,7 +906,8 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
     requiredRadius = Math.max(requiredRadius, Math.abs(slot * 6))
     return middle + slot * 6
   }
-  const horizontalLane = detourLanes(16)
+  let horizontalRadius = 0
+  const horizontalLane = detourLanes((radius) => { horizontalRadius = Math.max(horizontalRadius, radius) })
   let lowestExit = 0
   let rightmostLane = 0
   const connections = edges.flatMap((edge): Connection[] => {
@@ -934,9 +932,9 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
     // Use the gap beside the source column for loops and returns. Both
     // horizontal legs stay in the clear bands between rows.
     const detour = () => {
-      const exit = horizontalLane(sy + 32)
-      const entry = horizontalLane(ty - 32)
-      const side = arrivalSide.get(edge)
+      const exit = horizontalLane(sy + routingInset)
+      const entry = horizontalLane(ty - routingInset)
+      const side = from.x === to.x ? arrivalSide.get(edge) : undefined
       const left = side === -1 || (side !== 3 && tx < center(from.x))
       const lane = verticalLane(left ? from.x - halfGap : from.x + NODE_W + halfGap,
         Math.min(exit, entry), Math.max(exit, entry))
@@ -988,7 +986,10 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP): {
       path: `M ${sx} ${sy} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${tx} ${ty}`,
     }]
   })
-  if (requiredRadius > halfGap - 4) return layout(spec, edges, NODE_W + 2 * (requiredRadius + 4))
+  if (requiredRadius > halfGap - 4 || horizontalRadius > routingInset - 8) {
+    return layout(spec, edges, Math.max(columnGap, NODE_W + 2 * (requiredRadius + 4)),
+      Math.max(routingInset, horizontalRadius + 8))
+  }
   return {
     at,
     connections,

@@ -1121,22 +1121,41 @@ function detourChain(count: number) {
   return spec
 }
 
-// Read the SVG's straight legs exactly; sampling can overstate their separation.
-function verticalRuns(route: SVGPathElement) {
-  if (route.getAttribute('d')!.includes('C')) return []
-  const values = route.getAttribute('d')!.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
-  const runs: { x: number; top: number; bottom: number }[] = []
-  for (let i = 2; i < values.length; i += 2) {
-    if (values[i] === values[i - 2]) runs.push({ x: values[i]!,
-      top: Math.min(values[i - 1]!, values[i + 1]!), bottom: Math.max(values[i - 1]!, values[i + 1]!) })
+// Read every straight leg exactly, including L commands following a curve.
+// Curves still advance the cursor so their final straight leg is not skipped.
+function straightRuns(route: SVGPathElement) {
+  const runs: { axis: 'x' | 'y'; lane: number; start: number; end: number }[] = []
+  let x = 0
+  let y = 0
+  for (const match of route.getAttribute('d')!.matchAll(/([MLC])([^MLC]*)/g)) {
+    const values = match[2]!.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+    const nextX = values.at(-2)!
+    const nextY = values.at(-1)!
+    if (match[1] === 'L') {
+      if (nextX === x) runs.push({ axis: 'x', lane: x, start: Math.min(y, nextY), end: Math.max(y, nextY) })
+      if (nextY === y) runs.push({ axis: 'y', lane: y, start: Math.min(x, nextX), end: Math.max(x, nextX) })
+    }
+    x = nextX
+    y = nextY
   }
   return runs
 }
 
 describe('preview connectors', () => {
+  it('reads both axes and the straight leg following a curve', () => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', 'M 10 20 L 10 100 L 110 100 C 120 100, 130 110, 130 120 L 130 200')
+    expect(straightRuns(path)).toEqual([
+      { axis: 'x', lane: 10, start: 20, end: 100 },
+      { axis: 'y', lane: 100, start: 10, end: 110 },
+      { axis: 'x', lane: 130, start: 120, end: 200 },
+    ])
+  })
+
   const cycle = { verify: ['confirm'], confirm: ['verify'] }
   const examples = [
     crowdedPreview(), planWithReturn('verify'), planWithReturn('identity'),
+    returnFlow('cross_column_cycle', 's', { s: ['a', 'b'], a: ['b'], b: ['a'] }),
     returnFlow('returns', 'start', {
       start: ['ask'], ask: ['confirm', 'start'], confirm: ['done', 'start', 'ask'], done: ['start'],
     }),
@@ -1166,10 +1185,10 @@ describe('preview connectors', () => {
       expect(routes).toHaveLength(edges.length)
       for (let i = 0; i < routes.length; i++) {
         for (let j = i + 1; j < routes.length; j++) {
-          for (const a of verticalRuns(routes[i]!)) {
-            for (const b of verticalRuns(routes[j]!)) {
-              if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 50) {
-                expect.soft(Math.abs(a.x - b.x), `routes ${i}/${j} parallel lanes`).toBeGreaterThanOrEqual(6)
+          for (const a of straightRuns(routes[i]!)) {
+            for (const b of straightRuns(routes[j]!)) {
+              if (a.axis === b.axis && Math.min(a.end, b.end) - Math.max(a.start, b.start) > 50) {
+                expect.soft(Math.abs(a.lane - b.lane), `routes ${i}/${j} parallel lanes`).toBeGreaterThanOrEqual(6)
               }
             }
           }
@@ -1177,6 +1196,11 @@ describe('preview connectors', () => {
       }
       const paths = routes.map(trace)
       const near = paths.map(nearPath)
+      if (spec.id === 'cross_column_cycle') {
+        const crossings = paths.reduce((count, points, i) => count + near.slice(i + 1)
+          .filter((touches) => points.some((p) => touches(p))).length, 0)
+        expect(crossings, 'cross-column cycle must not add crossings over the base').toBeLessThanOrEqual(1)
+      }
       const board = routes[0]!.ownerSVGElement!
       const width = board.width.baseVal.value
       const height = board.height.baseVal.value
