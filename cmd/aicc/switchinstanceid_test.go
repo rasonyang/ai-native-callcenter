@@ -35,8 +35,9 @@ func (s *ccSwitch) API(cmd string) (string, error) {
 func (s *ccSwitch) BgAPI(string) (string, error) { return "", errors.New("not used") }
 func (s *ccSwitch) IsUp() bool                   { return true }
 
-// capturedCallcenterConf is the whole callcenter.conf a real switch printed, and
-// the line of it that names the switch, `sw1`.
+// capturedCallcenterConf is the whole callcenter.conf a real switch printed,
+// less the agent-originate-timeout line of each queue (#1154), and the line of
+// it that names the switch, `sw1`.
 func capturedCallcenterConf(t *testing.T) (conf, idLine string) {
 	t.Helper()
 	b, err := os.ReadFile("../../internal/telephony/testdata/switchstatus/" +

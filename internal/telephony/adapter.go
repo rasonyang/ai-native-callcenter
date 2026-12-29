@@ -209,8 +209,9 @@ func parseCallcenterAgents(out string) []string {
 // not work. agent-originate-timeout is a real parameter — it is in the
 // module's strings, it belongs to the settings block, and the settings block
 // is demonstrably read, since odbc-dsn arrives through it — and the switch was
-// shown to be holding the value, in both the settings and each queue. Rings
-// still lasted the default minute, three times measured (C41).
+// shown to be holding the value there. Rings still lasted the default minute,
+// three times measured (C41). It is not a queue parameter: inside a <queue> the
+// switch only warns about it (#1154).
 //
 // A minute is what one missed call costs the caller: they hear hold music
 // while a phone nobody is holding rings out, and only then does the queue try

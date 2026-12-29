@@ -13,7 +13,9 @@ import (
 // The fixtures in testdata/switchstatus are the api/response bodies of a live
 // v0.1.1 stack (the release's switch image, FreeSWITCH 1.11.3), cut out of the
 // raw event-socket stream by Content-Length — byte for byte what Adapter
-// receives. File names are the command with spaces as underscores.
+// receives, except that callcenter.conf has since lost the
+// agent-originate-timeout line of each queue, as the script no longer writes it
+// (#1154). File names are the command with spaces as underscores.
 
 func switchReply(t *testing.T, cmd string) string {
 	t.Helper()
