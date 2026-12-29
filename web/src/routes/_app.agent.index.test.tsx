@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useQueryClient } from '@tanstack/react-query'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -44,6 +44,7 @@ const Cockpit = Route.options.component as () => ReactElement
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  onlineManager.setOnline(true)
 })
 
 let testQueryClient: ReturnType<typeof useQueryClient> | undefined
@@ -1070,6 +1071,31 @@ describe('after-call work', () => {
         })
       })
 
+      // The server files only the last call, so the first can no longer be filed;
+      // its text can still be read and copied.
+      it('shows the note of a refused filing again once the next call is filed', async () => {
+        const view = await fileSlowly()
+        await view.connectNextCall()
+        await view.answerWith(refusal(503, 'STORAGE_DOWN'))
+        await view.endNextCall()
+        await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
+        await pressDone(view.user)
+
+        expect(await screen.findByText(/your note was not filed/i)).toBeInTheDocument()
+        expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+      })
+
+      it('does not call a note unfiled while its filing is being answered', async () => {
+        const view = await fileSlowly()
+        view.api.presence = filed
+        view.api.currentWrapUp = openWrapUpFixture({ note: 'about the first customer', isConfirmed: true })
+        await view.refetch()
+        await waitFor(() => expect(noteField).toThrow())
+        expect(screen.queryByText(/your note was not filed/i)).toBeNull()
+        await view.answerWith(filed)
+        expect(screen.queryByText(/your note was not filed/i)).toBeNull()
+      })
+
       it.each([
         ['is read again', false],
         ['cannot be read', true],
@@ -1216,6 +1242,58 @@ describe('after-call work', () => {
         expect(notice()).toBeNull()
 
         api.handle = undefined
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+      })
+
+      it('shows the note after the next call when that one connects within the wait', async () => {
+        const { api, user, refetch } = await endCall('promised a refund')
+        await pass(3_000)
+        api.calls = [{ ...nextCall, callId: THIRD_CALL_ID }]
+        await refetch()
+        await settledOnNewCall()
+        expect(noteField()).toHaveValue('')
+        api.calls = []
+        api.presence = inWrapUp({ wrapUpCallId: THIRD_CALL_ID })
+        api.currentWrapUp = openWrapUpFixture({ callId: THIRD_CALL_ID })
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        await pressDone(user)
+
+        await waitFor(() => expect(notice()).toBeInTheDocument())
+        expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
+      })
+
+      it('keeps a note typed while the filing of the call before it is being answered', async () => {
+        const { api, user, refetch } = await endCall('', { currentWrapUp: openWrapUpFixture() }, inWrapUp())
+        await waitFor(() => expect(dispositionField()).toBeEnabled())
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ method }) => (method === 'POST' ? held : undefined)
+        await fileWith(user, api)
+        api.presence = ready
+        api.currentWrapUp = openWrapUpFixture({ isConfirmed: true })
+        await refetch()
+        await waitFor(() => expect(dispositionField()).toBeDisabled())
+        await user.type(noteField(), 'promised a refund')
+
+        await act(async () => answer(ready))
+        await pass(1_000)
+        expect(noteField()).toHaveValue('promised a refund')
+        await pass(30_000)
+        expect(notice()).toBeInTheDocument()
+      })
+
+      it('does not take a read that never ran for an answer', async () => {
+        const { api } = await endCall('promised a refund')
+        act(() => onlineManager.setOnline(false))
+        const asked = api.requests.length
+        await pass(30_000)
+        expect(api.requests).toHaveLength(asked)
+        expect(noteField()).toHaveValue('promised a refund')
+        expect(notice()).toBeNull()
+
+        act(() => onlineManager.setOnline(true))
         await pass(30_000)
         expect(notice()).toBeInTheDocument()
       })

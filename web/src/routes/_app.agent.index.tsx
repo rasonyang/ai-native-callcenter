@@ -861,14 +861,17 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // What the agent has typed, kept by the call it is about: a note about one
   // customer must never ride along onto another call's record.
   const [drafts, setDrafts] = useState<Record<string, { note?: string; dispositionCode?: string }>>({})
-  // The last call that was up, as the page last saw it, until it is filed.
-  const [lastLive, setLastLive] = useState<CallSnapshot>()
+  // The calls that were up, as the page last saw them, and the last of them
+  // until the page stops waiting for its after-call work.
+  const [seen, setSeen] = useState<Record<string, CallSnapshot>>({})
+  const [lastLiveID, setLastLiveID] = useState<string>()
   useEffect(() => {
-    if (call) setLastLive(call)
+    if (!call) return
+    setSeen((all) => ({ ...all, [call.callId]: call }))
+    setLastLiveID(call.callId)
   }, [call])
-  // Ended calls the page no longer waits for. A note typed on one is shown until
-  // the agent dismisses it, unless the server names the call after all.
-  const [waitedOut, setWaitedOut] = useState<string[]>([])
+  // The last live call when a filing was accepted: only a note is waited for.
+  const [settledCallID, setSettledCallID] = useState<string>()
   // The last AI draft the stream delivered. It is only used while its call is
   // the one being wrapped up, so a draft for another call is simply never read.
   const [streamedDraft, setStreamedDraft] = useState<AiDraft | undefined>()
@@ -896,19 +899,28 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // halfway through writing. A call that gets no record has nothing to wait
   // for, and its sheet goes with it. Nor is the wait for ever: beginning the
   // work can fail on the server.
+  const lastLive = lastLiveID ? seen[lastLiveID] : undefined
   const awaitedCallID =
-    lastLive && getsWrapUp(lastLive, presence?.agentId) ? lastLive.callId : undefined
+    lastLive &&
+    getsWrapUp(lastLive, presence?.agentId) &&
+    (lastLive.callId !== settledCallID || drafts[lastLive.callId]?.note !== undefined)
+      ? lastLive.callId
+      : undefined
   const pendingCallID = latest && !latest.isConfirmed ? latest.callId : undefined
   const isAwaiting =
     !call && awaitedCallID !== presence?.wrapUpCallId && awaitedCallID !== pendingCallID
-  useWrapUpGrace(isAwaiting ? awaitedCallID : undefined, (callId) => {
-    setWaitedOut((all) => [...all, callId])
-    setLastLive(undefined)
-  })
+  useWrapUpGrace(isAwaiting ? awaitedCallID : undefined, () => setLastLiveID(undefined))
   const heldCallID = activeCallID ?? awaitedCallID
+  // A note that has no sheet and was not filed stays in front of the agent until
+  // they dismiss it: its call got no record, or another call has ended since.
+  // One typed on a call that owes no after-call work went with its sheet.
   const unfiledCallID = heldCallID
     ? undefined
-    : waitedOut.find((callId) => callId !== pendingCallID && drafts[callId]?.note)
+    : Object.keys(drafts).find((callId) =>
+        drafts[callId].note &&
+        callId !== pendingCallID &&
+        !(wrapUp.isPending && wrapUp.variables.callId === callId) &&
+        (!seen[callId] || getsWrapUp(seen[callId], presence?.agentId)))
   const sheetCallID = heldCallID ?? (unfiledCallID ? undefined : pendingCallID)
 
   // Fileable means *this* sheet's call is finished, not that some call is.
@@ -980,13 +992,12 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     const filedCallID = sheetCallID
     // Done is only offered with no call up, so the last live call has ended,
     // filed or not: once this is accepted, nothing is left to wait for but a
-    // note typed on another call, which stays until its own wait ends.
-    const endedCallID = lastLive?.callId
-    const isNoteLeft = endedCallID !== filedCallID && Boolean(endedCallID && drafts[endedCallID]?.note)
+    // note typed on another call, before the answer or while it is awaited.
+    const endedCallID = lastLiveID
     wrapUp.mutate({ callId: sheetCallID, ...(open ? { dispositionCode, note } : draft) }, {
       onSuccess: () => {
         dropDraft(filedCallID)
-        if (!isNoteLeft) setLastLive((last) => (last?.callId === endedCallID ? undefined : last))
+        setSettledCallID(endedCallID)
       },
     })
   }

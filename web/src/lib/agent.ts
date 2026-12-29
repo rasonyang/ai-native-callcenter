@@ -218,26 +218,31 @@ const WRAP_UP_GRACE_MS = 8_000
  * Bounds the wait for after-call work on a call that has ended. A failure to
  * begin it is never reported, so after the grace presence and the open record
  * are read again and `onAsked` runs: what they name now is the answer. A read
- * that fails is none: it is repeated after another grace.
+ * that fails or never ran is none: it is repeated after another grace.
  */
-export function useWrapUpGrace(callId: string | undefined, onAsked: (callId: string) => void) {
+export function useWrapUpGrace(callId: string | undefined, onAsked: () => void) {
   const queryClient = useQueryClient()
   const ref = useRef(onAsked)
   ref.current = onAsked
 
   useEffect(() => {
     if (!callId) return
+    const keys = [PRESENCE_KEY, WRAP_UP_KEY]
     let isOver = false
     let id: ReturnType<typeof setTimeout>
     const ask = async () => {
       try {
-        await Promise.all([PRESENCE_KEY, WRAP_UP_KEY].map((queryKey) =>
+        await Promise.all(keys.map((queryKey) =>
           queryClient.refetchQueries({ queryKey }, { throwOnError: true })))
+        // Offline, a read is put off and the refetch resolves without it.
+        if (keys.some((key) => queryClient.getQueryState(key)?.fetchStatus === 'paused')) {
+          throw new Error('not read')
+        }
       } catch {
         if (!isOver) id = setTimeout(ask, WRAP_UP_GRACE_MS)
         return
       }
-      if (!isOver) ref.current(callId)
+      if (!isOver) ref.current()
     }
     id = setTimeout(ask, WRAP_UP_GRACE_MS)
     return () => {
