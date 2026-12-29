@@ -1016,7 +1016,9 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
     >
       {unfiledCallID ? (
         <div className="flex flex-col gap-2">
-          <p className="text-xs" style={{ color: 'var(--state-breach)' }}>{t('agent.wrapUpNotOpened')}</p>
+          <p className="text-xs" style={{ color: 'var(--state-breach)' }}>
+            {t(unfiledCallID === lastCall.callId ? 'agent.wrapUpNotOpened' : 'agent.previousNotFiled')}
+          </p>
           <p className="max-h-64 select-text overflow-y-auto whitespace-pre-wrap break-words text-sm">
             {drafts[unfiledCallID].note}
           </p>

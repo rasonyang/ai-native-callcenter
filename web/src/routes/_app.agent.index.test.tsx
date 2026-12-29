@@ -1081,8 +1081,8 @@ describe('after-call work', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: /^done$/i })).toBeEnabled())
         await pressDone(view.user)
 
-        expect(await screen.findByText(/your note was not filed/i)).toBeInTheDocument()
-        expect(screen.getByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+        expect(await screen.findByText('about the first customer', { selector: 'p' })).toBeInTheDocument()
+        expect(screen.getByText("The previous call's note was not filed.")).toBeInTheDocument()
       })
 
       it('does not call a note unfiled while its filing is being answered', async () => {
@@ -1091,9 +1091,9 @@ describe('after-call work', () => {
         view.api.currentWrapUp = openWrapUpFixture({ note: 'about the first customer', isConfirmed: true })
         await view.refetch()
         await waitFor(() => expect(noteField).toThrow())
-        expect(screen.queryByText(/your note was not filed/i)).toBeNull()
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
         await view.answerWith(filed)
-        expect(screen.queryByText(/your note was not filed/i)).toBeNull()
+        expect(screen.queryByText(/note was not filed/i)).toBeNull()
       })
 
       it.each([
@@ -1197,9 +1197,10 @@ describe('after-call work', () => {
         await waitFor(() => expect(dispositionField()).toBeEnabled())
         await pressDone(user)
 
-        await waitFor(() => expect(notice()).toBeInTheDocument())
-        await user.click(screen.getByRole('button', { name: /^dismiss$/i }))
+        // The caller card is about the call just filed, so this is the one before.
+        expect(await screen.findByText("The previous call's note was not filed.")).toBeInTheDocument()
         expect(notice()).toBeNull()
+        await user.click(screen.getByRole('button', { name: /^dismiss$/i }))
         expect(screen.queryByText('promised a refund')).toBeNull()
         expect(filings(api)).toHaveLength(1)
       })
@@ -1260,7 +1261,7 @@ describe('after-call work', () => {
         await waitFor(() => expect(dispositionField()).toBeEnabled())
         await pressDone(user)
 
-        await waitFor(() => expect(notice()).toBeInTheDocument())
+        expect(await screen.findByText("The previous call's note was not filed.")).toBeInTheDocument()
         expect(screen.getByText('promised a refund', { selector: 'p' })).toBeInTheDocument()
       })
 
