@@ -84,6 +84,13 @@ Each variable is one of three things.
 
 DSN format: `pgsql://hostaddr=10.0.0.5 dbname=aicc user=aicc password='secret'`.
 
+**TLS to PostgreSQL.** Without `sslmode` in the DSN, the switch uses TLS when the server offers it and clear text when it does not. To require it, add to every DSN:
+
+- `sslmode=require`: encrypts, and does not check who answers.
+- `sslmode=verify-full sslrootcert=/etc/aicc/db-ca.crt`: also checks that the server's certificate comes from that CA and carries the name or address in `host=`, which the DSN then needs: `hostaddr=` alone is refused. Mount the CA file where the user `freeswitch` can read it: `-v "$PWD/db-ca.crt:/etc/aicc/db-ca.crt:ro"`, with mode 644.
+
+libpq's own files (`.pgpass`, `.postgresql/`) are looked for in `HOME`, which is `/usr/local/freeswitch`.
+
 **Checked at startup.** The entrypoint logs in with every `pgsql://` DSN it is given: these two, `FS_CORE_DB_DSN`, `FS_CALLCENTER_DSN` and `FS_SOFIA_INTERNAL_DSN`. If one login fails, FreeSWITCH is not started and the container exits with an error that names every failing variable and no value. Give the container a restart policy, which then tries again until the databases are there. Until then the switch serves nothing, the `external` profile included. A value that is not a `pgsql://` DSN is not checked. A database lost while the switch runs does not stop it.
 
 **Defaulted.** Unset gives a working self-contained switch, and the default is written into the configuration explicitly rather than left to whatever the file said.

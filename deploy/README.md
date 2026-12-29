@@ -1037,6 +1037,21 @@ services:
       FS_CALLCENTER_INSTANCE_ID: ${INSTANCE_ID:?}
 ```
 
+The switch uses TLS to the database when the server offers it, and clear text
+when it does not. To require TLS, add one of these inside the quotes of both
+`pgsql://` DSNs:
+
+- `sslmode=require` encrypts, and does not check who answers.
+- `sslmode=verify-full sslrootcert=/etc/aicc/db-ca.crt` also checks that the
+  server's certificate comes from that CA and carries `DB_HOST`. Save the CA
+  certificate as `db-ca.crt` beside `docker-compose.yml`, readable by everyone
+  (`chmod 644`), and mount it under `freeswitch:` in `compose.cluster.yml`:
+
+  ```yaml
+      volumes:
+        - ./db-ca.crt:/etc/aicc/db-ca.crt:ro
+  ```
+
 **3. Write `.env` on every host.** These lines are the host's own:
 
 ```ini

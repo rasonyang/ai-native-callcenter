@@ -347,6 +347,11 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
 ENV FS_ESL_PORT=18021 \
     FS_ESL_PASSWORD=ClueCon
 
+# The home of the user freeswitch. The entrypoint's login check and the switch
+# run as that user but keep the container's HOME, and libpq gives up on TLS when
+# it may not look into $HOME/.postgresql, as in /root.
+ENV HOME=/usr/local/freeswitch
+
 WORKDIR /usr/local/freeswitch
 VOLUME ["/usr/local/freeswitch/db", "/usr/local/freeswitch/log", "/usr/local/freeswitch/recordings", "/usr/local/freeswitch/storage"]
 EXPOSE 5060/udp 5060/tcp 5080/udp 5080/tcp 5066/tcp 7443/tcp 18021/tcp 20000-25999/udp
