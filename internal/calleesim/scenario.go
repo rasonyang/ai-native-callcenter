@@ -44,6 +44,10 @@ type Scenario struct {
 type Behaviour struct {
 	// Provisionals are sent in order of AtMs, counted from the INVITE.
 	Provisionals []Provisional `json:"provisionals,omitempty"`
+	// Challenge, when set, answers the first INVITE with a 401 or a 407 and
+	// plays the rest of the behaviour only to an INVITE with the right
+	// credentials.
+	Challenge *Challenge `json:"challenge,omitempty"`
 	// FinalStatus is 200 or any 4xx, 5xx or 6xx. Zero means 200.
 	FinalStatus int `json:"finalStatus,omitempty"`
 	// FinalAfterMs is the delay from the INVITE to the final response.
@@ -58,6 +62,20 @@ type Behaviour struct {
 	IsDownlinkKept bool `json:"isDownlinkKept,omitempty"`
 	// Uplink is the audio sent to the caller from the moment media starts.
 	Uplink Uplink `json:"uplink,omitempty"`
+}
+
+// Challenge is a carrier that authenticates the trunk (RFC 3261 section 22):
+// Status with the matching challenge header and a fresh nonce, then the INVITE
+// that comes back with the next CSeq is judged by its digest.
+type Challenge struct {
+	// Status is 401 (WWW-Authenticate) or 407 (Proxy-Authenticate).
+	Status int `json:"status"`
+	// Username and Password are the credentials the callee accepts.
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// RefusalStatus is the final response to any other credentials. Zero is
+	// Status again, with another fresh nonce.
+	RefusalStatus int `json:"refusalStatus,omitempty"`
 }
 
 // Provisional is a 1xx response.
@@ -155,6 +173,14 @@ func (b *Behaviour) validate() error {
 	status := b.Final()
 	if status != 200 && (status < 400 || status > 699) {
 		return fmt.Errorf("finalStatus %d is not 200 or 4xx/5xx/6xx", status)
+	}
+	if c := b.Challenge; c != nil {
+		if c.Status != 401 && c.Status != 407 {
+			return fmt.Errorf("challenge status %d is not 401 or 407", c.Status)
+		}
+		if c.RefusalStatus != 0 && (c.RefusalStatus < 400 || c.RefusalStatus > 699) {
+			return fmt.Errorf("challenge refusalStatus %d is not 4xx/5xx/6xx", c.RefusalStatus)
+		}
 	}
 	if b.FinalAfterMs < 0 {
 		return fmt.Errorf("finalAfterMs is negative")

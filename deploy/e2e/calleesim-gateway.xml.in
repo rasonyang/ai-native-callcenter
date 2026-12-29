@@ -21,11 +21,17 @@
 
   e2e.sh renders @CALLED_PREFIX@ from its one constant.
 
+  The credentials are placeholders. The simulator asks for them only on the
+  numbers whose scenario has a challenge, and accepts them or refuses them
+  there (issue #1157).
+
   No registration and no OPTIONS ping: the simulator is a UAS for INVITE.
 -->
 <include>
   <gateway name="e2e_calleesim">
     <param name="proxy" value="@CALLEESIM_IP@:5080"/>
+    <param name="username" value="e2e-trunk"/>
+    <param name="password" value="not-a-password"/>
     <param name="register" value="false"/>
     <param name="caller-id-in-from" value="true"/>
     <param name="destination-prefix" value="@CALLED_PREFIX@"/>

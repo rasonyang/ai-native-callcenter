@@ -996,6 +996,8 @@ func TestScenarioValidation(t *testing.T) {
 		"provisional late":    `{"numbers":{"1":[{"provisionals":[{"status":180,"atMs":500}],"finalAfterMs":100}]}}`,
 		"unknown uplink":      `{"numbers":{"1":[{"uplink":{"kind":"MUSIC"}}]}}`,
 		"wav without file":    `{"numbers":{"1":[{"uplink":{"kind":"WAV"}}]}}`,
+		"challenge 403":       `{"numbers":{"1":[{"challenge":{"status":403}}]}}`,
+		"challenge refusal":   `{"numbers":{"1":[{"challenge":{"status":401,"refusalStatus":200}}]}}`,
 		"not json":            `{`,
 	}
 	for name, doc := range bad {

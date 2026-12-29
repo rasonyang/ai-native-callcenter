@@ -249,8 +249,11 @@ func CheckScenarioCoversCases(s *calleesim.Scenario, regions []Region, cases []C
 					problems = append(problems, fmt.Sprintf("%s: a never-answered callee must wait %d ms, has %d", label, neverAnsweredAfterMs, b.FinalAfterMs))
 				}
 			}
-			if b.Final() != wantFinal {
-				problems = append(problems, fmt.Sprintf("%s: the scenario answers %d, want %d", label, b.Final(), wantFinal))
+			if got := challengeStatus(b); got != cs.ChallengeStatus {
+				problems = append(problems, fmt.Sprintf("%s: the scenario challenges with %d, want %d (0: none)", label, got, cs.ChallengeStatus))
+			}
+			if got := scenarioFinal(b, wantFinal); got != wantFinal {
+				problems = append(problems, fmt.Sprintf("%s: the scenario answers %d, want %d", label, got, wantFinal))
 			}
 			switch {
 			case cs.Provisional == 0 && len(b.Provisionals) != 0:
@@ -412,6 +415,25 @@ func scriptProblems(cs Case, s *mockprovider.Script) []string {
 	return problems
 }
 
+// challengeStatus is the status a behaviour challenges the INVITE with, zero
+// for none.
+func challengeStatus(b calleesim.Behaviour) int {
+	if b.Challenge == nil {
+		return 0
+	}
+	return b.Challenge.Status
+}
+
+// scenarioFinal is the status a behaviour ends the INVITE with when want is
+// expected of it: after a challenge, anything but a 200 is the refusal of the
+// gateway's credentials.
+func scenarioFinal(b calleesim.Behaviour, want int) int {
+	if b.Challenge != nil && want != 200 {
+		return b.Challenge.Refusal()
+	}
+	return b.Final()
+}
+
 // stepProblems compares a case written attempt by attempt with the
 // simulator's behaviours for its number: one behaviour per attempt, each with
 // the step's provisional, final response, answer time and hang-up.
@@ -423,8 +445,11 @@ func stepProblems(label, key string, steps []Step, list []calleesim.Behaviour) [
 	for i, st := range steps {
 		b := list[i]
 		at := fmt.Sprintf("%s attempt %d", label, i+1)
-		if b.Final() != st.SIPStatus {
-			problems = append(problems, fmt.Sprintf("%s: the scenario answers %d, want %d", at, b.Final(), st.SIPStatus))
+		if got := challengeStatus(b); got != st.ChallengeStatus {
+			problems = append(problems, fmt.Sprintf("%s: the scenario challenges with %d, want %d (0: none)", at, got, st.ChallengeStatus))
+		}
+		if got := scenarioFinal(b, st.SIPStatus); got != st.SIPStatus {
+			problems = append(problems, fmt.Sprintf("%s: the scenario answers %d, want %d", at, got, st.SIPStatus))
 		}
 		if st.FinalAfterMs > 0 && b.FinalAfterMs != st.FinalAfterMs {
 			problems = append(problems, fmt.Sprintf("%s: the scenario answers after %d ms, want %d", at, b.FinalAfterMs, st.FinalAfterMs))

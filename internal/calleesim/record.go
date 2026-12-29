@@ -50,8 +50,10 @@ func (r Report) WriteFile(path string) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// DialogRecord is one INVITE's history. Timestamps are UTC wall-clock stamps;
-// the monotonic values beside them are described on Report.
+// DialogRecord is one call's history: its INVITE, and after a challenge the
+// one sent again with credentials. Times are counted from the first. Timestamps
+// are UTC wall-clock stamps; the monotonic values beside them are described on
+// Report.
 type DialogRecord struct {
 	CallID string `json:"callId"`
 	// Number is the user part of the Request-URI; Attempt counts the dialogs
@@ -68,6 +70,11 @@ type DialogRecord struct {
 	InviteAfterStartMs float64           `json:"inviteAfterStartMs"`
 	RequestURI         string            `json:"requestUri"`
 	InviteHeaders      map[string]string `json:"inviteHeaders"`
+
+	// ChallengeStatus is the 401 or 407 the first INVITE was challenged with;
+	// zero when it was not. Final is then the answer to the INVITE that came
+	// back with credentials, and is absent when none did.
+	ChallengeStatus int `json:"challengeStatus,omitempty"`
 
 	Provisionals []ProvisionalRecord `json:"provisionals"`
 	Final        *FinalRecord        `json:"final,omitempty"`

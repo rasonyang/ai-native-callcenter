@@ -41,6 +41,7 @@ type testUAC struct {
 	number string
 
 	callID, tag, branch string
+	cseq                int // of the latest INVITE
 	offerCodecs         string
 
 	noAck bool // withhold the ACK, to see the 200 retransmitted
@@ -72,6 +73,7 @@ func newUAC(t *testing.T, host string, target *net.UDPAddr, number string) *test
 	u := &testUAC{
 		t: t, sip: sip, rtp: rtp, target: target, number: number,
 		callID: uuid.NewString(), tag: uuid.NewString()[:8], branch: "z9hG4bK" + uuid.NewString()[:10],
+		cseq:        1,
 		offerCodecs: "0 8 101",
 		dlSeq:       1000, dlTS: 16000,
 	}
@@ -137,17 +139,62 @@ func (u *testUAC) write(s string) {
 
 // invite sends the INVITE with the headers a dialplan would stamp on it.
 func (u *testUAC) invite() {
-	u.write(u.request("INVITE", 1, u.branch,
-		"Content-Type: application/sdp\r\nX-AICC-Attempt-ID: attempt-"+u.number+"\r\n", u.offer()))
+	u.inviteWith("")
 }
 
-func (u *testUAC) cancel() { u.write(u.request("CANCEL", 1, u.branch, "", "")) }
+func (u *testUAC) inviteWith(credentials string) {
+	u.write(u.request("INVITE", u.cseq, u.branch,
+		"Content-Type: application/sdp\r\nX-AICC-Attempt-ID: attempt-"+u.number+"\r\n"+credentials, u.offer()))
+}
+
+// authenticate starts the second INVITE of a challenged call, as mod_sofia
+// does: the same Call-ID and From tag, no To tag, the next CSeq and a new
+// branch, with the digest of the challenge's nonce. It returns the header, so
+// that a test can send the same INVITE again.
+func (u *testUAC) authenticate(challenge uacResponse, username, password string) string {
+	u.t.Helper()
+	header, name := "www-authenticate", "Authorization"
+	if challenge.status == 407 {
+		header, name = "proxy-authenticate", "Proxy-Authorization"
+	}
+	uri := fmt.Sprintf("sip:%s@%s", u.number, u.target)
+	nonce := nonceOf(u.t, challenge.msg.Headers()[header])
+	credentials := fmt.Sprintf("%s: Digest username=%q, realm=%q, nonce=%q, algorithm=MD5, uri=%q, response=%q\r\n",
+		name, username, authRealm, nonce, uri, digest(username, password, nonce, uri))
+	u.cseq++
+	u.branch = "z9hG4bK" + uuid.NewString()[:10]
+	u.mu.Lock()
+	u.toTag = ""
+	u.mu.Unlock()
+	u.inviteWith(credentials)
+	return credentials
+}
+
+func nonceOf(t *testing.T, header string) string {
+	t.Helper()
+	_, rest, _ := strings.Cut(header, `nonce="`)
+	nonce, _, ok := strings.Cut(rest, `"`)
+	if !ok || nonce == "" {
+		t.Fatalf("no nonce in the challenge %q", header)
+	}
+	return nonce
+}
+
+func (u *testUAC) cancel() { u.write(u.request("CANCEL", u.cseq, u.branch, "", "")) }
 
 func (u *testUAC) bye() {
-	u.write(u.request("BYE", 2, "z9hG4bK"+uuid.NewString()[:10], "", ""))
+	u.write(u.request("BYE", u.cseq+1, "z9hG4bK"+uuid.NewString()[:10], "", ""))
 }
 
-func (u *testUAC) ack() { u.write(u.request("ACK", 1, u.branch, "", "")) }
+func (u *testUAC) ack() { u.write(u.request("ACK", u.cseq, u.branch, "", "")) }
+
+// ackOf acknowledges one final response, by its own CSeq and branch: by the
+// time a repeated 401 arrives, the call may be on its second INVITE.
+func (u *testUAC) ackOf(final *voice.SIPMessage) {
+	_, branch, _ := strings.Cut(final.Headers()["via"], "branch=")
+	branch, _, _ = strings.Cut(branch, ";")
+	u.write(u.request("ACK", cseqNumber(final), branch, "", ""))
+}
 
 func (u *testUAC) readSIP() {
 	buf := make([]byte, 65536)
@@ -170,8 +217,8 @@ func (u *testUAC) readSIP() {
 			continue
 		}
 		method := strings.Fields(msg.CSeq())[1]
+		at := time.Now()
 		u.mu.Lock()
-		u.responses = append(u.responses, uacResponse{status: msg.StatusCode(), method: method, at: time.Now(), msg: msg})
 		if msg.StatusCode() >= 100 {
 			if tag := tagOf(msg.To()); tag != "" {
 				u.toTag = tag
@@ -180,8 +227,13 @@ func (u *testUAC) readSIP() {
 		withheld := u.noAck
 		u.mu.Unlock()
 		if method == "INVITE" && msg.StatusCode() >= 300 || method == "INVITE" && msg.StatusCode() == 200 && !withheld {
-			u.ack()
+			u.ackOf(msg)
 		}
+		// Recorded after the ACK has left, as a SIP stack hands a response up:
+		// the INVITE a test sends on seeing a challenge follows its ACK.
+		u.mu.Lock()
+		u.responses = append(u.responses, uacResponse{status: msg.StatusCode(), method: method, at: at, msg: msg})
+		u.mu.Unlock()
 	}
 }
 

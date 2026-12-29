@@ -690,7 +690,7 @@ func assessAttempt(rv RegionView, cs Case, i int, a api.CampaignAttempt, key, ex
 // ended it, and the far end's final status or its absence.
 func assessTech(col *Checks, pre string, want TechExpectation, tech *map[string]interface{}) {
 	by, _ := techString(tech, "endedBy")
-	col.That(by == want.EndedBy, pre+"the CDR's tech.endedBy is %s (%s)", want.EndedBy, techText(tech, "endedBy"))
+	col.That(by == want.EndedBy, pre+"the CDR's tech.endedBy is %q (%s)", want.EndedBy, techText(tech, "endedBy"))
 	status, hasStatus := techNumber(tech, "sipStatus")
 	if want.SIPStatus == 0 {
 		col.That(!hasStatus, pre+"the CDR's tech carries no sipStatus (%s)", techText(tech, "sipStatus"))
@@ -722,6 +722,7 @@ func assessDialog(col *Checks, pre string, rv RegionView, cs Case, a api.Campaig
 	inWindow, desc := inviteWindow(d, a, next)
 	col.That(inWindow, "%s%s", pre, desc)
 
+	col.That(d.ChallengeStatus == cs.ChallengeStatus, pre+"the callee challenged the first INVITE with %d (%d; 0: no challenge)", cs.ChallengeStatus, d.ChallengeStatus)
 	if cs.Provisional == 0 {
 		col.That(len(d.Provisionals) == 0, pre+"the callee sent no 180 or 183 before its final response (%d)", len(d.Provisionals))
 	} else {

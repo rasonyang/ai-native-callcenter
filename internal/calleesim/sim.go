@@ -293,7 +293,9 @@ func (s *Server) onInvite(msg *voice.SIPMessage, from *net.UDPAddr) {
 	s.mu.Lock()
 	if existing := s.dialogs[msg.CallID()]; existing != nil {
 		s.mu.Unlock()
-		existing.retransmit() // the caller did not see our last response
+		if !s.onCredentials(existing, msg) {
+			existing.retransmit() // the caller did not see our last response
+		}
 		return
 	}
 	number, prefixed := stripPrefix(numberOf(msg.RequestURI()), s.cfg.CalledPrefix)
@@ -320,9 +322,17 @@ func (s *Server) onInvite(msg *voice.SIPMessage, from *net.UDPAddr) {
 	}
 	s.dialogs[msg.CallID()] = d
 	s.order = append(s.order, d)
-	s.wg.Add(1)
 	s.mu.Unlock()
 
+	if known && behaviour.Challenge != nil {
+		d.challenge()
+		return
+	}
+	s.play(d, known)
+}
+
+func (s *Server) play(d *dialog, known bool) {
+	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		d.run(known)
@@ -381,7 +391,9 @@ func (s *Server) localIPFor(peer *net.UDPAddr) string {
 // dialog is one INVITE being played out.
 type dialog struct {
 	s      *Server
-	invite *voice.SIPMessage
+	invite *voice.SIPMessage // the latest: with a challenge, the one with credentials
+	// nonce is the open challenge's, empty when there is none.
+	nonce string
 	// inviteAt is the INVITE's arrival with its monotonic reading. Time.UTC()
 	// strips that reading silently, so rec.InviteAt cannot serve: AfterInviteMs
 	// is measured from this field, on the clock a wall-clock step cannot move.
@@ -432,13 +444,13 @@ func (d *dialog) run(known bool) {
 	d.s.send(d.from, d.invite.Response("100 Trying", "", "", "", nil))
 
 	if !known {
-		d.finalResponse(404, "404 Not Found")
+		d.finalResponse(404, "404 Not Found", "")
 		return
 	}
 	offer := voice.ParseSDP(d.invite.Body())
 	law, payloadType, ok := voice.NegotiateCodec(offer, []media.Law{media.LawMu, media.LawAlaw})
 	if !ok {
-		d.finalResponse(488, "488 Not Acceptable Here")
+		d.finalResponse(488, "488 Not Acceptable Here", "")
 		return
 	}
 	d.law = law
@@ -480,7 +492,7 @@ func (d *dialog) run(known bool) {
 
 	status := d.behaviour.Final()
 	if status != 200 {
-		d.finalResponse(status, fmt.Sprintf("%d %s", status, reasonFor(status)))
+		d.finalResponse(status, fmt.Sprintf("%d %s", status, reasonFor(status)), "")
 		return
 	}
 	d.answer(offer, payloadType)
@@ -526,15 +538,16 @@ func (d *dialog) provisional(p Provisional, offer *voice.SDPOffer, payloadType i
 	d.s.send(d.from, packet)
 }
 
-// finalResponse sends a non-2xx final response and ends the dialog's media.
-func (d *dialog) finalResponse(status int, line string) {
+// finalResponse sends a non-2xx final response with the extra header lines and
+// ends the dialog's media.
+func (d *dialog) finalResponse(status int, line, extra string) {
 	d.mu.Lock()
 	if !d.ringing {
 		d.mu.Unlock()
 		return
 	}
 	d.ringing = false
-	packet := d.invite.Response(line, d.toTag, "", "", nil)
+	packet := d.invite.Response(line, d.toTag, "", extra, nil)
 	d.lastResponse = packet
 	d.rec.Final = d.finalRecord(status, time.Now())
 	d.s.send(d.from, packet)
@@ -554,7 +567,7 @@ func (d *dialog) answer(offer *voice.SDPOffer, payloadType int) {
 	if err := d.startMediaLocked(offer, payloadType); err != nil {
 		d.mu.Unlock()
 		d.s.log.Warn("media unavailable", "sipCallId", d.rec.CallID, "error", err)
-		d.finalResponse(500, "500 Server Internal Error")
+		d.finalResponse(500, "500 Server Internal Error", "")
 		return
 	}
 	d.ringing = false
@@ -664,7 +677,11 @@ func (d *dialog) byeTarget() *net.UDPAddr {
 
 func (d *dialog) onAck() {
 	d.mu.Lock()
-	if d.rec.AckAt == nil && d.rec.Final != nil {
+	if d.rec.Final == nil {
+		d.mu.Unlock()
+		return // the ACK of a challenge
+	}
+	if d.rec.AckAt == nil {
 		at := time.Now().UTC()
 		d.rec.AckAt = &at
 	}
