@@ -1407,13 +1407,19 @@ describe('after-call work', () => {
         const opened = { ...own, note: '' }
         const { api, user, refetch } = await endCall('promised a refund ', { currentWrapUp: opened }, afterNextCall)
         await waitFor(() => expect(dispositionField()).toBeEnabled())
-        api.handle = ({ method }) => (method === 'POST' ? refusal(503, 'STORAGE_DOWN') : undefined)
+        let answer: (value: unknown) => void = () => {}
+        const held = new Promise((resolve) => { answer = resolve })
+        api.handle = ({ method }) => (method === 'POST' ? held : undefined)
         await fileWith(user, api)
-        await screen.findByText('The database is unreachable.')
 
         api.presence = ready
         api.currentWrapUp = { ...opened, note: 'promised a refund', isConfirmed: true }
         await refetch()
+        await pass(1_000)
+        expect(noteField()).toHaveValue('promised a refund ')
+        expect(noteField()).toHaveAttribute('readonly')
+
+        await act(async () => answer(refusal(503, 'STORAGE_DOWN')))
         await pass(1_000)
         expect(screen.queryByLabelText(/wrap-up note/i)).toBeNull()
         expect(screen.queryByText(/note was not filed/i)).toBeNull()

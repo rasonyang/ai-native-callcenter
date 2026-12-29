@@ -955,14 +955,15 @@ function WrapUpCard({ call, lastCall }: { call?: CallSnapshot; lastCall: LastCal
   // The record can have been filed though the answer to Done was an error. Once
   // it reads as filed with what was typed, nothing is left of that call to file.
   // Dropped rather than hidden: `latest` moves on to the next call's record.
-  // While presence still names the call, its sheet is the agent's to file again.
+  // While presence still names the call, its sheet is the agent's to file again,
+  // and until Done is answered the sheet stays as it is.
   useEffect(() => {
     if (!latest?.isConfirmed || latest.callId === activeCallID) return
     const typed = drafts[latest.callId]
-    if (!typed || (typed.note !== undefined && typed.note.trim() !== latest.note)) return
-    dropDraft(latest.callId)
-    if (latest.callId === lastLiveID) setSettledCallID(latest.callId)
-  }, [latest, activeCallID, drafts, lastLiveID])
+    if (typed?.note !== undefined && typed.note.trim() !== latest.note) return
+    if (typed) dropDraft(latest.callId)
+    if (latest.callId === lastLiveID && !wrapUp.isPending) setSettledCallID(latest.callId)
+  }, [latest, activeCallID, drafts, lastLiveID, wrapUp.isPending])
   const showForm = Boolean(sheetCallID)
 
   // What was filed: the confirmed record for this call if there is one, then
