@@ -4,8 +4,11 @@ package telephony
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -435,4 +438,264 @@ func TestTheWaitingListIsNotWrittenAfterItIsReturned(t *testing.T) {
 			t.Fatalf("AllWaitingCalls = %+v, want one caller with the data they joined with", got)
 		}
 	}
+}
+
+// queuedStay is one passage of a caller through a queue as the switch announces
+// it: mod_callcenter gives each join a member uuid of its own and puts it on
+// every event of that passage. member-queue-start carries no joined time, so
+// joined is the clock of that event; the later ones carry the whole second.
+type queuedStay struct {
+	queue, channel, memberUUID string
+	joined                     time.Time
+}
+
+func (s queuedStay) event(action string, when time.Time, extra map[string]string) SwitchEvent {
+	return queueEvent(action, s.queue, s.channel, merged(extra, map[string]string{
+		"CC-Member-UUID":       s.memberUUID,
+		"Event-Date-Timestamp": strconv.FormatInt(when.UnixMicro(), 10),
+	}))
+}
+
+func (s queuedStay) later(action string, when time.Time, extra map[string]string) SwitchEvent {
+	return s.event(action, when, merged(extra, map[string]string{
+		"CC-Member-Joined-Time": strconv.FormatInt(s.joined.Unix(), 10)}))
+}
+
+func (s queuedStay) start() SwitchEvent { return s.event("member-queue-start", s.joined, nil) }
+
+func (s queuedStay) bridged(when time.Time) SwitchEvent {
+	return s.later("bridge-agent-start", when, nil)
+}
+
+// ended is the member-queue-end. The switch says Terminated when the bridge with
+// an agent is over, and Cancel with a reason when there was none.
+func (s queuedStay) ended(when time.Time, cause, reason string) SwitchEvent {
+	return s.later("member-queue-end", when, map[string]string{"CC-Cause": cause, "CC-Cancel-Reason": reason,
+		"CC-Member-Leaving-Time": strconv.FormatInt(when.Unix(), 10)})
+}
+
+// onACall puts a caller's channel on a call, as the dialplan does.
+func onACall(t *testing.T, c *Coordinator, channel string) uuid.UUID {
+	t.Helper()
+	callID := uuid.Must(uuid.NewV7())
+	vars := stampedAt(0, map[string]string{"variable_aicc_call_id": callID.String()})
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", channel, "inbound", vars))
+	c.Handle(t.Context(), raw("CHANNEL_ANSWER", channel, "inbound", vars))
+	return callID
+}
+
+// transferredBack plays the live call of 2026-12-30 (01a2c5c3, #1183) up to the
+// transfer: joined support-zh at 48.569, bridged at 48.639, and in the queue of
+// the transfer from joined again. The first stay's end is lateEnd, not yet played.
+func transferredBack(t *testing.T, c *Coordinator, queue string, joinedAgain time.Time) (
+	callID uuid.UUID, second queuedStay, lateEnd SwitchEvent) {
+	t.Helper()
+	callID = onACall(t, c, "caller-1")
+	first := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-1", joined: msAt(48, 569)}
+	second = queuedStay{queue: queue, channel: "caller-1", memberUUID: "member-2", joined: joinedAgain}
+	c.Handle(t.Context(), first.start())
+	c.Handle(t.Context(), first.event("agent-offering", msAt(48, 609), nil))
+	c.Handle(t.Context(), first.bridged(msAt(48, 639)))
+	return callID, second, first.ended(joinedAgain.Add(70*time.Millisecond), "Terminated", "")
+}
+
+// isWaitingInTheSecondStay checks the three accounts of a caller who waits after
+// a transfer: the waiting line, the call's current stay and the event stream,
+// which has announced one QUEUE_LEFT, the first stay's at its bridge.
+func isWaitingInTheSecondStay(t *testing.T, c *Coordinator, pub *capturingPublisher, callID uuid.UUID, second queuedStay) {
+	t.Helper()
+	line := c.AllWaitingCalls()
+	if len(line) != 1 || line[0].QueueName != second.queue || !line[0].JoinedAt.Equal(second.joined) {
+		t.Errorf("waiting line = %+v, want the caller in %s since %s", line, second.queue, second.joined)
+	}
+	snap := snapshotOf(t, c.registry, callID)
+	if q := snap.Queue; q.Name != second.queue || !q.JoinedAt.Equal(second.joined) || !q.LeftAt.IsZero() || q.Cause != "" {
+		t.Errorf("the call's queue = %+v, want %s joined at %s and not left", q, second.queue, second.joined)
+	}
+	if left := ofType(pub, events.TypeQueueLeft); len(left) != 1 {
+		t.Errorf("published %d QUEUE_LEFT events, want the first stay's only: %+v", len(left), left)
+	}
+	counts := ofType(pub, events.TypeQueueCount)
+	if last := counts[len(counts)-1]; last.Payload["queueName"] != second.queue || last.Payload["waiting"] != 1 {
+		t.Errorf("last QUEUE_COUNT = %+v, want 1 waiting in %s", last.Payload, second.queue)
+	}
+}
+
+// An agent transfers their caller to a queue. The switch ends the first stay
+// only then, and says so after the second join: an end belongs to the stay it
+// names, not to whichever the caller is in (#1183).
+func TestTheEndOfAnEarlierStayDoesNotEndTheCurrentOne(t *testing.T) {
+	t.Parallel()
+	for name, joinedAgain := range map[string]time.Time{
+		"half a second after the first join": msAt(49, 49),
+		"a minute after the first join":      msAt(108, 49),
+	} {
+		for _, queue := range []string{"support-zh", "support-en"} {
+			for _, isEndFirst := range []bool{false, true} {
+				t.Run(name+"/"+queue+"/end before the join="+strconv.FormatBool(isEndFirst), func(t *testing.T) {
+					t.Parallel()
+					c, pub := waitingFixture(t)
+					callID, second, lateEnd := transferredBack(t, c, queue, joinedAgain)
+					if isEndFirst {
+						c.Handle(t.Context(), lateEnd)
+						c.Handle(t.Context(), second.start())
+					} else {
+						c.Handle(t.Context(), second.start())
+						c.Handle(t.Context(), lateEnd)
+					}
+
+					isWaitingInTheSecondStay(t, c, pub, callID, second)
+					stays := snapshotOf(t, c.registry, callID).QueueStays
+					if len(stays) != 2 || stays[0].Cause != "Terminated" || !stays[0].LeftAt.Equal(lateEnd.LeftAt) ||
+						!stays[0].BridgedAt.Equal(msAt(48, 639)) {
+						t.Errorf("stays = %+v, want two, the first bridged and with its own end", stays)
+					}
+				})
+			}
+		}
+	}
+}
+
+// However the second stay ends, the caller leaves the line then, once. Only the
+// first ending is a hangup: a caller who overflows to a bot stays on the line
+// for minutes, so an end that was not recognised would leave a ghost.
+func TestTheSecondStayEndsOnce(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(queuedStay) SwitchEvent{
+		"hangup": func(queuedStay) SwitchEvent {
+			return raw("CHANNEL_HANGUP_COMPLETE", "caller-1", "inbound", stampedAt(80, nil))
+		},
+		"cancel":  func(s queuedStay) SwitchEvent { return s.ended(at(80), "Cancel", "BREAK_OUT") },
+		"bridge":  func(s queuedStay) SwitchEvent { return s.bridged(at(80)) },
+		"timeout": func(s queuedStay) SwitchEvent { return s.ended(at(80), "Cancel", "TIMEOUT") },
+	} {
+		for _, queue := range []string{"support-zh", "support-en"} {
+			t.Run(name+"/"+queue, func(t *testing.T) {
+				t.Parallel()
+				c, pub := waitingFixture(t)
+				callID, second, lateEnd := transferredBack(t, c, queue, msAt(49, 49))
+				c.Handle(t.Context(), second.start())
+				c.Handle(t.Context(), lateEnd)
+				isWaitingInTheSecondStay(t, c, pub, callID, second)
+
+				c.Handle(t.Context(), end(second))
+				if line := c.AllWaitingCalls(); len(line) != 0 {
+					t.Errorf("still in the line: %+v", line)
+				}
+				left := ofType(pub, events.TypeQueueLeft)
+				if len(left) != 2 || left[1].Payload["queueName"] != queue || left[1].Payload["waitSec"] != 30 {
+					t.Errorf("QUEUE_LEFT = %+v, want one more, for %s after 30 s", left, queue)
+				}
+				counts := ofType(pub, events.TypeQueueCount)
+				if last := counts[len(counts)-1]; last.Payload["queueName"] != queue || last.Payload["waiting"] != 0 {
+					t.Errorf("last QUEUE_COUNT = %+v, want nobody in %s", last.Payload, queue)
+				}
+			})
+		}
+	}
+}
+
+// The one transferred back waits behind a caller who joined in the meantime.
+func TestATransferredCallerQueuesBehindWhoeverJoinedBefore(t *testing.T) {
+	t.Parallel()
+	c, pub := waitingFixture(t)
+	_, second, lateEnd := transferredBack(t, c, "support-zh", msAt(49, 49))
+	c.Handle(t.Context(), queuedStay{queue: "support-zh", channel: "caller-2", memberUUID: "member-3", joined: msAt(48, 800)}.start())
+	c.Handle(t.Context(), second.start())
+	c.Handle(t.Context(), lateEnd)
+
+	line := c.WaitingCalls([]uuid.UUID{supportZH.ID})
+	if len(line) != 2 || line[0].channelID != "caller-2" || line[1].channelID != "caller-1" {
+		t.Errorf("waiting line = %+v, want caller-2 and then caller-1", line)
+	}
+	counts := ofType(pub, events.TypeQueueCount)
+	if last := counts[len(counts)-1]; last.Payload["waiting"] != 2 {
+		t.Errorf("last QUEUE_COUNT = %+v, want 2 waiting", last.Payload)
+	}
+}
+
+// The first stay's bridge was never announced, so its entry is still in the line
+// when the caller joins the queue again: that is a new wait, not the same join
+// announced twice.
+func TestAJoinAfterAMissedBridgeStartsANewWait(t *testing.T) {
+	t.Parallel()
+	c, _ := waitingFixture(t)
+	callID := onACall(t, c, "caller-1")
+	first := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-1", joined: msAt(48, 569)}
+	second := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-2", joined: msAt(108, 49)}
+	c.Handle(t.Context(), first.start())
+	c.Handle(t.Context(), second.start())
+	c.Handle(t.Context(), first.ended(msAt(108, 119), "Terminated", ""))
+
+	line := c.AllWaitingCalls()
+	if len(line) != 1 || !line[0].JoinedAt.Equal(second.joined) {
+		t.Errorf("waiting line = %+v, want one caller since %s", line, second.joined)
+	}
+	if q := snapshotOf(t, c.registry, callID).Queue; !q.JoinedAt.Equal(second.joined) || !q.LeftAt.IsZero() {
+		t.Errorf("the call's queue = %+v, want joined at %s and not left", q, second.joined)
+	}
+}
+
+// The two stays move to another call when the caller's channel turns out to
+// belong to it, and stay two however close their joins are.
+func TestTwoCloseStaysSurviveAMerge(t *testing.T) {
+	t.Parallel()
+	c, _ := waitingFixture(t)
+	first := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-1", joined: msAt(48, 569)}
+	second := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-2", joined: msAt(49, 49)}
+	c.Handle(t.Context(), raw("CHANNEL_CREATE", "caller-1", "inbound", stampedAt(0, nil)))
+	c.Handle(t.Context(), first.start())
+	c.Handle(t.Context(), first.bridged(msAt(48, 639)))
+	c.Handle(t.Context(), second.start())
+
+	minted := uuid.Must(uuid.NewV7())
+	c.Handle(t.Context(), raw("CHANNEL_ANSWER", "caller-1", "inbound",
+		stampedAt(50, map[string]string{"variable_aicc_call_id": minted.String()})))
+	c.Handle(t.Context(), first.ended(msAt(50, 119), "Terminated", ""))
+
+	stays := snapshotOf(t, c.registry, minted).QueueStays
+	if len(stays) != 2 || stays[0].Cause != "Terminated" || !stays[1].JoinedAt.Equal(second.joined) || !stays[1].LeftAt.IsZero() {
+		t.Errorf("stays = %+v, want both, the first ended and the second not", stays)
+	}
+}
+
+// queueLedger keeps the queue_events rows with the queue each names.
+type queueLedger struct {
+	memoryLedger
+	rows []string
+}
+
+func (l *queueLedger) InsertQueueEvent(_ context.Context, _ time.Time, _ *uuid.UUID, queueID uuid.UUID,
+	event string, _ *uuid.UUID, waitMs int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	name := map[uuid.UUID]string{supportEN.ID: "support-en", supportZH.ID: "support-zh"}[queueID]
+	l.rows = append(l.rows, fmt.Sprintf("%s %s %d", name, event, waitMs))
+	return nil
+}
+
+// The ledger's rows name the queue and the wait of the event itself: the first
+// stay's LEFT is never booked on the second.
+func TestTheFirstStaysEndIsBookedOnItsOwnQueue(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := waitingFixture(t)
+		ledger := &queueLedger{}
+		c.AttachCDR(NewCDRAssembler(ledger, nil, nil, quietLog()))
+		_, second, lateEnd := transferredBack(t, c, "support-en", msAt(49, 49))
+		c.Handle(t.Context(), second.start())
+		c.Handle(t.Context(), lateEnd)
+		c.Handle(t.Context(), second.ended(at(80), "Cancel", "BREAK_OUT"))
+
+		// Written in the background: wait out any write still on its way, in the
+		// bubble's time. They come in no order.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		slices.Sort(ledger.rows)
+		want := []string{"support-en ABANDONED 31000", "support-en JOINED 0", "support-zh BRIDGED 639",
+			"support-zh JOINED 0", "support-zh LEFT 1000", "support-zh OFFERED 0"}
+		if !slices.Equal(ledger.rows, want) {
+			t.Errorf("queue_events = %q, want %q", ledger.rows, want)
+		}
+	})
 }

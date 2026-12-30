@@ -424,6 +424,10 @@ type SwitchEvent struct {
 	// member the event is about, on a channel event the caller the leg was
 	// dialled to serve. Empty on a leg that is nobody's delivery.
 	MemberChannelID string
+	// QueueStayID is the switch's id of one passage through a queue, on every
+	// event of that passage: a caller who joins again, even the same queue,
+	// has a new one.
+	QueueStayID string
 	// ParentChannelID names the channel whose dialplan raised this leg. It is
 	// the same idea as MemberChannelID for a case mod_callcenter knows nothing
 	// about: one extension calling another.
@@ -737,6 +741,7 @@ func normalizeCallcenter(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	out.Queue, _, _ = strings.Cut(ev.Get("CC-Queue"), "@")
 	out.AgentName = ev.Get("CC-Agent")
 	out.MemberChannelID = ev.Get("CC-Member-Session-UUID")
+	out.QueueStayID = ev.Get("CC-Member-UUID")
 	// The queue's own copy of who is waiting. It is the only account of the
 	// caller a queue event carries: the channel-event caller profile is
 	// absent here, and a member who has not been adopted as a call has no

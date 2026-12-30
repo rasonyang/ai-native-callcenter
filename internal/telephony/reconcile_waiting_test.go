@@ -653,3 +653,44 @@ func TestAnEntryThatIsAnotherInstancesLeavesTheLine(t *testing.T) {
 		t.Error("the screens were never told it had gone")
 	}
 }
+
+// The link drops while a transferred caller waits in their second stay. The
+// switch still lists them, so they stay in the line once, and the first stay's
+// end, delivered after the reconnect, does not take them out (#1183).
+func TestAReconnectKeepsATransferredCallerInTheirSecondStay(t *testing.T) {
+	t.Parallel()
+	for name, isJoinMissed := range map[string]bool{"the second join was heard": false, "the second join was missed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rows := map[string][]string{}
+			c, _ := reconcileFixture(t, switchHolding(rows, nil))
+			first := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-1", joined: msAt(48, 569)}
+			second := queuedStay{queue: "support-zh", channel: "caller-1", memberUUID: "member-2", joined: msAt(108, 49)}
+			onACall(t, c, "caller-1")
+			c.Handle(t.Context(), first.start())
+			// With the join missed, so is the bridge: the entry is the first stay's.
+			joinedAt := at(108)
+			if !isJoinMissed {
+				c.Handle(t.Context(), first.bridged(msAt(48, 639)))
+				c.Handle(t.Context(), second.start())
+				joinedAt = second.joined
+			}
+
+			row := memberRow("support-zh", "caller-1", "13800138000", at(108), "Waiting")
+			rows["support-zh"] = []string{strings.Replace(row, "member-uuid", second.memberUUID, 1)}
+			c.ReconcileWaiting(t.Context())
+			c.Handle(t.Context(), first.ended(msAt(108, 119), "Terminated", ""))
+			line := c.AllWaitingCalls()
+			if len(line) != 1 || !line[0].JoinedAt.Equal(joinedAt) {
+				t.Fatalf("waiting line = %+v, want one caller since %s", line, joinedAt)
+			}
+
+			// The switch no longer holds them: out, whatever stay is recorded.
+			delete(rows, "support-zh")
+			c.ReconcileWaiting(t.Context())
+			if line := c.AllWaitingCalls(); len(line) != 0 {
+				t.Errorf("still in the line: %+v", line)
+			}
+		})
+	}
+}

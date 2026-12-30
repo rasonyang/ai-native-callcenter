@@ -715,13 +715,13 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 	// The queue's own view of the caller, recorded for the CDR's timings.
 	//
 	// One stay per join (#283). Which stay an event is about is decided in
-	// Call.JoinQueue and Call.QueueStay.
+	// Call.joinQueue and Call.queueStayOf.
 	case KindQueueMemberJoined:
-		a.call.JoinQueue(ev.Queue, ev.JoinedAt, ev.OccurredAt)
+		a.call.joinQueue(ev)
 	case KindQueueBridgeStart:
-		a.call.QueueStay(ev.Queue, ev.JoinedAt).BridgedAt = ev.OccurredAt
+		a.call.queueStayOf(ev).BridgedAt = ev.OccurredAt
 	case KindQueueMemberLeft:
-		stay := a.call.QueueStay(ev.Queue, ev.JoinedAt)
+		stay := a.call.queueStayOf(ev)
 		stay.Cause = ev.Cause
 		stay.CancelReason = ev.CancelReason
 		if !ev.LeftAt.IsZero() {
