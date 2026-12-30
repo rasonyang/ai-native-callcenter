@@ -69,10 +69,10 @@ func TestEveryModelRunStartsFromFreshBackendState(t *testing.T) {
 func TestEveryScenarioStartsFromFreshBackendState(t *testing.T) {
 	file, err := ParseScenarios([]byte(`{"scenarios":[
 	 {"name":"books","caller":"13600001111","steps":[
-	   {"call":"appt_lookup","expect":{"phase":"book"}},
+	   {"call":"appt_lookup","expect":{"phase":"welcome"}},
 	   {"call":"appt_book","args":{"date_choice":1,"item":"x","address":"y"},"expect":{"phase":"done_book"}}]},
 	 {"name":"finds nothing","caller":"13600001111","steps":[
-	   {"call":"appt_lookup","expect":{"phase":"book","result":{"found":"0"}}}]}]}`))
+	   {"call":"appt_lookup","expect":{"phase":"welcome","result":{"found":"0"}}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

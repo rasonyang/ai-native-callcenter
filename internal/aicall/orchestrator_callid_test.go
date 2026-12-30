@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,13 @@ func awaitLogLine(t *testing.T, b *syncBuffer, msg string) {
 	t.Fatalf("no %q line; log:\n%s", msg, b.String())
 }
 
+// invitePeer is the switch's end of a call sendInviteWith placed.
+type invitePeer struct {
+	rtp   *net.UDPConn
+	media *net.UDPAddr
+	bye   func()
+}
+
 // sendInvite drives a real UAS the way the switch does: INVITE, 200, ACK.
 func sendInvite(t *testing.T, uasPort int, sipCallID string, aiccHeader []string) {
 	t.Helper()
@@ -75,7 +83,7 @@ func sendInvite(t *testing.T, uasPort int, sipCallID string, aiccHeader []string
 
 // sendInviteWith is sendInvite with the whole of the custom headers given, as
 // CRLF-terminated lines.
-func sendInviteWith(t *testing.T, uasPort int, sipCallID, extra string) {
+func sendInviteWith(t *testing.T, uasPort int, sipCallID, extra string) *invitePeer {
 	t.Helper()
 	sip, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -109,6 +117,7 @@ func sendInviteWith(t *testing.T, uasPort int, sipCallID, extra string) {
 	}
 	request("INVITE", sdp)
 	buf := make([]byte, 65536)
+	peer := &invitePeer{rtp: rtp, bye: func() { request("BYE", "") }}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		_ = sip.SetReadDeadline(deadline)
@@ -117,10 +126,18 @@ func sendInviteWith(t *testing.T, uasPort int, sipCallID, extra string) {
 			t.Fatalf("no 200 OK: %v", err)
 		}
 		if strings.HasPrefix(string(buf[:n]), "SIP/2.0 200") {
+			_, answer, _ := strings.Cut(string(buf[:n]), "m=audio ")
+			port, _, _ := strings.Cut(answer, " ")
+			mediaPort, err := strconv.Atoi(port)
+			if err != nil {
+				t.Fatalf("no media port in the answer: %s", buf[:n])
+			}
+			peer.media = &net.UDPAddr{IP: uas.IP, Port: mediaPort}
 			break
 		}
 	}
 	request("ACK", "")
+	return peer
 }
 
 // A bot leg whose INVITE carries no usable call id is given one by the

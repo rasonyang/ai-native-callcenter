@@ -26,7 +26,11 @@ type Engine struct {
 	log  *slog.Logger
 
 	current Node
-	slots   map[string]any
+	// openingNode is the phase the lookup at the start left the call in
+	// (Runtime.RunOnStart), whose announce opens the call. Empty is the initial
+	// phase.
+	openingNode string
+	slots       map[string]any
 	// collected holds the values of each collect list, in the order they were
 	// first collected, keyed by the list's slot. The slot map holds their
 	// rendered form (see collect).
@@ -93,6 +97,12 @@ func (e *Engine) Spec() *Spec { return e.spec }
 func (e *Engine) Lang() string { return e.lang }
 
 func (e *Engine) NodeID() string { return e.current.id }
+
+// IsInOpeningPhase reports whether the call is still in the phase whose line
+// opened it.
+func (e *Engine) IsInOpeningPhase() bool {
+	return e.current.id == cmp.Or(e.openingNode, e.spec.InitialNode)
+}
 
 func (e *Engine) IsTerminal() bool { return e.current.IsTerminal }
 
