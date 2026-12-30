@@ -124,7 +124,9 @@ func TestASupervisorReadsAndLeavesWhatTheyMonitor(t *testing.T) {
 					t.Errorf("DELETE %s = %d (%s)", pathMonitoring, got.status, got.code)
 				}
 			}
-			if sent, want := w.sw.drain(), []string{"uuid_kill " + leg + " NORMAL_CLEARING"}; !slices.Equal(sent, want) {
+			// Reading the state has the switch asked for the leg in the background.
+			sent := slices.DeleteFunc(w.sw.drain(), func(cmd string) bool { return strings.HasPrefix(cmd, "uuid_exists ") })
+			if want := []string{"uuid_kill " + leg + " NORMAL_CLEARING"}; !slices.Equal(sent, want) {
 				t.Errorf("sent %q, want %q: the supervisor's own leg, once", sent, want)
 			}
 			w.wantMonitoring(as, "nothing")
