@@ -761,6 +761,8 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 		}
 		// The caller may have cut the answer since its TURN_DONE.
 		isCut := ended.isCut || bargedTurn == turn
+		// Such a caller has heard no answer: no anything-else cue is owed.
+		isCallerSilent := batch.hasCallerSilentRefusal()
 		isQuiet, refusals := o.closeToolBatch(&batch, ended.spoke, ended.isUnheard, isCut, turn,
 			ended.words, session, runtime, actions, recorder, log)
 		if isQuiet {
@@ -770,7 +772,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				claims.onToolReplyNotComing()
 				runtime.OnToolReplyNotComing()
 			}
-			if refusals > 0 {
+			if refusals > 0 && !isCallerSilent {
 				guard.onRefusalAnsweredQuietly(turn, runtime.Engine().NodeID(), ended.words, isCut, log)
 			}
 		}
@@ -865,7 +867,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// nothing else. The flow, the farewell watch and the
 					// dead-air accounting never hear it. It is a turn of the
 					// callee's all the same, for the rule of #743.
+					// Only the answer guard notes that the caller has spoken
+					// (#1186).
 					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
+					guard.onBackchannel()
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
@@ -1050,8 +1055,13 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					o.settleOpening(&opening, session, runtime, actions, recorder, log)
 				}
 				guard.onTurnDone(event.Turn)
+				// A goodbye whose only tool call was a refused hangup of a
+				// silent caller is a goodbye without a hangup: the call ends
+				// on it (#1186).
+				isBareGoodbye := event.HasAudio && batch.isOnlyCallerSilentRefusals() &&
+					isGoodbye(event.soFar.text)
 				reportClaims(event.Turn, claims.onTurnDone(event.Turn,
-					event.Turn == wall.toolCallTurn, actions.isArmed()))
+					event.Turn == wall.toolCallTurn && !isBareGoodbye, actions.isArmed()))
 				if event.IsInterrupted {
 					claims.onTurnInterrupted()
 				}
@@ -1346,15 +1356,15 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	wasAllowed := runtime.IsToolAllowed(event.ToolName)
 	node := runtime.Engine().NodeID()
 	var output, moved string
-	isGuardRefusal, isReplayOwed, didDispatch := false, false, false
+	isReplayOwed, didDispatch := false, false
+	refusal := o.refusesHangup(event, guard, session.CanAnswerQuietly(), runtime, actions, log)
 	var replay *openCut
 	switch {
-	case o.refusesHangup(event, guard, runtime, actions, log):
-		// The response was answering the caller: the answer plays on, and
-		// nothing runs. This is the refusal that asks for a turn; a held one
+	case refusal != refusalNone:
+		// The response was answering the caller, or the caller has done nothing
+		// the reason could name: what was said plays on, and nothing runs. This is the refusal that asks for a turn; a held one
 		// is sent quietly with its other text (closeToolBatch).
-		output = runtime.RefuseWhileAnswering(event.ToolName, true)
-		isGuardRefusal = true
+		output = refusal.output(runtime, event.ToolName, true, false)
 	case event.cut != nil && runtime.CanMoveOnTool(event.ToolName) &&
 		o.refusesOnCut(event, session, runtime, actions, &output, &isReplayOwed, log):
 		// The engine cut the bot for a bare acknowledgement, or the opening
@@ -1412,14 +1422,14 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	// of this response's and any later one's; a terminal phase is never left,
 	// so no later move of the response can take it back.
 	if (moved != "" && runtime.Engine().IsSilentTerminal()) || session.isSealedNow() {
-		o.answerInSilence(event, output, moved, isGuardRefusal, batch, session, runtime, actions, recorder, log)
+		o.answerInSilence(event, output, moved, refusal, batch, session, runtime, actions, recorder, log)
 		return
 	}
 
 	if !o.isLineTheToolAnswer(moved, runtime) {
 		// Decided before the result is written. A refusal moves nothing, so
 		// the batch it reads is the same here as below.
-		isRefusalHeld := isGuardRefusal && o.isRefusalHeld(batch, session, actions)
+		isRefusalHeld := refusal != refusalNone && o.isRefusalHeld(batch, session, actions)
 		if !isRefusalHeld {
 			// A held refusal's line is written when it is sent: which text it
 			// carries is decided then.
@@ -1450,7 +1460,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		}
 		if isRefusalHeld {
 			batch.held = append(batch.held, heldAnswer{id: event.ToolCallID, tool: event.ToolName,
-				output: output, isGuardRefusal: true})
+				output: output, refusal: refusal})
 			batch.isHeldForLine = batch.isHeldForLine || batch.lineOwedIn != ""
 			log.Debug("a refused hangup's answer waits for the end of the response",
 				"node", runtime.Engine().NodeID())
@@ -1531,7 +1541,7 @@ func (o *Orchestrator) answerNow(event Event, output string, batch *toolBatch,
 // revision) is answered the ordinary way, and the turn that brings is muted
 // by the seal. A held refusal of a hangup goes with the text for a refusal
 // read with the caller's next words, as a quiet one does in closeToolBatch.
-func (o *Orchestrator) answerInSilence(event Event, output, moved string, isGuardRefusal bool,
+func (o *Orchestrator) answerInSilence(event Event, output, moved string, refusal guardRefusal,
 	batch *toolBatch, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) {
 
@@ -1550,14 +1560,14 @@ func (o *Orchestrator) answerInSilence(event Event, output, moved string, isGuar
 	batch.held = nil
 	for _, answer := range held {
 		heldOutput := answer.output
-		if answer.isGuardRefusal {
-			heldOutput = runtime.RefuseWhileAnswering(answer.tool, false)
+		if answer.refusal != refusalNone {
+			heldOutput = answer.refusal.output(runtime, answer.tool, false, false)
 			recorder.toolResult(answer.tool, heldOutput, "")
 		}
 		o.answerWithoutATurn(answer.id, answer.tool, heldOutput, session, log)
 	}
-	if isGuardRefusal {
-		output = runtime.RefuseWhileAnswering(event.ToolName, false)
+	if refusal != refusalNone {
+		output = refusal.output(runtime, event.ToolName, false, false)
 	}
 	recorder.toolResult(event.ToolName, output, moved)
 	o.answerWithoutATurn(event.ToolCallID, event.ToolName, output, session, log)
@@ -1666,7 +1676,7 @@ func (o *Orchestrator) releaseHeld(batch *toolBatch, session *Session, recorder 
 	held := batch.held
 	batch.held = nil
 	for _, answer := range held {
-		if answer.isGuardRefusal {
+		if answer.refusal != refusalNone {
 			recorder.toolResult(answer.tool, answer.output, "")
 		}
 		if err := session.AnswerTool(answer.id, answer.output); err != nil {
@@ -1907,11 +1917,37 @@ type toolBatch struct {
 // heldAnswer is a tool call's answer kept back until its response ends.
 type heldAnswer struct {
 	id, tool, output string
-	// isGuardRefusal marks the answer guard's refusal of a hangup (#484),
+	// refusal marks the answer guard's refusal of a hangup (#484, #1186),
 	// held by isRefusalHeld rather than isAnswerHeld. Its output is the text
 	// that asks for a turn; sent quietly, it carries the other one
 	// (closeToolBatch). It is not in the transcript until it is sent.
-	isGuardRefusal bool
+	refusal guardRefusal
+}
+
+// hasCallerSilentRefusal reports whether the batch holds a refusal of a silent
+// caller's hangup (#1186).
+func (b *toolBatch) hasCallerSilentRefusal() bool {
+	for _, answer := range b.held {
+		if answer.refusal.isCallerSilent() {
+			return true
+		}
+	}
+	return false
+}
+
+// isOnlyCallerSilentRefusals reports whether every tool call of the batch was a
+// silent caller's hangup that was refused (#1186), and none is answered yet: its
+// response called no tool that ran.
+func (b *toolBatch) isOnlyCallerSilentRefusals() bool {
+	if !b.isOpen || b.isTurnAsked || b.isSilent || len(b.held) == 0 {
+		return false
+	}
+	for _, answer := range b.held {
+		if !answer.refusal.isCallerSilent() {
+			return false
+		}
+	}
+	return true
 }
 
 // closeToolBatch closes the batch of the response that has just finished, if
@@ -1999,8 +2035,12 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard, isAnsw
 	lineOwedIn := batch.lineOwedIn
 	isLineDue := lineOwedIn != "" && lineOwedIn == node
 	for _, answer := range batch.held {
-		if answer.isGuardRefusal {
+		if answer.refusal != refusalNone {
 			refusals++
+		}
+		if answer.refusal == refusalCallerSilentAgain {
+			// It asks for no turn, whether or not the response spoke (#1186).
+			spoke = true
 		}
 	}
 	hasSlotAnswers := len(batch.held) > refusals
@@ -2053,11 +2093,8 @@ func (o *Orchestrator) answerHeldQuietly(held []heldAnswer, isAnswerCut bool, se
 
 	for _, answer := range held {
 		output := answer.output
-		if answer.isGuardRefusal {
-			output = runtime.RefuseWhileAnswering(answer.tool, false)
-			if isAnswerCut {
-				output = runtime.RefuseWhileAnsweringCut(answer.tool)
-			}
+		if answer.refusal != refusalNone {
+			output = answer.refusal.output(runtime, answer.tool, false, isAnswerCut)
 			recorder.toolResult(answer.tool, output, "")
 		}
 		if err := session.AnswerToolQuietly(answer.id, output); err != nil {

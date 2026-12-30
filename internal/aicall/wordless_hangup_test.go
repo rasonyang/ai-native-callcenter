@@ -293,23 +293,6 @@ func TestAWordlessCallersHangupReasonNeedsCallerAction(t *testing.T) {
 	}
 }
 
-// A goodbye said into the silence does not make the reason true either.
-func TestACallersHangupReasonWithAGoodbyeNeedsCallerAction(t *testing.T) {
-	h := newGuardHarness(t, provider.OpenAIProfile(), "en", false)
-	h.session.emit(Event{Type: EventTypeNoInput})
-	settle()
-	h.started()
-	h.delta("Goodbye, take care!")
-	h.audio()
-	h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
-	h.ended()
-	h.awaitResults(t, 1)
-	settle()
-	if h.node() != "welcome" || h.actions.isArmed() {
-		t.Errorf("node %q, armed %v: want the hangup refused", h.node(), h.actions.isArmed())
-	}
-}
-
 func TestAWordlessCallersHangupAfterCallerActionStands(t *testing.T) {
 	t.Run("keypress only", func(t *testing.T) {
 		h := newGuardHarness(t, provider.QwenProfile(), "zh", true)
