@@ -478,6 +478,7 @@ func run() error {
 	botRTPRange := newBotRTPRangeCheck(adapter.SwitchRTPRange, cfg.BotRTPPortLow, cfg.BotRTPPortHigh, cfg.IsBotEnabled, slog.Default())
 
 	callcenterSync := newSwitchSync(agentSvc, catalogSvc, slog.Default())
+	catalogSvc.OnTiersDue = callcenterSync.onTiersDue
 
 	composition{
 		Registry:    registry,

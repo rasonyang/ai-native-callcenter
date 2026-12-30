@@ -60,10 +60,13 @@ type callcenterModule struct {
 	members map[string]string
 	// after is run once a command has been answered.
 	after func(cmd string)
+	// canLoad is whether the switch finds a queue in its configuration, which
+	// holds the enabled ones only.
+	canLoad func(queue string) bool
 }
 
 func newCallcenterModule() *callcenterModule {
-	m := &callcenterModule{downAfter: -1}
+	m := &callcenterModule{downAfter: -1, canLoad: func(string) bool { return true }}
 	m.forget()
 	return m
 }
@@ -148,6 +151,9 @@ func (m *callcenterModule) answer(args string) string {
 		m.agents[f[3]] = a
 	case strings.HasPrefix(args, "tier add "):
 		tier := f[2] + " " + f[3]
+		if !m.canLoad(f[2]) { // before it looks at the agent
+			return "-ERR Queue not found!\n"
+		}
 		if _, ok := m.agents[f[3]]; !ok {
 			return "-ERR Agent not found!\n"
 		}
@@ -155,8 +161,24 @@ func (m *callcenterModule) answer(args string) string {
 			return "-ERR Tier already exist!\n"
 		}
 		m.tiers[tier] = f[4] + "|" + f[5]
+	case strings.HasPrefix(args, "tier set "):
+		tier := f[3] + " " + f[4]
+		if !m.canLoad(f[3]) {
+			return "-ERR Agent not found!\n" // sic
+		}
+		level, position, ok := strings.Cut(m.tiers[tier], "|")
+		if !ok {
+			return "-ERR Unknown Error!\n"
+		}
+		if f[2] == "level" {
+			level = f[5]
+		} else {
+			position = f[5]
+		}
+		m.tiers[tier] = level + "|" + position
 	case strings.HasPrefix(args, "tier del "):
 		delete(m.tiers, f[2]+" "+f[3])
+	case strings.HasPrefix(args, "queue reload "), strings.HasPrefix(args, "queue unload "):
 	case strings.HasPrefix(args, "queue list members "):
 		return m.members[f[3]] + "+OK\n"
 	default:
@@ -199,7 +221,10 @@ type syncRoster struct {
 	// profileErr is returned once for each agent in it.
 	profileErr map[uuid.UUID]error
 	order      []*rosterAgent
-	queues     []catalog.Queue
+
+	// mu guards queues, which an update changes while a pass reads them.
+	mu     sync.Mutex
+	queues []catalog.Queue
 }
 
 const (
@@ -273,9 +298,34 @@ func (r *syncRoster) Roster(context.Context) (rows []agents.RosterEntry, _ error
 	return rows, nil
 }
 
-func (r *syncRoster) ListQueues(context.Context) ([]catalog.Queue, error) { return r.queues, nil }
+func (r *syncRoster) ListQueues(context.Context) ([]catalog.Queue, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.queues), nil
+}
+
+func (r *syncRoster) UpdateQueue(_ context.Context, q catalog.Queue) (catalog.Queue, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queues[slices.IndexFunc(r.queues, func(old catalog.Queue) bool { return old.ID == q.ID })] = q
+	return q, nil
+}
+
+func (r *syncRoster) isEnabled(queue string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.queues, func(q catalog.Queue) bool { return q.Name == queue && q.IsEnabled })
+}
+
+func (r *syncRoster) ChangePresence(_ context.Context, id uuid.UUID, _ string, apply func(*agents.Presence) error) (agents.Presence, error) {
+	p := &r.byID[id].presence
+	err := apply(p)
+	return *p, err
+}
 
 func (r *syncRoster) ListQueueAgents(_ context.Context, queueID uuid.UUID) (out []catalog.QueueAgent, _ error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	q := slices.IndexFunc(r.queues, func(q catalog.Queue) bool { return q.ID == queueID })
 	for _, a := range r.order {
 		if n, ok := a.queues[q]; ok {
@@ -291,9 +341,11 @@ func (r *syncRoster) CallcenterName(_ context.Context, id uuid.UUID) (string, er
 
 type syncFixture struct {
 	*wiringFixture
-	sw     *callcenterModule
-	roster *syncRoster
-	logs   *syncLog
+	sw      *callcenterModule
+	roster  *syncRoster
+	logs    *syncLog
+	agents  *agents.Service
+	catalog *catalog.Service
 }
 
 // syncLog is the default logger's output, written by several goroutines.
@@ -332,9 +384,12 @@ func newSyncFixture(t *testing.T) *syncFixture {
 	adapter := telephony.NewAdapter(f.sw, "aicc.test")
 	agentSvc := agents.NewService(f.roster, adapter, nil)
 	catalogSvc := catalog.NewService(f.roster, adapter, f.roster)
+	f.agents, f.catalog = agentSvc, catalogSvc
+	f.sw.canLoad = f.roster.isEnabled
 	f.comp.Log = slog.Default()
 	f.comp.Agents, f.comp.Catalog = quietPhones{agentSvc}, catalogSvc
 	f.comp.SwitchSync = newSwitchSync(f.comp.Agents, f.comp.Catalog, f.comp.Log)
+	catalogSvc.OnTiersDue = f.comp.SwitchSync.onTiersDue
 	f.comp.connect()
 	return f
 }
@@ -352,7 +407,8 @@ func (quietPhones) NoteMissingPhones(context.Context, time.Time, []string) ([]st
 }
 
 // differences is how the switch differs from the database: every signed-in
-// agent's status, contact, guards and tiers, and nobody else.
+// agent's status, contact, guards and tiers, and nobody else. The tiers of a
+// disabled queue are left to the test.
 func (f *syncFixture) differences() (out []string) {
 	f.sw.mu.Lock()
 	defer f.sw.mu.Unlock()
@@ -382,8 +438,15 @@ func (f *syncFixture) differences() (out []string) {
 			out = append(out, name+" is on the switch and not signed in")
 		}
 	}
-	if !maps.Equal(f.sw.tiers, tiersWant) {
-		out = append(out, fmt.Sprintf("the switch holds the tiers %v, want %v", f.sw.tiers, tiersWant))
+	isDisabled := func(tier, _ string) bool {
+		queue, _, _ := strings.Cut(tier, " ")
+		return slices.ContainsFunc(f.roster.queues, func(q catalog.Queue) bool { return q.Name == queue && !q.IsEnabled })
+	}
+	tiers := maps.Clone(f.sw.tiers)
+	maps.DeleteFunc(tiers, isDisabled)
+	maps.DeleteFunc(tiersWant, isDisabled)
+	if !maps.Equal(tiers, tiersWant) {
+		out = append(out, fmt.Sprintf("the switch holds the tiers %v, want %v", tiers, tiersWant))
 	}
 	return out
 }
@@ -918,5 +981,334 @@ func TestAReloadOfTheModuleWithTheLinkUpIsOneSync(t *testing.T) {
 	}
 	if passes != 2 {
 		t.Errorf("%d passes, want one for the connect and one for the reload", passes)
+	}
+}
+
+// Queue 3 is staffed by four agents who are signed in, agent-00 among them, who
+// staffs three more queues, and by three who never were (#1182).
+const queue3Tiers = "agent-00 2|3, agent-03 1|4, agent-12 1|13, agent-21 1|22"
+
+// enable changes queue 3 through the API's own service.
+func (f *syncFixture) enable(t *testing.T, isEnabled bool) {
+	t.Helper()
+	queues, _ := f.roster.ListQueues(t.Context())
+	q := queues[3]
+	q.IsEnabled = isEnabled
+	if _, err := f.catalog.UpdateQueue(t.Context(), q); err != nil {
+		t.Fatalf("UpdateQueue() error = %v", err)
+	}
+}
+
+// disabledFromTheStart is queue 3 disabled before the first connect.
+func (f *syncFixture) disabledFromTheStart() { f.roster.queues[3].IsEnabled = false }
+
+// queue3 is the tiers the switch holds for queue 3.
+func (f *syncFixture) queue3() string {
+	f.sw.mu.Lock()
+	defer f.sw.mu.Unlock()
+	var out []string
+	for tier, numbers := range f.sw.tiers {
+		if agent, ok := strings.CutPrefix(tier, "queue-3 "); ok {
+			out = append(out, agent+" "+numbers)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ", ")
+}
+
+func (f *syncFixture) wantQueue3(t *testing.T, want string) {
+	t.Helper()
+	if got := f.queue3(); got != want {
+		t.Errorf("the switch holds the tiers %q for queue 3, want %q", got, want)
+	}
+}
+
+// wantQuiet waits an hour, in which the switch is to be sent nothing: no retry
+// is running, and none begins.
+func (f *syncFixture) wantQuiet(t *testing.T) {
+	t.Helper()
+	n := len(f.sw.sent())
+	time.Sleep(time.Hour)
+	if got := f.sw.sent()[n:]; len(got) != 0 {
+		t.Errorf("the switch was sent %d commands in an hour, want none; the first are %q", len(got), got[:min(len(got), 4)])
+	}
+}
+
+// wantNamed is how many log lines name agents as out of step.
+func (f *syncFixture) wantNamed(t *testing.T, want int) {
+	t.Helper()
+	if got := f.logs.lines("not synced to the switch"); len(got) != want {
+		t.Errorf("%d log lines name agents out of step, want %d: %q", len(got), want, got)
+	}
+}
+
+func TestATierOfADisabledQueueIsNoFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		f.link.connected(t.Context())
+		f.wantConverged(t)
+		f.wantQuiet(t)
+		f.wantNamed(t, 0)
+		f.wantQueue3(t, "")
+	})
+}
+
+// The numbers in the database are other ones by now, which the switch would
+// refuse for a queue it cannot load. They are applied once it can.
+func TestATierTheSwitchHoldsForADisabledQueueStays(t *testing.T) {
+	for name, again := range map[string]func(*syncFixture, context.Context){
+		"over a connect":            func(f *syncFixture, ctx context.Context) { f.link.lost(); f.link.connected(ctx) },
+		"over a load of the module": func(f *syncFixture, ctx context.Context) { f.comp.SwitchSync.onCallcenterLoaded(ctx) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t)
+				f.link.connected(t.Context())
+				f.wantQueue3(t, queue3Tiers)
+				f.enable(t, false)
+				time.Sleep(time.Minute)
+				f.roster.order[3].queues[3] = catalog.TierNumbers{Level: 3, Position: 9}
+
+				again(f, t.Context())
+				synctest.Wait()
+				f.wantQuiet(t)
+				f.wantNamed(t, 0)
+				f.wantQueue3(t, queue3Tiers)
+
+				f.enable(t, true)
+				time.Sleep(time.Minute)
+				f.wantConverged(t)
+				f.wantQuiet(t)
+			})
+		})
+	}
+}
+
+func TestAnAgentOnADisabledQueueIsNamedForTheRealFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		failures := 1
+		f.sw.refuse = func(cmd string) string {
+			if failures > 0 && strings.HasPrefix(cmd, "agent set status agent-12") {
+				failures--
+				return "-ERR Unknown Error!\n"
+			}
+			return ""
+		}
+		f.link.connected(t.Context())
+		if got := f.logs.lines("not synced to the switch", "agents=1", "agent-12: ", "Unknown Error!"); len(got) != 1 ||
+			strings.Contains(got[0], "Queue not found!") {
+			t.Errorf("the lines that name the agent are %q, want one, with the refused status alone", got)
+		}
+		time.Sleep(time.Minute)
+		if got := f.logs.lines("synced to the switch after a retry", "agent-12"); len(got) != 1 {
+			t.Errorf("%d log lines about the repair, want 1: %q", len(got), got)
+		}
+		f.wantConverged(t)
+		f.wantQuiet(t)
+		f.wantNamed(t, 1)
+	})
+}
+
+func TestEnablingAQueueAddsItsMissingTiers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		f.link.connected(t.Context())
+		// The retry of an earlier sync would add them by accident.
+		f.wantQuiet(t)
+
+		n := len(f.sw.sent())
+		f.enable(t, true)
+		time.Sleep(time.Minute)
+		f.wantConverged(t)
+		f.wantQueue3(t, queue3Tiers)
+		for _, cmd := range f.sw.sent()[n:] {
+			if cmd != "tier list" && !strings.Contains(cmd, "queue-3") {
+				t.Errorf("sent %q, which is not about the queue", cmd)
+			}
+		}
+		f.wantQuiet(t)
+		f.wantNamed(t, 0)
+
+		if _, err := f.agents.Login(t.Context(), f.roster.order[30].profile.AgentID); err != nil {
+			t.Fatalf("Login() error = %v", err)
+		}
+		f.wantQueue3(t, queue3Tiers+", agent-30 1|31")
+	})
+}
+
+func TestAQueueEnabledWhileTheSwitchIsAwayGetsItsTiersWithTheNextPass(t *testing.T) {
+	t.Run("the link is down", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newSyncFixture(t)
+			f.disabledFromTheStart()
+			f.link.connected(t.Context())
+			f.link.lost()
+			f.sw.set(func() { f.sw.downAfter = 0 })
+			f.enable(t, true)
+			time.Sleep(time.Minute)
+			f.sw.set(func() { f.sw.downAfter = -1 })
+			f.link.connected(t.Context())
+			f.wantConverged(t)
+			f.wantQuiet(t)
+		})
+	})
+	t.Run("the switch is not ready", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newSyncFixture(t)
+			f.disabledFromTheStart()
+			f.sw.notReadyFor = -1
+			f.link.connected(t.Context())
+			time.Sleep(10 * time.Second)
+			f.enable(t, true)
+			time.Sleep(10 * time.Second)
+			f.sw.set(func() { f.sw.notReadyFor = 0 })
+			time.Sleep(time.Minute)
+			f.wantConverged(t)
+			f.wantQuiet(t)
+		})
+	})
+}
+
+func TestATierRefusedAtTheEnablingIsAddedLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		f.link.connected(t.Context())
+		f.wantQuiet(t)
+		failures := 1
+		f.sw.set(func() {
+			f.sw.refuse = func(cmd string) string {
+				if failures > 0 && strings.HasPrefix(cmd, "tier add queue-3 agent-12") {
+					failures--
+					return "-ERR Unknown Error!\n"
+				}
+				return ""
+			}
+		})
+		f.enable(t, true)
+		time.Sleep(time.Minute)
+		f.wantConverged(t)
+		f.wantQuiet(t)
+		if got := f.logs.lines("not synced to the switch", "agents=1", "agent-12: ", "Unknown Error!"); len(got) != 1 {
+			t.Errorf("%d log lines name the agent, want 1: %q", len(got), got)
+		}
+		if got := f.logs.lines("synced to the switch after a retry", "agent-12"); len(got) != 1 {
+			t.Errorf("%d log lines about the repair, want 1: %q", len(got), got)
+		}
+	})
+}
+
+// What an earlier sync still has to do is not lost to the enabling, nor the
+// other way round.
+func TestEnablingAQueueKeepsWhatIsStillToRepair(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		f.sw.refuse = func(cmd string) string {
+			if strings.HasPrefix(cmd, "agent set status agent-17") || strings.HasPrefix(cmd, "tier add queue-7 agent-16") {
+				return "-ERR Unknown Error!\n"
+			}
+			return ""
+		}
+		f.link.connected(t.Context())
+		time.Sleep(10*time.Minute + time.Second) // between two tries
+		f.enable(t, true)
+		time.Sleep(time.Second)
+		f.wantQueue3(t, queue3Tiers)
+		f.sw.set(func() { f.sw.refuse = nil })
+		time.Sleep(time.Minute)
+		f.wantConverged(t)
+		f.wantQuiet(t)
+		f.wantNamed(t, 1)
+
+		// The delay begins anew with the next failure.
+		failures := 1
+		f.sw.set(func() {
+			delete(f.sw.tiers, "queue-3 agent-12")
+			f.sw.refuse = func(cmd string) string {
+				if failures > 0 && strings.HasPrefix(cmd, "tier add queue-3 agent-12") {
+					failures--
+					return "-ERR Unknown Error!\n"
+				}
+				return ""
+			}
+		})
+		f.enable(t, true)
+		time.Sleep(2 * time.Second)
+		f.wantConverged(t)
+	})
+}
+
+// A run that has ended may still be on its way out when the next one is told.
+func TestARunThatHasEndedLeavesTheSignalToTheNext(t *testing.T) {
+	f := newSyncFixture(t)
+	for range 20 { // a select takes either of two ready channels
+		s := newSwitchSync(f.comp.Agents, f.comp.Catalog, f.comp.Log)
+		ended, tiersDue := s.supersede(t.Context())
+		_, next := s.supersede(t.Context())
+		s.onTiersDue()
+		s.follow(ended, tiersDue, unsynced{})
+		if len(next) != 1 {
+			t.Fatal("the run that has ended took the signal")
+		}
+	}
+}
+
+// Control: the queue is enabled, and the switch cannot load it.
+func TestAnEnabledQueueTheSwitchCannotLoadIsTriedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.sw.canLoad = func(queue string) bool { return queue != "queue-3" }
+		f.link.connected(t.Context())
+		// Those who never signed in fail as well: the switch looks at the queue first.
+		if got := f.logs.lines("not synced to the switch", "agents=7", "agent-03: ", "agent-30: ", "Queue not found!"); len(got) != 1 {
+			t.Errorf("%d log lines name the agents of the queue, want 1: %q", len(got), f.logs.lines("not synced to the switch"))
+		}
+		time.Sleep(time.Hour)
+		tries := 0
+		for _, cmd := range f.sw.sent() {
+			if strings.HasPrefix(cmd, "tier add queue-3 agent-03") {
+				tries++
+			}
+		}
+		if tries < 115 || tries > 130 {
+			t.Errorf("%d tries in an hour, want one every 30 s", tries)
+		}
+		f.sw.set(func() { f.sw.canLoad = f.roster.isEnabled })
+		time.Sleep(time.Minute)
+		f.wantConverged(t)
+	})
+}
+
+// The queue changes when the pass has read the staffing and is at its first
+// tier. The last state is the one that counts.
+func TestAQueueChangedWhileAPassRuns(t *testing.T) {
+	for name, isEnabled := range map[string]bool{"enabled": true, "disabled": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t)
+				f.roster.queues[3].IsEnabled = !isEnabled
+				isChanged := make(chan struct{})
+				f.sw.after = func(cmd string) {
+					if strings.HasPrefix(cmd, "tier add ") {
+						f.sw.after = nil
+						f.roster.queues[3].IsEnabled = isEnabled
+						go func() { f.enable(t, isEnabled); close(isChanged) }()
+					}
+				}
+				f.link.connected(t.Context())
+				<-isChanged
+				time.Sleep(time.Minute)
+				f.wantConverged(t)
+				f.wantQuiet(t)
+				if isEnabled {
+					f.wantQueue3(t, queue3Tiers)
+				}
+			})
+		})
 	}
 }

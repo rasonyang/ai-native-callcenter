@@ -107,7 +107,7 @@ func TestSyncTiersRestoresEveryQueuesStaffing(t *testing.T) {
 	alice, bob := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	store := &fakeStore{
-		queues: []Queue{{ID: support, Name: "support-en"}, {ID: sales, Name: "sales"}},
+		queues: []Queue{{ID: support, Name: "support-en", IsEnabled: true}, {ID: sales, Name: "sales", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{
 			support: {{AgentID: alice, Level: 1, Position: 1}, {AgentID: bob, Level: 2, Position: 1}},
 			sales:   {{AgentID: alice, Level: 1, Position: 3}},
@@ -138,7 +138,7 @@ func TestSyncTiersDoesNothingWhenTheSwitchIsDown(t *testing.T) {
 	t.Parallel()
 	queueID := uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: uuid.Must(uuid.NewV7()), Level: 1, Position: 1}}},
 	}
 	sw := &fakeSwitch{isUp: false}
@@ -157,7 +157,7 @@ func TestSyncTiersSkipsAMissingAgentAndKeepsGoing(t *testing.T) {
 	queueID := uuid.Must(uuid.NewV7())
 	gone, present := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues: []Queue{{ID: queueID, Name: "support-en"}},
+		queues: []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{
 			queueID: {{AgentID: gone, Level: 1, Position: 1}, {AgentID: present, Level: 1, Position: 2}},
 		},
@@ -179,7 +179,7 @@ func TestSyncTiersChangesNothingWhenAnAgentsNameCannotBeRead(t *testing.T) {
 	support, sales := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	alice, bob, carol := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues: []Queue{{ID: support, Name: "support-en"}, {ID: sales, Name: "sales"}},
+		queues: []Queue{{ID: support, Name: "support-en", IsEnabled: true}, {ID: sales, Name: "sales", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{
 			support: {{AgentID: alice, Level: 1, Position: 1}, {AgentID: bob, Level: 1, Position: 2}},
 			sales:   {{AgentID: bob, Level: 1, Position: 1}, {AgentID: carol, Level: 1, Position: 2}},
@@ -214,7 +214,7 @@ func TestSyncTiersChangesNothingWhenAnAgentsNameCannotBeRead(t *testing.T) {
 func TestSigningInLogsANameThatCannotBeRead(t *testing.T) {
 	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: agentID, Level: 1, Position: 1}}},
 	}
 	for name, tc := range map[string]struct {
@@ -249,7 +249,7 @@ func TestSigningInAddsTheTierThatCouldNotBeAddedWhileSignedOut(t *testing.T) {
 	t.Parallel()
 	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: agentID, Level: 1, Position: 2}}},
 	}
 	// The switch knows the agent now, but holds no tier for them.
@@ -276,7 +276,7 @@ func TestSigningInRemovesATierThisSystemNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues: []Queue{{ID: queueID, Name: "support-en"}},
+		queues: []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		// Nobody staffs it any more.
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {}},
 	}
@@ -302,7 +302,7 @@ func TestAnAgentWhoStaffsNothingStaysAtZero(t *testing.T) {
 	t.Parallel()
 	agentID := uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: uuid.Must(uuid.NewV7()), Name: "support-en"}},
+		queues:   []Queue{{ID: uuid.Must(uuid.NewV7()), Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{},
 	}
 	sw := &fakeSwitch{isUp: true, onSwitch: map[string][]string{}}
@@ -321,7 +321,7 @@ func TestAMatchingSwitchIsNotTouched(t *testing.T) {
 	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	name := "agent-" + agentID.String()[32:]
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: agentID, Level: 1, Position: 1}}},
 	}
 	sw := &fakeSwitch{isUp: true, onSwitch: map[string][]string{name: {"support-en"}}}
@@ -340,7 +340,7 @@ func TestReconnectRemovesATierForAnAgentThisSystemDoesNotStaff(t *testing.T) {
 	t.Parallel()
 	queueID, staffed := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: staffed, Level: 1, Position: 1}}},
 	}
 	sw := &fakeSwitch{isUp: true, onSwitch: map[string][]string{
@@ -383,7 +383,7 @@ func TestATierForAnAgentTheSwitchHasNotMetIsDeferredNotFailed(t *testing.T) {
 	t.Parallel()
 	queueID, agentID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	store := &fakeStore{
-		queues:   []Queue{{ID: queueID, Name: "support-en"}},
+		queues:   []Queue{{ID: queueID, Name: "support-en", IsEnabled: true}},
 		staffing: map[uuid.UUID][]QueueAgent{queueID: {{AgentID: agentID, Level: 1, Position: 1}}},
 	}
 	base := &fakeSwitch{isUp: true, onSwitch: map[string][]string{}}

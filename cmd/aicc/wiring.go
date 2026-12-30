@@ -325,8 +325,9 @@ const (
 //
 // The first pass covers everyone. What it leaves undone runs again, and nothing
 // else: the agents and tiers that failed, or all of them when the switch was not
-// ready and the pass was given up. There is no last try while the link is up. A
-// lost link ends it, and so does the next connect or load, which begins anew.
+// ready and the pass was given up. There is no last try while the link is up,
+// and tiers that become due then are given to the same run. A lost link ends it,
+// and so does the next connect or load, which begins anew.
 type switchSync struct {
 	agents  presenceWiring
 	catalog staffingWiring
@@ -347,6 +348,9 @@ type switchSync struct {
 	mu sync.Mutex
 	// stop ends the latest run, nil before the first.
 	stop context.CancelFunc
+	// tiersDue wakes the latest run. Each run has its own: one that has ended
+	// must not take the signal from the one after it.
+	tiersDue chan struct{}
 }
 
 func newSwitchSync(agents presenceWiring, catalog staffingWiring, log *slog.Logger) *switchSync {
@@ -370,21 +374,32 @@ func (u unsynced) isNone() bool { return u.err == nil && len(u.why) == 0 }
 // goroutine: the link delivers no event before its connect hooks return. The
 // error is why the first pass was given up.
 func (s *switchSync) onConnect(ctx context.Context) error {
-	return s.run(s.supersede(ctx))
+	ctx, tiersDue := s.supersede(ctx)
+	return s.run(ctx, tiersDue)
 }
 
 // onCallcenterLoaded returns at once: the goroutine that consumes the switch
 // events cannot wait for a pass.
 func (s *switchSync) onCallcenterLoaded(ctx context.Context) {
-	ctx = s.supersede(ctx)
-	go s.run(ctx)
+	ctx, tiersDue := s.supersede(ctx)
+	go s.run(ctx, tiersDue)
 }
 
-func (s *switchSync) run(ctx context.Context) error {
-	left := s.try(ctx, unsynced{}, true)
-	if !left.isNone() {
-		go s.retry(ctx, left)
+// onTiersDue has the run of this link make a try for the tiers that are due in
+// the catalog. Without a link there is none, and the next one begins with a full
+// pass.
+func (s *switchSync) onTiersDue() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case s.tiersDue <- struct{}{}:
+	default:
 	}
+}
+
+func (s *switchSync) run(ctx context.Context, tiersDue <-chan struct{}) error {
+	left := s.try(ctx, unsynced{}, true)
+	go s.follow(ctx, tiersDue, left)
 	return left.err
 }
 
@@ -396,24 +411,36 @@ func (s *switchSync) onLost() {
 	}
 }
 
-// supersede ends the run before this one and returns the context of this one.
-func (s *switchSync) supersede(ctx context.Context) context.Context {
+// supersede ends the run before this one and returns the context of this one,
+// and what wakes it.
+func (s *switchSync) supersede(ctx context.Context) (context.Context, <-chan struct{}) {
 	ctx, stop := context.WithCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stop != nil {
 		s.stop()
 	}
-	s.stop = stop
-	return ctx
+	s.stop, s.tiersDue = stop, make(chan struct{}, 1)
+	return ctx, s.tiersDue
 }
 
-func (s *switchSync) retry(ctx context.Context, left unsynced) {
-	for wait := switchSyncBackoffMin; !left.isNone(); wait = min(wait*2, switchSyncBackoffMax) {
+// follow tries again what is left, and the tiers that become due, until the run
+// ends.
+func (s *switchSync) follow(ctx context.Context, tiersDue <-chan struct{}, left unsynced) {
+	wait := switchSyncBackoffMin
+	for {
+		var again <-chan time.Time
+		if left.isNone() {
+			wait = switchSyncBackoffMin
+		} else {
+			again = time.After(wait)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-again:
+			wait = min(wait*2, switchSyncBackoffMax)
+		case <-tiersDue:
 		}
 		left = s.try(ctx, left, false)
 	}

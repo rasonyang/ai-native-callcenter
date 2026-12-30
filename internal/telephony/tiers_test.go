@@ -118,7 +118,7 @@ func TestQueueStaffingRepairsDomainQualifiedTiers(t *testing.T) {
 					}
 					return "+OK", nil
 				}}
-				store := &tierStaffingStore{queue: catalog.Queue{ID: queueID, Name: queue}}
+				store := &tierStaffingStore{queue: catalog.Queue{ID: queueID, Name: queue, IsEnabled: true}}
 				if tc.staffed {
 					store.members = []catalog.QueueAgent{{AgentID: agentID, Level: bareRow.Level, Position: bareRow.Position}}
 				}
@@ -305,7 +305,7 @@ func TestChangedTierNumbersReachTheSwitch(t *testing.T) {
 				sw := newFakeCallcenter(slices.Clone(tc.held)...)
 				sw.isAgentUnknown = tc.isAgentUnknown
 				sw.up = path == "PUT"
-				store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh"}}
+				store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh", IsEnabled: true}}
 				agentID := uuid.New()
 				svc := catalog.NewService(store, NewAdapter(sw, "aicc.demo"), tierStaffingNames{})
 				logs := captureLogs(t)
@@ -384,7 +384,7 @@ func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sw := newFakeCallcenter(benAt(1, 1))
 			sw.setReply, sw.setReplyKey = tc.setReply, tc.setReplyKey
-			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh"}}
+			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh", IsEnabled: true}}
 			svc := catalog.NewService(store, NewAdapter(sw, "aicc.demo"), tierStaffingNames{})
 
 			logs := captureLogs(t)
@@ -461,7 +461,7 @@ func TestOverlappingStaffingWritesLeaveTheSwitchAsTheDatabase(t *testing.T) {
 			t.Parallel()
 			f := &fixture{sw: newFakeCallcenter(benAt(1, 1)), queueID: uuid.New(), agentID: uuid.New()}
 			f.store = &tierStaffingStore{
-				queue:   catalog.Queue{ID: f.queueID, Name: "support-zh"},
+				queue:   catalog.Queue{ID: f.queueID, Name: "support-zh", IsEnabled: true},
 				members: []catalog.QueueAgent{{AgentID: f.agentID, Level: 1, Position: 1}},
 			}
 			f.svc = catalog.NewService(f.store, NewAdapter(f.sw, "aicc.demo"), tierStaffingNames{})
