@@ -46,6 +46,7 @@ func TestLoadChecksTheLookupAtTheStart(t *testing.T) {
 			`global.onStart: tool "lookup" query parameter "q" references {args.id}`},
 		{"an argument deep in the body", "lookup", `{"path": "/lookup", "body": {"a": {"b": ["x {args.id}"]}}}`, "",
 			`global.onStart: tool "lookup" body references {args.id}`},
+		{"a tool with no http block", "lookup", `null`, "", `tool "lookup"`},
 		{"a slot another tool writes", "lookup", `{"path": "/lookup", "body": {"r": "{slots.other.region}"}}`, "",
 			`global.onStart: tool "lookup" body references {slots.other.region}, which nothing has written at the start of the call`},
 		{"a slot the engine writes later", "lookup", `{"path": "/lookup", "query": {"t": "{slots.lastTool}"}}`, "",

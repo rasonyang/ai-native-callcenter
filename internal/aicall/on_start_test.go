@@ -4,6 +4,7 @@ package aicall
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -93,11 +94,13 @@ func answers(status int, body string) http.HandlerFunc {
 // nil handler leaves the deployment without a backend.
 func placeOnStartCall(t *testing.T, global, headers string, handler http.HandlerFunc) *onStartCall {
 	t.Helper()
-	return placeOnStartCallOn(t, global, headers, handler, nil)
+	return placeOnStartCallWith(t, global, headers, handler, nil, nil)
 }
 
-// placeOnStartCallOn is placeOnStartCall on a backend of the test's own.
-func placeOnStartCallOn(t *testing.T, global, headers string, handler http.HandlerFunc, backend *flow.Backend) *onStartCall {
+// placeOnStartCallWith is placeOnStartCall on a backend of the test's own, with
+// a provider whose session fails to start with startErr when it is set.
+func placeOnStartCallWith(t *testing.T, global, headers string, handler http.HandlerFunc, backend *flow.Backend,
+	startErr error) *onStartCall {
 	t.Helper()
 	spec, err := flow.Load([]byte(onStartFlow(global)))
 	if err != nil {
@@ -109,6 +112,9 @@ func placeOnStartCallOn(t *testing.T, global, headers string, handler http.Handl
 			c.mu.Lock()
 			c.sessions++
 			c.mu.Unlock()
+			if startErr != nil {
+				return startErrModel{c.model, startErr}, nil
+			}
 			return c.model, nil
 		}}, spec)
 	c.o.cfg.Transcripts = transcript.NewRegistry(c.transcripts, nil, discard())
@@ -233,7 +239,7 @@ func TestAFailedLookupAtTheStartIsNotAnErrorOfTheCall(t *testing.T) {
 		{name: "no backend", wantOK: "0", wantLog: "tool failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := placeOnStartCallOn(t, withOnStart, fromAda, tc.handler, tc.backend)
+			c := placeOnStartCallWith(t, withOnStart, fromAda, tc.handler, tc.backend, nil)
 			awaitLogLine(t, c.logs, "ai conversation started")
 			cfg := c.startConfig()
 			if cfg.OpeningText != "Welcome." {
@@ -408,6 +414,53 @@ func TestALookupThatEndsTheCall(t *testing.T) {
 			t.Error("the caller was sent to the queue")
 		}
 	})
+}
+
+// An opening that played nothing is said again (#733) in the phase the lookup
+// moved the call to, which is the one that opens it.
+func TestTheOpeningTheLookupChoseIsSaidAgainWhenItPlayedNothing(t *testing.T) {
+	c := placeOnStartCall(t, withOnStart, fromAda, answers(http.StatusOK, `{"code":"0","data":{"state":"known"}}`))
+	awaitLogLine(t, c.logs, "ai conversation started")
+	c.model.events <- started()
+	c.model.events <- ended()
+	deadline := time.Now().Add(5 * time.Second)
+	var spoken []string
+	for len(spoken) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		c.model.mu.Lock()
+		spoken = slices.Clone(c.model.spoken)
+		c.model.mu.Unlock()
+	}
+	if want := []string{"Good to hear from you."}; !slices.Equal(spoken, want) {
+		t.Errorf("said again = %q, want %q", spoken, want)
+	}
+}
+
+// A provider that refuses the session of a call the lookup has ended still
+// leaves the caller to the ordinary rescue: the ending it had is disarmed.
+func TestALookupThatEndsTheCallOfAProviderThatRefuses(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"closed", "silent"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			c := placeOnStartCallWith(t, withOnStart, fromAda, answers(http.StatusOK, `{"code":"0","data":{"state":"`+state+`"}}`), nil,
+				errors.New("handshake refused"))
+			awaitLogLine(t, c.logs, "ai call could not run")
+			awaitLogLine(t, c.logs, "sip bye sent")
+			if want := []string{"handOn chan-1", "transfer chan-1→7001"}; !slices.Equal(c.nonVariableOps(), want) {
+				t.Errorf("ops = %v, want %v", c.nonVariableOps(), want)
+			}
+			if rows := c.ledger.rows(); len(rows) != 0 {
+				t.Errorf("rows = %+v, want none from the bot", rows)
+			}
+			// Left armed, the ending would run at its cap and tell the
+			// dialplan to hang up a caller who is in the queue by then.
+			time.Sleep(actionGraceCap + 500*time.Millisecond)
+			if i := c.sw.indexOf("set " + startFailCallerChannel + " aicc_bot_finished"); i >= 0 {
+				t.Errorf("the rescued caller's channel was marked finished: %v", c.sw.recorded())
+			}
+		})
+	}
 }
 
 // A withheld number is sent as the empty text it is, and the call goes on.
