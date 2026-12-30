@@ -508,7 +508,7 @@ export interface paths {
         put?: never;
         /**
          * Mute the agent's own microphone
-         * @description Silences what the switch reads from the agent's leg, so the other party stops hearing them. The agent keeps hearing the call. Requires an agent identity and being a party to the call.
+         * @description Silences what the switch reads from the agent's leg, so the other party stops hearing them. The agent keeps hearing the call. Requires an agent identity and being a party to the call. Refused with CONFLICT (409) until the agent's phone has been answered.
          */
         post: operations["muteCall"];
         delete?: never;
@@ -5210,7 +5210,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The command was sent. Either the switch accepted it, or it did not answer in time and may still carry it out: a stalled switch runs the commands it has read when it recovers, so an unanswered command is neither reported as failed nor sent again. The outcome arrives on the event stream as PARTY_CHANGED with isMuted, published only once the switch has confirmed the command; an unconfirmed mute publishes nothing and may still take effect, and sending it again is safe. */
+            /** @description The command was sent. Either the switch accepted it, or it did not answer in time and may still carry it out: a stalled switch runs the commands it has read when it recovers, so an unanswered command is neither reported as failed nor sent again. The outcome arrives on the event stream as PARTY_CHANGED with isMuted, published once the switch has confirmed the command. After an unconfirmed mute the switch is asked for the leg's state as soon as it answers again, and PARTY_CHANGED is published if that differs from the last one known; sending it again is safe. */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -5221,6 +5221,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description The agent's leg is still ringing or dialling: code CONFLICT. Nothing was sent to the switch. */
+            409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -5236,7 +5238,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The command was sent. Either the switch accepted it, or it did not answer in time and may still carry it out: a stalled switch runs the commands it has read when it recovers, so an unanswered command is neither reported as failed nor sent again. The outcome arrives on the event stream as PARTY_CHANGED with isMuted, published only once the switch has confirmed the command; an unconfirmed unmute publishes nothing and may still take effect, and sending it again is safe. */
+            /** @description The command was sent. Either the switch accepted it, or it did not answer in time and may still carry it out: a stalled switch runs the commands it has read when it recovers, so an unanswered command is neither reported as failed nor sent again. The outcome arrives on the event stream as PARTY_CHANGED with isMuted, published once the switch has confirmed the command. After an unconfirmed unmute the switch is asked for the leg's state as soon as it answers again, and PARTY_CHANGED is published if that differs from the last one known; sending it again is safe. */
             202: {
                 headers: {
                     [name: string]: unknown;

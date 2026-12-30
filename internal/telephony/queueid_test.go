@@ -760,6 +760,7 @@ func TestTheMuteEventCarriesTheCallsQueueId(t *testing.T) {
 	if err := registry.Do(callID, func(call *Call) {
 		call.AddParty("caller-chan", "13800138000", at(0))
 		agent := call.AddParty("agent-chan", "1001", at(0))
+		agent.State = PartyTalking
 		agent.AgentID = &agentID
 		call.QueueStays = []QueueFacts{{Name: "support-en", QueueID: &supportEN.ID, JoinedAt: at(0), BridgedAt: at(1)}}
 	}); err != nil {

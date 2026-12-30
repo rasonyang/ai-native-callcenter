@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 // A signed-in agent bridged to a caller — the state every operation below
@@ -65,7 +67,7 @@ func TestMuteSilencesTheAgentsOwnLeg(t *testing.T) {
 	if err := c.Mute(t.Context(), callID, agentID); err != nil {
 		t.Fatalf("mute: %v", err)
 	}
-	if got, want := cmd.last(), "uuid_audio agent-chan start read mute"; got != want {
+	if got, want := cmd.last(), "uuid_audio agent-chan start read mute 1"; got != want {
 		t.Errorf("mute sent %q, want %q", got, want)
 	}
 	if !muteFlag(t, c, callID) {
@@ -96,6 +98,27 @@ func TestARefusedMuteLeavesTheFlagAlone(t *testing.T) {
 	}
 	if muteFlag(t, c, callID) {
 		t.Error("the leg is marked muted after a refused command")
+	}
+}
+
+// The switch answers a command it cannot parse with its usage text. That is a
+// refusal too: no error, a lit button and a PARTY_CHANGED would tell the agent
+// they are muted while the caller hears them (#1187).
+func TestAMuteAnsweredWithUsageIsRefused(t *testing.T) {
+	t.Parallel()
+	c, cmd, callID, agentID := onACallWithAnAgent(t)
+	pub := &capturingPublisher{}
+	c.pub = pub
+	cmd.reply = "-USAGE: <uuid> [start [read|write] [mute|level <level>]|stop]\n"
+
+	if err := c.Mute(t.Context(), callID, agentID); err == nil {
+		t.Error("mute reported success though the switch answered -USAGE")
+	}
+	if muteFlag(t, c, callID) {
+		t.Error("the leg is marked muted after a refused command")
+	}
+	if pub.has(events.TypePartyChanged) {
+		t.Error("PARTY_CHANGED was published for a refused mute")
 	}
 }
 

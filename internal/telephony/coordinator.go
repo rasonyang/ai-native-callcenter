@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
 )
@@ -74,6 +75,10 @@ var (
 	// call" is the truth an agent needs, and it is simply wrong told to a
 	// supervisor, who was never going to be.
 	ErrNoExtensionLeg = errors.New("the call has no leg at an extension")
+	// ErrLegNotAnswered refuses a mute of a phone nobody has picked up: the
+	// switch starts early media on the leg to mute it, and that ended the whole
+	// call (measured on 1.11.5).
+	ErrLegNotAnswered = errors.New("the agent's leg has not been answered")
 )
 
 // Coordinator turns switch events into calls and carries out call control.
@@ -1510,6 +1515,9 @@ func (c *Coordinator) Retrieve(ctx context.Context, callID, agentID uuid.UUID) e
 // The flag is recorded only after the switch accepts the command, so a failed
 // mute never leaves the cockpit claiming the agent is silent when they are
 // not. PARTY_CHANGED then carries the new state to every screen watching.
+//
+// A command the switch did not confirm may still run, so the flag is then read
+// back from the switch (checkMute).
 func (c *Coordinator) Mute(ctx context.Context, callID, agentID uuid.UUID) error {
 	return c.setMuted(ctx, callID, agentID, true)
 }
@@ -1523,44 +1531,115 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 	if err != nil {
 		return err
 	}
+	isAnswered := false
+	if err := c.registry.Do(callID, func(call *Call) {
+		if p := call.PartyByChannel(channelID); p != nil {
+			isAnswered = p.State == PartyTalking || p.State == PartyHeld
+			if isAnswered || !muted {
+				p.muteSteps++
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	if muted && !isAnswered {
+		return ErrLegNotAnswered
+	}
 	if muted {
 		err = c.adapter.MuteLeg(channelID)
 	} else {
 		err = c.adapter.UnmuteLeg(channelID)
 	}
+	recordErr := c.recordMuted(ctx, callID, channelID, func(p *Party) bool {
+		p.muteSteps++
+		if err == nil {
+			p.IsMuted = muted
+		}
+		return err == nil
+	})
+	if errors.Is(err, esl.ErrTimeout) {
+		// The switch runs a link's commands in order, so its answer to a read
+		// sent now is the state after this command. Each try waits out the
+		// command timeout; a link that drops ends them, and the next connect
+		// reads the leg (AdoptLiveChannels).
+		go func(ctx context.Context) {
+			for errors.Is(c.checkMute(ctx, channelID), esl.ErrTimeout) {
+			}
+		}(context.WithoutCancel(ctx))
+	}
 	if err != nil {
 		return err
 	}
+	return recordErr
+}
 
+// checkMute reads from the switch whether an agent's leg is muted and brings
+// the flag in line with it. A reading that a mute or an unmute overlapped is
+// thrown away: it may be older than what that command did.
+func (c *Coordinator) checkMute(ctx context.Context, channelID string) error {
+	callID, ok := c.registry.CallForChannel(channelID)
+	if !ok {
+		return nil
+	}
+	isAgents, steps := false, 0
+	if err := c.registry.Do(callID, func(call *Call) {
+		if p := call.PartyByChannel(channelID); p != nil && p.IsActive() && p.AgentID != nil {
+			isAgents, steps = true, p.muteSteps
+		}
+	}); err != nil || !isAgents {
+		return nil // over, or a leg nobody can mute
+	}
+	isMuted, err := c.adapter.IsLegMuted(channelID)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read whether an agent's leg is muted",
+			"channelId", channelID, "callId", callID, "error", err)
+		return err
+	}
+	_ = c.recordMuted(ctx, callID, channelID, func(p *Party) bool {
+		if p.muteSteps != steps || !p.IsActive() || p.IsMuted == isMuted {
+			return false
+		}
+		p.IsMuted = isMuted
+		return true
+	})
+	return nil
+}
+
+// recordMuted lets change act on the mute of a leg, and announces the flag to
+// every screen watching when change says so.
+func (c *Coordinator) recordMuted(ctx context.Context, callID uuid.UUID, channelID string,
+	change func(*Party) bool) error {
 	var (
-		changed  *Party
-		callType events.CallType
-		userData map[string]any
-		queueID  *uuid.UUID
-		involved events.Involved
+		isChanged bool
+		ev        events.Event
+		scope     events.Scope
 	)
 	if err := c.registry.Do(callID, func(call *Call) {
-		if p := call.PartyByChannel(channelID); p != nil {
-			p.IsMuted = muted
-			changed = p
+		p := call.PartyByChannel(channelID)
+		if p == nil || !change(p) {
+			return
 		}
-		involved = call.Involved()
-		callType, userData, queueID = call.CallType, call.UserData, call.CurrentQueue().QueueID
+		isChanged = true
+		partyID := p.PartyID
+		ev = events.Event{
+			Type:     events.TypePartyChanged,
+			CallID:   &callID,
+			CallType: call.CallType,
+			PartyID:  &partyID,
+			AgentID:  p.AgentID,
+			QueueID:  call.CurrentQueue().QueueID,
+			UserData: call.UserData,
+			Payload:  map[string]any{"isMuted": p.IsMuted},
+		}
+		scope.Involved = call.Involved()
+		if p.AgentID != nil {
+			scope.AgentIDs = []uuid.UUID{*p.AgentID}
+		}
 	}); err != nil {
 		return err
 	}
-	if changed != nil {
-		partyID := changed.PartyID
-		c.publish(ctx, events.Event{
-			Type:     events.TypePartyChanged,
-			CallID:   &callID,
-			CallType: callType,
-			PartyID:  &partyID,
-			AgentID:  &agentID,
-			QueueID:  queueID,
-			UserData: userData,
-			Payload:  map[string]any{"isMuted": muted},
-		}, events.Scope{AgentIDs: []uuid.UUID{agentID}, Involved: involved})
+	if isChanged {
+		c.publish(ctx, ev, scope)
 	}
 	return nil
 }

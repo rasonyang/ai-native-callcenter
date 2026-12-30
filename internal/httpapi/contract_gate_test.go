@@ -399,6 +399,7 @@ var callFailures = map[string]error{
 	"telephony.ErrNoAgentLeg":         telephony.ErrNoAgentLeg,
 	"telephony.ErrNotCallParty":       telephony.ErrNotCallParty,
 	"telephony.ErrNoExtensionLeg":     telephony.ErrNoExtensionLeg,
+	"telephony.ErrLegNotAnswered":     telephony.ErrLegNotAnswered,
 	"telephony.ErrNotForCallType":     telephony.ErrNotForCallType,
 	"telephony.ErrInvalidDTMF":        telephony.ErrInvalidDTMF,
 	"telephony.ErrInvalidDestination": telephony.ErrInvalidDestination,
@@ -440,7 +441,8 @@ func callOperations() []callOperation {
 		{"answerCall", (*Server).AnswerCall, "", agent, onlyTheirLeg},
 		{"holdCall", (*Server).HoldCall, "", agent, handled},
 		{"retrieveCall", (*Server).RetrieveCall, "", agent, handled},
-		{"muteCall", (*Server).MuteCall, "", agent, onlyTheirLeg},
+		// Mute: agentChannel, then whether that leg has been answered.
+		{"muteCall", (*Server).MuteCall, "", agent, append(slices.Clone(onlyTheirLeg), "telephony.ErrLegNotAnswered")},
 		{"unmuteCall", (*Server).UnmuteCall, "", agent, onlyTheirLeg},
 		// Hangup: agentLegAndCause, the same two as agentChannel.
 		{"hangupCall", (*Server).HangupCall, "", agent, onlyTheirLeg},

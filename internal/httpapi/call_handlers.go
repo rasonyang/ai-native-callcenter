@@ -612,6 +612,9 @@ func (s *Server) callResult(w http.ResponseWriter, r *http.Request, callID uuid.
 	case errors.Is(err, telephony.ErrNoExtensionLeg):
 		writeError(w, http.StatusConflict, CodeConflict,
 			"this call has no leg at an extension to hang up", nil)
+	case errors.Is(err, telephony.ErrLegNotAnswered):
+		writeError(w, http.StatusConflict, CodeConflict,
+			"your phone has not been answered on this call, so there is nothing to mute", nil)
 	case errors.Is(err, telephony.ErrNotForCallType):
 		writeError(w, http.StatusConflict, CodeOperationNotAllowedForCallType,
 			"this is not available on an internal call", nil)

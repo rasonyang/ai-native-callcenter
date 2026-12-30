@@ -644,6 +644,10 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 			c.handleMu.Unlock()
 		}
 	}
+	// A mute outlives a restart, and one sent as the link dropped may have run.
+	for _, d := range slices.Concat(owned, adopted) {
+		_ = c.checkMute(ctx, d.get("Unique-ID")) // logged there
+	}
 
 	if isComplete {
 		c.closeVanished(ctx, listed, snapshotStart)
@@ -720,7 +724,8 @@ const lateHangupWait = 2 * time.Second
 // bridge of a leg of theirs that is in no conversation yet: until it is known,
 // the agent is dialling, or being rung by, somebody they are talking to. A leg of
 // theirs is also read while the call has its caller waiting in a queue: the
-// queue's own announcement of the bridge can be lost alone.
+// queue's own announcement of the bridge can be lost alone. Whether a leg of
+// theirs is muted is read as well: no event tells it.
 //
 // Only what the switch says is believed: a command that is not answered, or a
 // link that is down, changes nothing.
@@ -738,6 +743,9 @@ func (c *Coordinator) checkLegs(ctx context.Context, agentID uuid.UUID) {
 			}
 			if isUp, err := c.adapter.ChannelExists(p.ChannelID); err == nil && !isUp {
 				gone = append(gone, p.ChannelID)
+			}
+			if p.AgentID != nil && *p.AgentID == agentID {
+				_ = c.checkMute(ctx, p.ChannelID) // logged there
 			}
 			if p.AgentID != nil && *p.AgentID == agentID &&
 				(p.State == PartyDialing || p.State == PartyRinging || isWaiting) {

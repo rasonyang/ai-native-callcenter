@@ -473,14 +473,31 @@ func (a *Adapter) Retrieve(channelID string) error { return a.PhoneEvent(channel
 // browser instead would only work while the extension has focus and would be
 // invisible to the rest of the platform, so the switch owns it.
 //
+// The level is part of the command: without one the switch answers -USAGE and
+// does nothing (#1187). 1 is digital silence; a higher one is comfort noise.
+//
 // uuid_audio's stop takes no direction — it tears down the whole audio bug,
 // which is exactly the undo of the start above.
 func (a *Adapter) MuteLeg(channelID string) error {
-	return a.exec("uuid_audio %s start read mute", channelID)
+	return a.exec("uuid_audio %s start read mute 1", channelID)
 }
 
 func (a *Adapter) UnmuteLeg(channelID string) error {
 	return a.exec("uuid_audio %s stop", channelID)
+}
+
+// IsLegMuted reports whether the switch is silencing a leg: MuteLeg's audio bug
+// is on the leg's list of media bugs. Only a complete list is an answer; for a
+// channel that is gone the switch sends none.
+func (a *Adapter) IsLegMuted(channelID string) (bool, error) {
+	out, err := a.api("uuid_buglist %s", channelID)
+	if err != nil {
+		return false, fmt.Errorf("uuid_buglist %s: %w", channelID, err)
+	}
+	if !strings.Contains(out, "</media-bugs>") {
+		return false, fmt.Errorf("uuid_buglist %s: unexpected reply %q", channelID, strings.TrimSpace(out))
+	}
+	return strings.Contains(out, "<function>audio</function>"), nil
 }
 
 // SendDTMF emits tones towards one leg's endpoint.
@@ -938,7 +955,8 @@ func notReady(reply string) error {
 	return nil
 }
 
-// exec runs a command and turns a switch-level error reply into a Go error.
+// exec runs a command and turns a switch-level refusal into a Go error: -ERR,
+// or -USAGE for a command the switch could not parse.
 func (a *Adapter) exec(format string, args ...any) error {
 	cmd, err := buildCommand(format, args...)
 	if err != nil {
@@ -952,8 +970,8 @@ func (a *Adapter) exec(format string, args ...any) error {
 	if err := notReady(reply); err != nil {
 		return fmt.Errorf("%s: %w", cmd, err)
 	}
-	if strings.HasPrefix(strings.TrimSpace(reply), "-ERR") {
-		return fmt.Errorf("%s: %s", cmd, strings.TrimSpace(reply))
+	if reply = strings.TrimSpace(reply); strings.HasPrefix(reply, "-ERR") || strings.HasPrefix(reply, "-USAGE") {
+		return fmt.Errorf("%s: %s", cmd, reply)
 	}
 	return nil
 }
