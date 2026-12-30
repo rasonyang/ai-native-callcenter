@@ -19,7 +19,9 @@ const BotLegFailed = "BOT_LEG_FAILED"
 // but whose session never started, when the caller was not then rescued: no
 // switch cause says why the call ended, so the platform names the failure. A
 // caller who was rescued to a queue keeps the final leg's cause and carries
-// this in userData.botReason instead, the rule SESSION_LIMIT follows.
+// this in userData.botReason instead, the rule SESSION_LIMIT follows. A caller
+// who hung up before anything had failed (Registry.CallerLeft) keeps their own
+// leg's cause.
 const BotStartFailed = "BOT_START_FAILED"
 
 // botStartedVar is the channel variable the bot stamps on the caller's channel

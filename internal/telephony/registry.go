@@ -83,6 +83,9 @@ type Registry struct {
 	cdrEvents map[uuid.UUID]func()
 	// botSessions is the bot sessions running on each call (BotSessionRuns).
 	botSessions map[uuid.UUID]*botSessions
+	// callersLeft is the calls CallerLeft was said of, kept until the call's
+	// last row is written.
+	callersLeft map[uuid.UUID]struct{}
 
 	wg sync.WaitGroup
 }
@@ -95,6 +98,7 @@ func NewRegistry(pub Publisher) *Registry {
 		byChannel: make(map[string]*actor),
 
 		botSessions: make(map[uuid.UUID]*botSessions),
+		callersLeft: make(map[uuid.UUID]struct{}),
 	}
 }
 
@@ -107,10 +111,10 @@ type botSessions struct {
 
 // BotSessionRuns says that a bot session runs on a call, until the returned
 // func is called: once, when the session has written its row or is not going to.
-// The call's CALL_CDR waits for it (CDRAssembler.CallFinished). It is kept apart
-// from the call's actor, which can be gone before the session is. A call can
-// have two for a moment: a caller sent back to the bot while the first is still
-// writing.
+// The call's CALL_CDR waits for it, and so does its row when the session had not
+// started (CDRAssembler.CallFinished). It is kept apart from the call's actor,
+// which can be gone before the session is. A call can have two for a moment: a
+// caller sent back to the bot while the first is still writing.
 func (r *Registry) BotSessionRuns(callID uuid.UUID) (ended func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -141,12 +145,34 @@ func (r *Registry) botSessionsOver(callID uuid.UUID) <-chan struct{} {
 	return nil
 }
 
+// CallerLeft says that the switch ended a call's bot leg before anything had
+// failed (#1181): the caller hung up, where the bot's session had not started,
+// which is all the assembler reads it for. It is said before the session ends,
+// which can be before the switch reports the last hangup or after it. Dropped
+// for a call that is not live and whose last row is not to come: nobody is left
+// to read it.
+func (r *Registry) CallerLeft(callID uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byCall[callID] != nil || r.cdrEvents[callID] != nil {
+		r.callersLeft[callID] = struct{}{}
+	}
+}
+
+func (r *Registry) hasCallerLeft(callID uuid.UUID) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, hasLeft := r.callersLeft[callID]
+	return hasLeft
+}
+
 // sendCDREvent sends the CALL_CDR of a finished call, whose last row has been
 // written or is not going to be.
 func (r *Registry) sendCDREvent(callID uuid.UUID) {
 	r.mu.Lock()
 	send := r.cdrEvents[callID]
 	delete(r.cdrEvents, callID)
+	delete(r.callersLeft, callID)
 	r.mu.Unlock()
 	if send != nil {
 		send()
@@ -493,6 +519,9 @@ func (r *Registry) remove(a *actor) {
 
 	r.mu.Lock()
 	delete(r.byCall, a.call.CallID)
+	if r.cdrEvents[a.call.CallID] == nil {
+		delete(r.callersLeft, a.call.CallID)
+	}
 	for channelID, owner := range r.byChannel {
 		if owner == a {
 			delete(r.byChannel, channelID)

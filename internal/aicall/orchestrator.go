@@ -121,6 +121,11 @@ type TimelineSource interface {
 	// BotSessionRuns says that a bot session runs on the call until ended is
 	// called; the call's CALL_CDR is not sent before.
 	BotSessionRuns(callID uuid.UUID) (ended func())
+	// CallerLeft says that the switch ended the bot's leg and nothing had failed
+	// before that. Where the session had not started, that is the caller hanging
+	// up, and the human path writes the row accordingly. Said before ended is
+	// called.
+	CallerLeft(callID uuid.UUID)
 }
 
 // LeadSink stores the lead a campaign call has concluded so far on its attempt.
@@ -406,8 +411,10 @@ func (o *Orchestrator) onCallEnded(dialog *voice.Dialog) {
 	}
 }
 
-// runCall is one conversation, from headers to hangup.
-func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error {
+// runCall is one conversation, from headers to hangup. An error is a start that
+// failed, and the caller is then rescued. A call that ended before its session
+// started returns none.
+func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) (err error) {
 	headers := dialog.CustomHeaders
 	didNumber := headers[headerDID]
 	language := headers[headerLanguage]
@@ -465,7 +472,15 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 			o.cfg.Timeline.RecordingFactsOf(ledgerCallID)
 		// Deferred before finish is, so it runs after it, whether finish wrote
 		// a row or had none to write.
-		defer o.cfg.Timeline.BotSessionRuns(ledgerCallID)()
+		ended := o.cfg.Timeline.BotSessionRuns(ledgerCallID)
+		defer func() {
+			// The context alone does not say who ended the call: the media
+			// watchdog and a shutdown end it too (#1181).
+			if err == nil && dialog.IsEndedByPeer() {
+				o.cfg.Timeline.CallerLeft(ledgerCallID)
+			}
+			ended()
+		}()
 	}
 	facts := &callFacts{
 		callType:           direction,
@@ -586,6 +601,14 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 
 	if err := session.Start(ctx); err != nil {
+		// A caller who left while the provider was being reached is no failure
+		// and needs no rescue. A StartFailure is the provider's: the client
+		// makes one only while the call is up (Quota.Refused), so it came first.
+		var failure *provider.StartFailure
+		if dialog.IsEndedByPeer() && !errors.As(err, &failure) {
+			log.Info("the call ended while its provider session was being opened", "error", err)
+			return nil
+		}
 		return err
 	}
 	// The lookup at the start ended the call: its opening is the closing line,

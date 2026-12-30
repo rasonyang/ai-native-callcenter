@@ -227,6 +227,14 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 				}
 			}
 		}
+		// Whether a bot that never started failed to, or its caller left first,
+		// is the bot's to say, and it can hear of the hangup after this path
+		// does. It has said so by the time its session is over. One that does
+		// not end in time leaves the row as for a failed start.
+		botNeverStarted := hasBotNeverStarted(snap, originator)
+		if botNeverStarted {
+			a.awaitBotSessions(snap.CallID)
+		}
 		if !snap.Bot.IsSessionStarted || snap.Bot.HandedOver() || isAgentPlaced(originator) ||
 			snap.IsBotAbandoned || joinedQueueAfterBot {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -235,7 +243,9 @@ func (a *CDRAssembler) CallFinished(snap Snapshot) {
 			}
 			cancel()
 		}
-		a.awaitBotSessions(snap.CallID)
+		if !botNeverStarted {
+			a.awaitBotSessions(snap.CallID)
+		}
 		a.noteCallEnded(snap)
 		if a.registry != nil {
 			a.registry.sendCDREvent(snap.CallID)
@@ -466,10 +476,12 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 		}
 	}
 
-	// A bot leg that answered and never started its session (isBotStartFailed)
-	// stamped no flow, so the row takes the DID's, enabled or not.
-	botStartFailed := isBotStartFailed(snap, originator)
-	if botStartFailed && cdr.FlowID == nil && snap.Bot.DID != "" {
+	// A bot leg that answered and never started its session (hasBotNeverStarted)
+	// stamped no flow, so the row takes the DID's, enabled or not. The start
+	// failed unless the caller left first.
+	botNeverStarted := hasBotNeverStarted(snap, originator)
+	botStartFailed := botNeverStarted && (a.registry == nil || !a.registry.hasCallerLeft(snap.CallID))
+	if botNeverStarted && cdr.FlowID == nil && snap.Bot.DID != "" {
 		if dir, ok := a.queues.(FlowDirectory); ok {
 			if id, err := dir.FlowIDByDID(ctx, snap.Bot.DID); err != nil {
 				a.log.Warn("could not look up the flow of a bot that never started",
@@ -719,11 +731,11 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	return cdr
 }
 
-// isBotStartFailed reports whether the bot leg answered and its session never
+// hasBotNeverStarted reports whether the bot leg answered and its session never
 // started, on a call this path writes for that reason and no other: not a call
 // an agent placed or one the bot's session was lost on. Whoever handed the
 // call over proves a session, so the stamp (HandedOver) excludes it too.
-func isBotStartFailed(snap Snapshot, originator *PartySnapshot) bool {
+func hasBotNeverStarted(snap Snapshot, originator *PartySnapshot) bool {
 	bot := botLeg(snap)
 	return bot != nil && bot.AnsweredAt != nil &&
 		!snap.Bot.IsSessionStarted && !snap.Bot.HandedOver() &&
