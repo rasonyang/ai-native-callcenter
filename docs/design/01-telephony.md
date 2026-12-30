@@ -12,6 +12,8 @@ One ESL **inbound-mode** connection (default `127.0.0.1:18021`, password from en
 
 **`api` or `bgapi`**: every api/bgapi command to the switch is a `*telephony.Adapter` method. Prefer `bgapi`, with the result taken from its `BACKGROUND_JOB`: a blocking `api` runs on the switch's ESL listener thread and holds the one connection the events share, and a `BACKGROUND_JOB` fires only after the command has finished (an originate's `+OK` means the originate has let go of the leg, #333). `bgapi` gives no ordering, because each job runs on its own thread: commands that must apply in order (`uuid_setvar_multi` before `uuid_record`, `callcenter_config agent add` before its `set`s) await each job's result before the next is sent, or stay on `api`. A read whose caller needs the reply inline (`uuid_getvar`, `show channels`) stays on `api`. Which writes still block the link: #407.
 
+**A refusal** is a reply that starts with `-ERR` or with `-USAGE`; the second is the switch's answer to a command with a missing or wrong word, and nothing was done (#1187). `Adapter.exec` makes both an error.
+
 **Link management**: reconnect 500ms→30s exponential backoff; state observed everywhere; call-affecting endpoints return `503 SWITCH_DOWN` while down; agent-profile and read endpoints keep working. On (re)connect: recovery reconcile (§6).
 
 **Normalization boundary**: raw FS events are mapped in one place to internal events. Switch-level facts needed by events (release cause, SIP status) surface as normalized payload fields; business context lives in `userData`. `switchData` (the Genesys-Extensions analog, E4) is **not implemented**: no contract field, Go, TS or Lua code carries it.

@@ -292,6 +292,38 @@ func TestSwitchErrorRepliesBecomeErrors(t *testing.T) {
 	}
 }
 
+// A command the switch cannot parse is answered with its usage text, and
+// nothing was done (#1187).
+func TestUsageRepliesBecomeErrors(t *testing.T) {
+	t.Parallel()
+	a, c := newTestAdapter()
+	c.reply = "-USAGE: <uuid> [cause]\n"
+
+	err := a.Hangup("chan-1", "NORMAL_CLEARING")
+	if err == nil {
+		t.Fatal("a -USAGE reply was reported as success")
+	}
+	if !strings.Contains(err.Error(), "-USAGE: <uuid> [cause]") {
+		t.Errorf("error = %v, want the switch's own message", err)
+	}
+}
+
+// oneReply answers every command with the same text, the empty one included.
+type oneReply string
+
+func (r oneReply) API(string) (string, error)   { return string(r), nil }
+func (r oneReply) BgAPI(string) (string, error) { return "", nil }
+func (r oneReply) IsUp() bool                   { return true }
+
+func TestOKAndEmptyRepliesAreSuccess(t *testing.T) {
+	t.Parallel()
+	for _, reply := range []string{"+OK\n", "+OK Success\n", ""} {
+		if err := NewAdapter(oneReply(reply), "aicc.test").Hangup("chan-1", "NORMAL_CLEARING"); err != nil {
+			t.Errorf("reply %q: %v, want success", reply, err)
+		}
+	}
+}
+
 func TestTransportErrorsPropagate(t *testing.T) {
 	t.Parallel()
 	a, c := newTestAdapter()
