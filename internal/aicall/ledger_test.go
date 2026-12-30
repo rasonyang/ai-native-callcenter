@@ -49,13 +49,15 @@ func (f *fakeLedger) MarkRecordingStarted(context.Context, uuid.UUID) error { re
 
 func (f *fakeLedger) MarkCallEnded(context.Context, uuid.UUID, time.Time) error { return nil }
 
-func (f *fakeLedger) InsertCallback(_ context.Context, callID, queueID *uuid.UUID, phone, message, callerName string) (store.Callback, error) {
+// SaveCallCallback files every message; how a later one lands on the callback
+// already filed is the real ledger's (take_message_ledger_test.go).
+func (f *fakeLedger) SaveCallCallback(_ context.Context, callID uuid.UUID, queueID *uuid.UUID, phone string, _ bool, message, callerName string) (store.Callback, store.CallbackSave, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	cb := store.Callback{ID: uuid.Must(uuid.NewV7()), CallID: callID, QueueID: queueID,
+	cb := store.Callback{ID: uuid.Must(uuid.NewV7()), CallID: &callID, QueueID: queueID,
 		PhoneNumber: phone, Message: message, CallerName: callerName, Status: store.CallbackStatusOpen}
 	f.callbacks = append(f.callbacks, cb)
-	return cb, nil
+	return cb, store.CallbackCreated, nil
 }
 
 func testFacts() *callFacts {
@@ -348,7 +350,7 @@ func TestTakeMessagePersistsAndAnnouncesACallback(t *testing.T) {
 	actions.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
 	actions.facts = testFacts()
 	var announced []store.Callback
-	actions.orchestrator.cfg.AnnounceCallback = func(cb store.Callback) {
+	actions.orchestrator.cfg.AnnounceCallback = func(cb store.Callback, _ bool) {
 		announced = append(announced, cb)
 	}
 

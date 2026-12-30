@@ -188,8 +188,8 @@ type OrchestratorConfig struct {
 	// both phases of a call; nil disables transcripts entirely.
 	Transcripts *transcript.Registry
 	// AnnounceCallback tells the live event stream about a callback the bot
-	// just created; nil means nobody is watching.
-	AnnounceCallback func(callback store.Callback)
+	// just created (isNew) or added to; nil means nobody is watching.
+	AnnounceCallback func(callback store.Callback, isNew bool)
 	// AnnounceBotSession tells the live event stream that the conversation on
 	// a call has actually begun — which the bot leg answering does not say,
 	// because the model session is opened after that and can fail. Nil means

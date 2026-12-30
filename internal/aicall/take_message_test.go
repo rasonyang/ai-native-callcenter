@@ -232,8 +232,8 @@ func (failingLedger) MarkCallEnded(context.Context, uuid.UUID, time.Time) error 
 	return errors.New("the ledger is down")
 }
 
-func (failingLedger) InsertCallback(context.Context, *uuid.UUID, *uuid.UUID, string, string, string) (store.Callback, error) {
-	return store.Callback{}, errors.New("database is down")
+func (failingLedger) SaveCallCallback(context.Context, uuid.UUID, *uuid.UUID, string, bool, string, string) (store.Callback, store.CallbackSave, error) {
+	return store.Callback{}, store.CallbackUnchanged, errors.New("database is down")
 }
 
 func TestMaskNumber(t *testing.T) {

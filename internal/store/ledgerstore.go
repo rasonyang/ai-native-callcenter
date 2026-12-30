@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -1242,6 +1243,81 @@ func (l *LedgerStore) InsertCallback(ctx context.Context, callID, queueID *uuid.
 		return Callback{}, err
 	}
 	return callbackFromRow(row), nil
+}
+
+// CallbackSave is what SaveCallCallback did.
+type CallbackSave int
+
+const (
+	CallbackUnchanged CallbackSave = iota
+	CallbackCreated
+	CallbackUpdated
+)
+
+// SaveCallCallback records what a caller asked the bot to pass on. A call has
+// at most one callback that is still to be done (#1184): a later message of
+// the call is added to it, whoever has claimed it, and a new one is filed when
+// there is none or it has been completed. isNumberGiven says that phoneNumber
+// is one the caller gave; their own number never replaces the one there.
+//
+// The row decides, not the session: one call can have two bot sessions. They
+// run one after the other, and so do the tools of each, so two first messages
+// of one call never meet here.
+func (l *LedgerStore) SaveCallCallback(ctx context.Context, callID uuid.UUID, queueID *uuid.UUID,
+	phoneNumber string, isNumberGiven bool, message, callerName string) (Callback, CallbackSave, error) {
+	var saved Callback
+	save := CallbackUnchanged
+	err := txFor(ctx, l.pool, func(q *queries.Queries) error {
+		row, err := q.LockCallbackToDo(ctx, callID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			save = CallbackCreated
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		before := callbackFromRow(row)
+		after := before
+		after.Message = addedMessage(before.Message, message)
+		if callerName != "" {
+			after.CallerName = callerName
+		}
+		if isNumberGiven {
+			after.PhoneNumber = phoneNumber
+		}
+		if after != before {
+			save = CallbackUpdated
+			row, err = q.UpdateCallbackDetail(ctx, queries.UpdateCallbackDetailParams{
+				ID: row.ID, PhoneNumber: after.PhoneNumber, Message: after.Message,
+				CallerName: nullableText(after.CallerName),
+			})
+			if err != nil {
+				return err
+			}
+		}
+		saved, err = l.named(ctx, q, callbackFromRow(row))
+		return err
+	})
+	if err == nil && save == CallbackCreated {
+		saved, err = l.InsertCallback(ctx, &callID, queueID, phoneNumber, message, callerName)
+	}
+	if err != nil {
+		return Callback{}, CallbackUnchanged, err
+	}
+	return saved, save, nil
+}
+
+// addedMessage is a callback's message with a later one added: the longer one
+// when it contains the other, else both, one below the other. Nothing judges
+// whether two texts mean the same.
+func addedMessage(message, later string) string {
+	switch {
+	case strings.Contains(message, later):
+		return message
+	case strings.Contains(later, message):
+		return later
+	}
+	return message + "\n" + later
 }
 
 // ListCallbacks pages the work queue; an empty status lists everything, and

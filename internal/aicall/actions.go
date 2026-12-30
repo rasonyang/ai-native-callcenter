@@ -19,6 +19,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // callActions is what one call's flow tools actually do.
@@ -326,7 +327,9 @@ func (a *callActions) queueForTransfer(ctx context.Context, name string) (catalo
 const MaxCallerNameRunes = 80
 
 // TakeMessage records what the caller wants passed on as an OPEN callback,
-// which is the work queue an agent later rings through.
+// which is the work queue an agent later rings through. Called again in the
+// same call, it adds to the callback already filed while that is still to be
+// done (store.LedgerStore.SaveCallCallback).
 //
 // The number called back is the caller's own unless the model gave one that is
 // a telephone number (callbackNumber). The name is what the model passed,
@@ -343,15 +346,14 @@ func (a *callActions) TakeMessage(ctx context.Context, request flow.MessageReque
 		"callbackNumber", maskNumber(phoneNumber))
 
 	if ledger := a.orchestrator.cfg.Ledger; ledger != nil && a.recorder != nil {
-		callID := a.recorder.callID
-		callback, err := ledger.InsertCallback(ctx, &callID, a.fallbackQueue,
-			phoneNumber, request.Message, callerName)
+		callback, save, err := ledger.SaveCallCallback(ctx, a.recorder.callID, a.fallbackQueue,
+			phoneNumber, source == callbackNumberSpoken, request.Message, callerName)
 		if err != nil {
 			a.log.Error("could not save the callback", "error", err)
 			return flow.Failed("SAVE_FAILED", a.refusalHint()), nil
 		}
-		if announce := a.orchestrator.cfg.AnnounceCallback; announce != nil {
-			announce(callback)
+		if announce := a.orchestrator.cfg.AnnounceCallback; announce != nil && save != store.CallbackUnchanged {
+			announce(callback, save == store.CallbackCreated)
 		}
 	}
 	return flow.Succeeded(nil, ""), nil
