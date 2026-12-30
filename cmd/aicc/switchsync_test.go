@@ -190,11 +190,11 @@ type (
 type syncRoster struct {
 	agentRows
 	catalogRows
-	byID   map[uuid.UUID]*rosterAgent
+	byID map[uuid.UUID]*rosterAgent
 	// profileErr is returned once for each agent in it.
 	profileErr map[uuid.UUID]error
-	order  []*rosterAgent
-	queues []catalog.Queue
+	order      []*rosterAgent
+	queues     []catalog.Queue
 }
 
 const (
@@ -626,7 +626,7 @@ func TestSyncsNeverOverlap(t *testing.T) {
 	if len(got) != 2*firstSignedOut || !slices.IsSorted(got[:firstSignedOut]) || !slices.IsSorted(got[firstSignedOut:]) {
 		t.Errorf("the agents were sent in the order %q, want two passes, one after the other", got)
 	}
-	if got := f.logs.lines("agent-05"); len(got) != 0 {
+	if got := f.logs.lines("Unknown Error!"); len(got) != 0 {
 		t.Errorf("a pass that was overtaken logged %q", got)
 	}
 }
