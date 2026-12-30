@@ -144,7 +144,7 @@ func TestATierPassReturnsTheAgentsItLeftOutOfStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sw := newFakeCallcenter(benAt(1, 1))
 			tc.change(sw)
-			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh"},
+			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh", IsEnabled: true},
 				members: []catalog.QueueAgent{{AgentID: uuid.New(), Level: 3, Position: 5}}}
 			svc := catalog.NewService(store, NewAdapter(sw, "aicc.demo"), tierStaffingNames{})
 			failed, err := svc.SyncTiers(context.Background(), nil)
@@ -184,7 +184,7 @@ func TestATierPassIsGivenUpWhenTheSwitchIsNotReady(t *testing.T) {
 				}
 				return answer(cmd)
 			}
-			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh"},
+			store := &tierStaffingStore{queue: catalog.Queue{ID: uuid.New(), Name: "support-zh", IsEnabled: true},
 				members: []catalog.QueueAgent{{AgentID: uuid.New(), Level: 3, Position: 5}}}
 			svc := catalog.NewService(store, NewAdapter(sw, "aicc.demo"), tierStaffingNames{})
 			logs := captureLogs(t)

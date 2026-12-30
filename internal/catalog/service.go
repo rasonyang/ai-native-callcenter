@@ -131,6 +131,13 @@ type Service struct {
 	// writer in between leaves the switch with numbers the database does not
 	// hold (#1102).
 	tierWrites sync.Mutex
+
+	// OnTiersDue, when set, is told that SyncTiers has the tiers of an enabled
+	// queue to look at. It must not wait for a pass, as an update calls it.
+	OnTiersDue func()
+	// queuesDue is the names of those queues, for the next SyncTiers.
+	dueMu     sync.Mutex
+	queuesDue []string
 }
 
 func NewService(store Store, switchCtl SwitchControl, agents AgentNames) *Service {
@@ -250,6 +257,10 @@ func (s *Service) CreateQueue(ctx context.Context, q Queue, rangeLow, rangeHigh 
 // The switch can no longer load a queue the update leaves disabled, so that one
 // is unloaded as a deleted one is, and stays for the callers waiting in it until
 // ReloadQueues finds them gone. The switch never fails the update.
+//
+// An enabled queue may lack tiers that were left out while it was disabled, so
+// they are due (#1182). That is so after every update of one: comparing with the
+// row before would miss a change that lands in between.
 func (s *Service) UpdateQueue(ctx context.Context, q Queue) (Queue, error) {
 	if err := q.validate(); err != nil {
 		return Queue{}, err
@@ -260,6 +271,12 @@ func (s *Service) UpdateQueue(ctx context.Context, q Queue) (Queue, error) {
 	}
 	if updated.IsEnabled {
 		s.refreshQueue(ctx, updated.Name)
+		if s.OnTiersDue != nil {
+			s.dueMu.Lock()
+			s.queuesDue = append(s.queuesDue, updated.Name)
+			s.dueMu.Unlock()
+			s.OnTiersDue()
+		}
 		return updated, nil
 	}
 	if s.switchCtl == nil {
@@ -429,14 +446,14 @@ func (s *Service) ReconcileAgentTiers(ctx context.Context, agentID uuid.UUID) {
 
 	s.tierWrites.Lock()
 	defer s.tierWrites.Unlock()
-	desired, err := s.desiredTiers(ctx, agentID)
-	if err != nil {
-		slog.WarnContext(ctx, "could not read desired staffing", "agent", name, "error", err)
-		return
-	}
 	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
 		slog.WarnContext(ctx, "could not read the switch's staffing", "agent", name, "error", err)
+		return
+	}
+	desired, err := s.desiredTiers(ctx, agentID, onSwitch[name])
+	if err != nil {
+		slog.WarnContext(ctx, "could not read desired staffing", "agent", name, "error", err)
 		return
 	}
 	if result := s.converge(ctx, slog.Default(), name, desired, onSwitch[name]); endsPass(result.err) {
@@ -654,9 +671,13 @@ func endsPass(err error) bool {
 // desiredTiers is what this system says the agent staffs, keyed by the queue's
 // switch-side name. Assembled from the queries that already exist rather than
 // a new one: sign-in is not a hot path and a handful of queues is a handful of
-// reads.
-func (s *Service) desiredTiers(ctx context.Context, agentID uuid.UUID) (map[string]QueueAgent, error) {
+// reads. held is what the switch holds for the agent.
+func (s *Service) desiredTiers(ctx context.Context, agentID uuid.UUID, held map[string]TierNumbers) (map[string]QueueAgent, error) {
 	queues, err := s.store.ListQueues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	untouchable, err := s.untouchableQueues(queues)
 	if err != nil {
 		return nil, err
 	}
@@ -668,11 +689,47 @@ func (s *Service) desiredTiers(ctx context.Context, agentID uuid.UUID) (map[stri
 		}
 		for _, member := range staffing {
 			if member.AgentID == agentID {
-				out[queue.Name] = member
+				desire(out, queue.Name, untouchable[queue.Name], member, held)
 			}
 		}
 	}
 	return out, nil
+}
+
+// untouchableQueues is the queues whose tiers the switch refuses to add or
+// change: the disabled ones, which it cannot load, unless it has one loaded
+// still for the callers waiting in it (UpdateQueue).
+func (s *Service) untouchableQueues(queues []Queue) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, queue := range queues {
+		if !queue.IsEnabled {
+			out[queue.Name] = true
+		}
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	loaded, err := s.switchCtl.LoadedQueues()
+	if err != nil {
+		return nil, fmt.Errorf("read the switch's queues: %w", err)
+	}
+	for _, name := range loaded {
+		delete(out, name)
+	}
+	return out, nil
+}
+
+// desire adds an agent's tier of a queue to out. Of an untouchable queue the
+// tier is wanted as the switch holds it, or not at all (#1182).
+func desire(out map[string]QueueAgent, queue string, isUntouchable bool, member QueueAgent, held map[string]TierNumbers) {
+	if isUntouchable {
+		tier, isHeld := held[queue]
+		if !isHeld {
+			return
+		}
+		member.Level, member.Position = tier.Level, tier.Position
+	}
+	out[queue] = member
 }
 
 // SyncTiers reconciles every agent's staffing after the switch reconnects.
@@ -686,10 +743,11 @@ func (s *Service) desiredTiers(ctx context.Context, agentID uuid.UUID) (map[stri
 // knows about — including agents the switch holds tiers for and this system
 // does not, which is the only place those can be found.
 //
-// With only, it runs again for the agents of those names, and leaves the log to
-// the caller. It returns the agents whose tiers the switch may not hold, each
-// with why. An error means the pass was given up, because the switch is not
-// ready, the link is down or the staffing cannot be read.
+// With only, it runs again for the agents of those names and those on a queue
+// that is due (OnTiersDue), and leaves the log to the caller. It returns the
+// agents whose tiers the switch may not hold, each with why. An error means the
+// pass was given up, because the switch is not ready, the link is down or the
+// staffing cannot be read.
 func (s *Service) SyncTiers(ctx context.Context, only []string) (map[string]error, error) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return nil, esl.ErrDown
@@ -700,13 +758,18 @@ func (s *Service) SyncTiers(ctx context.Context, only []string) (map[string]erro
 	}
 	s.tierWrites.Lock()
 	defer s.tierWrites.Unlock()
-	desired, err := s.desiredByAgent(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read the staffing: %w", err)
-	}
+	// Before the staffing is read, so that a queue enabled later stays due.
+	s.dueMu.Lock()
+	due := s.queuesDue
+	s.queuesDue = nil
+	s.dueMu.Unlock()
 	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
 		return nil, fmt.Errorf("read the switch's staffing: %w", err)
+	}
+	desired, err := s.desiredByAgent(ctx, onSwitch)
+	if err != nil {
+		return nil, fmt.Errorf("read the staffing: %w", err)
 	}
 
 	// The union: an agent this system staffs, an agent only the switch still
@@ -719,8 +782,10 @@ func (s *Service) SyncTiers(ctx context.Context, only []string) (map[string]erro
 		names[name] = struct{}{}
 	}
 	failed := map[string]error{}
+	addedDue := 0
 	for name := range names {
-		if only != nil && !slices.Contains(only, name) {
+		isDue := slices.ContainsFunc(due, func(queue string) bool { _, ok := desired[name][queue]; return ok })
+		if only != nil && !isDue && !slices.Contains(only, name) {
 			continue
 		}
 		result := s.converge(ctx, log, name, desired[name], onSwitch[name])
@@ -730,15 +795,25 @@ func (s *Service) SyncTiers(ctx context.Context, only []string) (map[string]erro
 		if result.err != nil {
 			failed[name] = result.err
 		}
+		if isDue {
+			addedDue += result.added
+		}
+	}
+	if addedDue > 0 {
+		slog.InfoContext(ctx, "tiers added to the switch for enabled queues", "queues", due, "added", addedDue)
 	}
 	log.InfoContext(ctx, "queue staffing reconciled", "agents", len(names))
 	return failed, nil
 }
 
 // desiredByAgent is what this system says everyone staffs, keyed by the agent's
-// switch-side name.
-func (s *Service) desiredByAgent(ctx context.Context) (map[string]map[string]QueueAgent, error) {
+// switch-side name. onSwitch is what the switch holds.
+func (s *Service) desiredByAgent(ctx context.Context, onSwitch map[string]map[string]TierNumbers) (map[string]map[string]QueueAgent, error) {
 	queues, err := s.store.ListQueues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	untouchable, err := s.untouchableQueues(queues)
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +835,7 @@ func (s *Service) desiredByAgent(ctx context.Context) (map[string]map[string]Que
 			if out[name] == nil {
 				out[name] = map[string]QueueAgent{}
 			}
-			out[name][queue.Name] = member
+			desire(out[name], queue.Name, untouchable[queue.Name], member, onSwitch[name])
 		}
 	}
 	return out, nil
