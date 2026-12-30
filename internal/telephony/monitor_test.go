@@ -24,7 +24,7 @@ func TestMonitorRaisesTheSupervisorAgainstTheAgentLeg(t *testing.T) {
 	t.Parallel()
 	c, cmd, callID, agentID := onACallWithAnAgent(t)
 
-	if err := c.Monitor(t.Context(), callID, agentID, "1099", "WHISPER"); err != nil {
+	if err := c.Monitor(t.Context(), callID, agentID, testSupervisorID, "1099", "WHISPER"); err != nil {
 		t.Fatalf("monitor: %v", err)
 	}
 	sent := cmd.sent[len(cmd.sent)-1]
@@ -49,13 +49,13 @@ func TestChangingModeEndsThePreviousMonitoringLeg(t *testing.T) {
 	t.Parallel()
 	c, cmd, callID, agentID := onACallWithAnAgent(t)
 
-	if err := c.Monitor(t.Context(), callID, agentID, "1099", "LISTEN"); err != nil {
+	if err := c.Monitor(t.Context(), callID, agentID, testSupervisorID, "1099", "LISTEN"); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	first := observerIDOf(t, cmd.sent[len(cmd.sent)-1])
 	before := len(cmd.sent)
 
-	if err := c.Monitor(t.Context(), callID, agentID, "1099", "WHISPER"); err != nil {
+	if err := c.Monitor(t.Context(), callID, agentID, testSupervisorID, "1099", "WHISPER"); err != nil {
 		t.Fatalf("whisper: %v", err)
 	}
 	kill := "uuid_kill " + first + " NORMAL_CLEARING"
@@ -75,7 +75,7 @@ func TestChangingModeEndsThePreviousMonitoringLeg(t *testing.T) {
 	c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", second, "outbound",
 		map[string]string{"variable_aicc_observer": "WHISPER"}))
 	before = len(cmd.sent)
-	if err := c.Monitor(t.Context(), callID, agentID, "1099", "BARGE"); err != nil {
+	if err := c.Monitor(t.Context(), callID, agentID, testSupervisorID, "1099", "BARGE"); err != nil {
 		t.Fatalf("barge: %v", err)
 	}
 	for _, sent := range cmd.sent[before:] {
@@ -104,14 +104,14 @@ func TestMonitorRefusesAnAgentWhoIsNotOnTheCall(t *testing.T) {
 	c, cmd, callID, _ := onACallWithAnAgent(t)
 	before := len(cmd.sent)
 
-	err := c.Monitor(t.Context(), callID, uuid.Must(uuid.NewV7()), "1099", "LISTEN")
+	err := c.Monitor(t.Context(), callID, uuid.Must(uuid.NewV7()), testSupervisorID, "1099", "LISTEN")
 	if !errors.Is(err, ErrNoAgentLeg) {
 		t.Fatalf("err = %v, want ErrNoAgentLeg", err)
 	}
 	if len(cmd.sent) != before {
 		t.Errorf("the switch was sent %v for a refused request", cmd.sent[before:])
 	}
-	if err := c.Monitor(t.Context(), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), "1099", "LISTEN"); !errors.Is(err, ErrCallNotFound) {
+	if err := c.Monitor(t.Context(), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), testSupervisorID, "1099", "LISTEN"); !errors.Is(err, ErrCallNotFound) {
 		t.Errorf("unknown call: err = %v, want ErrCallNotFound", err)
 	}
 }
@@ -133,6 +133,9 @@ func TestAnObserverLegIsNeverAdopted(t *testing.T) {
 	}
 }
 
+// testSupervisorID is the agent identity of the supervisor at extension 1099.
+var testSupervisorID = uuid.MustParse("019ffa1d-0dc1-7b9e-b124-cffb41e90a99")
+
 // monitorRig is a supervisor at extension 1099 monitoring an agent's call,
 // with the coordinator's retry pauses held for the test to end and its log
 // captured. Everything runs on the test's goroutine: the test delivers the
@@ -140,14 +143,17 @@ func TestAnObserverLegIsNeverAdopted(t *testing.T) {
 //
 // A test using it is not parallel: it replaces the process's default logger.
 type monitorRig struct {
-	t       *testing.T
-	c       *Coordinator
-	cmd     *fakeCommander
-	callID  uuid.UUID
-	agentID uuid.UUID
-	log     *capture
-	pauses  []time.Duration
-	pending []func()
+	t            *testing.T
+	c            *Coordinator
+	cmd          *fakeCommander
+	callID       uuid.UUID
+	agentID      uuid.UUID
+	supervisorID uuid.UUID
+	pub          *capturingPublisher
+	chans        [2]string // the caller's and the agent's
+	log          *capture
+	pauses       []time.Duration
+	pending      []func()
 }
 
 func newMonitorRig(t *testing.T) *monitorRig {
@@ -158,7 +164,15 @@ func newMonitorRig(t *testing.T) *monitorRig {
 	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
 
 	c, cmd, callID, agentID := onACallWithAnAgent(t)
-	m := &monitorRig{t: t, c: c, cmd: cmd, callID: callID, agentID: agentID, log: out}
+	m := &monitorRig{t: t, c: c, cmd: cmd, callID: callID, agentID: agentID,
+		supervisorID: testSupervisorID, pub: &capturingPublisher{}, log: out,
+		chans: [2]string{"caller-chan", "agent-chan"}}
+	if err := c.registry.Do(callID, func(call *Call) {
+		call.PartyByChannel("agent-chan").ExtensionNumber = "1001"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.pub = m.pub
 	c.after = func(d time.Duration, f func()) {
 		m.pauses = append(m.pauses, d)
 		m.pending = append(m.pending, f)
@@ -169,7 +183,7 @@ func newMonitorRig(t *testing.T) *monitorRig {
 // monitor asks for a mode from the supervisor's phone, as MonitorCall does.
 func (m *monitorRig) monitor(mode string) {
 	m.t.Helper()
-	if err := m.c.Monitor(m.t.Context(), m.callID, m.agentID, "1099", mode); err != nil {
+	if err := m.c.Monitor(m.t.Context(), m.callID, m.agentID, m.supervisorID, "1099", mode); err != nil {
 		m.t.Fatalf("%s: %v", mode, err)
 	}
 }

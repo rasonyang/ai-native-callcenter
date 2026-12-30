@@ -35,7 +35,15 @@ type CallService interface {
 	// Monitor attaches a supervisor's phone to an agent's leg on a call, in
 	// one of the api.MonitorMode modes. ErrNoAgentLeg when the agent is not
 	// on the call.
-	Monitor(ctx context.Context, callID, agentID uuid.UUID, supervisorExtension, mode string) error
+	Monitor(ctx context.Context, callID, agentID, supervisorID uuid.UUID, supervisorExtension, mode string) error
+	// Monitoring is what a supervisor is monitoring, if anything.
+	Monitoring(supervisorID uuid.UUID) (telephony.Monitoring, bool)
+	// CheckMonitoring repairs, in the background, a state whose leg the switch
+	// no longer has.
+	CheckMonitoring(ctx context.Context, supervisorID uuid.UUID)
+	// LeaveMonitoring ends a supervisor's own monitoring leg. Nothing to end is
+	// no error; an error leaves the state as it was.
+	LeaveMonitoring(ctx context.Context, supervisorID uuid.UUID) error
 	// EndMonitoring hangs up the monitoring leg at a phone, if one is up: a
 	// person signing out stops listening. It touches no call the phone is a
 	// party to, and logs its own failures.
@@ -546,12 +554,59 @@ func (s *Server) MonitorCall(w http.ResponseWriter, r *http.Request, callID uuid
 		return
 	}
 
-	err = s.calls.Monitor(r.Context(), callID, req.AgentID, extension, string(req.Mode))
+	err = s.calls.Monitor(r.Context(), callID, req.AgentID, supervisorID, extension, string(req.Mode))
 	if errors.Is(err, telephony.ErrNoAgentLeg) {
 		writeError(w, http.StatusConflict, CodeConflict, "the agent is not on this call", nil)
 		return
 	}
 	s.callResult(w, r, callID, err)
+}
+
+// GetMonitoring answers what the caller is monitoring, so a reloaded page or an
+// integration knows it without waiting for an event.
+func (s *Server) GetMonitoring(w http.ResponseWriter, r *http.Request) {
+	supervisorID, ok := s.agentIDFor(w, r)
+	if !ok {
+		return
+	}
+	m, ok := s.calls.Monitoring(supervisorID)
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	out := api.Monitoring{
+		CallID: m.CallID, AgentID: m.AgentID, AgentExtensionNumber: m.AgentExtensionNumber,
+		Mode: api.MonitorMode(m.Mode), State: api.MonitoringState(m.State), EnteredAt: m.EnteredAt,
+		IsModeChange: m.IsModeChange, IsInterrupted: m.IsInterrupted,
+	}
+	if m.Cause != "" {
+		out.Cause = &m.Cause
+	}
+	writeJSON(w, http.StatusOK, out)
+	s.calls.CheckMonitoring(r.Context(), supervisorID)
+}
+
+// EndMonitoring takes the caller off the call they monitor. The leg is found by
+// who they are, so no request can name somebody else's.
+func (s *Server) EndMonitoring(w http.ResponseWriter, r *http.Request) {
+	supervisorID, ok := s.agentIDFor(w, r)
+	if !ok {
+		return
+	}
+	err := s.calls.LeaveMonitoring(r.Context(), supervisorID)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, esl.ErrTimeout):
+		slog.WarnContext(r.Context(), "leaving a monitored call sent and not confirmed by the switch; it may still run",
+			"error", err, "agentId", supervisorID)
+		w.WriteHeader(http.StatusAccepted)
+	case errors.Is(err, esl.ErrDown):
+		writeError(w, http.StatusServiceUnavailable, CodeSwitchDown, "the switch is unreachable", nil)
+	default:
+		slog.ErrorContext(r.Context(), "leaving a monitored call failed", "error", err, "agentId", supervisorID)
+		writeError(w, http.StatusInternalServerError, CodeInternal, "the switch rejected the request", nil)
+	}
 }
 
 // monitoringPhoneOf is the phone a person listens in from, and so the one

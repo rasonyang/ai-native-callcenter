@@ -4,10 +4,14 @@ package telephony
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
+	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
 // A supervisor's monitoring leg is an originate (Adapter.Eavesdrop) sent with
@@ -30,11 +34,40 @@ const (
 	observerBusyRetries = 3
 )
 
+// MonitoringState is where a supervisor's monitoring of a call stands.
+type MonitoringState string
+
+const (
+	MonitoringStateConnecting MonitoringState = "CONNECTING"
+	MonitoringStateUp         MonitoringState = "UP"
+	MonitoringStateFailed     MonitoringState = "FAILED"
+)
+
+// causeNotSent is the cause of a monitoring leg whose originate the switch did
+// not confirm. A word of our own: no hangup said it.
+const causeNotSent = "NOT_SENT"
+
+// Monitoring is one supervisor's monitoring of one agent's call, as the API
+// and the event stream show it (the contract's Monitoring).
+type Monitoring struct {
+	CallID               uuid.UUID       `json:"callId"`
+	AgentID              uuid.UUID       `json:"agentId"`
+	AgentExtensionNumber string          `json:"agentExtensionNumber"`
+	Mode                 string          `json:"mode"`
+	State                MonitoringState `json:"state"`
+	EnteredAt            time.Time       `json:"enteredAt"`
+	IsModeChange         bool            `json:"isModeChange"`
+	IsInterrupted        bool            `json:"isInterrupted"`
+	Cause                string          `json:"cause,omitempty"`
+}
+
 // observerOriginate is one request's monitoring leg, from the first originate
-// to its result, across the retries a busy phone earns it.
+// across the retries a busy phone earns it to the leg's end, and with it the
+// state its supervisor is shown.
 type observerOriginate struct {
 	callID          uuid.UUID
 	agentID         uuid.UUID
+	supervisorID    uuid.UUID
 	mode            string
 	extension       string
 	targetChannelID string
@@ -45,9 +78,349 @@ type observerOriginate struct {
 	hasEndedLeg bool
 
 	// Guarded by Coordinator.observerMu. legID is the attempt in flight, the
-	// origination_uuid its BACKGROUND_JOB names; attempt counts them from 1.
+	// origination_uuid its BACKGROUND_JOB names; attempt counts them from 1,
+	// and sentAt is when it was sent.
 	legID   string
 	attempt int
+	sentAt  time.Time
+	// endedCause is the hangup of legID when it was read before the job's
+	// result, which decides what it means.
+	endedCause string
+	// isLeaving: the supervisor asked to leave, so the leg's ending is the
+	// answer to that and not a failure.
+	isLeaving     bool
+	state         MonitoringState
+	enteredAt     time.Time
+	cause         string
+	isModeChange  bool
+	isInterrupted bool
+}
+
+func (o *observerOriginate) shown() Monitoring {
+	return Monitoring{
+		CallID: o.callID, AgentID: o.agentID, AgentExtensionNumber: o.agentExtension,
+		Mode: o.mode, State: o.state, EnteredAt: o.enteredAt,
+		IsModeChange: o.isModeChange, IsInterrupted: o.isInterrupted, Cause: o.cause,
+	}
+}
+
+// publishMonitoring tells a supervisor what they are monitoring now. The
+// caller holds observerMu, so the events leave in the order of the changes.
+func (c *Coordinator) publishMonitoring(ctx context.Context, supervisorID uuid.UUID) {
+	payload := map[string]any{}
+	if o := c.monitoring[supervisorID]; o != nil {
+		payload["monitoring"] = o.shown()
+	}
+	c.pub.Publish(ctx, events.Event{
+		Type: events.TypeAgentMonitoringChanged, AgentID: &supervisorID, Payload: payload,
+	}, events.Scope{AgentIDs: []uuid.UUID{supervisorID}, IsPrivate: true})
+}
+
+// enterMonitoring moves a leg's supervisor to a state, unless the leg is no
+// longer the one they are shown. The caller holds observerMu.
+func (c *Coordinator) enterMonitoring(ctx context.Context, o *observerOriginate, state MonitoringState, cause string) {
+	if c.monitoring[o.supervisorID] != o {
+		return
+	}
+	o.state, o.cause, o.enteredAt = state, cause, c.clock()
+	c.publishMonitoring(ctx, o.supervisorID)
+}
+
+// dropMonitoring ends a leg's state without a message, and with it whatever is
+// still being asked of the phone. The caller holds observerMu.
+func (c *Coordinator) dropMonitoring(ctx context.Context, o *observerOriginate) {
+	if c.monitorJobs[o.extension] == o {
+		delete(c.monitorJobs, o.extension)
+	}
+	if c.monitoring[o.supervisorID] != o {
+		return
+	}
+	delete(c.monitoring, o.supervisorID)
+	c.publishMonitoring(ctx, o.supervisorID)
+}
+
+// beginMonitoring shows a new request as connecting. The agent's leg is looked
+// up and the state recorded under one lock: a hangup of that leg is on the call
+// before dropMonitoringOf looks for its states, so it is seen here or there.
+func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate) error {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	previous := c.monitoring[o.supervisorID]
+	err := c.registry.Do(o.callID, func(call *Call) {
+		for _, p := range call.Parties {
+			if p.IsActive() && p.AgentID != nil && *p.AgentID == o.agentID {
+				o.targetChannelID, o.agentExtension = p.ChannelID, p.ExtensionNumber
+				return
+			}
+		}
+	})
+	if err == nil && o.targetChannelID == "" {
+		err = ErrNoAgentLeg
+	}
+	if err != nil {
+		if previous != nil {
+			c.dropMonitoring(ctx, previous) // its leg was ended for this request
+		}
+		return err
+	}
+	if previous != nil && previous.callID == o.callID && previous.agentID == o.agentID {
+		o.isModeChange = previous.state == MonitoringStateUp && previous.mode != o.mode ||
+			previous.state == MonitoringStateConnecting && previous.isModeChange
+	}
+	c.monitoring[o.supervisorID] = o
+	c.enterMonitoring(ctx, o, MonitoringStateConnecting, "")
+	return nil
+}
+
+// Monitoring is what a supervisor is monitoring, if anything.
+func (c *Coordinator) Monitoring(supervisorID uuid.UUID) (Monitoring, bool) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	o := c.monitoring[supervisorID]
+	if o == nil {
+		return Monitoring{}, false
+	}
+	return o.shown(), true
+}
+
+// LeaveMonitoring ends a supervisor's own monitoring leg, and a retry still
+// waiting to raise one. With nothing to end it is a success. An error means the
+// leg may still be up, and then it is still shown; esl.ErrTimeout that the kill
+// was sent and may still run, in which case the leg's hangup ends the state.
+func (c *Coordinator) LeaveMonitoring(ctx context.Context, supervisorID uuid.UUID) error {
+	c.observerMu.Lock()
+	o := c.monitoring[supervisorID]
+	if o == nil {
+		c.observerMu.Unlock()
+		return nil
+	}
+	o.isLeaving = true
+	legID, isHeld := o.legID, c.observers[o.extension] == o.legID
+	c.observerMu.Unlock()
+
+	if isHeld {
+		slog.InfoContext(ctx, "the supervisor leaves the call they monitor",
+			"callId", o.callID, "mode", o.mode, "supervisorExtension", o.extension, "channelId", legID)
+		if err := c.adapter.Hangup(legID, "NORMAL_CLEARING"); err != nil && !isNoSuchChannel(err) {
+			if !errors.Is(err, esl.ErrTimeout) {
+				c.observerMu.Lock()
+				o.isLeaving = false
+				c.observerMu.Unlock()
+			}
+			return err
+		}
+	}
+
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	if c.observers[o.extension] == o.legID {
+		c.releaseObserver(o.extension)
+	}
+	if o.state != MonitoringStateFailed {
+		c.dropMonitoring(ctx, o)
+	}
+	return nil
+}
+
+// releaseObserver forgets the leg at a phone that is being ended. One whose
+// originate has not reported is remembered: the kill can reach the switch
+// before the originate has made the channel, and the leg would come up after
+// it (HandleJob ends it then). The caller holds observerMu.
+func (c *Coordinator) releaseObserver(extension string) (legID string, isPending bool) {
+	legID = c.observers[extension]
+	delete(c.observers, extension)
+	_, isPending = c.monitorJobs[extension]
+	delete(c.monitorJobs, extension)
+	if legID != "" && isPending {
+		c.releasedLegs[legID] = extension
+	}
+	return legID, isPending
+}
+
+// dropMonitoringOf ends the states of everybody monitoring a leg that has
+// ended: the call they were on is over, which is no failure.
+func (c *Coordinator) dropMonitoringOf(ctx context.Context, channelID string) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	for _, o := range c.monitoring {
+		if o.targetChannelID == channelID {
+			c.dropMonitoring(ctx, o)
+		}
+	}
+}
+
+// monitoringOfLeg is the state a monitoring leg belongs to, nil for none. The
+// caller holds observerMu.
+func (c *Coordinator) monitoringOfLeg(legID string) *observerOriginate {
+	for _, o := range c.monitoring {
+		if o.legID == legID {
+			return o
+		}
+	}
+	return nil
+}
+
+// observerEnded reads the hangup of a monitoring leg. One this process ended is
+// no longer held and changes nothing, so the end of an old leg never touches
+// the one that took its place at the phone.
+func (c *Coordinator) observerEnded(ctx context.Context, legID, cause string) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	delete(c.releasedLegs, legID)
+	isHeld := false
+	for extension, held := range c.observers {
+		if held == legID {
+			delete(c.observers, extension)
+			isHeld = true
+		}
+	}
+	o := c.monitoringOfLeg(legID)
+	switch {
+	case !isHeld || o == nil:
+	case o.isLeaving:
+		c.dropMonitoring(ctx, o)
+	case o.state == MonitoringStateConnecting:
+		o.endedCause = cause
+	case o.state == MonitoringStateUp:
+		c.observerInterrupted(ctx, o, cause)
+	}
+}
+
+// observerInterrupted tells a supervisor that their leg ended while the agent's
+// call goes on. The agent's leg ends milliseconds before or after when the call
+// is over, so its hangup is given lateHangupWait to arrive and end the state
+// first. The caller holds observerMu.
+func (c *Coordinator) observerInterrupted(ctx context.Context, o *observerOriginate, cause string) {
+	c.afterFunc(lateHangupWait, func() {
+		c.observerMu.Lock()
+		defer c.observerMu.Unlock()
+		o.isInterrupted = true
+		c.enterMonitoring(ctx, o, MonitoringStateFailed, cause)
+	})
+}
+
+// CheckMonitoring asks the switch, in the background, whether a supervisor's
+// leg is still there. A hangup or a job result dropped while the link stayed up
+// would otherwise leave them listening, or connecting, to nothing until the
+// agent's call ends.
+func (c *Coordinator) CheckMonitoring(ctx context.Context, supervisorID uuid.UUID) {
+	go c.checkMonitoring(context.WithoutCancel(ctx), supervisorID)
+}
+
+func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUID) {
+	c.observerMu.Lock()
+	o := c.monitoring[supervisorID]
+	if o == nil || o.state == MonitoringStateFailed {
+		c.observerMu.Unlock()
+		return
+	}
+	legID := o.legID
+	c.observerMu.Unlock()
+	isGone := func() bool {
+		isUp, err := c.adapter.ChannelExists(legID)
+		return err == nil && !isUp
+	}
+	if !isGone() {
+		return
+	}
+	// Its events may be on their way, or the channel not made yet.
+	c.afterFunc(lateHangupWait, func() {
+		if !isGone() {
+			return
+		}
+		c.observerMu.Lock()
+		defer c.observerMu.Unlock()
+		isHeld := c.observers[o.extension] == legID
+		if o.legID != legID || o.state == MonitoringStateFailed ||
+			o.state == MonitoringStateUp && !isHeld {
+			return
+		}
+		cause := o.endedCause
+		if cause == "" {
+			cause = VanishedCause
+		}
+		c.releaseObserver(o.extension)
+		delete(c.releasedLegs, legID)
+		o.isInterrupted = o.state == MonitoringStateUp
+		c.enterMonitoring(ctx, o, MonitoringStateFailed, cause)
+	})
+}
+
+// adoptObserver takes up a monitoring leg the switch has and this process does
+// not know, or whose result it missed: after a restart, or a link that was
+// down. A leg stamped by a build that did not name the supervisor is left
+// alone, as is one whose agent is no longer on the call.
+func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
+	supervisorID, supervisorErr := uuid.Parse(d.variable(observerAgentVar))
+	agentID, agentErr := uuid.Parse(d.variable(observedAgentVar))
+	callID, callErr := uuid.Parse(d.variable("sip_h_X-AICC-Call-Id"))
+	if supervisorErr != nil || agentErr != nil || callErr != nil {
+		return
+	}
+	o := &observerOriginate{
+		callID: callID, agentID: agentID, supervisorID: supervisorID,
+		mode: d.variable(ObserverVar), extension: d.variable("dialed_user"),
+		agentExtension: d.variable("origination_caller_id_number"),
+		legID:          d.get("Unique-ID"), attempt: 1, sentAt: d.createdAt(),
+		state: MonitoringStateConnecting, enteredAt: d.createdAt(),
+	}
+	if d.isAnswered() {
+		o.state, o.enteredAt = MonitoringStateUp, d.answeredAt()
+	}
+
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	if known := c.monitoring[supervisorID]; known != nil {
+		if known.legID == o.legID && known.state != MonitoringStateUp && o.state == MonitoringStateUp {
+			delete(c.monitorJobs, known.extension)
+			c.enterMonitoring(ctx, known, MonitoringStateUp, "")
+		}
+		return
+	}
+	_ = c.registry.Do(callID, func(call *Call) {
+		for _, p := range call.Parties {
+			if p.IsActive() && p.ExtensionNumber == o.agentExtension {
+				o.targetChannelID = p.ChannelID
+			}
+		}
+	})
+	if o.targetChannelID == "" {
+		return
+	}
+	slog.InfoContext(ctx, "taking up a supervisor's monitoring leg", "callId", callID, "agentId", agentID,
+		"mode", o.mode, "supervisorExtension", o.extension, "observerId", o.legID, "state", o.state)
+	c.observers[o.extension] = o.legID
+	if o.state == MonitoringStateConnecting {
+		c.monitorJobs[o.extension] = o
+	}
+	c.monitoring[supervisorID] = o
+	c.publishMonitoring(ctx, supervisorID)
+}
+
+// closeVanishedObservers ends the state of every monitoring leg a complete
+// listing does not show, without a message: it ended while nobody was listening
+// to the switch. As in closeVanished, a leg sent after the listing began is
+// exempt, and one that ended as it was made gets the time for its own events.
+func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[string]bool, snapshotStart time.Time) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	for _, o := range c.monitoring {
+		legID := o.legID
+		if o.state == MonitoringStateFailed || listed[legID] || !o.sentAt.Before(snapshotStart) {
+			continue
+		}
+		c.afterFunc(lateHangupWait, func() {
+			c.observerMu.Lock()
+			defer c.observerMu.Unlock()
+			if o.legID != legID || o.state == MonitoringStateFailed {
+				return
+			}
+			if c.observers[o.extension] == legID {
+				delete(c.observers, o.extension)
+			}
+			c.dropMonitoring(ctx, o)
+		})
+	}
 }
 
 // originateObserver sends one attempt: a fresh leg id, remembered as the
@@ -71,22 +444,16 @@ func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginat
 		return nil
 	}
 	o.attempt++
-	o.legID = legID.String()
+	o.legID, o.endedCause, o.sentAt = legID.String(), "", time.Now()
 	attempt := o.attempt
-	if c.observers == nil {
-		c.observers = map[string]string{}
-	}
 	c.observers[o.extension] = o.legID
-	if c.monitorJobs == nil {
-		c.monitorJobs = map[string]*observerOriginate{}
-	}
 	c.monitorJobs[o.extension] = o
 	c.observerMu.Unlock()
 
 	slog.InfoContext(ctx, "supervisor joining a call",
 		"callId", o.callID, "agentId", o.agentID, "channelId", o.targetChannelID,
 		"mode", o.mode, "supervisorExtension", o.extension, "observerId", legID, "attempt", attempt)
-	_, err := c.adapter.Eavesdrop(legID, o.extension, o.targetChannelID, o.mode, o.callID, o.agentExtension)
+	_, err := c.adapter.Eavesdrop(legID, o.supervisorID, o.extension, o.targetChannelID, o.mode, o.callID, o.agentID, o.agentExtension)
 	if err != nil {
 		c.observerMu.Lock()
 		if c.monitorJobs[o.extension] == o {
@@ -106,6 +473,12 @@ func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginat
 // observerBusyRetryPause.
 func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 	c.observerMu.Lock()
+	if extension, isReleased := c.releasedLegs[ev.JobChannelID]; isReleased {
+		delete(c.releasedLegs, ev.JobChannelID)
+		if ev.IsJobOK {
+			c.afterFunc(0, func() { c.endObserverLeg(ctx, extension, ev.JobChannelID) })
+		}
+	}
 	var o *observerOriginate
 	for _, pending := range c.monitorJobs {
 		if pending.legID == ev.JobChannelID {
@@ -114,14 +487,27 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 		}
 	}
 	if o == nil {
+		// A send the switch did not confirm in time can have run after all.
+		if late := c.monitoringOfLeg(ev.JobChannelID); late != nil && ev.IsJobOK && late.cause == causeNotSent {
+			c.enterMonitoring(ctx, late, MonitoringStateUp, "")
+		}
 		c.observerMu.Unlock()
 		return
 	}
 	attempt := o.attempt
-	isRetried := !ev.IsJobOK && ev.JobCause == causeUserBusy && o.hasEndedLeg && attempt <= observerBusyRetries
+	isRetried := !ev.IsJobOK && ev.JobCause == causeUserBusy && o.hasEndedLeg && !o.isLeaving && attempt <= observerBusyRetries
 	if !isRetried {
 		// Settled: up, or failed for good.
 		delete(c.monitorJobs, o.extension)
+	}
+	switch {
+	case ev.IsJobOK:
+		c.enterMonitoring(ctx, o, MonitoringStateUp, "")
+		if o.endedCause != "" {
+			c.observerInterrupted(ctx, o, o.endedCause)
+		}
+	case o.isLeaving:
+		c.dropMonitoring(ctx, o)
 	}
 	c.observerMu.Unlock()
 
@@ -133,7 +519,7 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 			"attempt", attempt, "retryAfterMs", observerBusyRetryPause.Milliseconds())
 		c.afterFunc(observerBusyRetryPause, func() { c.retryObserver(ctx, o) })
 	default:
-		c.observerFailed(ctx, o, attempt, ev.JobCause)
+		c.observerFailed(ctx, o, attempt, ev.JobCause, ev.JobCause)
 	}
 }
 
@@ -148,13 +534,17 @@ func (c *Coordinator) retryObserver(ctx context.Context, o *observerOriginate) {
 	c.observerMu.Lock()
 	attempt := o.attempt
 	c.observerMu.Unlock()
-	c.observerFailed(ctx, o, attempt, err.Error())
+	c.observerFailed(ctx, o, attempt, err.Error(), causeNotSent)
 }
 
-// observerFailed is the one line a failed monitoring leg leaves. The request
-// was answered 202 when its first originate was sent, so this is the only
-// account of the supervisor being connected to nothing.
-func (c *Coordinator) observerFailed(ctx context.Context, o *observerOriginate, attempts int, cause string) {
+// observerFailed is where a monitoring leg that did not come up ends: one line
+// in the log, and the state its supervisor is shown, unless they asked to leave
+// it. The request was answered 202 when its first originate was sent, so this
+// is the only account of the supervisor being connected to nothing.
+func (c *Coordinator) observerFailed(ctx context.Context, o *observerOriginate, attempts int, cause, shownCause string) {
+	c.observerMu.Lock()
+	c.enterMonitoring(ctx, o, MonitoringStateFailed, shownCause)
+	c.observerMu.Unlock()
 	slog.WarnContext(ctx, "the supervisor's monitoring leg failed",
 		"callId", o.callID, "mode", o.mode, "supervisorExtension", o.extension,
 		"cause", cause, "attempts", attempts)

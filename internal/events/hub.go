@@ -437,7 +437,7 @@ func (s Subscriber) wants(ev Event, scope Scope) bool {
 	if scope.QueueID != nil && containsID(s.QueueIDs, *scope.QueueID) {
 		return true
 	}
-	if s.Supervised != nil {
+	if s.Supervised != nil && !scope.IsPrivate {
 		return slices.ContainsFunc(scope.AgentIDs, s.Supervised.CoversAgent) ||
 			scope.QueueID != nil && s.Supervised.CoversQueue(*scope.QueueID) ||
 			s.Supervised.Covers(scope.Involved)

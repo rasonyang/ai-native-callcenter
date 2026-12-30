@@ -147,7 +147,7 @@ func TestEavesdropRefusesAnUnsafeValue(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			a, c := newTestAdapter()
-			if _, err := a.Eavesdrop(party, tt.supervisor, tt.target, tt.mode, callID, tt.agent); !errors.Is(err, ErrUnsafeValue) {
+			if _, err := a.Eavesdrop(party, party, tt.supervisor, tt.target, tt.mode, callID, callID, tt.agent); !errors.Is(err, ErrUnsafeValue) {
 				t.Fatalf("Eavesdrop error = %v, want ErrUnsafeValue", err)
 			}
 			if len(c.sent) != 0 {

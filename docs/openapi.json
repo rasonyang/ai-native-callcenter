@@ -793,6 +793,99 @@
         }
       }
     },
+    "/agent/monitoring": {
+      "get": {
+        "operationId": "getMonitoring",
+        "tags": [
+          "calls"
+        ],
+        "summary": "The call the caller is monitoring",
+        "description": "The caller's own monitoring state, started by monitorCall: which call and agent, in which mode, and whether their phone is connecting, connected or failed. 204 when they monitor nothing. Nobody else can read it here. AGENT_MONITORING_CHANGED carries every change of it. A leg that is up when the application restarts, or while the link to the switch is down, is shown again afterwards. With several instances, the instance whose switch carries the call answers. Requires an agent identity.",
+        "security": [
+          {
+            "cookieSession": [
+              "calls:monitor"
+            ]
+          },
+          {
+            "apiKeyBearer": [
+              "calls:monitor"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the caller is monitoring.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitoring"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "The caller monitors nothing."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "endMonitoring",
+        "tags": [
+          "calls"
+        ],
+        "summary": "Stop monitoring",
+        "description": "Ends the caller's own monitoring leg and nothing else: the agent and the customer stay connected, and another supervisor on the same call stays on it. While the phone is still connecting it stops that, and it is not asked again. Idempotent: with nothing to end the answer is the same 204. A failure that getMonitoring still shows is not removed by it. Requires an agent identity.",
+        "security": [
+          {
+            "cookieSession": [
+              "calls:monitor"
+            ],
+            "csrfHeader": []
+          },
+          {
+            "apiKeyBearer": [
+              "calls:monitor"
+            ]
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The command was sent and the switch did not confirm it in time; it may still carry it out. The state stays until the leg has ended, which AGENT_MONITORING_CHANGED reports."
+          },
+          "204": {
+            "description": "No monitoring leg of the caller is left."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/agents": {
       "get": {
         "operationId": "listAgents",
@@ -2393,7 +2486,7 @@
           "calls"
         ],
         "summary": "Listen to, whisper into or join an agent's call",
-        "description": "Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it appears in no event and no CDR, only in the audit log. A subject holding calls:read:queue and not calls:read:all may monitor only an agent of its supervised set (listAgents); any other is 403 FORBIDDEN and nothing is sent to the switch.",
+        "description": "Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it is in no CDR, no webhook and no PARTY_* or CALL_* event, only in the audit log and in the supervisor's own monitoring state. Whether the phone then connects is shown by getMonitoring and AGENT_MONITORING_CHANGED, and endMonitoring ends it. A subject holding calls:read:queue and not calls:read:all may monitor only an agent of its supervised set (listAgents); any other is 403 FORBIDDEN and nothing is sent to the switch.",
         "security": [
           {
             "cookieSession": [
@@ -10744,6 +10837,67 @@
           "agentId"
         ]
       },
+      "MonitoringState": {
+        "type": "string",
+        "enum": [
+          "CONNECTING",
+          "UP",
+          "FAILED"
+        ],
+        "description": "CONNECTING: the supervisor's phone is being raised, and may be asked more than once. UP: the phone is connected and the mode is in effect. FAILED: the phone did not connect, or its leg ended while the agent's call went on."
+      },
+      "Monitoring": {
+        "type": "object",
+        "description": "One supervisor's monitoring of one agent's call. A supervisor has at most one. It is private to them: only they, and subjects holding calls:read:all, are told of it.",
+        "properties": {
+          "callId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The agent being monitored."
+          },
+          "agentExtensionNumber": {
+            "type": "string",
+            "description": "The extension of the monitored agent's leg."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/MonitorMode"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MonitoringState"
+          },
+          "enteredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When state was entered; while UP, when the supervisor's phone was connected in this mode."
+          },
+          "isModeChange": {
+            "type": "boolean",
+            "description": "The leg replaced one of another mode on the same agent's call."
+          },
+          "isInterrupted": {
+            "type": "boolean",
+            "description": "With FAILED: the leg had been up and ended while the agent's call went on. False when it never came up."
+          },
+          "cause": {
+            "type": "string",
+            "description": "With FAILED only: the switch's hangup cause (USER_BUSY, CALL_REJECTED, NO_ANSWER, USER_NOT_REGISTERED, NORMAL_CLEARING, ...), CHANNEL_VANISHED when the leg was found gone and no cause is known, or NOT_SENT when the switch did not confirm the command."
+          }
+        },
+        "required": [
+          "callId",
+          "agentId",
+          "agentExtensionNumber",
+          "mode",
+          "state",
+          "enteredAt",
+          "isModeChange",
+          "isInterrupted"
+        ]
+      },
       "CreateCallRequest": {
         "type": "object",
         "description": "Ask the platform to place a call. Which fields apply depends on kind.",
@@ -12800,6 +12954,7 @@
           "AGENT_NOT_READY",
           "AGENT_AVAILABILITY",
           "AGENT_WRAP_UP_DRAFTED",
+          "AGENT_MONITORING_CHANGED",
           "DEVICE_REGISTERED",
           "DEVICE_UNREGISTERED",
           "DEVICE_REACHABLE",
@@ -12869,7 +13024,7 @@
       },
       "SseAgentPresencePayload": {
         "type": "object",
-        "description": "Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.",
+        "description": "Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED and AGENT_MONITORING_CHANGED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.",
         "properties": {
           "state": {
             "$ref": "#/components/schemas/AgentState"
@@ -13214,6 +13369,20 @@
           "note",
           "generatedAt"
         ]
+      },
+      "SseMonitoringPayload": {
+        "type": "object",
+        "description": "Payload of AGENT_MONITORING_CHANGED: the monitoring state of the supervisor named by the envelope's agentId, as it now stands. Sent when that state changes and not otherwise, only to that supervisor (and to subjects holding calls:read:all): the monitored agent and other supervisors never receive it. After a SYSTEM_RESET read GET /agent/monitoring.",
+        "properties": {
+          "monitoring": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Monitoring"
+              }
+            ],
+            "description": "Absent when the supervisor no longer monitors anything."
+          }
+        }
       },
       "CallTranscript": {
         "type": "object",

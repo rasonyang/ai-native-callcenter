@@ -248,7 +248,7 @@ func TestEavesdropModes(t *testing.T) {
 			t.Parallel()
 			a, c := newTestAdapter()
 			callID := uuid.MustParse("019ffa1d-0dc1-7b9e-b124-cffb41e90a3e")
-			if _, err := a.Eavesdrop(partyID, "1099", "chan-target", tt.mode, callID, "1001"); err != nil {
+			if _, err := a.Eavesdrop(partyID, testSupervisorID, "1099", "chan-target", tt.mode, callID, callID, "1001"); err != nil {
 				t.Fatalf("Eavesdrop() error = %v", err)
 			}
 			if !strings.Contains(c.last(), tt.contains) {

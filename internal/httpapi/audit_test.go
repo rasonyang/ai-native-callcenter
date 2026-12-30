@@ -342,10 +342,15 @@ func (stubCalls) Mute(context.Context, uuid.UUID, uuid.UUID) error     { return 
 func (stubCalls) Unmute(context.Context, uuid.UUID, uuid.UUID) error   { return nil }
 func (stubCalls) Hangup(context.Context, uuid.UUID, uuid.UUID) error   { return nil }
 func (stubCalls) EndCall(context.Context, uuid.UUID) error             { return nil }
-func (stubCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, string, string) error {
+func (stubCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) error {
 	return nil
 }
 func (stubCalls) EndMonitoring(context.Context, string) {}
+func (stubCalls) Monitoring(uuid.UUID) (telephony.Monitoring, bool) {
+	return telephony.Monitoring{}, false
+}
+func (stubCalls) CheckMonitoring(context.Context, uuid.UUID)       {}
+func (stubCalls) LeaveMonitoring(context.Context, uuid.UUID) error { return nil }
 func (stubCalls) SendDTMF(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return nil
 }

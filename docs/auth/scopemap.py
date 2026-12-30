@@ -109,6 +109,8 @@ OPS = {
     # route serves two kinds of call (HANDLER_CHECKS).
     "createCall":               (["calls:create"], N, True),
     "monitorCall":              (["calls:monitor"], S, True),
+    "getMonitoring":            (["calls:monitor"], S, True),
+    "endMonitoring":            (["calls:monitor"], S, True),
 
     # Callbacks: work on a call that has not happened yet. listCallbacks
     # filters nothing by caller, so a supervisor running a campaign reads the

@@ -127,6 +127,11 @@ type Coordinator struct {
 	observerMu  sync.Mutex
 	observers   map[string]string
 	monitorJobs map[string]*observerOriginate
+	// monitoring is what each supervisor is shown, by their agent identity.
+	// releasedLegs are legs ended before their originate reported, with the
+	// phone each was for.
+	monitoring   map[uuid.UUID]*observerOriginate
+	releasedLegs map[string]string
 
 	// handleMu makes Handle one-at-a-time. The dispatch loop is its only
 	// ordinary caller, but a reconcile replays history into it from another
@@ -273,7 +278,10 @@ func (c *Coordinator) AttachCDR(assembler *CDRAssembler) {
 func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pub Publisher) *Coordinator {
 	return &Coordinator{registry: registry, adapter: adapter, agents: agents, pub: pub,
 		waiting: NewWaitingLine(), earlyMedia: map[string]string{},
-		readings: map[*legReading]bool{}}
+		readings:    map[*legReading]bool{},
+		observers:   map[string]string{},
+		monitorJobs: map[string]*observerOriginate{},
+		monitoring:  map[uuid.UUID]*observerOriginate{}, releasedLegs: map[string]string{}}
 }
 
 // ReportRTPPortsExhausted answers the switch saying a leg found its RTP range
@@ -317,7 +325,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		// Not a party, so nothing here handles it — except its ending, which
 		// is what frees the supervisor's phone for the next mode.
 		if ev.Kind == KindChannelHangup {
-			c.forgetObserver(ev.ChannelID)
+			c.observerEnded(ctx, ev.ChannelID, ev.HangupCause)
 		}
 		return
 	}
@@ -481,6 +489,9 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	// Everything, including the events above, still drives the state machines
 	// of whichever call owns the channel.
 	c.registry.Dispatch(ev)
+	if ev.Kind == KindChannelHangup {
+		c.dropMonitoringOf(ctx, ev.ChannelID)
+	}
 
 	// A far end that sends early media is bridged before it answers, and join
 	// leaves the tap to this answer, which is where the recording starts.
@@ -1890,50 +1901,37 @@ func (c *Coordinator) CallsForAgent(agentID uuid.UUID) []Snapshot {
 // looks like from here.
 //
 // The supervisor's leg is deliberately not a party: it carries no call id,
-// the coordinator ignores its events (isObserverLeg) and it reaches neither
-// the stream nor the CDR. Who listened to whom is the audit log's.
-func (c *Coordinator) Monitor(ctx context.Context, callID, agentID uuid.UUID, supervisorExtension, mode string) error {
+// the coordinator ignores its events (isObserverLeg) and it is on no call and
+// in no CDR. Who listened to whom is the audit log's; how it stands is the
+// supervisor's own state (Monitoring).
+func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID uuid.UUID, supervisorExtension, mode string) error {
 	// A supervisor has one phone, so they hold one monitoring leg. Changing
 	// mode is a new eavesdrop — the flags are read once, when the application
 	// starts — and two legs at one handset would mean the second never
 	// answers, or answers over the first. Ending the old one is what "switch
 	// to whisper" means, and it is done here rather than left to the
 	// supervisor hanging up their own phone first.
-	hasEndedLeg := c.endObserverAt(ctx, supervisorExtension)
-
-	var channelID, agentExtension string
-	err := c.registry.Do(callID, func(call *Call) {
-		for _, p := range call.Parties {
-			if p.IsActive() && p.AgentID != nil && *p.AgentID == agentID {
-				channelID, agentExtension = p.ChannelID, p.ExtensionNumber
-				return
-			}
-		}
-	})
-	if err != nil {
-		return err
+	o := &observerOriginate{
+		callID: callID, agentID: agentID, supervisorID: supervisorID, mode: mode,
+		extension: supervisorExtension, hasEndedLeg: c.endObserverAt(ctx, supervisorExtension),
 	}
-	if channelID == "" {
-		return ErrNoAgentLeg
+	if err := c.beginMonitoring(ctx, o); err != nil {
+		return err
 	}
 	// The error is the first send's only. What the switch then does with the
 	// originate arrives later as its BACKGROUND_JOB (HandleJob), after this
 	// request has been answered.
-	return c.originateObserver(ctx, &observerOriginate{
-		callID: callID, agentID: agentID, mode: mode, extension: supervisorExtension,
-		targetChannelID: channelID, agentExtension: agentExtension, hasEndedLeg: hasEndedLeg,
-	})
-}
-
-func (c *Coordinator) forgetObserver(channelID string) {
-	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
-	for extension, held := range c.observers {
-		if held == channelID {
-			delete(c.observers, extension)
-			return
+	err := c.originateObserver(ctx, o)
+	if err != nil {
+		c.observerMu.Lock()
+		defer c.observerMu.Unlock()
+		if errors.Is(err, esl.ErrTimeout) {
+			c.enterMonitoring(ctx, o, MonitoringStateFailed, causeNotSent)
+		} else {
+			c.dropMonitoring(ctx, o) // the request's answer says so
 		}
 	}
+	return err
 }
 
 // EndMonitoring hangs up the monitoring leg at a supervisor's phone, if one is
@@ -1943,9 +1941,16 @@ func (c *Coordinator) forgetObserver(channelID string) {
 // would otherwise carry the call to a signed-out phone until the call ended
 // (#203). Only the leg remembered for the phone is touched, never a call the
 // phone is a party to. Nothing to end sends nothing, and a kill the switch
-// refuses or does not confirm is logged by EndLeg.
+// refuses or does not confirm is logged by EndLeg. The state goes with the leg.
 func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
 	c.endObserverAt(ctx, extension)
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	for _, o := range c.monitoring {
+		if o.extension == extension {
+			c.dropMonitoring(ctx, o)
+		}
+	}
 }
 
 // endObserverAt hangs up the monitoring leg at a phone, if one is up. A leg
@@ -1962,14 +1967,16 @@ func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
 // to it had not settled.
 func (c *Coordinator) endObserverAt(ctx context.Context, extension string) (hasEndedLeg bool) {
 	c.observerMu.Lock()
-	channelID := c.observers[extension]
-	delete(c.observers, extension)
-	_, isPending := c.monitorJobs[extension]
-	delete(c.monitorJobs, extension)
+	channelID, isPending := c.releaseObserver(extension)
 	c.observerMu.Unlock()
 	if channelID == "" {
 		return isPending
 	}
+	c.endObserverLeg(ctx, extension, channelID)
+	return true
+}
+
+func (c *Coordinator) endObserverLeg(ctx context.Context, extension, channelID string) {
 	slog.InfoContext(ctx, "ending the supervisor's monitoring leg",
 		"extension", extension, "channelId", channelID)
 	EndLeg(c.adapter, c.after, LegEnding{
@@ -1978,7 +1985,6 @@ func (c *Coordinator) endObserverAt(ctx context.Context, extension string) (hasE
 		What:      "the monitoring leg",
 		Attrs:     []any{"extension", extension},
 	}, slog.Default())
-	return true
 }
 
 // AllCalls returns every live call, for supervision.

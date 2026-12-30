@@ -484,7 +484,7 @@ func (c failingCalls) Transfer(context.Context, uuid.UUID, uuid.UUID, string) er
 func (c failingCalls) SendDTMF(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return c.err
 }
-func (c failingCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, string, string) error {
+func (c failingCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) error {
 	return c.err
 }
 

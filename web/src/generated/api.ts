@@ -223,6 +223,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agent/monitoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The call the caller is monitoring
+         * @description The caller's own monitoring state, started by monitorCall: which call and agent, in which mode, and whether their phone is connecting, connected or failed. 204 when they monitor nothing. Nobody else can read it here. AGENT_MONITORING_CHANGED carries every change of it. A leg that is up when the application restarts, or while the link to the switch is down, is shown again afterwards. With several instances, the instance whose switch carries the call answers. Requires an agent identity.
+         */
+        get: operations["getMonitoring"];
+        put?: never;
+        post?: never;
+        /**
+         * Stop monitoring
+         * @description Ends the caller's own monitoring leg and nothing else: the agent and the customer stay connected, and another supervisor on the same call stays on it. While the phone is still connecting it stops that, and it is not asked again. Idempotent: with nothing to end the answer is the same 204. A failure that getMonitoring still shows is not removed by it. Requires an agent identity.
+         */
+        delete: operations["endMonitoring"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -612,7 +636,7 @@ export interface paths {
         put?: never;
         /**
          * Listen to, whisper into or join an agent's call
-         * @description Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it appears in no event and no CDR, only in the audit log. A subject holding calls:read:queue and not calls:read:all may monitor only an agent of its supervised set (listAgents); any other is 403 FORBIDDEN and nothing is sent to the switch.
+         * @description Raises the supervisor's own phone and attaches it to the named agent's leg with the switch's eavesdrop: LISTEN hears both sides silently, WHISPER is heard by the agent only, BARGE is heard by everybody. The phone is the supervisor's own — the one they are signed in at as an agent, else the one bound to their agent identity in configuration; an account with no phone is refused with CONFLICT (409), as is an agent who is not on the call. A supervisor holds one monitoring leg at a time: a second request ends the first, which is how a mode is changed. The supervisor's leg is not a party to the call: it is in no CDR, no webhook and no PARTY_* or CALL_* event, only in the audit log and in the supervisor's own monitoring state. Whether the phone then connects is shown by getMonitoring and AGENT_MONITORING_CHANGED, and endMonitoring ends it. A subject holding calls:read:queue and not calls:read:all may monitor only an agent of its supervised set (listAgents); any other is 403 FORBIDDEN and nothing is sent to the switch.
          */
         post: operations["monitorCall"];
         delete?: never;
@@ -2510,6 +2534,36 @@ export interface components {
              */
             agentId: string;
         };
+        /**
+         * @description CONNECTING: the supervisor's phone is being raised, and may be asked more than once. UP: the phone is connected and the mode is in effect. FAILED: the phone did not connect, or its leg ended while the agent's call went on.
+         * @enum {string}
+         */
+        MonitoringState: "CONNECTING" | "UP" | "FAILED";
+        /** @description One supervisor's monitoring of one agent's call. A supervisor has at most one. It is private to them: only they, and subjects holding calls:read:all, are told of it. */
+        Monitoring: {
+            /** Format: uuid */
+            callId: string;
+            /**
+             * Format: uuid
+             * @description The agent being monitored.
+             */
+            agentId: string;
+            /** @description The extension of the monitored agent's leg. */
+            agentExtensionNumber: string;
+            mode: components["schemas"]["MonitorMode"];
+            state: components["schemas"]["MonitoringState"];
+            /**
+             * Format: date-time
+             * @description When state was entered; while UP, when the supervisor's phone was connected in this mode.
+             */
+            enteredAt: string;
+            /** @description The leg replaced one of another mode on the same agent's call. */
+            isModeChange: boolean;
+            /** @description With FAILED: the leg had been up and ended while the agent's call went on. False when it never came up. */
+            isInterrupted: boolean;
+            /** @description With FAILED only: the switch's hangup cause (USER_BUSY, CALL_REJECTED, NO_ANSWER, USER_NOT_REGISTERED, NORMAL_CLEARING, ...), CHANNEL_VANISHED when the leg was found gone and no cause is known, or NOT_SENT when the switch did not confirm the command. */
+            cause?: string;
+        };
         /** @description Ask the platform to place a call. Which fields apply depends on kind. */
         CreateCallRequest: {
             /**
@@ -3311,7 +3365,7 @@ export interface components {
          * @description Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* describe the server itself. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
          * @enum {string}
          */
-        SseEventType: "PARTY_DIALING" | "PARTY_RINGING" | "PARTY_ESTABLISHED" | "PARTY_HELD" | "PARTY_RETRIEVED" | "PARTY_RELEASED" | "PARTY_CHANGED" | "PARTY_DTMF" | "CALL_USER_DATA" | "CALL_RECORDING_STARTED" | "CALL_RECORDING_STOPPED" | "CALL_CDR" | "CALL_TRANSCRIPT" | "CALL_TRANSCRIPTION_STATE" | "QUEUE_JOINED" | "QUEUE_LEFT" | "QUEUE_COUNT" | "QUEUE_AGENT_OFFERED" | "AGENT_LOGGED_IN" | "AGENT_LOGGED_OUT" | "AGENT_READY" | "AGENT_NOT_READY" | "AGENT_AVAILABILITY" | "AGENT_WRAP_UP_DRAFTED" | "DEVICE_REGISTERED" | "DEVICE_UNREGISTERED" | "DEVICE_REACHABLE" | "DEVICE_UNREACHABLE" | "BOT_SESSION_STARTED" | "CALLBACK_CREATED" | "CALLBACK_UPDATED" | "CAMPAIGN_UPDATED" | "SYSTEM_LINK" | "SYSTEM_RESET";
+        SseEventType: "PARTY_DIALING" | "PARTY_RINGING" | "PARTY_ESTABLISHED" | "PARTY_HELD" | "PARTY_RETRIEVED" | "PARTY_RELEASED" | "PARTY_CHANGED" | "PARTY_DTMF" | "CALL_USER_DATA" | "CALL_RECORDING_STARTED" | "CALL_RECORDING_STOPPED" | "CALL_CDR" | "CALL_TRANSCRIPT" | "CALL_TRANSCRIPTION_STATE" | "QUEUE_JOINED" | "QUEUE_LEFT" | "QUEUE_COUNT" | "QUEUE_AGENT_OFFERED" | "AGENT_LOGGED_IN" | "AGENT_LOGGED_OUT" | "AGENT_READY" | "AGENT_NOT_READY" | "AGENT_AVAILABILITY" | "AGENT_WRAP_UP_DRAFTED" | "AGENT_MONITORING_CHANGED" | "DEVICE_REGISTERED" | "DEVICE_UNREGISTERED" | "DEVICE_REACHABLE" | "DEVICE_UNREACHABLE" | "BOT_SESSION_STARTED" | "CALLBACK_CREATED" | "CALLBACK_UPDATED" | "CAMPAIGN_UPDATED" | "SYSTEM_LINK" | "SYSTEM_RESET";
         /** @description One envelope on the event stream. Call events repeat enough context (callType, userData) for a screen-pop without further requests. In SSE framing the envelope is the data: line, the event: line carries type, and the id: line carries seq. */
         SseEvent: {
             version: number;
@@ -3340,7 +3394,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** @description Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching. */
+        /** @description Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED and AGENT_MONITORING_CHANGED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching. */
         SseAgentPresencePayload: {
             state: components["schemas"]["AgentState"];
             availability: components["schemas"]["Availability"];
@@ -3479,6 +3533,11 @@ export interface components {
             note: string;
             /** Format: date-time */
             generatedAt: string;
+        };
+        /** @description Payload of AGENT_MONITORING_CHANGED: the monitoring state of the supervisor named by the envelope's agentId, as it now stands. Sent when that state changes and not otherwise, only to that supervisor (and to subjects holding calls:read:all): the monitored agent and other supervisors never receive it. After a SYSTEM_RESET read GET /agent/monitoring. */
+        SseMonitoringPayload: {
+            /** @description Absent when the supervisor no longer monitors anything. */
+            monitoring?: components["schemas"]["Monitoring"];
         };
         /** @description A page of a call's transcript, plus where to resume. isLive says whether more is still coming, so a client knows to tail rather than poll. */
         CallTranscript: {
@@ -4702,6 +4761,67 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
             502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getMonitoring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the caller is monitoring. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Monitoring"];
+                };
+            };
+            /** @description The caller monitors nothing. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    endMonitoring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The command was sent and the switch did not confirm it in time; it may still carry it out. The state stays until the leg has ended, which AGENT_MONITORING_CHANGED reports. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No monitoring leg of the caller is left. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

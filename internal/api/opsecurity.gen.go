@@ -52,6 +52,12 @@ type BodyScopes struct {
 // "METHOD /path" with the path exactly as the contract spells it — which is
 // chi's route pattern with the server's /api/v1 prefix removed.
 var OperationSecurityByRoute = map[string]OperationSecurity{
+	"DELETE /agent/monitoring": {
+		OperationID:   "endMonitoring",
+		SessionScopes: []string{"calls:monitor"},
+		KeyScopes:     []string{"calls:monitor"},
+		NeedsCSRF:     true,
+	},
 	"DELETE /agent/sip-session": {
 		OperationID:   "deleteAgentSipSession",
 		SessionScopes: []string{"agent:act"},
@@ -117,6 +123,11 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 		SessionScopes: []string{"config:write"},
 		KeyScopes:     []string{"config:write"},
 		NeedsCSRF:     true,
+	},
+	"GET /agent/monitoring": {
+		OperationID:   "getMonitoring",
+		SessionScopes: []string{"calls:monitor"},
+		KeyScopes:     []string{"calls:monitor"},
 	},
 	"GET /agent/presence": {
 		OperationID:   "getAgentPresence",
