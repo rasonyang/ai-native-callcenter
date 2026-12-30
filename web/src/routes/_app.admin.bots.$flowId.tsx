@@ -878,7 +878,9 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
     // From another column that is the nearest row, from this one the farthest.
     const nesting = ({ edge, fromX }: (typeof arrivals)[number]) => {
       const from = edge.from === null ? undefined : at[edge.from]
-      if (!from || fromX === undefined || from.y < at[id]!.y) return [0, 0]
+      if (!from || fromX === undefined) return [0, 0]
+      // An arrival from above on the right comes before every return there.
+      if (from.y < at[id]!.y) return [approach({ edge, fromX }) === 3 ? -1e9 : 0, 0]
       const isInnerFirst = (fromX < x) === (from.x === at[id]!.x)
       return [-from.x, isInnerFirst ? from.y : -from.y]
     }

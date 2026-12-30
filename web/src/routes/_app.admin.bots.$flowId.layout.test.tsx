@@ -1199,6 +1199,8 @@ describe('preview connectors', () => {
     returnFlow('unreached_returns', 'a', { a: [], b: ['a'], c: ['a'] }),
     returnFlow('two_rows_to_one_phase', 'a', { a: ['b', 'c'], b: ['d'], d: ['e', 'c'], e: ['c'], c: [] }),
     returnFlow('unreached_loop', 'a', { a: ['a'], b: ['c', 'a'], c: [] }),
+    returnFlow('lowered_loop', 'a', { a: ['c', 'b'], b: ['c'], c: ['d'], d: ['d'] }),
+    returnFlow('lowered_arrivals', 'p0', { p0: ['p3', 'p1'], p1: ['p3', 'p2'], p2: ['p3'], p3: ['p4'], p4: [] }),
   ]
   const crowded = [topicMenu(5), topicMenu(4), returnFlow('exits_both_ways', 'p0', {
     p0: ['p4', 'p1'], p1: ['p2', 'p0'], p2: ['p3', 'p4', 'p5'], p3: ['p4', 'p3'], p4: ['p5'], p5: ['p5'],
