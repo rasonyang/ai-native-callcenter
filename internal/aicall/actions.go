@@ -597,6 +597,16 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 	a.startCapLocked(graceCap)
 }
 
+// countFromTheOpening makes the opening the armed ending's own turn. The ending
+// of a call that opens in a terminal phase is armed once the session has
+// started, and the opening's turn may have begun by then: counted as the turn
+// the ending was armed in, it would never end the call.
+func (a *callActions) countFromTheOpening() {
+	a.mu.Lock()
+	a.armedInTurn = 0
+	a.mu.Unlock()
+}
+
 // startCapLocked (re)starts the cap, retiring any timer already running.
 //
 // From the second interruption over the closing line on it does nothing: the

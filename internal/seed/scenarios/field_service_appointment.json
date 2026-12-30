@@ -18,12 +18,12 @@
       "caller": "13600001111",
       "steps": [
         {"say": "Hello, I need a repair.", "expect": {"phase": "welcome", "announce": "Welcome to the StarCom field-service hotline.", "slots": {"appt_lookup.ok": "1", "appt_lookup.found": "0", "appt_lookup.calls": 1}}},
-        {"call": "appt_slots", "expect": {"phase": "welcome"}},
+        {"call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "appt_book", "args": {"date_choice": 1, "item": "phone screen repair", "address": "12 Lakeside Road"}, "expect": {
           "phase": "done_book", "slots": {"appt_book.args.item": "phone screen repair"}}},
         {"call": "hangup", "args": {"reason": "CALLER_DECLINED_MORE_HELP"}, "expect": {"phase": "finish"}}
       ],
-      "expect": {"path": ["welcome", "done_book", "finish"], "ending": "hangup",
+      "expect": {"path": ["welcome", "book", "done_book", "finish"], "ending": "hangup",
         "toolsRun": ["appt_lookup", "appt_slots", "appt_book", "hangup"]}
     },
     {
@@ -32,9 +32,9 @@
       "caller": "13600001111",
       "steps": [
         {"say": "你好,我想约个维修。", "expect": {"phase": "welcome", "announce": "星讯上门服务热线,语音助手为您服务。"}},
-        {"call": "appt_lookup", "expect": {"phase": "welcome", "result": {"found": "0"}}}
+        {"call": "appt_lookup", "expect": {"phase": "book", "result": {"found": "0"}}}
       ],
-      "expect": {"path": ["welcome"], "toolsRun": ["appt_lookup", "appt_lookup"]}
+      "expect": {"path": ["welcome", "book"], "toolsRun": ["appt_lookup", "appt_lookup"]}
     },
     {
       "name": "caller with a booking confirms it",
@@ -42,7 +42,7 @@
       "caller": "91234567",
       "steps": [
         {"say": "Hello?", "expect": {"phase": "manage",
-          "announce": "Hello, this is StarCom field service. You have a visit booked: StarCom X1 phone screen repair, tomorrow morning between 9 and 12. Shall we keep that time, or would you like to change it?",
+          "announce": "I see you have a StarCom visit booked: StarCom X1 phone screen repair, tomorrow morning between 9 and 12. Shall we keep that time, or would you like to change it?",
           "slots": {"appt_lookup.found": "1", "appt_lookup.appt_id": "AP1999"}}},
         {"call": "appt_confirm", "expect": {"phase": "done_confirm", "result": {"confirmed": "1"}}},
         {"call": "hangup", "args": {"reason": "CALLER_DECLINED_MORE_HELP"}, "expect": {"phase": "finish"}}
@@ -55,7 +55,7 @@
       "caller": "91234567",
       "steps": [
         {"say": "喂,你好。", "expect": {"phase": "manage",
-          "announce": "您好,这里是星讯上门服务。查到您预约了星讯 X1 手机屏幕维修,上门时间是明天上午 9点到12点。请问是按这个时间上门,还是需要改期?"}},
+          "announce": "查到您在星讯有一个上门预约:星讯 X1 手机屏幕维修,上门时间是明天上午 9点到12点。请问是按这个时间上门,还是需要改期?"}},
         {"call": "appt_slots", "expect": {"phase": "manage"}},
         {"call": "appt_reschedule", "args": {"date_choice": 2}, "expect": {"phase": "done_reschedule", "result": {"appt_id": "AP1999"}}}
       ],
@@ -76,9 +76,10 @@
       "lang": "en",
       "caller": "13600002222",
       "steps": [
-        {"call": "appt_book", "args": {"date_choice": 7, "item": "x", "address": "y"}, "expect": {"isOk": false, "phase": "welcome"}}
+        {"call": "appt_slots", "expect": {"phase": "book"}},
+        {"call": "appt_book", "args": {"date_choice": 7, "item": "x", "address": "y"}, "expect": {"isOk": false, "phase": "book"}}
       ],
-      "expect": {"path": ["welcome"]}
+      "expect": {"path": ["welcome", "book"]}
     },
     {
       "name": "caller asks for an agent while booking",
@@ -86,6 +87,7 @@
       "caller": "13600003333",
       "queues": ["service-en"],
       "steps": [
+        {"call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "transfer_to_agent", "args": {"queue": "service-en", "reason": "CALLER_REQUEST", "summary": "wants a person"},
           "expect": {"phase": "finish_transfer"}}
       ],
@@ -108,10 +110,10 @@
       "lang": "en",
       "caller": "13600005555",
       "steps": [
-        {"repeat": 29, "call": "appt_slots", "expect": {"phase": "welcome"}},
+        {"repeat": 29, "call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "appt_slots", "expect": {"phase": "need_transfer"}}
       ],
-      "expect": {"path": ["welcome", "need_transfer"]}
+      "expect": {"path": ["welcome", "book", "need_transfer"]}
     },
     {
       "name": "model: new caller books a repair visit",

@@ -578,22 +578,25 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 	o.mu.Unlock()
 
-	// The lookup at the start ended the call: its opening is the closing line,
-	// or it says nothing. Armed before there is a turn, so that the opening's
-	// is a later one (callActions.armedInTurn).
+	// The lookup at the start ended the call without a line: nothing the model
+	// makes is heard.
 	isSilentEnding := engine.IsSilentTerminal()
-	if engine.IsTerminal() {
-		o.endInTerminalPhase(engine.NodeID(), session, runtime, actions, log)
-	}
 	if isSilentEnding {
 		session.sealAfter(0)
-		actions.markSilent()
 	}
 
 	if err := session.Start(ctx); err != nil {
-		// The caller is rescued: no ending armed above may run on them.
-		actions.disarm()
 		return err
+	}
+	// The lookup at the start ended the call: its opening is the closing line,
+	// or it says nothing. Armed only now, so that the cap does not count the
+	// time the session took to start, and a start that fails arms nothing.
+	if engine.IsTerminal() {
+		o.endInTerminalPhase(engine.NodeID(), session, runtime, actions, log)
+		actions.countFromTheOpening()
+	}
+	if isSilentEnding {
+		actions.markSilent()
 	}
 	obs.OutboundSessionReady(ledgerCallID, time.Now())
 	// The session runs. From here the bot owns the row of a call it keeps, and

@@ -62,13 +62,12 @@
         "en": "Welcome to the StarCom field-service hotline."
       },
       "instruction": {
-        "zh": "来电时系统已按本机号码查过预约,结果:{slots.appt_lookup.ok}(1 表示查过了,本机号码没有预约;0 表示没有查到结果,不能说对方没有预约)。先问用户需要什么。要预约上门:问需要维修什么设备、上门地址,然后调用 appt_slots 获取两个可选时段,播报后让用户二选一(也可按1或按2)。信息齐全(设备、地址、时段)后复述一遍并确认,再调用 appt_book 创建预约。每一项都必须是用户明确说出的内容,严禁自行猜测填入。结果是 0 而用户说已经有预约:调用 appt_lookup 再查一次。",
-        "en": "The system looked this number up as the call came in, with result {slots.appt_lookup.ok}: 1 means it was checked and has no appointment; 0 means the check failed, so do not say the caller has none. Ask what the caller needs first. To book a visit: ask which device needs service and the visit address, then call appt_slots and announce the two available slots in English, letting the caller pick one (or press 1 or 2). Once device, address and slot are all explicit, restate them and confirm, then call appt_book. Every value must come from the caller — never guess. If the result is 0 and the caller says they already have an appointment, call appt_lookup to check again."
+        "zh": "来电时系统已按本机号码查过预约,结果:{slots.appt_lookup.ok}(1 表示查过了,本机号码没有预约;0 表示没有查到结果,不能说对方没有预约)。先问用户需要什么。结果是 0:用户说明来意后,先调用 appt_lookup 再查一次,查到结果之前不要办理预约。结果是 1 且要预约上门:问需要维修什么设备、上门地址,然后调用 appt_slots 获取两个可选时段。",
+        "en": "The system looked this number up as the call came in, with result {slots.appt_lookup.ok}: 1 means it was checked and has no appointment; 0 means the check failed, so do not say the caller has none. Ask what the caller needs first. If the result is 0, call appt_lookup again as soon as they have said what they need, and arrange no visit before it has answered. If the result is 1 and they want a visit, ask which device needs service and the visit address, then call appt_slots."
       },
       "tools": [
         "appt_lookup",
-        "appt_slots",
-        "appt_book"
+        "appt_slots"
       ],
       "transitions": [
         {
@@ -83,6 +82,57 @@
         },
         {
           "on": "TOOL_RESULT",
+          "tool": "appt_lookup",
+          "condition": {
+            "all": [
+              {
+                "slot": "result.found",
+                "op": "EQ",
+                "value": "0"
+              },
+              {
+                "slot": "appt_lookup.calls",
+                "op": "GT",
+                "value": "1"
+              }
+            ]
+          },
+          "target": "book",
+          "priority": 1
+        },
+        {
+          "on": "TOOL_RESULT",
+          "tool": "appt_slots",
+          "condition": {
+            "all": [
+              {
+                "slot": "result.ok",
+                "op": "EQ",
+                "value": "1"
+              },
+              {
+                "slot": "appt_lookup.found",
+                "op": "EQ",
+                "value": "0"
+              }
+            ]
+          },
+          "target": "book"
+        }
+      ]
+    },
+    "book": {
+      "instruction": {
+        "zh": "本机号码暂无预约:问清需要维修什么设备、上门地址;还没有可选时段就调用 appt_slots 获取,播报两个时段后让用户二选一(也可按1或按2)。信息齐全(设备、地址、时段)后复述一遍并确认,再调用 appt_book 创建预约。每一项都必须是用户明确说出的内容,严禁自行猜测填入。",
+        "en": "No appointment on this number: make sure you know which device needs service and the visit address; if you do not have the available slots yet, call appt_slots. Announce the two slots in English, letting the caller pick one (or press 1 or 2). Once device, address and slot are all explicit, restate them and confirm, then call appt_book. Every value must come from the caller — never guess."
+      },
+      "tools": [
+        "appt_slots",
+        "appt_book"
+      ],
+      "transitions": [
+        {
+          "on": "TOOL_RESULT",
           "tool": "appt_book",
           "condition": {
             "slot": "result.ok",
@@ -95,8 +145,8 @@
     },
     "manage": {
       "announce": {
-        "zh": "您好,这里是星讯上门服务。查到您预约了{slots.appt_lookup.item},上门时间是{slots.appt_lookup.slot}。请问是按这个时间上门,还是需要改期?",
-        "en": "Hello, this is StarCom field service. You have a visit booked: {slots.appt_lookup.item}, {slots.appt_lookup.slot}. Shall we keep that time, or would you like to change it?"
+        "zh": "查到您在星讯有一个上门预约:{slots.appt_lookup.item},上门时间是{slots.appt_lookup.slot}。请问是按这个时间上门,还是需要改期?",
+        "en": "I see you have a StarCom visit booked: {slots.appt_lookup.item}, {slots.appt_lookup.slot}. Shall we keep that time, or would you like to change it?"
       },
       "instruction": {
         "zh": "已查到预约:{slots.appt_lookup.item},时间 {slots.appt_lookup.slot}。系统已经向用户播报并问过是按时上门还是改期,不要重复,听用户回答。上门地址不要念出来:来电号码不能证明对方身份。确认:调用 appt_confirm。改期:先调用 appt_slots 获取两个新时段播报让用户选,用户明确选择后调用 appt_reschedule。",

@@ -543,14 +543,19 @@ func (s *Spec) validateOnStart(report func(string, ...any)) {
 	}
 	check("body", tool.HTTP.Body)
 
-	// The offer is heard in the opening line, which is the announce of the
-	// phase the lookup leaves the call in.
-	if s.Global.IsOfferInOpening {
-		for _, rule := range slices.Concat(s.Nodes[s.InitialNode].Transitions, s.Global.Transitions) {
-			target, ok := s.Nodes[rule.Target]
-			if ok && !target.IsTerminal && target.Announce.IsEmpty() && rule.matches(EventTypeToolResult, name) {
-				report("global.isOfferInOpening is set but global.onStart can move the call to phase %q, which has no announce: there is no opening line for the caller to hear the offer in", rule.Target)
-			}
+	for _, rule := range slices.Concat(s.Nodes[s.InitialNode].Transitions, s.Global.Transitions) {
+		target, ok := s.Nodes[rule.Target]
+		if !ok || !rule.matches(EventTypeToolResult, name) {
+			continue
+		}
+		// The offer is heard in the opening line, which is the announce of the
+		// phase the lookup leaves the call in.
+		if s.Global.IsOfferInOpening && !target.IsTerminal && target.Announce.IsEmpty() {
+			report("global.isOfferInOpening is set but global.onStart can move the call to phase %q, which has no announce: there is no opening line for the caller to hear the offer in", rule.Target)
+		}
+		// A declared lead is recorded on entry, and nobody has spoken yet.
+		if target.Lead != nil && IsInterestIntent(target.Lead.Intent) {
+			report("global.onStart can move the call to phase %q, which declares a %s lead: it would be recorded before the caller has said a word", rule.Target, target.Lead.Intent)
 		}
 	}
 }

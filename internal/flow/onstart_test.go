@@ -22,7 +22,9 @@ func onStartSpec(onStart, lookup, global string) string {
 	"nodes": {
 		"welcome": {"announce": "Hello.", "instruction": "Help.", "tools": ["other", "note"],
 			"transitions": [{"on": "TOOL_RESULT", "tool": "lookup", "condition": {"slot": "result.known", "op": "EQ", "value": "1"}, "target": "known"}]},
-		"known": {"instruction": "Known.", "tools": []}
+		"known": {"instruction": "Known.", "tools": []},
+		"keen": {"instruction": "Keen.", "tools": [], "lead": {"intent": "HIGH"}},
+		"cold": {"instruction": "Cold.", "tools": [], "lead": {"intent": "LOW"}}
 	}}`
 }
 
@@ -53,6 +55,9 @@ func TestLoadChecksTheLookupAtTheStart(t *testing.T) {
 			`references {slots.lastTool}, which nothing has written at the start of the call`},
 		{"an offer in an opening that may have no line", "lookup", plainLookup, `, "isOfferInOpening": true`,
 			`global.isOfferInOpening is set but global.onStart can move the call to phase "known", which has no announce`},
+		{"an interest nobody has spoken for", "lookup", plainLookup,
+			`, "transitions": [{"on": "TOOL_RESULT", "tool": "lookup", "target": "keen"}]`,
+			`global.onStart can move the call to phase "keen", which declares a HIGH lead`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load([]byte(onStartSpec(tc.onStart, tc.lookup, tc.global)))
@@ -64,7 +69,8 @@ func TestLoadChecksTheLookupAtTheStart(t *testing.T) {
 
 	everything := `{"path": "/lookup/{slots.did}", "query": {"l": "{slots.language}"}, "body": {"phone": "{slots.caller}",
 		"entry": "{slots.entry}", "lang": "{slots.lang}", "order": "{slots.userData.order.id}"}, "result": {"known": "data.known"}}`
-	spec, err := Load([]byte(onStartSpec("lookup", everything, "")))
+	spec, err := Load([]byte(onStartSpec("lookup", everything,
+		`, "transitions": [{"on": "TOOL_RESULT", "tool": "lookup", "target": "cold"}]`)))
 	if err != nil {
 		t.Fatalf("a lookup of what a call starts with: %v", err)
 	}

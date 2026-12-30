@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -98,9 +99,9 @@ func placeOnStartCall(t *testing.T, global, headers string, handler http.Handler
 }
 
 // placeOnStartCallWith is placeOnStartCall on a backend of the test's own, with
-// a provider whose session fails to start with startErr when it is set.
+// a model of the test's own around the fake one; nil is the fake itself.
 func placeOnStartCallWith(t *testing.T, global, headers string, handler http.HandlerFunc, backend *flow.Backend,
-	startErr error) *onStartCall {
+	wrap func(*fakeModel) provider.VoiceSession) *onStartCall {
 	t.Helper()
 	spec, err := flow.Load([]byte(onStartFlow(global)))
 	if err != nil {
@@ -112,8 +113,8 @@ func placeOnStartCallWith(t *testing.T, global, headers string, handler http.Han
 			c.mu.Lock()
 			c.sessions++
 			c.mu.Unlock()
-			if startErr != nil {
-				return startErrModel{c.model, startErr}, nil
+			if wrap != nil {
+				return wrap(c.model), nil
 			}
 			return c.model, nil
 		}}, spec)
@@ -436,30 +437,89 @@ func TestTheOpeningTheLookupChoseIsSaidAgainWhenItPlayedNothing(t *testing.T) {
 	}
 }
 
-// A provider that refuses the session of a call the lookup has ended still
-// leaves the caller to the ordinary rescue: the ending it had is disarmed.
-func TestALookupThatEndsTheCallOfAProviderThatRefuses(t *testing.T) {
+// delayedStartModel is a model whose Start takes delay and then ends in err.
+type delayedStartModel struct {
+	*fakeModel
+	delay time.Duration
+	err   error
+}
+
+func (m delayedStartModel) Start(ctx context.Context, cfg provider.SessionConfig) error {
+	select {
+	case <-time.After(m.delay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if m.err != nil {
+		return m.err
+	}
+	return m.fakeModel.Start(ctx, cfg)
+}
+
+// A session that takes longer to start than the ending's cap neither ends the
+// call before its line nor marks as finished a caller who is then rescued: the
+// cap counts from the start of the session.
+func TestALookupThatEndsTheCallOnASlowProvider(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"closed", "silent"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			c := placeOnStartCallWith(t, withOnStart, fromAda, answers(http.StatusOK, `{"code":"0","data":{"state":"`+state+`"}}`), nil,
-				errors.New("handshake refused"))
-			awaitLogLine(t, c.logs, "ai call could not run")
-			awaitLogLine(t, c.logs, "sip bye sent")
-			if want := []string{"handOn chan-1", "transfer chan-1→7001"}; !slices.Equal(c.nonVariableOps(), want) {
-				t.Errorf("ops = %v, want %v", c.nonVariableOps(), want)
-			}
-			if rows := c.ledger.rows(); len(rows) != 0 {
-				t.Errorf("rows = %+v, want none from the bot", rows)
-			}
-			// Left armed, the ending would run at its cap and tell the
-			// dialplan to hang up a caller who is in the queue by then.
-			time.Sleep(actionGraceCap + 500*time.Millisecond)
-			if i := c.sw.indexOf("set " + startFailCallerChannel + " aicc_bot_finished"); i >= 0 {
-				t.Errorf("the rescued caller's channel was marked finished: %v", c.sw.recorded())
-			}
-		})
+	const slow = actionGraceCap + 500*time.Millisecond
+	finished := "set " + startFailCallerChannel + " aicc_bot_finished"
+	closed := answers(http.StatusOK, `{"code":"0","data":{"state":"closed"}}`)
+
+	t.Run("that starts", func(t *testing.T) {
+		t.Parallel()
+		c := placeOnStartCallWith(t, withOnStart, fromAda, closed, nil,
+			func(m *fakeModel) provider.VoiceSession { return delayedStartModel{m, slow, nil} })
+		time.Sleep(slow - 200*time.Millisecond)
+		if i := c.sw.indexOf(finished); i >= 0 || c.hasLogLine(t, "sip bye sent") {
+			t.Fatalf("the call was ended before the session had started: %v", c.sw.recorded())
+		}
+		awaitLogLine(t, c.logs, "ai conversation started")
+		c.model.events <- started()
+		c.model.events <- oneFrame()
+		c.model.events <- botWords("This number is closed, goodbye.")
+		c.model.events <- ended()
+		if row := c.awaitRow(t); !row.IsContained {
+			t.Errorf("the row does not say the bot ended the call: %+v", row)
+		}
+		awaitLogLine(t, c.logs, "sip bye sent")
+		if c.hasLogLine(t, "running an armed action at the cap; no closing line was generated after the action was armed") {
+			t.Error("the call ended at the cap and not on its line")
+		}
+	})
+	t.Run("that refuses", func(t *testing.T) {
+		t.Parallel()
+		c := placeOnStartCallWith(t, withOnStart, fromAda, closed, nil,
+			func(m *fakeModel) provider.VoiceSession {
+				return delayedStartModel{m, slow, errors.New("handshake refused")}
+			})
+		time.Sleep(slow)
+		awaitLogLine(t, c.logs, "ai call could not run")
+		awaitLogLine(t, c.logs, "sip bye sent")
+		if want := []string{"handOn chan-1", "transfer chan-1→7001"}; !slices.Equal(c.nonVariableOps(), want) {
+			t.Errorf("ops = %v, want %v", c.nonVariableOps(), want)
+		}
+		if i := c.sw.indexOf(finished); i >= 0 {
+			t.Errorf("the rescued caller's channel was marked finished: %v", c.sw.recorded())
+		}
+		if rows := c.ledger.rows(); len(rows) != 0 {
+			t.Errorf("rows = %+v, want none from the bot", rows)
+		}
+	})
+}
+
+// The opening's turn may begin before the ending is armed. It is still the
+// ending's own turn, so the call ends on it and not at the cap.
+func TestTheEndingCountsAnOpeningThatHasAlreadyBegun(t *testing.T) {
+	h := newClaimsHarness(t)
+	h.model.events <- started()
+	waitFor(t, "the opening's turn", func() bool { return h.session.currentTurn() == 1 })
+	h.actions.arm(context.Background(), func() {})
+	if h.actions.isClosingLine(1) {
+		t.Fatal("control: armed in the opening's turn, the ending waits for a later one")
+	}
+	h.actions.countFromTheOpening()
+	if !h.actions.isClosingLine(1) {
+		t.Error("the ending does not count the opening's turn")
 	}
 }
 

@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
+	"github.com/rasonyang/ai-native-callcenter/internal/mockbackend"
 )
 
 func failingBackends() (*flow.Backend, func()) {
@@ -38,6 +40,47 @@ func TestTheSeedFlowsGreetingSurvivesAFailedLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range Run(context.Background(), fieldService(t), failingBackends, file.Scenarios) {
+		if !r.Passed() {
+			t.Errorf("%s: %s", r.Scenario, r.Failure)
+		}
+	}
+}
+
+// flakyBackends is the mock with its first appt/get answered with an error: the
+// lookup at the start fails and the model's own succeeds.
+func flakyBackends() (*flow.Backend, func()) {
+	mock := mockbackend.New(nil)
+	var gets atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/appt/get" && gets.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		mock.ServeHTTP(w, r)
+	}))
+	return flow.NewBackend(server.URL), server.Close
+}
+
+// After a failed lookup nothing can be booked over a visit the backend has: a
+// second lookup has to answer first. The line it leads to does not greet a
+// caller the bot is already talking to.
+func TestTheSeedFlowBooksNothingBeforeALookupHasAnswered(t *testing.T) {
+	file, err := ParseScenarios([]byte(`{"scenarios":[
+	 {"name":"has a visit","lang":"en","caller":"91234567","steps":[
+	   {"call":"appt_slots","expect":{"phase":"welcome"}},
+	   {"call":"appt_book","args":{"date_choice":1,"item":"x","address":"y"},"expect":{"isRefused":true,"phase":"welcome"}},
+	   {"call":"appt_lookup","expect":{"phase":"manage","result":{"appt_id":"AP1999"},
+	     "announce":"I see you have a StarCom visit booked: StarCom X1 phone screen repair, tomorrow morning between 9 and 12. Shall we keep that time, or would you like to change it?"}}],
+	  "expect":{"path":["welcome","manage"]}},
+	 {"name":"has none","lang":"zh","caller":"13600001111","steps":[
+	   {"call":"appt_lookup","expect":{"phase":"book","result":{"found":"0"}}},
+	   {"call":"appt_slots","expect":{"phase":"book"}},
+	   {"call":"appt_book","args":{"date_choice":1,"item":"x","address":"y"},"expect":{"phase":"done_book"}}],
+	  "expect":{"path":["welcome","book","done_book"]}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range Run(context.Background(), fieldService(t), flakyBackends, file.Scenarios) {
 		if !r.Passed() {
 			t.Errorf("%s: %s", r.Scenario, r.Failure)
 		}
