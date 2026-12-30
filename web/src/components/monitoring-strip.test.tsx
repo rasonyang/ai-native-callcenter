@@ -70,7 +70,7 @@ async function open(
   path = '/supervisor/agents',
   options: { role?: 'SUPERVISOR' | 'ADMIN'; leave?: () => unknown } = {},
 ) {
-  const server = { shown }
+  const server: { shown: Monitoring | null | Promise<Monitoring> } = { shown }
   const handle: Backend['handle'] = ({ method, path: asked }) => {
     if (asked === '/agents') return { items: [wei] }
     if (asked === `/cdrs/${CALL_ID}`) return RECORD
@@ -101,7 +101,8 @@ async function told(state: Monitoring | null, agentId = AGENT_ID) {
   await act(async () => {
     Stream.open!.emit('AGENT_MONITORING_CHANGED', {
       seq: 1, type: 'AGENT_MONITORING_CHANGED', at: new Date().toISOString(), agentId,
-      payload: state ? { monitoring: state } : {},
+      // As on the wire: an empty payload is left out.
+      ...(state ? { payload: { monitoring: state } } : {}),
     })
     // The query cache tells its readers on the next task.
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -214,7 +215,7 @@ describe('what a supervisor monitors', () => {
     await told(monitoring(), '00000000-0000-4000-8000-0000000000d1')
     expect(strip()).toBeNull()
     server.shown = monitoring()
-    await told(server.shown)
+    await told(monitoring())
     expect(words()[0]).toBe('In the call')
     await told(null, '00000000-0000-4000-8000-0000000000d1')
     expect(words()[0]).toBe('In the call')
@@ -262,6 +263,21 @@ describe('leaving', () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before))
     expect(words()[0]).toBe('In the call')
     await told(null)
+    expect(strip()).toBeNull()
+  })
+
+  it('a read older than the event does not bring it back', async () => {
+    let answer: (state: Monitoring) => void = () => {}
+    const { server } = await open(monitoring())
+    await waitFor(() => expect(Stream.open).toBeDefined())
+    server.shown = new Promise<Monitoring>((resolve) => (answer = resolve))
+    await userEvent.click(within(strip()!).getByRole('button', { name: 'Stop barging' }))
+    await told(null)
+    expect(strip()).toBeNull()
+    await act(async () => {
+      answer(monitoring())
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
     expect(strip()).toBeNull()
   })
 

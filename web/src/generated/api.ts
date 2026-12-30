@@ -3536,7 +3536,7 @@ export interface components {
         };
         /** @description Payload of AGENT_MONITORING_CHANGED: the monitoring state of the supervisor named by the envelope's agentId, as it now stands. Sent when that state changes and not otherwise, only to that supervisor (and to subjects holding calls:read:all): the monitored agent and other supervisors never receive it. After a SYSTEM_RESET read GET /agent/monitoring. */
         SseMonitoringPayload: {
-            /** @description Absent when the supervisor no longer monitors anything. */
+            /** @description Absent when the supervisor no longer monitors anything: the event then has no payload. */
             monitoring?: components["schemas"]["Monitoring"];
         };
         /** @description A page of a call's transcript, plus where to resume. isLive says whether more is still coming, so a client knows to tail rather than poll. */

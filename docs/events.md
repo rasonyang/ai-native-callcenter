@@ -328,7 +328,7 @@ sends, may gain keys, and should be read defensively.
 | `AGENT_NOT_READY` | `SseAgentPresencePayload` | The agent became not ready; `reason` says why. |
 | `AGENT_AVAILABILITY` | `SseAgentPresencePayload` | The agent's availability changed without a sign-in or ready change. |
 | `AGENT_WRAP_UP_DRAFTED` | `SseWrapUpDraftPayload` | The AI drafted the agent's after-call record; sent once, only to that agent. |
-| `AGENT_MONITORING_CHANGED` | `SseMonitoringPayload` | What the supervisor named by `agentId` monitors now: the call, the monitored agent, the mode, and whether their phone is connecting, up or failed. `monitoring` is absent when they monitor nothing any more. |
+| `AGENT_MONITORING_CHANGED` | `SseMonitoringPayload` | What the supervisor named by `agentId` monitors now: the call, the monitored agent, the mode, and whether their phone is connecting, up or failed. The event has no payload when they monitor nothing any more. |
 | `DEVICE_REGISTERED` | `SseAgentPresencePayload` | The agent's phone registered with the switch. |
 | `DEVICE_UNREGISTERED` | `SseAgentPresencePayload` | The agent's phone no longer holds a registration. |
 | `DEVICE_REACHABLE` | `SseAgentPresencePayload` | The registered phone answers the switch's keepalive. |

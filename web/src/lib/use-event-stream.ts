@@ -22,8 +22,9 @@ export function applyToCache(queryClient: ReturnType<typeof useQueryClient>, eve
     // still in flight is older than this event and must not replace it.
     if (event.agentId !== queryClient.getQueryData<Presence | null>(PRESENCE_KEY)?.agentId) return
     void queryClient.cancelQueries({ queryKey: MONITORING_KEY })
-    const { monitoring } = event.payload as { monitoring?: Monitoring }
-    queryClient.setQueryData<Monitoring | null>(MONITORING_KEY, monitoring ?? null)
+    // Nothing monitored is an event without a payload.
+    const payload = event.payload as { monitoring?: Monitoring } | undefined
+    queryClient.setQueryData<Monitoring | null>(MONITORING_KEY, payload?.monitoring ?? null)
     return
   }
   if (event.type.startsWith('AGENT_') || event.type.startsWith('DEVICE_')) {

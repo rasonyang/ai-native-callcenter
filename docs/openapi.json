@@ -13380,7 +13380,7 @@
                 "$ref": "#/components/schemas/Monitoring"
               }
             ],
-            "description": "Absent when the supervisor no longer monitors anything."
+            "description": "Absent when the supervisor no longer monitors anything: the event then has no payload."
           }
         }
       },
