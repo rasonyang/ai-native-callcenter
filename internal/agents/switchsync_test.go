@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -77,7 +78,7 @@ func TestAPresenceChangeDuringARetryIsWhatTheSwitchEndsWith(t *testing.T) {
 	t.Parallel()
 	svc, store, sw, agentID := newOvertakenService(t)
 	ctx := context.Background()
-	hook, wait := overtake(&svc.statusWrites, func() {
+	hook, wait := overtake(svc.statusLock(agentID), func() {
 		if _, err := svc.Ready(ctx, agentID); err != nil {
 			t.Errorf("Ready() error = %v", err)
 		}
@@ -130,12 +131,12 @@ func TestARetryTellsTheSwitchAboutAnAgentWhoSignedOutSince(t *testing.T) {
 	if !sw.seen("status agent-1001 Logged Out") {
 		t.Errorf("the switch was told %q, want Logged Out", sw.commandList())
 	}
-	// Control: the first pass leaves the signed-out alone.
+	// A full pass tells it the same, and nothing else about them.
 	sw.clearCommands()
 	if _, err := svc.SyncSwitch(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := sw.commandList(); len(got) != 0 {
+	if got := sw.commandList(); !slices.Equal(got, []string{"status agent-1001 Logged Out"}) {
 		t.Errorf("a full pass sent %q for an agent who is signed out", got)
 	}
 }
@@ -163,6 +164,41 @@ func TestASyncNamesAnAgentItCannotRead(t *testing.T) {
 }
 
 // silentStore never answers for a presence.
+// stalledSwitch never answers the status write of one agent.
+type stalledSwitch struct {
+	*fakeSwitch
+	name            string
+	asked, released chan struct{}
+}
+
+func (s stalledSwitch) SetCallcenterAgentStatus(name, status string) error {
+	if name == s.name {
+		close(s.asked)
+		<-s.released
+	}
+	return s.fakeSwitch.SetCallcenterAgentStatus(name, status)
+}
+
+func TestAStatusWriteDoesNotWaitForAnotherAgents(t *testing.T) {
+	t.Parallel()
+	_, store, sw, _, _ := newTestService(t)
+	stalled := stalledSwitch{sw, "agent-slow", make(chan struct{}), make(chan struct{})}
+	defer close(stalled.released)
+	svc := NewService(store, stalled, nil)
+	go svc.setStatus(Profile{AgentID: uuid.New(), CallcenterName: "agent-slow"}, Presence{})
+	<-stalled.asked
+	done := make(chan error, 1)
+	go func() { done <- svc.setStatus(Profile{AgentID: uuid.New(), CallcenterName: "agent-1001"}, Presence{}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a status write waited for another agent's")
+	}
+}
+
 type silentStore struct{ *fakeStore }
 
 func (silentStore) LoadPresence(ctx context.Context, _ uuid.UUID) (Presence, error) {

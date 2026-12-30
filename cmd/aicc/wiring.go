@@ -289,7 +289,8 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 
 	var notReady *telephony.NotReadyError
 	if err := c.SwitchSync.onConnect(ctx); !errors.As(err, &notReady) {
-		// A switch that is not ready would refuse this for every queue.
+		// A switch that is not ready would refuse this for every queue; it is
+		// asked once the sync gets through.
 		c.Coordinator.ReconcileWaiting(ctx)
 	}
 
@@ -331,8 +332,17 @@ type switchSync struct {
 	catalog staffingWiring
 	log     *slog.Logger
 
+	// lineDue is signalled when a sync gets through after a switch that was not
+	// ready, which the connect did not ask who waits. The consumer of the switch
+	// events reads the line then: a reading beside it could drop a caller whose
+	// join it handles meanwhile.
+	lineDue chan struct{}
+
 	// pass is held by the one pass that runs, and never between two tries.
 	pass sync.Mutex
+	// isLineUnread, under pass, is what lineDue is owed for. It outlives the run
+	// that met the switch, as a load of the module may end that one.
+	isLineUnread bool
 
 	mu sync.Mutex
 	// stop ends the latest run, nil before the first.
@@ -340,7 +350,7 @@ type switchSync struct {
 }
 
 func newSwitchSync(agents presenceWiring, catalog staffingWiring, log *slog.Logger) *switchSync {
-	return &switchSync{agents: agents, catalog: catalog, log: log}
+	return &switchSync{agents: agents, catalog: catalog, log: log, lineDue: make(chan struct{}, 1)}
 }
 
 // unsynced is what a pass left undone.
@@ -389,9 +399,11 @@ func (s *switchSync) onLost() {
 // supersede ends the run before this one and returns the context of this one.
 func (s *switchSync) supersede(ctx context.Context) context.Context {
 	ctx, stop := context.WithCancel(ctx)
-	s.onLost()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stop != nil {
+		s.stop()
+	}
 	s.stop = stop
 	return ctx
 }
@@ -417,6 +429,17 @@ func (s *switchSync) try(ctx context.Context, last unsynced, isFirst bool) unsyn
 		return last
 	}
 	left := s.sync(ctx, last, isFirst || last.err != nil)
+	var notReady *telephony.NotReadyError
+	switch {
+	case errors.As(left.err, &notReady):
+		s.isLineUnread = true
+	case left.err == nil && s.isLineUnread:
+		s.isLineUnread = false
+		select {
+		case s.lineDue <- struct{}{}:
+		default:
+		}
+	}
 	if ctx.Err() != nil {
 		return last
 	}

@@ -204,14 +204,11 @@ type Service struct {
 	// by one write must not be mirrored by another before its old entry is
 	// removed from the switch.
 	//
-	// SyncSwitch takes it for one agent at a time. Taken before statusWrites.
+	// SyncSwitch takes it for one agent at a time. Taken before a statusLock.
 	configMu sync.Mutex
 
-	// statusWrites is held for a status write to the switch, and by SyncSwitch
-	// from its read of the presence on. A change is stored before it waits for
-	// this, so a sync that read the older state has written it by the time the
-	// newer one is written (#483).
-	statusWrites sync.Mutex
+	// statusLocks holds a *sync.Mutex for each agent, by id; see statusLock.
+	statusLocks sync.Map
 
 	mu sync.Mutex
 	// onCall holds the agents whose legs this instance carries, oldest first,
@@ -1370,7 +1367,7 @@ func (s *Service) SyncSwitch(ctx context.Context, only []uuid.UUID) ([]AgentSync
 		if id == uuid.Nil {
 			continue
 		}
-		agent, ok := s.syncAgent(ctx, id, isFull)
+		agent, ok := s.syncAgent(ctx, id, isFull, false)
 		if endsPass(agent.Err) {
 			return nil, agent.Err
 		}
@@ -1382,21 +1379,30 @@ func (s *Service) SyncSwitch(ctx context.Context, only []uuid.UUID) ([]AgentSync
 		slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", len(out))
 	}
 	if isFull || slices.Contains(only, uuid.Nil) {
-		stale := s.removeAgentsOnlyOnSwitch(ctx)
+		stale, signedOut := s.removeAgentsOnlyOnSwitch(ctx)
 		for _, agent := range stale {
 			if endsPass(agent.Err) {
 				return nil, agent.Err
 			}
 		}
 		out = append(out, stale...)
+		for _, id := range signedOut {
+			agent, ok := s.syncAgent(ctx, id, false, true)
+			if endsPass(agent.Err) {
+				return nil, agent.Err
+			}
+			if ok && agent.Err != nil {
+				out = append(out, agent)
+			}
+		}
 	}
 	return out, nil
 }
 
 // syncAgent mirrors one agent for SyncSwitch. It reports false for one with
 // nothing to mirror: deleted, or signed out when only the signed-in are asked
-// for.
-func (s *Service) syncAgent(ctx context.Context, agentID uuid.UUID, isSignedInOnly bool) (AgentSync, bool) {
+// for. With isStatusOnly it writes the status and nothing else.
+func (s *Service) syncAgent(ctx context.Context, agentID uuid.UUID, isSignedInOnly, isStatusOnly bool) (AgentSync, bool) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	out := AgentSync{AgentID: agentID}
@@ -1419,10 +1425,10 @@ func (s *Service) syncAgent(ctx context.Context, agentID uuid.UUID, isSignedInOn
 			return out, false
 		}
 	}
-	// Whoever is signed in is so at the extension bound to them.
-	out.Err = s.mirrorAgent(profile, profile.ExtensionNumber, func() error {
-		s.statusWrites.Lock()
-		defer s.statusWrites.Unlock()
+	setStatus := func() error {
+		lock := s.statusLock(agentID)
+		lock.Lock()
+		defer lock.Unlock()
 		// The switch events wait for this lock, so the database gets no more
 		// time than they have themselves.
 		ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
@@ -1432,7 +1438,13 @@ func (s *Service) syncAgent(ctx context.Context, agentID uuid.UUID, isSignedInOn
 			return fmt.Errorf("read the presence: %w", err)
 		}
 		return s.switchCtl.SetCallcenterAgentStatus(profile.CallcenterName, p.CallcenterStatus())
-	})
+	}
+	if isStatusOnly {
+		out.Err = setStatus()
+		return out, true
+	}
+	// Whoever is signed in is so at the extension bound to them.
+	out.Err = s.mirrorAgent(profile, profile.ExtensionNumber, setStatus)
 	return out, true
 }
 
@@ -1449,11 +1461,13 @@ func endsPass(err error) bool {
 // command failed, and leftovers from before deletes reached the switch. A read
 // that fails removes nothing, and names are compared exactly because the
 // switch itself keeps names case-sensitively (probed on 2026-12-15). It returns
-// what is left to remove, or the one read that failed.
+// what is left to remove, or the one read that failed, and the agents the switch
+// holds who are signed out: it may have missed that, and still hold them
+// Available.
 //
 // The switch is assumed to serve one database: every name it holds that this
 // database does not is treated as stale.
-func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) []AgentSync {
+func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) (left []AgentSync, signedOut []uuid.UUID) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	// Read the switch first and the database second. A name created or
@@ -1462,20 +1476,22 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) []AgentSync {
 	// and is missing from the roster, so it is removed.
 	onSwitch, err := s.switchCtl.CallcenterAgents()
 	if err != nil {
-		return []AgentSync{{Err: fmt.Errorf("read the switch's agents: %w", err)}}
+		return []AgentSync{{Err: fmt.Errorf("read the switch's agents: %w", err)}}, nil
 	}
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
-		return []AgentSync{{Err: fmt.Errorf("read the agents to remove stale switch entries: %w", err)}}
+		return []AgentSync{{Err: fmt.Errorf("read the agents to remove stale switch entries: %w", err)}}, nil
 	}
-	known := make(map[string]struct{}, len(rows))
+	known := make(map[string]RosterEntry, len(rows))
 	for _, row := range rows {
-		known[row.CallcenterName] = struct{}{}
+		known[row.CallcenterName] = row
 	}
 	removed := 0
-	var left []AgentSync
 	for _, name := range onSwitch {
-		if _, ok := known[name]; ok {
+		if row, ok := known[name]; ok {
+			if row.State == StateLoggedOut {
+				signedOut = append(signedOut, row.AgentID)
+			}
 			continue
 		}
 		if err := s.removeAgentOnSwitch(name); err != nil {
@@ -1490,7 +1506,7 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) []AgentSync {
 	if removed > 0 {
 		slog.InfoContext(ctx, "stale callcenter agents removed from the switch", "agents", removed)
 	}
-	return left
+	return left, signedOut
 }
 
 // ReleaseAgentsWithoutPhones reconciles READY against registration.
@@ -1671,9 +1687,19 @@ func (s *Service) mirrorStatus(profile Profile, p Presence) {
 	}
 }
 
+// statusLock is held for a status write of one agent to the switch, and by
+// SyncSwitch from its read of the presence on. A change is stored before it
+// waits for this, so a sync that read the older state has written it by the time
+// the newer one is written (#483). One agent's slow write holds up nobody else.
+func (s *Service) statusLock(agentID uuid.UUID) *sync.Mutex {
+	lock, _ := s.statusLocks.LoadOrStore(agentID, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
 func (s *Service) setStatus(profile Profile, p Presence) error {
-	s.statusWrites.Lock()
-	defer s.statusWrites.Unlock()
+	lock := s.statusLock(profile.AgentID)
+	lock.Lock()
+	defer lock.Unlock()
 	return s.switchCtl.SetCallcenterAgentStatus(profile.CallcenterName, p.CallcenterStatus())
 }
 

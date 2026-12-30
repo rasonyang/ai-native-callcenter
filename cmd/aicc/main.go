@@ -797,6 +797,8 @@ func dispatchSwitchEvents(ctx context.Context, link *esl.Link, coordinator *tele
 		select {
 		case <-ctx.Done():
 			return
+		case <-callcenterSync.lineDue:
+			coordinator.ReconcileWaiting(ctx)
 		case raw, open := <-link.Events():
 			if !open {
 				return

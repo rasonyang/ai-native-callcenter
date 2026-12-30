@@ -56,6 +56,8 @@ type callcenterModule struct {
 	refuse func(cmd string) string
 	// latency is how long a command takes.
 	latency time.Duration
+	// members are the rows of the callers in each queue.
+	members map[string]string
 	// after is run once a command has been answered.
 	after func(cmd string)
 }
@@ -79,6 +81,9 @@ func (m *callcenterModule) API(cmd string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	args, ok := strings.CutPrefix(cmd, "callcenter_config ")
+	if strings.HasPrefix(cmd, "uuid_getvar ") {
+		return "_undef_", nil
+	}
 	if !ok {
 		return "+OK\n", nil
 	}
@@ -153,7 +158,7 @@ func (m *callcenterModule) answer(args string) string {
 	case strings.HasPrefix(args, "tier del "):
 		delete(m.tiers, f[2]+" "+f[3])
 	case strings.HasPrefix(args, "queue list members "):
-		return "+OK\n"
+		return m.members[f[3]] + "+OK\n"
 	default:
 		return "-ERR Invalid!\n"
 	}
@@ -263,7 +268,7 @@ func (r *syncRoster) LoadPresence(_ context.Context, id uuid.UUID) (agents.Prese
 
 func (r *syncRoster) Roster(context.Context) (rows []agents.RosterEntry, _ error) {
 	for _, a := range r.order {
-		rows = append(rows, agents.RosterEntry{AgentID: a.profile.AgentID, CallcenterName: a.profile.CallcenterName})
+		rows = append(rows, agents.RosterEntry{AgentID: a.profile.AgentID, CallcenterName: a.profile.CallcenterName, State: a.presence.State})
 	}
 	return rows, nil
 }
@@ -427,6 +432,9 @@ func TestASwitchThatIsNotReadyIsSyncedOnceItIs(t *testing.T) {
 		}
 		if got := f.logs.lines("switch sync done after"); len(got) != 1 {
 			t.Errorf("%d log lines about the repair, want 1: %q", len(got), got)
+		}
+		if len(f.comp.SwitchSync.lineDue) != 1 {
+			t.Error("nobody is told to read the waiting line, which the connect left out")
 		}
 		n := len(f.sw.sent())
 		time.Sleep(time.Hour)
@@ -699,6 +707,66 @@ func TestAStaleAgentThatWasNotRemovedIsRemovedLater(t *testing.T) {
 	})
 }
 
+// The switch holds an agent Available who has signed out without it hearing so.
+func TestASignOutTheSwitchMissedReachesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		again    func(*syncFixture, context.Context)
+		failures int
+	}{
+		"a load of the module": {again: func(f *syncFixture, ctx context.Context) { f.comp.SwitchSync.onCallcenterLoaded(ctx) }},
+		"the next connect":     {again: func(f *syncFixture, ctx context.Context) { f.link.lost(); f.link.connected(ctx) }},
+		"refused once more":    {again: func(f *syncFixture, ctx context.Context) { f.comp.SwitchSync.onCallcenterLoaded(ctx) }, failures: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t)
+				f.sw.refuse = func(cmd string) string {
+					if tc.failures > 0 && cmd == "agent set status agent-05 'Logged Out'" {
+						tc.failures--
+						return "-ERR Unknown Error!\n"
+					}
+					return ""
+				}
+				f.link.connected(t.Context())
+				f.wantConverged(t)
+				f.roster.order[5].presence.State = agents.StateLoggedOut
+				tc.again(f, t.Context())
+				time.Sleep(time.Hour)
+				f.wantConverged(t)
+				if tc.failures != 0 {
+					t.Error("the switch was never told")
+				}
+			})
+		})
+	}
+}
+
+// The switch answers +OK to a tier command and does nothing for it.
+func TestATierCommandWithoutEffectIsMadeAgain(t *testing.T) {
+	for _, command := range []string{"tier add queue-8 agent-17", "tier del queue-9 agent-17"} {
+		t.Run(command, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSyncFixture(t)
+				f.sw.tiers["queue-9 agent-17"] = "1|1"
+				ignored := 1
+				f.sw.refuse = func(cmd string) string {
+					if ignored > 0 && strings.HasPrefix(cmd, command) {
+						ignored--
+						return "+OK\n"
+					}
+					return ""
+				}
+				f.link.connected(t.Context())
+				if got := f.logs.lines("not synced to the switch", "agent-17: "); len(got) != 1 {
+					t.Errorf("%d log lines name the agent, want 1: %q", len(got), got)
+				}
+				time.Sleep(time.Hour)
+				f.wantConverged(t)
+			})
+		})
+	}
+}
+
 // A reload with the link up: the module comes back without what it was told.
 func TestALoadOfTheModuleSyncsTheSwitch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -785,6 +853,44 @@ func TestEventsAreDeliveredWhileASyncWaits(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("no event was delivered while the sync waits")
 	}
+}
+
+// A caller joined while the link was down. The connect meets a switch that is not
+// ready, and the module loads a moment later.
+func TestTheWaitingLineIsReadOnceTheSyncGetsThrough(t *testing.T) {
+	f := newSyncFixture(t)
+	f.sw.notReadyFor = 1
+	f.sw.members = map[string]string{"queue-3": fmt.Sprintf(
+		"queue-3|single_box|member-uuid|caller-1|1001|1001|%d|%[1]d|0|0|0|0|0||single_box|Waiting|50\n", time.Now().Unix())}
+	registry := telephony.NewRegistry(nullPub{})
+	t.Cleanup(registry.Shutdown)
+	coordinator := telephony.NewCoordinator(registry, telephony.NewAdapter(f.sw, "aicc.test"), nil, nullPub{})
+	coordinator.AttachQueues(oneQueue{})
+
+	link, socket := f.dial(t)
+	go dispatchSwitchEvents(t.Context(), link, coordinator, nil, &outbound.Service{}, f.comp.SwitchSync)
+	if n := len(coordinator.AllWaitingCalls()); n != 0 {
+		t.Fatalf("%d callers wait before the switch is ready, want 0", n)
+	}
+	socket.event("Event-Name: MODULE_LOAD", "type: api", "name: callcenter_config")
+	for end := time.Now().Add(10 * time.Second); len(coordinator.AllWaitingCalls()) == 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := len(coordinator.AllWaitingCalls()); n != 1 {
+		t.Errorf("%d callers wait, want the one the switch holds", n)
+	}
+}
+
+type oneQueue struct{}
+
+var queue3 = telephony.QueueSummary{ID: uuid.New(), Name: "queue-3"}
+
+func (oneQueue) QueueByName(_ context.Context, name string) (telephony.QueueSummary, bool) {
+	return queue3, name == queue3.Name
+}
+
+func (oneQueue) Queues(context.Context) ([]telephony.QueueSummary, error) {
+	return []telephony.QueueSummary{queue3}, nil
 }
 
 // The events of one reload, as the switch sends them, are one sync.

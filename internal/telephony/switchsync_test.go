@@ -96,6 +96,17 @@ func TestOneLoadOfTheCallcenterModuleIsOneEvent(t *testing.T) {
 
 // What a pass over the tiers left undone is returned, and only what the switch
 // can be brought to: a tier that waits for its agent's sign-in is not.
+// acceptedOnly answers +OK to one kind of command and does nothing for it.
+func acceptedOnly(f *fakeCallcenter, command string) func(string) (string, error) {
+	answer := f.replyFor
+	return func(cmd string) (string, error) {
+		if strings.Contains(cmd, command) {
+			return "+OK\n", nil
+		}
+		return answer(cmd)
+	}
+}
+
 func TestATierPassReturnsTheAgentsItLeftOutOfStep(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -104,6 +115,14 @@ func TestATierPassReturnsTheAgentsItLeftOutOfStep(t *testing.T) {
 	}{
 		{"refused", func(f *fakeCallcenter) { f.setReply = "-ERR Unknown Error!\n" }, "Unknown Error!"},
 		{"accepted and not made", func(f *fakeCallcenter) { f.setReply = "+OK\n" }, "still differs"},
+		{"an add accepted and not made", func(f *fakeCallcenter) {
+			f.rows = nil
+			f.replyFor = acceptedOnly(f, "tier add")
+		}, "still missing"},
+		{"a removal accepted and not made", func(f *fakeCallcenter) {
+			f.rows = []Tier{benAt(3, 5), {Queue: "sales", Agent: "agent-ben", Level: 1, Position: 1}}
+			f.replyFor = acceptedOnly(f, "tier del")
+		}, "still there"},
 		{"not readable afterwards", func(f *fakeCallcenter) {
 			lists, answer := 0, f.replyFor
 			f.replyFor = func(cmd string) (string, error) {

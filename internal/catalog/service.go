@@ -451,6 +451,9 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 
 	var attemptedAdd, attemptedRemove, attemptedCorrect, failed, deferred int
 	var errs []error
+	// refused is the queues whose command the switch refused, deferred ones
+	// included: what is wrong there is known already.
+	refused := map[string]bool{}
 	for queue, tier := range desired {
 		want := TierNumbers{Level: tier.Level, Position: tier.Position}
 		if held, ok := actual[queue]; ok {
@@ -461,6 +464,7 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 				return reconcileResult{err: err}
 			} else if err != nil {
 				log.WarnContext(ctx, "tier not corrected", "queue", queue, "agent", name, "error", err)
+				refused[queue] = true
 				errs = append(errs, err)
 				failed++
 				continue
@@ -479,9 +483,11 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 			// state of anyone staffed while signed out. Their sign-in applies
 			// it; counting this as a failure would report drift on every
 			// reconnect that nothing could have fixed.
+			refused[queue] = true
 			deferred++
 		default:
 			log.WarnContext(ctx, "tier not added", "queue", queue, "agent", name, "error", err)
+			refused[queue] = true
 			errs = append(errs, err)
 			failed++
 		}
@@ -494,6 +500,7 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 			return reconcileResult{err: err}
 		} else if err != nil {
 			log.WarnContext(ctx, "stale tier not removed", "queue", queue, "agent", name, "error", err)
+			refused[queue] = true
 			errs = append(errs, err)
 			failed++
 			continue
@@ -516,7 +523,7 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 	result := reconcileResult{added: attemptedAdd, removed: attemptedRemove, corrected: attemptedCorrect,
 		failed: failed, deferred: deferred, isVerified: true}
 	if attemptedAdd+attemptedRemove+attemptedCorrect > 0 {
-		errs = append(errs, s.recount(ctx, log, name, desired, actual, &result))
+		errs = append(errs, s.recount(ctx, log, name, desired, actual, refused, &result))
 	}
 	result.err = errors.Join(errs...)
 	if endsPass(result.err) {
@@ -555,9 +562,10 @@ func (s *Service) converge(ctx context.Context, log *slog.Logger, name string,
 // they are, and labelled.
 //
 // Its error is what keeps the staffing from being known to match: the re-read
-// that failed, or the tiers that kept their numbers.
+// that failed, or the tiers that are missing, left over or kept their numbers
+// after a command the switch accepted.
 func (s *Service) recount(ctx context.Context, log *slog.Logger, name string, desired map[string]QueueAgent,
-	before map[string]TierNumbers, result *reconcileResult) error {
+	before map[string]TierNumbers, refused map[string]bool, result *reconcileResult) error {
 
 	onSwitch, err := s.switchCtl.CallcenterTierNumbers()
 	if err != nil {
@@ -576,17 +584,30 @@ func (s *Service) recount(ctx context.Context, log *slog.Logger, name string, de
 			result.added++
 		}
 	}
+	differs := func(queue, how string) {
+		if refused[queue] {
+			return
+		}
+		log.WarnContext(ctx, "tier "+how+" on the switch", "queue", queue, "agent", name)
+		errs = append(errs, fmt.Errorf("tier %s %s %s on the switch", queue, name, how))
+	}
 	for queue, tier := range desired {
 		want := TierNumbers{Level: tier.Level, Position: tier.Position}
-		if was, ok := before[queue]; !ok || was == want {
-			continue
-		}
-		if after[queue] == want {
+		was, isHeld := before[queue]
+		now, isThere := after[queue]
+		switch {
+		case !isThere:
+			differs(queue, "still missing")
+		case now != want:
+			differs(queue, "still differs")
+		case isHeld && was != want:
 			result.corrected++
-			continue
 		}
-		log.WarnContext(ctx, "tier still differs on the switch", "queue", queue, "agent", name)
-		errs = append(errs, fmt.Errorf("tier %s %s still differs on the switch", queue, name))
+	}
+	for queue := range after {
+		if _, ok := desired[queue]; !ok {
+			differs(queue, "still there")
+		}
 	}
 	for queue := range before {
 		if _, still := after[queue]; !still {
