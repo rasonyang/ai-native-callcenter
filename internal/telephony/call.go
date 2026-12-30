@@ -387,7 +387,9 @@ type QueueFacts struct {
 	// QueueID is the queue's identity, resolved from its name when the stay
 	// opens. It lives on the stay, not on the call, so a stay's facts travel
 	// with it through a merge and the current stay is its only source.
-	QueueID      *uuid.UUID `json:"-"`
+	QueueID *uuid.UUID `json:"-"`
+	// StayID is the switch's own id of this passage (SwitchEvent.QueueStayID).
+	StayID       string     `json:"-"`
 	JoinedAt     time.Time  `json:"joinedAt,omitzero"`
 	BridgedAt    time.Time  `json:"bridgedAt,omitzero"`
 	LeftAt       time.Time  `json:"leftAt,omitzero"`
@@ -405,8 +407,37 @@ func (c *Call) CurrentQueue() QueueFacts {
 	return c.QueueStays[len(c.QueueStays)-1]
 }
 
-// A stay is identified by its queue and the second the caller joined it, and
-// the switch only lets that be compared loosely (#283). mod_callcenter's
+// joinQueue records a member-queue-start. The switch gives each join an id of its
+// own, so a join is the stay that has its id and otherwise a new one (#1183).
+func (c *Call) joinQueue(ev SwitchEvent) {
+	if ev.QueueStayID == "" {
+		c.JoinQueue(ev.Queue, ev.JoinedAt, ev.OccurredAt)
+		return
+	}
+	if ev.JoinedAt.IsZero() {
+		ev.JoinedAt = ev.OccurredAt
+	}
+	c.queueStayOf(ev)
+}
+
+// queueStayOf is the stay a queue event belongs to: the one with the event's id,
+// as in the waiting line (WaitingLine.leave), opened from the event when its join
+// was missed. Only an event that names no stay, which is a bridge read off the
+// switch's channels (replayBridge), is placed by its joined time (QueueStay).
+func (c *Call) queueStayOf(ev SwitchEvent) *QueueFacts {
+	if ev.QueueStayID == "" {
+		return c.QueueStay(ev.Queue, ev.JoinedAt)
+	}
+	hasID := func(s QueueFacts) bool { return s.StayID == ev.QueueStayID }
+	if !slices.ContainsFunc(c.QueueStays, hasID) {
+		c.QueueStays = append(c.QueueStays, QueueFacts{Name: ev.Queue, StayID: ev.QueueStayID, JoinedAt: ev.JoinedAt})
+		sortQueueStays(c.QueueStays)
+	}
+	return &c.QueueStays[slices.IndexFunc(c.QueueStays, hasID)]
+}
+
+// Without the switch's id a stay is identified by its queue and the second the
+// caller joined it, which can only be compared loosely (#283). mod_callcenter's
 // member-queue-start carries no CC-Member-Joined-Time, so a stay opened from
 // it is stamped with the event's own microsecond clock. Every later event —
 // bridge-agent-start/-end/-fail, member-queue-end — carries the joined time in
@@ -416,8 +447,8 @@ func (c *Call) CurrentQueue() QueueFacts {
 // the members row's joined_epoch (written just after member-queue-start).
 // Those readings fall within a second either side of the event's own clock,
 // so two joins are the same join when their seconds differ by at most one
-// (sameJoin). Two stays in one queue are never that close: the caller has to
-// be bridged and transferred back in between.
+// (sameJoin). Two stays in one queue can be that close, when an agent transfers
+// the caller back at once, which is why the id comes first (#1183).
 const joinSlackSec = 1
 
 // sameJoin reports whether two joined times name the same join, at the
@@ -541,12 +572,15 @@ func (c *Call) latestStayIndex(name string) int {
 
 // MergeQueueStays folds another call's stays into this one's (#283): both
 // halves of a merged call keep their passages. A stay present on both is one
-// stay — the same identity the events use: same queue, joined within the
-// slack (sameJoin) — and what either half learnt about it is kept; its
-// joined stamp is the kept half's.
+// stay — the same identity the events use: the switch's id, or without one the
+// same queue, joined within the slack (sameJoin) — and what either half learnt
+// about it is kept; its joined stamp is the kept half's.
 func (c *Call) MergeQueueStays(stays []QueueFacts) {
 	for _, in := range stays {
 		i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
+			if s.StayID != "" && in.StayID != "" {
+				return s.StayID == in.StayID
+			}
 			return s.Name == in.Name && sameJoin(s.JoinedAt, in.JoinedAt)
 		})
 		if i < 0 {

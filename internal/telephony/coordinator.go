@@ -498,7 +498,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
 			if hasQueue {
 				_ = c.registry.Do(callID, func(call *Call) {
-					call.QueueStay(ev.Queue, ev.JoinedAt).QueueID = &queue.ID
+					call.queueStayOf(ev).QueueID = &queue.ID
 				})
 			}
 			c.AnnounceAudience(callID)
@@ -507,7 +507,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		if hasAgent {
 			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
 				_ = c.registry.Do(callID, func(call *Call) {
-					call.QueueStay(ev.Queue, ev.JoinedAt).AgentID = &agentID
+					call.queueStayOf(ev).AgentID = &agentID
 				})
 			}
 		}

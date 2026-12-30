@@ -18,6 +18,8 @@ type QueueMember struct {
 	// InstanceID is the cc-instance-id of the switch holding this member. A
 	// call-centre database shared by several switches lists all of them.
 	InstanceID string
+	// QueueStayID is the one the queue events carry (SwitchEvent.QueueStayID).
+	QueueStayID string
 	// ChannelID is the caller's own channel — the switch's session_uuid, which
 	// is what every leg raised on their behalf points back to and the only
 	// identifier that survives the delivery.
@@ -90,11 +92,12 @@ func (a *Adapter) QueueMembers(queue string) ([]QueueMember, error) {
 }
 
 // Column positions in mod_callcenter's member listing. Named rather than
-// inlined because seven of the seventeen are read and the header is the only
+// inlined because eight of the seventeen are read and the header is the only
 // thing that says which.
 const (
 	memberColQueue       = 0
 	memberColInstanceID  = 1
+	memberColUUID        = 2
 	memberColSessionUUID = 3
 	memberColCIDNumber   = 4
 	memberColSystemEpoch = 6
@@ -149,12 +152,13 @@ func readQueueMembers(out string) (members []QueueMember, unread int) {
 			continue
 		}
 		member := QueueMember{
-			Queue:      parts[memberColQueue],
-			InstanceID: strings.TrimSpace(parts[memberColInstanceID]),
-			ChannelID:  channelID,
-			Number:     strings.TrimSpace(parts[memberColCIDNumber]),
-			JoinedAt:   time.Unix(joined, 0).UTC(),
-			State:      state,
+			Queue:       parts[memberColQueue],
+			InstanceID:  strings.TrimSpace(parts[memberColInstanceID]),
+			QueueStayID: strings.TrimSpace(parts[memberColUUID]),
+			ChannelID:   channelID,
+			Number:      strings.TrimSpace(parts[memberColCIDNumber]),
+			JoinedAt:    time.Unix(joined, 0).UTC(),
+			State:       state,
 		}
 		// The call's own start, where the switch reports one. Unlike the join
 		// time this is not worth dropping a member over: a caller in a queue

@@ -53,6 +53,8 @@ type WaitingCall struct {
 	// channelID is the member's own channel, which is how the switch names
 	// this caller and the only identifier that survives a merge.
 	channelID string
+	// stayID is the passage this entry is about (SwitchEvent.QueueStayID).
+	stayID string
 }
 
 // WaitingLine is who is queued right now, per queue.
@@ -76,27 +78,31 @@ func NewWaitingLine() *WaitingLine {
 }
 
 // join records a caller entering a queue, reporting false when that channel
-// is already recorded as waiting there — a re-announced member is not a
-// second caller.
+// is already recorded as waiting there in the same stay — a re-announced member
+// is not a second caller. A new stay replaces an earlier one's entry, whose
+// bridge was missed.
 func (w *WaitingLine) join(call WaitingCall) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if existing, ok := w.waiting[call.channelID]; ok && existing.QueueID == call.QueueID {
+	if existing, ok := w.waiting[call.channelID]; ok && existing.QueueID == call.QueueID && existing.stayID == call.stayID {
 		return false
 	}
 	w.waiting[call.channelID] = call
 	return true
 }
 
-// leave removes a caller from whichever queue they were waiting in.
-func (w *WaitingLine) leave(channelID string) (WaitingCall, bool) {
+// leave removes a caller at the end of the stay stayID. An end that names
+// another stay is an earlier one's and the caller is still waiting (#1183); one
+// that names none, a hangup or the reconcile, ends whichever they are in.
+func (w *WaitingLine) leave(channelID, stayID string) (WaitingCall, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	call, ok := w.waiting[channelID]
-	if ok {
-		delete(w.waiting, channelID)
+	if !ok || (stayID != "" && stayID != call.stayID) {
+		return WaitingCall{}, false
 	}
-	return call, ok
+	delete(w.waiting, channelID)
+	return call, true
 }
 
 // InQueues lists the callers waiting in any of the given queues, longest wait
@@ -259,6 +265,7 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 		SLAThresholdSec:  queue.SLAThresholdSec,
 		JoinedAt:         ev.JoinedAt,
 		channelID:        ev.MemberChannelID,
+		stayID:           ev.QueueStayID,
 	}
 	if call.JoinedAt.IsZero() {
 		call.JoinedAt = ev.OccurredAt
@@ -317,7 +324,7 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 // Restored entries go through queueJoined, so they publish and de-duplicate
 // exactly as a live join does. That is what makes this safe on an ordinary
 // reconnect, where the process never died and every entry is already held:
-// the line's own key is the member's channel, so each restore is a no-op.
+// the line knows the member's channel and stay, so each restore is a no-op.
 func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 	if c.queues == nil || c.adapter == nil {
 		return
@@ -360,6 +367,7 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 				Kind:            KindQueueMemberJoined,
 				Queue:           member.Queue,
 				MemberChannelID: member.ChannelID,
+				QueueStayID:     member.QueueStayID,
 				ANI:             member.Number,
 				JoinedAt:        member.JoinedAt,
 				OccurredAt:      time.Now().UTC(),
@@ -489,7 +497,7 @@ func (c *Coordinator) queueLeft(ctx context.Context, channelID string, ev Switch
 	if channelID == "" {
 		return
 	}
-	call, ok := c.waiting.leave(channelID)
+	call, ok := c.waiting.leave(channelID, ev.QueueStayID)
 	if !ok {
 		return
 	}
