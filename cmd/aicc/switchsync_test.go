@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -53,6 +54,8 @@ type callcenterModule struct {
 	downAfter int
 	// refuse answers a command with a failure, when it returns one.
 	refuse func(cmd string) string
+	// latency is how long a command takes.
+	latency time.Duration
 	// after is run once a command has been answered.
 	after func(cmd string)
 }
@@ -72,6 +75,7 @@ func (m *callcenterModule) IsUp() bool                   { return true }
 func (m *callcenterModule) BgAPI(string) (string, error) { return "job", nil }
 
 func (m *callcenterModule) API(cmd string) (string, error) {
+	time.Sleep(m.latency)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	args, ok := strings.CutPrefix(cmd, "callcenter_config ")
@@ -187,6 +191,8 @@ type syncRoster struct {
 	agentRows
 	catalogRows
 	byID   map[uuid.UUID]*rosterAgent
+	// profileErr is returned once for each agent in it.
+	profileErr map[uuid.UUID]error
 	order  []*rosterAgent
 	queues []catalog.Queue
 }
@@ -244,6 +250,10 @@ func (r *syncRoster) SignedInAgents(context.Context) (ids []uuid.UUID, _ error) 
 }
 
 func (r *syncRoster) AgentProfile(_ context.Context, id uuid.UUID) (agents.Profile, error) {
+	if err := r.profileErr[id]; err != nil {
+		delete(r.profileErr, id)
+		return agents.Profile{}, err
+	}
 	return r.byID[id].profile, nil
 }
 
@@ -536,6 +546,88 @@ func TestAStepThatKeepsFailingIsNamedOnceAndHoldsBackNobody(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Both halves of an agent can fail, and the one line gives both reasons.
+func TestTheLogLineHoldsEveryReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.sw.refuse = func(cmd string) string {
+			switch {
+			case strings.HasPrefix(cmd, "agent set status agent-17"):
+				return "-ERR Unknown Error!\n"
+			case strings.HasPrefix(cmd, "tier add queue-8 agent-17"):
+				return "-ERR DB Error!\n"
+			}
+			return ""
+		}
+		f.link.connected(t.Context())
+		if got := f.logs.lines("not synced to the switch", "agent-17: ", "Unknown Error!", "DB Error!"); len(got) != 1 {
+			t.Errorf("%d log lines with both reasons, want 1: %q", len(got), f.logs.lines("agent-17"))
+		}
+	})
+}
+
+// An agent whose profile could not be read has no name yet: the line has the id.
+func TestAnAgentThatCouldNotBeReadIsNamedByID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		id := f.roster.order[17].profile.AgentID
+		f.roster.profileErr = map[uuid.UUID]error{id: errors.New("connection refused")}
+		f.link.connected(t.Context())
+		if got := f.logs.lines("not synced to the switch", id.String(), "connection refused"); len(got) != 1 {
+			t.Errorf("%d log lines name the agent, want 1: %q", len(got), got)
+		}
+		time.Sleep(time.Hour)
+		f.wantConverged(t)
+	})
+}
+
+// The module is loaded twice while a pass runs. The pass ends first, the load
+// that was overtaken makes none, and nobody hears of a failure the last pass
+// has already repaired. On the real clock: a bubble's does not move while one
+// goroutine waits for another's lock.
+func TestSyncsNeverOverlap(t *testing.T) {
+	f := newSyncFixture(t)
+	f.sw.latency = 100 * time.Microsecond
+	failures := 1
+	f.sw.refuse = func(cmd string) string {
+		if failures > 0 && strings.HasPrefix(cmd, "agent set status agent-05") {
+			failures--
+			return "-ERR Unknown Error!\n"
+		}
+		return ""
+	}
+	f.sw.after = func(cmd string) {
+		if cmd == "agent add agent-10 callback" {
+			f.sw.after = nil
+			f.comp.SwitchSync.onCallcenterLoaded(t.Context())
+			f.comp.SwitchSync.onCallcenterLoaded(t.Context())
+		}
+	}
+	f.link.connected(t.Context())
+	added := func() (names []string) {
+		for _, cmd := range f.sw.sent() {
+			if name, ok := strings.CutPrefix(cmd, "agent add "); ok {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	for end := time.Now().Add(10 * time.Second); (len(added()) < 2*firstSignedOut || len(f.differences()) > 0) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The pass lock is free once the last pass has ended.
+	f.comp.SwitchSync.pass.Lock()
+	defer f.comp.SwitchSync.pass.Unlock()
+	f.wantConverged(t)
+	got := added()
+	if len(got) != 2*firstSignedOut || !slices.IsSorted(got[:firstSignedOut]) || !slices.IsSorted(got[firstSignedOut:]) {
+		t.Errorf("the agents were sent in the order %q, want two passes, one after the other", got)
+	}
+	if got := f.logs.lines("agent-05"); len(got) != 0 {
+		t.Errorf("a pass that was overtaken logged %q", got)
 	}
 }
 

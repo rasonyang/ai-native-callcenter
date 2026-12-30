@@ -351,7 +351,7 @@ type unsynced struct {
 	// for each, by the name to log.
 	agents []uuid.UUID
 	tiers  []string
-	why    map[string]string
+	why    map[string]error
 }
 
 func (u unsynced) isNone() bool { return u.err == nil && len(u.why) == 0 }
@@ -435,7 +435,7 @@ func (s *switchSync) try(ctx context.Context, last unsynced, isFirst bool) unsyn
 	for _, name := range slices.Sorted(maps.Keys(left.why)) {
 		_, isKnown := last.why[name]
 		isNew = isNew || !isKnown
-		reasons = append(reasons, name+": "+left.why[name])
+		reasons = append(reasons, fmt.Sprintf("%s: %v", name, left.why[name]))
 	}
 	for _, name := range slices.Sorted(maps.Keys(last.why)) {
 		if _, isLeft := left.why[name]; !isLeft {
@@ -466,15 +466,7 @@ func (s *switchSync) sync(ctx context.Context, last unsynced, isFull bool) unsyn
 	if err != nil {
 		return unsynced{err: err}
 	}
-	left := unsynced{why: map[string]string{}}
-	note := func(name string, err error) {
-		// One line for the log, whatever errors.Join made of it.
-		reason := strings.ReplaceAll(err.Error(), "\n", "; ")
-		if before := left.why[name]; before != "" {
-			reason = before + "; " + reason
-		}
-		left.why[name] = reason
-	}
+	left := unsynced{why: map[string]error{}}
 	for _, agent := range synced {
 		if !isFull {
 			names = append(names, agent.Name)
@@ -487,7 +479,7 @@ func (s *switchSync) sync(ctx context.Context, last unsynced, isFull bool) unsyn
 		if name == "" {
 			name = agent.AgentID.String()
 		}
-		note(name, agent.Err)
+		left.why[name] = agent.Err
 	}
 	failed, err := s.catalog.SyncTiers(ctx, names)
 	if err != nil {
@@ -495,7 +487,7 @@ func (s *switchSync) sync(ctx context.Context, last unsynced, isFull bool) unsyn
 	}
 	for name, err := range failed {
 		left.tiers = append(left.tiers, name)
-		note(name, err)
+		left.why[name] = errors.Join(left.why[name], err)
 	}
 	return left
 }
