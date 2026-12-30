@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
+	"github.com/rasonyang/ai-native-callcenter/internal/esl"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 )
 
@@ -77,7 +78,7 @@ type SwitchControl interface {
 	SetCallcenterAgentContact(name, extensionNumber string, autoAnswer bool) error
 	SetCallcenterAgentStatus(name, status string) error
 	SetCallcenterAgentWrapUp(name string, sec int) error
-	// The routing guards; see mirrorRouting for what each is for.
+	// The routing guards; see maxNoAnswerBeforeBenched for what each is for.
 	SetCallcenterAgentMaxNoAnswer(name string, count int) error
 	SetCallcenterAgentNoAnswerDelay(name string, sec int) error
 	SetCallcenterAgentRejectDelay(name string, sec int) error
@@ -202,7 +203,15 @@ type Service struct {
 	// agent's switch identity is addressed by callcenterName, so a name freed
 	// by one write must not be mirrored by another before its old entry is
 	// removed from the switch.
+	//
+	// SyncSwitch takes it for one agent at a time. Taken before statusWrites.
 	configMu sync.Mutex
+
+	// statusWrites is held for a status write to the switch, and by SyncSwitch
+	// from its read of the presence on. A change is stored before it waits for
+	// this, so a sync that read the older state has written it by the time the
+	// newer one is written (#483).
+	statusWrites sync.Mutex
 
 	mu sync.Mutex
 	// onCall holds the agents whose legs this instance carries, oldest first,
@@ -1193,6 +1202,9 @@ func (s *Service) removeAgentFromSwitch(ctx context.Context, name string) {
 func (s *Service) removeAgentOnSwitch(name string) error {
 	var errs []error
 	tiers, err := s.switchCtl.CallcenterTiers()
+	if endsPass(err) {
+		return err
+	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("read switch tiers: %w", err))
 	} else {
@@ -1315,75 +1327,162 @@ func (s *Service) Restore(ctx context.Context) error {
 	return nil
 }
 
-// SyncSwitch rebuilds the switch's view of every signed-in agent. It runs on
-// each reconnect, because the switch forgets agents when it restarts and we
-// are the source of truth.
+// AgentSync is how one agent came out of a pass of SyncSwitch. Err is what the
+// switch refused, or what could not be read, and nil when it holds the agent as
+// the database does.
+type AgentSync struct {
+	// AgentID is uuid.Nil for what the switch holds and the database does not.
+	AgentID uuid.UUID
+	// Name is the switch's name for the agent, empty when it could not be read.
+	Name string
+	Err  error
+}
+
+// SyncSwitch rebuilds the switch's view of every signed-in agent, their tiers
+// excepted, and removes the agents it alone holds. It runs on each reconnect,
+// because the switch forgets agents when it restarts and we are the source of
+// truth.
 //
-// Each agent's presence is read right before it is mirrored: another instance
-// may change one while this works through the list, and the call-centre
-// database the mirror reaches is shared.
-func (s *Service) SyncSwitch(ctx context.Context) {
-	ids, err := s.store.SignedInAgents(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "agent presence not mirrored to the switch", "error", err)
+// With only, it runs again for those agents of an earlier pass and no others:
+// for one who has signed out since as well, since the switch may hold them
+// Available, and for uuid.Nil the removal.
+//
+// An error means the pass was given up, because the switch is not ready, the
+// link is down or the agents cannot be read: nothing is known of any agent then.
+//
+// Each agent's configuration and presence are read right before they are
+// mirrored, and a change made in this process meanwhile is mirrored after them.
+// Another instance on the same switch can still write in between.
+func (s *Service) SyncSwitch(ctx context.Context, only []uuid.UUID) ([]AgentSync, error) {
+	if s.switchCtl == nil || !s.switchCtl.IsUp() {
+		return nil, esl.ErrDown
 	}
-	mirrored := 0
+	isFull := only == nil
+	ids := only
+	if isFull {
+		var err error
+		if ids, err = s.store.SignedInAgents(ctx); err != nil {
+			return nil, fmt.Errorf("read the signed-in agents: %w", err)
+		}
+	}
+	var out []AgentSync
 	for _, id := range ids {
-		profile, err := s.store.AgentProfile(ctx, id)
-		if err != nil {
+		if id == uuid.Nil {
 			continue
 		}
-		p, err := s.store.LoadPresence(ctx, id)
-		if err != nil || p.IsLoggedOut() {
-			continue
+		agent, ok := s.syncAgent(ctx, id, isFull)
+		if endsPass(agent.Err) {
+			return nil, agent.Err
 		}
-		s.mirrorRegistration(profile, p)
-		mirrored++
+		if ok {
+			out = append(out, agent)
+		}
 	}
-	s.removeAgentsOnlyOnSwitch(ctx)
-	slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", mirrored)
+	if isFull {
+		slog.InfoContext(ctx, "agent presence mirrored to the switch", "agents", len(out))
+	}
+	if isFull || slices.Contains(only, uuid.Nil) {
+		stale := s.removeAgentsOnlyOnSwitch(ctx)
+		for _, agent := range stale {
+			if endsPass(agent.Err) {
+				return nil, agent.Err
+			}
+		}
+		out = append(out, stale...)
+	}
+	return out, nil
+}
+
+// syncAgent mirrors one agent for SyncSwitch. It reports false for one with
+// nothing to mirror: deleted, or signed out when only the signed-in are asked
+// for.
+func (s *Service) syncAgent(ctx context.Context, agentID uuid.UUID, isSignedInOnly bool) (AgentSync, bool) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	out := AgentSync{AgentID: agentID}
+	profile, err := s.store.AgentProfile(ctx, agentID)
+	if errors.Is(err, ErrUnknownAgent) {
+		return out, false
+	}
+	if err != nil {
+		out.Err = fmt.Errorf("read the agent: %w", err)
+		return out, true
+	}
+	out.Name = profile.CallcenterName
+	if isSignedInOnly {
+		p, err := s.store.LoadPresence(ctx, agentID)
+		if err != nil {
+			out.Err = fmt.Errorf("read the presence: %w", err)
+			return out, true
+		}
+		if p.IsLoggedOut() {
+			return out, false
+		}
+	}
+	// Whoever is signed in is so at the extension bound to them.
+	out.Err = s.mirrorAgent(profile, profile.ExtensionNumber, func() error {
+		s.statusWrites.Lock()
+		defer s.statusWrites.Unlock()
+		// The switch events wait for this lock, so the database gets no more
+		// time than they have themselves.
+		ctx, cancel := context.WithTimeout(ctx, switchPathTimeout)
+		defer cancel()
+		p, err := s.store.LoadPresence(ctx, agentID)
+		if err != nil {
+			return fmt.Errorf("read the presence: %w", err)
+		}
+		return s.switchCtl.SetCallcenterAgentStatus(profile.CallcenterName, p.CallcenterStatus())
+	})
+	return out, true
+}
+
+// endsPass reports an error that every further command would get too: the
+// switch is not ready, or the link is down. Not ready is recognised by
+// behaviour, as this package does not import the one that speaks to the switch.
+func endsPass(err error) bool {
+	var e interface{ SwitchNotReady() bool }
+	return errors.Is(err, esl.ErrDown) || errors.As(err, &e) && e.SwitchNotReady()
 }
 
 // removeAgentsOnlyOnSwitch deletes agents the switch holds and the database
 // does not. It clears deletions made while the switch was down or whose
 // command failed, and leftovers from before deletes reached the switch. A read
 // that fails removes nothing, and names are compared exactly because the
-// switch itself keeps names case-sensitively (probed on 2026-12-15).
+// switch itself keeps names case-sensitively (probed on 2026-12-15). It returns
+// what is left to remove, or the one read that failed.
 //
 // The switch is assumed to serve one database: every name it holds that this
 // database does not is treated as stale.
-func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
+func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) []AgentSync {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	if s.switchCtl == nil || !s.switchCtl.IsUp() {
-		return
-	}
 	// Read the switch first and the database second. A name created or
 	// renamed after the switch list was read is therefore not in that list
 	// and stays, while a name deleted after the list was read is still in it
 	// and is missing from the roster, so it is removed.
 	onSwitch, err := s.switchCtl.CallcenterAgents()
 	if err != nil {
-		slog.WarnContext(ctx, "could not read the switch's agents; stale entries left alone", "error", err)
-		return
+		return []AgentSync{{Err: fmt.Errorf("read the switch's agents: %w", err)}}
 	}
 	rows, err := s.store.Roster(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "could not read agents to remove stale switch entries", "error", err)
-		return
+		return []AgentSync{{Err: fmt.Errorf("read the agents to remove stale switch entries: %w", err)}}
 	}
 	known := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
 		known[row.CallcenterName] = struct{}{}
 	}
 	removed := 0
+	var left []AgentSync
 	for _, name := range onSwitch {
 		if _, ok := known[name]; ok {
 			continue
 		}
 		if err := s.removeAgentOnSwitch(name); err != nil {
-			slog.WarnContext(ctx, "stale callcenter agent not removed from the switch",
-				"agent", name, "error", err)
+			left = append(left, AgentSync{Name: name, Err: err})
+			if endsPass(err) {
+				break
+			}
 			continue
 		}
 		removed++
@@ -1391,6 +1490,7 @@ func (s *Service) removeAgentsOnlyOnSwitch(ctx context.Context) {
 	if removed > 0 {
 		slog.InfoContext(ctx, "stale callcenter agents removed from the switch", "agents", removed)
 	}
+	return left
 }
 
 // ReleaseAgentsWithoutPhones reconciles READY against registration.
@@ -1495,57 +1595,54 @@ const (
 	busyDelaySec             = 60
 )
 
-// mirrorRouting hands the switch the guards it will not set for itself.
-//
-// One agent may staff several queues, so these are the agent's own settings
-// rather than any queue's — which is also mod_callcenter's own shape. A
-// per-queue RONA delay has no answer when an agent's two queues disagree.
-func (s *Service) mirrorRouting(name string) {
-	guards := []struct {
-		what string
-		set  func() error
-	}{
-		{"max_no_answer", func() error {
-			return s.switchCtl.SetCallcenterAgentMaxNoAnswer(name, maxNoAnswerBeforeBenched)
-		}},
-		{"no_answer_delay_time", func() error {
-			return s.switchCtl.SetCallcenterAgentNoAnswerDelay(name, noAnswerDelaySec)
-		}},
-		{"reject_delay_time", func() error {
-			return s.switchCtl.SetCallcenterAgentRejectDelay(name, rejectDelaySec)
-		}},
-		{"busy_delay_time", func() error {
-			return s.switchCtl.SetCallcenterAgentBusyDelay(name, busyDelaySec)
-		}},
+// mirrorAgent tells the switch about an agent: their entry, their settings,
+// their phone and, through setStatus, their status. A step that fails does not
+// keep the rest from being tried, unless none of them can work; the error is
+// every step that failed.
+func (s *Service) mirrorAgent(profile Profile, extensionNumber string, setStatus func() error) error {
+	name := profile.CallcenterName
+	steps := []func() error{
+		func() error { return s.switchCtl.AddCallcenterAgent(name) },
+		// After-call work is ours, so the switch's own timer stays off.
+		func() error { return s.switchCtl.SetCallcenterAgentWrapUp(name, 0) },
+		// The guards the switch will not set for itself. One agent may staff
+		// several queues, so these are the agent's own settings rather than any
+		// queue's, which is also mod_callcenter's own shape. A per-queue RONA
+		// delay has no answer when an agent's two queues disagree.
+		func() error { return s.switchCtl.SetCallcenterAgentMaxNoAnswer(name, maxNoAnswerBeforeBenched) },
+		func() error { return s.switchCtl.SetCallcenterAgentNoAnswerDelay(name, noAnswerDelaySec) },
+		func() error { return s.switchCtl.SetCallcenterAgentRejectDelay(name, rejectDelaySec) },
+		func() error { return s.switchCtl.SetCallcenterAgentBusyDelay(name, busyDelaySec) },
 	}
-	for _, guard := range guards {
-		if err := guard.set(); err != nil {
-			slog.Warn("callcenter routing guard not applied",
-				"agent", name, "guard", guard.what, "error", err)
+	if extensionNumber != "" {
+		steps = append(steps, func() error {
+			return s.switchCtl.SetCallcenterAgentContact(name, extensionNumber, profile.IsAutoAnswer)
+		})
+	}
+	var errs []error
+	for _, step := range append(steps, setStatus) {
+		err := step()
+		if endsPass(err) {
+			return err
 		}
+		errs = append(errs, err)
 	}
+	return errors.Join(errs...)
 }
 
-// mirrorRegistration makes the switch aware of an agent and their phone.
+// mirrorRegistration makes the switch aware of an agent and their phone, and of
+// their tiers.
 func (s *Service) mirrorRegistration(profile Profile, p Presence) {
 	if s.switchCtl == nil || !s.switchCtl.IsUp() {
 		return
 	}
-	name := profile.CallcenterName
-	if err := s.switchCtl.AddCallcenterAgent(name); err != nil {
-		slog.Warn("callcenter agent add failed", "agent", name, "error", err)
+	err := s.mirrorAgent(profile, p.ExtensionNumber, func() error { return s.setStatus(profile, p) })
+	if err != nil {
+		slog.Warn("agent not fully mirrored to the switch", "agent", profile.CallcenterName, "error", err)
 	}
-	// After-call work is ours, so the switch's own timer stays off.
-	if err := s.switchCtl.SetCallcenterAgentWrapUp(name, 0); err != nil {
-		slog.Warn("callcenter wrap-up reset failed", "agent", name, "error", err)
+	if endsPass(err) {
+		return
 	}
-	s.mirrorRouting(name)
-	if p.ExtensionNumber != "" {
-		if err := s.switchCtl.SetCallcenterAgentContact(name, p.ExtensionNumber, profile.IsAutoAnswer); err != nil {
-			slog.Warn("callcenter contact update failed", "agent", name, "error", err)
-		}
-	}
-	s.mirrorStatus(profile, p)
 
 	// Now, and not before: mod_callcenter refuses a tier for an agent it does
 	// not know, so this is the first moment one can succeed. An agent staffed
@@ -1564,9 +1661,20 @@ func (s *Service) mirrorStatus(profile Profile, p Presence) {
 		"agent", profile.CallcenterName, "status", p.CallcenterStatus(),
 		"state", p.CurrentState(), "isRegistered", p.IsRegistered,
 		"isDeviceInService", p.IsDeviceInService)
-	if err := s.switchCtl.SetCallcenterAgentStatus(profile.CallcenterName, p.CallcenterStatus()); err != nil {
+	err := s.setStatus(profile, p)
+	switch {
+	case endsPass(err):
+		// The sync that runs once the switch can be told reads this presence.
+		slog.Debug("status left to the next switch sync", "agent", profile.CallcenterName, "error", err)
+	case err != nil:
 		slog.Warn("callcenter status update failed", "agent", profile.CallcenterName, "error", err)
 	}
+}
+
+func (s *Service) setStatus(profile Profile, p Presence) error {
+	s.statusWrites.Lock()
+	defer s.statusWrites.Unlock()
+	return s.switchCtl.SetCallcenterAgentStatus(profile.CallcenterName, p.CallcenterStatus())
 }
 
 // publish tells the agent's stream where they stand.

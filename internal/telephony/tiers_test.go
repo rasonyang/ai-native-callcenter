@@ -125,7 +125,7 @@ func TestQueueStaffingRepairsDomainQualifiedTiers(t *testing.T) {
 				logs := captureLogs(t)
 				svc := catalog.NewService(store, NewAdapter(commander, "aicc.demo"), tierStaffingNames{})
 				if reconnect {
-					svc.SyncTiers(context.Background())
+					svc.SyncTiers(context.Background(), nil)
 				} else {
 					svc.ReconcileAgentTiers(context.Background(), agentID)
 				}
@@ -321,7 +321,7 @@ func TestChangedTierNumbersReachTheSwitch(t *testing.T) {
 				case "sign-in":
 					svc.ReconcileAgentTiers(ctx, agentID)
 				case "reconnect":
-					svc.SyncTiers(ctx)
+					svc.SyncTiers(ctx, nil)
 				}
 
 				add := fmt.Sprintf("%s%d %d", benAdd, tc.level, tc.position)
@@ -397,7 +397,7 @@ func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 
 			sw.rows = []Tier{benAt(1, 1)}
 			logs = captureLogs(t)
-			svc.SyncTiers(ctx)
+			svc.SyncTiers(ctx, nil)
 			if !strings.Contains(logs.String(), tc.counts) {
 				t.Errorf("want %q in the log: %s", tc.counts, logs)
 			}
@@ -410,7 +410,7 @@ func TestATierCorrectionThatDidNotHappenIsReported(t *testing.T) {
 			}
 
 			sw.setReply = ""
-			svc.SyncTiers(ctx)
+			svc.SyncTiers(ctx, nil)
 			if want := []Tier{benAt(3, 5)}; !slices.Equal(sw.rows, want) {
 				t.Errorf("after the next pass the switch holds %+v, want %+v", sw.rows, want)
 			}
@@ -441,7 +441,7 @@ func TestOverlappingStaffingWritesLeaveTheSwitchAsTheDatabase(t *testing.T) {
 		return nil
 	}
 	reconnect := func(f *fixture) error {
-		f.svc.SyncTiers(context.Background())
+		f.svc.SyncTiers(context.Background(), nil)
 		return nil
 	}
 	for _, tc := range []struct {

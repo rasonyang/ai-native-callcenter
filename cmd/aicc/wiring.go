@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,7 +59,7 @@ type presenceWiring interface {
 	AttachStaffing(agents.Staffing)
 	AttachWrapUps(agents.WrapUpLedger)
 	AttachDrafter(agents.WrapUpDrafter)
-	SyncSwitch(ctx context.Context)
+	SyncSwitch(ctx context.Context, only []uuid.UUID) ([]agents.AgentSync, error)
 	ReleaseAgentsWithoutPhones(ctx context.Context)
 	ObserveDevice(ctx context.Context, extensionNumber string, signal agents.DeviceSignal)
 	// NoteDevice records a phone without mirroring it, for the pass that has
@@ -75,7 +77,7 @@ type presenceWiring interface {
 // reconciles staffing through, and the thing a reconnect rebuilds tiers with.
 type staffingWiring interface {
 	agents.Staffing
-	SyncTiers(ctx context.Context)
+	SyncTiers(ctx context.Context, only []string) (map[string]error, error)
 }
 
 type connectHook interface {
@@ -97,9 +99,12 @@ type composition struct {
 	Agents      presenceWiring
 	Catalog     staffingWiring
 	Link        connectHook
-	CDR         *telephony.CDRAssembler
-	Queues      telephony.QueueCatalog
-	WrapUps     agents.WrapUpLedger
+	// SwitchSync mirrors the agents and tiers on every connect, and goes on
+	// until the switch holds them all.
+	SwitchSync *switchSync
+	CDR        *telephony.CDRAssembler
+	Queues     telephony.QueueCatalog
+	WrapUps    agents.WrapUpLedger
 	// Drafter writes the AI draft of a wrap-up. Nil when the text model is not
 	// configured or live transcription is off.
 	Drafter     agents.WrapUpDrafter
@@ -178,6 +183,7 @@ func (c composition) connect() {
 	}
 
 	c.Link.OnConnect(c.onSwitchConnected)
+	c.Link.OnLost(c.SwitchSync.onLost)
 
 	c.Link.OnConnect(func(ctx context.Context) { c.announceLink(ctx, true) })
 	c.Link.OnLost(func() { c.announceLink(context.Background(), false) })
@@ -281,9 +287,11 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 		c.Agents.ReleaseAgentsWithoutPhones(ctx)
 	}
 
-	c.Agents.SyncSwitch(ctx)
-	c.Catalog.SyncTiers(ctx)
-	c.Coordinator.ReconcileWaiting(ctx)
+	var notReady *telephony.NotReadyError
+	if err := c.SwitchSync.onConnect(ctx); !errors.As(err, &notReady) {
+		// A switch that is not ready would refuse this for every queue.
+		c.Coordinator.ReconcileWaiting(ctx)
+	}
 
 	// Again, now out loud: the same observations, published this time, so a
 	// phone that changed while we were away reaches the screens watching it.
@@ -302,6 +310,194 @@ func (c composition) onSwitchConnected(ctx context.Context) {
 		c.Agents.AnnounceMissingPhone(ctx, extension)
 	}
 	c.Log.InfoContext(ctx, "registrations reconciled", "endpoints", len(regs), "missing", len(missing))
+}
+
+// The delay before a switch sync that left something undone runs again, doubling
+// from the first to the second for as long as the link is up.
+const (
+	switchSyncBackoffMin = time.Second
+	switchSyncBackoffMax = 30 * time.Second
+)
+
+// switchSync makes mod_callcenter hold the agents and tiers as the database has
+// them, after every connect and every load of the module.
+//
+// The first pass covers everyone. What it leaves undone runs again, and nothing
+// else: the agents and tiers that failed, or all of them when the switch was not
+// ready and the pass was given up. There is no last try while the link is up. A
+// lost link ends it, and so does the next connect or load, which begins anew.
+type switchSync struct {
+	agents  presenceWiring
+	catalog staffingWiring
+	log     *slog.Logger
+
+	// pass is held by the one pass that runs, and never between two tries.
+	pass sync.Mutex
+
+	mu sync.Mutex
+	// stop ends the latest run, nil before the first.
+	stop context.CancelFunc
+}
+
+func newSwitchSync(agents presenceWiring, catalog staffingWiring, log *slog.Logger) *switchSync {
+	return &switchSync{agents: agents, catalog: catalog, log: log}
+}
+
+// unsynced is what a pass left undone.
+type unsynced struct {
+	// err is why the pass was given up; everything is still to do then.
+	err error
+	// agents and tiers are what to run again otherwise, and why is the reason
+	// for each, by the name to log.
+	agents []uuid.UUID
+	tiers  []string
+	why    map[string]string
+}
+
+func (u unsynced) isNone() bool { return u.err == nil && len(u.why) == 0 }
+
+// onConnect makes the first pass before it returns, and leaves what follows to a
+// goroutine: the link delivers no event before its connect hooks return. The
+// error is why the first pass was given up.
+func (s *switchSync) onConnect(ctx context.Context) error {
+	return s.run(s.supersede(ctx))
+}
+
+// onCallcenterLoaded returns at once: the goroutine that consumes the switch
+// events cannot wait for a pass.
+func (s *switchSync) onCallcenterLoaded(ctx context.Context) {
+	ctx = s.supersede(ctx)
+	go s.run(ctx)
+}
+
+func (s *switchSync) run(ctx context.Context) error {
+	left := s.try(ctx, unsynced{}, true)
+	if !left.isNone() {
+		go s.retry(ctx, left)
+	}
+	return left.err
+}
+
+func (s *switchSync) onLost() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop != nil {
+		s.stop()
+	}
+}
+
+// supersede ends the run before this one and returns the context of this one.
+func (s *switchSync) supersede(ctx context.Context) context.Context {
+	ctx, stop := context.WithCancel(ctx)
+	s.onLost()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stop = stop
+	return ctx
+}
+
+func (s *switchSync) retry(ctx context.Context, left unsynced) {
+	for wait := switchSyncBackoffMin; !left.isNone(); wait = min(wait*2, switchSyncBackoffMax) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		left = s.try(ctx, left, false)
+	}
+}
+
+// try makes one pass over what the last one left, and logs what changed: the
+// agents that are newly out of step, and the ones that no longer are. A pass
+// that was superseded says nothing and changes nothing.
+func (s *switchSync) try(ctx context.Context, last unsynced, isFirst bool) unsynced {
+	s.pass.Lock()
+	defer s.pass.Unlock()
+	if ctx.Err() != nil {
+		return last
+	}
+	left := s.sync(ctx, last, isFirst || last.err != nil)
+	if ctx.Err() != nil {
+		return last
+	}
+
+	switch {
+	case left.err != nil && last.err == nil:
+		s.log.WarnContext(ctx, "switch sync given up; it runs again while the link is up", "error", left.err)
+	case left.err == nil && last.err != nil:
+		s.log.InfoContext(ctx, "switch sync done after an earlier one was given up")
+	}
+	if left.err != nil {
+		return left
+	}
+	var isNew bool
+	var reasons, repaired []string
+	for _, name := range slices.Sorted(maps.Keys(left.why)) {
+		_, isKnown := last.why[name]
+		isNew = isNew || !isKnown
+		reasons = append(reasons, name+": "+left.why[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(last.why)) {
+		if _, isLeft := left.why[name]; !isLeft {
+			repaired = append(repaired, name)
+		}
+	}
+	if isNew {
+		s.log.WarnContext(ctx, "agents not synced to the switch; tried again while the link is up",
+			"agents", len(reasons), "unsynced", reasons)
+	}
+	if len(repaired) > 0 {
+		s.log.InfoContext(ctx, "agents synced to the switch after a retry", "agents", repaired)
+	}
+	return left
+}
+
+// sync is the pass itself: the agents, then the tiers, which the switch refuses
+// for an agent it does not know.
+func (s *switchSync) sync(ctx context.Context, last unsynced, isFull bool) unsynced {
+	var ids []uuid.UUID
+	var names []string
+	if !isFull {
+		// Never nil, which would be everyone.
+		ids = append([]uuid.UUID{}, last.agents...)
+		names = append([]string{}, last.tiers...)
+	}
+	synced, err := s.agents.SyncSwitch(ctx, ids)
+	if err != nil {
+		return unsynced{err: err}
+	}
+	left := unsynced{why: map[string]string{}}
+	note := func(name string, err error) {
+		// One line for the log, whatever errors.Join made of it.
+		reason := strings.ReplaceAll(err.Error(), "\n", "; ")
+		if before := left.why[name]; before != "" {
+			reason = before + "; " + reason
+		}
+		left.why[name] = reason
+	}
+	for _, agent := range synced {
+		if !isFull {
+			names = append(names, agent.Name)
+		}
+		if agent.Err == nil {
+			continue
+		}
+		left.agents = append(left.agents, agent.AgentID)
+		name := agent.Name
+		if name == "" {
+			name = agent.AgentID.String()
+		}
+		note(name, agent.Err)
+	}
+	failed, err := s.catalog.SyncTiers(ctx, names)
+	if err != nil {
+		return unsynced{err: err}
+	}
+	for name, err := range failed {
+		left.tiers = append(left.tiers, name)
+		note(name, err)
+	}
+	return left
 }
 
 // readPhones asks the switch which phones are registered and records the

@@ -94,12 +94,13 @@ type fakeAgents struct {
 func (f *fakeAgents) AttachStaffing(s agents.Staffing)     { f.staffing = s }
 func (f *fakeAgents) AttachWrapUps(l agents.WrapUpLedger)  { f.wrapUps = l }
 func (f *fakeAgents) AttachDrafter(d agents.WrapUpDrafter) { f.drafter = d }
-func (f *fakeAgents) SyncSwitch(context.Context) {
+func (f *fakeAgents) SyncSwitch(context.Context, []uuid.UUID) ([]agents.AgentSync, error) {
 	f.synced++
 	// What the switch would be told, in the order it would be told it: the
 	// point of the fix is that presence is never mirrored before the phones
 	// are known.
 	f.steps = append(f.steps, "sync")
+	return nil, nil
 }
 
 func (f *fakeAgents) ReleaseAgentsWithoutPhones(context.Context) {
@@ -134,7 +135,11 @@ type fakeCatalog struct {
 	reconciled  []uuid.UUID
 }
 
-func (f *fakeCatalog) SyncTiers(context.Context) { f.tiersSynced++ }
+func (f *fakeCatalog) SyncTiers(context.Context, []string) (map[string]error, error) {
+	f.tiersSynced++
+	return nil, nil
+}
+
 func (f *fakeCatalog) ReconcileAgentTiers(_ context.Context, agentID uuid.UUID) {
 	f.reconciled = append(f.reconciled, agentID)
 }
@@ -272,6 +277,7 @@ func newWiringFixture(t *testing.T) *wiringFixture {
 		Events:        f.system,
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	f.comp.SwitchSync = newSwitchSync(f.agents, f.catalog, f.comp.Log)
 	return f
 }
 

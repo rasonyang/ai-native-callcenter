@@ -712,7 +712,7 @@ func TestASwitchReconnectMirrorsTheStoredStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.two.sw.reset()
-	f.two.svc.SyncSwitch(ctx)
+	f.two.svc.SyncSwitch(ctx, nil)
 	if got := f.two.sw.statusOf("agent-wei"); got != "Available" {
 		t.Errorf("switch 2 was told %q, want the Available instance 1 wrote", got)
 	}
@@ -750,7 +750,7 @@ func TestAChangeDuringASwitchSyncIsMirrored(t *testing.T) {
 			t.Errorf("Ready() through instance 1: %v", err)
 		}
 	}
-	f.two.svc.SyncSwitch(ctx)
+	f.two.svc.SyncSwitch(ctx, nil)
 	if got := f.two.sw.statusOf(changed); got != "Available" {
 		t.Errorf("switch 2 was told %q for %s, want the Available instance 1 wrote meanwhile", got, changed)
 	}

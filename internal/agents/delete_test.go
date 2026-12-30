@@ -243,7 +243,7 @@ func TestDeleteStillSucceedsWhenTheSwitchIsDownOrRefuses(t *testing.T) {
 		sw.up = true
 		sw.agents = []string{"agent-1001"}
 		sw.tiers = map[string][]string{"agent-1001": {"support-en"}}
-		svc.SyncSwitch(ctx)
+		svc.SyncSwitch(ctx, nil)
 		if !sw.seen("tier del support-en agent-1001") || !sw.seen("agent del agent-1001") {
 			t.Errorf("next reconnect did not remove the agent: %v", sw.commandList())
 		}
@@ -273,7 +273,7 @@ func TestDeleteStillSucceedsWhenTheSwitchIsDownOrRefuses(t *testing.T) {
 		}
 		sw.deleteAgentErr = nil
 		sw.clearCommands()
-		svc.SyncSwitch(ctx)
+		svc.SyncSwitch(ctx, nil)
 		if !sw.seen("agent del agent-1001") {
 			t.Errorf("next reconnect did not retry agent del: %v", sw.commandList())
 		}
@@ -364,7 +364,7 @@ func TestSyncSwitchRemovesAgentsOnlyTheSwitchHolds(t *testing.T) {
 	}
 	sw.clearCommands()
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 
 	for _, ghost := range []string{"agent-ghost", "agent-ghost2"} {
 		if !sw.seen("agent del " + ghost) {
@@ -397,7 +397,7 @@ func TestSyncSwitchRemovesNothingWhenTheAgentListReadFails(t *testing.T) {
 	sw.agentsErr = errors.New("switch did not answer")
 	sw.clearCommands()
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 
 	for _, command := range sw.commandList() {
 		if strings.Contains(command, "agent del") || strings.Contains(command, "tier del") {
@@ -416,7 +416,7 @@ func TestSyncSwitchDistinguishesAgentNamesByCase(t *testing.T) {
 	sw.agents = []string{"Agent-Case", "agent-case"}
 	sw.clearCommands()
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 
 	commands := sw.commandList()
 	if !sw.seen("agent del agent-case") {
@@ -442,7 +442,7 @@ func TestSyncSwitchReadsTheSwitchBeforeTheDatabase(t *testing.T) {
 		sw.mu.Unlock()
 	}
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 
 	if sw.seen("agent del agent-created-during-sweep") {
 		t.Errorf("the agent created after the switch list was read was deleted: %v", sw.commandList())
