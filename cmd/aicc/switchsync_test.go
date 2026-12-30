@@ -43,7 +43,7 @@ type callcenterModule struct {
 	mu     sync.Mutex
 	agents map[string]heldAgent
 	tiers  map[string]string // "queue agent" to "level|position"
-	// commands is every callcenter_config command, refused ones included.
+	// commands is every callcenter_config command, the ones that failed included.
 	commands []string
 	// notReadyFor is how many commands are answered as by a switch without the
 	// module; -1 is all of them.
@@ -78,13 +78,13 @@ func (m *callcenterModule) API(cmd string) (string, error) {
 	if !ok {
 		return "+OK\n", nil
 	}
+	m.commands = append(m.commands, args)
 	switch {
 	case m.downAfter == 0:
 		return "", esl.ErrDown
 	case m.downAfter > 0:
 		m.downAfter--
 	}
-	m.commands = append(m.commands, args)
 	if m.after != nil {
 		defer m.after(args)
 	}
