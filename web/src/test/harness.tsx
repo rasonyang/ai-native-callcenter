@@ -405,6 +405,8 @@ export function installBackend(initial: Partial<Backend> = {}): Backend {
             )
       }
       if (path === '/agent/presence') return json(backend.presence)
+      // Nobody monitors a call unless the test says so (`handle`).
+      if (path === '/agent/monitoring') return new Response(null, { status: 204 })
       if (path === '/agent/wrap-up' && method === 'GET') {
         // 204 is how the server says there is nothing to confirm.
         return backend.currentWrapUp

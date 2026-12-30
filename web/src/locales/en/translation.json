@@ -244,6 +244,50 @@
     "callIdCopyFailed": "Call ID not copied: press Ctrl+C (⌘C)",
     "copyCallId": "Copy the call ID"
   },
+  "monitoring": {
+    "connecting": "Connecting your phone",
+    "up": {
+      "LISTEN": "Listening",
+      "WHISPER": "Whispering",
+      "BARGE": "In the call"
+    },
+    "hears": {
+      "LISTEN": "Nobody hears you",
+      "WHISPER": "Only the agent hears you",
+      "BARGE": "The agent and the customer hear you"
+    },
+    "stop": {
+      "LISTEN": "Stop listening",
+      "WHISPER": "Stop whispering",
+      "BARGE": "Stop barging"
+    },
+    "changing": {
+      "LISTEN": "Changing to Listen",
+      "WHISPER": "Changing to Whisper",
+      "BARGE": "Changing to Barge"
+    },
+    "failed": {
+      "LISTEN": "Listening did not start",
+      "WHISPER": "Whispering did not start",
+      "BARGE": "Barging did not start"
+    },
+    "interrupted": {
+      "LISTEN": "Listening stopped",
+      "WHISPER": "Whispering stopped",
+      "BARGE": "Barging stopped"
+    },
+    "cause": {
+      "USER_BUSY": "Your phone is busy",
+      "CALL_REJECTED": "Your phone rejected the call",
+      "NO_ANSWER": "Your phone did not answer",
+      "USER_NOT_REGISTERED": "Your phone is not registered",
+      "NOT_SENT": "The phone system did not respond",
+      "LEFT": "Your phone left the call",
+      "UNKNOWN": "Your phone could not be reached"
+    },
+    "dismiss": "Dismiss",
+    "leaveError": "Could not stop."
+  },
   "supervisor": {
     "status": "Status",
     "timeInState": "Time in state",
@@ -260,7 +304,7 @@
       "LISTENHint": "Your phone answers by itself and you hear both sides of {{name}}'s call. Nobody hears you.",
       "WHISPERHint": "Your phone answers by itself; {{name}} hears you, the customer does not.",
       "BARGEHint": "Your phone answers by itself and both {{name}} and the customer hear you.",
-      "yourPhoneHint": "It rings your own phone. Starting another mode ends the one running — you never hang up first.",
+      "yourPhoneHint": "It rings your own phone. Starting another mode ends the one running; the Stop button in the top bar takes you off the call.",
       "start": "Start",
       "noPhone": "No phone is bound to your account, so you cannot listen, whisper or barge. An administrator can assign one.",
       "phoneUnregistered": "Your phone is not registered, so you cannot listen, whisper or barge until it is."

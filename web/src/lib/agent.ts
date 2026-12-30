@@ -135,6 +135,33 @@ export function useMonitorCall() {
   })
 }
 
+export const MONITORING_KEY = ['agent', 'monitoring'] as const
+
+/** How often a leg shown as up or connecting is asked about, which has the
+ *  server check it on the switch: a lost hangup sends no event. */
+const MONITORING_POLL_MS = 30_000
+
+/** What this account monitors, or null. Its events update it in place. */
+export function useMonitoring(enabled: boolean) {
+  return useQuery({
+    queryKey: MONITORING_KEY,
+    enabled,
+    retry: false,
+    refetchInterval: ({ state }) =>
+      state.data && state.data.state !== 'FAILED' ? MONITORING_POLL_MS : false,
+    queryFn: async () => (await callApi.monitoring()) ?? null,
+  })
+}
+
+/** Takes this account off the call it monitors. */
+export function useLeaveMonitoring() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: callApi.leaveMonitoring,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
+  })
+}
+
 export function useForceLogout() {
   const queryClient = useQueryClient()
   return useMutation({

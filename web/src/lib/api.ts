@@ -223,6 +223,7 @@ export type SipSessionInfo = components['schemas']['SipSessionInfo']
 export type RosterEntry = components['schemas']['RosterEntry']
 export type MonitorMode = components['schemas']['MonitorMode']
 export type MonitorRequest = components['schemas']['MonitorRequest']
+export type Monitoring = components['schemas']['Monitoring']
 
 export type WrapUpRequest = components['schemas']['WrapUpRequest']
 
@@ -357,4 +358,7 @@ export const callApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  /** What this account monitors; 204, so undefined, when nothing. */
+  monitoring: () => request<Monitoring | undefined>('/agent/monitoring'),
+  leaveMonitoring: () => request<void>('/agent/monitoring', { method: 'DELETE' }),
 }

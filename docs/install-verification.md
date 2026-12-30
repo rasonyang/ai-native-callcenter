@@ -225,7 +225,8 @@ registers the phone by itself. The supervisor does not sign in to take calls,
 so no queue call is offered to that phone.
 
 Place the call of step 6 again. While wei and amy talk, the supervisor starts
-monitoring amy from **Supervise** / **Agents** in LISTEN mode, then WHISPER.
+monitoring amy from **Supervise** / **Agents** in LISTEN mode, then WHISPER,
+then presses **Stop whispering** in the top bar.
 
 Pass:
 
@@ -234,6 +235,9 @@ Pass:
 - LISTEN: the supervisor's phone rings and answers, the supervisor hears both
   wei and amy, and neither hears the supervisor.
 - WHISPER: amy hears the supervisor; wei does not.
+- The top bar names the mode, amy and who hears the supervisor, on every page.
+- After **Stop whispering** the top bar no longer shows it, amy no longer hears
+  the supervisor, and wei and amy go on talking.
 - The call's CDR lists no party for the supervisor.
 
 ### 8. Rerun the installer

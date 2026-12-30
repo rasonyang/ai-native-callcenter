@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { CALLS_KEY, PRESENCE_KEY, ROSTER_KEY, WAITING_KEY, WRAP_UP_KEY } from './agent'
+import { CALLS_KEY, MONITORING_KEY, PRESENCE_KEY, ROSTER_KEY, WAITING_KEY, WRAP_UP_KEY } from './agent'
 import { applyCampaignUpdated, campaignPayloadOf } from './campaigns'
 import { CALLBACKS_KEY, CDRS_KEY, REPORTS_KEY } from './ledger'
+import type { Monitoring, Presence } from './api'
 import { connectEvents, type AiccEvent, type EventType } from './events'
 import { ALL_BUT_SESSION, checkSessionAfterStreamClosed } from './session'
 
@@ -15,6 +16,16 @@ import { ALL_BUT_SESSION, checkSessionAfterStreamClosed } from './session'
  * authoritative answer is refetched rather than reconstructed in the browser.
  */
 export function applyToCache(queryClient: ReturnType<typeof useQueryClient>, event: AiccEvent) {
+  if (event.type === 'AGENT_MONITORING_CHANGED') {
+    // A stream that sees every call carries everybody's: only one's own is
+    // shown. No agent's presence moved, so nothing else is read again. A read
+    // still in flight is older than this event and must not replace it.
+    if (event.agentId !== queryClient.getQueryData<Presence | null>(PRESENCE_KEY)?.agentId) return
+    void queryClient.cancelQueries({ queryKey: MONITORING_KEY })
+    const { monitoring } = event.payload as { monitoring?: Monitoring }
+    queryClient.setQueryData<Monitoring | null>(MONITORING_KEY, monitoring ?? null)
+    return
+  }
   if (event.type.startsWith('AGENT_') || event.type.startsWith('DEVICE_')) {
     void queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
     void queryClient.invalidateQueries({ queryKey: PRESENCE_KEY })

@@ -1,12 +1,13 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, createFileRoute, isRedirect, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
 
 import { InShellProvider, RouteError } from '@/components/route-error'
 import { AppShell, type DeviceState } from '@/components/app-shell'
 import { BreadcrumbDetailProvider } from '@/lib/breadcrumb'
+import { MonitoringStrip } from '@/components/monitoring-strip'
 import { PhoneOnboarding } from '@/components/phone-onboarding'
 import { SoftphoneBar } from '@/components/softphone-bar'
-import { usePresence } from '@/lib/agent'
+import { useMonitoring, usePresence } from '@/lib/agent'
 import type { Presence } from '@/lib/api'
 import { cachedSession, loadSession, useSession } from '@/lib/session'
 import { PhoneBridgeProvider, usePhoneBridgeValue } from '@/lib/phone-bridge'
@@ -79,6 +80,13 @@ function AppLayout() {
   const hasPhone = Boolean(presence)
   const phone = usePhoneBridgeValue(hasPhone, presence?.extensionNumber, presence?.sipDomain)
 
+  // What a supervisor or an administrator monitors, from any page. An agent
+  // may not monitor. A failure that was dismissed stays away until the next.
+  const { data: monitoring } = useMonitoring(hasPhone && !hasCockpit)
+  const [dismissedAt, setDismissedAt] = useState<string>()
+  const isMonitoringShown =
+    monitoring && !(monitoring.state === 'FAILED' && monitoring.enteredAt === dismissedAt)
+
   // A session that ends under an open page (it expired, it was revoked) is
   // the sign-in page's business; a blank tab tells nobody anything.
   // Only a 401 resolves the session to null; a failed fetch is not a sign-out.
@@ -102,7 +110,16 @@ function AppLayout() {
             pathname={pathname}
             deviceState={deviceState}
             isOnCall={presence?.availability === 'ON_CALL'}
-            softphone={hasCockpit ? <SoftphoneBar /> : undefined}
+            softphone={
+              hasCockpit ? (
+                <SoftphoneBar />
+              ) : isMonitoringShown ? (
+                <MonitoringStrip
+                  monitoring={monitoring}
+                  onDismiss={() => setDismissedAt(monitoring.enteredAt)}
+                />
+              ) : undefined
+            }
           >
             <InShellProvider>
               {/* A page below would only fire requests the server is refusing. */}
