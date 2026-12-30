@@ -82,7 +82,7 @@ function AppLayout() {
 
   // What a supervisor or an administrator monitors, from any page. An agent
   // may not monitor. A failure that was dismissed stays away until the next.
-  const { data: monitoring } = useMonitoring(hasPhone && !hasCockpit)
+  const { data: monitoring } = useMonitoring(Boolean(user) && hasPhone && !hasCockpit)
   const [dismissedAt, setDismissedAt] = useState<string>()
   const isMonitoringShown =
     monitoring && !(monitoring.state === 'FAILED' && monitoring.enteredAt === dismissedAt)

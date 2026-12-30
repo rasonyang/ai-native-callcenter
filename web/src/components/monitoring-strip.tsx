@@ -14,7 +14,7 @@ const DOT: Record<Monitoring['state'], string> = {
 }
 
 /** The causes with words of their own; any other reads as "could not be reached". */
-const CAUSES = ['USER_BUSY', 'CALL_REJECTED', 'NO_ANSWER', 'USER_NOT_REGISTERED', 'NOT_SENT']
+const CAUSES = new Set(['USER_BUSY', 'CALL_REJECTED', 'NO_ANSWER', 'USER_NOT_REGISTERED', 'NOT_SENT'])
 
 /**
  * What a supervisor monitors, in the topbar of every page: the mode, the
@@ -53,7 +53,7 @@ export function MonitoringStrip({
   const detail = isUp
     ? t(`monitoring.hears.${mode}`, { name })
     : isFailed
-      ? t(`monitoring.cause.${isInterrupted ? 'LEFT' : CAUSES.includes(cause ?? '') ? cause : 'UNKNOWN'}`)
+      ? t(`monitoring.cause.${isInterrupted ? 'LEFT' : CAUSES.has(cause ?? '') ? cause : 'UNKNOWN'}`)
       : undefined
 
   // What gives way, in order: who hears them (below xl it is only read out),

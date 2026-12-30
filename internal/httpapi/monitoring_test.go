@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,7 +151,22 @@ func TestWhatASupervisorMonitorsIsTheirsAlone(t *testing.T) {
 		"S3, of the same queue":      w.listen(s3),
 		"S2, of another queue":       w.listen(call{cookie: w.person("S2").cookie}),
 	}
-	before := w.do(call{cookie: w.admin}.get("/calls"))
+	// The live calls, in one order: the registry lists them in none.
+	calls := func() string {
+		var list struct{ Items []map[string]any }
+		if err := json.Unmarshal(w.do(call{cookie: w.admin}.get("/calls")).body, &list); err != nil {
+			t.Fatal(err)
+		}
+		slices.SortFunc(list.Items, func(a, b map[string]any) int {
+			return strings.Compare(a["callId"].(string), b["callId"].(string))
+		})
+		out, err := json.Marshal(list.Items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	before := calls()
 	since := w.pub.sent[len(w.pub.sent)-1].Seq + 1
 
 	theirs := w.monitors(s3, callQ1, "A1", "LISTEN")
@@ -167,8 +181,8 @@ func TestWhatASupervisorMonitorsIsTheirsAlone(t *testing.T) {
 	}
 	w.wantMonitoring(s1, "nothing")
 	w.wantMonitoring(s3, "CONNECTING LISTEN")
-	if after := w.do(call{cookie: w.admin}.get("/calls")); !bytes.Equal(before.body, after.body) {
-		t.Errorf("GET /calls changed with somebody monitoring\n%s\n%s", before.body, after.body)
+	if after := calls(); len(before) < 1000 || after != before {
+		t.Errorf("GET /calls changed with somebody monitoring\n%s\n%s", before, after)
 	}
 
 	published := w.pub.sent[mark:]
@@ -224,8 +238,8 @@ func TestWhoMayReadAndLeaveMonitoring(t *testing.T) {
 		want int
 		code ErrorCode
 	}{
-		{"an agent", call{cookie: w.person("A1").cookie}, http.StatusForbidden, CodeForbidden},
-		{"a key without calls:monitor", call{bearer: noScope, actAs: s1.agentID.String()}, http.StatusForbidden, CodeForbidden},
+		{"an agent", call{cookie: w.person("A1").cookie}, http.StatusForbidden, CodeInsufficientScope},
+		{"a key without calls:monitor", call{bearer: noScope, actAs: s1.agentID.String()}, http.StatusForbidden, CodeInsufficientScope},
 		{"a key that acts for nobody", call{bearer: monitor}, http.StatusForbidden, CodeAgentRequired},
 		{"a supervisor with no agent, so with no phone", call{cookie: w.person("S5").cookie}, http.StatusForbidden, CodeAgentRequired},
 		{"a supervisor signed in at no phone", call{cookie: w.person("S4").cookie}, http.StatusNoContent, ""},
