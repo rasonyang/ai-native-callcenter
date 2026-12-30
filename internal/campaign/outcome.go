@@ -39,7 +39,8 @@ const (
 	// and the caller was not rescued, so the platform names the failure as the
 	// call's hangupCause (telephony.BotStartFailed). A campaign call whose ACK
 	// never reached the bot ends here with no BOT_LEG_FAILED stamp, because no
-	// rescue ran.
+	// rescue ran. A customer who hung up before anything had failed does not:
+	// that call keeps the cause of their leg.
 	CauseBotStartFailed = "BOT_START_FAILED"
 	// CauseLineAuthFailed: the line challenged the INVITE and refused the
 	// trunk's credentials with another challenge (telephony.LineAuthFailedCause).
@@ -180,8 +181,9 @@ var customerSide = map[Outcome]bool{
 //     call as answered by a machine (MachineKind), ANSWERED otherwise. A call
 //     lost to CHANNEL_VANISHED is ANSWERED (or MACHINE_ANSWERED) when a bot
 //     had been talking and BOT_FAILED when none had.
-//   - A hang-up in the first second, a voicemail the bot did not mark and a
-//     call that recorded no lead are ANSWERED: the customer's own ending is
+//   - A hang-up in the first second, also while the bot is still starting, a
+//     voicemail the bot did not mark and a call that recorded no lead are
+//     ANSWERED: the customer's own ending is
 //     not the bot's failure, so it cannot trip the provider breaker. A CDR
 //     with no mark is ANSWERED, as one whose session a restart lost is. Which
 //     lead the attempt holds is not a CDR fact and is not read here: the

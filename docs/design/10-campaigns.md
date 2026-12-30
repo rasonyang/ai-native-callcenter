@@ -536,6 +536,10 @@ and nothing is retried blindly.
   row to the human path (#334), whose `hangupCause` is then `BOT_START_FAILED` when the customer was
   not moved to a queue; a lost ACK, where no rescue runs and nothing is stamped, ends the same way,
   and the attempt is `BOT_FAILED` on that cause too.
+- **A customer who hangs up while the bot is starting** (the flow's lookup, the wait for the
+  provider's session window, the provider handshake), before anything has failed: the row has the
+  cause of the customer's leg and the attempt is `ANSWERED` (#1181), so it is no evidence for the
+  provider breaker.
 
 ---
 

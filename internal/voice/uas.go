@@ -274,6 +274,16 @@ func (d *Dialog) IsStopped() bool {
 	return d.isStopped
 }
 
+// IsEndedByPeer reports whether the switch ended the dialog: its BYE came while
+// the dialog was up. False for one this side ended (a stop, the media watchdog,
+// a shutdown), also when the switch's BYE follows. By the time OnCallEnded runs
+// the answer is final.
+func (d *Dialog) IsEndedByPeer() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.isRemoteBye
+}
+
 func (d *Dialog) markRemoteBye() {
 	d.mu.Lock()
 	d.isRemoteBye = true
