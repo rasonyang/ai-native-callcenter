@@ -702,18 +702,19 @@ type Connection = { edge: Edge; x: number; y: number; path: string; points: Retu
  */
 const globalLift = (index: number) => index * (LABEL_H + 4)
 
-// Give horizontal legs in each row band fixed 6px slots. Report the extent
-// so layout can grow the row clearance instead of squeezing the lanes together.
-function detourLanes(onRadius: (radius: number) => void) {
-  const bands = new Map<number, number>()
-  return (middle: number) => {
-    const index = bands.get(middle) ?? 0
-    const slot = index % 2 === 0 ? index / 2 : -(index + 1) / 2
-    bands.set(middle, index + 1)
-    onRadius(Math.abs(slot * 6))
-    return middle + slot * 6
-  }
+/** A route around the cards, with the middle of each gap its three legs run in. */
+type Detour = {
+  connection: Connection
+  start: { x: number; y: number }
+  end: { x: number; y: number }
+  left: boolean
+  exit: number
+  lane: number
+  entry: number
 }
+
+const isReturn = (d: Detour) => d.entry < d.exit
+const reach = (d: Detour) => Math.abs(d.exit - d.entry)
 
 /**
  * Phases in the order a call reaches them, laid out downwards: the entry phase
@@ -727,7 +728,7 @@ function detourLanes(onRadius: (radius: number) => void) {
  * The last row is what only the global rules reach — where a call goes when it
  * leaves the path it was on — followed by anything nothing reaches at all.
  */
-function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset = 32): {
+function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset = 32, legRoom = 0): {
   at: Record<string, { x: number; y: number }>; connections: Connection[]; width: number; height: number
 } {
   const nodes = spec.nodes ?? {}
@@ -768,14 +769,15 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
   for (const entry of entries) perTarget[entry.to] = (perTarget[entry.to] ?? 0) + 1
   // While editing, the first row can contain arbitrary phases if the
   // initial node is missing. Leave room above every first-row target.
-  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 + routingInset - 32 : 0
+  const topInset = edges.some((edge) => rows[0]?.includes(edge.to)) ? 48 + 2 * (routingInset - 32) : 0
   const stack = globalLift(Math.max(1, ...Object.values(perTarget)) - 1)
-  const rowGap = ROW_GAP + stack + 2 * (routingInset - 32)
+  const rowGap = ROW_GAP + stack + 2 * (routingInset - 32) + legRoom
+  const firstColumn = Math.max(PAD + LABEL_MARGIN, columnGap - NODE_W)
 
   const at: Record<string, { x: number; y: number }> = {}
   rows.forEach((row, rowIndex) =>
     row.forEach((id, columnIndex) => {
-      at[id] = { x: PAD + LABEL_MARGIN + columnIndex * columnGap, y: PAD + topInset + stack + rowIndex * rowGap }
+      at[id] = { x: firstColumn + columnIndex * columnGap, y: PAD + topInset + stack + rowIndex * rowGap }
     }),
   )
   const widest = Math.max(1, ...rows.map((row) => row.length))
@@ -872,7 +874,16 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
       return fromX < x ? -1 : 3
     }
     for (const arrival of arrivals) arrivalSide.set(arrival.edge, approach(arrival))
-    arrivals.sort((a, b) => approach(a) - approach(b) || (a.fromX ?? x) - (b.fromX ?? x))
+    // Returns nest: the one whose lane is farthest out arrives farthest in.
+    // From another column that is the nearest row, from this one the farthest.
+    const nesting = ({ edge, fromX }: (typeof arrivals)[number]) => {
+      const from = edge.from === null ? undefined : at[edge.from]
+      if (!from || fromX === undefined || from.y < at[id]!.y) return [0, 0]
+      const isInnerFirst = (fromX < x) === (from.x === at[id]!.x)
+      return [-from.x, isInnerFirst ? from.y : -from.y]
+    }
+    arrivals.sort((a, b) => approach(a) - approach(b) || nesting(a)[0]! - nesting(b)[0]! ||
+      nesting(a)[1]! - nesting(b)[1]! || (a.fromX ?? x) - (b.fromX ?? x))
     // Keep the two short global drops on opposite sides of a central
     // phase arrow, leaving the outside of each drop free for its label.
     if (arrivals.length === 3 && arrivals[1]!.edge.from === null &&
@@ -890,26 +901,7 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
     arrivals.forEach(({ edge }, i) => ports.set(edge, first + i * gap))
   }
   const halfGap = (columnGap - NODE_W) / 2
-  // Only overlapping vertical spans need different lanes. Reserve fixed 6px
-  // slots, then widen the column gutter if the reservations outgrow it.
-  const bands = new Map<number, { slot: number; top: number; bottom: number }[]>()
-  let requiredRadius = 0
-  const verticalLane = (middle: number, top: number, bottom: number) => {
-    const reservations = bands.get(middle) ?? []
-    const occupied = new Set(reservations.filter((r) => r.top <= bottom && r.bottom >= top).map((r) => r.slot))
-    let index = 0
-    const slotAt = (i: number) => i % 2 === 0 ? i / 2 : -(i + 1) / 2
-    while (occupied.has(slotAt(index))) index++
-    const slot = slotAt(index)
-    reservations.push({ slot, top, bottom })
-    bands.set(middle, reservations)
-    requiredRadius = Math.max(requiredRadius, Math.abs(slot * 6))
-    return middle + slot * 6
-  }
-  let horizontalRadius = 0
-  const horizontalLane = detourLanes((radius) => { horizontalRadius = Math.max(horizontalRadius, radius) })
-  let lowestExit = 0
-  let rightmostLane = 0
+  const detours: Detour[] = []
   const connections = edges.flatMap((edge): Connection[] => {
     const to = at[edge.to]
     const tx = ports.get(edge)
@@ -932,21 +924,12 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
     // Use the gap beside the source column for loops and returns. Both
     // horizontal legs stay in the clear bands between rows.
     const detour = () => {
-      const exit = horizontalLane(sy + routingInset)
-      const entry = horizontalLane(ty - routingInset)
       const side = from.x === to.x ? arrivalSide.get(edge) : undefined
       const left = side === -1 || (side !== 3 && tx < center(from.x))
-      const lane = verticalLane(left ? from.x - halfGap : from.x + NODE_W + halfGap,
-        Math.min(exit, entry), Math.max(exit, entry))
-      lowestExit = Math.max(lowestExit, exit)
-      rightmostLane = Math.max(rightmostLane, lane)
-      const bends = [start, { x: sx, y: exit }, { x: lane, y: exit },
-        { x: lane, y: entry }, { x: tx, y: entry }, end]
-      return [{
-        ...label, x: lane, y: (exit + entry) / 2,
-        points: [start, ...bends.slice(1).flatMap((p, i) => sampleFlowRoute(bends[i]!, p).slice(1))],
-        path: 'M ' + bends.map((p) => p.x + ' ' + p.y).join(' L '),
-      }]
+      const connection: Connection = { ...label, points: [], path: '' }
+      detours.push({ connection, start, end, left, exit: sy + routingInset, entry: ty - routingInset,
+        lane: left ? from.x - halfGap : from.x + NODE_W + halfGap })
+      return [connection]
     }
     if (from.y >= to.y) return detour()
 
@@ -986,14 +969,70 @@ function layout(spec: FlowSpec, edges: Edge[], columnGap = COL_GAP, routingInset
       path: `M ${sx} ${sy} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${tx} ${ty}`,
     }]
   })
-  if (requiredRadius > halfGap - 4 || horizontalRadius > routingInset - 8) {
-    return layout(spec, edges, Math.max(columnGap, NODE_W + 2 * (requiredRadius + 4)),
-      Math.max(routingInset, horizontalRadius + 8))
+
+  // Detours that share a gap nest: a route that reaches farther runs around
+  // the shorter ones. Hand out the lanes in that order, 6px apart around the
+  // middle of the gap. Vertical runs that never pass the same row share one.
+  const lanes = new Map<Detour, number>()
+  let laneRadius = 0
+  for (const middle of new Set(detours.map((d) => d.lane))) {
+    const group = detours.filter((d) => d.lane === middle).toSorted((a, b) =>
+      Number(a.left) - Number(b.left) ||
+      Number(a.end.x > middle) - Number(b.end.x > middle) ||
+      (a.left ? reach(b) - reach(a) : reach(a) - reach(b)) || b.start.x - a.start.x)
+    const slots: number[] = []
+    group.forEach((d, i) => {
+      const beside = group.slice(0, i).flatMap((other, j) =>
+        Math.max(Math.min(d.exit, d.entry), Math.min(other.exit, other.entry)) <
+        Math.min(Math.max(d.exit, d.entry), Math.max(other.exit, other.entry)) ? [slots[j]!] : [])
+      slots.push(Math.max(-1, ...beside) + 1)
+    })
+    const radius = Math.ceil(Math.max(...slots) / 2) * 6
+    laneRadius = Math.max(laneRadius, radius)
+    group.forEach((d, i) => lanes.set(d, middle + slots[i]! * 6 - radius))
   }
+
+  // Horizontal legs: those whose lane goes up lie above those whose lane goes
+  // down, and in both the leg that reaches farther is the outer one.
+  const exitY = new Map<Detour, number>()
+  const entryY = new Map<Detour, number>()
+  const legs = detours.flatMap((d) => [
+    { d, y: exitY, middle: d.exit, isUp: isReturn(d), length: Math.abs(lanes.get(d)! - d.start.x) },
+    { d, y: entryY, middle: d.entry, isUp: !isReturn(d), length: Math.abs(lanes.get(d)! - d.end.x) },
+  ])
+  let legRadius = 0
+  let missingRoom = 0
+  let bottom = -Infinity
+  for (const middle of [...new Set(legs.map((leg) => leg.middle))].toSorted((a, b) => a - b)) {
+    const group = legs.filter((leg) => leg.middle === middle).toSorted((a, b) =>
+      Number(b.isUp) - Number(a.isUp) || (a.isUp ? a.length - b.length : b.length - a.length))
+    const radius = Math.ceil((group.length - 1) / 2) * 6
+    group.forEach(({ d, y }, i) => y.set(d, middle + i * 6 - radius))
+    legRadius = Math.max(legRadius, radius)
+    missingRoom = Math.max(missingRoom, bottom + 6 - (middle - radius))
+    bottom = middle - radius + (group.length - 1) * 6
+  }
+  if (laneRadius > halfGap - 4 || legRadius > routingInset - 8 || missingRoom > 0) {
+    return layout(spec, edges, Math.max(columnGap, NODE_W + 2 * (laneRadius + 4)),
+      Math.max(routingInset, legRadius + 8), legRoom + missingRoom)
+  }
+  for (const d of detours) {
+    const lane = lanes.get(d)!
+    const exit = exitY.get(d)!
+    const entry = entryY.get(d)!
+    const bends = [d.start, { x: d.start.x, y: exit }, { x: lane, y: exit },
+      { x: lane, y: entry }, { x: d.end.x, y: entry }, d.end]
+    d.connection.x = lane
+    d.connection.y = (exit + entry) / 2
+    d.connection.points = [d.start, ...bends.slice(1).flatMap((p, i) => sampleFlowRoute(bends[i]!, p).slice(1))]
+    d.connection.path = 'M ' + bends.map((p) => p.x + ' ' + p.y).join(' L ')
+  }
+  const lowestExit = Math.max(0, ...exitY.values())
+  const rightmostLane = Math.max(0, ...lanes.values())
   return {
     at,
     connections,
-    width: Math.max(rightmostLane + 4, PAD * 2 + LABEL_MARGIN + (widest - 1) * columnGap + NODE_W),
+    width: Math.max(rightmostLane + 4, PAD + firstColumn + (widest - 1) * columnGap + NODE_W),
     height: Math.max(lowestExit + PAD, PAD * 2 + stack + Math.max(1, rows.length) * rowGap,
       ...Object.values(at).map(({ y }) => y + NODE_H + PAD)),
   }
