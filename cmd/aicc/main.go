@@ -477,12 +477,15 @@ func run() error {
 	switchUUID := newSwitchUUIDCheck(adapter.UUIDVersion, slog.Default())
 	botRTPRange := newBotRTPRangeCheck(adapter.SwitchRTPRange, cfg.BotRTPPortLow, cfg.BotRTPPortHigh, cfg.IsBotEnabled, slog.Default())
 
+	callcenterSync := newSwitchSync(agentSvc, catalogSvc, slog.Default())
+
 	composition{
 		Registry:    registry,
 		Coordinator: coordinator,
 		Agents:      agentSvc,
 		Catalog:     catalogSvc,
 		Link:        link,
+		SwitchSync:  callcenterSync,
 		CDR:         cdrAssembler,
 		Queues:      queueCatalog{catalogSvc},
 		WrapUps:     st.Ledger(),
@@ -531,7 +534,7 @@ func run() error {
 	})
 
 	go link.Run(ctx)
-	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc)
+	go dispatchSwitchEvents(ctx, link, coordinator, agentSvc, outboundSvc, callcenterSync)
 	coordinator.KeepQueueCalls(ctx)
 
 	// The AI voice leg: a SIP server the switch bridges bot calls to, and the
@@ -789,11 +792,13 @@ func purgeSessions(ctx context.Context, svc *auth.Service, phones *sipsession.Se
 // dispatchSwitchEvents is the single consumer of the switch event stream. It
 // normalizes each event once and hands it to whoever owns that fact: the call
 // registry for channel lifecycle, the agent service for device reachability.
-func dispatchSwitchEvents(ctx context.Context, link *esl.Link, coordinator *telephony.Coordinator, agentSvc *agents.Service, outboundSvc *outbound.Service) {
+func dispatchSwitchEvents(ctx context.Context, link *esl.Link, coordinator *telephony.Coordinator, agentSvc *agents.Service, outboundSvc *outbound.Service, callcenterSync *switchSync) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-callcenterSync.lineDue:
+			coordinator.ReconcileWaiting(ctx)
 		case raw, open := <-link.Events():
 			if !open {
 				return
@@ -818,6 +823,8 @@ func dispatchSwitchEvents(ctx context.Context, link *esl.Link, coordinator *tele
 					signal = agents.SignalUnreachable
 				}
 				agentSvc.ObserveDevice(ctx, ev.Extension, signal)
+			case telephony.KindCallcenterLoaded:
+				callcenterSync.onCallcenterLoaded(ctx)
 			case telephony.KindSwitchRTPPortsExhausted:
 				coordinator.ReportRTPPortsExhausted(ctx, ev)
 			case telephony.KindBackgroundJob:

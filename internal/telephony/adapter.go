@@ -916,6 +916,28 @@ func unsafeValue(value, bad string) error {
 	return fmt.Errorf("%w: %q holds %q", ErrUnsafeValue, value, bad)
 }
 
+// NotReadyError reports a command the switch answered with "-ERR <command>
+// Command not found!": the module behind it is not loaded, or mod_callcenter is
+// loaded and not running. The switch is starting, going down or reloading, and
+// every other command of that module gets the same answer.
+//
+// Carried as behaviour for the packages that cannot import this one.
+type NotReadyError struct{ Reply string }
+
+func (e *NotReadyError) Error() string { return "the switch is not ready: " + e.Reply }
+
+// SwitchNotReady marks this as a switch to try again later.
+func (e *NotReadyError) SwitchNotReady() bool { return true }
+
+// notReady is the NotReadyError a reply stands for, or nil.
+func notReady(reply string) error {
+	reply = strings.TrimSpace(reply)
+	if strings.HasPrefix(reply, "-ERR ") && strings.HasSuffix(reply, " Command not found!") {
+		return &NotReadyError{Reply: reply}
+	}
+	return nil
+}
+
 // exec runs a command and turns a switch-level error reply into a Go error.
 func (a *Adapter) exec(format string, args ...any) error {
 	cmd, err := buildCommand(format, args...)
@@ -927,19 +949,27 @@ func (a *Adapter) exec(format string, args ...any) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmd, err)
 	}
+	if err := notReady(reply); err != nil {
+		return fmt.Errorf("%s: %w", cmd, err)
+	}
 	if strings.HasPrefix(strings.TrimSpace(reply), "-ERR") {
 		return fmt.Errorf("%s: %s", cmd, strings.TrimSpace(reply))
 	}
 	return nil
 }
 
-// api runs a command whose reply the caller reads itself.
+// api runs a command whose reply the caller reads itself. Only a switch that is
+// not ready is told apart here.
 func (a *Adapter) api(format string, args ...any) (string, error) {
 	cmd, err := buildCommand(format, args...)
 	if err != nil {
 		return "", err
 	}
-	return a.cmd.API(cmd)
+	reply, err := a.cmd.API(cmd)
+	if err != nil {
+		return "", err
+	}
+	return reply, notReady(reply)
 }
 
 // bgapi runs a command in the background and returns its job id.

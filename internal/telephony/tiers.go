@@ -26,7 +26,7 @@ type Tier struct {
 // switch still holds for a queue this system no longer staffs has to be
 // removed, and there is no way to learn of it without asking.
 func (a *Adapter) callcenterTierRows() ([]Tier, error) {
-	out, err := a.cmd.API("callcenter_config tier list")
+	out, err := a.api("callcenter_config tier list")
 	if err != nil {
 		return nil, fmt.Errorf("list tiers: %w", err)
 	}

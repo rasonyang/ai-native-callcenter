@@ -77,6 +77,9 @@ const (
 	KindQueueAgentState   SwitchEventKind = "QUEUE_AGENT_STATE"
 	KindQueueAgentStatus  SwitchEventKind = "QUEUE_AGENT_STATUS"
 	KindQueueMembersCount SwitchEventKind = "QUEUE_MEMBERS_COUNT"
+	// KindCallcenterLoaded: the switch has loaded mod_callcenter, at its start
+	// or on a reload. What the module was told before is to be told again.
+	KindCallcenterLoaded SwitchEventKind = "CALLCENTER_LOADED"
 )
 
 // BotShare is what the AI leg stamped onto the caller's channel: its part of
@@ -442,6 +445,7 @@ var Subscriptions = []string{
 	"CHANNEL_CREATE", "CHANNEL_ANSWER", "CHANNEL_PARK", "CHANNEL_BRIDGE",
 	"CHANNEL_UNBRIDGE", "CHANNEL_HOLD", "CHANNEL_UNHOLD",
 	"CHANNEL_HANGUP_COMPLETE", "BACKGROUND_JOB", "DTMF", "RECORD_START", "RECORD_STOP",
+	"MODULE_LOAD",
 	"CUSTOM", "sofia::register", "sofia::unregister", "sofia::expire",
 	"sofia::sip_user_state",
 	"callcenter::info",
@@ -528,6 +532,16 @@ func Normalize(ev *esl.Event) (SwitchEvent, bool) {
 	}
 	if ev.Name() == "BACKGROUND_JOB" {
 		return normalizeBackgroundJob(ev, out)
+	}
+	if ev.Name() == "MODULE_LOAD" {
+		// The switch fires one of these for each interface a module registers.
+		// The one for callcenter_config comes once per load. The command may
+		// be there a moment later (NotReadyError).
+		if ev.Get("type") != "api" || ev.Get("name") != "callcenter_config" {
+			return SwitchEvent{}, false
+		}
+		out.Kind = KindCallcenterLoaded
+		return out, true
 	}
 	return normalizeChannel(ev, out)
 }

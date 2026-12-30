@@ -95,6 +95,7 @@ func newSweepFloor(t *testing.T) *sweepFloor {
 	f.svc = agents.NewService(st.Agents(), deafSwitch{}, f.stream)
 	f.other = agents.NewService(st.Agents(), deafSwitch{}, &sweepStream{})
 	f.comp.Agents = f.svc
+	f.comp.SwitchSync = newSwitchSync(f.svc, f.catalog, f.comp.Log)
 	f.regs = nil
 	return f
 }

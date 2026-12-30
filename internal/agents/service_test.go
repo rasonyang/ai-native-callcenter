@@ -1241,7 +1241,7 @@ func TestSyncSwitchRebuildsAfterReconnect(t *testing.T) {
 	sw.commands = nil // the switch restarted and forgot everything
 	sw.mu.Unlock()
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 	if !sw.seen("agent add agent-1001") || !sw.seen("contact agent-1001 1001") {
 		t.Errorf("presence was not rebuilt on the switch: %v", sw.commands)
 	}
@@ -1490,7 +1490,7 @@ func TestReconnectReleasesAnAgentWhosePhoneDidNotComeBack(t *testing.T) {
 		}
 
 		svc.ReleaseAgentsWithoutPhones(ctx)
-		svc.SyncSwitch(ctx)
+		svc.SyncSwitch(ctx, nil)
 
 		got := presenceOf(t, svc, agentID)
 		if got.CurrentState() != StateNotReady || got.Reason != ReasonDeviceLost {
@@ -1527,7 +1527,7 @@ func TestReconnectReleasesAnAgentWhosePhoneDidNotComeBack(t *testing.T) {
 		}
 
 		svc.ReleaseAgentsWithoutPhones(ctx)
-		svc.SyncSwitch(ctx)
+		svc.SyncSwitch(ctx, nil)
 
 		if got := presenceOf(t, svc, agentID); got.CurrentState() != StateReady {
 			t.Errorf("state = %s, want READY left alone", got.CurrentState())
@@ -1556,7 +1556,7 @@ func TestSyncSwitchAloneReleasesNobody(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc.SyncSwitch(ctx)
+	svc.SyncSwitch(ctx, nil)
 
 	if got := presenceOf(t, svc, agentID); got.CurrentState() != StateReady {
 		t.Errorf("state = %s, want READY untouched — the mirror pass must not "+
