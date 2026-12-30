@@ -364,7 +364,24 @@ func (r *Runtime) Dispatch(ctx context.Context, name, arguments string) (output 
 			return refusal, ""
 		}
 	}
+	return r.execute(ctx, name, args)
+}
 
+// RunOnStart runs the flow's lookup at the start of the call (Global.OnStart),
+// which the caller has checked the flow has, and returns what Dispatch does.
+// It is run whatever the phase's allowlist says: the flow asked for it, not the
+// model. It runs before anything is rendered for the model, so the phase it
+// leaves the call in is the one the call opens in.
+func (r *Runtime) RunOnStart(ctx context.Context) (output string, newNode string) {
+	output, newNode = r.execute(ctx, r.engine.Spec().Global.OnStart, nil)
+	r.engine.openingNode = r.engine.NodeID()
+	return output, newNode
+}
+
+// execute runs a tool that may run, records its result with the flow, which may
+// move the call, and logs it. It is Dispatch without the judgement of a model's
+// call.
+func (r *Runtime) execute(ctx context.Context, name string, args map[string]any) (output string, newNode string) {
 	result, err := r.run(ctx, name, args)
 	if err != nil {
 		r.log.Error("tool failed", "tool", name, "node", r.engine.NodeID(), "error", err)
@@ -761,7 +778,7 @@ func (r *Runtime) RefuseAsUnheardOpening(name string) string {
 // have called for the tool. A refusal as a conversation, ok=0, carrying no
 // hint: the reason is the way on, and the phase's instruction is the standing
 // one. It names no condition of its own for calling the tool later: a phase
-// may order a lookup whatever the caller says (field_service_appointment). It is read without a turn of its own where the provider allows it, and
+// may order a lookup whatever the caller says. It is read without a turn of its own where the provider allows it, and
 // the opening is said after it when it can be, so it does not say whether the
 // opening follows. It runs nothing and logs nothing; the caller logs the
 // decision.

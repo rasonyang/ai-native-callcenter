@@ -170,6 +170,7 @@ func runOnce(ctx context.Context, spec *flow.Spec, source BackendSource, cfg Mod
 	applyCampaign(ctx, runtime, sc)
 	m := &modelRun{cfg: cfg, sc: sc, engine: engine, runtime: runtime, actions: actions}
 	m.report = Report{Scenario: sc.Name, Path: []string{engine.NodeID()}}
+	runOnStart(ctx, runtime, &m.report)
 	m.system = runtime.Instructions()
 	m.callMsgs = []ChatMessage{{Role: "system", Content: callerPrompt(sc, engine.Lang())}}
 
@@ -193,12 +194,13 @@ func (m *modelRun) play(ctx context.Context) error {
 		maxTurns = p.MaxTurns
 	}
 
-	// The call opens with the entry phase's line, said as written; a phase
-	// without one leaves the model to speak first.
+	// The call opens with the line of the phase it is in, the entry phase or
+	// the one global.onStart moved it to, said as written; a phase without one
+	// leaves the model to speak first, or ends the call when it is terminal.
 	if line := m.runtime.Announce(); line != "" {
 		m.say(line)
 		m.botMsgs = append(m.botMsgs, ChatMessage{Role: "assistant", Content: line})
-	} else {
+	} else if !m.isOver() {
 		m.botMsgs = append(m.botMsgs, ChatMessage{Role: "user", Content: "(The call has just connected. Greet the caller.)"})
 		if err := m.botTurn(ctx); err != nil {
 			return err

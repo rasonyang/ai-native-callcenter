@@ -268,6 +268,7 @@ func (s *Spec) validate() error {
 		}
 	}
 	s.validateCollects(declared, report)
+	s.validateOnStart(report)
 
 	if len(problems) > 0 {
 		return &ValidationError{FlowID: s.ID, Problems: problems}
@@ -502,6 +503,82 @@ func (s *Spec) validateSlotTool(name string, tool Tool, owners map[string]string
 	}
 }
 
+// validateOnStart checks global.onStart: an HTTP tool of the flow whose request
+// needs nothing a starting call does not have. No model passes it arguments,
+// and a slot something writes later would be sent empty.
+func (s *Spec) validateOnStart(report func(string, ...any)) {
+	name := s.Global.OnStart
+	if name == "" {
+		return
+	}
+	tool, ok := s.Tools[name]
+	switch {
+	case slices.Contains(BuiltinToolNames, name):
+		report("global.onStart names the built-in tool %q; it must name an http tool of this flow", name)
+		return
+	case !ok:
+		report("global.onStart names unknown tool %q", name)
+		return
+	case tool.Kind == ToolKindSlot:
+		report("global.onStart names the slot tool %q; it must name an http tool of this flow", name)
+		return
+	case tool.HTTP == nil:
+		return // reported with the tool
+	}
+
+	check := func(where string, value any) {
+		for _, ref := range templateRefs(value) {
+			switch source, field := ref[1], ref[2]; {
+			case source == "args":
+				report("global.onStart: tool %q %s references {args.%s}, but no model passes arguments at the start of the call", name, where, field)
+			case !isStartSlot(field):
+				report("global.onStart: tool %q %s references {slots.%s}, which nothing has written at the start of the call", name, where, field)
+			}
+		}
+	}
+	parts, _ := tool.HTTP.urlParts()
+	check("path", parts.path)
+	for _, param := range sortedKeys(parts.query) {
+		check(fmt.Sprintf("query parameter %q", param), parts.query[param])
+	}
+	check("body", tool.HTTP.Body)
+
+	for _, rule := range slices.Concat(s.Nodes[s.InitialNode].Transitions, s.Global.Transitions) {
+		target, ok := s.Nodes[rule.Target]
+		if !ok || !rule.matches(EventTypeToolResult, name) {
+			continue
+		}
+		// The offer is heard in the opening line, which is the announce of the
+		// phase the lookup leaves the call in.
+		if s.Global.IsOfferInOpening && !target.IsTerminal && target.Announce.IsEmpty() {
+			report("global.isOfferInOpening is set but global.onStart can move the call to phase %q, which has no announce: there is no opening line for the caller to hear the offer in", rule.Target)
+		}
+		// A declared lead is recorded on entry, and nobody has spoken yet.
+		if target.Lead != nil && IsInterestIntent(target.Lead.Intent) {
+			report("global.onStart can move the call to phase %q, which declares a %s lead: it would be recorded before the caller has said a word", rule.Target, target.Lead.Intent)
+		}
+	}
+}
+
+// templateRefs lists every {args.x} and {slots.y} in a request template, each
+// as templateReference's submatches, map keys in order.
+func templateRefs(value any) [][]string {
+	var refs [][]string
+	switch x := value.(type) {
+	case string:
+		refs = templateReference.FindAllStringSubmatch(x, -1)
+	case map[string]any:
+		for _, key := range sortedKeys(x) {
+			refs = append(refs, templateRefs(x[key])...)
+		}
+	case []any:
+		for _, item := range x {
+			refs = append(refs, templateRefs(item)...)
+		}
+	}
+	return refs
+}
+
 func checkTemplate(d declaredSlots, where string, text Text, report func(string, ...any)) {
 	for _, lang := range []string{text.EN, text.ZH} {
 		for _, name := range slotRefs(lang) {
@@ -513,26 +590,11 @@ func checkTemplate(d declaredSlots, where string, text Text, report func(string,
 }
 
 func checkBody(d declaredSlots, where string, body map[string]any, report func(string, ...any)) {
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case string:
-			for _, m := range templateReference.FindAllStringSubmatch(x, -1) {
-				if m[1] == "slots" && !d.has(m[2]) {
-					report("%s body references {slots.%s}, %s", where, m[2], d.unwrittenReason(m[2]))
-				}
-			}
-		case map[string]any:
-			for _, item := range x {
-				walk(item)
-			}
-		case []any:
-			for _, item := range x {
-				walk(item)
-			}
+	for _, ref := range templateRefs(body) {
+		if ref[1] == "slots" && !d.has(ref[2]) {
+			report("%s body references {slots.%s}, %s", where, ref[2], d.unwrittenReason(ref[2]))
 		}
 	}
-	walk(body)
 }
 
 func checkConditions(d declaredSlots, where string, rules []Transition, report func(string, ...any)) {

@@ -580,6 +580,17 @@ type Global struct {
 	// refuses it on a flow whose entry phase has no announce: there is no
 	// opening line to hear.
 	IsOfferInOpening bool `json:"isOfferInOpening,omitempty"`
+	// OnStart names one of the flow's own HTTP tools, which the application
+	// runs once as the call starts, before the opening line is rendered (#84,
+	// Runtime.RunOnStart): what it answers is in the slots the opening and the
+	// standing instructions read, and its TOOL_RESULT rules may move the call
+	// to another phase, whose announce is then the opening. The caller hears
+	// nothing while it runs, bounded by the tool's own TimeoutMs. A failure is
+	// not an error of the call, which goes on in the phase its rules leave it
+	// in. No phase has to list the tool, and naming it here does not offer it
+	// to the model. Load refuses a tool that needs what a starting call does
+	// not have (validateOnStart). Empty runs nothing.
+	OnStart string `json:"onStart,omitempty"`
 	// ToolWaitLine replaces the words of the wait line: what the caller hears
 	// when an HTTP tool has not returned ToolWaitLineAfter after it started
 	// and nothing else is playing (#286). It is said as written, like a

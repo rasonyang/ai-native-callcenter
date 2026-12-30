@@ -844,6 +844,25 @@ describe('the runtime panel', () => {
   })
 
   for (const copy of [
+    { lang: 'en', tab: 'Persona & rules', label: 'Lookup before the opening' },
+    { lang: 'zh', tab: '人设与规则', label: '开场白前的查询' },
+  ] as const) {
+    it(`names the lookup at the start, or none (${copy.lang})`, async () => {
+      await i18n.changeLanguage(copy.lang)
+      historyServer({ ...SPEC, global: { ...SPEC.global, onStart: 'appt_lookup' } })
+      const { user, unmount } = renderEditor()
+      await openTab(user, copy.tab)
+      expect((await screen.findByText(copy.label)).nextElementSibling).toHaveTextContent('appt_lookup')
+      unmount()
+
+      historyServer(SPEC)
+      const again = renderEditor()
+      await openTab(again.user, copy.tab)
+      expect((await screen.findByText(copy.label)).nextElementSibling).toHaveTextContent('—')
+    })
+  }
+
+  for (const copy of [
     {
       lang: 'en', label: 'Wait when the callee is silent',
       set: '1200 ms', dflt: 'Default (2000 ms)',

@@ -125,6 +125,13 @@ func SeedSlots(caller, entry, did string, userData map[string]any) map[string]an
 	return slots
 }
 
+// isStartSlot reports whether a slot has its value before anything has happened
+// on a call: what SeedSlots gives it, and its language.
+func isStartSlot(name string) bool {
+	return slices.Contains([]string{"caller", "did", "entry", "lang", "language"}, name) ||
+		strings.HasPrefix(name, "userData.")
+}
+
 func seedUserData(slots map[string]any, prefix string, data map[string]any) {
 	for k, v := range data {
 		key := prefix + "." + k

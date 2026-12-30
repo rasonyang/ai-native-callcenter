@@ -9,15 +9,15 @@
         {"say": "I was trying to reach someone else.", "expect": {"phase": "welcome"}},
         {"call": "hangup", "args": {"reason": "CALLER_ASKED_TO_END"}, "expect": {"phase": "finish", "announce": "Thank you for calling, goodbye."}}
       ],
-      "expect": {"path": ["welcome", "finish"], "ending": "hangup", "hangupReason": "CALLER_ASKED_TO_END", "toolsRun": ["hangup"]}
+      "expect": {"path": ["welcome", "finish"], "ending": "hangup", "hangupReason": "CALLER_ASKED_TO_END", "toolsRun": ["appt_lookup", "hangup"]}
     },
     {
       "name": "new caller books an appointment",
-      "description": "No booking on the number: lookup finds nothing, slots are offered, one is booked.",
+      "description": "No booking on the number: the lookup before the greeting (global.onStart) finds nothing, slots are offered, one is booked.",
       "lang": "en",
       "caller": "13600001111",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "book", "result": {"found": "0"}}},
+        {"say": "Hello, I need a repair.", "expect": {"phase": "welcome", "announce": "Welcome to the StarCom field-service hotline.", "slots": {"appt_lookup.ok": "1", "appt_lookup.found": "0", "appt_lookup.calls": 1}}},
         {"call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "appt_book", "args": {"date_choice": 1, "item": "phone screen repair", "address": "12 Lakeside Road"}, "expect": {
           "phase": "done_book", "slots": {"appt_book.args.item": "phone screen repair"}}},
@@ -27,11 +27,23 @@
         "toolsRun": ["appt_lookup", "appt_slots", "appt_book", "hangup"]}
     },
     {
+      "name": "a new caller is greeted as before (zh)",
+      "lang": "zh",
+      "caller": "13600001111",
+      "steps": [
+        {"say": "你好,我想约个维修。", "expect": {"phase": "welcome", "announce": "星讯上门服务热线,语音助手为您服务。"}},
+        {"call": "appt_lookup", "expect": {"phase": "book", "result": {"found": "0"}}}
+      ],
+      "expect": {"path": ["welcome", "book"], "toolsRun": ["appt_lookup", "appt_lookup"]}
+    },
+    {
       "name": "caller with a booking confirms it",
       "lang": "en",
       "caller": "91234567",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "manage", "result": {"found": "1", "appt_id": "AP1999"}}},
+        {"say": "Hello?", "expect": {"phase": "manage",
+          "announce": "I see you have a StarCom visit booked: StarCom X1 phone screen repair, tomorrow morning between 9 and 12. Shall we keep that time, or would you like to change it?",
+          "slots": {"appt_lookup.found": "1", "appt_lookup.appt_id": "AP1999"}}},
         {"call": "appt_confirm", "expect": {"phase": "done_confirm", "result": {"confirmed": "1"}}},
         {"call": "hangup", "args": {"reason": "CALLER_DECLINED_MORE_HELP"}, "expect": {"phase": "finish"}}
       ],
@@ -42,7 +54,8 @@
       "lang": "zh",
       "caller": "91234567",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "manage"}},
+        {"say": "喂,你好。", "expect": {"phase": "manage",
+          "announce": "查到您在星讯有一个上门预约:星讯 X1 手机屏幕维修,上门时间是明天上午 9点到12点。请问是按这个时间上门,还是需要改期?"}},
         {"call": "appt_slots", "expect": {"phase": "manage"}},
         {"call": "appt_reschedule", "args": {"date_choice": 2}, "expect": {"phase": "done_reschedule", "result": {"appt_id": "AP1999"}}}
       ],
@@ -53,7 +66,6 @@
       "lang": "en",
       "caller": "91234567",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "manage"}},
         {"call": "appt_book", "args": {"date_choice": 1, "item": "x", "address": "y"}, "expect": {"isRefused": true, "phase": "manage"}}
       ],
       "expect": {"path": ["welcome", "manage"], "toolsRun": ["appt_lookup"]}
@@ -64,7 +76,7 @@
       "lang": "en",
       "caller": "13600002222",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "book"}},
+        {"call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "appt_book", "args": {"date_choice": 7, "item": "x", "address": "y"}, "expect": {"isOk": false, "phase": "book"}}
       ],
       "expect": {"path": ["welcome", "book"]}
@@ -75,7 +87,7 @@
       "caller": "13600003333",
       "queues": ["service-en"],
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "book"}},
+        {"call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "transfer_to_agent", "args": {"queue": "service-en", "reason": "CALLER_REQUEST", "summary": "wants a person"},
           "expect": {"phase": "finish_transfer"}}
       ],
@@ -94,11 +106,10 @@
     },
     {
       "name": "the model loops and the turn limit hands over to a person",
-      "description": "maxTurns is 30: the 31st tool result sends the call to need_transfer.",
+      "description": "maxTurns is 30: the 31st tool result, the lookup at the start being the first, sends the call to need_transfer.",
       "lang": "en",
       "caller": "13600005555",
       "steps": [
-        {"call": "appt_lookup", "expect": {"phase": "book"}},
         {"repeat": 29, "call": "appt_slots", "expect": {"phase": "book"}},
         {"call": "appt_slots", "expect": {"phase": "need_transfer"}}
       ],

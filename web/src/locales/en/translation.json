@@ -842,6 +842,7 @@
     "callerFirstWaitDefault": "Default ({{ms}} ms)",
     "callerFirstWaitValue": "{{ms}} ms",
     "isOfferInOpening": "Lead only after the opening is heard",
+    "onStart": "Lookup before the opening",
     "alwaysAllowed": "Always allowed",
     "builtinTool": "Built in — implemented by the platform, no HTTP call",
     "builtin": {

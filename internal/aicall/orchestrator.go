@@ -516,6 +516,19 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		runtime.OfferRecordLead(ctx)
 	}
 
+	// The flow's lookup at the start of the call (#84): before the provider
+	// session, which would count its time waiting, and before sessionConfigFor,
+	// which renders what it learned.
+	if lookup := spec.Global.OnStart; lookup != "" {
+		recorder.toolCall(lookup, "{}")
+		output, moved := runtime.RunOnStart(ctx)
+		recorder.toolResult(lookup, output, moved)
+		if ctx.Err() != nil {
+			log.Info("the call ended while the flow's lookup at its start ran", "tool", lookup)
+			return nil
+		}
+	}
+
 	profile := o.cfg.Profile
 	if err := o.startSession(ctx, actions.isCampaign(), log); err != nil {
 		// The call ended while its start waited: no start was counted and
@@ -565,8 +578,25 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 	}
 	o.mu.Unlock()
 
+	// The lookup at the start ended the call without a line: nothing the model
+	// makes is heard.
+	isSilentEnding := engine.IsSilentTerminal()
+	if isSilentEnding {
+		session.sealAfter(0)
+	}
+
 	if err := session.Start(ctx); err != nil {
 		return err
+	}
+	// The lookup at the start ended the call: its opening is the closing line,
+	// or it says nothing. Armed only now, so that the cap does not count the
+	// time the session took to start, and a start that fails arms nothing.
+	if engine.IsTerminal() {
+		o.endInTerminalPhase(engine.NodeID(), session, runtime, actions, log)
+		actions.countFromTheOpening()
+	}
+	if isSilentEnding {
+		actions.markSilent()
 	}
 	obs.OutboundSessionReady(ledgerCallID, time.Now())
 	// The session runs. From here the bot owns the row of a call it keeps, and
@@ -589,6 +619,9 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) error 
 		announce(ledgerCallID, *did.FlowID)
 	}
 
+	if isSilentEnding {
+		actions.endOnceHeard()
+	}
 	o.drive(ctx, session, runtime, actions, recorder,
 		budget.since(recorder.botAnsweredAt, time.Now()), log)
 	// The call is over. Whatever was waiting for a closing line to be heard
@@ -2043,14 +2076,21 @@ func (o *Orchestrator) enterPhase(moved string, session *Session,
 		log.Warn("could not update instructions", "error", err)
 	}
 	if runtime.Engine().IsTerminal() {
-		o.armTheEnding(moved, runtime.Engine().IsSilentTerminal(), session, actions, log)
-		// A closing line owed to the caller keeps an audio-less turn, or one
-		// that says something else, from ending the call
-		// (callActions.expectClosingLine). Doubao says its line itself and is
-		// not asked to.
-		if runtime.Announce() != "" && !o.cfg.Profile.RequiresTerminalAnnounce {
-			actions.expectClosingLine(runtime.Announce())
-		}
+		o.endInTerminalPhase(moved, session, runtime, actions, log)
+	}
+}
+
+// endInTerminalPhase arms the ending of a call that is in a terminal phase.
+func (o *Orchestrator) endInTerminalPhase(node string, session *Session,
+	runtime *flow.Runtime, actions *callActions, log *slog.Logger) {
+
+	o.armTheEnding(node, runtime.Engine().IsSilentTerminal(), session, actions, log)
+	// A closing line owed to the caller keeps an audio-less turn, or one
+	// that says something else, from ending the call
+	// (callActions.expectClosingLine). Doubao says its line itself and is
+	// not asked to.
+	if runtime.Announce() != "" && !o.cfg.Profile.RequiresTerminalAnnounce {
+		actions.expectClosingLine(runtime.Announce())
 	}
 }
 
@@ -2610,7 +2650,7 @@ func (o *Orchestrator) canSayOpeningAgainWithin(session *Session, runtime *flow.
 func (o *Orchestrator) openingReplayRefusal(session *Session, runtime *flow.Runtime, actions *callActions,
 	budget int) replayRefusal {
 	switch {
-	case runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode:
+	case !runtime.Engine().IsInOpeningPhase():
 		return replayLeftEntryPhase
 	case actions.IsEndingUnderway():
 		return replayEnding
@@ -2636,7 +2676,7 @@ func (o *Orchestrator) sayOpeningAgain(cut *openCut, session *Session, runtime *
 func (o *Orchestrator) sayOpeningAgainWithin(cut *openCut, budget int, session *Session, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) {
 
-	if runtime.Engine().NodeID() != runtime.Engine().Spec().InitialNode || actions.IsEndingUnderway() ||
+	if !runtime.Engine().IsInOpeningPhase() || actions.IsEndingUnderway() ||
 		session.isAssistantRecognised() {
 		log.Info("the opening was cut, but the call has moved on; not said again",
 			"node", runtime.Engine().NodeID(), "verdict", session.verdictName(cut),

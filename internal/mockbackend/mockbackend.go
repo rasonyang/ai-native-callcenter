@@ -76,12 +76,15 @@ type store struct {
 }
 
 type appointment struct {
-	ID        string
-	Item      string
-	Slot      string
-	Address   string
-	Status    string
-	Confirmed bool
+	ID      string
+	Item    string
+	Slot    string
+	Address string
+	// ItemEN and SlotEN are what a request with lang "en" is answered: a flow
+	// may say them as written, in its opening line.
+	ItemEN, SlotEN string
+	Status         string
+	Confirmed      bool
 }
 
 func newStore() *store {
@@ -91,6 +94,8 @@ func newStore() *store {
 				ID:      "AP1999",
 				Item:    "星讯 X1 手机屏幕维修",
 				Slot:    "明天上午 9点到12点",
+				ItemEN:  "StarCom X1 phone screen repair",
+				SlotEN:  "tomorrow morning between 9 and 12",
 				Address: "湖畔花园 3 栋 502",
 				Status:  "booked",
 			},
@@ -287,6 +292,14 @@ func slotText(choice int) string {
 	return fmt.Sprintf("%d月%d日（%s）上午 9点到12点", day.Month(), day.Day(), weekday)
 }
 
+// slotTextEN is slotText in English.
+func slotTextEN(choice int) string {
+	if choice == 2 {
+		return time.Now().AddDate(0, 0, 2).Format("Monday, January 2") + ", in the afternoon between 2 and 5"
+	}
+	return time.Now().AddDate(0, 0, 1).Format("Monday, January 2") + ", in the morning between 9 and 12"
+}
+
 func (s *store) apptGet(b map[string]any) (any, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,8 +307,12 @@ func (s *store) apptGet(b map[string]any) (any, string) {
 	if appt == nil || appt.Status != "booked" {
 		return map[string]any{"found": "0"}, ""
 	}
-	return map[string]any{"found": "1", "appt_id": appt.ID, "item": appt.Item,
-		"slot": appt.Slot, "address": appt.Address}, ""
+	item, slot := appt.Item, appt.Slot
+	if str(b["lang"]) == "en" {
+		item, slot = appt.ItemEN, appt.SlotEN
+	}
+	return map[string]any{"found": "1", "appt_id": appt.ID, "item": item,
+		"slot": slot, "address": appt.Address}, ""
 }
 
 func (s *store) apptSlots(map[string]any) (any, string) {
@@ -313,6 +330,7 @@ func (s *store) apptBook(b map[string]any) (any, string) {
 	appt := &appointment{
 		ID: fmt.Sprintf("AP%d", s.apptSeq), Item: str(b["item"]),
 		Slot: slotText(choice), Address: str(b["address"]), Status: "booked",
+		ItemEN: str(b["item"]), SlotEN: slotTextEN(choice),
 	}
 	s.appointments[phone] = appt
 	return map[string]any{"appt_id": appt.ID, "slot": appt.Slot}, ""
@@ -326,7 +344,7 @@ func (s *store) apptReschedule(b map[string]any) (any, string) {
 	if appt == nil || (choice != 1 && choice != 2) {
 		return nil, "no appointment or bad date_choice"
 	}
-	appt.Slot = slotText(choice)
+	appt.Slot, appt.SlotEN = slotText(choice), slotTextEN(choice)
 	return map[string]any{"appt_id": appt.ID, "slot": appt.Slot}, ""
 }
 

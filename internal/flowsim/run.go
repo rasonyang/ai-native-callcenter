@@ -72,6 +72,7 @@ func RunScenario(ctx context.Context, spec *flow.Spec, source BackendSource, sc 
 
 	r := &runner{ctx: ctx, spec: spec, sc: sc, engine: engine, runtime: runtime, actions: actions}
 	r.report = Report{Scenario: sc.Name, Path: []string{engine.NodeID()}}
+	runOnStart(ctx, runtime, &r.report)
 	// The standing instructions are rendered (and pinned) once at the start of
 	// a call, as the application does.
 	runtime.Instructions()
@@ -400,6 +401,25 @@ func applyCampaign(ctx context.Context, runtime *flow.Runtime, sc Scenario) {
 	}
 	runtime.Deny(flow.ToolTransferToAgent, flow.ToolTakeMessage)
 	runtime.OfferRecordLead(ctx)
+}
+
+// runOnStart runs the flow's lookup at the start of the call (global.onStart),
+// where the application does: before anything is rendered for the model.
+func runOnStart(ctx context.Context, runtime *flow.Runtime, report *Report) {
+	engine := runtime.Engine()
+	lookup := engine.Spec().Global.OnStart
+	if lookup == "" {
+		return
+	}
+	before := engine.NodeID()
+	output, moved := runtime.RunOnStart(ctx)
+	report.ToolsRun = append(report.ToolsRun, lookup)
+	report.Log = append(report.Log, fmt.Sprintf("onStart %s -> %s", lookup, flow.TranscriptOutput(output)))
+	if moved != "" {
+		report.Path = append(report.Path, moved)
+		report.Moves = append(report.Moves, Move{From: before, To: moved})
+		report.Log = append(report.Log, fmt.Sprintf("PHASE %s -> %s", before, moved))
+	}
 }
 
 // subsetDiff reports the first key of want that is missing from, or differs
