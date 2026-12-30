@@ -486,6 +486,20 @@ func (a *Adapter) UnmuteLeg(channelID string) error {
 	return a.exec("uuid_audio %s stop", channelID)
 }
 
+// IsLegMuted reports whether the switch is silencing a leg: MuteLeg's audio bug
+// is on the leg's list of media bugs. Only a complete list is an answer; for a
+// channel that is gone the switch sends none.
+func (a *Adapter) IsLegMuted(channelID string) (bool, error) {
+	out, err := a.api("uuid_buglist %s", channelID)
+	if err != nil {
+		return false, fmt.Errorf("uuid_buglist %s: %w", channelID, err)
+	}
+	if !strings.Contains(out, "</media-bugs>") {
+		return false, fmt.Errorf("uuid_buglist %s: unexpected reply %q", channelID, strings.TrimSpace(out))
+	}
+	return strings.Contains(out, "<function>audio</function>"), nil
+}
+
 // SendDTMF emits tones towards one leg's endpoint.
 //
 // Note this is uuid_send_dtmf, not uuid_recv_dtmf, and note which channel the

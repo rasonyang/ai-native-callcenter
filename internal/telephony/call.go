@@ -267,11 +267,13 @@ type Party struct {
 	// after-call work, which it does once.
 	HasAfterCallWork bool
 	// IsMuted tracks the switch-side mute on this leg. The switch reports no
-	// event for it and no channel variable survives a re-read, so this is the
-	// only record that the agent's microphone is off — which is precisely why
-	// it must live on the party rather than in a browser's memory: a reload,
-	// a second tab or a supervisor's view would each answer differently.
+	// event for it, so it is recorded here rather than in a browser's memory: a
+	// reload, a second tab or a supervisor's view would each answer differently.
+	// Coordinator.checkMute reads it back from the switch.
 	IsMuted bool
+	// muteSteps counts the starts and ends of mute and unmute commands on this
+	// leg, so that a reading of the switch can tell whether one overlapped it.
+	muteSteps int
 }
 
 // apply moves the party, reporting an error for forbidden transitions.
