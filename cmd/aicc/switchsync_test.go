@@ -1071,7 +1071,7 @@ func TestATierTheSwitchHoldsForADisabledQueueStays(t *testing.T) {
 				f.roster.order[3].queues[3] = catalog.TierNumbers{Level: 3, Position: 9}
 
 				again(f, t.Context())
-				synctest.Wait()
+				time.Sleep(time.Minute)
 				f.wantQuiet(t)
 				f.wantNamed(t, 0)
 				f.wantQueue3(t, queue3Tiers)
@@ -1219,6 +1219,11 @@ func TestEnablingAQueueKeepsWhatIsStillToRepair(t *testing.T) {
 		f.enable(t, true)
 		time.Sleep(time.Second)
 		f.wantQueue3(t, queue3Tiers)
+		n := len(f.sw.sent())
+		time.Sleep(time.Minute)
+		if got, _ := about(f.sw.sent()[n:], "queue-3"); len(got) != 0 {
+			t.Errorf("the tries for other agents sent %q as well", got)
+		}
 		f.sw.set(func() { f.sw.refuse = nil })
 		time.Sleep(time.Minute)
 		f.wantConverged(t)
