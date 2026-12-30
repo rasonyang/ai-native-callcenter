@@ -83,6 +83,23 @@ func (a assemblerUnderTest) assemble(ctx context.Context, snap Snapshot) store.C
 	return cdr
 }
 
+func TestCDRPreservesGatewayDownAfterRefusedTrunkCredentials(t *testing.T) {
+	phone := placingPhone(nil, "1008", 500, atPtr(4))
+	phone.ReleaseCause = "GATEWAY_DOWN"
+	snap := Snapshot{
+		CallID: uuid.Must(uuid.NewV7()), CallType: events.CallTypeOutbound,
+		CreatedAt: at(0), EndedAt: atPtr(4),
+		Parties: []PartySnapshot{phone, {
+			Role: RoleTarget, ChannelID: "refused-trunk", Number: "18005550100",
+			CreatedAt: at(1), ReleasedAt: atPtr(2), ReleaseCause: LineAuthFailedCause,
+		}},
+	}
+	cdr := newAssembler(t, &memoryLedger{}, nil).assemble(t.Context(), snap)
+	if cdr.HangupCause != "GATEWAY_DOWN" {
+		t.Errorf("hangupCause = %s, want GATEWAY_DOWN", cdr.HangupCause)
+	}
+}
+
 // A transfer decided in the first second stamps a duration of zero, and that
 // is still a handover. Nothing about the share's contents can be the test —
 // only that the bot wrote one.
