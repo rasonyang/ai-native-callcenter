@@ -265,6 +265,84 @@ func TestAWordlessHangupWithACallersReasonRunsAndIsCounted(t *testing.T) {
 	}
 }
 
+// A caller-reason hangup cannot stand in for caller speech or a keypress.
+// With no caller activity, the hangup is refused as a turn and never reaches
+// the flow's farewell.
+func TestAWordlessCallersHangupReasonNeedsCallerAction(t *testing.T) {
+	for _, reason := range []string{
+		flow.HangupCallerGoodbye,
+		flow.HangupCallerDeclinedMoreHelp,
+		flow.HangupCallerAskedToEnd,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			h := newGuardHarness(t, provider.QwenProfile(), "zh", true)
+			h.session.emit(Event{Type: EventTypeNoInput})
+			settle()
+			h.wordlessHangUp(`{"reason":"` + reason + `"}`)
+			h.awaitResults(t, 1)
+			settle()
+			out := h.model.recordedToolResults()[0].output
+			if !strings.Contains(out, `"ok":"0"`) || h.node() != "welcome" || h.actions.isArmed() {
+				t.Errorf("output %s, node %q, armed %v: caller-reason hangup was not refused",
+					out, h.node(), h.actions.isArmed())
+			}
+			if !strings.Contains(h.logs.String(), "hangup refused: the caller has not spoken or pressed a key") {
+				t.Errorf("missing caller-action refusal log:\n%s", h.logs.String())
+			}
+		})
+	}
+}
+
+// A goodbye said into the silence does not make the reason true either.
+func TestACallersHangupReasonWithAGoodbyeNeedsCallerAction(t *testing.T) {
+	h := newGuardHarness(t, provider.OpenAIProfile(), "en", false)
+	h.session.emit(Event{Type: EventTypeNoInput})
+	settle()
+	h.started()
+	h.delta("Goodbye, take care!")
+	h.audio()
+	h.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+	h.ended()
+	h.awaitResults(t, 1)
+	settle()
+	if h.node() != "welcome" || h.actions.isArmed() {
+		t.Errorf("node %q, armed %v: want the hangup refused", h.node(), h.actions.isArmed())
+	}
+}
+
+func TestAWordlessCallersHangupAfterCallerActionStands(t *testing.T) {
+	t.Run("keypress only", func(t *testing.T) {
+		h := newGuardHarness(t, provider.QwenProfile(), "zh", true)
+		h.session.emit(Event{Type: EventTypeNoInput})
+		settle()
+		h.leg.digits <- "1"
+		settle()
+
+		h.wordlessHangUp(goodbyeHangup)
+		h.awaitResults(t, 1)
+		if h.node() != "farewell" || !h.actions.isArmed() ||
+			strings.Contains(h.logs.String(), "hangup refused: the caller has not spoken or pressed a key") {
+			t.Errorf("node %q, armed %v: keypress-only caller hangup did not stand:\n%s",
+				h.node(), h.actions.isArmed(), h.logs.String())
+		}
+	})
+
+	t.Run("transcript arrives after hangup", func(t *testing.T) {
+		h := newGuardHarness(t, provider.QwenProfile(), "zh", true)
+		h.session.emit(Event{Type: EventTypeNoInput})
+		settle()
+		h.callerSpeaks("item_q")
+		h.wordlessHangUp(goodbyeHangup)
+		h.awaitResults(t, 1)
+		h.transcribed("item_q", "没有了，谢谢。")
+		if h.node() != "farewell" || !h.actions.isArmed() ||
+			strings.Contains(h.logs.String(), "hangup refused: the caller has not spoken or pressed a key") {
+			t.Errorf("node %q, armed %v: hangup after late caller words did not stand:\n%s",
+				h.node(), h.actions.isArmed(), h.logs.String())
+		}
+	})
+}
+
 // The caller's words of an earlier turn do not label a hangup made after they
 // spoke again: the newer turn's words are owed, and they are the ones counted.
 func TestAWordlessHangupIsCountedByTheCallersNewestTurn(t *testing.T) {

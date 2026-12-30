@@ -993,6 +993,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				}
 
 			case EventTypeNoInput:
+				guard.onSilence()
 				if actions.isSettlingHandover() {
 					// The caller was told they are being put through and
 					// hears nothing until the switch settles it.

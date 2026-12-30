@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"encoding/json"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -87,6 +88,11 @@ const answerGuardMinHalfWords = 8
 // the hangups it had no words to judge.
 type answerGuard struct {
 	isSpent bool
+	// hasCallerActed says the caller has spoken or pressed a key during this
+	// call. A caller-reason hangup cannot claim an act that never happened.
+	hasCallerActed bool
+	// hasHeardSilence says the caller has been silent long enough to be prompted.
+	hasHeardSilence bool
 	// wordless counts the hangups whose response had said nothing (#553,
 	// wordless_hangup.go). drive gives it the provider's name and the call's
 	// log.
@@ -127,6 +133,7 @@ type answerGuard struct {
 // caller's words is counted.
 func (g *answerGuard) onCallerWords(text string) {
 	if strings.TrimSpace(text) != "" {
+		g.hasCallerActed = true
 		g.isSpent = false
 		g.forgetAnythingElse()
 		g.wordless.onCallerWords(text)
@@ -135,10 +142,19 @@ func (g *answerGuard) onCallerWords(text string) {
 
 // onCallerSpeech is the caller beginning to speak (CALLER_SPEECH): the words of
 // their newest turn are owed until its transcript arrives.
-func (g *answerGuard) onCallerSpeech() { g.wordless.onCallerSpeech() }
+func (g *answerGuard) onCallerSpeech() {
+	g.hasCallerActed = true
+	g.wordless.onCallerSpeech()
+}
 
 // onCallerActed is a keypress, or a barge-in over the bot.
-func (g *answerGuard) onCallerActed() { g.forgetAnythingElse() }
+func (g *answerGuard) onCallerActed() {
+	g.hasCallerActed = true
+	g.forgetAnythingElse()
+}
+
+// onSilence is a NO_INPUT: the caller said nothing for the whole window.
+func (g *answerGuard) onSilence() { g.hasHeardSilence = true }
 
 // onTurnDone is a turn the model finished. Any turn but the answer the cue is
 // owed after makes that answer no longer the last thing said.
@@ -197,7 +213,9 @@ func anythingElseCue(lang string) string {
 // as made while answering the caller, and logs the decisions that matter: a
 // refusal, a pass because the guard was spent, and a pass on an empty snapshot,
 // with or without audio the response had already queued (the guard's blind
-// spot; the runtime still judges the reason, FLOW_INSTRUCTED included).
+// spot; the runtime still judges the reason, FLOW_INSTRUCTED included). On a
+// call that has only been silent it also refuses every CALLER_* reason, with or
+// without words: the caller did nothing the reason could name (#1186).
 func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *flow.Runtime,
 	actions *callActions, log *slog.Logger) bool {
 
@@ -210,6 +228,11 @@ func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *f
 	text := strings.TrimSpace(soFar.text)
 	fields := []any{"turn", event.Turn, "textRunes", utf8.RuneCountInString(text),
 		"turnAudioMs", soFar.audio.Milliseconds(), "queuedMs", soFar.queued.Milliseconds()}
+	if guard.hasHeardSilence && !guard.hasCallerActed && isCallersHangup(event.ToolArgs) {
+		log.Info("hangup refused: the caller has not spoken or pressed a key",
+			"reason", hangupReason(event.ToolArgs), "turn", event.Turn)
+		return true
+	}
 	if text == "" {
 		log.Info("a hangup arrived before any words of its response; "+
 			"the answer guard has nothing to judge and lets it through", fields...)
@@ -227,6 +250,20 @@ func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *f
 	log.Info("hangup refused: the response that made it was answering the caller; "+
 		"the answer plays on and the call goes on", fields...)
 	return true
+}
+
+// hangupReason reads the reason from a hangup call's JSON arguments. Invalid
+// arguments remain the runtime's concern.
+func hangupReason(args string) string {
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal([]byte(args), &input)
+	return input.Reason
+}
+
+func isCallersHangup(args string) bool {
+	return strings.HasPrefix(hangupReason(args), "CALLER_")
 }
 
 // isSubstantiveAnswer reports whether a response's words so far are an answer
