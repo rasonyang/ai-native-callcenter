@@ -1121,6 +1121,28 @@ function detourChain(count: number) {
   return spec
 }
 
+// p0 leads to p1, p1 to p2, and so on, and `returning` phases also go back to p0.
+function returnChain(id: string, count: number, returning: number, isReturnFirst = false) {
+  const links: Record<string, string[]> = {}
+  for (let i = 0; i < count; i++) {
+    const forward = i < count - 1 ? ['p' + (i + 1)] : []
+    const back = i > 0 && i <= returning ? ['p0'] : []
+    links['p' + i] = isReturnFirst ? [...back, ...forward] : [...forward, ...back]
+  }
+  return returnFlow(id, 'p0', links)
+}
+
+// Five topics, each with a confirm phase. The first `loops` of both also repeat.
+function topicMenu(loops: number) {
+  const topics = [1, 2, 3, 4, 5]
+  return returnFlow('topic_menu_' + loops, 'menu', {
+    menu: topics.map((i) => 't' + i),
+    ...Object.fromEntries(topics.map((i) => ['t' + i, ['c' + i, 'menu', ...(i <= loops ? ['t' + i] : [])]])),
+    ...Object.fromEntries(topics.map((i) => ['c' + i, ['done', ...(i <= loops ? ['c' + i] : [])]])),
+    done: topics.map((i) => 'c' + i),
+  })
+}
+
 // Read every straight leg exactly, including L commands following a curve.
 // Curves still advance the cursor so their final straight leg is not skipped.
 function straightRuns(route: SVGPathElement) {
@@ -1167,7 +1189,23 @@ describe('preview connectors', () => {
     ...[1, 2].map((n) => sharedEntryFlow('initial', n)),
   ]
   const chains = [4, 6, 10].map(detourChain)
-  for (const spec of [...bundledFlows, ...examples, ...sharedEntries, ...chains]) {
+  // Every connector of these can be drawn without a crossing (#1175).
+  const nested = [
+    returnChain('returns_2', 3, 2), returnFlow('loop_and_return', 'a', { a: ['b', 'a'], b: ['a'] }),
+    returnChain('returns_4_of_6', 6, 4),
+    ...[11, 12, 16, 20].map((n) => returnChain('returns_' + n, n + 1, n)),
+    returnChain('returns_left_26', 27, 26, true),
+    returnFlow('same_pair_twice', 'a', { a: ['b'], b: ['c', 'a', 'a'], c: [] }),
+    returnFlow('unreached_returns', 'a', { a: [], b: ['a'], c: ['a'] }),
+    returnFlow('two_rows_to_one_phase', 'a', { a: ['b', 'c'], b: ['d'], d: ['e', 'c'], e: ['c'], c: [] }),
+    returnFlow('unreached_loop', 'a', { a: ['a'], b: ['c', 'a'], c: [] }),
+    returnFlow('lowered_loop', 'a', { a: ['c', 'b'], b: ['c'], c: ['d'], d: ['d'] }),
+    returnFlow('lowered_arrivals', 'p0', { p0: ['p3', 'p1'], p1: ['p3', 'p2'], p2: ['p3'], p3: ['p4'], p4: [] }),
+  ]
+  const crowded = [topicMenu(5), topicMenu(4), returnFlow('exits_both_ways', 'p0', {
+    p0: ['p4', 'p1'], p1: ['p2', 'p0'], p2: ['p3', 'p4', 'p5'], p3: ['p4', 'p3'], p4: ['p5'], p5: ['p5'],
+  })]
+  for (const spec of [...bundledFlows, ...examples, ...sharedEntries, ...chains, ...nested, ...crowded]) {
     it.each(LANGUAGES)(`${spec.id} routes around cards (%s)`, async (lang) => {
       await page.viewport(1280, 800)
       await i18n.changeLanguage(lang)
@@ -1216,7 +1254,7 @@ describe('preview connectors', () => {
           const touches = near[i]!
           const shared = points.some((p, j) => j + 1 < points.length && touches(p, points[j + 1]))
           expect.soft(shared, name + ' shares a run with ' + i).toBe(false)
-          if (bundledFlows.includes(spec) || sharedEntries.includes(spec)) {
+          if ([...bundledFlows, ...sharedEntries, ...nested].includes(spec)) {
             expect.soft(points.some((p) => touches(p)), name + ' crosses route ' + i).toBe(false)
           }
         }
