@@ -63,6 +63,9 @@ type callcenterModule struct {
 	// canLoad is whether the switch finds a queue in its configuration, which
 	// holds the enabled ones only.
 	canLoad func(queue string) bool
+	// loaded is the queues in memory. One stays there, disabled or not, until it
+	// is unloaded.
+	loaded map[string]bool
 }
 
 func newCallcenterModule() *callcenterModule {
@@ -73,7 +76,15 @@ func newCallcenterModule() *callcenterModule {
 
 // forget is a restart of the switch.
 func (m *callcenterModule) forget() {
-	m.agents, m.tiers = map[string]heldAgent{}, map[string]string{}
+	m.agents, m.tiers, m.loaded = map[string]heldAgent{}, map[string]string{}, map[string]bool{}
+}
+
+// hasQueue finds a queue as get_queue does: in memory, or else by loading it.
+func (m *callcenterModule) hasQueue(name string) bool {
+	if !m.loaded[name] && m.canLoad(name) {
+		m.loaded[name] = true
+	}
+	return m.loaded[name]
 }
 
 func (m *callcenterModule) IsUp() bool                   { return true }
@@ -151,7 +162,7 @@ func (m *callcenterModule) answer(args string) string {
 		m.agents[f[3]] = a
 	case strings.HasPrefix(args, "tier add "):
 		tier := f[2] + " " + f[3]
-		if !m.canLoad(f[2]) { // before it looks at the agent
+		if !m.hasQueue(f[2]) { // before it looks at the agent
 			return "-ERR Queue not found!\n"
 		}
 		if _, ok := m.agents[f[3]]; !ok {
@@ -163,7 +174,7 @@ func (m *callcenterModule) answer(args string) string {
 		m.tiers[tier] = f[4] + "|" + f[5]
 	case strings.HasPrefix(args, "tier set "):
 		tier := f[3] + " " + f[4]
-		if !m.canLoad(f[3]) {
+		if !m.hasQueue(f[3]) {
 			return "-ERR Agent not found!\n" // sic
 		}
 		level, position, ok := strings.Cut(m.tiers[tier], "|")
@@ -178,7 +189,17 @@ func (m *callcenterModule) answer(args string) string {
 		m.tiers[tier] = level + "|" + position
 	case strings.HasPrefix(args, "tier del "):
 		delete(m.tiers, f[2]+" "+f[3])
-	case strings.HasPrefix(args, "queue reload "), strings.HasPrefix(args, "queue unload "):
+	case args == "queue list":
+		out := "name|strategy|moh_sound\n"
+		for name := range m.loaded {
+			out += name + "|longest-idle-agent|\n"
+		}
+		return out + "+OK\n"
+	case strings.HasPrefix(args, "queue unload "):
+		delete(m.loaded, f[2])
+	case strings.HasPrefix(args, "queue reload "):
+		delete(m.loaded, f[2])
+		m.hasQueue(f[2])
 	case strings.HasPrefix(args, "queue list members "):
 		return m.members[f[3]] + "+OK\n"
 	default:
@@ -918,13 +939,18 @@ func TestEventsAreDeliveredWhileASyncWaits(t *testing.T) {
 	}
 }
 
+// oneWaiting is the listing of a caller who waits in queue 3.
+func oneWaiting() map[string]string {
+	return map[string]string{"queue-3": fmt.Sprintf(
+		"queue-3|single_box|member-uuid|caller-1|1001|1001|%d|%[1]d|0|0|0|0|0||single_box|Waiting|50\n", time.Now().Unix())}
+}
+
 // A caller joined while the link was down. The connect meets a switch that is not
 // ready, and the module loads a moment later.
 func TestTheWaitingLineIsReadOnceTheSyncGetsThrough(t *testing.T) {
 	f := newSyncFixture(t)
 	f.sw.notReadyFor = 1
-	f.sw.members = map[string]string{"queue-3": fmt.Sprintf(
-		"queue-3|single_box|member-uuid|caller-1|1001|1001|%d|%[1]d|0|0|0|0|0||single_box|Waiting|50\n", time.Now().Unix())}
+	f.sw.members = oneWaiting()
 	registry := telephony.NewRegistry(nullPub{})
 	t.Cleanup(registry.Shutdown)
 	coordinator := telephony.NewCoordinator(registry, telephony.NewAdapter(f.sw, "aicc.test"), nil, nullPub{})
@@ -1125,6 +1151,9 @@ func TestEnablingAQueueAddsItsMissingTiers(t *testing.T) {
 		time.Sleep(time.Minute)
 		f.wantConverged(t)
 		f.wantQueue3(t, queue3Tiers)
+		if got := f.logs.lines("tiers added to the switch for enabled queues", "queue-3", "added=4"); len(got) != 1 {
+			t.Errorf("%d log lines about the added tiers, want 1: %q", len(got), got)
+		}
 		for _, cmd := range f.sw.sent()[n:] {
 			if cmd != "tier list" && !strings.Contains(cmd, "queue-3") {
 				t.Errorf("sent %q, which is not about the queue", cmd)
@@ -1245,6 +1274,107 @@ func TestEnablingAQueueKeepsWhatIsStillToRepair(t *testing.T) {
 		f.enable(t, true)
 		time.Sleep(2 * time.Second)
 		f.wantConverged(t)
+	})
+}
+
+// Another agent has failed for so long that the tries are 30 s apart.
+func TestATierRefusedAtTheEnablingDoesNotWaitForAnOlderFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.disabledFromTheStart()
+		failures := 1
+		f.sw.refuse = func(cmd string) string {
+			switch {
+			case strings.HasPrefix(cmd, "agent set status agent-17"):
+				return "-ERR Unknown Error!\n"
+			case failures > 0 && strings.HasPrefix(cmd, "tier add queue-3 agent-12"):
+				failures--
+				return "-ERR Unknown Error!\n"
+			}
+			return ""
+		}
+		f.link.connected(t.Context())
+		time.Sleep(10*time.Minute + 2*time.Second) // just after a try
+		f.enable(t, true)
+		time.Sleep(2 * time.Second)
+		f.wantQueue3(t, queue3Tiers)
+	})
+}
+
+// waitingInQueue3 disables queue 3 with a caller in it, for whom the switch
+// keeps it loaded.
+func (f *syncFixture) waitingInQueue3(t *testing.T) {
+	t.Helper()
+	f.sw.set(func() { f.sw.members = oneWaiting() })
+	f.enable(t, false)
+	if slices.Contains(f.sw.sent(), "queue unload queue-3") {
+		t.Fatal("the queue was unloaded under its caller")
+	}
+}
+
+func TestASignInWithDisabledQueues(t *testing.T) {
+	signIn := func(t *testing.T, f *syncFixture) {
+		t.Helper()
+		if _, err := f.agents.Login(t.Context(), f.roster.order[30].profile.AgentID); err != nil {
+			t.Fatalf("Login() error = %v", err)
+		}
+	}
+	// agent-30 staffs queue 4 as well, which is disabled from the start. The
+	// switch holds a tier of queue 3 with older numbers, and none of queue 4.
+	t.Run("not loaded", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newSyncFixture(t)
+			f.disabledFromTheStart()
+			f.roster.queues[4].IsEnabled = false
+			f.roster.order[30].queues[4] = catalog.TierNumbers{Level: 1, Position: 1}
+			f.link.connected(t.Context())
+			f.sw.set(func() { f.sw.tiers["queue-3 agent-30"] = "2|7" })
+			n := len(f.sw.sent())
+			signIn(t, f)
+			f.wantQueue3(t, "agent-30 2|7")
+			for _, cmd := range f.sw.sent()[n:] {
+				if strings.HasPrefix(cmd, "tier ") && cmd != "tier list" {
+					t.Errorf("sent %q for a queue the switch cannot load", cmd)
+				}
+			}
+			f.wantQuiet(t)
+		})
+	})
+	t.Run("loaded for a waiting caller", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newSyncFixture(t)
+			f.link.connected(t.Context())
+			f.waitingInQueue3(t)
+			signIn(t, f)
+			f.wantQueue3(t, queue3Tiers+", agent-30 1|31")
+			f.wantQuiet(t)
+		})
+	})
+}
+
+// The first reading of the loaded queues fails, and says nothing about them.
+func TestASyncGivesALoadedDisabledQueueItsTiers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSyncFixture(t)
+		f.link.connected(t.Context())
+		f.waitingInQueue3(t)
+		failures := 1
+		f.sw.set(func() {
+			delete(f.sw.tiers, "queue-3 agent-12")
+			f.sw.tiers["queue-3 agent-03"] = "3|9"
+			f.sw.refuse = func(cmd string) string {
+				if failures > 0 && cmd == "queue list" {
+					failures--
+					return "-ERR Unknown Error!\n"
+				}
+				return ""
+			}
+		})
+		f.link.lost()
+		f.link.connected(t.Context())
+		time.Sleep(time.Minute)
+		f.wantQueue3(t, queue3Tiers)
+		f.wantQuiet(t)
 	})
 }
 

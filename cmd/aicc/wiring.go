@@ -441,6 +441,7 @@ func (s *switchSync) follow(ctx context.Context, tiersDue <-chan struct{}, left 
 		case <-again:
 			wait = min(wait*2, switchSyncBackoffMax)
 		case <-tiersDue:
+			wait = switchSyncBackoffMin
 		}
 		left = s.try(ctx, left, false)
 	}
