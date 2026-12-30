@@ -135,6 +135,10 @@ func TestATierPassReturnsTheAgentsItLeftOutOfStep(t *testing.T) {
 			}
 		}, "no reply"},
 		{"control: corrected", func(*fakeCallcenter) {}, ""},
+		// The tier they are to have waits for their sign-in, whatever else changed.
+		{"signed out, with a stale tier", func(f *fakeCallcenter) {
+			f.rows, f.isAgentUnknown = []Tier{{Queue: "sales", Agent: "agent-ben", Level: 1, Position: 1}}, true
+		}, ""},
 		{"control: signed out", func(f *fakeCallcenter) { f.rows, f.isAgentUnknown = nil, true }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
