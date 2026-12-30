@@ -118,6 +118,11 @@ type TransferRequest struct {
 	FromPhase string `json:"-"`
 }
 
+// CallingNumber is the callbackNumber of a caller who gave another number and
+// went back to the one they are calling from. Leaving it out says nothing about
+// the number, so the one given before stands. The tool's schema names it.
+const CallingNumber = "CALLING_NUMBER"
+
 // MessageRequest is the model taking a message instead of transferring.
 type MessageRequest struct {
 	Message        string `json:"message"`
@@ -339,7 +344,7 @@ func builtinSchemas(lang string, queues []string) map[string]Tool {
 				"properties": {
 					"message": {"type": "string", "description": "What the caller wants passed on; leave the caller's name and number out of it, since they go in their own arguments."},
 					"callerName": {"type": "string", "description": "The name the caller gave for themselves, as they said it; leave it empty when they gave none; never guess it and never take it from anywhere else."},
-					"callbackNumber": {"type": "string", "description": "Only when the caller gives another number to be called back on: its digits, nothing else (for example 13800138000). Leave it empty when they want to be called back on the number they are calling from; never write words that describe a number."}
+					"callbackNumber": {"type": "string", "description": "Only when the caller gives another number to be called back on: its digits, nothing else (for example 13800138000). Write CALLING_NUMBER when the caller gave another number earlier and now wants the number they are calling from instead. Leave it empty in every other case: the number they are calling from is used, or the one given earlier is kept. Never write words that describe a number."}
 				},
 				"required": ["message"]
 			}`),

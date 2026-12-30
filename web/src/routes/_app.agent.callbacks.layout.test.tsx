@@ -103,7 +103,18 @@ describe('callbacks with caller names', () => {
 })
 
 describe('callbacks with hostile messages', () => {
-  // The message is cut by the cell (max-w-md, truncate inside a span).
+  layoutTest('agent/callbacks (two requests in one message)', async (ctx) => {
+    const message = 'Broadband quote for the office on the third floor, please call back\nSend an engineer: the router is broken'
+    render([callback(1, { message })])
+    await waitForRows(1)
+    const cell = await screen.findByText(/router is broken/)
+    // innerText is what is laid out: a line break that collapses reads as a space.
+    if (cell.innerText !== message) throw new Error(`the message reads ${JSON.stringify(cell.innerText)}`)
+    if (cell.scrollWidth > cell.clientWidth) throw new Error('the message is cut off')
+    await expectLayout(ctx)
+  })
+
+  // The message wraps inside its cell (max-w-md).
   layoutTest('agent/callbacks (long messages)', async (ctx) => {
     render([
       callback(1, { message: asciiRun(6000, 1) }),

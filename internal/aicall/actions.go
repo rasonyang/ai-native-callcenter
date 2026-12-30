@@ -19,6 +19,7 @@ import (
 	"github.com/rasonyang/ai-native-callcenter/internal/catalog"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/phonenum"
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
 // callActions is what one call's flow tools actually do.
@@ -326,7 +327,9 @@ func (a *callActions) queueForTransfer(ctx context.Context, name string) (catalo
 const MaxCallerNameRunes = 80
 
 // TakeMessage records what the caller wants passed on as an OPEN callback,
-// which is the work queue an agent later rings through.
+// which is the work queue an agent later rings through. Called again in the
+// same call, it adds to the callback already filed while that is still to be
+// done (store.LedgerStore.SaveCallCallback).
 //
 // The number called back is the caller's own unless the model gave one that is
 // a telephone number (callbackNumber). The name is what the model passed,
@@ -343,15 +346,14 @@ func (a *callActions) TakeMessage(ctx context.Context, request flow.MessageReque
 		"callbackNumber", maskNumber(phoneNumber))
 
 	if ledger := a.orchestrator.cfg.Ledger; ledger != nil && a.recorder != nil {
-		callID := a.recorder.callID
-		callback, err := ledger.InsertCallback(ctx, &callID, a.fallbackQueue,
-			phoneNumber, request.Message, callerName)
+		callback, save, err := ledger.SaveCallCallback(ctx, a.recorder.callID, a.fallbackQueue,
+			phoneNumber, source != callbackNumberCaller, request.Message, callerName)
 		if err != nil {
 			a.log.Error("could not save the callback", "error", err)
 			return flow.Failed("SAVE_FAILED", a.refusalHint()), nil
 		}
-		if announce := a.orchestrator.cfg.AnnounceCallback; announce != nil {
-			announce(callback)
+		if announce := a.orchestrator.cfg.AnnounceCallback; announce != nil && save != store.CallbackUnchanged {
+			announce(callback, save == store.CallbackCreated)
 		}
 	}
 	return flow.Succeeded(nil, ""), nil
@@ -367,8 +369,9 @@ func normalizeCallerName(given string) string {
 
 // Where a callback number came from, as the log names it.
 const (
-	callbackNumberCaller = "CALLER" // the caller's own number (the ANI)
-	callbackNumberSpoken = "SPOKEN" // a number the caller gave
+	callbackNumberCaller  = "CALLER"         // the caller's own number (the ANI), for want of another
+	callbackNumberSpoken  = "SPOKEN"         // a number the caller gave
+	callbackNumberCalling = "CALLING_NUMBER" // the caller's own number, asked for (flow.CallingNumber)
 )
 
 // callbackNumber decides the number a callback rings. A number the model gave
@@ -379,8 +382,15 @@ const (
 // (#311): the model is not asked to try again, because an agent working the
 // queue needs something to dial, and the caller is reachable on the line they
 // called from. The discarded value is not logged, only its length.
+//
+// flow.CallingNumber asks for the caller's own number, which then replaces one
+// given before. On a call that shows none there is nothing to go back to.
 func (a *callActions) callbackNumber(given string) (number, source string) {
-	if given != "" {
+	if given == flow.CallingNumber {
+		if a.facts != nil && strings.ContainsAny(a.facts.fromNumber, "0123456789") {
+			return a.facts.fromNumber, callbackNumberCalling
+		}
+	} else if given != "" {
 		cfg := a.orchestrator.cfg
 		if number, ok := phonenum.Callback(given, cfg.DefaultCountryCode, cfg.DialForm); ok {
 			return number, callbackNumberSpoken

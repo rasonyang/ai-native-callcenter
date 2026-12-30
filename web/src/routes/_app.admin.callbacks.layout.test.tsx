@@ -99,6 +99,17 @@ describe('team callbacks with caller names', () => {
 })
 
 describe('team callbacks with hostile messages', () => {
+  layoutTest('admin/callbacks (two requests in one message)', async (ctx) => {
+    const message = 'Broadband quote for the office on the third floor, please call back\nSend an engineer: the router is broken'
+    render([callback(1, { message })])
+    await waitForRows(1)
+    const cell = await screen.findByText(/router is broken/)
+    // innerText is what is laid out: a line break that collapses reads as a space.
+    if (cell.innerText !== message) throw new Error(`the message reads ${JSON.stringify(cell.innerText)}`)
+    if (cell.scrollWidth > cell.clientWidth) throw new Error('the message is cut off')
+    await expectLayout(ctx)
+  })
+
   layoutTest('admin/callbacks (2,000-character zh message)', async (ctx) => {
     render(oneOfEach({ message: chineseRun(2000, 7) }))
     await loaded(5)

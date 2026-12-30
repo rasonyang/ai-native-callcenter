@@ -1584,6 +1584,37 @@ func (q *Queries) LockCallAttempt(ctx context.Context, arg LockCallAttemptParams
 	return err
 }
 
+const lockCallbackToDo = `-- name: LockCallbackToDo :one
+SELECT id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name FROM callbacks
+WHERE call_id = $1::uuid AND status IN ('OPEN', 'CLAIMED')
+FOR UPDATE
+`
+
+// The call's callback that is still to be done, held until the transaction
+// ends. An agent's claim or completion being written at the same moment is
+// waited for and then seen: a claim is in the row, and a completed callback
+// is not returned.
+func (q *Queries) LockCallbackToDo(ctx context.Context, callID uuid.UUID) (Callback, error) {
+	row := q.db.QueryRow(ctx, lockCallbackToDo, callID)
+	var i Callback
+	err := row.Scan(
+		&i.ID,
+		&i.CallID,
+		&i.QueueID,
+		&i.PhoneNumber,
+		&i.Message,
+		&i.Status,
+		&i.CreatedAt,
+		&i.HandledBy,
+		&i.HandledAt,
+		&i.LastAttemptCallID,
+		&i.LastAttemptAt,
+		&i.LastAttemptStatus,
+		&i.CallerName,
+	)
+	return i, err
+}
+
 const markCallEnded = `-- name: MarkCallEnded :exec
 UPDATE cdrs SET call_ends_by_at = $1::timestamptz
 WHERE call_id = $2 AND call_ends_by_at IS NOT NULL
@@ -2138,6 +2169,54 @@ UPDATE cdrs SET has_recording = true WHERE call_id = $1
 func (q *Queries) UpdateCDRHasRecording(ctx context.Context, callID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, updateCDRHasRecording, callID)
 	return err
+}
+
+const updateCallbackDetail = `-- name: UpdateCallbackDetail :one
+UPDATE callbacks c
+SET phone_number = $2, message = $3, caller_name = $4
+WHERE c.id = $1
+RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name,
+    coalesce((SELECT u.display_name FROM users u WHERE u.id = c.handled_by), '')::text AS handled_by_name
+`
+
+type UpdateCallbackDetailParams struct {
+	ID          uuid.UUID `json:"id"`
+	PhoneNumber string    `json:"phoneNumber"`
+	Message     string    `json:"message"`
+	CallerName  *string   `json:"callerName"`
+}
+
+type UpdateCallbackDetailRow struct {
+	Callback      Callback `json:"callback"`
+	HandledByName string   `json:"handledByName"`
+}
+
+// What the caller said, and nothing an agent did. Run under LockCallbackToDo.
+func (q *Queries) UpdateCallbackDetail(ctx context.Context, arg UpdateCallbackDetailParams) (UpdateCallbackDetailRow, error) {
+	row := q.db.QueryRow(ctx, updateCallbackDetail,
+		arg.ID,
+		arg.PhoneNumber,
+		arg.Message,
+		arg.CallerName,
+	)
+	var i UpdateCallbackDetailRow
+	err := row.Scan(
+		&i.Callback.ID,
+		&i.Callback.CallID,
+		&i.Callback.QueueID,
+		&i.Callback.PhoneNumber,
+		&i.Callback.Message,
+		&i.Callback.Status,
+		&i.Callback.CreatedAt,
+		&i.Callback.HandledBy,
+		&i.Callback.HandledAt,
+		&i.Callback.LastAttemptCallID,
+		&i.Callback.LastAttemptAt,
+		&i.Callback.LastAttemptStatus,
+		&i.Callback.CallerName,
+		&i.HandledByName,
+	)
+	return i, err
 }
 
 const updateTranscriptLineContent = `-- name: UpdateTranscriptLineContent :exec

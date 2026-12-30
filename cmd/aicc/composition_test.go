@@ -12,6 +12,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -594,7 +595,7 @@ func TestEveryBotDependencyIsPlumbed(t *testing.T) {
 		&transcript.Registry{},
 		flow.NewBackend("http://127.0.0.1:8080"),
 		provider.Profile{Name: "openai"},
-		func(store.Callback) {},
+		func(store.Callback, bool) {},
 		func(uuid.UUID, uuid.UUID) {},
 		outbound.NewCallData(),
 		&telephony.Registry{},
@@ -772,7 +773,7 @@ func TestABotCallbackIsAnnouncedToEveryone(t *testing.T) {
 	pub := &recordingPublisher{}
 	callID := uuid.Must(uuid.NewV7())
 
-	announceCallback(t.Context(), pub)(store.Callback{CallID: &callID})
+	announceCallback(t.Context(), pub)(store.Callback{CallID: &callID}, true)
 
 	if len(pub.events) != 1 {
 		t.Fatalf("published %d events, want 1", len(pub.events))
@@ -783,6 +784,34 @@ func TestABotCallbackIsAnnouncedToEveryone(t *testing.T) {
 	if !pub.scopes[0].IsBroadcast {
 		t.Errorf("scope = %+v, want a broadcast — a default-deny hub delivers "+
 			"an unaddressed callback to nobody but supervisors", pub.scopes[0])
+	}
+}
+
+// A detail added to a callback already filed is an update of it, for everyone,
+// with the whole callback: a claimed one keeps its holder's name on the agents'
+// screens (#1184).
+func TestADetailAddedToACallbackIsAnnouncedAsAnUpdate(t *testing.T) {
+	t.Parallel()
+	pub := &recordingPublisher{}
+	callID, holder := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	callback := store.Callback{ID: uuid.Must(uuid.NewV7()), CallID: &callID, Status: "CLAIMED",
+		HandledBy: &holder, HandledByName: "Ben"}
+
+	announceCallback(t.Context(), pub)(callback, false)
+
+	if len(pub.events) != 1 {
+		t.Fatalf("published %d events, want 1", len(pub.events))
+	}
+	got := pub.events[0]
+	if got.Type != events.TypeCallbackUpdated || got.CallID != &callID || !pub.scopes[0].IsBroadcast {
+		t.Errorf("published %+v to %+v, want CALLBACK_UPDATED of the call to everyone", got, pub.scopes[0])
+	}
+	encoded, err := json.Marshal(got.Payload)
+	if err != nil {
+		t.Fatalf("marshal the payload: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"handledByName":"Ben"`) {
+		t.Errorf("payload = %s, want the holder's name in it", encoded)
 	}
 }
 
@@ -798,7 +827,9 @@ func TestABotCallbackEventCarriesTheCallersNameOnlyWhenOneWasGiven(t *testing.T)
 		eventType events.Type
 		publish   func(context.Context, callbackPublisher) func(store.Callback)
 	}{
-		{"CALLBACK_CREATED", events.TypeCallbackCreated, announceCallback},
+		{"CALLBACK_CREATED", events.TypeCallbackCreated, func(ctx context.Context, pub callbackPublisher) func(store.Callback) {
+			return func(cb store.Callback) { announceCallback(ctx, pub)(cb, true) }
+		}},
 		{"CALLBACK_UPDATED", events.TypeCallbackUpdated, settledCallback},
 	}
 	cases := []struct {

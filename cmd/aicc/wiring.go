@@ -926,7 +926,7 @@ func botConfig(
 	transcripts *transcript.Registry,
 	backend *flow.Backend,
 	profile provider.Profile,
-	announce func(store.Callback),
+	announce func(callback store.Callback, isNew bool),
 	announceBot func(callID, flowID uuid.UUID),
 	callData aicall.CallDataSource,
 	timeline aicall.TimelineSource,
@@ -1037,16 +1037,20 @@ type callbackPublisher interface {
 }
 
 // announceCallback tells the live event stream about a callback the bot just
-// created.
+// created, or added to when it is not new.
 //
 // A callback is one of the few things that is genuinely everybody's — it
 // appears on every screen that can act on one — and under a default-deny hub
 // that has to be said rather than left to an empty scope. It is a named
 // function so the saying of it is something a test can observe.
-func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Callback) {
-	return func(callback store.Callback) {
+func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Callback, bool) {
+	return func(callback store.Callback, isNew bool) {
+		eventType := events.TypeCallbackUpdated
+		if isNew {
+			eventType = events.TypeCallbackCreated
+		}
 		pub.Publish(ctx, events.Event{
-			Type:    events.TypeCallbackCreated,
+			Type:    eventType,
 			CallID:  callback.CallID,
 			Payload: map[string]any{"callback": callback},
 		}, events.Scope{IsBroadcast: true})

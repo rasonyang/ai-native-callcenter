@@ -83,7 +83,7 @@ function TeamCallbacks() {
                 <CallbackNumber callback={row} />
               </Td>
               <Td>
-                <CellText maxWidth="max-w-md" title={row.message || undefined}>
+                <CellText maxWidth="max-w-md" wrap className="whitespace-pre-line">
                   {row.message || '—'}
                 </CellText>
               </Td>
