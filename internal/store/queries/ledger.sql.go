@@ -2172,10 +2172,11 @@ func (q *Queries) UpdateCDRHasRecording(ctx context.Context, callID uuid.UUID) e
 }
 
 const updateCallbackDetail = `-- name: UpdateCallbackDetail :one
-UPDATE callbacks
+UPDATE callbacks c
 SET phone_number = $2, message = $3, caller_name = $4
-WHERE id = $1
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+WHERE c.id = $1
+RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name,
+    coalesce((SELECT u.display_name FROM users u WHERE u.id = c.handled_by), '')::text AS handled_by_name
 `
 
 type UpdateCallbackDetailParams struct {
@@ -2185,29 +2186,35 @@ type UpdateCallbackDetailParams struct {
 	CallerName  *string   `json:"callerName"`
 }
 
+type UpdateCallbackDetailRow struct {
+	Callback      Callback `json:"callback"`
+	HandledByName string   `json:"handledByName"`
+}
+
 // What the caller said, and nothing an agent did. Run under LockCallbackToDo.
-func (q *Queries) UpdateCallbackDetail(ctx context.Context, arg UpdateCallbackDetailParams) (Callback, error) {
+func (q *Queries) UpdateCallbackDetail(ctx context.Context, arg UpdateCallbackDetailParams) (UpdateCallbackDetailRow, error) {
 	row := q.db.QueryRow(ctx, updateCallbackDetail,
 		arg.ID,
 		arg.PhoneNumber,
 		arg.Message,
 		arg.CallerName,
 	)
-	var i Callback
+	var i UpdateCallbackDetailRow
 	err := row.Scan(
-		&i.ID,
-		&i.CallID,
-		&i.QueueID,
-		&i.PhoneNumber,
-		&i.Message,
-		&i.Status,
-		&i.CreatedAt,
-		&i.HandledBy,
-		&i.HandledAt,
-		&i.LastAttemptCallID,
-		&i.LastAttemptAt,
-		&i.LastAttemptStatus,
-		&i.CallerName,
+		&i.Callback.ID,
+		&i.Callback.CallID,
+		&i.Callback.QueueID,
+		&i.Callback.PhoneNumber,
+		&i.Callback.Message,
+		&i.Callback.Status,
+		&i.Callback.CreatedAt,
+		&i.Callback.HandledBy,
+		&i.Callback.HandledAt,
+		&i.Callback.LastAttemptCallID,
+		&i.Callback.LastAttemptAt,
+		&i.Callback.LastAttemptStatus,
+		&i.Callback.CallerName,
+		&i.HandledByName,
 	)
 	return i, err
 }

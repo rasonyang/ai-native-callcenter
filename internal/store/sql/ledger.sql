@@ -307,10 +307,11 @@ FOR UPDATE;
 
 -- name: UpdateCallbackDetail :one
 -- What the caller said, and nothing an agent did. Run under LockCallbackToDo.
-UPDATE callbacks
+UPDATE callbacks c
 SET phone_number = $2, message = $3, caller_name = $4
-WHERE id = $1
-RETURNING *;
+WHERE c.id = $1
+RETURNING sqlc.embed(c),
+    coalesce((SELECT u.display_name FROM users u WHERE u.id = c.handled_by), '')::text AS handled_by_name;
 
 -- name: ListCallbacks :many
 SELECT sqlc.embed(c), u.display_name AS handled_by_name

@@ -120,12 +120,30 @@ func TestASecondMessageOfACallLandsOnItsCallback(t *testing.T) {
 		{"the same text", []flow.MessageRequest{
 			message(broadbandMessage), message(broadbandMessage),
 		}, broadbandMessage, "", takeMessageCaller, 0},
+		{"back to the calling number", []flow.MessageRequest{
+			{Message: broadbandMessage, CallbackNumber: given}, {Message: broadbandMessage, CallbackNumber: flow.CallingNumber},
+		}, broadbandMessage, "", takeMessageCaller, 1},
+		{"the calling number from the start", []flow.MessageRequest{
+			{Message: broadbandMessage, CallbackNumber: flow.CallingNumber},
+		}, broadbandMessage, "", takeMessageCaller, 0},
 		{"a longer text that contains the first", []flow.MessageRequest{
 			message("宽带报价"), message("想咨询宽带报价，请明天回电"),
-		}, "想咨询宽带报价，请明天回电", "", takeMessageCaller, 1},
+		}, "宽带报价\n想咨询宽带报价，请明天回电", "", takeMessageCaller, 1},
 		{"a shorter text contained in the first", []flow.MessageRequest{
 			message("想咨询宽带报价，请明天回电"), message("宽带报价"),
-		}, "想咨询宽带报价，请明天回电", "", takeMessageCaller, 0},
+		}, "想咨询宽带报价，请明天回电\n宽带报价", "", takeMessageCaller, 1},
+		{"a correction contained in the first", []flow.MessageRequest{
+			message("Please call about invoice 123"), message("Please call about invoice 12"),
+		}, "Please call about invoice 123\nPlease call about invoice 12", "", takeMessageCaller, 1},
+		{"a text of two lines, repeated", []flow.MessageRequest{
+			message("宽带报价\n上门维修"), message("宽带报价\n上门维修"),
+		}, "宽带报价\n上门维修", "", takeMessageCaller, 0},
+		{"a name with no message", []flow.MessageRequest{
+			message(broadbandMessage), {CallerName: "王"},
+		}, broadbandMessage, "王", takeMessageCaller, 1},
+		{"a message after a name with none", []flow.MessageRequest{
+			{CallerName: "王"}, message(broadbandMessage),
+		}, broadbandMessage, "王", takeMessageCaller, 1},
 		{"two requests, the first one repeated", []flow.MessageRequest{
 			message("想咨询宽带报价"), message("路由器坏了，请上门维修"), message("想咨询宽带报价"),
 		}, "想咨询宽带报价\n路由器坏了，请上门维修", "", takeMessageCaller, 1},
@@ -163,6 +181,22 @@ func TestASecondMessageOfACallLandsOnItsCallback(t *testing.T) {
 				t.Errorf("last announced %+v, want the callback as listed %+v", last, got)
 			}
 		})
+	}
+}
+
+// A caller whose own number is not shown has no number to go back to: the one
+// they gave stays, because an agent needs something to dial.
+func TestACallerWithNoNumberShownKeepsTheOneTheyGave(t *testing.T) {
+	rig := newMessageRig(t)
+	for _, shown := range []string{"", "anonymous"} {
+		callID := uuid.Must(uuid.NewV7())
+		actions := rig.session(callID)
+		actions.facts.fromNumber = shown
+		takeMessage(t, actions, flow.MessageRequest{Message: broadbandMessage, CallbackNumber: "13800138000"})
+		takeMessage(t, actions, flow.MessageRequest{Message: broadbandMessage, CallbackNumber: flow.CallingNumber})
+		if got := rig.rows(t, callID, 1)[0]; got.PhoneNumber != "13800138000" {
+			t.Errorf("shown as %q: number = %q, want the one they gave", shown, got.PhoneNumber)
+		}
 	}
 }
 
@@ -331,35 +365,51 @@ func (r *messageRig) isWaitingForARow(t *testing.T) bool {
 	return n > 0
 }
 
-// A second save that fails, at its write or after it, leaves the callback as it
-// was; the bot is told and nothing is announced.
+// saveWithFailing claims the call's callback, then saves a name while the named
+// query fails. It returns the rows before and after, and what the bot was told.
+func (r *messageRig) saveWithFailing(t *testing.T, query string) (before, after store.Callback, result flow.Result) {
+	t.Helper()
+	ctx := context.Background()
+	callID := uuid.Must(uuid.NewV7())
+	actions := r.session(callID)
+	takeMessage(t, actions, flow.MessageRequest{Message: broadbandMessage})
+	if _, err := r.st.Ledger().ClaimCallback(ctx, r.rows(t, callID, 1)[0].ID, r.agent(t)); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	before = r.rows(t, callID, 1)[0]
+
+	pool, failing := testdb.PoolWithFailingQuery(t, r.st.Pool.Config().ConnString(), query)
+	actions.orchestrator.cfg.Ledger = (&store.Store{Pool: pool, Queries: queries.New(pool)}).Ledger()
+	failing.Store(true)
+	result, err := actions.TakeMessage(ctx, flow.MessageRequest{Message: broadbandMessage, CallerName: "王"})
+	if err != nil {
+		t.Fatalf("take_message: %v", err)
+	}
+	return before, r.rows(t, callID, 1)[0], result
+}
+
+// A second save that fails leaves the callback as it was; the bot is told and
+// nothing is announced.
 func TestAFailedSecondSaveLeavesTheCallback(t *testing.T) {
-	for _, query := range []string{"UpdateCallbackDetail", "GetUserByID"} {
-		t.Run(query, func(t *testing.T) {
-			ctx := context.Background()
-			rig := newMessageRig(t)
-			callID := uuid.Must(uuid.NewV7())
-			actions := rig.session(callID)
-			takeMessage(t, actions, flow.MessageRequest{Message: broadbandMessage})
-			if _, err := rig.st.Ledger().ClaimCallback(ctx, rig.rows(t, callID, 1)[0].ID, rig.agent(t)); err != nil {
-				t.Fatalf("claim: %v", err)
-			}
-			before := rig.rows(t, callID, 1)[0]
+	rig := newMessageRig(t)
+	before, after, result := rig.saveWithFailing(t, "UpdateCallbackDetail")
+	if result.IsOK || result.Error != "SAVE_FAILED" {
+		t.Errorf("take_message = %+v, want SAVE_FAILED", result)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("callback = %+v, want unchanged %+v", after, before)
+	}
+	if len(rig.announced) != 1 {
+		t.Errorf("announced %+v, want the first save alone", rig.announced)
+	}
+}
 
-			pool, failing := testdb.PoolWithFailingQuery(t, rig.st.Pool.Config().ConnString(), query)
-			actions.orchestrator.cfg.Ledger = (&store.Store{Pool: pool, Queries: queries.New(pool)}).Ledger()
-			failing.Store(true)
-			result, err := actions.TakeMessage(ctx, flow.MessageRequest{Message: broadbandMessage, CallerName: "王"})
-			if err != nil || result.IsOK || result.Error != "SAVE_FAILED" {
-				t.Errorf("take_message = %+v, %v; want SAVE_FAILED", result, err)
-			}
-
-			if after := rig.rows(t, callID, 1)[0]; !reflect.DeepEqual(after, before) {
-				t.Errorf("callback = %+v, want unchanged %+v", after, before)
-			}
-			if len(rig.announced) != 1 {
-				t.Errorf("announced %+v, want the first save alone", rig.announced)
-			}
-		})
+// The holder's display name is no reason to lose what the caller said: a
+// failing read of the user leaves the save alone.
+func TestTheHoldersNameNeverCostsTheDetail(t *testing.T) {
+	rig := newMessageRig(t)
+	_, after, result := rig.saveWithFailing(t, "GetUserByID")
+	if !result.IsOK || after.CallerName != "王" {
+		t.Errorf("take_message = %+v, callback %+v; want the name saved", result, after)
 	}
 }

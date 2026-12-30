@@ -1257,14 +1257,16 @@ const (
 // SaveCallCallback records what a caller asked the bot to pass on. A call has
 // at most one callback that is still to be done (#1184): a later message of
 // the call is added to it, whoever has claimed it, and a new one is filed when
-// there is none or it has been completed. isNumberGiven says that phoneNumber
-// is one the caller gave; their own number never replaces the one there.
+// there is none or it has been completed. isNumberChosen says that the caller
+// asked for phoneNumber; a number used for want of one never replaces the one
+// there. queueID is a new callback's: one already filed stays in its queue, or
+// in none. The callback is returned when it was created or updated.
 //
 // The row decides, not the session: one call can have two bot sessions. They
 // run one after the other, and so do the tools of each, so two first messages
 // of one call never meet here.
 func (l *LedgerStore) SaveCallCallback(ctx context.Context, callID uuid.UUID, queueID *uuid.UUID,
-	phoneNumber string, isNumberGiven bool, message, callerName string) (Callback, CallbackSave, error) {
+	phoneNumber string, isNumberChosen bool, message, callerName string) (Callback, CallbackSave, error) {
 	var saved Callback
 	save := CallbackUnchanged
 	err := txFor(ctx, l.pool, func(q *queries.Queries) error {
@@ -1282,21 +1284,23 @@ func (l *LedgerStore) SaveCallCallback(ctx context.Context, callID uuid.UUID, qu
 		if callerName != "" {
 			after.CallerName = callerName
 		}
-		if isNumberGiven {
+		if isNumberChosen {
 			after.PhoneNumber = phoneNumber
 		}
-		if after != before {
-			save = CallbackUpdated
-			row, err = q.UpdateCallbackDetail(ctx, queries.UpdateCallbackDetailParams{
-				ID: row.ID, PhoneNumber: after.PhoneNumber, Message: after.Message,
-				CallerName: nullableText(after.CallerName),
-			})
-			if err != nil {
-				return err
-			}
+		if after == before {
+			return nil
 		}
-		saved, err = l.named(ctx, q, callbackFromRow(row))
-		return err
+		save = CallbackUpdated
+		updated, err := q.UpdateCallbackDetail(ctx, queries.UpdateCallbackDetailParams{
+			ID: row.ID, PhoneNumber: after.PhoneNumber, Message: after.Message,
+			CallerName: nullableText(after.CallerName),
+		})
+		if err != nil {
+			return err
+		}
+		saved = callbackFromRow(updated.Callback)
+		saved.HandledByName = updated.HandledByName
+		return nil
 	})
 	if err == nil && save == CallbackCreated {
 		saved, err = l.InsertCallback(ctx, &callID, queueID, phoneNumber, message, callerName)
@@ -1307,14 +1311,15 @@ func (l *LedgerStore) SaveCallCallback(ctx context.Context, callID uuid.UUID, qu
 	return saved, save, nil
 }
 
-// addedMessage is a callback's message with a later one added: the longer one
-// when it contains the other, else both, one below the other. Nothing judges
-// whether two texts mean the same.
+// addedMessage is a callback's message with a later one added on a line of its
+// own, unless it is there already, word for word. A later text that only
+// extends, shortens or corrects an earlier one is added too: it may be a
+// correction ("invoice 12", after "invoice 123"), and nothing here can tell.
 func addedMessage(message, later string) string {
 	switch {
-	case strings.Contains(message, later):
+	case later == "" || strings.Contains("\n"+message+"\n", "\n"+later+"\n"):
 		return message
-	case strings.Contains(later, message):
+	case message == "":
 		return later
 	}
 	return message + "\n" + later
