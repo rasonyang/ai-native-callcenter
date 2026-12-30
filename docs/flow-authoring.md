@@ -62,6 +62,7 @@ A revision stored before this check existed may still carry such a key. It keeps
 | `isCallerFirst` | Optional, boolean. On a call the platform places to a customer, the bot listens before it speaks: the opening line is played once the callee's own greeting ("hello?") has ended, or `callerFirstWaitMs` has passed, so the bot never talks over it (5.2). Ignored on inbound and internal calls, so a flow that also serves an inbound number stays valid. |
 | `callerFirstWaitMs` | Optional, integer 500 to 4000. With `isCallerFirst: true`, how long after the answer the opening waits for a callee who says nothing before it opens anyway (5.2); absent means 2000. It moves only the timeout for a silent callee: a greeting that has begun is still waited for until its end, and the 4000 ms cap on a callee still speaking does not change. Load refuses a value outside the range, and refuses the field when `isCallerFirst` is not true. Ignored on inbound and internal calls. |
 | `isOfferInOpening` | Optional, boolean. Says the entry phase's `announce`, the call's opening line, carries what the caller must hear before an interest can be recorded: the offer itself, not only a greeting. A tool call that would record `HIGH` or `MEDIUM` is then refused until the caller has heard the opening, or its replay, to its final clause (2.7.1). Requires an `announce` on the entry phase; a flow without one is refused at load. Leave it off when the opening only greets or asks for a minute and the offer comes later in the model's own words. |
+| `onStart` | Optional. The name of one of this flow's HTTP tools, run once as the call starts, before the opening line, so that the first thing the caller hears can use what the backend knows (2.4.3). |
 | `toolWaitLine` | The words of the wait line said while a slow HTTP tool runs (2.4.2). Optional, bilingual, said as written, `{slots.x}` allowed; must be a statement. A language left empty keeps that language's default. |
 | `alwaysAllowedTools` | Tools allowed in every phase, so a request for a person is never blocked by the phase. |
 | `transitions` | Rules that apply in every non-terminal phase, after the phase's own. A `NO_INPUT` rule here is the flow's silence limit (5.4). |
@@ -183,6 +184,25 @@ A caller must not sit in silence while a backend works. When an HTTP tool has no
 
 The mock backend's `POST /api/kb/secure-search` is a slow, authenticated backend to try this against (`docs/dev-stack.md`).
 
+#### 2.4.3 A lookup before the first word: `global.onStart`
+
+```json
+"global": { "onStart": "appt_lookup" }
+```
+
+The platform runs the named tool once, on every call the flow answers or places, and only then renders the opening. The result is an ordinary tool result: its fields are in `{slots.appt_lookup.<field>}`, with `appt_lookup.ok` and `appt_lookup.calls`, and the transcript shows the call and its result ahead of the opening line. `field_service_appointment` is the example.
+
+- **A rule can choose the opening.** The entry phase's and the flow-wide `TOOL_RESULT` rules apply to the result. When one moves the call, the opening line is the new phase's `announce`, and the entry phase's is never said: give the phase a known caller lands in a line of its own that greets. A move into a terminal phase ends the call: its `announce` is said, or nothing if it has none, and the bot hangs up.
+- **The caller hears nothing while it runs.** The call is already answered, and the wait line cannot cover this wait. Set a small `http.timeoutMs` on the tool; the default is far too long here. What the caller says meanwhile is not heard.
+- **A failure is not an error of the call.** After a timeout, an error status, a `successWhen` that does not hold or a deployment with no backend, `<tool>.ok` is `"0"` and the mapped fields are empty; a success whose response lacks a field leaves that field empty. The call goes on in the phase its rules leave it in, so word the entry phase for all of it. "The lookup failed" is not "there is no record": tell the model which, with `{slots.<tool>.ok}`.
+- **What it may send.** Only what a call has at its start: `{slots.caller}`, `did`, `entry`, `lang`, `language` and `userData.*`. Load refuses `{args.x}` (no model is there to pass it) and any other slot. A withheld number is an empty `caller`: in the body or the query it is sent as an empty text, which the backend must answer as unknown; in the path the call is not made and `ok` is `"0"`.
+- **It is not offered to the model** unless a phase's `tools` or `alwaysAllowedTools` names it too. Name it when the model should be able to look again after a failure.
+- **It counts** as one tool dispatch toward `maxTurns`, and `result.*` holds its fields until the next tool runs.
+- **`http.modelOnly` is of no use to it**: no model reads this result. Map what the opening needs in `http.result`.
+- **A caller id is no proof of who is calling.** Do not put an address, a balance or anything else private in an opening line that only the number has chosen.
+- With `isCallerFirst`, the wait for the callee's greeting is counted from the answer, not from the end of the lookup: a lookup that outlasts it leaves the opening nothing to wait for, and a greeting said while it ran is not noticed.
+- With `isOfferInOpening`, every phase the lookup can move the call to needs an `announce`, a terminal one excepted; load checks it.
+
 ### 2.5 Transitions and conditions
 
 A transition has `on`, `tool`, `condition`, `target` and `priority`.
@@ -205,7 +225,7 @@ Slots are the call's structured state. They live in this application, not in the
 | `caller`, `did`, `entry`, `lang` | Seeded at the start of the call. `lang` is `en` or `zh`. |
 | `language` | The call's language in the form a service expects: `EN` or `ZH`, derived from `lang`. Reserved: no slot tool, `collect` or mapping can write it, and the model never chooses it. Send it as `"language": "{slots.language}"`. |
 | `node` | The current phase id. |
-| `result.<field>` | The mapped fields of the **last** tool result, including `result.ok` (`"1"` or `"0"`). Replaced wholesale on every tool result. |
+| `result.<field>` | The mapped fields of the **last** tool result, including `result.ok` (`"1"` or `"0"`). Replaced wholesale on every tool result. Before the first turn they are those of the lookup at the start, if the flow has one (2.4.3). |
 | `<tool>.<field>` | The same fields, kept per tool until a later result of that tool carries the same field. |
 | `<tool>.calls` | How many times that tool has run. |
 | `lastTool`, `turns` | The last tool that ran; the count of tool dispatches. |
@@ -793,7 +813,7 @@ Say these to the business rather than working around them in the prompt.
 
 | Need | Status |
 | --- | --- |
-| **Facts the caller states.** "I'm calling about order 1234", "my budget is 200". | Supported: a slot tool records the fact, see 2.8. Still absent: a list of values the caller merely said (a slot tool keeps only the latest), and a start-of-call lookup (issue [#84](https://github.com/rasonyang/ai-native-callcenter/issues/84)). |
+| **Facts the caller states.** "I'm calling about order 1234", "my budget is 200". | Supported: a slot tool records the fact, see 2.8. Still absent: a list of values the caller merely said (a slot tool keeps only the latest). |
 | **Collecting digits, a keypad menu, masked secrets.** | Not supported. Keypad input is not a flow event. Today each key reaches the model as a text cue (`(The caller pressed 5 on their keypad.)`), interrupts the bot, and asks for a reply; the model assembles the digits and follows your prompt. That is not deterministic, and digits pass through the model, the transcript and the logs. Do not collect PINs or card numbers this way. Issue [#91](https://github.com/rasonyang/ai-native-callcenter/issues/91). |
 | **Knowledge retrieval as a platform feature.** | Supported against aicc-knowledge only: FAQ search and fact lookup are ordinary HTTP tools (4.2), issue [#92](https://github.com/rasonyang/ai-native-callcenter/issues/92). Other backends, a vendor-neutral contract and store templates are not built. |
 | **Expressions, derived slots, arithmetic.** | By design the DSL has none; use a decision field (4.1). |

@@ -172,6 +172,11 @@ export interface FlowGlobal {
    * Unset is off.
    */
   isOfferInOpening?: boolean
+  /**
+   * The flow's HTTP tool that runs once as the call starts, before the opening
+   * line is rendered. Unset runs nothing.
+   */
+  onStart?: string
   alwaysAllowedTools?: string[]
   transitions?: FlowTransition[]
 }

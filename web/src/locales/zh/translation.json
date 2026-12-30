@@ -833,6 +833,7 @@
     "callerFirstWaitDefault": "默认（{{ms}} 毫秒）",
     "callerFirstWaitValue": "{{ms}} 毫秒",
     "isOfferInOpening": "听完开场白才记录意向",
+    "onStart": "开场白前的查询",
     "off": "关闭",
     "on": "开启",
     "alwaysAllowed": "始终可用",

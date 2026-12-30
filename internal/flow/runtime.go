@@ -778,7 +778,7 @@ func (r *Runtime) RefuseAsUnheardOpening(name string) string {
 // have called for the tool. A refusal as a conversation, ok=0, carrying no
 // hint: the reason is the way on, and the phase's instruction is the standing
 // one. It names no condition of its own for calling the tool later: a phase
-// may order a lookup whatever the caller says (field_service_appointment). It is read without a turn of its own where the provider allows it, and
+// may order a lookup whatever the caller says. It is read without a turn of its own where the provider allows it, and
 // the opening is said after it when it can be, so it does not say whether the
 // opening follows. It runs nothing and logs nothing; the caller logs the
 // decision.
