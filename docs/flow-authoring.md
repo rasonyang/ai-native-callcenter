@@ -200,6 +200,7 @@ The platform runs the named tool once, on every call the flow answers or places,
 - **It counts** as one tool dispatch toward `maxTurns`, and `result.*` holds its fields until the next tool runs.
 - **`http.modelOnly` is of no use to it**: no model reads this result. Map what the opening needs in `http.result`.
 - **A caller id is no proof of who is calling.** Do not put an address, a balance or anything else private in an opening line that only the number has chosen.
+- On a campaign call, a phase's `lead` (2.7.1) is recorded when the lookup moves the call into it, before the callee has said a word: do not let it move the call into a phase that declares an interest.
 - With `isCallerFirst`, the wait for the callee's greeting is counted from the answer, not from the end of the lookup: a lookup that outlasts it leaves the opening nothing to wait for, and a greeting said while it ran is not noticed.
 - With `isOfferInOpening`, every phase the lookup can move the call to needs an `announce`, a terminal one excepted; load checks it.
 
