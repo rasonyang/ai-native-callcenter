@@ -266,9 +266,10 @@ func TestSigningOutEndsWhatASupervisorMonitors(t *testing.T) {
 	if got := w.do(call{cookie: s1.cookie}.post("/auth/logout", nil)); got.status/100 != 2 {
 		t.Fatalf("logout: %d (%s)", got.status, got.code)
 	}
-	if sent := w.sw.drain(); !slices.Contains(sent, "uuid_kill "+leg+" NORMAL_CLEARING") {
-		t.Errorf("sent %q, want the leg ended", sent)
-	}
+	// The kill is sent beside the sign-out.
+	waitUntil(t, "the leg is ended", func() bool {
+		return slices.Contains(w.sw.drain(), "uuid_kill "+leg+" NORMAL_CLEARING")
+	})
 	if m, ok := w.coord.Monitoring(s1.agentID); ok {
 		t.Errorf("signed out and still shown %+v", m)
 	}

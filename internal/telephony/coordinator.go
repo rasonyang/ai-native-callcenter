@@ -128,10 +128,9 @@ type Coordinator struct {
 	observers   map[string]string
 	monitorJobs map[string]*observerOriginate
 	// monitoring is what each supervisor is shown, by their agent identity.
-	// releasedLegs are legs ended before the switch said what became of their
-	// originate, with the phone each was for.
+	// releasedLegs are the legs given up or being ended that may still be up.
 	monitoring   map[uuid.UUID]*observerOriginate
-	releasedLegs map[string]string
+	releasedLegs map[string]releasedLeg
 
 	// handleMu makes Handle one-at-a-time. The dispatch loop is its only
 	// ordinary caller, but a reconcile replays history into it from another
@@ -281,7 +280,7 @@ func NewCoordinator(registry *Registry, adapter *Adapter, agents AgentLookup, pu
 		readings:    map[*legReading]bool{},
 		observers:   map[string]string{},
 		monitorJobs: map[string]*observerOriginate{},
-		monitoring:  map[uuid.UUID]*observerOriginate{}, releasedLegs: map[string]string{}}
+		monitoring:  map[uuid.UUID]*observerOriginate{}, releasedLegs: map[string]releasedLeg{}}
 }
 
 // ReportRTPPortsExhausted answers the switch saying a leg found its RTP range
@@ -1931,26 +1930,32 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 	return c.originateObserver(ctx, o)
 }
 
-// EndMonitoring hangs up the monitoring leg at a supervisor's phone, if one is
-// up, and drops a retry still waiting to raise one there. A
-// person signing out stops listening: the leg is an established dialog, which
-// neither the presence sign-out nor the revoked phone credential ends, and it
-// would otherwise carry the call to a signed-out phone until the call ended
-// (#203). Only the leg remembered for the phone is touched, never a call the
-// phone is a party to. Nothing to end sends nothing, and a kill the switch
-// refuses or does not confirm is logged by EndLeg. The state goes with the leg.
-func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
+// EndMonitoring ends the monitoring leg of a person who signs out, at whichever
+// phone it was raised, and drops a retry still waiting to raise one: the leg is
+// an established dialog, which neither the presence sign-out nor the revoked
+// phone credential ends, and it would otherwise carry the call to a signed-out
+// phone until the call ended (#203). Only their own leg is touched, never
+// another supervisor's or a call the phone is a party to. The state goes at
+// once. The kill is sent from a timer's goroutine, so the sign-out does not wait
+// for the switch; what the switch refuses is logged by EndLeg, and a leg it
+// could not be told to end is remembered (takeObserver).
+func (c *Coordinator) EndMonitoring(ctx context.Context, supervisorID uuid.UUID) {
 	c.observerMu.Lock()
-	legID, _ := c.releaseObserver(ctx, extension)
-	for _, o := range c.monitoring {
-		if o.extension == extension {
-			c.dropMonitoring(ctx, o)
+	defer c.observerMu.Unlock()
+	o := c.monitoring[supervisorID]
+	if o == nil {
+		return
+	}
+	if c.observers[o.extension] == o.legID {
+		if legID, _ := c.takeObserver(ctx, o.extension); legID != "" {
+			c.killReleased(ctx, legID)
 		}
+	} else if o.legID != "" && o.state != MonitoringStateFailed && !o.isPausing {
+		// A reconcile found another supervisor's leg at the same phone, which
+		// is held in place of this one. Both are up.
+		c.endSurplusLeg(ctx, o)
 	}
-	c.observerMu.Unlock()
-	if legID != "" {
-		c.endObserverLeg(ctx, extension, legID)
-	}
+	c.dropMonitoring(ctx, o)
 }
 
 // endObserverLeg hangs up a monitoring leg that has been released. One the
@@ -1959,7 +1964,7 @@ func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
 func (c *Coordinator) endObserverLeg(ctx context.Context, extension, channelID string) {
 	slog.InfoContext(ctx, "ending the supervisor's monitoring leg",
 		"extension", extension, "channelId", channelID)
-	EndLeg(c.adapter, c.after, LegEnding{
+	EndLeg(observerKiller{c.adapter, c}, c.after, LegEnding{
 		ChannelID: channelID,
 		Cause:     "NORMAL_CLEARING",
 		What:      "the monitoring leg",

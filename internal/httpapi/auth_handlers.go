@@ -99,9 +99,9 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
-	// Signing out of the page signs the whole agent out: presence, a
-	// monitoring leg at their phone, the phone, then the web session. Presence
-	// is asked first, and an agent on a call is refused with nothing undone.
+	// Signing out of the page signs the whole agent out: presence, their
+	// monitoring leg, the phone, then the web session. Presence is asked
+	// first, and an agent on a call is refused with nothing undone.
 	if ac, ok := authFrom(r.Context()); ok && ac.IsAgent() {
 		if err := s.signOwnAgentOut(r, ac.AgentID); errors.Is(err, agents.ErrOnCall) {
 			writeAgentOnCall(w)
@@ -126,8 +126,6 @@ func writeAgentOnCall(w http.ResponseWriter) {
 // failure is logged and continued past, as there.
 func (s *Server) signOwnAgentOut(r *http.Request, agentID uuid.UUID) error {
 	const reason = "logout"
-	// Read before presence forgets the seat they are signed in at.
-	phone := s.phoneToStopMonitoringAt(r, agentID, reason)
 	if s.agents != nil {
 		_, err := s.agents.SignOut(r.Context(), agentID)
 		if errors.Is(err, agents.ErrOnCall) {
@@ -135,13 +133,13 @@ func (s *Server) signOwnAgentOut(r *http.Request, agentID uuid.UUID) error {
 		}
 		logPresenceSignOut(r, agentID, reason, err)
 	}
-	s.endMonitoringAt(r, phone)
+	s.endMonitoring(r, agentID)
 	s.revokeSIPSession(r, agentID, reason)
 	return nil
 }
 
-// signAgentOut ends everything an agent's sign-out ends, on a call or not: a
-// monitoring leg at their phone, presence, then the phone credential.
+// signAgentOut ends everything an agent's sign-out ends, on a call or not: their
+// monitoring leg, presence, then the phone credential.
 //
 // Shared by password reset and user suspension. Every failure here is logged
 // and continued past: the password change or suspension must still take effect
@@ -156,7 +154,7 @@ func (s *Server) signOwnAgentOut(r *http.Request, agentID uuid.UUID) error {
 // about a person who is being signed out. Signing presence out first means the
 // DEVICE_UNREGISTERED that follows finds nobody READY and has nothing to report.
 func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string) {
-	s.endMonitoringAt(r, s.phoneToStopMonitoringAt(r, agentID, reason))
+	s.endMonitoring(r, agentID)
 	if s.agents != nil {
 		_, err := s.agents.Logout(r.Context(), agentID)
 		logPresenceSignOut(r, agentID, reason, err)
@@ -164,29 +162,16 @@ func (s *Server) signAgentOut(r *http.Request, agentID uuid.UUID, reason string)
 	s.revokeSIPSession(r, agentID, reason)
 }
 
-// phoneToStopMonitoringAt is the phone an agent listens in from, or empty when
-// there is none or nothing can end a monitoring leg.
+// endMonitoring ends an agent's monitoring leg, if they have one.
 //
 // A supervisor listening in hears the call over an established dialog, which
 // neither the presence sign-out nor the revoked credential ends: it kept a
-// signed-out phone on the call until the call ended (#203). The phone is the
-// one they listen from, so it is resolved before presence is signed out,
-// because that forgets the seat they were signed in at.
-func (s *Server) phoneToStopMonitoringAt(r *http.Request, agentID uuid.UUID, reason string) string {
-	if s.agents == nil || s.calls == nil {
-		return ""
-	}
-	extension, err := s.monitoringPhoneOf(r.Context(), agentID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "could not end the agent's monitoring on "+reason,
-			"agentId", agentID, "error", err)
-	}
-	return extension
-}
-
-func (s *Server) endMonitoringAt(r *http.Request, extension string) {
-	if extension != "" {
-		s.calls.EndMonitoring(r.Context(), extension)
+// signed-out phone on the call until the call ended (#203). The leg is found by
+// the person, because it can be at another phone than the one they have now
+// (#1207).
+func (s *Server) endMonitoring(r *http.Request, agentID uuid.UUID) {
+	if s.calls != nil {
+		s.calls.EndMonitoring(r.Context(), agentID)
 	}
 }
 

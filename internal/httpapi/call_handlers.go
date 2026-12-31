@@ -44,10 +44,11 @@ type CallService interface {
 	// LeaveMonitoring ends a supervisor's own monitoring leg. Nothing to end is
 	// no error; an error leaves the state as it was.
 	LeaveMonitoring(ctx context.Context, supervisorID uuid.UUID) error
-	// EndMonitoring hangs up the monitoring leg at a phone, if one is up: a
-	// person signing out stops listening. It touches no call the phone is a
-	// party to, and logs its own failures.
-	EndMonitoring(ctx context.Context, extension string)
+	// EndMonitoring ends a supervisor's monitoring leg because they are signed
+	// out: the state goes at once, and a leg the switch cannot be told to end
+	// now is ended when it can. It does not wait for the switch, touches no call
+	// their phone is a party to, and logs its own failures.
+	EndMonitoring(ctx context.Context, supervisorID uuid.UUID)
 	SendDTMF(ctx context.Context, callID, agentID uuid.UUID, digits string) error
 	CallsForAgent(agentID uuid.UUID) []telephony.Snapshot
 	// CheckLegs ends, in the background, the legs of the agent's calls that the
@@ -609,11 +610,10 @@ func (s *Server) EndMonitoring(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// monitoringPhoneOf is the phone a person listens in from, and so the one
-// their sign-out ends a monitoring leg at: where they are signed in beats
-// where they are configured, because a supervisor who took a seat on the floor
-// is at that seat. Empty when they are signed in nowhere and no phone is bound
-// to them.
+// monitoringPhoneOf is the phone a person listens in from: where they are
+// signed in beats where they are configured, because a supervisor who took a
+// seat on the floor is at that seat. Empty when they are signed in nowhere and
+// no phone is bound to them.
 func (s *Server) monitoringPhoneOf(ctx context.Context, agentID uuid.UUID) (string, error) {
 	p, err := s.agents.Presence(ctx, agentID)
 	if err != nil || p.ExtensionNumber != "" {

@@ -345,7 +345,7 @@ func (stubCalls) EndCall(context.Context, uuid.UUID) error             { return 
 func (stubCalls) Monitor(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) error {
 	return nil
 }
-func (stubCalls) EndMonitoring(context.Context, string) {}
+func (stubCalls) EndMonitoring(context.Context, uuid.UUID) {}
 func (stubCalls) Monitoring(uuid.UUID) (telephony.Monitoring, bool) {
 	return telephony.Monitoring{}, false
 }

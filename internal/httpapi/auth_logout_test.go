@@ -34,6 +34,7 @@ type orderedSignOut struct {
 	// signedInAt is the extension presence holds until it is signed out, as
 	// the real service does; bound is the one configuration binds.
 	signedInAt, bound string
+	presenceErr       error
 }
 
 type orderedAgents struct {
@@ -60,7 +61,7 @@ func (a orderedAgents) SignOut(context.Context, uuid.UUID) (agents.Presence, err
 }
 
 func (a orderedAgents) Presence(context.Context, uuid.UUID) (agents.Presence, error) {
-	return agents.Presence{ExtensionNumber: a.rec.signedInAt}, nil
+	return agents.Presence{ExtensionNumber: a.rec.signedInAt}, a.rec.presenceErr
 }
 
 func (a orderedAgents) BoundExtensionFor(context.Context, uuid.UUID) (string, error) {
@@ -72,8 +73,8 @@ type orderedCalls struct {
 	rec *orderedSignOut
 }
 
-func (c orderedCalls) EndMonitoring(_ context.Context, extension string) {
-	c.rec.calls = append(c.rec.calls, "calls.EndMonitoring:"+extension)
+func (c orderedCalls) EndMonitoring(_ context.Context, supervisorID uuid.UUID) {
+	c.rec.calls = append(c.rec.calls, "calls.EndMonitoring:"+supervisorID.String())
 }
 
 type orderedPhones struct{ rec *orderedSignOut }
@@ -116,36 +117,38 @@ func TestWebSignOutEndsPresenceBeforeThePhone(t *testing.T) {
 		t.Fatalf("http = %d: %s", w.Code, w.Body)
 	}
 
-	want := []string{"agents.SignOut", "sipSessions.Revoke"}
+	want := []string{"agents.SignOut", "calls.EndMonitoring:" + ac.AgentID.String(), "sipSessions.Revoke"}
 	if !slices.Equal(rec.calls, want) {
 		t.Errorf("sign-out did %v, want %v — a flush before the presence "+
 			"sign-out lands the agent in NOT_READY/DEVICE_LOST", rec.calls, want)
 	}
 }
 
-// Signing out ends the monitoring leg at the phone they listen from, after
-// presence has agreed to the sign-out and before the credential goes (#203).
-// That phone is the seat they are signed in at, read before presence forgets
-// it, else the one bound to them, which is all a supervisor who never signs in
-// has.
-func TestWebSignOutEndsTheMonitoringLegAtTheirPhone(t *testing.T) {
+// Signing out ends the monitoring leg of the person who signs out, and nobody
+// else's, after presence has agreed to the sign-out and before the credential
+// goes (#203). Which phone they have, or whether that can be read, does not
+// matter: the leg can be at another one (#1207).
+func TestWebSignOutEndsTheirMonitoringLeg(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, signedInAt, bound, want string
+		name string
+		rec  orderedSignOut
 	}{
-		{"signed in at a seat", "1008", "1009", "1008"},
-		{"never signed in", "", "1009", "1009"},
+		{"signed in at a seat", orderedSignOut{signedInAt: "1008", bound: "1009"}},
+		{"never signed in", orderedSignOut{bound: "1009"}},
+		{"no phone any more", orderedSignOut{}},
+		{"presence cannot be read", orderedSignOut{logoutErr: errors.New("storage down"), presenceErr: errors.New("storage down")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rec := &orderedSignOut{signedInAt: tc.signedInAt, bound: tc.bound}
+			rec := tc.rec
 			ac := agentWithSession(time.Now().Add(time.Hour))
 
-			w := webLogout(t, ac, rec)
+			w := webLogout(t, ac, &rec)
 			if w.Code != http.StatusNoContent {
 				t.Fatalf("http = %d: %s", w.Code, w.Body)
 			}
-			want := []string{"agents.SignOut", "calls.EndMonitoring:" + tc.want, "sipSessions.Revoke"}
+			want := []string{"agents.SignOut", "calls.EndMonitoring:" + ac.AgentID.String(), "sipSessions.Revoke"}
 			if !slices.Equal(rec.calls, want) {
 				t.Errorf("sign-out did %v, want %v", rec.calls, want)
 			}
