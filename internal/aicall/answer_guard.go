@@ -57,6 +57,25 @@ import (
 // by what the caller last said (wordless_hangup.go); the count changes nothing
 // about the call.
 //
+// One hangup it refuses whatever the words (#1186): a reason that names an act
+// of the caller (CALLER_*) on a call that has had a NO_INPUT and on which the
+// caller has never spoken or pressed a key. The evidence is that nothing came
+// from the caller, not what they meant. The refusal says the caller has not
+// spoken and to repeat the current question (flow.Runtime.
+// RefuseWhileCallerSilent), and the anything-else cue does not follow it.
+//
+//   - A bare hangup's refusal asks for a turn, once. Another such hangup before
+//     the next NO_INPUT is refused without one, so the dead-air watch runs and
+//     the flow's count of silences ends the call.
+//   - When the response said goodbye, the refusal asks for no turn and the
+//     goodbye counts as one said without a hangup (farewell.go): the call ends
+//     on it, with no caller's reason recorded.
+//   - Where the refusal cannot go without a turn, both of these hangups run
+//     instead (refusesCallerSilent).
+//
+// The first two points of the list below hold for this rule too, and so does
+// the last.
+//
 // It does not judge:
 //
 //   - a call over an ending already armed, decided by the time limit, or
@@ -67,7 +86,7 @@ import (
 //     tool, not an answer;
 //   - a hangup the phase does not allow: the runtime refuses that anyway.
 //
-// It refuses once per caller turn: a model that calls hangup again after the
+// An answer is refused once per caller turn: a model that calls hangup again after the
 // refusal, before the caller has said anything with words, gets its hangup
 // (logged), so a false refusal costs one exchange and never a loop.
 
@@ -87,6 +106,16 @@ const answerGuardMinHalfWords = 8
 // the hangups it had no words to judge.
 type answerGuard struct {
 	isSpent bool
+	// hasCallerActed says the caller has spoken or pressed a key during this
+	// call. A caller-reason hangup cannot claim an act that never happened.
+	hasCallerActed bool
+	// hasHeardSilence says the caller has been silent long enough to be prompted.
+	hasHeardSilence bool
+	// isSilenceRefused says a caller's hangup reason has been refused on the
+	// silent call since the last NO_INPUT. The next one is refused without
+	// asking for a turn, so the dead-air watch runs and the silences are
+	// counted, or runs where the refusal would need one.
+	isSilenceRefused bool
 	// wordless counts the hangups whose response had said nothing (#553,
 	// wordless_hangup.go). drive gives it the provider's name and the call's
 	// log.
@@ -127,6 +156,7 @@ type answerGuard struct {
 // caller's words is counted.
 func (g *answerGuard) onCallerWords(text string) {
 	if strings.TrimSpace(text) != "" {
+		g.hasCallerActed = true
 		g.isSpent = false
 		g.forgetAnythingElse()
 		g.wordless.onCallerWords(text)
@@ -135,10 +165,27 @@ func (g *answerGuard) onCallerWords(text string) {
 
 // onCallerSpeech is the caller beginning to speak (CALLER_SPEECH): the words of
 // their newest turn are owed until its transcript arrives.
-func (g *answerGuard) onCallerSpeech() { g.wordless.onCallerSpeech() }
+func (g *answerGuard) onCallerSpeech() {
+	g.hasCallerActed = true
+	g.wordless.onCallerSpeech()
+}
 
 // onCallerActed is a keypress, or a barge-in over the bot.
-func (g *answerGuard) onCallerActed() { g.forgetAnythingElse() }
+func (g *answerGuard) onCallerActed() {
+	g.hasCallerActed = true
+	g.forgetAnythingElse()
+}
+
+// onBackchannel is an acknowledgement said over the bot and declined as a turn.
+// The caller has spoken, so the call is not a silent one. Nothing else changes:
+// it is no turn of theirs, and the guard may not refuse again for it.
+func (g *answerGuard) onBackchannel() { g.hasCallerActed = true }
+
+// onSilence is a NO_INPUT: the caller said nothing for the whole window.
+func (g *answerGuard) onSilence() {
+	g.hasHeardSilence = true
+	g.isSilenceRefused = false
+}
 
 // onTurnDone is a turn the model finished. Any turn but the answer the cue is
 // owed after makes that answer no longer the last thing said.
@@ -193,40 +240,121 @@ func anythingElseCue(lang string) string {
 		"Ask only, in one short sentence, whether they need anything else.)"
 }
 
+// guardRefusal is why the answer guard refused a hangup, which decides the text
+// the model is given.
+type guardRefusal int
+
+const (
+	refusalNone guardRefusal = iota
+	// refusalAnswering is a hangup in a response that was answering the caller
+	// (#484).
+	refusalAnswering
+	// refusalCallerSilent is a hangup with a caller's reason on a call where
+	// the caller has not acted (#1186).
+	refusalCallerSilent
+	// refusalCallerSilentAgain is another one before the next NO_INPUT. It
+	// never asks for a turn of its own.
+	refusalCallerSilentAgain
+)
+
+func (r guardRefusal) isCallerSilent() bool {
+	return r == refusalCallerSilent || r == refusalCallerSilentAgain
+}
+
+// output is the refusal's text: the one that asks for a turn, or the one that
+// goes without. isAnswerCut says the caller cut the answer the response gave.
+func (r guardRefusal) output(runtime *flow.Runtime, tool string, isTurnAsked, isAnswerCut bool) string {
+	switch {
+	case r.isCallerSilent():
+		return runtime.RefuseWhileCallerSilent(tool, isTurnAsked)
+	case isAnswerCut && !isTurnAsked:
+		return runtime.RefuseWhileAnsweringCut(tool)
+	}
+	return runtime.RefuseWhileAnswering(tool, isTurnAsked)
+}
+
+// isGoodbye reports whether a response's words say goodbye and do not end by
+// asking the caller something.
+func isGoodbye(text string) bool { return hasAnswerFarewell(text) && !endsInQuestion(text) }
+
+// refusesCallerSilent decides whether a hangup with a caller's reason is refused
+// because the caller did nothing the reason could name (#1186), whatever the
+// response said or called before it.
+//
+// The refusal cannot always go without a turn: the model may take a tool result
+// only with one, another tool call of the response may ask for one (an earlier
+// hangup refused here asks for none), or the response may have ended before the
+// call arrived. Two hangups run there as they did before the rule: one whose
+// response has said goodbye, since a turn would reopen the call, and one that
+// repeats a refused hangup before the next NO_INPUT, since every refusal would
+// bring the next.
+func (g *answerGuard) refusesCallerSilent(event Event, batch *toolBatch, canAnswerQuietly bool,
+	log *slog.Logger) guardRefusal {
+
+	reason := flow.ParseHangupReason(event.ToolArgs)
+	if !g.hasHeardSilence || g.hasCallerActed || !strings.HasPrefix(reason, "CALLER_") {
+		return refusalNone
+	}
+	hasOtherCall := event.soFar.priorCalls > 0 && !batch.isOnlyCallerSilentRefusals()
+	isTurnUnavoidable := !canAnswerQuietly || hasOtherCall || event.isLate
+	if isTurnUnavoidable && (g.isSilenceRefused || isGoodbye(strings.TrimSpace(event.soFar.text))) {
+		log.Info("a hangup with a caller's reason on a silent call; its refusal needs a turn, "+
+			"letting it through", "reason", reason, "turn", event.Turn, "isRepeat", g.isSilenceRefused,
+			"canAnswerQuietly", canAnswerQuietly, "priorCalls", event.soFar.priorCalls, "isLate", event.isLate)
+		return refusalNone
+	}
+	refusal := refusalCallerSilent
+	if g.isSilenceRefused {
+		refusal = refusalCallerSilentAgain
+	}
+	g.isSilenceRefused = true
+	log.Info("hangup refused: the caller has not spoken or pressed a key",
+		"reason", reason, "turn", event.Turn, "isRepeat", refusal == refusalCallerSilentAgain)
+	return refusal
+}
+
 // refusesHangup decides whether the hangup this TOOL_CALL asks for is refused
 // as made while answering the caller, and logs the decisions that matter: a
 // refusal, a pass because the guard was spent, and a pass on an empty snapshot,
 // with or without audio the response had already queued (the guard's blind
-// spot; the runtime still judges the reason, FLOW_INSTRUCTED included).
-func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, runtime *flow.Runtime,
-	actions *callActions, log *slog.Logger) bool {
+// spot; the runtime still judges the reason, FLOW_INSTRUCTED included). On a
+// call that has only been silent it also refuses every CALLER_* reason
+// (refusesCallerSilent, #1186).
+func (o *Orchestrator) refusesHangup(event Event, batch *toolBatch, guard *answerGuard,
+	canAnswerQuietly bool, runtime *flow.Runtime, actions *callActions, log *slog.Logger) guardRefusal {
 
 	if event.ToolName != flow.ToolHangup || !runtime.IsToolAllowed(flow.ToolHangup) ||
 		actions.isArmed() || actions.isEndingDecided() || actions.isSettlingHandover() ||
-		runtime.Engine().IsTerminal() || event.soFar.priorCalls > 0 {
-		return false
+		runtime.Engine().IsTerminal() {
+		return refusalNone
+	}
+	if refusal := guard.refusesCallerSilent(event, batch, canAnswerQuietly, log); refusal != refusalNone {
+		return refusal
 	}
 	soFar := event.soFar
+	if soFar.priorCalls > 0 {
+		return refusalNone
+	}
 	text := strings.TrimSpace(soFar.text)
 	fields := []any{"turn", event.Turn, "textRunes", utf8.RuneCountInString(text),
 		"turnAudioMs", soFar.audio.Milliseconds(), "queuedMs", soFar.queued.Milliseconds()}
 	if text == "" {
 		log.Info("a hangup arrived before any words of its response; "+
 			"the answer guard has nothing to judge and lets it through", fields...)
-		return false
+		return refusalNone
 	}
 	if !isSubstantiveAnswer(text) {
-		return false
+		return refusalNone
 	}
 	if guard.isSpent {
 		log.Info("a hangup in a response that was answering the caller, after the answer guard "+
 			"had already refused once since the caller last spoke; letting it through", fields...)
-		return false
+		return refusalNone
 	}
 	guard.isSpent = true
 	log.Info("hangup refused: the response that made it was answering the caller; "+
 		"the answer plays on and the call goes on", fields...)
-	return true
+	return refusalAnswering
 }
 
 // isSubstantiveAnswer reports whether a response's words so far are an answer
@@ -240,7 +368,7 @@ func isSubstantiveAnswer(text string) bool {
 	if text == "" {
 		return false
 	}
-	if hasAnswerFarewell(text) && !endsInQuestion(text) {
+	if isGoodbye(text) {
 		return false
 	}
 	return answerHalfWords(text)-announcementHalfWords(text) >= answerGuardMinHalfWords

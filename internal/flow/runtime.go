@@ -857,6 +857,37 @@ func (r *Runtime) RefuseWhileAnswering(name string, isTurnAsked bool) string {
 	return Failed(reason, "").asToolOutput()
 }
 
+// RefuseWhileCallerSilent is the answer to a hangup that names an act of the
+// caller on a call where the caller has not acted (#1186): ok=0 and a reason
+// that tells the model the caller has not spoken and to go on with the current
+// question. It does not send the model to ask whether anything else is needed,
+// which is the question the refused reason would answer.
+//
+// isTurnAsked says the refusal asks for a turn, so the model checks on the
+// caller now. Otherwise the model reads it with whatever comes next, the
+// caller's words or the next silence, and it is told what to do in either case.
+// It runs nothing and changes no state; the caller logs the decision.
+func (r *Runtime) RefuseWhileCallerSilent(name string, isTurnAsked bool) string {
+	var reason string
+	switch {
+	case isTurnAsked && r.engine.Lang() == LangZH:
+		reason = "通话没有结束：来电者还没有说过话，也没有按过键。用一句简短的话确认对方是否在线，并重复当前的问题。" +
+			"对方道别或说没有其他需要之后，再调用 " + name
+	case isTurnAsked:
+		reason = "the call was not ended: the caller has not spoken or pressed a key. " +
+			"In one short sentence, check that they are there and repeat the current question. Call " + name +
+			" only after they say goodbye or that they need nothing more"
+	case r.engine.Lang() == LangZH:
+		reason = "通话没有结束：你调用 " + name + " 时，来电者还没有说过话，也没有按过键。对方说话时，回应对方的话；" +
+			"对方一直沉默时，确认对方是否在线，并重复当前的问题。对方道别或说没有其他需要之后，再调用 " + name
+	default:
+		reason = "the call was not ended: the caller had not spoken or pressed a key when you called " + name + ". " +
+			"If they speak, answer what they say. If they stay silent, check that they are there and repeat " +
+			"the current question. Call " + name + " only after they say goodbye or that they need nothing more"
+	}
+	return Failed(reason, "").asToolOutput()
+}
+
 // OnNoInput reports dead air to the flow, returning the new phase if the flow
 // treats silence as a reason to move on.
 func (r *Runtime) OnNoInput() string { return r.engine.OnNoInput() }
