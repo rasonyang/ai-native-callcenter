@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusDot } from '@/components/status-pill'
@@ -43,6 +44,20 @@ export function MonitoringStrip({
 
   const isFailed = state === 'FAILED'
   const isUp = state === 'UP'
+
+  // A refused leave is about the leg it was for. It is read and put away with
+  // Escape, or gone with that leg.
+  const { isError: isLeaveRefused, reset: forgetLeave } = leave
+  useEffect(forgetLeave, [forgetLeave, monitoring.callId, monitoring.agentId, mode, isFailed])
+  useEffect(() => {
+    if (!isLeaveRefused) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') forgetLeave()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isLeaveRefused, forgetLeave])
+
   const title = isFailed
     ? t(`monitoring.${isInterrupted ? 'interrupted' : 'failed'}.${mode}`)
     : isUp
@@ -100,7 +115,7 @@ export function MonitoringStrip({
           {isUp || isModeChange ? t(`monitoring.stop.${mode}`) : t('common.cancel')}
         </Button>
       )}
-      {leave.isError && !isFailed && (
+      {isLeaveRefused && (
         <p
           role="alert"
           className="absolute right-0 top-full z-50 mt-1 w-64 rounded-md border bg-popover p-2 text-xs shadow-md"

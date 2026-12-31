@@ -148,7 +148,9 @@ Accepted: between a restart and the first reading of the switch's channels an in
 
 - *Two endings look alike.* When the agent's call ends, the leg ends with it, in either order, and the state goes without a message. When the leg ends alone, the state becomes `FAILED` with `isInterrupted`. So the leg's hangup waits `lateHangupWait` for the agent's.
 - *A failure is told once*, after the last retry, and stays until the supervisor starts again or the agent's call ends.
-- *A leg that is left before its originate has reported* can come up after the kill, because the kill can reach the switch before the channel exists. It is remembered and ended when it reports.
+- *A request takes the state before it sends anything*, and with it, in the same step, the legs it replaces: the supervisor's own at whichever phone it was raised, and whatever is at the phone they use now. Of two requests at once the later one holds. A request asks the phone only while the state is still its own, so a leave during a mode change stops the change. A request that is refused changes nothing.
+- *A leg that is ended before its originate has reported, or whose originate was not confirmed,* can come up after the kill, because the kill can reach the switch before the channel exists. It is remembered and ended when it reports.
+- *A reconcile reads the switch while all this goes on.* It does not take up a leg that has ended, or was ended, since its pass began; it asks again before it gives up a leg the listing did not show; and it ends a leg that was replaced or left and is still there.
 - *A lost event.* While a state is shown, reading it also asks the switch for the leg (`CheckMonitoring`); one that is gone is told as such.
 - *Several instances.* The state belongs to the instance whose switch carries the call, as the call does. Nothing is shared between instances.
 

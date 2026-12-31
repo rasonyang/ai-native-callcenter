@@ -252,6 +252,18 @@ describe('leaving', () => {
     await waitFor(() => expect(strip()).toBeNull())
   })
 
+  it.each([
+    ['another mode', () => told(monitoring({ mode: 'WHISPER', state: 'CONNECTING', isModeChange: true }))],
+    ['the leg’s own end', () => told(monitoring({ state: 'FAILED', isInterrupted: true, cause: 'NORMAL_CLEARING' }))],
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+  ])('a refusal goes with %s', async (_name, then) => {
+    await open(monitoring(), '/supervisor/agents', { leave: () => refusal(503, 'SWITCH_DOWN') })
+    await userEvent.click(within(strip()!).getByRole('button', { name: 'Stop barging' }))
+    await within(strip()!).findByRole('alert')
+    await then()
+    await waitFor(() => expect(within(strip()!).queryByRole('alert')).toBeNull())
+  })
+
   // 202: the switch did not confirm. The leg may be up, so it is still shown.
   it('an unconfirmed leave keeps the strip until the leg has ended', async () => {
     const { backend } = await open(monitoring(), '/supervisor/agents', {

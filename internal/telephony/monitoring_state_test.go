@@ -308,8 +308,9 @@ func TestAnUnconfirmedSendIsToldAndALegThatComesUpAnywayIsShown(t *testing.T) {
 	m.wantTold("CONNECTING BARGE", "FAILED BARGE NOT_SENT", "UP BARGE")
 }
 
-// A request that is refused says so itself and leaves nothing shown.
-func TestARefusedRequestLeavesNoState(t *testing.T) {
+// A request that is refused says so itself. One the switch did not take leaves
+// nothing shown; one for an agent who is not on the call changes nothing.
+func TestARefusedRequestShowsNothingNew(t *testing.T) {
 	m := newMonitorRig(t)
 	m.cmd.err = esl.ErrDown
 	if err := m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "LISTEN"); !errors.Is(err, esl.ErrDown) {
@@ -318,11 +319,340 @@ func TestARefusedRequestLeavesNoState(t *testing.T) {
 	m.cmd.err = nil
 	m.wantShown("NONE")
 
-	m.up("LISTEN") // ended for a request that then names somebody not on the call
+	m.up("LISTEN")
+	mark := len(m.cmd.sent)
 	if err := m.c.Monitor(t.Context(), m.callID, uuid.New(), m.supervisorID, "1099", "LISTEN"); !errors.Is(err, ErrNoAgentLeg) {
 		t.Fatalf("err = %v, want ErrNoAgentLeg", err)
 	}
+	m.wantShown("UP LISTEN")
+	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
+		t.Errorf("sent %q for a refused request", sent)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Two things at once: the second comes while the switch is answering the first.
+// ---------------------------------------------------------------------------
+
+// during runs f once, while the switch is answering the first command with a
+// prefix.
+func (m *monitorRig) during(prefix string, f func()) {
+	held, isDone := m.cmd.replyFor, false
+	m.cmd.replyFor = func(cmd string) (out string, err error) {
+		if held != nil {
+			out, err = held(cmd)
+		}
+		if !isDone && strings.HasPrefix(cmd, prefix) {
+			isDone = true
+			f()
+		}
+		return out, err
+	}
+}
+
+// job delivers the result of one leg's originate, whichever was sent last.
+func (m *monitorRig) job(legID, body string) {
+	m.t.Helper()
+	ev, _ := Normalize(esl.NewEvent(map[string]string{
+		"Event-Name": "BACKGROUND_JOB", "Job-UUID": uuid.NewString(), "Job-Command": "originate",
+		"Job-Command-Arg": "{origination_uuid=" + legID + ",x=y}user/1099"}, body))
+	m.c.HandleJob(m.t.Context(), ev)
+}
+
+func (m *monitorRig) wantKilled(mark int, legID string) {
+	m.t.Helper()
+	if kill := "uuid_kill " + legID + " NORMAL_CLEARING"; !slices.Contains(m.cmd.sent[mark:], kill) {
+		m.t.Errorf("sent %q, want %q: the leg stays in the call unseen", m.cmd.sent[mark:], kill)
+	}
+}
+
+// Another tab, or an API key. The later request holds, is the only one that
+// rings the phone, and its leg is the one shown and left. The phone is still
+// letting go of the first leg, so its busy is asked again.
+func TestOfTwoRequestsAtOnceTheLaterHolds(t *testing.T) {
+	m := newMonitorRig(t)
+	m.up("LISTEN")
+	mark := len(m.cmd.sent)
+	m.during("uuid_kill", func() { m.monitor("BARGE") })
+	m.monitor("WHISPER")
+	if n := m.count(mark, "originate "); n != 1 || !strings.Contains(m.lastOriginate(), "aicc_observer=BARGE") {
+		t.Errorf("%d originates, the last %q, want the later request's alone", n, m.lastOriginate())
+	}
+	m.answer("-ERR USER_BUSY\n")
+	m.endPauses()
+	m.answer("+OK\n")
+	m.wantShown("UP BARGE")
+	mark = len(m.cmd.sent)
+	m.leave()
+	m.wantKilled(mark, m.leg())
+	m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "CHANGING BARGE", "UP BARGE", "NONE")
+}
+
+func TestLeavingDuringAModeChangeStopsIt(t *testing.T) {
+	m := newMonitorRig(t)
+	m.up("LISTEN")
+	mark := len(m.cmd.sent)
+	m.during("uuid_kill", m.leave)
+	m.monitor("WHISPER")
+	if n := m.count(mark, "originate "); n != 0 {
+		t.Errorf("the phone was asked %d times after its supervisor left", n)
+	}
+	m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "NONE")
+}
+
+// The other way round: what was started during the leave is not let go with it.
+func TestARequestDuringALeaveHolds(t *testing.T) {
+	m := newMonitorRig(t)
+	m.up("BARGE")
+	m.during("uuid_kill", func() { m.monitor("LISTEN") })
+	m.leave()
+	m.answer("+OK\n")
+	m.wantShown("UP LISTEN")
+	mark := len(m.cmd.sent)
+	m.leave()
+	m.wantKilled(mark, m.leg())
+}
+
+// A request waits for the kill of the leg before it, as long as a command may
+// take. It has no leg that could be missing.
+func TestARequestStillWaitingForAKillIsNotTakenForLost(t *testing.T) {
+	for name, look := range map[string]func(*monitorRig){
+		"a read":      func(m *monitorRig) { m.c.checkMonitoring(m.t.Context(), m.supervisorID) },
+		"a reconnect": func(m *monitorRig) { _, _ = m.c.AdoptLiveChannels(m.t.Context()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			m.up("LISTEN")
+			m.switchHolds()
+			m.during("uuid_kill", func() { look(m); m.endPauses() })
+			m.monitor("WHISPER")
+			m.answer("+OK\n")
+			m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "UP WHISPER")
+		})
+	}
+}
+
+// The switch did not confirm the originate, and the kill came before it had
+// made the channel.
+func TestAnUnconfirmedLegThatIsReplacedOrLeftIsEndedWhenItComesUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		then func(*monitorRig)
+		want string
+	}{
+		"another mode": {func(m *monitorRig) { m.monitor("LISTEN") }, "CONNECTING LISTEN"},
+		"a leave":      {func(m *monitorRig) { m.leave() }, "FAILED BARGE NOT_SENT"},
+		"a sign-out":   {func(m *monitorRig) { m.c.EndMonitoring(m.t.Context(), "1099") }, "NONE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMonitorRig(t)
+			m.cmd.err = esl.ErrTimeout
+			_ = m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "BARGE")
+			m.cmd.err = nil
+			late := m.leg()
+			m.cmd.replyFor = func(cmd string) (string, error) {
+				if strings.HasPrefix(cmd, "uuid_kill "+late) {
+					return "-ERR No such channel!", nil
+				}
+				return "", nil
+			}
+			tc.then(m)
+			mark := len(m.cmd.sent)
+			m.job(late, "+OK\n")
+			m.endPauses()
+			m.wantKilled(mark, late)
+			m.wantShown(tc.want)
+		})
+	}
+}
+
+// The kill of a leave comes before the switch has made the channel, and the leg
+// is up by the time that kill is answered.
+func TestALegThatComesUpWhileItIsBeingLeftIsEnded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		isConfirmed bool
+		want        string
+	}{"asked for": {true, "NONE"}, "not confirmed": {false, "FAILED BARGE NOT_SENT"}} {
+		t.Run(name, func(t *testing.T) {
+			m := newMonitorRig(t)
+			if !tc.isConfirmed {
+				m.cmd.err = esl.ErrTimeout
+			}
+			_ = m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "BARGE")
+			m.cmd.err = nil
+			m.cmd.replyFor = func(string) (string, error) { return "-ERR No such channel!", nil }
+			m.during("uuid_kill", func() { m.answer("+OK\n") })
+			m.leave()
+			mark := len(m.cmd.sent)
+			m.endPauses()
+			m.wantKilled(mark, m.leg())
+			m.wantShown(tc.want)
+			for _, word := range m.told() {
+				if word == "UP BARGE" {
+					t.Error("told that the leg is up after leaving it")
+				}
+			}
+		})
+	}
+}
+
+// An unconfirmed leg has ended before its result is read.
+func TestTheLateResultOfALegThatHasEndedShowsNothing(t *testing.T) {
+	m := newMonitorRig(t)
+	m.cmd.err = esl.ErrTimeout
+	_ = m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "BARGE")
+	m.cmd.err = nil
+	m.legHangsUp(m.leg(), "NORMAL_CLEARING")
+	m.answer("+OK\n")
+	m.wantShown("FAILED BARGE NOT_SENT")
+}
+
+// lateReply answers a bgapi after what became of the command has been read, or
+// something else has been asked for meanwhile, and says that it timed out.
+type lateReply struct {
+	*fakeCommander
+	first func()
+}
+
+func (l *lateReply) BgAPI(cmd string) (string, error) {
+	out, err := l.fakeCommander.BgAPI(cmd)
+	if first := l.first; first != nil {
+		l.first = nil
+		first()
+		return "", esl.ErrTimeout
+	}
+	return out, err
+}
+
+func TestATimeoutAfterTheResultIsNoFailure(t *testing.T) {
+	m := newMonitorRig(t)
+	m.c.adapter = NewAdapter(&lateReply{m.cmd, func() { m.answer("+OK\n") }}, "aicc.test")
+	m.monitor("BARGE")
+	m.wantTold("CONNECTING BARGE", "UP BARGE")
+}
+
+// A look at a leg that takes its time says nothing about the next request's.
+func TestALateLookAtAReplacedLegLeavesTheNewOne(t *testing.T) {
+	m := newListedRig(t)
+	m.monitor("LISTEN")
+	m.switchHolds()
+	m.c.checkMonitoring(t.Context(), m.supervisorID)
+	m.monitor("BARGE")
+	m.answer("+OK\n")
+	m.endPauses()
+	mark := len(m.cmd.sent)
+	m.leave()
+	m.wantKilled(mark, m.leg())
+	m.wantTold("CONNECTING LISTEN", "CONNECTING BARGE", "UP BARGE", "NONE")
+}
+
+// The supervisor was given another phone, or took a seat, while they monitored.
+func TestTheLegAtTheSupervisorsFormerPhoneIsEnded(t *testing.T) {
+	m := newMonitorRig(t)
+	old := m.up("BARGE")
+	mark := len(m.cmd.sent)
+	if err := m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1098", "LISTEN"); err != nil {
+		t.Fatal(err)
+	}
+	m.wantKilled(mark, old)
+	m.answer("+OK\n")
+	mark = len(m.cmd.sent)
+	m.leave()
+	m.wantKilled(mark, m.leg())
+	m.wantTold("CONNECTING BARGE", "UP BARGE", "CHANGING LISTEN", "UP LISTEN", "NONE")
+}
+
+// One phone holds one leg: whoever was monitoring from it no longer is.
+func TestAPhoneTakenByAnotherSupervisorEndsTheStateOfTheFirst(t *testing.T) {
+	m := newMonitorRig(t)
+	old := m.up("LISTEN")
+	mark := len(m.cmd.sent)
+	other := uuid.New()
+	if err := m.c.Monitor(t.Context(), m.callID, m.agentID, other, "1099", "BARGE"); err != nil {
+		t.Fatal(err)
+	}
+	m.answer("+OK\n")
+	m.wantKilled(mark, old)
 	m.wantShown("NONE")
+	if s, ok := m.c.Monitoring(other); !ok || wordOf(s) != "UP BARGE" {
+		t.Errorf("the second supervisor is shown %+v (%v), want in the call", s, ok)
+	}
+}
+
+// A dump is older than what was done since it was read.
+func TestALegThatEndedDuringAReconnectIsNotTakenUp(t *testing.T) {
+	t.Run("left", func(t *testing.T) {
+		m := newListedRig(t)
+		leg := m.up("BARGE")
+		m.switchHolds(observerDump(m, leg, nil))
+		m.during("uuid_dump", m.leave)
+		m.reconnect()
+		m.legHangsUp(leg, "NORMAL_CLEARING")
+		m.endPauses()
+		m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE")
+	})
+	t.Run("hung up, after a restart", func(t *testing.T) {
+		m := newListedRig(t)
+		leg := uuid.NewString()
+		m.switchHolds(observerDump(m, leg, nil))
+		m.during("uuid_dump "+m.chans[0], func() { m.legHangsUp(leg, "NORMAL_CLEARING") })
+		m.reconnect()
+		m.wantTold()
+	})
+}
+
+// Sent just before the listing, whose answer was older than the channel.
+func TestALegWhoseChannelIsMadeAfterTheListingIsKept(t *testing.T) {
+	m := newListedRig(t)
+	m.monitor("BARGE")
+	m.switchHolds()
+	if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	m.switchHolds(observerDump(m, m.leg(), nil))
+	m.endPauses()
+	m.answer("+OK\n")
+	m.wantTold("CONNECTING BARGE", "UP BARGE")
+}
+
+// The leave was too early for the channel, and the reconnect finds the leg up.
+func TestALegThatIsBeingLeftIsEndedAtTheReconnect(t *testing.T) {
+	m := newListedRig(t)
+	m.monitor("BARGE")
+	m.cmd.err = esl.ErrTimeout
+	_ = m.c.LeaveMonitoring(t.Context(), m.supervisorID)
+	m.cmd.err = nil
+	m.switchHolds(observerDump(m, m.leg(), nil))
+	mark := len(m.cmd.sent)
+	m.reconnect()
+	m.wantKilled(mark, m.leg())
+	m.legHangsUp(m.leg(), "NORMAL_CLEARING")
+	m.answer("+OK\n")
+	for _, word := range m.told() {
+		if word == "UP BARGE" {
+			t.Error("told that the leg is up after leaving it")
+		}
+	}
+}
+
+// The kill of the old leg did not reach the switch, and the new one came up.
+func TestAReplacedLegTheSwitchStillHasIsEndedAtTheReconnect(t *testing.T) {
+	m := newListedRig(t)
+	old := m.up("BARGE")
+	m.cmd.replyFor = func(cmd string) (string, error) {
+		if strings.HasPrefix(cmd, "uuid_kill ") {
+			return "", esl.ErrDown
+		}
+		return "", nil
+	}
+	m.up("LISTEN")
+	m.switchHolds(observerDump(m, old, nil), observerDump(m, m.leg(), nil))
+	mark := len(m.cmd.sent)
+	m.reconnect()
+	m.wantKilled(mark, old)
+	if n := m.count(mark, "uuid_kill "); n != 1 {
+		t.Errorf("%d kills, want the replaced leg's alone", n)
+	}
+	m.wantShown("UP LISTEN")
 }
 
 func TestLeavingEndsTheLegFromEachMode(t *testing.T) {
@@ -370,6 +700,22 @@ func TestLeavingWhileThePhoneIsAsked(t *testing.T) {
 		m.endPauses()
 		if sent := m.cmd.sent[mark:]; len(sent) != 0 {
 			t.Errorf("sent %q after leaving: the retry still rang the phone", sent)
+		}
+		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "NONE")
+	})
+	// The refused leg is still held when the leave is sent and not confirmed.
+	t.Run("a retry's pause, not confirmed", func(t *testing.T) {
+		m := newMonitorRig(t)
+		m.up("LISTEN")
+		m.monitor("WHISPER")
+		m.answer("-ERR USER_BUSY\n")
+		m.cmd.err = esl.ErrTimeout
+		_ = m.c.LeaveMonitoring(t.Context(), m.supervisorID)
+		m.cmd.err = nil
+		mark := len(m.cmd.sent)
+		m.endPauses()
+		if n := m.count(mark, "originate "); n != 0 {
+			t.Errorf("the phone was asked %d times after its supervisor left", n)
 		}
 		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "NONE")
 	})
@@ -708,6 +1054,20 @@ func TestALostEventIsRepairedByAsking(t *testing.T) {
 		m.switchHolds(observerDump(m, m.leg(), nil))
 		m.endPauses()
 		m.wantTold("CONNECTING LISTEN")
+	})
+	t.Run("told before the retry's pause is over", func(t *testing.T) {
+		m := newListedRig(t)
+		m.up("LISTEN")
+		m.monitor("WHISPER")
+		m.switchHolds()
+		m.c.checkMonitoring(t.Context(), m.supervisorID)
+		m.answer("-ERR USER_BUSY\n")
+		mark := len(m.cmd.sent)
+		m.endPauses()
+		if n := m.count(mark, "originate "); n != 0 {
+			t.Errorf("the phone was asked %d times after the failure was told", n)
+		}
+		m.wantShown("FAILED WHISPER " + VanishedCause)
 	})
 	t.Run("a retry took its place", func(t *testing.T) {
 		m := newListedRig(t)

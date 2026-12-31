@@ -72,14 +72,15 @@ type observerOriginate struct {
 	extension       string
 	targetChannelID string
 	agentExtension  string
-	// hasEndedLeg: the request ended a leg at the phone, or superseded an
-	// originate to it (endObserverAt), so a busy answer is the phone still
-	// letting go rather than the supervisor on another call.
+	// hasEndedLeg: the request ended a leg at the phone, or superseded a request
+	// for it that had not settled, so a busy answer is the phone still letting
+	// go rather than the supervisor on another call.
 	hasEndedLeg bool
 
 	// Guarded by Coordinator.observerMu. legID is the attempt in flight, the
-	// origination_uuid its BACKGROUND_JOB names; attempt counts them from 1,
-	// and sentAt is when it was sent.
+	// origination_uuid its BACKGROUND_JOB names, and empty while the request
+	// still waits for the old leg's kill; attempt counts them from 1, and sentAt
+	// is when it was sent.
 	legID   string
 	attempt int
 	sentAt  time.Time
@@ -139,14 +140,17 @@ func (c *Coordinator) dropMonitoring(ctx context.Context, o *observerOriginate) 
 	c.publishMonitoring(ctx, o.supervisorID)
 }
 
-// beginMonitoring shows a new request as connecting. The agent's leg is looked
-// up and the state recorded under one lock: a hangup of that leg is on the call
-// before dropMonitoringOf looks for its states, so it is seen here or there.
-func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate) error {
+// beginMonitoring shows a new request as connecting and takes the legs it
+// replaces, which the caller ends: the supervisor's own, at whichever phone it
+// was raised, and whatever is at the phone they use now. All of it is one step,
+// so of two requests at once the later one holds and no leg is left without a
+// state. The agent's leg is looked up under the same lock: its hangup is on the
+// call before dropMonitoringOf looks for its states, so it is seen here or
+// there. A request that is refused changes nothing.
+func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate) (ended map[string]string, err error) {
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
-	previous := c.monitoring[o.supervisorID]
-	err := c.registry.Do(o.callID, func(call *Call) {
+	err = c.registry.Do(o.callID, func(call *Call) {
 		for _, p := range call.Parties {
 			if p.IsActive() && p.AgentID != nil && *p.AgentID == o.agentID {
 				o.targetChannelID, o.agentExtension = p.ChannelID, p.ExtensionNumber
@@ -158,10 +162,28 @@ func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate)
 		err = ErrNoAgentLeg
 	}
 	if err != nil {
-		if previous != nil {
-			c.dropMonitoring(ctx, previous) // its leg was ended for this request
+		return nil, err
+	}
+
+	ended = map[string]string{}
+	take := func(extension string) {
+		legID, isPending := c.releaseObserver(extension)
+		if legID != "" {
+			ended[legID] = extension
 		}
-		return err
+		o.hasEndedLeg = o.hasEndedLeg || legID != "" || isPending
+	}
+	previous := c.monitoring[o.supervisorID]
+	if previous != nil {
+		take(previous.extension)
+		// It may still be waiting for the kill of the leg before it.
+		o.hasEndedLeg = o.hasEndedLeg || previous.state == MonitoringStateConnecting
+	}
+	take(o.extension)
+	for _, other := range c.monitoring {
+		if other != previous && other.extension == o.extension {
+			c.dropMonitoring(ctx, other) // somebody else was at this phone
+		}
 	}
 	if previous != nil && previous.callID == o.callID && previous.agentID == o.agentID {
 		o.isModeChange = previous.state == MonitoringStateUp && previous.mode != o.mode ||
@@ -169,7 +191,7 @@ func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate)
 	}
 	c.monitoring[o.supervisorID] = o
 	c.enterMonitoring(ctx, o, MonitoringStateConnecting, "")
-	return nil
+	return ended, nil
 }
 
 // Monitoring is what a supervisor is monitoring, if anything.
@@ -189,32 +211,25 @@ func (c *Coordinator) Monitoring(supervisorID uuid.UUID) (Monitoring, bool) {
 // was sent and may still run, in which case the leg's hangup ends the state.
 func (c *Coordinator) LeaveMonitoring(ctx context.Context, supervisorID uuid.UUID) error {
 	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
 	o := c.monitoring[supervisorID]
 	if o == nil {
-		c.observerMu.Unlock()
 		return nil
 	}
-	o.isLeaving = true
-	legID, isHeld := o.legID, c.observers[o.extension] == o.legID
-	c.observerMu.Unlock()
-
-	if isHeld {
+	if legID := c.observers[o.extension]; legID != "" && legID == o.legID {
+		o.isLeaving = true
+		c.observerMu.Unlock()
 		slog.InfoContext(ctx, "the supervisor leaves the call they monitor",
 			"callId", o.callID, "mode", o.mode, "supervisorExtension", o.extension, "channelId", legID)
-		if err := c.adapter.Hangup(legID, "NORMAL_CLEARING"); err != nil && !isNoSuchChannel(err) {
-			if !errors.Is(err, esl.ErrTimeout) {
-				c.observerMu.Lock()
-				o.isLeaving = false
-				c.observerMu.Unlock()
-			}
+		err := c.adapter.Hangup(legID, "NORMAL_CLEARING")
+		c.observerMu.Lock()
+		if err != nil && !isNoSuchChannel(err) {
+			o.isLeaving = errors.Is(err, esl.ErrTimeout)
 			return err
 		}
-	}
-
-	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
-	if c.observers[o.extension] == o.legID {
-		c.releaseObserver(o.extension)
+		if c.observers[o.extension] == o.legID {
+			c.releaseObserver(o.extension)
+		}
 	}
 	if o.state != MonitoringStateFailed {
 		c.dropMonitoring(ctx, o)
@@ -223,15 +238,20 @@ func (c *Coordinator) LeaveMonitoring(ctx context.Context, supervisorID uuid.UUI
 }
 
 // releaseObserver forgets the leg at a phone that is being ended. One whose
-// originate has not reported is remembered: the kill can reach the switch
-// before the originate has made the channel, and the leg would come up after
-// it (HandleJob ends it then). The caller holds observerMu.
+// originate has not reported, or was not confirmed, is remembered: the kill can
+// reach the switch before the originate has made the channel, and the leg would
+// come up after it (HandleJob ends it then). It counts as hung up from here on,
+// for a reconcile that read it before. The caller holds observerMu.
 func (c *Coordinator) releaseObserver(extension string) (legID string, isPending bool) {
 	legID = c.observers[extension]
 	delete(c.observers, extension)
 	_, isPending = c.monitorJobs[extension]
 	delete(c.monitorJobs, extension)
-	if legID != "" && isPending {
+	if legID == "" {
+		return legID, isPending
+	}
+	c.talking.hangup(legID)
+	if o := c.monitoringOfLeg(legID); isPending || o != nil && o.cause == causeNotSent {
 		c.releasedLegs[legID] = extension
 	}
 	return legID, isPending
@@ -266,6 +286,7 @@ func (c *Coordinator) monitoringOfLeg(legID string) *observerOriginate {
 func (c *Coordinator) observerEnded(ctx context.Context, legID, cause string) {
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
+	c.talking.hangup(legID)
 	delete(c.releasedLegs, legID)
 	isHeld := false
 	for extension, held := range c.observers {
@@ -310,7 +331,7 @@ func (c *Coordinator) CheckMonitoring(ctx context.Context, supervisorID uuid.UUI
 func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUID) {
 	c.observerMu.Lock()
 	o := c.monitoring[supervisorID]
-	if o == nil || o.state == MonitoringStateFailed {
+	if o == nil || o.legID == "" || o.state == MonitoringStateFailed {
 		c.observerMu.Unlock()
 		return
 	}
@@ -331,7 +352,7 @@ func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUI
 		c.observerMu.Lock()
 		defer c.observerMu.Unlock()
 		isHeld := c.observers[o.extension] == legID
-		if o.legID != legID || o.state == MonitoringStateFailed ||
+		if c.monitoring[supervisorID] != o || o.legID != legID || o.state == MonitoringStateFailed ||
 			o.state == MonitoringStateUp && !isHeld {
 			return
 		}
@@ -370,8 +391,15 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
+	if c.talking.hasHungUp(o.legID) {
+		return // it ended after it was read
+	}
 	if known := c.monitoring[supervisorID]; known != nil {
-		if known.legID == o.legID && known.state != MonitoringStateUp && o.state == MonitoringStateUp {
+		if known.legID != o.legID || known.isLeaving {
+			// The kill of a leg that was replaced or left did not reach the
+			// switch, or came before it had made the channel.
+			c.afterFunc(0, func() { c.endObserverLeg(ctx, o.extension, o.legID) })
+		} else if known.state != MonitoringStateUp && o.state == MonitoringStateUp {
 			delete(c.monitorJobs, known.extension)
 			c.enterMonitoring(ctx, known, MonitoringStateUp, "")
 		}
@@ -406,10 +434,14 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 	defer c.observerMu.Unlock()
 	for _, o := range c.monitoring {
 		legID := o.legID
-		if o.state == MonitoringStateFailed || listed[legID] || !o.sentAt.Before(snapshotStart) {
+		if legID == "" || o.state == MonitoringStateFailed || listed[legID] || !o.sentAt.Before(snapshotStart) {
 			continue
 		}
 		c.afterFunc(lateHangupWait, func() {
+			// One sent just before the listing may not have had its channel yet.
+			if isUp, err := c.adapter.ChannelExists(legID); err != nil || isUp {
+				return
+			}
 			c.observerMu.Lock()
 			defer c.observerMu.Unlock()
 			if o.legID != legID || o.state == MonitoringStateFailed {
@@ -426,8 +458,8 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 // originateObserver sends one attempt: a fresh leg id, remembered as the
 // phone's leg and registered as the originate awaiting its result before the
 // command is sent, so the result, a hangup or the next mode change finds it
-// whichever comes first. A retry that a newer request for the phone has
-// superseded (endObserverAt) sends nothing.
+// whichever comes first. A request that a newer one, a leave or a sign-out has
+// overtaken sends nothing.
 //
 // A send that fails is not awaited: its error is the caller's to report (the
 // request's answer, or retryObserver's log line), and a late result for it
@@ -439,7 +471,10 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginate) error {
 	legID := uuid.Must(uuid.NewV7())
 	c.observerMu.Lock()
-	if o.attempt > 0 && c.monitorJobs[o.extension] != o {
+	if o.isLeaving {
+		c.dropMonitoring(ctx, o) // the leave was sent and not confirmed
+	}
+	if c.monitoring[o.supervisorID] != o || o.state != MonitoringStateConnecting {
 		c.observerMu.Unlock()
 		return nil
 	}
@@ -456,10 +491,11 @@ func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginat
 	_, err := c.adapter.Eavesdrop(legID, o.supervisorID, o.extension, o.targetChannelID, o.mode, o.callID, o.agentID, o.agentExtension)
 	if err != nil {
 		c.observerMu.Lock()
-		if c.monitorJobs[o.extension] == o {
-			delete(c.monitorJobs, o.extension)
+		defer c.observerMu.Unlock()
+		if c.monitorJobs[o.extension] != o {
+			return nil // it has reported, so it was sent, or it is no longer wanted
 		}
-		c.observerMu.Unlock()
+		delete(c.monitorJobs, o.extension)
 	}
 	return err
 }
@@ -487,9 +523,11 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 		}
 	}
 	if o == nil {
-		// A send the switch did not confirm in time can have run after all.
-		if late := c.monitoringOfLeg(ev.JobChannelID); late != nil && ev.IsJobOK && late.cause == causeNotSent {
-			c.enterMonitoring(ctx, late, MonitoringStateUp, "")
+		// A send the switch did not confirm in time can have run after all. Its
+		// leg is held until it ends.
+		if late := c.monitoringOfLeg(ev.JobChannelID); late != nil && ev.IsJobOK && late.cause == causeNotSent &&
+			c.observers[late.extension] == late.legID {
+			c.observerCameUp(ctx, late)
 		}
 		c.observerMu.Unlock()
 		return
@@ -502,7 +540,7 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 	}
 	switch {
 	case ev.IsJobOK:
-		c.enterMonitoring(ctx, o, MonitoringStateUp, "")
+		c.observerCameUp(ctx, o)
 		if o.endedCause != "" {
 			c.observerInterrupted(ctx, o, o.endedCause)
 		}
@@ -521,6 +559,18 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 	default:
 		c.observerFailed(ctx, o, attempt, ev.JobCause, ev.JobCause)
 	}
+}
+
+// observerCameUp shows a leg that has connected, or ends it when its supervisor
+// is leaving: the kill of the leave can have come before the switch had made
+// the channel. The caller holds observerMu.
+func (c *Coordinator) observerCameUp(ctx context.Context, o *observerOriginate) {
+	if o.isLeaving {
+		legID := o.legID
+		c.afterFunc(0, func() { c.endObserverLeg(ctx, o.extension, legID) })
+		return
+	}
+	c.enterMonitoring(ctx, o, MonitoringStateUp, "")
 }
 
 // retryObserver asks the phone again. A send that fails ends the request's

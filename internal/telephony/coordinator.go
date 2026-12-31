@@ -128,8 +128,8 @@ type Coordinator struct {
 	observers   map[string]string
 	monitorJobs map[string]*observerOriginate
 	// monitoring is what each supervisor is shown, by their agent identity.
-	// releasedLegs are legs ended before their originate reported, with the
-	// phone each was for.
+	// releasedLegs are legs ended before the switch said what became of their
+	// originate, with the phone each was for.
 	monitoring   map[uuid.UUID]*observerOriginate
 	releasedLegs map[string]string
 
@@ -1911,17 +1911,24 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 	// answers, or answers over the first. Ending the old one is what "switch
 	// to whisper" means, and it is done here rather than left to the
 	// supervisor hanging up their own phone first.
+	//
+	// The request takes the state before it sends anything, so another request
+	// or a leave that comes while the switch answers finds it there.
 	o := &observerOriginate{
 		callID: callID, agentID: agentID, supervisorID: supervisorID, mode: mode,
-		extension: supervisorExtension, hasEndedLeg: c.endObserverAt(ctx, supervisorExtension),
+		extension: supervisorExtension,
 	}
-	if err := c.beginMonitoring(ctx, o); err != nil {
+	ended, err := c.beginMonitoring(ctx, o)
+	if err != nil {
 		return err
+	}
+	for legID, extension := range ended {
+		c.endObserverLeg(ctx, extension, legID)
 	}
 	// The error is the first send's only. What the switch then does with the
 	// originate arrives later as its BACKGROUND_JOB (HandleJob), after this
 	// request has been answered.
-	err := c.originateObserver(ctx, o)
+	err = c.originateObserver(ctx, o)
 	if err != nil {
 		c.observerMu.Lock()
 		defer c.observerMu.Unlock()
@@ -1935,7 +1942,7 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 }
 
 // EndMonitoring hangs up the monitoring leg at a supervisor's phone, if one is
-// up, and drops a retry still waiting to raise one there (endObserverAt). A
+// up, and drops a retry still waiting to raise one there. A
 // person signing out stops listening: the leg is an established dialog, which
 // neither the presence sign-out nor the revoked phone credential ends, and it
 // would otherwise carry the call to a signed-out phone until the call ended
@@ -1943,39 +1950,22 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 // phone is a party to. Nothing to end sends nothing, and a kill the switch
 // refuses or does not confirm is logged by EndLeg. The state goes with the leg.
 func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
-	c.endObserverAt(ctx, extension)
 	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
+	legID, _ := c.releaseObserver(extension)
 	for _, o := range c.monitoring {
 		if o.extension == extension {
 			c.dropMonitoring(ctx, o)
 		}
 	}
-}
-
-// endObserverAt hangs up the monitoring leg at a phone, if one is up. A leg
-// the supervisor already hung up is gone from the switch and its hangup event
-// has usually cleared the entry; the kill is sent anyway and its refusal
-// ignored, because the alternative is refusing the new mode over a leg that no
-// longer exists.
-//
-// An earlier request's originate to the phone that has not settled is
-// forgotten too, so a retry it has waiting sends nothing: the request calling
-// this supersedes both. It reports whether the phone may still be letting go
-// of a call it was just told to end, which is when a busy answer to the next
-// leg is worth asking again (monitor.go): a leg was up there, or an originate
-// to it had not settled.
-func (c *Coordinator) endObserverAt(ctx context.Context, extension string) (hasEndedLeg bool) {
-	c.observerMu.Lock()
-	channelID, isPending := c.releaseObserver(extension)
 	c.observerMu.Unlock()
-	if channelID == "" {
-		return isPending
+	if legID != "" {
+		c.endObserverLeg(ctx, extension, legID)
 	}
-	c.endObserverLeg(ctx, extension, channelID)
-	return true
 }
 
+// endObserverLeg hangs up a monitoring leg that has been released. One the
+// supervisor already hung up is gone from the switch, and the refusal is
+// ignored.
 func (c *Coordinator) endObserverLeg(ctx context.Context, extension, channelID string) {
 	slog.InfoContext(ctx, "ending the supervisor's monitoring leg",
 		"extension", extension, "channelId", channelID)
