@@ -96,8 +96,8 @@
     },
     "remind": {
       "instruction": {
-        "zh": "友好提醒:您有一笔 {slots.bill_lookup.amount} 元的账单,应缴日期是 {slots.bill_lookup.due_date},目前已过期 {slots.bill_lookup.days_overdue} 天,可能是忘记缴了。询问用户大概什么时候方便处理。用户给出时间:复述确认后调用 promise_record 记录。用户表示已缴、金额不对或有其它异议:不要争辩,简要确认异议内容后调用 dispute_record 记录。用户明确拒绝沟通:不纠缠,立即调用 hangup(reason 填 FLOW_INSTRUCTED),不要自己道别;结束语(含缴费渠道提示)由系统说。",
-        "en": "Friendly reminder: there is a bill of {slots.bill_lookup.amount} yuan due on {slots.bill_lookup.due_date}, now {slots.bill_lookup.days_overdue} days overdue — likely just an oversight (translate dates to English naturally). Ask when it would be convenient to settle it. If the caller gives a time: restate it, confirm, and call promise_record. If they say it is wrong, already paid, or dispute anything: do not argue — summarize the dispute briefly and call dispute_record. If they refuse to engage: do not push; call hangup immediately with reason FLOW_INSTRUCTED, without saying goodbye yourself; the closing line, which mentions the app and service centers, is spoken for you."
+        "zh": "友好提醒:您有一笔 {slots.bill_lookup.amount} 元的账单,应缴日期是 {slots.bill_lookup.due_date},目前已过期 {slots.bill_lookup.days_overdue} 天,可能是忘记缴了。询问用户大概什么时候方便处理。用户给出时间:先用一句短话把这个日期复述给用户,问对不对,等用户回答;用户确认后立即调用 promise_record 记录,不要再问。用户更正了,就把更正后的日期再复述一次。用户还没确认,就不要调用 promise_record。用户表示已缴、金额不对或有其它异议:不要争辩,简要确认异议内容后调用 dispute_record 记录。用户明确拒绝沟通:不纠缠,立即调用 hangup(reason 填 FLOW_INSTRUCTED),不要自己道别;结束语(含缴费渠道提示)由系统说。",
+        "en": "Friendly reminder: there is a bill of {slots.bill_lookup.amount} yuan due on {slots.bill_lookup.due_date}, now {slots.bill_lookup.days_overdue} days overdue — likely just an oversight (translate dates to English naturally). Ask when it would be convenient to settle it. If the caller gives a time: say that date back in one short question and wait for the answer; once they confirm, call promise_record at once and do not ask again. If they correct you, say the corrected date back once more. Never call promise_record before they have confirmed. If they say it is wrong, already paid, or dispute anything: do not argue — summarize the dispute briefly and call dispute_record. If they refuse to engage: do not push; call hangup immediately with reason FLOW_INSTRUCTED, without saying goodbye yourself; the closing line, which mentions the app and service centers, is spoken for you."
       },
       "isFlowHangupAllowed": true,
       "tools": [
@@ -238,8 +238,8 @@
     },
     "promise_record": {
       "description": {
-        "zh": "记录用户承诺的付款日期(用户明确说出日期后调用)。",
-        "en": "Record the payment date the caller committed to (call after they clearly state a date)."
+        "zh": "记录用户承诺的付款日期(用户明确说出日期,并确认了你的复述之后调用)。",
+        "en": "Record the payment date the caller committed to (call after they clearly state a date and confirm it when you say it back)."
       },
       "parameters": {
         "type": "object",

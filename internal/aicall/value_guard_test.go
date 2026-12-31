@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package aicall
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/rasonyang/ai-native-callcenter/internal/store"
+)
+
+// #198: a slot tool's value is compared with the caller's words before it is
+// recorded, refused once per slot when they contradict it, and flagged when it
+// is recorded all the same. Each test feeds the provider events in the order a
+// call delivers them.
+
+// valueGuardFlow records a budget and a time in its one phase, and interest
+// with an enum; field is what the phase declares besides.
+func valueGuardFlow(field string) string {
+	return `{
+	"id": "value-guard", "specVersion": "v2", "initialNode": "ask",
+	"global": {"persona": "You qualify leads.", "closingTarget": "bye"},
+	"tools": {
+		"record_budget": {"kind": "slot", "slot": "budget", "description": "Record the budget."},
+		"record_timeline": {"kind": "slot", "slot": "timeline", "description": "Record the time."},
+		"record_interest": {"kind": "slot", "slot": "interest", "description": "Record the stance.", "enum": ["high", "5000"]}
+	},
+	"nodes": {
+		"ask": {"instruction": "Ask the questions.", ` + field + `
+			"tools": ["record_budget", "record_timeline", "record_interest", "hangup"],
+			"transitions": [{"on": "TOOL_RESULT", "tool": "hangup", "target": "bye"}]},
+		"bye": {"instruction": "Close.", "announce": {"en": "Goodbye.", "zh": "再见。"}, "tools": [], "isTerminal": true}
+	}
+}`
+}
+
+const valueGuardLine = "a slot value was compared with the caller's words"
+
+// valueRig is a call on valueGuardFlow whose transcript is kept as the API
+// returns it.
+type valueRig struct {
+	*leadRig
+	lines   func() []store.TranscriptLine
+	results int
+}
+
+func newValueRig(t *testing.T, opts leadRigOptions) *valueRig {
+	t.Helper()
+	if opts.flow == "" {
+		opts.flow = valueGuardFlow("")
+	}
+	opts.isInbound = true
+	r := &valueRig{leadRig: newLeadRig(t, opts)}
+	// Before the first event, so before drive writes a line.
+	callID := uuid.Must(uuid.NewV7())
+	recorder, transcripts, _ := recorderWithTranscript(t, callID, time.Now())
+	r.recorder.transcript = recorder.transcript
+	r.lines = func() []store.TranscriptLine { return transcripts.get(callID) }
+	return r
+}
+
+// says is one caller utterance whose final is in.
+func (r *valueRig) says(item, text string) {
+	r.callerSpoke(item)
+	r.final(item, text)
+}
+
+// asks is a bot turn that only speaks.
+func (r *valueRig) asks(text string) {
+	r.started()
+	r.speaks(text)
+	r.ended()
+}
+
+// records has a response call a slot tool and returns its answer.
+func (r *valueRig) records(t *testing.T, tool, value string) string {
+	t.Helper()
+	r.started()
+	r.calls(tool, value)
+	r.ended()
+	return r.answer(t)
+}
+
+func (r *valueRig) calls(tool, value string) {
+	r.call("fc_"+tool, tool, fmt.Sprintf(`{"value":%q}`, value))
+}
+
+func (r *valueRig) answer(t *testing.T) string {
+	t.Helper()
+	r.results++
+	return r.result(t, r.results)
+}
+
+func (r *valueRig) verdicts() []string {
+	var out []string
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		if strings.Contains(line, valueGuardLine) {
+			_, rest, _ := strings.Cut(line, "verdict=")
+			verdict, _, _ := strings.Cut(rest, " ")
+			out = append(out, verdict)
+		}
+	}
+	return out
+}
+
+func (r *valueRig) assertVerdicts(t *testing.T, want ...string) {
+	t.Helper()
+	if got := r.verdicts(); !slices.Equal(got, want) {
+		t.Errorf("verdicts = %v, want %v", got, want)
+	}
+}
+
+// assertSlot ends the call and checks what it holds: until then the slots are
+// drive's.
+func (r *valueRig) assertSlot(t *testing.T, slot string, want any) {
+	t.Helper()
+	r.cancelDrive()
+	r.session.Close(context.Background())
+	<-r.done
+	if got, _ := r.runtime.Engine().Slot(slot); got != want {
+		t.Errorf("slot %s = %v, want %v", slot, got, want)
+	}
+}
+
+func assertAsked(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, `"ok":"0"`) || !strings.Contains(out, "复述") && !strings.Contains(out, "back to them") {
+		t.Errorf("answer = %s, want a refusal that asks to confirm", out)
+	}
+}
+
+func assertRecorded(t *testing.T, out string) {
+	t.Helper()
+	if !strings.Contains(out, `"ok":"1"`) {
+		t.Errorf("answer = %s, want the value recorded", out)
+	}
+}
+
+// flagged are the values of the transcript's result lines that carry the flag.
+func (r *valueRig) flagged(t *testing.T) (flags []bool) {
+	t.Helper()
+	for _, line := range r.lines() {
+		if line.Kind == store.TranscriptKindToolResult {
+			flags = append(flags, line.Content["isValueContradicted"] == true)
+		}
+	}
+	return flags
+}
+
+// The pairs recorded in the issue, as they came in: the call first, the final
+// after it.
+func TestAValueTheCallerDidNotSayIsQuestioned(t *testing.T) {
+	for _, tc := range []struct{ tool, slot, said, value, verdict string }{
+		{"record_budget", "budget", "Around 5000.", "around 4000", "ASKED_AGAIN"},
+		{"record_timeline", "timeline", "Maybe next week.", "last week", "ASKED_AGAIN"},
+		{"record_budget", "budget", "Around five thousand.", "around 5000", "AGREED"},
+		{"record_budget", "budget", "for thunder.", "four thousand", "UNVERIFIED"},
+	} {
+		t.Run(tc.said, func(t *testing.T) {
+			r := newValueRig(t, leadRigOptions{lang: "en"})
+			r.callerSpoke("u1")
+			r.started()
+			r.calls(tc.tool, tc.value)
+			r.awaitFinalWaits(t, 1)
+			r.final("u1", tc.said)
+			r.ended()
+			out := r.answer(t)
+			if tc.verdict == "ASKED_AGAIN" {
+				assertAsked(t, out)
+				r.assertSlot(t, tc.slot, nil)
+			} else {
+				assertRecorded(t, out)
+				r.assertSlot(t, tc.slot, tc.value)
+			}
+			r.assertVerdicts(t, tc.verdict)
+		})
+	}
+}
+
+func TestTheSameValueAgainIsRecordedAndFlagged(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.says("u1", "大概五千。")
+	assertAsked(t, r.records(t, "record_budget", "四千"))
+	assertRecorded(t, r.records(t, "record_budget", "四千"))
+	r.assertVerdicts(t, "ASKED_AGAIN", "FLAGGED")
+	waitFor(t, "both results in the transcript", func() bool { return len(r.flagged(t)) == 2 })
+	if got := r.flagged(t); !slices.Equal(got, []bool{false, true}) {
+		t.Errorf("flags = %v, want only the recorded value's", got)
+	}
+	// Once per slot per call: a later contradiction is not asked about.
+	r.says("u2", "六千。")
+	assertRecorded(t, r.records(t, "record_budget", "九千"))
+	r.assertVerdicts(t, "ASKED_AGAIN", "FLAGGED", "FLAGGED")
+	// Another slot has its own once.
+	r.says("u3", "下周。")
+	assertAsked(t, r.records(t, "record_timeline", "上周"))
+}
+
+func TestACorrectedValueIsRecordedWithoutAFlag(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.says("u1", "大概五千。")
+	assertAsked(t, r.records(t, "record_budget", "四千"))
+	r.asks("您的预算是四千，对吗？")
+	r.says("u2", "不对，五千。")
+	assertRecorded(t, r.records(t, "record_budget", "五千"))
+	r.assertVerdicts(t, "ASKED_AGAIN", "AGREED")
+	waitFor(t, "both results in the transcript", func() bool { return len(r.flagged(t)) == 2 })
+	if got := r.flagged(t); slices.Contains(got, true) {
+		t.Errorf("flags = %v, want none", got)
+	}
+}
+
+// What a yes, a no and other words after a read-back prove. script is the
+// conversation, the caller's lines and the bot's in turn, the caller first.
+func TestTheReadBackIsEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, value, verdict string
+		script                     []string
+	}{
+		{"a yes confirms the value, over a transcript that misheard it", "record_budget", "五千", "AGREED",
+			[]string{"大概四千。", "五千，对吗？", "对。"}},
+		{"a yes with more words", "record_budget", "五千", "AGREED",
+			[]string{"大概四千。", "五千，对吗？", "嗯对，下个月买。"}},
+		{"a garbled answer confirmed", "record_budget", "五千", "AGREED",
+			[]string{"按摩。", "五千，对吗？", "没错。"}},
+		{"a yes to another value", "record_budget", "四千", "ASKED_AGAIN",
+			[]string{"按摩。", "五千，对吗？", "对。"}},
+		{"a no to the value", "record_budget", "五千", "ASKED_AGAIN",
+			[]string{"按摩。", "五千，对吗？", "不对。"}},
+		{"a yes to a price the bot named is no read-back", "record_budget", "五千", "AGREED",
+			[]string{"五千。", "下单立减三百，方便吗？", "可以。"}},
+		{"a yes to something else says nothing", "record_budget", "四千", "ASKED_AGAIN",
+			[]string{"五千。", "好的，方便继续吗？", "可以。"}},
+		{"an answer about another sort of value says nothing", "record_budget", "四千", "ASKED_AGAIN",
+			[]string{"五千。", "什么时候买？", "下个月。"}},
+		{"the yes answers the second line, the correction the first", "record_budget", "四千", "AGREED",
+			[]string{"按摩。", "五千，对吗？", "不对，四千。", "", "对。"}},
+		{"words that may be the value misheard hold back a contradiction", "record_budget", "四千", "UNVERIFIED",
+			[]string{"五千。", "多少？", "按摩。"}},
+		{"and the value said before them still agrees", "record_budget", "五千", "AGREED",
+			[]string{"五千。", "多少？", "按摩。"}},
+		{"a blank final", "record_budget", "五千", "UNVERIFIED", []string{"  "}},
+		{"a question is no yes", "record_budget", "四千", "UNVERIFIED",
+			[]string{"按摩。", "五千，对吗？", "对吗？"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newValueRig(t, leadRigOptions{})
+			for i, text := range tc.script {
+				switch {
+				case i%2 == 0:
+					r.says(fmt.Sprintf("u%d", i), text)
+				case text != "":
+					r.asks(text)
+				}
+			}
+			r.records(t, tc.tool, tc.value)
+			r.assertVerdicts(t, tc.verdict)
+		})
+	}
+}
+
+func TestAFinalThatNeverComesRefusesNothing(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.callerSpoke("u1")
+	r.started()
+	r.calls("record_budget", "四千")
+	r.awaitFinalWaits(t, 1)
+	r.finalWait.expire()
+	r.ended()
+	assertRecorded(t, r.answer(t))
+	r.assertVerdicts(t, "UNVERIFIED")
+}
+
+// The wait blocks the call's loop, so only a value there is something to
+// compare in waits, and a tool with an enum never does.
+func TestAValueWithNothingToCompareIsNotJudged(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.callerSpoke("u1")
+	assertRecorded(t, r.records(t, "record_interest", "5000"))
+	assertRecorded(t, r.records(t, "record_timeline", "年底前"))
+	if got := len(r.finalWait.waits()); got != 0 {
+		t.Errorf("%d waits for a final", got)
+	}
+	r.assertVerdicts(t)
+}
+
+// In a phase where the caller speaks next, slot results go without a turn when
+// the response spoke. A refusal sent that way would leave the caller in silence.
+func TestARefusedValueAsksForATurnWhereTheCallerSpeaksNext(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{flow: valueGuardFlow(`"isCallerNext": true,`), isQuiet: true})
+	r.says("u1", "五千，下个月买。")
+	r.started()
+	r.speaks("好的。")
+	r.calls("record_timeline", "下个月")
+	r.calls("record_budget", "四千")
+	r.ended()
+	// Two slots in one response, each judged by itself.
+	assertRecorded(t, r.answer(t))
+	assertAsked(t, r.answer(t))
+	r.assertVerdicts(t, "AGREED", "ASKED_AGAIN")
+	if got := r.quiet.quietResults(); len(got) != 0 {
+		t.Errorf("answered quietly: %v", got)
+	}
+}
+
+func TestOverAnEndingUnderwayAValueIsFlaggedAndNotAskedAbout(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.says("u1", "五千，再见。")
+	r.actions.mu.Lock()
+	r.actions.isEndingLocked = true
+	r.actions.mu.Unlock()
+	assertRecorded(t, r.records(t, "record_budget", "四千"))
+	r.assertVerdicts(t, "FLAGGED")
+}
+
+// A slot tool that moves the call into an interest phase is judged for the
+// interest first: its refusal spends nothing of the value's once.
+func TestTheInterestGuardComesBeforeTheValueGuard(t *testing.T) {
+	overlap := strings.NewReplacer(
+		`{"on": "TOOL_RESULT", "tool": "hangup", "target": "bye"}`,
+		`{"on": "TOOL_RESULT", "tool": "record_budget", "target": "agreed"}`,
+		`"bye": {`, `"agreed": {"instruction": "Thank them.", "lead": {"intent": "HIGH"}}, "bye": {`,
+	).Replace(valueGuardFlow(""))
+	r := newValueRig(t, leadRigOptions{flow: overlap})
+	r.says("u1", "不用了，谢谢。")
+	if out := r.records(t, "record_budget", "四千"); !strings.Contains(out, "只是拒绝") {
+		t.Errorf("answer = %s, want the interest guard's refusal", out)
+	}
+	r.assertVerdicts(t)
+	r.says("u2", "那五千吧。")
+	assertAsked(t, r.records(t, "record_budget", "四千"))
+	if r.node() != "ask" {
+		t.Errorf("the call moved to %q", r.node())
+	}
+	assertRecorded(t, r.records(t, "record_budget", "五千"))
+	if r.node() != "agreed" {
+		t.Errorf("the call is in %q, want agreed", r.node())
+	}
+}
+
+// Neither the value nor the caller's words reach the log; the counter tells the
+// four outcomes apart by provider.
+func TestTheValueGuardCountsAndLogsNoWords(t *testing.T) {
+	setTurnReaders.Do(func() {
+		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(turnReader)))
+	})
+	r := newValueRig(t, leadRigOptions{profileName: "value-guard-test"})
+	r.says("u1", "大概七千三。")
+	r.records(t, "record_budget", "8642")
+	r.records(t, "record_budget", "8642")
+	r.records(t, "record_budget", "7300")
+	r.says("u2", "按摩。")
+	r.records(t, "record_timeline", "下周")
+
+	counts := map[string]int64{}
+	var rm metricdata.ResourceMetrics
+	if err := turnReader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "aicc_bot_slot_values_total" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				verdict, _ := dp.Attributes.Value("verdict")
+				provider, _ := dp.Attributes.Value("provider")
+				counts[verdict.AsString()+"/"+provider.AsString()] += dp.Value
+			}
+		}
+	}
+	for _, verdict := range []string{"ASKED_AGAIN", "FLAGGED", "AGREED", "UNVERIFIED"} {
+		if got := counts[verdict+"/value-guard-test"]; got != 1 {
+			t.Errorf("%s = %d, want 1 (%v)", verdict, got, counts)
+		}
+	}
+	for _, secret := range []string{"8642", "7300", "七千三", "按摩", "下周"} {
+		if strings.Contains(r.logs.String(), secret) {
+			t.Errorf("the log holds %q", secret)
+		}
+	}
+}

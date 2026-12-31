@@ -207,6 +207,9 @@ func (s *Spec) validate() error {
 		if node.IsFlowHangupAllowed && node.IsTerminal {
 			report("phase %q is terminal but declares isFlowHangupAllowed: a hangup's reason is not judged in a terminal phase", id)
 		}
+		if node.IsCollectingNumber && node.IsTerminal {
+			report("phase %q is terminal but declares isCollectingNumber: a terminal phase counts no replies", id)
+		}
 		s.validateTransitions("phase "+id, node.Transitions, &problems)
 		if node.Lead != nil {
 			validateDeclaredLead(id, node.Lead, report)

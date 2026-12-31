@@ -225,6 +225,13 @@ type Node struct {
 	// Absent means not allowed. Rejected on a terminal phase, where a hangup's
 	// reason is not judged.
 	IsFlowHangupAllowed bool `json:"isFlowHangupAllowed,omitempty"`
+	// IsCollectingNumber says the caller may be saying a number or a code in
+	// this phase, one piece at a time (#220). Each piece is a caller turn of
+	// its own and gets a reply with no tool call, so those replies do not count
+	// towards maxTurnsWithoutTool here. The call still ends by silence, by the
+	// caller and at maxDurationSec. Rejected on a terminal phase, which has no
+	// such limit.
+	IsCollectingNumber bool `json:"isCollectingNumber,omitempty"`
 	// Lead is the campaign lead the call records on entering this phase
 	// (DeclaredLead). Optional, and ignored on a call that is not a campaign
 	// call.

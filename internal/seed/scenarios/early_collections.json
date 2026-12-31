@@ -35,6 +35,33 @@
       }
     },
     {
+      "name": "付款日期先复述确认再记录(#198)",
+      "lang": "zh",
+      "caller": "18688886666",
+      "steps": [
+        {"say": "是我。"},
+        {"call": "bill_lookup", "expect": {"phase": "remind", "result": {"found": "1"},
+          "instructionContains": ["先用一句短话把这个日期复述给用户,问对不对", "用户还没确认,就不要调用 promise_record"]}},
+        {"exchange": "四号,不对,十四号。", "expect": {"phase": "remind"}},
+        {"say": "对。"},
+        {"call": "promise_record", "args": {"pay_date": "十四号"}, "expect": {"phase": "promised",
+          "announce": "好的,那就等您十四号处理。您可以通过手机营业厅或线下网点缴费。感谢您的配合,再见。"}}
+      ],
+      "expect": {"path": ["greet", "remind", "promised"], "ending": "none"}
+    },
+    {
+      "name": "a payment date is said back before it is recorded (#198)",
+      "lang": "en",
+      "caller": "18688886666",
+      "steps": [
+        {"call": "bill_lookup", "expect": {"phase": "remind", "instructionContains": [
+          "say that date back in one short question and wait for the answer", "Never call promise_record before they have confirmed"]}},
+        {"exchange": "The fourteenth.", "expect": {"phase": "remind"}},
+        {"call": "promise_record", "args": {"pay_date": "the fourteenth"}, "expect": {"phase": "promised"}}
+      ],
+      "expect": {"path": ["greet", "remind", "promised"], "ending": "none"}
+    },
+    {
       "name": "caller disputes the bill and is handed to a specialist",
       "lang": "en",
       "caller": "90000000",

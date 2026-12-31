@@ -248,8 +248,33 @@
       "lang": "en",
       "caller": "13700008880",
       "steps": [
-        {"repeat": 10, "exchange": "what plans do you have?", "expect": {"phase": "identity"}},
+        {"call": "plan_check", "args": {"service_no": "10086001"}, "expect": {"phase": "confirm"}},
+        {"repeat": 10, "exchange": "what plans do you have?", "expect": {"phase": "confirm"}},
         {"exchange": "and the price?", "expect": {"phase": "finish"}}
+      ],
+      "expect": {"path": ["identity", "confirm", "finish"]}
+    },
+    {
+      "name": "报号:八位号码分段报,拼满后复述确认再查询(#220)",
+      "lang": "zh",
+      "caller": "13700008881",
+      "steps": [
+        {"repeat": 12, "exchange": "零", "expect": {"phase": "identity", "instructionContains": [
+          "一口气报满8位,就直接调用 plan_check,不要先复述", "凑满8位后先逐位复述一遍", "不要用不足8位的号码调用 plan_check"]}},
+        {"call": "plan_check", "args": {"service_no": "10086001"}, "expect": {"phase": "confirm"}}
+      ],
+      "expect": {"path": ["identity", "confirm"]}
+    },
+    {
+      "name": "spelled number: eight digits in pieces, read back, then checked (#220)",
+      "lang": "en",
+      "caller": "13700008882",
+      "steps": [
+        {"repeat": 12, "exchange": "zero", "expect": {"phase": "identity", "instructionContains": [
+          "says all 8 in one go, call plan_check right away without reading it back",
+          "once you have 8, read them back digit by digit", "never call plan_check with fewer than 8"]}},
+        {"repeat": 2, "noInput": true, "expect": {"phase": "identity"}},
+        {"noInput": true, "expect": {"phase": "finish"}}
       ],
       "expect": {"path": ["identity", "finish"]}
     },

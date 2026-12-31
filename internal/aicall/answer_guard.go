@@ -124,6 +124,9 @@ type answerGuard struct {
 	// guard, which judges the caller's words, kept here because drive hands
 	// both to answerToolCall together.
 	interest interestGuard
+	// value is the value guard's state (#198, value_guard.go), kept here for
+	// the same reason.
+	value valueGuard
 	// anythingElse is the turn whose answer the owed cue follows, and the
 	// phase it was given in; turn zero is none. It is for the next dead air
 	// only, and is dropped before it by anything that makes the answer not the
