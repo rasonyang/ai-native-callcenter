@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package telephony
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// secondQueue is a queue beside "support".
+var secondQueue = QueueSummary{ID: uuid.Must(uuid.NewV7()), Name: "billing"}
+
+type supportAndSecondQueue struct{ supportQueue }
+
+func (q supportAndSecondQueue) QueueByName(ctx context.Context, name string) (QueueSummary, bool) {
+	if name == secondQueue.Name {
+		return secondQueue, true
+	}
+	return q.supportQueue.QueueByName(ctx, name)
+}
+
+// requeued is a call whose caller joins a queue more than once. Its member rows
+// are what the switch lists, whatever the application has heard.
+type requeued struct {
+	*placedCall
+	rows    []string
+	listErr error
+	journey *journeyLedger
+}
+
+// newRequeued is the caller answered at 0 s and in the queue from 10 s, as "s1".
+func newRequeued(t *testing.T) *requeued {
+	t.Helper()
+	r := &requeued{placedCall: newPlacedCall(t, false)}
+	r.leg(r.trunk, "trunk", map[string]string{"variable_aicc_call_id": r.callID.String(),
+		"Caller-Caller-ID-Number": outsideNumber, "Caller-Context": "public"})
+	r.leg(r.phone, "phone", agentLegOf(r.trunk, "support"))
+	r.inbound[r.trunk] = true
+	r.members = func(queue string) (string, error) {
+		if r.listErr != nil {
+			return "", r.listErr
+		}
+		out := []string{memberHeader}
+		for _, row := range r.rows {
+			if strings.HasPrefix(row, queue+"|") {
+				out = append(out, row)
+			}
+		}
+		return strings.Join(append(out, "+OK"), "\n"), nil
+	}
+	r.journey = r.keepJourney()
+	r.c.AttachQueues(supportAndSecondQueue{})
+	r.create(0, r.trunk, nil)
+	r.answer(0, r.trunk)
+	r.join(10, "s1", "support")
+	return r
+}
+
+func agentLegOf(caller, queue string) map[string]string {
+	return map[string]string{"variable_dialed_user": agentExtension, "variable_cc_member_session_uuid": caller,
+		"variable_cc_queue": queue, "variable_cc_agent": "agent-a"}
+}
+
+func (r *requeued) queueEvent(sec int, ev SwitchEvent) {
+	ev.OccurredAt, ev.ChannelID, ev.MemberChannelID = at(sec), r.trunk, r.trunk
+	r.c.Handle(r.t.Context(), ev)
+	r.note(sec)
+}
+
+func (r *requeued) join(sec int, stayID, queue string) {
+	r.queueEvent(sec, SwitchEvent{Kind: KindQueueMemberJoined, Queue: queue, QueueStayID: stayID})
+}
+
+func (r *requeued) bridged(sec, joined int, stayID, queue, agentLeg string) {
+	r.queueEvent(sec, SwitchEvent{Kind: KindQueueBridgeStart, Queue: queue, QueueStayID: stayID,
+		JoinedAt: at(joined), AgentChannelID: agentLeg})
+}
+
+func (r *requeued) left(sec, joined int, stayID, queue, cause, reason string) {
+	r.queueEvent(sec, SwitchEvent{Kind: KindQueueMemberLeft, Queue: queue, QueueStayID: stayID,
+		JoinedAt: at(joined), LeftAt: at(sec), Cause: cause, CancelReason: reason})
+}
+
+// timeOut is the first stay over at 40 s.
+func (r *requeued) timeOut() { r.left(40, 10, "s1", "support", "Cancel", "TIMEOUT") }
+
+// answeredFirst is the first stay answered at 20 s by another agent, whose leg
+// goes at 58 s with the transfer.
+func (r *requeued) answeredFirst() {
+	first := uuid.NewString()
+	r.leg(first, "first agent", agentLegOf(r.trunk, "support"))
+	r.create(15, first, nil)
+	r.answer(20, first)
+	r.bridged(20, 10, "s1", "support", first)
+	r.bridge(20, 20, r.trunk, first)
+	r.unbridge(58, r.trunk, first)
+	r.hangup(58, first, normal)
+}
+
+// lists puts a member on the switch's listing.
+func (r *requeued) lists(stayID, queue string, joined, bridged int, state string) {
+	bridgeEpoch := int64(0)
+	if bridged > 0 {
+		bridgeEpoch = at(bridged).Unix()
+	}
+	r.rows = append(r.rows, fmt.Sprintf("%s|single_box|%s|%s|%s|n|%d|%d|0|%d|0|0|0|agent-a|single_box|%s|50",
+		queue, stayID, r.trunk, outsideNumber, at(0).Unix(), at(joined).Unix(), bridgeEpoch, state))
+}
+
+// answeredUnheard is the caller bridged to the phone at 70 s, known to the switch
+// alone.
+func (r *requeued) answeredUnheard() {
+	r.created[r.phone], r.answered[r.phone] = 65, 70
+	r.bridgeUnheard(70, r.trunk, r.phone)
+}
+
+// secondMissed is the second stay, joined at 60 s and bridged at 70 s, missed.
+func (r *requeued) secondMissed(queue string) {
+	r.leg(r.phone, "phone", agentLegOf(r.trunk, queue))
+	r.lists("s2", queue, 60, 70, "Answered")
+	r.answeredUnheard()
+}
+
+func (r *requeued) reconnect(sec int) { r.adopt(sec, r.trunk, r.phone) }
+
+// over is the call's end at 250 s, that of the last stay first.
+func (r *requeued) over(joined int, stayID, queue string) {
+	r.left(250, joined, stayID, queue, "Terminated", "")
+	r.end(250, r.trunk, normal, normal)
+}
+
+// stays is every stay of the finished call.
+func (r *requeued) stays() []string {
+	r.t.Helper()
+	waitFor(r.t, func() bool { return len(r.finished.all()) == 1 })
+	sec := func(at time.Time) string {
+		if at.IsZero() {
+			return "-"
+		}
+		return fmt.Sprint(int(at.Sub(base).Seconds()))
+	}
+	var out []string
+	for _, s := range r.finished.all()[0].QueueStays {
+		out = append(out, fmt.Sprintf("%s join %s bridge %s left %s cause %s/%s wait %d", s.Name, sec(s.JoinedAt),
+			sec(s.BridgedAt), sec(s.LeftAt), s.Cause, s.CancelReason, stayWaitSec(s)))
+	}
+	return out
+}
+
+// The link to the switch was down as a caller joined a queue again, as an agent
+// answered, or both. The bridge belongs to the stay whose wait it ended, and a
+// stay that was over before it keeps what it had (#1229).
+func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
+	t.Parallel()
+	const (
+		timedOut  = "support join 10 bridge - left 40 cause Cancel/TIMEOUT wait 30"
+		answered  = "support join 10 bridge 20 left 59 cause Terminated/ wait 10"
+		second    = "support join 60 bridge 70 left 250 cause Terminated/ wait 10"
+		noBridge  = "support join 60 bridge - left 250 cause Terminated/ wait 190"
+		bridged10 = "BRIDGED 10000"
+	)
+	for _, tc := range []struct {
+		name  string
+		call  func(r *requeued)
+		stays []string
+		// The BRIDGED rows of the journey.
+		rows []string
+	}{
+		{"back from the overflow", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"transferred back", func(r *requeued) {
+			r.answeredFirst()
+			r.left(59, 10, "s1", "support", "Terminated", "")
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{answered, second}, []string{bridged10, bridged10}},
+		{"transferred back, the first stay's end missed and the stay still listed", func(r *requeued) {
+			r.answeredFirst()
+			r.secondMissed("support")
+			r.lists("s1", "support", 10, 20, "Answered")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{"support join 10 bridge 20 left - cause / wait 10", second}, []string{bridged10, bridged10}},
+		{"the first stay's end missed as well", func(r *requeued) {
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{"support join 10 bridge - left - cause / wait 0", second}, []string{bridged10}},
+		{"two reconnects, and the announcement after them", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.wantSilence("the second reconnect", func() { r.reconnect(90) })
+			r.wantSilence("the announcement", func() { r.bridged(70, 60, "s2", "support", r.phone) })
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"the second join heard", func(r *requeued) {
+			r.timeOut()
+			r.join(60, "s2", "support")
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"the second join heard, the listing unreadable", func(r *requeued) {
+			r.timeOut()
+			r.join(60, "s2", "support")
+			r.secondMissed("support")
+			r.listErr = errors.New("no reply")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		// The bridge itself names the stay and its join.
+		{"the bridge heard after the reconnect", func(r *requeued) {
+			r.timeOut()
+			r.lists("s2", "support", 60, 0, "Trying")
+			r.adopt(65, r.trunk)
+			r.create(65, r.phone, nil)
+			r.answer(70, r.phone)
+			r.bridged(70, 60, "s2", "support", r.phone)
+			r.bridge(70, 70, r.trunk, r.phone)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"the second join in another queue", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("billing")
+			r.reconnect(80)
+			r.over(60, "s2", "billing")
+		}, []string{timedOut, strings.Replace(second, "support", "billing", 1)}, []string{bridged10}},
+		// The stay in the middle was over before the reconnect and nothing says it
+		// happened, until its own end is delivered.
+		{"three stays, the last two missed", func(r *requeued) {
+			r.timeOut()
+			r.lists("s3", "support", 60, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.over(60, "s3", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"three stays, the one in the middle still listed and its end late", func(r *requeued) {
+			r.timeOut()
+			r.lists("s2", "support", 45, 50, "Answered")
+			r.lists("s3", "support", 60, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.left(81, 45, "s2", "support", "Terminated", "")
+			r.over(60, "s3", "support")
+		}, []string{timedOut, "support join 45 bridge - left 81 cause Terminated/ wait 36", second}, []string{bridged10}},
+		{"the listing unreadable", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.listErr = errors.New("no reply")
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, noBridge}, nil},
+		{"the member no longer listed", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.rows = nil
+			r.reconnect(80)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, noBridge}, nil},
+		{"the call over as the switch is read", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.whileAdopting = func() { r.hangup(75, r.trunk, normal) }
+			r.reconnect(80)
+		}, []string{timedOut}, nil},
+		{"the call and its stay over as the switch is read", func(r *requeued) {
+			r.timeOut()
+			r.secondMissed("support")
+			r.whileAdopting = func() {
+				r.left(75, 60, "s2", "support", "Terminated", "")
+				r.hangup(75, r.trunk, normal)
+			}
+			r.reconnect(80)
+		}, []string{timedOut, "support join 60 bridge - left 75 cause Terminated/ wait 15"}, nil},
+		{"the call over before the reconnect", func(r *requeued) {
+			r.timeOut()
+			time.Sleep(time.Second) // a leg learned of as the listing is made is left alone
+			r.adopt(300)
+			r.waits.end()
+		}, []string{timedOut}, nil},
+		{"one stay", func(r *requeued) {
+			r.lists("s1", "support", 10, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.reconnect(90)
+			r.over(10, "s1", "support")
+		}, []string{"support join 10 bridge 70 left 250 cause Terminated/ wait 60"}, []string{"BRIDGED 60000"}},
+		{"the link up, and the check of the agent's legs", func(r *requeued) {
+			r.timeOut()
+			r.create(65, r.phone, nil)
+			r.secondMissed("support")
+			r.checkAgent(80, testAgentID, nil, r.trunk, r.phone)
+			r.checkAgent(81, testAgentID, nil, r.trunk, r.phone)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, second}, []string{bridged10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRequeued(t)
+				tc.call(r)
+				if got := r.stays(); !slices.Equal(got, tc.stays) {
+					t.Errorf("stays\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(tc.stays, "\n     "))
+				}
+				rows := slices.DeleteFunc(r.journey.written(), func(row string) bool { return !strings.HasPrefix(row, "BRIDGED") })
+				if !slices.Equal(rows, tc.rows) {
+					t.Errorf("rows %q, want %q", rows, tc.rows)
+				}
+			})
+		})
+	}
+}
+
+// The stay the reconnect opens is in its queue, as one whose join was heard, and
+// the caller is not shown waiting there.
+func TestAStayOpenedByItsBridgeKnowsItsQueue(t *testing.T) {
+	t.Parallel()
+	r := newRequeued(t)
+	r.timeOut()
+	r.secondMissed("billing")
+	r.reconnect(80)
+	snap := snapshotOf(t, r.registry, r.callID)
+	if snap.QueueID == nil || *snap.QueueID != secondQueue.ID {
+		t.Errorf("queueId = %v, want %s", snap.QueueID, secondQueue.ID)
+	}
+	if !slices.Contains(snap.Involved.QueueIDs, secondQueue.ID) {
+		t.Error("the queue's supervisors are not involved")
+	}
+	if waiting := r.c.AllWaitingCalls(); len(waiting) != 0 {
+		t.Errorf("waiting: %+v", waiting)
+	}
+}
