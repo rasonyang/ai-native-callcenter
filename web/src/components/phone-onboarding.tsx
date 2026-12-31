@@ -1,6 +1,6 @@
 import { LogOut } from 'lucide-react'
 import { Dialog } from 'radix-ui'
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusDot } from '@/components/status-pill'
@@ -28,7 +28,8 @@ import { useLogout } from '@/lib/session'
  * for listening in and nothing else, so neither card ever opens by itself on
  * their screens: the wallboard, the queues and the ledger work without a
  * phone. The setup card opens only when they ask for it (`openOnboarding`),
- * and they can always put it away again, steps undone or not.
+ * and they can always put it away again, steps undone or not. It gives the
+ * focus back to what opened it.
  *
  * It opens only on a settled reading. Before the first hello has been
  * answered, or has gone unanswered through a whole run (`UNKNOWN`), the page
@@ -81,6 +82,14 @@ export function PhoneOnboarding({
   // has a step 1 to keep current.
   const isInstalled = useExtensionInstalled(open)
 
+  // Where the card can be dismissed it was asked for, and it leaves with the
+  // last step done, as the blocking one does.
+  const isFinished = !isBlocking && isOnboardingForced && isMicrophoneGranted
+  useEffect(() => {
+    if (isFinished) closeOnboarding()
+  }, [isFinished, closeOnboarding])
+  const opener = useRef<Element | null>(null)
+
   if (!open) return null
 
   // An extension that has answered this browser before and is not answering
@@ -100,6 +109,15 @@ export function PhoneOnboarding({
           onEscapeKeyDown={(event) => isRequired && event.preventDefault()}
           onPointerDownOutside={(event) => isRequired && event.preventDefault()}
           onInteractOutside={(event) => isRequired && event.preventDefault()}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement
+          }}
+          // The card has no trigger of its own to give the focus back to.
+          onCloseAutoFocus={(event) => {
+            if (isBlocking || !(opener.current instanceof HTMLElement)) return
+            event.preventDefault()
+            opener.current.focus()
+          }}
         >
           <Dialog.Title className="text-base font-medium">
             {t('phone.onboarding.title')}

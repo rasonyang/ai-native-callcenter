@@ -298,13 +298,21 @@
     "forceLogout": "Force sign-out",
     "forceLogoutConfirm": "Sign {{name}} out? Their phone stops receiving calls immediately.",
     "monitor": {
-      "LISTEN": "Monitor — listen silently",
-      "WHISPER": "Whisper — heard by the agent only",
-      "BARGE": "Barge — join the call",
-      "noPhone": "No phone is bound to your account, so you cannot listen, whisper or barge. An administrator can assign one.",
-      "phoneUnregistered": "Your phone is not registered, so you cannot listen, whisper or barge until it is."
+      "label": {
+        "LISTEN": "Listen",
+        "WHISPER": "Whisper",
+        "BARGE": "Barge"
+      },
+      "LISTEN": "Listen — nobody hears you",
+      "WHISPER": "Whisper — only the agent hears you",
+      "BARGE": "Barge — the agent and the customer hear you",
+      "setup": "Set up your phone to listen, whisper or barge.",
+      "setupHint": "Three steps, once per browser.",
+      "nobodyOnCall": "Listen, Whisper and Barge appear beside an agent who is on a call.",
+      "noPhone": "No phone is bound to your account, so you cannot listen, whisper or barge. An administrator can assign one."
     },
     "noAgents": "No agents configured yet.",
+    "noQueueAssigned": "No queue is assigned to you, so no other agents are listed. An administrator assigns queues.",
     "name": "Name",
     "ext": "Ext.",
     "searchAgents": "Search agents…",
