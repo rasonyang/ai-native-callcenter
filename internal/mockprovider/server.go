@@ -648,7 +648,7 @@ func (s *session) send(payload any) error {
 // deltaFrame is one delta's worth of audio: a 440 Hz tone, so anyone
 // listening to a load test hears something recognisable rather than silence
 // or noise. rate 0 is µ-law; any other is PCM16 at that rate, for a session
-// that declared "audio/pcm" output (the gateway's 24 kHz). Built once per size
+// that declared linear output (the gateway's 24 kHz). Built once per size
 // and shared.
 var deltaFrames sync.Map // deltaFrameKey -> []byte
 

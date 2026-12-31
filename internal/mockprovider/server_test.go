@@ -252,9 +252,14 @@ func connect(t *testing.T, cfg mockprovider.Config) (*provider.Realtime, <-chan 
 
 func dial(t *testing.T, url string) (*provider.Realtime, <-chan provider.Event) {
 	t.Helper()
+	return dialProfile(t, url, provider.OpenAIProfile())
+}
 
-	t.Setenv("OPENAI_API_KEY", "not-a-key")
-	profile := provider.ApplyOverride(provider.OpenAIProfile(), provider.Override{
+func dialProfile(t *testing.T, url string, profile provider.Profile) (*provider.Realtime, <-chan provider.Event) {
+	t.Helper()
+
+	t.Setenv(profile.APIKeyEnv, "not-a-key")
+	profile = provider.ApplyOverride(profile, provider.Override{
 		Endpoint: "ws" + strings.TrimPrefix(url, "http") + "/v1/realtime",
 	})
 	session, err := provider.New(profile, quietLog())
