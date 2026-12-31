@@ -250,6 +250,9 @@ func TestTheRowOfACallThatListensFirst(t *testing.T) {
 	}
 	t.Run("left while the bot listened", func(t *testing.T) {
 		r := newUnplayedOpeningRig(t, unplayedOpeningCall{isQuiet: true, noInput: -1})
+		// The end of the call releases the opening the pump holds; a leg that has
+		// stopped queues it and sends none of it.
+		r.leg.manual()
 		r.saysTheOpening(false, nil, false)
 		waitLong(t, "the pump to hold the opening", func() bool { return len(r.model.events) == 0 })
 		r.play(scenario(slots('n', 800), slots('v', 400)))
