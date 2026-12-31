@@ -723,12 +723,19 @@ const (
 // The leg is stamped ObserverVar so it is never adopted as a party, and never
 // aicc_call_id, which would make it one. The X-AICC-* headers ride the INVITE
 // for the supervisor's phone to show what the call is.
+//
+// The leg is PCMU whatever the agent's is. The switch mixes the two at the
+// supervisor's rate without resampling when that is the higher one, so a
+// browser phone on opus heard an agent on G.711 six times too fast, and was
+// heard six times too slow (#1212). At the lowest rate the switch resamples.
+// One codec: a comma inside the block separates variables.
 func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, supervisorExtension, targetChannelID, mode string, callID, agentID uuid.UUID, agentExtension string) (string, error) {
 	vars := map[string]string{
 		"origination_uuid":             supervisorPartyID.String(),
 		"sip_auto_answer":              "true",
 		"ignore_early_media":           "true",
 		"originate_timeout":            "15",
+		"absolute_codec_string":        "PCMU",
 		"origination_caller_id_name":   mode,
 		"origination_caller_id_number": agentExtension,
 		"sip_h_X-AICC-Session-Type":    mode,
