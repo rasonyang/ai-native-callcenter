@@ -274,6 +274,10 @@ func isJudgedCall(cdr CDR) bool {
 // not marked.
 const CDRUserDataMachineKind = "botMachineKind"
 
+// CDRUserDataBotOpening is the CDR's userData key that carries what became of
+// the bot's opening line (campaign.BotOpening); absent when it is not known.
+const CDRUserDataBotOpening = "botOpening"
+
 // endingFromCDR reads how a campaign call went off the ledger row.
 func endingFromCDR(cdr CDR) campaign.Ending {
 	end := campaign.CallEnd{
@@ -300,6 +304,13 @@ func endingFromCDR(cdr CDR) campaign.Ending {
 		end.HasRingProgress = true
 	}
 	end.EndedBy, _ = cdr.Tech[CDRTechEndedBy].(string)
+	// userData is the caller's business data too, which may hold any value
+	// under the key on a call the bot said nothing of.
+	s, _ := cdr.UserData[CDRUserDataBotOpening].(string)
+	botOpening := campaign.BotOpening(s)
+	if !botOpening.IsValid() {
+		botOpening = ""
+	}
 	// A campaign call never reaches an agent (design 10 section 10), so the
 	// CDR's TalkSec (agent talk time) is zero; the customer's conversation
 	// is the time with the bot, BotSec. Summing both keeps the figure right
@@ -309,6 +320,8 @@ func endingFromCDR(cdr CDR) campaign.Ending {
 		HangupCause: cdr.HangupCause,
 		SIPStatus:   end.SIPStatus,
 		TalkSec:     cdr.BotSec + cdr.TalkSec,
+		EndedBy:     campaign.EndedBy(end.EndedBy),
+		BotOpening:  botOpening,
 		EndedAt:     cdr.EndedAt,
 	}
 }
@@ -368,7 +381,8 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	sipStatus := sipStatusOrNil(e.SIPStatus)
 	if isRevision && att.Outcome != nil && campaign.Outcome(*att.Outcome) == e.Outcome &&
 		deref(att.HangupCause) == e.HangupCause && int(derefInt(att.TalkSec)) == e.TalkSec &&
-		derefInt(att.SIPStatus) == derefInt(sipStatus) {
+		derefInt(att.SIPStatus) == derefInt(sipStatus) && deref(att.EndedBy) == string(e.EndedBy) &&
+		deref(att.BotOpening) == string(e.BotOpening) {
 		return nil, nil
 	}
 	endedAt := e.EndedAt
@@ -403,7 +417,7 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	if err := q.FinishCampaignAttempt(ctx, queries.FinishCampaignAttemptParams{
 		ID: att.ID, Outcome: textPtr(string(e.Outcome)), HangupCause: cause, TalkSec: &talk,
 		IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
-		SIPStatus: sipStatus,
+		SIPStatus: sipStatus, EndedBy: textPtr(string(e.EndedBy)), BotOpening: textPtr(string(e.BotOpening)),
 	}); err != nil {
 		return nil, fmt.Errorf("finish attempt: %w", err)
 	}
@@ -517,7 +531,8 @@ func attemptOf(r queries.CampaignAttempt) campaign.Attempt {
 		CallID: r.CallID, LegID: r.LegID, OriginateJobID: deref(r.OriginateJobID),
 		State: campaign.AttemptState(r.State), Outcome: campaign.Outcome(deref(r.Outcome)),
 		HangupCause: deref(r.HangupCause), SIPStatus: int(derefInt(r.SIPStatus)),
-		TalkSec: int(derefInt(r.TalkSec)), IsTouched: r.IsTouched, IsTestNumber: r.IsTestNumber,
+		TalkSec: int(derefInt(r.TalkSec)), EndedBy: campaign.EndedBy(deref(r.EndedBy)),
+		BotOpening: campaign.BotOpening(deref(r.BotOpening)), IsTouched: r.IsTouched, IsTestNumber: r.IsTestNumber,
 		LeadIntent: campaign.LeadIntent(deref(r.LeadIntent)), LeadNotes: deref(r.LeadNotes),
 		DeclaredLeadIntent: campaign.LeadIntent(deref(r.DeclaredLeadIntent)),
 		LeadVerdict:        campaign.LeadVerdict(deref(r.LeadVerdict)),

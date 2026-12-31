@@ -521,6 +521,40 @@ func (c *CampaignStore) OutcomeSummary(ctx context.Context, campaignID uuid.UUID
 	return out, tx.Commit(ctx)
 }
 
+// Report counts where a campaign's calls were lost over the window of f, from
+// one read of its attempts.
+func (c *CampaignStore) Report(ctx context.Context, campaignID uuid.UUID, f campaign.ReportFilter) (campaign.Report, error) {
+	if _, err := c.q.GetCampaign(ctx, campaignID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return campaign.Report{}, campaign.NewNotFound()
+		}
+		return campaign.Report{}, fmt.Errorf("read campaign %s: %w", campaignID, err)
+	}
+	bands := campaign.TalkBands()
+	starts := make([]int32, len(bands))
+	for i, b := range bands {
+		starts[i] = int32(b.MinSec)
+	}
+	rows, err := c.q.CampaignReportGroups(ctx, queries.CampaignReportGroupsParams{
+		CampaignID: campaignID, TimeZone: f.Zone.String(), BandStarts: starts,
+		StartedFrom: ts(*f.From), StartedTo: ts(*f.To), IsTestNumber: f.IsTestNumber,
+	})
+	if err != nil {
+		return campaign.Report{}, fmt.Errorf("count attempts of campaign %s: %w", campaignID, err)
+	}
+	groups := make([]campaign.ReportGroup, len(rows))
+	for i, r := range rows {
+		groups[i] = campaign.ReportGroup{
+			Date: r.Day, Outcome: campaign.Outcome(deref(r.Outcome)), LeadIntent: campaign.LeadIntent(deref(r.LeadIntent)),
+			HangupCause: deref(r.HangupCause), SIPStatus: int(derefInt(r.SIPStatus)),
+			EndedBy: campaign.EndedBy(deref(r.EndedBy)), BotOpening: campaign.BotOpening(deref(r.BotOpening)),
+			// width_bucket counts from 1.
+			Band: int(r.TalkBand) - 1, N: int(r.N),
+		}
+	}
+	return campaign.NewReport(campaignID, f, groups), nil
+}
+
 // campaignOfGet maps the GetCampaign row, which lists the campaign columns a
 // reader needs and not the owner.
 func campaignOfGet(r queries.GetCampaignRow) (campaign.Campaign, error) {

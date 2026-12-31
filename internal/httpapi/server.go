@@ -467,6 +467,7 @@ func (s *Server) router() chi.Router {
 					private.Get("/campaigns/{campaignId}/contacts", op.ListCampaignContacts)
 					private.Get("/campaigns/{campaignId}/attempts", op.ListCampaignAttempts)
 					private.Get("/campaigns/{campaignId}/outcome-summary", op.GetCampaignOutcomeSummary)
+					private.Get("/campaigns/{campaignId}/report", op.GetCampaignReport)
 					private.Post("/campaigns/{campaignId}/contacts", op.ImportCampaignContacts)
 				}
 

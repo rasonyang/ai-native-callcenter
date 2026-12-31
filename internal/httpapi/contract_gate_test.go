@@ -890,9 +890,14 @@ func TestBoundedListOperationsRefuseOutOfRangeParameters(t *testing.T) {
 // (f) Every status a campaign listing answers is one it declares (#621).
 // ---------------------------------------------------------------------------
 
-// campaignListings are the operations the gate below drives. Their paths and
-// parameters are read from the contract.
-var campaignListings = []string{"listCampaigns", "listCampaignContacts", "listCampaignAttempts"}
+// campaignListings are the operations the gate below drives, the report among
+// them: it takes the attempt listing's window. Their paths and parameters are
+// read from the contract.
+var campaignListings = []string{"listCampaigns", "listCampaignContacts", "listCampaignAttempts", "getCampaignReport"}
+
+// takesAnyText are the plain string parameters every text is a value of, so
+// none can be refused.
+var takesAnyText = []string{"hangupCause"}
 
 // unreadableText is a value that cannot be read as the parameter, for a plain
 // string parameter that a listing reads as something narrower. Its schema has
@@ -981,6 +986,8 @@ func unreadableValue(t *testing.T, operationID string, p contractParam) string {
 		return "maybe"
 	case p.format == "uuid":
 		return "not-a-uuid"
+	case p.format == "date-time":
+		return "2026-12-01"
 	}
 	if v, ok := unreadableText[p.name]; ok {
 		return v
@@ -1024,6 +1031,13 @@ func (s listingStore) ListContacts(context.Context, uuid.UUID, campaign.ContactF
 		return nil, 0, errListingStoreDown
 	}
 	return nil, 0, nil
+}
+
+func (s listingStore) Report(ctx context.Context, id uuid.UUID, f campaign.ReportFilter) (campaign.Report, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return campaign.Report{}, err
+	}
+	return campaign.NewReport(id, f, nil), nil
 }
 
 func (s listingStore) ListAttempts(context.Context, uuid.UUID, campaign.AttemptFilter) ([]campaign.Attempt, int64, error) {
@@ -1089,6 +1103,10 @@ func TestEveryCampaignListingDeclaresWhatItAnswers(t *testing.T) {
 				want: http.StatusNotFound})
 		}
 		for _, p := range params {
+			if slices.Contains(takesAnyText, p.name) {
+				cases = append(cases, listingCase{name: p.name + " of any text", query: url.Values{p.name: {"any text"}}, want: http.StatusOK})
+				continue
+			}
 			value := unreadableValue(t, operationID, p)
 			c := listingCase{name: p.name + "=" + value, want: http.StatusBadRequest, field: p.name}
 			switch {

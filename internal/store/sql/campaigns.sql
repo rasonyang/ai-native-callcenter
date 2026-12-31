@@ -191,6 +191,22 @@ WHERE campaign_id = sqlc.arg('campaign_id') AND state = 'FINISHED'
   AND (sqlc.narg('is_test_number')::boolean IS NULL OR is_test_number = sqlc.narg('is_test_number')::boolean)
 GROUP BY outcome;
 
+-- The report (GET /campaigns/{campaignId}/report): the finished attempts that
+-- began in the window, one row per combination of everything it counts by, so
+-- every breakdown adds up from one read. The day is the calendar day in the
+-- zone given, never the session's. talk_band is the place of the attempt's talk
+-- time among the bands' lower ends, from 1 (campaign.TalkBands).
+-- name: CampaignReportGroups :many
+SELECT to_char(started_at AT TIME ZONE sqlc.arg('time_zone')::text, 'YYYY-MM-DD')::text AS day,
+       outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening,
+       width_bucket(COALESCE(talk_sec, 0), sqlc.arg('band_starts')::int[])::int AS talk_band,
+       count(*)::bigint AS n
+FROM campaign_attempts
+WHERE campaign_id = sqlc.arg('campaign_id') AND state = 'FINISHED'
+  AND started_at >= sqlc.arg('started_from')::timestamptz AND started_at < sqlc.arg('started_to')::timestamptz
+  AND (sqlc.narg('is_test_number')::boolean IS NULL OR is_test_number = sqlc.narg('is_test_number')::boolean)
+GROUP BY day, outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening, talk_band;
+
 -- The callbacks the campaign's calls filed, by status. A campaign call files
 -- at most one, for a HIGH lead (InsertCallbackForCall), under its own call id,
 -- so they are found through the attempts' call ids and never by phone number.

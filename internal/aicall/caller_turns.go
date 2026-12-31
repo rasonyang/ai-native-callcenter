@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/calleeshape"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 )
 
 // This file is the session's half of the lead guard (#612, lead_guard.go): for
@@ -105,6 +106,47 @@ type callerTurns struct {
 	// and no caller transcript does. False at the start; set once and never
 	// cleared.
 	isOpeningHeard bool
+	// isLaterTurnHeard says the caller has heard some of a turn of the bot's
+	// that was neither the opening nor its replay (noteLaterTurnLocked). Set
+	// once and never cleared.
+	isLaterTurnHeard bool
+}
+
+// noteLaterTurnLocked records the turn in progress as a later one the caller
+// has heard (isLaterTurnHeard): an audible frame of it was played, it was not
+// muted, and the session did not take it for the opening or its replay. It is
+// asked as the next turn starts and when the call has ended. The caller holds
+// Session.mu.
+func (s *Session) noteLaterTurnLocked() {
+	if !s.turnPlayedLocked() || s.isOpeningTurnLocked(s.turnSeq) || s.isMutedTurnLocked(s.turnSeq) {
+		return
+	}
+	s.ct.mu.Lock()
+	s.ct.isLaterTurnHeard = true
+	s.ct.mu.Unlock()
+}
+
+// openingAtEnd is what became of the call's opening line, asked once the call
+// has ended: every pump has returned and the leg sends nothing more, so what
+// is still queued on it was never heard (#1180). Heard is isOpeningHeard, the
+// lead guard's own rule. Unheard, the call went on past the opening if the
+// caller heard some of a later turn, and otherwise ended during it.
+func (s *Session) openingAtEnd() campaign.BotOpening {
+	if !s.hasOpeningLine() {
+		return campaign.BotOpeningNone
+	}
+	if s.isOpeningHeard() {
+		return campaign.BotOpeningHeard
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noteLaterTurnLocked()
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	if s.ct.isLaterTurnHeard {
+		return campaign.BotOpeningSpokenOver
+	}
+	return campaign.BotOpeningLeftDuring
 }
 
 // markOpeningHeard records that the caller has heard the opening to its final

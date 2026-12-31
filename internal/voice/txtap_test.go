@@ -62,3 +62,24 @@ func TestTxTapSeesTheAudioAndThePaddingTheSendLoopSends(t *testing.T) {
 		t.Errorf("tap saw %d audio frames and %d padding ticks, want 8 and some", real, padding)
 	}
 }
+
+// What was queued when the call ended was never sent, and the session goes on
+// saying so: what the far end heard is asked for after the end (#1180).
+func TestAudioStillQueuedWhenTheSessionStopsStaysUnsent(t *testing.T) {
+	t.Parallel()
+	session, arrivals, _ := startPacer(t, 0, nil)
+	audio := bytes.Repeat([]byte{0x42}, media.FrameSamples)
+	const queued = 500 // ten seconds
+	for range queued {
+		if !session.Send(audio) {
+			t.Fatal("the queue refused a frame")
+		}
+	}
+	for range 5 {
+		nextArrival(t, arrivals)
+	}
+	session.Stop()
+	if got := session.Pending(); got == 0 || got > queued-4 {
+		t.Errorf("%d frames pending after the stop, want what had not been sent of %d", got, queued)
+	}
+}

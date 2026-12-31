@@ -122,6 +122,9 @@ type Repository interface {
 	// OutcomeSummary counts what a campaign's calls came to, in one snapshot;
 	// ErrNotFound when there is no such campaign.
 	OutcomeSummary(ctx context.Context, campaignID uuid.UUID, isTestNumber *bool) (OutcomeSummary, error)
+	// Report counts where a campaign's calls were lost over f's window, which
+	// is set; ErrNotFound for an unknown campaign.
+	Report(ctx context.Context, campaignID uuid.UUID, f ReportFilter) (Report, error)
 }
 
 // Controller moves a campaign between statuses. The API asks, the controller
@@ -382,6 +385,16 @@ func (s *Service) ListAttempts(ctx context.Context, id uuid.UUID, f AttemptFilte
 // callbacks its leads filed.
 func (s *Service) OutcomeSummary(ctx context.Context, id uuid.UUID, isTestNumber *bool) (OutcomeSummary, error) {
 	return s.repo.OutcomeSummary(ctx, id, isTestNumber)
+}
+
+// Report reads where a campaign's calls were lost over a window, and day by
+// day; without a window, over the last seven days, today included.
+func (s *Service) Report(ctx context.Context, id uuid.UUID, f ReportFilter) (Report, error) {
+	f, err := f.withWindow(time.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	return s.repo.Report(ctx, id, f)
 }
 
 // NewService builds the service. A nil controller means RepoController.

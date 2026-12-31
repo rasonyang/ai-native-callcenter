@@ -1696,6 +1696,21 @@ func (l *LedgerStore) MarkCallEnded(ctx context.Context, callID uuid.UUID, ended
 		EndedAt: pgtype.Timestamptz{Time: endedAt, Valid: true}})
 }
 
+// MarkCallEndedBy records which side ended the carrier-facing leg of a call
+// whose row does not say (CDRTechEndedBy), and on the campaign attempt the row
+// finished. The bot writes the row of a call it finishes, and only the switch
+// knows how the leg ended. A row that says already is left alone. No webhook
+// delivery follows: the one queued with the row stands.
+func (l *LedgerStore) MarkCallEndedBy(ctx context.Context, callID uuid.UUID, endedBy string) error {
+	return txFor(ctx, l.pool, func(q *queries.Queries) error {
+		n, err := q.MarkCallEndedBy(ctx, queries.MarkCallEndedByParams{CallID: callID, EndedBy: endedBy})
+		if err != nil || n == 0 {
+			return err
+		}
+		return q.SetAttemptEndedBy(ctx, queries.SetAttemptEndedByParams{CallID: callID, EndedBy: endedBy})
+	})
+}
+
 // SetClock replaces the clock a row's RecordingState is derived with, and the
 // one that says whether a reported call can still be up. For tests.
 func (l *LedgerStore) SetClock(now func() time.Time) { l.now = now }

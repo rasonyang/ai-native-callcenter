@@ -2325,6 +2325,11 @@ func (s *Session) muteNextTurn(isMuted bool) {
 func (s *Session) isMutedTurn(turn int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.isMutedTurnLocked(turn)
+}
+
+// isMutedTurnLocked is isMutedTurn with mu held.
+func (s *Session) isMutedTurnLocked(turn int) bool {
 	return turn != 0 && (turn == s.mutedTurn || (s.isSealed && turn > s.sealedAfter) ||
 		(s.isLineSealed && turn >= s.lineFrom && turn != s.lineTurn) ||
 		(turn > s.liftedAfter && turn <= s.liftedThrough))
@@ -2427,6 +2432,7 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 		// judge the opening's turn by them (openingWordsLocked, #715).
 		s.openingWordsTurn, s.openingWordsOf = s.turnSeq, s.judgeTurnWordsLocked()
 	}
+	s.noteLaterTurnLocked()
 	// A turn replaced before it ended is judged first, with its own words.
 	s.settleUnendedToolTalkLocked()
 	// Its end is never reported under its own number, so a call held for that

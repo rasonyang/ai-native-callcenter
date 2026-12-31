@@ -397,6 +397,8 @@ func TestEveryDateTimeQueryParameterTakesAnInstantAndNotADate(t *testing.T) {
 	asAgent := map[string]bool{"GET /cdrs/mine": true, "GET /reports/me": true}
 	valid := map[string]string{"from": "2026-11-30T16:00:00Z", "to": "2026-12-01T16:00:00+00:00"}
 	fractional := map[string]string{"from": "2026-11-30T16:00:00.250Z", "to": "2026-12-02T00:00:00.5+08:00"}
+	didID, _ := campaignDID(t, e.st, "95099", false)
+	campaignID := e.createCampaign(e.admin, didID, nil).ID
 	found := 0
 	for _, op := range contractQueryOperations(t) {
 		var names []string
@@ -409,8 +411,9 @@ func TestEveryDateTimeQueryParameterTakesAnInstantAndNotADate(t *testing.T) {
 			continue
 		}
 		method, path, _ := strings.Cut(op.route, " ")
+		path = strings.ReplaceAll(path, "{campaignId}", campaignID)
 		if method != http.MethodGet || strings.Contains(path, "{") {
-			t.Fatalf("%s: this test asks GET operations without path parameters; teach it this one", op.route)
+			t.Fatalf("%s: this test asks GET operations of no path parameter but campaignId; teach it this one", op.route)
 		}
 		cookie := e.admin
 		if asAgent[op.route] {

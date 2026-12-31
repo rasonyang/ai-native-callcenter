@@ -1633,6 +1633,27 @@ func (q *Queries) MarkCallEnded(ctx context.Context, arg MarkCallEndedParams) er
 	return err
 }
 
+const markCallEndedBy = `-- name: MarkCallEndedBy :execrows
+UPDATE cdrs SET tech = tech || jsonb_build_object('endedBy', $1::text)
+WHERE call_id = $2 AND NOT tech ? 'endedBy'
+`
+
+type MarkCallEndedByParams struct {
+	EndedBy string    `json:"endedBy"`
+	CallID  uuid.UUID `json:"callId"`
+}
+
+// Which side ended the carrier-facing leg, on a row whose writer did not know:
+// the bot writes the row of a call it finishes before the switch has reported
+// how the leg ended. A row that says already is left alone.
+func (q *Queries) MarkCallEndedBy(ctx context.Context, arg MarkCallEndedByParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markCallEndedBy, arg.EndedBy, arg.CallID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markCallbackAttempt = `-- name: MarkCallbackAttempt :one
 UPDATE callbacks
 SET last_attempt_call_id = $2, last_attempt_at = now(), last_attempt_status = NULL

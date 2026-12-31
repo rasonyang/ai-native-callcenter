@@ -244,6 +244,11 @@ var OperationSecurityByRoute = map[string]OperationSecurity{
 		SessionScopes: []string{"campaigns:read"},
 		KeyScopes:     []string{"campaigns:read"},
 	},
+	"GET /campaigns/{campaignId}/report": {
+		OperationID:   "getCampaignReport",
+		SessionScopes: []string{"campaigns:read"},
+		KeyScopes:     []string{"campaigns:read"},
+	},
 	"GET /cdrs": {
 		OperationID:   "listCDRs",
 		SessionScopes: []string{"history:read:queue"},

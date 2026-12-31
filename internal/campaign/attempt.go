@@ -50,7 +50,12 @@ type Attempt struct {
 	// under one hangup cause.
 	SIPStatus int
 	TalkSec   int
-	IsTouched bool
+	// EndedBy is which side ended the customer's leg, as the CDR's tech.endedBy
+	// said, and BotOpening what became of the bot's opening line, as its
+	// userData.botOpening said; empty for not known.
+	EndedBy    EndedBy
+	BotOpening BotOpening
+	IsTouched  bool
 	// IsTestNumber: the number was on the list of test numbers when the
 	// attempt was placed. History; a later delisting does not change it.
 	IsTestNumber bool
@@ -78,6 +83,9 @@ type Ending struct {
 	// none (an ending with no CDR never has one).
 	SIPStatus int
 	TalkSec   int
+	// EndedBy and BotOpening are kept on the attempt; empty for not known.
+	EndedBy    EndedBy
+	BotOpening BotOpening
 	// EndedAt is when the call ended; the retry is measured from it.
 	EndedAt time.Time
 }

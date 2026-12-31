@@ -65,7 +65,8 @@ SELECT NOT EXISTS (
 )::bool AS is_latest;
 
 -- sip_status is the far end's final SIP status the CDR's tech carried; NULL
--- for none, and for an ending with no CDR.
+-- for none, and for an ending with no CDR. ended_by (tech.endedBy) and
+-- bot_opening (userData.botOpening) are NULL when the CDR does not say.
 -- started_at is the application's clock when the attempt was written and the
 -- ending is the switch's stamp, two clocks that may disagree by more than a
 -- call refused at once lasts: finished_at is never stored earlier than
@@ -74,8 +75,15 @@ SELECT NOT EXISTS (
 UPDATE campaign_attempts
 SET state = 'FINISHED', outcome = $2, hangup_cause = $3, talk_sec = $4,
     is_touched = $5, finished_at = GREATEST(sqlc.arg('finished_at')::timestamptz, started_at),
-    sip_status = sqlc.narg('sip_status')::int
+    sip_status = sqlc.narg('sip_status')::int,
+    ended_by = sqlc.narg('ended_by')::text, bot_opening = sqlc.narg('bot_opening')::text
 WHERE id = $1;
+
+-- The side that hung up, for an attempt a bot's own CDR finished: the switch
+-- says it after that row is written (MarkCallEndedBy).
+-- name: SetAttemptEndedBy :exec
+UPDATE campaign_attempts SET ended_by = sqlc.arg('ended_by')::text
+WHERE call_id = sqlc.arg('call_id') AND state = 'FINISHED';
 
 -- The contact after its latest attempt settled: counters, fate and schedule.
 -- retry_at is the time the retry policy gave, before the calling window moved

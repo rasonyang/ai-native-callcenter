@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -52,6 +53,13 @@ func (stubCampaigns) ListAttempts(context.Context, uuid.UUID, campaign.AttemptFi
 
 func (stubCampaigns) OutcomeSummary(_ context.Context, id uuid.UUID, _ *bool) (campaign.OutcomeSummary, error) {
 	return campaign.NewOutcomeSummary(id), nil
+}
+
+func (stubCampaigns) Report(_ context.Context, id uuid.UUID, f campaign.ReportFilter) (campaign.Report, error) {
+	now := time.Now()
+	from := now.Add(-time.Hour)
+	f.From, f.To = &from, &now
+	return campaign.NewReport(id, f, nil), nil
 }
 
 func (stubCampaigns) Settings() campaign.Settings { return campaign.Settings{} }

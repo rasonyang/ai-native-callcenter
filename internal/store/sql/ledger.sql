@@ -358,6 +358,13 @@ UPDATE cdrs SET is_recording_started = true WHERE call_id = $1;
 UPDATE cdrs SET call_ends_by_at = sqlc.arg('ended_at')::timestamptz
 WHERE call_id = sqlc.arg('call_id') AND call_ends_by_at IS NOT NULL;
 
+-- Which side ended the carrier-facing leg, on a row whose writer did not know:
+-- the bot writes the row of a call it finishes before the switch has reported
+-- how the leg ended. A row that says already is left alone.
+-- name: MarkCallEndedBy :execrows
+UPDATE cdrs SET tech = tech || jsonb_build_object('endedBy', sqlc.arg('ended_by')::text)
+WHERE call_id = sqlc.arg('call_id') AND NOT tech ? 'endedBy';
+
 -- name: InsertQualityReview :one
 INSERT INTO quality_reviews (id, recording_id, call_id, reviewer_id, scores, total_score, notes)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

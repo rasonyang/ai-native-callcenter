@@ -194,6 +194,81 @@ func (q *Queries) CampaignContactGroups(ctx context.Context, arg CampaignContact
 	return items, nil
 }
 
+const campaignReportGroups = `-- name: CampaignReportGroups :many
+SELECT to_char(started_at AT TIME ZONE $1::text, 'YYYY-MM-DD')::text AS day,
+       outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening,
+       width_bucket(COALESCE(talk_sec, 0), $2::int[])::int AS talk_band,
+       count(*)::bigint AS n
+FROM campaign_attempts
+WHERE campaign_id = $3 AND state = 'FINISHED'
+  AND started_at >= $4::timestamptz AND started_at < $5::timestamptz
+  AND ($6::boolean IS NULL OR is_test_number = $6::boolean)
+GROUP BY day, outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening, talk_band
+`
+
+type CampaignReportGroupsParams struct {
+	TimeZone     string             `json:"timeZone"`
+	BandStarts   []int32            `json:"bandStarts"`
+	CampaignID   uuid.UUID          `json:"campaignId"`
+	StartedFrom  pgtype.Timestamptz `json:"startedFrom"`
+	StartedTo    pgtype.Timestamptz `json:"startedTo"`
+	IsTestNumber *bool              `json:"isTestNumber"`
+}
+
+type CampaignReportGroupsRow struct {
+	Day         string  `json:"day"`
+	Outcome     *string `json:"outcome"`
+	LeadIntent  *string `json:"leadIntent"`
+	HangupCause *string `json:"hangupCause"`
+	SIPStatus   *int32  `json:"sipStatus"`
+	EndedBy     *string `json:"endedBy"`
+	BotOpening  *string `json:"botOpening"`
+	TalkBand    int32   `json:"talkBand"`
+	N           int64   `json:"n"`
+}
+
+// The report (GET /campaigns/{campaignId}/report): the finished attempts that
+// began in the window, one row per combination of everything it counts by, so
+// every breakdown adds up from one read. The day is the calendar day in the
+// zone given, never the session's. talk_band is the place of the attempt's talk
+// time among the bands' lower ends, from 1 (campaign.TalkBands).
+func (q *Queries) CampaignReportGroups(ctx context.Context, arg CampaignReportGroupsParams) ([]CampaignReportGroupsRow, error) {
+	rows, err := q.db.Query(ctx, campaignReportGroups,
+		arg.TimeZone,
+		arg.BandStarts,
+		arg.CampaignID,
+		arg.StartedFrom,
+		arg.StartedTo,
+		arg.IsTestNumber,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CampaignReportGroupsRow{}
+	for rows.Next() {
+		var i CampaignReportGroupsRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Outcome,
+			&i.LeadIntent,
+			&i.HangupCause,
+			&i.SIPStatus,
+			&i.EndedBy,
+			&i.BotOpening,
+			&i.TalkBand,
+			&i.N,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const cancelCampaign = `-- name: CancelCampaign :execrows
 UPDATE campaigns
 SET status = 'CANCELLED', pause_reason = NULL, finished_at = now(), updated_at = now()

@@ -174,6 +174,13 @@ func (r *fakeRepo) ListContacts(_ context.Context, _ uuid.UUID, f ContactFilter)
 	return nil, 0, nil
 }
 
+func (r *fakeRepo) Report(ctx context.Context, id uuid.UUID, f ReportFilter) (Report, error) {
+	if _, err := r.Get(ctx, id); err != nil {
+		return Report{}, err
+	}
+	return NewReport(id, f, nil), nil
+}
+
 func (r *fakeRepo) OutcomeSummary(ctx context.Context, id uuid.UUID, _ *bool) (OutcomeSummary, error) {
 	if _, err := r.Get(ctx, id); err != nil {
 		return OutcomeSummary{}, err
